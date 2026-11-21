@@ -63,7 +63,7 @@ export const THREE_WAY = Object.freeze({
   reviewers: ["claude", "codex", "antigravity"],
   graph: ["on"],
   repeat: 2,
-  models: Object.freeze({ claude: "claude-opus-5-5", codex: "gpt-6.1-sol", antigravity: "gemini-4-neon-medium" }),
+  models: Object.freeze({ claude: "claude-opus-5-5", codex: "gpt-6.2-sol", antigravity: "gemini-4-neon-medium" }),
   efforts: Object.freeze({ claude: "medium", codex: "medium", antigravity: "medium" }),
 });
 

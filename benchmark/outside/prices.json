@@ -142,6 +142,15 @@
       "readDate": "2026-11-21",
       "deploymentType": "Gemini API standard paid tier",
       "context": "The Antigravity CLI's id for Gemini 4 Neon at medium thinking effort (agy models lists it as Gemini 4 Neon (Medium)). The pricing page prices the model, not the effort, so these are the gemini-4-neon rates; effort changes the cost only through the thinking tokens, which are output."
+    },
+    "gpt-6.2-sol": {
+      "input": 2,
+      "cachedInput": 0.1,
+      "output": 10,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "readDate": "2026-11-21",
+      "deploymentType": "OpenAI API Standard",
+      "context": "Short context (272K input tokens or fewer). OpenAI Standard rates read from the pricing page; the same as gpt-6.1-sol."
     }
   }
 }
