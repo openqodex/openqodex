@@ -18,7 +18,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { promisify } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
 import type { ReviewerUsage } from "@openqodex/core";
 import { openqodexHome } from "@openqodex/scanners";
 import { checkoutsDir } from "../checkouts.js";
@@ -173,26 +173,72 @@ export function agyConfigDir(home: string = homedir()): string {
 }
 
 // Where the session folders go: one fresh folder per session, removed at close.
-function sessionsDir(): string {
-  return join(openqodexHome(), "antigravity");
+function sessionsDir(oqHome: string = openqodexHome()): string {
+  return join(oqHome, "antigravity");
 }
 
-// True when `file` names an MCP server: a file that is not blank and does
-// not parse as an empty mcpServers map counts as one, the stricter answer.
-function namesMcpServer(file: string): boolean {
+// What `openqodex init --agent antigravity` writes in user scope, as
+// packages/cli writes it: in ~/.gemini/config/hooks.json the hook named
+// `openqodex`, one PreToolUse group from templates/antigravity/hooks.json
+// with the launcher in its command (launcherRunner: bare when the path needs
+// no shell quoting, else single-quoted); in ~/.gemini/config/mcp_config.json
+// the server `openqodex` that starts the launcher's code graph server. The
+// launcher is <openqodex home>/bin/openqodex (launcherPath). These are the
+// only entries the check lets through, and only when they are exactly this.
+export function initEntries(oqHome: string = openqodexHome()): { hook: unknown; server: unknown } {
+  const launcher = join(oqHome, "bin", "openqodex");
+  const runner = /^[A-Za-z0-9_./@+-]+$/.test(launcher) ? launcher : `'${launcher.replace(/'/g, "'\\''")}'`;
+  return {
+    hook: { matcher: "run_command", hooks: [{ type: "command", command: `${runner} hook check --agent antigravity` }] },
+    server: { command: launcher, args: ["mcp"] },
+  };
+}
+
+// The file's JSON, null when it is missing or blank, or "unreadable" when it
+// does not parse: agy may still read it, so that counts as foreign.
+function readJson(file: string): unknown {
   let text: string;
   try {
     text = readFileSync(file, "utf8");
   } catch {
-    return false;
+    return null;
   }
-  if (text.trim() === "") return false;
+  if (text.trim() === "") return null;
   try {
-    const servers = (JSON.parse(text) as { mcpServers?: unknown }).mcpServers;
-    return !(servers === undefined || (typeof servers === "object" && servers !== null && Object.keys(servers).length === 0));
+    return JSON.parse(text) as unknown;
   } catch {
-    return true;
+    return "unreadable";
   }
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+// True when `file` holds a hook other than `own` (init's group, under the
+// name `openqodex`, once or more); with `own` null, any hook at all.
+function foreignHooks(file: string, own: unknown): boolean {
+  const data = readJson(file);
+  if (data === null) return false;
+  if (!isObject(data)) return true;
+  for (const [name, spec] of Object.entries(data)) {
+    if (own === null || name !== "openqodex" || !isObject(spec)) return true;
+    for (const [event, groups] of Object.entries(spec)) {
+      if (event !== "PreToolUse" || !Array.isArray(groups) || groups.length === 0) return true;
+      if (!groups.every((g) => isDeepStrictEqual(g, own))) return true;
+    }
+  }
+  return false;
+}
+
+// True when `file` names an MCP server other than `own` (init's server,
+// under the name `openqodex`); with `own` null, any server at all.
+function foreignServers(file: string, own: unknown): boolean {
+  const data = readJson(file);
+  if (data === null) return false;
+  if (!isObject(data)) return true;
+  const servers = data.mcpServers;
+  if (servers === undefined) return false;
+  if (!isObject(servers)) return true;
+  return Object.entries(servers).some(([name, entry]) => own === null || name !== "openqodex" || !isDeepStrictEqual(entry, own));
 }
 
 // The first folder at or above `dir` that holds `.git`, or null.
@@ -210,21 +256,28 @@ function enclosingRepo(dir: string): string | null {
 //  - The session folder inside a git repository: agy loads rules, skills
 //    and hooks from every folder up to the repository root.
 //  - Hooks or MCP servers in the developer's agy configuration: they load
-//    in every session and no flag turns them off.
-export function agyCheck(snapshotDir: string, home: string = homedir(), sessions: string = sessionsDir()): string | null {
+//    in every session and no flag turns them off. The two entries `init`
+//    writes there pass when they are exactly what it writes: the hook only
+//    runs before run_command, which the reviewer does not have, and the
+//    server is OpenQodex's own code graph server. Nothing in a plugin passes.
+export function agyCheck(snapshotDir: string, home: string = homedir(), oqHome: string = openqodexHome()): string | null {
   if (/[()*\n\r]/.test(snapshotDir)) return `the review copy's path holds a character agy's permission rules cannot carry (${snapshotDir}); the review did not start`;
+  const sessions = sessionsDir(oqHome);
   const repo = enclosingRepo(sessions);
   if (repo !== null) return `the reviewer's folder ${sessions} is inside the git repository ${repo}, so agy would load that repository's rules and hooks; the review did not start`;
   const config = agyConfigDir(home);
-  const places = [config];
+  const own = initEntries(oqHome);
+  const places: { dir: string; own: { hook: unknown; server: unknown } | null }[] = [{ dir: config, own }];
   try {
-    for (const p of readdirSync(join(config, "plugins"))) places.push(join(config, "plugins", p));
+    for (const p of readdirSync(join(config, "plugins"))) places.push({ dir: join(config, "plugins", p), own: null });
   } catch {
     // no plugins folder
   }
   for (const place of places) {
-    if (existsSync(join(place, "hooks.json"))) return `agy would run the hooks in ${join(place, "hooks.json")} inside the reviewer session; the review did not start`;
-    if (namesMcpServer(join(place, "mcp_config.json"))) return `agy would start the MCP servers in ${join(place, "mcp_config.json")} inside the reviewer session; the review did not start`;
+    const hooks = join(place.dir, "hooks.json");
+    const mcp = join(place.dir, "mcp_config.json");
+    if (foreignHooks(hooks, place.own?.hook ?? null)) return `agy would run the hooks in ${hooks} inside the reviewer session; the review did not start`;
+    if (foreignServers(mcp, place.own?.server ?? null)) return `agy would start the MCP servers in ${mcp} inside the reviewer session; the review did not start`;
   }
   return null;
 }

@@ -125,7 +125,7 @@ Antigravity (`agy`) sends the conversation to Gemini 4 Neon under your Google si
 - reads the same redacted snapshot in `~/.openqodex/checkouts/`, never your folder.
 - runs as an agent OpenQodex defines whose only tool is `read_file`: no shell, no edits, no web, no MCP tool, no subagent. agy's own permission rules let it read the snapshot and refuse every other path. That is the boundary.
 - works in an empty folder of its own, not in the snapshot, so it loads none of the repository's `AGENTS.md`, `GEMINI.md`, skills or hooks. A repository's `.agents/hooks.json` would run as a program on your machine if agy worked in its folder.
-- loads your own agy configuration, since a different home folder loses the sign-in. The review does not start when that configuration holds hooks or MCP servers. Your global `~/.gemini/GEMINI.md` may reach the model.
+- loads your own agy configuration, since a different home folder loses the sign-in. The review does not start when that configuration holds a hook or an MCP server other than the hook and the server `openqodex init --agent antigravity` writes, exactly as it writes them. Your global `~/.gemini/GEMINI.md` may reach the model.
 - never gets web tools, whatever `reviewer_web` says: agy's web tools open any address the model names.
 - gets an environment built from a short allowlist: `PATH`, `HOME`, `USER`, proxy and certificate settings. `GEMINI_API_KEY`, `GITHUB_TOKEN` and the variables of a running agy session never reach it.
 
