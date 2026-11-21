@@ -30,8 +30,9 @@ export type Action = {
 // `guard`: the one way this run writes, renames and deletes (guarded-fs.ts).
 export type Ctx = { record: InstallRecord; scope: Scope; repoRoot: string | null; guard: Guard };
 
+type Hooks = { PreToolUse?: unknown[]; [k: string]: unknown };
 type Settings = {
-  hooks?: { PreToolUse?: unknown[]; [k: string]: unknown };
+  hooks?: Hooks;
   permissions?: { allow?: unknown[]; [k: string]: unknown };
   [k: string]: unknown;
 };
@@ -46,7 +47,8 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 // Parses a settings file and checks the parts we touch have the shape the
 // agent expects. Returns the reason when the file must be left alone.
-function parseSettings(text: string): Settings | string {
+// `container`: the key that holds PreToolUse (hook-json targets).
+function parseSettings(text: string, container = "hooks"): Settings | string {
   let data: unknown;
   try {
     data = JSON.parse(text);
@@ -58,10 +60,11 @@ function parseSettings(text: string): Settings | string {
     if (!isObject(data.permissions)) return '"permissions" is not an object';
     if (data.permissions.allow !== undefined && !Array.isArray(data.permissions.allow)) return '"permissions.allow" is not a list';
   }
-  if (data.hooks !== undefined) {
-    if (!isObject(data.hooks)) return '"hooks" is not an object';
-    const pre = data.hooks.PreToolUse;
-    if (pre !== undefined && !Array.isArray(pre)) return '"hooks.PreToolUse" is not a list';
+  const hooks = data[container];
+  if (hooks !== undefined) {
+    if (!isObject(hooks)) return `"${container}" is not an object`;
+    const pre = hooks.PreToolUse;
+    if (pre !== undefined && !Array.isArray(pre)) return `"${container}.PreToolUse" is not a list`;
   }
   return data as Settings;
 }
@@ -73,16 +76,17 @@ function commandsOf(group: unknown): string[] {
 
 // Removes the groups equal to any of `entries`; drops lists and objects left
 // empty by it. Returns how many were removed.
-function removeGroups(data: Settings, entries: unknown[]): number {
-  const pre = data.hooks?.PreToolUse;
-  if (!pre) return 0;
+function removeGroups(data: Settings, entries: unknown[], container = "hooks"): number {
+  const hooks = data[container] as Hooks | undefined;
+  const pre = hooks?.PreToolUse;
+  if (!hooks || !pre) return 0;
   const keys = new Set(entries.map(canonical));
   const kept = pre.filter((g) => !keys.has(canonical(g)));
   const removed = pre.length - kept.length;
   if (removed === 0) return 0;
-  if (kept.length > 0) data.hooks!.PreToolUse = kept;
-  else delete data.hooks!.PreToolUse;
-  if (Object.keys(data.hooks!).length === 0) delete data.hooks;
+  if (kept.length > 0) hooks.PreToolUse = kept;
+  else delete hooks.PreToolUse;
+  if (Object.keys(hooks).length === 0) delete data[container];
   return removed;
 }
 
@@ -208,22 +212,23 @@ export function planInstall(t: Target, ctx: Ctx): Action {
     case "hook-json": {
       const recs = record.hooks.filter((h) => h.path === t.path);
       const entry = { path: t.path, entry: t.group, usesLauncher: t.usesLauncher };
+      const container = t.container ?? "hooks";
       if (before === null) {
         return {
           ...base,
           verb: "create",
           note: t.label,
           apply: () => {
-            writeSettings(ctx.guard, t.path, json({ hooks: { PreToolUse: [t.group] } }), t.inRepo ? 0o644 : 0o600);
+            writeSettings(ctx.guard, t.path, json({ [container]: { PreToolUse: [t.group] } }), t.inRepo ? 0o644 : 0o600);
             record.hooks.push({ ...entry, createdFile: true });
           },
         };
       }
-      const data = parseSettings(before);
+      const data = parseSettings(before, container);
       if (typeof data === "string") {
         return { ...base, verb: "refuse", failed: true, note: `${t.label}: the file ${data}; left untouched, fix it and run init again` };
       }
-      const groups = data.hooks?.PreToolUse ?? [];
+      const groups = (data[container] as Hooks | undefined)?.PreToolUse ?? [];
       const current = canonical(t.group);
       if (groups.some((g) => canonical(g) === current)) {
         // Exactly what we would write: ours, recorded or not.
@@ -249,8 +254,8 @@ export function planInstall(t: Target, ctx: Ctx): Action {
       if (groups.some((g) => commandsOf(g).some((c) => ourCommands.has(c)))) {
         return { ...base, verb: "keep", note: `${t.label} was edited after install; left as it is` };
       }
-      data.hooks ??= {};
-      data.hooks.PreToolUse = [...groups, t.group];
+      const hooks = ((data[container] as Hooks | undefined) ??= {});
+      hooks.PreToolUse = [...groups, t.group];
       const hasBackup = record.backups.some((b) => b.of === t.path);
       return {
         ...base,
@@ -401,7 +406,8 @@ export function planUninstall(t: Target, ctx: Ctx): Action | null {
         forget();
         return null;
       }
-      const data = parseSettings(before);
+      const container = t.container ?? "hooks";
+      const data = parseSettings(before, container);
       if (typeof data === "string") {
         return recs.length > 0 || scope === "project"
           ? { ...base, verb: "refuse", failed: true, note: `${t.label}: the file ${data}; left untouched` }
@@ -411,13 +417,13 @@ export function planUninstall(t: Target, ctx: Ctx): Action | null {
       // Our permission rules in the same file go too, so the file can match
       // its copy from before install.
       removeAllow(data, ourRules(ctx, t.path));
-      if (removeGroups(data, candidates) === 0) {
+      if (removeGroups(data, candidates, container) === 0) {
         forget();
         return recs.length > 0 ? { ...base, verb: "keep", note: `${t.label} was edited after install; left in place` } : null;
       }
       const backup = record.backups.find((b) => b.of === t.path);
       const backupText = backup ? readText(backup.path) : null;
-      const backupData = backupText === null ? null : parseSettings(backupText);
+      const backupData = backupText === null ? null : parseSettings(backupText, container);
       const dropBackup = (): void => {
         record.backups = record.backups.filter((b) => b !== backup);
       };

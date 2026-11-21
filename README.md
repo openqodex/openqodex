@@ -10,7 +10,7 @@
 [![CI](https://github.com/openqodex/openqodex/actions/workflows/ci.yml/badge.svg)](https://github.com/openqodex/openqodex/actions/workflows/ci.yml)
 [![Discussions](https://img.shields.io/github/discussions/openqodex/openqodex)](https://github.com/openqodex/openqodex/discussions)
 
-Open source AI code review for coding agents. A separate reviewer checks every change your agent writes before you push. A code graph gives your agent a map of your codebase. Works in Claude Code, Codex, Cursor, Cline and Goose.
+Open source AI code review for coding agents. A separate reviewer checks every change your agent writes before you push. A code graph gives your agent a map of your codebase. Works in Claude Code, Codex, Cursor, Cline, Goose and Antigravity CLI.
 
 For people, in your terminal:
 
@@ -43,8 +43,9 @@ Then OpenQodex starts reviewers: separate Claude Code or Codex processes on your
 | Cursor | yes | no | no, a rule asks Cursor to review |
 | Cline | yes | no | no, a rule asks Cline to review |
 | Goose | yes | no | no, the hints ask Goose to review |
+| Antigravity CLI | yes | no | yes |
 
-In Cursor, Cline and Goose, the review needs Claude Code or Codex installed as the reviewer. A push gate is a hook that looks for a review before your agent runs `git push`.
+In Cursor, Cline, Goose and Antigravity CLI, the review needs Claude Code or Codex installed as the reviewer. A push gate is a hook that looks for a review before your agent runs `git push`.
 
 ## Requirements
 
@@ -55,7 +56,7 @@ In Cursor, Cline and Goose, the review needs Claude Code or Codex installed as t
 
 ## Install
 
-In a terminal, `init` finds Claude Code, Cursor, Codex CLI, Cline and Goose on your machine. It lists the files it will write. It asks you once. It starts the scanner downloads that your repository needs. Then it reviews your current change when a reviewer can start.
+In a terminal, `init` finds Claude Code, Cursor, Codex CLI, Cline, Goose and Antigravity CLI on your machine. It lists the files it will write. It asks you once. It starts the scanner downloads that your repository needs. Then it reviews your current change when a reviewer can start.
 
 In your own terminal, run `~/.openqodex/bin/openqodex review`. That path is the launcher, a small script that `init` writes. An `npx` install puts no `openqodex` on your `PATH`.
 
@@ -65,7 +66,7 @@ For agents, the same install with no question:
 npx -y openqodex@0.22.0 init --yes --agent <host>
 ```
 
-`<host>` is `claude-code`, `codex`, `cursor`, `cline` or `goose`. In its default sandbox mode, Codex gives commands no network. From Codex, run this line in your own terminal. The [quickstart](https://github.com/openqodex/openqodex/blob/main/docs/quickstart.md) has a prompt to paste into your agent.
+`<host>` is `claude-code`, `codex`, `cursor`, `cline`, `goose` or `antigravity`. In its default sandbox mode, Codex gives commands no network. From Codex, run this line in your own terminal. The [quickstart](https://github.com/openqodex/openqodex/blob/main/docs/quickstart.md) has a prompt to paste into your agent.
 
 To install only the skill, run `npx skills add openqodex/openqodex -g`. That installs no push gate and downloads no scanner. A later `init` replaces that skill with the skill that `init` installs.
 

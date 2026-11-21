@@ -29,11 +29,12 @@ const VERSION = "9.9.9";
 // The sha256 of each checked-in copy (copyHash). A copy's files are never
 // changed: a new contract adds a folder and a line here. The one exception
 // is an agent new in the running contract, whose files are added to its
-// copy, since no machine holds them yet (Goose, added under contract 3).
+// copy, since no machine holds them yet (Goose and Antigravity, added
+// under contract 3).
 const COPIES: Record<number, string> = {
   1: "6baaa371d9d814b0ca225ff82705403d607f4d0f02c137834050b8d7c2566ecc",
   2: "f34091e753bd8c0a0dce42cd5f7312d7e5609497e9dc941aff72048f4fce87a3",
-  3: "ed9e38f9c3f0be5bdfc1d5f3b049776a8eaf5820899e737238911889644dcb45",
+  3: "51a4781ae0d2288c86bd3558c1c8dead798830a6a9f27af22219dc88c2a7f9e7",
 };
 
 // Every file, hook and rule a user-scope init writes for every agent, for a
@@ -73,7 +74,7 @@ describe("the user-scope agent files", () => {
       expect(text, name).not.toMatch(/openqodex (review|scan|trust|report)\b/);
       expect(text, name).not.toMatch(/subagent|reviewer process|who reviews/i);
     }
-    for (const name of ["claude-code-SKILL.md", "cursor-openqodex.mdc", "cline-openqodex.md", "goose-SKILL.md"]) expect(rendered()[name], name).toContain(`${LAUNCHER} guide skill`);
+    for (const name of ["claude-code-SKILL.md", "cursor-openqodex.mdc", "cline-openqodex.md", "goose-SKILL.md", "antigravity-SKILL.md"]) expect(rendered()[name], name).toContain(`${LAUNCHER} guide skill`);
   });
 
   it("are the copy checked in for the running agentContract: changing one needs a new contract and a new copy (failure 2)", () => {

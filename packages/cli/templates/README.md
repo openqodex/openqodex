@@ -10,7 +10,7 @@ Each file here is copied or merged by `openqodex init`. Three placeholders are f
 
 `instructions-section.md` is the marked section (between `<!-- openqodex:start -->` and `<!-- openqodex:end -->`) that tells an agent to review with the openqodex skill when a feature or fix is done; OpenQodex starts its own reviewer process. `init` prints it before writing, records it, and `--uninstall` removes exactly that section. It goes into the repo's `CLAUDE.md` and `AGENTS.md` in project scope, and inside the Cursor and Cline rules.
 
-`global-section.md` is the one-line marked section for each agent's global instruction file in user scope (`CLAUDE.md` in Claude Code's folder, `AGENTS.md` in Codex's, `.goosehints` in Goose's): "Before any push, review the change with the openqodex skill." The global file is read in every repository, so it holds the trigger only. It replaces the longer section an earlier `init` wrote there while that one is still as recorded.
+`global-section.md` is the one-line marked section for each agent's global instruction file in user scope (`CLAUDE.md` in Claude Code's folder, `AGENTS.md` in Codex's, `.goosehints` in Goose's, `~/.gemini/AGENTS.md` for Antigravity CLI): "Before any push, review the change with the openqodex skill." The global file is read in every repository, so it holds the trigger only. It replaces the longer section an earlier `init` wrote there while that one is still as recorded.
 
 ## The team section
 
@@ -120,6 +120,25 @@ Read on 2026-11-11. Goose was not installed: none of this was run against Goose.
 - Hooks: Goose runs hooks from plugins in `~/.agents/plugins/` and `.agents/plugins/` (https://goose-docs.ai/docs/guides/context-engineering/hooks). No Goose hook is written; the plan says so.
 - Config folder: `src/agents/homes.ts` (`gooseHome`) gives it for detection and for every user-scope path. It follows Goose's `Paths::config_dir` (`crates/goose/src/config/paths.rs`, main branch): `$GOOSE_PATH_ROOT/config` when `GOOSE_PATH_ROOT` is an absolute path; else the etcetera crate's XDG strategy, which Goose uses on macOS and Linux (https://docs.rs/etcetera/latest/etcetera/app_strategy/fn.choose_app_strategy.html): `$XDG_CONFIG_HOME/goose` when that is an absolute path, else `~/.config/goose`. That Goose reads its global `.goosehints` from that same folder: from the hints page ("goose looks for each configured filename in both global (`~/.config/goose/`) and local project locations"), assumption, untested, when the folder is moved. Windows is not handled.
 - Detection: the config folder only. A `goose` on `PATH` is often another program (the pressly/goose database migration tool).
+
+## Antigravity CLI
+
+| What | Template | User scope | Project scope |
+|---|---|---|---|
+| Skill | `skill-stub.md` in user scope, `skills/openqodex/SKILL.md` in project scope | `~/.gemini/config/skills/openqodex/SKILL.md` | `.agents/skills/openqodex/SKILL.md` |
+| Instructions | `global-section.md` in user scope, `instructions-section.md` in project scope, between their markers | `~/.gemini/AGENTS.md` | `.agents/AGENTS.md` |
+| Push gate hook | `antigravity/hooks.json`, merged | `~/.gemini/config/hooks.json` | `.agents/hooks.json` |
+| MCP server | `{ "command", "args" }` under `mcpServers.openqodex` | `~/.gemini/config/mcp_config.json` | `.agents/mcp_config.json` |
+
+Read on 2026-11-21 from the CLI tab of each page, and checked against agy 1.5.13 (the Homebrew cask `antigravity-cli`).
+
+- Rules: https://antigravity.google/docs/rules. Global rules are `~/.gemini/AGENTS.md`, `~/.gemini/GEMINI.md`, `~/.gemini/config/AGENTS.md` or `~/.gemini/config/GEMINI.md`; workspace rules are `AGENTS.md`, `GEMINI.md`, `.agents/AGENTS.md` and `.agents/rules/*.md` from the folder agy starts in up to the repository root, all combined. `~/.gemini/AGENTS.md` is the one global file the CLI, App and IDE sections all list, and Gemini CLI reads `GEMINI.md`. `.agents/AGENTS.md` is a file no other agent setup writes.
+- Skills: https://antigravity.google/docs/skills. The CLI reads `.agents/skills/` in the workspace and its parents, `~/.gemini/config/skills/` (shared with the App), and also `~/.gemini/antigravity-cli/skills/` and `~/.gemini/skills/`. A real `agy -p` run in a repository with the project skill named the skill and quoted its description.
+- Project skill path: `.agents/skills` is also the Codex and Cursor project skill. Antigravity names no other project folder but the legacy `.agent/skills`. The install record keeps no owner per path, so uninstalling Codex or Cursor in project scope removes the skill Antigravity reads.
+- Hooks: https://antigravity.google/docs/hooks. `hooks.json` maps a hook's name to its events, here `openqodex` to `PreToolUse`, whose `matcher` is a regular expression on the tool name; `run_command` is the shell tool, with arguments `CommandLine` and `Cwd`. The hook reads `toolCall` on stdin and must print a `decision`: `deny` blocks, `allow` hands the call on to the next hook or the permission policy. `hook check --agent antigravity` answers in that shape, and `allow` when it has nothing to say. Checked with `agy -p` in a temp repository holding this hook in `.agents/hooks.json`: `git push` failed with "tool call denied by pre-tool hook" and the reason, and `git status` ran. No trust step was asked for.
+- MCP server: https://antigravity.google/docs/mcp (CLI tab), "Global and workspace server configs": `~/.gemini/config/mcp_config.json` and `<workspace>/.agents/mcp_config.json`, a stdio entry being `command` and `args`. `agy mcp add` writes the same entry plus `"disabled": false`. agy creates `~/.gemini/config/mcp_config.json` empty, with no bytes, on its first run; `init` reads an empty file as an empty object. `agy mcp list` under a temp `HOME` listed the server `init` wrote, enabled.
+- Config folder: `~/.gemini`, following `HOME`. The agy binary names no variable that moves it.
+- Detection: `agy` on `PATH`, or `~/.gemini/antigravity-cli`, the CLI's own data folder. `~/.gemini` alone is also Gemini CLI's folder.
 
 ## Placeholders
 

@@ -1,6 +1,6 @@
 // The code graph's MCP server, named openqodex, registered with each agent
 // by `init`: an entry under `mcpServers` of a JSON file (Claude Code, Cursor,
-// Cline), or a marked block at the end of Codex's config.toml. The files,
+// Cline, Antigravity), or a marked block at the end of Codex's config.toml. The files,
 // the shapes and their sources are in templates/README.md. As everywhere in
 // init, a registration is changed or removed only while it is still exactly
 // what the record says init wrote.
@@ -45,14 +45,16 @@ function forget(record: InstallRecord, path: string): void {
   record.mcp = record.mcp.filter((m) => m.path !== path);
 }
 
-// ---- JSON files: Claude Code, Cursor, Cline ----
+// ---- JSON files: Claude Code, Cursor, Cline, Antigravity ----
 
 type McpFile = { data: Record<string, unknown>; servers: Record<string, unknown> | undefined };
 
 // The file as an object whose mcpServers, when present, is an object; the
-// reason when it must be left alone. An absent file is an empty object.
+// reason when it must be left alone. An absent file is an empty object, and
+// so is an empty one: agy 1.5.13 creates ~/.gemini/config/mcp_config.json
+// with no bytes on its first run.
 export function parseMcpFile(text: string | null): McpFile | string {
-  if (text === null) return { data: {}, servers: undefined };
+  if (text === null || text.trim() === "") return { data: {}, servers: undefined };
   let data: unknown;
   try {
     data = JSON.parse(text);

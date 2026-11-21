@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import { assetPath } from "../assets.js";
 import { AGENT_NAMES, type AgentId } from "./detect.js";
-import { claudeHome, claudeStateFile, codexHome, gooseHome } from "./homes.js";
+import { antigravityHome, claudeHome, claudeStateFile, codexHome, gooseHome } from "./homes.js";
 import { MCP_SERVER, tomlBlock } from "./mcp.js";
 import shippedSkills from "./shipped-skills.json";
 
@@ -16,7 +16,9 @@ export type Target =
   // init here writes for OpenQodex, so a shipped skill text is recognised (isShippedSkill).
   | { kind: "file"; agent: AgentId; label: string; path: string; content: string; inRepo: boolean; usesLauncher?: boolean; skillRunner?: string }
   // One hook group merged under hooks.PreToolUse of a JSON settings file.
-  | { kind: "hook-json"; agent: AgentId; label: string; path: string; group: HookGroup; inRepo: boolean; usesLauncher: boolean }
+  // `container`: the top-level key that holds PreToolUse when it is not
+  // `hooks` (Antigravity names each hook definition by its own key).
+  | { kind: "hook-json"; agent: AgentId; label: string; path: string; group: HookGroup; inRepo: boolean; usesLauncher: boolean; container?: string }
   // A section between the openqodex markers in a markdown file.
   // `replaces`: other sections we write that this one may replace when one
   // is found exactly as written, recorded or not.
@@ -79,9 +81,9 @@ function sectionTarget(agent: AgentId, label: string, path: string, inRepo: bool
 
 // The hook group from a JSON template, with the command put in after
 // parsing so no path can break the JSON.
-function hookGroup(file: string, runner: string): HookGroup {
-  const parsed = JSON.parse(template(file)) as { hooks: { PreToolUse: HookGroup[] } };
-  const group = parsed.hooks.PreToolUse[0];
+function hookGroup(file: string, runner: string, container = "hooks"): HookGroup {
+  const parsed = JSON.parse(template(file)) as Record<string, { PreToolUse: HookGroup[] }>;
+  const group = parsed[container].PreToolUse[0];
   for (const h of group.hooks) h.command = h.command.replace("{{LAUNCHER}}", () => runner);
   return group;
 }
@@ -387,6 +389,39 @@ export function targetsFor(args: {
       // init edits no YAML file, so the developer adds it by hand.
       const entry = { name: MCP_SERVER, type: "stdio", cmd: server.command, args: server.args, enabled: true };
       mcpNotes.push(`${mcpLabel}: not written: init does not edit Goose's YAML config file. Add it under "extensions" in ${join(gooseHome(home), "config.yaml")}: ${MCP_SERVER}: ${JSON.stringify(entry)}`);
+      break;
+    }
+    case "antigravity": {
+      // Antigravity CLI's own files (https://antigravity.google/docs/skills,
+      // /docs/rules, /docs/hooks and /docs/mcp, CLI tab): in user scope the
+      // skill in ~/.gemini/config/skills, the global rules file
+      // ~/.gemini/AGENTS.md (Gemini CLI reads GEMINI.md), hooks in
+      // ~/.gemini/config/hooks.json and servers in ~/.gemini/config/mcp_config.json.
+      // In a repository the same files sit in .agents/. The project skill
+      // folder .agents/skills is the one Codex and Cursor use: Antigravity
+      // names no folder of its own there but the legacy .agent/skills.
+      const gemini = (...p: string[]): string => (user ? join(antigravityHome(home), ...p) : at(".agents", ...p));
+      targets.push(skillTarget("Antigravity skill", user ? gemini("config", "skills", "openqodex", "SKILL.md") : gemini("skills", "openqodex", "SKILL.md")));
+      targets.push(
+        user
+          ? sectionTarget(agent, "Antigravity global rules", gemini("AGENTS.md"), false)
+          : sectionTarget(agent, "Antigravity project rules", gemini("AGENTS.md"), true),
+      );
+      // hooks.json maps a hook's name to its events; the PreToolUse matcher
+      // is the tool name, run_command for a shell command (docs/hooks).
+      targets.push({
+        kind: "hook-json",
+        agent,
+        label: "Antigravity push hook",
+        path: user ? gemini("config", "hooks.json") : gemini("hooks.json"),
+        group: hookGroup("antigravity/hooks.json", runner, "openqodex"),
+        inRepo: !user,
+        usesLauncher: user,
+        container: "openqodex",
+      });
+      // A stdio server is `command` and `args` under mcpServers (docs/mcp,
+      // "MCP configuration properties"), the shape `agy mcp add` writes.
+      targets.push(mcpJson(user ? gemini("config", "mcp_config.json") : gemini("mcp_config.json"), { ...server }));
       break;
     }
   }
