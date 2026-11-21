@@ -168,13 +168,26 @@ describe("the run's caps and probes (failures 7, 15, 17)", () => {
   // A stand-in `agy` (the reviewer, never a model call): --version, and
   // `models` as agy 1.5.13 prints it signed in, or its sign-in error. It
   // refuses to list when a Gemini key reaches it, which the driver drops.
-  function agyStandIn({ signedIn = true } = {}) {
+  // A --print call answers as agy 1.5.13 does with --output-format json and
+  // writes the conversation's transcript under HOME, its model step naming
+  // `served` (the --model asked for when unset, null for no model).
+  function agyStandIn({ signedIn = true, served } = {}) {
     const dir = tempDir("oq-fair-agy-");
     const listing = "gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\n";
     writeFileSync(join(dir, "agy"), [
       `#!${process.execPath}`,
       'if (process.argv[2] === "--version") { console.log("1.5.13"); process.exit(0); }',
-      'if (process.argv[2] !== "models" || process.env.GEMINI_API_KEY) process.exit(9);',
+      'if (process.env.GEMINI_API_KEY) process.exit(9);',
+      'if (process.argv[2] === "--print") {',
+      '  const fs = require("node:fs");',
+      '  const logs = require("node:path").join(process.env.HOME, ".gemini/antigravity-cli/brain/c-1/.system_generated/logs");',
+      '  fs.mkdirSync(logs, { recursive: true });',
+      `  const served = ${served === undefined ? 'process.argv[process.argv.indexOf("--model") + 1]' : JSON.stringify(served)};`,
+      '  fs.writeFileSync(logs + "/transcript.jsonl", [{ step_index: 0, source: "USER_EXPLICIT" }, { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", ...(served ? { model: served } : {}) }].map((x) => JSON.stringify(x)).join("\\n") + "\\n");',
+      '  console.log(JSON.stringify({ conversation_id: "c-1", status: "SUCCESS", response: "ok\\n", num_turns: 1 }));',
+      '  process.exit(0);',
+      '}',
+      'if (process.argv[2] !== "models") process.exit(9);',
       'process.stderr.write("Fetching available models...\\n");',
       signedIn ? `process.stdout.write(${JSON.stringify(listing)});` : 'process.stderr.write("Error: Please sign in to view available models. Launch the CLI without arguments to sign in.\\n"); process.exit(1);',
       "",
@@ -187,7 +200,12 @@ describe("the run's caps and probes (failures 7, 15, 17)", () => {
 
   it("18. checks Antigravity's sign-in with agy models, and that it lists the pin, in the reviewer's environment", async () => {
     const signedIn = agyStandIn();
-    expect(await probeAntigravity({ ...signedIn, model: "gemini-4-neon-high" })).toEqual({ ok: true, blocked: false, version: "1.5.13", model: null, text: "ok" });
+    // The model is the one agy's transcript names for the probe call, not the one asked for.
+    expect(await probeAntigravity({ ...signedIn, model: "gemini-4-neon-high" })).toEqual({ ok: true, blocked: false, version: "1.5.13", model: "gemini-4-neon-high", text: "ok" });
+    expect(await probeAntigravity({ ...agyStandIn({ served: "gemini-3.8-flash-low" }), model: "gemini-4-neon-high" })).toMatchObject({ ok: true, model: "gemini-3.8-flash-low" });
+    const unnamed = await probeAntigravity({ ...agyStandIn({ served: null }), model: "gemini-4-neon-high" });
+    expect(unnamed).toMatchObject({ ok: false, model: null });
+    expect(unnamed.text).toBe("agy answered the probe call (conversation c-1) but its transcript names no model, so the model that answered cannot be recorded");
     const unlisted = await probeAntigravity({ ...signedIn, model: "gemini-4-neon" });
     expect(unlisted.ok).toBe(false);
     expect(unlisted.text).toBe("agy models does not list the pinned model gemini-4-neon (it lists gemini-4-neon-high, gemini-4-neon-xhigh)");

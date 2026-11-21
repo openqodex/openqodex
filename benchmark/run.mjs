@@ -1377,13 +1377,12 @@ async function main() {
       leave(2);
     }
     // The probe is no review's model, but a probe served by another model stops the run before anything is spent.
-    // Antigravity's probe names no model; its reviews' usage records are checked instead.
-    if (o.models[name] && name !== "antigravity" && p.model !== o.models[name]) {
+    if (o.models[name] && p.model !== o.models[name]) {
       console.error(`Asked ${name} for the model ${o.models[name]}, but it answered with ${JSON.stringify(p.model)}; nothing runs.`);
       leave(2);
     }
     const claude = name === "claude" || name === "control";
-    reviewers[name] = { name, version: p.version, model: claude ? null : p.model, ...(claude ? { requestedModel: o.model } : o.models[name] ? { requestedModel: o.models[name] } : {}), modelFrom: claude ? CLAUDE_MODEL_FROM : name === "antigravity" ? "the models the Antigravity driver names in each review's usage record" : "the model line of the header Codex prints" };
+    reviewers[name] = { name, version: p.version, model: claude ? null : p.model, ...(claude ? { requestedModel: o.model } : o.models[name] ? { requestedModel: o.models[name] } : {}), modelFrom: claude ? CLAUDE_MODEL_FROM : name === "antigravity" ? "the model agy's transcript names for the probe call; each review's usage record names its own the same way" : "the model line of the header Codex prints" };
     console.log(`Reviewer ${name} ${p.version}, model ${JSON.stringify(p.model)}`);
   }
 

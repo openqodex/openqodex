@@ -124,12 +124,19 @@ process.stdin.on("end", () => {
     expect(usageTotals(calls).costUsd).toBeNull();
   });
 
-  it("1, 6, 8. Antigravity: each round its share of the session's totals, cache reads and thinking apart, under the model agy's init event named", async () => {
+  it("1, 6, 8. Antigravity: each round its share of the session's totals, cache reads and thinking apart, under the model its transcript names", async () => {
     // agy's result event carries the session's totals so far; cache reads are
-    // part of input_tokens and thinking part of output_tokens.
+    // part of input_tokens and thinking part of output_tokens. The init event
+    // only repeats --model, so each round's model is the one agy's transcript
+    // names on that round's model steps: here another one in round 2.
     const bin = standIn(
       "agy",
-      `const totals = [
+      `const { appendFileSync, mkdirSync } = require("node:fs");
+const logs = require("node:path").join(process.env.HOME, ".gemini/antigravity-cli/brain/c/.system_generated/logs");
+mkdirSync(logs, { recursive: true });
+const step = (s) => appendFileSync(logs + "/transcript.jsonl", JSON.stringify(s) + "\\n");
+const served = ["gemini-4-neon-high", "gemini-3.8-flash-low"];
+const totals = [
   { input_tokens: 4707, output_tokens: 300, thinking_tokens: 195, cache_read_tokens: 1200 },
   { input_tokens: 7431, output_tokens: 325, thinking_tokens: 218, cache_read_tokens: 4000 },
 ];
@@ -137,6 +144,8 @@ let n = 0;
 const emit = (e) => console.log(JSON.stringify(e));
 require("node:readline").createInterface({ input: process.stdin }).on("line", () => {
   if (n === 0) emit({ event: "init", conversation_id: "c", init: { model: "gemini-4-neon-high", agent: ${JSON.stringify(AGY_AGENT)} } });
+  step({ step_index: 2 * n, source: "USER_EXPLICIT", type: "USER_INPUT" });
+  step({ step_index: 2 * n + 1, source: "MODEL", type: "PLANNER_RESPONSE", model: served[n] });
   const usage = { ...totals[n], total_tokens: totals[n].input_tokens + totals[n].output_tokens };
   n++;
   emit({ event: "result", result: { status: "SUCCESS", response: "{}", num_turns: n, usage } });
@@ -144,6 +153,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", ()
 setInterval(() => {}, 1000);`,
     );
     vi.stubEnv("OPENQODEX_HOME", tempDir("oq-usage-home-"));
+    vi.stubEnv("HOME", tempDir("oq-usage-agy-home-"));
     try {
       const metered = meterSession(antigravityDriver.start({ snapshotDir: snapshot(), deadline: Date.now() + 30_000, bin, web: false }), { driver: "antigravity", now: Date.now });
       await metered.session.send("Review this.");
@@ -152,7 +162,7 @@ setInterval(() => {}, 1000);`,
       const calls = metered.calls();
       expect(calls.map((c) => [c.callId, c.purpose, c.model, c.inputTokens, c.outputTokens, c.cacheReadTokens, c.thinkingTokens, c.costUsd, c.outcome])).toEqual([
         ["antigravity-1", "brief", "gemini-4-neon-high", 4707, 300, 1200, 195, null, "ok"],
-        ["antigravity-2", "correction", "gemini-4-neon-high", 7431 - 4707, 25, 2800, 23, null, "ok"],
+        ["antigravity-2", "correction", "gemini-3.8-flash-low", 7431 - 4707, 25, 2800, 23, null, "ok"],
       ]);
       // agy names no cache writes, so the rounds name none.
       expect(calls.every((c) => !("cacheWriteTokens" in c))).toBe(true);

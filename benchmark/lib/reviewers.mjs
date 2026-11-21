@@ -22,18 +22,22 @@
 //    found only when the first review fails: the probe runs `agy models`,
 //    which needs the sign-in and makes no model call, in the environment
 //    the driver gives agy, and the pin must be one of the ids it lists.
+// 8. Antigravity's model is recorded from the --model it was asked for:
+//    agy's stream only repeats the flag, so the probe makes one short call
+//    with the pin and reads the model agy's transcript names on its model
+//    step (as the driver does after each answer), or fails.
 import { execFile, spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { buildReviewers } from "./fair.mjs";
 
 const run = promisify(execFile);
 
-function withInput(cmd, args, input, env, timeoutMs) {
+function withInput(cmd, args, input, env, timeoutMs, cwd = undefined) {
   return new Promise((done) => {
-    const child = spawn(cmd, args, { env, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(cmd, args, { env, cwd, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     let error = null;
@@ -184,11 +188,35 @@ export function agyModelIds(stdout) {
   return [...String(stdout ?? "").matchAll(/^([a-z0-9][a-z0-9.-]*)\t/gm)].map((m) => m[1]);
 }
 
+// The models agy's transcript for a conversation names on its model steps,
+// once each (packages/review/src/agents/antigravity.ts agyTranscriptModels).
+export function agyTranscriptModels(home, conversationId) {
+  if (typeof conversationId !== "string" || !/^[A-Za-z0-9-]{1,80}$/.test(conversationId)) return [];
+  let text;
+  try {
+    text = readFileSync(join(home, ".gemini", "antigravity-cli", "brain", conversationId, ".system_generated", "logs", "transcript.jsonl"), "utf8");
+  } catch {
+    return [];
+  }
+  const models = [];
+  for (const line of text.split("\n")) {
+    let s;
+    try {
+      s = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (s?.source === "MODEL" && typeof s.model === "string" && s.model !== "" && !models.includes(s.model)) models.push(s.model);
+  }
+  return models;
+}
+
 // Antigravity: the build must have its driver, `agy` must answer --version,
 // and `agy models` must exit 0 (signed in; it makes no model call) and list
-// the pin. The model that answered is read from each review's usage record,
-// which the driver writes from agy's init event; the probe names none.
-export async function probeAntigravity({ env = process.env, cli = null, model = null } = {}) {
+// the pin. Then one short call with the pin, in an empty folder, and the
+// model is the one agy's transcript names for it; each review's usage record
+// names its own the same way.
+export async function probeAntigravity({ env = process.env, cli = null, model = null, timeoutMs = 120_000 } = {}) {
   const names = cli ? buildReviewers(cli) : null;
   if (!names?.includes("antigravity")) return { ok: false, blocked: false, version: null, model: null, text: `the build under test has no Antigravity reviewer driver (it knows ${names ? names.join(", ") : "no reviewer list"}); build a CLI that has packages/review/src/agents/antigravity.ts with node benchmark/build-cli.mjs` };
   const e = agyEnv(env);
@@ -209,7 +237,24 @@ export async function probeAntigravity({ env = process.env, cli = null, model = 
     return { ok: false, blocked: signedOut, version, model: null, text: `agy models failed${signedOut ? ", so Antigravity is not signed in" : ""}: ${said}` };
   }
   if (model && !listed.includes(model)) return { ok: false, blocked: false, version, model: null, text: `agy models does not list the pinned model ${model} (it lists ${listed.length > 0 ? listed.join(", ") : "none"})` };
-  return { ok: true, blocked: false, version, model: null, text: "ok" };
+  // The driver's model when unpinned (AGY_MODEL, or OPENQODEX_ANTIGRAVITY_MODEL).
+  const asked = model ?? env.OPENQODEX_ANTIGRAVITY_MODEL ?? "gemini-4-neon-high";
+  const dir = mkdtempSync(join(tmpdir(), "oq-bench-agy-"));
+  const args = ["--print", "Reply with the single word ok.", "--output-format", "json", "--model", asked, "--sandbox", "--disable-slash-commands"];
+  const r = await withInput("agy", args, "", e, timeoutMs, dir).finally(() => rmSync(dir, { recursive: true, force: true }));
+  let result = null;
+  try {
+    result = JSON.parse(r.stdout);
+  } catch {
+    // reported below
+  }
+  if (r.code !== 0 || result?.status !== "SUCCESS" || !/\bok\b/i.test(String(result?.response ?? ""))) {
+    const said = String(result?.error ?? r.error ?? r.stderr).trim().split("\n").slice(-3).join(" | ");
+    return { ok: false, blocked: BLOCKED.test(`${r.stderr} ${r.stdout}`), version, model: null, text: `agy's probe call with the model ${asked} failed (${r.error ?? `exit ${r.code}`}): ${said}` };
+  }
+  const served = agyTranscriptModels(e.HOME ?? homedir(), result.conversation_id);
+  if (served.length === 0) return { ok: false, blocked: false, version, model: null, text: `agy answered the probe call (conversation ${result.conversation_id}) but its transcript names no model, so the model that answered cannot be recorded` };
+  return { ok: true, blocked: false, version, model: served.join(", "), text: "ok" };
 }
 
 export function probeReviewer(name, opts) {

@@ -13,6 +13,9 @@
 // login), so check() refuses to start when it holds hooks or MCP servers.
 // The event stream shows each tool call by name and path but not the lines
 // it delivered, so the driver says `traced: false`, as for Codex.
+// The model that answered is not in the stream: its init event only repeats
+// --model, and names none without it. agy names it on each model step of the
+// conversation's transcript, which the driver reads after each answer.
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -291,6 +294,41 @@ export function locationNote(snapshotDir: string): string {
   ].join(" ");
 }
 
+// The transcript agy writes for a conversation, one JSON line per step,
+// complete by the time the turn's result event arrives.
+export function agyTranscriptPath(home: string, conversationId: string): string {
+  return join(home, ".gemini", "antigravity-cli", "brain", conversationId, ".system_generated", "logs", "transcript.jsonl");
+}
+
+// The models the transcript names on model steps after step `after`, in
+// order and once each, and the last step index read; none when the file is
+// missing or the id is not one agy would make.
+export function agyTranscriptModels(home: string, conversationId: string | null, after = -1): { models: string[]; last: number } {
+  const models: string[] = [];
+  let last = after;
+  if (conversationId === null || !/^[A-Za-z0-9-]{1,80}$/.test(conversationId)) return { models, last };
+  let text: string;
+  try {
+    text = readFileSync(agyTranscriptPath(home, conversationId), "utf8");
+  } catch {
+    return { models, last };
+  }
+  for (const line of text.split("\n")) {
+    let s: Record<string, unknown>;
+    try {
+      s = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const index = num(s.step_index);
+    if (index === null || index <= after) continue;
+    last = Math.max(last, index);
+    const model = s.source === "MODEL" ? str(s.model) : null;
+    if (model !== null && !models.includes(model)) models.push(model);
+  }
+  return { models, last };
+}
+
 // Bounds on what the stream reader holds, the same as the other drivers.
 const MAX_EVENT_LINE_CHARS = 16 * 1024 * 1024;
 const MAX_TRACE_CHARS = 8 * 1024 * 1024;
@@ -321,7 +359,6 @@ export function agyStream(snapshotDir: string) {
     // compared as written
   }
   let sessionId: string | null = null;
-  let model: string | null = null;
   let usage: ReviewerUsage = { turns: 0, input_tokens: null, output_tokens: null, cost_usd: null };
   let calls: ToolCall[] = [];
   const steps = new Map<number, ToolCall>();
@@ -330,7 +367,6 @@ export function agyStream(snapshotDir: string) {
     if (e.event === "init") {
       sessionId = str(e.conversation_id);
       const init = (e.init ?? {}) as Record<string, unknown>;
-      model = str(init.model);
       // A session that did not start as the read-only agent has every tool.
       if (init.agent !== AGY_AGENT) return { failure: `the reviewer did not start as the read-only agent ${AGY_AGENT} (it started as ${str(init.agent) ?? "the default agent"})` };
       return null;
@@ -401,9 +437,6 @@ export function agyStream(snapshotDir: string) {
     get sessionId(): string | null {
       return sessionId;
     },
-    get model(): string | null {
-      return model;
-    },
   };
 }
 
@@ -414,7 +447,10 @@ function start(opts: { snapshotDir: string; deadline: number; bin: string; web: 
   writeFileSync(join(folder, ".agents", "agents", `${AGY_AGENT}.md`), AGENT_FILE, { mode: 0o600 });
   const removeFolder = () => rmSync(folder, { recursive: true, force: true });
   const stream = agyStream(opts.snapshotDir);
-  const child = spawnGroup(opts.bin, agyArgs(opts.snapshotDir, agyModel()), { cwd: folder, env: agyEnv() });
+  const env = agyEnv();
+  const child = spawnGroup(opts.bin, agyArgs(opts.snapshotDir, agyModel()), { cwd: folder, env });
+  const home = env.HOME ?? homedir();
+  let lastStep = -1;
   let failure: string | null = null;
   let waiting: ((t: Turn) => void) | null = null;
   let exited = false;
@@ -423,8 +459,10 @@ function start(opts: { snapshotDir: string; deadline: number; bin: string; web: 
   const finish = (finalText: string, why: string | null): void => {
     const done = waiting;
     waiting = null;
-    const model = stream.model;
-    done?.({ finalText, calls: stream.take(), usage: stream.usage, sessionId: stream.sessionId, failure: why, ...(model !== null ? { models: [model] } : {}), own: null });
+    // The models agy's transcript names on this answer's steps.
+    const read = agyTranscriptModels(home, stream.sessionId, lastStep);
+    lastStep = read.last;
+    done?.({ finalText, calls: stream.take(), usage: stream.usage, sessionId: stream.sessionId, failure: why, ...(read.models.length > 0 ? { models: read.models } : {}), own: null });
   };
   const fail = (why: string): void => {
     failure ??= why;
