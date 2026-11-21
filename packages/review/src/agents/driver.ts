@@ -12,7 +12,8 @@
 // once its isolation was shown with the real binary.
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { existsSync, lstatSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, renameSync, statSync } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ReviewerUsage } from "@openqodex/core";
 import type { CallRecord, ToolLogEntry } from "../usage.js";
@@ -89,6 +90,62 @@ export interface ReviewerDriver {
   // `deadline`: epoch milliseconds after which the process group is killed.
   // `web`: the agent gets its web tools (on unless reviewer_web: off).
   start(opts: { snapshotDir: string; deadline: number; bin: string; web: boolean }): ReviewerSession;
+}
+
+// For the benchmark only: when OPENQODEX_REVIEWER_STREAMS names an absolute
+// folder, each reviewer process writes every line it sends and every event
+// line it gets there, unchanged, each after the epoch milliseconds it was
+// written or read at and a direction (`>` sent, `<` received), so the
+// benchmark can time each model call from the raw stream. The tool's own
+// logs (Codex's rollout, agy's transcripts) go beside it. Without the
+// variable nothing is written. The variable never reaches the agent: each
+// driver builds the agent's environment from an allowlist.
+export const STREAMS_ENV = "OPENQODEX_REVIEWER_STREAMS";
+
+export type StreamLog = {
+  // The file name every saved file of this process starts with.
+  readonly base: string;
+  sent(line: string): void;
+  got(line: string): void;
+  // A file the tool wrote, copied beside the stream (moved, when `move`), as `<base>.<name>`.
+  keep(file: string, name: string, move?: boolean): void;
+};
+
+export function streamLog(driver: string, env: NodeJS.ProcessEnv = process.env): StreamLog | null {
+  const dir = env[STREAMS_ENV];
+  if (!dir || !isAbsolute(dir)) return null;
+  try {
+    mkdirSync(dir, { recursive: true });
+  } catch {
+    return null;
+  }
+  const base = `${driver}-${Date.now()}-${randomBytes(3).toString("hex")}`;
+  const file = join(dir, `${base}.stream`);
+  const write = (way: string, line: string): void => {
+    try {
+      appendFileSync(file, `${Date.now()}\t${way}\t${line}\n`);
+    } catch {
+      // a lost line costs the metrics, never the review
+    }
+  };
+  return {
+    base,
+    sent: (line) => write(">", line.replace(/\n$/, "")),
+    got: (line) => write("<", line),
+    keep(from, name, move = false) {
+      const to = join(dir, `${base}.${name}`);
+      try {
+        if (move) renameSync(from, to);
+        else copyFileSync(from, to);
+      } catch {
+        try {
+          copyFileSync(from, to);
+        } catch {
+          // not there: the metrics say so
+        }
+      }
+    },
+  };
 }
 
 // Spawned without a shell, as the leader of a new process group, so the

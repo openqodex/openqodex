@@ -33,23 +33,64 @@
 // 7. A per-run cap on list-price spend lets one more review start when the
 //    reviews so far say it would pass the cap: the forecast is what is
 //    spent plus the median review so far.
+// 8. Two tools compared at different reasoning efforts, or at an effort a
+//    tool ignores: each effort pin goes in its reviewer's own variable
+//    (OPENQODEX_CLAUDE_EFFORT, OPENQODEX_CODEX_EFFORT), Antigravity's is
+//    part of its model id, a Claude Code effort off the list `claude
+//    --effort` takes is refused (Claude Code would warn and run at its
+//    default, and names the effort nowhere), and an Antigravity pin whose
+//    model id names another effort is refused.
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { mean as meanOf, median as medianOf, percentile } from "./calls.mjs";
 
 // The reviewers a laptop run may pin, and the variable each one's pin goes in.
 export const PIN_ENV = { claude: "ANTHROPIC_MODEL", codex: "OPENQODEX_CODEX_MODEL", antigravity: "OPENQODEX_ANTIGRAVITY_MODEL" };
 
-// The three-way comparison for the blog: one model per tool, the product's
-// default graph setting, two repeats (the owner's decision). Antigravity's
-// pin is an id `agy models` lists: gemini-4-neon-high is Gemini 4 Neon at
-// high effort, the Antigravity driver's default, and agy has no bare
-// gemini-4-neon.
+// The variable each reviewer's effort pin goes in; Antigravity has none, its
+// model id names the effort.
+export const EFFORT_ENV = { claude: "OPENQODEX_CLAUDE_EFFORT", codex: "OPENQODEX_CODEX_EFFORT" };
+// The values `claude --effort` takes (Claude Code 2.1.330,
+// packages/review/src/agents/claude.ts CLAUDE_EFFORTS).
+export const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+
+// The three-way comparison for the blog: one model per tool, every one at
+// medium effort, the product's default graph setting, two repeats (the
+// owner's decisions). Antigravity's pin is an id `agy models` lists:
+// gemini-4-neon-medium is Gemini 4 Neon at medium effort, and agy has no
+// bare gemini-4-neon.
 export const THREE_WAY = Object.freeze({
   reviewers: ["claude", "codex", "antigravity"],
   graph: ["on"],
   repeat: 2,
-  models: Object.freeze({ claude: "claude-opus-5-5", codex: "gpt-6.1-sol", antigravity: "gemini-4-neon-high" }),
+  models: Object.freeze({ claude: "claude-opus-5-5", codex: "gpt-6.1-sol", antigravity: "gemini-4-neon-medium" }),
+  efforts: Object.freeze({ claude: "medium", codex: "medium", antigravity: "medium" }),
 });
+
+/** The effort an Antigravity model id names (gemini-4-neon-medium: medium), or null. */
+export function agyEffortOf(model) {
+  return /-(low|medium|high|xhigh)$/.exec(String(model ?? ""))?.[1] ?? null;
+}
+
+/**
+ * Why `efforts` cannot be pinned with `models`, or null: a Claude Code
+ * effort off its list, a Codex effort that is not a plain word, an
+ * Antigravity effort its model id does not name.
+ */
+export function effortProblem(efforts, models) {
+  for (const [name, effort] of Object.entries(efforts)) {
+    if (name === "claude" && !CLAUDE_EFFORTS.includes(effort)) return `Claude Code takes the effort ${CLAUDE_EFFORTS.join(", ")}, not ${effort}`;
+    if (name === "codex" && !/^[a-z]+$/.test(effort)) return `Codex's effort is a plain word such as medium, not ${effort}`;
+    if (name === "antigravity" && agyEffortOf(models.antigravity) !== effort) return `Antigravity's effort is part of its model id, and ${models.antigravity ?? "the default model"} does not name ${effort}`;
+    if (!["claude", "codex", "antigravity"].includes(name)) return `no effort pin for ${name}`;
+  }
+  return null;
+}
+
+/** The variables that carry `efforts` to the reviewers (Antigravity's rides in its model pin). */
+export function effortEnv(efforts) {
+  return Object.fromEntries(Object.entries(efforts).filter(([name]) => EFFORT_ENV[name]).map(([name, e]) => [EFFORT_ENV[name], e]));
+}
 
 /**
  * --model's value as pins by reviewer: `<id>` pins Claude Code (as before),
@@ -226,8 +267,30 @@ export function buildReviewers(cli) {
 // 12. Retries are hidden: the table counts them, and the total list price
 //    counts every attempt, while the per-review price is over first
 //    attempts, the reviews the scores rest on.
+// 13. A review whose calls were not recorded (a run from before the
+//    streams were saved) reads as a review of no calls: the call columns
+//    count only first attempts that recorded calls, and say how many.
 
 const reviewerOfConfig = (config) => String(config).replace(/-graph-(on|off)$/, "");
+
+// The model calls of `rows` (first attempts that recorded them): calls per
+// review, per-call latency over every call, time to first token, and the
+// model's share of model plus tool time.
+function callsOf(rows) {
+  const measured = rows.filter((x) => Array.isArray(x.calls) && typeof x.callStats?.count === "number");
+  const counts = measured.map((x) => x.callStats.count);
+  const all = measured.flatMap((x) => x.calls);
+  const lat = all.map((c) => c.latencyMs);
+  const model = sum(measured.map((x) => x.callStats.modelMs ?? 0));
+  const tool = sum(measured.map((x) => x.callStats.toolMs ?? 0));
+  return {
+    reviews: measured.length,
+    perReview: { mean: meanOf(counts), median: medianOf(counts) },
+    latencyMs: { mean: meanOf(lat), median: medianOf(lat), p90: percentile(lat, 90) },
+    ttftMsMedian: medianOf(all.map((c) => c.ttftMs)),
+    modelShare: model + tool === 0 ? null : model / (model + tool),
+  };
+}
 const sum = (xs) => xs.reduce((a, b) => a + b, 0);
 
 // A kind of token over `rows`: the total over the rows that report it, how
@@ -288,6 +351,8 @@ export function comparison(runs) {
           thinking: kind(first, (x) => x.tokens?.thinking),
         },
         listUsd: { perReview: list.length === 0 ? null : sum(list) / list.length, priced: list.length, of: first.length, total: listAll.length === 0 ? null : sum(listAll), attempts: mine.length },
+        effort: run.manifest.efforts?.[reviewer] ?? null,
+        calls: callsOf(first),
         reportedUsdTotal: reported.length === 0 ? null : sum(reported),
       });
     }
@@ -303,7 +368,9 @@ const usd = (n) => (typeof n === "number" ? `$${n.toFixed(n >= 1 ? 2 : 4)}` : "n
 const toks = (k) => (k.mean === null ? "not reported" : `${Math.round(k.mean).toLocaleString("en-US")} (${k.reviews} reviews)`);
 const cell = (v) => String(v).replaceAll("|", "\\|");
 const mdTable = (head, rows) => [head, head.map(() => "---"), ...rows].map((r) => `| ${r.map(cell).join(" | ")} |`).join("\n");
-const who = (r) => `${r.model ?? "unknown"} (${r.reviewer})`;
+const who = (r) => `${r.model ?? "unknown"} (${r.reviewer}${r.effort ? `, ${r.effort} effort` : ""})`;
+const ms = (n) => (typeof n === "number" ? `${(n / 1000).toFixed(1)} s` : "not measured");
+const num1 = (n) => (typeof n === "number" ? n.toFixed(1) : "not measured");
 
 /** The comparison as markdown: per suite, one table of scores and one of tokens and cost. */
 export function renderComparison(c) {
@@ -313,18 +380,20 @@ export function renderComparison(c) {
     out.push(mdTable(["Model", "Reviews", "Recall", "Precision (lower to upper)", "Clean rate", "Wall time mean", "Wall time median", "Failed", "Incomplete", "Retries"], rows.map((r) => [who(r), r.planned, pct(r.recall), `${pct(r.precisionLower)} to ${pct(r.precisionUpper)}`, pct(r.cleanRate), secs(r.wallMs.mean), secs(r.wallMs.median), r.failed, r.incomplete, r.retries])));
     out.push("");
     out.push(mdTable(["Model", "Fresh input", "Cache read", "Cache write", "Output", "Thinking (part of output)", "List price per review", "List price total", "Reported by the tool"], rows.map((r) => [who(r), toks(r.tokens.freshInput), toks(r.tokens.cacheRead), toks(r.tokens.cacheWrite), toks(r.tokens.output), toks(r.tokens.thinking), `${usd(r.listUsd.perReview)} (${r.listUsd.priced} of ${r.listUsd.of} priced)`, `${usd(r.listUsd.total)} over ${r.listUsd.attempts} attempts`, usd(r.reportedUsdTotal)])));
+    out.push("");
+    out.push(mdTable(["Model", "Model calls per review, mean", "Median", "Per-call latency, mean", "Median", "p90", "Time to first token, median", "Model share of model plus tool time", "Reviews with calls recorded"], rows.map((r) => [who(r), num1(r.calls.perReview.mean), num1(r.calls.perReview.median), ms(r.calls.latencyMs.mean), ms(r.calls.latencyMs.median), ms(r.calls.latencyMs.p90), ms(r.calls.ttftMsMedian), typeof r.calls.modelShare === "number" ? `${(r.calls.modelShare * 100).toFixed(0)}%` : "not measured", `${r.calls.reviews} of ${r.planned ?? "?"}`])));
   }
   return `${out.join("\n")}\n`;
 }
 
-const CSV_HEAD = ["suite", "run", "config", "reviewer", "model", "split", "rulesVersion", "planned", "complete", "failed", "incomplete", "unstarted", "retries", "recallHit", "recallOf", "precisionLowerHit", "precisionUpperHit", "precisionOf", "cleanHit", "cleanOf", "wallMsMean", "wallMsMedian", "freshInputMean", "cacheReadMean", "cacheWriteMean", "outputMean", "thinkingMean", "listUsdPerReview", "listUsdTotal", "reportedUsdTotal"];
+const CSV_HEAD = ["suite", "run", "config", "reviewer", "model", "split", "rulesVersion", "planned", "complete", "failed", "incomplete", "unstarted", "retries", "recallHit", "recallOf", "precisionLowerHit", "precisionUpperHit", "precisionOf", "cleanHit", "cleanOf", "wallMsMean", "wallMsMedian", "freshInputMean", "cacheReadMean", "cacheWriteMean", "outputMean", "thinkingMean", "listUsdPerReview", "listUsdTotal", "reportedUsdTotal", "effort", "callsReviews", "callsPerReviewMean", "callsPerReviewMedian", "callLatencyMsMean", "callLatencyMsMedian", "callLatencyMsP90", "ttftMsMedian", "modelShare"];
 
 /** The comparison's rows as CSV, one line per suite and configuration. */
 export function comparisonCsv(c) {
   const q = (v) => (v === null || v === undefined ? "" : /[",\n]/.test(String(v)) ? `"${String(v).replaceAll('"', '""')}"` : String(v));
   const lines = [CSV_HEAD.join(",")];
   for (const rows of Object.values(c.suites)) {
-    for (const r of rows) lines.push([r.suite, r.run, r.config, r.reviewer, r.model, r.split, r.rulesVersion, r.planned, r.complete, r.failed, r.incomplete, r.unstarted, r.retries, r.recall?.hit, r.recall?.of, r.precisionLower?.hit, r.precisionUpper?.hit, r.precisionLower?.of, r.cleanRate?.hit, r.cleanRate?.of, r.wallMs.mean, r.wallMs.median, r.tokens.freshInput.mean, r.tokens.cacheRead.mean, r.tokens.cacheWrite.mean, r.tokens.output.mean, r.tokens.thinking.mean, r.listUsd.perReview, r.listUsd.total, r.reportedUsdTotal].map(q).join(","));
+    for (const r of rows) lines.push([r.suite, r.run, r.config, r.reviewer, r.model, r.split, r.rulesVersion, r.planned, r.complete, r.failed, r.incomplete, r.unstarted, r.retries, r.recall?.hit, r.recall?.of, r.precisionLower?.hit, r.precisionUpper?.hit, r.precisionLower?.of, r.cleanRate?.hit, r.cleanRate?.of, r.wallMs.mean, r.wallMs.median, r.tokens.freshInput.mean, r.tokens.cacheRead.mean, r.tokens.cacheWrite.mean, r.tokens.output.mean, r.tokens.thinking.mean, r.listUsd.perReview, r.listUsd.total, r.reportedUsdTotal, r.effort, r.calls.reviews, r.calls.perReview.mean, r.calls.perReview.median, r.calls.latencyMs.mean, r.calls.latencyMs.median, r.calls.latencyMs.p90, r.calls.ttftMsMedian, r.calls.modelShare].map(q).join(","));
   }
   return `${lines.join("\n")}\n`;
 }

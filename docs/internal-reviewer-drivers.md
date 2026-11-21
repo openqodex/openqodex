@@ -79,13 +79,17 @@ With `--no-session-persistence` and auto memory off, real runs with Claude Code 
 - Managed (policy) settings set by an organisation still apply; they can add hooks or permission rules. The trace check above still fails a run that reads outside the snapshot.
 - Each new Claude Code version can change these flags. Re-run these checks before raising the tested version.
 
+### The benchmark's settings
+
+Two variables are read by the driver and never reach Claude Code (its environment is an allowlist). `OPENQODEX_CLAUDE_EFFORT` adds `--effort <level>` when it is one of `low`, `medium`, `high`, `xhigh` and `max` (Claude Code 2.1.330 warns and runs at its default on any other value, and names its effort nowhere in its output). `OPENQODEX_REVIEWER_STREAMS`, an absolute folder, makes every driver save its raw stream there and adds `--include-partial-messages` to Claude Code, so the benchmark can time each API response; Codex then runs without `--ephemeral` and its rollout file is moved into that folder, and agy's transcripts are copied there. docs/benchmark.md (The three-way comparison) says what is read from them.
+
 ## Codex
 
 Enabled since 0.6.0, with two stated limits. Tested with codex-cli 0.160.0 (`/opt/homebrew/bin/codex --version`) on macOS, 2026-10-03 and 2026-10-04, logged in with a ChatGPT account, on throwaway folders under `~/.openqodex/` with canaries. The driver is `packages/review/src/agents/codex.ts`. It refuses a Codex older than 0.160.0, and a Codex whose `--version` prints no version number.
 
 ### The command line
 
-The driver starts this command without a shell, with the snapshot as the working directory, and writes the prompt to standard input. It passes `-m <model>` only when `OPENQODEX_CODEX_MODEL` is set in its own environment, which the benchmark uses to pin the model; `--ignore-user-config` keeps the developer's model setting out either way. Its environment comes from an allowlist (`codexEnv`): `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, locale, `TERM`, `TZ`, `CODEX_HOME`, `CODEX_CA_CERTIFICATE`, `SSL_CERT_FILE` and proxy settings, plus `OPENQODEX_REVIEW_DEPTH=1`. No `OPENAI_API_KEY`, no `CODEX_THREAD_ID` and no `CODEX_SANDBOX` reach it. Only absolute `PATH` entries are kept: an empty or relative one would resolve inside the snapshot.
+The driver starts this command without a shell, with the snapshot as the working directory, and writes the prompt to standard input. It passes `-m <model>` only when `OPENQODEX_CODEX_MODEL` is set in its own environment, which the benchmark uses to pin the model, and `-c model_reasoning_effort="<level>"` only when `OPENQODEX_CODEX_EFFORT` is a plain word (codex-cli 0.171.0 printed `reasoning effort: medium` in its header for `medium`, and answered 400 for a value it does not know); `--ignore-user-config` keeps the developer's model setting out either way. Its environment comes from an allowlist (`codexEnv`): `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, locale, `TERM`, `TZ`, `CODEX_HOME`, `CODEX_CA_CERTIFICATE`, `SSL_CERT_FILE` and proxy settings, plus `OPENQODEX_REVIEW_DEPTH=1`. No `OPENAI_API_KEY`, no `CODEX_THREAD_ID` and no `CODEX_SANDBOX` reach it. Only absolute `PATH` entries are kept: an empty or relative one would resolve inside the snapshot.
 
 ```
 codex exec [-m <model>] --json --color never --ephemeral --skip-git-repo-check

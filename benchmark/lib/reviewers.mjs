@@ -72,7 +72,10 @@ export function claudeEnv(env = process.env) {
 // Words that mean the account, not the product, stopped the review.
 export const BLOCKED = /usage limit|rate limit|rate_limit|limit reached|hit your limit|quota|credit balance|overloaded|not logged in|log in|login|authenticat|unauthorized|forbidden|billing/i;
 
-export async function probeClaude({ env = process.env, timeoutMs = 120_000 } = {}) {
+// `effort`: passed as --effort, as the driver passes OPENQODEX_CLAUDE_EFFORT.
+// Claude Code names no effort in its output, so the probe shows only that
+// the flag is accepted; the run checks the value against the list first.
+export async function probeClaude({ env = process.env, timeoutMs = 120_000, effort = null } = {}) {
   const e = claudeEnv(env);
   let version = null;
   try {
@@ -89,6 +92,7 @@ export async function probeClaude({ env = process.env, timeoutMs = 120_000 } = {
     "--strict-mcp-config", "--mcp-config", JSON.stringify({ mcpServers: {} }),
     "--disable-slash-commands",
     "--no-session-persistence",
+    ...(effort ? ["--effort", effort] : []),
     // --tools takes a list, so the prompt goes on standard input, not after it.
     "--tools", "",
   ];
@@ -151,7 +155,10 @@ export function laptopMetered(name, env = process.env) {
 // reads the `model:` line of the header Codex prints. A pinned model goes
 // in as -m, the way the driver passes OPENQODEX_CODEX_MODEL, so the header
 // names the model the reviews will ask for.
-export async function probeCodex({ env = process.env, timeoutMs = 120_000, model = null } = {}) {
+// `effort`: passed as model_reasoning_effort, as the driver passes
+// OPENQODEX_CODEX_EFFORT; the header's `reasoning effort:` line says what
+// Codex used, so the run can refuse another.
+export async function probeCodex({ env = process.env, timeoutMs = 120_000, model = null, effort = null } = {}) {
   const e = codexEnv(env);
   let version = null;
   try {
@@ -161,10 +168,15 @@ export async function probeCodex({ env = process.env, timeoutMs = 120_000, model
     return { ok: false, blocked: false, version, model: null, text: `codex --version failed: ${String(error.message).split("\n")[0]}` };
   }
   const dir = mkdtempSync(join(tmpdir(), "oq-bench-codex-"));
-  const args = ["exec", ...(model ? ["-m", model] : []), "--color", "never", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "-C", dir, "-c", 'approval_policy="never"', "-s", "read-only", "-"];
+  const args = ["exec", ...(model ? ["-m", model] : []), ...(effort ? ["-c", `model_reasoning_effort="${effort}"`] : []), "--color", "never", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "-C", dir, "-c", 'approval_policy="never"', "-s", "read-only", "-"];
   const r = await withInput("codex", args, "Reply with the single word ok.", e, timeoutMs).finally(() => rmSync(dir, { recursive: true, force: true }));
   const ok = r.code === 0 && /\bok\b/i.test(r.stdout);
-  return { ok, blocked: !ok && BLOCKED.test(`${r.stderr} ${r.stdout}`), version, model: codexModelFrom(r.stderr), text: ok ? "ok" : `${r.error ?? `exit ${r.code}`}: ${r.stderr.trim().split("\n").slice(-3).join(" | ")}` };
+  return { ok, blocked: !ok && BLOCKED.test(`${r.stderr} ${r.stdout}`), version, model: codexModelFrom(r.stderr), effort: codexEffortFrom(r.stderr), text: ok ? "ok" : `${r.error ?? `exit ${r.code}`}: ${r.stderr.trim().split("\n").slice(-3).join(" | ")}` };
+}
+
+/** The `reasoning effort:` line of the header Codex prints, or null. */
+export function codexEffortFrom(header) {
+  return /^reasoning effort:\s*(\S+)\s*$/m.exec(String(header ?? ""))?.[1] ?? null;
 }
 
 export function codexModelFrom(header) {

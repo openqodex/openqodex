@@ -203,6 +203,33 @@ describe("the Antigravity stream reader, on recorded runs", () => {
     await session.close();
   });
 
+  it("14. with the benchmark's stream folder set, every line sent and received is saved with its time, and agy's quota error and reset time reach the failure", async () => {
+    const init = TWO_TURNS.split("\n")[0];
+    const id = "731e46b9-5703-4acf-bca4-6a22949a91db";
+    // The exact lines agy 1.5.13 printed when its quota ran out.
+    const quota = [
+      init,
+      `{"event":"step_update","step_update":{"conversation_id":"${id}","step_index":0,"state":"DONE","step_type":"user_input"}}`,
+      `{"event":"step_update","step_update":{"conversation_id":"${id}","step_index":1,"state":"DONE","step_type":"error_message"}}`,
+      `{"event":"result","result":{"conversation_id":"${id}","status":"ERROR","response":"","error":"Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h10m14s.","duration_seconds":0,"num_turns":1,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},"finished_reason":"error"}}`,
+      "",
+    ].join("\n");
+    const streams = tempDir("oq-agy-streams-");
+    vi.stubEnv("OPENQODEX_REVIEWER_STREAMS", streams);
+    const bin = standIn([quota]);
+    const snapshotDir = realpathSync(tempDir("oq-agy-snap-"));
+    const session = antigravityDriver.start({ snapshotDir, deadline: Date.now() + 30_000, bin, web: false });
+    const turn = await session.send("Review this.");
+    await session.close();
+    expect(turn.failure).toBe("the reviewer stopped with status ERROR (Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h10m14s.)");
+    const files = readdirSync(streams).filter((f) => f.endsWith(".stream"));
+    expect(files).toHaveLength(1);
+    const lines = readFileSync(join(streams, files[0]!), "utf8").trim().split("\n").map((l) => l.split("\t"));
+    expect(lines.map((l) => l[1])).toEqual([">", "<", "<", "<", "<"]);
+    expect(lines.every((l) => /^\d{13}$/.test(l[0]!))).toBe(true);
+    expect(JSON.parse(lines[1]!.slice(2).join("\t")).event).toBe("init");
+  });
+
   it("3. a session that started as another agent fails before any answer", async () => {
     const other = turns(TWO_TURNS).map((t) => t.replace(`"agent":"${AGY_AGENT}"`, '"agent":"self"'));
     expect(other[0]).not.toBe(turns(TWO_TURNS)[0]);

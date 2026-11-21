@@ -40,7 +40,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import type { Report } from "@openqodex/core";
 import { parseFlags } from "../src/flags.js";
 import { runReview } from "../src/review-run.js";
-import { DEPTH_ENV, claudeArgs, codexDriver, cursorDriver } from "@openqodex/review";
+import { CLAUDE_EFFORT_ENV, DEPTH_ENV, claudeArgs, claudeEffort, codexDriver, cursorDriver, reviewerEnv } from "@openqodex/review";
 import type { ReviewerDriver, ReviewerSession, Turn } from "@openqodex/review";
 import { DEFAULT_REVIEWER_WEB } from "../src/reviewers/settings.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
@@ -254,6 +254,17 @@ describe("web tools", () => {
     const args = claudeArgs(false);
     expect(args[args.indexOf("--tools") + 1]).toBe("Read,Grep,Glob");
     expect(args.join(" ")).not.toMatch(/WebSearch|WebFetch/);
+  });
+
+  it("an effort goes to Claude Code as --effort only when it is one of the values it takes, and the variable never reaches Claude Code", () => {
+    expect(claudeEffort({ [CLAUDE_EFFORT_ENV]: "medium" })).toBe("medium");
+    expect(claudeEffort({ [CLAUDE_EFFORT_ENV]: "bogus" })).toBeNull();
+    const args = claudeArgs(false, "medium");
+    expect(args[args.indexOf("--effort") + 1]).toBe("medium");
+    expect(claudeArgs(false)).not.toContain("--effort");
+    expect(claudeArgs(false)).not.toContain("--include-partial-messages");
+    expect(claudeArgs(false, null, true)).toContain("--include-partial-messages");
+    expect(reviewerEnv({ PATH: "/bin", [CLAUDE_EFFORT_ENV]: "medium" })[CLAUDE_EFFORT_ENV]).toBeUndefined();
   });
 
   it("6. with web on, a run that uses WebSearch completes", async () => {

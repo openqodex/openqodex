@@ -10,15 +10,30 @@ import type { ReviewerUsage } from "@openqodex/core";
 import { DELIVERY_ROW_BYTES, REVIEWER_TOOLS, REVIEWER_WEB_TOOLS } from "@openqodex/core";
 import { checkoutsDir } from "../checkouts.js";
 import { claudeHome } from "./homes.js";
-import { DEPTH_ENV, TIMED_OUT, findOnPath, killGroup, spawnGroup } from "./driver.js";
+import { DEPTH_ENV, TIMED_OUT, findOnPath, killGroup, spawnGroup, streamLog } from "./driver.js";
 import type { Detected, ReviewerDriver, ReviewerSession, Turn } from "./driver.js";
 import type { ToolCall } from "./trace.js";
 
 const execFileAsync = promisify(execFile);
 
+// The effort levels `claude --effort` takes (Claude Code 2.1.330). Claude
+// Code warns and runs at its default on any other value, and names the
+// effort nowhere in its output, so a value not on this list is never passed.
+export const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+// The variable that names the effort a review asks Claude Code for, read by
+// the driver itself; reviewerEnv never passes it to Claude Code.
+export const CLAUDE_EFFORT_ENV = "OPENQODEX_CLAUDE_EFFORT";
+export function claudeEffort(env: NodeJS.ProcessEnv = process.env): string | null {
+  const e = env[CLAUDE_EFFORT_ENV]?.trim() ?? "";
+  return (CLAUDE_EFFORTS as readonly string[]).includes(e) ? e : null;
+}
+
 // `web`: WebSearch and WebFetch are added unless the user config sets
-// `reviewer_web: off`.
-export function claudeArgs(web: boolean): string[] {
+// `reviewer_web: off`. `effort`: --effort, else Claude Code's default.
+// `partial`: the stream also carries each API response's own events
+// (message_start, content deltas, message_stop), which only the
+// benchmark's call timing reads (STREAMS_ENV).
+export function claudeArgs(web: boolean, effort: string | null = null, partial = false): string[] {
   const tools = web ? [...REVIEWER_TOOLS, ...REVIEWER_WEB_TOOLS] : REVIEWER_TOOLS;
   return [
     "-p",
@@ -49,6 +64,8 @@ export function claudeArgs(web: boolean): string[] {
     JSON.stringify({ mcpServers: {} }),
     "--disable-slash-commands",
     "--no-session-persistence",
+    ...(effort ? ["--effort", effort] : []),
+    ...(partial ? ["--include-partial-messages"] : []),
     // dontAsk refuses the web tools unless they are allowed by name.
     ...(web ? ["--allowedTools", REVIEWER_WEB_TOOLS.join(",")] : []),
   ];
@@ -126,7 +143,8 @@ const num = (v: unknown): number | null => (typeof v === "number" && Number.isFi
 function start(opts: { snapshotDir: string; deadline: number; bin: string; web: boolean }): ReviewerSession {
   const allowed = opts.web ? [...REVIEWER_TOOLS, ...REVIEWER_WEB_TOOLS] : REVIEWER_TOOLS;
   const env = reviewerEnv();
-  const child = spawnGroup(opts.bin, claudeArgs(opts.web), { cwd: opts.snapshotDir, env });
+  const log = streamLog("claude");
+  const child = spawnGroup(opts.bin, claudeArgs(opts.web, claudeEffort(), log !== null), { cwd: opts.snapshotDir, env });
   // The configuration folder the agent uses, read from the environment it
   // was given as init reads it; it saves its own output for the session there.
   const configDir = claudeHome(env.HOME ?? homedir(), env);
@@ -142,6 +160,9 @@ function start(opts: { snapshotDir: string; deadline: number; bin: string; web: 
   let failure: string | null = null;
   let waiting: ((t: Turn) => void) | null = null;
   let exited = false;
+  // When the account's limit refused the last request, the time it resets
+  // (a rate_limit_event that is not "allowed"), so a failure can say when.
+  let resetsAt: number | null = null;
 
   const finish = (finalText: string, why: string | null): void => {
     const done = waiting;
@@ -206,6 +227,11 @@ function start(opts: { snapshotDir: string; deadline: number; bin: string; web: 
       }
       return;
     }
+    if (e.type === "rate_limit_event") {
+      const info = (e.rate_limit_info ?? {}) as Record<string, unknown>;
+      resetsAt = info.status !== "allowed" ? num(info.resetsAt) : null;
+      return;
+    }
     if (e.type === "result") {
       const byModel = (e.modelUsage ?? {}) as Record<string, Record<string, unknown>>;
       models = Object.keys(byModel);
@@ -229,7 +255,10 @@ function start(opts: { snapshotDir: string; deadline: number; bin: string; web: 
         ...(cacheWrite5m === null && cacheWrite1h === null ? {} : { cache_write_5m_tokens: cacheWrite5m, cache_write_1h_tokens: cacheWrite1h }),
       };
       const answer = str(e.result) ?? "";
-      if (e.is_error === true) fail(`the reviewer stopped with an error (${str(e.subtype) ?? "unknown"})`);
+      // The error's own first line, and the reset time of a limit, so a run can tell a limit from a fault.
+      const said = answer.split("\n")[0]?.slice(0, 200) ?? "";
+      const reset = resetsAt === null ? "" : `, resets at ${new Date(resetsAt * 1000).toISOString()}`;
+      if (e.is_error === true) fail(`the reviewer stopped with an error (${str(e.subtype) ?? "unknown"}${said ? `: ${said}` : ""}${reset})`);
       else if (Buffer.byteLength(answer, "utf8") > MAX_ANSWER_BYTES) fail(`the reviewer stopped: its answer over ${MAX_ANSWER_BYTES / 1024 / 1024} MB`);
       else finish(answer, null);
     }
@@ -243,6 +272,7 @@ function start(opts: { snapshotDir: string; deadline: number; bin: string; web: 
     for (let nl = buf.indexOf("\n"); nl !== -1 && failure === null; nl = buf.indexOf("\n")) {
       const line = buf.slice(0, nl);
       buf = buf.slice(nl + 1);
+      log?.got(line);
       if (line.length > MAX_EVENT_LINE_CHARS) buf = line;
       else {
         try {
@@ -273,7 +303,9 @@ function start(opts: { snapshotDir: string; deadline: number; bin: string; web: 
       if (failure !== null || exited) return Promise.resolve({ finalText: "", calls: [], usage, sessionId, failure: failure ?? "the reviewer is no longer running" });
       return new Promise((done) => {
         waiting = done;
-        child.stdin?.write(`${JSON.stringify({ type: "user", message: { role: "user", content: text } })}\n`);
+        const line = JSON.stringify({ type: "user", message: { role: "user", content: text } });
+        log?.sent(line);
+        child.stdin?.write(`${line}\n`);
       });
     },
     kill(): void {

@@ -25,7 +25,7 @@ import { isDeepStrictEqual, promisify } from "node:util";
 import type { ReviewerUsage } from "@openqodex/core";
 import { openqodexHome } from "@openqodex/scanners";
 import { checkoutsDir } from "../checkouts.js";
-import { DEPTH_ENV, TIMED_OUT, findOnPath, killGroup, spawnGroup } from "./driver.js";
+import { DEPTH_ENV, TIMED_OUT, findOnPath, killGroup, spawnGroup, streamLog } from "./driver.js";
 import type { Detected, ReviewerDriver, ReviewerSession, Turn } from "./driver.js";
 import type { ToolCall } from "./trace.js";
 
@@ -410,7 +410,9 @@ export function agyStream(snapshotDir: string) {
       const denied = Array.isArray(r.denied_actions) ? r.denied_actions.map((d) => str((d as Record<string, unknown>).action) ?? "unnamed") : [];
       // A refused action ends the turn in headless mode: agy prints no answer.
       if (denied.length > 0) return { failure: `the reviewer was refused ${denied.join(", ")} and gave no answer` };
-      if (r.status !== "SUCCESS") return { failure: `the reviewer stopped with status ${str(r.status) ?? "unknown"}` };
+      // agy's own error line, which names a quota and when it resets.
+      const said = str(r.error)?.split("\n")[0]?.slice(0, 200) ?? null;
+      if (r.status !== "SUCCESS") return { failure: `the reviewer stopped with status ${str(r.status) ?? "unknown"}${said ? ` (${said})` : ""}` };
       const answer = typeof r.response === "string" ? r.response : "";
       if (Buffer.byteLength(answer, "utf8") > MAX_ANSWER_BYTES) return { failure: `the reviewer stopped: its answer over ${MAX_ANSWER_BYTES / 1024 / 1024} MB` };
       if (answer.trim() === "") return { failure: "the reviewer finished its turn with no answer" };
@@ -454,6 +456,7 @@ function start(opts: { snapshotDir: string; deadline: number; bin: string; web: 
   const removeFolder = () => rmSync(folder, { recursive: true, force: true });
   const stream = agyStream(opts.snapshotDir);
   const env = agyEnv();
+  const log = streamLog("antigravity");
   const child = spawnGroup(opts.bin, agyArgs(opts.snapshotDir, agyModel()), { cwd: folder, env });
   const home = env.HOME ?? homedir();
   let lastStep = -1;
@@ -468,6 +471,12 @@ function start(opts: { snapshotDir: string; deadline: number; bin: string; web: 
     // The models agy's transcript names on this answer's steps.
     const read = agyTranscriptModels(home, stream.sessionId, lastStep);
     lastStep = read.last;
+    // The transcripts as they stand after this answer, beside the stream.
+    if (log !== null && stream.sessionId !== null && /^[A-Za-z0-9-]{1,80}$/.test(stream.sessionId)) {
+      const logs = dirname(agyTranscriptPath(home, stream.sessionId));
+      log.keep(join(logs, "transcript.jsonl"), "transcript.jsonl");
+      log.keep(join(logs, "transcript_full.jsonl"), "transcript_full.jsonl");
+    }
     done?.({ finalText, calls: stream.take(), usage: stream.usage, sessionId: stream.sessionId, failure: why, ...(read.models.length > 0 ? { models: read.models } : {}), own: null });
   };
   const fail = (why: string): void => {
@@ -484,6 +493,7 @@ function start(opts: { snapshotDir: string; deadline: number; bin: string; web: 
     if (failure !== null) return;
     buf += chunk;
     for (let nl = buf.indexOf("\n"); nl !== -1 && failure === null; nl = buf.indexOf("\n")) {
+      log?.got(buf.slice(0, nl));
       const got = stream.line(buf.slice(0, nl));
       buf = buf.slice(nl + 1);
       if (got !== null && "failure" in got) fail(got.failure);
@@ -511,7 +521,9 @@ function start(opts: { snapshotDir: string; deadline: number; bin: string; web: 
       const content = sent++ === 0 ? `${locationNote(opts.snapshotDir)}\n\n${text}` : text;
       return new Promise((done) => {
         waiting = done;
-        child.stdin?.write(`${JSON.stringify({ event: "user", message: { content } })}\n`);
+        const line = JSON.stringify({ event: "user", message: { content } });
+        log?.sent(line);
+        child.stdin?.write(`${line}\n`);
       });
     },
     kill(): void {

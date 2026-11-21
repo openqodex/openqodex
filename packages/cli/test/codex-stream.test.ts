@@ -46,7 +46,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
-import { CODEX_TESTED, PROBE_REFUSED, codexArgs, codexDriver, codexEnv, codexVersion, olderThanTested, probeSandbox, probeVerdict } from "@openqodex/review";
+import { CODEX_EFFORT_ENV, CODEX_TESTED, PROBE_REFUSED, codexArgs, codexDriver, codexEffort, codexEnv, codexRollout, codexVersion, olderThanTested, probeSandbox, probeVerdict } from "@openqodex/review";
 import { DEPTH_ENV, findOnPath } from "@openqodex/review";
 import { openqodexHomeDir } from "../src/launcher.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
@@ -200,6 +200,28 @@ describe("the Codex command line and environment", () => {
     const pinned = codexArgs("/snap", false, "gpt-6.1-sol");
     expect(pinned[pinned.indexOf("-m") + 1]).toBe("gpt-6.1-sol");
     expect(codexArgs("/snap", false)).not.toContain("-m");
+  });
+
+  it("18. an effort asked for goes to Codex as model_reasoning_effort, only as a plain word, and never reaches Codex's environment", () => {
+    const pinned = codexArgs("/snap", false, "gpt-6.1-sol", "medium");
+    expect(pinned[pinned.indexOf('model_reasoning_effort="medium"') - 1]).toBe("-c");
+    expect(codexArgs("/snap", false).join(" ")).not.toContain("model_reasoning_effort");
+    expect(codexEffort({ [CODEX_EFFORT_ENV]: "medium" })).toBe("medium");
+    expect(codexEffort({ [CODEX_EFFORT_ENV]: 'medium" -c x="y' })).toBeNull();
+    expect(codexEnv({ PATH: "/bin", [CODEX_EFFORT_ENV]: "medium" })[CODEX_EFFORT_ENV]).toBeUndefined();
+  });
+
+  it("18. only the benchmark's stream folder drops --ephemeral, and the rollout file is found by its thread id", () => {
+    expect(codexArgs("/snap", false)).toContain("--ephemeral");
+    expect(codexArgs("/snap", false, null, null, true)).not.toContain("--ephemeral");
+    const home = tempDir("oq-codex-home-");
+    const now = new Date(2026, 10, 21, 18, 0);
+    const day = join(home, "sessions", "2026", "11", "21");
+    mkdirSync(day, { recursive: true });
+    writeFileSync(join(day, "rollout-2026-11-21T18-00-00-abc-123.jsonl"), "{}\n");
+    expect(codexRollout(home, "abc-123", now)).toBe(join(day, "rollout-2026-11-21T18-00-00-abc-123.jsonl"));
+    expect(codexRollout(home, "other", now)).toBeNull();
+    expect(codexRollout(home, "../x", now)).toBeNull();
   });
 
   it("17. relative and empty PATH entries never reach the reviewer", () => {

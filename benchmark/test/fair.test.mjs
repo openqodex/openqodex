@@ -17,7 +17,7 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { benchRoot, repoRoot } from "../lib/cases.mjs";
-import { agyRawInput, agyRecount, buildReviewers, comparison, comparisonCsv, estimatePlans, listCapStop, listPriceUsd, parseModels, pinCheck, pinEnv, priceRatio, renderComparison, reviewCosts, THREE_WAY, tokensOf } from "../lib/fair.mjs";
+import { agyEffortOf, agyRawInput, agyRecount, buildReviewers, comparison, comparisonCsv, effortEnv, effortProblem, estimatePlans, listCapStop, listPriceUsd, parseModels, pinCheck, pinEnv, priceRatio, renderComparison, reviewCosts, THREE_WAY, tokensOf } from "../lib/fair.mjs";
 import { laptopMetered, probeAntigravity } from "../lib/reviewers.mjs";
 import { planJobs, runManifest, sampleRecord } from "../lib/runner.mjs";
 import { aacrTruth, listCases, readCase, specCopy } from "../lib/suites.mjs";
@@ -126,8 +126,8 @@ describe("one price for every reviewer (failures 1, 2, 3)", () => {
 describe("the model each reviewer is pinned to (failures 4, 5, 6)", () => {
   it("4. reads a bare --model as Claude Code's pin, and pairs as each reviewer's, in its own variable", () => {
     expect(parseModels("claude-opus-5-5")).toEqual({ claude: "claude-opus-5-5" });
-    expect(parseModels("claude=claude-opus-5-5,codex=gpt-6.1-sol,antigravity=gemini-4-neon-high")).toEqual(THREE_WAY.models);
-    expect(pinEnv(THREE_WAY.models)).toEqual({ ANTHROPIC_MODEL: "claude-opus-5-5", OPENQODEX_CODEX_MODEL: "gpt-6.1-sol", OPENQODEX_ANTIGRAVITY_MODEL: "gemini-4-neon-high" });
+    expect(parseModels("claude=claude-opus-5-5,codex=gpt-6.1-sol,antigravity=gemini-4-neon-medium")).toEqual(THREE_WAY.models);
+    expect(pinEnv(THREE_WAY.models)).toEqual({ ANTHROPIC_MODEL: "claude-opus-5-5", OPENQODEX_CODEX_MODEL: "gpt-6.1-sol", OPENQODEX_ANTIGRAVITY_MODEL: "gemini-4-neon-medium" });
     expect(() => parseModels("cursor=x")).toThrow(/names one of claude, codex, antigravity/);
     expect(() => parseModels("codex=a,codex=b")).toThrow(/twice/);
   });
@@ -256,10 +256,17 @@ describe("the run's caps and probes (failures 7, 15, 17)", () => {
 describe("run.mjs flags for the comparison (failure 16)", () => {
   const run = (args) => spawnSync(process.execPath, [join(benchRoot, "run.mjs"), ...args], { cwd: repoRoot, encoding: "utf8", timeout: 60_000 });
 
-  it("refuses --three-way with flags that change what it compares", () => {
-    const p = run(["--three-way", "--reviewers", "claude", "--max-usd", "1", "--max-minutes", "1"]);
+  it("refuses --three-way with flags that change what it compares, and lets --reviewers name some of its reviewers", () => {
+    const p = run(["--three-way", "--model", "claude=claude-opus-5", "--max-usd", "1", "--max-minutes", "1"]);
     expect(p.status).toBe(2);
-    expect(p.stderr).toContain("--reviewers: --three-way names the reviewers, the models and the graph setting itself (claude claude-opus-5-5, codex gpt-6.1-sol, antigravity gemini-4-neon-high, graph on)");
+    expect(p.stderr).toContain("--model: --three-way names the models, the efforts and the graph setting itself (claude claude-opus-5-5 at medium effort, codex gpt-6.1-sol at medium effort, antigravity gemini-4-neon-medium at medium effort, graph on)");
+    const other = run(["--three-way", "--reviewers", "claude,control", "--max-usd", "1", "--max-minutes", "1"]);
+    expect(other.status).toBe(2);
+    expect(other.stderr).toContain("--reviewers control: --three-way runs some of claude, codex, antigravity");
+    // One reviewer of the preset is accepted: the next rule it meets is the wave's.
+    const one = run(["--three-way", "--reviewers", "codex", "--max-usd", "1", "--max-minutes", "1"]);
+    expect(one.status).toBe(2);
+    expect(one.stderr).toMatch(/^--wave <id> is required/);
   });
 
   it("refuses a pin on a reviewer the run does not use, and no longer refuses a Codex pin", () => {
@@ -271,6 +278,21 @@ describe("run.mjs flags for the comparison (failure 16)", () => {
     expect(codex.status).toBe(2);
     expect(codex.stderr).not.toMatch(/--model cannot be used with Codex/);
     expect(codex.stderr).toMatch(/^--wave <id> is required/);
+  });
+});
+
+describe("the effort each reviewer is pinned to (failure 8)", () => {
+  it("8. pins every reviewer of the preset at medium, Claude Code and Codex through their own variables and Antigravity through its model id", () => {
+    expect(THREE_WAY.efforts).toEqual({ claude: "medium", codex: "medium", antigravity: "medium" });
+    expect(effortEnv(THREE_WAY.efforts)).toEqual({ OPENQODEX_CLAUDE_EFFORT: "medium", OPENQODEX_CODEX_EFFORT: "medium" });
+    expect(agyEffortOf(THREE_WAY.models.antigravity)).toBe("medium");
+    expect(effortProblem(THREE_WAY.efforts, THREE_WAY.models)).toBeNull();
+  });
+
+  it("8. refuses a Claude Code effort it would ignore, a Codex effort that is not a word, and an Antigravity effort its model id does not name", () => {
+    expect(effortProblem({ claude: "bogus" }, {})).toBe("Claude Code takes the effort low, medium, high, xhigh, max, not bogus");
+    expect(effortProblem({ codex: 'medium"' }, {})).toMatch(/^Codex's effort is a plain word/);
+    expect(effortProblem({ antigravity: "medium" }, { antigravity: "gemini-4-neon-high" })).toBe("Antigravity's effort is part of its model id, and gemini-4-neon-high does not name medium");
   });
 });
 
@@ -311,6 +333,26 @@ describe("the comparison's tables (failures 8 to 12)", () => {
     const csv = comparisonCsv(c).trim().split("\n");
     expect(csv).toHaveLength(2);
     expect(csv[1].startsWith("aacr,a,codex-graph-on,codex,gpt-6.1-sol,dev,13,2,2,0,0,0,1,2,4,1,2,3,1,1,60000,55000,10,100,,5,4,0.3")).toBe(true);
+  });
+});
+
+describe("runs of one reviewer each, joined (failure 13)", () => {
+  const byConfig = { population: { planned: 1, complete: 1, failed: 0, incomplete: 0, unstarted: 0, retries: 0 }, issueRecall: { all: { hit: 1, of: 1 } }, precision: {}, wallMs: { n: 1, mean: 1000, median: 1000 } };
+  const calls = (lat) => lat.map((latencyMs, i) => ({ latencyMs, ttftMs: i === 0 ? 400 : null, toolMsBefore: i === 0 ? null : 100 }));
+  const sample = (config, lat, attempt = 1) => ({ config, attempt, costs: { listUsd: 0.1 }, tokens: {}, pin: { check: "match" }, calls: calls(lat), callStats: { count: lat.length, modelMs: lat.reduce((a, b) => a + b, 0), toolMs: 100 * (lat.length - 1) } });
+  const runOf = (name, reviewer, rows) => ({ name, manifest: { suite: "planted", pins: { [reviewer]: THREE_WAY.models[reviewer] }, efforts: { [reviewer]: "medium" } }, score: { suite: "planted", rules: { version: 13, hash: "h" }, byConfig: { [`${reviewer}-graph-on`]: byConfig } }, rows });
+
+  it("13. one table from a Claude Code run and a Codex run, with calls per review, per-call latency and the model's share of the time", () => {
+    const c = comparison([runOf("opus", "claude", [sample("claude-graph-on", [1000, 3000])]), runOf("sol", "codex", [sample("codex-graph-on", [2000, 2000, 5000]), { ...sample("codex-graph-on", [9000]), attempt: 2 }]), runOf("old", "antigravity", [{ config: "antigravity-graph-on", attempt: 1, costs: {}, tokens: {}, pin: { check: "match" } }])]);
+    expect(c.problems).toEqual([]);
+    const [agy, claude, codex] = c.suites.planted;
+    expect(claude.calls).toEqual({ reviews: 1, perReview: { mean: 2, median: 2 }, latencyMs: { mean: 2000, median: 2000, p90: 3000 }, ttftMsMedian: 400, modelShare: 4000 / 4100 });
+    expect(codex.calls.perReview).toEqual({ mean: 3, median: 3 });
+    expect(codex.calls.latencyMs.p90).toBe(5000);
+    expect(agy.calls).toMatchObject({ reviews: 0, perReview: { mean: null } });
+    const md = renderComparison(c);
+    expect(md).toContain("| claude-opus-5-5 (claude, medium effort) | 2.0 | 2.0 | 2.0 s | 2.0 s | 3.0 s | 0.4 s | 98% | 1 of 1 |");
+    expect(md).toContain("| gemini-4-neon-medium (antigravity, medium effort) | not measured |");
   });
 });
 

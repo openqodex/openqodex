@@ -13,14 +13,14 @@
 import { execFile } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type { ReviewerUsage } from "@openqodex/core";
 import { openqodexHome } from "@openqodex/scanners";
 import { checkoutsDir } from "../checkouts.js";
-import { DEPTH_ENV, TIMED_OUT, findOnPath, killGroup, spawnGroup } from "./driver.js";
-import type { Detected, ReviewerDriver, ReviewerSession, Turn } from "./driver.js";
+import { DEPTH_ENV, TIMED_OUT, findOnPath, killGroup, spawnGroup, streamLog } from "./driver.js";
+import type { Detected, ReviewerDriver, ReviewerSession, StreamLog, Turn } from "./driver.js";
 import type { ToolCall } from "./trace.js";
 
 const execFileAsync = promisify(execFile);
@@ -46,18 +46,23 @@ function profileConfig(filesystem: string): string[] {
 // `reviewer_web: on`. Shell commands get no network either way: the
 // permission profile has no network entry. `model`: the model Codex is
 // told to use (`-m`); without it Codex uses its own default, since the
-// user config that could name one is not read.
-export function codexArgs(snapshotDir: string, web: boolean, model: string | null = null): string[] {
+// user config that could name one is not read. `effort`: the reasoning
+// effort (model_reasoning_effort), else Codex's default for the model.
+// `rollout`: Codex writes its rollout file (every model request with its
+// tokens and times), which only the benchmark's call timing reads
+// (STREAMS_ENV); otherwise the run is ephemeral.
+export function codexArgs(snapshotDir: string, web: boolean, model: string | null = null, effort: string | null = null, rollout = false): string[] {
   return [
     "exec",
     ...(model ? ["-m", model] : []),
+    ...(effort ? ["-c", `model_reasoning_effort="${effort}"`] : []),
     // One JSON event per line; the run ends after one answer.
     "--json",
     "--color",
     "never",
     // No rollout file is written. A correction round is a new run that
     // carries the conversation so far.
-    "--ephemeral",
+    ...(rollout ? [] : ["--ephemeral"]),
     "--skip-git-repo-check",
     // The developer's config.toml (MCP servers, plugins, model, trusted
     // projects) and rules files are not read.
@@ -100,6 +105,25 @@ const ALWAYS = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "T
 // driver itself; it never reaches Codex's environment (codexEnv).
 export const CODEX_MODEL_ENV = "OPENQODEX_CODEX_MODEL";
 const codexModel = (env: NodeJS.ProcessEnv = process.env): string | null => (env[CODEX_MODEL_ENV]?.trim() ? env[CODEX_MODEL_ENV]!.trim() : null);
+// The same for the reasoning effort; a value that is not a plain word is not passed.
+export const CODEX_EFFORT_ENV = "OPENQODEX_CODEX_EFFORT";
+export const codexEffort = (env: NodeJS.ProcessEnv = process.env): string | null => (/^[a-z]+$/.test(env[CODEX_EFFORT_ENV]?.trim() ?? "") ? env[CODEX_EFFORT_ENV]!.trim() : null);
+
+// The rollout file Codex wrote for thread `id` under <codex home>/sessions/<yyyy>/<mm>/<dd>/,
+// on the day it started or the day before, or null.
+export function codexRollout(home: string, id: string | null, now = new Date()): string | null {
+  if (id === null || !/^[A-Za-z0-9-]{1,80}$/.test(id)) return null;
+  for (const d of [now, new Date(now.getTime() - 86_400_000)]) {
+    const dir = join(home, "sessions", String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0"));
+    try {
+      const hit = readdirSync(dir).find((f) => f.endsWith(`-${id}.jsonl`));
+      if (hit) return join(dir, hit);
+    } catch {
+      // no such day
+    }
+  }
+  return null;
+}
 
 export function codexEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {};
@@ -279,7 +303,8 @@ const num = (v: unknown): number | null => (typeof v === "number" && Number.isFi
 // event and exit 0; else a failure in one line.
 // `cached`, `cacheWrite` and `reasoning` are the parts of `input` and
 // `output` the event names, null when it names none.
-export type CodexRun = { finalText: string; calls: ToolCall[]; input: number | null; output: number | null; cached: number | null; cacheWrite: number | null; reasoning: number | null; failure: string | null };
+// `thread`: the id thread.started named, or null.
+export type CodexRun = { finalText: string; calls: ToolCall[]; input: number | null; output: number | null; cached: number | null; cacheWrite: number | null; reasoning: number | null; thread: string | null; failure: string | null };
 
 // Reads one run's event lines, as they arrive. `line` returns a failure as
 // soon as a bound is passed, so the caller can stop the process.
@@ -292,9 +317,14 @@ export function codexStream(): { line(text: string): string | null; end(code: nu
   let cached: number | null = null;
   let cacheWrite: number | null = null;
   let reasoning: number | null = null;
+  let thread: string | null = null;
   let traceChars = 0;
   const calls: ToolCall[] = [];
   const onEvent = (e: Event): string | null => {
+    if (e.type === "thread.started") {
+      thread = str(e.thread_id);
+      return null;
+    }
     if (e.type === "turn.completed") {
       completed = true;
       const u = (e.usage ?? {}) as Record<string, unknown>;
@@ -342,7 +372,7 @@ export function codexStream(): { line(text: string): string | null; end(code: nu
       return onEvent(e);
     },
     end(code: number | null, signal: string | null): CodexRun {
-      const base = { calls, input, output, cached, cacheWrite, reasoning };
+      const base = { calls, input, output, cached, cacheWrite, reasoning, thread };
       if (failed !== null) return { ...base, finalText: "", failure: failed };
       if (code !== 0) return { ...base, finalText: "", failure: `the reviewer exited (${signal ?? `exit ${code}`}) before it answered` };
       if (!completed) return { ...base, finalText: "", failure: "the reviewer ended without finishing its turn" };
@@ -373,7 +403,9 @@ function start(opts: { snapshotDir: string; deadline: number; bin: string; web: 
   const run = (prompt: string): Promise<CodexRun> =>
     new Promise((done) => {
       const stream = codexStream();
-      const proc = spawnGroup(opts.bin, codexArgs(opts.snapshotDir, opts.web, codexModel()), { cwd: opts.snapshotDir, env: codexEnv() });
+      const log: StreamLog | null = streamLog("codex");
+      const env = codexEnv();
+      const proc = spawnGroup(opts.bin, codexArgs(opts.snapshotDir, opts.web, codexModel(), codexEffort(), log !== null), { cwd: opts.snapshotDir, env });
       child = proc;
       let stopped: string | null = null;
       let errLine: string | null = null;
@@ -389,6 +421,7 @@ function start(opts: { snapshotDir: string; deadline: number; bin: string; web: 
         if (stopped !== null) return;
         buf += chunk;
         for (let nl = buf.indexOf("\n"); nl !== -1 && stopped === null; nl = buf.indexOf("\n")) {
+          log?.got(buf.slice(0, nl));
           const why = stream.line(buf.slice(0, nl));
           buf = buf.slice(nl + 1);
           if (why !== null) stop(why);
@@ -410,10 +443,14 @@ function start(opts: { snapshotDir: string; deadline: number; bin: string; web: 
         killGroup(proc);
         if (child === proc) child = null;
         if (stopped === null && buf !== "") {
+          log?.got(buf);
           const why = stream.line(buf);
           if (why !== null) stopped = why;
         }
         const r = stream.end(code, signal);
+        // The rollout moves into the stream folder, so it does not stay in the developer's Codex history.
+        const rollout = log === null ? null : codexRollout(env.CODEX_HOME ?? join(env.HOME ?? "", ".codex"), r.thread);
+        if (rollout !== null) log?.keep(rollout, "rollout.jsonl", true);
         if (stopped !== null) return done({ ...r, finalText: "", failure: stopped });
         if (r.failure !== null && errLine !== null && r.failure.includes("exited")) return done({ ...r, failure: `${r.failure}: ${errLine}` });
         done(r);
@@ -421,6 +458,7 @@ function start(opts: { snapshotDir: string; deadline: number; bin: string; web: 
       proc.stdin?.on("error", () => {
         // the process is gone; its exit reports why
       });
+      log?.sent(JSON.stringify(prompt));
       proc.stdin?.end(prompt);
     });
 
