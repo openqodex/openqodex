@@ -19,6 +19,8 @@ function added(now: number | null, before: number | null): number | null {
   return d < 0 ? null : d;
 }
 
+const part = <K extends string>(key: K, n: number | null): Partial<Record<K, number>> => (n === null ? {} : ({ [key]: n } as Record<K, number>));
+
 // The record of round `round` (from 1), from the total before it and the turn it ended with.
 export function agentRoundCall(args: { driver: string; round: number; before: ReviewerUsage; turn: Turn; durationMs: number; role?: ReviewerRole }): CallRecord {
   const models = args.turn.models ?? [];
@@ -31,6 +33,10 @@ export function agentRoundCall(args: { driver: string; round: number; before: Re
     inputTokens: added(args.turn.usage.input_tokens, args.before.input_tokens),
     outputTokens: added(args.turn.usage.output_tokens, args.before.output_tokens),
     costUsd: added(args.turn.usage.cost_usd, args.before.cost_usd),
+    // The parts of the round's tokens its driver names; a part it names none of is left out.
+    ...part("cacheReadTokens", added(args.turn.usage.cache_read_tokens ?? null, args.before.cache_read_tokens ?? null)),
+    ...part("cacheWriteTokens", added(args.turn.usage.cache_write_tokens ?? null, args.before.cache_write_tokens ?? null)),
+    ...part("thinkingTokens", added(args.turn.usage.thinking_tokens ?? null, args.before.thinking_tokens ?? null)),
     outcome: args.turn.failure === null ? "ok" : "failed",
     durationMs: args.durationMs,
   };

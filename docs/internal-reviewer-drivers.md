@@ -55,7 +55,7 @@ The child gets an environment built from an allowlist (`reviewerEnv` in `package
 
 ### Usage
 
-Each `result` event carries `num_turns` and `usage` for that turn (input, output and cache tokens), and `total_cost_usd` and `modelUsage` for the session so far. The driver adds up the turns and takes tokens and cost from the last `result` event.
+Each `result` event carries `num_turns` and `usage` for that turn (input, output and cache tokens), and `total_cost_usd` and `modelUsage` for the session so far. The driver adds up the turns and takes tokens and cost from the last `result` event. Its `input_tokens` is every input token, cache reads (`cacheReadInputTokens`) and cache writes (`cacheCreationInputTokens`) included, and it reports those two as `cache_read_tokens` and `cache_write_tokens`. Thinking is inside `outputTokens`, so it reports no `thinking_tokens`.
 
 ### The boundary and the alarm
 
@@ -85,10 +85,10 @@ Enabled since 0.6.0, with two stated limits. Tested with codex-cli 0.160.0 (`/op
 
 ### The command line
 
-The driver starts this command without a shell, with the snapshot as the working directory, and writes the prompt to standard input. Its environment comes from an allowlist (`codexEnv`): `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, locale, `TERM`, `TZ`, `CODEX_HOME`, `CODEX_CA_CERTIFICATE`, `SSL_CERT_FILE` and proxy settings, plus `OPENQODEX_REVIEW_DEPTH=1`. No `OPENAI_API_KEY`, no `CODEX_THREAD_ID` and no `CODEX_SANDBOX` reach it. Only absolute `PATH` entries are kept: an empty or relative one would resolve inside the snapshot.
+The driver starts this command without a shell, with the snapshot as the working directory, and writes the prompt to standard input. It passes `-m <model>` only when `OPENQODEX_CODEX_MODEL` is set in its own environment, which the benchmark uses to pin the model; `--ignore-user-config` keeps the developer's model setting out either way. Its environment comes from an allowlist (`codexEnv`): `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, locale, `TERM`, `TZ`, `CODEX_HOME`, `CODEX_CA_CERTIFICATE`, `SSL_CERT_FILE` and proxy settings, plus `OPENQODEX_REVIEW_DEPTH=1`. No `OPENAI_API_KEY`, no `CODEX_THREAD_ID` and no `CODEX_SANDBOX` reach it. Only absolute `PATH` entries are kept: an empty or relative one would resolve inside the snapshot.
 
 ```
-codex exec --json --color never --ephemeral --skip-git-repo-check
+codex exec [-m <model>] --json --color never --ephemeral --skip-git-repo-check
   --ignore-user-config --ignore-rules
   -C <snapshot>
   -c approval_policy="never"
@@ -169,7 +169,7 @@ Read confinement held in every test: the permission profile is a real boundary, 
 
 ### Usage
 
-Each `turn.completed` event carries `usage`. The driver adds `input_tokens` and `output_tokens` over all runs of a review and counts one turn per run. A ChatGPT login has no price per run, so the report shows no cost. The test runs on 2026-10-03 used 51,000 to 92,000 input tokens (most of them cached) and 600 to 950 output tokens per run, in 45 seconds or less. The web search run on 2026-10-04 used 52,911 in and 207 out. A real review of a six-line change with one planted SQL injection took 31 seconds, one run, 50,384 tokens in and 641 out, and reported the injection (2026-10-04).
+Each `turn.completed` event carries `usage`. The driver adds `input_tokens` and `output_tokens` over all runs of a review and counts one turn per run. It adds `cached_input_tokens`, `cache_write_input_tokens` and `reasoning_output_tokens` too, as `cache_read_tokens`, `cache_write_tokens` and `thinking_tokens`; the benchmark takes the reasoning tokens as part of `output_tokens`, which the stream does not state. A ChatGPT login has no price per run, so the report shows no cost. The test runs on 2026-10-03 used 51,000 to 92,000 input tokens (most of them cached) and 600 to 950 output tokens per run, in 45 seconds or less. The web search run on 2026-10-04 used 52,911 in and 207 out. A real review of a six-line change with one planted SQL injection took 31 seconds, one run, 50,384 tokens in and 641 out, and reported the injection (2026-10-04).
 
 ### What would remove the limits
 

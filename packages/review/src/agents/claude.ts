@@ -211,12 +211,17 @@ function start(opts: { snapshotDir: string; deadline: number; bin: string; web: 
       models = Object.keys(byModel);
       const each = Object.values(byModel);
       const sum = (key: string) => (each.length === 0 ? null : each.reduce((n, m) => n + (num(m[key]) ?? 0), 0));
+      // A part no model's record names is not reported, so null rather than 0.
+      const part = (key: string) => (each.some((m) => num(m[key]) !== null) ? sum(key) : null);
       const input = sum("inputTokens");
       usage = {
         turns: usage.turns + (num(e.num_turns) ?? 0),
         input_tokens: input === null ? null : input + (sum("cacheReadInputTokens") ?? 0) + (sum("cacheCreationInputTokens") ?? 0),
         output_tokens: sum("outputTokens"),
         cost_usd: num(e.total_cost_usd),
+        // Parts of input_tokens. Claude Code counts thinking in outputTokens and reports no split.
+        cache_read_tokens: part("cacheReadInputTokens"),
+        cache_write_tokens: part("cacheCreationInputTokens"),
       };
       const answer = str(e.result) ?? "";
       if (e.is_error === true) fail(`the reviewer stopped with an error (${str(e.subtype) ?? "unknown"})`);

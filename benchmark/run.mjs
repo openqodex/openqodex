@@ -7,10 +7,11 @@
 //   node benchmark/run.mjs --max-usd <n> --max-minutes <n>
 //                          [--max-tokens <n>] [--max-reviews <n>] [--allow-over]
 //                          [--repeat 3] [--cases a,b] [--graph off,on]
-//                          [--reviewers claude[,codex]|control] [--concurrency 1]
+//                          [--reviewers claude[,codex][,antigravity]|control] [--concurrency 1]
 //                          [--timeout 900] [--out <folder>] [--resume]
 //                          [--add-repeats <n>] [--change <RC-id>]
-//                          [--model <id>] [--web off|on] [--dry-run]
+//                          [--model <id> | --model claude=<id>,codex=<id>,antigravity=<id>]
+//                          [--three-way] [--max-list-usd <n>] [--web off|on] [--dry-run]
 //                          [--draft] [--allow-retired] [--allow-missing-scanners]
 //   node benchmark/run.mjs --reviewers model:<deployment>|model:scripted
 //                          --max-usd <n> --max-minutes <n> --review-max-usd <n>
@@ -159,8 +160,10 @@
 //    or the change differ. A resume names its own budget (a run stopped by
 //    its budget is finished by resuming it with more), and --add-repeats
 //    adds repeats to a finished run under lib/runner.mjs's rules.
-// 10. Wall time includes building the case: the clock runs from the start
-//    of the CLI to its exit only.
+// 10. Wall time counts building the case, so a reviewer looks slower for
+//    work that is not its own: the clock runs from the start of the CLI to
+//    its exit only, measured the same way for every laptop reviewer
+//    (runCli's wallMs).
 // 11. The run spends more than asked: more than three repeats needs
 //    --allow-more, more than six is refused, and the plan is printed before
 //    anything starts, with its estimate (lib/budget.mjs). Every run names
@@ -191,9 +194,19 @@
 //    is read from each review's usage record and must equal a requested one; Codex's is
 //    read from the header Codex prints, or recorded as unknown.
 // 15. A requested model is passed in a way the reviewer ignores: --model
-//    reaches Claude Code through ANTHROPIC_MODEL, which its driver passes
-//    on; Codex runs with --ignore-user-config and takes no model setting, so
-//    --model with Codex is refused.
+//    pins each reviewer through its own variable (lib/fair.mjs PIN_ENV):
+//    Claude Code reads ANTHROPIC_MODEL, which its driver passes on; the
+//    Codex driver turns OPENQODEX_CODEX_MODEL into -m (it runs with
+//    --ignore-user-config, so no config file can name one); the
+//    Antigravity driver reads OPENQODEX_ANTIGRAVITY_MODEL. The probe of a
+//    pinned reviewer must answer with the pin, and a review whose usage
+//    record names another model stops the run and is saved as failed
+//    (stopped while it ran), so it scores as a failed review. Every laptop
+//    review records its tokens by kind and its list price from
+//    outside/prices.json, apart from the cost its reviewer reported, and
+//    --max-list-usd stops launches on that list price (a forecast).
+//    --three-way is the blog's comparison (lib/fair.mjs THREE_WAY): Claude
+//    Code, Codex and Antigravity, each pinned, graph on, two repeats.
 // 16. A case edited after a run is run again under its old name, so the two
 //    runs compare across different code: a case whose files do not hash to
 //    its entry in benchmark/cases.lock.json, or that has none, is refused
@@ -318,6 +331,7 @@ import { controlCaseData, controlEnv, controlSample, probeControl } from "./lib/
 import { materialiseOnly } from "./lib/materialise-only.mjs";
 import { parsePackageSpec, preparePackage } from "./lib/package.mjs";
 import { laptopMetered, probeReviewer, BLOCKED } from "./lib/reviewers.mjs";
+import { THREE_WAY, listCapStop, parseModels, pinEnv, reviewCosts } from "./lib/fair.mjs";
 import { attemptDir, bundleHash, CLAUDE_MODEL_FROM, claudeRunModels, executeRun, failureOf, jobState, laptopInvocation, planJobs, preflightRefusals, provenanceProblems, resumeProblems, runManifest, saveSampleRow, sampleRecord, savedSampleRows, scannerPreflight, scanSampleRecord } from "./lib/runner.mjs";
 import { SCAN_CONFIG, SCAN_RULES_VERSION } from "./lib/scan-score.mjs";
 import { createModelReviewer, isModelReviewer, makeWorkRoot, recordServed, resolveModelReviewer, SCRIPTED, serverAttempt } from "./lib/server-review.mjs";
@@ -337,7 +351,7 @@ const USAGE = "usage: node benchmark/run.mjs --max-usd <n> --max-minutes <n> [--
 
 // Flags only a review run reads, flags only a scanner-only run reads, and
 // flags only a model reviewer reads.
-const REVIEW_ONLY = ["--reviewers", "--graph", "--web", "--model", "--resume", "--max-usd", "--max-minutes", "--max-tokens", "--max-reviews", "--review-max-usd", "--add-repeats", "--change", "--allow-over", "--model-effort", "--max-output-tokens", "--model-script", "--install-root", "--smoke", "--wave"];
+const REVIEW_ONLY = ["--reviewers", "--graph", "--web", "--model", "--three-way", "--max-list-usd", "--resume", "--max-usd", "--max-minutes", "--max-tokens", "--max-reviews", "--review-max-usd", "--add-repeats", "--change", "--allow-over", "--model-effort", "--max-output-tokens", "--model-script", "--install-root", "--smoke", "--wave"];
 const SCAN_ONLY = ["--scanner-config", "--check-identical"];
 const MODEL_ONLY = ["--model-effort", "--max-output-tokens", "--model-script", "--install-root"];
 // The flags --materialise-only reads: which cases, in which shape, and where the proof goes.
@@ -356,7 +370,7 @@ const positive = (flag, value, whole = false) => {
 };
 
 function parseArgs(argv) {
-  const o = { mode: "review", suite: null, split: null, subset: null, purpose: null, repeat: null, repeatGiven: false, cases: null, graph: null, reviewers: ["claude"], concurrency: null, timeout: null, out: null, resume: false, addRepeats: null, change: null, model: null, web: "off", dryRun: false, allowMore: false, draft: false, allowRetired: false, allowMissingScanners: false, allowOver: false, maxUsd: null, maxMinutes: null, maxTokens: null, maxReviews: null, reviewMaxUsd: null, scannerConfig: null, checkIdentical: false, modelEffort: undefined, maxOutputTokens: 32000, modelScript: DEFAULT_SCRIPT, installRoot: null, package: "local", smoke: false, materialiseOnly: false, cli: join(repoRoot, "packages/cli/dist/bin.js") };
+  const o = { mode: "review", suite: null, split: null, subset: null, purpose: null, repeat: null, repeatGiven: false, cases: null, graph: null, reviewers: ["claude"], threeWay: false, models: {}, maxListUsd: null, concurrency: null, timeout: null, out: null, resume: false, addRepeats: null, change: null, model: null, web: "off", dryRun: false, allowMore: false, draft: false, allowRetired: false, allowMissingScanners: false, allowOver: false, maxUsd: null, maxMinutes: null, maxTokens: null, maxReviews: null, reviewMaxUsd: null, scannerConfig: null, checkIdentical: false, modelEffort: undefined, maxOutputTokens: 32000, modelScript: DEFAULT_SCRIPT, installRoot: null, package: "local", smoke: false, materialiseOnly: false, cli: join(repoRoot, "packages/cli/dist/bin.js") };
   const given = new Set();
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -393,7 +407,9 @@ function parseArgs(argv) {
     else if (a === "--concurrency") o.concurrency = Number(next());
     else if (a === "--timeout") o.timeout = Number(next());
     else if (a === "--out") o.out = resolve(next());
-    else if (a === "--model") o.model = next();
+    else if (a === "--model") o.models = parseModels(next());
+    else if (a === "--three-way") o.threeWay = true;
+    else if (a === "--max-list-usd") o.maxListUsd = positive(a, next());
     else if (a === "--model-effort") o.modelEffort = next();
     else if (a === "--max-output-tokens") o.maxOutputTokens = positive(a, next(), true);
     else if (a === "--model-script") o.modelScript = resolve(next());
@@ -412,6 +428,16 @@ function parseArgs(argv) {
   }
   parsePackageSpec(o.package);
   if (o.mode !== "review" && o.mode !== "scan") throw new Error("--mode takes review or scan");
+  // The three-way comparison names its reviewers, pins and graph setting itself.
+  if (o.threeWay) {
+    const clash = ["--reviewers", "--graph", "--model"].filter((f) => given.has(f));
+    if (clash.length > 0) throw new Error(`${clash.join(", ")}: --three-way names the reviewers, the models and the graph setting itself (${THREE_WAY.reviewers.map((r) => `${r} ${THREE_WAY.models[r]}`).join(", ")}, graph ${THREE_WAY.graph.join(",")})`);
+    o.reviewers = [...THREE_WAY.reviewers];
+    o.graph = [...THREE_WAY.graph];
+    o.models = { ...THREE_WAY.models };
+  }
+  // Claude Code's pin, which the probe, the run's models and a resume read as before.
+  o.model = o.models.claude ?? null;
   const scan = o.mode === "scan";
   // Model reviewers are the server path; Claude Code and Codex the laptop path.
   const models = o.reviewers.filter(isModelReviewer);
@@ -445,7 +471,7 @@ function parseArgs(argv) {
   if (o.subset === "all") o.subset = null;
   // A scan is deterministic (--check-identical proves it), so one repeat; a
   // scan has no reviewer to wait on; a smoke run checks the runner once.
-  o.repeat ??= scan || o.smoke ? 1 : 3;
+  o.repeat ??= scan || o.smoke ? 1 : o.threeWay ? THREE_WAY.repeat : 3;
   o.timeout ??= scan ? 120 : o.real ? 1800 : 900;
   // The server profile always builds the code graph.
   o.graph ??= o.control ? ["off"] : server ? ["on"] : ["off", "on"];
@@ -476,11 +502,10 @@ function parseArgs(argv) {
   if (!Number.isInteger(o.concurrency) || o.concurrency < 1) throw new Error("--concurrency takes a whole number from 1");
   if (!Number.isInteger(o.timeout) || o.timeout < 60) throw new Error("--timeout takes whole seconds, at least 60");
   if (o.graph.some((g) => g !== "off" && g !== "on")) throw new Error("--graph takes off, on or off,on");
-  if (o.reviewers.some((r) => r !== "claude" && r !== "codex" && r !== "control" && !isModelReviewer(r))) throw new Error("--reviewers takes claude, codex, control, or model reviewers (model:<deployment>, model:scripted)");
+  if (o.reviewers.some((r) => r !== "claude" && r !== "codex" && r !== "antigravity" && r !== "control" && !isModelReviewer(r))) throw new Error("--reviewers takes claude, codex, antigravity, control, or model reviewers (model:<deployment>, model:scripted)");
   if (o.web !== "on" && o.web !== "off") throw new Error("--web takes on or off");
-  if (o.model !== null && o.reviewers.includes("codex")) {
-    throw new Error("--model cannot be used with Codex: the Codex reviewer runs with --ignore-user-config and takes no model setting; run without --model, and the run records the model Codex names in its own output");
-  }
+  const unused = Object.keys(o.models).filter((r) => !o.reviewers.includes(r) && !(r === "claude" && o.control));
+  if (unused.length > 0) throw new Error(`--model pins ${unused.join(" and ")}, which this run does not review with`);
   const all = listCases(AUTHORED_SUITES[o.suite]?.root);
   for (const c of o.real ? [] : (o.cases ?? [])) if (!all.includes(c)) throw new Error(`no case ${c}; cases: ${all.join(", ")}`);
   // The wave this run spends from (lib/wave.mjs): every reviewer but the
@@ -521,7 +546,7 @@ function modelChecks(o, given, models) {
   o.modelReviewers = Object.fromEntries(models.map((name) => [name, resolveModelReviewer(name)]));
   if (o.graph.includes("off")) throw new Error("--graph off: the server profile always builds the code graph, so a model reviewer runs graph on only");
   if (o.web !== "off") throw new Error("--web on: the server profile gives the reviewer no web tool");
-  if (o.model !== null) throw new Error("--model is Claude Code's; a model reviewer names its deployment in --reviewers model:<deployment>");
+  if (Object.keys(o.models).length > 0) throw new Error("--model pins laptop reviewers; a model reviewer names its deployment in --reviewers model:<deployment>");
   if (o.reviewMaxUsd === null) throw new Error("--review-max-usd is required for model reviewers: every call is held to it before it is sent");
   if (o.modelEffort !== undefined && !/^[a-z]+$/.test(o.modelEffort)) throw new Error("--model-effort takes a reasoning effort level, such as low, medium or high");
   if (given.has("--model-script") && !models.includes(SCRIPTED)) throw new Error("--model-script is the scripted model's script; it needs --reviewers model:scripted");
@@ -1231,7 +1256,8 @@ async function main() {
   // The environment every review, probe and doctor run gets.
   const env = { ...process.env, OPENQODEX_AUTO_UPDATE: "0", NO_COLOR: "1" };
   for (const k of Object.keys(env)) if (k.startsWith("GIT_") || k === "FORCE_COLOR") delete env[k];
-  if (o.model) env.ANTHROPIC_MODEL = o.model;
+  // Each pin in its reviewer's own variable (failure 15).
+  Object.assign(env, pinEnv(o.models));
 
   // The model reviewers, before anything is spent: each one's adapter and
   // what the manifest records about it (failure 25). The endpoint's settings
@@ -1316,6 +1342,11 @@ async function main() {
     leave(0);
   }
   let waveUnpriced = 0;
+  // The list prices every laptop review is priced at, and what this run's
+  // saved reviews cost at them, earlier invocations included (failure 15).
+  const listPrices = server ? null : loadPrices();
+  const listSpent = server ? [] : readRows(out).map((r) => r.costs?.listUsd ?? null);
+  const listBefore = listSpent.length;
   if (o.waveJournal) {
     try {
       reserve(o.waveJournal, { id: waveId, path: process.env.OPENQODEX_WAVE_PATH === "loop" ? "loop" : "run", forecastUsd: waveForecast, metered: waveMetered });
@@ -1328,8 +1359,10 @@ async function main() {
     settleWave = () => {
       settleWave = null;
       const spent = Math.max(0, readLedger(out).spentUsd - spentBefore);
-      if (waveUnpriced > 0) settle(o.waveJournal, waveId, Math.max(spent, waveForecast), { estimated: true, metered: waveMetered });
-      else settle(o.waveJournal, waveId, spent, { metered: waveMetered });
+      // What this invocation's reviews cost at list price, whoever billed them.
+      const listUsd = server ? undefined : listSpent.slice(listBefore).filter((x) => typeof x === "number").reduce((a, b) => a + b, 0);
+      if (waveUnpriced > 0) settle(o.waveJournal, waveId, Math.max(spent, waveForecast), { estimated: true, metered: waveMetered, listUsd });
+      else settle(o.waveJournal, waveId, spent, { metered: waveMetered, listUsd });
     };
   }
 
@@ -1338,18 +1371,19 @@ async function main() {
   // recorded in each sample (failure 26).
   const reviewers = Object.fromEntries(Object.entries(models).map(([name, m]) => [name, m.record]));
   for (const name of server ? [] : o.reviewers) {
-    const p = await (name === "control" ? probeControl({ env }) : probeReviewer(name, { env }));
+    const p = await (name === "control" ? probeControl({ env }) : probeReviewer(name, { env, model: o.models[name] ?? null, cli: o.cli }));
     if (!p.ok) {
       console.error(`The ${name} reviewer cannot run: ${p.text}`);
       leave(2);
     }
     // The probe is no review's model, but a probe served by another model stops the run before anything is spent.
-    if (o.model && name === "claude" && p.model !== o.model) {
-      console.error(`Asked for the model ${o.model}, but Claude Code answered with ${JSON.stringify(p.model)}; nothing runs.`);
+    // Antigravity's probe names no model; its reviews' usage records are checked instead.
+    if (o.models[name] && name !== "antigravity" && p.model !== o.models[name]) {
+      console.error(`Asked ${name} for the model ${o.models[name]}, but it answered with ${JSON.stringify(p.model)}; nothing runs.`);
       leave(2);
     }
     const claude = name === "claude" || name === "control";
-    reviewers[name] = { name, version: p.version, model: claude ? null : p.model, ...(claude ? { requestedModel: o.model } : {}), modelFrom: claude ? CLAUDE_MODEL_FROM : "the model line of the header Codex prints" };
+    reviewers[name] = { name, version: p.version, model: claude ? null : p.model, ...(claude ? { requestedModel: o.model } : o.models[name] ? { requestedModel: o.models[name] } : {}), modelFrom: claude ? CLAUDE_MODEL_FROM : name === "antigravity" ? "the models the Antigravity driver names in each review's usage record" : "the model line of the header Codex prints" };
     console.log(`Reviewer ${name} ${p.version}, model ${JSON.stringify(p.model)}`);
   }
 
@@ -1388,6 +1422,10 @@ async function main() {
     concurrency: o.concurrency,
     // The reviewer-loop change this run measures, if any.
     changeId: o.change,
+    // The model each laptop reviewer was pinned to, the comparison preset, and the list-price cap.
+    pins: o.models,
+    ...(o.threeWay ? { comparison: "three-way" } : {}),
+    ...(o.maxListUsd !== null ? { maxListUsd: o.maxListUsd } : {}),
     // Hard caps apart from forecast stops; on the laptop path --max-usd can
     // only be held as a forecast, and the end record says which stopped it.
     budget: manifestBudget({ caps, forecast, estimate, allowOver: o.allowOver }),
@@ -1569,9 +1607,17 @@ async function main() {
     writeFileSync(join(dir, "stderr.txt"), sanitize(result.stderr, replacements));
     const report = readJson(join(reportDir, "report.json"));
     const who = readJson(join(reportDir, "reviewer.json"));
+    const usageRecord = readJson(join(reportDir, "usage.json"));
+    // The tokens by kind, the list price and the pin check (failure 15). A
+    // review answered by another model than its pin stops the run first, so
+    // its sample is saved as one the run stopped while it ran.
+    const fair = o.control ? null : reviewCosts({ requested: o.models[job.reviewer] ?? null, usageRecord, reportedUsd: report?.completion?.reviewer?.usage?.cost_usd ?? null, prices: listPrices });
+    if (fair?.pin.check === "mismatch") halt(`${job.case} ${job.config} #${job.repeat}: ${job.reviewer} was pinned to ${fair.pin.requested}, and its usage record names ${fair.pin.served.join(", ")}`, "pinned-model");
     const stoppedHere = stop;
     const failure = stoppedHere !== null && !report ? { cause: `stopped by the run: ${stoppedHere}`, infra: false, unavailable: false } : failureOf(result, report);
-    const rec = o.control ? controlSample({ job, attempt: k, result, command: invocation, version: reviewers.control.version, startedAt, stopped: stoppedHere }) : sampleRecord({ job, attempt: k, result, report, who, startedAt, failure, stopped: stoppedHere, usageRecord: readJson(join(reportDir, "usage.json")) });
+    const rec = o.control ? controlSample({ job, attempt: k, result, command: invocation, version: reviewers.control.version, startedAt, stopped: stoppedHere }) : { ...sampleRecord({ job, attempt: k, result, report, who, startedAt, failure, stopped: stoppedHere, usageRecord }), ...fair };
+    if (fair?.pin.check === "mismatch") Object.assign(rec, { status: "failed", failure: stoppedHere });
+    if (fair) listSpent.push(fair.costs.listUsd);
     if (o.control) {
       writeFileSync(join(dir, "native-output.json"), result.stdout);
       writeFileSync(join(dir, "usage.json"), `${JSON.stringify({ modelUsage: readJson(join(dir, "native-output.json"))?.modelUsage ?? {}, usage: rec.usage }, null, 2)}\n`);
@@ -1581,7 +1627,8 @@ async function main() {
     budget.recordReview({ jobId: job.jobId, usd: typeof rec.usage?.cost_usd === "number" ? rec.usage.cost_usd : null, tokens, wallMs: rec.wallMs });
     if (typeof rec.usage?.cost_usd !== "number") waveUnpriced++;
     const cost = rec.usage?.cost_usd;
-    console.log(`  ${job.case} ${job.config} #${job.repeat}${k > 1 ? ` attempt ${k}` : ""}: ${rec.status}, ${rec.findings ?? "no"} findings, ${(rec.wallMs / 1000).toFixed(0)} s${typeof cost === "number" ? `, $${cost.toFixed(2)}` : ""}${rec.failure ? ` (${rec.failure.slice(0, 160)})` : ""}`);
+    const list = rec.costs?.listUsd;
+    console.log(`  ${job.case} ${job.config} #${job.repeat}${k > 1 ? ` attempt ${k}` : ""}: ${rec.status}, ${rec.findings ?? "no"} findings, ${(rec.wallMs / 1000).toFixed(0)} s${typeof cost === "number" ? `, $${cost.toFixed(2)} reported` : ""}${typeof list === "number" ? `, $${list.toFixed(2)} at list price` : ""}${rec.failure ? ` (${rec.failure.slice(0, 160)})` : ""}`);
     checkSaved(dir);
     if (o.control) return rec.status === "complete" ? null : { cause: rec.failure || result.stderr || `Claude Code exited ${result.code}`, infra: true, unavailable: false };
     return failure;
@@ -1604,6 +1651,8 @@ async function main() {
     try {
       const capped = cap?.take(job.config);
       if (capped) return halt(capped.why, capped.rule);
+      const overList = listCapStop({ cap: o.maxListUsd, listUsd: listSpent });
+      if (overList) return halt(overList, "max-list-usd");
       const first = await attempt(job, k);
       if (stop !== null) return;
       if (first?.unavailable) return halt(`${job.case} ${job.config}: ${first.cause}`, "reviewer-unavailable");

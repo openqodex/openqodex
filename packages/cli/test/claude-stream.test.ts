@@ -10,7 +10,8 @@
 // Ways it could fail, written before the code:
 //  1. A tool call in the stream is lost, or a read loses what it delivered.
 //  2. A tool call the agent's rules refused counts as a successful read.
-//  3. The final answer or its usage is not read from the result event.
+//  3. The final answer or its usage is not read from the result event, or
+//     its cache reads and cache writes are not told apart from fresh input.
 //  4. One event line with no end, or a huge one, is buffered without a
 //     bound, so the review runs out of memory instead of reporting incomplete.
 //  5. An answer over the limit, or a trace that keeps growing, is held in
@@ -93,7 +94,7 @@ describe("the Claude Code stream reader, on a recorded run", () => {
     expect(turn.calls[1]!.read).toBeNull();
     expect(classify(snapshotDir, turn.calls[0]!)).toMatchObject({ path: "calc.py", inside: true, range: [1, 3], ok: true });
     expect(classify(snapshotDir, turn.calls[1]!)).toMatchObject({ path: "/etc/hosts", inside: false, ok: false });
-    expect(turn.usage).toEqual({ turns: 3, input_tokens: 4 + 8379 + 938, output_tokens: 127, cost_usd: 0.011735800000000001 });
+    expect(turn.usage).toEqual({ turns: 3, input_tokens: 4 + 8379 + 938, output_tokens: 127, cost_usd: 0.011735800000000001, cache_read_tokens: 8379, cache_write_tokens: 938 });
     expect(turn.sessionId).toBe("36382685-600b-4b4a-963e-5930debfca89");
     expect(pids.filter(alive)).toEqual([]);
   });

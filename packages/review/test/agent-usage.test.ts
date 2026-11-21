@@ -16,6 +16,9 @@
 //  7. The totals leave out what a failed round reported it used (a result
 //     event that was an error), or count a failed call that reported
 //     nothing as zero or as unknown.
+//  8. A round's cache reads, cache writes or thinking are lost, or a part the
+//     driver does not report is recorded as zero, so a list price computed
+//     from the parts is wrong.
 import { chmodSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -57,7 +60,7 @@ setInterval(() => {}, 1000);`,
 const snapshot = () => realpathSync(tempDir("oq-usage-snap-"));
 
 describe("an agent reviewer's usage, per round", () => {
-  it("1, 4, 6. Claude Code: each round is what it added to the running total, under the model its result event named", async () => {
+  it("1, 4, 6, 8. Claude Code: each round is what it added to the running total, under the model its result event named", async () => {
     const bin = claudeStandIn([
       { model: "claude-opus-5-5", input: 4, output: 127, cacheRead: 8379, cacheWrite: 938, cost: 0.0117 },
       { model: "claude-opus-5-5", input: 10, output: 300, cacheRead: 16000, cacheWrite: 1000, cost: 0.03 },
@@ -68,12 +71,14 @@ describe("an agent reviewer's usage, per round", () => {
     const second = await metered.session.send("Fix these.");
     await metered.session.close();
     // The conversation gets the driver's own turns, running totals and all.
-    expect(first.usage).toEqual({ turns: 2, input_tokens: 4 + 8379 + 938, output_tokens: 127, cost_usd: 0.0117 });
-    expect(second.usage).toEqual({ turns: 4, input_tokens: 10 + 16000 + 1000, output_tokens: 300, cost_usd: 0.03 });
+    expect(first.usage).toEqual({ turns: 2, input_tokens: 4 + 8379 + 938, output_tokens: 127, cost_usd: 0.0117, cache_read_tokens: 8379, cache_write_tokens: 938 });
+    expect(second.usage).toEqual({ turns: 4, input_tokens: 10 + 16000 + 1000, output_tokens: 300, cost_usd: 0.03, cache_read_tokens: 16000, cache_write_tokens: 1000 });
     const calls = metered.calls();
     expect(calls).toHaveLength(2);
-    expect(calls[0]).toEqual({ callId: "claude-1", reviewer: "primary", purpose: "brief", attempt: 1, model: "claude-opus-5-5", inputTokens: 9321, outputTokens: 127, costUsd: 0.0117, outcome: "ok", durationMs: 500 });
-    expect(calls[1]).toMatchObject({ callId: "claude-2", purpose: "correction", model: "claude-opus-5-5", inputTokens: 17010 - 9321, outputTokens: 173, outcome: "ok", durationMs: 500 });
+    expect(calls[0]).toEqual({ callId: "claude-1", reviewer: "primary", purpose: "brief", attempt: 1, model: "claude-opus-5-5", inputTokens: 9321, outputTokens: 127, costUsd: 0.0117, cacheReadTokens: 8379, cacheWriteTokens: 938, outcome: "ok", durationMs: 500 });
+    expect(calls[1]).toMatchObject({ callId: "claude-2", purpose: "correction", model: "claude-opus-5-5", inputTokens: 17010 - 9321, outputTokens: 173, cacheReadTokens: 16000 - 8379, cacheWriteTokens: 1000 - 938, outcome: "ok", durationMs: 500 });
+    // Claude Code reports no thinking split, so the round names none.
+    expect(calls[1]).not.toHaveProperty("thinkingTokens");
     expect(calls[1]!.costUsd).toBeCloseTo(0.0183, 10);
     const totals = usageTotals(calls);
     expect(totals.inputTokens).toBe(17010);
@@ -89,7 +94,7 @@ describe("an agent reviewer's usage, per round", () => {
     expect(metered.calls()[0]).toMatchObject({ model: null, inputTokens: null, outputTokens: null, costUsd: 0.01, outcome: "ok" });
   });
 
-  it("2, 3. Codex: tokens per round from its turn events, no cost and no model", async () => {
+  it("2, 3, 8. Codex: tokens per round from its turn events, their parts, no cost and no model", async () => {
     const bin = standIn(
       "codex",
       `let input = "";
@@ -100,7 +105,7 @@ process.stdin.on("end", () => {
   emit({ type: "thread.started", thread_id: "t" });
   emit({ type: "turn.started" });
   emit({ type: "item.completed", item: { id: "a", type: "agent_message", text: "{}" } });
-  emit({ type: "turn.completed", usage: { input_tokens: 1000 * round, cached_input_tokens: 0, output_tokens: 100 * round } });
+  emit({ type: "turn.completed", usage: { input_tokens: 1000 * round, cached_input_tokens: 600 * round, output_tokens: 100 * round, reasoning_output_tokens: 40 * round } });
 });`,
     );
     const metered = meterSession(codexDriver.start({ snapshotDir: snapshot(), deadline: Date.now() + 30_000, bin, web: false }), { driver: "codex", now: Date.now });
@@ -112,6 +117,9 @@ process.stdin.on("end", () => {
       ["codex-1", "brief", null, 1000, 100, null, "ok"],
       ["codex-2", "correction", null, 2000, 200, null, "ok"],
     ]);
+    expect(calls.map((c) => [c.cacheReadTokens, c.thinkingTokens])).toEqual([[600, 40], [1200, 80]]);
+    // Codex named no cache writes here, so the rounds name none.
+    expect(calls.every((c) => !("cacheWriteTokens" in c))).toBe(true);
     expect(usageTotals(calls).costUsd).toBeNull();
   });
 

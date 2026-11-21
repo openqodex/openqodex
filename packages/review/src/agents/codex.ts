@@ -44,10 +44,13 @@ function profileConfig(filesystem: string): string[] {
 
 // `web`: Codex's web search tool is on only when the user config sets
 // `reviewer_web: on`. Shell commands get no network either way: the
-// permission profile has no network entry.
-export function codexArgs(snapshotDir: string, web: boolean): string[] {
+// permission profile has no network entry. `model`: the model Codex is
+// told to use (`-m`); without it Codex uses its own default, since the
+// user config that could name one is not read.
+export function codexArgs(snapshotDir: string, web: boolean, model: string | null = null): string[] {
   return [
     "exec",
+    ...(model ? ["-m", model] : []),
     // One JSON event per line; the run ends after one answer.
     "--json",
     "--color",
@@ -92,6 +95,11 @@ export function codexArgs(snapshotDir: string, web: boolean): string[] {
 // OPENAI_API_KEY meant for other tools) reaches the agent. Nothing ties it to
 // a running Codex session (CODEX_THREAD_ID, CODEX_SANDBOX).
 const ALWAYS = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "TERM", "TZ", "CODEX_HOME", "CODEX_CA_CERTIFICATE", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy", "SSL_CERT_FILE"];
+
+// The variable that names the model a review asks Codex for, read by the
+// driver itself; it never reaches Codex's environment (codexEnv).
+export const CODEX_MODEL_ENV = "OPENQODEX_CODEX_MODEL";
+const codexModel = (env: NodeJS.ProcessEnv = process.env): string | null => (env[CODEX_MODEL_ENV]?.trim() ? env[CODEX_MODEL_ENV]!.trim() : null);
 
 export function codexEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {};
@@ -269,7 +277,9 @@ const num = (v: unknown): number | null => (typeof v === "number" && Number.isFi
 
 // What one `codex exec` run gave: its answer only after a `turn.completed`
 // event and exit 0; else a failure in one line.
-export type CodexRun = { finalText: string; calls: ToolCall[]; input: number | null; output: number | null; failure: string | null };
+// `cached`, `cacheWrite` and `reasoning` are the parts of `input` and
+// `output` the event names, null when it names none.
+export type CodexRun = { finalText: string; calls: ToolCall[]; input: number | null; output: number | null; cached: number | null; cacheWrite: number | null; reasoning: number | null; failure: string | null };
 
 // Reads one run's event lines, as they arrive. `line` returns a failure as
 // soon as a bound is passed, so the caller can stop the process.
@@ -279,6 +289,9 @@ export function codexStream(): { line(text: string): string | null; end(code: nu
   let failed: string | null = null;
   let input: number | null = null;
   let output: number | null = null;
+  let cached: number | null = null;
+  let cacheWrite: number | null = null;
+  let reasoning: number | null = null;
   let traceChars = 0;
   const calls: ToolCall[] = [];
   const onEvent = (e: Event): string | null => {
@@ -287,6 +300,9 @@ export function codexStream(): { line(text: string): string | null; end(code: nu
       const u = (e.usage ?? {}) as Record<string, unknown>;
       input = num(u.input_tokens);
       output = num(u.output_tokens);
+      cached = num(u.cached_input_tokens);
+      cacheWrite = num(u.cache_write_input_tokens);
+      reasoning = num(u.reasoning_output_tokens);
       return null;
     }
     if (e.type === "turn.failed" || e.type === "error") {
@@ -326,7 +342,7 @@ export function codexStream(): { line(text: string): string | null; end(code: nu
       return onEvent(e);
     },
     end(code: number | null, signal: string | null): CodexRun {
-      const base = { calls, input, output };
+      const base = { calls, input, output, cached, cacheWrite, reasoning };
       if (failed !== null) return { ...base, finalText: "", failure: failed };
       if (code !== 0) return { ...base, finalText: "", failure: `the reviewer exited (${signal ?? `exit ${code}`}) before it answered` };
       if (!completed) return { ...base, finalText: "", failure: "the reviewer ended without finishing its turn" };
@@ -357,7 +373,7 @@ function start(opts: { snapshotDir: string; deadline: number; bin: string; web: 
   const run = (prompt: string): Promise<CodexRun> =>
     new Promise((done) => {
       const stream = codexStream();
-      const proc = spawnGroup(opts.bin, codexArgs(opts.snapshotDir, opts.web), { cwd: opts.snapshotDir, env: codexEnv() });
+      const proc = spawnGroup(opts.bin, codexArgs(opts.snapshotDir, opts.web, codexModel()), { cwd: opts.snapshotDir, env: codexEnv() });
       child = proc;
       let stopped: string | null = null;
       let errLine: string | null = null;
@@ -419,6 +435,13 @@ function start(opts: { snapshotDir: string; deadline: number; bin: string; web: 
         input_tokens: r.input === null ? usage.input_tokens : (usage.input_tokens ?? 0) + r.input,
         output_tokens: r.output === null ? usage.output_tokens : (usage.output_tokens ?? 0) + r.output,
         cost_usd: null,
+        // Parts of the totals above, as Codex names them: cached_input_tokens
+        // is part of input_tokens (docs/internal-reviewer-drivers.md), and
+        // reasoning_output_tokens is taken as part of output_tokens, as OpenAI
+        // usage counts reasoning in output.
+        cache_read_tokens: r.cached === null ? (usage.cache_read_tokens ?? null) : (usage.cache_read_tokens ?? 0) + r.cached,
+        cache_write_tokens: r.cacheWrite === null ? (usage.cache_write_tokens ?? null) : (usage.cache_write_tokens ?? 0) + r.cacheWrite,
+        thinking_tokens: r.reasoning === null ? (usage.thinking_tokens ?? null) : (usage.thinking_tokens ?? 0) + r.reasoning,
       };
       if (r.failure === null) history.push(r.finalText);
       return { finalText: r.finalText, calls: r.calls, usage, sessionId: null, failure: r.failure };
