@@ -1,0 +1,3 @@
+{"kind":"wave","wave":"three-way-aacr","cap":10,"created":"2026-11-21T12:36:15.004Z"}
+{"kind":"reserve","id":"2026-11-21-three-way-aacr","path":"run","forecastUsd":0,"at":"2026-11-21T12:38:40.333Z","metered":false}
+{"kind":"settle","id":"2026-11-21-three-way-aacr","actualUsd":7.958039602,"at":"2026-11-21T12:58:08.337Z","estimated":true,"metered":false,"listUsd":18.61335165}

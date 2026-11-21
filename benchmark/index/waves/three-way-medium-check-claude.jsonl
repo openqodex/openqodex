@@ -1,0 +1,3 @@
+{"kind":"wave","wave":"three-way-medium-check-claude","cap":10,"created":"2026-11-21T13:13:31.633Z"}
+{"kind":"reserve","id":"effort-run-claude","path":"run","forecastUsd":0,"at":"2026-11-21T13:14:08.591Z","metered":false}
+{"kind":"settle","id":"effort-run-claude","actualUsd":0.245456,"at":"2026-11-21T13:14:35.773Z","metered":false,"listUsd":0.245456}

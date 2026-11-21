@@ -1,0 +1,3 @@
+{"kind":"wave","wave":"three-way-medium-check-codex","cap":10,"created":"2026-11-21T13:13:31.944Z"}
+{"kind":"reserve","id":"effort-run-codex","path":"run","forecastUsd":0,"at":"2026-11-21T13:14:08.591Z","metered":false}
+{"kind":"settle","id":"effort-run-codex","actualUsd":0,"at":"2026-11-21T13:14:51.604Z","estimated":true,"metered":false,"listUsd":0.1048364}

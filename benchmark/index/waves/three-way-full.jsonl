@@ -1,1 +1,5 @@
 {"kind":"wave","wave":"three-way-full","cap":10,"created":"2026-11-21T11:47:36.537Z"}
+{"kind":"reserve","id":"2026-11-21-three-way-planted","path":"run","forecastUsd":0,"at":"2026-11-21T11:49:53.008Z","metered":false}
+{"kind":"settle","id":"2026-11-21-three-way-planted","actualUsd":0,"at":"2026-11-21T11:50:19.160Z","metered":false,"listUsd":0}
+{"kind":"reserve","id":"2026-11-21-three-way-planted","path":"run","forecastUsd":0,"at":"2026-11-21T11:50:31.505Z","metered":false}
+{"kind":"settle","id":"2026-11-21-three-way-planted","actualUsd":5.918537403,"at":"2026-11-21T12:57:57.227Z","estimated":true,"metered":false,"listUsd":15.1046387}
