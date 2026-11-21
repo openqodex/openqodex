@@ -98,6 +98,9 @@ export function tokensOf(usageRecord) {
     freshInput: input === null ? null : Math.max(0, input - (cacheRead ?? 0) - (cacheWrite ?? 0)),
     cacheRead,
     cacheWrite,
+    // Parts of cacheWrite, named only by a driver that can tell the two caches apart.
+    ...(part("cacheWrite5mTokens") === null ? {} : { cacheWrite5m: part("cacheWrite5mTokens") }),
+    ...(part("cacheWrite1hTokens") === null ? {} : { cacheWrite1h: part("cacheWrite1hTokens") }),
     output: total("outputTokens"),
     thinking: part("thinkingTokens"),
   };
@@ -107,7 +110,11 @@ export function tokensOf(usageRecord) {
  * The list price of `tokens` at `rates` (a prices.json row), in dollars:
  * fresh input at the input rate, cache reads at the cached rate, cache
  * writes at the cache write rate (the input rate when the row has none:
- * the provider bills no write apart), output at the output rate. Null when
+ * the provider bills no write apart), output at the output rate. A row with
+ * a cacheWrite1h rate prices the 5-minute and 1-hour parts each at its own
+ * rate. When only the total is known, or part of it is in neither part, it
+ * is priced at the 1-hour rate, the higher one, so a list price is never
+ * understated. Null when
  * there are no rates, or input or output is unknown.
  */
 export function listPriceUsd(tokens, rates) {
@@ -115,7 +122,12 @@ export function listPriceUsd(tokens, rates) {
   if (tokens.freshInput === null || tokens.output === null) return null;
   const cached = typeof rates.cachedInput === "number" ? rates.cachedInput : rates.input;
   const write = typeof rates.cacheWrite === "number" ? rates.cacheWrite : rates.input;
-  return (tokens.freshInput * rates.input + (tokens.cacheRead ?? 0) * cached + (tokens.cacheWrite ?? 0) * write + tokens.output * rates.output) / 1e6;
+  const write1h = typeof rates.cacheWrite1h === "number" ? rates.cacheWrite1h : write;
+  const w5m = tokens.cacheWrite5m ?? 0;
+  const w1h = tokens.cacheWrite1h ?? 0;
+  const unsplit = Math.max(0, (tokens.cacheWrite ?? 0) - w5m - w1h);
+  const writeUsd = w5m * write + (w1h + unsplit) * write1h;
+  return (tokens.freshInput * rates.input + (tokens.cacheRead ?? 0) * cached + writeUsd + tokens.output * rates.output) / 1e6;
 }
 
 // The models a review's round records name, sorted.

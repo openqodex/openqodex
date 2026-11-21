@@ -214,6 +214,9 @@ function start(opts: { snapshotDir: string; deadline: number; bin: string; web: 
       // A part no model's record names is not reported, so null rather than 0.
       const part = (key: string) => (each.some((m) => num(m[key]) !== null) ? sum(key) : null);
       const input = sum("inputTokens");
+      const split = (e.usage as Record<string, unknown> | undefined)?.cache_creation as Record<string, unknown> | undefined;
+      const cacheWrite5m = num(split?.ephemeral_5m_input_tokens);
+      const cacheWrite1h = num(split?.ephemeral_1h_input_tokens);
       usage = {
         turns: usage.turns + (num(e.num_turns) ?? 0),
         input_tokens: input === null ? null : input + (sum("cacheReadInputTokens") ?? 0) + (sum("cacheCreationInputTokens") ?? 0),
@@ -222,6 +225,8 @@ function start(opts: { snapshotDir: string; deadline: number; bin: string; web: 
         // Parts of input_tokens. Claude Code counts thinking in outputTokens and reports no split.
         cache_read_tokens: part("cacheReadInputTokens"),
         cache_write_tokens: part("cacheCreationInputTokens"),
+        // The result event's own usage splits cache writes by lifetime; modelUsage does not.
+        ...(cacheWrite5m === null && cacheWrite1h === null ? {} : { cache_write_5m_tokens: cacheWrite5m, cache_write_1h_tokens: cacheWrite1h }),
       };
       const answer = str(e.result) ?? "";
       if (e.is_error === true) fail(`the reviewer stopped with an error (${str(e.subtype) ?? "unknown"})`);

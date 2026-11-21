@@ -36,6 +36,8 @@ export function agentRoundCall(args: { driver: string; round: number; before: Re
     // The parts of the round's tokens its driver names; a part it names none of is left out.
     ...part("cacheReadTokens", added(args.turn.usage.cache_read_tokens ?? null, args.before.cache_read_tokens ?? null)),
     ...part("cacheWriteTokens", added(args.turn.usage.cache_write_tokens ?? null, args.before.cache_write_tokens ?? null)),
+    ...part("cacheWrite5mTokens", added(args.turn.usage.cache_write_5m_tokens ?? null, args.before.cache_write_5m_tokens ?? null)),
+    ...part("cacheWrite1hTokens", added(args.turn.usage.cache_write_1h_tokens ?? null, args.before.cache_write_1h_tokens ?? null)),
     ...part("thinkingTokens", added(args.turn.usage.thinking_tokens ?? null, args.before.thinking_tokens ?? null)),
     outcome: args.turn.failure === null ? "ok" : "failed",
     durationMs: args.durationMs,

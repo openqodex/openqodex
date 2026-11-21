@@ -36,6 +36,9 @@ export type CallRecord = {
   outputTokens: number | null;
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
+  // Parts of cacheWriteTokens, when the driver can tell the 5-minute cache from the 1-hour one.
+  cacheWrite5mTokens?: number;
+  cacheWrite1hTokens?: number;
   // An agent round only: the part of outputTokens that was thinking, when its driver names it.
   thinkingTokens?: number;
   costUsd?: number | null;

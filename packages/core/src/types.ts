@@ -613,8 +613,9 @@ export type SubmissionV2 = {
 // included; `output_tokens` every output token, thinking included. The
 // optional parts say how much of each total was a cache read, a cache
 // write or thinking; a driver whose reviewer does not report a part leaves
-// it out.
-export type ReviewerUsage = { turns: number; input_tokens: number | null; output_tokens: number | null; cost_usd: number | null; cache_read_tokens?: number | null; cache_write_tokens?: number | null; thinking_tokens?: number | null };
+// it out. The 5-minute and 1-hour parts split the cache writes when the
+// driver can tell them apart; the 1-hour write costs more.
+export type ReviewerUsage = { turns: number; input_tokens: number | null; output_tokens: number | null; cost_usd: number | null; cache_read_tokens?: number | null; cache_write_tokens?: number | null; cache_write_5m_tokens?: number | null; cache_write_1h_tokens?: number | null; thinking_tokens?: number | null };
 
 export type ReviewerRecord = {
   driver: string;

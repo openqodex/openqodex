@@ -111,7 +111,9 @@
       "readDate": "2026-11-21",
       "deploymentType": "Claude API (first party), global",
       "context": "One rate across the 1M context window (the page's long context section). Thinking tokens are output tokens: Claude Code counts them in outputTokens.",
-      "cacheNote": "cacheWrite is the 5-minute cache write; Claude Code's usage record does not say which cache it wrote, so the benchmark prices every cache write at the 5-minute rate and keeps the 1-hour rate here for reference."
+      "cacheWrite1hSource": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "cacheWrite1hReadDate": "2026-11-21",
+      "cacheNote": "cacheWrite is the 5-minute cache write and cacheWrite1h the 1-hour one ($8 per million, the page's '1h cache writes' column for Claude Opus 5.5). Claude Code's result event splits its cache writes by lifetime, and the benchmark prices each part at its rate. A cache write count with no split is priced at the 1-hour rate, the higher one."
     },
     "gemini-4-neon": {
       "input": 3,

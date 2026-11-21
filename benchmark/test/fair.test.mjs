@@ -64,6 +64,17 @@ describe("one price for every reviewer (failures 1, 2, 3)", () => {
     expect(listPriceUsd({ freshInput: 800, cacheRead: 1200, cacheWrite: 50, output: 200, thinking: 80 }, { input: 2, cachedInput: 0.1, output: 10 })).toBeCloseTo((800 * 2 + 1200 * 0.1 + 50 * 2 + 200 * 10) / 1e6, 12);
   });
 
+  it("1h. prices a 1-hour cache write at the 1-hour rate, and a write with no split at the 1-hour rate too", () => {
+    const rates = { input: 4, cachedInput: 0.2, cacheWrite: 5, cacheWrite1h: 8, output: 20 };
+    const split = { calls: [{ outcome: "ok", model: "claude-opus-5-5", inputTokens: 4 + 8379 + 938, outputTokens: 127, cacheReadTokens: 8379, cacheWriteTokens: 938, cacheWrite5mTokens: 0, cacheWrite1hTokens: 938 }] };
+    expect(tokensOf(split)).toMatchObject({ cacheWrite: 938, cacheWrite5m: 0, cacheWrite1h: 938 });
+    expect(listPriceUsd(tokensOf(split), rates)).toBeCloseTo((4 * 4 + 8379 * 0.2 + 938 * 8 + 127 * 20) / 1e6, 12);
+    // A mix: each part at its own rate.
+    expect(listPriceUsd({ freshInput: 0, cacheRead: 0, cacheWrite: 300, cacheWrite5m: 100, cacheWrite1h: 200, output: 0 }, rates)).toBeCloseTo((100 * 5 + 200 * 8) / 1e6, 12);
+    // Only a total: the higher 1-hour rate, never the 5-minute one.
+    expect(listPriceUsd({ freshInput: 0, cacheRead: 0, cacheWrite: 938, output: 0 }, rates)).toBeCloseTo((938 * 8) / 1e6, 12);
+  });
+
   it("3. leaves the price unknown when a model has no row, or a round did not report its input", () => {
     expect(reviewCosts({ requested: "no-such-model", usageRecord: claudeRounds, prices: PRICES }).costs.listUsd).toBeNull();
     const missing = { calls: [{ outcome: "ok", model: "gpt-6.1-sol", inputTokens: null, outputTokens: 5 }] };

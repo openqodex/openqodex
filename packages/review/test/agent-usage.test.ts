@@ -167,6 +167,12 @@ setInterval(() => {}, 1000);`,
     expect(agentRoundCall({ driver: "claude", round: 2, before, turn, durationMs: 90_000 })).toMatchObject({ callId: "claude-2", purpose: "correction", outcome: "failed", inputTokens: 0, outputTokens: 0, costUsd: 0, durationMs: 90_000 });
   });
 
+  it("a round carries the 5-minute and 1-hour cache write parts as what each added", () => {
+    const before = { turns: 1, input_tokens: 10, output_tokens: 1, cost_usd: null, cache_write_tokens: 100, cache_write_5m_tokens: 0, cache_write_1h_tokens: 100 };
+    const turn: Turn = { finalText: "{}", calls: [], usage: { turns: 2, input_tokens: 30, output_tokens: 2, cost_usd: null, cache_write_tokens: 150, cache_write_5m_tokens: 20, cache_write_1h_tokens: 130 }, sessionId: null, failure: null };
+    expect(agentRoundCall({ driver: "claude", round: 2, before, turn, durationMs: 1 })).toMatchObject({ cacheWriteTokens: 50, cacheWrite5mTokens: 20, cacheWrite1hTokens: 30 });
+  });
+
   it("1, 2. a total that is not reported or that went down gives null, never a made-up difference", () => {
     const before = { turns: 1, input_tokens: 500, output_tokens: 50, cost_usd: null };
     const turn: Turn = { finalText: "{}", calls: [], usage: { turns: 2, input_tokens: 400, output_tokens: null, cost_usd: null }, sessionId: null, failure: null };

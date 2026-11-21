@@ -94,7 +94,7 @@ describe("the Claude Code stream reader, on a recorded run", () => {
     expect(turn.calls[1]!.read).toBeNull();
     expect(classify(snapshotDir, turn.calls[0]!)).toMatchObject({ path: "calc.py", inside: true, range: [1, 3], ok: true });
     expect(classify(snapshotDir, turn.calls[1]!)).toMatchObject({ path: "/etc/hosts", inside: false, ok: false });
-    expect(turn.usage).toEqual({ turns: 3, input_tokens: 4 + 8379 + 938, output_tokens: 127, cost_usd: 0.011735800000000001, cache_read_tokens: 8379, cache_write_tokens: 938 });
+    expect(turn.usage).toEqual({ turns: 3, input_tokens: 4 + 8379 + 938, output_tokens: 127, cost_usd: 0.011735800000000001, cache_read_tokens: 8379, cache_write_tokens: 938, cache_write_5m_tokens: 0, cache_write_1h_tokens: 938 });
     expect(turn.sessionId).toBe("36382685-600b-4b4a-963e-5930debfca89");
     expect(pids.filter(alive)).toEqual([]);
   });
