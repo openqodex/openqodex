@@ -1,0 +1,3 @@
+{"kind":"wave","wave":"three-way-trial","cap":10,"created":"2026-11-21T09:43:01.891Z"}
+{"kind":"reserve","id":"2026-11-21-a311e0d","path":"run","forecastUsd":0,"at":"2026-11-21T09:43:06.640Z","metered":false}
+{"kind":"settle","id":"2026-11-21-a311e0d","actualUsd":3.726147201,"at":"2026-11-21T10:24:30.019Z","estimated":true,"metered":false,"listUsd":10.19049495}
