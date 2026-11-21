@@ -398,9 +398,15 @@ export function agyStream(snapshotDir: string) {
       const r = (e.result ?? {}) as Record<string, unknown>;
       const u = (r.usage ?? {}) as Record<string, unknown>;
       // The counters are the session's totals so far, as ReviewerUsage keeps
-      // them. thinking_tokens are part of output_tokens and cache_read_tokens
-      // part of input_tokens: total_tokens is input plus output in every run.
-      usage = { turns: num(r.num_turns) ?? usage.turns + 1, input_tokens: num(u.input_tokens), output_tokens: num(u.output_tokens), cost_usd: null, thinking_tokens: num(u.thinking_tokens), cache_read_tokens: num(u.cache_read_tokens) };
+      // them. thinking_tokens are part of output_tokens (output is never below
+      // thinking, and total_tokens is input plus output). agy's input_tokens
+      // leaves out its cache_read_tokens: a model step's cache read is the
+      // step before's input plus cache read, and a cached prompt's input drops
+      // by its cache read. So input_tokens here adds them back, as
+      // ReviewerUsage counts every input token.
+      const input = num(u.input_tokens);
+      const cacheRead = num(u.cache_read_tokens);
+      usage = { turns: num(r.num_turns) ?? usage.turns + 1, input_tokens: input === null ? null : input + (cacheRead ?? 0), output_tokens: num(u.output_tokens), cost_usd: null, thinking_tokens: num(u.thinking_tokens), cache_read_tokens: cacheRead };
       const denied = Array.isArray(r.denied_actions) ? r.denied_actions.map((d) => str((d as Record<string, unknown>).action) ?? "unnamed") : [];
       // A refused action ends the turn in headless mode: agy prints no answer.
       if (denied.length > 0) return { failure: `the reviewer was refused ${denied.join(", ")} and gave no answer` };

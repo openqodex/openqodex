@@ -4,7 +4,7 @@
 // each pinned (run.mjs --three-way, lib/fair.mjs THREE_WAY).
 //
 //   node benchmark/three-way.mjs --estimate [--trial-cases 5]
-//   node benchmark/three-way.mjs report <scored run folder>... [--out <folder>]
+//   node benchmark/three-way.mjs report <scored run folder>... [--out <folder>] [--agy-raw-input]
 //
 // --estimate runs nothing and spends nothing. It prints the planned reviews
 // and their estimated list-price cost and time for the comparison (the
@@ -23,16 +23,49 @@
 // its pin (lib/fair.mjs comparison). --out writes three-way.md, the data as
 // three-way.json and three-way.csv.
 //
+// agy's own input_tokens leaves out its cache reads. A run whose
+// Antigravity driver took that number as all of its input (a round with
+// more cache reads than input shows it) is refused, unless
+// --agy-raw-input is given: then each Antigravity review's tokens and list
+// price are counted again from its saved usage record (report/usage.json),
+// its cache reads added to its input, at today's prices.json. Pass it only
+// when every run given was recorded that way.
+//
 // Exit codes: 0 printed, 1 the runs cannot be compared, 2 refused (flags, a
 // folder that is not a scored run).
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { readIndexEntries, loadPrices } from "./lib/budget.mjs";
 import { listCases, readSuite } from "./lib/suites.mjs";
-import { savedSampleRows } from "./lib/runner.mjs";
-import { THREE_WAY, comparison, comparisonCsv, estimatePlans, renderComparison } from "./lib/fair.mjs";
+import { THREE_WAY, agyRawInput, agyRecount, comparison, comparisonCsv, estimatePlans, renderComparison, reviewCosts } from "./lib/fair.mjs";
 
-const USAGE = "usage: node benchmark/three-way.mjs --estimate [--trial-cases 5]\n       node benchmark/three-way.mjs report <scored run folder>... [--out <folder>]";
+const USAGE = "usage: node benchmark/three-way.mjs --estimate [--trial-cases 5]\n       node benchmark/three-way.mjs report <scored run folder>... [--out <folder>] [--agy-raw-input]";
+
+// Every saved sample.json of a run, with the usage record saved beside it
+// (report/usage.json), or null when the review wrote none.
+function samplesOf(folder) {
+  const out = [];
+  const walk = (dir) => {
+    if (!existsSync(dir)) return;
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, e.name);
+      if (e.isDirectory()) walk(path);
+      else if (e.name === "sample.json") {
+        const usage = join(dirname(path), "report", "usage.json");
+        out.push({ path, row: JSON.parse(readFileSync(path, "utf8")), usageRecord: existsSync(usage) ? JSON.parse(readFileSync(usage, "utf8")) : null });
+      }
+    }
+  };
+  walk(join(folder, "samples"));
+  return out;
+}
+
+// An Antigravity review counted again with its cache reads in its input.
+function recounted({ row, usageRecord }, prices) {
+  if (usageRecord === null) return row;
+  const fair = reviewCosts({ requested: row.pin?.requested ?? null, usageRecord: agyRecount(usageRecord), reportedUsd: row.costs?.reportedUsd ?? null, prices });
+  return { ...row, ...fair };
+}
 
 // The newest measured review of `config` on `suite` whose reviewer ran `model`:
 // the highest rules version, then the newest date.
@@ -81,8 +114,9 @@ function estimate(trialCases) {
   console.log("Another tool's cost is Claude Code's tokens at that model's list price, and its time Claude Code's where the index has none: the trial measures both. The AACR test split is estimated from the development cases' cost. Subscription logins bill nothing per call, so these dollars are list price, not a bill; the wave cap (lib/wave.mjs) counts only metered spend, and --max-list-usd caps a run on list price.");
 }
 
-function report(folders, out) {
+function report(folders, out, agyRaw = false) {
   const runs = [];
+  const prices = agyRaw ? loadPrices() : null;
   for (const folder of folders) {
     const manifest = join(folder, "manifest.json");
     const score = join(folder, "score.json");
@@ -90,7 +124,14 @@ function report(folders, out) {
       console.error(`${folder} is not a scored run (it needs manifest.json and score.json; run node benchmark/score.mjs ${folder})`);
       return 2;
     }
-    runs.push({ name: basename(folder), manifest: JSON.parse(readFileSync(manifest, "utf8")), score: JSON.parse(readFileSync(score, "utf8")), rows: savedSampleRows(folder) });
+    const samples = samplesOf(folder);
+    const raw = samples.filter((x) => x.row.reviewer === "antigravity" && agyRawInput(x.usageRecord));
+    if (raw.length > 0 && !agyRaw) {
+      console.error(`${folder}: ${raw.length} Antigravity reviews were recorded with agy's own input_tokens, which leaves out the cache reads (${raw[0].path}); pass --agy-raw-input to count them again`);
+      return 2;
+    }
+    const rows = samples.map((x) => (agyRaw && x.row.reviewer === "antigravity" ? recounted(x, prices) : x.row));
+    runs.push({ name: basename(folder), manifest: JSON.parse(readFileSync(manifest, "utf8")), score: JSON.parse(readFileSync(score, "utf8")), rows });
   }
   const c = comparison(runs);
   if (c.problems.length > 0) {
@@ -122,7 +163,8 @@ export function main(argv = process.argv.slice(2)) {
     return 0;
   }
   if (argv[0] === "report") {
-    const rest = argv.slice(1);
+    const agyRaw = argv.includes("--agy-raw-input");
+    const rest = argv.slice(1).filter((a) => a !== "--agy-raw-input");
     const at = rest.indexOf("--out");
     const out = at === -1 ? null : rest[at + 1];
     const folders = at === -1 ? rest : rest.filter((_, i) => i !== at && i !== at + 1);
@@ -130,7 +172,7 @@ export function main(argv = process.argv.slice(2)) {
       console.error(USAGE);
       return 2;
     }
-    return report(folders.map((f) => resolve(f)), out ? resolve(out) : null);
+    return report(folders.map((f) => resolve(f)), out ? resolve(out) : null, agyRaw);
   }
   console.error(USAGE);
   return 2;

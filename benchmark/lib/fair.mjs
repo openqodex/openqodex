@@ -107,6 +107,27 @@ export function tokensOf(usageRecord) {
 }
 
 /**
+ * Whether an Antigravity usage record was written before the driver counted
+ * agy's cache reads as input: a round with more cache reads than input.
+ * agy's own input_tokens leaves its cache reads out; the driver now adds
+ * them, so no round it writes can show this.
+ */
+export function agyRawInput(usageRecord) {
+  const calls = Array.isArray(usageRecord?.calls) ? usageRecord.calls : [];
+  return calls.some((c) => isCount(c.inputTokens) && isCount(c.cacheReadTokens) && c.cacheReadTokens > c.inputTokens);
+}
+
+/**
+ * An Antigravity usage record written with agy's own input_tokens, which
+ * leaves out the cache reads, as the driver writes it now: each round's
+ * cache reads added to its input.
+ */
+export function agyRecount(usageRecord) {
+  if (!Array.isArray(usageRecord?.calls)) return usageRecord;
+  return { ...usageRecord, calls: usageRecord.calls.map((c) => (isCount(c.inputTokens) && isCount(c.cacheReadTokens) ? { ...c, inputTokens: c.inputTokens + c.cacheReadTokens } : c)) };
+}
+
+/**
  * The list price of `tokens` at `rates` (a prices.json row), in dollars:
  * fresh input at the input rate, cache reads at the cached rate, cache
  * writes at the cache write rate (the input rate when the row has none:

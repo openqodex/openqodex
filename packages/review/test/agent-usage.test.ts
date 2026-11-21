@@ -125,8 +125,9 @@ process.stdin.on("end", () => {
   });
 
   it("1, 6, 8. Antigravity: each round its share of the session's totals, cache reads and thinking apart, under the model its transcript names", async () => {
-    // agy's result event carries the session's totals so far; cache reads are
-    // part of input_tokens and thinking part of output_tokens. The init event
+    // agy's result event carries the session's totals so far; its
+    // input_tokens leaves out its cache reads, which the driver adds back,
+    // and thinking is part of output_tokens. The init event
     // only repeats --model, so each round's model is the one agy's transcript
     // names on that round's model steps: here another one in round 2.
     const bin = standIn(
@@ -161,8 +162,8 @@ setInterval(() => {}, 1000);`,
       await metered.session.close();
       const calls = metered.calls();
       expect(calls.map((c) => [c.callId, c.purpose, c.model, c.inputTokens, c.outputTokens, c.cacheReadTokens, c.thinkingTokens, c.costUsd, c.outcome])).toEqual([
-        ["antigravity-1", "brief", "gemini-4-neon-high", 4707, 300, 1200, 195, null, "ok"],
-        ["antigravity-2", "correction", "gemini-3.8-flash-low", 7431 - 4707, 25, 2800, 23, null, "ok"],
+        ["antigravity-1", "brief", "gemini-4-neon-high", 4707 + 1200, 300, 1200, 195, null, "ok"],
+        ["antigravity-2", "correction", "gemini-3.8-flash-low", 7431 + 4000 - (4707 + 1200), 25, 2800, 23, null, "ok"],
       ]);
       // agy names no cache writes, so the rounds name none.
       expect(calls.every((c) => !("cacheWriteTokens" in c))).toBe(true);

@@ -17,7 +17,7 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { benchRoot, repoRoot } from "../lib/cases.mjs";
-import { buildReviewers, comparison, comparisonCsv, estimatePlans, listCapStop, listPriceUsd, parseModels, pinCheck, pinEnv, priceRatio, renderComparison, reviewCosts, THREE_WAY, tokensOf } from "../lib/fair.mjs";
+import { agyRawInput, agyRecount, buildReviewers, comparison, comparisonCsv, estimatePlans, listCapStop, listPriceUsd, parseModels, pinCheck, pinEnv, priceRatio, renderComparison, reviewCosts, THREE_WAY, tokensOf } from "../lib/fair.mjs";
 import { laptopMetered, probeAntigravity } from "../lib/reviewers.mjs";
 import { planJobs, runManifest, sampleRecord } from "../lib/runner.mjs";
 import { aacrTruth, listCases, readCase, specCopy } from "../lib/suites.mjs";
@@ -34,10 +34,19 @@ const claudeRounds = { calls: [
   { callId: "claude-2", outcome: "ok", model: "claude-opus-5-5", inputTokens: 7689, outputTokens: 173, cacheReadTokens: 7621, cacheWriteTokens: 62, costUsd: 0.0183 },
 ] };
 const codexRounds = { calls: [{ callId: "codex-1", outcome: "ok", model: null, inputTokens: 2000, outputTokens: 200, cacheReadTokens: 1200, thinkingTokens: 80, costUsd: null }] };
-// agy counts cache reads inside input_tokens and thinking inside output_tokens
-// (docs/internal-reviewer-drivers.md); the driver names the model agy's init event named.
-// These are the totals of the real staged review recorded there.
-const agyRounds = { calls: [{ callId: "antigravity-1", outcome: "ok", model: "gemini-4-neon-high", inputTokens: 26230, outputTokens: 17162, cacheReadTokens: 12564, thinkingTokens: 15035, costUsd: null }] };
+// agy's input_tokens leaves its cache reads out, and its output_tokens holds
+// its thinking (docs/internal-reviewer-drivers.md); the driver adds the cache
+// reads to the input and names the model agy's transcript named. These are
+// the totals of the real staged review recorded there: agy reported 26230
+// input and 12564 cache reads.
+const agyRounds = { calls: [{ callId: "antigravity-1", outcome: "ok", model: "gemini-4-neon-high", inputTokens: 26230 + 12564, outputTokens: 17162, cacheReadTokens: 12564, thinkingTokens: 15035, costUsd: null }] };
+// The two rounds of a real trial review (clean-python-feature, Antigravity,
+// run 2026-11-21-a311e0d, report/usage.json), written before the driver added
+// the cache reads: each round has more cache reads than input.
+const agyRawRounds = { calls: [
+  { callId: "finder:u1:local-1", outcome: "ok", model: "gemini-4-neon-high", inputTokens: 16474, outputTokens: 4222, costUsd: null, cacheReadTokens: 18521, thinkingTokens: 3608 },
+  { callId: "finder:u1:contracts-1", outcome: "ok", model: "gemini-4-neon-high", inputTokens: 16926, outputTokens: 5124, costUsd: null, cacheReadTokens: 23834, thinkingTokens: 4360 },
+] };
 
 describe("one price for every reviewer (failures 1, 2, 3)", () => {
   it("2. splits Claude Code's input into fresh input, cache reads and cache writes, and reports no thinking it was not given", () => {
@@ -49,11 +58,25 @@ describe("one price for every reviewer (failures 1, 2, 3)", () => {
   });
 
   it("2. takes Antigravity's cache reads out of its input, and keeps its thinking inside its output", () => {
-    expect(tokensOf(agyRounds)).toEqual({ freshInput: 26230 - 12564, cacheRead: 12564, cacheWrite: null, output: 17162, thinking: 15035 });
+    expect(tokensOf(agyRounds)).toEqual({ freshInput: 26230, cacheRead: 12564, cacheWrite: null, output: 17162, thinking: 15035 });
     // Gemini's output price includes thinking, so the 15035 thinking tokens are billed once, inside the 17162.
     const r = reviewCosts({ requested: "gemini-4-neon-high", usageRecord: agyRounds, prices: PRICES });
     expect(r.costs.priceModel).toBe("gemini-4-neon-high");
-    expect(r.costs.listUsd).toBeCloseTo(((26230 - 12564) * 3 + 12564 * 0.15 + 17162 * 15) / 1e6, 12);
+    expect(r.costs.listUsd).toBeCloseTo((26230 * 3 + 12564 * 0.15 + 17162 * 15) / 1e6, 12);
+    expect(agyRawInput(agyRounds)).toBe(false);
+  });
+
+  it("2. finds an Antigravity record written with agy's own input, and counts it again with the cache reads in", () => {
+    expect(agyRawInput(agyRawRounds)).toBe(true);
+    // As recorded, the fresh input was 16474 + 16926 - 42355 below zero, so 0.
+    expect(tokensOf(agyRawRounds).freshInput).toBe(0);
+    const fixed = agyRecount(agyRawRounds);
+    expect(fixed.calls.map((c) => c.inputTokens)).toEqual([16474 + 18521, 16926 + 23834]);
+    expect(agyRawInput(fixed)).toBe(false);
+    expect(tokensOf(fixed)).toEqual({ freshInput: 16474 + 16926, cacheRead: 18521 + 23834, cacheWrite: null, output: 4222 + 5124, thinking: 3608 + 4360 });
+    const r = reviewCosts({ requested: "gemini-4-neon-high", usageRecord: fixed, prices: PRICES });
+    expect(r.costs.listUsd).toBeCloseTo(((16474 + 16926) * 3 + (18521 + 23834) * 0.15 + (4222 + 5124) * 15) / 1e6, 12);
+    expect(agyRecount(null)).toBeNull();
   });
 
   it("1, 2. prices each kind at its own rate and never bills thinking twice", () => {

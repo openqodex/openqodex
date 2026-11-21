@@ -12,7 +12,8 @@
 // Ways it could fail, written before the code:
 //  1. A turn's answer or the session's usage is lost, the second answer is
 //     taken from the first turn, or the thinking and cache-read tokens agy
-//     reports apart are dropped or made into a cost.
+//     reports apart are dropped or made into a cost, or the cache reads agy
+//     leaves out of its input_tokens are not counted as input.
 //  2. A correction round starts a second process instead of going to the
 //     same session, or the note that says where the copy is goes missing
 //     from the first message or is repeated in a later one.
@@ -159,6 +160,20 @@ describe("the Antigravity stream reader, on recorded runs", () => {
     await new Promise((done) => setTimeout(done, 200));
     expect(pidsOf(bin).filter(alive)).toEqual([]);
     expect(existsSync(folder)).toBe(false);
+  });
+
+  it("1. counts agy's cache reads into the input, since agy's input_tokens leaves them out", async () => {
+    // The usage of a real agy 1.5.13 result line with cache reads above its
+    // input (the Gemini 4 Neon pin probe, 2026-11-21), put on the recorded
+    // first turn. The same prompt uncached read 9,861 input tokens.
+    const real = '"usage":{"input_tokens":2059,"output_tokens":27,"thinking_tokens":25,"cache_read_tokens":7795,"total_tokens":2086}';
+    const first = turns(TWO_TURNS)[0]!.replace(/("event":"result".*)"usage":\{[^}]*\}/, (_, head: string) => `${head}${real}`);
+    expect(first.trim().split("\n").at(-1)).toContain(real);
+    const session = antigravityDriver.start({ snapshotDir: realpathSync(tempDir("oq-agy-snap-")), deadline: Date.now() + 30_000, bin: standIn([first]), web: true });
+    const turn = await session.send("Review this.");
+    expect(turn.failure).toBeNull();
+    expect(turn.usage).toEqual({ turns: 1, input_tokens: 2059 + 7795, output_tokens: 27, cost_usd: null, thinking_tokens: 25, cache_read_tokens: 7795 });
+    await session.close();
   });
 
   it("5. a read outside the copy fails the turn, and the turn agy refused it in has no answer", async () => {
