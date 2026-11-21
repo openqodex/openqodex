@@ -1,6 +1,6 @@
 # Agents
 
-OpenQodex runs from Claude Code, Cursor, Codex CLI, Cline, Goose and Antigravity CLI. `openqodex init` installs it into each one it finds. Whichever agent asks for the review, the review itself runs in a reviewer process OpenQodex starts: Claude Code or Codex, on your own login, with no other key. Cursor is not used as a reviewer (`security` says why); in Cursor, Cline, Goose and Antigravity CLI the review works when Claude Code or Codex is installed too. Without either, `review` names the command with which the agent you are in reviews the change itself (see "Who reviews, by what is installed").
+OpenQodex runs from Claude Code, Cursor, Codex CLI, Cline, Goose and Antigravity CLI. `openqodex init` installs it into each one it finds. Whichever agent asks for the review, the review itself runs in a reviewer process OpenQodex starts: Claude Code, Codex or Antigravity CLI, on your own login, with no other key. Cursor is not used as a reviewer (`security` says why); in Cursor, Cline and Goose the review works when Claude Code, Codex or Antigravity CLI is installed too. Without any of them, `review` names the command with which the agent you are in reviews the change itself (see "Who reviews, by what is installed").
 
 ## Run init
 
@@ -69,8 +69,9 @@ The reviewer edits nothing and runs none of the repository's code. Claude Code h
 |---|---|
 | Claude Code, logged in | A fresh Claude Code process that OpenQodex starts reviews the change. |
 | Codex, logged in, and no Claude Code (or Claude Code logged out) | A fresh Codex process that OpenQodex starts reviews the change. |
-| Both, logged in | The agent you run `review` from reviews: Codex from Codex, Claude Code from Claude Code. From anywhere else, Claude Code. `--reviewer codex` or `reviewer: codex` in `~/.openqodex/config.yaml` picks Codex. |
-| Only Cursor (or both logged out), or Codex inside Codex's own sandbox | "Full review unavailable", exit 2, and a fallback: run `review --agent` and the agent you are in follows the brief it prints, then `review --finalize`. That report says on its first line after the verdict "Reviewed by the coding agent you are using." |
+| Antigravity CLI, signed in, and neither Claude Code nor Codex logged in | A fresh Antigravity (`agy`) process that OpenQodex starts reviews the change. |
+| Both, logged in | The agent you run `review` from reviews: Codex from Codex, Claude Code from Claude Code, Antigravity from Antigravity when it is signed in. From anywhere else, Claude Code. `--reviewer codex` or `reviewer: codex` in `~/.openqodex/config.yaml` picks Codex. |
+| Only Cursor (or all three logged out), or Codex inside Codex's own sandbox | "Full review unavailable", exit 2, and a fallback: run `review --agent` and the agent you are in follows the brief it prints, then `review --finalize`. That report says on its first line after the verdict "Reviewed by the coding agent you are using." |
 | None of them | "Full review unavailable", exit 2, and the scanner findings saved to a file as unchecked candidates, never as a review. The fallback line prints too, but no agent is there to follow it. |
 
 The skill tells the agent to follow the fallback when `review` prints it. The push hooks count a fallback review as reviewed, with one line naming who reviewed.
@@ -215,7 +216,7 @@ Antigravity reads `~/.gemini/AGENTS.md` in every session, and `AGENTS.md` and `.
 
 The hook runs before each shell command (Antigravity's `run_command` tool) and calls `hook check --agent antigravity`. For an unreviewed push in a repository that blocks, it answers `deny` with the reason, and Antigravity refuses the command. For anything else it answers `allow`, which leaves the decision to Antigravity's own permission settings. No trust step is needed. Checked with agy 1.5.13: it listed the server, loaded the skill, refused an unreviewed `git push` in a blocking repository, and ran `git status`.
 
-`init` merges into an empty `mcp_config.json`, which agy creates on its first run. The review itself runs in Claude Code or Codex.
+`init` merges into an empty `mcp_config.json`, which agy creates on its first run. Antigravity can also be the reviewer: from Antigravity, `review` starts a fresh agy session of its own that can only read the review copy, and `--reviewer antigravity` picks it from anywhere (`cli` and `security` say how).
 
 ## What the push gate does
 

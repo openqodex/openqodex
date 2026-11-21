@@ -10,8 +10,10 @@
 //     --model pins a reviewer the run does not use, or Codex is still refused
 //     a pin.
 // 17. The list price a wave's reviews cost is lost, or counted toward the cap.
+// 18. Antigravity signed out, or pinned to a model agy does not list, is found
+//     only when a review fails (lib/reviewers.mjs failure 7).
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { benchRoot, repoRoot } from "../lib/cases.mjs";
@@ -32,6 +34,10 @@ const claudeRounds = { calls: [
   { callId: "claude-2", outcome: "ok", model: "claude-opus-5-5", inputTokens: 7689, outputTokens: 173, cacheReadTokens: 7621, cacheWriteTokens: 62, costUsd: 0.0183 },
 ] };
 const codexRounds = { calls: [{ callId: "codex-1", outcome: "ok", model: null, inputTokens: 2000, outputTokens: 200, cacheReadTokens: 1200, thinkingTokens: 80, costUsd: null }] };
+// agy counts cache reads inside input_tokens and thinking inside output_tokens
+// (docs/internal-reviewer-drivers.md); the driver names the model agy's init event named.
+// These are the totals of the real staged review recorded there.
+const agyRounds = { calls: [{ callId: "antigravity-1", outcome: "ok", model: "gemini-4-neon-high", inputTokens: 26230, outputTokens: 17162, cacheReadTokens: 12564, thinkingTokens: 15035, costUsd: null }] };
 
 describe("one price for every reviewer (failures 1, 2, 3)", () => {
   it("2. splits Claude Code's input into fresh input, cache reads and cache writes, and reports no thinking it was not given", () => {
@@ -40,6 +46,14 @@ describe("one price for every reviewer (failures 1, 2, 3)", () => {
 
   it("2. keeps Codex's reasoning inside its output, and its cache writes unreported", () => {
     expect(tokensOf(codexRounds)).toEqual({ freshInput: 800, cacheRead: 1200, cacheWrite: null, output: 200, thinking: 80 });
+  });
+
+  it("2. takes Antigravity's cache reads out of its input, and keeps its thinking inside its output", () => {
+    expect(tokensOf(agyRounds)).toEqual({ freshInput: 26230 - 12564, cacheRead: 12564, cacheWrite: null, output: 17162, thinking: 15035 });
+    // Gemini's output price includes thinking, so the 15035 thinking tokens are billed once, inside the 17162.
+    const r = reviewCosts({ requested: "gemini-4-neon-high", usageRecord: agyRounds, prices: PRICES });
+    expect(r.costs.priceModel).toBe("gemini-4-neon-high");
+    expect(r.costs.listUsd).toBeCloseTo(((26230 - 12564) * 3 + 12564 * 0.15 + 17162 * 15) / 1e6, 12);
   });
 
   it("1, 2. prices each kind at its own rate and never bills thinking twice", () => {
@@ -68,6 +82,8 @@ describe("one price for every reviewer (failures 1, 2, 3)", () => {
     expect(PRICES["claude-opus-5-5"]).toMatchObject({ input: 4, cachedInput: 0.2, cacheWrite: 5, output: 20, source: "https://platform.claude.com/docs/en/about-claude/pricing", readDate: "2026-11-21" });
     expect(PRICES["gemini-4-neon"]).toMatchObject({ input: 3, cachedInput: 0.15, output: 15, readDate: "2026-11-21" });
     expect(PRICES["gemini-4-neon"].source).toMatch(/^https:\/\//);
+    // agy's id for the effort the comparison pins is priced at the model's own rates.
+    for (const k of ["input", "cachedInput", "output"]) expect(PRICES["gemini-4-neon-high"][k]).toBe(PRICES["gemini-4-neon"][k]);
     expect(PRICES["gpt-6.1-sol"]).toMatchObject({ input: 2, cachedInput: 0.1, output: 10 });
     for (const m of Object.values(THREE_WAY.models)) expect(PRICES[m]).toBeDefined();
   });
@@ -76,8 +92,8 @@ describe("one price for every reviewer (failures 1, 2, 3)", () => {
 describe("the model each reviewer is pinned to (failures 4, 5, 6)", () => {
   it("4. reads a bare --model as Claude Code's pin, and pairs as each reviewer's, in its own variable", () => {
     expect(parseModels("claude-opus-5-5")).toEqual({ claude: "claude-opus-5-5" });
-    expect(parseModels("claude=claude-opus-5-5,codex=gpt-6.1-sol,antigravity=gemini-4-neon")).toEqual(THREE_WAY.models);
-    expect(pinEnv(THREE_WAY.models)).toEqual({ ANTHROPIC_MODEL: "claude-opus-5-5", OPENQODEX_CODEX_MODEL: "gpt-6.1-sol", OPENQODEX_ANTIGRAVITY_MODEL: "gemini-4-neon" });
+    expect(parseModels("claude=claude-opus-5-5,codex=gpt-6.1-sol,antigravity=gemini-4-neon-high")).toEqual(THREE_WAY.models);
+    expect(pinEnv(THREE_WAY.models)).toEqual({ ANTHROPIC_MODEL: "claude-opus-5-5", OPENQODEX_CODEX_MODEL: "gpt-6.1-sol", OPENQODEX_ANTIGRAVITY_MODEL: "gemini-4-neon-high" });
     expect(() => parseModels("cursor=x")).toThrow(/names one of claude, codex, antigravity/);
     expect(() => parseModels("codex=a,codex=b")).toThrow(/twice/);
   });
@@ -88,6 +104,10 @@ describe("the model each reviewer is pinned to (failures 4, 5, 6)", () => {
     const mixed = { calls: [...claudeRounds.calls, { outcome: "ok", model: "claude-haiku-5-5", inputTokens: 1, outputTokens: 1 }] };
     expect(pinCheck({ requested: "claude-opus-5-5", usageRecord: mixed }).check).toBe("mismatch");
     expect(pinCheck({ requested: "gpt-6.1-sol", usageRecord: codexRounds }).check).toBe("not reported");
+    expect(pinCheck({ requested: "gemini-4-neon-high", usageRecord: agyRounds }).check).toBe("match");
+    expect(pinCheck({ requested: "gemini-4-neon-xhigh", usageRecord: agyRounds })).toEqual({ requested: "gemini-4-neon-xhigh", served: ["gemini-4-neon-high"], check: "mismatch" });
+    // A session whose init event named no model: the driver names none, so the check says not reported.
+    expect(pinCheck({ requested: "gemini-4-neon-high", usageRecord: { calls: [{ ...agyRounds.calls[0], model: null }] } }).check).toBe("not reported");
     expect(pinCheck({ usageRecord: claudeRounds }).check).toBe("not pinned");
   });
 
@@ -134,6 +154,37 @@ describe("the run's caps and probes (failures 7, 15, 17)", () => {
     expect(buildReviewers(join(tempDir("oq-fair-empty-"), "bin.js"))).toBeNull();
   });
 
+  // A stand-in `agy` (the reviewer, never a model call): --version, and
+  // `models` as agy 1.5.13 prints it signed in, or its sign-in error. It
+  // refuses to list when a Gemini key reaches it, which the driver drops.
+  function agyStandIn({ signedIn = true } = {}) {
+    const dir = tempDir("oq-fair-agy-");
+    const listing = "gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\n";
+    writeFileSync(join(dir, "agy"), [
+      `#!${process.execPath}`,
+      'if (process.argv[2] === "--version") { console.log("1.5.13"); process.exit(0); }',
+      'if (process.argv[2] !== "models" || process.env.GEMINI_API_KEY) process.exit(9);',
+      'process.stderr.write("Fetching available models...\\n");',
+      signedIn ? `process.stdout.write(${JSON.stringify(listing)});` : 'process.stderr.write("Error: Please sign in to view available models. Launch the CLI without arguments to sign in.\\n"); process.exit(1);',
+      "",
+    ].join("\n"));
+    chmodSync(join(dir, "agy"), 0o755);
+    const dist = tempDir("oq-fair-dist-");
+    writeFileSync(join(dist, "lib.js"), 'var REVIEWER_NAMES = ["claude", "codex", "antigravity", "cursor"];\n');
+    return { env: { PATH: `${dir}:/usr/bin:/bin`, HOME: dir, GEMINI_API_KEY: "test-placeholder" }, cli: join(dist, "bin.js") };
+  }
+
+  it("18. checks Antigravity's sign-in with agy models, and that it lists the pin, in the reviewer's environment", async () => {
+    const signedIn = agyStandIn();
+    expect(await probeAntigravity({ ...signedIn, model: "gemini-4-neon-high" })).toEqual({ ok: true, blocked: false, version: "1.5.13", model: null, text: "ok" });
+    const unlisted = await probeAntigravity({ ...signedIn, model: "gemini-4-neon" });
+    expect(unlisted.ok).toBe(false);
+    expect(unlisted.text).toBe("agy models does not list the pinned model gemini-4-neon (it lists gemini-4-neon-high, gemini-4-neon-xhigh)");
+    const out = await probeAntigravity({ ...agyStandIn({ signedIn: false }), model: "gemini-4-neon-high" });
+    expect(out).toMatchObject({ ok: false, blocked: true, version: "1.5.13" });
+    expect(out.text).toBe("agy models failed, so Antigravity is not signed in: Error: Please sign in to view available models. Launch the CLI without arguments to sign in.");
+  });
+
   it("17. counts Antigravity on a Google login as not metered, and with a Gemini key as metered", () => {
     expect(laptopMetered("antigravity", { PATH: "/usr/bin" })).toBe(false);
     expect(laptopMetered("antigravity", { GEMINI_API_KEY: "test-placeholder" })).toBe(true);
@@ -156,11 +207,11 @@ describe("run.mjs flags for the comparison (failure 16)", () => {
   it("refuses --three-way with flags that change what it compares", () => {
     const p = run(["--three-way", "--reviewers", "claude", "--max-usd", "1", "--max-minutes", "1"]);
     expect(p.status).toBe(2);
-    expect(p.stderr).toContain("--reviewers: --three-way names the reviewers, the models and the graph setting itself (claude claude-opus-5-5, codex gpt-6.1-sol, antigravity gemini-4-neon, graph on)");
+    expect(p.stderr).toContain("--reviewers: --three-way names the reviewers, the models and the graph setting itself (claude claude-opus-5-5, codex gpt-6.1-sol, antigravity gemini-4-neon-high, graph on)");
   });
 
   it("refuses a pin on a reviewer the run does not use, and no longer refuses a Codex pin", () => {
-    const unused = run(["--reviewers", "claude", "--model", "antigravity=gemini-4-neon", "--max-usd", "1", "--max-minutes", "1"]);
+    const unused = run(["--reviewers", "claude", "--model", "antigravity=gemini-4-neon-high", "--max-usd", "1", "--max-minutes", "1"]);
     expect(unused.status).toBe(2);
     expect(unused.stderr).toContain("--model pins antigravity, which this run does not review with");
     // The next rule a run without --wave meets is the wave's, not a refusal of the pin.

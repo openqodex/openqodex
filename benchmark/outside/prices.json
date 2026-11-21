@@ -122,6 +122,15 @@
       "readDate": "2026-11-21",
       "deploymentType": "Gemini API standard paid tier",
       "context": "One rate with no prompt-length tier. The output price includes thinking tokens (the pricing page's row is labelled so). Implicit caching only, so there is no cache write price."
+    },
+    "gemini-4-neon-high": {
+      "input": 3,
+      "cachedInput": 0.15,
+      "output": 15,
+      "source": "https://aistudio.google.com/docs/pricing",
+      "readDate": "2026-11-21",
+      "deploymentType": "Gemini API standard paid tier",
+      "context": "The Antigravity CLI's id for Gemini 4 Neon at high thinking effort (agy models lists it as Gemini 4 Neon (High)). The pricing page prices the model, not the effort, so these are the gemini-4-neon rates; a higher effort costs more only through more thinking tokens, which are output."
     }
   }
 }

@@ -43,9 +43,9 @@ Then OpenQodex starts reviewers: separate Claude Code or Codex processes on your
 | Cursor | yes | no | no, a rule asks Cursor to review |
 | Cline | yes | no | no, a rule asks Cline to review |
 | Goose | yes | no | no, the hints ask Goose to review |
-| Antigravity CLI | yes | no | yes |
+| Antigravity CLI | yes | yes | yes |
 
-In Cursor, Cline, Goose and Antigravity CLI, the review needs Claude Code or Codex installed as the reviewer. A push gate is a hook that looks for a review before your agent runs `git push`.
+In Cursor, Cline and Goose, the review needs Claude Code, Codex or Antigravity CLI installed as the reviewer. A push gate is a hook that looks for a review before your agent runs `git push`.
 
 ## Requirements
 

@@ -18,6 +18,10 @@
 // 6. A run spends on a reviewer the build under test has no driver for
 //    (Antigravity before its driver lands): the probe reads the build's
 //    reviewer names first and says so in one line.
+// 7. Antigravity signed out, or pinned to a model agy does not offer, is
+//    found only when the first review fails: the probe runs `agy models`,
+//    which needs the sign-in and makes no model call, in the environment
+//    the driver gives agy, and the pin must be one of the ids it lists.
 import { execFile, spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -163,18 +167,49 @@ export function codexModelFrom(header) {
   return /^model:\s*(\S+)\s*$/m.exec(String(header ?? ""))?.[1] ?? "unknown";
 }
 
-// Antigravity: the build must have its driver, and `agy` must answer
-// --version. The model is read from each review's usage record, which the
-// driver writes; the probe names none.
-export async function probeAntigravity({ env = process.env, cli = null } = {}) {
+// The environment the Antigravity reviewer gets (packages/review/src/agents/antigravity.ts agyEnv):
+// no Gemini key, so the probe is signed in only if the reviewer will be.
+const AGY_ALWAYS = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "TERM", "TZ", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy", "SSL_CERT_FILE"];
+
+export function agyEnv(env = process.env) {
+  const out = {};
+  for (const [k, v] of Object.entries(env)) if (v !== undefined && (AGY_ALWAYS.includes(k) || k.startsWith("LC_"))) out[k] = v;
+  if (out.PATH !== undefined) out.PATH = out.PATH.split(":").filter((d) => d.startsWith("/")).join(":");
+  out.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
+  return out;
+}
+
+// The model ids `agy models` prints, one per line before a tab and its display name.
+export function agyModelIds(stdout) {
+  return [...String(stdout ?? "").matchAll(/^([a-z0-9][a-z0-9.-]*)\t/gm)].map((m) => m[1]);
+}
+
+// Antigravity: the build must have its driver, `agy` must answer --version,
+// and `agy models` must exit 0 (signed in; it makes no model call) and list
+// the pin. The model that answered is read from each review's usage record,
+// which the driver writes from agy's init event; the probe names none.
+export async function probeAntigravity({ env = process.env, cli = null, model = null } = {}) {
   const names = cli ? buildReviewers(cli) : null;
   if (!names?.includes("antigravity")) return { ok: false, blocked: false, version: null, model: null, text: `the build under test has no Antigravity reviewer driver (it knows ${names ? names.join(", ") : "no reviewer list"}); build a CLI that has packages/review/src/agents/antigravity.ts with node benchmark/build-cli.mjs` };
+  const e = agyEnv(env);
+  let version;
   try {
-    const { stdout } = await run("agy", ["--version"], { env, timeout: 20_000 });
-    return { ok: true, blocked: false, version: /\d+\.\d+\.\d+/.exec(stdout)?.[0] ?? stdout.trim(), model: null, text: "ok" };
+    const { stdout } = await run("agy", ["--version"], { env: e, timeout: 20_000 });
+    version = /\d+\.\d+\.\d+/.exec(stdout)?.[0] ?? stdout.trim();
   } catch (error) {
     return { ok: false, blocked: false, version: null, model: null, text: `agy --version failed: ${String(error.message).split("\n")[0]}` };
   }
+  let listed;
+  try {
+    listed = agyModelIds((await run("agy", ["models"], { env: e, timeout: 20_000 })).stdout);
+  } catch (error) {
+    const lastLine = (t) => String(t ?? "").split("\n").map((l) => l.trim()).filter(Boolean).at(-1);
+    const said = lastLine(error.stderr) ?? lastLine(error.stdout) ?? String(error.message).split("\n")[0];
+    const signedOut = /sign in/i.test(said);
+    return { ok: false, blocked: signedOut, version, model: null, text: `agy models failed${signedOut ? ", so Antigravity is not signed in" : ""}: ${said}` };
+  }
+  if (model && !listed.includes(model)) return { ok: false, blocked: false, version, model: null, text: `agy models does not list the pinned model ${model} (it lists ${listed.length > 0 ? listed.join(", ") : "none"})` };
+  return { ok: true, blocked: false, version, model: null, text: "ok" };
 }
 
 export function probeReviewer(name, opts) {

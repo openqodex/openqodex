@@ -21,7 +21,8 @@
 //     from the parts is wrong.
 import { chmodSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
+import { AGY_AGENT, antigravityDriver } from "../src/agents/antigravity.js";
 import { claudeDriver } from "../src/agents/claude.js";
 import { codexDriver } from "../src/agents/codex.js";
 import type { Turn } from "../src/agents/driver.js";
@@ -121,6 +122,43 @@ process.stdin.on("end", () => {
     // Codex named no cache writes here, so the rounds name none.
     expect(calls.every((c) => !("cacheWriteTokens" in c))).toBe(true);
     expect(usageTotals(calls).costUsd).toBeNull();
+  });
+
+  it("1, 6, 8. Antigravity: each round its share of the session's totals, cache reads and thinking apart, under the model agy's init event named", async () => {
+    // agy's result event carries the session's totals so far; cache reads are
+    // part of input_tokens and thinking part of output_tokens.
+    const bin = standIn(
+      "agy",
+      `const totals = [
+  { input_tokens: 4707, output_tokens: 300, thinking_tokens: 195, cache_read_tokens: 1200 },
+  { input_tokens: 7431, output_tokens: 325, thinking_tokens: 218, cache_read_tokens: 4000 },
+];
+let n = 0;
+const emit = (e) => console.log(JSON.stringify(e));
+require("node:readline").createInterface({ input: process.stdin }).on("line", () => {
+  if (n === 0) emit({ event: "init", conversation_id: "c", init: { model: "gemini-4-neon-high", agent: ${JSON.stringify(AGY_AGENT)} } });
+  const usage = { ...totals[n], total_tokens: totals[n].input_tokens + totals[n].output_tokens };
+  n++;
+  emit({ event: "result", result: { status: "SUCCESS", response: "{}", num_turns: n, usage } });
+});
+setInterval(() => {}, 1000);`,
+    );
+    vi.stubEnv("OPENQODEX_HOME", tempDir("oq-usage-home-"));
+    try {
+      const metered = meterSession(antigravityDriver.start({ snapshotDir: snapshot(), deadline: Date.now() + 30_000, bin, web: false }), { driver: "antigravity", now: Date.now });
+      await metered.session.send("Review this.");
+      await metered.session.send("Fix these.");
+      await metered.session.close();
+      const calls = metered.calls();
+      expect(calls.map((c) => [c.callId, c.purpose, c.model, c.inputTokens, c.outputTokens, c.cacheReadTokens, c.thinkingTokens, c.costUsd, c.outcome])).toEqual([
+        ["antigravity-1", "brief", "gemini-4-neon-high", 4707, 300, 1200, 195, null, "ok"],
+        ["antigravity-2", "correction", "gemini-4-neon-high", 7431 - 4707, 25, 2800, 23, null, "ok"],
+      ]);
+      // agy names no cache writes, so the rounds name none.
+      expect(calls.every((c) => !("cacheWriteTokens" in c))).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("5. a round that failed is recorded as failed, with what its total says it added", () => {

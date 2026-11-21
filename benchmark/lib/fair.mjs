@@ -40,12 +40,15 @@ import { dirname, join } from "node:path";
 export const PIN_ENV = { claude: "ANTHROPIC_MODEL", codex: "OPENQODEX_CODEX_MODEL", antigravity: "OPENQODEX_ANTIGRAVITY_MODEL" };
 
 // The three-way comparison for the blog: one model per tool, the product's
-// default graph setting, two repeats (the owner's decision).
+// default graph setting, two repeats (the owner's decision). Antigravity's
+// pin is an id `agy models` lists: gemini-4-neon-high is Gemini 4 Neon at
+// high effort, the Antigravity driver's default, and agy has no bare
+// gemini-4-neon.
 export const THREE_WAY = Object.freeze({
   reviewers: ["claude", "codex", "antigravity"],
   graph: ["on"],
   repeat: 2,
-  models: Object.freeze({ claude: "claude-opus-5-5", codex: "gpt-6.1-sol", antigravity: "gemini-4-neon" }),
+  models: Object.freeze({ claude: "claude-opus-5-5", codex: "gpt-6.1-sol", antigravity: "gemini-4-neon-high" }),
 });
 
 /**
