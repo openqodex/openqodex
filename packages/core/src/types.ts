@@ -609,7 +609,10 @@ export type SubmissionV2 = {
 
 // What the tool records about the reviewer process it started. Nothing in it
 // comes from the model.
-export type ReviewerUsage = { turns: number; input_tokens: number | null; output_tokens: number | null; cost_usd: number | null };
+// `thinking_tokens` and `cache_read_tokens`: set only by a driver whose agent
+// reports them apart (Antigravity), where they are part of output_tokens and
+// input_tokens; absent for the others.
+export type ReviewerUsage = { turns: number; input_tokens: number | null; output_tokens: number | null; cost_usd: number | null; thinking_tokens?: number | null; cache_read_tokens?: number | null };
 
 export type ReviewerRecord = {
   driver: string;

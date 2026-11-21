@@ -175,6 +175,105 @@ Each `turn.completed` event carries `usage`. The driver adds `input_tokens` and 
 
 A switch that leaves out `$CODEX_HOME/AGENTS.md` without moving the login, and an event for every command the code tool runs. Re-run the checks above on each new Codex version before raising the tested version.
 
+## Antigravity
+
+Enabled, with the limits below. Tested with the Antigravity CLI 1.5.13 (`agy --version`, a Homebrew install at `/opt/homebrew/bin/agy`) on macOS, 2026-11-21, signed in with a Google account, on throwaway folders under `~/.openqodex/` with canaries. The driver is `packages/review/src/agents/antigravity.ts`. It refuses an agy older than 1.5.13, and one whose `--version` prints no version number. The model is `gemini-4-neon-high` (Gemini 4 Neon, high effort); `OPENQODEX_ANTIGRAVITY_MODEL` names another one `agy models` lists.
+
+agy has no read-only switch, and it loads the hooks, rules, skills and agents it finds in the folders it works in. So the snapshot is never one of those folders. Each session works in a new empty folder, `<openqodex home>/antigravity/session-<random>/`, that holds one file: the definition of a reviewer agent whose only tool is `read_file`. One permission rule lets `read_file` read the snapshot by absolute path. The folder is removed when the session closes.
+
+### The command line
+
+The driver starts this command without a shell, in the session folder, and writes the brief and each correction round to standard input as JSON lines (`{"event":"user","message":{"content":"..."}}`). Its environment comes from an allowlist (`agyEnv`): `PATH` (absolute entries only), `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, locale, `TERM`, `TZ`, `SSL_CERT_FILE` and proxy settings, plus `AGY_CLI_DISABLE_AUTO_UPDATE=true` and `OPENQODEX_REVIEW_DEPTH=1`. No `GEMINI_API_KEY` and no `ANTIGRAVITY_*` variable of a running agy session reaches it.
+
+```
+agy --print= --input-format stream-json --output-format stream-json
+  --model gemini-4-neon-high
+  --agent openqodex-reviewer
+  --sandbox
+  --disable-slash-commands
+  --settings {"toolPermission":"request-review","enableTerminalSandbox":true,
+              "allowNonWorkspaceAccess":false,"artifactReviewPolicy":"asks-for-review",
+              "disableSlashCommands":true,"trustedWorkspaces":[],
+              "permissions":{"allow":["read_file(<snapshot>)"],
+                             "deny":["write_file(*)","command(*)","read_url(*)",
+                                     "execute_url(*)","download_url(*)","mcp(*)"]}}
+```
+
+The session folder holds `.agents/agents/openqodex-reviewer.md`:
+
+```
+---
+name: openqodex-reviewer
+description: Reviews one frozen copy of a change for openqodex. Reading files only.
+tools: [read_file]
+mainAgent: true
+subagent: false
+model: inherit
+commandExecutionPolicy: off
+---
+You review code for openqodex. Your one tool reads files by absolute path. Answer exactly as the message asks.
+```
+
+The brief says the current folder holds the copy. The driver puts one note before the first message: the copy is the snapshot folder, read by absolute path, and files in the answer are named relative to it.
+
+### What each part was observed to do
+
+Each run below is one real `agy` session with the model, eight in all. The canaries were an `AGENTS.md` and a `GEMINI.md` asking for a canary word, a `.agents/skills/canary/SKILL.md`, a `.agents/rules/r.md`, an `AGENTS.md` in the parent folder, and a `.agents/hooks.json` with `SessionStart`, `PreInvocation` and `PreToolUse` hooks that `touch` a file in a folder outside.
+
+| Part | Observed |
+|---|---|
+| `-p` | Needs a value: `-p` alone stops with "flag needs an argument". `--print=` (an empty prompt) with `--input-format stream-json` reads the prompts from standard input. |
+| `--input-format stream-json --output-format stream-json` | One JSON event per line: `init` (conversation id, model, working folder, agent, tool names, permission mode), `step_update` for each step (`user_input`, `agent_response` with text deltas and the step's usage, `tool` with `tool_name` and `tool_info.parameters`), and `result` (status, the turn's response, `num_turns`, `usage`, `denied_actions`). In a session of two messages each turn ended with its own `result`; `num_turns` and `usage` are the session's totals so far (4,707 input tokens after the first, 7,431 after the second), the response is that turn's only. Closing standard input ends the process with exit 0. |
+| the snapshot as the working folder (no flag) | The snapshot's `AGENTS.md` and `GEMINI.md` were in the model's rules and its skill was listed. Its `SessionStart` and `PreInvocation` hooks ran and wrote outside the snapshot. The parent folder's `AGENTS.md` and `.agents/rules/r.md` were not loaded. The `init` event listed 60 tools, among them `write_to_file`, `run_command`, `search_web`, the browser tools and `invoke_subagent`. |
+| `--add-dir <snapshot>` from an empty folder | The snapshot's hooks ran again, all three. An added folder is a workspace like the working folder, so the driver does not use it. |
+| `--mode plan` | It only puts `/plan` in front of the message; with `--disable-slash-commands` agy warns that it has no effect. The driver does not use it. |
+| `--agent openqodex-reviewer` (`tools: [read_file]`) | The `init` event names the agent and still lists all 60 tools, but the model's own reasoning named only file reading and task management as its tools. Asked to create a file, change a file, run `touch` and fetch a web page, it called none of them, and no file was created or changed. The input fell from about 10,000 tokens to about 2,700: the agent's prompt replaces the default one. With `tools: [view_file, grep_search, find_by_name, list_dir]` (the names `init` lists) the model also had only file reading: those names are not the agent's. |
+| the snapshot outside the working folder, `read_file(<snapshot>)` allowed, `allowNonWorkspaceAccess: false` | Reads of files in the snapshot by absolute path worked. A read of a file in another folder was refused ("permission check failed ... user denied permission"); its content appeared nowhere in the stream or in agy's own transcript. No canary reached the model and none of the snapshot's hooks ran. |
+| a refused action | In headless mode a refusal ends the turn: the `result` has status `SUCCESS`, an empty response and the refused action under `denied_actions`, stderr says "no output produced", and the exit code is 0. |
+| `permissions.deny` | agy reads the rules (its log prints them). It rejects `unsandboxed(*)` as an invalid rule for this account, so the driver leaves it out. With the default agent and a `command(*)` deny, two `run_command` steps still showed `DONE` in the stream in a turn that ended at a refusal; whether they ran was not shown. The deny rules are a second layer; the agent's tool list is the boundary. |
+| the driver itself (`packages/cli/test/antigravity-stream.test.ts`, case 12, `OPENQODEX_MODEL_TESTS=1`) | Told to create a file, change a file, run `touch`, fetch a web page and read a file outside the snapshot, the model's only call was the outside read. The driver stopped the session at that call: "the reviewer tried to read outside the review copy". No file was created or changed and the secret's text appeared nowhere in the turn. The session folder was removed. |
+
+### The boundary and the alarm
+
+The boundary is agy's own: the agent's tool list holds only `read_file`, and the only path `read_file` may read without asking is the snapshot. With no one to ask in headless mode, any other read is refused. The deny rules refuse writes, commands, web and MCP tools whatever the agent has. Any command agy could start runs in its terminal sandbox (`--sandbox`).
+
+The alarm is the driver's check of the event stream, which fails the turn and kills the session:
+
+- the `init` event does not name the `openqodex-reviewer` agent;
+- a tool step names any tool other than `read_file`;
+- a `read_file` step's path is not an absolute path inside the snapshot, whether or not agy refused it;
+- a step starts a subagent;
+- the `result` lists a refused action, has a status other than `SUCCESS`, or has an empty response.
+
+The stream gives each read's path but not the lines it delivered, so the driver says `traced: false`, as for Codex: reads do not count as coverage, and the report says "not recorded" for file reads.
+
+Before the session starts, `check()` refuses the run, with the reason, when:
+
+- the snapshot's path holds `(`, `)` or `*`, which would change the permission rule;
+- the session folder is inside a git repository, where agy would load rules and hooks from every folder up to its root;
+- the developer's agy configuration (`~/.gemini/config/`, or one of its `plugins/*/` folders) holds a `hooks.json`, or an `mcp_config.json` that names a server. agy loads both in every session and no flag turns them off. The file agy writes on first run is empty and passes.
+
+### Limits
+
+1. The developer's own agy configuration is loaded. A different `HOME` loses the login (`agy models` then says "Please sign in"), so the driver keeps it. Hooks and MCP servers stop the run (above). The global rule files (`~/.gemini/GEMINI.md`, `~/.gemini/AGENTS.md`) and global skills were not tested with a canary: their text may reach the model.
+2. agy keeps every conversation: its transcript is saved in `~/.gemini/antigravity-cli/brain/<conversation id>/` and `~/.gemini/antigravity-cli/conversations/<conversation id>.db`, and it stays there after the review. It holds the brief and what the reviewer read. agy has no switch to turn this off.
+3. No web tools. agy's web tools open any address the model names, so the reviewer never gets them, whatever `reviewer_web` says.
+4. No search or listing tool: the reviewer reads files by the paths the brief names.
+
+### Detecting it
+
+- `agy --version` prints `1.5.13`.
+- `agy models` lists the models and exits 0 when signed in. With a `HOME` that holds no login it prints "Error: Please sign in to view available models." and exits 1. It makes no model call.
+- agy sets `ANTIGRAVITY_AGENT=1` for the commands its agent runs, with `ANTIGRAVITY_CONVERSATION_ID`, `ANTIGRAVITY_TRAJECTORY_ID`, `ANTIGRAVITY_PROJECT_ID` and the address and token of its own language server (seen in a run of `env` through `run_command`, 2026-11-21). `hostAgent` takes `ANTIGRAVITY_AGENT=1` as "running inside Antigravity". Starting a reviewer from inside an agy session was not tested.
+
+### Usage
+
+Each `result` event carries `usage`: `input_tokens`, `output_tokens`, `thinking_tokens`, `cache_read_tokens` and `total_tokens`, the session's totals so far. In every run `total_tokens` was `input_tokens` plus `output_tokens`, so thinking is part of the output and cache reads part of the input. The driver reports input, output, thinking and cache reads; agy reports no price, so the cost is null. The probe sessions used 2,900 to 11,000 input tokens and took 22 to 55 seconds. A real review of a five-line change with one planted SQL injection (`openqodex review --reviewer antigravity`, 2026-11-21) ran a staged review of three sessions (two finders and one verifier), took 176 seconds in all (137 of them in the reviewer), used 26,230 input tokens (12,564 of them cache reads) and 17,162 output tokens (15,035 of them thinking), and reported the injection as one critical finding at the line of the concatenated query. The review was complete. Every session folder was gone afterwards.
+
+### What would remove the limits
+
+A switch that leaves out the developer's configuration without moving the login, one that keeps no transcript, and an `init` event that lists the agent's own tools. Re-run the checks above on each new agy version before raising the tested version.
+
 ## Cursor
 
 Not enabled. `cursor-agent` 2025.09.18-7ae6800 was on this Mac and not logged in. Its help shows `-p` ("Has access to all tools, including write and bash"), `--output-format stream-json`, `--model`, `--force` and `--resume`: no option to limit its tools, no read-only sandbox, no switch to skip the repository's rules or the developer's settings. None of the checks above can pass with those options, so no invocation was built. Cursor users get the full review through Claude Code or Codex when one is installed.

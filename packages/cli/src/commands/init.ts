@@ -45,7 +45,7 @@ const USAGE =
 // The one question init asks, after the whole plan.
 const WRITE_QUESTION = "Write these files?";
 
-const HOST_NAMES: Record<NonNullable<ReturnType<typeof hostAgent>>, string> = { claude: "Claude Code", codex: "Codex", cursor: "Cursor" };
+const HOST_NAMES: Record<NonNullable<ReturnType<typeof hostAgent>>, string> = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity", cursor: "Cursor" };
 
 function parseFlags(args: string[]): Flags | string {
   const flags: Flags = { agents: [], project: false, yes: false, uninstall: false, dryRun: false, hook: null, noRepo: false, noReview: false, mcp: null };
@@ -472,7 +472,7 @@ async function runLocked(s: Setup): Promise<Outcome> {
   // the plan is asked about when it writes files; else the agent this runs
   // inside; else none.
   //
-  // A host marker (CLAUDECODE, CODEX_THREAD_ID, CURSOR_AGENT) counts as
+  // A host marker (CLAUDECODE, CODEX_THREAD_ID, ANTIGRAVITY_AGENT, CURSOR_AGENT) counts as
   // consent because it grants nothing --yes does not: whoever can run init
   // in that shell can pass --yes. It only spares an agent's shell, which has
   // no terminal, the exit 2. Decided 2026-10-07; uninstall still needs --yes.

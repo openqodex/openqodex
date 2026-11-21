@@ -20,7 +20,7 @@
 import { join, relative, resolve } from "node:path";
 import { OpenQodexError, STATE_DIR, gateReceipt, openReportDir, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, writeLatest, writeReportFiles } from "@openqodex/core";
 import type { ChangeScope, Config, Latest, ReviewerSessionRecord, Severity } from "@openqodex/core";
-import { DEPTH_ENV, TIMED_OUT, claudeDriver, codexDriver, cursorDriver, redactStored, reviewerOrder, runReviewCore } from "@openqodex/review";
+import { DEPTH_ENV, TIMED_OUT, antigravityDriver, claudeDriver, codexDriver, cursorDriver, redactStored, reviewerOrder, runReviewCore } from "@openqodex/review";
 import type { CorrectionRound, ReviewCoreResult, ReviewDeps, ReviewerDriver } from "@openqodex/review";
 import { createToolResolver } from "@openqodex/scanners";
 import { announceRepoFiles } from "./agents/repo-folder.js";
@@ -51,7 +51,7 @@ function timedOutLine(timeoutMs: number): string {
 }
 
 // The order `auto` tries them in, after the agent running the command.
-const DRIVERS: ReviewerDriver[] = [claudeDriver, codexDriver, cursorDriver];
+const DRIVERS: ReviewerDriver[] = [claudeDriver, codexDriver, antigravityDriver, cursorDriver];
 
 // Every file a review writes in its run folder may quote the code under review.
 const PRIVATE = 0o600;

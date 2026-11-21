@@ -5,7 +5,8 @@
 // of every tool call the agent reported. Nothing a driver returns is trusted
 // as a claim: the run checks the trace and the answer with scripts.
 //
-// Claude Code (claude.ts) and Codex (codex.ts) are enabled. Cursor
+// Claude Code (claude.ts), Codex (codex.ts) and Antigravity (antigravity.ts)
+// are enabled. Cursor
 // (cursor.ts) failed checks with its real binary and says so from detect();
 // docs/internal-reviewer-drivers.md records the runs. A driver is enabled
 // once its isolation was shown with the real binary.
@@ -159,16 +160,18 @@ export function findOnPath(name: string, forbidden: string[], path = process.env
 }
 
 // The reviewers `--reviewer` accepts, besides `auto`.
-export const REVIEWER_NAMES = ["claude", "codex", "cursor"] as const;
+export const REVIEWER_NAMES = ["claude", "codex", "antigravity", "cursor"] as const;
 
 // The agent running this command, when its environment says so. Claude Code
 // sets CLAUDECODE=1 for its commands; Codex sets CODEX_THREAD_ID (seen with
-// codex-cli 0.160.0); Cursor sets CURSOR_AGENT in its agent's shell (the
-// marker the skills CLI reads). `review` tries this agent first, and `init`
+// codex-cli 0.160.0); Antigravity sets ANTIGRAVITY_AGENT=1 for the commands
+// its agent runs (seen with agy 1.5.13); Cursor sets CURSOR_AGENT in its
+// agent's shell (the marker the skills CLI reads). `review` tries this agent first, and `init`
 // takes it as consent to its defaults when there is no terminal.
 export function hostAgent(env: NodeJS.ProcessEnv = process.env): (typeof REVIEWER_NAMES)[number] | null {
   if (env.CLAUDECODE === "1") return "claude";
   if (env.CODEX_THREAD_ID) return "codex";
+  if (env.ANTIGRAVITY_AGENT === "1") return "antigravity";
   if (env.CURSOR_AGENT) return "cursor";
   return null;
 }

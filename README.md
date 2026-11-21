@@ -91,7 +91,7 @@ OpenQodex itself collects no usage data. The built-in scanners, as OpenQodex run
 
 ## What it does not do yet
 
-- No reviewer other than Claude Code or Codex. Cursor cannot be the reviewer. `cursor-agent` 2025.09.18 offered no way to limit it to reading.
+- No reviewer other than Claude Code, Codex or Antigravity (`agy`). Cursor cannot be the reviewer. `cursor-agent` 2025.09.18 offered no way to limit it to reading.
 - Without a reviewer, `review` prints "Full review unavailable" and exits 2. It saves the scanner findings, unchecked, to `unchecked-candidates.json`. It also names a fallback command, `review --agent`. In that fallback, your coding agent reviews its own change.
 - Inside the Codex sandbox, a second Codex process does not start. So Codex cannot be the reviewer there. OpenQodex tested this with codex-cli 0.160.0 on macOS.
 - No review on your own API key, except in the GitHub Action.

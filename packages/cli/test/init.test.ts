@@ -584,7 +584,7 @@ describe("18. init asks once", () => {
     expect(cli(withYes, ["init", "--yes", "--agent", "claude-code"]).status).toBe(0);
     // Git's object names hold each sandbox's commit time; every other path is compared.
     const files = (s: Sandbox): string[] => Object.keys(snapshot(s)).filter((p) => !p.includes("/.git/objects/")).sort();
-    for (const marker of [{ CLAUDECODE: "1" }, { CODEX_THREAD_ID: "019a0000-0000-0000-0000-000000000000" }, { CURSOR_AGENT: "1" }]) {
+    for (const marker of [{ CLAUDECODE: "1" }, { CODEX_THREAD_ID: "019a0000-0000-0000-0000-000000000000" }, { ANTIGRAVITY_AGENT: "1" }, { CURSOR_AGENT: "1" }]) {
       const s = sandbox();
       const r = cli(s, ["init", "--agent", "claude-code"], { env: marker });
       expect(r.status, r.stderr).toBe(0);

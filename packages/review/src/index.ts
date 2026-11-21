@@ -14,6 +14,7 @@ export { DEPTH_ENV, REVIEWER_NAMES, TIMED_OUT, findOnPath, hostAgent, killGroup,
 export type { Detected, ReviewerDriver, ReviewerSession, Turn } from "./agents/driver.js";
 export { claudeArgs, claudeDriver, reviewerEnv } from "./agents/claude.js";
 export { CODEX_TESTED, PROBE_REFUSED, codexArgs, codexDriver, codexEnv, codexVersion, detectCodex, olderThanTested, probeSandbox, probeVerdict } from "./agents/codex.js";
+export { AGENT_FILE, AGY_AGENT, AGY_MODEL, AGY_MODEL_ENV, AGY_TESTED, agyArgs, agyCheck, agyConfigDir, agyEnv, agyModel, agyOlderThanTested, agySettings, agyStream, agyVersion, antigravityDriver, detectAntigravity, locationNote } from "./agents/antigravity.js";
 export { CURSOR_NOT_ENABLED, cursorDriver } from "./agents/cursor.js";
 export { classify } from "./agents/trace.js";
 export type { OwnFiles, ToolCall } from "./agents/trace.js";

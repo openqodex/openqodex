@@ -15,6 +15,9 @@
 // 10. `auto` inside a Codex session does not pick Codex first.
 // 13. `auto` inside a Cursor session does not try Cursor first, so the reasons
 //     a review is unavailable do not start with the agent the developer is in.
+// 14. `auto` inside an Antigravity session does not pick Antigravity first.
+// 15. `auto` with only Antigravity available does not pick it, or the
+//     config's `reviewer: antigravity` is refused or ignored.
 // 11. A driver whose per-run boundary check fails (Codex's sandbox probe)
 //     still starts the reviewer, or ends as "Review incomplete" instead of
 //     "Full review unavailable" with the reason and the fallback.
@@ -108,6 +111,7 @@ beforeEach(() => {
   vi.stubEnv("CODEX_THREAD_ID", "");
   vi.stubEnv("CODEX_SANDBOX", "");
   vi.stubEnv("CURSOR_AGENT", "");
+  vi.stubEnv("ANTIGRAVITY_AGENT", "");
   vi.spyOn(process.stdout, "write").mockImplementation((s) => ((out += String(s)), true));
   vi.spyOn(process.stderr, "write").mockImplementation((s) => ((err += String(s)), true));
 });
@@ -167,6 +171,33 @@ describe("choosing the reviewer", () => {
     const reasons = err.split("\n").filter((l) => l.startsWith("- "));
     expect(reasons[0]).toMatch(/^- cursor: not enabled/);
     expect(reasons[1]).toMatch(/^- claude: /);
+  });
+
+  it("14. auto inside an Antigravity session picks Antigravity before Claude Code and Codex", async () => {
+    vi.stubEnv("ANTIGRAVITY_AGENT", "1");
+    const agy = fake([], "antigravity");
+    const claude = fake();
+    const codex = fake([], "codex");
+    expect(await review([claude, codex, agy])).toBe(0);
+    expect(agy.starts).toHaveLength(2);
+    expect(claude.starts).toHaveLength(0);
+    expect(codex.starts).toHaveLength(0);
+  });
+
+  it("15. auto with only Antigravity available picks it, the report names it, and reviewer: antigravity in the config picks it too", async () => {
+    const agy = fake([], "antigravity");
+    expect(await review([fake([], "claude", false), fake([], "codex", false), agy])).toBe(0);
+    expect(agy.starts).toHaveLength(2);
+    const completion = (JSON.parse(out) as Report).completion;
+    expect(completion?.reviewer?.driver).toBe("antigravity");
+    expect(completion?.trace_complete).toBe(false);
+    out = "";
+    userConfig("reviewer: antigravity\n");
+    const picked = fake([], "antigravity");
+    const claude = fake();
+    expect(await review([claude, picked])).toBe(0);
+    expect(picked.starts).toHaveLength(2);
+    expect(claude.starts).toHaveLength(0);
   });
 
   it("3. the config's reviewer: key picks the driver", async () => {

@@ -88,7 +88,7 @@ OpenQodex sends no telemetry. See `telemetry`.
 
 ## The reviewer process
 
-`openqodex review` starts Claude Code (`claude -p`) or Codex (`codex exec`) as its reviewer. Cursor is not used as a reviewer: with the version tested, it cannot be limited to reading. `docs/internal-reviewer-drivers.md` in the repository records the tests.
+`openqodex review` starts Claude Code (`claude -p`), Codex (`codex exec`) or Antigravity (`agy`) as its reviewer. Cursor is not used as a reviewer: with the version tested, it cannot be limited to reading. `docs/internal-reviewer-drivers.md` in the repository records the tests.
 
 With `review.stages` on (the default), `openqodex review` starts several reviewer processes in turn, not one. Each is a fresh process of the same agent on the same login. A finder process reads one changed file, or a small group of them, and names candidate defects. A verifier process checks the candidates of one file and confirms or refutes each one. Every process has the tools, the snapshot and the boundary described for the single reviewer below, and the same checks run on every tool call. The run folder's `reviewer.json` lists every process with its role, its tokens and how it ended. Nothing more is sent anywhere: each process sends its brief and what it reads to the model your login uses, as one reviewer does.
 
@@ -118,7 +118,22 @@ There is no alarm for Codex. Its event stream does not show every command it run
 
 Codex runs with `--ephemeral`: after real runs with codex-cli 0.160.0, no session file was written for the snapshot folder. Codex's own logs follow its own settings.
 
-The run folder of a review holds the brief, the scan, the reviewer's answer and the list of its tool calls: paths and line ranges for Claude Code, and the command lines Codex showed for Codex, never their output. It also holds `rounds.json`: for each correction round, the checks the earlier answer failed, that answer, and the changed line ranges the round sent, by path and line number, not their text. Each file is created readable by you only, and secrets are redacted in all of them.
+### Antigravity
+
+Antigravity (`agy`) sends the conversation to Gemini 4 Neon under your Google sign-in, as any agy session does. The conversation holds the review brief and the files the reviewer reads. The reviewer:
+
+- reads the same redacted snapshot in `~/.openqodex/checkouts/`, never your folder.
+- runs as an agent OpenQodex defines whose only tool is `read_file`: no shell, no edits, no web, no MCP tool, no subagent. agy's own permission rules let it read the snapshot and refuse every other path. That is the boundary.
+- works in an empty folder of its own, not in the snapshot, so it loads none of the repository's `AGENTS.md`, `GEMINI.md`, skills or hooks. A repository's `.agents/hooks.json` would run as a program on your machine if agy worked in its folder.
+- loads your own agy configuration, since a different home folder loses the sign-in. The review does not start when that configuration holds hooks or MCP servers. Your global `~/.gemini/GEMINI.md` may reach the model.
+- never gets web tools, whatever `reviewer_web` says: agy's web tools open any address the model names.
+- gets an environment built from a short allowlist: `PATH`, `HOME`, `USER`, proxy and certificate settings. `GEMINI_API_KEY`, `GITHUB_TOKEN` and the variables of a running agy session never reach it.
+
+OpenQodex checks agy's event stream as the alarm: a tool other than `read_file`, a read outside the snapshot, a subagent or a refused action ends the review as incomplete. The stream shows each read's path but not its lines, so coverage counts only what the brief and the correction rounds carried, as for Codex.
+
+agy keeps every conversation. The transcript of each reviewer session, with the brief and what the reviewer read, stays in `~/.gemini/antigravity-cli/brain/` and `~/.gemini/antigravity-cli/conversations/` after the review. agy has no switch to turn this off.
+
+The run folder of a review holds the brief, the scan, the reviewer's answer and the list of its tool calls: paths and line ranges for Claude Code, the command lines Codex showed for Codex, and the paths agy read for Antigravity, never their output. It also holds `rounds.json`: for each correction round, the checks the earlier answer failed, that answer, and the changed line ranges the round sent, by path and line number, not their text. Each file is created readable by you only, and secrets are redacted in all of them.
 
 ### A model reviewer (the library)
 
