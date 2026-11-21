@@ -36,6 +36,8 @@ export type CallRecord = {
   outputTokens: number | null;
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
+  // An agent round only: the part of outputTokens that was thinking, when its driver names it.
+  thinkingTokens?: number;
   costUsd?: number | null;
   outcome: "ok" | "failed" | "refused";
   durationMs: number;

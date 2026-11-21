@@ -609,7 +609,12 @@ export type SubmissionV2 = {
 
 // What the tool records about the reviewer process it started. Nothing in it
 // comes from the model.
-export type ReviewerUsage = { turns: number; input_tokens: number | null; output_tokens: number | null; cost_usd: number | null };
+// `input_tokens` counts every input token, cache reads and cache writes
+// included; `output_tokens` every output token, thinking included. The
+// optional parts say how much of each total was a cache read, a cache
+// write or thinking; a driver whose reviewer does not report a part leaves
+// it out.
+export type ReviewerUsage = { turns: number; input_tokens: number | null; output_tokens: number | null; cost_usd: number | null; cache_read_tokens?: number | null; cache_write_tokens?: number | null; thinking_tokens?: number | null };
 
 export type ReviewerRecord = {
   driver: string;

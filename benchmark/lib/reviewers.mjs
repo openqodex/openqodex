@@ -13,12 +13,17 @@
 // 3. The probe hangs: it has a timeout and counts as failed.
 // 4. The probe costs more than a few tokens: one short prompt, no tools.
 // 5. The Codex model is guessed, or taken from a variable Codex never reads:
-//    it is read from the header Codex prints, or recorded as unknown.
+//    it is read from the header Codex prints, or recorded as unknown. A
+//    pinned model goes to the probe as -m, as the driver passes it.
+// 6. A run spends on a reviewer the build under test has no driver for
+//    (Antigravity before its driver lands): the probe reads the build's
+//    reviewer names first and says so in one line.
 import { execFile, spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { buildReviewers } from "./fair.mjs";
 
 const run = promisify(execFile);
 
@@ -118,6 +123,9 @@ export function laptopMetered(name, env = process.env) {
     const e = claudeEnv(env);
     return Boolean(e.ANTHROPIC_API_KEY || e.ANTHROPIC_AUTH_TOKEN);
   }
+  // Antigravity on a Google login bills nothing per call; a Gemini key in
+  // the environment may.
+  if (name === "antigravity") return Boolean(env.GEMINI_API_KEY || env.GOOGLE_API_KEY);
   if (name === "codex") {
     try {
       const auth = JSON.parse(readFileSync(join(env.CODEX_HOME || join(env.HOME ?? "", ".codex"), "auth.json"), "utf8"));
@@ -132,10 +140,10 @@ export function laptopMetered(name, env = process.env) {
 // Codex's model comes from its own output: the reviewer runs with
 // --ignore-user-config and its JSON stream never names the model, so the
 // probe runs one tiny `codex exec` the same way (user config ignored) and
-// reads the `model:` line of the header Codex prints. The benchmark cannot
-// set the Codex model: the driver takes no model setting (run.mjs refuses
-// --model with Codex).
-export async function probeCodex({ env = process.env, timeoutMs = 120_000 } = {}) {
+// reads the `model:` line of the header Codex prints. A pinned model goes
+// in as -m, the way the driver passes OPENQODEX_CODEX_MODEL, so the header
+// names the model the reviews will ask for.
+export async function probeCodex({ env = process.env, timeoutMs = 120_000, model = null } = {}) {
   const e = codexEnv(env);
   let version = null;
   try {
@@ -145,20 +153,34 @@ export async function probeCodex({ env = process.env, timeoutMs = 120_000 } = {}
     return { ok: false, blocked: false, version, model: null, text: `codex --version failed: ${String(error.message).split("\n")[0]}` };
   }
   const dir = mkdtempSync(join(tmpdir(), "oq-bench-codex-"));
-  const args = ["exec", "--color", "never", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "-C", dir, "-c", 'approval_policy="never"', "-s", "read-only", "-"];
+  const args = ["exec", ...(model ? ["-m", model] : []), "--color", "never", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "-C", dir, "-c", 'approval_policy="never"', "-s", "read-only", "-"];
   const r = await withInput("codex", args, "Reply with the single word ok.", e, timeoutMs).finally(() => rmSync(dir, { recursive: true, force: true }));
   const ok = r.code === 0 && /\bok\b/i.test(r.stdout);
-  const model = codexModelFrom(r.stderr);
-  return { ok, blocked: !ok && BLOCKED.test(`${r.stderr} ${r.stdout}`), version, model, text: ok ? "ok" : `${r.error ?? `exit ${r.code}`}: ${r.stderr.trim().split("\n").slice(-3).join(" | ")}` };
+  return { ok, blocked: !ok && BLOCKED.test(`${r.stderr} ${r.stdout}`), version, model: codexModelFrom(r.stderr), text: ok ? "ok" : `${r.error ?? `exit ${r.code}`}: ${r.stderr.trim().split("\n").slice(-3).join(" | ")}` };
 }
 
 export function codexModelFrom(header) {
   return /^model:\s*(\S+)\s*$/m.exec(String(header ?? ""))?.[1] ?? "unknown";
 }
 
+// Antigravity: the build must have its driver, and `agy` must answer
+// --version. The model is read from each review's usage record, which the
+// driver writes; the probe names none.
+export async function probeAntigravity({ env = process.env, cli = null } = {}) {
+  const names = cli ? buildReviewers(cli) : null;
+  if (!names?.includes("antigravity")) return { ok: false, blocked: false, version: null, model: null, text: `the build under test has no Antigravity reviewer driver (it knows ${names ? names.join(", ") : "no reviewer list"}); build a CLI that has packages/review/src/agents/antigravity.ts with node benchmark/build-cli.mjs` };
+  try {
+    const { stdout } = await run("agy", ["--version"], { env, timeout: 20_000 });
+    return { ok: true, blocked: false, version: /\d+\.\d+\.\d+/.exec(stdout)?.[0] ?? stdout.trim(), model: null, text: "ok" };
+  } catch (error) {
+    return { ok: false, blocked: false, version: null, model: null, text: `agy --version failed: ${String(error.message).split("\n")[0]}` };
+  }
+}
+
 export function probeReviewer(name, opts) {
   if (name === "claude") return probeClaude(opts);
   if (name === "codex") return probeCodex(opts);
+  if (name === "antigravity") return probeAntigravity(opts);
   return Promise.resolve({ ok: false, blocked: false, version: null, model: null, text: `no probe for reviewer ${name}` });
 }
 

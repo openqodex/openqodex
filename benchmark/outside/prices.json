@@ -100,6 +100,28 @@
           "effectiveStartDate": "2025-12-01T00:00:00Z"
         }
       }
+    },
+    "claude-opus-5-5": {
+      "input": 4,
+      "cachedInput": 0.2,
+      "cacheWrite": 5,
+      "cacheWrite1h": 8,
+      "output": 20,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "readDate": "2026-11-21",
+      "deploymentType": "Claude API (first party), global",
+      "context": "One rate across the 1M context window (the page's long context section). Thinking tokens are output tokens: Claude Code counts them in outputTokens.",
+      "cacheNote": "cacheWrite is the 5-minute cache write; Claude Code's usage record does not say which cache it wrote, so the benchmark prices every cache write at the 5-minute rate and keeps the 1-hour rate here for reference."
+    },
+    "gemini-4-neon": {
+      "input": 3,
+      "cachedInput": 0.15,
+      "output": 15,
+      "source": "https://aistudio.google.com/docs/pricing",
+      "alsoSource": "https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-4-neon/",
+      "readDate": "2026-11-21",
+      "deploymentType": "Gemini API standard paid tier",
+      "context": "One rate with no prompt-length tier. The output price includes thinking tokens (the pricing page's row is labelled so). Implicit caching only, so there is no cache write price."
     }
   }
 }

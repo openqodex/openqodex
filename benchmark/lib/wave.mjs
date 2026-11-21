@@ -11,7 +11,9 @@
 //   {"kind":"wave","wave":"<id>","cap":10,"created":"<iso>"}       first line, by --wave-new
 //   {"kind":"reserve","id":"<run id>","path":"<path>","forecastUsd":n,"at":"<iso>"}
 //   {"kind":"settle","id":"<run id>","actualUsd":n,"at":"<iso>"}  with "estimated":true when the
-//                                                                  path cannot read its spend
+//                                                                  path cannot read its spend, and
+//                                                                  "listUsd":n, what its laptop reviews
+//                                                                  cost at list price (lib/fair.mjs)
 // Every paid path (run.mjs review runs, loop.mjs, the Greptile, Martian and
 // AACR judges, the wording pass, calibration) names --wave and reserves its
 // forecast before it spends. The reservation is refused when what is
@@ -46,6 +48,9 @@
 // 5. A cap above 10 is written without a reason or a signature.
 // 6. A subscription review's reported dollars fill the cap though nothing
 //    was billed: a line with "metered":false is summed apart.
+// 7. What a wave's reviews would cost at list price is lost because a
+//    subscription billed nothing: a settle line keeps its run's list-price
+//    total apart (listUsd), which the cap never reads.
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -141,15 +146,17 @@ function fold(lines) {
   const open = new Map();
   let settled = 0;
   let unmetered = 0;
+  let list = 0;
   for (const l of lines.slice(1)) {
     if (l.kind === "reserve") open.set(l.id, l);
     else if (l.kind === "settle") {
+      if (typeof l.listUsd === "number") list += nano(l.listUsd);
       if (l.metered === false) unmetered += nano(l.actualUsd);
       else settled += nano(l.actualUsd);
       open.delete(l.id);
     }
   }
-  return { settled, unmetered, open: [...open.values()] };
+  return { settled, unmetered, list, open: [...open.values()] };
 }
 
 // What the reservations not settled yet hold against the cap: the billed ones' forecasts.
@@ -165,9 +172,9 @@ export function outstanding(wave) {
 /** Settled spend that was billed, settled spend reported but not billed, outstanding reservations and room left, in dollars. */
 export function waveState(wave) {
   const w = fresh(wave);
-  const { settled, unmetered, open } = fold(w.lines);
+  const { settled, unmetered, list, open } = fold(w.lines);
   const reserved = held(open);
-  return { cap: w.cap, settledUsd: settled / 1e9, unmeteredUsd: unmetered / 1e9, reservedUsd: reserved / 1e9, roomUsd: Math.max(0, nano(w.cap) - settled - reserved) / 1e9, outstanding: open };
+  return { cap: w.cap, settledUsd: settled / 1e9, unmeteredUsd: unmetered / 1e9, listUsd: list / 1e9, reservedUsd: reserved / 1e9, roomUsd: Math.max(0, nano(w.cap) - settled - reserved) / 1e9, outstanding: open };
 }
 
 // ---------- the lock ----------
@@ -342,13 +349,14 @@ export function reserve(wave, { id, path, forecastUsd, metered = true }) {
  * is the forecast), and gives back this process's lock. A reservation made
  * with `metered: false` settles the same way, unless `metered` says otherwise.
  */
-export function settle(wave, id, actualUsd, { estimated = false, metered } = {}) {
+export function settle(wave, id, actualUsd, { estimated = false, metered, listUsd } = {}) {
   if (!(Number.isFinite(actualUsd) && actualUsd >= 0)) throw new WaveRefused(`a settlement is dollars spent, not ${actualUsd}`);
+  if (listUsd !== undefined && !(Number.isFinite(listUsd) && listUsd >= 0)) throw new WaveRefused(`a settlement's list price is dollars, not ${listUsd}`);
   const w = fresh(wave);
   const reservation = fold(w.lines).open.find((r) => r.id === id);
   if (!reservation) throw new WaveRefused(`refused: ${id} has no reservation in the wave ${w.id} that is not settled`);
   const billed = metered ?? reservation.metered !== false;
-  const line = { kind: "settle", id, actualUsd, at: new Date().toISOString(), ...(estimated ? { estimated: true } : {}), ...(billed ? {} : { metered: false }) };
+  const line = { kind: "settle", id, actualUsd, at: new Date().toISOString(), ...(estimated ? { estimated: true } : {}), ...(billed ? {} : { metered: false }), ...(listUsd !== undefined ? { listUsd } : {}) };
   append(w.file, line);
   releaseLock(wave);
   return line;
@@ -356,7 +364,7 @@ export function settle(wave, id, actualUsd, { estimated = false, metered } = {})
 
 // ---------- the command ----------
 
-const stateText = (w, s = waveState(w)) => `Wave ${w.id}: ${money(s.settledUsd)} settled (metered), ${money(s.unmeteredUsd)} reported but not metered, ${money(s.reservedUsd)} reserved, ${money(s.roomUsd)} left of ${money(s.cap)}.`;
+const stateText = (w, s = waveState(w)) => `Wave ${w.id}: ${money(s.settledUsd)} settled (metered), ${money(s.unmeteredUsd)} reported but not metered, ${money(s.reservedUsd)} reserved, ${money(s.roomUsd)} left of ${money(s.cap)}.${s.listUsd > 0 ? ` At list price its laptop reviews cost ${money(s.listUsd)}; the cap does not read that.` : ""}`;
 
 const USAGE = "usage: node benchmark/lib/wave.mjs --wave-new <id> [--cap <usd> --why <text> --record <comparison>]\n       node benchmark/lib/wave.mjs --settle <wave> <id> <usd>\n       node benchmark/lib/wave.mjs --status <wave>";
 

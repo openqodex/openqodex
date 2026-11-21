@@ -8,7 +8,8 @@
 // started by the real driver, read by the real parser.
 //
 // Ways it could fail, written before the code:
-//  1. The final answer is taken from an earlier message, or the usage is lost.
+//  1. The final answer is taken from an earlier message, or the usage is lost,
+//     or its parts (cached input, cache writes, reasoning) are.
 //  2. A message followed by a failed turn counts as an answer.
 //  3. A stream that ends with no terminal event counts as an answer.
 //  4. A nonzero exit after a finished turn counts as an answer.
@@ -38,6 +39,8 @@
 // 17. A relative or empty PATH entry (".", "", "bin") reaches the reviewer or
 //     the probe, so a program committed in the snapshot runs in place of a
 //     system one (a `cat` that prints the inside file and skips the rest).
+// 18. A model the run asks for is not passed to Codex, so its default
+//     answers instead; or one is passed when none was asked for.
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -113,7 +116,7 @@ describe("the Codex stream reader, on a recorded run", () => {
     const { turn, pids } = await runOnce(bin);
     expect(turn.failure).toBeNull();
     expect(JSON.parse(turn.finalText)).toEqual({ bug: "calc.py's add(a, b) returns a - b instead of a + b, so it subtracts rather than adds.", searched: true });
-    expect(turn.usage).toEqual({ turns: 1, input_tokens: 52911, output_tokens: 207, cost_usd: null });
+    expect(turn.usage).toEqual({ turns: 1, input_tokens: 52911, output_tokens: 207, cost_usd: null, cache_read_tokens: 36096, cache_write_tokens: 0, thinking_tokens: 0 });
     expect(turn.calls.map((c) => [c.tool, c.ok])).toEqual([
       ["shell", false],
       ["shell", true],
@@ -157,7 +160,7 @@ describe("the Codex stream reader, on a recorded run", () => {
     const at = [p.indexOf("THE BRIEF"), p.indexOf(first.finalText), p.indexOf("THE CORRECTION")];
     expect(at.every((i) => i >= 0)).toBe(true);
     expect([...at].sort((a, b) => a - b)).toEqual(at);
-    expect(second.usage).toEqual({ turns: 2, input_tokens: 2 * 52911, output_tokens: 2 * 207, cost_usd: null });
+    expect(second.usage).toEqual({ turns: 2, input_tokens: 2 * 52911, output_tokens: 2 * 207, cost_usd: null, cache_read_tokens: 2 * 36096, cache_write_tokens: 0, thinking_tokens: 0 });
     await settle();
     expect(pidsOf(bin).filter(alive)).toEqual([]);
   });
@@ -191,6 +194,12 @@ describe("the Codex command line and environment", () => {
       expect(args).toContain('default_permissions="openqodex_review"');
       expect(args[args.indexOf("-C") + 1]).toBe("/snap");
     }
+  });
+
+  it("18. a model asked for goes to Codex as -m, and none goes when none is asked for", () => {
+    const pinned = codexArgs("/snap", false, "gpt-6.1-sol");
+    expect(pinned[pinned.indexOf("-m") + 1]).toBe("gpt-6.1-sol");
+    expect(codexArgs("/snap", false)).not.toContain("-m");
   });
 
   it("17. relative and empty PATH entries never reach the reviewer", () => {

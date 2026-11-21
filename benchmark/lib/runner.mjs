@@ -577,6 +577,8 @@ export function resumeProblems(earlier, now) {
     same("scanners missing", earlier.scannersMissing, now.scannersMissing);
   }
   if (earlier.changeId !== undefined || now.changeId !== undefined) same("change", earlier.changeId, now.changeId);
+  // The model each laptop reviewer was pinned to; a run from before pins were recorded names none.
+  if (earlier.pins !== undefined) same("model pins", earlier.pins, now.pins);
   // A smoke run stays one: it is never indexed, so a resume may not make it a full run.
   if (earlier.smoke !== undefined || now.smoke !== undefined) same("smoke", earlier.smoke ?? false, now.smoke ?? false);
   for (const c of Object.keys(now.caseHashes ?? {})) {
