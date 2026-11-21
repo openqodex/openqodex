@@ -2,9 +2,9 @@
 import { accessSync, constants, existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
-import { claudeHome, codexHome, gooseHome } from "./homes.js";
+import { antigravityHome, claudeHome, codexHome, gooseHome } from "./homes.js";
 
-export const AGENTS = ["claude-code", "cursor", "codex", "cline", "goose"] as const;
+export const AGENTS = ["claude-code", "cursor", "codex", "cline", "goose", "antigravity"] as const;
 export type AgentId = (typeof AGENTS)[number];
 
 export const AGENT_NAMES: Record<AgentId, string> = {
@@ -13,6 +13,7 @@ export const AGENT_NAMES: Record<AgentId, string> = {
   codex: "Codex CLI",
   cline: "Cline",
   goose: "Goose",
+  antigravity: "Antigravity CLI",
 };
 
 function onPath(command: string): boolean {
@@ -49,5 +50,8 @@ export function detectAgents(home: string = homedir()): AgentId[] {
   // Goose by its config folder only: another program named goose (the
   // pressly/goose database migration tool) is common on PATH.
   if (existsSync(gooseHome(home))) found.push("goose");
+  // Antigravity CLI by its program, agy, or the folder it keeps its own
+  // data in, ~/.gemini/antigravity-cli: ~/.gemini alone is also Gemini CLI's.
+  if (onPath("agy") || existsSync(join(antigravityHome(home), "antigravity-cli"))) found.push("antigravity");
   return found;
 }

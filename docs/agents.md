@@ -1,6 +1,6 @@
 # Agents
 
-OpenQodex runs from Claude Code, Cursor, Codex CLI, Cline and Goose. `openqodex init` installs it into each one it finds. Whichever agent asks for the review, the review itself runs in a reviewer process OpenQodex starts: Claude Code or Codex, on your own login, with no other key. Cursor is not used as a reviewer (`security` says why); in Cursor, Cline and Goose the review works when Claude Code or Codex is installed too. Without either, `review` names the command with which the agent you are in reviews the change itself (see "Who reviews, by what is installed").
+OpenQodex runs from Claude Code, Cursor, Codex CLI, Cline, Goose and Antigravity CLI. `openqodex init` installs it into each one it finds. Whichever agent asks for the review, the review itself runs in a reviewer process OpenQodex starts: Claude Code or Codex, on your own login, with no other key. Cursor is not used as a reviewer (`security` says why); in Cursor, Cline, Goose and Antigravity CLI the review works when Claude Code or Codex is installed too. Without either, `review` names the command with which the agent you are in reviews the change itself (see "Who reviews, by what is installed").
 
 ## Run init
 
@@ -10,7 +10,7 @@ In your own terminal:
 npx openqodex init
 ```
 
-An agent installs OpenQodex for itself with the same command, naming itself and asking nothing: `npx -y openqodex@<version> init --yes --agent <host>`, where `<host>` is `claude-code`, `codex`, `cursor`, `cline` or `goose`. The README and the quickstart give that line with the current version. Codex runs commands in a sandbox that by default cannot write outside the project or reach the network, so from Codex, run it in your own terminal.
+An agent installs OpenQodex for itself with the same command, naming itself and asking nothing: `npx -y openqodex@<version> init --yes --agent <host>`, where `<host>` is `claude-code`, `codex`, `cursor`, `cline`, `goose` or `antigravity`. The README and the quickstart give that line with the current version. Codex runs commands in a sandbox that by default cannot write outside the project or reach the network, so from Codex, run it in your own terminal.
 
 `init` prints every file it will write and asks once: "Write these files?". The plan lists each file under the one it is for: "For you, on this machine" (the agent files in your home folder, the launcher, the git hook of this clone) and "For the team, in this repo" (the files to commit). `--agent <name>` picks agents by hand: `claude-code`, `cursor`, `codex`, `cline`, `goose` or `all`. When `init` finds no agent, it asks which of the five to install into, before the plan. `--dry-run` prints the plan and writes nothing. `--yes` writes it without asking.
 
@@ -113,8 +113,9 @@ In project scope, the hooks, the skill and the rules call `npx -y openqodex@<ver
 | Codex CLI | a `[mcp_servers.openqodex]` table between `# openqodex:start` and `# openqodex:end` at the end of `$CODEX_HOME/config.toml` (`~/.codex/config.toml` by default) | the same block in `.codex/config.toml` |
 | Cline | `mcpServers` in `~/.cline/data/settings/cline_mcp_settings.json`, when `~/.cline/data`, the Cline CLI's folder, is there | none |
 | Goose | none | none |
+| Antigravity CLI | `mcpServers` in `~/.gemini/config/mcp_config.json` | `mcpServers` in `.agents/mcp_config.json` |
 
-- The Claude Code and Cursor entries hold `"type": "stdio"`, `command` and `args`; the Cline entry holds `command` and `args`.
+- The Claude Code and Cursor entries hold `"type": "stdio"`, `command` and `args`; the Cline and Antigravity entries hold `command` and `args`.
 - Claude Code asks you to approve a project server from `.mcp.json` before it uses it.
 - Codex reads a project's `.codex/config.toml` only in a trusted project.
 - Cline documents a file for its CLI only, and no project file. With the VS Code extension alone, and in project scope, `init` writes no file for Cline and prints the entry to add in Cline's "Configure MCP Servers".
@@ -198,6 +199,23 @@ Goose reads `~/.config/goose/.goosehints` in every session, and the `.goosehints
 `init` finds Goose by its config folder only, because another program named `goose`, a database migration tool, is common. `--agent goose` sets Goose up on any machine. The config folder is `~/.config/goose`. `init` follows Goose's own rule: `$XDG_CONFIG_HOME/goose` when `XDG_CONFIG_HOME` is set, and `$GOOSE_PATH_ROOT/config` when `GOOSE_PATH_ROOT` is set, which comes first. Each counts only when it is an absolute path. The user-scope paths in the table move with that folder. Windows is not handled.
 
 OpenQodex writes no Goose hook. The hints ask Goose to review before any `git push`, and the git pre-push hook still checks every push from a repository where `init` added it.
+
+## Antigravity CLI
+
+| What | User scope | Project scope |
+|---|---|---|
+| Skill | `~/.gemini/config/skills/openqodex/SKILL.md` | `.agents/skills/openqodex/SKILL.md` |
+| Instructions | a marked section in `~/.gemini/AGENTS.md` | a marked section in `.agents/AGENTS.md` |
+| Push gate hook | a hook named `openqodex` in `~/.gemini/config/hooks.json` | the same hook in `.agents/hooks.json` |
+| Code graph MCP server | merged into `~/.gemini/config/mcp_config.json` | merged into `.agents/mcp_config.json` |
+
+Antigravity CLI is Google's coding agent; its program is `agy`. `init` finds it by `agy` on your `PATH` or by its own folder, `~/.gemini/antigravity-cli`. The `~/.gemini` folder alone does not count, because Gemini CLI uses it too.
+
+Antigravity reads `~/.gemini/AGENTS.md` in every session, and `AGENTS.md` and `.agents/AGENTS.md` from the folder it starts in up to the repository root. The global section goes in `~/.gemini/AGENTS.md`, not `GEMINI.md`, which Gemini CLI also reads. The project skill shares `.agents/skills` with the Codex and Cursor setups, the one skill folder Antigravity reads in a repository. So `init --uninstall --project --agent codex` also removes the skill Antigravity uses there; run `init --project --agent antigravity` again to put it back.
+
+The hook runs before each shell command (Antigravity's `run_command` tool) and calls `hook check --agent antigravity`. For an unreviewed push in a repository that blocks, it answers `deny` with the reason, and Antigravity refuses the command. For anything else it answers `allow`, which leaves the decision to Antigravity's own permission settings. No trust step is needed. Checked with agy 1.5.13: it listed the server, loaded the skill, refused an unreviewed `git push` in a blocking repository, and ran `git status`.
+
+`init` merges into an empty `mcp_config.json`, which agy creates on its first run. The review itself runs in Claude Code or Codex.
 
 ## What the push gate does
 

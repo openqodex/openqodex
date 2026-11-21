@@ -76,8 +76,8 @@ describe("1. naming Goose", () => {
     expect(all.stdout).toContain(gooseSkill(s));
     const bad = cli(s, ["init", "--dry-run", "--agent", "gooose"], { cwd: s.home });
     expect(bad.status).toBe(2);
-    expect(bad.stderr).toContain("Choose claude-code, cursor, codex, cline, goose or all.");
-    expect(bad.stderr).toContain("--agent <claude-code|cursor|codex|cline|goose|all>");
+    expect(bad.stderr).toContain("Choose claude-code, cursor, codex, cline, goose, antigravity or all.");
+    expect(bad.stderr).toContain("--agent <claude-code|cursor|codex|cline|goose|antigravity|all>");
   });
 });
 

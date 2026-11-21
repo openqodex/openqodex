@@ -1,7 +1,7 @@
 {
   "name": "openqodex",
   "version": "0.22.0",
-  "description": "Code review before you push, in Claude Code, Codex, Cursor, Cline and Goose. Scanners check your change and keep the findings on the lines you changed. Then a separate Claude Code or Codex reviewer answers every scanner finding. You or your agent can add a compatible scanner from GitHub.",
+  "description": "Code review before you push, in Claude Code, Codex, Cursor, Cline, Goose and Antigravity CLI. Scanners check your change and keep the findings on the lines you changed. Then a separate Claude Code or Codex reviewer answers every scanner finding. You or your agent can add a compatible scanner from GitHub.",
   "type": "module",
   "license": "Apache-2.0",
   "homepage": "https://qodex.ai/openqodex",
@@ -33,6 +33,7 @@
     "codex",
     "cline",
     "goose",
+    "antigravity",
     "coding-agent",
     "semgrep",
     "gitleaks",

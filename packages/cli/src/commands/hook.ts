@@ -1,5 +1,5 @@
-// `openqodex hook check`: the agent push gate the Claude Code and Codex hook
-// entries call before a shell command. `openqodex hook install|uninstall`:
+// `openqodex hook check`: the agent push gate the Claude Code, Codex and
+// Antigravity hook entries call before a shell command. `openqodex hook install|uninstall`:
 // the optional git pre-push hook, the gate that sees every real push. Both
 // look up the review of what is pushed; neither scans nor starts a review.
 // The agent hook is a reminder about the developer's current work, not the
@@ -24,7 +24,7 @@ import { launcherPath, openqodexHomeDir, planRuntime, shQuote } from "../launche
 const execFileAsync = promisify(execFile);
 
 const USAGE = [
-  "usage: openqodex hook check [--agent <claude-code|codex>]   (called by the agent hook, reads its JSON on stdin)",
+  "usage: openqodex hook check [--agent <claude-code|codex|antigravity>]   (called by the agent hook, reads its JSON on stdin)",
   "       openqodex hook install [--force]                      (adds a git pre-push hook to this repo)",
   "       openqodex hook uninstall",
   "       openqodex hook pre-push                               (run by the git pre-push hook, reads git's lines on stdin)",
@@ -38,6 +38,22 @@ const STDIN_DEADLINE_MS = 3000;
 const STDIN_CAP_BYTES = 1 << 20;
 
 type HookInput = { tool_name?: unknown; tool_input?: { command?: unknown }; cwd?: unknown };
+
+// Antigravity's PreToolUse input (https://antigravity.google/docs/hooks,
+// "PreToolUse"): the tool's name, run_command for a shell command, and its
+// arguments, CommandLine and Cwd, with the workspace folders beside them.
+type AntigravityInput = { toolCall?: { name?: unknown; args?: { CommandLine?: unknown; Cwd?: unknown } }; workspacePaths?: unknown };
+
+function fromAntigravity(input: AntigravityInput): HookInput {
+  const name = input.toolCall?.name;
+  const args = input.toolCall?.args;
+  const workspace = Array.isArray(input.workspacePaths) ? input.workspacePaths[0] : undefined;
+  return { tool_name: name === "run_command" ? "Bash" : name, tool_input: { command: args?.CommandLine }, cwd: typeof args?.Cwd === "string" && args.Cwd !== "" ? args.Cwd : workspace };
+}
+
+// What the check decided: deny with a message, a note that lets the command
+// run, or nothing to say.
+type Verdict = { deny: boolean; message: string } | null;
 
 // The whole of stdin, or null when it is not closed within the deadline or
 // grows past the cap. Either way the check abstains.
@@ -69,15 +85,18 @@ function emit(value: unknown): void {
   process.stdout.write(`${JSON.stringify(value)}\n`);
 }
 
-// One output shape for both agents: Claude Code and Codex both read
+// One output shape for Claude Code and Codex: both read
 // hookSpecificOutput.permissionDecision "deny", additionalContext and
-// systemMessage from a PreToolUse hook. Never "allow" or "ask".
-function abstainWith(message: string): void {
-  emit({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: message }, systemMessage: message });
-}
-
-function deny(message: string): void {
-  emit({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: message } });
+// systemMessage from a PreToolUse hook. Never "allow" or "ask"; nothing to
+// say prints nothing.
+// Antigravity requires a decision (docs/hooks, "PreToolUse" output): "deny"
+// with its reason, else "allow", which hands the call on to the next hook
+// or Antigravity's own permission policy, the same as saying nothing.
+function emitVerdict(verdict: Verdict, antigravity: boolean): void {
+  if (antigravity) emit(verdict === null ? { decision: "allow" } : { decision: verdict.deny ? "deny" : "allow", reason: verdict.message });
+  else if (verdict === null) return;
+  else if (verdict.deny) emit({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: verdict.message } });
+  else emit({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: verdict.message }, systemMessage: verdict.message });
 }
 
 export async function aliasOf(folder: string, name: string): Promise<string | null> {
@@ -385,18 +404,15 @@ async function onlyStateWork(core: Core, repoRoot: string, command: string, base
 
 const CANNOT_TELL = "OpenQodex could not tell what this push sends; run openqodex review and push with plain git push";
 
-async function decide(input: HookInput): Promise<void> {
-  if (typeof input.tool_name === "string" && input.tool_name !== "Bash") return;
+async function decide(input: HookInput): Promise<Verdict> {
+  if (typeof input.tool_name === "string" && input.tool_name !== "Bash") return null;
   const command = input.tool_input?.command;
-  if (typeof command !== "string") return;
+  if (typeof command !== "string") return null;
   const cwd = typeof input.cwd === "string" && input.cwd !== "" ? input.cwd : process.cwd();
   const folders = await pushFolders(command, cwd, aliasOf);
-  if (folders.length === 0) return;
+  if (folders.length === 0) return null;
 
-  if (process.env.OPENQODEX_SKIP === "1") {
-    abstainWith("OpenQodex check skipped (OPENQODEX_SKIP is set)");
-    return;
-  }
+  if (process.env.OPENQODEX_SKIP === "1") return { deny: false, message: "OpenQodex check skipped (OPENQODEX_SKIP is set)" };
 
   // Loaded only for a push, so every other shell command stays fast.
   const core = await import("@openqodex/core");
@@ -439,21 +455,25 @@ async function decide(input: HookInput): Promise<void> {
     if (decision.decision === "deny") denials.add(where(decision.message ?? "OpenQodex blocks this push"));
     else if (decision.message) notes.add(where(decision.message));
   }
-  if (denials.size > 0) deny([...denials, ...notes].join("\n"));
-  else if (notes.size > 0) abstainWith([...notes].join("\n"));
+  if (denials.size > 0) return { deny: true, message: [...denials, ...notes].join("\n") };
+  if (notes.size > 0) return { deny: false, message: [...notes].join("\n") };
+  return null;
 }
 
-async function check(): Promise<number> {
+// `--agent antigravity` reads and answers in Antigravity's shape; any other
+// value, or none (the Codex hook passes none), in Claude Code's and Codex's.
+async function check(args: string[]): Promise<number> {
+  const antigravity = args.includes("--agent=antigravity") || args.some((a, i) => a === "--agent" && args[i + 1] === "antigravity");
+  let verdict: Verdict = null;
   try {
     const raw = await readStdin();
-    if (raw === null) return EXIT_OK;
-    const input = JSON.parse(raw) as unknown;
-    if (typeof input !== "object" || input === null) return EXIT_OK;
-    await decide(input as HookInput);
+    const input = raw === null ? null : (JSON.parse(raw) as unknown);
+    if (typeof input === "object" && input !== null) verdict = await decide(antigravity ? fromAntigravity(input as AntigravityInput) : (input as HookInput));
   } catch (error) {
-    // Never break a push by accident: say why on stderr, print nothing.
+    // Never break a push by accident: say why on stderr, and deny nothing.
     process.stderr.write(`openqodex hook check: ${error instanceof Error ? error.message : String(error)}\n`);
   }
+  emitVerdict(verdict, antigravity);
   return EXIT_OK;
 }
 
@@ -810,7 +830,7 @@ async function uninstall(args: string[]): Promise<number> {
 export async function run(args: string[]): Promise<number> {
   const [sub, ...rest] = args;
   try {
-    if (sub === "check") return await check();
+    if (sub === "check") return await check(rest);
     if (sub === "pre-push") return await prePush(rest);
     if (sub === "install") return await install(rest);
     if (sub === "uninstall") return await uninstall(rest);
