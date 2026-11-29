@@ -268,8 +268,8 @@ class Incomplete extends Error {}
 
 function inputsOf(folder, a, rebuilt) {
   const dir = join(folder, "samples", a.case, a.config, String(a.repeat), "report");
+  if (a.report !== null && a.report.completion?.status !== "complete") throw new Incomplete(`${dir}: the saved review is not complete`);
   for (const [name, value] of [["report.json", a.report], ["submission.json", a.submission], ["scan.json", a.scan], ["brief.md", a.brief]]) if (value === null) throw new Error(`${dir}: missing ${name}; cannot replay the product's checks`);
-  if (a.report.completion?.status !== "complete") throw new Incomplete(`${dir}: the saved review is not complete`);
   const manifest = readJson(join(dir, "manifest.json"));
   const scan = { ...a.scan, secretFingerprints: a.scan.secretFingerprints ?? [] };
   const settings = { ...DEFAULT_CONFIG, blockOnSeverity: a.report.block_on_severity ?? null };

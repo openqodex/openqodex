@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, expect, it } from "vitest";
@@ -316,6 +316,25 @@ it("skips an incomplete review instead of stopping the whole replay", () => {
   expect(result.status, result.stderr).toBe(0);
   expect(result.stderr).toContain("replay: skipping 1 incomplete review");
   expect(result.stdout).toContain("Skipped: 1 incomplete review.");
+});
+
+it("skips an incomplete review whose submission.json is missing instead of stopping", () => {
+  const { run } = savedRun([[f()], [f()]]);
+  const dir = join(run, "samples", "division", "claude-graph-off", "2", "report");
+  const report = JSON.parse(readFileSync(join(dir, "report.json"), "utf8"));
+  write(join(dir, "report.json"), { ...report, completion: { status: "incomplete" } });
+  rmSync(join(dir, "submission.json"));
+  const replay = replayRun(run, { mode: "threshold" });
+  expect(replay.rows[0].samples).toBe(1);
+  expect(replay.skipped).toHaveLength(1);
+  expect(replay.skipped[0]).toMatchObject({ case: "division", config: "claude-graph-off", repeat: 2 });
+  expect(replay.skipped[0].reason).toContain("not complete");
+  const result = spawnSync(process.execPath, [cli, "threshold", run], { encoding: "utf8" });
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stderr).toContain("replay: skipping 1 incomplete review");
+  expect(result.stdout).toContain("Skipped: 1 incomplete review.");
+  write(join(dir, "report.json"), { ...report, completion: { status: "complete" } });
+  expect(() => replayRun(run, { mode: "threshold" })).toThrow(/missing submission\.json/);
 });
 
 it("--floors replaces the default 0.6-0.9 sweep with the given floors", () => {
