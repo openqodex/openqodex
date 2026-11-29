@@ -309,7 +309,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdir
 import { cpus, homedir, totalmem, tmpdir, platform, arch, release } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { benchRoot, casesRoot, buildCase, caseHash, caseIdFromHash, generatedValue, git, listCases, loadRunLock, lockPath, lockRefusals, readCase, repoRoot, snapshotCases } from "./lib/cases.mjs";
 import { estimateRun, loadPrices, manifestBudget, readLedger, runBudget, startRefusals } from "./lib/budget.mjs";
 import { externalOf, toolchainOf } from "./lib/external.mjs";
@@ -318,8 +318,7 @@ import { comparePasses } from "./lib/identical.mjs";
 import { heldOutAccessPath } from "./lib/index.mjs";
 import { controlCaseData, controlEnv, controlSample, probeControl } from "./lib/claude-control.mjs";
 import { materialiseOnly } from "./lib/materialise-only.mjs";
-import { npmRelease, npmReleaseRecord, PACKAGE_NAME, parsePackageSpec, preparePackage } from "./lib/package.mjs";
-import { npmRegistryAnswer, REGISTRY } from "./lib/martian-board.mjs";
+import { npmRegistryAnswer, npmRelease, npmReleaseRecord, PACKAGE_NAME, parsePackageSpec, preparePackage, REGISTRY } from "./lib/package.mjs";
 import { laptopMetered, probeReviewer, BLOCKED } from "./lib/reviewers.mjs";
 import { attemptDir, bundleHash, CLAUDE_MODEL_FROM, claudeRunModels, executeRun, failureOf, jobState, laptopInvocation, planJobs, preflightRefusals, provenanceProblems, resumeProblems, runManifest, saveSampleRow, sampleRecord, savedSampleRows, scannerPreflight, scanSampleRecord } from "./lib/runner.mjs";
 import { SCAN_CONFIG, SCAN_RULES_VERSION } from "./lib/scan-score.mjs";
@@ -632,17 +631,20 @@ function buildInfo(cli) {
 }
 
 // A package build as a run's build record (failure 31): no commit, its
-// version as the short name, and the hash of the bundle it holds.
-function packageBuild(pkg) {
+// version as the short name, the harness checkout commit and dirty state,
+// and the hash of the bundle it holds.
+export function packageBuild(pkg, { root = repoRoot } = {}) {
   let cliVersion = null;
   try {
     cliVersion = execFileSync(process.execPath, [pkg.cli, "--version"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   } catch {
     cliVersion = null;
   }
+  const harness = git(root, "rev-parse", "HEAD").trim();
+  const harnessDirty = git(root, "status", "--porcelain").trim() !== "";
   return {
     problems: [],
-    build: { package: pkg.record.spec, commit: null, short: `v${pkg.record.version}`, tree: null, commitTree: null, dirty: null, bundleHash: bundleHash(pkg.dir), builtAt: null, builtWithNode: null, cli: `${pkg.record.name}@${pkg.record.version}/dist/bin.js`, cliVersion },
+    build: { package: pkg.record.spec, commit: null, short: `v${pkg.record.version}`, tree: null, commitTree: null, dirty: null, bundleHash: bundleHash(pkg.dir), builtAt: null, builtWithNode: null, cli: `${pkg.record.name}@${pkg.record.version}/dist/bin.js`, cliVersion, harness, harnessDirty },
   };
 }
 
@@ -723,34 +725,37 @@ function makeTempRoot() {
   tempRoots.add(dir);
   return dir;
 }
-process.on("exit", () => {
-  for (const c of children) {
-    try {
-      process.kill(-c.pid, "SIGKILL");
-    } catch {
-      // gone already
-    }
-  }
-  // At most five seconds in all: a group whose leader is not yet reaped
-  // can still answer on Linux, and its processes are already killed.
-  const pause = new Int32Array(new SharedArrayBuffer(4));
-  const until = Date.now() + 5000;
-  for (const c of children) {
-    while (Date.now() < until) {
+const isCliEntry = () => Boolean(process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url));
+if (isCliEntry()) {
+  process.on("exit", () => {
+    for (const c of children) {
       try {
-        process.kill(-c.pid, 0);
+        process.kill(-c.pid, "SIGKILL");
       } catch {
-        break;
+        // gone already
       }
-      Atomics.wait(pause, 0, 0, 20);
     }
-  }
-  for (const dir of tempRoots) rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
-});
-for (const [signal, code] of [["SIGTERM", 143], ["SIGINT", 130]]) {
-  process.on(signal, () => {
-    if (process.listenerCount(signal) === 1) process.exit(code);
+    // At most five seconds in all: a group whose leader is not yet reaped
+    // can still answer on Linux, and its processes are already killed.
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    const until = Date.now() + 5000;
+    for (const c of children) {
+      while (Date.now() < until) {
+        try {
+          process.kill(-c.pid, 0);
+        } catch {
+          break;
+        }
+        Atomics.wait(pause, 0, 0, 20);
+      }
+    }
+    for (const dir of tempRoots) rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   });
+  for (const [signal, code] of [["SIGTERM", 143], ["SIGINT", 130]]) {
+    process.on(signal, () => {
+      if (process.listenerCount(signal) === 1) process.exit(code);
+    });
+  }
 }
 
 function runCli(cli, args, env, cwd, timeoutMs, graceMs = 120_000, invocation = null) {
@@ -1696,4 +1701,4 @@ async function main() {
   process.exit(ended.how === "finished" ? 0 : 1);
 }
 
-await main();
+if (isCliEntry()) await main();

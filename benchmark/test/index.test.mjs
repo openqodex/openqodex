@@ -10,10 +10,23 @@
 // accepted pointer, so each overwrites the other's baseline; and a run with
 // no subset gets another key than it had, which orphans the committed
 // accepted pointer.
+// Also guarded (published npm package builds):
+// - A valid npm package release entry is refused, or carries local commit/dirty keys.
+// - A package entry with missing or short integrity, missing or short harness,
+//   non-boolean harnessDirty, a file: spec, wrong short or cliVersion, wrong
+//   release, dev split, or mixed local/package keys passes entryProblems.
+// - A local entry carrying stray package fields, or a mixed manifest with an
+//   npm package and a non-null build commit, passes entryProblems.
+// - Editing integrity, harness, harnessDirty, package, short, cliVersion or
+//   release of an accepted package entry leaves scoreHash unchanged, or a
+//   package pointer carrying a commit passes acceptedProblems.
+// - resolvePackageHarness falls through to the access log on a malformed or
+//   dirty manifest harness, ignores conflicting access-log lines, or breaks on
+//   a converter line without harness or identical resumed-run lines.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { acceptedPath, acceptedProblems, assetUrl, buildEntry, entryProblems, groupKeys, listEntries } from "../lib/index.mjs";
+import { acceptedPath, acceptedProblems, acceptedRecord, assetUrl, buildEntry, entryProblems, groupKeys, isPackageBuild, listEntries, resolvePackageHarness, scoreHash } from "../lib/index.mjs";
 import { planJobs, sampleRecord } from "../lib/runner.mjs";
 import { RULES_VERSION } from "../lib/score.mjs";
 import { loadRun, scoreRun } from "../score.mjs";
@@ -135,5 +148,187 @@ describe("two runs that differ only in their subset share a trend group and an a
     const groups = Object.entries(pointer.groups ?? {});
     expect(groups.length).toBeGreaterThan(0);
     for (const [key, g] of groups) expect(groupKeys(byId.get(g.runId)).map((x) => x.key)).toContain(key);
+  });
+});
+
+describe("published npm package builds in the index", () => {
+  const INTEGRITY = `sha512-${"A".repeat(86)}==`;
+  const OTHER_INTEGRITY = `sha512-${"B".repeat(86)}==`;
+  const HARNESS = "7685c86a9fee80d0466926bc63807b292e991dc3";
+  const OTHER_HARNESS = "1".repeat(40);
+  const VERSION = "0.26.0";
+  const PKG_MANIFEST = {
+    suite: "martian",
+    split: "test",
+    splitHash: "ab".repeat(32),
+    release: VERSION,
+    package: { spec: `npm:${VERSION}`, name: "openqodex", version: VERSION, sha256: "c".repeat(64), integrity: INTEGRITY, bytes: 1234, registryIntegrity: INTEGRITY },
+    build: { package: `npm:${VERSION}`, commit: null, short: `v${VERSION}`, dirty: null, cliVersion: VERSION, bundleHash: "b".repeat(64), harness: HARNESS, harnessDirty: false },
+  };
+
+  const packageEntry = (extra = {}) => scoredRun({ ...PKG_MANIFEST, ...extra });
+
+  it("accepts a valid npm package release entry with no local commit or dirty keys", () => {
+    const entry = packageEntry();
+    expect(isPackageBuild(entry.build)).toBe(true);
+    expect(entry.build).toEqual({
+      package: `npm openqodex@${VERSION}`,
+      integrity: INTEGRITY,
+      harness: HARNESS,
+      harnessDirty: false,
+      short: `v${VERSION}`,
+      cliVersion: VERSION,
+      bundleHash: "b".repeat(64),
+    });
+    expect("commit" in entry.build).toBe(false);
+    expect("dirty" in entry.build).toBe(false);
+    expect(entryProblems(entry)).toEqual([]);
+    // A local entry keeps the exact five keys and is not classified as a package build.
+    const local = scoredRun();
+    expect(isPackageBuild(local.build)).toBe(false);
+    expect(Object.keys(local.build)).toEqual(["commit", "short", "cliVersion", "dirty", "bundleHash"]);
+    expect(entryProblems(local)).toEqual([]);
+  });
+
+  it("refuses malformed package entries and mixed local/package shapes, each with a named line", () => {
+    const valid = packageEntry();
+    const local = scoredRun();
+    const bad = [
+      ["missing integrity", { ...valid, build: { ...valid.build, integrity: null } }, /sha512 integrity/],
+      ["short integrity", { ...valid, build: { ...valid.build, integrity: "sha512-short" } }, /sha512 integrity/],
+      ["missing harness", { ...valid, build: { ...valid.build, harness: null } }, /harness/],
+      ["short harness", { ...valid, build: { ...valid.build, harness: HARNESS.slice(0, 7) } }, /harness/],
+      ["missing harnessDirty", { ...valid, build: { ...valid.build, harnessDirty: null } }, /harnessDirty/],
+      ["file: spec", { ...valid, build: { ...valid.build, package: "file:openqodex-0.26.0.tgz" } }, /published npm package/],
+      ["wrong short", { ...valid, build: { ...valid.build, short: "0.26.0" } }, /short/],
+      ["wrong cliVersion", { ...valid, build: { ...valid.build, cliVersion: "0.25.0" } }, /cliVersion/],
+      ["wrong release", { ...valid, release: "0.25.0" }, /release/],
+      ["dev split", { ...valid, split: "dev", perCase: local.perCase, perBug: local.perBug }, /held-out|test split/],
+      ["package build with commit", { ...valid, build: { ...valid.build, commit: HARNESS } }, /mix/],
+      ["package build with dirty", { ...valid, build: { ...valid.build, dirty: false } }, /mix/],
+      ["local build with integrity", { ...local, build: { ...local.build, integrity: INTEGRITY } }, /mix/],
+      ["local build with harness", { ...local, build: { ...local.build, harness: HARNESS } }, /mix/],
+      ["local build with harnessDirty", { ...local, build: { ...local.build, harnessDirty: false } }, /mix/],
+    ];
+    for (const [why, entry, pattern] of bad) {
+      const problems = entryProblems(entry);
+      expect(problems.length, `${why} passed entryProblems`).toBeGreaterThan(0);
+      expect(problems.join("\n"), `${why} did not name its problem`).toMatch(pattern);
+    }
+    // A manifest with an npm package record and a non-null build commit is refused as mixed.
+    const mixedManifest = scoredRun({
+      package: PKG_MANIFEST.package,
+      build: { commit: "a".repeat(40), short: "aaaaaaa", dirty: false, cliVersion: VERSION, bundleHash: "b".repeat(64) },
+    });
+    expect(entryProblems(mixedManifest).join("\n")).toMatch(/mix/);
+  });
+
+  it("validates package pointers, detects post-accept edits via scoreHash, and refuses a package pointer with a commit", () => {
+    const entry = { ...packageEntry(), scannersComplete: true, accepted: true, acceptedAt: "2026-11-29T00:00:00.000Z", acceptedBy: "Sid" };
+    expect(entryProblems(entry)).toEqual([]);
+    const rec = acceptedRecord(entry);
+    expect(rec).toEqual({
+      runId: entry.runId,
+      package: `npm openqodex@${VERSION}`,
+      integrity: INTEGRITY,
+      harness: HARNESS,
+      scoreHash: scoreHash(entry),
+      acceptedAt: entry.acceptedAt,
+      acceptedBy: entry.acceptedBy,
+    });
+    expect("commit" in rec).toBe(false);
+    const key = groupKeys(entry)[0].key;
+    const pointer = { version: 1, ...rec, groups: { [key]: rec } };
+    expect(acceptedProblems(pointer, new Map([[entry.runId, entry]]))).toEqual([]);
+
+    // Editing integrity, harness, harnessDirty, package, short, cliVersion or release breaks scoreHash.
+    const edits = [
+      ["integrity", { ...entry, build: { ...entry.build, integrity: OTHER_INTEGRITY } }],
+      ["harness", { ...entry, build: { ...entry.build, harness: OTHER_HARNESS } }],
+      ["harnessDirty", { ...entry, build: { ...entry.build, harnessDirty: true } }],
+      ["package", { ...entry, build: { ...entry.build, package: "npm openqodex@0.99.0" } }],
+      ["short", { ...entry, build: { ...entry.build, short: "v0.99.0" } }],
+      ["cliVersion", { ...entry, build: { ...entry.build, cliVersion: "0.99.0" } }],
+      ["release", { ...entry, release: "0.99.0" }],
+    ];
+    for (const [field, edited] of edits) {
+      expect(scoreHash(edited), `editing ${field} did not change scoreHash`).not.toBe(scoreHash(entry));
+      expect(acceptedProblems(pointer, new Map([[entry.runId, edited]])).join("\n"), `acceptedProblems missed edited ${field}`).toMatch(/changed since it was accepted/);
+    }
+
+    // A package pointer carrying a commit is refused.
+    const withCommit = { ...rec, commit: HARNESS };
+    const badPointer = { version: 1, ...withCommit, groups: { [key]: withCommit } };
+    expect(acceptedProblems(badPointer, new Map([[entry.runId, entry]])).join("\n")).toMatch(/commit/);
+
+    // A local pointer pointing to a package entry is refused.
+    const localRec = { runId: entry.runId, commit: HARNESS, scoreHash: scoreHash(entry), acceptedAt: entry.acceptedAt, acceptedBy: entry.acceptedBy };
+    const localPointer = { version: 1, ...localRec, groups: { [key]: localRec } };
+    expect(acceptedProblems(localPointer, new Map([[entry.runId, entry]])).join("\n")).toMatch(/package pointer/);
+  });
+
+  it("resolves package harness from manifest or heldout-access log, refusing malformed manifests and log conflicts", () => {
+    const dir = tempDir("oq-index-harness-");
+    const log = join(dir, "heldout-access.jsonl");
+    const manifestNoHarness = {
+      ...PKG_MANIFEST,
+      build: { package: `npm:${VERSION}`, commit: null, short: `v${VERSION}`, dirty: null, cliVersion: VERSION, bundleHash: "b".repeat(64) },
+    };
+    const releaseLine = (extra = {}) => JSON.stringify({
+      at: "2026-11-28T06:33:51.119Z",
+      suite: "martian",
+      caseCount: 49,
+      purpose: "release-run",
+      runPurpose: "score",
+      runId: RUN_ID,
+      release: VERSION,
+      by: "Sid",
+      build: `npm openqodex@${VERSION}`,
+      integrity: INTEGRITY,
+      harness: HARNESS,
+      ...extra,
+    });
+    const convertLine = JSON.stringify({ at: "2026-11-28T15:07:09.455Z", suite: "martian", caseCount: 50, purpose: "release-run", runId: RUN_ID, release: VERSION, by: "Sid" });
+
+    // No log file gives null.
+    expect(resolvePackageHarness({ runId: RUN_ID, manifest: manifestNoHarness, accessLog: log })).toEqual({ harness: null, harnessDirty: null });
+
+    // Matching release-run line plus converter line without harness gives the clean harness.
+    write(log, `${releaseLine()}\n${convertLine}\n`);
+    expect(resolvePackageHarness({ runId: RUN_ID, manifest: manifestNoHarness, accessLog: log })).toEqual({ harness: HARNESS, harnessDirty: false });
+
+    // Resumed run with two identical release-run lines agrees.
+    write(log, `${releaseLine()}\n${releaseLine({ at: "2026-11-28T09:00:00.000Z" })}\n${convertLine}\n`);
+    expect(resolvePackageHarness({ runId: RUN_ID, manifest: manifestNoHarness, accessLog: log })).toEqual({ harness: HARNESS, harnessDirty: false });
+
+    // Line with another integrity does not match, giving null.
+    write(log, `${releaseLine({ integrity: OTHER_INTEGRITY })}\n`);
+    expect(resolvePackageHarness({ runId: RUN_ID, manifest: manifestNoHarness, accessLog: log })).toEqual({ harness: null, harnessDirty: null });
+
+    // Conflicting harness lines refuse.
+    write(log, `${releaseLine()}\n${releaseLine({ harness: OTHER_HARNESS })}\n`);
+    expect(() => resolvePackageHarness({ runId: RUN_ID, manifest: manifestNoHarness, accessLog: log })).toThrow(/refused:.*harness/);
+
+    // A matching release-run line paired with a second line for the same run with a different integrity refuses.
+    write(log, `${releaseLine()}\n${releaseLine({ integrity: OTHER_INTEGRITY })}\n`);
+    expect(() => resolvePackageHarness({ runId: RUN_ID, manifest: manifestNoHarness, accessLog: log })).toThrow(/conflicting release-run harness lines/);
+
+    // Manifest harness present: clean agrees with matching log; dirty stays dirty (never falls through to log).
+    write(log, `${releaseLine()}\n`);
+    expect(resolvePackageHarness({ runId: RUN_ID, manifest: PKG_MANIFEST, accessLog: log })).toEqual({ harness: HARNESS, harnessDirty: false });
+    const dirtyManifest = { ...PKG_MANIFEST, build: { ...PKG_MANIFEST.build, harnessDirty: true } };
+    expect(resolvePackageHarness({ runId: RUN_ID, manifest: dirtyManifest, accessLog: log })).toEqual({ harness: HARNESS, harnessDirty: true });
+
+    // Malformed manifest harness is refused, never falling through to the log.
+    const badManifest = { ...PKG_MANIFEST, build: { ...PKG_MANIFEST.build, harness: "short" } };
+    expect(() => resolvePackageHarness({ runId: RUN_ID, manifest: badManifest, accessLog: log })).toThrow(/refused:.*harness/);
+
+    // Disagreement between manifest harness and log refuses.
+    const otherManifest = { ...PKG_MANIFEST, build: { ...PKG_MANIFEST.build, harness: OTHER_HARNESS } };
+    expect(() => resolvePackageHarness({ runId: RUN_ID, manifest: otherManifest, accessLog: log })).toThrow(/refused:.*harness/);
+
+    // Manifest harness set while the log holds only a non-matching release-run harness line for the same run refuses.
+    write(log, `${releaseLine({ integrity: OTHER_INTEGRITY })}\n`);
+    expect(() => resolvePackageHarness({ runId: RUN_ID, manifest: PKG_MANIFEST, accessLog: log })).toThrow(/manifest disagrees with its release-run harness line/);
   });
 });

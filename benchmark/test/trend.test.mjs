@@ -32,6 +32,9 @@
 //    which carries no board numbers and so cannot check them.
 // 9. Accept leaves a board-scored entry's numbers unrecorded, so an edit
 //    after it passes the index checks.
+// 10. A clean npm package release run is refused at accept for lacking
+//     build.dirty, or a package run with harnessDirty true, tampered
+//     integrity, edited harness/integrity or registry mismatch is accepted.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -39,14 +42,14 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { extractAsset } from "../fetch-run.mjs";
-import { assetUrl, boardHash, entryProblems, groupKeys, listEntries } from "../lib/index.mjs";
+import { acceptedProblems, assetUrl, boardHash, entryProblems, groupKeys, listEntries, scoreHash } from "../lib/index.mjs";
 import { mulberry32, seedOf } from "../lib/interval.mjs";
 import { executeRun, planJobs, runManifest, sampleRecord } from "../lib/runner.mjs";
 import { RULES_VERSION } from "../lib/score.mjs";
 import { publishRun } from "../publish-run.mjs";
 import { loadRun, scoreRun } from "../score.mjs";
 import { aacrOutside } from "./outside-fixture.mjs";
-import { compareConfig } from "../trend.mjs";
+import { acceptRefusals, acceptRun, compareConfig, runMismatch, runTrend } from "../trend.mjs";
 import { removeTempDirs, tempDir } from "../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -547,4 +550,123 @@ it("records the board numbers' hash at accept, and refuses the index once they a
   const shown = trend(["--index", index]);
   expect(shown.status).toBe(2);
   expect(shown.stderr).toContain(`the board numbers of ${NEWER.runId} are not the ones recorded`);
+});
+
+describe("accepting published npm package release runs", () => {
+  const VERSION = "0.26.0";
+  const INTEGRITY = `sha512-${"A".repeat(86)}==`;
+  const OTHER_INTEGRITY = `sha512-${"B".repeat(86)}==`;
+  const HARNESS = "7685c86a9fee80d0466926bc63807b292e991dc3";
+  const RUN_ID = "2026-11-28-v0.26.0";
+  const okRegistry = async (v) => ({ name: "openqodex", version: v, dist: { integrity: INTEGRITY } });
+
+  async function publishedPackageRun({ harnessInManifest = false, harnessDirty = false } = {}) {
+    const root = tempDir("oq-trend-pkg-");
+    const index = join(root, "index");
+    const accessLog = join(index, "heldout-access.jsonl");
+    const build = {
+      package: `npm:${VERSION}`,
+      commit: null,
+      short: `v${VERSION}`,
+      dirty: null,
+      cliVersion: VERSION,
+      bundleHash: "b".repeat(64),
+      ...(harnessInManifest ? { harness: HARNESS, harnessDirty } : {}),
+    };
+    const folder = await savedRun({
+      parent: root,
+      runId: RUN_ID,
+      cases: TWENTY.slice(0, 2),
+      repeat: 1,
+      found: () => true,
+      commit: HARNESS,
+      startedAt: "2026-11-28T06:33:51.119Z",
+      manifest: {
+        suite: "planted",
+        split: "test",
+        splitHash: "ab".repeat(32),
+        purpose: "score",
+        release: VERSION,
+        buildLabel: `npm openqodex@${VERSION}`,
+        package: { spec: `npm:${VERSION}`, name: "openqodex", version: VERSION, sha256: "c".repeat(64), integrity: INTEGRITY, bytes: 1234, registryIntegrity: INTEGRITY },
+        build,
+      },
+    });
+    if (!harnessInManifest) {
+      write(accessLog, `${JSON.stringify({ at: "2026-11-28T06:33:51.119Z", suite: "planted", caseCount: 2, purpose: "release-run", runPurpose: "score", runId: RUN_ID, release: VERSION, by: "Sid", build: `npm openqodex@${VERSION}`, integrity: INTEGRITY, harness: HARNESS })}\n`);
+    }
+    const published = await publishRun(folder, {
+      dryRun: true,
+      writeIndex: true,
+      runs: join(index, "runs"),
+      out: tempDir("oq-trend-pkg-asset-"),
+      registry: okRegistry,
+      accessLog,
+    });
+    return { root, index, accessLog, folder, entry: published.entry };
+  }
+
+  it("accepts a clean npm package release run, finds no runMismatch, writes a package pointer and keeps runTrend green", async () => {
+    const { root, index, accessLog, entry } = await publishedPackageRun();
+    expect(acceptRefusals(entry)).toEqual([]);
+    expect(await runMismatch(entry, root, index, { registry: okRegistry, accessLog })).toEqual([]);
+    const logs = [];
+    await acceptRun({ index, results: root, runId: RUN_ID, by: "Sid", now: "2026-11-29T00:00:00.000Z", log: (m) => logs.push(m), registry: okRegistry, accessLog });
+    const acceptedEntry = readEntryAt(index, RUN_ID);
+    expect(acceptedEntry).toMatchObject({ accepted: true, acceptedBy: "Sid" });
+    const pointer = JSON.parse(readFileSync(join(index, "accepted.json"), "utf8"));
+    const key = groupKeys(acceptedEntry)[0].key;
+    expect(pointer).toEqual({
+      version: 1,
+      runId: RUN_ID,
+      package: `npm openqodex@${VERSION}`,
+      integrity: INTEGRITY,
+      harness: HARNESS,
+      scoreHash: scoreHash(acceptedEntry),
+      acceptedAt: "2026-11-29T00:00:00.000Z",
+      acceptedBy: "Sid",
+      groups: {
+        [key]: {
+          runId: RUN_ID,
+          package: `npm openqodex@${VERSION}`,
+          integrity: INTEGRITY,
+          harness: HARNESS,
+          scoreHash: scoreHash(acceptedEntry),
+          acceptedAt: "2026-11-29T00:00:00.000Z",
+          acceptedBy: "Sid",
+        },
+      },
+    });
+    expect("commit" in pointer).toBe(false);
+    expect(acceptedProblems(pointer, new Map([[RUN_ID, acceptedEntry]]))).toEqual([]);
+    expect(logs[0]).toContain(`npm openqodex@${VERSION}, harness ${HARNESS}`);
+    expect(runTrend({ index, log: () => {} })).toBe(false);
+  });
+
+  it("refuses harnessDirty true, tampered integrity and registry mismatch at accept without writing accepted.json", async () => {
+    // 1. harnessDirty true is refused by acceptRefusals and acceptRun.
+    const dirty = await publishedPackageRun({ harnessInManifest: true, harnessDirty: true });
+    expect(acceptRefusals(dirty.entry).join("\n")).toMatch(/harness checkout is dirty/);
+    await expect(acceptRun({ index: dirty.index, results: dirty.root, runId: RUN_ID, by: "Sid", log: () => {}, registry: okRegistry, accessLog: dirty.accessLog })).rejects.toThrow(/harness checkout is dirty/);
+    expect(existsSync(join(dirty.index, "accepted.json"))).toBe(false);
+    expect(readEntryAt(dirty.index, RUN_ID).accepted).toBe(false);
+
+    // 2. Registry mismatch is refused before writing either file.
+    const clean = await publishedPackageRun();
+    await expect(
+      acceptRun({ index: clean.index, results: clean.root, runId: RUN_ID, by: "Sid", log: () => {}, registry: async (v) => ({ name: "openqodex", version: v, dist: { integrity: OTHER_INTEGRITY } }), accessLog: clean.accessLog }),
+    ).rejects.toThrow(/registry/);
+    expect(existsSync(join(clean.index, "accepted.json"))).toBe(false);
+
+    // 3. Tampered integrity in the entry is refused by runMismatch.
+    const tampered = { ...clean.entry, build: { ...clean.entry.build, integrity: OTHER_INTEGRITY } };
+    putEntry(clean.index, tampered);
+    await expect(
+      acceptRun({ index: clean.index, results: clean.root, runId: RUN_ID, by: "Sid", log: () => {}, registry: okRegistry, accessLog: clean.accessLog }),
+    ).rejects.toThrow(/does not match its run.*build/);
+    expect(existsSync(join(clean.index, "accepted.json"))).toBe(false);
+
+    // 4. Short/tampered integrity in acceptRefusals is refused directly.
+    expect(acceptRefusals({ ...clean.entry, build: { ...clean.entry.build, integrity: "sha512-short" } }).join("\n")).toMatch(/sha512 integrity/);
+  });
 });
