@@ -329,8 +329,8 @@ describe("a rule constant changes without a version bump, and old and new scores
     12: "d26295aaeb026a6f65646436beadfc9704e78d672c314d50318cbf099926318a",
     // Issue 284: a health result on every review; an unhealthy one credits nothing and is failed.
     13: "157a833899f0edcb185874b856d1303c0532b22c05006ea1f6e939b7047e8e91",
-    // A native control review is scored as its sample row says, not failed by the missing report.
-    14: "f6ef14c74d37d2273afaa2fc3aa2177522e9151a9b5aae6b86f21c225d456991",
+    // Native control status from its sample row (#433) and f1 null when nothing scores (#435).
+    14: "512f294c3b73133b33b3354f1f1b865633bc9d8dfb5e7f839a56d4c86bbb2547",
   };
 
   it("pins the hash of the rules block, constants and matching code included, to its version", () => {
@@ -722,4 +722,19 @@ it("lists under-floor outside-change items after observations, like possible ite
   const outside = { ...SQLI, origin: "agent", confidence: 0.55, floor: 0.7, title: "Outside possible" };
   const counted = { ...SQLI, origin: "agent", confidence: 0.9, title: "Outside counted" };
   expect(shownFindings(report([], { outside_change: [outside, counted], observations: [observation] })).map((f) => [f.title, f.tier])).toEqual([["Outside counted", "finding"], ["Observation", "observation"], ["Outside possible", "possible"]]);
+});
+
+describe("a run that scores nothing has no f1", () => {
+  const nothing = () => scoreJob({
+    job: { jobId: "planted/hand@abababab/c/1", caseId: "planted/hand@abababab", case: "hand", config: "c", repeat: 1 },
+    spec: { ...spec, bugs: [] },
+    report: null,
+    row: { reviewer: "control", status: "complete", nativeBody: "the control's answer", modelStatus: "known", models: ["claude-4-1"], usage: { input_tokens: 1, output_tokens: 1 } },
+    brief: null,
+    origin: "planted",
+  });
+
+  it("records f1 null when precision and recall both have zero denominators", () => {
+    expect(summarizeJobs([nothing()]).f1).toBeNull();
+  });
 });

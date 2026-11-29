@@ -613,7 +613,7 @@ export function regressions(oldSamples, newSamples) {
 //     denominator as a miss. A scanner-only sample has no model and no tokens
 //     to check.
 // Rules version 13: a health result on every review, gated at every scorer.
-// Rules version 14: a native control review is scored as its sample row says, not failed by the missing report.
+// Rules version 14: a native control review takes its status from its sample row; a run that scores nothing has no f1.
 export const RULES_VERSION = 14;
 export const AACR_LINE_K = 1;
 // The order classify() tries the rules in; the first that holds decides.
@@ -1108,7 +1108,7 @@ export function summarizeJobs(jobs, retries = []) {
     precision: { lower, upper: { hit: correct + unresolved, of: displayed }, unresolved },
     uniqueIssuePrecision: { lower: { hit: issuesCorrect, of: distinct }, upper: { hit: issuesCorrect + issuesUnresolved, of: distinct } },
     redundancy: { hit: displayed - distinct, of: displayed },
-    f1: p + r === 0 ? 0 : (2 * p * r) / (p + r),
+    f1: displayed === 0 || recall.of === 0 ? null : p + r === 0 ? 0 : (2 * p * r) / (p + r),
     cleanFindingsPerCase: { findings: sum(clean, (j) => j.precision.of), cases: clean.length },
     controls: total((j) => j.controls),
     location: { label: LOCATION_LABEL, precision: { hit: matches, of: generated }, recall: { hit: matches, of: expected }, matches, generated, expected, knownNoise: sum(jobs, (j) => j.location.knownNoise) },
