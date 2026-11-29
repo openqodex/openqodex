@@ -22,6 +22,19 @@ const RUBY_LOCKFILES = new Set(["Gemfile.lock", "gems.locked"]);
 // `name: wrap-ansi` in pnpm-lock.yaml, or `"Package": "ggplot2",` in renv.lock).
 const NAME_PROPERTY = /^\s*["']?(?:name|package)["']?\s*:\s*(.+)$/i;
 
+// Top-level TOML `name = "..."` and `version = "..."` string declarations inside
+// a header-family block (`Cargo.lock`, `poetry.lock`, `pdm.lock`, `uv.lock`,
+// `pylock.toml`), excluding inline tables and array items.
+const TOML_NAME_DECL = /^\s*(?:name|"name"|'name')\s*=\s*(?:"([^"\\]*(?:\\.[^"\\]*)*)"|'([^']*)')\s*(?:#.*)?$/;
+const TOML_VERSION_DECL = /^\s*(?:version|"version"|'version')\s*=\s*(?:"([^"\\]*(?:\\.[^"\\]*)*)"|'([^']*)')\s*(?:#.*)?$/;
+
+// In Gemfile.lock and gems.locked, a dependency constraint puts a comparison
+// operator before the version (`rack (~> 2.2.3)`, `rack (>= 1.3, < 3.0)`),
+// whereas a resolved gem entry writes only `name (version)`.
+const RUBY_CONSTRAINT = /(?:^|[(,\s])(?:~>|>=|<=|!=|[><=])\s*v?\d/;
+
+type TomlState = { depth: number; multiline: '"""' | "'''" | null };
+
 const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const indent = (line: string): number => line.length - line.trimStart().length;
 
@@ -88,17 +101,108 @@ function enclosingEntryBounds(lines: string[], index: number): { start: number; 
   return { start: open, end };
 }
 
-function entryBounds(lines: string[], index: number, fam: Family): { start: number; end: number } {
-  if (fam === "line") return { start: index, end: index };
-  if (fam === "header") {
-    let start = index;
-    while (start > 0 && !/^\s*\[/.test(lines[start - 1]!)) start--;
-    let end = index;
-    while (end + 1 < lines.length && !/^\s*\[/.test(lines[end + 1]!)) end++;
-    while (start < index && !lines[start]!.trim()) start++;
-    while (end > index && !lines[end]!.trim()) end--;
-    return { start, end };
+function advanceTomlState(line: string, state: TomlState): void {
+  let i = 0;
+  while (i < line.length) {
+    if (state.multiline !== null) {
+      const q = state.multiline;
+      if (q === '"""' && line[i] === "\\") {
+        i += 2;
+        continue;
+      }
+      if (line.startsWith(q, i)) {
+        state.multiline = null;
+        i += 3;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    const ch = line[i]!;
+    if (ch === "#") break;
+    if (line.startsWith('"""', i)) {
+      state.multiline = '"""';
+      i += 3;
+      continue;
+    }
+    if (line.startsWith("'''", i)) {
+      state.multiline = "'''";
+      i += 3;
+      continue;
+    }
+    if (ch === '"') {
+      i++;
+      while (i < line.length && line[i] !== '"') {
+        i += line[i] === "\\" ? 2 : 1;
+      }
+      if (i < line.length) i++;
+      continue;
+    }
+    if (ch === "'") {
+      i++;
+      while (i < line.length && line[i] !== "'") i++;
+      if (i < line.length) i++;
+      continue;
+    }
+    if (ch === "[" || ch === "{") state.depth++;
+    else if ((ch === "]" || ch === "}") && state.depth > 0) state.depth--;
+    i++;
   }
+}
+
+function headerMatches(
+  lines: string[],
+  base: string,
+  primary: string,
+  verRe: RegExp | null,
+): { start: number; end: number }[] {
+  const fullNameRe = new RegExp(`^${tokenPattern(primary, isPythonLockfile(base))}$`, "i");
+  const matches: { start: number; end: number }[] = [];
+  const state: TomlState = { depth: 0, multiline: null };
+  let blockStart = 0;
+  let hasName = false;
+  let hasVersion = false;
+
+  const flush = (blockEnd: number) => {
+    if (hasName && (!verRe || hasVersion)) {
+      let start = blockStart;
+      let end = blockEnd;
+      while (start <= end && !lines[start]!.trim()) start++;
+      while (end >= start && !lines[end]!.trim()) end--;
+      if (start <= end) matches.push({ start: start + 1, end: end + 1 });
+    }
+    hasName = false;
+    hasVersion = false;
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (state.depth === 0 && state.multiline === null && /^\s*\[/.test(line)) {
+      flush(i - 1);
+      blockStart = i + 1;
+      continue;
+    }
+    if (state.depth === 0 && state.multiline === null) {
+      const nameMatch = TOML_NAME_DECL.exec(line);
+      if (nameMatch) {
+        const value = nameMatch[1] ?? nameMatch[2] ?? "";
+        if (fullNameRe.test(value)) hasName = true;
+      } else if (verRe) {
+        const verMatch = TOML_VERSION_DECL.exec(line);
+        if (verMatch) {
+          const value = verMatch[1] ?? verMatch[2] ?? "";
+          if (verRe.test(value)) hasVersion = true;
+        }
+      }
+    }
+    advanceTomlState(line, state);
+  }
+  flush(lines.length - 1);
+  return matches;
+}
+
+function entryBounds(lines: string[], index: number, fam: Exclude<Family, "header">): { start: number; end: number } {
+  if (fam === "line") return { start: index, end: index };
   const baseIndent = indent(lines[index]!);
   if (fam === "siblings") {
     if (baseIndent === 0) return { start: index, end: index };
@@ -113,9 +217,17 @@ function entryBounds(lines: string[], index: number, fam: Family): { start: numb
   return { start: index, end };
 }
 
-function hasMatch(lines: string[], start: number, end: number, re: RegExp, onlyIndent?: number): boolean {
+function hasMatch(
+  lines: string[],
+  start: number,
+  end: number,
+  re: RegExp,
+  onlyIndent?: number,
+  skipRubyConstraints = false,
+): boolean {
   for (let i = start; i <= end; i++) {
     if (onlyIndent !== undefined && i !== start && indent(lines[i]!) !== onlyIndent) continue;
+    if (skipRubyConstraints && RUBY_CONSTRAINT.test(lines[i]!)) continue;
     if (re.test(lines[i]!)) return true;
   }
   return false;
@@ -136,11 +248,20 @@ export function anchorInLockfile(
   const colon = pkgName.indexOf(":");
   const hasGroup = colon > 0 && colon < pkgName.length - 1;
   const primary = hasGroup ? pkgName.slice(colon + 1) : pkgName;
+
+  if (fam === "header") {
+    const matches = headerMatches(lines, base, primary, verRe);
+    if (matches.length === 0) return null;
+    return (changed ? matches.find((m) => changed.overlaps(m.start, m.end)) : undefined) ?? matches[0]!;
+  }
+
   const groupRe = hasGroup ? nameRegex(base, pkgName.slice(0, colon), ver) : null;
   const nameRe = nameRegex(base, primary, ver);
+  const isRuby = RUBY_LOCKFILES.has(base);
 
   const matches: { start: number; end: number }[] = [];
   for (let i = 0; i < lines.length; i++) {
+    if (isRuby && RUBY_CONSTRAINT.test(lines[i]!)) continue;
     if (!nameRe.test(lines[i]!)) continue;
     let bounds = entryBounds(lines, i, fam);
     let siblingIndent: number | undefined;
@@ -153,10 +274,9 @@ export function anchorInLockfile(
     }
     const { start, end } = bounds;
     const matched =
-      (!groupRe || hasMatch(lines, start, end, groupRe, siblingIndent)) &&
-      (!verRe || hasMatch(lines, start, end, verRe, siblingIndent));
+      (!groupRe || hasMatch(lines, start, end, groupRe, siblingIndent, isRuby)) &&
+      (!verRe || hasMatch(lines, start, end, verRe, siblingIndent, isRuby));
     if (matched) matches.push({ start: start + 1, end: end + 1 });
-    if (fam === "header") i = end;
   }
   if (matches.length === 0) return null;
   const pool = fam === "indent" && matches.some((m) => m.end > m.start) ? matches.filter((m) => m.end > m.start) : matches;

@@ -50,6 +50,15 @@
 //      alias with `"name"` and `"version"` siblings) span only that single
 //      property line and miss the sibling version, while Case B must still
 //      prefer multi-line entries over single-line dependency mentions.
+//  15. Header-family lockfiles (Cargo.lock, poetry.lock, pdm.lock, uv.lock,
+//      pylock.toml) match a package name inside another package's dependencies
+//      (such as Cargo `dependencies = ["openssl 0.10.55"]`, pdm
+//      `"urllib3<3,>=1.21.1"`, or uv `{ name = "urllib3" }`), anchoring onto
+//      the parent block when only the parent changes.
+//  16. Gemfile.lock and gems.locked tie a leaf spec line (`    rack (2.2.3)`)
+//      with another gem's dependency constraint line (`      rack (~> 2.2.3)`
+//      or any comparison operator `~>`, `>=`, `<=`, `>`, `<`, `=`, `!=`),
+//      letting the constraint line win when the parent changes.
 
 import { makeLineSet } from "../../../../tests/line-set.mjs";
 import { describe, expect, it } from "vitest";
@@ -673,5 +682,162 @@ describe("anchorInLockfile combination table across format families", () => {
       "    version: 7.0.0",
     ];
     expect(anchorInLockfile("pnpm-lock.yaml", pnpmAlias, "wrap-ansi", "7.0.0", makeLineSet([4, 5]))).toEqual({ start: 2, end: 5 });
+  });
+
+  it("anchors header-family lockfiles only on top-level name declarations, ignoring dependency mentions in parent blocks (15)", () => {
+    // Cargo.lock: single-line and multi-line dependencies array naming "openssl 0.10.55" in parent.
+    const cargoInline = [
+      "version = 3",
+      "",
+      "[[package]]",
+      'name = "parent"',
+      'version = "2.0.0"',
+      'dependencies = ["openssl 0.10.55"]',
+      "",
+      "[[package]]",
+      'name = "openssl"',
+      'version = "0.10.55"',
+    ];
+    expect(anchorInLockfile("Cargo.lock", cargoInline, "openssl", "0.10.55", makeLineSet([5]))).toEqual({ start: 9, end: 10 });
+
+    const cargoMultiline = [
+      "version = 3",
+      "",
+      "[[package]]",
+      'name = "parent"',
+      'version = "2.0.0"',
+      "dependencies = [",
+      ' "openssl 0.10.55",',
+      "]",
+      "",
+      "[[package]]",
+      'name = "openssl"',
+      'version = "0.10.55"',
+    ];
+    expect(anchorInLockfile("Cargo.lock", cargoMultiline, "openssl", "0.10.55", makeLineSet([5]))).toEqual({ start: 11, end: 12 });
+    // Dependency mention alone with no matching package block never anchors onto the parent.
+    expect(anchorInLockfile("Cargo.lock", cargoMultiline.slice(0, 8), "openssl", "0.10.55", makeLineSet([5]))).toBeNull();
+
+    // pdm.lock: dependency constraint string inside parent's dependencies array.
+    const pdmLock = [
+      "[[package]]",
+      'name = "requests"',
+      'version = "2.31.0"',
+      "dependencies = [",
+      '    "urllib3<3,>=1.21.1",',
+      "]",
+      "",
+      "[[package]]",
+      'name = "urllib3"',
+      'version = "1.21.1"',
+    ];
+    expect(anchorInLockfile("pdm.lock", pdmLock, "urllib3", "1.21.1", makeLineSet([3]))).toEqual({ start: 9, end: 10 });
+
+    // uv.lock: inline table `{ name = "urllib3" }` inside parent's dependencies array.
+    const uvLock = [
+      "[[package]]",
+      'name = "requests"',
+      'version = "1.26.18"',
+      "dependencies = [",
+      '    { name = "urllib3" },',
+      "]",
+      "",
+      "[[package]]",
+      'name = "urllib3"',
+      'version = "1.26.18"',
+    ];
+    expect(anchorInLockfile("uv.lock", uvLock, "urllib3", "1.26.18", makeLineSet([3]))).toEqual({ start: 9, end: 10 });
+
+    // uv.lock: inline table with both name and version in a parent of another version, and multiline inline table.
+    const uvInlineWithVersion = [
+      "[[package]]",
+      'name = "requests"',
+      'version = "2.31.0"',
+      "dependencies = [",
+      '    { name = "urllib3", version = "1.26.18" },',
+      "]",
+      "",
+      "[[package]]",
+      'name = "other"',
+      'version = "1.0.0"',
+      "dependencies = [",
+      "    {",
+      '        name = "urllib3",',
+      '        version = "1.26.18",',
+      "    },",
+      "]",
+      "",
+      "[[package]]",
+      'name = "urllib3"',
+      'version = "1.26.18"',
+    ];
+    expect(anchorInLockfile("uv.lock", uvInlineWithVersion, "urllib3", "1.26.18", makeLineSet([3, 10]))).toEqual({ start: 19, end: 20 });
+
+    // poetry.lock and pylock.toml follow the same header-family rule.
+    const poetryLock = [
+      "[[package]]",
+      'name = "requests"',
+      'version = "1.26.18"',
+      'description = "uses urllib3"',
+      "",
+      "[[package]]",
+      'name = "urllib3"',
+      'version = "1.26.18"',
+    ];
+    expect(anchorInLockfile("poetry.lock", poetryLock, "urllib3", "1.26.18", makeLineSet([3]))).toEqual({ start: 7, end: 8 });
+
+    const pylock = [
+      "[[packages]]",
+      'name = "requests"',
+      'version = "1.26.18"',
+      'dependencies = [{ name = "urllib3" }]',
+      "",
+      "[[packages]]",
+      'name = "urllib3"',
+      'version = "1.26.18"',
+    ];
+    expect(anchorInLockfile("pylock.toml", pylock, "urllib3", "1.26.18", makeLineSet([3]))).toEqual({ start: 7, end: 8 });
+  });
+
+  it("never anchors Gemfile.lock or gems.locked onto dependency constraint lines with comparison operators (16)", () => {
+    const ops = ["~>", ">=", "<=", ">", "<", "=", "!="];
+    for (const file of ["Gemfile.lock", "gems.locked"]) {
+      for (const op of ops) {
+        const gemfileLock = [
+          "GEM",
+          "  remote: https://rubygems.org/",
+          "  specs:",
+          "    rack (2.2.3)",
+          "    sinatra (3.0.0)",
+          `      rack (${op} 2.2.3)`,
+          "",
+          "DEPENDENCIES",
+          `  rack (${op} 2.2.3)`,
+          "  sinatra",
+        ];
+        // Changing sinatra and its rack constraint (lines 5-6) or DEPENDENCIES (line 9) must anchor to the untouched leaf spec (line 4).
+        expect(anchorInLockfile(file, gemfileLock, "rack", "2.2.3", makeLineSet([5, 6, 9])), `${file} ${op}`).toEqual({ start: 4, end: 4 });
+        // Changing rack's own leaf spec line still anchors to line 4.
+        expect(anchorInLockfile(file, gemfileLock, "rack", "2.2.3", makeLineSet([4])), `${file} ${op} own line`).toEqual({ start: 4, end: 4 });
+      }
+    }
+
+    // Compound constraint line and constraint-only mention (no resolved entry) never anchor.
+    const compoundAndConstraintOnly = [
+      "GEM",
+      "  specs:",
+      "    sinatra (3.0.0)",
+      "      rack (~> 2.2, >= 2.2.3)",
+    ];
+    expect(anchorInLockfile("Gemfile.lock", compoundAndConstraintOnly, "rack", "2.2.3", makeLineSet([3, 4]))).toBeNull();
+
+    // A bumped gem spec whose child constraint mentions the old vulnerable version must not match the old advisory.
+    const bumpedParentWithChildConstraint = [
+      "GEM",
+      "  specs:",
+      "    rack (2.2.8)",
+      "      other (~> 2.2.3)",
+    ];
+    expect(anchorInLockfile("Gemfile.lock", bumpedParentWithChildConstraint, "rack", "2.2.3", makeLineSet([3]))).toBeNull();
   });
 });

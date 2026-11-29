@@ -670,3 +670,76 @@ it("counts changed package-lock.json v3 aliases with real osv-scanner while keep
   expect(aliasCaseB.candidates).toEqual([]);
   expect(aliasCaseB.outside?.map((f) => f.ruleId)).toContain("GHSA-npm-alias");
 });
+
+it("keeps an untouched Cargo.lock child advisory outside with real osv-scanner when only the parent changes", async () => {
+  const raw = await installed("osv-scanner");
+  if (!raw.ok) throw new Error(raw.reason);
+  const db = tempDir("oq-osv-cargo-parent-db-");
+  const advisory = {
+    id: "RUSTSEC-2026-0002",
+    summary: "Test advisory in openssl",
+    modified: "2026-01-01T00:00:00Z",
+    published: "2026-01-01T00:00:00Z",
+    database_specific: { severity: "HIGH" },
+    affected: [{ package: { name: "openssl", ecosystem: "crates.io" }, ranges: [{ type: "SEMVER", events: [{ introduced: "0" }, { fixed: "0.10.56" }] }] }],
+  };
+  mkdirSync(join(db, "osv-scalibr", "crates.io"), { recursive: true });
+  writeFileSync(join(db, "osv-scalibr", "crates.io", "all.zip"), storedZip({ [`${advisory.id}.json`]: JSON.stringify(advisory) }));
+  const baseTool = offlineTool(raw.tool);
+  const cargoTool: ResolvedTool = { ...baseTool, env: { ...baseTool.env, OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY: db } };
+  const resolveTool = async (name: Parameters<typeof installed>[0]): Promise<ToolResolution> =>
+    name === "osv-scanner" ? { ok: true, tool: cargoTool } : installed(name);
+  const cfg = parseConfig("").config;
+
+  const repoDir = tempDir("oq-osv-cargo-parent-");
+  const cargoLock = [
+    "version = 3",
+    "",
+    "[[package]]",
+    'name = "parent"',
+    'version = "2.0.0"',
+    "dependencies = [",
+    ' "openssl 0.10.55",',
+    "]",
+    "",
+    "[[package]]",
+    'name = "openssl"',
+    'version = "0.10.55"',
+    'source = "registry+https://github.com/rust-lang/crates.io-index"',
+    "",
+    "[[package]]",
+    'name = "openssl"',
+    'version = "0.10.64"',
+    'source = "registry+https://github.com/rust-lang/crates.io-index"',
+    "",
+  ].join("\n");
+  writeFileSync(join(repoDir, "Cargo.lock"), cargoLock);
+
+  // Bumping only the parent package's version line (line 5) must produce no candidate for openssl 0.10.55.
+  const parentBumped = (await runScanners({
+    repoDir,
+    changedPaths: ["Cargo.lock"],
+    inventory: ["Cargo.lock"],
+    coverage: new Map([["Cargo.lock", makeLineSet([5])]]),
+    baseText: async () => "version = 3\n",
+    config: cfg,
+    resolveTool,
+    only: ["osv-scanner"],
+  })).scan;
+  expect(parentBumped.candidates).toEqual([]);
+  expect(parentBumped.outside).toContainEqual(expect.objectContaining({ ruleId: "RUSTSEC-2026-0002", filePath: "Cargo.lock", lineStart: 11, lineEnd: 13 }));
+
+  // Bumping openssl 0.10.55 itself (line 12) counts the advisory at its own block.
+  const childBumped = (await runScanners({
+    repoDir,
+    changedPaths: ["Cargo.lock"],
+    inventory: ["Cargo.lock"],
+    coverage: new Map([["Cargo.lock", makeLineSet([12])]]),
+    baseText: async () => "version = 3\n",
+    config: cfg,
+    resolveTool,
+    only: ["osv-scanner"],
+  })).scan;
+  expect(childBumped.candidates).toContainEqual(expect.objectContaining({ ruleId: "RUSTSEC-2026-0002", filePath: "Cargo.lock", lineStart: 11, lineEnd: 13 }));
+  expect(childBumped.outside).toBeUndefined();
+});
