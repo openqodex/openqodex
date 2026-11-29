@@ -188,11 +188,13 @@ export function placeSettings(repoRoot: string, tree: string, rootConfig: boolea
 // The review's snapshots, as the review core makes and removes them: a
 // detached work tree under <home>/checkouts/ (the working state, or a
 // target's head with the developer's settings files placed over the
-// commit's).
-export const laptopSnapshots: SnapshotMaker = {
-  make: addTargetCheckout,
-  placeSettings: (repoRoot, tree) => placeSettings(repoRoot, tree, false),
-  lfsPaths,
-  remove: (repoRoot, snapshot) => removeTargetCheckout(repoRoot, snapshot.tree),
-  removeNow: removeCheckoutNow,
-};
+// commit's, or an empty `.openqodex` folder when `copySettings` is false).
+export function laptopSnapshots(copySettings = true): SnapshotMaker {
+  return {
+    make: addTargetCheckout,
+    placeSettings: (repoRoot, tree) => placeSettings(repoRoot, tree, false, copySettings),
+    lfsPaths,
+    remove: (repoRoot, snapshot) => removeTargetCheckout(repoRoot, snapshot.tree),
+    removeNow: removeCheckoutNow,
+  };
+}
