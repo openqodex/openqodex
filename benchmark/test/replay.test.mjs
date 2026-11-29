@@ -330,3 +330,15 @@ it("--floors replaces the default 0.6-0.9 sweep with the given floors", () => {
   expect(bad.status).toBe(2);
   expect(bad.stderr).toContain("--floors takes comma-separated numbers from 0 to 1");
 });
+
+it("--floors refuses empty tokens instead of reading them as 0", () => {
+  const { run } = savedRun([[f()]]);
+  for (const value of ["", "0.5,", ",0.5", "0.5,,0.7", "0.5, "]) {
+    const bad = spawnSync(process.execPath, [cli, "floor", run, "--floors", value], { encoding: "utf8" });
+    expect(bad.status, `expected --floors ${JSON.stringify(value)} to fail`).toBe(2);
+    expect(bad.stderr).toContain("--floors takes comma-separated numbers from 0 to 1");
+  }
+  const zero = spawnSync(process.execPath, [cli, "floor", run, "--floors", "0"], { encoding: "utf8" });
+  expect(zero.status, zero.stderr).toBe(0);
+  expect(zero.stdout).toContain("| 0.0 |");
+});

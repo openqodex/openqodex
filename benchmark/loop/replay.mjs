@@ -396,7 +396,9 @@ function main(argv) {
       out = argv[++i];
     } else if (a === "--floors") {
       if (!argv[i + 1] || argv[i + 1].startsWith("--")) throw new Error("--floors takes comma-separated numbers from 0 to 1, such as 0.5,0.6,0.7");
-      floors = argv[++i].split(",").map(Number);
+      const tokens = argv[++i].split(",");
+      if (tokens.some((t) => t.trim() === "")) throw new Error("--floors takes comma-separated numbers from 0 to 1, such as 0.5,0.6,0.7");
+      floors = tokens.map(Number);
       if (!floors.length || floors.some((f) => !Number.isFinite(f) || f < 0 || f > 1)) throw new Error("--floors takes comma-separated numbers from 0 to 1, such as 0.5,0.6,0.7");
     } else if (a.startsWith("--")) throw new Error(`unknown flag ${a}`);
     else requests.push({ folder: existsSync(a) ? resolve(a) : join(resultsRoot, a), specs: null });
