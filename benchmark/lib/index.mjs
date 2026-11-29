@@ -610,6 +610,24 @@ export function acceptedRecord(entry, { acceptedAt = entry.acceptedAt, acceptedB
   };
 }
 
+// Structural check for a package-build pointer record in accepted.json:
+// no local commit, plus every field acceptedProblems requires. Used by
+// both acceptedProblems and loop/propose.mjs trustedBase.
+export const isValidPackagePointer = (a) => Boolean(
+  a
+  && typeof a === "object"
+  && a.commit === undefined
+  && typeof a.runId === "string"
+  && typeof a.package === "string"
+  && NPM_PACKAGE_LABEL.test(a.package)
+  && SHA512_SRI.test(a.integrity ?? "")
+  && HEX40.test(a.harness ?? "")
+  && HEX64.test(a.scoreHash ?? "")
+  && typeof a.acceptedAt === "string"
+  && typeof a.acceptedBy === "string"
+  && a.acceptedBy !== "",
+);
+
 // Every problem with the accepted pointer against the index entries
 // (`entries`: run id to entry), one line each; empty when it is sound.
 export function acceptedProblems(pointer, entries) {
@@ -623,7 +641,7 @@ export function acceptedProblems(pointer, entries) {
     const pkg = a?.package !== undefined || a?.integrity !== undefined || a?.harness !== undefined;
     if (pkg) {
       need(a?.commit === undefined, `${at} must not mix commit with package pointer fields`);
-      need(typeof a?.runId === "string" && typeof a?.package === "string" && NPM_PACKAGE_LABEL.test(a.package) && SHA512_SRI.test(a?.integrity ?? "") && HEX40.test(a?.harness ?? "") && HEX64.test(a?.scoreHash ?? "") && typeof a?.acceptedAt === "string" && typeof a?.acceptedBy === "string" && a.acceptedBy !== "", `${at} must give the run id, its published npm package, sha512 integrity, full harness commit, score hash, when it was accepted and by whom`);
+      need(isValidPackagePointer(a && typeof a === "object" && a.commit !== undefined ? { ...a, commit: undefined } : a), `${at} must give the run id, its published npm package, sha512 integrity, full harness commit, score hash, when it was accepted and by whom`);
     } else {
       need(typeof a?.runId === "string" && HEX40.test(a?.commit ?? "") && HEX64.test(a?.scoreHash ?? "") && typeof a?.acceptedAt === "string" && typeof a?.acceptedBy === "string" && a.acceptedBy !== "", `${at} must give the run id, its full commit, the score hash, when it was accepted and by whom`);
     }

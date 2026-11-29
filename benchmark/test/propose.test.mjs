@@ -314,6 +314,19 @@ describe("a change editing a spec or naming a case identifier in a lens enters t
       const bad = propose(fullRecord("lenses", "lens-from-local-base"));
       expect(bad.code, bad.out).toBe(2);
       expect(bad.out).toContain("2026-11-28-bad");
+
+      // A package pointer with valid package, integrity and harness but missing
+      // scoreHash or runId must fail closed (exit 2), never be skipped.
+      for (const [label, incomplete] of [
+        ["missing-score-hash", without(pkgReview, "scoreHash")],
+        ["missing-run-id", without(pkgReview, "runId")],
+      ]) {
+        const tip = branch(`main-with-pkg-${label}`, { [ACCEPTED]: `${JSON.stringify({ version: 1, ...incomplete, groups: { [REVIEW_GROUP]: localReview, [pkgGroup]: incomplete } })}\n` });
+        originMain(tip);
+        const r = propose(fullRecord("lenses", "lens-from-local-base"));
+        expect(r.code, `${label}: ${r.out}`).toBe(2);
+        expect(r.out, label).toContain("whose commit");
+      }
     } finally {
       originMain(base);
     }
