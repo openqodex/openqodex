@@ -102,9 +102,10 @@ export async function runScanners(args: {
   // The changed lines. Absent for a whole-repo review: then every finding
   // in a file of `changedPaths` is kept, whatever its line.
   coverage?: DiffCoverage;
-  // The base's copy of a file (null when the base has none): what tells
-  // whether a change altered what a scanner reads from a shared file such
-  // as pyproject.toml.
+  // The base's copy of a file (null when the base has none): tells whether a
+  // change altered what a scanner reads from a shared file such as
+  // pyproject.toml, and distinguishes a whole-added lockfile from a modified
+  // one. Without it, an unanchored lockfile advisory is not counted.
   baseText?: (path: string) => Promise<string | null>;
   config: Config;
   resolveTool: ResolveTool;

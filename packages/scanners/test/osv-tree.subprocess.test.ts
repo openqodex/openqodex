@@ -526,3 +526,147 @@ it("marks findings unanchored at line 1 when lockfile reading hits the size cap,
     expect(isUnanchoredFinding(f)).toBe(false);
   }
 });
+
+it("counts changed Gemfile.lock platform gems with real osv-scanner", async () => {
+  const raw = await installed("osv-scanner");
+  if (!raw.ok) throw new Error(raw.reason);
+  const db = tempDir("oq-osv-ruby-platform-db-");
+  const advisory = {
+    id: "GHSA-ruby-platform",
+    summary: "Test advisory in nokogiri",
+    modified: "2026-01-01T00:00:00Z",
+    published: "2026-01-01T00:00:00Z",
+    database_specific: { severity: "HIGH" },
+    affected: [{ package: { name: "nokogiri", ecosystem: "RubyGems" }, ranges: [{ type: "ECOSYSTEM", events: [{ introduced: "0" }, { fixed: "1.14.0" }] }] }],
+  };
+  mkdirSync(join(db, "osv-scalibr", "RubyGems"), { recursive: true });
+  writeFileSync(join(db, "osv-scalibr", "RubyGems", "all.zip"), storedZip({ [`${advisory.id}.json`]: JSON.stringify(advisory) }));
+  const baseTool = offlineTool(raw.tool);
+  const gapTool: ResolvedTool = { ...baseTool, env: { ...baseTool.env, OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY: db } };
+  const resolveTool = async (name: Parameters<typeof installed>[0]): Promise<ToolResolution> =>
+    name === "osv-scanner" ? { ok: true, tool: gapTool } : installed(name);
+  const cfg = parseConfig("").config;
+
+  const rubyRepo = tempDir("oq-osv-ruby-platform-");
+  const gemfileLock = [
+    "GEM",
+    "  remote: https://rubygems.org/",
+    "  specs:",
+    "    nokogiri (1.13.10-arm64-darwin)",
+    "      racc (~> 1.4)",
+    "    racc (1.6.2)",
+    "",
+    "PLATFORMS",
+    "  arm64-darwin-22",
+    "",
+    "DEPENDENCIES",
+    "  nokogiri",
+    "",
+  ].join("\n");
+  writeFileSync(join(rubyRepo, "Gemfile.lock"), gemfileLock);
+  const rubyChanged = (await runScanners({
+    repoDir: rubyRepo,
+    changedPaths: ["Gemfile.lock"],
+    inventory: ["Gemfile.lock"],
+    coverage: new Map([["Gemfile.lock", makeLineSet([4, 5])]]),
+    baseText: async () => "GEM\n",
+    config: cfg,
+    resolveTool,
+    only: ["osv-scanner"],
+  })).scan;
+  expect(rubyChanged.candidates).toContainEqual(expect.objectContaining({ ruleId: "GHSA-ruby-platform", filePath: "Gemfile.lock", lineStart: 4, lineEnd: 5 }));
+  expect(rubyChanged.outside).toBeUndefined();
+
+  const rubyUnrelated = (await runScanners({
+    repoDir: rubyRepo,
+    changedPaths: ["Gemfile.lock"],
+    inventory: ["Gemfile.lock"],
+    coverage: new Map([["Gemfile.lock", makeLineSet([6])]]),
+    baseText: async () => "GEM\n",
+    config: cfg,
+    resolveTool,
+    only: ["osv-scanner"],
+  })).scan;
+  expect(rubyUnrelated.candidates).toEqual([]);
+  expect(rubyUnrelated.outside?.map((f) => f.ruleId)).toContain("GHSA-ruby-platform");
+});
+
+it("counts changed package-lock.json v3 aliases with real osv-scanner while keeping Case B outside", async () => {
+  const raw = await installed("osv-scanner");
+  if (!raw.ok) throw new Error(raw.reason);
+  const db = tempDir("oq-osv-npm-alias-db-");
+  const advisory = {
+    id: "GHSA-npm-alias",
+    summary: "Test advisory in wrap-ansi",
+    modified: "2026-01-01T00:00:00Z",
+    published: "2026-01-01T00:00:00Z",
+    database_specific: { severity: "HIGH" },
+    affected: [{ package: { name: "wrap-ansi", ecosystem: "npm" }, ranges: [{ type: "SEMVER", events: [{ introduced: "0" }, { fixed: "7.0.1" }] }] }],
+  };
+  mkdirSync(join(db, "osv-scalibr", "npm"), { recursive: true });
+  writeFileSync(join(db, "osv-scalibr", "npm", "all.zip"), storedZip({ [`${advisory.id}.json`]: JSON.stringify(advisory) }));
+  const baseTool = offlineTool(raw.tool);
+  const gapTool: ResolvedTool = { ...baseTool, env: { ...baseTool.env, OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY: db } };
+  const resolveTool = async (name: Parameters<typeof installed>[0]): Promise<ToolResolution> =>
+    name === "osv-scanner" ? { ok: true, tool: gapTool } : installed(name);
+  const cfg = parseConfig("").config;
+
+  const aliasRepo = tempDir("oq-osv-npm-alias-");
+  const aliasLock = JSON.stringify({
+    name: "tiny",
+    version: "1.0.0",
+    lockfileVersion: 3,
+    requires: true,
+    packages: {
+      "": {
+        name: "tiny",
+        version: "1.0.0",
+        dependencies: {
+          "wrap-ansi-cjs": "npm:wrap-ansi@7.0.0",
+          other: "1.0.0",
+        },
+      },
+      "node_modules/wrap-ansi-cjs": {
+        name: "wrap-ansi",
+        version: "7.0.0",
+      },
+      "node_modules/other": {
+        version: "1.0.0",
+      },
+    },
+  }, null, 2) + "\n";
+  writeFileSync(join(aliasRepo, "package-lock.json"), aliasLock);
+  const aliasLines = aliasLock.split("\n");
+  const entryOpenLine = aliasLines.findIndex((l) => l.includes('"node_modules/wrap-ansi-cjs"')) + 1;
+  const versionLine = aliasLines.findIndex((l) => l.includes('"version": "7.0.0"')) + 1;
+  const rootDepLine = aliasLines.findIndex((l) => l.includes('"wrap-ansi-cjs": "npm:wrap-ansi@7.0.0"')) + 1;
+  const otherOpenLine = aliasLines.findIndex((l) => l.includes('"node_modules/other"')) + 1;
+
+  // Adding or bumping the alias entry counts as a candidate anchored to the enclosing entry.
+  const aliasChanged = (await runScanners({
+    repoDir: aliasRepo,
+    changedPaths: ["package-lock.json"],
+    inventory: ["package-lock.json"],
+    coverage: new Map([["package-lock.json", makeLineSet([entryOpenLine, entryOpenLine + 1, versionLine])]]),
+    baseText: async () => "{}",
+    config: cfg,
+    resolveTool,
+    only: ["osv-scanner"],
+  })).scan;
+  expect(aliasChanged.candidates).toContainEqual(expect.objectContaining({ ruleId: "GHSA-npm-alias", filePath: "package-lock.json", lineStart: entryOpenLine, lineEnd: versionLine }));
+  expect(aliasChanged.outside).toBeUndefined();
+
+  // Case B for aliases: editing a sibling in root dependencies does not count untouched wrap-ansi-cjs.
+  const aliasCaseB = (await runScanners({
+    repoDir: aliasRepo,
+    changedPaths: ["package-lock.json"],
+    inventory: ["package-lock.json"],
+    coverage: new Map([["package-lock.json", makeLineSet([rootDepLine, rootDepLine + 1, otherOpenLine, otherOpenLine + 1])]]),
+    baseText: async () => "{}",
+    config: cfg,
+    resolveTool,
+    only: ["osv-scanner"],
+  })).scan;
+  expect(aliasCaseB.candidates).toEqual([]);
+  expect(aliasCaseB.outside?.map((f) => f.ruleId)).toContain("GHSA-npm-alias");
+});

@@ -41,6 +41,15 @@
 //      `Foo.Bar`.
 //  12. An unmatched package or empty/null lockfile falls back to a blind
 //      7-line window or line 1 instead of returning `null`.
+//  13. Gemfile.lock and gems.locked platform suffixes (`-arm64-darwin`,
+//      `-x86_64-linux`, `-java`, `-x64-mingw-ucrt`) fail to match the bare
+//      version osv-scanner reports, while version prefixes (`1.13.1`) must
+//      still not match `1.13.10`.
+//  14. Indent-family entries whose package name sits on a child property
+//      line rather than the opening line (such as a package-lock.json v3
+//      alias with `"name"` and `"version"` siblings) span only that single
+//      property line and miss the sibling version, while Case B must still
+//      prefer multi-line entries over single-line dependency mentions.
 
 import { makeLineSet } from "../../../../tests/line-set.mjs";
 import { describe, expect, it } from "vitest";
@@ -570,5 +579,99 @@ describe("anchorInLockfile combination table across format families", () => {
 
   it("matches by name alone when pkgVersion is empty", () => {
     expect(anchorInLockfile("go.mod", ["require github.com/a/b v1.2.3"], "github.com/a/b", "")).toEqual({ start: 1, end: 1 });
+  });
+
+  it("matches Gemfile.lock and gems.locked platform suffixes without matching version prefixes (13)", () => {
+    const gemfileLock = [
+      "GEM",
+      "  remote: https://rubygems.org/",
+      "  specs:",
+      "    nokogiri (1.13.10-arm64-darwin)",
+      "      racc (~> 1.4)",
+      "    nokogiri (1.13.10-x86_64-linux)",
+      "      racc (~> 1.4)",
+      "    nokogiri (1.13.10-java)",
+      "      racc (~> 1.4)",
+      "    nokogiri (1.13.10-x64-mingw-ucrt)",
+      "      racc (~> 1.4)",
+    ];
+    expect(anchorInLockfile("Gemfile.lock", gemfileLock, "nokogiri", "1.13.10", makeLineSet([4]))).toEqual({ start: 4, end: 5 });
+    expect(anchorInLockfile("Gemfile.lock", gemfileLock, "nokogiri", "1.13.10", makeLineSet([6]))).toEqual({ start: 6, end: 7 });
+    expect(anchorInLockfile("Gemfile.lock", gemfileLock, "nokogiri", "1.13.10", makeLineSet([8]))).toEqual({ start: 8, end: 9 });
+    expect(anchorInLockfile("Gemfile.lock", gemfileLock, "nokogiri", "1.13.10", makeLineSet([10]))).toEqual({ start: 10, end: 11 });
+    expect(anchorInLockfile("gems.locked", gemfileLock, "nokogiri", "1.13.10", makeLineSet([6]))).toEqual({ start: 6, end: 7 });
+    // Prefix version 1.13.1 must not match 1.13.10-arm64-darwin.
+    expect(anchorInLockfile("Gemfile.lock", gemfileLock, "nokogiri", "1.13.1")).toBeNull();
+    // Non-Ruby lockfiles still reject SemVer pre-release suffixes after `-`.
+    const pkgLock = [
+      "{",
+      '  "packages": {',
+      '    "node_modules/nokogiri": {',
+      '      "version": "1.13.10-alpha.1"',
+      "    }",
+      "  }",
+      "}",
+    ];
+    expect(anchorInLockfile("package-lock.json", pkgLock, "nokogiri", "1.13.10")).toBeNull();
+  });
+
+  it("bounds indent-family alias entries by their enclosing block without breaking Case B or leaking across blocks (14)", () => {
+    const aliasLock = [
+      "{",
+      '  "name": "wrap-ansi",',
+      '  "version": "1.0.0",',
+      '  "lockfileVersion": 3,',
+      '  "packages": {',
+      '    "": {',
+      '      "name": "wrap-ansi",',
+      '      "version": "1.0.0",',
+      '      "dependencies": {',
+      '        "wrap-ansi-cjs": "npm:wrap-ansi@7.0.0",',
+      '        "lodash": "^4.0.0",',
+      '        "other": "4.17.15"',
+      "      }",
+      "    },",
+      '    "node_modules/wrap-ansi-cjs": {',
+      '      "name": "wrap-ansi",',
+      '      "version": "7.0.0",',
+      '      "dependencies": {',
+      '        "ansi-styles": "^4.0.0"',
+      "      }",
+      "    },",
+      '    "node_modules/other": {',
+      '      "version": "4.17.15"',
+      "    }",
+      "  }",
+      "}",
+    ];
+    // Alias entry spans from opening line (15) through last child (20), excluding closing brace (21).
+    expect(anchorInLockfile("package-lock.json", aliasLock, "wrap-ansi", "7.0.0", makeLineSet([16, 17]))).toEqual({ start: 15, end: 20 });
+    // Case B for aliases: a modified comma on the root dependency line (10) stays beaten by the multi-line entry (15..20).
+    expect(anchorInLockfile("package-lock.json", aliasLock, "wrap-ansi", "7.0.0", makeLineSet([10, 21, 22, 23]))).toEqual({ start: 15, end: 20 });
+    // Sibling dependency `"lodash": "^4.0.0"` must not expand to `"dependencies"` and match sibling `"other": "4.17.15"`.
+    expect(anchorInLockfile("package-lock.json", aliasLock, "lodash", "4.17.15")).toBeNull();
+
+    // Version before name inside an alias entry still bounds the enclosing entry.
+    const versionFirst = [
+      "{",
+      '  "packages": {',
+      '    "node_modules/wrap-ansi-cjs": {',
+      '      "version": "7.0.0",',
+      '      "name": "wrap-ansi"',
+      "    }",
+      "  }",
+      "}",
+    ];
+    expect(anchorInLockfile("package-lock.json", versionFirst, "wrap-ansi", "7.0.0", makeLineSet([4]))).toEqual({ start: 3, end: 5 });
+
+    // General across indent-family YAML lockfiles: pnpm-lock.yaml v6 alias property inside entry.
+    const pnpmAlias = [
+      "packages:",
+      "  /wrap-ansi-cjs@7.0.0:",
+      "    resolution: {integrity: sha512-abc}",
+      "    name: wrap-ansi",
+      "    version: 7.0.0",
+    ];
+    expect(anchorInLockfile("pnpm-lock.yaml", pnpmAlias, "wrap-ansi", "7.0.0", makeLineSet([4, 5]))).toEqual({ start: 2, end: 5 });
   });
 });
