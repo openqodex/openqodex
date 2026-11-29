@@ -56,6 +56,7 @@ import type { Adapter } from "./adapters/index.js";
 import { dropFixtureFindings, overlapsCoverage } from "./filter.js";
 import { laptopScratch, scratchAt, type Scratch } from "./scratch.js";
 import { SEMGREP_MAX_TARGET_BYTES } from "./adapters/semgrep.js";
+import { copyUnanchoredFlag, isUnanchoredFinding } from "./adapters/osv-scanner.js";
 import { findMarkers, SUPPRESSION_MARKERS } from "./suppression.js";
 
 // A custom scanner prepared by the custom module. `skipped` is set when the
@@ -175,10 +176,30 @@ export async function runScanners(args: {
   const inScope = new Set(args.changedPaths);
   const coverage = args.coverage;
   const raw = outcomes.flatMap((o) => toRunDirRelative(o.findings, args.repoDir));
+  // An unanchored lockfile advisory (emitted at line 1) stays counted only when
+  // the base has no copy of the file (the change added the lockfile whole).
+  // For a modified lockfile, changed line 1 must not promote it to a candidate.
+  const addedUnanchored = new Set<string>();
+  if (coverage && args.baseText) {
+    const paths = new Set<string>();
+    for (const f of raw) {
+      if (isUnanchoredFinding(f) && inScope.has(f.filePath) && overlapsCoverage(f, coverage)) paths.add(f.filePath);
+    }
+    await Promise.all(
+      [...paths].map(async (filePath) => {
+        if ((await args.baseText!(filePath).catch(() => "")) === null) addedUnanchored.add(filePath);
+      }),
+    );
+  }
   // The stage that dropped each finding one did: the trail's record of it.
   const dropped = new Map<StaticFinding, TrailStage>();
   const lineStage = (f: StaticFinding): TrailStage | null => {
-    if (coverage ? overlapsCoverage(f, coverage) : inScope.has(f.filePath)) return null;
+    if (coverage) {
+      if (isUnanchoredFinding(f) && inScope.has(f.filePath) && !addedUnanchored.has(f.filePath)) return "changed-lines";
+      if (overlapsCoverage(f, coverage)) return null;
+    } else if (inScope.has(f.filePath)) {
+      return null;
+    }
     return inScope.has(f.filePath) ? "changed-lines" : "outside-change";
   };
   const informational = new Set<StaticFinding>();
@@ -780,7 +801,10 @@ export function toRunDirRelative(
   };
   return findings.map((f) => {
     const filePath = rebaseFindingPath(f.filePath, runDir, realRunDirOnce);
-    return filePath === f.filePath ? f : { ...f, filePath };
+    if (filePath === f.filePath) return f;
+    const rebased = { ...f, filePath };
+    copyUnanchoredFlag(f, rebased);
+    return rebased;
   });
 }
 

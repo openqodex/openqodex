@@ -1,0 +1,574 @@
+// Lockfile anchoring: mapping an osv-scanner (package, version) pair to the
+// lines of its lockfile entry so the changed-line filter keeps only touched
+// dependencies.
+//
+// Failure cases, written before the implementation:
+//   1. A raw substring name match anchors `lodash` onto `lodash-es` or
+//      `lodash.debounce`, or anchors a short name (`net`, `tar`) onto words
+//      like `integrity` or `target`.
+//   2. A blind line window crosses an entry boundary into a neighbouring
+//      package or includes a closing delimiter line (`},`) edited when a
+//      sibling is appended.
+//   3. A single-line root dependency declaration (`"lodash": "4.17.15",`)
+//      edited when npm adds a sibling hijacks the anchor from the untouched
+//      multi-line `"node_modules/lodash": { ... }` block (Case B).
+//   4. Preferring multi-line entries breaks single-line minified lockfiles
+//      (`package-lock.json`, `bun.lock`, `packages.config`, `conan.lock`,
+//      `stack.yaml.lock`).
+//   5. Stopping at the first line holding the version breaks `yarn.lock`,
+//      whose header (`lodash@^4.17.15:`) already carries the version, so a
+//      bump on the `version` line inside the entry misses the anchor.
+//   6. Sibling-indent formats (`composer.lock`, `pom.xml`) fail because
+//      name/artifact and version sit at the same indent inside an enclosing
+//      object or `<dependency>`.
+//   7. TOML header formats (`Cargo.lock`, `poetry.lock`, `pdm.lock`,
+//      `uv.lock`, `pylock.toml`) merge a `[[package]]` entry with a nested
+//      `[package.dependencies]` subtable or include the separator blank line
+//      before a newly appended `[[package]]`.
+//   8. Colon-separated Maven/Gradle names (`group:artifact`) fail on
+//      `pom.xml`, `gradle.lockfile`, `buildscript-gradle.lockfile` or
+//      `gradle/verification-metadata.xml`, or match another artifact in the
+//      same group.
+//   9. `go.mod` matches `github.com/a/b` against `github.com/a/b/v2`, or
+//      fails when osv-scanner strips the leading `v` from `v1.2.3` (or keeps
+//      `v` on `composer.lock`).
+//  10. `*.deps.json`, `conan.lock` and `pnpm-lock.yaml` v5 fail when `/`
+//      follows the package name, or `cabal.project.freeze` fails on `any.`,
+//      or `stack.yaml.lock` fails on `<name>-<version>@sha256:...`.
+//  11. Python lockfiles (`requirements*.txt`, `Pipfile.lock`, `poetry.lock`,
+//      `pdm.lock`, `uv.lock`, `pylock.toml`) fail to match when osv-scanner
+//      2.6.0 emits a PEP 503 normalized name (`foo-bar`) for `Foo_Bar` or
+//      `Foo.Bar`.
+//  12. An unmatched package or empty/null lockfile falls back to a blind
+//      7-line window or line 1 instead of returning `null`.
+
+import { makeLineSet } from "../../../../tests/line-set.mjs";
+import { describe, expect, it } from "vitest";
+import { anchorInLockfile } from "./lockfile-anchor.js";
+
+const lines = (text: string) => text.split("\n");
+
+describe("anchorInLockfile combination table across format families", () => {
+  const cases: {
+    label: string;
+    relPath: string;
+    content: string;
+    pkgName: string;
+    pkgVersion: string;
+    changed?: number[];
+    expected: { start: number; end: number } | null;
+  }[] = [
+    {
+      label: "indent: package-lock.json Case B prefers multi-line block over modified root comma (3)",
+      relPath: "package-lock.json",
+      content: [
+        "{",
+        '  "packages": {',
+        '    "": {',
+        '      "dependencies": {',
+        '        "lodash": "4.17.15",',
+        '        "lodash-es": "4.18.1"',
+        "      }",
+        "    },",
+        '    "node_modules/lodash": {',
+        '      "version": "4.17.15",',
+        '      "resolved": "https://registry.npmjs.org/lodash/-/lodash-4.17.15.tgz"',
+        "    },",
+        '    "node_modules/lodash-es": {',
+        '      "version": "4.18.1"',
+        "    }",
+        "  }",
+        "}",
+      ].join("\n"),
+      pkgName: "lodash",
+      pkgVersion: "4.17.15",
+      changed: [5, 6, 12, 13, 14, 15],
+      expected: { start: 9, end: 11 },
+    },
+    {
+      label: "indent: package-lock.json Case C rejects superstring package at same version (1)",
+      relPath: "package-lock.json",
+      content: [
+        "{",
+        '  "packages": {',
+        '    "node_modules/lodash": {',
+        '      "version": "4.17.15"',
+        "    },",
+        '    "node_modules/lodash-es": {',
+        '      "version": "4.17.15"',
+        "    }",
+        "  }",
+        "}",
+      ].join("\n"),
+      pkgName: "lodash",
+      pkgVersion: "4.17.15",
+      changed: [5, 6, 7, 8],
+      expected: { start: 3, end: 4 },
+    },
+    {
+      label: "indent: package-lock.json 1-line minified fallback (4)",
+      relPath: "package-lock.json",
+      content: '{"packages":{"node_modules/lodash":{"version":"4.17.15"}}}',
+      pkgName: "lodash",
+      pkgVersion: "4.17.15",
+      changed: [1],
+      expected: { start: 1, end: 1 },
+    },
+    {
+      label: "indent: short package name net does not match integrity (1)",
+      relPath: "package-lock.json",
+      content: [
+        "{",
+        '  "packages": {',
+        '    "node_modules/other": {',
+        '      "version": "1.0.0",',
+        '      "integrity": "sha512-net123"',
+        "    }",
+        "  }",
+        "}",
+      ].join("\n"),
+      pkgName: "net",
+      pkgVersion: "1.0.0",
+      expected: null,
+    },
+    {
+      label: "indent: yarn.lock spans whole entry so version-line bump matches even when header has version (5)",
+      relPath: "yarn.lock",
+      content: [
+        "# yarn lockfile v1",
+        "",
+        "lodash-es@^4.18.1:",
+        '  version "4.18.1"',
+        '  resolved "https://registry.yarnpkg.com/lodash-es/-/lodash-es-4.18.1.tgz"',
+        "",
+        "lodash@^4.17.15:",
+        '  version "4.17.15"',
+        '  resolved "https://registry.yarnpkg.com/lodash/-/lodash-4.17.15.tgz"',
+      ].join("\n"),
+      pkgName: "lodash",
+      pkgVersion: "4.17.15",
+      changed: [8],
+      expected: { start: 7, end: 9 },
+    },
+    {
+      label: "indent: pnpm-lock.yaml v5 allows slash after name (10)",
+      relPath: "pnpm-lock.yaml",
+      content: [
+        "lockfileVersion: 5.4",
+        "packages:",
+        "  /lodash/4.17.15:",
+        "    resolution: {integrity: sha512-abc}",
+        "  /lodash-es/4.17.15:",
+        "    resolution: {integrity: sha512-def}",
+      ].join("\n"),
+      pkgName: "lodash",
+      pkgVersion: "4.17.15",
+      changed: [5, 6],
+      expected: { start: 3, end: 4 },
+    },
+    {
+      label: "indent: pnpm-lock.yaml v6 with leading slash and @version (10)",
+      relPath: "pnpm-lock.yaml",
+      content: [
+        "lockfileVersion: '6.0'",
+        "packages:",
+        "  /lodash@4.17.15:",
+        "    resolution: {integrity: sha512-abc}",
+      ].join("\n"),
+      pkgName: "lodash",
+      pkgVersion: "4.17.15",
+      expected: { start: 3, end: 4 },
+    },
+    {
+      label: "indent: pnpm-lock.yaml v9 prefers touched entry over untouched one",
+      relPath: "pnpm-lock.yaml",
+      content: [
+        "lockfileVersion: '9.0'",
+        "importers:",
+        "  .:",
+        "    dependencies:",
+        "      lodash:",
+        "        specifier: ^4.17.15",
+        "        version: 4.17.15",
+        "packages:",
+        "  lodash@4.17.15:",
+        "    resolution: {integrity: sha512-abc}",
+      ].join("\n"),
+      pkgName: "lodash",
+      pkgVersion: "4.17.15",
+      changed: [9, 10],
+      expected: { start: 9, end: 10 },
+    },
+    {
+      label: "indent: bun.lock single-line tuple entry (4)",
+      relPath: "bun.lock",
+      content: [
+        "{",
+        '  "packages": {',
+        '    "lodash": ["lodash@4.17.15", "", {}, "sha512-abc"],',
+        '    "lodash-es": ["lodash-es@4.17.15", "", {}, "sha512-def"],',
+        "  },",
+        "}",
+      ].join("\n"),
+      pkgName: "lodash",
+      pkgVersion: "4.17.15",
+      changed: [4],
+      expected: { start: 3, end: 3 },
+    },
+    {
+      label: "indent: Gemfile.lock 4-space spec vs 6-space sub-dependency (2)",
+      relPath: "Gemfile.lock",
+      content: [
+        "GEM",
+        "  specs:",
+        "    rack (2.2.7)",
+        "    rack-test (2.1.0)",
+        "      rack (>= 1.3)",
+      ].join("\n"),
+      pkgName: "rack",
+      pkgVersion: "2.2.7",
+      changed: [4, 5],
+      expected: { start: 3, end: 3 },
+    },
+    {
+      label: "indent: *.deps.json allows trailing slash after package name (10)",
+      relPath: "bin/MyApp.deps.json",
+      content: [
+        "{",
+        '  "libraries": {',
+        '    "Newtonsoft.Json/13.0.1": {',
+        '      "type": "package"',
+        "    },",
+        '    "Newtonsoft.Json.Bson/13.0.1": {',
+        '      "type": "package"',
+        "    }",
+        "  }",
+        "}",
+      ].join("\n"),
+      pkgName: "Newtonsoft.Json",
+      pkgVersion: "13.0.1",
+      changed: [6, 7],
+      expected: { start: 3, end: 4 },
+    },
+    {
+      label: "indent: conan.lock allows trailing slash after package name (10)",
+      relPath: "conan.lock",
+      content: [
+        "{",
+        '  "requires": [',
+        '    "zlib/1.2.13#abc123",',
+        '    "zlib-ng/1.2.13#def456"',
+        "  ]",
+        "}",
+      ].join("\n"),
+      pkgName: "zlib",
+      pkgVersion: "1.2.13",
+      changed: [4],
+      expected: { start: 3, end: 3 },
+    },
+    {
+      label: "indent: stack.yaml.lock allows dash before version without matching superstring (10)",
+      relPath: "stack.yaml.lock",
+      content: [
+        "packages:",
+        "- completed:",
+        "    hackage: aeson-2.1.2.1@sha256:aaa,100",
+        "- completed:",
+        "    hackage: aeson-pretty-2.1.2.1@sha256:bbb,200",
+      ].join("\n"),
+      pkgName: "aeson",
+      pkgVersion: "2.1.2.1",
+      changed: [5],
+      expected: { start: 3, end: 3 },
+    },
+    {
+      label: "indent: gradle/verification-metadata.xml group:artifact match (8)",
+      relPath: "gradle/verification-metadata.xml",
+      content: [
+        "<verification-metadata>",
+        "   <components>",
+        '      <component group="org.apache.logging.log4j" name="log4j-core" version="2.14.1">',
+        '         <artifact name="log4j-core-2.14.1.jar">',
+        '            <sha256 value="abc"/>',
+        "         </artifact>",
+        "      </component>",
+        '      <component group="org.apache.logging.log4j" name="log4j-api" version="2.14.1">',
+        '         <artifact name="log4j-api-2.14.1.jar">',
+        '            <sha256 value="def"/>',
+        "         </artifact>",
+        "      </component>",
+        "   </components>",
+        "</verification-metadata>",
+      ].join("\n"),
+      pkgName: "org.apache.logging.log4j:log4j-core",
+      pkgVersion: "2.14.1",
+      changed: [8, 9, 10],
+      expected: { start: 3, end: 6 },
+    },
+    {
+      label: "indent: Pipfile.lock PEP 503 name normalization (11)",
+      relPath: "Pipfile.lock",
+      content: [
+        "{",
+        '  "default": {',
+        '    "Foo_Bar": {',
+        '      "version": "==1.0.0"',
+        "    }",
+        "  }",
+        "}",
+      ].join("\n"),
+      pkgName: "foo-bar",
+      pkgVersion: "1.0.0",
+      expected: { start: 3, end: 4 },
+    },
+    {
+      label: "siblings: composer.lock matches same-indent name and v-prefixed version inside object (6, 9)",
+      relPath: "composer.lock",
+      content: [
+        "{",
+        '    "packages": [',
+        "        {",
+        '            "name": "monolog/monolog",',
+        '            "version": "v2.9.1",',
+        '            "type": "library"',
+        "        },",
+        "        {",
+        '            "name": "monolog/monolog-extra",',
+        '            "version": "v2.9.1"',
+        "        }",
+        "    ]",
+        "}",
+      ].join("\n"),
+      pkgName: "monolog/monolog",
+      pkgVersion: "2.9.1",
+      changed: [9, 10],
+      expected: { start: 4, end: 6 },
+    },
+    {
+      label: "siblings: composer.lock version with leading v matches unprefixed lockfile version (9)",
+      relPath: "composer.lock",
+      content: [
+        "{",
+        '    "packages": [',
+        "        {",
+        '            "version": "2.9.1",',
+        '            "name": "monolog/monolog"',
+        "        }",
+        "    ]",
+        "}",
+      ].join("\n"),
+      pkgName: "monolog/monolog",
+      pkgVersion: "v2.9.1",
+      expected: { start: 4, end: 5 },
+    },
+    {
+      label: "siblings: pom.xml group:artifact matches enclosed dependency without crossing into sibling (6, 8)",
+      relPath: "pom.xml",
+      content: [
+        "<project>",
+        "  <dependencies>",
+        "    <dependency>",
+        "      <groupId>org.apache.logging.log4j</groupId>",
+        "      <artifactId>log4j-core</artifactId>",
+        "      <version>2.14.1</version>",
+        "    </dependency>",
+        "    <dependency>",
+        "      <groupId>org.apache.logging.log4j</groupId>",
+        "      <artifactId>log4j-api</artifactId>",
+        "      <version>2.14.1</version>",
+        "    </dependency>",
+        "  </dependencies>",
+        "</project>",
+      ].join("\n"),
+      pkgName: "org.apache.logging.log4j:log4j-core",
+      pkgVersion: "2.14.1",
+      changed: [9, 10, 11],
+      expected: { start: 4, end: 6 },
+    },
+    {
+      label: "siblings: pom.xml property placeholder returns null when resolved version is absent (12)",
+      relPath: "pom.xml",
+      content: [
+        "<project>",
+        "  <properties>",
+        "    <log4j.version>2.14.1</log4j.version>",
+        "  </properties>",
+        "  <dependencies>",
+        "    <dependency>",
+        "      <groupId>org.apache.logging.log4j</groupId>",
+        "      <artifactId>log4j-core</artifactId>",
+        "      <version>${log4j.version}</version>",
+        "    </dependency>",
+        "  </dependencies>",
+        "</project>",
+      ].join("\n"),
+      pkgName: "org.apache.logging.log4j:log4j-core",
+      pkgVersion: "2.14.1",
+      expected: null,
+    },
+    {
+      label: "siblings: minified 1-line composer.lock stays on line 1 (4, 6)",
+      relPath: "composer.lock",
+      content: '{"packages":[{"name":"monolog/monolog","version":"v2.9.1"}]}',
+      pkgName: "monolog/monolog",
+      pkgVersion: "v2.9.1",
+      expected: { start: 1, end: 1 },
+    },
+    {
+      label: "header: Cargo.lock stops before next header, ignores serde_json sub-dep, and trims separator blank line (7)",
+      relPath: "Cargo.lock",
+      content: [
+        "version = 3",
+        "",
+        "[[package]]",
+        'name = "serde"',
+        'version = "1.0.1"',
+        "",
+        "[[package]]",
+        'name = "serde_json"',
+        'version = "1.0.100"',
+        "dependencies = [",
+        ' "serde",',
+        "]",
+      ].join("\n"),
+      pkgName: "serde",
+      pkgVersion: "1.0.1",
+      changed: [6, 7, 8, 9, 10, 11, 12],
+      expected: { start: 4, end: 5 },
+    },
+    {
+      label: "header: poetry.lock stops before nested [package.dependencies] subtable and normalizes PEP 503 (7, 11)",
+      relPath: "poetry.lock",
+      content: [
+        "[[package]]",
+        'name = "Foo.Bar"',
+        'version = "1.0.0"',
+        "",
+        "[package.dependencies]",
+        'other = "^2.0"',
+      ].join("\n"),
+      pkgName: "foo-bar",
+      pkgVersion: "1.0.0",
+      changed: [5, 6],
+      expected: { start: 2, end: 3 },
+    },
+    {
+      label: "header: uv.lock and pylock.toml normalize PEP 503 names (7, 11)",
+      relPath: "pylock.toml",
+      content: [
+        "[[packages]]",
+        'name = "foo__bar"',
+        'version = "1.0.0"',
+      ].join("\n"),
+      pkgName: "foo-bar",
+      pkgVersion: "1.0.0",
+      expected: { start: 2, end: 3 },
+    },
+    {
+      label: "line: go.mod distinguishes github.com/a/b from github.com/a/b/v2 and matches leading v (9)",
+      relPath: "go.mod",
+      content: [
+        "module example.com/app",
+        "require (",
+        "\tgithub.com/a/b v1.2.3",
+        "\tgithub.com/a/b/v2 v1.2.3",
+        ")",
+      ].join("\n"),
+      pkgName: "github.com/a/b",
+      pkgVersion: "1.2.3",
+      changed: [4],
+      expected: { start: 3, end: 3 },
+    },
+    {
+      label: "line: gradle.lockfile matches group:artifact and version on one line (8)",
+      relPath: "gradle.lockfile",
+      content: [
+        "org.apache.logging.log4j:log4j-core:2.14.1=compileClasspath",
+        "org.apache.logging.log4j:log4j-api:2.14.1=compileClasspath",
+      ].join("\n"),
+      pkgName: "org.apache.logging.log4j:log4j-core",
+      pkgVersion: "2.14.1",
+      changed: [2],
+      expected: { start: 1, end: 1 },
+    },
+    {
+      label: "line: cabal.project.freeze allows any. prefix without matching superstring (10)",
+      relPath: "cabal.project.freeze",
+      content: [
+        "constraints: any.aeson ==2.1.2.1,",
+        "             any.aeson-pretty ==2.1.2.1,",
+        "             company.aeson ==2.1.2.1",
+      ].join("\n"),
+      pkgName: "aeson",
+      pkgVersion: "2.1.2.1",
+      changed: [2, 3],
+      expected: { start: 1, end: 1 },
+    },
+    {
+      label: "line: requirements-dev.txt PEP 503 name and no substring bleed (11)",
+      relPath: "requirements-dev.txt",
+      content: [
+        "Foo_Bar==1.0.0",
+        "Foo_Bar_Extra==1.0.0",
+      ].join("\n"),
+      pkgName: "foo-bar",
+      pkgVersion: "1.0.0",
+      changed: [2],
+      expected: { start: 1, end: 1 },
+    },
+    {
+      label: "line: mix.lock matches name and version on one line",
+      relPath: "mix.lock",
+      content: [
+        "%{",
+        '  "plug": {:hex, :plug, "1.14.0", "abc", [:mix], [], "hexpm", "def"},',
+        '  "plug_crypto": {:hex, :plug_crypto, "1.14.0", "ghi", [:mix], [], "hexpm", "jkl"},',
+        "}",
+      ].join("\n"),
+      pkgName: "plug",
+      pkgVersion: "1.14.0",
+      changed: [3],
+      expected: { start: 2, end: 2 },
+    },
+    {
+      label: "unmatched: returns null when version mismatches instead of blind 7-line fallback (12)",
+      relPath: "package-lock.json",
+      content: [
+        "{",
+        '  "packages": {',
+        '    "node_modules/lodash": {',
+        '      "version": "4.18.1"',
+        "    }",
+        "  }",
+        "}",
+      ].join("\n"),
+      pkgName: "lodash",
+      pkgVersion: "4.17.15",
+      expected: null,
+    },
+    {
+      label: "unmatched: returns null when lockfile lines are empty (12)",
+      relPath: "package-lock.json",
+      content: "",
+      pkgName: "lodash",
+      pkgVersion: "4.17.15",
+      expected: null,
+    },
+  ];
+
+  for (const c of cases) {
+    it(c.label, () => {
+      const changed = c.changed ? makeLineSet(c.changed) : undefined;
+      expect(anchorInLockfile(c.relPath, c.content ? lines(c.content) : [], c.pkgName, c.pkgVersion, changed)).toEqual(c.expected);
+    });
+  }
+
+  it("returns null for null lockfile lines or empty package name (12)", () => {
+    expect(anchorInLockfile("package-lock.json", null, "lodash", "4.17.15")).toBeNull();
+    expect(anchorInLockfile("package-lock.json", ['"lodash": "4.17.15"'], "", "4.17.15")).toBeNull();
+  });
+
+  it("matches by name alone when pkgVersion is empty", () => {
+    expect(anchorInLockfile("go.mod", ["require github.com/a/b v1.2.3"], "github.com/a/b", "")).toEqual({ start: 1, end: 1 });
+  });
+});

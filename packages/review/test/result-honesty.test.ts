@@ -26,11 +26,11 @@
 //  5. A modified JSON file with a disk-spilled >5 MB patch loses its old side,
 //     or one whose old side exceeds 5 MB is credited by a digest instead of
 //     falling back to parts with honest incomplete reporting on budget refusal.
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "@openqodex/core";
-import type { ContextItem } from "@openqodex/core";
+import type { ContextItem, Report } from "@openqodex/core";
 import { reviewChange } from "../src/review-change.js";
 import type { AuthorizeRequest, ModelReviewer, ReviewChangeInput, ReviewResult } from "../src/reviewer.js";
 import { recorded } from "./fixture-model.js";
@@ -323,4 +323,78 @@ describe("4. every result path is honest", () => {
     expect(partResult.incomplete!.units).toContain("u2");
     expect(partResult.hunksExamined).toBeLessThan(partResult.coverage!.hunks);
   }, 120_000);
+  it("an incomplete review uses the changed-lockfile outside note for a modified lockfile and the tree note for an untouched one", async () => {
+    const r = changeRepo();
+    const lock = (extra = false) => JSON.stringify({
+      name: "tiny",
+      version: "1.0.0",
+      lockfileVersion: 3,
+      packages: {
+        "": { name: "tiny", version: "1.0.0" },
+        "node_modules/lodash": { version: "4.17.15" },
+        ...(extra ? { "node_modules/other": { version: "1.0.0" } } : {}),
+      },
+    }, null, 2) + "\n";
+    git(r.dir, "checkout", "-q", "main");
+    git(r.dir, "checkout", "-q", "-b", "lockfiles");
+    writeFileSync(join(r.dir, "package-lock.json"), lock(false));
+    mkdirSync(join(r.dir, "nested"), { recursive: true });
+    writeFileSync(join(r.dir, "nested/package-lock.json"), lock(false));
+    git(r.dir, "add", "-A");
+    git(r.dir, "commit", "-qm", "Add lockfiles");
+    const base = git(r.dir, "rev-parse", "HEAD");
+    writeFileSync(join(r.dir, "src/math.ts"), "export function add(a: number, b: number): number {\n  return a - b;\n}\n");
+    writeFileSync(join(r.dir, "package-lock.json"), lock(true));
+    git(r.dir, "add", "-A");
+    git(r.dir, "commit", "-qm", "Edit math and add sibling dependency");
+    const head = git(r.dir, "rev-parse", "HEAD");
+
+    const pinned = (JSON.parse(readFileSync(new URL("../../scanners/toolchain.json", import.meta.url), "utf8")) as { tools: { "osv-scanner": { version: string } } }).tools["osv-scanner"].version;
+    const installRoot = tempDir("oq-honest-osv-tools-");
+    const toolDir = join(installRoot, "osv-scanner", pinned);
+    mkdirSync(join(toolDir, "bin"), { recursive: true });
+    writeFileSync(join(toolDir, ".installed"), "ok\n");
+    const stub = join(toolDir, "bin", "osv-scanner");
+    writeFileSync(stub, [
+      `#!${process.execPath}`,
+      'const args = process.argv.slice(2);',
+      'const files = [];',
+      'for (let i = 0; i < args.length; i++) if (args[i] === "--lockfile" && args[i + 1]) files.push(args[i + 1]);',
+      'const results = files.map((file) => ({',
+      '  source: { path: file },',
+      '  packages: [{ package: { name: "lodash", version: "4.17.15", ecosystem: "npm" }, vulnerabilities: [{ id: "GHSA-35jh-r3h4-6jhm", summary: "Command injection", database_specific: { severity: "HIGH" } }], groups: [] }],',
+      '}));',
+      'process.stdout.write(JSON.stringify({ results }));',
+      'process.exit(1);',
+    ].join("\n"));
+    chmodSync(stub, 0o755);
+
+    const result = await reviewChange(
+      { clonePath: r.dir, mergeBaseSha: base, headSha: head, config: { ...DEFAULT_CONFIG, stages: true } },
+      provider(),
+      {
+        profile: "server",
+        workDir: tempDir("oq-honest-work-"),
+        installRoot,
+        tools: { web: false, shell: false },
+        scanners: "preinstalled",
+        budget: { deadlineMs: 120_000, authorize: async () => false },
+      },
+    );
+    honest(result);
+    expect(result.status).toBe("incomplete");
+    const rendered = JSON.parse(result.render.json()) as Report;
+    expect(rendered.outside_change).toEqual([
+      expect.objectContaining({
+        file_path: "nested/package-lock.json",
+        title: "GHSA-35jh-r3h4-6jhm",
+        notes: ["In the tree before this change."],
+      }),
+      expect.objectContaining({
+        file_path: "package-lock.json",
+        title: "GHSA-35jh-r3h4-6jhm",
+        notes: ["OpenQodex matched no changed line of this lockfile to this advisory."],
+      }),
+    ]);
+  });
 });

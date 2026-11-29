@@ -99,9 +99,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { REDACTED } from "@openqodex/core";
+import { REDACTED, scanReport } from "@openqodex/core";
 import type {
   BuiltinScanner,
+  Change,
   Config,
   ResolveTool,
   StaticFinding,
@@ -673,5 +674,160 @@ describe("candidate order", () => {
     expect(failed.candidates.map((c) => c.filePath)).toEqual(["a.sh"]);
     const noted = (await scanWith(partial(undefined))).scan;
     expect(noted.scanners).toEqual([expect.objectContaining({ scanner: "custom:partial", status: "ran", reason: "b: could not type-check" })]);
+  });
+});
+
+// Failure cases for #227 unanchored osv-scanner routing:
+//  - An unanchored advisory in a modified lockfile with line 1 changed becomes a candidate.
+//  - An unanchored advisory in a newly added lockfile is lost instead of staying counted.
+//  - Omitting or failing baseText falsely counts an unanchored advisory.
+//  - An untouched tree lockfile loses its "In the tree before this change." note.
+//  - Candidate or ScanResult leaks an internal unanchored property.
+describe("unanchored osv-scanner findings routing and notes", () => {
+  function stubOsvResolver(dir: string): ResolveTool {
+    const bin = path.join(dir, "stub-osv.mjs");
+    fs.writeFileSync(bin, [
+      `#!${process.execPath}`,
+      'const args = process.argv.slice(2);',
+      'const files = [];',
+      'for (let i = 0; i < args.length; i++) if (args[i] === "--lockfile" && args[i + 1]) files.push(args[i + 1]);',
+      'const results = files.map((file) => ({',
+      '  source: { path: file },',
+      '  packages: [{ package: { name: "ghost-pkg", version: "1.0.0", ecosystem: "npm" }, vulnerabilities: [{ id: "GHSA-ghost-0001", summary: "Ghost bug", database_specific: { severity: "HIGH" } }], groups: [] }],',
+      '}));',
+      'process.stdout.write(JSON.stringify({ results }));',
+      'process.exit(1);',
+    ].join("\n"));
+    fs.chmodSync(bin, 0o755);
+    return async (scanner) =>
+      scanner === "osv-scanner"
+        ? { ok: true, tool: { path: bin, version: "2.6.0", env: {} } }
+        : { ok: false, status: "not_installed", reason: `${scanner} is not installed` };
+  }
+
+  const EMPTY_LOCK = JSON.stringify({ name: "tiny", lockfileVersion: 3, packages: {} }, null, 2) + "\n";
+  function changeFor(filePath: string): Change {
+    return {
+      repoRoot: "/tmp/repo",
+      baseRef: "origin/main",
+      baseSha: "0".repeat(40),
+      id: "0".repeat(64),
+      shortId: "0".repeat(12),
+      files: [{ path: filePath, status: "modified", oldPath: null, binary: false }],
+      changedPaths: [filePath],
+      coverage: new Map([[filePath, lines(1)]]),
+      deletionPoints: new Map(),
+      diff: "",
+      notReviewed: [],
+      stats: { files: 1, additions: 1, deletions: 0 },
+    };
+  }
+
+  it("moves a modified unanchored advisory to outside with the changed-lockfile note, and drops it without inventory", async () => {
+    const dir = repo({ "package-lock.json": EMPTY_LOCK });
+    const resolveTool = stubOsvResolver(dir);
+    const { scan } = await runScanners({
+      repoDir: dir,
+      changedPaths: ["package-lock.json"],
+      inventory: ["package-lock.json"],
+      coverage: new Map([["package-lock.json", lines(1)]]),
+      baseText: async () => "{}",
+      config: config(),
+      resolveTool,
+      only: ["osv-scanner"],
+    });
+    expect(scan.candidates).toEqual([]);
+    expect(scan.outside).toEqual([expect.objectContaining({ filePath: "package-lock.json", lineStart: 1, lineEnd: 1, ruleId: "GHSA-ghost-0001" })]);
+    expect(Object.keys(scan)).not.toContain("unanchoredOutside");
+    expect(Object.keys(scan.outside![0]!)).not.toContain("unanchored");
+    const report = scanReport({ change: changeFor("package-lock.json"), scan, config: config() });
+    expect(report.outside_change).toEqual([
+      expect.objectContaining({
+        file_path: "package-lock.json",
+        title: "GHSA-ghost-0001",
+        notes: ["OpenQodex matched no changed line of this lockfile to this advisory."],
+      }),
+    ]);
+
+    const noInv = (await runScanners({
+      repoDir: dir,
+      changedPaths: ["package-lock.json"],
+      coverage: new Map([["package-lock.json", lines(1)]]),
+      baseText: async () => "{}",
+      config: config(),
+      resolveTool,
+      only: ["osv-scanner"],
+    })).scan;
+    expect(noInv.candidates).toEqual([]);
+    expect(noInv.outside).toBeUndefined();
+    expect(noInv.trail).toEqual([expect.objectContaining({ token: "osv-scanner:GHSA-ghost-0001", stage: "changed-lines" })]);
+  });
+
+  it("keeps an unanchored advisory counted on a whole-added lockfile and on --all, and treats missing or failing baseText as not added", async () => {
+    const dir = repo({ "package-lock.json": EMPTY_LOCK });
+    const resolveTool = stubOsvResolver(dir);
+
+    const added = (await runScanners({
+      repoDir: dir,
+      changedPaths: ["package-lock.json"],
+      inventory: ["package-lock.json"],
+      coverage: new Map([["package-lock.json", lines(1)]]),
+      baseText: async () => null,
+      config: config(),
+      resolveTool,
+      only: ["osv-scanner"],
+    })).scan;
+    expect(added.candidates).toEqual([expect.objectContaining({ filePath: "package-lock.json", lineStart: 1, lineEnd: 1, ruleId: "GHSA-ghost-0001" })]);
+    expect(Object.keys(added.candidates[0]!)).not.toContain("unanchored");
+    expect(added.outside).toBeUndefined();
+
+    for (const baseText of [undefined, async () => { throw new Error("git show failed"); }]) {
+      const unproved = (await runScanners({
+        repoDir: dir,
+        changedPaths: ["package-lock.json"],
+        inventory: ["package-lock.json"],
+        coverage: new Map([["package-lock.json", lines(1)]]),
+        ...(baseText ? { baseText } : {}),
+        config: config(),
+        resolveTool,
+        only: ["osv-scanner"],
+      })).scan;
+      expect(unproved.candidates).toEqual([]);
+      expect(unproved.outside).toHaveLength(1);
+    }
+
+    const whole = (await runScanners({
+      repoDir: dir,
+      changedPaths: ["package-lock.json"],
+      config: config(),
+      resolveTool,
+      only: ["osv-scanner"],
+    })).scan;
+    expect(whole.candidates).toHaveLength(1);
+    expect(whole.outside).toBeUndefined();
+  });
+
+  it("keeps the tree note for an unanchored advisory in an untouched lockfile", async () => {
+    const dir = repo({ "app.js": "export const x = 1;\n", "package-lock.json": EMPTY_LOCK });
+    const resolveTool = stubOsvResolver(dir);
+    const { scan } = await runScanners({
+      repoDir: dir,
+      changedPaths: ["app.js"],
+      inventory: ["package-lock.json"],
+      coverage: new Map([["app.js", lines(1)]]),
+      baseText: async () => null,
+      config: config(),
+      resolveTool,
+      only: ["osv-scanner"],
+    });
+    expect(scan.candidates).toEqual([]);
+    expect(scan.outside).toHaveLength(1);
+    const report = scanReport({ change: changeFor("app.js"), scan, config: config() });
+    expect(report.outside_change).toEqual([
+      expect.objectContaining({
+        file_path: "package-lock.json",
+        notes: ["In the tree before this change."],
+      }),
+    ]);
   });
 });

@@ -367,7 +367,7 @@ export function finalizeReview(args: {
 
   const findings: ReportFinding[] = [];
   const possible: ReportFinding[] = [];
-  const outside: ReportFinding[] = outsideFromScan(scan);
+  const outside: ReportFinding[] = outsideFromScan(scan, change);
   const lowConfidence: Report["low_confidence"] = [];
   const raised = new Set<string>();
 
@@ -791,7 +791,7 @@ export function checkSubmission(args: {
     findings: kept,
     possible: keptPossible,
     below_threshold: deduped.length - kept.length,
-    outside_change: outsideFromScan(scan),
+    outside_change: outsideFromScan(scan, change),
     low_confidence: lowConfidence,
     not_reviewed: [],
     dropped: live
@@ -824,8 +824,16 @@ function fixedNotes(c: Candidate | undefined): string[] {
   return [c.fixedIn.length ? `Scanner: fixed in ${c.fixedIn.join(", ")}` : "Scanner: no fixed version published"];
 }
 
-export function outsideFromScan(scan: ScanResult): ReportFinding[] {
-  return (scan.outside ?? []).map((c) => ({ ...candidateFinding(c), candidate: null, notes: ["In the tree before this change."] }));
+const OUTSIDE_TREE_NOTE = "In the tree before this change.";
+const OUTSIDE_LOCKFILE_NOTE = "OpenQodex matched no changed line of this lockfile to this advisory.";
+
+export function outsideFromScan(scan: ScanResult, change: Change): ReportFinding[] {
+  const changed = new Set(change.files.map((f) => f.path));
+  return (scan.outside ?? []).map((c) => ({
+    ...candidateFinding(c),
+    candidate: null,
+    notes: [changed.has(c.filePath) ? OUTSIDE_LOCKFILE_NOTE : OUTSIDE_TREE_NOTE],
+  }));
 }
 
 function candidateFinding(c: Candidate): ReportFinding {
@@ -885,7 +893,7 @@ export function scanReport(args: { change: Change; scan: ScanResult; config: Con
     summary: null,
     findings,
     below_threshold: live.length - findings.length,
-    outside_change: outsideFromScan(scan),
+    outside_change: outsideFromScan(scan, change),
     possible: [],
     low_confidence: [],
     not_reviewed: [],

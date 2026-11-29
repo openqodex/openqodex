@@ -17,17 +17,20 @@
 //
 // OSV's JSON reports a vulnerability against a (package, version) pair,
 // NOT a source line. To anchor each advisory to a real diff line we
-// re-read the lockfile and find the first line that mentions the
-// package name. That line-mapping is deterministic and mechanical (a
-// string scan, no model), and lets filterToChangedLines keep only
-// advisories whose lockfile entry the change actually touched (i.e. the
-// dependency this change added or bumped).
+// re-read the lockfile and match the package name and version at token
+// boundaries inside the entry's format-family bounds (lockfile-anchor.ts).
+// That line-mapping is deterministic and mechanical (no model), and lets
+// the changed-line filter keep only advisories whose lockfile entry the
+// change actually touched (i.e. the dependency this change added or bumped).
+// An advisory that cannot be anchored to a lockfile entry is emitted at
+// line 1 and marked in a module-internal WeakSet so the runner keeps it
+// counted for whole-added lockfiles and moves it outside the changed lines
+// for modified lockfiles.
 //
 // osv-scanner writes nothing to disk in this mode. All errors are captured
 // into the result; the runner never throws on a scanner failure: static
 // analysis is additive context, not a gate.
 
-import type { LineSet } from "@openqodex/core";
 import fs from "node:fs";
 import path from "node:path";
 import type {
@@ -41,8 +44,22 @@ import { describeFailure, execTool, isOffline, runInChunks } from "../exec.js";
 import { safeFileArgs } from "../safe-args.js";
 import { RUSTSEC_ID } from "../same-problem.js";
 import type { Adapter } from "./index.js";
+import { anchorInLockfile } from "./lockfile-anchor.js";
 import { suchAs } from "./words.js";
 import { readRepoFile, repoFileOrReason } from "./read.js";
+
+// Findings whose package could not be anchored to any bounded lockfile entry.
+// Kept out of StaticFinding so the public finding and candidate shapes stay
+// unchanged; run.ts reads this set before applying changed-line filtering.
+const unanchoredFindings = new WeakSet<StaticFinding>();
+
+export function isUnanchoredFinding(finding: StaticFinding): boolean {
+  return unanchoredFindings.has(finding);
+}
+
+export function copyUnanchoredFlag(from: StaticFinding, to: StaticFinding): void {
+  if (unanchoredFindings.has(from)) unanchoredFindings.add(to);
+}
 
 const OSV_TIMEOUT_MS = 90_000;
 const OSV_OUTPUT_MAX_BYTES = 16 * 1024 * 1024;
@@ -113,6 +130,7 @@ export type OsvScannerRunArgs = {
   treePaths?: string[];
   tool: ResolvedTool | null;
   coverage?: DiffCoverage;
+  lockfileLimits?: { fileBytes?: number; treeBytes?: number };
 };
 
 // Besides the names above, the ones osv-scanner 2.6.0 matches by pattern:
@@ -140,10 +158,10 @@ export async function runOsvScanner(args: OsvScannerRunArgs): Promise<AdapterRes
   if (!args.tool) return { findings: [], error: "not installed" };
 
   // Pre-read each lockfile so the parser can map advisories to lines
-  // without doing IO per advisory. A read failure for one lockfile just
-  // means its advisories anchor to line 1 (still inside the diff if the
-  // file was added wholesale); never fatal.
-  const lockfileLines = await readLockfileLines(args.repoDir, lockfiles, tree);
+  // without doing IO per advisory. A read failure for one lockfile leaves
+  // its advisories unanchored at line 1 (still counted if the file was
+  // added wholesale, moved outside changed lines if modified); never fatal.
+  const lockfileLines = await readLockfileLines(args.repoDir, lockfiles, tree, args.lockfileLimits);
 
   // One process per chunk of lockfiles, so a whole-repo list stays under
   // the argument limit; the findings of every chunk are merged.
@@ -296,7 +314,8 @@ export function parseOsvScannerJson(
       const pkgName = typeof pkg.package?.name === "string" ? pkg.package.name : "";
       const pkgVersion =
         typeof pkg.package?.version === "string" ? pkg.package.version : "";
-      const range = entryRangeForPackage(lines, pkgName, pkgVersion, opts.coverage?.get(relPath));
+      const anchored = anchorInLockfile(relPath || sourcePath, lines, pkgName, pkgVersion, opts.coverage?.get(relPath));
+      const range = anchored ?? { start: 1, end: 1 };
       const maxSeverityByVulnId = groupSeverityById(pkg.groups);
       const leaderOf = groupLeaders(pkg.groups);
       if (!Array.isArray(pkg.vulnerabilities)) continue;
@@ -310,7 +329,7 @@ export function parseOsvScannerJson(
         if (leader !== undefined && leader !== id) continue;
         const severity = severityForVuln(vuln, maxSeverityByVulnId.get(id));
         const fixedIn = fixedVersions(vuln.affected, pkgName, pkg.package?.ecosystem);
-        out.push({
+        const finding: StaticFinding = {
           source: "osv-scanner",
           ruleId: id,
           filePath: relPath || sourcePath,
@@ -322,7 +341,9 @@ export function parseOsvScannerJson(
           reference: id.startsWith("CVE-")
             ? `https://nvd.nist.gov/vuln/detail/${id}`
             : `https://osv.dev/vulnerability/${id}`,
-        });
+        };
+        if (anchored === null) unanchoredFindings.add(finding);
+        out.push(finding);
       }
     }
   }
@@ -361,58 +382,6 @@ function relativeLockfilePath(
     if (sourcePath.endsWith(key) && boundary && (!best || key.length > best.length)) best = key;
   }
   return best ?? sourcePath;
-}
-
-// Lockfile range for a package's entry: from the line that names the
-// package through the line carrying its flagged version. Anchoring to a
-// RANGE (not just the name line) is what lets the changed-line filter
-// keep advisories for BUMPED dependencies: on a version bump the
-// name/key line is unchanged while the version/integrity lines change.
-//
-// A package can match in several places: a top-level declaration
-// (`"lodash": "^4.17.20"`, unchanged by a lockfile refresh) and the resolved
-// entry that carries the version. Every place where the name has the version
-// nearby is a candidate; the first one that touches a changed line wins, so
-// the advisory stays on the entry the change actually moved. Without changed
-// lines the first candidate wins. Falls back to a small window from the
-// first name line when the version is not found verbatim (hashed lockfiles),
-// and to line 1 when content is unavailable (a wholesale-added file still
-// overlaps).
-function entryRangeForPackage(
-  lines: string[] | null,
-  pkgName: string,
-  pkgVersion: string,
-  changed?: LineSet,
-): { start: number; end: number } {
-  if (!lines || !pkgName) return { start: 1, end: 1 };
-  const name = pkgName.toLowerCase();
-  const ver = pkgVersion ? pkgVersion.toLowerCase() : "";
-  let firstNameLine = -1;
-  const candidates: { start: number; end: number }[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    if (!lines[i].toLowerCase().includes(name)) continue;
-    if (firstNameLine === -1) firstNameLine = i;
-    if (ver) {
-      const windowEnd = Math.min(lines.length, i + 9);
-      for (let j = i; j < windowEnd; j++) {
-        if (lines[j].toLowerCase().includes(ver)) {
-          candidates.push({ start: i + 1, end: j + 1 });
-          break;
-        }
-      }
-    }
-  }
-  if (candidates.length > 0) {
-    const touched = changed
-      ? candidates.find((c) => changed.overlaps(c.start, c.end))
-      : undefined;
-    return touched ?? candidates[0];
-  }
-  if (firstNameLine === -1) return { start: 1, end: 1 };
-  return {
-    start: firstNameLine + 1,
-    end: Math.min(lines.length, firstNameLine + 1 + 6),
-  };
 }
 
 // Build vulnId -> max CVSS severity label from the package's groups
