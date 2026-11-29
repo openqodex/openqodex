@@ -1,4 +1,4 @@
-import { DELIVERY_ROW_BYTES, registeredSecrets, fragmentSizes, fragmentSources, oldPathOf, setFragmentSource, changedHunks, diffEntry, indexedLines, fragmentLabel, textByteLine, diffText, hunkRows, partHeading, stagedDiffCache } from "@openqodex/core";
+import { DELIVERY_ROW_BYTES, registeredSecrets, fragmentSizes, fragmentSources, oldPathOf, setFragmentSource, changedHunks, diffEntry, indexedLines, reconstructOldText, fragmentLabel, textByteLine, hunkRows, partHeading, stagedDiffCache } from "@openqodex/core";
 import type { ByteLines, Change, HunkRef, ReviewUnit } from "@openqodex/core";
 import { jsonSections, recognise, storeSections, storeRoot } from "./digest.js";
 import type { Digest, JsonEntry, JsonSections, StoreFile } from "./digest.js";
@@ -7,6 +7,7 @@ import { DELIVER_LINES, pageRows } from "./conversation.js";
 export const GROUP_DIFF_BYTES = 30 * 1024;
 export const MAX_UNIT_DIFF_BYTES = 120 * 1024;
 export const MAX_BRIEF_BYTES = 256 * 1024;
+const MAX_DIGEST_OLD_BYTES = 5 * 1024 * 1024;
 // Room a part leaves in its brief for the unit's file list, its headings and
 // its answer rows.
 const PART_SLACK_BYTES = 8 * 1024;
@@ -29,34 +30,10 @@ export function partBudget(fixed: number): number {
 
 type Read = ((path: string) => string | null) & { byteLines?: ByteLines };
 type JsonPage = { start: number; end: number; entries: JsonEntry[]; omitted: Digest["omitted"] };
-type DigestInput = { kind: "json" | "store"; root: string; text: string | null; previous?: string; secrets: string[]; oldUnavailable?: boolean; sections?: JsonSections; pages?: JsonPage[]; page?: number };
+type DigestInput = { kind: "json" | "store"; root: string; text: string | null; previous?: string; secrets: string[]; sections?: JsonSections; pages?: JsonPage[]; page?: number };
 type DigestDetails = { fixed: string; entries: { path: string; lines: [number, number]; text: string }[] };
 const digestDetails = new WeakMap<ReviewUnit, DigestDetails>();
 const digestInputs = new WeakMap<HunkRef, DigestInput>();
-
-// Restore the old JSON from paired diff rows and unchanged snapshot lines.
-// A malformed old file cannot supply comparisons; the new side still digests.
-function previousText(file: Change["files"][number], diff: string | undefined, text: string): string | undefined {
-  if (file.status === "added") return undefined;
-  if (!diff) return undefined;
-  const next = text.replace(/\n$/, "").split("\n");
-  const out: string[] = [];
-  let cursor = 0;
-  let inHunk = false;
-  for (const row of diff.split("\n")) {
-    const header = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(row);
-    if (header) {
-      const start = Number(header[1]) - Number(header[2] !== "0");
-      for (let i = cursor; i < start; i++) out.push(next[i]!);
-      cursor = start;
-      inHunk = true;
-    } else if (inHunk && row.startsWith("-")) out.push(row.slice(1));
-    else if (inHunk && /^[ +]/.test(row)) { if (row[0] === " ") out.push(row.slice(1)); cursor++; }
-    else if (inHunk && !row.startsWith("\\")) inHunk = false;
-  }
-  for (let i = cursor; i < next.length; i++) out.push(next[i]!);
-  return out.join("\n");
-}
 
 // One inventory owns scheduling and coverage. Its parts retain the whole
 // obligation's identity, and deletions retain their distinct old intervals.
@@ -151,10 +128,14 @@ function inventoryOf(change: Change, read: Read, cache: ReturnType<typeof staged
     const kind = store ? "store" : recognise(path, text ?? "");
     if (kind === "store") candidates.set(path, { kind, root: store!, text, secrets: cache.secrets });
     else if (kind === "json" && text !== null && !file.binary) {
-      // A patch streamed to disk has no text field; read it through the store.
-      const rebuilt = previousText(file, diffText(change, path) ?? undefined, text);
-      const previous = rebuilt !== undefined && recognise("", rebuilt) === "json" ? rebuilt : undefined;
-      candidates.set(path, { kind, root: path, text, previous, secrets: cache.secrets, oldUnavailable: previous === undefined && file.status !== "added" });
+      if (file.status === "added") {
+        candidates.set(path, { kind, root: path, text, secrets: cache.secrets });
+      } else if (entry !== undefined) {
+        const rebuilt = reconstructOldText(entry, text, MAX_DIGEST_OLD_BYTES);
+        if (rebuilt !== null && recognise("", rebuilt) === "json") {
+          candidates.set(path, { kind, root: path, text, previous: rebuilt, secrets: cache.secrets });
+        }
+      }
     }
   }
   const stores = new Map<string, { rows: number; bytes: number }>();
@@ -175,7 +156,7 @@ function inventoryOf(change: Change, read: Read, cache: ReturnType<typeof staged
   // Fix page boundaries before assigning ids. Entries sharing a source span
   // stay together, including every scalar inside an odd record.
   for (const [path, input] of routes) if (input.kind === "json") {
-    const sections = jsonSections(path, input.text!, wholeByPath.get(path)!, input.previous, input.secrets, input.oldUnavailable);
+    const sections = jsonSections(path, input.text!, wholeByPath.get(path)!, input.previous, input.secrets);
     const fixedBytes = Buffer.byteLength(sections.fixed + "\n", "utf8") + 1024;
     if (fixedBytes >= partBytes / 2) { routes.delete(path); continue; }
     const groups: { start: number; end: number; entries: JsonEntry[]; bytes: number }[] = [];

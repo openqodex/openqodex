@@ -23,13 +23,16 @@
 //     change ending complete, complete_blocking or incomplete. The type of
 //     the result builder (review-change.ts Untimed) keeps a new path from
 //     leaving the cause out; this test runs each path that exists.
+//  5. A modified JSON file with a disk-spilled >5 MB patch loses its old side,
+//     or one whose old side exceeds 5 MB is credited by a digest instead of
+//     falling back to parts with honest incomplete reporting on budget refusal.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "@openqodex/core";
 import type { ContextItem } from "@openqodex/core";
 import { reviewChange } from "../src/review-change.js";
-import type { ModelReviewer, ReviewChangeInput, ReviewResult } from "../src/reviewer.js";
+import type { AuthorizeRequest, ModelReviewer, ReviewChangeInput, ReviewResult } from "../src/reviewer.js";
 import { recorded } from "./fixture-model.js";
 import type { Finding } from "./fixture-model.js";
 import { stagedAnswer } from "./staged-fake.js";
@@ -54,6 +57,12 @@ function provider(fail = false, findings: Finding[] = []): ModelReviewer {
       }
       // The quote a finder cites: the changed line of the demo's subtraction.
       const quote = (file: string, line: number) => file === "src/math.ts" && line === 2 ? "  return a - b;" : "";
+      const digest = /^### (d\d+) /m.exec(brief)?.[1];
+      if (digest && brief.startsWith("# OpenQodex review brief: find")) {
+        const changeId = /^Change: (\S+)$/m.exec(brief)?.[1] ?? JSON.parse(recorded(brief, findings)).change_id;
+        const unit = /^Unit: (u\d+)$/m.exec(brief)?.[1];
+        return { message: { text: JSON.stringify({ version: "find-1", change_id: changeId, unit, examined: [digest], analysis: [{ hunk: digest, changed: "The JSON records changed.", could_break: "Values can be invalid." }], candidates: [] }), toolCalls: [] }, usage: { model: "honesty-fixture", inputTokens: 10, outputTokens: 10 } };
+      }
       return { message: { text: stagedAnswer(brief, JSON.stringify(fixed), quote), toolCalls: [] }, usage: { model: "honesty-fixture", inputTokens: 10, outputTokens: 10 } };
     },
   };
@@ -69,10 +78,10 @@ function repo(big = 0): { dir: string; base: string; head: string } {
   return { ...r, head: git(r.dir, "rev-parse", "HEAD") };
 }
 
-async function review(r: { dir: string; base: string; head: string }, opts: { model?: ModelReviewer; authorize?: () => boolean; deadlineMs?: number; input?: Partial<ReviewChangeInput> } = {}) {
+async function review(r: { dir: string; base: string; head: string }, opts: { model?: ModelReviewer; authorize?: (call: AuthorizeRequest) => boolean; deadlineMs?: number; input?: Partial<ReviewChangeInput> } = {}) {
   return reviewChange({ clonePath: r.dir, mergeBaseSha: r.base, headSha: r.head, config: { ...DEFAULT_CONFIG, stages: true }, ...opts.input }, opts.model ?? provider(), {
     profile: "server", workDir: tempDir("oq-honest-work-"), installRoot: tempDir("oq-honest-tools-"), tools: { web: false, shell: false }, scanners: "preinstalled",
-    budget: { deadlineMs: opts.deadlineMs ?? 120_000, authorize: async () => opts.authorize?.() ?? true },
+    budget: { deadlineMs: opts.deadlineMs ?? 120_000, authorize: async (call) => opts.authorize?.(call) ?? true },
   });
 }
 
@@ -251,4 +260,67 @@ describe("4. every result path is honest", () => {
     honest(incomplete);
     expect(incomplete.status).toBe("incomplete");
   });
+
+  it("5. a modified JSON file rebuilds its old side across a >5 MB patch and falls back to parts when the old side exceeds 5 MB", async () => {
+    const r = repo();
+    const format = (records: unknown[]) => "[\n" + records.map((row) => "  " + JSON.stringify(row)).join(",\n") + "\n]\n";
+    git(r.dir, "checkout", "-q", "main");
+    git(r.dir, "checkout", "-q", "-b", "json-big-patch");
+    const before = Array.from({ length: 252 }, (_, i) => ({ id: i, count: i, payload: `old-${i}-`.padEnd(13000, "a") }));
+    writeFileSync(join(r.dir, "data.json"), format(before));
+    git(r.dir, "add", "data.json");
+    git(r.dir, "commit", "-qm", "Add 3.2 MB baseline JSON");
+    const bigBase = git(r.dir, "rev-parse", "HEAD");
+    const after = Array.from({ length: 250 }, (_, i) => ({ id: i, count: i === 0 ? "zero" : i, payload: `new-${i}-`.padEnd(13000, "b") }));
+    writeFileSync(join(r.dir, "data.json"), format(after));
+    git(r.dir, "add", "data.json");
+    git(r.dir, "commit", "-qm", "Rewrite 3.2 MB JSON with >6 MB patch");
+    const bigHead = git(r.dir, "rev-parse", "HEAD");
+
+    const briefs: string[] = [];
+    const baseModel = provider();
+    const captureModel: ModelReviewer = {
+      ...baseModel,
+      async complete(request) {
+        briefs.push(request.messages.find((m) => m.role === "user")!.text);
+        return baseModel.complete(request);
+      },
+    };
+    const bigResult = await review({ dir: r.dir, base: bigBase, head: bigHead }, { model: captureModel });
+    honest(bigResult);
+    expect(bigResult.status, bigResult.reason).toBe("complete");
+    const joined = briefs.join("\n");
+    expect(joined).toContain("(structural summary: json)");
+    expect(joined).toContain("records $.[]: added 0, removed 2, changed 250; total 250");
+    expect(joined).toContain("type change $[0].count@");
+    expect(joined).toContain("number -> string");
+    expect(joined).not.toContain("old side unavailable");
+    expect(joined).not.toContain("added unknown");
+
+    git(r.dir, "checkout", "-q", "main");
+    git(r.dir, "checkout", "-q", "-b", "json-old-over-5mb");
+    const overOld = Array.from({ length: 525 }, (_, i) => ({ id: i, payload: `old-${i}-`.padEnd(10000, "a") }));
+    const overOldText = format(overOld);
+    expect(Buffer.byteLength(overOldText)).toBeGreaterThan(5 * 1024 * 1024);
+    writeFileSync(join(r.dir, "data.json"), overOldText);
+    git(r.dir, "add", "data.json");
+    git(r.dir, "commit", "-qm", "Add >5 MB baseline JSON");
+    const overBase = git(r.dir, "rev-parse", "HEAD");
+    const trimmed = Array.from({ length: 1400 }, (_, id) => ({ id, value: "v".repeat(120) }));
+    const trimmedText = format(trimmed);
+    expect(Buffer.byteLength(trimmedText)).toBeGreaterThan(180 * 1024);
+    writeFileSync(join(r.dir, "data.json"), trimmedText);
+    git(r.dir, "add", "data.json");
+    git(r.dir, "commit", "-qm", "Trim JSON to ~200 KB");
+    const overHead = git(r.dir, "rev-parse", "HEAD");
+
+    const partResult = await review({ dir: r.dir, base: overBase, head: overHead }, { authorize: (call) => call.reviewer.startsWith("finder:u1:") });
+    honest(partResult);
+    expect(partResult.status).toBe("incomplete");
+    expect(partResult.reasonCode).toBe("budget_refused");
+    expect(partResult.incomplete).toMatchObject({ cause: "budget_refused", retryable: false });
+    expect(partResult.incomplete!.units.length).toBeGreaterThan(0);
+    expect(partResult.incomplete!.units).toContain("u2");
+    expect(partResult.hunksExamined).toBeLessThan(partResult.coverage!.hunks);
+  }, 120_000);
 });
