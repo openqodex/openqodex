@@ -7,6 +7,11 @@
 // 3. A declared field annotation stands even when a method assigns an unknown
 //    value, in either order.
 // 4. Assigning the same known type in more than one method keeps that type.
+// 5. Assigning literal None on self or in the class body neither sets nor
+//    poisons the field, so None-then-Store, Store-then-None and class-body
+//    None-then-Store keep a certain call edge, and an annotated optional field
+//    initialized to None keeps its declared type.
+// 6. A real unknown assignment still clears the field even alongside None.
 import { afterAll, describe, expect, it } from "vitest";
 import { buildGraph } from "../src/index.js";
 import type { Graph } from "../src/index.js";
@@ -128,5 +133,118 @@ describe("Python field typing with unknown assignments", () => {
       "pkg/service.py:20",
       "pkg/service.py:30",
     ]);
+  });
+
+  it("keeps a certain edge when a field is initialized or reset with literal None (5)", async () => {
+    const graph = await graphOf({
+      "pkg/__init__.py": "",
+      "pkg/store.py": STORE,
+      "pkg/service.py": [
+        "from .store import Store",
+        "",
+        "class NoneThenStore:",
+        "    def __init__(self):",
+        "        self.store = None",
+        "",
+        "    def open(self):",
+        "        self.store = Store()",
+        "",
+        "    def run(self, key):",
+        "        return self.store.get(key)",
+        "",
+        "class StoreThenNone:",
+        "    def __init__(self):",
+        "        self.store = Store()",
+        "",
+        "    def close(self):",
+        "        self.store = None",
+        "",
+        "    def run(self, key):",
+        "        return self.store.get(key)",
+        "",
+        "class ClassBodyNone:",
+        "    store = None",
+        "",
+        "    def open(self):",
+        "        self.store = Store()",
+        "",
+        "    def run(self, key):",
+        "        return self.store.get(key)",
+        "",
+        "class AnnotatedNone:",
+        "    store: Store | None = None",
+        "",
+        "    def swap(self, other):",
+        "        self.store = other",
+        "",
+        "    def run(self, key):",
+        "        return self.store.get(key)",
+        "",
+        "class OnlyNone:",
+        "    def __init__(self):",
+        "        self.store = None",
+        "",
+        "    def run(self, key):",
+        "        return self.store.get(key)",
+        "",
+      ].join("\n"),
+    });
+
+    const get = symbol(graph, "pkg/store.py", "get", "Store");
+    expect(certainSites(graph, get)).toEqual([
+      "pkg/service.py:11",
+      "pkg/service.py:21",
+      "pkg/service.py:30",
+      "pkg/service.py:39",
+    ]);
+    const unknowns = graph.unknowns
+      .filter((u) => u.file === "pkg/service.py" && u.cause === "no-receiver-type")
+      .map((u) => u.line)
+      .sort((a, b) => a - b);
+    expect(unknowns).toEqual([46]);
+  });
+
+  it("still clears the field when a real unknown assignment accompanies literal None (6)", async () => {
+    const graph = await graphOf({
+      "pkg/__init__.py": "",
+      "pkg/store.py": STORE,
+      "pkg/service.py": [
+        "from .store import Store",
+        "",
+        "class ClassBodyNoneThenUnknown:",
+        "    store = None",
+        "",
+        "    def open(self):",
+        "        self.store = Store()",
+        "",
+        "    def swap(self, items):",
+        "        self.store = items[0]",
+        "",
+        "    def run(self, key):",
+        "        return self.store.get(key)",
+        "",
+        "class SelfNoneThenUnknown:",
+        "    def __init__(self):",
+        "        self.store = None",
+        "",
+        "    def swap(self, other):",
+        "        self.store = other",
+        "",
+        "    def open(self):",
+        "        self.store = Store()",
+        "",
+        "    def run(self, key):",
+        "        return self.store.get(key)",
+        "",
+      ].join("\n"),
+    });
+
+    const get = symbol(graph, "pkg/store.py", "get", "Store");
+    expect(certainSites(graph, get)).toEqual([]);
+    const unknowns = graph.unknowns
+      .filter((u) => u.file === "pkg/service.py" && u.cause === "no-receiver-type")
+      .map((u) => u.line)
+      .sort((a, b) => a - b);
+    expect(unknowns).toEqual([13, 26]);
   });
 });

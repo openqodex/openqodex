@@ -4013,9 +4013,15 @@ function extractPython(tree: Tree, readers: readonly TreeVisitor[]): FileFacts {
       case "assignment": {
         const left = node.childForFieldName("left");
         const right = node.childForFieldName("right");
-        const annotation = declared(pyTypeRef(node.childForFieldName("type")));
-        for (const r of pyTypeNames(node.childForFieldName("type"))) ctx.addTypeUse(r, ctx.caller());
+        const typeNode = node.childForFieldName("type");
+        const annotation = declared(pyTypeRef(typeNode));
+        for (const r of pyTypeNames(typeNode)) ctx.addTypeUse(r, ctx.caller());
         const type = annotation ?? pyCallType(right);
+        let rhs = right;
+        while (rhs?.type === "parenthesized_expression") rhs = rhs.firstNamedChild;
+        // A literal `None` right side (`self.x = None`, class-body `x = None`)
+        // neither sets nor poisons a field, matching `Optional[X]` and `X | None`.
+        const noneField = rhs?.type === "none" && typeNode === null;
         const inner = ctx.top;
         const v = pyValueNode(ctx, right);
         const ref = v ? ctx.addValue(v, "assign") : undefined;
@@ -4027,8 +4033,9 @@ function extractPython(tree: Tree, readers: readonly TreeVisitor[]): FileFacts {
           if (right?.type === "dictionary") ctx.pendingTables.set(right.startIndex, { name: left.text, line: node.startPosition.row + 1, scope: ctx.top.fnDecl });
         }
         if (left?.type === "identifier") {
-          if (inClassBody) ctx.setField(inner.def, left.text, type, annotation !== null);
-          else if (annotation) ctx.setLocal(left.text, annotation);
+          if (inClassBody) {
+            if (!noneField) ctx.setField(inner.def, left.text, type, annotation !== null);
+          } else if (annotation) ctx.setLocal(left.text, annotation);
           else ctx.assign(left.text, type, true);
         } else if (left?.type === "pattern_list" || left?.type === "tuple_pattern" || left?.type === "list_pattern") {
           // `a, b = pair`: each name is assigned a value whose type is not known.
@@ -4043,7 +4050,7 @@ function extractPython(tree: Tree, readers: readonly TreeVisitor[]): FileFacts {
           // `self.store = store`: the field takes the local's type, a
           // parameter's annotation among them.
           const value = type ?? (right?.type === "identifier" ? (ctx.local(right.text) ?? null) : null);
-          if (attr && cls) ctx.setField(cls.def, attr.text, value, annotation !== null);
+          if (attr && cls && !noneField) ctx.setField(cls.def, attr.text, value, annotation !== null);
         }
         return;
       }
