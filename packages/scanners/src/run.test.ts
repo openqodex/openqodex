@@ -96,8 +96,13 @@
 //      just filePath), such as rubocop's Lint/DuplicateMethods naming both
 //      definitions by the path it was given, carries the developer's
 //      checkout root into a saved finding (toRunDirRelative).
+//  42. Stripping a shorter root before its longer symlinked realpath, or
+//      stripping a root without a left path boundary, corrupts a realpath
+//      prefixed by another segment (such as /private/tmp/work -> /privateapp)
+//      or a path inside a different root prefix.
 
 import { makeLineSet } from "../../../tests/line-set.mjs";
+import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -125,6 +130,7 @@ const SQL = [
 const roots: string[] = [];
 afterAll(() => {
   for (const d of roots) fs.rmSync(d, { recursive: true, force: true });
+  removeTempDirs();
 });
 
 function repo(files: Record<string, string>): string {
@@ -550,6 +556,52 @@ describe("toRunDirRelative", () => {
     expect(out).toBe(
       "Lint/DuplicateMethods: Method `OptimizedImage.downsize` is defined at both app/models/optimized_image.rb:145 and app/models/optimized_image.rb:149.",
     );
+  });
+
+  it("strips the longest root first and only at a left path boundary when runDir has a symlinked prefix (42)", () => {
+    const base = tempDir("oq-rebase-msg-prefix-");
+    const real = path.join(base, "private", "work");
+    const link = path.join(base, "work");
+    fs.mkdirSync(path.join(real, "app"), { recursive: true });
+    fs.symlinkSync(real, link);
+    const resolved = fs.realpathSync(link);
+    const resolvedBase = fs.realpathSync(base);
+    // On macOS base is /var/... and resolvedBase is /private/var/..., so
+    // base is a suffix of resolvedBase; also test an explicit outer prefix so
+    // the left-boundary check is exercised on every OS.
+    const outsidePrefix = `/prefix${link}`;
+    const msg = [
+      `${resolved}/app/a.rb:1`,
+      `(${link}/app/b.rb:2)`,
+      `path=${resolved}/app/c.rb:3`,
+      `at:${link}/app/d.rb:4`,
+      `"${resolved}/app/e.rb:5"`,
+      `'${link}/app/f.rb:6'`,
+      `\`${resolved}/app/g.rb:7\``,
+      `${outsidePrefix}/app/other.rb:8`,
+    ].join(" ");
+    const out = toRunDirRelative([finding({ message: msg })], link)[0].message;
+    expect(out).toBe(
+      [
+        "app/a.rb:1",
+        "(app/b.rb:2)",
+        "path=app/c.rb:3",
+        "at:app/d.rb:4",
+        '"app/e.rb:5"',
+        "'app/f.rb:6'",
+        "`app/g.rb:7`",
+        `${outsidePrefix}/app/other.rb:8`,
+      ].join(" "),
+    );
+    const macMsg = `defined at ${path.join(resolvedBase, "app", "a.rb")}:10`;
+    expect(toRunDirRelative([finding({ message: macMsg })], base)[0].message).toBe("defined at app/a.rb:10");
+    if (fs.existsSync("/tmp") && fs.realpathSync("/tmp") !== "/tmp") {
+      const realTmp = fs.realpathSync("/tmp");
+      const tmpMsg = `defined at ${path.join(realTmp, "app", "a.rb")}:10 and ${path.join("/tmp", "app", "b.rb")}:20`;
+      expect(toRunDirRelative([finding({ message: tmpMsg })], "/tmp")[0].message).toBe(
+        "defined at app/a.rb:10 and app/b.rb:20",
+      );
+    }
   });
 });
 
