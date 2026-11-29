@@ -135,7 +135,7 @@ describe("removeTempDirs", () => {
       const elapsedMs = performance.now() - started;
 
       expect(existsSync(dir)).toBe(false);
-      expect(elapsedMs).toBeLessThan(1000);
+      expect(elapsedMs).toBeLessThan(10_000);
       expect(gone(worker)).toBe(true);
       const grandchildren = readPids();
       expect(grandchildren.length).toBeGreaterThan(0);

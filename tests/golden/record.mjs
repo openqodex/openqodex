@@ -97,7 +97,7 @@ export async function prepare(options = {}) {
     const status = JSON.parse(doctor.stdout);
     const missing = status.scanners.filter((s) => status.selection.some((c) => c.scanner === s.scanner && c.wanted) && s.state !== "ready");
     if (missing.length) throw new Error(`doctor did not install required scanners: ${JSON.stringify(missing)}`);
-    return { work, home, demo, env, installMs };
+    return { work, home, demo, env, installMs, cliBin };
   } catch (error) {
     rmSync(work, { recursive: true, force: true });
     throw error;
@@ -105,7 +105,7 @@ export async function prepare(options = {}) {
 }
 
 export async function capture(prepared, destination) {
-  const { work, home, demo, env } = prepared;
+  const { work, home, demo, env, cliBin } = prepared;
   const repoId = sha256(realpathSync(demo));
   for (const driver of drivers) {
     const provider = join(work, `provider-${driver}`);
@@ -118,7 +118,7 @@ export async function capture(prepared, destination) {
     // The staged review's finders answer from the frozen planted locations.
     cpSync(join(here, "stand-ins/find-answers.json"), join(provider, "find-answers.json"));
     const started = Date.now();
-    const result = await command("env", ["-u", "CLAUDECODE", process.execPath, bin, "review", "--reviewer", driver, "--skip", SKIPPED, "--format", "json", "--no-color"], demo, { ...env, PATH: [provider, dirname(process.execPath), env.PATH].join(delimiter) });
+    const result = await command("env", ["-u", "CLAUDECODE", process.execPath, cliBin, "review", "--reviewer", driver, "--skip", SKIPPED, "--format", "json", "--no-color"], demo, { ...env, PATH: [provider, dirname(process.execPath), env.PATH].join(delimiter) });
     const reviewMs = Date.now() - started;
     if (![0, 1].includes(result.code)) throw new Error(`${driver} review exited ${result.code}: ${result.stderr}`);
     const latest = JSON.parse(readFileSync(join(home, "last-review", repoId, "last-review.json"), "utf8"));
