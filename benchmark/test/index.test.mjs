@@ -309,6 +309,10 @@ describe("published npm package builds in the index", () => {
     write(log, `${releaseLine()}\n${releaseLine({ harness: OTHER_HARNESS })}\n`);
     expect(() => resolvePackageHarness({ runId: RUN_ID, manifest: manifestNoHarness, accessLog: log })).toThrow(/refused:.*harness/);
 
+    // A matching release-run line paired with a second line for the same run with a different integrity refuses.
+    write(log, `${releaseLine()}\n${releaseLine({ integrity: OTHER_INTEGRITY })}\n`);
+    expect(() => resolvePackageHarness({ runId: RUN_ID, manifest: manifestNoHarness, accessLog: log })).toThrow(/conflicting release-run harness lines/);
+
     // Manifest harness present: clean agrees with matching log; dirty stays dirty (never falls through to log).
     write(log, `${releaseLine()}\n`);
     expect(resolvePackageHarness({ runId: RUN_ID, manifest: PKG_MANIFEST, accessLog: log })).toEqual({ harness: HARNESS, harnessDirty: false });
@@ -322,5 +326,9 @@ describe("published npm package builds in the index", () => {
     // Disagreement between manifest harness and log refuses.
     const otherManifest = { ...PKG_MANIFEST, build: { ...PKG_MANIFEST.build, harness: OTHER_HARNESS } };
     expect(() => resolvePackageHarness({ runId: RUN_ID, manifest: otherManifest, accessLog: log })).toThrow(/refused:.*harness/);
+
+    // Manifest harness set while the log holds only a non-matching release-run harness line for the same run refuses.
+    write(log, `${releaseLine({ integrity: OTHER_INTEGRITY })}\n`);
+    expect(() => resolvePackageHarness({ runId: RUN_ID, manifest: PKG_MANIFEST, accessLog: log })).toThrow(/manifest disagrees with its release-run harness line/);
   });
 });

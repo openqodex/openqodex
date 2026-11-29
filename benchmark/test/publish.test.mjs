@@ -584,13 +584,14 @@ describe("published npm package runs at publish", () => {
     expect(readFileSync(join(folder, "manifest.json"), "utf8")).toBe(manifestBefore);
   });
 
-  it("refuses missing harness line, conflicting harness lines, registry mismatch, registry failure and file: tarball before writing any file", async () => {
+  it("refuses missing harness line, conflicting harness lines, registry mismatch, registry failure, file: tarball and dev-split package run before writing any file", async () => {
     const cases = [
       ["missing harness line", packageRunFolder(), `${converterAccessLine}\n`, okRegistry, /refused:.*harness/],
       ["conflicting harness lines", packageRunFolder(), `${releaseAccessLine()}\n${releaseAccessLine({ harness: OTHER_HARNESS })}\n`, okRegistry, /refused:.*conflicting harness/],
       ["registry mismatch", packageRunFolder(), `${releaseAccessLine()}\n`, async (v) => ({ name: "openqodex", version: v, dist: { integrity: OTHER_INTEGRITY } }), /refused:.*registry/],
       ["registry failure", packageRunFolder(), `${releaseAccessLine()}\n`, async () => { throw new Error("it answered 503"); }, /refused:.*could not confirm.*503/],
       ["file: tarball", packageRunFolder({ package: { spec: "file:openqodex-0.26.0.tgz", name: "openqodex", version: VERSION, sha256: "c".repeat(64), integrity: INTEGRITY, bytes: 1234, registryIntegrity: null }, build: { package: "file:openqodex-0.26.0.tgz", commit: null, short: `v${VERSION}`, dirty: null, cliVersion: VERSION, bundleHash: "b".repeat(64) } }), `${releaseAccessLine()}\n`, okRegistry, /refused:.*file:/],
+      ["dev-split package run", packageRunFolder({ split: "dev" }), `${releaseAccessLine()}\n`, okRegistry, /refused:.*dev split/],
     ];
     for (const [why, folder, logText, registry, pattern] of cases) {
       const index = tempDir("oq-publish-pkg-refuse-index-");
