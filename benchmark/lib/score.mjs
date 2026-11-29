@@ -613,7 +613,7 @@ export function regressions(oldSamples, newSamples) {
 //     denominator as a miss. A scanner-only sample has no model and no tokens
 //     to check.
 // Rules version 13: a health result on every review, gated at every scorer.
-// Rules version 14: a native control review takes its status from its sample row; a run that scores nothing has no f1.
+// Rules version 14: a healthy native control takes its status from its sample row and earns no clean pass without a report; a run that scores nothing has no f1.
 export const RULES_VERSION = 14;
 export const AACR_LINE_K = 1;
 // The order classify() tries the rules in; the first that holds decides.
@@ -985,13 +985,14 @@ export function reviewPopulation(manifest, attempts) {
 // and `rulings` the rulings in force (lib/rulings.mjs resolveRulings). An
 // unhealthy review (job.health) is scored as one that wrote no report.
 export function scoreJob({ job, spec, report: saved = null, brief = null, scan = null, row = {}, origin = "planted", started = true, rulings = resolveRulings([]) }) {
-  const report = started && job.health?.ok === false ? null : saved;
+  const health = started ? (job.health?.ok === false ? job.health : reviewHealth(row, saved)) : { ok: false };
+  const report = !started || health.ok === false ? null : saved;
   const planted = origin === "planted";
   const base = scoreSample({ spec, report, brief, row: { ...row, config: job.config, repeat: job.repeat, attempt: 1 }, testOnly: planted });
-  // A native control attempt saves its sample row and no report.json: the
-  // row's own status is the review's status, not the "failed" the missing
-  // report reads as.
-  if (row?.reviewer === "control" && typeof row.status === "string") base.status = row.status;
+  // A native control attempt saves its sample row and no report.json: when
+  // healthy, the row's own status is the review's status, not the "failed"
+  // the missing report reads as.
+  if (row?.reviewer === "control" && health.ok && typeof row.status === "string") base.status = row.status;
   const shown = shownFindings(report);
   const places = scannerPlaces(scan);
   const raised = new Set(base.findings.map((f) => f.raised).filter((id) => typeof id === "string"));
@@ -1042,8 +1043,8 @@ export function scoreJob({ job, spec, report: saved = null, brief = null, scan =
     status: started ? base.status : "unstarted",
     bugs,
     findings,
-    // A clean change passes only a review that completed with no shown finding at all.
-    controls: spec.clean ? { hit: base.status === "complete" && findings.length === 0 ? 1 : 0, of: 1 } : ratio(),
+    // A clean change passes only a review that completed with a report and no shown finding at all.
+    controls: spec.clean ? { hit: report !== null && base.status === "complete" && findings.length === 0 ? 1 : 0, of: 1 } : ratio(),
     issueRecall: { all: recallOf(bugs), criticalMajor: recallOf(bugs.filter((b) => b.severity === "critical" || b.severity === "major")) },
     precision: counted(inPrecision.map((f) => treatment(f.outcome))),
     issues: counted([...issues.values()]),
