@@ -224,6 +224,7 @@ Several scanners read settings or an ignore list from the repository, as OpenQod
 | osv-scanner | `osv-scanner.toml` | any folder |
 | SQLFluff | `.sqlfluff`, `.sqlfluffignore`; `setup.cfg`, `tox.ini` and `pep8.ini` when the change alters their `[sqlfluff]` and `[sqlfluff:...]` sections, with their `[DEFAULT]` keys; `pyproject.toml` when the change alters its `[tool.sqlfluff]` table | any folder |
 | cargo-deny | `deny.exceptions.toml`, `.deny.exceptions.toml` | any folder |
+| brakeman | `config/brakeman.ignore` | any folder |
 
 `pyproject.toml`, `setup.cfg`, `tox.ini` and `pep8.ini` belong to other tools too. So OpenQodex compares only what the scanner reads from them, in the base and in the change. It compares by meaning. It reads `pyproject.toml` with a TOML parser. It reads the INI files by the rules of Python's configparser, as SQLFluff reads them. A version bump in `[project]` raises nothing. A rule switched off in any TOML form raises a candidate, even with a quoted or escaped key. A file that does not parse, or that OpenQodex cannot read, on either side counts as changed.
 

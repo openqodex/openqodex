@@ -92,6 +92,11 @@
 //      not type-check) reads as ran because another part gave findings, so
 //      the developer is never told a changed package went unchecked; or its
 //      findings are lost.
+// Added for issue #45:
+//  41. A multi-segment anyFolder settings path (config/brakeman.ignore at
+//      root or in a subfolder) is missed by basename-only matching, matches
+//      a bare basename or partial folder name, loosens root-only entries, is
+//      dropped in a fixture folder, or stays when brakeman is disabled.
 
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { execFileSync } from "node:child_process";
@@ -107,6 +112,7 @@ import type {
   ResolveTool,
   StaticFinding,
 } from "@openqodex/core";
+import { isSettingsFilePath, matchesSettingsFile } from "./adapters/index.js";
 import { parseCheckovJson } from "./adapters/checkov.js";
 import { runScanners, toRunDirRelative } from "./run.js";
 import type { CustomAdapter } from "./run.js";
@@ -830,4 +836,68 @@ describe("unanchored osv-scanner findings routing and notes", () => {
       }),
     ]);
   });
+
+describe("settings file path matching and brakeman ignore files", () => {
+  // Combination table for issue #45: matchesSettingsFile, isSettingsFilePath,
+  // and settingsFindings across multi-segment anyFolder paths, lookalikes,
+  // root-only entries, fixture folders, and scanners.disable.
+  const matchCases: { filePath: string; entry: { path: string; anyFolder?: true }; expected: boolean }[] = [
+    { filePath: "config/brakeman.ignore", entry: { path: "config/brakeman.ignore", anyFolder: true }, expected: true },
+    { filePath: "backend/config/brakeman.ignore", entry: { path: "config/brakeman.ignore", anyFolder: true }, expected: true },
+    { filePath: "apps/api/config/brakeman.ignore", entry: { path: "config/brakeman.ignore", anyFolder: true }, expected: true },
+    { filePath: "brakeman.ignore", entry: { path: "config/brakeman.ignore", anyFolder: true }, expected: false },
+    { filePath: "myconfig/brakeman.ignore", entry: { path: "config/brakeman.ignore", anyFolder: true }, expected: false },
+    { filePath: "config/brakeman.yml", entry: { path: "config/brakeman.ignore", anyFolder: true }, expected: false },
+    { filePath: ".github/actionlint.yaml", entry: { path: ".github/actionlint.yaml" }, expected: true },
+    { filePath: "sub/.github/actionlint.yaml", entry: { path: ".github/actionlint.yaml" }, expected: false },
+    { filePath: "ruff.toml", entry: { path: "ruff.toml", anyFolder: true }, expected: true },
+    { filePath: "sub/ruff.toml", entry: { path: "ruff.toml", anyFolder: true }, expected: true },
+    { filePath: "myruff.toml", entry: { path: "ruff.toml", anyFolder: true }, expected: false },
+  ];
+
+  for (const row of matchCases) {
+    it(`matchesSettingsFile(${row.filePath}, ${row.entry.path}, anyFolder=${row.entry.anyFolder ?? false}) is ${row.expected} (41)`, () => {
+      expect(matchesSettingsFile(row.filePath, row.entry)).toBe(row.expected);
+    });
+  }
+
+  it("isSettingsFilePath matches root and nested config/brakeman.ignore and rejects lookalikes and root-only nested paths (41)", () => {
+    expect(isSettingsFilePath("config/brakeman.ignore")).toBe(true);
+    expect(isSettingsFilePath("backend/config/brakeman.ignore")).toBe(true);
+    expect(isSettingsFilePath("apps/api/config/brakeman.ignore")).toBe(true);
+    expect(isSettingsFilePath("brakeman.ignore")).toBe(false);
+    expect(isSettingsFilePath("myconfig/brakeman.ignore")).toBe(false);
+    expect(isSettingsFilePath("config/brakeman.yml")).toBe(false);
+    expect(isSettingsFilePath(".github/actionlint.yaml")).toBe(true);
+    expect(isSettingsFilePath("sub/.github/actionlint.yaml")).toBe(false);
+    expect(isSettingsFilePath("sub/.gitleaks.toml")).toBe(false);
+  });
+
+  const cases: { label: string; filePath: string; disabledScanners?: BuiltinScanner[]; expected: string[] }[] = [
+    { label: "root config/brakeman.ignore", filePath: "config/brakeman.ignore", expected: ["brakeman:settings-file config/brakeman.ignore"] },
+    { label: "nested backend/config/brakeman.ignore", filePath: "backend/config/brakeman.ignore", expected: ["brakeman:settings-file backend/config/brakeman.ignore"] },
+    { label: "deep apps/api/config/brakeman.ignore", filePath: "apps/api/config/brakeman.ignore", expected: ["brakeman:settings-file apps/api/config/brakeman.ignore"] },
+    { label: "bare brakeman.ignore", filePath: "brakeman.ignore", expected: [] },
+    { label: "partial folder myconfig/brakeman.ignore", filePath: "myconfig/brakeman.ignore", expected: [] },
+    { label: "overridden config/brakeman.yml", filePath: "config/brakeman.yml", expected: [] },
+    { label: "root-only .github/actionlint.yaml", filePath: ".github/actionlint.yaml", expected: ["actionlint:settings-file .github/actionlint.yaml"] },
+    { label: "nested root-only sub/.github/actionlint.yaml", filePath: "sub/.github/actionlint.yaml", expected: [] },
+    { label: "fixture folder fixtures/config/brakeman.ignore kept", filePath: "fixtures/config/brakeman.ignore", expected: ["brakeman:settings-file fixtures/config/brakeman.ignore"] },
+    { label: "disabled brakeman omits config/brakeman.ignore", filePath: "config/brakeman.ignore", disabledScanners: ["brakeman"], expected: [] },
+  ];
+
+  for (const row of cases) {
+    it(`settingsFindings handles ${row.label} (41)`, async () => {
+      const dir = repo({ [row.filePath]: "{}\n" });
+      const { scan } = await runScanners({
+        repoDir: dir,
+        changedPaths: [row.filePath],
+        coverage: new Map([[row.filePath, lines(1)]]),
+        config: config({ disabledScanners: row.disabledScanners ?? [], includeFixtures: false }),
+        resolveTool: notInstalled(),
+      });
+      const got = scan.candidates.filter((c) => c.ruleId === "settings-file").map((c) => `${c.token} ${c.filePath}`);
+      expect(got).toEqual(row.expected);
+    });
+  }
 });
