@@ -2,10 +2,11 @@ name: Nightly full gate
 
 # The full gate on main, every night at 02:00 IST (20:30 UTC), and by hand
 # with the Run workflow button (workflow_dispatch). It is ci.yml called with
-# the input full set to true: the Linux gate with the end-to-end tests and
-# the golden run, the macOS gate and the scanner-only benchmark. Pull
-# requests, the merge queue and pushes to main run the fast gate only, so a
-# break only the full gate catches shows here first.
+# the input full set to true: the Linux gate with the required-scanners
+# check, the growth tests and the end-to-end tests, the macOS gate and the
+# scanner-only benchmark. Ordinary pull requests, the merge queue and pushes
+# to main run the fast gate only (every unit test and the golden run on
+# Linux), so a break only the full gate catches shows here first.
 # After the gate, on main only, the report job keeps one issue in step with
 # the result (scripts/nightly-issue.mjs): any result but success (a failure,
 # or a gate that did not finish: cancelled, abandoned) opens the issue

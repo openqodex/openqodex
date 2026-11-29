@@ -12,7 +12,12 @@
 //    cleanup cannot find it, leaving stray processes or ENOTEMPTY; or cleanup
 //    counts its own ps process and spins through every pass instead of ending
 //    in under 1 s.
-import { spawnSync } from "node:child_process";
+// 4. An owned process group leader exits (becoming a zombie) between the first
+//    scan and SIGSTOP while another stripped-env member of its process group
+//    (reparented to PID 1) is still running, so SIGSTOP stops the group but
+//    the rescan drops the leader and forgets the group, leaving that member
+//    stopped in T state forever.
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -149,6 +154,121 @@ describe("removeTempDirs", () => {
         }
       }
       rmSync(pidDir, { recursive: true, force: true });
+    }
+  });
+
+  it("kills every member of a stopped group when its leader exits before SIGSTOP, without touching strangers (4)", async () => {
+    const dir = tempDir("oq-cleanup-group-");
+    const log = join(dir, "install.log");
+    writeFileSync(log, "");
+    const strippedPath = process.env.PATH ?? "/usr/bin:/bin";
+
+    const readFirstLine = (child: ReturnType<typeof spawn>): Promise<number> =>
+      new Promise((resolve, reject) => {
+        let buf = "";
+        const timer = setTimeout(() => reject(new Error("timed out waiting for child pid")), 5000);
+        child.on("error", (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+        child.stdout?.on("data", (chunk: Buffer) => {
+          buf += chunk.toString("utf8");
+          const nl = buf.indexOf("\n");
+          if (nl === -1) return;
+          clearTimeout(timer);
+          const pid = Number(buf.slice(0, nl).trim());
+          if (!Number.isInteger(pid) || pid <= 0) reject(new Error(`invalid pid output: ${buf}`));
+          else resolve(pid);
+        });
+      });
+
+    const processStates = (pids: number[]): { pid: number; stat: string }[] => {
+      if (pids.length === 0) return [];
+      const r = spawnSync("ps", ["-o", "pid=,stat=", "-p", pids.join(",")], { encoding: "utf8" });
+      const out: { pid: number; stat: string }[] = [];
+      for (const line of r.stdout.split("\n")) {
+        const m = /^\s*(\d+)\s+(\S+)/.exec(line);
+        if (m) out.push({ pid: Number(m[1]), stat: m[2] });
+      }
+      return out;
+    };
+
+    const stranger = orphan(`tail -f '${log}'`, { PATH: strippedPath });
+    const detachedLauncher = spawn("sh", ["-c", "sleep 30 </dev/null >/dev/null 2>&1 & echo $!"], {
+      detached: true,
+      stdio: ["ignore", "pipe", "ignore"],
+      env: { PATH: strippedPath },
+    });
+    const detachedPgid = detachedLauncher.pid;
+    if (!detachedPgid) throw new Error("detached stranger launcher did not start");
+    const [detachedStranger] = await Promise.all([
+      readFirstLine(detachedLauncher),
+      new Promise<void>((resolve, reject) => {
+        detachedLauncher.on("error", reject);
+        detachedLauncher.on("close", () => resolve());
+      }),
+    ]);
+
+    // Each detached leader spawns a stripped-env member through a short-lived
+    // subshell that exits immediately, leaving the member reparented to PID 1
+    // (owner false) in the leader's process group. Staggered exit delays after
+    // unblocking span the scan-to-SIGSTOP window so leaders become zombies
+    // right before SIGSTOP signals their process groups.
+    const delays = [0.002, 0.005, 0.01, 0.015, 0.02, 0.025, 0.03, 0.04, 0.06, 0.09, 0.14];
+    const leaderScript =
+      'm=$(env -i PATH="$1" sh -c "sleep 30 </dev/null >/dev/null 2>&1 & echo \\$!"); printf "%s\\n" "$m"; read _; sleep "$2"';
+    const leaders: ReturnType<typeof spawn>[] = [];
+    const memberPids: number[] = [];
+
+    try {
+      const ready: Promise<number>[] = [];
+      for (const delay of delays) {
+        const leader = spawn("sh", ["-c", leaderScript, "_", strippedPath, String(delay)], {
+          detached: true,
+          stdio: ["pipe", "pipe", "ignore"],
+          env: { ...process.env, OPENQODEX_HOME: join(dir, "home") },
+        });
+        leaders.push(leader);
+        ready.push(readFirstLine(leader));
+      }
+      memberPids.push(...(await Promise.all(ready)));
+
+      expect(alive(stranger)).toBe(true);
+      expect(alive(detachedStranger)).toBe(true);
+      for (const pid of memberPids) expect(alive(pid)).toBe(true);
+
+      for (const leader of leaders) leader.stdin?.end("\n");
+      removeTempDirs();
+
+      expect(existsSync(dir)).toBe(false);
+      const remainingMembers = processStates(memberPids);
+      const stoppedMembers = remainingMembers.filter((p) => p.stat.startsWith("T"));
+      expect(
+        stoppedMembers,
+        `members left stopped in T state: ${stoppedMembers.map((p) => `${p.pid}(${p.stat})`).join(", ")}`,
+      ).toEqual([]);
+      expect(memberPids.some((pid) => !alive(pid)), "at least one stopped group member should have been killed").toBe(true);
+
+      const strangerStates = processStates([stranger, detachedStranger]);
+      expect(alive(stranger)).toBe(true);
+      expect(alive(detachedStranger)).toBe(true);
+      expect(strangerStates.filter((p) => p.stat.startsWith("T"))).toEqual([]);
+    } finally {
+      const targets = new Set<number>([stranger, detachedStranger, -detachedPgid, ...memberPids]);
+      for (const leader of leaders) {
+        if (leader.pid) {
+          targets.add(-leader.pid);
+          targets.add(leader.pid);
+        }
+      }
+      for (const target of targets) {
+        try {
+          process.kill(target, "SIGKILL");
+        } catch {
+          // Already gone.
+        }
+      }
+      for (const pid of [stranger, detachedStranger, ...memberPids]) gone(pid);
     }
   });
 });

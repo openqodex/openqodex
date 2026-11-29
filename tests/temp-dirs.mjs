@@ -94,25 +94,28 @@ function isAlive(pid) {
 
 /**
  * Signals a live process (or its process group when it leads its own group,
- * never this process's own group). Returns true only if a signal was sent.
+ * never this process's own group). Returns "group" when the whole process
+ * group was signaled, "pid" when only the process was signaled, or null when
+ * no signal was sent.
  * @param {{ pid: number, ppid: number, pgid: number, owner: boolean }} p
  * @param {NodeJS.Signals} sig
  * @param {number | undefined} myPgid
- * @returns {boolean}
+ * @returns {"group" | "pid" | null}
  */
 function signal(p, sig, myPgid) {
-  if (!isAlive(p.pid)) return false;
-  const target = p.pgid === p.pid && p.pgid !== myPgid ? -p.pid : p.pid;
+  if (!isAlive(p.pid)) return null;
+  const isGroup = myPgid !== undefined && p.pgid > 1 && p.pgid === p.pid && p.pgid !== myPgid;
+  const target = isGroup ? -p.pid : p.pid;
   try {
     process.kill(target, sig);
-    return true;
+    return isGroup ? "group" : "pid";
   } catch {
-    if (target === p.pid || !isAlive(p.pid)) return false;
+    if (!isGroup || !isAlive(p.pid)) return null;
     try {
       process.kill(p.pid, sig);
-      return true;
+      return "pid";
     } catch {
-      return false;
+      return null;
     }
   }
 }
@@ -120,12 +123,13 @@ function signal(p, sig, myPgid) {
 /**
  * @param {{ pid: number, ppid: number, pgid: number, owner: boolean }[]} table
  * @param {Set<number>} seeds
+ * @param {Set<number>} stoppedGroups
  * @returns {Set<number>}
  */
-function collectOwned(table, seeds) {
+function collectOwned(table, seeds, stoppedGroups) {
   const owned = new Set(
     table
-      .filter((p) => p.pid !== process.pid && (seeds.has(p.pid) || p.owner || p.ppid === process.pid))
+      .filter((p) => p.pid !== process.pid && (seeds.has(p.pid) || stoppedGroups.has(p.pgid) || p.owner || p.ppid === process.pid))
       .map((p) => p.pid),
   );
   for (let grew = true; grew; ) {
@@ -148,24 +152,29 @@ function collectOwned(table, seeds) {
  * a small environment). A process that only names a test folder in its
  * command line, such as someone's `tail -f` on a log, is never touched.
  * Freezes owned processes with SIGSTOP first and rescans until no new
- * descendant appears, then sends SIGKILL to every frozen live process, so
- * a detached stripped-env child spawned right before the stop cannot be
- * reparented to PID 1 unseen.
+ * descendant or stopped-group member appears, then sends SIGKILL to every
+ * stopped process group and every frozen live process, so a detached
+ * stripped-env child spawned right before the stop cannot be reparented to
+ * PID 1 unseen or left stopped when its group leader exits.
  */
 function stopOwnedProcesses() {
   for (let round = 0; round < 3; round += 1) {
     let table = processTable();
-    let owned = collectOwned(table, new Set());
+    let owned = collectOwned(table, new Set(), new Set());
     if (owned.size === 0) return;
     const myPgid = table.find((p) => p.pid === process.pid)?.pgid;
     const frozen = new Map();
+    const stoppedGroups = new Set();
+    let killed = false;
     try {
       for (let pass = 0; pass < 10; pass += 1) {
         let added = 0;
         for (const p of table) {
           if (!owned.has(p.pid) || frozen.has(p.pid)) continue;
-          if (signal(p, "SIGSTOP", myPgid)) {
+          const sent = signal(p, "SIGSTOP", myPgid);
+          if (sent) {
             frozen.set(p.pid, p);
+            if (sent === "group" && p.pgid > 1 && p.pgid !== myPgid) stoppedGroups.add(p.pgid);
             added += 1;
           }
         }
@@ -175,18 +184,27 @@ function stopOwnedProcesses() {
         for (const pid of frozen.keys()) {
           if (!livePids.has(pid)) frozen.delete(pid);
         }
-        owned = collectOwned(table, new Set(frozen.keys()));
+        owned = collectOwned(table, new Set(frozen.keys()), stoppedGroups);
         if ([...owned].every((pid) => frozen.has(pid))) break;
       }
     } finally {
+      for (const pgid of stoppedGroups) {
+        if (pgid <= 1 || pgid === myPgid) continue;
+        try {
+          process.kill(-pgid, "SIGKILL");
+          killed = true;
+        } catch {
+          // Group already gone (ESRCH).
+        }
+      }
       const live = new Map(table.map((p) => [p.pid, p]));
       for (const pid of frozen.keys()) {
         const p = live.get(pid);
         if (!p || !owned.has(pid)) continue;
-        signal(p, "SIGKILL", myPgid);
+        if (signal(p, "SIGKILL", myPgid)) killed = true;
       }
     }
-    if (frozen.size > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+    if (killed) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
   }
 }
 
