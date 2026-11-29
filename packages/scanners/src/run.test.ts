@@ -100,6 +100,9 @@
 //      stripping a root without a left path boundary, corrupts a realpath
 //      prefixed by another segment (such as /private/tmp/work -> /privateapp)
 //      or a path inside a different root prefix.
+//  43. On Windows, stripping the run dir from a message fails when the tool
+//      prints forward slashes, mixed separators, or different drive or folder
+//      casing.
 
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { execFileSync } from "node:child_process";
@@ -115,7 +118,7 @@ import type {
   StaticFinding,
 } from "@openqodex/core";
 import { parseCheckovJson } from "./adapters/checkov.js";
-import { runScanners, toRunDirRelative } from "./run.js";
+import { redactRunDirFromMessage, runScanners, toRunDirRelative } from "./run.js";
 import type { CustomAdapter } from "./run.js";
 
 const SQL = [
@@ -538,8 +541,10 @@ describe("toRunDirRelative", () => {
   it("strips the run dir out of the message text too, not only filePath (40)", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "openqodex-rebase-msg-"));
     roots.push(dir);
-    const defA = path.join(dir, "app", "models", "optimized_image.rb:145");
-    const defB = path.join(dir, "app", "models", "optimized_image.rb:149");
+    const relA = path.join("app", "models", "optimized_image.rb:145");
+    const relB = path.join("app", "models", "optimized_image.rb:149");
+    const defA = path.join(dir, relA);
+    const defB = path.join(dir, relB);
     const rubocopFinding = finding({
       source: "rubocop",
       ruleId: "Lint/DuplicateMethods",
@@ -552,7 +557,7 @@ describe("toRunDirRelative", () => {
     const out = toRunDirRelative([rubocopFinding], dir)[0].message;
     expect(out).not.toContain(dir);
     expect(out).toBe(
-      "Lint/DuplicateMethods: Method `OptimizedImage.downsize` is defined at both app/models/optimized_image.rb:145 and app/models/optimized_image.rb:149.",
+      `Lint/DuplicateMethods: Method \`OptimizedImage.downsize\` is defined at both ${relA} and ${relB}.`,
     );
   });
 
@@ -568,39 +573,82 @@ describe("toRunDirRelative", () => {
     // On macOS base is /var/... and resolvedBase is /private/var/..., so
     // base is a suffix of resolvedBase; also test an explicit outer prefix so
     // the left-boundary check is exercised on every OS.
-    const outsidePrefix = `/prefix${link}`;
+    const outsidePrefix = `${path.sep}prefix${link.startsWith(path.sep) ? "" : path.sep}${link}`;
+    const rel = (name: string) => path.join("app", name);
     const msg = [
-      `${resolved}/app/a.rb:1`,
-      `(${link}/app/b.rb:2)`,
-      `path=${resolved}/app/c.rb:3`,
-      `at:${link}/app/d.rb:4`,
-      `"${resolved}/app/e.rb:5"`,
-      `'${link}/app/f.rb:6'`,
-      `\`${resolved}/app/g.rb:7\``,
-      `${outsidePrefix}/app/other.rb:8`,
+      `${path.join(resolved, rel("a.rb"))}:1`,
+      `(${path.join(link, rel("b.rb"))}:2)`,
+      `path=${path.join(resolved, rel("c.rb"))}:3`,
+      `at:${path.join(link, rel("d.rb"))}:4`,
+      `"${path.join(resolved, rel("e.rb"))}:5"`,
+      `'${path.join(link, rel("f.rb"))}:6'`,
+      `\`${path.join(resolved, rel("g.rb"))}:7\``,
+      `${path.join(outsidePrefix, rel("other.rb"))}:8`,
     ].join(" ");
     const out = toRunDirRelative([finding({ message: msg })], link)[0].message;
     expect(out).toBe(
       [
-        "app/a.rb:1",
-        "(app/b.rb:2)",
-        "path=app/c.rb:3",
-        "at:app/d.rb:4",
-        '"app/e.rb:5"',
-        "'app/f.rb:6'",
-        "`app/g.rb:7`",
-        `${outsidePrefix}/app/other.rb:8`,
+        `${rel("a.rb")}:1`,
+        `(${rel("b.rb")}:2)`,
+        `path=${rel("c.rb")}:3`,
+        `at:${rel("d.rb")}:4`,
+        `"${rel("e.rb")}:5"`,
+        `'${rel("f.rb")}:6'`,
+        `\`${rel("g.rb")}:7\``,
+        `${path.join(outsidePrefix, rel("other.rb"))}:8`,
       ].join(" "),
     );
     const macMsg = `defined at ${path.join(resolvedBase, "app", "a.rb")}:10`;
-    expect(toRunDirRelative([finding({ message: macMsg })], base)[0].message).toBe("defined at app/a.rb:10");
+    expect(toRunDirRelative([finding({ message: macMsg })], base)[0].message).toBe(`defined at ${rel("a.rb")}:10`);
     if (fs.existsSync("/tmp") && fs.realpathSync("/tmp") !== "/tmp") {
       const realTmp = fs.realpathSync("/tmp");
       const tmpMsg = `defined at ${path.join(realTmp, "app", "a.rb")}:10 and ${path.join("/tmp", "app", "b.rb")}:20`;
       expect(toRunDirRelative([finding({ message: tmpMsg })], "/tmp")[0].message).toBe(
-        "defined at app/a.rb:10 and app/b.rb:20",
+        `defined at ${rel("a.rb")}:10 and ${rel("b.rb")}:20`,
       );
     }
+  });
+
+  it("strips Windows roots across slash styles and letter case, keeping non-matching paths intact (43)", () => {
+    const runDir = "C:\\Work\\LinkRepo\\";
+    const realDir = "C:\\Users\\Dev\\Real.Repo";
+    const msg = [
+      "C:\\Work\\LinkRepo\\app\\a.rb:1",
+      "(C:/Users/Dev/Real.Repo/app/b.rb:2)",
+      "path=c:\\users\\dev\\REAL.REPO/app\\c.rb:3",
+      "at:c:/work/linkrepo/app/d.rb:4",
+      "C:\\Work\\LinkRepo-other\\app\\e.rb:5",
+      "D:\\prefix\\C:\\Work\\LinkRepo\\app\\f.rb:6",
+      "C:\\Users\\Dev\\RealXRepo\\app\\g.rb:7",
+    ].join(" ");
+    const out = redactRunDirFromMessage(msg, runDir, () => realDir, path.win32);
+    expect(out).toBe(
+      [
+        "app\\a.rb:1",
+        "(app/b.rb:2)",
+        "path=app\\c.rb:3",
+        "at:app/d.rb:4",
+        "C:\\Work\\LinkRepo-other\\app\\e.rb:5",
+        "D:\\prefix\\C:\\Work\\LinkRepo\\app\\f.rb:6",
+        "C:\\Users\\Dev\\RealXRepo\\app\\g.rb:7",
+      ].join(" "),
+    );
+
+    const uncOut = redactRunDirFromMessage(
+      "at \\\\server\\share\\repo\\src\\a.ts and //SERVER/SHARE/REPO/src/b.ts",
+      "\\\\server\\share\\repo\\",
+      () => "\\\\server\\share\\repo",
+      path.win32,
+    );
+    expect(uncOut).toBe("at src\\a.ts and src/b.ts");
+
+    const posixOut = redactRunDirFromMessage(
+      "at /Work/Repo/a.rb and /work/repo/b.rb and \\work\\repo\\c.rb",
+      "/work/repo",
+      () => "/work/repo",
+      path.posix,
+    );
+    expect(posixOut).toBe("at /Work/Repo/a.rb and b.rb and \\work\\repo\\c.rb");
   });
 });
 

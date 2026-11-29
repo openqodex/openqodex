@@ -797,20 +797,26 @@ function escapeRegExp(text: string): string {
 // stripped longest first and only at a left path boundary (start, whitespace,
 // quote, `(`, `=`, `:`), so a shorter symlinked root cannot cut the middle out
 // of its own realpath (such as /private/tmp/work -> /privateapp) or out of
-// another path with a shared suffix.
-function redactRunDirFromMessage(
+// another path with a shared suffix. On Windows, match either separator and
+// case-insensitively; POSIX keeps literal `/` and case sensitivity.
+// Exported for unit tests.
+export function redactRunDirFromMessage(
   message: string,
   runDir: string,
   realRunDirOnce: () => string,
+  paths: Pick<typeof path, "isAbsolute" | "sep"> = path,
 ): string {
   if (!message) return message;
   const roots = [...new Set([runDir, realRunDirOnce()])]
-    .filter((root) => root && path.isAbsolute(root))
+    .filter((root) => root && paths.isAbsolute(root))
     .sort((a, b) => b.length - a.length);
+  const windows = paths.sep === "\\";
   let out = message;
   for (const root of roots) {
-    const withSep = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
-    const pattern = new RegExp(`(^|[\\s'"\`(=:])${escapeRegExp(withSep)}`, "g");
+    const rootPattern = windows
+      ? `${root.replace(/[\\/]+$/, "").split(/[\\/]/).map(escapeRegExp).join("[\\\\/]")}[\\\\/]`
+      : escapeRegExp(root.endsWith("/") ? root : `${root}/`);
+    const pattern = new RegExp(`(^|[\\s'"\`(=:])${rootPattern}`, windows ? "gi" : "g");
     out = out.replace(pattern, "$1");
   }
   return out;
