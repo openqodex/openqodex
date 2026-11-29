@@ -329,6 +329,8 @@ describe("a rule constant changes without a version bump, and old and new scores
     12: "d26295aaeb026a6f65646436beadfc9704e78d672c314d50318cbf099926318a",
     // Issue 284: a health result on every review; an unhealthy one credits nothing and is failed.
     13: "157a833899f0edcb185874b856d1303c0532b22c05006ea1f6e939b7047e8e91",
+    // Healthy native control status from its sample row without a clean pass (#433), and f1 null when nothing scores (#435).
+    14: "afa3e35e1f4f8c46581237a803021f15ac425e61bdabd18429576db3d59cda3e",
   };
 
   it("pins the hash of the rules block, constants and matching code included, to its version", () => {
@@ -428,6 +430,84 @@ describe("a successful retry replaces a failed first attempt", () => {
     // Format 2 scored both attempts; the difference is stated.
     expect(c.allAttempts.recall).toEqual({ hit: 1, of: 10 });
     expect(renderV3(score)).toMatch(/every saved attempt/);
+  });
+});
+
+describe("a native control attempt's population entry", () => {
+  const controlRow = {
+    reviewer: "control",
+    status: "complete",
+    nativeBody: "the control's answer",
+    modelStatus: "known",
+    models: ["claude-4-1"],
+    usage: { input_tokens: 1, output_tokens: 1 },
+  };
+  const controlJob = (status) => scoreJob({
+    job: { jobId: "planted/hand@abababab/c/1", caseId: "planted/hand@abababab", case: "hand", config: "c", repeat: 1 },
+    spec,
+    report: null,
+    row: status === "failed" ? { ...controlRow, status: "failed" } : controlRow,
+    brief: null,
+    origin: "planted",
+  });
+
+  it("counts a complete control review as complete, not failed", () => {
+    const j = controlJob("complete");
+    expect(j.status).toBe("complete");
+    expect(summarizeJobs([j]).population).toMatchObject({ planned: 1, complete: 1, failed: 0, unstarted: 0 });
+  });
+
+  it("counts a failed control attempt as failed, not complete", () => {
+    const j = controlJob("failed");
+    expect(j.status).toBe("failed");
+    expect(summarizeJobs([j]).population).toMatchObject({ planned: 1, failed: 1, complete: 0 });
+  });
+
+  it("never counts an unhealthy control review as complete, whether job.health failed or its body is an API error", () => {
+    const failedHealth = scoreJob({
+      job: { jobId: "planted/hand@abababab/c/1", caseId: "planted/hand@abababab", case: "hand", config: "c", repeat: 1, health: { ok: false, reason: "its record names no model" } },
+      spec,
+      report: null,
+      row: controlRow,
+      brief: null,
+      origin: "planted",
+    });
+    expect(failedHealth.status).toBe("failed");
+    expect(summarizeJobs([failedHealth]).population).toMatchObject({ planned: 1, complete: 0, failed: 1 });
+    const apiError = scoreJob({
+      job: { jobId: "planted/hand@abababab/c/1", caseId: "planted/hand@abababab", case: "hand", config: "c", repeat: 1 },
+      spec,
+      report: null,
+      row: { ...controlRow, nativeBody: "API Error: Can't reach the API server" },
+      brief: null,
+      origin: "planted",
+    });
+    expect(apiError.status).toBe("failed");
+    expect(summarizeJobs([apiError]).population).toMatchObject({ planned: 1, complete: 0, failed: 1 });
+  });
+
+  it("never awards a clean pass to a control review that has no report", () => {
+    const clean = { ...spec, clean: true, bugs: [] };
+    const control = scoreJob({
+      job: { jobId: "planted/clean@abababab/c/1", caseId: "planted/clean@abababab", case: "clean", config: "c", repeat: 1 },
+      spec: clean,
+      report: null,
+      row: controlRow,
+      brief: null,
+      origin: "planted",
+    });
+    expect(control.status).toBe("complete");
+    expect(control.controls).toEqual({ hit: 0, of: 1 });
+    expect(summarizeJobs([control]).controls).toEqual({ hit: 0, of: 1 });
+    const reviewed = scoreJob({
+      job: { jobId: "planted/clean@abababab/c/1", caseId: "planted/clean@abababab", case: "clean", config: "c", repeat: 1 },
+      spec: clean,
+      report: report([]),
+      row: {},
+      brief: null,
+      origin: "planted",
+    });
+    expect(reviewed.controls).toEqual({ hit: 1, of: 1 });
   });
 });
 
@@ -689,4 +769,25 @@ it("lists under-floor outside-change items after observations, like possible ite
   const outside = { ...SQLI, origin: "agent", confidence: 0.55, floor: 0.7, title: "Outside possible" };
   const counted = { ...SQLI, origin: "agent", confidence: 0.9, title: "Outside counted" };
   expect(shownFindings(report([], { outside_change: [outside, counted], observations: [observation] })).map((f) => [f.title, f.tier])).toEqual([["Outside counted", "finding"], ["Observation", "observation"], ["Outside possible", "possible"]]);
+});
+
+describe("a run that scores nothing has no f1", () => {
+  const nothing = () => scoreJob({
+    job: { jobId: "planted/hand@abababab/c/1", caseId: "planted/hand@abababab", case: "hand", config: "c", repeat: 1 },
+    spec: { ...spec, bugs: [] },
+    report: null,
+    row: { reviewer: "control", status: "complete", nativeBody: "the control's answer", modelStatus: "known", models: ["claude-4-1"], usage: { input_tokens: 1, output_tokens: 1 } },
+    brief: null,
+    origin: "planted",
+  });
+
+  it("records f1 null when precision and recall both have zero denominators", () => {
+    expect(summarizeJobs([nothing()]).f1).toBeNull();
+  });
+
+  it("renders f1 as n/a when nothing scores", async () => {
+    const { score } = scoreRun(loadRun(await savedRun({ repeat: 1, attempts: [{ repeat: 1, attempt: 1, report: null }] })));
+    expect(score.byConfig[CONFIG].f1).toBeNull();
+    expect(renderV3(score)).toContain("| F1 (on the lower precision bound) | n/a |");
+  });
 });

@@ -35,6 +35,8 @@
 // 15. The tree fetches send no haves, so the server sends each merge base's
 //    and each head's whole tree again, and the clone cache keeps about three
 //    trees per case (21 GB after 56 AACR cases; issue #160).
+// 16. After takeOverStale takes a dead process's cache lock, withLock loops
+//    into its own pid and hangs waiting for the lock timeout.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -419,6 +421,24 @@ describe("materialising a pull request case", { timeout: 120_000 }, () => {
     mkdirSync(join(unwritable, "held-out-access.log"));
     expect(() => materialisePr(c, into(), { cache: unwritable, allowFileUrl: true, heldOut: true })).toThrow(/cannot be recorded/);
     expect(existsSync(join(unwritable, "repos"))).toBe(false);
+  });
+
+  it("takes over a dead cache lock without looping on its own pid", () => {
+    const up = sharedUpstream();
+    const cache = tempDir("oq-mat-cache-");
+    const c = prCase(up);
+    const repos = join(cache, "repos");
+    const lock = join(repos, "acme__widget.git.lock");
+    mkdirSync(repos, { recursive: true });
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+    writeFileSync(lock, `${dead}\n`);
+    const mod = new URL("../lib/materialise.mjs", import.meta.url).href;
+    const code = `import { caseRepo } from ${JSON.stringify(mod)}; caseRepo(${JSON.stringify(c)}, { cache: ${JSON.stringify(cache)}, allowFileUrl: true });`;
+    const run = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8", timeout: 10_000 });
+    expect(run.error, `child timed out or failed: ${run.error?.message}; lock=${existsSync(lock) ? readFileSync(lock, "utf8").trim() : "absent"}`).toBeUndefined();
+    expect(run.status, run.stderr).toBe(0);
+    expect(existsSync(join(cache, "cases", `${c.hash}.git`, "materialised.json"))).toBe(true);
+    expect(existsSync(lock)).toBe(false);
   });
 });
 
