@@ -103,6 +103,9 @@
 //  43. On Windows, stripping the run dir from a message fails when the tool
 //      prints forward slashes, mixed separators, or different drive or folder
 //      casing.
+//  44. Stripping the run dir misses paths after bracket, angle, brace, comma,
+//      semicolon, or file:// delimiters, or strips paths inside a longer
+//      prefix or suffix without a real boundary.
 
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { execFileSync } from "node:child_process";
@@ -649,6 +652,62 @@ describe("toRunDirRelative", () => {
       path.posix,
     );
     expect(posixOut).toBe("at /Work/Repo/a.rb and b.rb and \\work\\repo\\c.rb");
+  });
+
+  it("strips roots after bracket, angle, brace, comma, semicolon, and file:// boundaries without matching inside paths (44)", () => {
+    const runDir = "/tmp/work";
+    const realDir = "/private/tmp/work";
+    const msg = [
+      "[/tmp/work/app/a.rb:1]",
+      "</private/tmp/work/app/b.rb:2>",
+      "{/tmp/work/app/c.rb:3}",
+      "first,/private/tmp/work/app/d.rb:4",
+      "first;/tmp/work/app/e.rb:5",
+      "file:///tmp/work/app/f.rb:6",
+      "(file:///private/tmp/work/app/g.rb:7)",
+      "/prefix/tmp/work/app/h.rb:8",
+      "/other/private/tmp/work/app/i.rb:9",
+      "notfile:///tmp/work/app/j.rb:10",
+      "https://example.com/tmp/work/app/k.rb:11",
+    ].join(" ");
+    const out = redactRunDirFromMessage(msg, runDir, () => realDir, path.posix);
+    expect(out).toBe(
+      [
+        "[app/a.rb:1]",
+        "<app/b.rb:2>",
+        "{app/c.rb:3}",
+        "first,app/d.rb:4",
+        "first;app/e.rb:5",
+        "file://app/f.rb:6",
+        "(file://app/g.rb:7)",
+        "/prefix/tmp/work/app/h.rb:8",
+        "/other/private/tmp/work/app/i.rb:9",
+        "notfile:///tmp/work/app/j.rb:10",
+        "https://example.com/tmp/work/app/k.rb:11",
+      ].join(" "),
+    );
+
+    const winMsg = [
+      "[C:\\Work\\Repo\\a.rb]",
+      "<c:/work/repo/b.rb>",
+      "{C:\\Work\\Repo\\c.rb}",
+      "x,C:\\Work\\Repo\\d.rb;C:/Work/Repo/e.rb",
+      "file:///C:/Work/Repo/f.rb",
+      "file://C:\\Work\\Repo\\g.rb",
+      "D:\\prefix\\C:\\Work\\Repo\\h.rb",
+    ].join(" ");
+    const winOut = redactRunDirFromMessage(winMsg, "C:\\Work\\Repo", () => "C:\\Work\\Repo", path.win32);
+    expect(winOut).toBe(
+      [
+        "[a.rb]",
+        "<b.rb>",
+        "{c.rb}",
+        "x,d.rb;e.rb",
+        "file:///f.rb",
+        "file://g.rb",
+        "D:\\prefix\\C:\\Work\\Repo\\h.rb",
+      ].join(" "),
+    );
   });
 });
 

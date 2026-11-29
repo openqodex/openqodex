@@ -795,10 +795,11 @@ function escapeRegExp(text: string): string {
 // filePath (rubocop's Lint/DuplicateMethods names both definitions by the
 // path it was given). Both the given run dir and its resolved symlink are
 // stripped longest first and only at a left path boundary (start, whitespace,
-// quote, `(`, `=`, `:`), so a shorter symlinked root cannot cut the middle out
-// of its own realpath (such as /private/tmp/work -> /privateapp) or out of
-// another path with a shared suffix. On Windows, match either separator and
-// case-insensitively; POSIX keeps literal `/` and case sensitivity.
+// quote, `(`, `=`, `:`, `[`, `<`, `{`, `,`, `;`, or `file://`), so a shorter
+// symlinked root cannot cut the middle out of its own realpath (such as
+// /private/tmp/work -> /privateapp) or out of another path with a shared
+// suffix. On Windows, match either separator and case-insensitively; POSIX
+// keeps literal `/` and case sensitivity.
 // Exported for unit tests.
 export function redactRunDirFromMessage(
   message: string,
@@ -811,12 +812,15 @@ export function redactRunDirFromMessage(
     .filter((root) => root && paths.isAbsolute(root))
     .sort((a, b) => b.length - a.length);
   const windows = paths.sep === "\\";
+  const leftBoundary = windows
+    ? "(?:^|[\\s'\"`(=:[<{,;])(?:file:///?)?"
+    : "(?:^|[\\s'\"`(=:[<{,;])(?:file://)?";
   let out = message;
   for (const root of roots) {
     const rootPattern = windows
       ? `${root.replace(/[\\/]+$/, "").split(/[\\/]/).map(escapeRegExp).join("[\\\\/]")}[\\\\/]`
       : escapeRegExp(root.endsWith("/") ? root : `${root}/`);
-    const pattern = new RegExp(`(^|[\\s'"\`(=:])${rootPattern}`, windows ? "gi" : "g");
+    const pattern = new RegExp(`(${leftBoundary})${rootPattern}`, windows ? "gi" : "g");
     out = out.replace(pattern, "$1");
   }
   return out;
