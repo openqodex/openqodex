@@ -2,8 +2,8 @@
 // 2. Truncated decoded secrets leak into summaries and saved units.
 // 3. Rebuilding 200,000 old lines overflows the argument stack.
 // 4. Repeated numeric keys take quadratic time.
-// 5. Malformed old JSON refuses a valid new side or repeats reconstruction.
-// 6. Missing old sides invent added records and known change counts.
+// 5. Malformed old JSON is credited by a digest without its removed text instead of falling back to parts.
+// 6. Modified JSON with no diff is credited by a digest with unknown counts instead of falling back to parts.
 // 7. Inserted or moved records cause false changes by array index.
 // 8. A full store page overflows the verifier brief and abandons a finding.
 // 9. Unbounded manifests and loose generated markers overflow every page.
@@ -14,10 +14,12 @@
 // 14. A verifier digest lists an omission once per page it spans.
 // 15. A POM with many openers left unclosed, or a long run of spaces after
 //     one, makes the manifest scan rescan the text: quadratic time.
+// 16. A modified JSON file whose disk-spilled patch exceeds 5 MB loses its old
+//     side and emits unknown counts with an old side unavailable omission.
 import { writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, expect, it } from "vitest";
-import { buildFindBrief, buildVerifyBrief, readCoverage, stagedDiffCache } from "@openqodex/core";
+import { DiffStore, buildFindBrief, buildVerifyBrief, cleanupDiffs, readCoverage, stagedDiffCache } from "@openqodex/core";
 import type { FindAnswer, HunkRef, ReviewUnit, VerifyBatch } from "@openqodex/core";
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { jsonDigest, storeSections } from "../src/digest.js";
@@ -81,7 +83,8 @@ it("redacts a decoded 300-character secret before truncating scalar and odd-reco
 });
 it("digests a modified 200000-line JSON snapshot without an argument-stack crash", () => {
   const text = "[\n" + " 1,\n".repeat(199997) + " 1\n]";
-  const diff = "@@ -1,5000 +1,5000 @@\n" + text.split("\n").slice(0, 5000).map((row) => `+${row}`).join("\n") + "\n";
+  const oldHead = ["[", ...Array.from({ length: 4999 }, () => " 0,")];
+  const diff = "@@ -1,5000 +1,5000 @@\n" + oldHead.map((row) => `-${row}`).join("\n") + "\n" + text.split("\n").slice(0, 5000).map((row) => `+${row}`).join("\n") + "\n";
   const f = jsonFixture(text, "modified", diff);
   expect(f.units.every((u) => u.digest?.kind === "json")).toBe(true);
 });
@@ -94,16 +97,18 @@ it("digests 200000 numbers in under two seconds", () => {
   expect(digest.text).toContain("numeric $.[]: count 200000");
   expect(ms).toBeLessThan(2000);
 });
-it("digests a valid new JSON side even when reconstructed old JSON is malformed", () => {
+it("falls back to parts carrying the removed text when reconstructed old JSON is malformed", () => {
   const text = JSON.stringify(Array.from({ length: 1200 }, (_, id) => ({ id, value: "v".repeat(100) })), null, 2);
   const f = jsonFixture(text, "modified", `@@ -1 +1,${text.split("\n").length} @@\n-not-json\n${text.split("\n").map((row) => `+${row}`).join("\n")}\n`);
-  expect(f.units.every((u) => u.digest?.kind === "json")).toBe(true);
-  expect(f.units[0]!.digest!.omitted.some((o) => o.why.includes("old side unavailable"))).toBe(true);
+  expect(f.units.length).toBeGreaterThan(0);
+  expect(f.units.every((u) => u.digest === undefined)).toBe(true);
+  expect(f.units.map((u) => f.render(u)).join("\n")).toContain("-not-json");
 });
-it("marks counts unknown when a modified JSON file has no old-side diff", () => {
+it("falls back to parts instead of emitting unknown counts when a modified JSON file has no old-side diff", () => {
   const f = jsonFixture(JSON.stringify(Array.from({ length: 1200 }, (_, id) => ({ id, value: "v".repeat(100) })), null, 2), "modified");
-  expect(f.units[0]!.digest!.text).toContain("added unknown, removed unknown, changed unknown");
-  expect(f.units[0]!.digest!.omitted.some((o) => o.why === "old side unavailable")).toBe(true);
+  expect(f.units.length).toBeGreaterThan(0);
+  expect(f.units.every((u) => u.digest === undefined)).toBe(true);
+  expect(f.units.map((u) => f.render(u)).join("\n")).not.toContain("unknown");
 });
 it("matches equal records before array indices when an insertion moves all later records", () => {
   const before = [{ id: 1, value: 1 }, { id: 2, value: "two" }];
@@ -195,10 +200,15 @@ it("names a POM's own coordinates, not its parent's, and takes the parent versio
 });
 
 it("lists an omission that spans several pages once in a verifier digest", () => {
-  const f = jsonFixture(JSON.stringify(Array.from({ length: 3000 }, (_, id) => ({ id, value: "v".repeat(100) })), null, 2), "modified");
+  const f = jsonFixture(JSON.stringify(Array.from({ length: 3000 }, (_, id) => ({ id, value: "v".repeat(100) })), null, 2), "added");
   expect(f.units.length).toBeGreaterThan(1);
+  // unitsOf keeps each odd record on a single JSON page, so attach one
+  // spanning omission to each page to guard citedDigest deduplication directly.
+  const span = { path: "runs.json", lines: [1, 12002] as [number, number], why: "shared multi-page omission" };
+  for (const u of f.units) u.digest!.omitted.push(span);
+  expect(f.units.filter((u) => u.digest!.omitted.includes(span)).length).toBeGreaterThan(1);
   const omitted = citedDigest(f.units, "runs.json", [[1, 12002]])!.omitted;
-  expect(omitted).toEqual([{ path: "runs.json", lines: [1, 12002], why: "old side unavailable" }]);
+  expect(omitted).toEqual([span]);
 });
 
 it("reads a POM's coordinates past nested openers that are never closed", () => {
@@ -217,4 +227,44 @@ growthTests("the POM manifest scan stays linear (15)", () => {
     const at = (size: number) => { const file = pom(body(size)); return repeatedCpuMs(() => storeSections("node_modules", [file])); };
     await expectLinearRepeated(`a POM of ${what}, at 64 KB and at 256 KB`, at(64 * KB), at(256 * KB));
   }, 180_000);
+});
+
+it("rebuilds the old side of a modified JSON file from a disk-spilled patch over 5 MB", () => {
+  const before = Array.from({ length: 252 }, (_, i) => ({ id: i, count: i, payload: `old-${i}-`.padEnd(13000, "a") }));
+  const after = Array.from({ length: 250 }, (_, i) => ({ id: i, count: i === 0 ? "zero" : i, payload: `new-${i}-`.padEnd(13000, "b") }));
+  const beforeLines = JSON.stringify(before, null, 2).split("\n");
+  const afterLines = JSON.stringify(after, null, 2).split("\n");
+  const afterText = afterLines.join("\n") + "\n";
+  const patch = `diff --git a/runs.json b/runs.json\n--- a/runs.json\n+++ b/runs.json\n@@ -1,${beforeLines.length} +1,${afterLines.length} @@\n${beforeLines.map((l) => `-${l}`).join("\n")}\n${afterLines.map((l) => `+${l}`).join("\n")}\n`;
+  expect(Buffer.byteLength(patch)).toBeGreaterThan(6 * 1024 * 1024);
+
+  const f = fixture(["runs.json"]);
+  writeFileSync(join(f.dir, "runs.json"), afterText);
+  f.change.files[0]!.status = "modified";
+  f.change.coverage.set("runs.json", makeLineSet(Array.from({ length: afterLines.length }, (_, i) => i + 1)));
+  const store = new DiffStore("spilled-json-digest", f.dir);
+  try {
+    store.push("runs.json", Buffer.from(patch, "utf8"));
+    const entries = store.finish();
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.file).toBeTruthy();
+    expect(entries[0]!.text).toBeUndefined();
+    f.change.diffs = entries;
+
+    const shared = { ...f, lenses: [], secrets: [] };
+    const render = (unit: ReviewUnit) => buildFindBrief(shared, unit, "local").text;
+    const refs = obligations(f.change, () => afterText, stagedDiffCache(f.change, []));
+    const units = unitsOf(f.change, refs, render);
+    expect(units.length).toBeGreaterThan(0);
+    expect(units.every((u) => u.digest?.kind === "json")).toBe(true);
+    expect(units.flatMap((u) => u.digest!.omitted).some((o) => o.why.includes("old side unavailable"))).toBe(false);
+    const combined = units.map((u) => u.digest!.text).join("\n");
+    expect(combined).toContain("records $.[]: added 0, removed 2, changed 250; total 250");
+    expect(combined).toContain("type change $[0].count@");
+    expect(combined).toContain("number -> string");
+    expect(combined).not.toContain("added unknown");
+  } finally {
+    cleanupDiffs(f.change);
+    store.dispose();
+  }
 });

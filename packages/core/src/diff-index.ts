@@ -402,3 +402,53 @@ export function* indexedLines(entry: DiffEntry, range: DiffRange): Generator<{ l
     }
   } finally { if (fd !== null) closeSync(fd); }
 }
+
+// Rebuild the old side from the retained patch without reading '+' rows or
+// payloads past maxBytes. Returns null when the patch is empty, multi-section,
+// mismatched against nextText, or its old side exceeds maxBytes.
+export function reconstructOldText(entry: DiffEntry, nextText: string, maxBytes: number): string | null {
+  const index = patchIndex(entry);
+  if (index.hunks.length === 0 || runsOf(index.hunks).length > 2) return null;
+  const next = nextText === "" ? [] : nextText.replace(/\n$/, "").split("\n");
+  const out: string[] = [];
+  let cursor = 0;
+  let bytes = 0;
+  const pushLine = (line: string): boolean => {
+    const total = bytes + Buffer.byteLength(line, "utf8") + (out.length > 0 ? 1 : 0);
+    if (total > maxBytes) return false;
+    out.push(line);
+    bytes = total;
+    return true;
+  };
+  const removed = indexedLines(entry, { side: "old", start: 1, end: Infinity });
+  try {
+    const marks = index.rows.marks;
+    for (const span of index.hunks) {
+      const start = span.next - 1;
+      if (start < cursor || start > next.length) return null;
+      for (let i = cursor; i < start; i++) if (!pushLine(next[i]!)) return null;
+      cursor = start;
+      for (let r = span.rowFrom; r < span.rowTo; r++) {
+        const mark = marks[r]!;
+        if (mark === 45) {
+          const step = removed.next();
+          if (step.done) return null;
+          const size = step.value.source.bytes;
+          const total = bytes + size + (out.length > 0 ? 1 : 0);
+          if (total > maxBytes) return null;
+          out.push(step.value.source.read(0, size).toString("utf8"));
+          bytes = total;
+        } else if (mark === 32) {
+          if (cursor >= next.length || !pushLine(next[cursor++]!)) return null;
+        } else if (mark === 43) {
+          if (cursor >= next.length) return null;
+          cursor++;
+        }
+      }
+    }
+    for (let i = cursor; i < next.length; i++) if (!pushLine(next[i]!)) return null;
+    return out.join("\n");
+  } finally {
+    removed.return(undefined);
+  }
+}
