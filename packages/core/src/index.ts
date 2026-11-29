@@ -5,7 +5,18 @@ export * from "./redact.js";
 export * from "./diff.js";
 export { cleanupDiffs, DiffStore } from "./diff-store.js";
 export * from "./glob.js";
-export * from "./change.js";
+export {
+  WHOLE_REPO_MAX_BYTES,
+  emptyChangeId,
+  findRepoRoot,
+  getAdmittedTreeChange,
+  getChange,
+  getTreeChange,
+  getWholeRepo,
+  onlyStateChanged,
+  quoteAlternate,
+  type WholeRepo,
+} from "./change.js";
 export * from "./config.js";
 export * from "./config-migrate.js";
 export * from "./reviewers.js";
