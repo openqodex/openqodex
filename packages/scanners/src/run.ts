@@ -46,7 +46,7 @@ import type {
   TrailStage,
 } from "@openqodex/core";
 import { sameProblemClass } from "./same-problem.js";
-import { ADAPTERS, IN_PROCESS, SETTINGS_FILES } from "./adapters/index.js";
+import { ADAPTERS, IN_PROCESS, SETTINGS_FILES, matchesSettingsFile } from "./adapters/index.js";
 import { repoFacts, type RepoFacts } from "./detect.js";
 import { DISABLED_REASON, NOTHING_TO_CHECK, selectScanners, type ScannerChoice } from "./select.js";
 import type { SettingsFile } from "./adapters/index.js";
@@ -484,8 +484,7 @@ async function settingsFindings(args: SettingsArgs): Promise<StaticFinding[]> {
   for (const [source, files] of Object.entries(SETTINGS_FILES) as [BuiltinScanner, readonly SettingsFile[]][]) {
     if (!args.wanted(source)) continue;
     for (const filePath of args.changedPaths) {
-      const name = filePath.slice(filePath.lastIndexOf("/") + 1);
-      const entry = files.find((f) => (f.anyFolder ? f.path === name : f.path === filePath));
+      const entry = files.find((f) => matchesSettingsFile(filePath, f));
       if (entry === undefined) continue;
       if (entry.reader && !(await touchesShared(args, filePath, entry.reader))) continue;
       const line = args.coverage.get(filePath)?.min() ?? 1;

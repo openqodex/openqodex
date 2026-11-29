@@ -240,6 +240,28 @@ describe("4. every result path is honest", () => {
     expect(calls).toBeGreaterThan(0);
   });
 
+  it("a rename to a nested multi-segment settings path (backend/config/brakeman.ignore) is reviewed and disposes brakeman:settings-file", async () => {
+    const r = repo();
+    git(r.dir, "checkout", "-q", "main");
+    git(r.dir, "checkout", "-q", "-b", "brakeman-settings");
+    writeFileSync(join(r.dir, "ignored.json"), '{"ignored_warnings": []}\n');
+    git(r.dir, "add", "-A");
+    git(r.dir, "commit", "-qm", "Keep an inactive brakeman ignore file");
+    const base = git(r.dir, "rev-parse", "HEAD");
+    mkdirSync(join(r.dir, "backend", "config"), { recursive: true });
+    git(r.dir, "mv", "ignored.json", "backend/config/brakeman.ignore");
+    git(r.dir, "commit", "-qm", "Move ignore file into nested Rails app");
+    let calls = 0;
+    const model = provider();
+    const complete = model.complete.bind(model);
+    model.complete = (request) => { calls++; return complete(request); };
+    const result = await review({ dir: r.dir, base, head: git(r.dir, "rev-parse", "HEAD") }, { model });
+    honest(result);
+    expect(result.status, result.reason).toBe("complete");
+    expect(result.dispositions).toMatchObject([{ token: "brakeman:settings-file", file: "backend/config/brakeman.ignore" }]);
+    expect(calls).toBeGreaterThan(0);
+  });
+
   it("a reviewed change: complete, complete_blocking and incomplete", async () => {
     const complete = await review(repo());
     honest(complete);
