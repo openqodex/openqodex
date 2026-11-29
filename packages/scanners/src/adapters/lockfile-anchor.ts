@@ -3,8 +3,12 @@
 //
 // Name and version are matched at token boundaries inside an entry bounded by
 // its lockfile format family (indent, sibling block, TOML header, or single
-// line). A matched entry spans from its opening line through the last content
-// line of the block, excluding any closing delimiter line.
+// line). TOML header entries span from their `name` line through their
+// `version` line (matching cargo-deny on Cargo.lock so both scanners'
+// findings for one advisory merge, and keeping edits to trailing fields out
+// of the anchor); other multi-line entries span from their opening line
+// through the last content line of the block, excluding any closing
+// delimiter line.
 
 import path from "node:path";
 import type { LineSet } from "@openqodex/core";
@@ -25,8 +29,8 @@ const NAME_PROPERTY = /^\s*["']?(?:name|package)["']?\s*:\s*(.+)$/i;
 // Top-level TOML `name = "..."` and `version = "..."` string declarations inside
 // a header-family block (`Cargo.lock`, `poetry.lock`, `pdm.lock`, `uv.lock`,
 // `pylock.toml`), excluding inline tables and array items.
-const TOML_NAME_DECL = /^\s*(?:name|"name"|'name')\s*=\s*(?:"([^"\\]*(?:\\.[^"\\]*)*)"|'([^']*)')\s*(?:#.*)?$/;
-const TOML_VERSION_DECL = /^\s*(?:version|"version"|'version')\s*=\s*(?:"([^"\\]*(?:\\.[^"\\]*)*)"|'([^']*)')\s*(?:#.*)?$/;
+const TOML_NAME_DECL = /^\s*(?:name|"name"|'name')\s*=\s*(?:"([^"\\]*(?:\\.[^"\\]*)*)"|'([^']*)')\s*(?:#[^\r]*)?\r?$/;
+const TOML_VERSION_DECL = /^\s*(?:version|"version"|'version')\s*=\s*(?:"([^"\\]*(?:\\.[^"\\]*)*)"|'([^']*)')\s*(?:#[^\r]*)?\r?$/;
 
 // In Gemfile.lock and gems.locked, a dependency constraint puts a comparison
 // operator before the version (`rack (~> 2.2.3)`, `rack (>= 1.3, < 3.0)`),
@@ -159,45 +163,40 @@ function headerMatches(
   const fullNameRe = new RegExp(`^${tokenPattern(primary, isPythonLockfile(base))}$`, "i");
   const matches: { start: number; end: number }[] = [];
   const state: TomlState = { depth: 0, multiline: null };
-  let blockStart = 0;
-  let hasName = false;
-  let hasVersion = false;
+  let nameLine: number | null = null;
+  let versionLine: number | null = null;
 
-  const flush = (blockEnd: number) => {
-    if (hasName && (!verRe || hasVersion)) {
-      let start = blockStart;
-      let end = blockEnd;
-      while (start <= end && !lines[start]!.trim()) start++;
-      while (end >= start && !lines[end]!.trim()) end--;
-      if (start <= end) matches.push({ start: start + 1, end: end + 1 });
+  const flush = () => {
+    if (nameLine !== null && (!verRe || versionLine !== null)) {
+      const endLine = versionLine ?? nameLine;
+      matches.push({ start: Math.min(nameLine, endLine) + 1, end: Math.max(nameLine, endLine) + 1 });
     }
-    hasName = false;
-    hasVersion = false;
+    nameLine = null;
+    versionLine = null;
   };
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
     if (state.depth === 0 && state.multiline === null && /^\s*\[/.test(line)) {
-      flush(i - 1);
-      blockStart = i + 1;
+      flush();
       continue;
     }
     if (state.depth === 0 && state.multiline === null) {
       const nameMatch = TOML_NAME_DECL.exec(line);
       if (nameMatch) {
         const value = nameMatch[1] ?? nameMatch[2] ?? "";
-        if (fullNameRe.test(value)) hasName = true;
-      } else if (verRe) {
+        nameLine = fullNameRe.test(value) ? i : null;
+      } else {
         const verMatch = TOML_VERSION_DECL.exec(line);
         if (verMatch) {
           const value = verMatch[1] ?? verMatch[2] ?? "";
-          if (verRe.test(value)) hasVersion = true;
+          versionLine = !verRe || verRe.test(value) ? i : null;
         }
       }
     }
     advanceTomlState(line, state);
   }
-  flush(lines.length - 1);
+  flush();
   return matches;
 }
 

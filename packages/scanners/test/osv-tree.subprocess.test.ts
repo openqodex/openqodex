@@ -727,7 +727,7 @@ it("keeps an untouched Cargo.lock child advisory outside with real osv-scanner w
     only: ["osv-scanner"],
   })).scan;
   expect(parentBumped.candidates).toEqual([]);
-  expect(parentBumped.outside).toContainEqual(expect.objectContaining({ ruleId: "RUSTSEC-2026-0002", filePath: "Cargo.lock", lineStart: 11, lineEnd: 13 }));
+  expect(parentBumped.outside).toContainEqual(expect.objectContaining({ ruleId: "RUSTSEC-2026-0002", filePath: "Cargo.lock", lineStart: 11, lineEnd: 12 }));
 
   // Bumping openssl 0.10.55 itself (line 12) counts the advisory at its own block.
   const childBumped = (await runScanners({
@@ -740,6 +740,6 @@ it("keeps an untouched Cargo.lock child advisory outside with real osv-scanner w
     resolveTool,
     only: ["osv-scanner"],
   })).scan;
-  expect(childBumped.candidates).toContainEqual(expect.objectContaining({ ruleId: "RUSTSEC-2026-0002", filePath: "Cargo.lock", lineStart: 11, lineEnd: 13 }));
+  expect(childBumped.candidates).toContainEqual(expect.objectContaining({ ruleId: "RUSTSEC-2026-0002", filePath: "Cargo.lock", lineStart: 11, lineEnd: 12 }));
   expect(childBumped.outside).toBeUndefined();
 });
