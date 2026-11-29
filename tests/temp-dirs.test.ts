@@ -6,8 +6,15 @@
 // 2. A background process that inherited this file's environment and
 //    outlived the command that started it (the CLI's scanner install) keeps
 //    running, and writes the folder back after it is removed.
+// 3. A background worker spawns detached children with a stripped environment
+//    (as the scanner installer runs tar and uv) while cleanup runs, so killing
+//    the worker without freezing it first reparents a child to PID 1 where
+//    cleanup cannot find it, leaving stray processes or ENOTEMPTY; or cleanup
+//    counts its own ps process and spins through every pass instead of ending
+//    in under 1 s.
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { removeTempDirs, tempDir } from "./temp-dirs.mjs";
@@ -59,6 +66,89 @@ describe("removeTempDirs", () => {
           // Already gone.
         }
       }
+    }
+  });
+
+  it("freezes and stops a worker spawning detached stripped-env grandchildren in under 1 s with no stray processes (3)", () => {
+    const dir = tempDir("oq-cleanup-race-");
+    const log = join(dir, "install.log");
+    writeFileSync(log, "");
+    const pidDir = mkdtempSync(join(tmpdir(), "oq-cleanup-pids-"));
+    const pidFile = join(pidDir, "pids.txt");
+    writeFileSync(pidFile, "");
+
+    const strippedPath = process.env.PATH ?? "/usr/bin:/bin";
+    const stranger = orphan(`tail -f '${log}'`, { PATH: strippedPath });
+
+    // Owned worker inheriting OPENQODEX_TEST_OWNER that continuously spawns
+    // detached grandchildren with a stripped env (no OPENQODEX_TEST_OWNER).
+    // Each grandchild touches a file inside `dir`, sleeps, and exits after 15 s.
+    const workerScript = join(pidDir, "worker.cjs");
+    writeFileSync(
+      workerScript,
+      [
+        'const { spawn } = require("node:child_process");',
+        'const { appendFileSync } = require("node:fs");',
+        "const [dir, pidFile, strippedPath] = process.argv.slice(2);",
+        "let spawned = 0;",
+        'const childCmd = \'i=0; while [ $i -lt 150 ]; do : > "$1/g-$$" 2>/dev/null || true; sleep 0.1; i=$((i+1)); done\';',
+        "const spawnOne = () => {",
+        "  if (spawned >= 60) return;",
+        "  spawned += 1;",
+        '  const child = spawn("sh", ["-c", childCmd, "_", dir], { detached: true, stdio: "ignore", env: { PATH: strippedPath } });',
+        '  if (child.pid) appendFileSync(pidFile, `${child.pid}\\n`);',
+        "  child.unref();",
+        "};",
+        "spawnOne();",
+        "const iv = setInterval(spawnOne, 5);",
+        "setTimeout(() => { clearInterval(iv); process.exit(0); }, 15000);",
+      ].join("\n"),
+    );
+
+    const worker = orphan(`'${process.execPath}' '${workerScript}' '${dir}' '${pidFile}' '${strippedPath}'`, {
+      ...process.env,
+      OPENQODEX_HOME: join(dir, "home"),
+    });
+
+    const readPids = (): number[] =>
+      readFileSync(pidFile, "utf8")
+        .split("\n")
+        .map((line) => Number(line.trim()))
+        .filter((pid) => Number.isInteger(pid) && pid > 0);
+
+    try {
+      const waitEnd = Date.now() + 5000;
+      while (Date.now() < waitEnd && !readPids().some((pid) => alive(pid))) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      }
+      expect(readPids().some((pid) => alive(pid)), "at least one detached grandchild should be alive").toBe(true);
+      expect(alive(worker)).toBe(true);
+      expect(alive(stranger)).toBe(true);
+
+      const started = performance.now();
+      removeTempDirs();
+      const elapsedMs = performance.now() - started;
+
+      expect(existsSync(dir)).toBe(false);
+      expect(elapsedMs).toBeLessThan(1000);
+      expect(gone(worker)).toBe(true);
+      const grandchildren = readPids();
+      expect(grandchildren.length).toBeGreaterThan(0);
+      const strays = grandchildren.filter((pid) => alive(pid));
+      expect(strays, `stray grandchildren left alive: ${strays.join(", ")}`).toEqual([]);
+      expect(alive(stranger)).toBe(true);
+    } finally {
+      const all = [stranger, worker, ...readPids()];
+      for (const pid of all) {
+        for (const target of [-pid, pid]) {
+          try {
+            process.kill(target, "SIGKILL");
+          } catch {
+            // Already gone.
+          }
+        }
+      }
+      rmSync(pidDir, { recursive: true, force: true });
     }
   });
 });

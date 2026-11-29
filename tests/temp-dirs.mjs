@@ -8,7 +8,7 @@
 // Each test file loads its own copy of this module, so the list holds the
 // folders of that file only. A file that makes folders and never removes them
 // fails the run's global check (tests/temp-guard.ts).
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -80,44 +80,113 @@ export function cacheFolder(name) {
 }
 
 /**
+ * @param {number} pid
+ * @returns {boolean}
+ */
+function isAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return Boolean(error && typeof error === "object" && "code" in error && error.code === "EPERM");
+  }
+}
+
+/**
+ * Signals a live process (or its process group when it leads its own group,
+ * never this process's own group). Returns true only if a signal was sent.
+ * @param {{ pid: number, ppid: number, pgid: number, owner: boolean }} p
+ * @param {NodeJS.Signals} sig
+ * @param {number | undefined} myPgid
+ * @returns {boolean}
+ */
+function signal(p, sig, myPgid) {
+  if (!isAlive(p.pid)) return false;
+  const target = p.pgid === p.pid && p.pgid !== myPgid ? -p.pid : p.pid;
+  try {
+    process.kill(target, sig);
+    return true;
+  } catch {
+    if (target === p.pid || !isAlive(p.pid)) return false;
+    try {
+      process.kill(p.pid, sig);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+/**
+ * @param {{ pid: number, ppid: number, pgid: number, owner: boolean }[]} table
+ * @param {Set<number>} seeds
+ * @returns {Set<number>}
+ */
+function collectOwned(table, seeds) {
+  const owned = new Set(
+    table
+      .filter((p) => p.pid !== process.pid && (seeds.has(p.pid) || p.owner || p.ppid === process.pid))
+      .map((p) => p.pid),
+  );
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const p of table) {
+      if (p.pid !== process.pid && !owned.has(p.pid) && owned.has(p.ppid)) {
+        owned.add(p.pid);
+        grew = true;
+      }
+    }
+  }
+  return owned;
+}
+
+/**
  * Stops every process this file owns: the ones a test started (children of
  * this process), the ones that inherited this file's owner variable (the
  * CLI's background work, which outlives the command that started it), and
  * every descendant of those (the installers a background install runs with
  * a small environment). A process that only names a test folder in its
  * command line, such as someone's `tail -f` on a log, is never touched.
- * Repeated until none is left, for a process that started a child as it was
- * stopped.
+ * Freezes owned processes with SIGSTOP first and rescans until no new
+ * descendant appears, then sends SIGKILL to every frozen live process, so
+ * a detached stripped-env child spawned right before the stop cannot be
+ * reparented to PID 1 unseen.
  */
 function stopOwnedProcesses() {
   for (let round = 0; round < 3; round += 1) {
-    const table = processTable();
-    const owned = new Set(table.filter((p) => p.pid !== process.pid && (p.owner || p.ppid === process.pid)).map((p) => p.pid));
-    for (let grew = true; grew; ) {
-      grew = false;
-      for (const p of table) {
-        if (p.pid !== process.pid && !owned.has(p.pid) && owned.has(p.ppid)) {
-          owned.add(p.pid);
-          grew = true;
-        }
-      }
-    }
+    let table = processTable();
+    let owned = collectOwned(table, new Set());
     if (owned.size === 0) return;
-    for (const p of table) {
-      if (!owned.has(p.pid)) continue;
-      // A detached process leads a group of its own, whose members are its
-      // descendants: stop the whole group. Any other process alone.
-      try {
-        process.kill(p.pgid === p.pid ? -p.pid : p.pid, "SIGKILL");
-      } catch {
-        try {
-          process.kill(p.pid, "SIGKILL");
-        } catch {
-          // It ended by itself.
+    const myPgid = table.find((p) => p.pid === process.pid)?.pgid;
+    const frozen = new Map();
+    try {
+      for (let pass = 0; pass < 10; pass += 1) {
+        let added = 0;
+        for (const p of table) {
+          if (!owned.has(p.pid) || frozen.has(p.pid)) continue;
+          if (signal(p, "SIGSTOP", myPgid)) {
+            frozen.set(p.pid, p);
+            added += 1;
+          }
         }
+        if (added === 0) break;
+        table = processTable();
+        const livePids = new Set(table.map((p) => p.pid));
+        for (const pid of frozen.keys()) {
+          if (!livePids.has(pid)) frozen.delete(pid);
+        }
+        owned = collectOwned(table, new Set(frozen.keys()));
+        if ([...owned].every((pid) => frozen.has(pid))) break;
+      }
+    } finally {
+      const live = new Map(table.map((p) => [p.pid, p]));
+      for (const pid of frozen.keys()) {
+        const p = live.get(pid);
+        if (!p || !owned.has(pid)) continue;
+        signal(p, "SIGKILL", myPgid);
       }
     }
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+    if (frozen.size > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
   }
 }
 
@@ -125,7 +194,8 @@ function stopOwnedProcesses() {
  * This user's live processes with their parent and group, and whether their
  * environment holds this file's owner variable. Linux keeps them in
  * /proc/<pid>/stat and /proc/<pid>/environ; macOS prints the environment
- * after the command with `ps -E`.
+ * after the command with `ps -E`. Drops zombies, already-dead processes and
+ * its own `ps` process.
  * @returns {{ pid: number, ppid: number, pgid: number, owner: boolean }[]}
  */
 function processTable() {
@@ -137,19 +207,27 @@ function processTable() {
         // The fields after the command name, which may itself hold spaces
         // or parentheses: state, ppid, pgrp.
         const stat = readFileSync(`/proc/${name}/stat`, "utf8");
-        const [, ppid, pgid] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+        const [state, ppid, pgid] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+        if (state === "Z" || state === "X") continue;
+        const pid = Number(name);
+        if (!isAlive(pid)) continue;
         const env = readFileSync(`/proc/${name}/environ`, "utf8").split("\0");
-        found.push({ pid: Number(name), ppid: Number(ppid), pgid: Number(pgid), owner: env.includes(mark) });
+        found.push({ pid, ppid: Number(ppid), pgid: Number(pgid), owner: env.includes(mark) });
       } catch {
         // Ended, or not this user's.
       }
     }
     return found;
   }
-  const ps = execFileSync("ps", ["-A", "-E", "-ww", "-o", "pid=,ppid=,pgid=,command="], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
-  for (const line of ps.split("\n")) {
-    const m = /^\s*(\d+)\s+(\d+)\s+(\d+) (.*)$/.exec(line);
-    if (m) found.push({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), owner: ` ${m[4]} `.includes(` ${mark} `) });
+  const ps = spawnSync("ps", ["-A", "-E", "-ww", "-o", "pid=,ppid=,pgid=,state=,command="], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  if (ps.error) throw ps.error;
+  if (ps.status !== 0) throw new Error(`ps exited ${ps.status}: ${ps.stderr}`);
+  for (const line of ps.stdout.split("\n")) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s*(.*)$/.exec(line);
+    if (!m) continue;
+    const pid = Number(m[1]);
+    if (pid === ps.pid || m[4].startsWith("Z") || m[4].startsWith("X") || !isAlive(pid)) continue;
+    found.push({ pid, ppid: Number(m[2]), pgid: Number(m[3]), owner: ` ${m[5]} `.includes(` ${mark} `) });
   }
   return found;
 }
