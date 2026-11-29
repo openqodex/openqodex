@@ -242,8 +242,10 @@ export function lockRun(out, { file = LOCK_FILE, who = "another run", advice = "
     }
   }
   const holder = existsSync(path) ? readFileSync(path, "utf8").trim() : "unknown";
-  const empty = holder === "" ? `; its lock names no process yet, and if it stays empty, a runner died while writing it: move ${path} away by hand` : "";
-  throw new Error(`${out} is in use by ${who} (process ${holder || "unknown"}); ${advice}${empty}`);
+  const note = holder === ""
+    ? `; its lock names no process yet, and if it stays empty, a runner died while writing it: move ${path}, and any ${file}.takeover-* file beside it, away by hand`
+    : `; if no run is going, move ${path}, and any ${file}.takeover-* file beside it, away by hand`;
+  throw new Error(`${out} is in use by ${who} (process ${holder || "unknown"}); ${advice}${note}`);
 }
 
 const readJsonFile = (path) => {

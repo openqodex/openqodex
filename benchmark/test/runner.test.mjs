@@ -11,7 +11,7 @@
 // Failures guarded:
 // 1. The new not examined sentence loses the coverage halt class.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -335,6 +335,16 @@ describe("two runners share one run folder, or a restart replaces a crashed run'
       for (const stderr of await Promise.all(runs)) expect(stderr).toBe("");
       expect(readdirSync(out).filter((f) => f.startsWith("claimed-"))).toHaveLength(1);
     }
+  });
+
+  it("tells the user to move a leftover takeover guard file beside the lock when a run is blocked", () => {
+    const out = tempDir("oq-bench-lock-guard-");
+    const lock = join(out, LOCK_FILE);
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+    writeFileSync(lock, `${dead}\n`);
+    const { dev, ino } = statSync(lock);
+    writeFileSync(`${lock}.takeover-${dev}-${ino}`, `${dead}\n`);
+    expect(() => lockRun(out)).toThrow(/in use by another run.*\.run\.lock\.takeover-\*/);
   });
 });
 
