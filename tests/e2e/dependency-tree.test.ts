@@ -4,6 +4,8 @@
 // A leading-dash folder loses its outside entries; an oversized nested
 // lockfile inherits the changed root lockfile's identity and becomes a candidate.
 // Exhausting the aggregate line-mapping budget loses the remaining advisories.
+// Adding a sibling to package-lock.json edits the root dependency comma or adds
+// a superstring package at the same version, falsely counting an untouched advisory.
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -125,5 +127,107 @@ describe("dependency tree", () => {
     const { report } = scan(root);
     expect(report.outside_change.length).toBeGreaterThan(0);
     expect(report.outside_change.some((f) => f.title === "GHSA-35jh-r3h4-6jhm")).toBe(false);
+  });
+
+  it("keeps an untouched vulnerable dependency outside the change when adding a sibling edits its root dependency comma", () => {
+    const root = mkdtempSync(join(tmpdir(), "oq-dependency-tree-")); roots.push(root);
+    const baselineLock = JSON.stringify({
+      name: "tiny",
+      version: "1.0.0",
+      lockfileVersion: 3,
+      requires: true,
+      packages: {
+        "": { name: "tiny", version: "1.0.0", dependencies: { lodash: "4.17.15" } },
+        "node_modules/lodash": {
+          version: "4.17.15",
+          resolved: "https://registry.npmjs.org/lodash/-/lodash-4.17.15.tgz",
+          integrity: "sha512-8xOcRHvCjnocdS5cpwXQXVzmmh5e5+saE2QGoeQmbKmRS6J3VQppPOIt0MnmE+4xlZoumy0GPG0D0MVIQbNA1A==",
+        },
+      },
+    }, null, 2) + "\n";
+    const updatedLock = JSON.stringify({
+      name: "tiny",
+      version: "1.0.0",
+      lockfileVersion: 3,
+      requires: true,
+      packages: {
+        "": { name: "tiny", version: "1.0.0", dependencies: { lodash: "4.17.15", "lodash-es": "4.18.1" } },
+        "node_modules/lodash": {
+          version: "4.17.15",
+          resolved: "https://registry.npmjs.org/lodash/-/lodash-4.17.15.tgz",
+          integrity: "sha512-8xOcRHvCjnocdS5cpwXQXVzmmh5e5+saE2QGoeQmbKmRS6J3VQppPOIt0MnmE+4xlZoumy0GPG0D0MVIQbNA1A==",
+        },
+        "node_modules/lodash-es": {
+          version: "4.18.1",
+          resolved: "https://registry.npmjs.org/lodash-es/-/lodash-es-4.18.1.tgz",
+        },
+      },
+    }, null, 2) + "\n";
+    writeFileSync(join(root, "package-lock.json"), baselineLock);
+    writeFileSync(join(root, ".gitignore"), "output/\n.openqodex/\n");
+    writeFileSync(join(root, ".openqodex.yaml"), "version: 1\ngraph:\n  enabled: false\n");
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@openqodex.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: root });
+    git("init", "-q"); git("add", "."); git("commit", "-qm", "Baseline");
+    writeFileSync(join(root, "package-lock.json"), updatedLock);
+
+    const { report, scan: result } = scan(root, ["--block-on-severity", "minor"]);
+    expect(report.verdict).toBe("passed");
+    expect(result.candidates).toEqual([]);
+    expect(report.findings).toEqual([]);
+    const advisory = report.outside_change.find((f) => f.title === "GHSA-35jh-r3h4-6jhm");
+    expect(advisory).toMatchObject({
+      origin: "scanner",
+      file_path: "package-lock.json",
+      notes: ["OpenQodex matched no changed line of this lockfile to this advisory."],
+    });
+    const review = command(root, ["review", "--agent", "--only", "osv-scanner"]);
+    expect(review.status, review.stderr).toBe(0);
+    const receipt = JSON.parse(readFileSync(join(root, ".openqodex/latest.json"), "utf8"));
+    for (const name of ["brief.md", "candidates.json"]) {
+      const file = join(root, receipt.dir, name);
+      if (existsSync(file)) expect(readFileSync(file, "utf8")).not.toContain(advisory!.title);
+    }
+  });
+
+  it("keeps an untouched vulnerable dependency outside the change when an added superstring package shares its version", () => {
+    const root = mkdtempSync(join(tmpdir(), "oq-dependency-tree-")); roots.push(root);
+    const baselineLock = JSON.stringify({
+      name: "tiny",
+      version: "1.0.0",
+      lockfileVersion: 3,
+      requires: true,
+      packages: {
+        "": { name: "tiny", version: "1.0.0" },
+        "node_modules/lodash": { version: "4.17.15" },
+      },
+    }, null, 2) + "\n";
+    const updatedLock = JSON.stringify({
+      name: "tiny",
+      version: "1.0.0",
+      lockfileVersion: 3,
+      requires: true,
+      packages: {
+        "": { name: "tiny", version: "1.0.0" },
+        "node_modules/lodash": { version: "4.17.15" },
+        "node_modules/lodash-es-helper": { version: "4.17.15" },
+      },
+    }, null, 2) + "\n";
+    writeFileSync(join(root, "package-lock.json"), baselineLock);
+    writeFileSync(join(root, ".gitignore"), "output/\n.openqodex/\n");
+    writeFileSync(join(root, ".openqodex.yaml"), "version: 1\ngraph:\n  enabled: false\n");
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@openqodex.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: root });
+    git("init", "-q"); git("add", "."); git("commit", "-qm", "Baseline");
+    writeFileSync(join(root, "package-lock.json"), updatedLock);
+
+    const { report, scan: result } = scan(root, ["--block-on-severity", "minor"]);
+    expect(report.verdict).toBe("passed");
+    expect(result.candidates).toEqual([]);
+    expect(report.findings).toEqual([]);
+    expect(report.outside_change).toContainEqual(expect.objectContaining({
+      origin: "scanner",
+      file_path: "package-lock.json",
+      title: "GHSA-35jh-r3h4-6jhm",
+      notes: ["OpenQodex matched no changed line of this lockfile to this advisory."],
+    }));
   });
 });

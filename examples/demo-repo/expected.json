@@ -87,7 +87,7 @@
       "id": "vulnerable-lodash",
       "class": "vulnerable dependency (lodash 4.17.15, CVE-2020-8203)",
       "file": "package-lock.json",
-      "lines": [11, 11],
+      "lines": [11, 17],
       "detectors": [{ "scanner": "osv-scanner", "rule_id": "GHSA-p6mc-m468-83gw" }]
     },
     {

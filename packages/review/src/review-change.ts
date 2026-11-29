@@ -462,7 +462,7 @@ function incompleteReport(change: Change, scan: ScanResult, config: Config, now:
     summary: null,
     findings: [],
     below_threshold: 0,
-    outside_change: outsideFromScan(scan),
+    outside_change: outsideFromScan(scan, change),
     possible: [], low_confidence: [],
     not_reviewed: requiredCandidates(scan, config),
     dropped: [],
