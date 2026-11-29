@@ -102,7 +102,6 @@
 //      or a path inside a different root prefix.
 
 import { makeLineSet } from "../../../tests/line-set.mjs";
-import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -130,7 +129,6 @@ const SQL = [
 const roots: string[] = [];
 afterAll(() => {
   for (const d of roots) fs.rmSync(d, { recursive: true, force: true });
-  removeTempDirs();
 });
 
 function repo(files: Record<string, string>): string {
@@ -559,7 +557,8 @@ describe("toRunDirRelative", () => {
   });
 
   it("strips the longest root first and only at a left path boundary when runDir has a symlinked prefix (42)", () => {
-    const base = tempDir("oq-rebase-msg-prefix-");
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "openqodex-rebase-msg-prefix-"));
+    roots.push(base);
     const real = path.join(base, "private", "work");
     const link = path.join(base, "work");
     fs.mkdirSync(path.join(real, "app"), { recursive: true });
