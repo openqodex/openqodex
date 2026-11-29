@@ -14,9 +14,11 @@ const LIMITS = { metadata: 20 * MB, attestations: 5 * MB, tarball: 50 * MB };
 const VERSION = typeof __OPENQODEX_VERSION__ === "string" ? __OPENQODEX_VERSION__ : "dev";
 
 export class UpdateFetchError extends Error {
-  constructor(message: string) {
+  readonly status?: number;
+  constructor(message: string, status?: number) {
     super(message);
     this.name = "UpdateFetchError";
+    this.status = status;
   }
 }
 
@@ -50,14 +52,14 @@ async function get(raw: string, maxBytes: number): Promise<Buffer> {
       if (response.status >= 300 && response.status < 400) {
         await response.body?.cancel();
         const location = response.headers.get("location");
-        if (location === null) throw new UpdateFetchError(`HTTP ${response.status} without a location`);
+        if (location === null) throw new UpdateFetchError(`HTTP ${response.status} without a location`, response.status);
         if (hop >= MAX_REDIRECTS) throw new UpdateFetchError("too many redirects");
         url = registryUrl(new URL(location, url).href);
         continue;
       }
       if (!response.ok || response.body === null) {
         await response.body?.cancel();
-        throw new UpdateFetchError(`HTTP ${response.status} from ${url.pathname}`);
+        throw new UpdateFetchError(`HTTP ${response.status} from ${url.pathname}`, response.status);
       }
       const declared = Number(response.headers.get("content-length"));
       if (Number.isFinite(declared) && declared > maxBytes) {

@@ -2,14 +2,16 @@
 # The gate. Runs every check in order and stops at the first failure.
 # The three tiers:
 # - fast (pnpm gate:fast, scripts/gate-fast.sh): what to run on a Mac
-#   before a push. The steps below without --full, and only the unit tests
-#   the change can reach.
+#   before a push. The steps below without the scanner check, the end-to-end
+#   tests, the golden run or the growth tests, and only the unit tests the
+#   change can reach.
 # - real programs (pnpm gate --full, this file): every step, with the real
 #   scanners, the real git and the built CLI, and the slow growth tests
 #   (OPENQODEX_GROWTH_TESTS=1). The cases that call a real model skip here.
-#   Without --full (pnpm gate) it leaves out the steps marked full_step:
-#   the scanner check, the end-to-end tests and the golden run, and the
-#   growth tests; that is the fast gate CI runs on every pull request.
+#   Without --full (pnpm gate) it leaves out the steps marked full_step
+#   (the scanner check and the end-to-end tests) and the growth tests, while
+#   still running every unit test and the golden run; that is the fast gate
+#   CI runs on ordinary pull requests.
 # - real model (pnpm gate:model, scripts/gate-model.sh): the model cases of
 #   the end-to-end tests and the planted scan sample, on a logged-in Mac,
 #   once per release. Never in CI.
@@ -55,13 +57,14 @@ full_step() {
 
 step "shipped instruction templates" node scripts/instruction-sections.mjs --check
 step "build" pnpm build
+export OPENQODEX_GOLDEN_NO_BUILD=1
 step "typecheck" pnpm typecheck
 step "lint" pnpm lint
 if [ "$full" = 1 ]; then export OPENQODEX_GROWTH_TESTS=1; fi
 full_step "required scanners" node scripts/require-scanners.mjs
 step "unit tests" pnpm test
 full_step "e2e tests" pnpm test:e2e
-full_step "golden run" pnpm golden:check
+step "golden run" pnpm golden:check
 step "skill and plugin manifests" node scripts/validate-skill.mjs
 step "config docs" node scripts/config-docs.mjs --check
 step "docs index" node scripts/docs-index.mjs --check

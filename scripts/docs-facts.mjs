@@ -326,6 +326,7 @@ if (releaseGate.length !== 1 || !(release.jobs?.release?.needs ?? []).includes(r
 // The sentences AGENTS.md must hold, made from the workflows' values.
 const required = [
   `In CI, an ordinary pull request, its merge queue run and each push to \`${pushBranches[0]}\` get the fast tier, on Linux only.`,
+  "CI's fast tier runs every unit test, not only the changed packages', and the golden run, and leaves out the required-scanners check, the growth tests and the end-to-end tests.",
   `A push to \`${pushBranches[0]}\` whose commit passed the merge queue skips the gate: the queue ran it on that same commit.`,
   `CI runs the real-programs tier in three cases: the nightly run on \`main\` at ${nightlyTime} and its Run workflow button (\`${NIGHTLY}\`); the release, on the commit it publishes (\`${RELEASE}\`); a pull request with the label \`${label}\`.`,
   "The macOS gate and the scanner-only benchmark run only in those three cases.",
@@ -383,6 +384,13 @@ for (let i = 0; i < Math.max(actionSteps.length, gateSteps.length); i++) {
     fail(ACTION, `step ${i + 1} (${a.run}) runs ${a.full ? "only on the full gate" : "on every gate"}; scripts/gate.sh runs it ${g.full ? "only with --full" : "on every gate"}`);
     break;
   }
+}
+const fullOnlyRuns = actionSteps.filter((s) => s.full).map((s) => s.run);
+if (fullOnlyRuns.join(", ") !== "node scripts/require-scanners.mjs, pnpm test:e2e") {
+  fail(ACTION, `full-only steps are ${fullOnlyRuns.join(", ") || "none"}; AGENTS.md says only required scanners, growth tests and end-to-end tests are left out of the fast tier`);
+}
+if (!actionSteps.some((s) => s.run === "pnpm golden:check" && !s.full)) {
+  fail(ACTION, "pnpm golden:check is not in the fast gate; update AGENTS.md and this check");
 }
 
 // 8. The staged part and brief budgets, and the limits beside them, as the

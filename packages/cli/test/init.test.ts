@@ -101,7 +101,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { BIN, cli, env, git, inTerminal, promptsAsked, sandbox, snapshot, status, tree, type Sandbox } from "./init-helpers.js";
+import { BIN, cli, env, git, inTerminal, lockTools, promptsAsked, sandbox, snapshot, status, tree, type Sandbox } from "./init-helpers.js";
 import { gitDirs } from "../src/agents/git.js";
 import { Guard } from "../src/agents/guarded-fs.js";
 import { isShippedSkill, teamSection } from "../src/agents/targets.js";
@@ -695,16 +695,6 @@ describe("18. init asks once", () => {
     }
   });
 });
-
-// A live lock on every tool makes the background install skip it, so a test
-// that tracks files never starts a download.
-function lockTools(s: Sandbox): void {
-  const tools = Object.keys(readJson<{ tools: Record<string, unknown> }>(join(BIN, "..", "..", "toolchain.json")).tools);
-  for (const tool of tools) {
-    mkdirSync(join(s.oqHome, "tools", tool), { recursive: true });
-    writeFileSync(join(s.oqHome, "tools", tool, ".lock"), `${process.pid} test\n`);
-  }
-}
 
 describe("init, after writing", () => {
   it("downloads what the repo's files and config call for, says why, and --dry-run downloads nothing (29)", () => {

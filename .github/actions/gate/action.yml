@@ -3,19 +3,20 @@ description: >-
   Node 22 and the workspace, Go 1.26, Rust on macOS, the scanner cache, and
   the steps scripts/gate.sh runs, one for one. The one recipe for the Linux
   and the macOS gate jobs in ci.yml. The calling job checks the repository
-  out first. With full set to "true" it is the real-programs tier, pnpm gate:
-  every step, the growth tests, and the required scanners checked before the
-  unit tests. With full set to "false" (the fast gate pull requests, the
-  merge queue and pushes to main get) the scanner check, the end-to-end
-  tests, the golden run, the growth tests, the scanner cache and the Rust
-  install are left out, and every unit test still runs; ci.yml says where
-  each gate runs. Neither runs the cases that call a real model: that is
-  the real-model tier, pnpm gate:model, on a logged-in Mac and never in CI.
+  out first. With full set to "true" it is the real-programs tier, pnpm gate
+  --full: every step, the growth tests, and the required scanners checked
+  before the unit tests. With full set to "false" (the fast gate ordinary
+  pull requests, the merge queue and pushes to main get) the scanner check,
+  the end-to-end tests, the growth tests, the scanner cache and the Rust
+  install are left out, while every unit test and the golden run still run;
+  ci.yml says where each gate runs. Neither runs the cases that call a real
+  model: that is the real-model tier, pnpm gate:model, on a logged-in Mac
+  and never in CI.
 inputs:
   full:
     description: >-
       "true" runs every step of scripts/gate.sh; "false" runs the fast gate,
-      without the scanner check, the end-to-end tests and the golden run.
+      without the scanner check, the growth tests and the end-to-end tests.
     required: false
     default: "true"
 runs:
@@ -56,7 +57,7 @@ runs:
         path: ${{ runner.temp }}/openqodex-e2e-home
         key: scanners-${{ runner.os }}-${{ runner.arch }}-ruby${{ steps.ruby.outputs.key }}-${{ hashFiles('packages/scanners/toolchain.json', 'packages/scanners/locks/**') }}
     # The steps below mirror scripts/gate.sh one for one; the fast gate
-    # skips the three steps gate.sh marks full_step.
+    # skips the two steps gate.sh marks full_step.
     - name: Shipped instruction templates
       shell: bash
       run: node scripts/instruction-sections.mjs --check
@@ -103,13 +104,15 @@ runs:
         OPENQODEX_E2E_HOME: ${{ runner.temp }}/openqodex-e2e-home
         GITHUB_TOKEN: ${{ github.token }}
     # The review of the demo's planted change with both reviewer drivers,
-    # compared file by file with tests/golden/expected.
+    # compared file by file with tests/golden/expected. Runs on every gate
+    # (reusing the CLI built above) without GITHUB_TOKEN; installs the demo
+    # scanners from github.com, PyPI and kubeconform's schema host.
     - name: Golden run
-      if: inputs.full == 'true'
       shell: bash
       run: pnpm golden:check
       env:
         OPENQODEX_TELEMETRY: "0"
+        OPENQODEX_GOLDEN_NO_BUILD: "1"
     - name: Skill and plugin manifests
       shell: bash
       run: node scripts/validate-skill.mjs
