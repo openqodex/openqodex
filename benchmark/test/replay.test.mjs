@@ -342,3 +342,14 @@ it("--floors refuses empty tokens instead of reading them as 0", () => {
   expect(zero.status, zero.stderr).toBe(0);
   expect(zero.stdout).toContain("| 0.0 |");
 });
+
+it("floor table prints one decimal for tenths and exact values otherwise", () => {
+  const { run } = savedRun([[f()]]);
+  const result = spawnSync(process.execPath, [cli, "floor", run, "--floors", "0,0.5,0.55,0.65,0.725,1"], { encoding: "utf8" });
+  expect(result.status, result.stderr).toBe(0);
+  for (const label of ["0.0", "0.5", "0.55", "0.65", "0.725", "1.0"]) {
+    expect(result.stdout).toContain(`| ${label} |`);
+  }
+  expect(result.stdout).not.toContain("| 0.6 |");
+  expect(result.stdout).not.toContain("| 0.7 |");
+});

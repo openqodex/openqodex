@@ -365,6 +365,7 @@ export function replayRun(folder, { mode = "threshold", specsDir = null, floors 
   return { run: basename(folder), mode, specsFrom: run.specsFrom ?? "the run's own cases/", rows, unresolved, skipped };
 }
 
+const formatFloor = (n) => Number(n.toFixed(1)) === n ? n.toFixed(1) : String(n);
 const table = (head, rows) => [`| ${head.join(" | ")} |`, `|${head.map(() => "---").join("|")}|`, ...rows.map((r) => `| ${r.join(" | ")} |`)].join("\n");
 function render(runs) {
   const out = ["# Saved-run replays", "", "No reviewer calls. Counts use the planted matching diagnostic, without adjudication. False means unlisted under that diagnostic; counted non-hits also include near misses and wrong kinds.", "", "Checks: built core checkSubmission and built review mergeFindings, with saved inventory lengths or verified rebuilt head lengths and core's recorded deletion anchors. Missing lengths stay unresolved when reconstruction is unavailable. Lens floors still apply. Threshold and floor replays use every first attempt; union uses repeats 1 and 2 only.", ""];
@@ -372,7 +373,7 @@ function render(runs) {
     out.push(`## ${r.run}: ${r.mode}`, "", `Specs: ${r.specsFrom}.`, "");
     if (r.mode === "threshold") out.push(table(["Configuration", "Samples", "Minor hits", "Info hits", "Added hits", "Minor tests", "Info tests", "Added tests", "False at info", "Counted non-hits at info"], r.rows.map((x) => [x.config, x.samples, `${x.beforeHits}/${x.of}`, `${x.hits}/${x.of}`, x.addedHits, x.beforeTestRequests, x.testRequests, x.addedTestRequests, x.false, x.nonHits])), "");
     else if (r.mode === "union") out.push(table(["Configuration", "Repeat 1 hits", "Union hits", "Repeat 1 non-hits", "Union non-hits", "Union findings", "Status"], r.rows.map((x) => [x.config, x.status === "replayed" ? `${x.beforeHits}/${x.of}` : "n/a", x.status === "replayed" ? `${x.hits}/${x.of}` : "n/a", x.beforeNonHits ?? "n/a", x.nonHits ?? "n/a", x.findings ?? "n/a", x.status])), "");
-    else out.push(table(["Configuration", "Samples", "Floor", "Hits", "False", "Counted non-hits", "Test requests"], r.rows.map((x) => [x.config, x.samples, x.floor.toFixed(1), `${x.hits}/${x.of}`, x.false, x.nonHits, x.testRequests])), "");
+    else out.push(table(["Configuration", "Samples", "Floor", "Hits", "False", "Counted non-hits", "Test requests"], r.rows.map((x) => [x.config, x.samples, formatFloor(x.floor), `${x.hits}/${x.of}`, x.false, x.nonHits, x.testRequests])), "");
     out.push(`Unresolved: ${r.unresolved.length} findings and dropped candidates.`, "");
     if (r.unresolved.length > 0) out.push(...r.unresolved.map((u) => `- ${u.case}/${u.config}/${u.repeat}: ${u.finding?.title ?? `dropped ${u.dropped.candidate}`}: ${u.reason}`), "");
     out.push(`Skipped: ${r.skipped.length} incomplete review${r.skipped.length === 1 ? "" : "s"}.`, "");
