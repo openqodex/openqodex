@@ -92,6 +92,14 @@
 //      not type-check) reads as ran because another part gave findings, so
 //      the developer is never told a changed package went unchecked; or its
 //      findings are lost.
+//  41. A scanner that quotes an absolute path inside its message text (not
+//      just filePath), such as rubocop's Lint/DuplicateMethods naming both
+//      definitions by the path it was given, carries the developer's
+//      checkout root into a saved finding (toRunDirRelative).
+//  42. Stripping a shorter root before its longer symlinked realpath, or
+//      stripping a root without a left path boundary, corrupts a realpath
+//      prefixed by another segment (such as /private/tmp/work -> /privateapp)
+//      or a path inside a different root prefix.
 
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { execFileSync } from "node:child_process";
@@ -525,6 +533,74 @@ describe("toRunDirRelative", () => {
     fs.symlinkSync(real, link);
     const printed = path.join(fs.realpathSync(real), "app", "main.py");
     expect(toRunDirRelative([ruffFinding(printed)], link)[0].filePath).toBe("app/main.py");
+  });
+
+  it("strips the run dir out of the message text too, not only filePath (40)", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "openqodex-rebase-msg-"));
+    roots.push(dir);
+    const defA = path.join(dir, "app", "models", "optimized_image.rb:145");
+    const defB = path.join(dir, "app", "models", "optimized_image.rb:149");
+    const rubocopFinding = finding({
+      source: "rubocop",
+      ruleId: "Lint/DuplicateMethods",
+      filePath: "app/models/optimized_image.rb",
+      lineStart: 145,
+      lineEnd: 145,
+      severity: "medium",
+      message: `Lint/DuplicateMethods: Method \`OptimizedImage.downsize\` is defined at both ${defA} and ${defB}.`,
+    });
+    const out = toRunDirRelative([rubocopFinding], dir)[0].message;
+    expect(out).not.toContain(dir);
+    expect(out).toBe(
+      "Lint/DuplicateMethods: Method `OptimizedImage.downsize` is defined at both app/models/optimized_image.rb:145 and app/models/optimized_image.rb:149.",
+    );
+  });
+
+  it("strips the longest root first and only at a left path boundary when runDir has a symlinked prefix (42)", () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "openqodex-rebase-msg-prefix-"));
+    roots.push(base);
+    const real = path.join(base, "private", "work");
+    const link = path.join(base, "work");
+    fs.mkdirSync(path.join(real, "app"), { recursive: true });
+    fs.symlinkSync(real, link);
+    const resolved = fs.realpathSync(link);
+    const resolvedBase = fs.realpathSync(base);
+    // On macOS base is /var/... and resolvedBase is /private/var/..., so
+    // base is a suffix of resolvedBase; also test an explicit outer prefix so
+    // the left-boundary check is exercised on every OS.
+    const outsidePrefix = `/prefix${link}`;
+    const msg = [
+      `${resolved}/app/a.rb:1`,
+      `(${link}/app/b.rb:2)`,
+      `path=${resolved}/app/c.rb:3`,
+      `at:${link}/app/d.rb:4`,
+      `"${resolved}/app/e.rb:5"`,
+      `'${link}/app/f.rb:6'`,
+      `\`${resolved}/app/g.rb:7\``,
+      `${outsidePrefix}/app/other.rb:8`,
+    ].join(" ");
+    const out = toRunDirRelative([finding({ message: msg })], link)[0].message;
+    expect(out).toBe(
+      [
+        "app/a.rb:1",
+        "(app/b.rb:2)",
+        "path=app/c.rb:3",
+        "at:app/d.rb:4",
+        '"app/e.rb:5"',
+        "'app/f.rb:6'",
+        "`app/g.rb:7`",
+        `${outsidePrefix}/app/other.rb:8`,
+      ].join(" "),
+    );
+    const macMsg = `defined at ${path.join(resolvedBase, "app", "a.rb")}:10`;
+    expect(toRunDirRelative([finding({ message: macMsg })], base)[0].message).toBe("defined at app/a.rb:10");
+    if (fs.existsSync("/tmp") && fs.realpathSync("/tmp") !== "/tmp") {
+      const realTmp = fs.realpathSync("/tmp");
+      const tmpMsg = `defined at ${path.join(realTmp, "app", "a.rb")}:10 and ${path.join("/tmp", "app", "b.rb")}:20`;
+      expect(toRunDirRelative([finding({ message: tmpMsg })], "/tmp")[0].message).toBe(
+        "defined at app/a.rb:10 and app/b.rb:20",
+      );
+    }
   });
 });
 

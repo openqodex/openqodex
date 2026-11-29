@@ -780,8 +780,40 @@ export function toRunDirRelative(
   };
   return findings.map((f) => {
     const filePath = rebaseFindingPath(f.filePath, runDir, realRunDirOnce);
-    return filePath === f.filePath ? f : { ...f, filePath };
+    const message = redactRunDirFromMessage(f.message, runDir, realRunDirOnce);
+    return filePath === f.filePath && message === f.message
+      ? f
+      : { ...f, filePath, message };
   });
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// A scanner can quote an absolute path inside its message text, not only in
+// filePath (rubocop's Lint/DuplicateMethods names both definitions by the
+// path it was given). Both the given run dir and its resolved symlink are
+// stripped longest first and only at a left path boundary (start, whitespace,
+// quote, `(`, `=`, `:`), so a shorter symlinked root cannot cut the middle out
+// of its own realpath (such as /private/tmp/work -> /privateapp) or out of
+// another path with a shared suffix.
+function redactRunDirFromMessage(
+  message: string,
+  runDir: string,
+  realRunDirOnce: () => string,
+): string {
+  if (!message) return message;
+  const roots = [...new Set([runDir, realRunDirOnce()])]
+    .filter((root) => root && path.isAbsolute(root))
+    .sort((a, b) => b.length - a.length);
+  let out = message;
+  for (const root of roots) {
+    const withSep = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
+    const pattern = new RegExp(`(^|[\\s'"\`(=:])${escapeRegExp(withSep)}`, "g");
+    out = out.replace(pattern, "$1");
+  }
+  return out;
 }
 
 function rebaseFindingPath(
