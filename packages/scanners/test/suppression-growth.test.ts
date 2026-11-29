@@ -91,6 +91,11 @@ growthTests("linear time on generated input, per reader family (16)", () => {
     ["tflint", "many distinct heredoc words (24)", (fill) => fill((k) => `x = <<E${k}\n`)],
     ["tflint", "one very long line (24)", (fill) => `x = ${fill('"a" + ')}1 # tflint-ignore: all\n`],
     ["tflint", "deep nesting (24)", (fill) => `x = ${fill('"${')}\n`],
+    ["squawk", "many unclosed openers of each kind", (fill) => fill((k) => [`a = '${k}\n`, `b = E'${k}\n`, `c = "${k}\n`, `/* ${k}\n`, `d = $$${k}\n`][k % 5] as string)],
+    ["squawk", "many distinct dollar tags left open", (fill) => fill((k) => `SELECT $t${k}$ x\n`)],
+    ["squawk", "many dollar tags, each closed by a later one", (fill) => fill((k) => `$a${k}$ $a${k + 1}$\n`)],
+    ["squawk", "deep nesting of block comments", (fill) => fill("/* ")],
+    ["squawk", "one very long line", (fill) => `SELECT ${fill("'a' || $$b$$ || ")}1; -- squawk-ignore x\n`],
   ];
   for (const [scanner, what, make] of cases) {
     it(`${scanner}: ${what}`, async () => {
