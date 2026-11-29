@@ -53,6 +53,7 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { repoRoot } from "../lib/cases.mjs";
 import { ledgerPath } from "../lib/index.mjs";
+import { NPM_PACKAGE_LABEL, SHA512_SRI } from "../lib/package.mjs";
 import { ToolError, blobsAt, git, leakRefusals, revParse } from "./leak-check.mjs";
 
 export const LEVERS_PATH = fileURLToPath(new URL("./levers.json", import.meta.url));
@@ -198,6 +199,18 @@ const entryFor = (path, lever, reg) => [...lever.files, ...reg.companions].find(
 // The commit named by the accepted pointer (failure 8): a full hex id that
 // resolves to itself, else null.
 const acceptedCommit = (top, id) => (/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(String(id)) && revParse(top, id) === id ? id : null);
+// A valid package-build review pointer carries no local commit; the reviewer
+// loop skips it so a published package accept never moves the local base.
+// A malformed pointer (missing commit without valid package fields) still fails closed.
+const validPackagePointer = (a) => Boolean(
+  a
+  && typeof a === "object"
+  && a.commit === undefined
+  && typeof a.package === "string"
+  && NPM_PACKAGE_LABEL.test(a.package)
+  && SHA512_SRI.test(a.integrity ?? "")
+  && /^[0-9a-f]{40}$/.test(a.harness ?? ""),
+);
 
 export function trustedBase(top, commit) {
   git(top, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", REMOTE, `+refs/heads/${MAIN}:refs/remotes/${REMOTE}/${MAIN}`]);
@@ -213,7 +226,7 @@ export function trustedBase(top, commit) {
     }
     const groups = pointer?.groups && typeof pointer.groups === "object" ? Object.entries(pointer.groups) : null;
     if (groups === null) throw new ToolError(`${ACCEPTED} on ${REMOTE}/${MAIN} has no groups, so the loop's base is unknown`);
-    const reviews = groups.filter(([key]) => key.split("|")[3] === "review").map(([, a]) => a);
+    const reviews = groups.filter(([key]) => key.split("|")[3] === "review").map(([, a]) => a).filter((a) => !validPackagePointer(a));
     const last = reviews.sort((a, b) => (String(a?.acceptedAt) < String(b?.acceptedAt) ? 1 : String(a?.acceptedAt) > String(b?.acceptedAt) ? -1 : 0))[0];
     if (last !== undefined) {
       const base = acceptedCommit(top, last?.commit);

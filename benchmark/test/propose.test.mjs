@@ -285,6 +285,40 @@ describe("a change editing a spec or naming a case identifier in a lens enters t
     }
   });
 
+  // A published npm package review pointer carries package, integrity and
+  // harness with no local commit; the reviewer loop skips it to keep the last
+  // accepted local review commit (or merge-base when none exists), while a
+  // malformed pointer without commit still exits 2.
+  it("keeps the local review base when a published package review pointer is newest, and still exits 2 on a malformed pointer", () => {
+    const pkgGroup = "martian|test|3e75f963b36f268fc0c412edb24283d3f4a79aee2b4988397944fb524046bb5f|review|laptop|claude|claude-opus-5-5|claude-graph-on|12|score";
+    const localReview = { runId: "2026-10-11-review", commit: base, scoreHash: "a".repeat(64), acceptedAt: "2026-10-11T10:00:00.000Z", acceptedBy: "Sid" };
+    const pkgReview = { runId: "2026-11-28-v0.26.0", package: "npm openqodex@0.26.0", integrity: `sha512-${"A".repeat(86)}==`, harness: base, scoreHash: "b".repeat(64), acceptedAt: "2026-11-28T16:00:00.000Z", acceptedBy: "Sid" };
+    const withBoth = branch("main-with-pkg-and-local", { [ACCEPTED]: `${JSON.stringify({ version: 1, ...pkgReview, groups: { [REVIEW_GROUP]: localReview, [pkgGroup]: pkgReview } })}\n` });
+    const pkgOnly = branch("main-with-pkg-only", { [ACCEPTED]: `${JSON.stringify({ version: 1, ...pkgReview, groups: { [pkgGroup]: pkgReview } })}\n` });
+    const malformed = { runId: "2026-11-28-bad", package: "npm openqodex@0.26.0", integrity: "sha512-short", harness: base, scoreHash: "c".repeat(64), acceptedAt: "2026-11-28T17:00:00.000Z", acceptedBy: "Sid" };
+    const withMalformed = branch("main-with-malformed-pkg", { [ACCEPTED]: `${JSON.stringify({ version: 1, ...malformed, groups: { [REVIEW_GROUP]: localReview, [pkgGroup]: malformed } })}\n` });
+    branch("lens-from-local-base", lensLine(GENERIC));
+    branch("lens-from-pkg-only-main", lensLine(GENERIC), pkgOnly);
+    try {
+      originMain(withBoth);
+      const fromLocal = propose(fullRecord("lenses", "lens-from-local-base"));
+      expect(fromLocal.code, fromLocal.out).toBe(0);
+      expect(ledgerLines(fromLocal.ledger)[0].record.parent).toBe(base);
+
+      originMain(pkgOnly);
+      const fromMain = propose(fullRecord("lenses", "lens-from-pkg-only-main", { parent: pkgOnly }));
+      expect(fromMain.code, fromMain.out).toBe(0);
+      expect(ledgerLines(fromMain.ledger)[0].record.parent).toBe(pkgOnly);
+
+      originMain(withMalformed);
+      const bad = propose(fullRecord("lenses", "lens-from-local-base"));
+      expect(bad.code, bad.out).toBe(2);
+      expect(bad.out).toContain("2026-11-28-bad");
+    } finally {
+      originMain(base);
+    }
+  });
+
   // The pointer's commit reaches git from a file on origin's main. A ref
   // name there would resolve to whatever that ref holds locally, a tag id
   // would peel to another commit, and a shallow clone (the CI checkout)

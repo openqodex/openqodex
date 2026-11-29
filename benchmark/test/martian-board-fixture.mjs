@@ -98,7 +98,7 @@ export const CLAUDE = "claude-graph-on";
 export const REGISTRY_ANSWER = readJson(join(FIXTURES, "registry-openqodex-0.12.0.json"));
 export const RELEASE = REGISTRY_ANSWER.version;
 export const PACKAGE = { spec: `npm:${RELEASE}`, name: "openqodex", version: RELEASE, sha256: REGISTRY_ANSWER.tarballSha256, integrity: REGISTRY_ANSWER.dist.integrity, bytes: REGISTRY_ANSWER.tarballBytes, registryIntegrity: REGISTRY_ANSWER.dist.integrity };
-const BUILD = { commit: null, short: null, dirty: null, cliVersion: RELEASE };
+const BUILD = { package: PACKAGE.spec, commit: null, short: `v${RELEASE}`, dirty: null, cliVersion: RELEASE, bundleHash: "b".repeat(64), harness: "a".repeat(40), harnessDirty: false };
 /** The registry as the tests ask it: the saved answer for RELEASE, and a 404 for any other version. */
 export const savedRegistry = async (version) => {
   if (version === RELEASE) return structuredClone(REGISTRY_ANSWER);

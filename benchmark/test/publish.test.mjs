@@ -18,6 +18,11 @@
 // 7. Board output changes the reviewed asset or its scrub inspects excluded files.
 // 8. Board numbers edited by hand in score.json reach the index, or a
 //    refresh of an accepted entry leaves its board hash unrecorded.
+// 9. A published npm package release run without manifest harness cannot
+//    publish from heldout-access.jsonl without modifying manifest.json, or
+//    a missing/conflicting harness, registry mismatch, registry failure,
+//    file: tarball, or dev-split package run writes files before refusing,
+//    or recordBoard drops package pointer fields on a board refresh.
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -25,7 +30,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { casesRoot, generatedValue, repoRoot } from "../lib/cases.mjs";
-import { boardHash, hashFolder } from "../lib/index.mjs";
+import { acceptedProblems, acceptedRecord, boardHash, groupKeys, hashFolder } from "../lib/index.mjs";
 import { specCopy } from "../lib/suites.mjs";
 import { packageRun, publishRun } from "../publish-run.mjs";
 import { extractAsset } from "../fetch-run.mjs";
@@ -494,4 +499,145 @@ it("preserves quoted punctuation in saved briefs and specs when publishing", asy
   expect(readFileSync(join(back, briefPath), "utf8")).toBe(brief);
   expect(readFileSync(join(back, specPath), "utf8")).toBe(spec);
   expect(hashFolder(run)).toEqual(before);
+});
+
+describe("published npm package runs at publish", () => {
+  const VERSION = "0.26.0";
+  const INTEGRITY = `sha512-${"A".repeat(86)}==`;
+  const OTHER_INTEGRITY = `sha512-${"B".repeat(86)}==`;
+  const HARNESS = "7685c86a9fee80d0466926bc63807b292e991dc3";
+  const OTHER_HARNESS = "2".repeat(40);
+  const RUN_ID = "2026-11-28-v0.26.0";
+  const okRegistry = async (v) => ({ name: "openqodex", version: v, dist: { integrity: INTEGRITY } });
+
+  function packageRunFolder(manifestExtra = {}, { withBoard = false } = {}) {
+    const baseManifest = {
+      version: 3,
+      started_at: "2026-11-28T06:33:51.119Z",
+      suite: "planted",
+      split: "test",
+      splitHash: "ab".repeat(32),
+      purpose: "score",
+      release: VERSION,
+      buildLabel: `npm openqodex@${VERSION}`,
+      package: { spec: `npm:${VERSION}`, name: "openqodex", version: VERSION, sha256: "c".repeat(64), integrity: INTEGRITY, bytes: 1234, registryIntegrity: INTEGRITY },
+      build: { package: `npm:${VERSION}`, commit: null, short: `v${VERSION}`, dirty: null, cliVersion: VERSION, bundleHash: "b".repeat(64) },
+      caseIds: ["planted/demo-polyglot@aaaaaaaa", "planted/flask-path-traversal@bbbbbbbb"],
+      caseHashes: { "demo-polyglot": "a".repeat(64), "flask-path-traversal": "b".repeat(64) },
+      scannersComplete: true,
+      ...manifestExtra,
+    };
+    const folder = plantedRun(RUN_ID, baseManifest);
+    const scored = spawnSync(process.execPath, [join(repoRoot, "benchmark/score.mjs"), folder], { encoding: "utf8" });
+    expect(scored.status, scored.stderr).not.toBe(2);
+    if (withBoard) {
+      write(join(folder, "outside/aacr/convert.json"), JSON.stringify({ reader: "ocr", lineK: 1, references: { total: 2, left: 0, share: 0 }, withoutLine: [], folders: [{ dir: "claude-graph-on/r1", config: "claude-graph-on", repeat: 1, tool: "openqodex-claude-graph-on-r1" }] }));
+      write(join(folder, "outside/aacr/claude-graph-on/r1/metrics_ocr_20261128_000000.json"), JSON.stringify({ summary: { evaluated_instances: 2, missing_instances: 0, expected_notes: 2, generated_notes: 4, matched_line_notes: 1, matched_semantic_notes: 1 } }));
+      const boarded = spawnSync(process.execPath, [join(repoRoot, "benchmark/score.mjs"), folder, "--outside", "aacr"], { encoding: "utf8" });
+      expect(boarded.status, boarded.stderr).toBe(0);
+    }
+    return folder;
+  }
+
+  const releaseAccessLine = (extra = {}) => JSON.stringify({
+    at: "2026-11-28T06:33:51.119Z",
+    suite: "planted",
+    caseCount: 2,
+    purpose: "release-run",
+    runPurpose: "score",
+    runId: RUN_ID,
+    release: VERSION,
+    by: "Sid",
+    build: `npm openqodex@${VERSION}`,
+    integrity: INTEGRITY,
+    harness: HARNESS,
+    ...extra,
+  });
+  const converterAccessLine = JSON.stringify({ at: "2026-11-28T15:07:09.455Z", suite: "planted", caseCount: 2, purpose: "release-run", runId: RUN_ID, release: VERSION, by: "Sid" });
+
+  it("publishes a finished-run package folder (no manifest harness) using heldout-access.jsonl without touching manifest.json", async () => {
+    const folder = packageRunFolder();
+    const manifestBefore = readFileSync(join(folder, "manifest.json"), "utf8");
+    const index = tempDir("oq-publish-pkg-index-");
+    const accessLog = join(index, "heldout-access.jsonl");
+    write(accessLog, `${releaseAccessLine()}\n${converterAccessLine}\n`);
+    const result = await publishRun(folder, {
+      dryRun: true,
+      writeIndex: true,
+      runs: join(index, "runs"),
+      out: tempDir("oq-publish-pkg-out-"),
+      env: { OPENQODEX_BENCH_MODEL_ENV: join(index, "missing") },
+      registry: okRegistry,
+      accessLog,
+    });
+    expect(result.entry.build).toEqual({
+      package: `npm openqodex@${VERSION}`,
+      integrity: INTEGRITY,
+      harness: HARNESS,
+      harnessDirty: false,
+      short: `v${VERSION}`,
+      cliVersion: VERSION,
+      bundleHash: "b".repeat(64),
+    });
+    expect("commit" in result.entry.build).toBe(false);
+    expect("dirty" in result.entry.build).toBe(false);
+    expect(readFileSync(join(folder, "manifest.json"), "utf8")).toBe(manifestBefore);
+  });
+
+  it("refuses missing harness line, conflicting harness lines, registry mismatch, registry failure and file: tarball before writing any file", async () => {
+    const cases = [
+      ["missing harness line", packageRunFolder(), `${converterAccessLine}\n`, okRegistry, /refused:.*harness/],
+      ["conflicting harness lines", packageRunFolder(), `${releaseAccessLine()}\n${releaseAccessLine({ harness: OTHER_HARNESS })}\n`, okRegistry, /refused:.*conflicting harness/],
+      ["registry mismatch", packageRunFolder(), `${releaseAccessLine()}\n`, async (v) => ({ name: "openqodex", version: v, dist: { integrity: OTHER_INTEGRITY } }), /refused:.*registry/],
+      ["registry failure", packageRunFolder(), `${releaseAccessLine()}\n`, async () => { throw new Error("it answered 503"); }, /refused:.*could not confirm.*503/],
+      ["file: tarball", packageRunFolder({ package: { spec: "file:openqodex-0.26.0.tgz", name: "openqodex", version: VERSION, sha256: "c".repeat(64), integrity: INTEGRITY, bytes: 1234, registryIntegrity: null }, build: { package: "file:openqodex-0.26.0.tgz", commit: null, short: `v${VERSION}`, dirty: null, cliVersion: VERSION, bundleHash: "b".repeat(64) } }), `${releaseAccessLine()}\n`, okRegistry, /refused:.*file:/],
+    ];
+    for (const [why, folder, logText, registry, pattern] of cases) {
+      const index = tempDir("oq-publish-pkg-refuse-index-");
+      const out = tempDir("oq-publish-pkg-refuse-out-");
+      const runs = join(index, "runs");
+      const accessLog = join(index, "heldout-access.jsonl");
+      write(accessLog, logText);
+      await expect(
+        publishRun(folder, { dryRun: true, writeIndex: true, runs, out, env: { OPENQODEX_BENCH_MODEL_ENV: join(index, "missing") }, registry, accessLog }),
+        `${why} was not refused`,
+      ).rejects.toThrow(pattern);
+      expect(readdirSync(out), `${why} wrote to out`).toEqual([]);
+      expect(existsSync(runs), `${why} created runs`).toBe(false);
+    }
+  });
+
+  it("keeps package pointer fields in accepted.json when recordBoard refreshes board numbers", async () => {
+    const folder = packageRunFolder({}, { withBoard: true });
+    const index = tempDir("oq-publish-pkg-board-index-");
+    const runs = join(index, "runs");
+    const accessLog = join(index, "heldout-access.jsonl");
+    write(accessLog, `${releaseAccessLine()}\n${converterAccessLine}\n`);
+    const opts = { runs, out: tempDir("oq-publish-pkg-board-out-"), env: { OPENQODEX_BENCH_MODEL_ENV: join(index, "missing") }, registry: okRegistry, accessLog };
+    const first = await publishRun(folder, { ...opts, dryRun: true, writeIndex: true });
+    const outside = first.entry.outside;
+    expect(outside).toBeDefined();
+    // Simulate an entry accepted before its board block was refreshed.
+    const acceptedEntry = { ...first.entry, accepted: true, acceptedAt: "2026-11-29T00:00:00.000Z", acceptedBy: "Sid" };
+    delete acceptedEntry.outside;
+    writeFileSync(first.written, `${JSON.stringify(acceptedEntry, null, 2)}\n`);
+    const groupKey = groupKeys(acceptedEntry)[0].key;
+    const beforeRec = acceptedRecord(acceptedEntry);
+    write(join(index, "accepted.json"), `${JSON.stringify({ version: 1, ...beforeRec, groups: { [groupKey]: beforeRec } }, null, 2)}\n`);
+    const refreshed = await noUpload(() => publishRun(folder, { ...opts, writeIndex: true }));
+    expect(refreshed.entry.outside).toEqual(outside);
+    const pointer = JSON.parse(readFileSync(join(index, "accepted.json"), "utf8"));
+    const expectedBoard = boardHash(refreshed.entry);
+    expect(pointer).toMatchObject({
+      runId: RUN_ID,
+      package: `npm openqodex@${VERSION}`,
+      integrity: INTEGRITY,
+      harness: HARNESS,
+      boardHash: expectedBoard,
+      groups: { [groupKey]: { runId: RUN_ID, package: `npm openqodex@${VERSION}`, integrity: INTEGRITY, harness: HARNESS, boardHash: expectedBoard } },
+    });
+    expect("commit" in pointer).toBe(false);
+    expect("commit" in pointer.groups[groupKey]).toBe(false);
+    expect(acceptedProblems(pointer, new Map([[RUN_ID, refreshed.entry]]))).toEqual([]);
+  });
 });
