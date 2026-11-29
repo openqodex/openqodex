@@ -836,6 +836,7 @@ describe("unanchored osv-scanner findings routing and notes", () => {
       }),
     ]);
   });
+});
 
 describe("settings file path matching and brakeman ignore files", () => {
   // Combination table for issue #45: matchesSettingsFile, isSettingsFilePath,
