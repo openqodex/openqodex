@@ -23,7 +23,7 @@ import { buildGraph } from "../../index.js";
 import type { Graph, Registration } from "../../index.js";
 import { parserFor } from "../../parser.js";
 import { query } from "../../query/engine.js";
-import { expectLinear, growthTests, onCpuClock, readerCpuMs } from "../../test-timing.js";
+import { expectLinear, growthTests, onCpuClock, pluginCpuMs, readerCpuMs } from "../../test-timing.js";
 import { MAX_SOURCE_BYTES, readFacts } from "./facts.js";
 import { composePaths, excludes, MAX_MIDDLEWARE_EDGES, MAX_PATHS_PER_ROUTE, MAX_REGISTRATIONS } from "./resolve.js";
 
@@ -568,8 +568,8 @@ describe("the Nest plugin on a repository written to stall it (5)", () => {
           .filter(([p, c]) => p.endsWith(".ts") && Buffer.byteLength(c) <= MAX_SOURCE_BYTES)
           .map(([, c]) => c);
       expectLinear("the Nest fact reader on the crafted files", await readerCpuMs("typescript", src(hostile(1)), readFacts), await readerCpuMs("typescript", src(files), readFacts));
-      const ms = async (r: string) => (await onCpuClock(() => buildGraph({ repoRoot: r, store: null, maxFileBytes: 2 * 1024 * 1024, budgetMs: 120_000 }))).frameworks?.plugins.find((p) => p.id === "nest")?.ms ?? Number.POSITIVE_INFINITY;
-      expectLinear("the Nest plugin on the crafted repository", await ms(quarter), await ms(root));
+      const build = (repoRoot: string) => () => buildGraph({ repoRoot, store: null, maxFileBytes: 2 * 1024 * 1024, budgetMs: 120_000 });
+      expectLinear("the Nest plugin on the crafted repository", await pluginCpuMs(build(quarter), "nest"), await pluginCpuMs(build(root), "nest"));
     }, 300_000);
   });
 });
