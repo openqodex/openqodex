@@ -735,39 +735,48 @@ export function homeGuard(home: string, strict = false): Guard {
   return g;
 }
 
+// Resolves links along `target` the way the guard walks paths, falling back
+// to `target` if the walk cannot complete.
+function resolveWalk(target: string, folders: boolean): string {
+  try {
+    const w = walk(target, true, () => undefined, folders);
+    if (w.pending.length > 0) return join(w.dir, ...w.pending);
+    return folders ? w.dir : join(w.dir, w.final);
+  } catch {
+    return target;
+  }
+}
+
 // The `wider` of a write that holds review content, a receipt or config:
 // a folder other users could read is closed to `folderMode` through the
 // guard, and each file or folder is named once in this process, on
-// stderr, by its path from `root`. `path` always comes from a `Walk`, so
-// its links are already followed; `root` is resolved the same way here, or
-// a repository reached through a linked folder (/tmp on macOS, linked to
-// /private/tmp) would print a notice path climbing out with `../` instead
-// of one relative to the repository.
+// stderr, by its path from `root`. Both `root` and `path` are resolved
+// through links here (not every caller passes a path from a `Walk`:
+// openReportDir passes reviewsDir(repoRoot) directly), or a repository
+// reached through a linked folder (/tmp on macOS, linked to /private/tmp)
+// would print a notice path climbing out with `../` instead of one
+// relative to the repository, and report one folder twice under its two
+// spellings.
 const reported = new Set<string>();
 export function closeWider(guard: Guard, root: string, folderMode = 0o700): Wider {
-  const resolvedRoot = (() => {
-    try {
-      return walk(root, true, () => undefined, true).dir;
-    } catch {
-      return root;
-    }
-  })();
+  const resolvedRoot = resolveWalk(root, true);
   return (path, mode, kind) => {
     const octal = (m: number): string => `0${m.toString(8)}`;
-    const shown = relative(resolvedRoot, path) || path;
+    const resolvedPath = resolveWalk(path, kind === "folder");
+    const shown = relative(resolvedRoot, resolvedPath) || resolvedPath;
     if (kind === "folder") {
       try {
         if (guard.narrowFolder(path, folderMode) === null) return;
       } catch {
         // could not be closed: said below as it is
-        if (reported.has(path)) return;
-        reported.add(path);
+        if (reported.has(resolvedPath)) return;
+        reported.add(resolvedPath);
         process.stderr.write(`openqodex: ${shown} can be read by other users (mode ${octal(mode)}); run chmod ${octal(folderMode)} on it\n`);
         return;
       }
     }
-    if (reported.has(path)) return;
-    reported.add(path);
+    if (reported.has(resolvedPath)) return;
+    reported.add(resolvedPath);
     process.stderr.write(
       kind === "folder"
         ? `openqodex: ${shown} could be read by other users (mode ${octal(mode)}); it is now ${octal(folderMode)}, readable only by you\n`
