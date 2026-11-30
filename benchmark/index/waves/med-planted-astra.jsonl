@@ -1,1 +1,3 @@
 {"kind":"wave","wave":"med-planted-astra","cap":10,"created":"2026-11-30T04:51:11.614Z"}
+{"kind":"reserve","id":"2026-11-30-med-planted-astra","path":"run","forecastUsd":0,"at":"2026-11-30T04:51:32.881Z","metered":false}
+{"kind":"settle","id":"2026-11-30-med-planted-astra","actualUsd":0,"at":"2026-11-30T05:23:17.868Z","estimated":true,"metered":false,"listUsd":41.91252400000001}
