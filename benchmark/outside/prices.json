@@ -179,6 +179,15 @@
       "cacheWrite1hSource": "https://platform.claude.com/docs/en/about-claude/pricing",
       "cacheWrite1hReadDate": "2026-11-30",
       "cacheNote": "cacheWrite is the 5-minute cache write and cacheWrite1h the 1-hour one ($4 per million, the page's '1h cache writes' column for Claude Sonnet 5.5). Cache hits are 0.05x the base input price (the page's footnote). A cache write count with no split is priced at the 1-hour rate, the higher one."
+    },
+    "gpt-6-astra": {
+      "input": 10,
+      "cachedInput": 1,
+      "output": 50,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "readDate": "2026-11-30",
+      "deploymentType": "OpenAI API Standard",
+      "context": "Short context. OpenAI Standard rates read from the pricing page: $10 input, $1 cached input, $50 output per million tokens; 30-minute and 12-hour cache writes ($12.50, $25) are not billed by Codex reviews and are not priced here."
     }
   }
 }
