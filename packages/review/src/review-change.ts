@@ -92,7 +92,7 @@ import type {
 } from "@openqodex/core";
 import { PacketCollision, PacketLeak, renderImpactBlock, writePacket } from "@openqodex/graph";
 import type { Graph, GraphStore, Lease } from "@openqodex/graph";
-import { SETTINGS_FILES, createToolResolver } from "@openqodex/scanners";
+import { createToolResolver, isSettingsFilePath } from "@openqodex/scanners";
 import { meterSession } from "./agent-usage.js";
 import { REVIEWER_NAMES, cannotServe, hostAgent } from "./agents/driver.js";
 import type { Detected, ReviewerDriver, ReviewerSession, Turn } from "./agents/driver.js";
@@ -462,7 +462,7 @@ function incompleteReport(change: Change, scan: ScanResult, config: Config, now:
     summary: null,
     findings: [],
     below_threshold: 0,
-    outside_change: outsideFromScan(scan),
+    outside_change: outsideFromScan(scan, change),
     possible: [], low_confidence: [],
     not_reviewed: requiredCandidates(scan, config),
     dropped: [],
@@ -485,11 +485,7 @@ async function headOf(repoRoot: string): Promise<string> {
 // it is not given one and the review has nothing to review. A file moved to
 // a scanner's settings path is the exception: the move alone can turn the
 // settings on, and the scan raises it for a reviewer to dispose of.
-const settingsPath = (path: string): boolean => {
-  const name = path.slice(path.lastIndexOf("/") + 1);
-  return Object.values(SETTINGS_FILES).some((files) => files.some((f) => (f.anyFolder ? f.path === name : f.path === path)));
-};
-const lineless = (deps: ReviewDeps, change: Change): boolean => deps.model !== undefined && changedHunks(change).length === 0 && (change.uncovered ?? []).length === 0 && !change.changedPaths.some(settingsPath);
+const lineless = (deps: ReviewDeps, change: Change): boolean => deps.model !== undefined && changedHunks(change).length === 0 && (change.uncovered ?? []).length === 0 && !change.changedPaths.some(isSettingsFilePath);
 
 // The change and its snapshot, then the scan, each timed on `clock`. `keep`
 // receives the snapshot as soon as it exists, so the caller removes it

@@ -46,7 +46,7 @@
 //     that overlap its parts.
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { describe, expect, it } from "vitest";
-import { checkSubmission, finalizeReview, proseErrors, scanReport, sentences, SETTINGS_RULE, SUPPRESSION_RULE } from "./finalize.js";
+import { checkSubmission, finalizeReview, outsideFromScan, proseErrors, scanReport, sentences, SETTINGS_RULE, SUPPRESSION_RULE } from "./finalize.js";
 import {
   KEY_CANDIDATE,
   LINT_CANDIDATE,
@@ -554,6 +554,42 @@ describe("dependency information", () => {
     const notes = fixedIn === undefined ? [] : fixedIn.length ? ["Scanner: fixed in 4.17.21"] : ["Scanner: no fixed version published"];
     expect(legacy.findings[0].notes).toEqual(notes);
     expect(modern.report.findings[0].notes).toEqual(notes);
+  });
+
+  it("picks the changed-lockfile outside note when the lockfile is in change.files and the tree note otherwise", () => {
+    const modified: Candidate = { ...outside, id: "o1", filePath: "package-lock.json" };
+    const untouched: Candidate = { ...outside, id: "o2", filePath: "nested/package-lock.json" };
+    const change = makeChange({
+      files: [
+        ...makeChange().files,
+        { path: "package-lock.json", status: "modified", oldPath: null, binary: false },
+      ],
+      changedPaths: [...makeChange().changedPaths, "package-lock.json"],
+    });
+    const scan = makeScan({ candidates: [], outside: [modified, untouched] });
+    const config = makeConfig();
+    const manifest = makeManifest(change);
+
+    const scanOut = scanReport({ change, scan, config });
+    const legacyOut = finalizeReview({ change, scan, manifest, config, submission: makeSubmission({ findings: [], dropped: [] }) });
+    const modernOut = checkSubmission({
+      change,
+      scan,
+      manifest,
+      config,
+      lineCount: () => 100,
+      submission: { version: 2, change_id: change.shortId, summary: "Checked.", findings: [], dropped: [] },
+    });
+    if (!modernOut.ok) throw new Error(modernOut.errors.join("\n"));
+
+    const expected = [
+      expect.objectContaining({ file_path: "package-lock.json", notes: ["OpenQodex matched no changed line of this lockfile to this advisory."] }),
+      expect.objectContaining({ file_path: "nested/package-lock.json", notes: ["In the tree before this change."] }),
+    ];
+    expect(outsideFromScan(scan, change)).toEqual(expected);
+    expect(scanOut.outside_change).toEqual(expected);
+    expect(legacyOut.outside_change).toEqual(expected);
+    expect(modernOut.report.outside_change).toEqual(expected);
   });
 });
 

@@ -52,6 +52,49 @@ export async function loadVerifier(root) {
   return import(pathToFileURL(outfile).href);
 }
 
+// Waits for a newly published version's tarball and attestations to stop
+// returning HTTP 404 on npm's file servers, which can lag behind packument
+// metadata by several minutes after publish. Retries 404 only; missing
+// provenance, any other HTTP status, or a network error fails at once.
+export async function waitForReleaseAssets(version, metadata, verifier, opts = {}) {
+  const dist = metadata?.versions?.[version]?.dist;
+  if (typeof dist?.tarball !== "string" || typeof dist.integrity !== "string" || typeof dist.attestations?.url !== "string") {
+    throw new Error(`openqodex@${version} has no tarball, integrity or attestations on the registry`);
+  }
+  const {
+    timeoutMs = 10 * 60_000,
+    intervalMs = 15_000,
+    now = Date.now,
+    sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+    onRetry,
+  } = opts;
+  const started = now();
+  const deadline = started + timeoutMs;
+  let tarballReady = false;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      if (!tarballReady) {
+        await verifier.fetchTarball(dist.tarball);
+        tarballReady = true;
+      }
+      await verifier.fetchAttestations(dist.attestations.url);
+      return;
+    } catch (error) {
+      const is404 = error !== null && typeof error === "object" && "status" in error && error.status === 404;
+      if (!is404) throw error;
+      const current = now();
+      const elapsedMs = Math.max(0, current - started);
+      if (current >= deadline) {
+        const elapsedSec = Math.round(elapsedMs / 1000);
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(`${message} (still 404 after ${attempt} attempts, ${elapsedSec}s)`);
+      }
+      onRetry?.({ version, what: tarballReady ? "attestations" : "tarball", attempt, elapsedMs, error });
+      await sleep(Math.min(intervalMs, Math.max(0, deadline - current)));
+    }
+  }
+}
+
 // Downloads <version> from the registry by its exact version and checks it
 // as the updater does before any of its code runs: the tarball's sha512
 // against the registry's, then its SLSA provenance with Sigstore, signed by

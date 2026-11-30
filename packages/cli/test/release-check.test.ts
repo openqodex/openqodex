@@ -19,11 +19,16 @@
 //  5. Code of a release runs before its provenance verified as this
 //     repository's release workflow on main (tests/e2e/release-check.test.ts,
 //     which needs the registry).
+//  7. Right after publish, npm's tarball or attestation server returns 404
+//     after the packument already lists the new version, failing the check
+//     instead of waiting; or the wait retries a non-404 error, missing
+//     provenance, or <from> instead of failing at once.
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { UpdateFetchError } from "../src/update/fetch.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 type Step = { uses?: string; run?: string; with?: Record<string, unknown>; env?: Record<string, unknown> };
@@ -129,5 +134,221 @@ describe("the environment of what the check runs", () => {
     expect(script.match(/\bspawnSync\(/g)).toHaveLength(1);
     expect(script).toMatch(/spawnSync\([^;]*env: cleanEnv\(process\.env, /);
     expect(script).not.toMatch(/\b(spawn|exec|execFile|execSync|execFileSync|fork)\(/);
+  });
+});
+
+describe("waiting for a newly published release on npm", () => {
+  type RetryInfo = { version: string; what: "tarball" | "attestations"; attempt: number; elapsedMs: number; error: unknown };
+  type Verifier = {
+    fetchTarball: (url: string) => Promise<Buffer>;
+    fetchAttestations: (url: string) => Promise<unknown>;
+    verifyRelease: (args: unknown) => { ok: boolean; reason?: string };
+    extractArchive: (archive: string, kind: string, dir: string) => Promise<void>;
+  };
+  type ReleaseCheckLib = {
+    waitForReleaseAssets: (
+      version: string,
+      metadata: unknown,
+      verifier: Pick<Verifier, "fetchTarball" | "fetchAttestations">,
+      opts?: { timeoutMs?: number; intervalMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void>; onRetry?: (info: RetryInfo) => void },
+    ) => Promise<void>;
+    verifiedRelease: (version: string, metadata: unknown, dir: string, verifier: Verifier) => Promise<string>;
+  };
+
+  const loadLib = async (): Promise<ReleaseCheckLib> => (await import(join(root, "scripts/self-update-check-lib.mjs"))) as ReleaseCheckLib;
+
+  const metadataFor = (version: string, overrides?: { tarball?: unknown; integrity?: unknown; attestationsUrl?: unknown }) => ({
+    versions: {
+      [version]: {
+        dist: {
+          tarball: overrides && "tarball" in overrides ? overrides.tarball : `https://registry.npmjs.org/openqodex/-/openqodex-${version}.tgz`,
+          integrity: overrides && "integrity" in overrides ? overrides.integrity : "sha512-abc",
+          attestations: overrides && "attestationsUrl" in overrides ? { url: overrides.attestationsUrl } : { url: `https://registry.npmjs.org/-/npm/v1/attestations/openqodex@${version}` },
+        },
+      },
+    },
+  });
+
+  const httpError = (status: number, path = "/openqodex/-/openqodex-0.25.0.tgz"): UpdateFetchError =>
+    new UpdateFetchError(`HTTP ${status} from ${path}`, status);
+
+  it("retries tarball 404 until it succeeds and records status on UpdateFetchError (failure 7)", async () => {
+    const { waitForReleaseAssets } = await loadLib();
+    const err404 = httpError(404);
+    expect(err404.status).toBe(404);
+
+    let tarballCalls = 0;
+    let attestationCalls = 0;
+    const retries: RetryInfo[] = [];
+    await waitForReleaseAssets(
+      "0.25.0",
+      metadataFor("0.25.0"),
+      {
+        fetchTarball: async () => {
+          tarballCalls += 1;
+          if (tarballCalls <= 2) throw httpError(404);
+          return Buffer.from("ok");
+        },
+        fetchAttestations: async () => {
+          attestationCalls += 1;
+          return { attestations: [] };
+        },
+      },
+      {
+        intervalMs: 1,
+        timeoutMs: 50,
+        onRetry: (info) => retries.push(info),
+      },
+    );
+
+    expect(tarballCalls).toBe(3);
+    expect(attestationCalls).toBe(1);
+    expect(retries.map((r) => [r.what, r.attempt])).toEqual([
+      ["tarball", 1],
+      ["tarball", 2],
+    ]);
+  });
+
+  it("retries attestations 404 without re-fetching a tarball that already succeeded (failure 7)", async () => {
+    const { waitForReleaseAssets } = await loadLib();
+    let tarballCalls = 0;
+    let attestationCalls = 0;
+    const retries: RetryInfo[] = [];
+
+    await waitForReleaseAssets(
+      "0.25.0",
+      metadataFor("0.25.0"),
+      {
+        fetchTarball: async () => {
+          tarballCalls += 1;
+          return Buffer.from("ok");
+        },
+        fetchAttestations: async () => {
+          attestationCalls += 1;
+          if (attestationCalls === 1) throw httpError(404, "/-/npm/v1/attestations/openqodex@0.25.0");
+          return { attestations: [] };
+        },
+      },
+      {
+        intervalMs: 1,
+        timeoutMs: 50,
+        onRetry: (info) => retries.push(info),
+      },
+    );
+
+    expect(tarballCalls).toBe(1);
+    expect(attestationCalls).toBe(2);
+    expect(retries.map((r) => [r.what, r.attempt])).toEqual([["attestations", 1]]);
+  });
+
+  it("fails after the deadline on persistent 404 with attempt count and elapsed time (failure 7)", async () => {
+    const { waitForReleaseAssets } = await loadLib();
+    let tarballCalls = 0;
+    let clock = 10_000;
+
+    await expect(
+      waitForReleaseAssets(
+        "0.25.0",
+        metadataFor("0.25.0"),
+        {
+          fetchTarball: async () => {
+            tarballCalls += 1;
+            throw httpError(404);
+          },
+          fetchAttestations: async () => ({ attestations: [] }),
+        },
+        {
+          intervalMs: 15_000,
+          timeoutMs: 30_000,
+          now: () => clock,
+          sleep: async (ms) => {
+            clock += ms;
+          },
+        },
+      ),
+    ).rejects.toThrow(/HTTP 404 from \/openqodex\/-\/openqodex-0\.25\.0\.tgz \(still 404 after 3 attempts, 30s\)/);
+
+    expect(tarballCalls).toBe(3);
+  });
+
+  it("fails on attempt 1 with zero retries on non-404 HTTP errors, missing provenance or network errors (failure 7)", async () => {
+    const { waitForReleaseAssets } = await loadLib();
+
+    // Non-404 HTTP status (403)
+    let calls403 = 0;
+    let retries = 0;
+    await expect(
+      waitForReleaseAssets(
+        "0.25.0",
+        metadataFor("0.25.0"),
+        {
+          fetchTarball: async () => {
+            calls403 += 1;
+            throw httpError(403);
+          },
+          fetchAttestations: async () => ({}),
+        },
+        { intervalMs: 1, timeoutMs: 50, onRetry: () => { retries += 1; } },
+      ),
+    ).rejects.toThrow(/HTTP 403/);
+    expect(calls403).toBe(1);
+    expect(retries).toBe(0);
+
+    // Missing dist.attestations.url (published without provenance)
+    let callsMissing = 0;
+    await expect(
+      waitForReleaseAssets(
+        "0.25.0",
+        metadataFor("0.25.0", { attestationsUrl: undefined }),
+        {
+          fetchTarball: async () => {
+            callsMissing += 1;
+            return Buffer.from("ok");
+          },
+          fetchAttestations: async () => ({}),
+        },
+        { intervalMs: 1, timeoutMs: 50, onRetry: () => { retries += 1; } },
+      ),
+    ).rejects.toThrow(/no tarball, integrity or attestations/);
+    expect(callsMissing).toBe(0);
+    expect(retries).toBe(0);
+
+    // Non-HTTP network error (status undefined)
+    let callsNet = 0;
+    await expect(
+      waitForReleaseAssets(
+        "0.25.0",
+        metadataFor("0.25.0"),
+        {
+          fetchTarball: async () => {
+            callsNet += 1;
+            throw new UpdateFetchError("registry request failed: ECONNRESET");
+          },
+          fetchAttestations: async () => ({}),
+        },
+        { intervalMs: 1, timeoutMs: 50, onRetry: () => { retries += 1; } },
+      ),
+    ).rejects.toThrow(/ECONNRESET/);
+    expect(callsNet).toBe(1);
+    expect(retries).toBe(0);
+  });
+
+  it("keeps verifiedRelease single-shot so a 404 on <from> fails on attempt 1 with zero retries (failure 7)", async () => {
+    const { verifiedRelease } = await loadLib();
+    let tarballCalls = 0;
+
+    await expect(
+      verifiedRelease("0.24.0", metadataFor("0.24.0"), "/nonexistent", {
+        fetchTarball: async () => {
+          tarballCalls += 1;
+          throw httpError(404, "/openqodex/-/openqodex-0.24.0.tgz");
+        },
+        fetchAttestations: async () => ({}),
+        verifyRelease: () => ({ ok: true }),
+        extractArchive: async () => {},
+      }),
+    ).rejects.toThrow(/HTTP 404/);
+
+    expect(tarballCalls).toBe(1);
   });
 });

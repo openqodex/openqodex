@@ -9,7 +9,7 @@
 // commit), so the recording holds only their candidates. The end-to-end
 // suite still runs semgrep and osv-scanner live on the demo.
 import { spawn } from "node:child_process";
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,7 +45,24 @@ export async function checked(program, args, cwd, env) {
   return result;
 }
 
-export async function prepare() {
+export function parseArgs(argv) {
+  let noBuild;
+  let destination;
+  for (const arg of argv) {
+    if (arg === "--no-build") noBuild = true;
+    else if (arg.startsWith("-")) throw new Error(`unknown option: ${arg}`);
+    else if (destination === undefined) destination = arg;
+    else throw new Error(`unexpected argument: ${arg}`);
+  }
+  return { destination, noBuild };
+}
+
+export async function prepare(options = {}) {
+  const cliBin = options.bin ?? bin;
+  const noBuild = options.noBuild ?? process.env.OPENQODEX_GOLDEN_NO_BUILD === "1";
+  if (noBuild && !existsSync(cliBin)) {
+    throw new Error(`golden: built CLI missing at ${cliBin} (expected packages/cli/dist/bin.js); run pnpm build first`);
+  }
   const scratch = realpathSync(tmpdir());
   if (scratch === root || scratch.startsWith(root + sep)) throw new Error("TMPDIR must be outside the repository");
   if (process.versions.node.split(".")[0] !== "22") throw new Error("golden runs require Node 22");
@@ -61,22 +78,26 @@ export async function prepare() {
   }
   for (const key of ["CLAUDECODE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "CODEX_SANDBOX", "CODEX_THREAD_ID", "OPENQODEX_REVIEW_DEPTH", "OPENQODEX_OFFLINE"]) delete env[key];
   try {
-    console.log("golden: building CLI");
-    await checked("pnpm", ["build"], root, env);
-    await checked(process.execPath, [bin, "demo", demo, "--no-install", "--offline", "--no-color"], root, env);
+    if (noBuild) {
+      console.log("golden: skipping CLI build (--no-build)");
+    } else {
+      console.log("golden: building CLI");
+      await checked("pnpm", ["build"], root, env);
+    }
+    await checked(process.execPath, [cliBin, "demo", demo, "--no-install", "--offline", "--no-color"], root, env);
     // The planted change stays uncommitted and unstaged, as the demo command
     // leaves it and the end-to-end tests review it.
     const fixed = fixDemoSecret(demo);
     console.log(`golden: fixed synthetic secret in ${fixed.files.length} files, ${fixed.replacements} replacements`);
     const started = Date.now();
     console.log("golden: installing demo scanners with doctor --install");
-    const doctor = await checked(process.execPath, [bin, "doctor", "--install", "--json"], demo, env);
+    const doctor = await checked(process.execPath, [cliBin, "doctor", "--install", "--json"], demo, env);
     const installMs = Date.now() - started;
     console.log(`golden: doctor --install exited 0 in ${installMs} ms`);
     const status = JSON.parse(doctor.stdout);
     const missing = status.scanners.filter((s) => status.selection.some((c) => c.scanner === s.scanner && c.wanted) && s.state !== "ready");
     if (missing.length) throw new Error(`doctor did not install required scanners: ${JSON.stringify(missing)}`);
-    return { work, home, demo, env, installMs };
+    return { work, home, demo, env, installMs, cliBin };
   } catch (error) {
     rmSync(work, { recursive: true, force: true });
     throw error;
@@ -84,7 +105,7 @@ export async function prepare() {
 }
 
 export async function capture(prepared, destination) {
-  const { work, home, demo, env } = prepared;
+  const { work, home, demo, env, cliBin } = prepared;
   const repoId = sha256(realpathSync(demo));
   for (const driver of drivers) {
     const provider = join(work, `provider-${driver}`);
@@ -97,7 +118,7 @@ export async function capture(prepared, destination) {
     // The staged review's finders answer from the frozen planted locations.
     cpSync(join(here, "stand-ins/find-answers.json"), join(provider, "find-answers.json"));
     const started = Date.now();
-    const result = await command("env", ["-u", "CLAUDECODE", process.execPath, bin, "review", "--reviewer", driver, "--skip", SKIPPED, "--format", "json", "--no-color"], demo, { ...env, PATH: [provider, dirname(process.execPath), env.PATH].join(delimiter) });
+    const result = await command("env", ["-u", "CLAUDECODE", process.execPath, cliBin, "review", "--reviewer", driver, "--skip", SKIPPED, "--format", "json", "--no-color"], demo, { ...env, PATH: [provider, dirname(process.execPath), env.PATH].join(delimiter) });
     const reviewMs = Date.now() - started;
     if (![0, 1].includes(result.code)) throw new Error(`${driver} review exited ${result.code}: ${result.stderr}`);
     const latest = JSON.parse(readFileSync(join(home, "last-review", repoId, "last-review.json"), "utf8"));
@@ -136,8 +157,8 @@ export async function capture(prepared, destination) {
   }
 }
 
-export async function record(destination = join(here, "expected")) {
-  const prepared = await prepare();
+export async function record(destination = join(here, "expected"), options = {}) {
+  const prepared = await prepare(options);
   const staging = join(prepared.work, "recording");
   try {
     await capture(prepared, staging);
@@ -153,6 +174,11 @@ export async function record(destination = join(here, "expected")) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try { await record(process.argv[2]); }
-  catch (error) { console.error(error.message); process.exitCode = 2; }
+  try {
+    const { destination, noBuild } = parseArgs(process.argv.slice(2));
+    await record(destination, { noBuild });
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 2;
+  }
 }

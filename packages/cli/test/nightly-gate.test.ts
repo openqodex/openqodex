@@ -31,9 +31,9 @@
 // 10. A test name with backticks or an @mention breaks the issue's markdown
 //     or pings someone.
 // 11. A workflow runs scripts/gate.sh without --full for a purpose that
-//     needs the real scanners: the pin bump's gate then skips the scanner
-//     install, the end-to-end tests and the golden run, and its pull
-//     request still says the gate passed.
+//     needs every pinned scanner: the pin bump's gate then skips the
+//     required-scanners check, the growth tests and the end-to-end tests,
+//     and its pull request still says the gate passed.
 // 12. main's merge queue lookup counts a run that failed, or a run of
 //     another event, as the queue having tested the commit.
 // 13. A job that ended cancelled (no runner, a timeout) is left out of the

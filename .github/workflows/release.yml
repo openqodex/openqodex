@@ -14,12 +14,12 @@ name: Release
 # check that could not run, stops the publish. The ci-passed job waits for
 # this commit's own CI run on main and stops the release unless that run
 # passed. On a push that publishes, the full-gate job runs ci.yml's full
-# gate on this commit (the end-to-end tests, the golden run, macOS and the
-# scanner-only benchmark, which pull requests, the merge queue and pushes to
-# main no longer run), and the release job refuses to publish unless it
-# passed: the job's condition requires it, and the publish command is
-# empty, so changesets/action publishes nothing, unless the plan said this
-# push publishes.
+# gate on this commit (the required-scanners check, the growth tests, the
+# end-to-end tests, macOS and the scanner-only benchmark, which ordinary
+# pull requests, the merge queue and pushes to main leave out), and the
+# release job refuses to publish unless it passed: the job's condition
+# requires it, and the publish command is empty, so changesets/action
+# publishes nothing, unless the plan said this push publishes.
 # The release job pushes the version branch and the tags with the release
 # token (secret RELEASE_TOKEN: a fine-grained personal access token limited
 # to this repository, with Contents and Pull requests read and write), not

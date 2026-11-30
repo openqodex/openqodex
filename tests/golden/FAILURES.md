@@ -15,5 +15,6 @@ Written before the tests and implementation.
 11. The snapshot hash keeps the graph files' timing and differs between identical runs, or capture accepts a raw snapshot hash that does not match the snapshot the reviewer was given, or a real change to a snapshot file leaves the recorded hash unchanged.
 12. The frozen answer in stand-ins/submission.json is not the one answer.mjs makes from the recorded candidates, so freezing it again would change what the stand-ins say.
 13. The report's phase timings (`timings` in report.json) make identical runs differ, or a number outside that object is masked because its name looks like a phase time.
+14. With `--no-build` or `OPENQODEX_GOLDEN_NO_BUILD=1`, `prepare` runs `pnpm build` again or fails without naming `packages/cli/dist/bin.js` when the built CLI is absent.
 
 The built CLI with real git and real scanners proves failures 7 to 9 and the raw half of 11. Three full checks and a deliberate brief edit prove repeatability and comparison failure.

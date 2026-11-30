@@ -137,7 +137,7 @@ function append<K, V>(map: Map<K, V[]>, key: K, value: V): void {
 
 // Redact decoded strings before encoding or shortening them. Source escapes
 // must not turn a scanner's whole-secret match into a visible prefix.
-export function jsonSections(path: string, text: string, changed: HunkRef[], previousText?: string, secrets: string[] = [], oldUnavailable = false): JsonSections {
+export function jsonSections(path: string, text: string, changed: HunkRef[], previousText?: string, secrets: string[] = []): JsonSections {
   changed = changed.filter((h) => h.path === path);
   const changedNode = changedNodes(changed);
   secrets = [...new Set(secrets.flatMap((secret) => {
@@ -160,7 +160,7 @@ export function jsonSections(path: string, text: string, changed: HunkRef[], pre
   const fixed = [`Top-level shape: ${root.type}${root.type === "array" ? ` length ${root.children.length}` : root.type === "object" ? ` keys ${encode(keys.slice(0, 50))}${keys.length > 50 ? ` (${keys.length} keys; first 50)` : ""}` : ""}; depth ${depth(root)}`, "Equal records are matched by content first; unmatched records are compared by index."];
   const entries: JsonEntry[] = [];
   const entry = (node: Node, text: string) => entries.push({ lines: [node.keyLine ?? node.line, node.end], text });
-  const omitted: Digest["omitted"] = oldUnavailable ? changed.map((h) => ({ path, lines: [h.start, h.end], why: "old side unavailable" })) : [];
+  const omitted: Digest["omitted"] = [];
   const long = new Map<string, Node[]>();
   for (const node of nodes) {
     if (node.type === "array" || node.type === "object" || !changedNode(node)) continue;
@@ -215,7 +215,7 @@ export function jsonSections(path: string, text: string, changed: HunkRef[], pre
       if (match) modified++; else added++;
     }
     const removed = group.before.length - used.size;
-    if (recordIndex++ < 50) fixed.push(`records ${key}: added ${oldUnavailable ? "unknown" : added}, removed ${oldUnavailable ? "unknown" : removed}, changed ${oldUnavailable ? "unknown" : modified}; total ${group.next.length}`);
+    if (recordIndex++ < 50) fixed.push(`records ${key}: added ${added}, removed ${removed}, changed ${modified}; total ${group.next.length}`);
     const shapes = new Map<string, Node[]>();
     for (const node of group.next) append(shapes, encoded(Object.keys(node.value as object).sort()), node);
     const counts = [...shapes.values()].map((list) => list.length).sort((a, b) => b - a);
@@ -266,8 +266,8 @@ export function jsonSections(path: string, text: string, changed: HunkRef[], pre
   return { fixed: redactSecrets(fixed.join("\n"), secrets), entries: entries.map((e) => ({ ...e, text: redactSecrets(e.text, secrets) })), omitted };
 }
 
-export function jsonDigest(path: string, text: string, changed: HunkRef[], previousText?: string, secrets: string[] = [], oldUnavailable = false): Digest {
-  const sections = jsonSections(path, text, changed, previousText, secrets, oldUnavailable);
+export function jsonDigest(path: string, text: string, changed: HunkRef[], previousText?: string, secrets: string[] = []): Digest {
+  const sections = jsonSections(path, text, changed, previousText, secrets);
   return { kind: "json", text: [sections.fixed, ...sections.entries.map((e) => e.text), "Changed ranges:", ...changed.map((h) => `${h.path}:${h.start}-${h.end}${h.deletion ? ` removed ${h.old?.join("-") ?? ""}` : ""}`)].join("\n"), processed: changed.filter((h) => h.path === path), omitted: sections.omitted };
 }
 

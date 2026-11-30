@@ -19,3 +19,5 @@ import "../../packages/scanners/test/server-roots.subprocess.test.js";
 // A scanner's failure reason holds no checkout path, and a path outside
 // the checkout stays as the scanner wrote it.
 import "../../packages/scanners/test/reason-paths.subprocess.test.js";
+// config/brakeman.ignore suppresses brakeman warnings while raising a settings candidate.
+import "../../packages/scanners/test/brakeman-ignore.subprocess.test.js";

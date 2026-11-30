@@ -92,6 +92,7 @@ it("R4.23 digests a top-level JSON string over the part budget", () => {
   const f = fixture(["s.json"]);
   const text = JSON.stringify("v".repeat(600 * 1024));
   writeFileSync(join(f.dir, "s.json"), text + "\n");
+  f.change.files[0]!.status = "added";
   f.change.coverage.set("s.json", makeLineSet([1]));
   f.change.diffs = [{ path: "s.json", text: `@@ -0,0 +1 @@\n+${text}\n` }];
   const render = (unit: ReviewUnit) => buildFindBrief({ ...f, lenses: [], secrets: [] }, unit, "local").text;
