@@ -801,11 +801,51 @@ export function toRunDirRelative(
   };
   return findings.map((f) => {
     const filePath = rebaseFindingPath(f.filePath, runDir, realRunDirOnce);
-    if (filePath === f.filePath) return f;
-    const rebased = { ...f, filePath };
+    const message = redactRunDirFromMessage(f.message, runDir, realRunDirOnce);
+    if (filePath === f.filePath && message === f.message) return f;
+    const rebased = { ...f, filePath, message };
     copyUnanchoredFlag(f, rebased);
     return rebased;
   });
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// A scanner can quote an absolute path inside its message text, not only in
+// filePath (rubocop's Lint/DuplicateMethods names both definitions by the
+// path it was given). Both the given run dir and its resolved symlink are
+// stripped longest first and only at a left path boundary (start, whitespace,
+// quote, `(`, `=`, `:`, `[`, `<`, `{`, `,`, `;`, or `file://`), so a shorter
+// symlinked root cannot cut the middle out of its own realpath (such as
+// /private/tmp/work -> /privateapp) or out of another path with a shared
+// suffix. On Windows, match either separator and case-insensitively; POSIX
+// keeps literal `/` and case sensitivity.
+// Exported for unit tests.
+export function redactRunDirFromMessage(
+  message: string,
+  runDir: string,
+  realRunDirOnce: () => string,
+  paths: Pick<typeof path, "isAbsolute" | "sep"> = path,
+): string {
+  if (!message) return message;
+  const roots = [...new Set([runDir, realRunDirOnce()])]
+    .filter((root) => root && paths.isAbsolute(root))
+    .sort((a, b) => b.length - a.length);
+  const windows = paths.sep === "\\";
+  const leftBoundary = windows
+    ? "(?:^|[\\s'\"`(=:[<{,;])(?:file:///?)?"
+    : "(?:^|[\\s'\"`(=:[<{,;])(?:file://)?";
+  let out = message;
+  for (const root of roots) {
+    const rootPattern = windows
+      ? `${root.replace(/[\\/]+$/, "").split(/[\\/]/).map(escapeRegExp).join("[\\\\/]")}[\\\\/]`
+      : escapeRegExp(root.endsWith("/") ? root : `${root}/`);
+    const pattern = new RegExp(`(${leftBoundary})${rootPattern}`, windows ? "gi" : "g");
+    out = out.replace(pattern, "$1");
+  }
+  return out;
 }
 
 function rebaseFindingPath(

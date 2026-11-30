@@ -22,13 +22,16 @@
 //     finding's problem or fix, no absolute path of report.html, or one that
 //     names no file; or report.html misses a finding, shows one twice, holds
 //     the planted secret or a script, or states another verdict.
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+// 10. A target review with --report-dir reads the caller's .openqodex
+//     settings (such as a symlink there), fails to write the unavailable
+//     files including report.html, or leaves its checkout behind.
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Candidate, Report } from "@openqodex/core";
 import "./global-setup.js";
-import { baseline, codexMissing, demo, generatedSecret, modelTestsOff, readJson, reportDir, requireReviewer, reviewerMissing, root, run, noReviewerEnv, toolsHome } from "./support.js";
-import { removeTempDirs } from "../temp-dirs.mjs";
+import { baseline, codexMissing, demo, generatedSecret, git, modelTestsOff, readJson, reportDir, requireReviewer, reviewerMissing, root, run, noReviewerEnv, snapshot, toolsHome } from "./support.js";
+import { removeTempDirs, tempDir } from "../temp-dirs.mjs";
 
 afterAll(removeTempDirs);
 
@@ -61,6 +64,57 @@ describe("without a reviewer", () => {
     const out = run("total-nested", baseline(), ["review"], { env: { OPENQODEX_REVIEW_DEPTH: "1" } });
     expect(out.status).toBe(2);
     expect(out.stderr.trim().split("\n")).toEqual(["openqodex: openqodex review cannot run inside an openqodex reviewer"]);
+  });
+  it("10. a target review with --report-dir ignores caller symlinks, writes unavailable files including report.html and removes its checkout", () => {
+    const dir = baseline();
+    const outside = tempDir("oq-total-target-");
+    const home = join(outside, "home");
+    const folder = join(outside, "report");
+    const canary = join(outside, "canary.md");
+    const canaryText = "Harmless outside instructions.\n";
+    const invalidConfig = "review: [\n";
+    writeFileSync(canary, canaryText);
+    git(dir, "branch", "-M", "main");
+    git(dir, "switch", "-c", "feature");
+    const code = join(dir, "app/server.py");
+    writeFileSync(code, `${readFileSync(code, "utf8")}\ndef greeting(name):\n    return f"Hello {name}"\n`);
+    mkdirSync(join(dir, ".openqodex"));
+    writeFileSync(join(dir, ".openqodex/config.yaml"), invalidConfig);
+    symlinkSync(canary, join(dir, ".openqodex/custom-instructions.md"));
+    git(dir, "add", "-f", "app/server.py", ".openqodex/config.yaml", ".openqodex/custom-instructions.md");
+    git(dir, "commit", "-qm", "Add greeting and unsafe target settings");
+    git(dir, "switch", "main");
+    mkdirSync(join(dir, ".openqodex"));
+    writeFileSync(join(dir, ".openqodex/config.yaml"), invalidConfig);
+    symlinkSync(canary, join(dir, ".openqodex/custom-instructions.md"));
+    const before = snapshot(dir);
+    const worktrees = git(dir, "worktree", "list", "--porcelain");
+
+    const out = run("total-target-report-dir", dir, [
+      "review", "feature", "--base", "main", "--report-dir", folder,
+      "--offline", "--only", "hadolint", "--no-install", "--no-graph",
+    ], { tools: home, env: noReviewerEnv() });
+
+    expect(snapshot(dir)).toEqual(before);
+    expect(readdirSync(join(dir, ".openqodex")).sort()).toEqual(["config.yaml", "custom-instructions.md"]);
+    expect(lstatSync(join(dir, ".openqodex/custom-instructions.md")).isSymbolicLink()).toBe(true);
+    expect(readlinkSync(join(dir, ".openqodex/custom-instructions.md"))).toBe(canary);
+    expect(readFileSync(canary, "utf8")).toBe(canaryText);
+    expect(readFileSync(join(dir, ".openqodex/config.yaml"), "utf8")).toBe(invalidConfig);
+    expect(readdirSync(join(home, "checkouts"))).toEqual([]);
+    expect(git(dir, "worktree", "list", "--porcelain")).toBe(worktrees);
+    expect(out.status, out.stderr).toBe(2);
+    expect(out.stdout).toBe("");
+    expect(out.stderr).not.toContain("symbolic link");
+    expect(out.stderr).toContain("Full review unavailable");
+    expect(readdirSync(folder).sort()).toEqual(["report.html", "reviewer.json", "unchecked-candidates.json"]);
+    const reviewer = readJson<{ started: boolean; reasons: string[] }>(join(folder, "reviewer.json"));
+    expect(reviewer.started).toBe(false);
+    expect(reviewer.reasons.length).toBeGreaterThan(0);
+    const unchecked = readJson<{ label: string; change_id: string; candidates: Candidate[] }>(join(folder, "unchecked-candidates.json"));
+    expect(unchecked.label).toBe("unchecked scanner candidates, not a review: no reviewer checked them");
+    expect(unchecked.change_id).not.toBe("");
+    expect(unchecked.candidates).toEqual([]);
   });
 });
 
