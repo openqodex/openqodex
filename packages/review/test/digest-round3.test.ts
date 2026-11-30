@@ -20,7 +20,7 @@ it("keeps all 50 unchanged odd records when a deletion ends at a page boundary",
   const records = [...Array.from({ length: 100 }, () => ({ value: "v".repeat(100) })), ...Array.from({ length: 50 }, (_, i) => ({ odd: `${i}:` + "x".repeat(5000) }))];
   const text = JSON.stringify(records, null, 2).replace('"' + "v".repeat(100) + '"', JSON.stringify("c".repeat(130000)));
   const f = fixture(["runs.json"]);
-  f.change.diffs = [];
+  f.change.diffs = [{ path: "runs.json", text: `@@ -3 +3 @@\n-    "value": "old"\n+${text.split("\n")[2]}\n` }];
   f.change.coverage.set("runs.json", makeLineSet(Array.from({ length: 300 }, (_, i) => i + 2)));
   const render = (unit: ReviewUnit) => buildFindBrief({ ...f, lenses: [], secrets: [] }, unit, "local").text;
   // The second anchor, line 434, starts a page without another change.

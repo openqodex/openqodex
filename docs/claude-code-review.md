@@ -110,8 +110,8 @@ It counts added, removed and changed records for each group of records.
 It lists record shapes, and shows each record of an unusual shape up to 2,048 bytes.
 It also lists type changes and numeric outliers.
 Group descriptions stop at 50 of each kind, and every changed value is still listed.
-The old side is unavailable when its patch is over 5 MB or the old file does not parse.
-Then the change counts read unknown, and each changed range is named as an omission.
+For a modified JSON file, OpenQodex rebuilds the old side from the retained diff up to 5 MB.
+When the old side exceeds 5 MB or does not parse, OpenQodex cuts the file into parts instead.
 
 A store summary gives the store folder, file counts by status, total lines and bytes, and content kinds.
 It lists the first 50 manifests and the first 50 files marked generated or minified.
