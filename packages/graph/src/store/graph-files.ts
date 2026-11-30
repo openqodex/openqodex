@@ -162,8 +162,8 @@ export function writeIndex(g: Graph): Record<string, string> {
     "index/status.json": JSON.stringify(g.status),
     "index/frameworks.json": JSON.stringify(g.frameworks ?? null),
     // A graph without its escape facts never loads back as one that has
-    // them, and one whose escape facts the budget cut keeps them cut.
-    "index/escapes.json": x.missing ? "null" : JSON.stringify(x.cut ? { ...escapes, cut: 1 } : escapes),
+    // them, and one whose escape facts the budget or memory bound cut keeps them cut.
+    "index/escapes.json": x.missing ? "null" : JSON.stringify(x.cut ? { ...escapes, cut: x.cutBy === "memory" ? 2 : 1 } : escapes),
   };
 }
 
@@ -257,7 +257,7 @@ export function readIndexFrom(read: ReadIndexFile, repoRoot: string): Graph | nu
         const at = places ? Array.from({ length: places.length / 2 }, (_, i) => placeOf(places, i * 2)) : undefined;
         return [d.s(r[0] as N), { ...placeOf(r, 1), count: r[3] as N, ...(r[4] === 1 ? { passed: true } : {}), ...(at ? { places: at } : {}) }];
       })),
-      ...(x.cut === 1 ? { cut: true as const } : {}),
+      ...(x.cut === 1 ? { cut: true as const } : x.cut === 2 ? { cut: true as const, cutBy: "memory" as const } : {}),
     };
     const extra = { references: referenceRows.map(d.edge), dispatch, summaries, escapes };
     const graph = assemble(nodes, edgeRows.map(d.edge), importerRows.map(d.edge), misses, unknowns, status, deserializeModel(projects.model), projects.goModules, extra);

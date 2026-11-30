@@ -21,7 +21,7 @@ import type { Change, ImpactCut, ImpactEdge, ImpactKind, ImpactPath, ImpactSumma
 import { langOf } from "./capture/inventory.js";
 import { frameworkImpact } from "./frameworks/impact.js";
 import type { DispatchSite, Family, Graph, GraphEdge, GraphNode, HotSymbol, Miss, Place, UnknownSite } from "./types.js";
-import { ESCAPES_CUT, NO_ESCAPES, familyOf } from "./types.js";
+import { ESCAPES_CUT, ESCAPES_CUT_MEMORY, NO_ESCAPES, familyOf } from "./types.js";
 import { NEXT, gapPlace, namesReached } from "./gap.js";
 import type { GapPlace } from "./gap.js";
 
@@ -190,14 +190,17 @@ function dispatchNamed(graph: Graph, name: string): DispatchSite[] {
   return byName.get(name) ?? [];
 }
 
-const budgetSets = new WeakMap<Graph, Set<string>>();
-function budgetFilesOf(graph: Graph): Set<string> {
-  let set = budgetSets.get(graph);
-  if (!set) {
-    set = new Set(graph.unknowns.filter((u) => u.cause === "budget").map((u) => u.file));
-    budgetSets.set(graph, set);
+const unresolvedSets = new WeakMap<Graph, Map<string, "budget" | "memory">>();
+function unresolvedFilesOf(graph: Graph): Map<string, "budget" | "memory"> {
+  let map = unresolvedSets.get(graph);
+  if (!map) {
+    map = new Map();
+    for (const u of graph.unknowns) {
+      if ((u.cause === "budget" || u.cause === "memory") && !map.has(u.file)) map.set(u.file, u.cause);
+    }
+    unresolvedSets.set(graph, map);
   }
-  return set;
+  return map;
 }
 
 // The language family of a file: TypeScript and JavaScript are one.
@@ -529,11 +532,14 @@ export function floorOf(graph: Graph, seed: { id: string; name: string; file: st
   // A file not read, or whose calls were not resolved, may pass the function to any code too.
   for (const n of unread) sayAt("file-not-parsed", { file: n.file, line: 0 }, NEXT.notRead);
   if (notRead > 0) why(`${notRead} ${notRead === 1 ? "file" : "files"} of its project ${notRead === 1 ? "was" : "were"} not read`, null);
-  const budgetFiles = budgetFilesOf(graph);
-  const unresolved = (graph.importers.get(seed.file) ?? []).filter((e) => budgetFiles.has(e.from));
-  const importersUnresolved = unresolved.length;
-  for (const e of unresolved) sayAt("budget", { file: e.from, line: 0 }, NEXT.budget);
-  if (importersUnresolved > 0) why(`the calls of ${importersUnresolved} ${importersUnresolved === 1 ? "file" : "files"} that import it were not resolved: the budget ran out`, null);
+  const unresolvedFiles = unresolvedFilesOf(graph);
+  const importers = graph.importers.get(seed.file) ?? [];
+  const unresolvedBudget = importers.filter((e) => unresolvedFiles.get(e.from) === "budget");
+  for (const e of unresolvedBudget) sayAt("budget", { file: e.from, line: 0 }, NEXT.budget);
+  if (unresolvedBudget.length > 0) why(`the calls of ${unresolvedBudget.length} ${unresolvedBudget.length === 1 ? "file" : "files"} that import it were not resolved: the budget ran out`, null);
+  const unresolvedMemory = importers.filter((e) => unresolvedFiles.get(e.from) === "memory");
+  for (const e of unresolvedMemory) sayAt("memory", { file: e.from, line: 0 }, NEXT.memory);
+  if (unresolvedMemory.length > 0) why(`the calls of ${unresolvedMemory.length} ${unresolvedMemory.length === 1 ? "file" : "files"} that import it were not resolved: the memory bound was reached`, null);
   // A manifest or tsconfig governing its folder that could not be read, when its loss can hide a call.
   for (const g of graph.model.unreadable) {
     if (g.affects.length === 0 || (g.dir !== "" && !seed.file.startsWith(`${g.dir}/`))) continue;
@@ -562,8 +568,11 @@ export function floorOf(graph: Graph, seed: { id: string; name: string; file: st
   if (cutAt.has(seed.id)) why(WALK_CUT, null);
   if (graph.escapes.missing) sayAt("unsupported-rule", self, NEXT.noEscapes);
   if (graph.escapes.missing) why(NO_ESCAPES, null);
-  if (graph.escapes.cut) sayAt("budget", self, NEXT.escapesCut);
-  if (graph.escapes.cut) why(ESCAPES_CUT, null);
+  if (graph.escapes.cut) {
+    const byMemory = graph.escapes.cutBy === "memory";
+    sayAt(byMemory ? "memory" : "budget", self, byMemory ? NEXT.escapesCutMemory : NEXT.escapesCut);
+    why(byMemory ? ESCAPES_CUT_MEMORY : ESCAPES_CUT, null);
+  }
   return { reasons, places, gaps };
 }
 
@@ -632,12 +641,12 @@ export function impactThrough(graph: Graph, paths: readonly ImpactPath[], cutAt:
 }
 
 // The gaps of a partial build, which floors every answer: each file not
-// read and each file whose calls the budget left unresolved.
+// read and each file whose calls the budget or memory bound left unresolved.
 export function partialGaps(graph: Graph): GapPlace[] {
   if (graph.status.status !== "partial") return [];
   const notRead = graph.status.notRead.map((n) => gapPlace({ cause: "file-not-parsed", file: n.file, line: 0, next: NEXT.notRead }));
-  const budget = graph.unknowns.filter((u) => u.cause === "budget" && u.line === 0).map(gapPlace);
-  return [...notRead, ...budget];
+  const unresolved = graph.unknowns.filter((u) => (u.cause === "budget" || u.cause === "memory") && u.line === 0).map(gapPlace);
+  return [...notRead, ...unresolved];
 }
 export function detectImpact(graph: Graph, change: Pick<Change, "files" | "coverage">, extra?: ExtraFloor): ImpactSummary {
   const s = graph.status;

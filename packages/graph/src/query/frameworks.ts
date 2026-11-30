@@ -53,7 +53,7 @@ type FwRegistration = {
 };
 type FwEdge = { from: string; to: string; kind: string; plugin: string; app: string | null; evidence: FwEvidence; category?: string; order?: number };
 type FwUnknown = { plugin: string; site: FwSite | null; affects: string[]; cause: string; name: string | null; note: string; count: number | null; exact: boolean; symbol?: string };
-type FwRun = { id: string; status: string; reason: string | null; apps?: number };
+type FwRun = { id: string; status: string; reason: string | null; stoppedBy?: "budget" | "memory"; apps?: number };
 type FwApp = { id: string; site: FwSite };
 type FwLayer = { registrations: FwRegistration[]; edges: FwEdge[]; unknowns: FwUnknown[]; runs: FwRun[]; apps: FwApp[] };
 
@@ -241,7 +241,12 @@ export function frameworkCallerGaps(g: Graph, file: string, id: string): { reaso
   const runs = prep.runs;
   const reasons = [...runs.map((r) => `the ${r.id} plugin ${r.status === "failed" ? "failed" : "stopped"} (${r.reason ?? r.status}), so what it runs is not listed and may call it`), ...group.reasons];
   // A plugin that failed or stopped names no place: its gap is said at the file asked about.
-  const gaps: GapPlace[] = runs.map((r) => ({ cause: r.status === "failed" ? "unsupported-rule" : "budget", file, line: null, next: NEXT.frameworkRun }));
+  const gaps: GapPlace[] = runs.map((r) => ({
+    cause: r.status === "failed" ? "unsupported-rule" : r.stoppedBy === "memory" ? "memory" : "budget",
+    file,
+    line: null,
+    next: r.status === "stopped" && r.stoppedBy === "memory" ? NEXT.frameworkMemory : NEXT.frameworkRun,
+  }));
   // Each place once, the first GAPS_SHOWN: a caller floor shows no more (impact.ts, joinGaps).
   const seen = new Set(gaps.map((x) => `${x.cause}\u0000${x.file}\u0000${x.line}\u0000${x.next}`));
   for (const u of group.ordered) {

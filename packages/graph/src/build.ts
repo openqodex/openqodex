@@ -535,6 +535,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
     const resolved = world.resolveAll();
     // What resolution left undone, the memory bound's when it stopped it.
     const resolveHeap = heapStopped;
+    if (resolveHeap && resolved.escapesCut) resolved.escapes.cutBy = "memory";
     if (resolved.budgetFiles.length > 0 || resolved.escapesCut) stoppedBy ??= resolveHeap ? "memory" : "budget";
     stage("resolve");
 
@@ -542,7 +543,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
     // After symbol resolution, on every build: a file whose content did not
     // change is re-read when a framework is newly detected around it.
     const frameworkCalls: FrameworkCall[] = [];
-    const frameworks = runFrameworks({ files: inputs, paths: inv.all, nodes: resolved.nodes, defsByFile: resolved.defsByFile, edges: resolved.edges, world, model, projectOf, stop, stopCause: () => (heapStopped ? heapNote : "the budget ran out"), calls: frameworkCalls });
+    const frameworks = runFrameworks({ files: inputs, paths: inv.all, nodes: resolved.nodes, defsByFile: resolved.defsByFile, edges: resolved.edges, world, model, projectOf, stop, stopBy: () => (heapStopped ? "memory" : "budget"), stopCause: () => (heapStopped ? heapNote : "the budget ran out"), calls: frameworkCalls });
     addFrameworkCalls(resolved.edges, frameworkCalls);
     for (const p of frameworks.plugins) if (p.status === "failed" || (p.status === "stopped" && inputs.some((i) => i.facts.frameworks?.[p.id]))) reasons.push(p.reason ?? `the ${p.id} plugin did not run`);
     // A function written in place that no plugin bound is the code around it again.
@@ -598,7 +599,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
     const unknowns: UnknownSite[] = [...resolved.unknowns];
     for (const file of resolved.budgetFiles) {
       // What the file's unresolved calls run is not known: no narrower target.
-      unknowns.push(gap({ cause: "budget", place: { file, line: 0 }, reaches: "scope", next: resolveHeap ? NEXT.memory : NEXT.budget, note: `the ${resolveHeap ? "memory bound was reached" : "budget ran out"} before every call of this file was resolved` }));
+      unknowns.push(gap({ cause: resolveHeap ? "memory" : "budget", place: { file, line: 0 }, reaches: "scope", next: resolveHeap ? NEXT.memory : NEXT.budget, note: `the ${resolveHeap ? "memory bound was reached" : "budget ran out"} before every call of this file was resolved` }));
     }
     const unknownNames = new Map<string, number>();
     const valueCalls = new Map<string, number>();

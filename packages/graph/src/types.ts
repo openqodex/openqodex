@@ -498,14 +498,18 @@ export type Escapes = {
   // Set when the graph was assembled without its escape facts (a program
   // calling `assemble` the 0.22.0 way): no caller list is whole then.
   missing?: true;
-  // Set when the build's budget ran out before escape analysis finished
+  // Set when the build's budget or memory bound stopped escape analysis
   // (Resolved.escapesCut): no caller list is whole then either.
   cut?: true;
+  // What cut escape analysis when `cut` is set: "budget" when omitted.
+  cutBy?: "budget" | "memory";
 };
 // The floor reason of a graph assembled without its escape facts.
 export const NO_ESCAPES = "the escape facts were not given when the graph was assembled, so any caller list may miss callers";
 // The floor reason of a graph whose escape analysis the budget cut.
 export const ESCAPES_CUT = "the budget ran out before every way a function escapes was found, so any caller list may miss callers";
+// The floor reason of a graph whose escape analysis the memory bound cut.
+export const ESCAPES_CUT_MEMORY = "the memory bound was reached before every way a function escapes was found, so any caller list may miss callers";
 
 // An eligible file the graph did not read, and why.
 export type NotRead = { file: string; reason: "size" | "budget" | "parse-cap" | "memory" | "parse-error" | "slow-parse" | "unreadable" };

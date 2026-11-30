@@ -22,7 +22,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { getChange } from "@openqodex/core";
-import { buildGraph, openStore, showBlob } from "../src/index.js";
+import { buildGraph, detectImpact, openStore, showBlob } from "../src/index.js";
 import { query } from "../src/query/engine.js";
 import type { Request } from "../src/query/answer.js";
 import { growthTests, LOOSE_BOUND_MS, onceOnCpu } from "../src/test-timing.js";
@@ -154,14 +154,34 @@ describe("the caps of a build", () => {
     const g = await buildGraph({ repoRoot: root, store: null, maxHeapMb: 1, heapUsed: () => (over ? 2 * 1024 * 1024 : 0), files: change.changedPaths, base: { sha: change.baseSha, files: change.files, read } });
     expect(g.status.filesParsed).toBe(2);
     expect(g.status.status).toBe("partial");
-    expect(g.unknowns.filter((u) => u.cause === "budget").map((u) => u.file).sort()).toEqual(["a.ts", "b.ts"]);
+    expect(g.unknowns.filter((u) => u.cause === "memory").map((u) => u.file).sort()).toEqual(["a.ts", "b.ts"]);
+    expect(g.unknowns.filter((u) => u.cause === "budget")).toEqual([]);
     // What to do next names the memory bound, never a larger time budget.
-    expect(g.unknowns.filter((u) => u.cause === "budget").every((u) => u.next.includes("graph.max_heap_mb"))).toBe(true);
+    expect(g.unknowns.filter((u) => u.cause === "memory").every((u) => u.next.includes("graph.max_heap_mb"))).toBe(true);
     const skipped = g.frameworks.plugins.filter((p) => p.status === "stopped");
     expect(skipped.length).toBeGreaterThan(0);
+    expect(skipped.every((p) => p.stoppedBy === "memory")).toBe(true);
     expect(skipped.map((p) => p.reason).filter((reason) => !reason?.includes("memory bound"))).toEqual([]);
     expect(g.exportChanges).toEqual([]);
     expect(g.status.reasons).toContain("the export surface was not compared: the heap passed the 1 MB memory bound");
     expect(g.status.reasons.some((r) => r.startsWith("the 1 MB memory bound was reached with the calls of 2 files not resolved"))).toBe(true);
+
+    // Downstream queries and impact carry cause "memory" and memory hints, never time budget.
+    const callers = query({ graph: g, generation: "test-build", treeSha: null, builtAt: null, laterEditsKnown: false }, { apiVersion: 1, kind: "callers", target: { name: "a", file: "a.ts" }, depth: 1, limit: 50 } as Request);
+    expect(callers.unknown.floor).toBe(true);
+    expect(callers.unknown.reasons.join("; ")).toMatch(/memory bound/);
+    expect(callers.unknown.reasons.join("; ")).not.toMatch(/budget/i);
+    expect(callers.unknown.gaps?.length ?? 0).toBeGreaterThan(0);
+    expect(callers.unknown.gaps?.every((x) => x.cause === "memory" && x.next.includes("graph.max_heap_mb"))).toBe(true);
+    expect(callers.unknown.gaps?.some((x) => x.cause === "budget" || /budget/i.test(x.next))).toBe(false);
+
+    const impact = detectImpact(g, change);
+    expect(impact.status).toBe("partial");
+    expect(impact.reasons.join("; ")).toMatch(/memory bound/);
+    expect(impact.reasons.join("; ")).not.toMatch(/budget/i);
+    expect(impact.unknown.seeds.length).toBeGreaterThan(0);
+    expect(impact.unknown.seeds.every((s) => s.floor && /memory bound/.test(s.reasons.join("; ")) && !/budget/i.test(s.reasons.join("; ")))).toBe(true);
+    expect(impact.unknown.causes).toEqual({ memory: 1 });
+    expect(impact.unknown.near.every((u) => u.cause === "memory")).toBe(true);
   });
 });
