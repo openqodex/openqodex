@@ -25,6 +25,9 @@
 //     the memory bound without stopping or marking the graph partial.
 // 11. When files stop on memory and resolution then stops on the time budget,
 //     one shared stoppedBy slot drops the unresolved files and cut escapes.
+// 12. When the heap passes the bound only after the base world is built
+//     inside compareWorlds, the export comparison still runs or the build
+//     marks itself ok and complete.
 import { afterAll, describe, expect, it } from "vitest";
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -276,5 +279,55 @@ describe("the caps of a build", () => {
     expect(g.status.cuts.find((c) => c.by === "memory")).toMatchObject({ omitted: 1, exact: true });
     expect(g.status.cuts.find((c) => c.by === "budget")).toMatchObject({ omitted: 2, exact: true });
     expect(g.unknowns.filter((u) => u.cause === "budget").map((u) => u.file).sort()).toEqual(["a.ts", "b.ts"]);
+  });
+
+  it("stops after building the base world inside compareWorlds when the heap passes the bound there (12)", async () => {
+    const root = repo({
+      "impl.ts": "export function one() {\n  return 1;\n}\nexport function two() {\n  return 2;\n}\n",
+      "a.ts": "export { one as x } from \"./impl\";\n",
+      "b.ts": "import { x } from \"./a\";\nexport function b() {\n  return x();\n}\n",
+    });
+    commitAll(root);
+    writeFiles(root, { "a.ts": "export { two as x } from \"./impl\";\n" });
+    const change = await getChange({ repoRoot: root, scope: { uncommitted: true }, exclude: [] });
+
+    // Count heap reads in a build without a base; with one changed source file
+    // in `base`, reading the base version adds 1 read, checking before
+    // compareWorlds adds 1, and checking after baseWorld is built adds the 3rd.
+    let noBaseReads = 0;
+    const withoutBase = await buildGraph({
+      repoRoot: root,
+      store: null,
+      maxHeapMb: 1,
+      heapUsed: () => {
+        noBaseReads++;
+        return 0;
+      },
+      files: change.changedPaths,
+    });
+    expect(withoutBase.status.status).toBe("ok");
+
+    const opened = await openStore(root, { home });
+    if (!opened.ok) throw new Error(opened.reason);
+    let reads = 0;
+    const g = await buildGraph({
+      repoRoot: root,
+      store: opened.store,
+      maxHeapMb: 1,
+      heapUsed: () => (++reads >= noBaseReads + 3 ? 2 * 1024 * 1024 : 0),
+      files: change.changedPaths,
+      base: { sha: change.baseSha, files: change.files },
+    });
+    expect(reads).toBe(noBaseReads + 3);
+    expect(g.status.filesParsed).toBe(3);
+    expect(g.status.notRead).toEqual([]);
+    expect(g.frameworks.plugins.filter((p) => p.status === "stopped")).toEqual([]);
+    expect(g.exportChanges).toEqual([]);
+    expect(g.status.status).toBe("partial");
+    expect(g.status.reasons).toContain("the export surface was not compared: the heap passed the 1 MB memory bound");
+    expect(g.status.reasons).toContain("the 1 MB memory bound was reached");
+    expect(g.status.cuts.find((c) => c.by === "memory")).toMatchObject({ omitted: null, exact: false });
+    expect(g.status.generation).not.toBeNull();
+    expect(opened.store.open({ id: g.status.generation! })?.manifest.complete).toBe(false);
   });
 });

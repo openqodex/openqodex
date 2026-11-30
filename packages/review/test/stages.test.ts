@@ -656,6 +656,61 @@ it("opens no finder session once a finder call was refused, before the refused s
   expect(r.missing.some((line) => line.startsWith("unit u3 was not started"))).toBe(true);
 });
 
+it("still verifies other units' findings after the budget refuses a finder correction round", async () => {
+  let markRefused!: () => void;
+  const correctionRefused = new Promise<void>((resolve) => { markRefused = resolve; });
+  const f = setup(async (answer, request) => {
+    if (answer.version === "find-1") {
+      if (request.callId === "finder:u1:local-1") {
+        answer.examined = [];
+        return answer;
+      }
+      // Let the other initial finders answer only after u1:local's correction round is refused.
+      await correctionRefused;
+    }
+    return answer;
+  }, ["a.txt", "b.txt", "c.txt"]);
+  f.budgetBy((call) => {
+    if (call.reviewer === "finder:u1:local" && call.purpose === "correction") {
+      markRefused();
+      return false;
+    }
+    return true;
+  });
+  const r = await runStagedReview(f.args);
+  expect(r.usage.calls).toContainEqual(expect.objectContaining({ reviewer: "finder:u1:local", purpose: "correction", outcome: "refused" }));
+  expect(f.requests.some((request) => request.purpose === "verify")).toBe(true);
+  expect(r.report.findings.map((finding) => finding.file_path)).toContain("b.txt");
+  expect(r.missing.join(" ")).toContain("budget refused");
+  expect(r.missing.some((line) => line.startsWith("unit u3 was not started"))).toBe(true);
+  expect(r.missing.some((line) => line.includes("were not verified"))).toBe(false);
+});
+
+it("stops verification when the budget refuses a verifier call after a finder refusal", async () => {
+  let markRefused!: () => void;
+  const finderRefused = new Promise<void>((resolve) => { markRefused = resolve; });
+  const f = setup(async (answer) => {
+    if (answer.version === "find-1") await finderRefused;
+    return answer;
+  }, ["a.txt", "b.txt", "c.txt"]);
+  f.budgetBy((call) => {
+    if (call.reviewer === "finder:u2:contracts") {
+      markRefused();
+      return false;
+    }
+    return call.reviewer !== "verifier:2";
+  });
+  const r = await runStagedReview(f.args);
+  const refused = r.usage.calls.filter((c) => c.outcome === "refused").map((c) => c.reviewer);
+  expect(refused).toContain("finder:u2:contracts");
+  expect(refused).toContain("verifier:2");
+  expect(r.sessions.some((s) => s.role === "verifier:2:retry1")).toBe(false);
+  expect(r.report.findings.map((finding) => finding.file_path)).toEqual(["a.txt"]);
+  expect(r.missing.some((line) => line.includes("candidates k2 were not verified"))).toBe(true);
+  expect(r.missing.some((line) => line.startsWith("unit u3 was not started"))).toBe(true);
+  expect(r.causes.some((c) => c.cause === "budget_refused")).toBe(true);
+});
+
 it("refuses a live finder's next tool-result call without asking authorize after another session was refused", async () => {
   const f = setup();
   const shared: import("../src/usage.js").CallRecord[] = [];

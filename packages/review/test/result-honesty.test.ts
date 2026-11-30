@@ -29,7 +29,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "@openqodex/core";
 import type { ContextItem } from "@openqodex/core";
 import { reviewChange } from "../src/review-change.js";
-import type { ModelReviewer, ReviewChangeInput, ReviewResult } from "../src/reviewer.js";
+import type { AuthorizeRequest, ModelReviewer, ReviewChangeInput, ReviewResult } from "../src/reviewer.js";
 import { recorded } from "./fixture-model.js";
 import type { Finding } from "./fixture-model.js";
 import { stagedAnswer } from "./staged-fake.js";
@@ -69,10 +69,10 @@ function repo(big = 0): { dir: string; base: string; head: string } {
   return { ...r, head: git(r.dir, "rev-parse", "HEAD") };
 }
 
-async function review(r: { dir: string; base: string; head: string }, opts: { model?: ModelReviewer; authorize?: () => boolean; deadlineMs?: number; input?: Partial<ReviewChangeInput> } = {}) {
+async function review(r: { dir: string; base: string; head: string }, opts: { model?: ModelReviewer; authorize?: (call: AuthorizeRequest) => boolean; deadlineMs?: number; input?: Partial<ReviewChangeInput> } = {}) {
   return reviewChange({ clonePath: r.dir, mergeBaseSha: r.base, headSha: r.head, config: { ...DEFAULT_CONFIG, stages: true }, ...opts.input }, opts.model ?? provider(), {
     profile: "server", workDir: tempDir("oq-honest-work-"), installRoot: tempDir("oq-honest-tools-"), tools: { web: false, shell: false }, scanners: "preinstalled",
-    budget: { deadlineMs: opts.deadlineMs ?? 120_000, authorize: async () => opts.authorize?.() ?? true },
+    budget: { deadlineMs: opts.deadlineMs ?? 120_000, authorize: async (call) => opts.authorize?.(call) ?? true },
   });
 }
 
@@ -250,5 +250,25 @@ describe("4. every result path is honest", () => {
     const incomplete = await review(repo(), { deadlineMs: 1 });
     honest(incomplete);
     expect(incomplete.status).toBe("incomplete");
+  });
+
+  it("refusing only finder:u2* calls returns verified findings, incomplete budget_refused, retryable false, and the missed units", async () => {
+    const r = repo();
+    const lines = Array.from({ length: 1200 }, (_, i) => `export const value${i + 1} = ${i + 1};`).join("\n") + "\n";
+    writeFileSync(join(r.dir, "z1.ts"), lines);
+    writeFileSync(join(r.dir, "z2.ts"), lines);
+    git(r.dir, "add", "z1.ts", "z2.ts");
+    git(r.dir, "commit", "-qm", "Add two later review units");
+    const result = await review({ ...r, head: git(r.dir, "rev-parse", "HEAD") }, {
+      model: provider(false, [SUBTRACTION]),
+      authorize: (call) => !call.reviewer.startsWith("finder:u2"),
+    });
+    honest(result);
+    expect(result.status).toBe("incomplete");
+    expect(result.reasonCode).toBe("budget_refused");
+    expect(result.incomplete).toMatchObject({ cause: "budget_refused", retryable: false, units: ["u2", "u3"] });
+    expect(result.findings.map((f) => f.title)).toEqual([SUBTRACTION.title]);
+    expect(result.usage.calls.some((c) => c.outcome === "refused" && c.reviewer.startsWith("finder:u2"))).toBe(true);
+    expect(result.usage.calls.some((c) => c.outcome === "ok" && c.reviewer.startsWith("verifier:"))).toBe(true);
   });
 });
