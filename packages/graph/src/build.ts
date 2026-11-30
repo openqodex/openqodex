@@ -202,14 +202,15 @@ function readDeclarations(reader: RepoReader, all: string[]): [string, string][]
 
 // The global names each declaration file declares as plain data, parsed and
 // extracted as a source file is, with the same limit on one parse.
-export async function declaredPlain(files: [string, string][], deadline: number, parseMs = MAX_PARSE_MS): Promise<{ file: string; names: string[] }[]> {
+export async function declaredPlain(files: [string, string][], deadline: number, parseMs = MAX_PARSE_MS, stop?: () => boolean): Promise<{ file: string; names: string[] }[]> {
   if (files.length === 0) return [];
+  if (performance.now() > deadline || stop?.()) return [];
   const out: { file: string; names: string[] }[] = [];
   const parser = await parserFor("typescript");
   try {
     for (const [file, text] of files) {
-      // Past the build's budget no parse starts: the names stay unknown, a floor.
-      if (performance.now() > deadline) break;
+      // Past the build's budget or memory bound no parse starts: the names stay unknown, a floor.
+      if (performance.now() > deadline || stop?.()) break;
       const limit = Math.min(performance.now() + parseMs, deadline);
       const tree = parser.parse(text, null, { progressCallback: (() => performance.now() > limit) as unknown as (state: unknown) => void });
       if (!tree) continue;
@@ -474,42 +475,10 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
     }
     stage("facts");
 
-    // ---------- base versions of the changed files ----------
-    const baseFacts = new Map<string, { file: string; facts: FileFacts }>();
-    const current = new Set(inputs.map((i) => i.path));
-    let removalUnchecked = 0;
-    const baseManifests = new Map<string, string | null>();
-    const base = args.base;
-    const readBase = base?.read ?? ((path: string, maxBytes: number) => showBlob(args.repoRoot, base?.sha ?? "", path, maxBytes));
-    for (const f of args.base?.files ?? []) {
-      if (f.status === "added" || !args.base) continue;
-      const basePath = f.oldPath ?? f.path;
-      if (isManifest(basePath)) {
-        const bytes = await readBase(basePath, LOCKFILE_BYTES);
-        baseManifests.set(basePath, bytes === null ? null : bytes.toString("utf8"));
-      }
-      const lang = langOf(basePath);
-      if (!lang) continue;
-      known.add(basePath);
-      if (f.status !== "deleted" && !current.has(f.path)) continue;
-      // Base versions count against the same caps: the size is asked
-      // before the bytes are read, and the budget, the memory bound and the
-      // parse cap hold.
-      const admitted = !overBudget() && heapUsed() <= maxHeap;
-      const bytes = admitted ? await readBase(basePath, maxFileBytes) : null;
-      const got = bytes === null ? null : await factsFor(lang, blobId(bytes), () => bytes, !overBudget() && parsers.count < maxFiles);
-      if (!got?.facts) {
-        removalUnchecked++;
-        continue;
-      }
-      baseFacts.set(f.path, { file: basePath, facts: got.facts });
-    }
-    stage("base");
-
     // ---------- the memory bound past the files ----------
-    // Resolution, the framework plugins and the export comparison hold the
-    // memory bound too: past it they stop as they stop at the budget, and
-    // the graph is partial.
+    // Base manifests, declarations, resolution, the framework plugins and the
+    // export comparison hold the memory bound too: past it they stop as they
+    // stop at the budget, and the graph is partial.
     let heapStopped = false;
     let heapReadAt = Number.NEGATIVE_INFINITY;
     const overHeap = () => {
@@ -527,6 +496,40 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
     };
     const stopUnthrottled = () => overBudget() || overHeap();
 
+    // ---------- base versions of the changed files ----------
+    const baseFacts = new Map<string, { file: string; facts: FileFacts }>();
+    const current = new Set(inputs.map((i) => i.path));
+    let removalUnchecked = 0;
+    const baseManifests = new Map<string, string | null>();
+    const base = args.base;
+    const readBase = base?.read ?? ((path: string, maxBytes: number) => showBlob(args.repoRoot, base?.sha ?? "", path, maxBytes));
+    for (const f of args.base?.files ?? []) {
+      if (f.status === "added" || !args.base) continue;
+      const basePath = f.oldPath ?? f.path;
+      if (isManifest(basePath)) {
+        if (!overBudget() && !overHeap()) {
+          const bytes = await readBase(basePath, LOCKFILE_BYTES);
+          baseManifests.set(basePath, bytes === null ? null : bytes.toString("utf8"));
+        }
+      }
+      const lang = langOf(basePath);
+      if (!lang) continue;
+      known.add(basePath);
+      if (f.status !== "deleted" && !current.has(f.path)) continue;
+      // Base versions count against the same caps: the size is asked
+      // before the bytes are read, and the budget, the memory bound and the
+      // parse cap hold.
+      const admitted = !overBudget() && !overHeap();
+      const bytes = admitted ? await readBase(basePath, maxFileBytes) : null;
+      const got = bytes === null ? null : await factsFor(lang, blobId(bytes), () => bytes, !overBudget() && parsers.count < maxFiles);
+      if (!got?.facts) {
+        removalUnchecked++;
+        continue;
+      }
+      baseFacts.set(f.path, { file: basePath, facts: got.facts });
+    }
+    stage("base");
+
     // ---------- projects and resolution ----------
     // Asked once per file by the resolver and by every framework plugin: kept per file.
     const projects = new Map<string, string>();
@@ -535,7 +538,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       if (p === undefined) projects.set(file, (p = projectFolder(model, goModules, file)));
       return p;
     };
-    const declared = await declaredPlain(declarations, deadline, maxParseMs);
+    const declared = await declaredPlain(declarations, deadline, maxParseMs, overHeap);
     // Read the heap unthrottled at the resolve stage boundary.
     if (!overBudget()) overHeap();
     const world = createWorld({ files: inputs, known, model, goModules, declared, stop });

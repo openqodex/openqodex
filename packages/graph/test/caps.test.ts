@@ -21,6 +21,8 @@
 // 9. A shared throttle across stages lets a heap crossing after the first
 //    read in resolve go unseen through resolve and frameworks with no base,
 //    reporting status ok.
+// 10. Declaration files (.d.ts) and base manifests are parsed or read past
+//     the memory bound without stopping or marking the graph partial.
 import { afterAll, describe, expect, it } from "vitest";
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -200,5 +202,35 @@ describe("the caps of a build", () => {
     const skipped = g.frameworks.plugins.filter((p) => p.status === "stopped");
     expect(skipped.length).toBeGreaterThan(0);
     expect(skipped.every((p) => p.stoppedBy === "memory" && p.reason?.includes("memory bound"))).toBe(true);
+  });
+
+  it("skips parsing declaration files when the heap is over the bound from the start (10)", async () => {
+    const root = repo({ "env.d.ts": "declare const V: string;\n" });
+    const opened = await openStore(root, { home });
+    if (!opened.ok) throw new Error(opened.reason);
+    const g = await buildGraph({ repoRoot: root, store: opened.store, maxHeapMb: 1, heapUsed: () => 2 * 1024 * 1024 });
+    expect(g.status.status).toBe("partial");
+    expect(g.status.reasons.some((r) => r.includes("1 MB memory bound"))).toBe(true);
+    expect(g.status.generation).not.toBeNull();
+    const saved = opened.store.open({ id: g.status.generation! });
+    expect(saved?.manifest.complete).toBe(false);
+    const projects = JSON.parse(saved?.read("projects.json") ?? "{}") as { declared?: unknown };
+    expect(projects.declared).toBeUndefined();
+  });
+
+  it("skips reading base manifests when the heap is over the bound (10)", async () => {
+    const root = repo({ "package.json": '{"name":"pkg","version":"1.0.0"}\n' });
+    commitAll(root);
+    writeFiles(root, { "package.json": '{"name":"pkg","version":"2.0.0"}\n' });
+    const change = await getChange({ repoRoot: root, scope: { uncommitted: true }, exclude: [] });
+    let baseReads = 0;
+    const read = async (path: string, maxBytes: number) => {
+      baseReads++;
+      return showBlob(root, change.baseSha, path, maxBytes);
+    };
+    const g = await buildGraph({ repoRoot: root, store: null, maxHeapMb: 1, heapUsed: () => 2 * 1024 * 1024, base: { sha: change.baseSha, files: change.files, read } });
+    expect(baseReads).toBe(0);
+    expect(g.status.status).toBe("partial");
+    expect(g.status.reasons).toContain("the export surface was not compared: the heap passed the 1 MB memory bound");
   });
 });
