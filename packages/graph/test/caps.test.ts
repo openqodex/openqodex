@@ -201,6 +201,7 @@ describe("the caps of a build", () => {
     expect(g.status.filesParsed).toBe(2);
     expect(g.status.status).toBe("partial");
     expect(g.status.reasons.some((r) => r.includes("1 MB memory bound"))).toBe(true);
+    expect(g.status.cuts.find((c) => c.by === "memory")).toMatchObject({ omitted: null, exact: false });
     const skipped = g.frameworks.plugins.filter((p) => p.status === "stopped");
     expect(skipped.length).toBeGreaterThan(0);
     expect(skipped.every((p) => p.stoppedBy === "memory" && p.reason?.includes("memory bound"))).toBe(true);

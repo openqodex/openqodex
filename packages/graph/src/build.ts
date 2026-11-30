@@ -674,7 +674,8 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       const escapesCut = resolveBudget && resolved.escapesCut;
       const lost = [left > 0 ? `${plural(left, "file")} not read` : "", unresolved > 0 ? `the calls of ${plural(unresolved, "file")} not resolved` : ""].filter(Boolean).join(" and ");
       reasons.push(`the ${(budgetMs / 1000).toFixed(budgetMs < 1000 ? 3 : 0)} s budget ran out${lost ? ` with ${lost}` : ""}${escapesCut ? ", before every way a function escapes was found" : ""}`);
-      cuts.push({ by: "budget", at: null, omitted: left + unresolved, exact: true, unit: "files", note: `stopped ${Math.max(0, Math.round(performance.now() - deadline))} ms after the ${budgetMs} ms budget` });
+      const omitted = left + unresolved;
+      cuts.push({ by: "budget", at: null, omitted: omitted > 0 ? omitted : null, exact: omitted > 0, unit: "files", note: `stopped ${Math.max(0, Math.round(performance.now() - deadline))} ms after the ${budgetMs} ms budget` });
     }
     if (memoryFilesStopped || heapStopped) {
       const left = notRead.filter((n) => n.reason === "memory").length;
@@ -682,7 +683,8 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       const escapesCut = resolveHeap && resolved.escapesCut;
       const lost = [left > 0 ? `${plural(left, "file")} not read` : "", unresolved > 0 ? `the calls of ${plural(unresolved, "file")} not resolved` : ""].filter(Boolean).join(" and ");
       reasons.push(!heapStopped ? `the ${config.maxHeapMb} MB memory bound left out ${plural(left, "file")}` : `the ${config.maxHeapMb} MB memory bound was reached${lost ? ` with ${lost}` : ""}${escapesCut ? ", before every way a function escapes was found" : ""}`);
-      cuts.push({ by: "memory", at: null, omitted: left + unresolved, exact: true, unit: "files", note: `the heap passed ${config.maxHeapMb} MB` });
+      const omitted = left + unresolved;
+      cuts.push({ by: "memory", at: null, omitted: omitted > 0 ? omitted : null, exact: omitted > 0, unit: "files", note: `the heap passed ${config.maxHeapMb} MB` });
     }
     if (parseCapped > 0) {
       reasons.push(`the ${plural(maxFiles, "parse")} cap left out ${plural(parseCapped, "file")}; run \`openqodex graph build\` once to complete it`);
