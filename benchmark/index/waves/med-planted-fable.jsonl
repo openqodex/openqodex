@@ -1,1 +1,3 @@
 {"kind":"wave","wave":"med-planted-fable","cap":10,"created":"2026-11-30T02:41:27.264Z"}
+{"kind":"reserve","id":"2026-11-30-med-planted-fable","path":"run","forecastUsd":0,"at":"2026-11-30T02:45:40.259Z","metered":false}
+{"kind":"settle","id":"2026-11-30-med-planted-fable","actualUsd":0.5060378,"at":"2026-11-30T02:46:13.347Z","estimated":true,"metered":false,"listUsd":0}

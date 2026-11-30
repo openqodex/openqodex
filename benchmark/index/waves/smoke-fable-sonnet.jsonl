@@ -1,1 +1,5 @@
 {"kind":"wave","wave":"smoke-fable-sonnet","cap":10,"created":"2026-11-30T02:41:27.137Z"}
+{"kind":"reserve","id":"2026-11-30-smoke-fable","path":"run","forecastUsd":0,"at":"2026-11-30T02:42:07.496Z","metered":false}
+{"kind":"settle","id":"2026-11-30-smoke-fable","actualUsd":0.7203528,"at":"2026-11-30T02:43:09.279Z","metered":false,"listUsd":0}
+{"kind":"reserve","id":"2026-11-30-smoke-sonnet","path":"run","forecastUsd":0,"at":"2026-11-30T02:44:29.766Z","metered":false}
+{"kind":"settle","id":"2026-11-30-smoke-sonnet","actualUsd":0.1543212,"at":"2026-11-30T02:45:07.656Z","metered":false,"listUsd":0}
