@@ -11,13 +11,16 @@
 //    against the release and the registry, so a tampered cache runs before it is refused.
 // 6. An npm release run of the Greptile suite spends its reviews, then the Greptile judge refuses it: that judge
 //    checks the run's build against the comparison's local build, which an npm package has none of.
+// 7. A future package run's manifest omits build.harness (HEAD) or build.harnessDirty.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
 import { benchRoot, git } from "../lib/cases.mjs";
+import { preparePackage } from "../lib/package.mjs";
 import { selectCases, truthOf } from "../lib/suites.mjs";
+import { packageBuild } from "../run.mjs";
 import { removeTempDirs, tempDir } from "../../tests/temp-dirs.mjs";
 
 afterEach(() => vi.unstubAllEnvs());
@@ -120,4 +123,24 @@ it("an npm release run on a dirty checkout is refused before any held-out case i
   writeFileSync(join(s.checkout.repo, "scratch.txt"), "dirty\n");
   expect(s.select, "an npm release run was admitted on a dirty checkout").toThrow(/npm release requires a clean checkout; the tree is dirty/);
   expect(existsSync(s.accessLog), "the access log gained a line").toBe(false);
+});
+
+it("a future package run's build record carries harness (HEAD) and harnessDirty", async () => {
+  const cache = cacheWithPackage();
+  const pkg = await preparePackage("npm:9.9.9", { cache });
+  const checkout = cleanBenchmark();
+  const head = git(checkout.repo, "rev-parse", "HEAD").trim();
+  const clean = packageBuild(pkg, { root: checkout.repo });
+  expect(clean.problems).toEqual([]);
+  expect(clean.build).toMatchObject({
+    package: "npm:9.9.9",
+    commit: null,
+    short: "v9.9.9",
+    dirty: null,
+    harness: head,
+    harnessDirty: false,
+  });
+  writeFileSync(join(checkout.repo, "scratch.txt"), "dirty\n");
+  const dirty = packageBuild(pkg, { root: checkout.repo });
+  expect(dirty.build).toMatchObject({ harness: head, harnessDirty: true });
 });

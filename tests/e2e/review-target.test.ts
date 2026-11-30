@@ -670,4 +670,51 @@ describe("a changed scanner settings file", () => {
     expect(out.status, out.stderr).toBe(0);
     expect(out.stdout).toMatch(/\[gitleaks:settings-file\] \.gitleaksignore:1/);
   });
+  it("adding config/brakeman.ignore raises brakeman:settings-file in scans and agent reviews, and blocks at block_on_severity minor", () => {
+    const dir = fresh();
+    write(dir, "config/brakeman.ignore", '{"ignored_warnings": []}\n');
+    const scanOnly = (label: string, only: string): Scan => {
+      const out = run(label, dir, ["scan", "--only", only, "--no-install", "--format", "json"]);
+      if (out.status === 2) throw new Error(out.stderr);
+      return { status: out.status, report: JSON.parse(out.stdout) as Scan["report"] };
+    };
+    const byBrakeman = scanOnly("settings-brakeman-root", "brakeman");
+    expect(byBrakeman.status).toBe(0);
+    expect(byBrakeman.report.findings.map((f) => `${f.source} ${f.file_path}:${f.line_number} ${f.severity}`)).toEqual([
+      "brakeman:settings-file config/brakeman.ignore:1 minor",
+    ]);
+    const byGitleaks = scanOnly("settings-brakeman-only-gitleaks", "gitleaks");
+    expect(byGitleaks.status).toBe(0);
+    expect(byGitleaks.report.findings.map((f) => `${f.source} ${f.file_path}:${f.line_number} ${f.severity}`)).toEqual([
+      "brakeman:settings-file config/brakeman.ignore:1 minor",
+    ]);
+    writeConfig(dir, "review:\n  block_on_severity: minor\n");
+    const blocked = scanOnly("settings-brakeman-block-minor", "brakeman");
+    expect(blocked.status).toBe(1);
+    expect(blocked.report.verdict).toBe("blocked");
+    const brief = run("settings-brakeman-brief", dir, ["review", "--agent", "--only", "brakeman", "--no-install", "--no-graph"]);
+    expect(brief.status, brief.stderr).toBe(0);
+    expect(brief.stdout).toMatch(/\[brakeman:settings-file\] config\/brakeman\.ignore:1/);
+  });
+  it("backend/config/brakeman.ignore raises brakeman:settings-file, lookalikes and brakeman.yml raise nothing, and scanners.disable suppresses it", () => {
+    const dir = fresh();
+    write(dir, "backend/config/brakeman.ignore", '{"ignored_warnings": []}\n');
+    write(dir, "brakeman.ignore", '{"ignored_warnings": []}\n');
+    write(dir, "myconfig/brakeman.ignore", '{"ignored_warnings": []}\n');
+    write(dir, "config/brakeman.yml", "--- {}\n");
+    const scanBrakeman = (label: string): Scan => {
+      const out = run(label, dir, ["scan", "--only", "brakeman", "--no-install", "--format", "json"]);
+      if (out.status === 2) throw new Error(out.stderr);
+      return { status: out.status, report: JSON.parse(out.stdout) as Scan["report"] };
+    };
+    const nested = scanBrakeman("settings-brakeman-nested");
+    expect(nested.status).toBe(0);
+    expect(nested.report.findings.map((f) => `${f.source} ${f.file_path}:${f.line_number} ${f.severity}`)).toEqual([
+      "brakeman:settings-file backend/config/brakeman.ignore:1 minor",
+    ]);
+    writeConfig(dir, "review:\n  block_on_severity: major\nscanners:\n  disable: [brakeman]\n");
+    const disabled = scanBrakeman("settings-brakeman-disabled");
+    expect(disabled.status).toBe(0);
+    expect(settingsTokens(disabled)).toEqual([]);
+  });
 });

@@ -172,10 +172,12 @@ const STATE_SETTINGS = [".openqodex/config.yaml", ".openqodex/custom-instruction
 // a fresh real folder. A target review leaves the root config as the target
 // has it: it is part of the code under review, and its config is read from
 // the developer's repository instead.
-export function placeSettings(repoRoot: string, tree: string, rootConfig: boolean): void {
+// With `copySettings` false, leave the fresh folder empty without reading the work tree.
+export function placeSettings(repoRoot: string, tree: string, rootConfig: boolean, copySettings = true): void {
   rmSync(join(tree, ".openqodex"), { recursive: true, force: true });
   if (rootConfig) rmSync(join(tree, ".openqodex.yaml"), { recursive: true, force: true });
   mkdirSync(join(tree, ".openqodex"));
+  if (!copySettings) return;
   for (const rel of rootConfig ? [".openqodex.yaml", ...STATE_SETTINGS] : STATE_SETTINGS) {
     // From the work tree through the repo state reader: a link there stops the scan with one line.
     const text = readRepoFile(repoRoot, rel);
@@ -186,11 +188,13 @@ export function placeSettings(repoRoot: string, tree: string, rootConfig: boolea
 // The review's snapshots, as the review core makes and removes them: a
 // detached work tree under <home>/checkouts/ (the working state, or a
 // target's head with the developer's settings files placed over the
-// commit's).
-export const laptopSnapshots: SnapshotMaker = {
-  make: addTargetCheckout,
-  placeSettings: (repoRoot, tree) => placeSettings(repoRoot, tree, false),
-  lfsPaths,
-  remove: (repoRoot, snapshot) => removeTargetCheckout(repoRoot, snapshot.tree),
-  removeNow: removeCheckoutNow,
-};
+// commit's, or an empty `.openqodex` folder when `copySettings` is false).
+export function laptopSnapshots(copySettings = true): SnapshotMaker {
+  return {
+    make: addTargetCheckout,
+    placeSettings: (repoRoot, tree) => placeSettings(repoRoot, tree, false, copySettings),
+    lfsPaths,
+    remove: (repoRoot, snapshot) => removeTargetCheckout(repoRoot, snapshot.tree),
+    removeNow: removeCheckoutNow,
+  };
+}

@@ -1,12 +1,14 @@
 // 1. The filed JSON shapes leave pages unread or hide planted scalar errors.
 // 2. A dependency store loses files between summary pages or consumes line pages.
 // 3. The integration receipt must count structural summaries once C3 lands.
+// 4. A modified JSON file whose disk-spilled patch passes 5 MB loses its old side and reports unknown counts.
+// 5. A modified JSON file whose old side cannot be rebuilt as JSON is credited by a digest instead of falling back to parts.
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, expect, it } from "vitest";
 import type { ReviewUnit } from "@openqodex/core";
 import "./global-setup.js";
-import { demo, readJson, report, reportDir, run, stagedProviderEnv, writeConfig } from "./support.js";
+import { demo, git, readJson, report, reportDir, run, stagedProviderEnv, writeConfig } from "./support.js";
 import { removeTempDirs } from "../temp-dirs.mjs";
 import { fixDemoSecret } from "../golden/fixture-secret.mjs";
 
@@ -146,3 +148,85 @@ it("reviews all 798 dependency-store files through bounded summary pages and sti
   }
   expect(readJson<{ delivered: { path: string }[] }[]>(join(out, "rounds.json")).flatMap((r) => r.delivered).filter((h) => h.path.startsWith(".pnpm-store/"))).toEqual([]);
 });
+
+it("rebuilds the old side of a modified JSON file whose disk-spilled patch exceeds 5 MB", () => {
+  const dir = demo("digest-over-5mb-patch");
+  fixDemoSecret(dir);
+  // One line per record keeps the rewrite in one contiguous hunk over the part budget.
+  const format = (records: unknown[]) => "[\n" + records.map((r) => "  " + JSON.stringify(r)).join(",\n") + "\n]\n";
+  const before = Array.from({ length: 252 }, (_, i) => ({
+    id: i,
+    count: i,
+    payload: `old-${i}-`.padEnd(13000, "a"),
+  }));
+  const beforeText = format(before);
+  expect(Buffer.byteLength(beforeText)).toBeGreaterThan(3 * 1024 * 1024);
+  expect(Buffer.byteLength(beforeText)).toBeLessThan(5 * 1024 * 1024);
+  writeFileSync(join(dir, "data.json"), beforeText);
+  git(dir, "add", "data.json");
+  git(dir, "commit", "-qm", "Add baseline JSON");
+
+  const after = Array.from({ length: 250 }, (_, i) => ({
+    id: i,
+    count: i === 0 ? "zero" : i,
+    payload: `new-${i}-`.padEnd(13000, "b"),
+  }));
+  const afterText = format(after);
+  expect(Buffer.byteLength(afterText)).toBeGreaterThan(3 * 1024 * 1024);
+  expect(Buffer.byteLength(afterText)).toBeLessThan(5 * 1024 * 1024);
+  writeFileSync(join(dir, "data.json"), afterText);
+  // Every record line changed: 250 lines added and 252 removed, > 6 MB unified diff.
+  expect(git(dir, "diff", "--numstat", "--", "data.json").trim()).toBe("250\t252\tdata.json");
+
+  writeConfig(dir, "review:\n  stages: true\n");
+  const result = run("digest-over-5mb-patch", dir, flags, { env: stagedProviderEnv("claude") });
+  expect(result.status, result.stderr).toBe(0);
+  const saved = report(dir);
+  expect(saved.completion!.status, JSON.stringify(saved.completion!.missing)).toBe("complete");
+  expect(saved.completion!.coverage.unread).toEqual([]);
+
+  const out = reportDir(dir);
+  const dataUnits = readJson<ReviewUnit[]>(join(out, "units.json")).filter((u) => u.files.includes("data.json"));
+  expect(dataUnits.length).toBeGreaterThan(0);
+  expect(dataUnits.every((u) => u.digest?.kind === "json")).toBe(true);
+  expect(dataUnits.flatMap((u) => u.digest!.omitted).some((o) => o.why.includes("old side unavailable"))).toBe(false);
+
+  const briefs = savedBriefs(out).filter((text) => dataUnits.some((u) => text.includes(`Unit: ${u.id}\n`))).join("\n");
+  expect(briefs).toContain("records $.[]: added 0, removed 2, changed 250; total 250");
+  expect(briefs).toContain("type change $[0].count@");
+  expect(briefs).toContain("number -> string");
+  expect(briefs).not.toContain("old side unavailable");
+  expect(briefs).not.toContain("added unknown");
+}, 300_000);
+
+it("falls back to parts instead of a digest when a modified JSON file has an unparseable old side", () => {
+  const dir = demo("digest-malformed-old-json");
+  fixDemoSecret(dir);
+  writeFileSync(join(dir, "data.json"), "not-json\n");
+  git(dir, "add", "data.json");
+  git(dir, "commit", "-qm", "Add malformed baseline JSON");
+
+  const next = JSON.stringify(Array.from({ length: 1200 }, (_, id) => ({ id, value: "v".repeat(100) })), null, 2) + "\n";
+  expect(Buffer.byteLength(next)).toBeGreaterThan(140 * 1024);
+  writeFileSync(join(dir, "data.json"), next);
+
+  writeConfig(dir, "review:\n  stages: true\n");
+  const result = run("digest-malformed-old-json", dir, flags, { env: stagedProviderEnv("claude") });
+  expect(result.status, result.stderr).toBe(0);
+  const saved = report(dir);
+  expect(saved.completion!.status, JSON.stringify(saved.completion!.missing)).toBe("complete");
+  expect(saved.completion!.coverage.unread).toEqual([]);
+
+  const out = reportDir(dir);
+  const allUnits = readJson<ReviewUnit[]>(join(out, "units.json"));
+  const dataUnits = allUnits.filter((u) => u.files.includes("data.json"));
+  expect(dataUnits.length).toBeGreaterThan(0);
+  expect(dataUnits.every((u) => u.digest === undefined)).toBe(true);
+  expect(saved.completion!.coverage.given!.filter((g) => g.path === "data.json").every((g) => g.by === "brief")).toBe(true);
+
+  const briefs = savedBriefs(out);
+  const dataBriefs = briefs.filter((text) => dataUnits.some((u) => text.includes(`Unit: ${u.id}\n`))).join("\n");
+  expect(dataBriefs).toContain("-not-json");
+  expect(JSON.stringify(allUnits)).not.toContain("old side unavailable");
+  expect(briefs.join("\n")).not.toContain("old side unavailable");
+}, 300_000);

@@ -136,3 +136,13 @@ export function snapshot(s: Sandbox): Record<string, string> {
 export function status(s: Sandbox): string {
   return git(s.repo, "status", "--porcelain", "--untracked-files=all");
 }
+
+// A live lock on every tool makes the background install skip it, so a test
+// that tracks files never starts a download.
+export function lockTools(s: Sandbox): void {
+  const tools = Object.keys((JSON.parse(readFileSync(join(BIN, "..", "..", "toolchain.json"), "utf8")) as { tools: Record<string, unknown> }).tools);
+  for (const tool of tools) {
+    mkdirSync(join(s.oqHome, "tools", tool), { recursive: true });
+    writeFileSync(join(s.oqHome, "tools", tool, ".lock"), `${process.pid} test\n`);
+  }
+}

@@ -15,6 +15,7 @@ import type { FileHandle } from "node:fs/promises";
 import { constants, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
+import { endInput } from "./child-input.js";
 import { createCoverageParser, unquoteDiffPath } from "./diff.js";
 import { DiffStore } from "./diff-store.js";
 import { matchesGlob } from "./glob.js";
@@ -73,7 +74,8 @@ function spawnGit(cwd: string, args: string[], opts: GitOptions): ChildProcessBy
   return spawn("git", argv, { cwd, env: childEnv(opts.env ?? process.env), stdio: [opts.input === undefined ? "ignore" : "pipe", "pipe", "pipe"] }) as ChildProcessByStdio<Writable | null, Readable, Readable>;
 }
 
-function git(cwd: string, args: string[], opts: GitOptions = {}): Promise<GitResult> {
+// Exported for packages/core/test/child-input.test.ts only (not re-exported from index.ts).
+export function git(cwd: string, args: string[], opts: GitOptions = {}): Promise<GitResult> {
   return new Promise((done, fail) => {
     const child = spawnGit(cwd, args, opts);
     const out: Buffer[] = [];
@@ -81,10 +83,14 @@ function git(cwd: string, args: string[], opts: GitOptions = {}): Promise<GitRes
     child.stdout.on("data", (b: Buffer) => out.push(b));
     child.stderr.on("data", (b: Buffer) => err.push(b));
     child.on("error", (e) => fail(new OpenQodexError(`could not run git: ${e.message}`)));
-    child.on("close", (code) =>
-      done({ code: code ?? 1, stdout: Buffer.concat(out), stderr: Buffer.concat(err).toString("utf8") }),
-    );
-    if (opts.input !== undefined) child.stdin?.end(opts.input);
+    const stdin = opts.input === undefined ? null : endInput(child.stdin, opts.input);
+    child.on("close", (code) => {
+      void (stdin?.closed ?? Promise.resolve()).then(() => {
+        const inputError = stdin?.error() ?? null;
+        if (inputError && code === 0) fail(new OpenQodexError(`git did not read all of its input: ${inputError.message}`));
+        else done({ code: code ?? 1, stdout: Buffer.concat(out), stderr: Buffer.concat(err).toString("utf8") });
+      });
+    });
   });
 }
 
@@ -706,7 +712,8 @@ async function lineCounts(cwd: string, ids: (string | null)[], env: NodeJS.Proce
 }
 
 // Counted as the output streams, so no blob is held whole.
-function batchLineCounts(repoRoot: string, specs: string[], env: NodeJS.ProcessEnv): Promise<number[]> {
+// Exported for packages/core/test/child-input.test.ts only (not re-exported from index.ts).
+export function batchLineCounts(repoRoot: string, specs: string[], env: NodeJS.ProcessEnv): Promise<number[]> {
   if (specs.length === 0) return Promise.resolve([]);
   return new Promise((done, fail) => {
     const argv: string[] = [];
@@ -756,11 +763,15 @@ function batchLineCounts(repoRoot: string, specs: string[], env: NodeJS.ProcessE
     });
     child.stderr.on("data", (b: Buffer) => err.push(b));
     child.on("error", (e) => fail(new OpenQodexError(`could not run git: ${e.message}`)));
+    const stdin = endInput(child.stdin, `${specs.join("\n")}\n`);
     child.on("close", (code) => {
-      if (code !== 0 || counts.length !== specs.length) fail(failure(["cat-file"], code ?? 1, Buffer.concat(err).toString("utf8")));
-      else done(counts);
+      void stdin.closed.then(() => {
+        const inputError = stdin.error();
+        if (code !== 0 || counts.length !== specs.length) fail(failure(["cat-file"], code ?? 1, Buffer.concat(err).toString("utf8")));
+        else if (inputError) fail(new OpenQodexError(`git did not read all of its input: ${inputError.message}`));
+        else done(counts);
+      });
     });
-    child.stdin.end(`${specs.join("\n")}\n`);
   });
 }
 

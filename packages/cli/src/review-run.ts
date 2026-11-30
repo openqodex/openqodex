@@ -152,7 +152,7 @@ export type ReviewEnd = { ended: "finished" | "incomplete" | "unavailable" | "no
 export function laptopParts(o: ReviewOptions, repoRoot: string, config: Config): Omit<ReviewDeps, "onEvent" | "onStop"> {
   return {
     drivers: o.drivers ?? DRIVERS,
-    snapshots: laptopSnapshots,
+    snapshots: laptopSnapshots(o.reportDir === undefined),
     diffTempRoot: join(openqodexHomeDir(), "tmp"),
     resolveTool: createToolResolver({ allowInstall: !o.flags.noInstall, installBudgetMs: o.installBudgetMs ?? INSTALL_BUDGET_MS, onProgress: progress(o.flags) }),
     resolveTarget: async (spec) => {

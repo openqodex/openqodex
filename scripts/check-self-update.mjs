@@ -44,7 +44,7 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirS
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { boxEnv, cleanEnv, loadVerifier, verifiedRelease } from "./self-update-check-lib.mjs";
+import { boxEnv, cleanEnv, loadVerifier, verifiedRelease, waitForReleaseAssets } from "./self-update-check-lib.mjs";
 
 const args = process.argv.slice(2);
 const value = (flag) => {
@@ -99,6 +99,12 @@ let fromBin;
 try {
   const verifier = await loadVerifier(repoRoot);
   fromBin = await verifiedRelease(from, metadata, join(releases, from), verifier);
+  await waitForReleaseAssets(to, metadata, verifier, {
+    onRetry: ({ version, what, attempt, elapsedMs, error }) => {
+      const message = error instanceof Error ? error.message : String(error);
+      process.stdout.write(`waiting for openqodex@${version} ${what}: ${message} (attempt ${attempt}, ${Math.round(elapsedMs / 1000)}s elapsed)\n`);
+    },
+  });
   await verifiedRelease(to, metadata, join(releases, to), verifier);
 } catch (error) {
   fail(error instanceof Error ? error.message : String(error));

@@ -35,7 +35,7 @@ A selected scanner reads the whole changed file, except where its section below 
 | cargo-deny | the Rust project |
 | trivy, Checkov and TFLint | the folder of each changed Terraform file |
 
-OpenQodex keeps scanner findings on changed lines as candidates. Dependency advisories from osv-scanner outside those lines appear under "Outside the changed lines": shown for information, never counted toward the verdict, and never in the reviewer's brief. Each osv-scanner advisory names its fixed versions or says "No fixed version published". The fixture and disabled-rule filters also apply to these advisories. The severity threshold does not hide them. SARIF includes only findings and unreviewed candidates, so it carries no outside advisories.
+OpenQodex keeps scanner findings on changed lines as candidates. For osv-scanner, each advisory matches a bounded lockfile entry by package name and version. An unmatched advisory in a newly added lockfile still counts at line 1. In a modified lockfile, an advisory that matches no changed line appears under "Outside the changed lines". Its note explains that no changed line matched. Advisories from untouched lockfiles appear there too. Outside advisories are shown for information, never counted toward the verdict, and never in the reviewer's brief. Each osv-scanner advisory names its fixed versions or says "No fixed version published". The fixture and disabled-rule filters also apply to these advisories. The severity threshold does not hide them. SARIF includes only findings and unreviewed candidates, so it carries no outside advisories.
 
 OpenQodex keeps the scanner findings on changed lines. Then it drops findings in fixture files, unless `review.include_fixtures` is on. It also drops findings of the rules that `review.disabled_rules` names. Then it merges findings that name the same problem on the same lines. "What scan.json records" below lists these steps.
 
@@ -224,6 +224,7 @@ Several scanners read settings or an ignore list from the repository, as OpenQod
 | osv-scanner | `osv-scanner.toml` | any folder |
 | SQLFluff | `.sqlfluff`, `.sqlfluffignore`; `setup.cfg`, `tox.ini` and `pep8.ini` when the change alters their `[sqlfluff]` and `[sqlfluff:...]` sections, with their `[DEFAULT]` keys; `pyproject.toml` when the change alters its `[tool.sqlfluff]` table | any folder |
 | cargo-deny | `deny.exceptions.toml`, `.deny.exceptions.toml` | any folder |
+| brakeman | `config/brakeman.ignore` | any folder |
 
 `pyproject.toml`, `setup.cfg`, `tox.ini` and `pep8.ini` belong to other tools too. So OpenQodex compares only what the scanner reads from them, in the base and in the change. It compares by meaning. It reads `pyproject.toml` with a TOML parser. It reads the INI files by the rules of Python's configparser, as SQLFluff reads them. A version bump in `[project]` raises nothing. A rule switched off in any TOML form raises a candidate, even with a quoted or escaped key. A file that does not parse, or that OpenQodex cannot read, on either side counts as changed.
 

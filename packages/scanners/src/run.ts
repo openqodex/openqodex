@@ -46,7 +46,7 @@ import type {
   TrailStage,
 } from "@openqodex/core";
 import { sameProblemClass } from "./same-problem.js";
-import { ADAPTERS, IN_PROCESS, SETTINGS_FILES } from "./adapters/index.js";
+import { ADAPTERS, IN_PROCESS, SETTINGS_FILES, matchesSettingsFile } from "./adapters/index.js";
 import { repoFacts, type RepoFacts } from "./detect.js";
 import { DISABLED_REASON, NOTHING_TO_CHECK, selectScanners, type ScannerChoice } from "./select.js";
 import type { SettingsFile } from "./adapters/index.js";
@@ -56,6 +56,7 @@ import type { Adapter } from "./adapters/index.js";
 import { dropFixtureFindings, overlapsCoverage } from "./filter.js";
 import { laptopScratch, scratchAt, type Scratch } from "./scratch.js";
 import { SEMGREP_MAX_TARGET_BYTES } from "./adapters/semgrep.js";
+import { copyUnanchoredFlag, isUnanchoredFinding } from "./adapters/osv-scanner.js";
 import { findMarkers, SUPPRESSION_MARKERS } from "./suppression.js";
 
 // A custom scanner prepared by the custom module. `skipped` is set when the
@@ -101,9 +102,10 @@ export async function runScanners(args: {
   // The changed lines. Absent for a whole-repo review: then every finding
   // in a file of `changedPaths` is kept, whatever its line.
   coverage?: DiffCoverage;
-  // The base's copy of a file (null when the base has none): what tells
-  // whether a change altered what a scanner reads from a shared file such
-  // as pyproject.toml.
+  // The base's copy of a file (null when the base has none): tells whether a
+  // change altered what a scanner reads from a shared file such as
+  // pyproject.toml, and distinguishes a whole-added lockfile from a modified
+  // one. Without it, an unanchored lockfile advisory is not counted.
   baseText?: (path: string) => Promise<string | null>;
   config: Config;
   resolveTool: ResolveTool;
@@ -175,10 +177,30 @@ export async function runScanners(args: {
   const inScope = new Set(args.changedPaths);
   const coverage = args.coverage;
   const raw = outcomes.flatMap((o) => toRunDirRelative(o.findings, args.repoDir));
+  // An unanchored lockfile advisory (emitted at line 1) stays counted only when
+  // the base has no copy of the file (the change added the lockfile whole).
+  // For a modified lockfile, changed line 1 must not promote it to a candidate.
+  const addedUnanchored = new Set<string>();
+  if (coverage && args.baseText) {
+    const paths = new Set<string>();
+    for (const f of raw) {
+      if (isUnanchoredFinding(f) && inScope.has(f.filePath) && overlapsCoverage(f, coverage)) paths.add(f.filePath);
+    }
+    await Promise.all(
+      [...paths].map(async (filePath) => {
+        if ((await args.baseText!(filePath).catch(() => "")) === null) addedUnanchored.add(filePath);
+      }),
+    );
+  }
   // The stage that dropped each finding one did: the trail's record of it.
   const dropped = new Map<StaticFinding, TrailStage>();
   const lineStage = (f: StaticFinding): TrailStage | null => {
-    if (coverage ? overlapsCoverage(f, coverage) : inScope.has(f.filePath)) return null;
+    if (coverage) {
+      if (isUnanchoredFinding(f) && inScope.has(f.filePath) && !addedUnanchored.has(f.filePath)) return "changed-lines";
+      if (overlapsCoverage(f, coverage)) return null;
+    } else if (inScope.has(f.filePath)) {
+      return null;
+    }
     return inScope.has(f.filePath) ? "changed-lines" : "outside-change";
   };
   const informational = new Set<StaticFinding>();
@@ -484,8 +506,7 @@ async function settingsFindings(args: SettingsArgs): Promise<StaticFinding[]> {
   for (const [source, files] of Object.entries(SETTINGS_FILES) as [BuiltinScanner, readonly SettingsFile[]][]) {
     if (!args.wanted(source)) continue;
     for (const filePath of args.changedPaths) {
-      const name = filePath.slice(filePath.lastIndexOf("/") + 1);
-      const entry = files.find((f) => (f.anyFolder ? f.path === name : f.path === filePath));
+      const entry = files.find((f) => matchesSettingsFile(filePath, f));
       if (entry === undefined) continue;
       if (entry.reader && !(await touchesShared(args, filePath, entry.reader))) continue;
       const line = args.coverage.get(filePath)?.min() ?? 1;
@@ -780,8 +801,51 @@ export function toRunDirRelative(
   };
   return findings.map((f) => {
     const filePath = rebaseFindingPath(f.filePath, runDir, realRunDirOnce);
-    return filePath === f.filePath ? f : { ...f, filePath };
+    const message = redactRunDirFromMessage(f.message, runDir, realRunDirOnce);
+    if (filePath === f.filePath && message === f.message) return f;
+    const rebased = { ...f, filePath, message };
+    copyUnanchoredFlag(f, rebased);
+    return rebased;
   });
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// A scanner can quote an absolute path inside its message text, not only in
+// filePath (rubocop's Lint/DuplicateMethods names both definitions by the
+// path it was given). Both the given run dir and its resolved symlink are
+// stripped longest first and only at a left path boundary (start, whitespace,
+// quote, `(`, `=`, `:`, `[`, `<`, `{`, `,`, `;`, or `file://`), so a shorter
+// symlinked root cannot cut the middle out of its own realpath (such as
+// /private/tmp/work -> /privateapp) or out of another path with a shared
+// suffix. On Windows, match either separator and case-insensitively; POSIX
+// keeps literal `/` and case sensitivity.
+// Exported for unit tests.
+export function redactRunDirFromMessage(
+  message: string,
+  runDir: string,
+  realRunDirOnce: () => string,
+  paths: Pick<typeof path, "isAbsolute" | "sep"> = path,
+): string {
+  if (!message) return message;
+  const roots = [...new Set([runDir, realRunDirOnce()])]
+    .filter((root) => root && paths.isAbsolute(root))
+    .sort((a, b) => b.length - a.length);
+  const windows = paths.sep === "\\";
+  const leftBoundary = windows
+    ? "(?:^|[\\s'\"`(=:[<{,;])(?:file:///?)?"
+    : "(?:^|[\\s'\"`(=:[<{,;])(?:file://)?";
+  let out = message;
+  for (const root of roots) {
+    const rootPattern = windows
+      ? `${root.replace(/[\\/]+$/, "").split(/[\\/]/).map(escapeRegExp).join("[\\\\/]")}[\\\\/]`
+      : escapeRegExp(root.endsWith("/") ? root : `${root}/`);
+    const pattern = new RegExp(`(${leftBoundary})${rootPattern}`, windows ? "gi" : "g");
+    out = out.replace(pattern, "$1");
+  }
+  return out;
 }
 
 function rebaseFindingPath(

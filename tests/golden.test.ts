@@ -7,6 +7,7 @@ import { normalize, normalizedLastReview, normalizedSnapshotHash, snapshotHash }
 import { compareTrees } from "./golden/check.mjs";
 import { fixDemoSecret } from "./golden/fixture-secret.mjs";
 import { answerText } from "./golden/answer.mjs";
+import { parseArgs, prepare } from "./golden/record.mjs";
 import { removeTempDirs, tempDir } from "./temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -123,4 +124,23 @@ it("13. replaces every value of the report's phase timings, and no other number 
   expect(JSON.parse(masked)).toEqual({ timings: { change_ms: "<DURATION_MS>", scan_ms: "<DURATION_MS>", graph_ms: "<DURATION_MS>", brief_ms: "<DURATION_MS>", reviewer_ms: "<DURATION_MS>", finalize_ms: "<DURATION_MS>", total_ms: "<DURATION_MS>" }, stats: { files: 7 } });
   const elsewhere = '{"total_ms": 12, "lines": {"scan_ms": 3}}';
   expect(normalize("report.json", elsewhere, context)).toBe(elsewhere);
+});
+
+it("14. --no-build and OPENQODEX_GOLDEN_NO_BUILD=1 fail clearly naming packages/cli/dist/bin.js when the CLI bundle is absent", async () => {
+  const missingDir = tempDir("oq-golden-nobuild-");
+  const missingBin = join(missingDir, "packages/cli/dist/bin.js");
+  await expect(prepare({ noBuild: true, bin: missingBin })).rejects.toThrow(/packages\/cli\/dist\/bin\.js/);
+
+  const before = process.env.OPENQODEX_GOLDEN_NO_BUILD;
+  process.env.OPENQODEX_GOLDEN_NO_BUILD = "1";
+  try {
+    await expect(prepare({ bin: missingBin })).rejects.toThrow(/packages\/cli\/dist\/bin\.js/);
+  } finally {
+    if (before === undefined) delete process.env.OPENQODEX_GOLDEN_NO_BUILD;
+    else process.env.OPENQODEX_GOLDEN_NO_BUILD = before;
+  }
+
+  expect(parseArgs(["--no-build"])).toEqual({ destination: undefined, noBuild: true });
+  expect(parseArgs(["/tmp/out", "--no-build"])).toEqual({ destination: "/tmp/out", noBuild: true });
+  expect(parseArgs([])).toEqual({ destination: undefined, noBuild: undefined });
 });

@@ -1,18 +1,21 @@
 name: CI
 
 # Where each check runs (decided 2026-10-12, narrowed 2026-10-23, the full
-# gate moved out of the merge path 2026-11-19):
+# gate moved out of the merge path 2026-11-19, golden run added to the fast
+# gate 2026-11-29):
 # - An ordinary pull request, its merge queue run and each push to main get
-#   the fast gate: the Linux gate without the end-to-end tests and the
-#   golden run. Each queued pull request is tested merged with main and with
-#   every pull request ahead of it in the queue. A pull request whose run
-#   fails leaves the queue, and main does not change.
+#   the fast gate: the Linux gate with every unit test and the golden run,
+#   and without the required-scanners check, the growth tests and the
+#   end-to-end tests. Each queued pull request is tested merged with main and
+#   with every pull request ahead of it in the queue. A pull request whose
+#   run fails leaves the queue, and main does not change.
 # - A push to main skips the gate when this workflow's merge queue run on the
 #   same commit passed: the queue pushes the very commit it tested, so the
 #   tree, this file and the gate are the same. A direct push, or a lookup
 #   that fails, runs the gate.
-# - The full gate (the Linux gate with the end-to-end tests and the golden
-#   run, the macOS gate and the scanner-only benchmark) runs in three cases:
+# - The full gate (the Linux gate with the required-scanners check, the
+#   growth tests and the end-to-end tests, the macOS gate and the
+#   scanner-only benchmark) runs in three cases:
 #   the nightly run on main and its button (.github/workflows/nightly.yml);
 #   the release, on the commit it publishes (.github/workflows/release.yml);
 #   a pull request with the label full-ci. The first two call this workflow

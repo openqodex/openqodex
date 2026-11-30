@@ -92,6 +92,25 @@
 //      not type-check) reads as ran because another part gave findings, so
 //      the developer is never told a changed package went unchecked; or its
 //      findings are lost.
+//  41. A scanner that quotes an absolute path inside its message text (not
+//      just filePath), such as rubocop's Lint/DuplicateMethods naming both
+//      definitions by the path it was given, carries the developer's
+//      checkout root into a saved finding (toRunDirRelative).
+//  42. Stripping a shorter root before its longer symlinked realpath, or
+//      stripping a root without a left path boundary, corrupts a realpath
+//      prefixed by another segment (such as /private/tmp/work -> /privateapp)
+//      or a path inside a different root prefix.
+//  43. On Windows, stripping the run dir from a message fails when the tool
+//      prints forward slashes, mixed separators, or different drive or folder
+//      casing.
+//  44. Stripping the run dir misses paths after bracket, angle, brace, comma,
+//      semicolon, or file:// delimiters, or strips paths inside a longer
+//      prefix or suffix without a real boundary.
+// Added for issue #45:
+//  45. A multi-segment anyFolder settings path (config/brakeman.ignore at
+//      root or in a subfolder) is missed by basename-only matching, matches
+//      a bare basename or partial folder name, loosens root-only entries, is
+//      dropped in a fixture folder, or stays when brakeman is disabled.
 
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { execFileSync } from "node:child_process";
@@ -99,15 +118,17 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { REDACTED } from "@openqodex/core";
+import { REDACTED, scanReport } from "@openqodex/core";
 import type {
   BuiltinScanner,
+  Change,
   Config,
   ResolveTool,
   StaticFinding,
 } from "@openqodex/core";
+import { isSettingsFilePath, matchesSettingsFile } from "./adapters/index.js";
 import { parseCheckovJson } from "./adapters/checkov.js";
-import { runScanners, toRunDirRelative } from "./run.js";
+import { redactRunDirFromMessage, runScanners, toRunDirRelative } from "./run.js";
 import type { CustomAdapter } from "./run.js";
 
 const SQL = [
@@ -526,6 +547,175 @@ describe("toRunDirRelative", () => {
     const printed = path.join(fs.realpathSync(real), "app", "main.py");
     expect(toRunDirRelative([ruffFinding(printed)], link)[0].filePath).toBe("app/main.py");
   });
+
+  it("strips the run dir out of the message text too, not only filePath (40)", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "openqodex-rebase-msg-"));
+    roots.push(dir);
+    const relA = path.join("app", "models", "optimized_image.rb:145");
+    const relB = path.join("app", "models", "optimized_image.rb:149");
+    const defA = path.join(dir, relA);
+    const defB = path.join(dir, relB);
+    const rubocopFinding = finding({
+      source: "rubocop",
+      ruleId: "Lint/DuplicateMethods",
+      filePath: "app/models/optimized_image.rb",
+      lineStart: 145,
+      lineEnd: 145,
+      severity: "medium",
+      message: `Lint/DuplicateMethods: Method \`OptimizedImage.downsize\` is defined at both ${defA} and ${defB}.`,
+    });
+    const out = toRunDirRelative([rubocopFinding], dir)[0].message;
+    expect(out).not.toContain(dir);
+    expect(out).toBe(
+      `Lint/DuplicateMethods: Method \`OptimizedImage.downsize\` is defined at both ${relA} and ${relB}.`,
+    );
+  });
+
+  it("strips the longest root first and only at a left path boundary when runDir has a symlinked prefix (42)", () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "openqodex-rebase-msg-prefix-"));
+    roots.push(base);
+    const real = path.join(base, "private", "work");
+    const link = path.join(base, "work");
+    fs.mkdirSync(path.join(real, "app"), { recursive: true });
+    fs.symlinkSync(real, link);
+    const resolved = fs.realpathSync(link);
+    const resolvedBase = fs.realpathSync(base);
+    // On macOS base is /var/... and resolvedBase is /private/var/..., so
+    // base is a suffix of resolvedBase; also test an explicit outer prefix so
+    // the left-boundary check is exercised on every OS.
+    const outsidePrefix = `${path.sep}prefix${link.startsWith(path.sep) ? "" : path.sep}${link}`;
+    const rel = (name: string) => path.join("app", name);
+    const msg = [
+      `${path.join(resolved, rel("a.rb"))}:1`,
+      `(${path.join(link, rel("b.rb"))}:2)`,
+      `path=${path.join(resolved, rel("c.rb"))}:3`,
+      `at:${path.join(link, rel("d.rb"))}:4`,
+      `"${path.join(resolved, rel("e.rb"))}:5"`,
+      `'${path.join(link, rel("f.rb"))}:6'`,
+      `\`${path.join(resolved, rel("g.rb"))}:7\``,
+      `${path.join(outsidePrefix, rel("other.rb"))}:8`,
+    ].join(" ");
+    const out = toRunDirRelative([finding({ message: msg })], link)[0].message;
+    expect(out).toBe(
+      [
+        `${rel("a.rb")}:1`,
+        `(${rel("b.rb")}:2)`,
+        `path=${rel("c.rb")}:3`,
+        `at:${rel("d.rb")}:4`,
+        `"${rel("e.rb")}:5"`,
+        `'${rel("f.rb")}:6'`,
+        `\`${rel("g.rb")}:7\``,
+        `${path.join(outsidePrefix, rel("other.rb"))}:8`,
+      ].join(" "),
+    );
+    const macMsg = `defined at ${path.join(resolvedBase, "app", "a.rb")}:10`;
+    expect(toRunDirRelative([finding({ message: macMsg })], base)[0].message).toBe(`defined at ${rel("a.rb")}:10`);
+    if (fs.existsSync("/tmp") && fs.realpathSync("/tmp") !== "/tmp") {
+      const realTmp = fs.realpathSync("/tmp");
+      const tmpMsg = `defined at ${path.join(realTmp, "app", "a.rb")}:10 and ${path.join("/tmp", "app", "b.rb")}:20`;
+      expect(toRunDirRelative([finding({ message: tmpMsg })], "/tmp")[0].message).toBe(
+        `defined at ${rel("a.rb")}:10 and ${rel("b.rb")}:20`,
+      );
+    }
+  });
+
+  it("strips Windows roots across slash styles and letter case, keeping non-matching paths intact (43)", () => {
+    const runDir = "C:\\Work\\LinkRepo\\";
+    const realDir = "C:\\Users\\Dev\\Real.Repo";
+    const msg = [
+      "C:\\Work\\LinkRepo\\app\\a.rb:1",
+      "(C:/Users/Dev/Real.Repo/app/b.rb:2)",
+      "path=c:\\users\\dev\\REAL.REPO/app\\c.rb:3",
+      "at:c:/work/linkrepo/app/d.rb:4",
+      "C:\\Work\\LinkRepo-other\\app\\e.rb:5",
+      "D:\\prefix\\C:\\Work\\LinkRepo\\app\\f.rb:6",
+      "C:\\Users\\Dev\\RealXRepo\\app\\g.rb:7",
+    ].join(" ");
+    const out = redactRunDirFromMessage(msg, runDir, () => realDir, path.win32);
+    expect(out).toBe(
+      [
+        "app\\a.rb:1",
+        "(app/b.rb:2)",
+        "path=app\\c.rb:3",
+        "at:app/d.rb:4",
+        "C:\\Work\\LinkRepo-other\\app\\e.rb:5",
+        "D:\\prefix\\C:\\Work\\LinkRepo\\app\\f.rb:6",
+        "C:\\Users\\Dev\\RealXRepo\\app\\g.rb:7",
+      ].join(" "),
+    );
+
+    const uncOut = redactRunDirFromMessage(
+      "at \\\\server\\share\\repo\\src\\a.ts and //SERVER/SHARE/REPO/src/b.ts",
+      "\\\\server\\share\\repo\\",
+      () => "\\\\server\\share\\repo",
+      path.win32,
+    );
+    expect(uncOut).toBe("at src\\a.ts and src/b.ts");
+
+    const posixOut = redactRunDirFromMessage(
+      "at /Work/Repo/a.rb and /work/repo/b.rb and \\work\\repo\\c.rb",
+      "/work/repo",
+      () => "/work/repo",
+      path.posix,
+    );
+    expect(posixOut).toBe("at /Work/Repo/a.rb and b.rb and \\work\\repo\\c.rb");
+  });
+
+  it("strips roots after bracket, angle, brace, comma, semicolon, and file:// boundaries without matching inside paths (44)", () => {
+    const runDir = "/tmp/work";
+    const realDir = "/private/tmp/work";
+    const msg = [
+      "[/tmp/work/app/a.rb:1]",
+      "</private/tmp/work/app/b.rb:2>",
+      "{/tmp/work/app/c.rb:3}",
+      "first,/private/tmp/work/app/d.rb:4",
+      "first;/tmp/work/app/e.rb:5",
+      "file:///tmp/work/app/f.rb:6",
+      "(file:///private/tmp/work/app/g.rb:7)",
+      "/prefix/tmp/work/app/h.rb:8",
+      "/other/private/tmp/work/app/i.rb:9",
+      "notfile:///tmp/work/app/j.rb:10",
+      "https://example.com/tmp/work/app/k.rb:11",
+    ].join(" ");
+    const out = redactRunDirFromMessage(msg, runDir, () => realDir, path.posix);
+    expect(out).toBe(
+      [
+        "[app/a.rb:1]",
+        "<app/b.rb:2>",
+        "{app/c.rb:3}",
+        "first,app/d.rb:4",
+        "first;app/e.rb:5",
+        "file://app/f.rb:6",
+        "(file://app/g.rb:7)",
+        "/prefix/tmp/work/app/h.rb:8",
+        "/other/private/tmp/work/app/i.rb:9",
+        "notfile:///tmp/work/app/j.rb:10",
+        "https://example.com/tmp/work/app/k.rb:11",
+      ].join(" "),
+    );
+
+    const winMsg = [
+      "[C:\\Work\\Repo\\a.rb]",
+      "<c:/work/repo/b.rb>",
+      "{C:\\Work\\Repo\\c.rb}",
+      "x,C:\\Work\\Repo\\d.rb;C:/Work/Repo/e.rb",
+      "file:///C:/Work/Repo/f.rb",
+      "file://C:\\Work\\Repo\\g.rb",
+      "D:\\prefix\\C:\\Work\\Repo\\h.rb",
+    ].join(" ");
+    const winOut = redactRunDirFromMessage(winMsg, "C:\\Work\\Repo", () => "C:\\Work\\Repo", path.win32);
+    expect(winOut).toBe(
+      [
+        "[a.rb]",
+        "<b.rb>",
+        "{c.rb}",
+        "x,d.rb;e.rb",
+        "file:///f.rb",
+        "file://g.rb",
+        "D:\\prefix\\C:\\Work\\Repo\\h.rb",
+      ].join(" "),
+    );
+  });
 });
 
 // ruff reads [tool.ruff] of pyproject.toml, and [project] requires-python
@@ -674,4 +864,224 @@ describe("candidate order", () => {
     const noted = (await scanWith(partial(undefined))).scan;
     expect(noted.scanners).toEqual([expect.objectContaining({ scanner: "custom:partial", status: "ran", reason: "b: could not type-check" })]);
   });
+});
+
+// Failure cases for #227 unanchored osv-scanner routing:
+//  - An unanchored advisory in a modified lockfile with line 1 changed becomes a candidate.
+//  - An unanchored advisory in a newly added lockfile is lost instead of staying counted.
+//  - Omitting or failing baseText falsely counts an unanchored advisory.
+//  - An untouched tree lockfile loses its "In the tree before this change." note.
+//  - Candidate or ScanResult leaks an internal unanchored property.
+describe("unanchored osv-scanner findings routing and notes", () => {
+  function stubOsvResolver(dir: string): ResolveTool {
+    const bin = path.join(dir, "stub-osv.mjs");
+    fs.writeFileSync(bin, [
+      `#!${process.execPath}`,
+      'const args = process.argv.slice(2);',
+      'const files = [];',
+      'for (let i = 0; i < args.length; i++) if (args[i] === "--lockfile" && args[i + 1]) files.push(args[i + 1]);',
+      'const results = files.map((file) => ({',
+      '  source: { path: file },',
+      '  packages: [{ package: { name: "ghost-pkg", version: "1.0.0", ecosystem: "npm" }, vulnerabilities: [{ id: "GHSA-ghost-0001", summary: "Ghost bug", database_specific: { severity: "HIGH" } }], groups: [] }],',
+      '}));',
+      'process.stdout.write(JSON.stringify({ results }));',
+      'process.exit(1);',
+    ].join("\n"));
+    fs.chmodSync(bin, 0o755);
+    return async (scanner) =>
+      scanner === "osv-scanner"
+        ? { ok: true, tool: { path: bin, version: "2.6.0", env: {} } }
+        : { ok: false, status: "not_installed", reason: `${scanner} is not installed` };
+  }
+
+  const EMPTY_LOCK = JSON.stringify({ name: "tiny", lockfileVersion: 3, packages: {} }, null, 2) + "\n";
+  function changeFor(filePath: string): Change {
+    return {
+      repoRoot: "/tmp/repo",
+      baseRef: "origin/main",
+      baseSha: "0".repeat(40),
+      id: "0".repeat(64),
+      shortId: "0".repeat(12),
+      files: [{ path: filePath, status: "modified", oldPath: null, binary: false }],
+      changedPaths: [filePath],
+      coverage: new Map([[filePath, lines(1)]]),
+      deletionPoints: new Map(),
+      diff: "",
+      notReviewed: [],
+      stats: { files: 1, additions: 1, deletions: 0 },
+    };
+  }
+
+  it("moves a modified unanchored advisory to outside with the changed-lockfile note, and drops it without inventory", async () => {
+    const dir = repo({ "package-lock.json": EMPTY_LOCK });
+    const resolveTool = stubOsvResolver(dir);
+    const { scan } = await runScanners({
+      repoDir: dir,
+      changedPaths: ["package-lock.json"],
+      inventory: ["package-lock.json"],
+      coverage: new Map([["package-lock.json", lines(1)]]),
+      baseText: async () => "{}",
+      config: config(),
+      resolveTool,
+      only: ["osv-scanner"],
+    });
+    expect(scan.candidates).toEqual([]);
+    expect(scan.outside).toEqual([expect.objectContaining({ filePath: "package-lock.json", lineStart: 1, lineEnd: 1, ruleId: "GHSA-ghost-0001" })]);
+    expect(Object.keys(scan)).not.toContain("unanchoredOutside");
+    expect(Object.keys(scan.outside![0]!)).not.toContain("unanchored");
+    const report = scanReport({ change: changeFor("package-lock.json"), scan, config: config() });
+    expect(report.outside_change).toEqual([
+      expect.objectContaining({
+        file_path: "package-lock.json",
+        title: "GHSA-ghost-0001",
+        notes: ["OpenQodex matched no changed line of this lockfile to this advisory."],
+      }),
+    ]);
+
+    const noInv = (await runScanners({
+      repoDir: dir,
+      changedPaths: ["package-lock.json"],
+      coverage: new Map([["package-lock.json", lines(1)]]),
+      baseText: async () => "{}",
+      config: config(),
+      resolveTool,
+      only: ["osv-scanner"],
+    })).scan;
+    expect(noInv.candidates).toEqual([]);
+    expect(noInv.outside).toBeUndefined();
+    expect(noInv.trail).toEqual([expect.objectContaining({ token: "osv-scanner:GHSA-ghost-0001", stage: "changed-lines" })]);
+  });
+
+  it("keeps an unanchored advisory counted on a whole-added lockfile and on --all, and treats missing or failing baseText as not added", async () => {
+    const dir = repo({ "package-lock.json": EMPTY_LOCK });
+    const resolveTool = stubOsvResolver(dir);
+
+    const added = (await runScanners({
+      repoDir: dir,
+      changedPaths: ["package-lock.json"],
+      inventory: ["package-lock.json"],
+      coverage: new Map([["package-lock.json", lines(1)]]),
+      baseText: async () => null,
+      config: config(),
+      resolveTool,
+      only: ["osv-scanner"],
+    })).scan;
+    expect(added.candidates).toEqual([expect.objectContaining({ filePath: "package-lock.json", lineStart: 1, lineEnd: 1, ruleId: "GHSA-ghost-0001" })]);
+    expect(Object.keys(added.candidates[0]!)).not.toContain("unanchored");
+    expect(added.outside).toBeUndefined();
+
+    for (const baseText of [undefined, async () => { throw new Error("git show failed"); }]) {
+      const unproved = (await runScanners({
+        repoDir: dir,
+        changedPaths: ["package-lock.json"],
+        inventory: ["package-lock.json"],
+        coverage: new Map([["package-lock.json", lines(1)]]),
+        ...(baseText ? { baseText } : {}),
+        config: config(),
+        resolveTool,
+        only: ["osv-scanner"],
+      })).scan;
+      expect(unproved.candidates).toEqual([]);
+      expect(unproved.outside).toHaveLength(1);
+    }
+
+    const whole = (await runScanners({
+      repoDir: dir,
+      changedPaths: ["package-lock.json"],
+      config: config(),
+      resolveTool,
+      only: ["osv-scanner"],
+    })).scan;
+    expect(whole.candidates).toHaveLength(1);
+    expect(whole.outside).toBeUndefined();
+  });
+
+  it("keeps the tree note for an unanchored advisory in an untouched lockfile", async () => {
+    const dir = repo({ "app.js": "export const x = 1;\n", "package-lock.json": EMPTY_LOCK });
+    const resolveTool = stubOsvResolver(dir);
+    const { scan } = await runScanners({
+      repoDir: dir,
+      changedPaths: ["app.js"],
+      inventory: ["package-lock.json"],
+      coverage: new Map([["app.js", lines(1)]]),
+      baseText: async () => null,
+      config: config(),
+      resolveTool,
+      only: ["osv-scanner"],
+    });
+    expect(scan.candidates).toEqual([]);
+    expect(scan.outside).toHaveLength(1);
+    const report = scanReport({ change: changeFor("app.js"), scan, config: config() });
+    expect(report.outside_change).toEqual([
+      expect.objectContaining({
+        file_path: "package-lock.json",
+        notes: ["In the tree before this change."],
+      }),
+    ]);
+  });
+});
+
+describe("settings file path matching and brakeman ignore files", () => {
+  // Combination table for issue #45: matchesSettingsFile, isSettingsFilePath,
+  // and settingsFindings across multi-segment anyFolder paths, lookalikes,
+  // root-only entries, fixture folders, and scanners.disable.
+  const matchCases: { filePath: string; entry: { path: string; anyFolder?: true }; expected: boolean }[] = [
+    { filePath: "config/brakeman.ignore", entry: { path: "config/brakeman.ignore", anyFolder: true }, expected: true },
+    { filePath: "backend/config/brakeman.ignore", entry: { path: "config/brakeman.ignore", anyFolder: true }, expected: true },
+    { filePath: "apps/api/config/brakeman.ignore", entry: { path: "config/brakeman.ignore", anyFolder: true }, expected: true },
+    { filePath: "brakeman.ignore", entry: { path: "config/brakeman.ignore", anyFolder: true }, expected: false },
+    { filePath: "myconfig/brakeman.ignore", entry: { path: "config/brakeman.ignore", anyFolder: true }, expected: false },
+    { filePath: "config/brakeman.yml", entry: { path: "config/brakeman.ignore", anyFolder: true }, expected: false },
+    { filePath: ".github/actionlint.yaml", entry: { path: ".github/actionlint.yaml" }, expected: true },
+    { filePath: "sub/.github/actionlint.yaml", entry: { path: ".github/actionlint.yaml" }, expected: false },
+    { filePath: "ruff.toml", entry: { path: "ruff.toml", anyFolder: true }, expected: true },
+    { filePath: "sub/ruff.toml", entry: { path: "ruff.toml", anyFolder: true }, expected: true },
+    { filePath: "myruff.toml", entry: { path: "ruff.toml", anyFolder: true }, expected: false },
+  ];
+
+  for (const row of matchCases) {
+    it(`matchesSettingsFile(${row.filePath}, ${row.entry.path}, anyFolder=${row.entry.anyFolder ?? false}) is ${row.expected} (41)`, () => {
+      expect(matchesSettingsFile(row.filePath, row.entry)).toBe(row.expected);
+    });
+  }
+
+  it("isSettingsFilePath matches root and nested config/brakeman.ignore and rejects lookalikes and root-only nested paths (41)", () => {
+    expect(isSettingsFilePath("config/brakeman.ignore")).toBe(true);
+    expect(isSettingsFilePath("backend/config/brakeman.ignore")).toBe(true);
+    expect(isSettingsFilePath("apps/api/config/brakeman.ignore")).toBe(true);
+    expect(isSettingsFilePath("brakeman.ignore")).toBe(false);
+    expect(isSettingsFilePath("myconfig/brakeman.ignore")).toBe(false);
+    expect(isSettingsFilePath("config/brakeman.yml")).toBe(false);
+    expect(isSettingsFilePath(".github/actionlint.yaml")).toBe(true);
+    expect(isSettingsFilePath("sub/.github/actionlint.yaml")).toBe(false);
+    expect(isSettingsFilePath("sub/.gitleaks.toml")).toBe(false);
+  });
+
+  const cases: { label: string; filePath: string; disabledScanners?: BuiltinScanner[]; expected: string[] }[] = [
+    { label: "root config/brakeman.ignore", filePath: "config/brakeman.ignore", expected: ["brakeman:settings-file config/brakeman.ignore"] },
+    { label: "nested backend/config/brakeman.ignore", filePath: "backend/config/brakeman.ignore", expected: ["brakeman:settings-file backend/config/brakeman.ignore"] },
+    { label: "deep apps/api/config/brakeman.ignore", filePath: "apps/api/config/brakeman.ignore", expected: ["brakeman:settings-file apps/api/config/brakeman.ignore"] },
+    { label: "bare brakeman.ignore", filePath: "brakeman.ignore", expected: [] },
+    { label: "partial folder myconfig/brakeman.ignore", filePath: "myconfig/brakeman.ignore", expected: [] },
+    { label: "overridden config/brakeman.yml", filePath: "config/brakeman.yml", expected: [] },
+    { label: "root-only .github/actionlint.yaml", filePath: ".github/actionlint.yaml", expected: ["actionlint:settings-file .github/actionlint.yaml"] },
+    { label: "nested root-only sub/.github/actionlint.yaml", filePath: "sub/.github/actionlint.yaml", expected: [] },
+    { label: "fixture folder fixtures/config/brakeman.ignore kept", filePath: "fixtures/config/brakeman.ignore", expected: ["brakeman:settings-file fixtures/config/brakeman.ignore"] },
+    { label: "disabled brakeman omits config/brakeman.ignore", filePath: "config/brakeman.ignore", disabledScanners: ["brakeman"], expected: [] },
+  ];
+
+  for (const row of cases) {
+    it(`settingsFindings handles ${row.label} (41)`, async () => {
+      const dir = repo({ [row.filePath]: "{}\n" });
+      const { scan } = await runScanners({
+        repoDir: dir,
+        changedPaths: [row.filePath],
+        coverage: new Map([[row.filePath, lines(1)]]),
+        config: config({ disabledScanners: row.disabledScanners ?? [], includeFixtures: false }),
+        resolveTool: notInstalled(),
+      });
+      const got = scan.candidates.filter((c) => c.ruleId === "settings-file").map((c) => `${c.token} ${c.filePath}`);
+      expect(got).toEqual(row.expected);
+    });
+  }
 });

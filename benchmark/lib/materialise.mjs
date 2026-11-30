@@ -239,7 +239,8 @@ function withLock(path, fn) {
       if (error.code !== "EEXIST") throw error;
     }
     const text = existsSync(path) ? readFileSync(path, "utf8").trim() : "";
-    if (/^\d+$/.test(text) && !alive(Number(text)) && takeOverStale(path, Number(text))) continue;
+    // takeOverStale already wrote this process's pid over the stale lock.
+    if (/^\d+$/.test(text) && !alive(Number(text)) && takeOverStale(path, Number(text))) break;
     if (Date.now() > deadline) throw new Error(`${path} has been held by process ${text || "unknown"} for ${LOCK_WAIT_MS / 60000} minutes; if no materialise is running, move the lock to the Trash`);
     sleep(500);
   }

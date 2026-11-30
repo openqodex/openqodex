@@ -52,7 +52,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { repoRoot } from "../lib/cases.mjs";
-import { ledgerPath } from "../lib/index.mjs";
+import { isValidPackagePointer, ledgerPath } from "../lib/index.mjs";
 import { ToolError, blobsAt, git, leakRefusals, revParse } from "./leak-check.mjs";
 
 export const LEVERS_PATH = fileURLToPath(new URL("./levers.json", import.meta.url));
@@ -213,7 +213,7 @@ export function trustedBase(top, commit) {
     }
     const groups = pointer?.groups && typeof pointer.groups === "object" ? Object.entries(pointer.groups) : null;
     if (groups === null) throw new ToolError(`${ACCEPTED} on ${REMOTE}/${MAIN} has no groups, so the loop's base is unknown`);
-    const reviews = groups.filter(([key]) => key.split("|")[3] === "review").map(([, a]) => a);
+    const reviews = groups.filter(([key]) => key.split("|")[3] === "review").map(([, a]) => a).filter((a) => !isValidPackagePointer(a));
     const last = reviews.sort((a, b) => (String(a?.acceptedAt) < String(b?.acceptedAt) ? 1 : String(a?.acceptedAt) > String(b?.acceptedAt) ? -1 : 0))[0];
     if (last !== undefined) {
       const base = acceptedCommit(top, last?.commit);

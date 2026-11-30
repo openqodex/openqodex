@@ -67,7 +67,7 @@
 //    also admits its pinned clean local build, explicitly labelled local.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { PACKAGE_NAME, npmRelease, npmReleaseRecord } from "./package.mjs";
+import { REGISTRY, npmRegistryAnswer, verifyNpmRelease } from "./package.mjs";
 import { benchRoot } from "./cases.mjs";
 import { comparisonRelease } from "./comparison.mjs";
 import { boardReview, martianReviewConversion, readAttempts, readBoardReviews } from "./board-reviews.mjs";
@@ -75,6 +75,8 @@ import { hashFolder, sha256 } from "./index.mjs";
 import { repeatRange } from "./noise.mjs";
 import { canonical, martianFindings, martianGolden, readMartianEvaluation, reviewPopulation } from "./score.mjs";
 import { martianTruth, truthHashOf } from "./suites.mjs";
+
+export { REGISTRY, npmRegistryAnswer };
 
 const BOARDS = JSON.parse(readFileSync(new URL("../outside/boards.json", import.meta.url), "utf8"));
 export const MARTIAN_BOARD = Object.freeze({ repo: BOARDS.boards.martian.repo, commit: BOARDS.boards.martian.commit, source: BOARDS.boards.martian.source });
@@ -89,37 +91,16 @@ const SEPARATOR = "\n\n---\n\n";
 
 // ---------- the release gate ----------
 
-// The npm registry, at its fixed address.
-export const REGISTRY = "https://registry.npmjs.org";
-const firstLine = (error) => String(error?.message ?? error).split("\n")[0];
-
-/** The registry's record of openqodex at `version` (its dist holds the integrity). */
-export async function npmRegistryAnswer(version) {
-  const r = await fetch(`${REGISTRY}/${PACKAGE_NAME}/${encodeURIComponent(version)}`, { headers: { accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(30_000) });
-  if (!r.ok) throw new Error(`it answered ${r.status} for ${PACKAGE_NAME}@${version}`);
-  return r.json();
-}
-
 /**
  * The release a run's manifest makes it, checked: { release, package }, or
  * a thrown refusal ("refused: ..."). `registry(version)` answers as the npm
- * registry does (npmRegistryAnswer).
+ * registry does (lib/package.mjs npmRegistryAnswer).
  */
 export async function releaseGate(manifest, { registry = npmRegistryAnswer, root = benchRoot } = {}) {
-  if (manifest?.smoke === true) throw new Error("refused: the run is a smoke run, which checks the runner and is never a measurement; nothing of it goes to a board, and it never reads a held-out case");
-  const release = manifest?.release;
-  if (typeof release !== "string" || release.trim() === "") throw new Error("refused: the run is not a release run (its manifest names no release). Every Martian case is held out, and only a release run's samples are converted, the one way their golden comments are read");
-  const p = manifest.package ?? null;
-  if (p?.spec === "local") return comparisonRelease(manifest, { root });
-  // The record is checked before the registry is asked (lib/package.mjs).
-  npmReleaseRecord(release, p);
-  let answer;
-  try {
-    answer = await registry(release);
-  } catch (error) {
-    throw new Error(`refused: the npm registry (${REGISTRY}) could not confirm ${PACKAGE_NAME}@${release}: ${firstLine(error)}`);
+  if (manifest?.smoke !== true && typeof manifest?.release === "string" && manifest.release.trim() !== "" && manifest?.package?.spec === "local") {
+    return comparisonRelease(manifest, { root });
   }
-  return npmRelease(release, p, answer);
+  return verifyNpmRelease(manifest, { registry });
 }
 
 /**

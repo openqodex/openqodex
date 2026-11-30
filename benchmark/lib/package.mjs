@@ -51,7 +51,12 @@ import { cacheRoot } from "./licence.mjs";
 export const PACKAGE_NAME = "openqodex";
 /** The one registry a published package is read from. */
 export const REGISTRY_HOST = "registry.npmjs.org";
-const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+export const REGISTRY = `https://${REGISTRY_HOST}`;
+export const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+export const SHA512_SRI = /^sha512-[A-Za-z0-9+/]{86}==$/;
+export const npmPackageLabel = (name, version) => `npm ${name}@${version}`;
+export const NPM_PACKAGE_LABEL = new RegExp(`^npm ${PACKAGE_NAME}@(\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?)$`);
+const firstLine = (error) => String(error?.message ?? error).split("\n")[0];
 
 /** A --package value: { kind: "local" }, { kind: "npm", version } or { kind: "file", path }; throws on anything else. */
 export function parsePackageSpec(spec) {
@@ -351,16 +356,93 @@ export function npmReleaseRecord(release, p) {
   if (!/^[0-9a-f]{64}$/.test(String(p.sha256)) || !String(p.integrity).startsWith("sha512-") || p.registryIntegrity !== p.integrity) throw new Error(`refused: the run's package record of ${PACKAGE_NAME}@${release} does not hold a tarball sha256 and a sha512 integrity that equals the one the registry gave when it was fetched`);
 }
 
+/** The registry's record of openqodex at `version` (its dist holds the integrity). */
+export async function npmRegistryAnswer(version) {
+  const r = await fetch(`${REGISTRY}/${PACKAGE_NAME}/${encodeURIComponent(version)}`, { headers: { accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(30_000) });
+  if (!r.ok) throw new Error(`it answered ${r.status} for ${PACKAGE_NAME}@${version}`);
+  return r.json();
+}
+
 /**
  * The release a run's package record makes it once the npm registry, asked
  * again, gives that version the record's integrity: { release, package },
  * or a thrown refusal. `answer` is the registry's record of openqodex at
- * `release` (lib/martian-board.mjs npmRegistryAnswer). lib/suites.mjs
- * selectCases and lib/martian-board.mjs releaseGate both decide an npm
- * release here.
+ * `release` (npmRegistryAnswer). lib/suites.mjs selectCases and
+ * verifyNpmRelease both decide an npm release here.
  */
 export function npmRelease(release, p, answer) {
   npmReleaseRecord(release, p);
   if (answer?.name !== PACKAGE_NAME || answer?.version !== release || answer?.dist?.integrity !== p.integrity) throw new Error(`refused: the npm registry (https://${REGISTRY_HOST}) gives ${answer?.name}@${answer?.version} the integrity ${answer?.dist?.integrity}, and the run's package record of ${PACKAGE_NAME}@${release} holds ${p.integrity}; the run did not review the published build of its release`);
   return { release, package: p };
+}
+
+/**
+ * Checks that a release run's manifest names a published npm package and
+ * that the npm registry, asked again, gives that release the same integrity.
+ * Returns { release, package } or throws "refused: ...".
+ */
+export async function verifyNpmRelease(manifest, { registry = npmRegistryAnswer } = {}) {
+  if (manifest?.smoke === true) throw new Error("refused: the run is a smoke run, which checks the runner and is never a measurement");
+  const release = manifest?.release;
+  if (typeof release !== "string" || release.trim() === "") throw new Error("refused: the run is not a release run (its manifest names no release)");
+  const p = manifest.package ?? null;
+  npmReleaseRecord(release, p);
+  let answer;
+  try {
+    answer = await registry(release);
+  } catch (error) {
+    throw new Error(`refused: the npm registry (${REGISTRY}) could not confirm ${PACKAGE_NAME}@${release}: ${firstLine(error)}`);
+  }
+  return npmRelease(release, p, answer);
+}
+
+/**
+ * Verifies a manifest classified by `manifest.build.package` before publish
+ * or accept. Returns null for a local build, { release, package } for a
+ * confirmed published npm release build, or throws "refused: ..." for mixed
+ * manifests, file: tarballs, dev-split package runs, mismatched build fields
+ * or registry failures.
+ */
+export async function verifyNpmPackageManifest(manifest, { registry = npmRegistryAnswer } = {}) {
+  const b = manifest?.build ?? {};
+  const p = manifest?.package ?? null;
+  const hasBuildPackage = typeof b.package === "string";
+  const hasNonLocalPackage = p !== null && p.spec !== "local";
+  const hasCommit = b.commit !== null && b.commit !== undefined;
+  const hasDirty = b.dirty !== null && b.dirty !== undefined;
+  if ((hasBuildPackage || hasNonLocalPackage) && (hasCommit || hasDirty)) {
+    throw new Error("refused: the manifest mixes a package build with a local build commit or dirty flag");
+  }
+  if (!hasBuildPackage) {
+    if (hasNonLocalPackage) throw new Error("refused: the manifest names a package record without a package build (manifest.build.package)");
+    return null;
+  }
+  if (b.package.startsWith("file:")) {
+    throw new Error(`refused: ${b.package} is a file: tarball build, not a published npm package; file: tarball runs are not accepted in the index`);
+  }
+  if (!b.package.startsWith("npm:")) {
+    throw new Error(`refused: build.package ${JSON.stringify(b.package)} is not a published npm package (npm:<version>)`);
+  }
+  if ((manifest.split ?? "dev") !== "test") {
+    throw new Error(`refused: package build runs on the ${manifest.split ?? "dev"} split are not accepted in the index; only held-out (test split) release runs are`);
+  }
+  const verified = await verifyNpmRelease(manifest, { registry });
+  if (!SHA512_SRI.test(verified.package.integrity ?? "")) {
+    throw new Error(`refused: the run's package integrity ${JSON.stringify(verified.package.integrity)} is not a full sha512 SRI string`);
+  }
+  const version = verified.release;
+  if (b.package !== `npm:${version}`) {
+    throw new Error(`refused: build.package is ${JSON.stringify(b.package)}, not npm:${version}`);
+  }
+  if (b.short !== `v${version}`) {
+    throw new Error(`refused: build.short is ${JSON.stringify(b.short)}, not v${version}`);
+  }
+  if (b.cliVersion !== null && b.cliVersion !== undefined && b.cliVersion !== version) {
+    throw new Error(`refused: build.cliVersion is ${JSON.stringify(b.cliVersion)}, not ${version}`);
+  }
+  const label = npmPackageLabel(PACKAGE_NAME, version);
+  if (manifest.buildLabel !== undefined && manifest.buildLabel !== label) {
+    throw new Error(`refused: buildLabel is ${JSON.stringify(manifest.buildLabel)}, not ${label}`);
+  }
+  return verified;
 }
