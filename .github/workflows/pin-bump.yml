@@ -113,8 +113,9 @@ jobs:
       - run: pnpm build
       - name: Check every pinned download
         run: node scripts/refresh-toolchain.mjs --verify
-      # --full: the scanner check, the end-to-end tests and the golden run
-      # are what start the new scanner; without it the gate skips them.
+      # --full: the required-scanners check installs every pinned scanner and
+      # the end-to-end tests start them; without it gate.sh skips those steps
+      # and the growth tests, running only the unit tests and the golden run.
       - name: Gate
         id: gate
         continue-on-error: true

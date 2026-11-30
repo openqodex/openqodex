@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { record } from "./record.mjs";
+import { parseArgs, record } from "./record.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -29,10 +29,10 @@ export function compareTrees(expected, actual) {
   return { files: names.length, differences: changed.length, changed, diff };
 }
 
-export async function check(expected = join(here, "expected")) {
+export async function check(expected = join(here, "expected"), options = {}) {
   const actual = mkdtempSync(join(tmpdir(), "oq-golden-check-"));
   try {
-    await record(actual);
+    await record(actual, options);
     const result = compareTrees(resolve(expected), actual);
     if (result.diff) process.stdout.write(result.diff);
     for (const name of result.changed) console.log(`golden: differs: ${name}`);
@@ -45,7 +45,8 @@ export async function check(expected = join(here, "expected")) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    process.exitCode = await check(process.argv[2]);
+    const { destination, noBuild } = parseArgs(process.argv.slice(2));
+    process.exitCode = await check(destination, { noBuild });
   } catch (error) {
     console.error(error.message);
     process.exitCode = 2;

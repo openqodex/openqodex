@@ -35,7 +35,7 @@ import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { BIN, cli, env, sandbox, snapshot, status, type Sandbox } from "./init-helpers.js";
+import { BIN, cli, env, lockTools, sandbox, snapshot, status, type Sandbox } from "./init-helpers.js";
 import { removeTempDirs } from "../../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -200,28 +200,34 @@ describe("the team section in the repo", () => {
 
   it("refuses a CLAUDE.md that is a symbolic link and leaves its target alone (failure 10)", () => {
     const s = sandbox();
+    lockTools(s);
     const outside = join(s.root, "outside.md");
     writeFileSync(outside, "mine\n");
     symlinkSync(outside, join(s.repo, "CLAUDE.md"));
     const r = cli(s, ["init", "--yes", "--agent", "claude-code"]);
     expect(readFileSync(outside, "utf8")).toBe("mine\n");
     expect(`${r.stdout}${r.stderr}`).toContain("symbolic link");
+    expect(existsSync(join(s.oqHome, "cache"))).toBe(false);
   });
 
   it("replaces the team section an earlier version wrote, recorded or not, and keeps an edited one (failure 14)", () => {
     const old = readFileSync(join(BIN, "..", "..", "templates", "previous", "team-49601e43.md"), "utf8").replaceAll("{{VERSION}}", "0.20.0");
     const edited = old.replace("- The report is", "- Our own rule.\n- The report is");
     const s = sandbox({ "CLAUDE.md": `# Rules\n\n${old}\nAfter.\n`, "AGENTS.md": edited });
+    lockTools(s);
     const r = cli(s, ["init", "--yes", "--agent", "claude-code"]);
     expect(r.status, r.stderr).toBe(0);
     expect(readFileSync(join(s.repo, "CLAUDE.md"), "utf8")).toMatch(/^# Rules\n\n<!-- openqodex:start -->\nBefore any push, review the change with OpenQodex: run `npx -y openqodex review` [^\n]*\n<!-- openqodex:end -->\n\nAfter\.\n$/);
     expect(readFileSync(join(s.repo, "AGENTS.md"), "utf8")).toBe(edited);
+    expect(existsSync(join(s.oqHome, "cache"))).toBe(false);
   });
 
   it("init --project then init leaves one section per file (failure 13)", () => {
     const s = sandbox();
+    lockTools(s);
     expect(cli(s, ["init", "--yes", "--project", "--agent", "claude-code", "--agent", "codex"]).status).toBe(0);
     expect(cli(s, ["init", "--yes", "--agent", "claude-code"]).status).toBe(0);
     for (const f of ["CLAUDE.md", "AGENTS.md"]) expect(count(readFileSync(join(s.repo, f), "utf8"), START), f).toBe(1);
+    expect(existsSync(join(s.oqHome, "cache"))).toBe(false);
   });
 });
