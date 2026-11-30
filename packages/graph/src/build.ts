@@ -407,7 +407,8 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
   const keys = new Map<string, { key: string; blob: string; lang: Lang }>();
   let hits = 0;
   let parseCapped = 0;
-  let stoppedBy: "budget" | "memory" | null = null;
+  let budgetStopped = false;
+  let memoryFilesStopped = false;
   let changedDuringBuild = 0;
   let factsMs = 0;
   let parseMs = 0;
@@ -448,12 +449,12 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       // says so. Past the budget or the memory bound nothing more is
       // admitted, cached facts included.
       if (overBudget()) {
-        stoppedBy = "budget";
+        budgetStopped = true;
         for (const rest of order.slice(i)) notRead.push({ file: rest.path, reason: "budget" });
         break;
       }
       if (heapUsed() > maxHeap) {
-        stoppedBy = "memory";
+        memoryFilesStopped = true;
         for (const rest of order.slice(i)) notRead.push({ file: rest.path, reason: "memory" });
         break;
       }
@@ -464,7 +465,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
           parseCapped++;
           notRead.push({ file: e.path, reason: "parse-cap" });
         } else if (got.stopped) {
-          if (got.stopped === "budget") stoppedBy = "budget";
+          if (got.stopped === "budget") budgetStopped = true;
           notRead.push({ file: e.path, reason: got.stopped === "slow" ? "slow-parse" : "budget" });
         } else notRead.push({ file: e.path, reason: got.parsed ? "parse-error" : "unreadable" });
         continue;
@@ -488,13 +489,6 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       return heapStopped;
     };
     const heapNote = `the heap passed the ${config.maxHeapMb} MB memory bound`;
-    const stop = () => {
-      if (overBudget() || heapStopped) return true;
-      const now = performance.now();
-      if (now - heapReadAt < HEAP_CHECK_MS) return false;
-      return overHeap();
-    };
-    const stopUnthrottled = () => overBudget() || overHeap();
 
     // ---------- base versions of the changed files ----------
     const baseFacts = new Map<string, { file: string; facts: FileFacts }>();
@@ -507,7 +501,8 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       if (f.status === "added" || !args.base) continue;
       const basePath = f.oldPath ?? f.path;
       if (isManifest(basePath)) {
-        if (!overBudget() && !overHeap()) {
+        if (overBudget()) budgetStopped = true;
+        else if (!overHeap()) {
           const bytes = await readBase(basePath, LOCKFILE_BYTES);
           baseManifests.set(basePath, bytes === null ? null : bytes.toString("utf8"));
         }
@@ -541,12 +536,33 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
     const declared = await declaredPlain(declarations, deadline, maxParseMs, overHeap);
     // Read the heap unthrottled at the resolve stage boundary.
     if (!overBudget()) overHeap();
-    const world = createWorld({ files: inputs, known, model, goModules, declared, stop });
+    let resolveStop: "budget" | "memory" | null = null;
+    const stopResolve = () => {
+      if (resolveStop !== null) return true;
+      if (overBudget()) {
+        resolveStop = "budget";
+        return true;
+      }
+      if (heapStopped) {
+        resolveStop = "memory";
+        return true;
+      }
+      const now = performance.now();
+      if (now - heapReadAt < HEAP_CHECK_MS) return false;
+      if (overHeap()) {
+        resolveStop = "memory";
+        return true;
+      }
+      return false;
+    };
+    const world = createWorld({ files: inputs, known, model, goModules, declared, stop: stopResolve });
     const resolved = world.resolveAll();
-    // What resolution left undone, the memory bound's when it stopped it.
-    const resolveHeap = heapStopped;
+    // What resolution left undone: the memory bound's or the time budget's.
+    const resolveCut = resolved.budgetFiles.length > 0 || resolved.escapesCut;
+    const resolveHeap = resolveCut && resolveStop === "memory";
+    const resolveBudget = resolveCut && resolveStop !== "memory";
+    if (resolveBudget) budgetStopped = true;
     if (resolveHeap && resolved.escapesCut) resolved.escapes.cutBy = "memory";
-    if (resolved.budgetFiles.length > 0 || resolved.escapesCut) stoppedBy ??= resolveHeap ? "memory" : "budget";
     stage("resolve");
 
     // ---------- frameworks ----------
@@ -554,8 +570,34 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
     // change is re-read when a framework is newly detected around it.
     // Read the heap unthrottled before frameworks and before each plugin.
     if (!overBudget()) overHeap();
+    let frameworkStop: "budget" | "memory" | null = null;
+    const stopFrameworks = () => {
+      if (overBudget()) {
+        frameworkStop ??= "budget";
+        return true;
+      }
+      if (overHeap()) {
+        frameworkStop ??= "memory";
+        return true;
+      }
+      return false;
+    };
     const frameworkCalls: FrameworkCall[] = [];
-    const frameworks = runFrameworks({ files: inputs, paths: inv.all, nodes: resolved.nodes, defsByFile: resolved.defsByFile, edges: resolved.edges, world, model, projectOf, stop: stopUnthrottled, stopBy: () => (heapStopped ? "memory" : "budget"), stopCause: () => (heapStopped ? heapNote : "the budget ran out"), calls: frameworkCalls });
+    const frameworks = runFrameworks({
+      files: inputs,
+      paths: inv.all,
+      nodes: resolved.nodes,
+      defsByFile: resolved.defsByFile,
+      edges: resolved.edges,
+      world,
+      model,
+      projectOf,
+      stop: stopFrameworks,
+      stopBy: () => frameworkStop ?? (heapStopped ? "memory" : "budget"),
+      stopCause: () => ((frameworkStop ?? (heapStopped ? "memory" : "budget")) === "memory" ? heapNote : "the budget ran out"),
+      calls: frameworkCalls,
+    });
+    if (frameworkStop === "budget") budgetStopped = true;
     addFrameworkCalls(resolved.edges, frameworkCalls);
     for (const p of frameworks.plugins) if (p.status === "failed" || (p.status === "stopped" && inputs.some((i) => i.facts.frameworks?.[p.id]))) reasons.push(p.reason ?? `the ${p.id} plugin did not run`);
     // A function written in place that no plugin bound is the code around it again.
@@ -588,9 +630,9 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       if (compared === null) reasons.push(`the export surface was not compared: ${heapNote}`);
       else exportsDiff = compared;
     } else if (args.base && args.base.files.length > 0) {
+      if (overBudget()) budgetStopped = true;
       reasons.push(`the export surface was not compared: ${overBudget() ? "the budget ran out" : heapNote}`);
     }
-    if (heapStopped) stoppedBy ??= "memory";
     // The walks of export * and the export lookups stop with a cut, in either version.
     addWalkCuts(cuts, world);
     stage("compare");
@@ -626,12 +668,15 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
     const tooBig = inv.tooBig.length;
     const skipped = notRead.length;
     if (removalUnchecked > 0) reasons.push(`removed symbols were not checked in ${plural(removalUnchecked, "changed file")}`);
-    if (stoppedBy === "budget") {
+    if (budgetStopped) {
       const left = notRead.filter((n) => n.reason === "budget").length;
-      reasons.push(`the ${(budgetMs / 1000).toFixed(budgetMs < 1000 ? 3 : 0)} s budget ran out${left > 0 ? ` with ${plural(left, "file")} not read` : ""}${resolved.budgetFiles.length > 0 ? ` and the calls of ${plural(resolved.budgetFiles.length, "file")} not resolved` : ""}${resolved.escapesCut ? ", before every way a function escapes was found" : ""}`);
-      cuts.push({ by: "budget", at: null, omitted: left + resolved.budgetFiles.length, exact: true, unit: "files", note: `stopped ${Math.max(0, Math.round(performance.now() - deadline))} ms after the ${budgetMs} ms budget` });
+      const unresolved = resolveBudget ? resolved.budgetFiles.length : 0;
+      const escapesCut = resolveBudget && resolved.escapesCut;
+      const lost = [left > 0 ? `${plural(left, "file")} not read` : "", unresolved > 0 ? `the calls of ${plural(unresolved, "file")} not resolved` : ""].filter(Boolean).join(" and ");
+      reasons.push(`the ${(budgetMs / 1000).toFixed(budgetMs < 1000 ? 3 : 0)} s budget ran out${lost ? ` with ${lost}` : ""}${escapesCut ? ", before every way a function escapes was found" : ""}`);
+      cuts.push({ by: "budget", at: null, omitted: left + unresolved, exact: true, unit: "files", note: `stopped ${Math.max(0, Math.round(performance.now() - deadline))} ms after the ${budgetMs} ms budget` });
     }
-    if (stoppedBy === "memory") {
+    if (memoryFilesStopped || heapStopped) {
       const left = notRead.filter((n) => n.reason === "memory").length;
       const unresolved = resolveHeap ? resolved.budgetFiles.length : 0;
       const escapesCut = resolveHeap && resolved.escapesCut;
@@ -697,7 +742,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       frameworks,
       digest,
       status: {
-        status: skipped > 0 || removalUnchecked > 0 || resolved.budgetFiles.length > 0 || resolved.escapesCut || heapStopped || hidingGaps.length > 0 ? "partial" : "ok",
+        status: skipped > 0 || removalUnchecked > 0 || resolved.budgetFiles.length > 0 || resolved.escapesCut || budgetStopped || heapStopped || hidingGaps.length > 0 ? "partial" : "ok",
         reason: reasons[0] ?? null,
         reasons,
         filesParsed: inputs.length,
@@ -726,7 +771,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
     // a build whose project model lacks a manifest or tsconfig that can hide
     // a relation: its index is never loaded as if nothing were missing.
     const later = new Set<NotRead["reason"]>(["budget", "parse-cap", "memory", "slow-parse", "unreadable"]);
-    const complete = !notRead.some((n) => later.has(n.reason)) && resolved.budgetFiles.length === 0 && !resolved.escapesCut && !heapStopped && hidingGaps.length === 0;
+    const complete = !notRead.some((n) => later.has(n.reason)) && resolved.budgetFiles.length === 0 && !resolved.escapesCut && !budgetStopped && !heapStopped && hidingGaps.length === 0;
     // Under the five-second line too, a complete build of the work tree keeps
     // its index, so the next question on the same tree loads it (the kept
     // index above), but only when what it says is what any build of these

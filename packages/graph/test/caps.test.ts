@@ -23,6 +23,8 @@
 //    reporting status ok.
 // 10. Declaration files (.d.ts) and base manifests are parsed or read past
 //     the memory bound without stopping or marking the graph partial.
+// 11. When files stop on memory and resolution then stops on the time budget,
+//     one shared stoppedBy slot drops the unresolved files and cut escapes.
 import { afterAll, describe, expect, it } from "vitest";
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -232,5 +234,46 @@ describe("the caps of a build", () => {
     expect(baseReads).toBe(0);
     expect(g.status.status).toBe("partial");
     expect(g.status.reasons).toContain("the export surface was not compared: the heap passed the 1 MB memory bound");
+  });
+
+  it("records both memory and time-budget stops when files stop on memory and resolve stops on budget (11)", async () => {
+    const root = repo({
+      "a.ts": "export function a() {\n  return 1;\n}\n",
+      "b.ts": "import { a } from \"./a\";\nexport function b() {\n  return a();\n}\n",
+      "c.ts": "export function c() {\n  return 3;\n}\n",
+    });
+    const opened = await openStore(root, { home });
+    if (!opened.ok) throw new Error(opened.reason);
+    // Prime the facts cache so reading two files takes under a millisecond.
+    await buildGraph({ repoRoot: root, store: opened.store });
+    const budgetMs = 100;
+    const t0 = performance.now();
+    let reads = 0;
+    const g = await buildGraph({
+      repoRoot: root,
+      store: opened.store,
+      mode: "fresh",
+      budgetMs,
+      maxHeapMb: 1,
+      heapUsed: () => {
+        reads++;
+        // Read a.ts and b.ts, then exceed the heap bound before c.ts.
+        if (reads === 3) return 2 * 1024 * 1024;
+        // At the resolve boundary, wait out the time budget while heap is back under the bound.
+        if (reads === 4) {
+          while (performance.now() <= t0 + budgetMs + 5) {
+            // spin until the time budget has passed
+          }
+        }
+        return 0;
+      },
+    });
+    expect(g.status.status).toBe("partial");
+    expect(g.status.notRead).toEqual([{ file: "c.ts", reason: "memory" }]);
+    expect(g.status.reasons.some((r) => r.includes("1 MB memory bound left out 1 file"))).toBe(true);
+    expect(g.status.reasons.some((r) => r.includes("budget ran out") && r.includes("calls of 2 files not resolved") && r.includes("before every way a function escapes was found"))).toBe(true);
+    expect(g.status.cuts.find((c) => c.by === "memory")).toMatchObject({ omitted: 1, exact: true });
+    expect(g.status.cuts.find((c) => c.by === "budget")).toMatchObject({ omitted: 2, exact: true });
+    expect(g.unknowns.filter((u) => u.cause === "budget").map((u) => u.file).sort()).toEqual(["a.ts", "b.ts"]);
   });
 });
