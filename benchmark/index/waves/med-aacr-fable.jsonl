@@ -1,1 +1,3 @@
 {"kind":"wave","wave":"med-aacr-fable","cap":10,"created":"2026-11-30T02:41:27.387Z"}
+{"kind":"reserve","id":"2026-11-30-med-aacr-fable","path":"run","forecastUsd":0,"at":"2026-11-30T03:12:04.980Z","metered":false}
+{"kind":"settle","id":"2026-11-30-med-aacr-fable","actualUsd":0,"at":"2026-11-30T03:12:24.404Z","metered":false}
