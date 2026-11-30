@@ -616,13 +616,20 @@ it("still verifies what the finders found after the budget refuses a find call",
 it("opens no finder session once a finder call was refused, before the refused session returns", async () => {
   // The approved finders answer after the refusal, so their workers look for
   // the next job only once the budget has refused.
+  let markRefused!: () => void;
+  const refused = new Promise<void>((resolve) => { markRefused = resolve; });
   const f = setup(async (answer) => {
-    if (answer.version === "find-1") await new Promise((resolve) => setTimeout(resolve, 30));
+    if (answer.version === "find-1") await refused;
     return answer;
   }, ["a.txt", "b.txt", "c.txt"]);
-  f.budgetBy((call) => call.reviewer !== "finder:u2:contracts");
+  f.budgetBy((call) => {
+    if (call.reviewer !== "finder:u2:contracts") return true;
+    markRefused();
+    return false;
+  });
   const open = f.args.openSession;
   const roles: string[] = [];
+  const approved = new Set(["finder:u1:local", "finder:u1:contracts", "finder:u2:local"]);
   let ended = 0;
   let release!: () => void;
   const held = new Promise<void>((resolve) => { release = resolve; });
@@ -632,14 +639,14 @@ it("opens no finder session once a finder call was refused, before the refused s
     return {
       send: async (text) => {
         const turn = await session.send(text);
-        if (turn.failure?.startsWith("budget refused")) await Promise.race([held, new Promise((resolve) => setTimeout(resolve, 1000))]);
+        if (role === "finder:u2:contracts" && turn.failure?.startsWith("budget refused")) await held;
         return turn;
       },
       attempts: session.attempts,
       kill: () => session.kill?.(),
       close: async () => {
         await session.close();
-        if (++ended === 3) setTimeout(release, 50);
+        if (approved.has(role) && ++ended === approved.size) setImmediate(release);
       },
     };
   };
