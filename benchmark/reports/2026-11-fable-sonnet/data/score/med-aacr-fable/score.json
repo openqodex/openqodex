@@ -1,0 +1,6567 @@
+{
+  "version": 3,
+  "rules": {
+    "version": 14,
+    "nearLines": 3,
+    "aacrLineK": 1,
+    "overlap": "A finding's lines are [line_number, max(line_end, line_number)]. A hit needs a gap of 0 between them and one of the truth item's locations (its file and lines, or an entry of also), paths normalised.",
+    "words": {
+      "rule": "A mention matches case-insensitively, without stemming, at the start of the text or after a character that is not a letter or digit.",
+      "fields": [
+        "title",
+        "problem",
+        "consequence",
+        "fix",
+        "description",
+        "suggested_change"
+      ]
+    },
+    "testOnly": {
+      "pattern": "\\b(no|missing|lacks?|lacking|without|needs?|add)\\b[^.]{0,60}\\btests?\\b|\\buntested\\b|\\btest coverage\\b|\\bnot covered by (any |a )?tests?\\b",
+      "flags": "i",
+      "kinds": [
+        "maintainability",
+        "style"
+      ],
+      "applies": "planted cases only, where such a finding is set apart from precision; on a clean case it is false"
+    },
+    "order": [
+      "test-gap",
+      "accepted",
+      "hit",
+      "wrong-kind",
+      "near",
+      "false"
+    ],
+    "precision": {
+      "correct": [
+        "hit",
+        "duplicate",
+        "accepted",
+        "ruled-true"
+      ],
+      "wrong": [
+        "false",
+        "ruled-false"
+      ],
+      "unresolved": [
+        "unresolved",
+        "near",
+        "wrong-kind"
+      ],
+      "apart": [
+        "test-gap"
+      ]
+    },
+    "population": "Every planned job's first attempt, or, when the run cut that attempt off, its next attempt the run did not cut off (interrupted). A job with no attempt is unstarted; an unstarted or failed job misses every truth item of its case and adds no finding. Retries are diagnostics only.",
+    "issues": "Findings that find one truth item are one issue, and so are findings on one accepted side issue and findings a person's consolidate line groups; any other finding is its own issue, by findingId. Overlap, category, rule id and recurrence never group findings. An issue counts correct or wrong when all its findings do, else unresolved.",
+    "severity": {
+      "order": [
+        "critical",
+        "major",
+        "minor",
+        "nitpick",
+        "info"
+      ],
+      "rule": "Each hit, the first finding in report order to find its truth item, compares its severity with the truth item's on the order above: exact, one-off, or off at two steps or more; over when it is more severe, under when less. A duplicate is not judged; a side without a severity on the scale is unknown."
+    },
+    "finder": {
+      "reviewer": [
+        "reasoning",
+        "graph"
+      ],
+      "own": {
+        "openqodex.suppression-added": "suppression",
+        "settings-file": "settings"
+      },
+      "rule": "Each hit's truth item is located by a scanner when a kept candidate of that scanner, a token in a candidate's alsoReportedBy, or a merged trail entry of it in the attempt's scan.json lies on one of the item's locations with a gap of 0 (a merged entry only when the candidate it went into is a kept one on those lines or one a shown finding raised), and either found_by names that scanner or its rule id and message (the rule id alone for a merged token or entry) name one of the item's mentions by the word rule. A built-in scanner's rule whose id is a key of own counts as the finder named there; a custom scanner's rule counts as that custom scanner, whatever its id. The finder is scanner when any scanner located it, reviewer when none did, and unjudged when the attempt saved no scan. found_by is the expectation: a scanner it names is met when that scanner located the item; a reviewer finder is met when no scanner did."
+    },
+    "identity": "A finding's id is the sha256 of its case id, path, lines and whitespace-normalised title, problem, consequence and fix; a finding with none of problem, consequence and fix adds its description and suggested change. Rulings key on it.",
+    "locationMatch": "An unresolved finding is a location match to the nearest truth item by AACR's line rule (same file and side, lines overlapping or at most AACR_LINE_K apart), then the first in truth order. A location match never finds the item; outcomes.jsonl names it with evidenceKind location-only.",
+    "rulings": "A ruling counts only from a line of the adjudication file whose by is a name in people.json beside it and names no model, agent or tool (lib/rulings.mjs); spec-candidate-accepted and spec-candidate-rejected are true and false; the latest line per target wins, and a finding in a consolidated issue takes the later of its own and its issue's ruling. Rulings act only on findings nothing frozen decides: same-issue makes a hit on that truth item (a duplicate when the review already found it) unless a later false ruling stands; true makes ruled-true; false makes ruled-false and closes its match; different-issue closes the match. A bug ruling labels the item in perBug and leaves recall unchanged. A ruled hit is judged for severity and finder like any hit.",
+    "truthWithoutKind": "A truth item with no kind, a pull request comment, is matched on the categories it names; one with no severity on the scale counts in recall and in no severity's tally.",
+    "usage": "A review's cost and tokens are its laptop completion record's usage; a model review's, whose completion record holds none, are its sample record's usage, the library's totals over every model call. No rule reads them.",
+    "specVersion": "A bug ruling and a match ruling (same-issue, different-issue) name the spec version they judged as specHash, the sha256 of the spec's JSON with every object's keys sorted, and apply only to a job whose case is scored against a spec with that hash, the run's own copy or the one --specs names; a line that names none applies to no version and is listed as ignored. A same-issue ruling may name a truth item the finding does not sit on by the location rule: queue.mjs decide records it only when the finding is on a line the change added in a file of that item, and it scores as any same-issue ruling.",
+    "health": "Each first attempt has a health result from its saved evidence: unhealthy when its body starts with API Error, when the run stopped before it completed, when its record names no model or more than one (only where the reviewer records the model), or when a model review's usage has zero tokens. An unhealthy review is failed: it credits no finding and misses every truth item of its case.",
+    "interrupted": "An attempt that did not complete was cut off by the run, not the reviewer, when it has no sample record, its record says the run stopped it, or its failure names the reviewer's account limit: a quota or usage limit with a reset time (lib/halts.mjs quotaResetMs) or a quota or billing refusal (provider-quota). Such an attempt is set aside and its job is scored by the next saved attempt, whatever its result; one with no later attempt stays and counts as failed.",
+    "code": "3ce9f7a216a0d0d25b93795bd96d531b9f78edd9ebac44e87181dbfde70bdd54",
+    "hash": "acea362463bc9ef43f07e295f5ca366f811f0742667ca4f18ce26751bea58cdc"
+  },
+  "run": "../bench-fable-sonnet/benchmark/results/2026-11-30-med-aacr-fable",
+  "suite": "aacr",
+  "split": "dev",
+  "splitHash": "edf0f4863eb81a3004d9319cb4fa8cea7085466c5774b6ad51567aff642585f4",
+  "mode": "review",
+  "path": "laptop",
+  "build": {
+    "commit": "7f6c5f50a49e3c638a9c692c701288e875778410",
+    "short": "7f6c5f5",
+    "tree": "4221f72a5ec68c4e4ccf4834408f66977993edc5",
+    "commitTree": "4221f72a5ec68c4e4ccf4834408f66977993edc5",
+    "dirty": false,
+    "bundleHash": "a5536b14e1fde3009eb08877d1c9527fa3801b9e7ffced4e0336bea2417bf110",
+    "builtAt": "2026-11-30T03:12:34.215Z",
+    "builtWithNode": "v26.13.1",
+    "cli": "packages/cli/dist/bin.js",
+    "cliVersion": "0.22.0"
+  },
+  "reviewers": {
+    "claude": {
+      "name": "claude",
+      "version": "2.1.332",
+      "model": "claude-fable-5-2",
+      "requestedModel": "claude-fable-5-2",
+      "modelFrom": "the usage record Claude Code returned for this review",
+      "models": [
+        "claude-fable-5-2"
+      ]
+    }
+  },
+  "caseIds": [
+    "aacr/FreeCAD__FreeCAD-20156@42c3bcfb",
+    "aacr/FreeCAD__FreeCAD-20612@c0895ab8",
+    "aacr/FreeCAD__FreeCAD-21257@dba12060",
+    "aacr/browser-use__browser-use-1482@cb2104e7",
+    "aacr/browser-use__browser-use-3172@1d8c4220",
+    "aacr/cline__cline-1808@db7e35a1",
+    "aacr/dbeaver__dbeaver-37564@11784336",
+    "aacr/dbeaver__dbeaver-38239@d703b239",
+    "aacr/dbeaver__dbeaver-38915@e9bf4f83",
+    "aacr/dotnet__aspnetcore-59322@1e3495e1",
+    "aacr/facebook__react-32499@7ab7fe2e",
+    "aacr/facebook__react-33059@455957e7",
+    "aacr/gofr-dev__gofr-1325@ba1b0f99",
+    "aacr/google-gemini__gemini-cli-8154@9457d5bb",
+    "aacr/immich-app__immich-16893@29971316",
+    "aacr/immich-app__immich-17879@12ac26cb",
+    "aacr/immich-app__immich-18043@ae73eeb5",
+    "aacr/juspay__hyperswitch-7353@7a11b347",
+    "aacr/kestra-io__kestra-7191@0ef12ce1",
+    "aacr/laravel__framework-54226@3464631a",
+    "aacr/laravel__framework-56591@7aafc5bf",
+    "aacr/linera-io__linera-protocol-3151@897f852f",
+    "aacr/lvgl__lvgl-7602@bf19799e",
+    "aacr/lvgl__lvgl-8689@ca963dea",
+    "aacr/microsoft__typescript-go-1000@1838712f",
+    "aacr/microsoft__typescript-go-691@6376093c",
+    "aacr/mrdoob__three.js-30076@5b9e47ca",
+    "aacr/ollama__ollama-8938@5ef27881",
+    "aacr/ollama__ollama-9654@56ed0571",
+    "aacr/ollama__ollama-9746@0a08b69a",
+    "aacr/ppy__osu-33423@8f5dbba9",
+    "aacr/symfony__symfony-60342@c3c98365",
+    "aacr/valkey-io__valkey-1485@4d411ad4",
+    "aacr/valkey-io__valkey-2141@9d7f4179",
+    "aacr/vllm-project__vllm-19756@c811bca8"
+  ],
+  "caseSetHash": "7ed9a2a71387a8618a4a389c7247ae0da7dbf08623486a87b35caf40d8f53807",
+  "decisionsHash": null,
+  "rulings": {
+    "read": 0,
+    "ignored": [],
+    "people": [
+      "Sid"
+    ]
+  },
+  "external": null,
+  "repeat": 2,
+  "population": {
+    "planned": 70,
+    "complete": 70,
+    "incomplete": 0,
+    "failed": 0,
+    "unstarted": 0,
+    "retries": 0,
+    "retryCostUsd": 0,
+    "jobsFrom": "manifest",
+    "unplanned": [],
+    "unrecorded": 0
+  },
+  "ended": {
+    "at": "2026-11-30T04:02:36.158Z",
+    "how": "finished",
+    "why": null,
+    "spentUsd": 272.936359013,
+    "reservedUsd": 0,
+    "elapsedMin": 48.82,
+    "reviewsWithAnAttempt": 70,
+    "planned": 70
+  },
+  "resumes": [],
+  "specsFrom": "the run's own cases/",
+  "specsDiffer": [],
+  "byConfig": {
+    "claude-graph-on": {
+      "population": {
+        "planned": 70,
+        "complete": 70,
+        "incomplete": 0,
+        "failed": 0,
+        "unstarted": 0,
+        "retries": 0,
+        "retryCostUsd": 0
+      },
+      "issueRecall": {
+        "all": {
+          "hit": 0,
+          "of": 512,
+          "ci": [
+            0,
+            0
+          ]
+        },
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0,
+          "ci": null
+        }
+      },
+      "precision": {
+        "lower": {
+          "hit": 0,
+          "of": 307,
+          "ci": [
+            0,
+            0
+          ]
+        },
+        "upper": {
+          "hit": 307,
+          "of": 307,
+          "ci": [
+            1,
+            1
+          ]
+        },
+        "unresolved": 307
+      },
+      "uniqueIssuePrecision": {
+        "lower": {
+          "hit": 0,
+          "of": 307
+        },
+        "upper": {
+          "hit": 307,
+          "of": 307
+        }
+      },
+      "redundancy": {
+        "hit": 0,
+        "of": 307
+      },
+      "f1": 0,
+      "cleanFindingsPerCase": {
+        "findings": 0,
+        "cases": 0
+      },
+      "controls": {
+        "hit": 0,
+        "of": 0
+      },
+      "location": {
+        "label": "Location diagnostic: AACR's line rule (same file and side, lines overlapping or at most AACR_LINE_K apart). A board output; never an acceptance metric.",
+        "precision": {
+          "hit": 145,
+          "of": 307
+        },
+        "recall": {
+          "hit": 145,
+          "of": 512
+        },
+        "matches": 145,
+        "generated": 307,
+        "expected": 512,
+        "knownNoise": 0
+      },
+      "plantedLegacy": null,
+      "severity": {
+        "label": "Each found truth item once, by the first finding that hit it: the severity it gave against the truth item's, on the scale critical, major, minor, nitpick, info. Off is two steps or more; the matrix is truth severity, then given severity.",
+        "exact": {
+          "hit": 0,
+          "of": 0
+        },
+        "oneOff": {
+          "hit": 0,
+          "of": 0
+        },
+        "off": {
+          "hit": 0,
+          "of": 0
+        },
+        "withinOne": {
+          "hit": 0,
+          "of": 0
+        },
+        "over": 0,
+        "under": 0,
+        "unknown": 0,
+        "matrix": {
+          "critical": {
+            "critical": 0,
+            "major": 0,
+            "minor": 0,
+            "nitpick": 0,
+            "info": 0
+          },
+          "major": {
+            "critical": 0,
+            "major": 0,
+            "minor": 0,
+            "nitpick": 0,
+            "info": 0
+          },
+          "minor": {
+            "critical": 0,
+            "major": 0,
+            "minor": 0,
+            "nitpick": 0,
+            "info": 0
+          },
+          "nitpick": {
+            "critical": 0,
+            "major": 0,
+            "minor": 0,
+            "nitpick": 0,
+            "info": 0
+          },
+          "info": {
+            "critical": 0,
+            "major": 0,
+            "minor": 0,
+            "nitpick": 0,
+            "info": 0
+          }
+        }
+      },
+      "finder": {
+        "label": "Each found truth item once, judged from the review's own scan.json: a scanner found it when one of its candidates, or a finding merged into one, sits on the item's lines and is either from a scanner found_by names or names the item's words; else the reviewer found it alone. found_by is the expectation: a scanner it names is met when that scanner located the item, reasoning and graph when no scanner did.",
+        "match": {
+          "hit": 0,
+          "of": 0
+        },
+        "byExpected": {},
+        "byFinder": {
+          "scanner": 0,
+          "reviewer": 0
+        },
+        "scannerExpectedReviewerFound": 0,
+        "unjudged": 0,
+        "droppedCandidates": 0
+      },
+      "outcomes": {
+        "unresolved": 307
+      },
+      "brief": {
+        "gaps": {
+          "hit": 0,
+          "of": 0
+        },
+        "callers": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "causes": {
+        "version": 1,
+        "misses": {
+          "incomplete": 0,
+          "spec-disputed": 0,
+          "not-in-brief": 4,
+          "not-read": 0,
+          "finalize-floor": 0,
+          "finalize-threshold": 0,
+          "finalize-rejected": 0,
+          "line-off": 0,
+          "wrong-kind": 0,
+          "unresolved": 137,
+          "candidate-dropped": 0,
+          "judged-wrong": 371
+        },
+        "nonHits": {
+          "real-unlisted": 0,
+          "line-off": 0,
+          "wrong-kind": 0,
+          "false": 0,
+          "unresolved": 307
+        }
+      },
+      "wallMs": {
+        "n": 70,
+        "mean": 122010.78571428571,
+        "median": 110252.5,
+        "total": 8540755
+      },
+      "reviewerMs": {
+        "n": 70,
+        "mean": 110926.3,
+        "median": 102298,
+        "total": 7764841
+      },
+      "costUsd": {
+        "n": 70,
+        "mean": 3.8990908428571434,
+        "median": 3.0390055,
+        "total": 272.93635900000004
+      },
+      "turns": {
+        "n": 70,
+        "mean": 36.67142857142857,
+        "median": 28.5,
+        "total": 2567
+      },
+      "inputTokens": {
+        "n": 70,
+        "mean": 641618.4285714285,
+        "median": 449975,
+        "total": 44913290
+      },
+      "outputTokens": {
+        "n": 70,
+        "mean": 24145.52857142857,
+        "median": 20400.5,
+        "total": 1690187
+      },
+      "allAttempts": {
+        "label": "Every saved attempt, retries included and unstarted jobs left out, as score format 2 counted them. A diagnostic only.",
+        "samples": 70,
+        "recall": {
+          "hit": 0,
+          "of": 512
+        },
+        "precision": {
+          "hit": 0,
+          "of": 306
+        }
+      },
+      "wording": null
+    }
+  },
+  "intervals": {
+    "method": "Percentile bootstrap over clusters drawn with replacement; each metric is a ratio of sums recomputed on every resample, and a cluster keeps all its truth items, findings and repeats together. A cluster with nothing to count for a metric is left out of it. The interval describes this run and decides nothing: the trend's alarm and the acceptance rule compare two runs with a paired sign-flip test. With fewer than minClusters clusters it is null, listed under tooFewClusters.",
+    "cluster": "repoGroup",
+    "groups": {
+      "aacr/FreeCAD__FreeCAD-20156@42c3bcfb": "freecad/freecad",
+      "aacr/FreeCAD__FreeCAD-20612@c0895ab8": "freecad/freecad",
+      "aacr/FreeCAD__FreeCAD-21257@dba12060": "freecad/freecad",
+      "aacr/browser-use__browser-use-1482@cb2104e7": "browser-use/browser-use",
+      "aacr/browser-use__browser-use-3172@1d8c4220": "browser-use/browser-use",
+      "aacr/cline__cline-1808@db7e35a1": "cline/cline",
+      "aacr/dbeaver__dbeaver-37564@11784336": "dbeaver/dbeaver",
+      "aacr/dbeaver__dbeaver-38239@d703b239": "dbeaver/dbeaver",
+      "aacr/dbeaver__dbeaver-38915@e9bf4f83": "dbeaver/dbeaver",
+      "aacr/dotnet__aspnetcore-59322@1e3495e1": "dotnet/aspnetcore",
+      "aacr/facebook__react-32499@7ab7fe2e": "facebook/react",
+      "aacr/facebook__react-33059@455957e7": "facebook/react",
+      "aacr/gofr-dev__gofr-1325@ba1b0f99": "gofr-dev/gofr",
+      "aacr/google-gemini__gemini-cli-8154@9457d5bb": "google-gemini/gemini-cli",
+      "aacr/immich-app__immich-16893@29971316": "immich-app/immich",
+      "aacr/immich-app__immich-17879@12ac26cb": "immich-app/immich",
+      "aacr/immich-app__immich-18043@ae73eeb5": "immich-app/immich",
+      "aacr/juspay__hyperswitch-7353@7a11b347": "juspay/hyperswitch",
+      "aacr/kestra-io__kestra-7191@0ef12ce1": "kestra-io/kestra",
+      "aacr/laravel__framework-54226@3464631a": "laravel/framework",
+      "aacr/laravel__framework-56591@7aafc5bf": "laravel/framework",
+      "aacr/linera-io__linera-protocol-3151@897f852f": "linera-io/linera-protocol",
+      "aacr/lvgl__lvgl-7602@bf19799e": "lvgl/lvgl",
+      "aacr/lvgl__lvgl-8689@ca963dea": "lvgl/lvgl",
+      "aacr/microsoft__typescript-go-1000@1838712f": "microsoft/typescript-go",
+      "aacr/microsoft__typescript-go-691@6376093c": "microsoft/typescript-go",
+      "aacr/mrdoob__three.js-30076@5b9e47ca": "mrdoob/three.js",
+      "aacr/ollama__ollama-8938@5ef27881": "ollama/ollama",
+      "aacr/ollama__ollama-9654@56ed0571": "ollama/ollama",
+      "aacr/ollama__ollama-9746@0a08b69a": "ollama/ollama",
+      "aacr/ppy__osu-33423@8f5dbba9": "ppy/osu",
+      "aacr/symfony__symfony-60342@c3c98365": "symfony/symfony",
+      "aacr/valkey-io__valkey-1485@4d411ad4": "valkey-io/valkey",
+      "aacr/valkey-io__valkey-2141@9d7f4179": "valkey-io/valkey",
+      "aacr/vllm-project__vllm-19756@c811bca8": "vllm-project/vllm"
+    },
+    "resamples": 10000,
+    "level": 0.95,
+    "minClusters": 8,
+    "seed": "mulberry32 seeded with the first 32 bits of sha256 over the run id, the configuration and the metric name, joined by NUL",
+    "runId": "2026-11-30-med-aacr-fable",
+    "tooFewClusters": {
+      "claude-graph-on": {
+        "issueRecall.criticalMajor": 0
+      }
+    }
+  },
+  "perCase": {
+    "claude-graph-on": {
+      "aacr/FreeCAD__FreeCAD-20156@42c3bcfb": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 32
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 6
+          },
+          "upper": {
+            "hit": 6,
+            "of": 6
+          }
+        },
+        "findings": 6,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/FreeCAD__FreeCAD-20612@c0895ab8": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 6
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 6
+          },
+          "upper": {
+            "hit": 6,
+            "of": 6
+          }
+        },
+        "findings": 6,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/FreeCAD__FreeCAD-21257@dba12060": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 38
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 11
+          },
+          "upper": {
+            "hit": 11,
+            "of": 11
+          }
+        },
+        "findings": 11,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/browser-use__browser-use-1482@cb2104e7": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 4
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 8
+          },
+          "upper": {
+            "hit": 8,
+            "of": 8
+          }
+        },
+        "findings": 8,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/browser-use__browser-use-3172@1d8c4220": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 4
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 10
+          },
+          "upper": {
+            "hit": 10,
+            "of": 10
+          }
+        },
+        "findings": 10,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/cline__cline-1808@db7e35a1": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 6
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 9
+          },
+          "upper": {
+            "hit": 9,
+            "of": 9
+          }
+        },
+        "findings": 9,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/dbeaver__dbeaver-37564@11784336": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 10
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 7
+          },
+          "upper": {
+            "hit": 7,
+            "of": 7
+          }
+        },
+        "findings": 7,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/dbeaver__dbeaver-38239@d703b239": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 8
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 1
+          },
+          "upper": {
+            "hit": 1,
+            "of": 1
+          }
+        },
+        "findings": 1,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/dbeaver__dbeaver-38915@e9bf4f83": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 10
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 10
+          },
+          "upper": {
+            "hit": 10,
+            "of": 10
+          }
+        },
+        "findings": 10,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/dotnet__aspnetcore-59322@1e3495e1": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 10
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 6
+          },
+          "upper": {
+            "hit": 6,
+            "of": 6
+          }
+        },
+        "findings": 6,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/facebook__react-32499@7ab7fe2e": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 32
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 2
+          },
+          "upper": {
+            "hit": 2,
+            "of": 2
+          }
+        },
+        "findings": 2,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/facebook__react-33059@455957e7": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 2
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 4
+          },
+          "upper": {
+            "hit": 4,
+            "of": 4
+          }
+        },
+        "findings": 4,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/gofr-dev__gofr-1325@ba1b0f99": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 4
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 11
+          },
+          "upper": {
+            "hit": 11,
+            "of": 11
+          }
+        },
+        "findings": 11,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/google-gemini__gemini-cli-8154@9457d5bb": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 26
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 16
+          },
+          "upper": {
+            "hit": 16,
+            "of": 16
+          }
+        },
+        "findings": 16,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/immich-app__immich-16893@29971316": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 38
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 25
+          },
+          "upper": {
+            "hit": 25,
+            "of": 25
+          }
+        },
+        "findings": 25,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/immich-app__immich-17879@12ac26cb": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 18
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 12
+          },
+          "upper": {
+            "hit": 12,
+            "of": 12
+          }
+        },
+        "findings": 12,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/immich-app__immich-18043@ae73eeb5": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 12
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 10
+          },
+          "upper": {
+            "hit": 10,
+            "of": 10
+          }
+        },
+        "findings": 10,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/juspay__hyperswitch-7353@7a11b347": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 16
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 1
+          },
+          "upper": {
+            "hit": 1,
+            "of": 1
+          }
+        },
+        "findings": 1,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/kestra-io__kestra-7191@0ef12ce1": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 16
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 16
+          },
+          "upper": {
+            "hit": 16,
+            "of": 16
+          }
+        },
+        "findings": 16,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/laravel__framework-54226@3464631a": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 4
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 8
+          },
+          "upper": {
+            "hit": 8,
+            "of": 8
+          }
+        },
+        "findings": 8,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/laravel__framework-56591@7aafc5bf": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 2
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 0
+          },
+          "upper": {
+            "hit": 0,
+            "of": 0
+          }
+        },
+        "findings": 0,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/linera-io__linera-protocol-3151@897f852f": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 2
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 2
+          },
+          "upper": {
+            "hit": 2,
+            "of": 2
+          }
+        },
+        "findings": 2,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/lvgl__lvgl-7602@bf19799e": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 4
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 6
+          },
+          "upper": {
+            "hit": 6,
+            "of": 6
+          }
+        },
+        "findings": 6,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/lvgl__lvgl-8689@ca963dea": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 66
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 39
+          },
+          "upper": {
+            "hit": 39,
+            "of": 39
+          }
+        },
+        "findings": 39,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/microsoft__typescript-go-1000@1838712f": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 2
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 4
+          },
+          "upper": {
+            "hit": 4,
+            "of": 4
+          }
+        },
+        "findings": 4,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/microsoft__typescript-go-691@6376093c": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 6
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 1
+          },
+          "upper": {
+            "hit": 1,
+            "of": 1
+          }
+        },
+        "findings": 1,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/mrdoob__three.js-30076@5b9e47ca": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 34
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 10
+          },
+          "upper": {
+            "hit": 10,
+            "of": 10
+          }
+        },
+        "findings": 10,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/ollama__ollama-8938@5ef27881": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 4
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 7
+          },
+          "upper": {
+            "hit": 7,
+            "of": 7
+          }
+        },
+        "findings": 7,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/ollama__ollama-9654@56ed0571": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 6
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 17
+          },
+          "upper": {
+            "hit": 17,
+            "of": 17
+          }
+        },
+        "findings": 17,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/ollama__ollama-9746@0a08b69a": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 40
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 26
+          },
+          "upper": {
+            "hit": 26,
+            "of": 26
+          }
+        },
+        "findings": 26,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/ppy__osu-33423@8f5dbba9": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 16
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 3
+          },
+          "upper": {
+            "hit": 3,
+            "of": 3
+          }
+        },
+        "findings": 3,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/symfony__symfony-60342@c3c98365": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 8
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 2
+          },
+          "upper": {
+            "hit": 2,
+            "of": 2
+          }
+        },
+        "findings": 2,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/valkey-io__valkey-1485@4d411ad4": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 16
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 5
+          },
+          "upper": {
+            "hit": 5,
+            "of": 5
+          }
+        },
+        "findings": 5,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/valkey-io__valkey-2141@9d7f4179": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 2
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 0
+          },
+          "upper": {
+            "hit": 0,
+            "of": 0
+          }
+        },
+        "findings": 0,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "aacr/vllm-project__vllm-19756@c811bca8": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 8
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 6
+          },
+          "upper": {
+            "hit": 6,
+            "of": 6
+          }
+        },
+        "findings": 6,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      }
+    }
+  },
+  "perBug": {
+    "claude-graph-on": {
+      "aacr/FreeCAD__FreeCAD-20156@42c3bcfb": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c2": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c3": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c4": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c5": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c6": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c7": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c8": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c9": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c10": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c11": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c12": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c13": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c14": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c15": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c16": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/FreeCAD__FreeCAD-20612@c0895ab8": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c2": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c3": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/FreeCAD__FreeCAD-21257@dba12060": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c2": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c3": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c4": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c5": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c6": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c7": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c8": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c9": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c10": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c11": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c12": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c13": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c14": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c15": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c16": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c17": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c18": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c19": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/browser-use__browser-use-1482@cb2104e7": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c2": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/browser-use__browser-use-3172@1d8c4220": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c2": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/cline__cline-1808@db7e35a1": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c2": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c3": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/dbeaver__dbeaver-37564@11784336": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c2": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c3": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c4": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c5": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "judged-wrong"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/dbeaver__dbeaver-38239@d703b239": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c2": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c3": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c4": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/dbeaver__dbeaver-38915@e9bf4f83": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c2": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c3": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c4": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c5": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/dotnet__aspnetcore-59322@1e3495e1": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c2": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c3": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c4": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c5": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/facebook__react-32499@7ab7fe2e": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c2": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c3": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c4": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c5": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c6": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c7": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c8": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c9": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c10": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c11": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c12": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c13": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c14": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c15": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c16": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/facebook__react-33059@455957e7": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/gofr-dev__gofr-1325@ba1b0f99": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c2": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/google-gemini__gemini-cli-8154@9457d5bb": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c2": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c3": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c4": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c5": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c6": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c7": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c8": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c9": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c10": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c11": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c12": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c13": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/immich-app__immich-16893@29971316": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c2": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c3": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c4": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c5": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c6": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c7": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c8": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c9": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c10": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c11": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c12": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c13": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c14": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c15": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c16": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c17": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c18": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c19": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/immich-app__immich-17879@12ac26cb": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c2": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c3": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c4": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c5": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c6": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c7": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c8": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c9": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "unresolved"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/immich-app__immich-18043@ae73eeb5": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c2": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c3": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c4": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c5": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c6": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/juspay__hyperswitch-7353@7a11b347": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c2": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c3": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c4": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c5": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c6": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c7": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c8": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "judged-wrong"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/kestra-io__kestra-7191@0ef12ce1": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c2": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c3": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c4": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c5": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c6": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c7": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c8": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/laravel__framework-54226@3464631a": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c2": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "unresolved"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/laravel__framework-56591@7aafc5bf": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/linera-io__linera-protocol-3151@897f852f": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/lvgl__lvgl-7602@bf19799e": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c2": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/lvgl__lvgl-8689@ca963dea": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c2": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c3": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c4": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c5": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c6": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c7": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c8": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "not-in-brief",
+            "not-in-brief"
+          ],
+          "ruling": null
+        },
+        "c9": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c10": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c11": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c12": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c13": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c14": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c15": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c16": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c17": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c18": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c19": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c20": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c21": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c22": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c23": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c24": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c25": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c26": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c27": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c28": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c29": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c30": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c31": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c32": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c33": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/microsoft__typescript-go-1000@1838712f": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/microsoft__typescript-go-691@6376093c": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c2": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c3": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/mrdoob__three.js-30076@5b9e47ca": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c2": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c3": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c4": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c5": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c6": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c7": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c8": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c9": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c10": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c11": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c12": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c13": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c14": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c15": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c16": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c17": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/ollama__ollama-8938@5ef27881": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c2": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/ollama__ollama-9654@56ed0571": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c2": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c3": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/ollama__ollama-9746@0a08b69a": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c2": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c3": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c4": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c5": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c6": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c7": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c8": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c9": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c10": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c11": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c12": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c13": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c14": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c15": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c16": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c17": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c18": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c19": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c20": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/ppy__osu-33423@8f5dbba9": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c2": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c3": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c4": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c5": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c6": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c7": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c8": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/symfony__symfony-60342@c3c98365": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c2": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c3": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c4": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/valkey-io__valkey-1485@4d411ad4": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c2": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c3": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "not-in-brief",
+            "not-in-brief"
+          ],
+          "ruling": null
+        },
+        "c4": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c5": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c6": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c7": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c8": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/valkey-io__valkey-2141@9d7f4179": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        }
+      },
+      "aacr/vllm-project__vllm-19756@c811bca8": {
+        "c1": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        },
+        "c2": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c3": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "judged-wrong",
+            "judged-wrong"
+          ],
+          "ruling": null
+        },
+        "c4": {
+          "found": [
+            false,
+            false
+          ],
+          "severity": null,
+          "given": [
+            null,
+            null
+          ],
+          "finder": [
+            null,
+            null
+          ],
+          "cause": [
+            "unresolved",
+            "unresolved"
+          ],
+          "ruling": null
+        }
+      }
+    }
+  },
+  "briefFailures": {
+    "claude-graph-on": []
+  },
+  "comparedWith": null
+}

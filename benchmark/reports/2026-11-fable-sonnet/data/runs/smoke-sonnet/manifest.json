@@ -1,0 +1,135 @@
+{
+  "version": 3,
+  "started_at": "2026-11-30T02:44:29.369Z",
+  "runId": "2026-11-30-smoke-sonnet",
+  "mode": "review",
+  "suite": "planted",
+  "split": "dev",
+  "splitHash": null,
+  "subset": null,
+  "path": "laptop",
+  "smoke": false,
+  "board": null,
+  "package": {
+    "spec": "local",
+    "commit": "26de9419c49688455a6676cda19f44d84852dece",
+    "dirty": false
+  },
+  "build": {
+    "commit": "26de9419c49688455a6676cda19f44d84852dece",
+    "short": "26de941",
+    "tree": "e8a50647dbc700ddc0d69d1683c1fd9621302606",
+    "commitTree": "e8a50647dbc700ddc0d69d1683c1fd9621302606",
+    "dirty": false,
+    "bundleHash": "a5536b14e1fde3009eb08877d1c9527fa3801b9e7ffced4e0336bea2417bf110",
+    "builtAt": "2026-11-30T02:42:01.351Z",
+    "builtWithNode": "v26.13.1",
+    "cli": "packages/cli/dist/bin.js",
+    "cliVersion": "0.22.0"
+  },
+  "machine": {
+    "platform": "darwin",
+    "release": "27.2.0",
+    "arch": "arm64",
+    "cpu": "Apple M5 Pro",
+    "cpus": 15,
+    "memoryGb": 48,
+    "node": "v26.13.1"
+  },
+  "reviewer": {
+    "name": "claude",
+    "version": "2.1.332",
+    "model": "claude-sonnet-5-5",
+    "requestedModel": "claude-sonnet-5-5",
+    "modelFrom": "the usage record Claude Code returned for this review",
+    "models": [
+      "claude-sonnet-5-5"
+    ]
+  },
+  "reviewers": {
+    "claude": {
+      "name": "claude",
+      "version": "2.1.332",
+      "model": "claude-sonnet-5-5",
+      "requestedModel": "claude-sonnet-5-5",
+      "modelFrom": "the usage record Claude Code returned for this review",
+      "models": [
+        "claude-sonnet-5-5"
+      ]
+    }
+  },
+  "review": {
+    "web": "off",
+    "timeoutSeconds": 1800,
+    "reportDir": true,
+    "flags": "review --report-dir <sample>/report --reviewer <name> --reviewer-web <on|off> --timeout <s> [--no-graph]"
+  },
+  "cases": [
+    "flask-path-traversal"
+  ],
+  "caseIds": [
+    "planted/flask-path-traversal@72a23ef7"
+  ],
+  "caseHashes": {
+    "flask-path-traversal": "72a23ef7bb3c25b2056193ac3a93bb517f4659124d98b014f0e61d456836285e"
+  },
+  "draft": false,
+  "configs": [
+    "claude-graph-on"
+  ],
+  "repeat": 1,
+  "concurrency": 1,
+  "changeId": null,
+  "pins": {
+    "claude": "claude-sonnet-5-5"
+  },
+  "budget": {
+    "hardCaps": {
+      "maxUsd": 20,
+      "reviewMaxUsd": null
+    },
+    "forecastStops": {
+      "maxMinutes": 60,
+      "maxTokens": null,
+      "maxReviews": null,
+      "estimate": {
+        "reviews": 1,
+        "usd": 0.4371053682539682,
+        "unpriced": 0,
+        "minutes": 0.8622095238095238,
+        "perConfig": {
+          "claude-graph-on": {
+            "usd": 0.4371053682539682,
+            "seconds": 51.732571428571426,
+            "from": "index entry 2026-10-27-76a4cd15-planted-claude-parent-opus (mean per review)"
+          }
+        }
+      }
+    },
+    "judgeIncluded": true,
+    "allowOver": false
+  },
+  "scannersComplete": true,
+  "scannersMissing": [],
+  "rulesVersion": 13,
+  "planned": 1,
+  "jobs": [
+    {
+      "jobId": "planted/flask-path-traversal@72a23ef7/claude-graph-on/1",
+      "caseId": "planted/flask-path-traversal@72a23ef7",
+      "config": "claude-graph-on",
+      "repeat": 1
+    }
+  ],
+  "ended": {
+    "at": "2026-11-30T02:45:07.654Z",
+    "how": "finished",
+    "why": null,
+    "spentUsd": 0.1543212,
+    "reservedUsd": 0,
+    "elapsedMin": 0.59,
+    "reviewsWithAnAttempt": 1,
+    "planned": 1
+  },
+  "modelRefusal": null
+}

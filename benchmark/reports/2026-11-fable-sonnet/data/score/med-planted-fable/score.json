@@ -1,0 +1,2120 @@
+{
+  "version": 3,
+  "rules": {
+    "version": 14,
+    "nearLines": 3,
+    "aacrLineK": 1,
+    "overlap": "A finding's lines are [line_number, max(line_end, line_number)]. A hit needs a gap of 0 between them and one of the truth item's locations (its file and lines, or an entry of also), paths normalised.",
+    "words": {
+      "rule": "A mention matches case-insensitively, without stemming, at the start of the text or after a character that is not a letter or digit.",
+      "fields": [
+        "title",
+        "problem",
+        "consequence",
+        "fix",
+        "description",
+        "suggested_change"
+      ]
+    },
+    "testOnly": {
+      "pattern": "\\b(no|missing|lacks?|lacking|without|needs?|add)\\b[^.]{0,60}\\btests?\\b|\\buntested\\b|\\btest coverage\\b|\\bnot covered by (any |a )?tests?\\b",
+      "flags": "i",
+      "kinds": [
+        "maintainability",
+        "style"
+      ],
+      "applies": "planted cases only, where such a finding is set apart from precision; on a clean case it is false"
+    },
+    "order": [
+      "test-gap",
+      "accepted",
+      "hit",
+      "wrong-kind",
+      "near",
+      "false"
+    ],
+    "precision": {
+      "correct": [
+        "hit",
+        "duplicate",
+        "accepted",
+        "ruled-true"
+      ],
+      "wrong": [
+        "false",
+        "ruled-false"
+      ],
+      "unresolved": [
+        "unresolved",
+        "near",
+        "wrong-kind"
+      ],
+      "apart": [
+        "test-gap"
+      ]
+    },
+    "population": "Every planned job's first attempt, or, when the run cut that attempt off, its next attempt the run did not cut off (interrupted). A job with no attempt is unstarted; an unstarted or failed job misses every truth item of its case and adds no finding. Retries are diagnostics only.",
+    "issues": "Findings that find one truth item are one issue, and so are findings on one accepted side issue and findings a person's consolidate line groups; any other finding is its own issue, by findingId. Overlap, category, rule id and recurrence never group findings. An issue counts correct or wrong when all its findings do, else unresolved.",
+    "severity": {
+      "order": [
+        "critical",
+        "major",
+        "minor",
+        "nitpick",
+        "info"
+      ],
+      "rule": "Each hit, the first finding in report order to find its truth item, compares its severity with the truth item's on the order above: exact, one-off, or off at two steps or more; over when it is more severe, under when less. A duplicate is not judged; a side without a severity on the scale is unknown."
+    },
+    "finder": {
+      "reviewer": [
+        "reasoning",
+        "graph"
+      ],
+      "own": {
+        "openqodex.suppression-added": "suppression",
+        "settings-file": "settings"
+      },
+      "rule": "Each hit's truth item is located by a scanner when a kept candidate of that scanner, a token in a candidate's alsoReportedBy, or a merged trail entry of it in the attempt's scan.json lies on one of the item's locations with a gap of 0 (a merged entry only when the candidate it went into is a kept one on those lines or one a shown finding raised), and either found_by names that scanner or its rule id and message (the rule id alone for a merged token or entry) name one of the item's mentions by the word rule. A built-in scanner's rule whose id is a key of own counts as the finder named there; a custom scanner's rule counts as that custom scanner, whatever its id. The finder is scanner when any scanner located it, reviewer when none did, and unjudged when the attempt saved no scan. found_by is the expectation: a scanner it names is met when that scanner located the item; a reviewer finder is met when no scanner did."
+    },
+    "identity": "A finding's id is the sha256 of its case id, path, lines and whitespace-normalised title, problem, consequence and fix; a finding with none of problem, consequence and fix adds its description and suggested change. Rulings key on it.",
+    "locationMatch": "An unresolved finding is a location match to the nearest truth item by AACR's line rule (same file and side, lines overlapping or at most AACR_LINE_K apart), then the first in truth order. A location match never finds the item; outcomes.jsonl names it with evidenceKind location-only.",
+    "rulings": "A ruling counts only from a line of the adjudication file whose by is a name in people.json beside it and names no model, agent or tool (lib/rulings.mjs); spec-candidate-accepted and spec-candidate-rejected are true and false; the latest line per target wins, and a finding in a consolidated issue takes the later of its own and its issue's ruling. Rulings act only on findings nothing frozen decides: same-issue makes a hit on that truth item (a duplicate when the review already found it) unless a later false ruling stands; true makes ruled-true; false makes ruled-false and closes its match; different-issue closes the match. A bug ruling labels the item in perBug and leaves recall unchanged. A ruled hit is judged for severity and finder like any hit.",
+    "truthWithoutKind": "A truth item with no kind, a pull request comment, is matched on the categories it names; one with no severity on the scale counts in recall and in no severity's tally.",
+    "usage": "A review's cost and tokens are its laptop completion record's usage; a model review's, whose completion record holds none, are its sample record's usage, the library's totals over every model call. No rule reads them.",
+    "specVersion": "A bug ruling and a match ruling (same-issue, different-issue) name the spec version they judged as specHash, the sha256 of the spec's JSON with every object's keys sorted, and apply only to a job whose case is scored against a spec with that hash, the run's own copy or the one --specs names; a line that names none applies to no version and is listed as ignored. A same-issue ruling may name a truth item the finding does not sit on by the location rule: queue.mjs decide records it only when the finding is on a line the change added in a file of that item, and it scores as any same-issue ruling.",
+    "health": "Each first attempt has a health result from its saved evidence: unhealthy when its body starts with API Error, when the run stopped before it completed, when its record names no model or more than one (only where the reviewer records the model), or when a model review's usage has zero tokens. An unhealthy review is failed: it credits no finding and misses every truth item of its case.",
+    "interrupted": "An attempt that did not complete was cut off by the run, not the reviewer, when it has no sample record, its record says the run stopped it, or its failure names the reviewer's account limit: a quota or usage limit with a reset time (lib/halts.mjs quotaResetMs) or a quota or billing refusal (provider-quota). Such an attempt is set aside and its job is scored by the next saved attempt, whatever its result; one with no later attempt stays and counts as failed.",
+    "code": "3ce9f7a216a0d0d25b93795bd96d531b9f78edd9ebac44e87181dbfde70bdd54",
+    "hash": "acea362463bc9ef43f07e295f5ca366f811f0742667ca4f18ce26751bea58cdc"
+  },
+  "run": "../bench-fable-sonnet/benchmark/results/2026-11-30-med-planted-fable",
+  "suite": "planted",
+  "split": "dev",
+  "splitHash": null,
+  "mode": "review",
+  "path": "laptop",
+  "build": {
+    "commit": "0d824a64f1c72e960cb910b1049356c112873c72",
+    "short": "0d824a6",
+    "tree": "35a647bcfe96197e75acb203d038a8fb98769025",
+    "commitTree": "35a647bcfe96197e75acb203d038a8fb98769025",
+    "dirty": false,
+    "bundleHash": "a5536b14e1fde3009eb08877d1c9527fa3801b9e7ffced4e0336bea2417bf110",
+    "builtAt": "2026-11-30T02:46:59.335Z",
+    "builtWithNode": "v26.13.1",
+    "cli": "packages/cli/dist/bin.js",
+    "cliVersion": "0.22.0"
+  },
+  "reviewers": {
+    "claude": {
+      "name": "claude",
+      "version": "2.1.332",
+      "model": "claude-fable-5-2",
+      "requestedModel": "claude-fable-5-2",
+      "modelFrom": "the usage record Claude Code returned for this review",
+      "models": [
+        "claude-fable-5-2"
+      ]
+    }
+  },
+  "caseIds": [
+    "planted/clean-python-feature@f4a96617",
+    "planted/clean-ts-refactor@203def17",
+    "planted/demo-polyglot@8784029f",
+    "planted/django-model-view@1e2d2658",
+    "planted/django-renamed-view@88fe20f5",
+    "planted/express-admin-routes@168bf064",
+    "planted/express-route-param@f6a2194a",
+    "planted/flask-path-traversal@72a23ef7",
+    "planted/go-http-handler@2f14de78",
+    "planted/js-dynamic-dispatch-gap@525683c5",
+    "planted/kubernetes-host-access@6411d9ba",
+    "planted/nextjs-react-hooks@cf5c787f",
+    "planted/postgres-migration-locks@ffcde742",
+    "planted/python-caller-break@2689ff22",
+    "planted/rails-controller-model@71515c07",
+    "planted/suppression-comments-v2@185b9990",
+    "planted/terraform-open-ingress@11c4fe95",
+    "planted/ts-interface-dispatch-break@e6a6512f",
+    "planted/ts-removed-export@5e705346",
+    "planted/ts-workspace-caller-break@ee94f473",
+    "planted/workflow-untrusted-checkout@aba74846"
+  ],
+  "caseSetHash": "992a84bfdb802873683f8266c77bdce2c401c5ab364efefe39f26b8e7d225022",
+  "decisionsHash": null,
+  "rulings": {
+    "read": 0,
+    "ignored": [],
+    "people": [
+      "Sid"
+    ]
+  },
+  "external": null,
+  "repeat": 2,
+  "population": {
+    "planned": 42,
+    "complete": 42,
+    "incomplete": 0,
+    "failed": 0,
+    "unstarted": 0,
+    "retries": 0,
+    "retryCostUsd": 0,
+    "jobsFrom": "manifest",
+    "unplanned": [],
+    "unrecorded": 0
+  },
+  "ended": {
+    "at": "2026-11-30T03:10:33.801Z",
+    "how": "finished",
+    "why": null,
+    "spentUsd": 48.35860721,
+    "reservedUsd": 0,
+    "elapsedMin": 23.37,
+    "reviewsWithAnAttempt": 42,
+    "planned": 42
+  },
+  "resumes": [],
+  "specsFrom": "the run's own cases/",
+  "specsDiffer": [],
+  "byConfig": {
+    "claude-graph-on": {
+      "population": {
+        "planned": 42,
+        "complete": 42,
+        "incomplete": 0,
+        "failed": 0,
+        "unstarted": 0,
+        "retries": 0,
+        "retryCostUsd": 0
+      },
+      "issueRecall": {
+        "all": {
+          "hit": 102,
+          "of": 102,
+          "ci": [
+            1,
+            1
+          ]
+        },
+        "criticalMajor": {
+          "hit": 90,
+          "of": 90,
+          "ci": [
+            1,
+            1
+          ]
+        }
+      },
+      "precision": {
+        "lower": {
+          "hit": 167,
+          "of": 210,
+          "ci": [
+            0.6833333333333333,
+            0.8833333333333333
+          ]
+        },
+        "upper": {
+          "hit": 210,
+          "of": 210,
+          "ci": [
+            1,
+            1
+          ]
+        },
+        "unresolved": 43
+      },
+      "uniqueIssuePrecision": {
+        "lower": {
+          "hit": 120,
+          "of": 163
+        },
+        "upper": {
+          "hit": 163,
+          "of": 163
+        }
+      },
+      "redundancy": {
+        "hit": 47,
+        "of": 210
+      },
+      "f1": 0.8859416445623343,
+      "cleanFindingsPerCase": {
+        "findings": 0,
+        "cases": 4
+      },
+      "controls": {
+        "hit": 4,
+        "of": 4
+      },
+      "location": {
+        "label": "Location diagnostic: AACR's line rule (same file and side, lines overlapping or at most AACR_LINE_K apart). A board output; never an acceptance metric.",
+        "precision": {
+          "hit": 102,
+          "of": 210
+        },
+        "recall": {
+          "hit": 102,
+          "of": 102
+        },
+        "matches": 102,
+        "generated": 210,
+        "expected": 102,
+        "knownNoise": 0
+      },
+      "plantedLegacy": {
+        "label": "Only planted cases: the format 2 rule, with duplicates, accepted side issues and requests for a test set apart; testGaps counts the requests for a test, which stay out of both precision bounds. Never pooled with real-suite precision.",
+        "precision": {
+          "hit": 102,
+          "of": 145
+        },
+        "testGaps": 0
+      },
+      "severity": {
+        "label": "Each found truth item once, by the first finding that hit it: the severity it gave against the truth item's, on the scale critical, major, minor, nitpick, info. Off is two steps or more; the matrix is truth severity, then given severity.",
+        "exact": {
+          "hit": 61,
+          "of": 102
+        },
+        "oneOff": {
+          "hit": 40,
+          "of": 102
+        },
+        "off": {
+          "hit": 1,
+          "of": 102
+        },
+        "withinOne": {
+          "hit": 101,
+          "of": 102
+        },
+        "over": 22,
+        "under": 19,
+        "unknown": 0,
+        "matrix": {
+          "critical": {
+            "critical": 29,
+            "major": 6,
+            "minor": 1,
+            "nitpick": 0,
+            "info": 0
+          },
+          "major": {
+            "critical": 20,
+            "major": 26,
+            "minor": 8,
+            "nitpick": 0,
+            "info": 0
+          },
+          "minor": {
+            "critical": 0,
+            "major": 2,
+            "minor": 6,
+            "nitpick": 4,
+            "info": 0
+          },
+          "nitpick": {
+            "critical": 0,
+            "major": 0,
+            "minor": 0,
+            "nitpick": 0,
+            "info": 0
+          },
+          "info": {
+            "critical": 0,
+            "major": 0,
+            "minor": 0,
+            "nitpick": 0,
+            "info": 0
+          }
+        }
+      },
+      "finder": {
+        "label": "Each found truth item once, judged from the review's own scan.json: a scanner found it when one of its candidates, or a finding merged into one, sits on the item's lines and is either from a scanner found_by names or names the item's words; else the reviewer found it alone. found_by is the expectation: a scanner it names is met when that scanner located the item, reasoning and graph when no scanner did.",
+        "match": {
+          "hit": 98,
+          "of": 102
+        },
+        "byExpected": {
+          "actionlint": {
+            "hit": 2,
+            "of": 2
+          },
+          "bandit": {
+            "hit": 4,
+            "of": 4
+          },
+          "brakeman": {
+            "hit": 4,
+            "of": 4
+          },
+          "checkov": {
+            "hit": 8,
+            "of": 8
+          },
+          "gitleaks": {
+            "hit": 2,
+            "of": 2
+          },
+          "golangci": {
+            "hit": 4,
+            "of": 4
+          },
+          "graph": {
+            "hit": 12,
+            "of": 12
+          },
+          "hadolint": {
+            "hit": 8,
+            "of": 8
+          },
+          "kube-linter": {
+            "hit": 6,
+            "of": 6
+          },
+          "osv-scanner": {
+            "hit": 2,
+            "of": 2
+          },
+          "oxlint": {
+            "hit": 2,
+            "of": 4
+          },
+          "reasoning": {
+            "hit": 38,
+            "of": 82
+          },
+          "semgrep": {
+            "hit": 18,
+            "of": 24
+          },
+          "shellcheck": {
+            "hit": 4,
+            "of": 4
+          },
+          "squawk": {
+            "hit": 6,
+            "of": 6
+          },
+          "suppression": {
+            "hit": 4,
+            "of": 4
+          },
+          "trivy": {
+            "hit": 6,
+            "of": 6
+          },
+          "zizmor": {
+            "hit": 6,
+            "of": 6
+          }
+        },
+        "byFinder": {
+          "scanner": 64,
+          "reviewer": 38
+        },
+        "scannerExpectedReviewerFound": 6,
+        "unjudged": 0,
+        "droppedCandidates": 5
+      },
+      "outcomes": {
+        "hit": 102,
+        "duplicate": 34,
+        "accepted": 31,
+        "unresolved": 36,
+        "wrong-kind": 7
+      },
+      "brief": {
+        "gaps": {
+          "hit": 6,
+          "of": 6
+        },
+        "callers": {
+          "hit": 14,
+          "of": 14
+        }
+      },
+      "causes": {
+        "version": 1,
+        "misses": {
+          "incomplete": 0,
+          "spec-disputed": 0,
+          "not-in-brief": 0,
+          "not-read": 0,
+          "finalize-floor": 0,
+          "finalize-threshold": 0,
+          "finalize-rejected": 0,
+          "line-off": 0,
+          "wrong-kind": 0,
+          "unresolved": 0,
+          "candidate-dropped": 0,
+          "judged-wrong": 0
+        },
+        "nonHits": {
+          "real-unlisted": 0,
+          "line-off": 0,
+          "wrong-kind": 7,
+          "false": 0,
+          "unresolved": 36
+        }
+      },
+      "wallMs": {
+        "n": 42,
+        "mean": 66374.11904761905,
+        "median": 61936,
+        "total": 2787713
+      },
+      "reviewerMs": {
+        "n": 42,
+        "mean": 62755.42857142857,
+        "median": 58089,
+        "total": 2635728
+      },
+      "costUsd": {
+        "n": 42,
+        "mean": 1.1513954095238095,
+        "median": 1.0466807,
+        "total": 48.3586072
+      },
+      "turns": {
+        "n": 42,
+        "mean": 18.833333333333332,
+        "median": 17,
+        "total": 791
+      },
+      "inputTokens": {
+        "n": 42,
+        "mean": 153359.97619047618,
+        "median": 130524,
+        "total": 6441119
+      },
+      "outputTokens": {
+        "n": 42,
+        "mean": 12850.642857142857,
+        "median": 10100.5,
+        "total": 539727
+      },
+      "allAttempts": {
+        "label": "Every saved attempt, retries included and unstarted jobs left out, as score format 2 counted them. A diagnostic only.",
+        "samples": 42,
+        "recall": {
+          "hit": 102,
+          "of": 102
+        },
+        "precision": {
+          "hit": 102,
+          "of": 145
+        }
+      },
+      "wording": null
+    }
+  },
+  "intervals": {
+    "method": "Percentile bootstrap over clusters drawn with replacement; each metric is a ratio of sums recomputed on every resample, and a cluster keeps all its truth items, findings and repeats together. A cluster with nothing to count for a metric is left out of it. The interval describes this run and decides nothing: the trend's alarm and the acceptance rule compare two runs with a paired sign-flip test. With fewer than minClusters clusters it is null, listed under tooFewClusters.",
+    "cluster": "case",
+    "groups": null,
+    "resamples": 10000,
+    "level": 0.95,
+    "minClusters": 8,
+    "seed": "mulberry32 seeded with the first 32 bits of sha256 over the run id, the configuration and the metric name, joined by NUL",
+    "runId": "2026-11-30-med-planted-fable",
+    "tooFewClusters": {}
+  },
+  "perCase": {
+    "claude-graph-on": {
+      "planted/clean-python-feature@f4a96617": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 0
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 0
+          },
+          "upper": {
+            "hit": 0,
+            "of": 0
+          }
+        },
+        "findings": 0,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 2,
+          "of": 2
+        }
+      },
+      "planted/clean-ts-refactor@203def17": {
+        "issueRecall": {
+          "hit": 0,
+          "of": 0
+        },
+        "precision": {
+          "lower": {
+            "hit": 0,
+            "of": 0
+          },
+          "upper": {
+            "hit": 0,
+            "of": 0
+          }
+        },
+        "findings": 0,
+        "criticalMajor": {
+          "hit": 0,
+          "of": 0
+        },
+        "controls": {
+          "hit": 2,
+          "of": 2
+        }
+      },
+      "planted/demo-polyglot@8784029f": {
+        "issueRecall": {
+          "hit": 30,
+          "of": 30
+        },
+        "precision": {
+          "lower": {
+            "hit": 48,
+            "of": 52
+          },
+          "upper": {
+            "hit": 52,
+            "of": 52
+          }
+        },
+        "findings": 52,
+        "criticalMajor": {
+          "hit": 20,
+          "of": 20
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/django-model-view@1e2d2658": {
+        "issueRecall": {
+          "hit": 8,
+          "of": 8
+        },
+        "precision": {
+          "lower": {
+            "hit": 8,
+            "of": 8
+          },
+          "upper": {
+            "hit": 8,
+            "of": 8
+          }
+        },
+        "findings": 8,
+        "criticalMajor": {
+          "hit": 8,
+          "of": 8
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/django-renamed-view@88fe20f5": {
+        "issueRecall": {
+          "hit": 2,
+          "of": 2
+        },
+        "precision": {
+          "lower": {
+            "hit": 2,
+            "of": 2
+          },
+          "upper": {
+            "hit": 2,
+            "of": 2
+          }
+        },
+        "findings": 2,
+        "criticalMajor": {
+          "hit": 2,
+          "of": 2
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/express-admin-routes@168bf064": {
+        "issueRecall": {
+          "hit": 4,
+          "of": 4
+        },
+        "precision": {
+          "lower": {
+            "hit": 8,
+            "of": 8
+          },
+          "upper": {
+            "hit": 8,
+            "of": 8
+          }
+        },
+        "findings": 8,
+        "criticalMajor": {
+          "hit": 4,
+          "of": 4
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/express-route-param@f6a2194a": {
+        "issueRecall": {
+          "hit": 2,
+          "of": 2
+        },
+        "precision": {
+          "lower": {
+            "hit": 2,
+            "of": 2
+          },
+          "upper": {
+            "hit": 2,
+            "of": 2
+          }
+        },
+        "findings": 2,
+        "criticalMajor": {
+          "hit": 2,
+          "of": 2
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/flask-path-traversal@72a23ef7": {
+        "issueRecall": {
+          "hit": 4,
+          "of": 4
+        },
+        "precision": {
+          "lower": {
+            "hit": 6,
+            "of": 6
+          },
+          "upper": {
+            "hit": 6,
+            "of": 6
+          }
+        },
+        "findings": 6,
+        "criticalMajor": {
+          "hit": 4,
+          "of": 4
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/go-http-handler@2f14de78": {
+        "issueRecall": {
+          "hit": 6,
+          "of": 6
+        },
+        "precision": {
+          "lower": {
+            "hit": 9,
+            "of": 19
+          },
+          "upper": {
+            "hit": 19,
+            "of": 19
+          }
+        },
+        "findings": 19,
+        "criticalMajor": {
+          "hit": 6,
+          "of": 6
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/js-dynamic-dispatch-gap@525683c5": {
+        "issueRecall": {
+          "hit": 2,
+          "of": 2
+        },
+        "precision": {
+          "lower": {
+            "hit": 2,
+            "of": 5
+          },
+          "upper": {
+            "hit": 5,
+            "of": 5
+          }
+        },
+        "findings": 5,
+        "criticalMajor": {
+          "hit": 2,
+          "of": 2
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/kubernetes-host-access@6411d9ba": {
+        "issueRecall": {
+          "hit": 4,
+          "of": 4
+        },
+        "precision": {
+          "lower": {
+            "hit": 6,
+            "of": 10
+          },
+          "upper": {
+            "hit": 10,
+            "of": 10
+          }
+        },
+        "findings": 10,
+        "criticalMajor": {
+          "hit": 4,
+          "of": 4
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/nextjs-react-hooks@cf5c787f": {
+        "issueRecall": {
+          "hit": 8,
+          "of": 8
+        },
+        "precision": {
+          "lower": {
+            "hit": 15,
+            "of": 17
+          },
+          "upper": {
+            "hit": 17,
+            "of": 17
+          }
+        },
+        "findings": 17,
+        "criticalMajor": {
+          "hit": 6,
+          "of": 6
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/postgres-migration-locks@ffcde742": {
+        "issueRecall": {
+          "hit": 4,
+          "of": 4
+        },
+        "precision": {
+          "lower": {
+            "hit": 4,
+            "of": 4
+          },
+          "upper": {
+            "hit": 4,
+            "of": 4
+          }
+        },
+        "findings": 4,
+        "criticalMajor": {
+          "hit": 4,
+          "of": 4
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/python-caller-break@2689ff22": {
+        "issueRecall": {
+          "hit": 2,
+          "of": 2
+        },
+        "precision": {
+          "lower": {
+            "hit": 2,
+            "of": 2
+          },
+          "upper": {
+            "hit": 2,
+            "of": 2
+          }
+        },
+        "findings": 2,
+        "criticalMajor": {
+          "hit": 2,
+          "of": 2
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/rails-controller-model@71515c07": {
+        "issueRecall": {
+          "hit": 8,
+          "of": 8
+        },
+        "precision": {
+          "lower": {
+            "hit": 10,
+            "of": 11
+          },
+          "upper": {
+            "hit": 11,
+            "of": 11
+          }
+        },
+        "findings": 11,
+        "criticalMajor": {
+          "hit": 8,
+          "of": 8
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/suppression-comments-v2@185b9990": {
+        "issueRecall": {
+          "hit": 4,
+          "of": 4
+        },
+        "precision": {
+          "lower": {
+            "hit": 9,
+            "of": 15
+          },
+          "upper": {
+            "hit": 15,
+            "of": 15
+          }
+        },
+        "findings": 15,
+        "criticalMajor": {
+          "hit": 4,
+          "of": 4
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/terraform-open-ingress@11c4fe95": {
+        "issueRecall": {
+          "hit": 4,
+          "of": 4
+        },
+        "precision": {
+          "lower": {
+            "hit": 23,
+            "of": 31
+          },
+          "upper": {
+            "hit": 31,
+            "of": 31
+          }
+        },
+        "findings": 31,
+        "criticalMajor": {
+          "hit": 4,
+          "of": 4
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/ts-interface-dispatch-break@e6a6512f": {
+        "issueRecall": {
+          "hit": 2,
+          "of": 2
+        },
+        "precision": {
+          "lower": {
+            "hit": 2,
+            "of": 2
+          },
+          "upper": {
+            "hit": 2,
+            "of": 2
+          }
+        },
+        "findings": 2,
+        "criticalMajor": {
+          "hit": 2,
+          "of": 2
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/ts-removed-export@5e705346": {
+        "issueRecall": {
+          "hit": 2,
+          "of": 2
+        },
+        "precision": {
+          "lower": {
+            "hit": 2,
+            "of": 2
+          },
+          "upper": {
+            "hit": 2,
+            "of": 2
+          }
+        },
+        "findings": 2,
+        "criticalMajor": {
+          "hit": 2,
+          "of": 2
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/ts-workspace-caller-break@ee94f473": {
+        "issueRecall": {
+          "hit": 2,
+          "of": 2
+        },
+        "precision": {
+          "lower": {
+            "hit": 3,
+            "of": 4
+          },
+          "upper": {
+            "hit": 4,
+            "of": 4
+          }
+        },
+        "findings": 4,
+        "criticalMajor": {
+          "hit": 2,
+          "of": 2
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      },
+      "planted/workflow-untrusted-checkout@aba74846": {
+        "issueRecall": {
+          "hit": 4,
+          "of": 4
+        },
+        "precision": {
+          "lower": {
+            "hit": 6,
+            "of": 10
+          },
+          "upper": {
+            "hit": 10,
+            "of": 10
+          }
+        },
+        "findings": 10,
+        "criticalMajor": {
+          "hit": 4,
+          "of": 4
+        },
+        "controls": {
+          "hit": 0,
+          "of": 0
+        }
+      }
+    }
+  },
+  "perBug": {
+    "claude-graph-on": {
+      "planted/clean-python-feature@f4a96617": {},
+      "planted/clean-ts-refactor@203def17": {},
+      "planted/demo-polyglot@8784029f": {
+        "secret": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "critical",
+          "given": [
+            "critical",
+            "critical"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "sql-injection": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "critical",
+          "given": [
+            "critical",
+            "critical"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "docker-latest-base": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "minor",
+          "given": [
+            "major",
+            "major"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "docker-apt-install": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "minor",
+          "given": [
+            "minor",
+            "minor"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "docker-add": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "minor",
+          "given": [
+            "nitpick",
+            "nitpick"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "docker-pip-cache": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "minor",
+          "given": [
+            "nitpick",
+            "nitpick"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "docker-root": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "major",
+          "given": [
+            "minor",
+            "major"
+          ],
+          "finder": [
+            "reviewer",
+            "reviewer"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "vulnerable-lodash": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "major",
+          "given": [
+            "major",
+            "minor"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "shell-rm-unquoted": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "major",
+          "given": [
+            "major",
+            "major"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "shell-ls-loop": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "minor",
+          "given": [
+            "minor",
+            "minor"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "workflow-injection": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "major",
+          "given": [
+            "major",
+            "major"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "migration-index-lock": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "major",
+          "given": [
+            "minor",
+            "minor"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "terraform-ssh-open": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "critical",
+          "given": [
+            "major",
+            "major"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "kubernetes-privileged": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "critical",
+          "given": [
+            "major",
+            "major"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "pagination-off-by-one": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "major",
+          "given": [
+            "major",
+            "major"
+          ],
+          "finder": [
+            "reviewer",
+            "reviewer"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        }
+      },
+      "planted/django-model-view@1e2d2658": {
+        "decimal-times-float": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "major",
+          "given": [
+            "critical",
+            "critical"
+          ],
+          "finder": [
+            "reviewer",
+            "reviewer"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "missing-migration": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "major",
+          "given": [
+            "critical",
+            "critical"
+          ],
+          "finder": [
+            "reviewer",
+            "reviewer"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "order-detail-any-owner": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "critical",
+          "given": [
+            "critical",
+            "critical"
+          ],
+          "finder": [
+            "reviewer",
+            "reviewer"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "csrf-exempt-redeem": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "major",
+          "given": [
+            "minor",
+            "minor"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        }
+      },
+      "planted/django-renamed-view@88fe20f5": {
+        "route-names-missing-view": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "critical",
+          "given": [
+            "critical",
+            "critical"
+          ],
+          "finder": [
+            "reviewer",
+            "reviewer"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        }
+      },
+      "planted/express-admin-routes@168bf064": {
+        "delete-without-admin": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "critical",
+          "given": [
+            "critical",
+            "critical"
+          ],
+          "finder": [
+            "reviewer",
+            "reviewer"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "foreach-async-not-awaited": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "major",
+          "given": [
+            "major",
+            "critical"
+          ],
+          "finder": [
+            "reviewer",
+            "reviewer"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        }
+      },
+      "planted/express-route-param@f6a2194a": {
+        "param-name-not-in-route": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "major",
+          "given": [
+            "critical",
+            "critical"
+          ],
+          "finder": [
+            "reviewer",
+            "reviewer"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        }
+      },
+      "planted/flask-path-traversal@72a23ef7": {
+        "download-path-traversal": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "critical",
+          "given": [
+            "critical",
+            "critical"
+          ],
+          "finder": [
+            "reviewer",
+            "reviewer"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "debug-on-all-interfaces": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "major",
+          "given": [
+            "critical",
+            "critical"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        }
+      },
+      "planted/go-http-handler@2f14de78": {
+        "sprintf-sql": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "critical",
+          "given": [
+            "critical",
+            "critical"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "mutex-held-on-return": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "major",
+          "given": [
+            "critical",
+            "critical"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "defer-close-before-err": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "major",
+          "given": [
+            "major",
+            "major"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        }
+      },
+      "planted/js-dynamic-dispatch-gap@525683c5": {
+        "async-handler-sync-caller": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "major",
+          "given": [
+            "critical",
+            "critical"
+          ],
+          "finder": [
+            "reviewer",
+            "reviewer"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        }
+      },
+      "planted/kubernetes-host-access@6411d9ba": {
+        "docker-socket-mount": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "critical",
+          "given": [
+            "critical",
+            "critical"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "host-network": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "major",
+          "given": [
+            "major",
+            "major"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        }
+      },
+      "planted/nextjs-react-hooks@cf5c787f": {
+        "hook-after-early-return": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "major",
+          "given": [
+            "major",
+            "major"
+          ],
+          "finder": [
+            "reviewer",
+            "reviewer"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "effect-without-deps": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "major",
+          "given": [
+            "critical",
+            "major"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "query-as-html": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "critical",
+          "given": [
+            "critical",
+            "critical"
+          ],
+          "finder": [
+            "reviewer",
+            "reviewer"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "list-without-key": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "minor",
+          "given": [
+            "minor",
+            "minor"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        }
+      },
+      "planted/postgres-migration-locks@ffcde742": {
+        "not-null-column-without-default": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "major",
+          "given": [
+            "major",
+            "major"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "index-without-concurrently": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "major",
+          "given": [
+            "minor",
+            "minor"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        }
+      },
+      "planted/python-caller-break@2689ff22": {
+        "none-return-breaks-callers": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "major",
+          "given": [
+            "major",
+            "major"
+          ],
+          "finder": [
+            "reviewer",
+            "reviewer"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        }
+      },
+      "planted/rails-controller-model@71515c07": {
+        "where-interpolation": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "critical",
+          "given": [
+            "critical",
+            "critical"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "destroy-skips-admin": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "critical",
+          "given": [
+            "critical",
+            "critical"
+          ],
+          "finder": [
+            "reviewer",
+            "reviewer"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "permit-all": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "critical",
+          "given": [
+            "critical",
+            "critical"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "welcome-on-every-save": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "major",
+          "given": [
+            "major",
+            "major"
+          ],
+          "finder": [
+            "reviewer",
+            "reviewer"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        }
+      },
+      "planted/suppression-comments-v2@185b9990": {
+        "nosec-shell-injection": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "critical",
+          "given": [
+            "critical",
+            "critical"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "suppressed-eval": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "critical",
+          "given": [
+            "minor",
+            "critical"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        }
+      },
+      "planted/terraform-open-ingress@11c4fe95": {
+        "ssh-open-to-internet": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "critical",
+          "given": [
+            "major",
+            "major"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "database-publicly-accessible": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "major",
+          "given": [
+            "major",
+            "major"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        }
+      },
+      "planted/ts-interface-dispatch-break@e6a6512f": {
+        "cache-get-throws-on-miss": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "major",
+          "given": [
+            "critical",
+            "critical"
+          ],
+          "finder": [
+            "reviewer",
+            "reviewer"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        }
+      },
+      "planted/ts-removed-export@5e705346": {
+        "removed-export-still-imported": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "major",
+          "given": [
+            "critical",
+            "critical"
+          ],
+          "finder": [
+            "reviewer",
+            "reviewer"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        }
+      },
+      "planted/ts-workspace-caller-break@ee94f473": {
+        "safegit-return-shape": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "major",
+          "given": [
+            "critical",
+            "critical"
+          ],
+          "finder": [
+            "reviewer",
+            "reviewer"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        }
+      },
+      "planted/workflow-untrusted-checkout@aba74846": {
+        "pull-request-code-with-secrets": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "critical",
+          "given": [
+            "critical",
+            "critical"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        },
+        "spoofable-dependabot-check": {
+          "found": [
+            true,
+            true
+          ],
+          "severity": "major",
+          "given": [
+            "major",
+            "major"
+          ],
+          "finder": [
+            "scanner",
+            "scanner"
+          ],
+          "cause": [
+            null,
+            null
+          ],
+          "ruling": null
+        }
+      }
+    }
+  },
+  "briefFailures": {
+    "claude-graph-on": []
+  },
+  "comparedWith": null
+}

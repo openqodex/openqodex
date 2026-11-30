@@ -1,0 +1,212 @@
+{
+  "version": 1,
+  "runs": [
+    "2026-11-30-med-planted-fable",
+    "2026-11-30-med-aacr-fable"
+  ],
+  "problems": [],
+  "rulesVersion": 14,
+  "rulesHash": "acea362463bc9ef43f07e295f5ca366f811f0742667ca4f18ce26751bea58cdc",
+  "suites": {
+    "planted": [
+      {
+        "suite": "planted",
+        "run": "2026-11-30-med-planted-fable",
+        "config": "claude-graph-on",
+        "reviewer": "claude",
+        "model": "claude-fable-5-2",
+        "split": "dev",
+        "rulesVersion": 14,
+        "planned": 42,
+        "complete": 42,
+        "failed": 0,
+        "incomplete": 0,
+        "unstarted": 0,
+        "retries": 0,
+        "recall": {
+          "hit": 102,
+          "of": 102,
+          "ci": [
+            1,
+            1
+          ]
+        },
+        "precisionLower": {
+          "hit": 167,
+          "of": 210,
+          "ci": [
+            0.6833333333333333,
+            0.8833333333333333
+          ]
+        },
+        "precisionUpper": {
+          "hit": 210,
+          "of": 210,
+          "ci": [
+            1,
+            1
+          ]
+        },
+        "cleanRate": {
+          "hit": 4,
+          "of": 4
+        },
+        "wallMs": {
+          "n": 42,
+          "mean": 66374.11904761905,
+          "median": 61936
+        },
+        "tokens": {
+          "freshInput": {
+            "total": 834,
+            "reviews": 42,
+            "mean": 19.857142857142858
+          },
+          "cacheRead": {
+            "total": 4827956,
+            "reviews": 42,
+            "mean": 114951.33333333333
+          },
+          "cacheWrite": {
+            "total": 1612329,
+            "reviews": 42,
+            "mean": 38388.78571428572
+          },
+          "output": {
+            "total": 539727,
+            "reviews": 42,
+            "mean": 12850.642857142857
+          },
+          "thinking": {
+            "total": null,
+            "reviews": 0,
+            "mean": null
+          }
+        },
+        "listUsd": {
+          "perReview": 1.1513954095238097,
+          "priced": 42,
+          "of": 42,
+          "total": 48.35860720000001,
+          "attempts": 42
+        },
+        "effort": null,
+        "calls": {
+          "reviews": 42,
+          "perReview": {
+            "mean": 9.333333333333334,
+            "median": 8
+          },
+          "latencyMs": {
+            "mean": 12227.290816326531,
+            "median": 5977,
+            "p90": 27599
+          },
+          "ttftMsMedian": 1920,
+          "modelShare": 0.9993792841021043
+        },
+        "reportedUsdTotal": 48.35860720000001
+      }
+    ],
+    "aacr": [
+      {
+        "suite": "aacr",
+        "run": "2026-11-30-med-aacr-fable",
+        "config": "claude-graph-on",
+        "reviewer": "claude",
+        "model": "claude-fable-5-2",
+        "split": "dev",
+        "rulesVersion": 14,
+        "planned": 70,
+        "complete": 70,
+        "failed": 0,
+        "incomplete": 0,
+        "unstarted": 0,
+        "retries": 0,
+        "recall": {
+          "hit": 0,
+          "of": 512,
+          "ci": [
+            0,
+            0
+          ]
+        },
+        "precisionLower": {
+          "hit": 0,
+          "of": 307,
+          "ci": [
+            0,
+            0
+          ]
+        },
+        "precisionUpper": {
+          "hit": 307,
+          "of": 307,
+          "ci": [
+            1,
+            1
+          ]
+        },
+        "cleanRate": {
+          "hit": 0,
+          "of": 0
+        },
+        "wallMs": {
+          "n": 70,
+          "mean": 122010.78571428571,
+          "median": 110252.5
+        },
+        "tokens": {
+          "freshInput": {
+            "total": 2526,
+            "reviews": 70,
+            "mean": 36.08571428571429
+          },
+          "cacheRead": {
+            "total": 32485035,
+            "reviews": 70,
+            "mean": 464071.9285714286
+          },
+          "cacheWrite": {
+            "total": 12425729,
+            "reviews": 70,
+            "mean": 177510.41428571427
+          },
+          "output": {
+            "total": 1690187,
+            "reviews": 70,
+            "mean": 24145.52857142857
+          },
+          "thinking": {
+            "total": null,
+            "reviews": 0,
+            "mean": null
+          }
+        },
+        "listUsd": {
+          "perReview": 3.8990908428571442,
+          "priced": 70,
+          "of": 70,
+          "total": 272.9363590000001,
+          "attempts": 70
+        },
+        "effort": null,
+        "calls": {
+          "reviews": 70,
+          "perReview": {
+            "mean": 16.67142857142857,
+            "median": 13
+          },
+          "latencyMs": {
+            "mean": 13148.438731790917,
+            "median": 8266,
+            "p90": 30289
+          },
+          "ttftMsMedian": 1936,
+          "modelShare": 0.9990408855183479
+        },
+        "reportedUsdTotal": 272.9363590000001
+      }
+    ]
+  }
+}

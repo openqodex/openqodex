@@ -1,0 +1,103 @@
+Run ../bench-fable-sonnet/benchmark/results/2026-11-30-med-planted-sonnet
+Build 5ffdb5e (openqodex 0.22.0); suite planted, split dev; scoring rules version 14 (acea362463bc).
+Claude Code model: claude-sonnet-5-5.
+Population: 42 planned reviews (from the manifest's jobs), each scored by its first attempt: 42 complete, 0 incomplete, 0 failed, 0 never started. 0 retries, scored apart.
+Rulings: 0 lines of the adjudication file read, 0 ignored.
+Intervals in brackets: 95% percentile bootstrap over cases, 10000 resamples, seeded from the run id 2026-11-30-med-planted-sonnet; none with fewer than 8 cases to count.
+
+| Measure | claude-graph-on |
+|---|---|
+| Issue recall, all | 101/102 (99%) [97%, 100%] |
+| Issue recall, critical and major | 89/90 (99%) [96%, 100%] |
+| Precision, lower to upper bound | 149/165 (90%) [82%, 97%] to 165/165 (100%) [100%, 100%] |
+| Unresolved findings (no ruling yet) | 16 |
+| Unique-issue precision, lower to upper | 114/130 (88%) to 130/130 (100%) |
+| Redundancy (findings beyond one per issue) | 35/165 (21%) |
+| F1 (on the lower precision bound) | 0.94 |
+| Clean changes with no finding | 4/4 (100%) |
+| Findings per clean change | 0.00 |
+| Reviews complete / incomplete / failed / never started | 42 / 0 / 0 / 0 |
+| Severity as the spec rates it, of found issues | 74/101 (73%) |
+| Severity one step off / two or more off | 27/101 (27%) / 0/101 (0%) |
+| Severity rated higher / lower than the spec | 20 / 7 |
+| Found by whom the spec expects | 98/101 (97%) |
+| Found issues a scanner located / the reviewer alone | 63 / 38 |
+| Expected from a scanner, found by the reviewer alone | 6 |
+| Truth items with a scanner candidate the reviewer dropped | 4 |
+| Planted-rule precision (format 2 rule, planted only) | 101/117 (86%) |
+| Requests for a test on planted cases (out of both bounds) | 0 |
+| Location diagnostic (line rule, K=1) | precision 102/165 (62%), recall 102/102 (100%) |
+| Graph gaps disclosed in the brief | 6/6 (100%) |
+| Callers listed in the brief | 14/14 (100%) |
+| Time per review, mean (median) | 35 s (34 s) |
+| Cost per review, mean | $0.21 |
+| Cost, total (retries apart) | $8.78 |
+| Tokens in / out per review, mean | 88k / 8k |
+
+Severity given (columns) against the spec's (rows), found issues (claude-graph-on):
+
+| Spec | critical | major | minor | nitpick | info |
+|---|---|---|---|---|---|
+| critical | 34 | 2 | 0 | 0 | 0 |
+| major | 17 | 32 | 4 | 0 | 0 |
+| minor | 0 | 3 | 8 | 1 | 0 |
+| nitpick | 0 | 0 | 0 | 0 | 0 |
+| info | 0 | 0 | 0 | 0 | 0 |
+
+Found issues by the finder the spec expects (a scanner: it located the issue; reasoning or graph: no scanner located it):
+
+| Expected finder | claude-graph-on |
+|---|---|
+| actionlint | 2/2 (100%) |
+| bandit | 4/4 (100%) |
+| brakeman | 4/4 (100%) |
+| checkov | 8/8 (100%) |
+| gitleaks | 2/2 (100%) |
+| golangci | 4/4 (100%) |
+| graph | 12/12 (100%) |
+| hadolint | 8/8 (100%) |
+| kube-linter | 6/6 (100%) |
+| osv-scanner | 2/2 (100%) |
+| oxlint | 2/4 (50%) |
+| reasoning | 38/81 (47%) |
+| semgrep | 18/24 (75%) |
+| shellcheck | 4/4 (100%) |
+| squawk | 6/6 (100%) |
+| suppression | 4/4 (100%) |
+| trivy | 6/6 (100%) |
+| zizmor | 6/6 (100%) |
+
+Per case (issue recall; precision bounds):
+
+| Case | claude-graph-on |
+|---|---|
+| planted/clean-python-feature@f4a96617 | 0/0; n/a |
+| planted/clean-ts-refactor@203def17 | 0/0; n/a |
+| planted/demo-polyglot@8784029f | 30/30 (100%); 44/44 (100%) to 44/44 (100%) |
+| planted/django-model-view@1e2d2658 | 8/8 (100%); 10/10 (100%) to 10/10 (100%) |
+| planted/django-renamed-view@88fe20f5 | 2/2 (100%); 2/2 (100%) to 2/2 (100%) |
+| planted/express-admin-routes@168bf064 | 4/4 (100%); 4/4 (100%) to 4/4 (100%) |
+| planted/express-route-param@f6a2194a | 2/2 (100%); 2/2 (100%) to 2/2 (100%) |
+| planted/flask-path-traversal@72a23ef7 | 4/4 (100%); 4/4 (100%) to 4/4 (100%) |
+| planted/go-http-handler@2f14de78 | 6/6 (100%); 8/11 (73%) to 11/11 (100%) |
+| planted/js-dynamic-dispatch-gap@525683c5 | 2/2 (100%); 2/4 (50%) to 4/4 (100%) |
+| planted/kubernetes-host-access@6411d9ba | 4/4 (100%); 6/6 (100%) to 6/6 (100%) |
+| planted/nextjs-react-hooks@cf5c787f | 7/8 (88%); 10/11 (91%) to 11/11 (100%) |
+| planted/postgres-migration-locks@ffcde742 | 4/4 (100%); 10/10 (100%) to 10/10 (100%) |
+| planted/python-caller-break@2689ff22 | 2/2 (100%); 2/2 (100%) to 2/2 (100%) |
+| planted/rails-controller-model@71515c07 | 8/8 (100%); 10/10 (100%) to 10/10 (100%) |
+| planted/suppression-comments-v2@185b9990 | 4/4 (100%); 6/8 (75%) to 8/8 (100%) |
+| planted/terraform-open-ingress@11c4fe95 | 4/4 (100%); 18/24 (75%) to 24/24 (100%) |
+| planted/ts-interface-dispatch-break@e6a6512f | 2/2 (100%); 2/2 (100%) to 2/2 (100%) |
+| planted/ts-removed-export@5e705346 | 2/2 (100%); 2/3 (67%) to 3/3 (100%) |
+| planted/ts-workspace-caller-break@ee94f473 | 2/2 (100%); 3/4 (75%) to 4/4 (100%) |
+| planted/workflow-untrusted-checkout@aba74846 | 4/4 (100%); 4/4 (100%) to 4/4 (100%) |
+
+Truth items not found in every planned review:
+
+| Configuration | Case | Bug | Severity | Found |
+|---|---|---|---|---|
+| claude-graph-on | planted/nextjs-react-hooks@cf5c787f | effect-without-deps | major | 1/2 |
+
+
+Score saved: /Users/s/Projects/flinket/qode/openqodex-worktrees/bench-fable-sonnet/benchmark/results/2026-11-30-med-planted-sonnet/score.json, with 165 finding outcomes in /Users/s/Projects/flinket/qode/openqodex-worktrees/bench-fable-sonnet/benchmark/results/2026-11-30-med-planted-sonnet/outcomes.jsonl and 16 findings for the review queue in /Users/s/Projects/flinket/qode/openqodex-worktrees/bench-fable-sonnet/benchmark/results/2026-11-30-med-planted-sonnet/unresolved.jsonl (node benchmark/queue.mjs add /Users/s/Projects/flinket/qode/openqodex-worktrees/bench-fable-sonnet/benchmark/results/2026-11-30-med-planted-sonnet/unresolved.jsonl)

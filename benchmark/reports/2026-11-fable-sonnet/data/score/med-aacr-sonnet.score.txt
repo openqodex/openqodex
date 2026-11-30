@@ -1,0 +1,349 @@
+Run ../bench-fable-sonnet/benchmark/results/2026-11-30-med-aacr-sonnet
+Build 7e2f0be (openqodex 0.22.0); suite aacr, split dev; scoring rules version 14 (acea362463bc).
+Claude Code model: claude-sonnet-5-5.
+Population: 70 planned reviews (from the manifest's jobs), each scored by its first attempt: 70 complete, 0 incomplete, 0 failed, 0 never started. 0 retries, scored apart.
+Rulings: 0 lines of the adjudication file read, 0 ignored.
+Intervals in brackets: 95% percentile bootstrap over repository groups, 10000 resamples, seeded from the run id 2026-11-30-med-aacr-sonnet; none with fewer than 8 groups to count.
+
+| Measure | claude-graph-on |
+|---|---|
+| Issue recall, all | 0/512 (0%) [0%, 0%] |
+| Issue recall, critical and major | 0/0 |
+| Precision, lower to upper bound | 0/148 (0%) [0%, 0%] to 148/148 (100%) [100%, 100%] |
+| Unresolved findings (no ruling yet) | 148 |
+| Unique-issue precision, lower to upper | 0/148 (0%) to 148/148 (100%) |
+| Redundancy (findings beyond one per issue) | 0/148 (0%) |
+| F1 (on the lower precision bound) | 0.00 |
+| Clean changes with no finding | 0/0 |
+| Findings per clean change | n/a |
+| Reviews complete / incomplete / failed / never started | 70 / 0 / 0 / 0 |
+| Severity as the spec rates it, of found issues | 0/0 |
+| Severity one step off / two or more off | 0/0 / 0/0 |
+| Severity rated higher / lower than the spec | 0 / 0 |
+| Found by whom the spec expects | 0/0 |
+| Found issues a scanner located / the reviewer alone | 0 / 0 |
+| Expected from a scanner, found by the reviewer alone | 0 |
+| Truth items with a scanner candidate the reviewer dropped | 0 |
+| Planted-rule precision (format 2 rule, planted only) | n/a |
+| Requests for a test on planted cases (out of both bounds) | n/a |
+| Location diagnostic (line rule, K=1) | precision 74/148 (50%), recall 74/512 (14%) |
+| Graph gaps disclosed in the brief | 0/0 |
+| Callers listed in the brief | 0/0 |
+| Time per review, mean (median) | 53 s (51 s) |
+| Cost per review, mean | $0.59 |
+| Cost, total (retries apart) | $41.23 |
+| Tokens in / out per review, mean | 318k / 11k |
+
+Severity given (columns) against the spec's (rows), found issues (claude-graph-on):
+
+| Spec | critical | major | minor | nitpick | info |
+|---|---|---|---|---|---|
+| critical | 0 | 0 | 0 | 0 | 0 |
+| major | 0 | 0 | 0 | 0 | 0 |
+| minor | 0 | 0 | 0 | 0 | 0 |
+| nitpick | 0 | 0 | 0 | 0 | 0 |
+| info | 0 | 0 | 0 | 0 | 0 |
+
+Per case (issue recall; precision bounds):
+
+| Case | claude-graph-on |
+|---|---|
+| aacr/FreeCAD__FreeCAD-20156@42c3bcfb | 0/32 (0%); n/a |
+| aacr/FreeCAD__FreeCAD-20612@c0895ab8 | 0/6 (0%); 0/7 (0%) to 7/7 (100%) |
+| aacr/FreeCAD__FreeCAD-21257@dba12060 | 0/38 (0%); 0/6 (0%) to 6/6 (100%) |
+| aacr/browser-use__browser-use-1482@cb2104e7 | 0/4 (0%); 0/6 (0%) to 6/6 (100%) |
+| aacr/browser-use__browser-use-3172@1d8c4220 | 0/4 (0%); 0/6 (0%) to 6/6 (100%) |
+| aacr/cline__cline-1808@db7e35a1 | 0/6 (0%); 0/2 (0%) to 2/2 (100%) |
+| aacr/dbeaver__dbeaver-37564@11784336 | 0/10 (0%); 0/5 (0%) to 5/5 (100%) |
+| aacr/dbeaver__dbeaver-38239@d703b239 | 0/8 (0%); n/a |
+| aacr/dbeaver__dbeaver-38915@e9bf4f83 | 0/10 (0%); 0/6 (0%) to 6/6 (100%) |
+| aacr/dotnet__aspnetcore-59322@1e3495e1 | 0/10 (0%); 0/2 (0%) to 2/2 (100%) |
+| aacr/facebook__react-32499@7ab7fe2e | 0/32 (0%); 0/1 (0%) to 1/1 (100%) |
+| aacr/facebook__react-33059@455957e7 | 0/2 (0%); 0/2 (0%) to 2/2 (100%) |
+| aacr/gofr-dev__gofr-1325@ba1b0f99 | 0/4 (0%); 0/8 (0%) to 8/8 (100%) |
+| aacr/google-gemini__gemini-cli-8154@9457d5bb | 0/26 (0%); 0/10 (0%) to 10/10 (100%) |
+| aacr/immich-app__immich-16893@29971316 | 0/38 (0%); 0/12 (0%) to 12/12 (100%) |
+| aacr/immich-app__immich-17879@12ac26cb | 0/18 (0%); 0/6 (0%) to 6/6 (100%) |
+| aacr/immich-app__immich-18043@ae73eeb5 | 0/12 (0%); 0/4 (0%) to 4/4 (100%) |
+| aacr/juspay__hyperswitch-7353@7a11b347 | 0/16 (0%); n/a |
+| aacr/kestra-io__kestra-7191@0ef12ce1 | 0/16 (0%); 0/10 (0%) to 10/10 (100%) |
+| aacr/laravel__framework-54226@3464631a | 0/4 (0%); n/a |
+| aacr/laravel__framework-56591@7aafc5bf | 0/2 (0%); n/a |
+| aacr/linera-io__linera-protocol-3151@897f852f | 0/2 (0%); 0/2 (0%) to 2/2 (100%) |
+| aacr/lvgl__lvgl-7602@bf19799e | 0/4 (0%); 0/2 (0%) to 2/2 (100%) |
+| aacr/lvgl__lvgl-8689@ca963dea | 0/66 (0%); 0/15 (0%) to 15/15 (100%) |
+| aacr/microsoft__typescript-go-1000@1838712f | 0/2 (0%); 0/2 (0%) to 2/2 (100%) |
+| aacr/microsoft__typescript-go-691@6376093c | 0/6 (0%); n/a |
+| aacr/mrdoob__three.js-30076@5b9e47ca | 0/34 (0%); 0/2 (0%) to 2/2 (100%) |
+| aacr/ollama__ollama-8938@5ef27881 | 0/4 (0%); 0/2 (0%) to 2/2 (100%) |
+| aacr/ollama__ollama-9654@56ed0571 | 0/6 (0%); 0/10 (0%) to 10/10 (100%) |
+| aacr/ollama__ollama-9746@0a08b69a | 0/40 (0%); 0/14 (0%) to 14/14 (100%) |
+| aacr/ppy__osu-33423@8f5dbba9 | 0/16 (0%); 0/2 (0%) to 2/2 (100%) |
+| aacr/symfony__symfony-60342@c3c98365 | 0/8 (0%); 0/1 (0%) to 1/1 (100%) |
+| aacr/valkey-io__valkey-1485@4d411ad4 | 0/16 (0%); n/a |
+| aacr/valkey-io__valkey-2141@9d7f4179 | 0/2 (0%); n/a |
+| aacr/vllm-project__vllm-19756@c811bca8 | 0/8 (0%); 0/3 (0%) to 3/3 (100%) |
+
+Truth items not found in every planned review:
+
+| Configuration | Case | Bug | Severity | Found |
+|---|---|---|---|---|
+| claude-graph-on | aacr/FreeCAD__FreeCAD-20156@42c3bcfb | c1 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-20156@42c3bcfb | c2 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-20156@42c3bcfb | c3 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-20156@42c3bcfb | c4 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-20156@42c3bcfb | c5 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-20156@42c3bcfb | c6 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-20156@42c3bcfb | c7 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-20156@42c3bcfb | c8 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-20156@42c3bcfb | c9 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-20156@42c3bcfb | c10 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-20156@42c3bcfb | c11 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-20156@42c3bcfb | c12 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-20156@42c3bcfb | c13 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-20156@42c3bcfb | c14 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-20156@42c3bcfb | c15 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-20156@42c3bcfb | c16 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-20612@c0895ab8 | c1 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-20612@c0895ab8 | c2 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-20612@c0895ab8 | c3 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-21257@dba12060 | c1 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-21257@dba12060 | c2 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-21257@dba12060 | c3 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-21257@dba12060 | c4 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-21257@dba12060 | c5 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-21257@dba12060 | c6 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-21257@dba12060 | c7 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-21257@dba12060 | c8 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-21257@dba12060 | c9 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-21257@dba12060 | c10 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-21257@dba12060 | c11 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-21257@dba12060 | c12 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-21257@dba12060 | c13 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-21257@dba12060 | c14 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-21257@dba12060 | c15 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-21257@dba12060 | c16 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-21257@dba12060 | c17 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-21257@dba12060 | c18 |  | 0/2 |
+| claude-graph-on | aacr/FreeCAD__FreeCAD-21257@dba12060 | c19 |  | 0/2 |
+| claude-graph-on | aacr/browser-use__browser-use-1482@cb2104e7 | c1 |  | 0/2 |
+| claude-graph-on | aacr/browser-use__browser-use-1482@cb2104e7 | c2 |  | 0/2 |
+| claude-graph-on | aacr/browser-use__browser-use-3172@1d8c4220 | c1 |  | 0/2 |
+| claude-graph-on | aacr/browser-use__browser-use-3172@1d8c4220 | c2 |  | 0/2 |
+| claude-graph-on | aacr/cline__cline-1808@db7e35a1 | c1 |  | 0/2 |
+| claude-graph-on | aacr/cline__cline-1808@db7e35a1 | c2 |  | 0/2 |
+| claude-graph-on | aacr/cline__cline-1808@db7e35a1 | c3 |  | 0/2 |
+| claude-graph-on | aacr/dbeaver__dbeaver-37564@11784336 | c1 |  | 0/2 |
+| claude-graph-on | aacr/dbeaver__dbeaver-37564@11784336 | c2 |  | 0/2 |
+| claude-graph-on | aacr/dbeaver__dbeaver-37564@11784336 | c3 |  | 0/2 |
+| claude-graph-on | aacr/dbeaver__dbeaver-37564@11784336 | c4 |  | 0/2 |
+| claude-graph-on | aacr/dbeaver__dbeaver-37564@11784336 | c5 |  | 0/2 |
+| claude-graph-on | aacr/dbeaver__dbeaver-38239@d703b239 | c1 |  | 0/2 |
+| claude-graph-on | aacr/dbeaver__dbeaver-38239@d703b239 | c2 |  | 0/2 |
+| claude-graph-on | aacr/dbeaver__dbeaver-38239@d703b239 | c3 |  | 0/2 |
+| claude-graph-on | aacr/dbeaver__dbeaver-38239@d703b239 | c4 |  | 0/2 |
+| claude-graph-on | aacr/dbeaver__dbeaver-38915@e9bf4f83 | c1 |  | 0/2 |
+| claude-graph-on | aacr/dbeaver__dbeaver-38915@e9bf4f83 | c2 |  | 0/2 |
+| claude-graph-on | aacr/dbeaver__dbeaver-38915@e9bf4f83 | c3 |  | 0/2 |
+| claude-graph-on | aacr/dbeaver__dbeaver-38915@e9bf4f83 | c4 |  | 0/2 |
+| claude-graph-on | aacr/dbeaver__dbeaver-38915@e9bf4f83 | c5 |  | 0/2 |
+| claude-graph-on | aacr/dotnet__aspnetcore-59322@1e3495e1 | c1 |  | 0/2 |
+| claude-graph-on | aacr/dotnet__aspnetcore-59322@1e3495e1 | c2 |  | 0/2 |
+| claude-graph-on | aacr/dotnet__aspnetcore-59322@1e3495e1 | c3 |  | 0/2 |
+| claude-graph-on | aacr/dotnet__aspnetcore-59322@1e3495e1 | c4 |  | 0/2 |
+| claude-graph-on | aacr/dotnet__aspnetcore-59322@1e3495e1 | c5 |  | 0/2 |
+| claude-graph-on | aacr/facebook__react-32499@7ab7fe2e | c1 |  | 0/2 |
+| claude-graph-on | aacr/facebook__react-32499@7ab7fe2e | c2 |  | 0/2 |
+| claude-graph-on | aacr/facebook__react-32499@7ab7fe2e | c3 |  | 0/2 |
+| claude-graph-on | aacr/facebook__react-32499@7ab7fe2e | c4 |  | 0/2 |
+| claude-graph-on | aacr/facebook__react-32499@7ab7fe2e | c5 |  | 0/2 |
+| claude-graph-on | aacr/facebook__react-32499@7ab7fe2e | c6 |  | 0/2 |
+| claude-graph-on | aacr/facebook__react-32499@7ab7fe2e | c7 |  | 0/2 |
+| claude-graph-on | aacr/facebook__react-32499@7ab7fe2e | c8 |  | 0/2 |
+| claude-graph-on | aacr/facebook__react-32499@7ab7fe2e | c9 |  | 0/2 |
+| claude-graph-on | aacr/facebook__react-32499@7ab7fe2e | c10 |  | 0/2 |
+| claude-graph-on | aacr/facebook__react-32499@7ab7fe2e | c11 |  | 0/2 |
+| claude-graph-on | aacr/facebook__react-32499@7ab7fe2e | c12 |  | 0/2 |
+| claude-graph-on | aacr/facebook__react-32499@7ab7fe2e | c13 |  | 0/2 |
+| claude-graph-on | aacr/facebook__react-32499@7ab7fe2e | c14 |  | 0/2 |
+| claude-graph-on | aacr/facebook__react-32499@7ab7fe2e | c15 |  | 0/2 |
+| claude-graph-on | aacr/facebook__react-32499@7ab7fe2e | c16 |  | 0/2 |
+| claude-graph-on | aacr/facebook__react-33059@455957e7 | c1 |  | 0/2 |
+| claude-graph-on | aacr/gofr-dev__gofr-1325@ba1b0f99 | c1 |  | 0/2 |
+| claude-graph-on | aacr/gofr-dev__gofr-1325@ba1b0f99 | c2 |  | 0/2 |
+| claude-graph-on | aacr/google-gemini__gemini-cli-8154@9457d5bb | c1 |  | 0/2 |
+| claude-graph-on | aacr/google-gemini__gemini-cli-8154@9457d5bb | c2 |  | 0/2 |
+| claude-graph-on | aacr/google-gemini__gemini-cli-8154@9457d5bb | c3 |  | 0/2 |
+| claude-graph-on | aacr/google-gemini__gemini-cli-8154@9457d5bb | c4 |  | 0/2 |
+| claude-graph-on | aacr/google-gemini__gemini-cli-8154@9457d5bb | c5 |  | 0/2 |
+| claude-graph-on | aacr/google-gemini__gemini-cli-8154@9457d5bb | c6 |  | 0/2 |
+| claude-graph-on | aacr/google-gemini__gemini-cli-8154@9457d5bb | c7 |  | 0/2 |
+| claude-graph-on | aacr/google-gemini__gemini-cli-8154@9457d5bb | c8 |  | 0/2 |
+| claude-graph-on | aacr/google-gemini__gemini-cli-8154@9457d5bb | c9 |  | 0/2 |
+| claude-graph-on | aacr/google-gemini__gemini-cli-8154@9457d5bb | c10 |  | 0/2 |
+| claude-graph-on | aacr/google-gemini__gemini-cli-8154@9457d5bb | c11 |  | 0/2 |
+| claude-graph-on | aacr/google-gemini__gemini-cli-8154@9457d5bb | c12 |  | 0/2 |
+| claude-graph-on | aacr/google-gemini__gemini-cli-8154@9457d5bb | c13 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-16893@29971316 | c1 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-16893@29971316 | c2 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-16893@29971316 | c3 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-16893@29971316 | c4 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-16893@29971316 | c5 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-16893@29971316 | c6 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-16893@29971316 | c7 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-16893@29971316 | c8 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-16893@29971316 | c9 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-16893@29971316 | c10 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-16893@29971316 | c11 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-16893@29971316 | c12 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-16893@29971316 | c13 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-16893@29971316 | c14 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-16893@29971316 | c15 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-16893@29971316 | c16 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-16893@29971316 | c17 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-16893@29971316 | c18 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-16893@29971316 | c19 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-17879@12ac26cb | c1 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-17879@12ac26cb | c2 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-17879@12ac26cb | c3 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-17879@12ac26cb | c4 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-17879@12ac26cb | c5 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-17879@12ac26cb | c6 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-17879@12ac26cb | c7 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-17879@12ac26cb | c8 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-17879@12ac26cb | c9 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-18043@ae73eeb5 | c1 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-18043@ae73eeb5 | c2 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-18043@ae73eeb5 | c3 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-18043@ae73eeb5 | c4 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-18043@ae73eeb5 | c5 |  | 0/2 |
+| claude-graph-on | aacr/immich-app__immich-18043@ae73eeb5 | c6 |  | 0/2 |
+| claude-graph-on | aacr/juspay__hyperswitch-7353@7a11b347 | c1 |  | 0/2 |
+| claude-graph-on | aacr/juspay__hyperswitch-7353@7a11b347 | c2 |  | 0/2 |
+| claude-graph-on | aacr/juspay__hyperswitch-7353@7a11b347 | c3 |  | 0/2 |
+| claude-graph-on | aacr/juspay__hyperswitch-7353@7a11b347 | c4 |  | 0/2 |
+| claude-graph-on | aacr/juspay__hyperswitch-7353@7a11b347 | c5 |  | 0/2 |
+| claude-graph-on | aacr/juspay__hyperswitch-7353@7a11b347 | c6 |  | 0/2 |
+| claude-graph-on | aacr/juspay__hyperswitch-7353@7a11b347 | c7 |  | 0/2 |
+| claude-graph-on | aacr/juspay__hyperswitch-7353@7a11b347 | c8 |  | 0/2 |
+| claude-graph-on | aacr/kestra-io__kestra-7191@0ef12ce1 | c1 |  | 0/2 |
+| claude-graph-on | aacr/kestra-io__kestra-7191@0ef12ce1 | c2 |  | 0/2 |
+| claude-graph-on | aacr/kestra-io__kestra-7191@0ef12ce1 | c3 |  | 0/2 |
+| claude-graph-on | aacr/kestra-io__kestra-7191@0ef12ce1 | c4 |  | 0/2 |
+| claude-graph-on | aacr/kestra-io__kestra-7191@0ef12ce1 | c5 |  | 0/2 |
+| claude-graph-on | aacr/kestra-io__kestra-7191@0ef12ce1 | c6 |  | 0/2 |
+| claude-graph-on | aacr/kestra-io__kestra-7191@0ef12ce1 | c7 |  | 0/2 |
+| claude-graph-on | aacr/kestra-io__kestra-7191@0ef12ce1 | c8 |  | 0/2 |
+| claude-graph-on | aacr/laravel__framework-54226@3464631a | c1 |  | 0/2 |
+| claude-graph-on | aacr/laravel__framework-54226@3464631a | c2 |  | 0/2 |
+| claude-graph-on | aacr/laravel__framework-56591@7aafc5bf | c1 |  | 0/2 |
+| claude-graph-on | aacr/linera-io__linera-protocol-3151@897f852f | c1 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-7602@bf19799e | c1 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-7602@bf19799e | c2 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c1 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c2 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c3 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c4 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c5 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c6 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c7 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c8 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c9 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c10 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c11 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c12 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c13 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c14 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c15 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c16 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c17 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c18 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c19 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c20 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c21 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c22 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c23 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c24 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c25 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c26 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c27 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c28 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c29 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c30 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c31 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c32 |  | 0/2 |
+| claude-graph-on | aacr/lvgl__lvgl-8689@ca963dea | c33 |  | 0/2 |
+| claude-graph-on | aacr/microsoft__typescript-go-1000@1838712f | c1 |  | 0/2 |
+| claude-graph-on | aacr/microsoft__typescript-go-691@6376093c | c1 |  | 0/2 |
+| claude-graph-on | aacr/microsoft__typescript-go-691@6376093c | c2 |  | 0/2 |
+| claude-graph-on | aacr/microsoft__typescript-go-691@6376093c | c3 |  | 0/2 |
+| claude-graph-on | aacr/mrdoob__three.js-30076@5b9e47ca | c1 |  | 0/2 |
+| claude-graph-on | aacr/mrdoob__three.js-30076@5b9e47ca | c2 |  | 0/2 |
+| claude-graph-on | aacr/mrdoob__three.js-30076@5b9e47ca | c3 |  | 0/2 |
+| claude-graph-on | aacr/mrdoob__three.js-30076@5b9e47ca | c4 |  | 0/2 |
+| claude-graph-on | aacr/mrdoob__three.js-30076@5b9e47ca | c5 |  | 0/2 |
+| claude-graph-on | aacr/mrdoob__three.js-30076@5b9e47ca | c6 |  | 0/2 |
+| claude-graph-on | aacr/mrdoob__three.js-30076@5b9e47ca | c7 |  | 0/2 |
+| claude-graph-on | aacr/mrdoob__three.js-30076@5b9e47ca | c8 |  | 0/2 |
+| claude-graph-on | aacr/mrdoob__three.js-30076@5b9e47ca | c9 |  | 0/2 |
+| claude-graph-on | aacr/mrdoob__three.js-30076@5b9e47ca | c10 |  | 0/2 |
+| claude-graph-on | aacr/mrdoob__three.js-30076@5b9e47ca | c11 |  | 0/2 |
+| claude-graph-on | aacr/mrdoob__three.js-30076@5b9e47ca | c12 |  | 0/2 |
+| claude-graph-on | aacr/mrdoob__three.js-30076@5b9e47ca | c13 |  | 0/2 |
+| claude-graph-on | aacr/mrdoob__three.js-30076@5b9e47ca | c14 |  | 0/2 |
+| claude-graph-on | aacr/mrdoob__three.js-30076@5b9e47ca | c15 |  | 0/2 |
+| claude-graph-on | aacr/mrdoob__three.js-30076@5b9e47ca | c16 |  | 0/2 |
+| claude-graph-on | aacr/mrdoob__three.js-30076@5b9e47ca | c17 |  | 0/2 |
+| claude-graph-on | aacr/ollama__ollama-8938@5ef27881 | c1 |  | 0/2 |
+| claude-graph-on | aacr/ollama__ollama-8938@5ef27881 | c2 |  | 0/2 |
+| claude-graph-on | aacr/ollama__ollama-9654@56ed0571 | c1 |  | 0/2 |
+| claude-graph-on | aacr/ollama__ollama-9654@56ed0571 | c2 |  | 0/2 |
+| claude-graph-on | aacr/ollama__ollama-9654@56ed0571 | c3 |  | 0/2 |
+| claude-graph-on | aacr/ollama__ollama-9746@0a08b69a | c1 |  | 0/2 |
+| claude-graph-on | aacr/ollama__ollama-9746@0a08b69a | c2 |  | 0/2 |
+| claude-graph-on | aacr/ollama__ollama-9746@0a08b69a | c3 |  | 0/2 |
+| claude-graph-on | aacr/ollama__ollama-9746@0a08b69a | c4 |  | 0/2 |
+| claude-graph-on | aacr/ollama__ollama-9746@0a08b69a | c5 |  | 0/2 |
+| claude-graph-on | aacr/ollama__ollama-9746@0a08b69a | c6 |  | 0/2 |
+| claude-graph-on | aacr/ollama__ollama-9746@0a08b69a | c7 |  | 0/2 |
+| claude-graph-on | aacr/ollama__ollama-9746@0a08b69a | c8 |  | 0/2 |
+| claude-graph-on | aacr/ollama__ollama-9746@0a08b69a | c9 |  | 0/2 |
+| claude-graph-on | aacr/ollama__ollama-9746@0a08b69a | c10 |  | 0/2 |
+| claude-graph-on | aacr/ollama__ollama-9746@0a08b69a | c11 |  | 0/2 |
+| claude-graph-on | aacr/ollama__ollama-9746@0a08b69a | c12 |  | 0/2 |
+| claude-graph-on | aacr/ollama__ollama-9746@0a08b69a | c13 |  | 0/2 |
+| claude-graph-on | aacr/ollama__ollama-9746@0a08b69a | c14 |  | 0/2 |
+| claude-graph-on | aacr/ollama__ollama-9746@0a08b69a | c15 |  | 0/2 |
+| claude-graph-on | aacr/ollama__ollama-9746@0a08b69a | c16 |  | 0/2 |
+| claude-graph-on | aacr/ollama__ollama-9746@0a08b69a | c17 |  | 0/2 |
+| claude-graph-on | aacr/ollama__ollama-9746@0a08b69a | c18 |  | 0/2 |
+| claude-graph-on | aacr/ollama__ollama-9746@0a08b69a | c19 |  | 0/2 |
+| claude-graph-on | aacr/ollama__ollama-9746@0a08b69a | c20 |  | 0/2 |
+| claude-graph-on | aacr/ppy__osu-33423@8f5dbba9 | c1 |  | 0/2 |
+| claude-graph-on | aacr/ppy__osu-33423@8f5dbba9 | c2 |  | 0/2 |
+| claude-graph-on | aacr/ppy__osu-33423@8f5dbba9 | c3 |  | 0/2 |
+| claude-graph-on | aacr/ppy__osu-33423@8f5dbba9 | c4 |  | 0/2 |
+| claude-graph-on | aacr/ppy__osu-33423@8f5dbba9 | c5 |  | 0/2 |
+| claude-graph-on | aacr/ppy__osu-33423@8f5dbba9 | c6 |  | 0/2 |
+| claude-graph-on | aacr/ppy__osu-33423@8f5dbba9 | c7 |  | 0/2 |
+| claude-graph-on | aacr/ppy__osu-33423@8f5dbba9 | c8 |  | 0/2 |
+| claude-graph-on | aacr/symfony__symfony-60342@c3c98365 | c1 |  | 0/2 |
+| claude-graph-on | aacr/symfony__symfony-60342@c3c98365 | c2 |  | 0/2 |
+| claude-graph-on | aacr/symfony__symfony-60342@c3c98365 | c3 |  | 0/2 |
+| claude-graph-on | aacr/symfony__symfony-60342@c3c98365 | c4 |  | 0/2 |
+| claude-graph-on | aacr/valkey-io__valkey-1485@4d411ad4 | c1 |  | 0/2 |
+| claude-graph-on | aacr/valkey-io__valkey-1485@4d411ad4 | c2 |  | 0/2 |
+| claude-graph-on | aacr/valkey-io__valkey-1485@4d411ad4 | c3 |  | 0/2 |
+| claude-graph-on | aacr/valkey-io__valkey-1485@4d411ad4 | c4 |  | 0/2 |
+| claude-graph-on | aacr/valkey-io__valkey-1485@4d411ad4 | c5 |  | 0/2 |
+| claude-graph-on | aacr/valkey-io__valkey-1485@4d411ad4 | c6 |  | 0/2 |
+| claude-graph-on | aacr/valkey-io__valkey-1485@4d411ad4 | c7 |  | 0/2 |
+| claude-graph-on | aacr/valkey-io__valkey-1485@4d411ad4 | c8 |  | 0/2 |
+| claude-graph-on | aacr/valkey-io__valkey-2141@9d7f4179 | c1 |  | 0/2 |
+| claude-graph-on | aacr/vllm-project__vllm-19756@c811bca8 | c1 |  | 0/2 |
+| claude-graph-on | aacr/vllm-project__vllm-19756@c811bca8 | c2 |  | 0/2 |
+| claude-graph-on | aacr/vllm-project__vllm-19756@c811bca8 | c3 |  | 0/2 |
+| claude-graph-on | aacr/vllm-project__vllm-19756@c811bca8 | c4 |  | 0/2 |
+
+
+Score saved: /Users/s/Projects/flinket/qode/openqodex-worktrees/bench-fable-sonnet/benchmark/results/2026-11-30-med-aacr-sonnet/score.json, with 148 finding outcomes in /Users/s/Projects/flinket/qode/openqodex-worktrees/bench-fable-sonnet/benchmark/results/2026-11-30-med-aacr-sonnet/outcomes.jsonl and 148 findings for the review queue in /Users/s/Projects/flinket/qode/openqodex-worktrees/bench-fable-sonnet/benchmark/results/2026-11-30-med-aacr-sonnet/unresolved.jsonl (node benchmark/queue.mjs add /Users/s/Projects/flinket/qode/openqodex-worktrees/bench-fable-sonnet/benchmark/results/2026-11-30-med-aacr-sonnet/unresolved.jsonl)

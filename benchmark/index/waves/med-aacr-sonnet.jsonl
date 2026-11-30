@@ -1,1 +1,3 @@
 {"kind":"wave","wave":"med-aacr-sonnet","cap":10,"created":"2026-11-30T02:41:27.634Z"}
+{"kind":"reserve","id":"2026-11-30-med-aacr-sonnet","path":"run","forecastUsd":0,"at":"2026-11-30T04:16:53.971Z","metered":false}
+{"kind":"settle","id":"2026-11-30-med-aacr-sonnet","actualUsd":41.226135508,"at":"2026-11-30T04:38:24.391Z","metered":false,"listUsd":41.2261355}

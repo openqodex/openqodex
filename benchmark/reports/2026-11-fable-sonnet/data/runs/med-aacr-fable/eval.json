@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "board": "aacr",
+  "repo": "alibaba/aacr-bench",
+  "commit": "68a569759289a83654a59d06db2a72910edf0a4a",
+  "checkout": {
+    "commit": "68a569759289a83654a59d06db2a72910edf0a4a",
+    "tree": "251a74055108ec21b173e87b0437dc57bba853c1"
+  },
+  "reader": "ocr",
+  "lineK": 1,
+  "rounds": 3,
+  "judge": {
+    "deployment": "gpt-5.2",
+    "boardsKey": "judge",
+    "probed": "2026-10-11T13:19:50.251Z",
+    "servedAtProbe": "gpt-5.2"
+  },
+  "python": "Python 3.11.18",
+  "startedAt": "2026-11-30T04:03:40.269Z",
+  "endedAt": "2026-11-30T04:15:18.549Z",
+  "relay": {
+    "relay": true,
+    "requests": 575,
+    "stripped": 575,
+    "parameterChanges": {
+      "chat_template_kwargs": 575,
+      "temperature": 575,
+      "top_p": 575,
+      "max_tokens": 575
+    },
+    "upstreamStatuses": {
+      "200": 571
+    },
+    "usage": {
+      "responses": 571,
+      "missing": 0,
+      "inputTokens": 187452,
+      "outputTokens": 2285,
+      "cachedTokens": 0
+    }
+  },
+  "folders": [
+    {
+      "config": "claude-graph-on",
+      "repeat": 1,
+      "tool": "openqodex-claude-graph-on-r1",
+      "exit": 0,
+      "signal": null,
+      "mode": "llm",
+      "judgeErrors": 0,
+      "requests": 285,
+      "metrics": [
+        "metrics_ocr_20261130_093535_round_1.json",
+        "metrics_ocr_20261130_093731_round_2.json",
+        "metrics_ocr_20261130_093928_round_3.json"
+      ],
+      "log": "eval.log"
+    },
+    {
+      "config": "claude-graph-on",
+      "repeat": 2,
+      "tool": "openqodex-claude-graph-on-r2",
+      "exit": 0,
+      "signal": null,
+      "mode": "llm",
+      "judgeErrors": 0,
+      "requests": 285,
+      "metrics": [
+        "metrics_ocr_20261130_094125_round_1.json",
+        "metrics_ocr_20261130_094322_round_2.json",
+        "metrics_ocr_20261130_094518_round_3.json"
+      ],
+      "log": "eval.log"
+    }
+  ]
+}

@@ -1,0 +1,655 @@
+{
+  "version": 3,
+  "started_at": "2026-11-30T04:15:49.181Z",
+  "runId": "2026-11-30-med-aacr-sonnet",
+  "mode": "review",
+  "suite": "aacr",
+  "split": "dev",
+  "splitHash": "edf0f4863eb81a3004d9319cb4fa8cea7085466c5774b6ad51567aff642585f4",
+  "subset": "dev-laptop",
+  "path": "laptop",
+  "smoke": false,
+  "board": {
+    "name": "aacr",
+    "repo": "alibaba/aacr-bench",
+    "commit": "68a569759289a83654a59d06db2a72910edf0a4a"
+  },
+  "package": {
+    "spec": "local",
+    "commit": "7e2f0be7d77397cf2692b9a4b393118a3e767431",
+    "dirty": false
+  },
+  "build": {
+    "commit": "7e2f0be7d77397cf2692b9a4b393118a3e767431",
+    "short": "7e2f0be",
+    "tree": "5b6708ee736159d58e2f05c23e3549ca8a9c03f6",
+    "commitTree": "5b6708ee736159d58e2f05c23e3549ca8a9c03f6",
+    "dirty": false,
+    "bundleHash": "a5536b14e1fde3009eb08877d1c9527fa3801b9e7ffced4e0336bea2417bf110",
+    "builtAt": "2026-11-30T04:15:44.834Z",
+    "builtWithNode": "v26.13.1",
+    "cli": "packages/cli/dist/bin.js",
+    "cliVersion": "0.22.0"
+  },
+  "machine": {
+    "platform": "darwin",
+    "release": "27.2.0",
+    "arch": "arm64",
+    "cpu": "Apple M5 Pro",
+    "cpus": 15,
+    "memoryGb": 48,
+    "node": "v26.13.1"
+  },
+  "reviewer": {
+    "name": "claude",
+    "version": "2.1.332",
+    "model": "claude-sonnet-5-5",
+    "requestedModel": "claude-sonnet-5-5",
+    "modelFrom": "the usage record Claude Code returned for this review",
+    "models": [
+      "claude-sonnet-5-5"
+    ]
+  },
+  "reviewers": {
+    "claude": {
+      "name": "claude",
+      "version": "2.1.332",
+      "model": "claude-sonnet-5-5",
+      "requestedModel": "claude-sonnet-5-5",
+      "modelFrom": "the usage record Claude Code returned for this review",
+      "models": [
+        "claude-sonnet-5-5"
+      ]
+    }
+  },
+  "review": {
+    "web": "off",
+    "timeoutSeconds": 1800,
+    "reportDir": true,
+    "flags": "review --report-dir <sample>/report --reviewer <name> --reviewer-web <on|off> --timeout <s> [--no-graph]"
+  },
+  "cases": [
+    "FreeCAD__FreeCAD-20156",
+    "FreeCAD__FreeCAD-20612",
+    "FreeCAD__FreeCAD-21257",
+    "browser-use__browser-use-1482",
+    "browser-use__browser-use-3172",
+    "cline__cline-1808",
+    "dbeaver__dbeaver-37564",
+    "dbeaver__dbeaver-38239",
+    "dbeaver__dbeaver-38915",
+    "dotnet__aspnetcore-59322",
+    "facebook__react-32499",
+    "facebook__react-33059",
+    "gofr-dev__gofr-1325",
+    "google-gemini__gemini-cli-8154",
+    "immich-app__immich-16893",
+    "immich-app__immich-17879",
+    "immich-app__immich-18043",
+    "juspay__hyperswitch-7353",
+    "kestra-io__kestra-7191",
+    "laravel__framework-54226",
+    "laravel__framework-56591",
+    "linera-io__linera-protocol-3151",
+    "lvgl__lvgl-7602",
+    "lvgl__lvgl-8689",
+    "microsoft__typescript-go-1000",
+    "microsoft__typescript-go-691",
+    "mrdoob__three.js-30076",
+    "ollama__ollama-8938",
+    "ollama__ollama-9654",
+    "ollama__ollama-9746",
+    "ppy__osu-33423",
+    "symfony__symfony-60342",
+    "valkey-io__valkey-1485",
+    "valkey-io__valkey-2141",
+    "vllm-project__vllm-19756"
+  ],
+  "caseIds": [
+    "aacr/FreeCAD__FreeCAD-20156@42c3bcfb",
+    "aacr/FreeCAD__FreeCAD-20612@c0895ab8",
+    "aacr/FreeCAD__FreeCAD-21257@dba12060",
+    "aacr/browser-use__browser-use-1482@cb2104e7",
+    "aacr/browser-use__browser-use-3172@1d8c4220",
+    "aacr/cline__cline-1808@db7e35a1",
+    "aacr/dbeaver__dbeaver-37564@11784336",
+    "aacr/dbeaver__dbeaver-38239@d703b239",
+    "aacr/dbeaver__dbeaver-38915@e9bf4f83",
+    "aacr/dotnet__aspnetcore-59322@1e3495e1",
+    "aacr/facebook__react-32499@7ab7fe2e",
+    "aacr/facebook__react-33059@455957e7",
+    "aacr/gofr-dev__gofr-1325@ba1b0f99",
+    "aacr/google-gemini__gemini-cli-8154@9457d5bb",
+    "aacr/immich-app__immich-16893@29971316",
+    "aacr/immich-app__immich-17879@12ac26cb",
+    "aacr/immich-app__immich-18043@ae73eeb5",
+    "aacr/juspay__hyperswitch-7353@7a11b347",
+    "aacr/kestra-io__kestra-7191@0ef12ce1",
+    "aacr/laravel__framework-54226@3464631a",
+    "aacr/laravel__framework-56591@7aafc5bf",
+    "aacr/linera-io__linera-protocol-3151@897f852f",
+    "aacr/lvgl__lvgl-7602@bf19799e",
+    "aacr/lvgl__lvgl-8689@ca963dea",
+    "aacr/microsoft__typescript-go-1000@1838712f",
+    "aacr/microsoft__typescript-go-691@6376093c",
+    "aacr/mrdoob__three.js-30076@5b9e47ca",
+    "aacr/ollama__ollama-8938@5ef27881",
+    "aacr/ollama__ollama-9654@56ed0571",
+    "aacr/ollama__ollama-9746@0a08b69a",
+    "aacr/ppy__osu-33423@8f5dbba9",
+    "aacr/symfony__symfony-60342@c3c98365",
+    "aacr/valkey-io__valkey-1485@4d411ad4",
+    "aacr/valkey-io__valkey-2141@9d7f4179",
+    "aacr/vllm-project__vllm-19756@c811bca8"
+  ],
+  "caseHashes": {
+    "FreeCAD__FreeCAD-20156": "42c3bcfb7ecfbdedc2488cfbf8657c88b5fbf08554f34c16997f7909883ba3b9",
+    "FreeCAD__FreeCAD-20612": "c0895ab8b60825efb0896dfc11fd41d9fd7879337414368b098b12bfa0807f05",
+    "FreeCAD__FreeCAD-21257": "dba120602ea427bf7bfab6d9a57b71114ae6c26e0ed424305a106942f0432ac6",
+    "browser-use__browser-use-1482": "cb2104e703ad1574dbf992cbc21f0dfd85e08a64a1eedf7f8adb6cde64197e80",
+    "browser-use__browser-use-3172": "1d8c42206e93dd8b76befd1a4f54f3b45139f31bcf6120968063c8043c4368f1",
+    "cline__cline-1808": "db7e35a1eb8b5585b840804c4d9a58db3e1d757fb95aa557c54b3bd847a092c1",
+    "dbeaver__dbeaver-37564": "1178433683cb6dc7f4a502ece5a8ec889ef057848bd4acebb734dbb2dc47926a",
+    "dbeaver__dbeaver-38239": "d703b239831f09c055e5a66cc255b0d9c7afd5ec05ccf0aabced1764fbca9d1a",
+    "dbeaver__dbeaver-38915": "e9bf4f831645ae0026642e187cab3ea40bfdbc55fda1b9af53ada3d9a1310ac0",
+    "dotnet__aspnetcore-59322": "1e3495e18c0b10103717dbeb1c6e7629e540290c24d14f3f607e86260420ecb9",
+    "facebook__react-32499": "7ab7fe2e9cfc67aae723d182744a40837d36a56e51bf30d2c0dd15388719a386",
+    "facebook__react-33059": "455957e791c9af6d4fe0345f558f8c441f0e38efd037c8bfb1c8f79cc87b6aff",
+    "gofr-dev__gofr-1325": "ba1b0f99411aa46851558be07e4a9802bb8ad3cbf02a3f65a0c5e5e5c03569e8",
+    "google-gemini__gemini-cli-8154": "9457d5bb7fd37517742c3f0612badfbe787fdc788560bcdc562d08d1f4a9a032",
+    "immich-app__immich-16893": "29971316d5a90c99c0b8564dd91a903103e65e6b1bd69956b3827f4eecf81ecc",
+    "immich-app__immich-17879": "12ac26cb0e7615e81c12b74d521b7969ef1f37f2d3fde1f2ad580e30f0089175",
+    "immich-app__immich-18043": "ae73eeb599d3651fb920905e16f78896140b3d2e9ff72e24c69a819f4196a0d8",
+    "juspay__hyperswitch-7353": "7a11b34704815684f6238cdc3e0fa583f070af8136bb022b157292313b29ed81",
+    "kestra-io__kestra-7191": "0ef12ce15b0f1820003f8f86abd62d0bbd367d4ed644e0adc00ed99f8d209290",
+    "laravel__framework-54226": "3464631a3471132eccfc5425a7ee559d85fcb174f901af225d35cb04a62860fb",
+    "laravel__framework-56591": "7aafc5bf6d5c599444a45af79747490ad7221e5b3d145ac2b8192b241a4a3111",
+    "linera-io__linera-protocol-3151": "897f852f25162a56e49a8dee7466f840a06b61f3b3089580511b3b21a11e9044",
+    "lvgl__lvgl-7602": "bf19799e19ef25152450409f91276619bef99095e85f1f395eefc5471229cfc6",
+    "lvgl__lvgl-8689": "ca963deabf7f01118233f96d7b1c4298e800da0475c07a6839302b52737c6918",
+    "microsoft__typescript-go-1000": "1838712f29a04a41d8c4348b12bb929c71300758659de3fe21889f8ba3c2c218",
+    "microsoft__typescript-go-691": "6376093c15f2b6e2d176d69bf802f8da0479e77d7f8e7192f90649540524daa3",
+    "mrdoob__three.js-30076": "5b9e47cae7e1b54025ed00b2e0e8e9b3b997bdd4f23805cafb3ef50bdf1152e4",
+    "ollama__ollama-8938": "5ef27881c1c7007e439d36851f813824997297cb0bc5a8d2d07f5002276a582d",
+    "ollama__ollama-9654": "56ed0571993db6525b85e9cc4c00f6df739257714f99e09256360d080f460b93",
+    "ollama__ollama-9746": "0a08b69a59f19db6b6f3920a0298532c28a0b713b52c6e42066ab31d60e04e9d",
+    "ppy__osu-33423": "8f5dbba9f70aad6072111a8562fdcc802ec6c53b7512956200678d43c91ccc21",
+    "symfony__symfony-60342": "c3c98365b4aabdf90b02065a9748c764cab35d391b94322706035377cbd81a00",
+    "valkey-io__valkey-1485": "4d411ad4f35bf7f2030b20a65685c8763a5385ee96089e4af23f79125b8595b8",
+    "valkey-io__valkey-2141": "9d7f41790c064736e4b1e5bff3af313d2c18c677fd08fde9fa1824d558172a08",
+    "vllm-project__vllm-19756": "c811bca858713f4e8e9ffab9f7af462ebd74332785ef038c1034864e47d40874"
+  },
+  "draft": false,
+  "configs": [
+    "claude-graph-on"
+  ],
+  "repeat": 2,
+  "concurrency": 3,
+  "changeId": null,
+  "pins": {
+    "claude": "claude-sonnet-5-5"
+  },
+  "budget": {
+    "hardCaps": {
+      "maxUsd": 200,
+      "reviewMaxUsd": null
+    },
+    "forecastStops": {
+      "maxMinutes": 1800,
+      "maxTokens": null,
+      "maxReviews": null,
+      "estimate": {
+        "reviews": 70,
+        "usd": 107.03269499999993,
+        "unpriced": 0,
+        "minutes": 70.02590000000004,
+        "perConfig": {
+          "claude-graph-on": {
+            "usd": 1.5290385000000004,
+            "seconds": 180.0666,
+            "from": "index entry 2026-10-27-76a4cd15-aacr-claude-parent-opus (mean per review)"
+          }
+        }
+      }
+    },
+    "judgeIncluded": true,
+    "allowOver": false
+  },
+  "scannersComplete": true,
+  "scannersMissing": [],
+  "rulesVersion": 13,
+  "planned": 70,
+  "jobs": [
+    {
+      "jobId": "aacr/FreeCAD__FreeCAD-20156@42c3bcfb/claude-graph-on/1",
+      "caseId": "aacr/FreeCAD__FreeCAD-20156@42c3bcfb",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/FreeCAD__FreeCAD-20612@c0895ab8/claude-graph-on/1",
+      "caseId": "aacr/FreeCAD__FreeCAD-20612@c0895ab8",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/FreeCAD__FreeCAD-21257@dba12060/claude-graph-on/1",
+      "caseId": "aacr/FreeCAD__FreeCAD-21257@dba12060",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/browser-use__browser-use-1482@cb2104e7/claude-graph-on/1",
+      "caseId": "aacr/browser-use__browser-use-1482@cb2104e7",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/browser-use__browser-use-3172@1d8c4220/claude-graph-on/1",
+      "caseId": "aacr/browser-use__browser-use-3172@1d8c4220",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/cline__cline-1808@db7e35a1/claude-graph-on/1",
+      "caseId": "aacr/cline__cline-1808@db7e35a1",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/dbeaver__dbeaver-37564@11784336/claude-graph-on/1",
+      "caseId": "aacr/dbeaver__dbeaver-37564@11784336",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/dbeaver__dbeaver-38239@d703b239/claude-graph-on/1",
+      "caseId": "aacr/dbeaver__dbeaver-38239@d703b239",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/dbeaver__dbeaver-38915@e9bf4f83/claude-graph-on/1",
+      "caseId": "aacr/dbeaver__dbeaver-38915@e9bf4f83",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/dotnet__aspnetcore-59322@1e3495e1/claude-graph-on/1",
+      "caseId": "aacr/dotnet__aspnetcore-59322@1e3495e1",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/facebook__react-32499@7ab7fe2e/claude-graph-on/1",
+      "caseId": "aacr/facebook__react-32499@7ab7fe2e",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/facebook__react-33059@455957e7/claude-graph-on/1",
+      "caseId": "aacr/facebook__react-33059@455957e7",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/gofr-dev__gofr-1325@ba1b0f99/claude-graph-on/1",
+      "caseId": "aacr/gofr-dev__gofr-1325@ba1b0f99",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/google-gemini__gemini-cli-8154@9457d5bb/claude-graph-on/1",
+      "caseId": "aacr/google-gemini__gemini-cli-8154@9457d5bb",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/immich-app__immich-16893@29971316/claude-graph-on/1",
+      "caseId": "aacr/immich-app__immich-16893@29971316",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/immich-app__immich-17879@12ac26cb/claude-graph-on/1",
+      "caseId": "aacr/immich-app__immich-17879@12ac26cb",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/immich-app__immich-18043@ae73eeb5/claude-graph-on/1",
+      "caseId": "aacr/immich-app__immich-18043@ae73eeb5",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/juspay__hyperswitch-7353@7a11b347/claude-graph-on/1",
+      "caseId": "aacr/juspay__hyperswitch-7353@7a11b347",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/kestra-io__kestra-7191@0ef12ce1/claude-graph-on/1",
+      "caseId": "aacr/kestra-io__kestra-7191@0ef12ce1",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/laravel__framework-54226@3464631a/claude-graph-on/1",
+      "caseId": "aacr/laravel__framework-54226@3464631a",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/laravel__framework-56591@7aafc5bf/claude-graph-on/1",
+      "caseId": "aacr/laravel__framework-56591@7aafc5bf",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/linera-io__linera-protocol-3151@897f852f/claude-graph-on/1",
+      "caseId": "aacr/linera-io__linera-protocol-3151@897f852f",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/lvgl__lvgl-7602@bf19799e/claude-graph-on/1",
+      "caseId": "aacr/lvgl__lvgl-7602@bf19799e",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/lvgl__lvgl-8689@ca963dea/claude-graph-on/1",
+      "caseId": "aacr/lvgl__lvgl-8689@ca963dea",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/microsoft__typescript-go-1000@1838712f/claude-graph-on/1",
+      "caseId": "aacr/microsoft__typescript-go-1000@1838712f",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/microsoft__typescript-go-691@6376093c/claude-graph-on/1",
+      "caseId": "aacr/microsoft__typescript-go-691@6376093c",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/mrdoob__three.js-30076@5b9e47ca/claude-graph-on/1",
+      "caseId": "aacr/mrdoob__three.js-30076@5b9e47ca",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/ollama__ollama-8938@5ef27881/claude-graph-on/1",
+      "caseId": "aacr/ollama__ollama-8938@5ef27881",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/ollama__ollama-9654@56ed0571/claude-graph-on/1",
+      "caseId": "aacr/ollama__ollama-9654@56ed0571",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/ollama__ollama-9746@0a08b69a/claude-graph-on/1",
+      "caseId": "aacr/ollama__ollama-9746@0a08b69a",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/ppy__osu-33423@8f5dbba9/claude-graph-on/1",
+      "caseId": "aacr/ppy__osu-33423@8f5dbba9",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/symfony__symfony-60342@c3c98365/claude-graph-on/1",
+      "caseId": "aacr/symfony__symfony-60342@c3c98365",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/valkey-io__valkey-1485@4d411ad4/claude-graph-on/1",
+      "caseId": "aacr/valkey-io__valkey-1485@4d411ad4",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/valkey-io__valkey-2141@9d7f4179/claude-graph-on/1",
+      "caseId": "aacr/valkey-io__valkey-2141@9d7f4179",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/vllm-project__vllm-19756@c811bca8/claude-graph-on/1",
+      "caseId": "aacr/vllm-project__vllm-19756@c811bca8",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "aacr/FreeCAD__FreeCAD-20612@c0895ab8/claude-graph-on/2",
+      "caseId": "aacr/FreeCAD__FreeCAD-20612@c0895ab8",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/FreeCAD__FreeCAD-21257@dba12060/claude-graph-on/2",
+      "caseId": "aacr/FreeCAD__FreeCAD-21257@dba12060",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/browser-use__browser-use-1482@cb2104e7/claude-graph-on/2",
+      "caseId": "aacr/browser-use__browser-use-1482@cb2104e7",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/browser-use__browser-use-3172@1d8c4220/claude-graph-on/2",
+      "caseId": "aacr/browser-use__browser-use-3172@1d8c4220",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/cline__cline-1808@db7e35a1/claude-graph-on/2",
+      "caseId": "aacr/cline__cline-1808@db7e35a1",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/dbeaver__dbeaver-37564@11784336/claude-graph-on/2",
+      "caseId": "aacr/dbeaver__dbeaver-37564@11784336",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/dbeaver__dbeaver-38239@d703b239/claude-graph-on/2",
+      "caseId": "aacr/dbeaver__dbeaver-38239@d703b239",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/dbeaver__dbeaver-38915@e9bf4f83/claude-graph-on/2",
+      "caseId": "aacr/dbeaver__dbeaver-38915@e9bf4f83",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/dotnet__aspnetcore-59322@1e3495e1/claude-graph-on/2",
+      "caseId": "aacr/dotnet__aspnetcore-59322@1e3495e1",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/facebook__react-32499@7ab7fe2e/claude-graph-on/2",
+      "caseId": "aacr/facebook__react-32499@7ab7fe2e",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/facebook__react-33059@455957e7/claude-graph-on/2",
+      "caseId": "aacr/facebook__react-33059@455957e7",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/gofr-dev__gofr-1325@ba1b0f99/claude-graph-on/2",
+      "caseId": "aacr/gofr-dev__gofr-1325@ba1b0f99",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/google-gemini__gemini-cli-8154@9457d5bb/claude-graph-on/2",
+      "caseId": "aacr/google-gemini__gemini-cli-8154@9457d5bb",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/immich-app__immich-16893@29971316/claude-graph-on/2",
+      "caseId": "aacr/immich-app__immich-16893@29971316",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/immich-app__immich-17879@12ac26cb/claude-graph-on/2",
+      "caseId": "aacr/immich-app__immich-17879@12ac26cb",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/immich-app__immich-18043@ae73eeb5/claude-graph-on/2",
+      "caseId": "aacr/immich-app__immich-18043@ae73eeb5",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/juspay__hyperswitch-7353@7a11b347/claude-graph-on/2",
+      "caseId": "aacr/juspay__hyperswitch-7353@7a11b347",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/kestra-io__kestra-7191@0ef12ce1/claude-graph-on/2",
+      "caseId": "aacr/kestra-io__kestra-7191@0ef12ce1",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/laravel__framework-54226@3464631a/claude-graph-on/2",
+      "caseId": "aacr/laravel__framework-54226@3464631a",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/laravel__framework-56591@7aafc5bf/claude-graph-on/2",
+      "caseId": "aacr/laravel__framework-56591@7aafc5bf",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/linera-io__linera-protocol-3151@897f852f/claude-graph-on/2",
+      "caseId": "aacr/linera-io__linera-protocol-3151@897f852f",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/lvgl__lvgl-7602@bf19799e/claude-graph-on/2",
+      "caseId": "aacr/lvgl__lvgl-7602@bf19799e",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/lvgl__lvgl-8689@ca963dea/claude-graph-on/2",
+      "caseId": "aacr/lvgl__lvgl-8689@ca963dea",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/microsoft__typescript-go-1000@1838712f/claude-graph-on/2",
+      "caseId": "aacr/microsoft__typescript-go-1000@1838712f",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/microsoft__typescript-go-691@6376093c/claude-graph-on/2",
+      "caseId": "aacr/microsoft__typescript-go-691@6376093c",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/mrdoob__three.js-30076@5b9e47ca/claude-graph-on/2",
+      "caseId": "aacr/mrdoob__three.js-30076@5b9e47ca",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/ollama__ollama-8938@5ef27881/claude-graph-on/2",
+      "caseId": "aacr/ollama__ollama-8938@5ef27881",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/ollama__ollama-9654@56ed0571/claude-graph-on/2",
+      "caseId": "aacr/ollama__ollama-9654@56ed0571",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/ollama__ollama-9746@0a08b69a/claude-graph-on/2",
+      "caseId": "aacr/ollama__ollama-9746@0a08b69a",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/ppy__osu-33423@8f5dbba9/claude-graph-on/2",
+      "caseId": "aacr/ppy__osu-33423@8f5dbba9",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/symfony__symfony-60342@c3c98365/claude-graph-on/2",
+      "caseId": "aacr/symfony__symfony-60342@c3c98365",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/valkey-io__valkey-1485@4d411ad4/claude-graph-on/2",
+      "caseId": "aacr/valkey-io__valkey-1485@4d411ad4",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/valkey-io__valkey-2141@9d7f4179/claude-graph-on/2",
+      "caseId": "aacr/valkey-io__valkey-2141@9d7f4179",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/vllm-project__vllm-19756@c811bca8/claude-graph-on/2",
+      "caseId": "aacr/vllm-project__vllm-19756@c811bca8",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "aacr/FreeCAD__FreeCAD-20156@42c3bcfb/claude-graph-on/2",
+      "caseId": "aacr/FreeCAD__FreeCAD-20156@42c3bcfb",
+      "config": "claude-graph-on",
+      "repeat": 2
+    }
+  ],
+  "ended": {
+    "at": "2026-11-30T04:38:24.362Z",
+    "how": "finished",
+    "why": null,
+    "spentUsd": 41.226135508,
+    "reservedUsd": 0,
+    "elapsedMin": 21.46,
+    "reviewsWithAnAttempt": 70,
+    "planned": 70
+  },
+  "modelRefusal": null
+}

@@ -1,0 +1,441 @@
+{
+  "version": 3,
+  "started_at": "2026-11-30T04:03:05.797Z",
+  "runId": "2026-11-30-med-planted-sonnet",
+  "mode": "review",
+  "suite": "planted",
+  "split": "dev",
+  "splitHash": null,
+  "subset": null,
+  "path": "laptop",
+  "smoke": false,
+  "board": null,
+  "package": {
+    "spec": "local",
+    "commit": "5ffdb5e09ff6c649ba76f04aa5a587332b266efe",
+    "dirty": false
+  },
+  "build": {
+    "commit": "5ffdb5e09ff6c649ba76f04aa5a587332b266efe",
+    "short": "5ffdb5e",
+    "tree": "fad2ffc02f568ddbab22866020a6dbded865bbc2",
+    "commitTree": "fad2ffc02f568ddbab22866020a6dbded865bbc2",
+    "dirty": false,
+    "bundleHash": "a5536b14e1fde3009eb08877d1c9527fa3801b9e7ffced4e0336bea2417bf110",
+    "builtAt": "2026-11-30T04:03:01.094Z",
+    "builtWithNode": "v26.13.1",
+    "cli": "packages/cli/dist/bin.js",
+    "cliVersion": "0.22.0"
+  },
+  "machine": {
+    "platform": "darwin",
+    "release": "27.2.0",
+    "arch": "arm64",
+    "cpu": "Apple M5 Pro",
+    "cpus": 15,
+    "memoryGb": 48,
+    "node": "v26.13.1"
+  },
+  "reviewer": {
+    "name": "claude",
+    "version": "2.1.332",
+    "model": "claude-sonnet-5-5",
+    "requestedModel": "claude-sonnet-5-5",
+    "modelFrom": "the usage record Claude Code returned for this review",
+    "models": [
+      "claude-sonnet-5-5"
+    ]
+  },
+  "reviewers": {
+    "claude": {
+      "name": "claude",
+      "version": "2.1.332",
+      "model": "claude-sonnet-5-5",
+      "requestedModel": "claude-sonnet-5-5",
+      "modelFrom": "the usage record Claude Code returned for this review",
+      "models": [
+        "claude-sonnet-5-5"
+      ]
+    }
+  },
+  "review": {
+    "web": "off",
+    "timeoutSeconds": 1800,
+    "reportDir": true,
+    "flags": "review --report-dir <sample>/report --reviewer <name> --reviewer-web <on|off> --timeout <s> [--no-graph]"
+  },
+  "cases": [
+    "clean-python-feature",
+    "clean-ts-refactor",
+    "demo-polyglot",
+    "django-model-view",
+    "django-renamed-view",
+    "express-admin-routes",
+    "express-route-param",
+    "flask-path-traversal",
+    "go-http-handler",
+    "js-dynamic-dispatch-gap",
+    "kubernetes-host-access",
+    "nextjs-react-hooks",
+    "postgres-migration-locks",
+    "python-caller-break",
+    "rails-controller-model",
+    "suppression-comments-v2",
+    "terraform-open-ingress",
+    "ts-interface-dispatch-break",
+    "ts-removed-export",
+    "ts-workspace-caller-break",
+    "workflow-untrusted-checkout"
+  ],
+  "caseIds": [
+    "planted/clean-python-feature@f4a96617",
+    "planted/clean-ts-refactor@203def17",
+    "planted/demo-polyglot@8784029f",
+    "planted/django-model-view@1e2d2658",
+    "planted/django-renamed-view@88fe20f5",
+    "planted/express-admin-routes@168bf064",
+    "planted/express-route-param@f6a2194a",
+    "planted/flask-path-traversal@72a23ef7",
+    "planted/go-http-handler@2f14de78",
+    "planted/js-dynamic-dispatch-gap@525683c5",
+    "planted/kubernetes-host-access@6411d9ba",
+    "planted/nextjs-react-hooks@cf5c787f",
+    "planted/postgres-migration-locks@ffcde742",
+    "planted/python-caller-break@2689ff22",
+    "planted/rails-controller-model@71515c07",
+    "planted/suppression-comments-v2@185b9990",
+    "planted/terraform-open-ingress@11c4fe95",
+    "planted/ts-interface-dispatch-break@e6a6512f",
+    "planted/ts-removed-export@5e705346",
+    "planted/ts-workspace-caller-break@ee94f473",
+    "planted/workflow-untrusted-checkout@aba74846"
+  ],
+  "caseHashes": {
+    "clean-python-feature": "f4a966171640cd63f471a3d90e2a45c9c91d5e5a10b831a7f3effe3e68338860",
+    "clean-ts-refactor": "203def17a5d2382bc6b4cb7cea7d4e32614413b3af707b20efd1e2998a3030b4",
+    "demo-polyglot": "8784029fad70b00c423cdd0d829202becb5168db2206005fc6b5107f42ed2a90",
+    "django-model-view": "1e2d2658352244d6c857702bc0fc5a820d106bb82e90a288615245681fa6acda",
+    "django-renamed-view": "88fe20f53629a6fa6f21bde09b044f9ea472f3b654165f32b6756f5f121e51e6",
+    "express-admin-routes": "168bf06469aa74ac5978b4e2fc7bd06ce32476af939ad8b96c73f20f7d786ab5",
+    "express-route-param": "f6a2194af29efbea5228a8facf649b9992d7d61408a072f15603967f39610c25",
+    "flask-path-traversal": "72a23ef7bb3c25b2056193ac3a93bb517f4659124d98b014f0e61d456836285e",
+    "go-http-handler": "2f14de7884cee23b15e8a09ddef91b9fdd90e1c9c553594d51bebabdcd3b0b43",
+    "js-dynamic-dispatch-gap": "525683c5e14f7d21936a4f92a4600c76d4da37c7daf0aeeb8eb87df562b7e988",
+    "kubernetes-host-access": "6411d9ba0eba1dc730264d9c0101bbdb73a97c6f2b63801303d4a10ee2aa777d",
+    "nextjs-react-hooks": "cf5c787fd4d5cf3e6821cfebf9e55e6eb86835943bb4fd16e8fa087a5af57ba9",
+    "postgres-migration-locks": "ffcde74219e3ad3751f770f993a6ecb094a0fbf0a0c810f38c52917aa3c42ab5",
+    "python-caller-break": "2689ff224e6b4d307e3da078d280e2885ab9e0acbf1558896bc2c0dbf94f25d4",
+    "rails-controller-model": "71515c07f3ee0d8e7e93add7f1d9cf0b783ee0be41fb5e0370a8b590e92bea1c",
+    "suppression-comments-v2": "185b99907352d5b4618177a6f3d918babd5e18e31a6e40f13eff9cce55a6b7e6",
+    "terraform-open-ingress": "11c4fe9537a6f7cdf4ccaddb66a4b0f4caab535a73cac76f9c804828bf3144cf",
+    "ts-interface-dispatch-break": "e6a6512f9c81ec84d18f0dc9efb6dd9355c80a2150396c1fc3307499075116f4",
+    "ts-removed-export": "5e7053460180d4687fb0ea4c8224149a2e01c55d45015362f8b54eaa8435be83",
+    "ts-workspace-caller-break": "ee94f473588735c09c512ff7f7ded727b9b159681cede9b783a038400ff7dec1",
+    "workflow-untrusted-checkout": "aba748463a19593cc071fed4eb67b696114e275c12be8f1ed3c96e86a6c4e58c"
+  },
+  "draft": false,
+  "configs": [
+    "claude-graph-on"
+  ],
+  "repeat": 2,
+  "concurrency": 2,
+  "changeId": null,
+  "pins": {
+    "claude": "claude-sonnet-5-5"
+  },
+  "budget": {
+    "hardCaps": {
+      "maxUsd": 200,
+      "reviewMaxUsd": null
+    },
+    "forecastStops": {
+      "maxMinutes": 1800,
+      "maxTokens": null,
+      "maxReviews": null,
+      "estimate": {
+        "reviews": 42,
+        "usd": 18.358425466666663,
+        "unpriced": 0,
+        "minutes": 18.106400000000004,
+        "perConfig": {
+          "claude-graph-on": {
+            "usd": 0.4371053682539682,
+            "seconds": 51.732571428571426,
+            "from": "index entry 2026-10-27-76a4cd15-planted-claude-parent-opus (mean per review)"
+          }
+        }
+      }
+    },
+    "judgeIncluded": true,
+    "allowOver": false
+  },
+  "scannersComplete": true,
+  "scannersMissing": [],
+  "rulesVersion": 13,
+  "planned": 42,
+  "jobs": [
+    {
+      "jobId": "planted/clean-python-feature@f4a96617/claude-graph-on/1",
+      "caseId": "planted/clean-python-feature@f4a96617",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "planted/clean-ts-refactor@203def17/claude-graph-on/1",
+      "caseId": "planted/clean-ts-refactor@203def17",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "planted/demo-polyglot@8784029f/claude-graph-on/1",
+      "caseId": "planted/demo-polyglot@8784029f",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "planted/django-model-view@1e2d2658/claude-graph-on/1",
+      "caseId": "planted/django-model-view@1e2d2658",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "planted/django-renamed-view@88fe20f5/claude-graph-on/1",
+      "caseId": "planted/django-renamed-view@88fe20f5",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "planted/express-admin-routes@168bf064/claude-graph-on/1",
+      "caseId": "planted/express-admin-routes@168bf064",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "planted/express-route-param@f6a2194a/claude-graph-on/1",
+      "caseId": "planted/express-route-param@f6a2194a",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "planted/flask-path-traversal@72a23ef7/claude-graph-on/1",
+      "caseId": "planted/flask-path-traversal@72a23ef7",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "planted/go-http-handler@2f14de78/claude-graph-on/1",
+      "caseId": "planted/go-http-handler@2f14de78",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "planted/js-dynamic-dispatch-gap@525683c5/claude-graph-on/1",
+      "caseId": "planted/js-dynamic-dispatch-gap@525683c5",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "planted/kubernetes-host-access@6411d9ba/claude-graph-on/1",
+      "caseId": "planted/kubernetes-host-access@6411d9ba",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "planted/nextjs-react-hooks@cf5c787f/claude-graph-on/1",
+      "caseId": "planted/nextjs-react-hooks@cf5c787f",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "planted/postgres-migration-locks@ffcde742/claude-graph-on/1",
+      "caseId": "planted/postgres-migration-locks@ffcde742",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "planted/python-caller-break@2689ff22/claude-graph-on/1",
+      "caseId": "planted/python-caller-break@2689ff22",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "planted/rails-controller-model@71515c07/claude-graph-on/1",
+      "caseId": "planted/rails-controller-model@71515c07",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "planted/suppression-comments-v2@185b9990/claude-graph-on/1",
+      "caseId": "planted/suppression-comments-v2@185b9990",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "planted/terraform-open-ingress@11c4fe95/claude-graph-on/1",
+      "caseId": "planted/terraform-open-ingress@11c4fe95",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "planted/ts-interface-dispatch-break@e6a6512f/claude-graph-on/1",
+      "caseId": "planted/ts-interface-dispatch-break@e6a6512f",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "planted/ts-removed-export@5e705346/claude-graph-on/1",
+      "caseId": "planted/ts-removed-export@5e705346",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "planted/ts-workspace-caller-break@ee94f473/claude-graph-on/1",
+      "caseId": "planted/ts-workspace-caller-break@ee94f473",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "planted/workflow-untrusted-checkout@aba74846/claude-graph-on/1",
+      "caseId": "planted/workflow-untrusted-checkout@aba74846",
+      "config": "claude-graph-on",
+      "repeat": 1
+    },
+    {
+      "jobId": "planted/clean-ts-refactor@203def17/claude-graph-on/2",
+      "caseId": "planted/clean-ts-refactor@203def17",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "planted/demo-polyglot@8784029f/claude-graph-on/2",
+      "caseId": "planted/demo-polyglot@8784029f",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "planted/django-model-view@1e2d2658/claude-graph-on/2",
+      "caseId": "planted/django-model-view@1e2d2658",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "planted/django-renamed-view@88fe20f5/claude-graph-on/2",
+      "caseId": "planted/django-renamed-view@88fe20f5",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "planted/express-admin-routes@168bf064/claude-graph-on/2",
+      "caseId": "planted/express-admin-routes@168bf064",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "planted/express-route-param@f6a2194a/claude-graph-on/2",
+      "caseId": "planted/express-route-param@f6a2194a",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "planted/flask-path-traversal@72a23ef7/claude-graph-on/2",
+      "caseId": "planted/flask-path-traversal@72a23ef7",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "planted/go-http-handler@2f14de78/claude-graph-on/2",
+      "caseId": "planted/go-http-handler@2f14de78",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "planted/js-dynamic-dispatch-gap@525683c5/claude-graph-on/2",
+      "caseId": "planted/js-dynamic-dispatch-gap@525683c5",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "planted/kubernetes-host-access@6411d9ba/claude-graph-on/2",
+      "caseId": "planted/kubernetes-host-access@6411d9ba",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "planted/nextjs-react-hooks@cf5c787f/claude-graph-on/2",
+      "caseId": "planted/nextjs-react-hooks@cf5c787f",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "planted/postgres-migration-locks@ffcde742/claude-graph-on/2",
+      "caseId": "planted/postgres-migration-locks@ffcde742",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "planted/python-caller-break@2689ff22/claude-graph-on/2",
+      "caseId": "planted/python-caller-break@2689ff22",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "planted/rails-controller-model@71515c07/claude-graph-on/2",
+      "caseId": "planted/rails-controller-model@71515c07",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "planted/suppression-comments-v2@185b9990/claude-graph-on/2",
+      "caseId": "planted/suppression-comments-v2@185b9990",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "planted/terraform-open-ingress@11c4fe95/claude-graph-on/2",
+      "caseId": "planted/terraform-open-ingress@11c4fe95",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "planted/ts-interface-dispatch-break@e6a6512f/claude-graph-on/2",
+      "caseId": "planted/ts-interface-dispatch-break@e6a6512f",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "planted/ts-removed-export@5e705346/claude-graph-on/2",
+      "caseId": "planted/ts-removed-export@5e705346",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "planted/ts-workspace-caller-break@ee94f473/claude-graph-on/2",
+      "caseId": "planted/ts-workspace-caller-break@ee94f473",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "planted/workflow-untrusted-checkout@aba74846/claude-graph-on/2",
+      "caseId": "planted/workflow-untrusted-checkout@aba74846",
+      "config": "claude-graph-on",
+      "repeat": 2
+    },
+    {
+      "jobId": "planted/clean-python-feature@f4a96617/claude-graph-on/2",
+      "caseId": "planted/clean-python-feature@f4a96617",
+      "config": "claude-graph-on",
+      "repeat": 2
+    }
+  ],
+  "ended": {
+    "at": "2026-11-30T04:15:30.168Z",
+    "how": "finished",
+    "why": null,
+    "spentUsd": 8.779471909,
+    "reservedUsd": 0,
+    "elapsedMin": 12.27,
+    "reviewsWithAnAttempt": 42,
+    "planned": 42
+  },
+  "modelRefusal": null
+}
