@@ -711,6 +711,48 @@ it("stops verification when the budget refuses a verifier call after a finder re
   expect(r.causes.some((c) => c.cause === "budget_refused")).toBe(true);
 });
 
+it("opens no verifier session once a verifier call was refused, before the refused session returns", async () => {
+  let markRefused!: () => void;
+  const refused = new Promise<void>((resolve) => { markRefused = resolve; });
+  const f = setup(async (answer) => {
+    if (answer.version === "verify-1") await refused;
+    return answer;
+  }, ["a.txt", "b.txt", "c.txt", "d.txt"]);
+  f.budgetBy((call) => {
+    if (call.reviewer !== "verifier:3") return true;
+    markRefused();
+    return false;
+  });
+  const open = f.args.openSession;
+  const roles: string[] = [];
+  const approved = new Set(["verifier:1", "verifier:2"]);
+  let ended = 0;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  f.args.openSession = (role) => {
+    roles.push(role);
+    const session = open(role);
+    return {
+      send: async (text) => {
+        const turn = await session.send(text);
+        if (role === "verifier:3" && turn.failure?.startsWith("budget refused")) await held;
+        return turn;
+      },
+      attempts: session.attempts,
+      kill: () => session.kill?.(),
+      close: async () => {
+        await session.close();
+        if (approved.has(role) && ++ended === approved.size) setImmediate(release);
+      },
+    };
+  };
+  const r = await runStagedReview(f.args);
+  expect(r.usage.calls.filter((c) => c.outcome === "refused").map((c) => c.reviewer)).toEqual(["verifier:3"]);
+  expect(roles.filter((role) => role === "verifier:4")).toEqual([]);
+  expect(r.missing.some((line) => line.includes("candidates k4 were not verified"))).toBe(true);
+  expect(r.causes.filter((c) => c.cause === "budget_refused").length).toBeGreaterThanOrEqual(2);
+});
+
 it("refuses a live finder's next tool-result call without asking authorize after another session was refused", async () => {
   const f = setup();
   const shared: import("../src/usage.js").CallRecord[] = [];

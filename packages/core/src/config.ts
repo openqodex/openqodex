@@ -128,7 +128,7 @@ export const CONFIG_KEYS: readonly ConfigKey[] = [
   {
     key: "graph.max_heap_mb",
     default: "1536",
-    description: "The memory the code graph may use, in MB; files past it are left out and the graph says so.",
+    description: "Heap bound for the code graph, in MB. Past it, every stage stops and returns a partial graph.",
   },
   {
     key: "openqodex_telemetry",

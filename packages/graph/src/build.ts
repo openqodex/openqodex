@@ -10,8 +10,8 @@
 // Every stage checks the budget between files, so a 1 ms budget stops a
 // cached vscode build within moments, partial and saying so. Facts come in
 // changed files first, so a cut never loses them. The parse cap counts
-// parses, never cached facts. The heap bound stops admitting files when the
-// heap passes it. Nothing here sets a timer.
+// parses, never cached facts. The heap bound holds in every stage and marks
+// the graph partial when passed. Nothing here sets a timer.
 //
 // A generation is published to the store (store/types.ts) with its
 // inventory, its project model and what it could not read; the capture's
@@ -56,8 +56,8 @@ export const DEFAULT_BUDGET_MS = 10_000;
 export const DEFAULT_MAX_FILES = 4000; // a cap on parses per build; cached facts are not counted
 export const DEFAULT_MAX_FILE_BYTES = 512 * 1024;
 // Measured: a whole vscode build (14,300 files) from cached facts needs about
-// 1 GB of heap (it fails under 900 MB) and 1.7 GB resident. The bound is
-// checked as files are admitted.
+// 1 GB of heap (it fails under 900 MB) and 1.7 GB resident. The bound holds
+// across every build stage.
 export const DEFAULT_MAX_HEAP_MB = 1536;
 // After the files are read, the stages ask whether to stop many times a
 // file: the heap is read at most this often there.
