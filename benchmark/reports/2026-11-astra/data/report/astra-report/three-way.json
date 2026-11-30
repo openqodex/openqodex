@@ -1,0 +1,212 @@
+{
+  "version": 1,
+  "runs": [
+    "2026-11-30-med-planted-astra",
+    "2026-11-30-med-aacr-astra"
+  ],
+  "problems": [],
+  "rulesVersion": 14,
+  "rulesHash": "acea362463bc9ef43f07e295f5ca366f811f0742667ca4f18ce26751bea58cdc",
+  "suites": {
+    "planted": [
+      {
+        "suite": "planted",
+        "run": "2026-11-30-med-planted-astra",
+        "config": "codex-graph-on",
+        "reviewer": "codex",
+        "model": "gpt-6-astra",
+        "split": "dev",
+        "rulesVersion": 14,
+        "planned": 42,
+        "complete": 42,
+        "failed": 0,
+        "incomplete": 0,
+        "unstarted": 0,
+        "retries": 0,
+        "recall": {
+          "hit": 96,
+          "of": 102,
+          "ci": [
+            0.84375,
+            1
+          ]
+        },
+        "precisionLower": {
+          "hit": 139,
+          "of": 158,
+          "ci": [
+            0.7523809523809524,
+            0.9696969696969697
+          ]
+        },
+        "precisionUpper": {
+          "hit": 158,
+          "of": 158,
+          "ci": [
+            1,
+            1
+          ]
+        },
+        "cleanRate": {
+          "hit": 4,
+          "of": 4
+        },
+        "wallMs": {
+          "n": 42,
+          "mean": 90241.78571428571,
+          "median": 84002.5
+        },
+        "tokens": {
+          "freshInput": {
+            "total": 2149213,
+            "reviews": 42,
+            "mean": 51171.73809523809
+          },
+          "cacheRead": {
+            "total": 10073344,
+            "reviews": 42,
+            "mean": 239841.52380952382
+          },
+          "cacheWrite": {
+            "total": 0,
+            "reviews": 42,
+            "mean": 0
+          },
+          "output": {
+            "total": 206941,
+            "reviews": 42,
+            "mean": 4927.166666666667
+          },
+          "thinking": {
+            "total": 9120,
+            "reviews": 42,
+            "mean": 217.14285714285714
+          }
+        },
+        "listUsd": {
+          "perReview": 0.9979172380952384,
+          "priced": 42,
+          "of": 42,
+          "total": 41.91252400000001,
+          "attempts": 42
+        },
+        "effort": null,
+        "calls": {
+          "reviews": 42,
+          "perReview": {
+            "mean": 17.095238095238095,
+            "median": 12
+          },
+          "latencyMs": {
+            "mean": 8343.850974930363,
+            "median": 4722.5,
+            "p90": 21300
+          },
+          "ttftMsMedian": null,
+          "modelShare": 0.9986635887700782
+        },
+        "reportedUsdTotal": null
+      }
+    ],
+    "aacr": [
+      {
+        "suite": "aacr",
+        "run": "2026-11-30-med-aacr-astra",
+        "config": "codex-graph-on",
+        "reviewer": "codex",
+        "model": "gpt-6-astra",
+        "split": "dev",
+        "rulesVersion": 14,
+        "planned": 70,
+        "complete": 65,
+        "failed": 2,
+        "incomplete": 3,
+        "unstarted": 0,
+        "retries": 5,
+        "recall": {
+          "hit": 0,
+          "of": 512,
+          "ci": [
+            0,
+            0
+          ]
+        },
+        "precisionLower": {
+          "hit": 0,
+          "of": 153,
+          "ci": [
+            0,
+            0
+          ]
+        },
+        "precisionUpper": {
+          "hit": 153,
+          "of": 153,
+          "ci": [
+            1,
+            1
+          ]
+        },
+        "cleanRate": {
+          "hit": 0,
+          "of": 0
+        },
+        "wallMs": {
+          "n": 70,
+          "mean": 245500.8,
+          "median": 133763
+        },
+        "tokens": {
+          "freshInput": {
+            "total": 9639471,
+            "reviews": 68,
+            "mean": 141756.92647058822
+          },
+          "cacheRead": {
+            "total": 44105984,
+            "reviews": 68,
+            "mean": 648617.4117647059
+          },
+          "cacheWrite": {
+            "total": 0,
+            "reviews": 68,
+            "mean": 0
+          },
+          "output": {
+            "total": 520470,
+            "reviews": 68,
+            "mean": 7653.970588235294
+          },
+          "thinking": {
+            "total": 26522,
+            "reviews": 68,
+            "mean": 390.02941176470586
+          }
+        },
+        "listUsd": {
+          "perReview": 2.4488852058823527,
+          "priced": 68,
+          "of": 70,
+          "total": 206.861164,
+          "attempts": 75
+        },
+        "effort": null,
+        "calls": {
+          "reviews": 70,
+          "perReview": {
+            "mean": 23.714285714285715,
+            "median": 19.5
+          },
+          "latencyMs": {
+            "mean": 10473.419277108434,
+            "median": 6814,
+            "p90": 19220
+          },
+          "ttftMsMedian": null,
+          "modelShare": 0.9969684168176571
+        },
+        "reportedUsdTotal": 0
+      }
+    ]
+  }
+}

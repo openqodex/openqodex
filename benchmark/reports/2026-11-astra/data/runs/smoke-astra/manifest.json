@@ -1,0 +1,128 @@
+{
+  "version": 3,
+  "started_at": "2026-11-30T04:49:21.117Z",
+  "runId": "2026-11-30-smoke-astra",
+  "mode": "review",
+  "suite": "planted",
+  "split": "dev",
+  "splitHash": null,
+  "subset": null,
+  "path": "laptop",
+  "smoke": false,
+  "board": null,
+  "package": {
+    "spec": "local",
+    "commit": "346a5331b553bed4c51428e340bdfbba764d1410",
+    "dirty": false
+  },
+  "build": {
+    "commit": "346a5331b553bed4c51428e340bdfbba764d1410",
+    "short": "346a533",
+    "tree": "e79b1ab860bb10d025578a6e7ad258e2e127ae95",
+    "commitTree": "e79b1ab860bb10d025578a6e7ad258e2e127ae95",
+    "dirty": false,
+    "bundleHash": "a5536b14e1fde3009eb08877d1c9527fa3801b9e7ffced4e0336bea2417bf110",
+    "builtAt": "2026-11-30T04:49:16.624Z",
+    "builtWithNode": "v26.13.1",
+    "cli": "packages/cli/dist/bin.js",
+    "cliVersion": "0.22.0"
+  },
+  "machine": {
+    "platform": "darwin",
+    "release": "27.2.0",
+    "arch": "arm64",
+    "cpu": "Apple M5 Pro",
+    "cpus": 15,
+    "memoryGb": 48,
+    "node": "v26.13.1"
+  },
+  "reviewer": {
+    "name": "codex",
+    "version": "0.172.0",
+    "model": "gpt-6-astra",
+    "requestedModel": "gpt-6-astra",
+    "modelFrom": "the model line of the header Codex prints"
+  },
+  "reviewers": {
+    "codex": {
+      "name": "codex",
+      "version": "0.172.0",
+      "model": "gpt-6-astra",
+      "requestedModel": "gpt-6-astra",
+      "modelFrom": "the model line of the header Codex prints"
+    }
+  },
+  "review": {
+    "web": "off",
+    "timeoutSeconds": 1800,
+    "reportDir": true,
+    "flags": "review --report-dir <sample>/report --reviewer <name> --reviewer-web <on|off> --timeout <s> [--no-graph]"
+  },
+  "cases": [
+    "flask-path-traversal"
+  ],
+  "caseIds": [
+    "planted/flask-path-traversal@72a23ef7"
+  ],
+  "caseHashes": {
+    "flask-path-traversal": "72a23ef7bb3c25b2056193ac3a93bb517f4659124d98b014f0e61d456836285e"
+  },
+  "draft": false,
+  "configs": [
+    "codex-graph-on"
+  ],
+  "repeat": 1,
+  "concurrency": 1,
+  "changeId": null,
+  "pins": {
+    "codex": "gpt-6-astra"
+  },
+  "budget": {
+    "hardCaps": {
+      "maxUsd": 20,
+      "reviewMaxUsd": null
+    },
+    "forecastStops": {
+      "maxMinutes": 60,
+      "maxTokens": null,
+      "maxReviews": null,
+      "estimate": {
+        "reviews": 1,
+        "usd": 0,
+        "unpriced": 1,
+        "minutes": 0.7852917989417989,
+        "perConfig": {
+          "codex-graph-on": {
+            "usd": null,
+            "seconds": 47.117507936507934,
+            "from": "index entry 2026-10-12-b43b25b-go126-codex (mean per review)"
+          }
+        }
+      }
+    },
+    "judgeIncluded": true,
+    "allowOver": false
+  },
+  "scannersComplete": true,
+  "scannersMissing": [],
+  "rulesVersion": 13,
+  "planned": 1,
+  "jobs": [
+    {
+      "jobId": "planted/flask-path-traversal@72a23ef7/codex-graph-on/1",
+      "caseId": "planted/flask-path-traversal@72a23ef7",
+      "config": "codex-graph-on",
+      "repeat": 1
+    }
+  ],
+  "ended": {
+    "at": "2026-11-30T04:50:53.725Z",
+    "how": "finished",
+    "why": null,
+    "spentUsd": 0,
+    "reservedUsd": 0,
+    "elapsedMin": 1.43,
+    "reviewsWithAnAttempt": 1,
+    "planned": 1
+  }
+}

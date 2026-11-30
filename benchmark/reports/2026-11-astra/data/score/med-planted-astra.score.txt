@@ -1,0 +1,104 @@
+Run ../bench-astra/benchmark/results/2026-11-30-med-planted-astra
+Build db3e3de (openqodex 0.22.0); suite planted, split dev; scoring rules version 14 (acea362463bc).
+Population: 42 planned reviews (from the manifest's jobs), each scored by its first attempt: 42 complete, 0 incomplete, 0 failed, 0 never started. 0 retries, scored apart.
+Rulings: 0 lines of the adjudication file read, 0 ignored.
+Intervals in brackets: 95% percentile bootstrap over cases, 10000 resamples, seeded from the run id 2026-11-30-med-planted-astra; none with fewer than 8 cases to count.
+
+| Measure | codex-graph-on |
+|---|---|
+| Issue recall, all | 96/102 (94%) [84%, 100%] |
+| Issue recall, critical and major | 84/90 (93%) [84%, 100%] |
+| Precision, lower to upper bound | 139/158 (88%) [75%, 97%] to 158/158 (100%) [100%, 100%] |
+| Unresolved findings (no ruling yet) | 19 |
+| Unique-issue precision, lower to upper | 109/128 (85%) to 128/128 (100%) |
+| Redundancy (findings beyond one per issue) | 30/158 (19%) |
+| F1 (on the lower precision bound) | 0.91 |
+| Clean changes with no finding | 4/4 (100%) |
+| Findings per clean change | 0.00 |
+| Reviews complete / incomplete / failed / never started | 42 / 0 / 0 / 0 |
+| Severity as the spec rates it, of found issues | 73/96 (76%) |
+| Severity one step off / two or more off | 23/96 (24%) / 0/96 (0%) |
+| Severity rated higher / lower than the spec | 10 / 13 |
+| Found by whom the spec expects | 92/96 (96%) |
+| Found issues a scanner located / the reviewer alone | 60 / 36 |
+| Expected from a scanner, found by the reviewer alone | 6 |
+| Truth items with a scanner candidate the reviewer dropped | 12 |
+| Planted-rule precision (format 2 rule, planted only) | 96/115 (83%) |
+| Requests for a test on planted cases (out of both bounds) | 0 |
+| Location diagnostic (line rule, K=1) | precision 98/158 (62%), recall 98/102 (96%) |
+| Graph gaps disclosed in the brief | 6/6 (100%) |
+| Callers listed in the brief | 14/14 (100%) |
+| Time per review, mean (median) | 90 s (84 s) |
+| Cost per review, mean | n/a |
+| Cost, total (retries apart) | n/a |
+| Tokens in / out per review, mean | 291k / 5k |
+
+Severity given (columns) against the spec's (rows), found issues (codex-graph-on):
+
+| Spec | critical | major | minor | nitpick | info |
+|---|---|---|---|---|---|
+| critical | 27 | 9 | 0 | 0 | 0 |
+| major | 10 | 36 | 2 | 0 | 0 |
+| minor | 0 | 0 | 10 | 2 | 0 |
+| nitpick | 0 | 0 | 0 | 0 | 0 |
+| info | 0 | 0 | 0 | 0 | 0 |
+
+Found issues by the finder the spec expects (a scanner: it located the issue; reasoning or graph: no scanner located it):
+
+| Expected finder | codex-graph-on |
+|---|---|
+| actionlint | 2/2 (100%) |
+| bandit | 4/4 (100%) |
+| brakeman | 4/4 (100%) |
+| checkov | 6/6 (100%) |
+| gitleaks | 2/2 (100%) |
+| golangci | 4/4 (100%) |
+| graph | 12/12 (100%) |
+| hadolint | 8/8 (100%) |
+| kube-linter | 6/6 (100%) |
+| osv-scanner | 2/2 (100%) |
+| oxlint | 2/4 (50%) |
+| reasoning | 36/76 (47%) |
+| semgrep | 18/24 (75%) |
+| shellcheck | 4/4 (100%) |
+| squawk | 6/6 (100%) |
+| suppression | 4/4 (100%) |
+| trivy | 4/4 (100%) |
+| zizmor | 4/4 (100%) |
+
+Per case (issue recall; precision bounds):
+
+| Case | codex-graph-on |
+|---|---|
+| planted/clean-python-feature@f4a96617 | 0/0; n/a |
+| planted/clean-ts-refactor@203def17 | 0/0; n/a |
+| planted/demo-polyglot@8784029f | 30/30 (100%); 48/48 (100%) to 48/48 (100%) |
+| planted/django-model-view@1e2d2658 | 8/8 (100%); 8/8 (100%) to 8/8 (100%) |
+| planted/django-renamed-view@88fe20f5 | 2/2 (100%); 2/2 (100%) to 2/2 (100%) |
+| planted/express-admin-routes@168bf064 | 2/4 (50%); 2/2 (100%) to 2/2 (100%) |
+| planted/express-route-param@f6a2194a | 2/2 (100%); 2/2 (100%) to 2/2 (100%) |
+| planted/flask-path-traversal@72a23ef7 | 4/4 (100%); 4/4 (100%) to 4/4 (100%) |
+| planted/go-http-handler@2f14de78 | 6/6 (100%); 8/14 (57%) to 14/14 (100%) |
+| planted/js-dynamic-dispatch-gap@525683c5 | 2/2 (100%); 2/2 (100%) to 2/2 (100%) |
+| planted/kubernetes-host-access@6411d9ba | 4/4 (100%); 6/7 (86%) to 7/7 (100%) |
+| planted/nextjs-react-hooks@cf5c787f | 8/8 (100%); 17/19 (89%) to 19/19 (100%) |
+| planted/postgres-migration-locks@ffcde742 | 4/4 (100%); 4/4 (100%) to 4/4 (100%) |
+| planted/python-caller-break@2689ff22 | 2/2 (100%); 2/2 (100%) to 2/2 (100%) |
+| planted/rails-controller-model@71515c07 | 8/8 (100%); 10/10 (100%) to 10/10 (100%) |
+| planted/suppression-comments-v2@185b9990 | 4/4 (100%); 5/8 (63%) to 8/8 (100%) |
+| planted/terraform-open-ingress@11c4fe95 | 2/4 (50%); 11/17 (65%) to 17/17 (100%) |
+| planted/ts-interface-dispatch-break@e6a6512f | 2/2 (100%); 2/2 (100%) to 2/2 (100%) |
+| planted/ts-removed-export@5e705346 | 2/2 (100%); 2/2 (100%) to 2/2 (100%) |
+| planted/ts-workspace-caller-break@ee94f473 | 2/2 (100%); 2/2 (100%) to 2/2 (100%) |
+| planted/workflow-untrusted-checkout@aba74846 | 2/4 (50%); 2/3 (67%) to 3/3 (100%) |
+
+Truth items not found in every planned review:
+
+| Configuration | Case | Bug | Severity | Found |
+|---|---|---|---|---|
+| codex-graph-on | planted/express-admin-routes@168bf064 | foreach-async-not-awaited | major | 0/2 |
+| codex-graph-on | planted/terraform-open-ingress@11c4fe95 | database-publicly-accessible | major | 0/2 |
+| codex-graph-on | planted/workflow-untrusted-checkout@aba74846 | spoofable-dependabot-check | major | 0/2 |
+
+
+Score saved: /Users/s/Projects/flinket/qode/openqodex-worktrees/bench-astra/benchmark/results/scores/med-planted-astra/score.json, with 158 finding outcomes in /Users/s/Projects/flinket/qode/openqodex-worktrees/bench-astra/benchmark/results/scores/med-planted-astra/outcomes.jsonl and 19 findings for the review queue in /Users/s/Projects/flinket/qode/openqodex-worktrees/bench-astra/benchmark/results/scores/med-planted-astra/unresolved.jsonl (node benchmark/queue.mjs add /Users/s/Projects/flinket/qode/openqodex-worktrees/bench-astra/benchmark/results/scores/med-planted-astra/unresolved.jsonl)

@@ -1,0 +1,297 @@
+{
+  "version": 1,
+  "board": "aacr",
+  "repo": "alibaba/aacr-bench",
+  "commit": "68a569759289a83654a59d06db2a72910edf0a4a",
+  "reader": "ocr",
+  "lineK": 1,
+  "run": "2026-11-30-med-aacr-astra",
+  "suite": "aacr",
+  "split": "dev",
+  "splitHash": "edf0f4863eb81a3004d9319cb4fa8cea7085466c5774b6ad51567aff642585f4",
+  "tool": "openqodex-<config>-r<repeat>",
+  "instances": [
+    {
+      "instanceId": "FreeCAD__FreeCAD@699b45c",
+      "caseId": "aacr/FreeCAD__FreeCAD-20156@42c3bcfb",
+      "case": "FreeCAD__FreeCAD-20156",
+      "references": 16,
+      "left": 0
+    },
+    {
+      "instanceId": "FreeCAD__FreeCAD@ec3da2e",
+      "caseId": "aacr/FreeCAD__FreeCAD-20612@c0895ab8",
+      "case": "FreeCAD__FreeCAD-20612",
+      "references": 3,
+      "left": 0
+    },
+    {
+      "instanceId": "FreeCAD__FreeCAD@eb761fd",
+      "caseId": "aacr/FreeCAD__FreeCAD-21257@dba12060",
+      "case": "FreeCAD__FreeCAD-21257",
+      "references": 19,
+      "left": 0
+    },
+    {
+      "instanceId": "browser-use__browser-use@0b21e50",
+      "caseId": "aacr/browser-use__browser-use-1482@cb2104e7",
+      "case": "browser-use__browser-use-1482",
+      "references": 2,
+      "left": 0
+    },
+    {
+      "instanceId": "browser-use__browser-use@72f1585",
+      "caseId": "aacr/browser-use__browser-use-3172@1d8c4220",
+      "case": "browser-use__browser-use-3172",
+      "references": 2,
+      "left": 0
+    },
+    {
+      "instanceId": "cline__cline@cb4d5c9",
+      "caseId": "aacr/cline__cline-1808@db7e35a1",
+      "case": "cline__cline-1808",
+      "references": 3,
+      "left": 0
+    },
+    {
+      "instanceId": "dbeaver__dbeaver@bc3ac7b",
+      "caseId": "aacr/dbeaver__dbeaver-37564@11784336",
+      "case": "dbeaver__dbeaver-37564",
+      "references": 5,
+      "left": 0
+    },
+    {
+      "instanceId": "dbeaver__dbeaver@ed40132",
+      "caseId": "aacr/dbeaver__dbeaver-38239@d703b239",
+      "case": "dbeaver__dbeaver-38239",
+      "references": 4,
+      "left": 0
+    },
+    {
+      "instanceId": "dbeaver__dbeaver@8224826",
+      "caseId": "aacr/dbeaver__dbeaver-38915@e9bf4f83",
+      "case": "dbeaver__dbeaver-38915",
+      "references": 5,
+      "left": 0
+    },
+    {
+      "instanceId": "dotnet__aspnetcore@8ac940f",
+      "caseId": "aacr/dotnet__aspnetcore-59322@1e3495e1",
+      "case": "dotnet__aspnetcore-59322",
+      "references": 5,
+      "left": 0
+    },
+    {
+      "instanceId": "facebook__react@b045f18",
+      "caseId": "aacr/facebook__react-32499@7ab7fe2e",
+      "case": "facebook__react-32499",
+      "references": 16,
+      "left": 0
+    },
+    {
+      "instanceId": "facebook__react@be58f26",
+      "caseId": "aacr/facebook__react-33059@455957e7",
+      "case": "facebook__react-33059",
+      "references": 1,
+      "left": 0
+    },
+    {
+      "instanceId": "gofr-dev__gofr@b9cdcbb",
+      "caseId": "aacr/gofr-dev__gofr-1325@ba1b0f99",
+      "case": "gofr-dev__gofr-1325",
+      "references": 2,
+      "left": 0
+    },
+    {
+      "instanceId": "google-gemini__gemini-cli@0fa1bd7",
+      "caseId": "aacr/google-gemini__gemini-cli-8154@9457d5bb",
+      "case": "google-gemini__gemini-cli-8154",
+      "references": 13,
+      "left": 0
+    },
+    {
+      "instanceId": "immich-app__immich@d38f1f5",
+      "caseId": "aacr/immich-app__immich-16893@29971316",
+      "case": "immich-app__immich-16893",
+      "references": 19,
+      "left": 0
+    },
+    {
+      "instanceId": "immich-app__immich@b7a1255",
+      "caseId": "aacr/immich-app__immich-17879@12ac26cb",
+      "case": "immich-app__immich-17879",
+      "references": 9,
+      "left": 0
+    },
+    {
+      "instanceId": "immich-app__immich@9032c7e",
+      "caseId": "aacr/immich-app__immich-18043@ae73eeb5",
+      "case": "immich-app__immich-18043",
+      "references": 6,
+      "left": 0
+    },
+    {
+      "instanceId": "juspay__hyperswitch@59ec03c",
+      "caseId": "aacr/juspay__hyperswitch-7353@7a11b347",
+      "case": "juspay__hyperswitch-7353",
+      "references": 8,
+      "left": 0
+    },
+    {
+      "instanceId": "kestra-io__kestra@0ec45f0",
+      "caseId": "aacr/kestra-io__kestra-7191@0ef12ce1",
+      "case": "kestra-io__kestra-7191",
+      "references": 8,
+      "left": 0
+    },
+    {
+      "instanceId": "laravel__framework@180c25f",
+      "caseId": "aacr/laravel__framework-54226@3464631a",
+      "case": "laravel__framework-54226",
+      "references": 2,
+      "left": 0
+    },
+    {
+      "instanceId": "laravel__framework@0a5238a",
+      "caseId": "aacr/laravel__framework-56591@7aafc5bf",
+      "case": "laravel__framework-56591",
+      "references": 1,
+      "left": 0
+    },
+    {
+      "instanceId": "linera-io__linera-protocol@8fb32bb",
+      "caseId": "aacr/linera-io__linera-protocol-3151@897f852f",
+      "case": "linera-io__linera-protocol-3151",
+      "references": 1,
+      "left": 0
+    },
+    {
+      "instanceId": "lvgl__lvgl@a0067e3",
+      "caseId": "aacr/lvgl__lvgl-7602@bf19799e",
+      "case": "lvgl__lvgl-7602",
+      "references": 2,
+      "left": 0
+    },
+    {
+      "instanceId": "lvgl__lvgl@e526b2a",
+      "caseId": "aacr/lvgl__lvgl-8689@ca963dea",
+      "case": "lvgl__lvgl-8689",
+      "references": 33,
+      "left": 0
+    },
+    {
+      "instanceId": "microsoft__typescript-go@45c0de9",
+      "caseId": "aacr/microsoft__typescript-go-1000@1838712f",
+      "case": "microsoft__typescript-go-1000",
+      "references": 1,
+      "left": 0
+    },
+    {
+      "instanceId": "microsoft__typescript-go@1a84d8d",
+      "caseId": "aacr/microsoft__typescript-go-691@6376093c",
+      "case": "microsoft__typescript-go-691",
+      "references": 3,
+      "left": 0
+    },
+    {
+      "instanceId": "mrdoob__three.js@7388f60",
+      "caseId": "aacr/mrdoob__three.js-30076@5b9e47ca",
+      "case": "mrdoob__three.js-30076",
+      "references": 17,
+      "left": 1
+    },
+    {
+      "instanceId": "ollama__ollama@c2d08dd",
+      "caseId": "aacr/ollama__ollama-8938@5ef27881",
+      "case": "ollama__ollama-8938",
+      "references": 2,
+      "left": 0
+    },
+    {
+      "instanceId": "ollama__ollama@498792c",
+      "caseId": "aacr/ollama__ollama-9654@56ed0571",
+      "case": "ollama__ollama-9654",
+      "references": 3,
+      "left": 0
+    },
+    {
+      "instanceId": "ollama__ollama@2ed14f2",
+      "caseId": "aacr/ollama__ollama-9746@0a08b69a",
+      "case": "ollama__ollama-9746",
+      "references": 20,
+      "left": 0
+    },
+    {
+      "instanceId": "ppy__osu@748ab3d",
+      "caseId": "aacr/ppy__osu-33423@8f5dbba9",
+      "case": "ppy__osu-33423",
+      "references": 8,
+      "left": 0
+    },
+    {
+      "instanceId": "symfony__symfony@2b9721f",
+      "caseId": "aacr/symfony__symfony-60342@c3c98365",
+      "case": "symfony__symfony-60342",
+      "references": 4,
+      "left": 0
+    },
+    {
+      "instanceId": "valkey-io__valkey@8b2137d",
+      "caseId": "aacr/valkey-io__valkey-1485@4d411ad4",
+      "case": "valkey-io__valkey-1485",
+      "references": 8,
+      "left": 0
+    },
+    {
+      "instanceId": "valkey-io__valkey@866fa4a",
+      "caseId": "aacr/valkey-io__valkey-2141@9d7f4179",
+      "case": "valkey-io__valkey-2141",
+      "references": 1,
+      "left": 0
+    },
+    {
+      "instanceId": "vllm-project__vllm@3fe1893",
+      "caseId": "aacr/vllm-project__vllm-19756@c811bca8",
+      "case": "vllm-project__vllm-19756",
+      "references": 4,
+      "left": 0
+    }
+  ],
+  "folders": [
+    {
+      "config": "codex-graph-on",
+      "repeat": 1,
+      "tool": "openqodex-codex-graph-on-r1",
+      "dir": "codex-graph-on/r1",
+      "files": 35,
+      "comments": 59,
+      "leftOutTestGaps": 0,
+      "statuses": {
+        "complete": 30,
+        "incomplete": 3,
+        "failed": 2
+      }
+    },
+    {
+      "config": "codex-graph-on",
+      "repeat": 2,
+      "tool": "openqodex-codex-graph-on-r2",
+      "dir": "codex-graph-on/r2",
+      "files": 35,
+      "comments": 94,
+      "leftOutTestGaps": 0,
+      "statuses": {
+        "complete": 35
+      }
+    }
+  ],
+  "references": {
+    "total": 256,
+    "left": 1,
+    "share": 0.00390625
+  },
+  "excludeTestGaps": true,
+  "failures": [],
+  "leftOutTestGaps": 0,
+  "withoutLine": []
+}

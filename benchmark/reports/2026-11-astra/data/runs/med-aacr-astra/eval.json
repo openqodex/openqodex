@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "board": "aacr",
+  "repo": "alibaba/aacr-bench",
+  "commit": "68a569759289a83654a59d06db2a72910edf0a4a",
+  "checkout": {
+    "commit": "68a569759289a83654a59d06db2a72910edf0a4a",
+    "tree": "251a74055108ec21b173e87b0437dc57bba853c1"
+  },
+  "reader": "ocr",
+  "lineK": 1,
+  "rounds": 3,
+  "judge": {
+    "deployment": "gpt-5.2",
+    "boardsKey": "judge",
+    "probed": "2026-10-11T13:19:50.251Z",
+    "servedAtProbe": "gpt-5.2"
+  },
+  "python": "Python 3.11.18",
+  "startedAt": "2026-11-30T07:18:26.339Z",
+  "endedAt": "2026-11-30T07:24:42.499Z",
+  "relay": {
+    "relay": true,
+    "requests": 308,
+    "stripped": 308,
+    "parameterChanges": {
+      "chat_template_kwargs": 308,
+      "temperature": 308,
+      "top_p": 308,
+      "max_tokens": 308
+    },
+    "upstreamStatuses": {
+      "200": 304
+    },
+    "usage": {
+      "responses": 304,
+      "missing": 0,
+      "inputTokens": 89814,
+      "outputTokens": 1216,
+      "cachedTokens": 0
+    }
+  },
+  "folders": [
+    {
+      "config": "codex-graph-on",
+      "repeat": 1,
+      "tool": "openqodex-codex-graph-on-r1",
+      "exit": 0,
+      "signal": null,
+      "mode": "llm",
+      "judgeErrors": 0,
+      "requests": 123,
+      "metrics": [
+        "metrics_ocr_20261130_124918_round_1.json",
+        "metrics_ocr_20261130_125009_round_2.json",
+        "metrics_ocr_20261130_125059_round_3.json"
+      ],
+      "log": "eval.log"
+    },
+    {
+      "config": "codex-graph-on",
+      "repeat": 2,
+      "tool": "openqodex-codex-graph-on-r2",
+      "exit": 0,
+      "signal": null,
+      "mode": "llm",
+      "judgeErrors": 0,
+      "requests": 180,
+      "metrics": [
+        "metrics_ocr_20261130_125214_round_1.json",
+        "metrics_ocr_20261130_125329_round_2.json",
+        "metrics_ocr_20261130_125442_round_3.json"
+      ],
+      "log": "eval.log"
+    }
+  ]
+}

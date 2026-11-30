@@ -1,0 +1,61 @@
+Run ../bench-astra/benchmark/results/2026-11-30-smoke-astra
+Build 346a533 (openqodex 0.22.0); suite planted, split dev; scoring rules version 14 (acea362463bc).
+Population: 1 planned reviews (from the manifest's jobs), each scored by its first attempt: 1 complete, 0 incomplete, 0 failed, 0 never started. 0 retries, scored apart.
+Rulings: 0 lines of the adjudication file read, 0 ignored.
+Intervals in brackets: 95% percentile bootstrap over cases, 10000 resamples, seeded from the run id 2026-11-30-smoke-astra; none with fewer than 8 cases to count.
+
+| Measure | codex-graph-on |
+|---|---|
+| Issue recall, all | 2/2 (100%) |
+| Issue recall, critical and major | 2/2 (100%) |
+| Precision, lower to upper bound | 2/2 (100%) to 2/2 (100%) |
+| Unresolved findings (no ruling yet) | 0 |
+| Unique-issue precision, lower to upper | 2/2 (100%) to 2/2 (100%) |
+| Redundancy (findings beyond one per issue) | 0/2 (0%) |
+| F1 (on the lower precision bound) | 1.00 |
+| Clean changes with no finding | 0/0 |
+| Findings per clean change | n/a |
+| Reviews complete / incomplete / failed / never started | 1 / 0 / 0 / 0 |
+| Severity as the spec rates it, of found issues | 2/2 (100%) |
+| Severity one step off / two or more off | 0/2 (0%) / 0/2 (0%) |
+| Severity rated higher / lower than the spec | 0 / 0 |
+| Found by whom the spec expects | 2/2 (100%) |
+| Found issues a scanner located / the reviewer alone | 1 / 1 |
+| Expected from a scanner, found by the reviewer alone | 1 |
+| Truth items with a scanner candidate the reviewer dropped | 0 |
+| Planted-rule precision (format 2 rule, planted only) | 2/2 (100%) |
+| Requests for a test on planted cases (out of both bounds) | 0 |
+| Location diagnostic (line rule, K=1) | precision 2/2 (100%), recall 2/2 (100%) |
+| Graph gaps disclosed in the brief | 0/0 |
+| Callers listed in the brief | 0/0 |
+| Time per review, mean (median) | 86 s (86 s) |
+| Cost per review, mean | n/a |
+| Cost, total (retries apart) | n/a |
+| Tokens in / out per review, mean | 172k / 3k |
+
+Severity given (columns) against the spec's (rows), found issues (codex-graph-on):
+
+| Spec | critical | major | minor | nitpick | info |
+|---|---|---|---|---|---|
+| critical | 1 | 0 | 0 | 0 | 0 |
+| major | 0 | 1 | 0 | 0 | 0 |
+| minor | 0 | 0 | 0 | 0 | 0 |
+| nitpick | 0 | 0 | 0 | 0 | 0 |
+| info | 0 | 0 | 0 | 0 | 0 |
+
+Found issues by the finder the spec expects (a scanner: it located the issue; reasoning or graph: no scanner located it):
+
+| Expected finder | codex-graph-on |
+|---|---|
+| bandit | 1/1 (100%) |
+| reasoning | 1/2 (50%) |
+| semgrep | 1/2 (50%) |
+
+Per case (issue recall; precision bounds):
+
+| Case | codex-graph-on |
+|---|---|
+| planted/flask-path-traversal@72a23ef7 | 2/2 (100%); 2/2 (100%) to 2/2 (100%) |
+
+
+Score saved: /Users/s/Projects/flinket/qode/openqodex-worktrees/bench-astra/benchmark/results/scores/smoke-astra/score.json, with 2 finding outcomes in /Users/s/Projects/flinket/qode/openqodex-worktrees/bench-astra/benchmark/results/scores/smoke-astra/outcomes.jsonl and 0 findings for the review queue in /Users/s/Projects/flinket/qode/openqodex-worktrees/bench-astra/benchmark/results/scores/smoke-astra/unresolved.jsonl (node benchmark/queue.mjs add /Users/s/Projects/flinket/qode/openqodex-worktrees/bench-astra/benchmark/results/scores/smoke-astra/unresolved.jsonl)

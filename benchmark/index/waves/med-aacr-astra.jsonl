@@ -1,1 +1,3 @@
 {"kind":"wave","wave":"med-aacr-astra","cap":10,"created":"2026-11-30T04:51:11.745Z"}
+{"kind":"reserve","id":"2026-11-30-med-aacr-astra","path":"run","forecastUsd":0,"at":"2026-11-30T05:24:54.026Z","metered":false}
+{"kind":"settle","id":"2026-11-30-med-aacr-astra","actualUsd":0,"at":"2026-11-30T07:17:34.260Z","estimated":true,"metered":false,"listUsd":206.86116400000006}
