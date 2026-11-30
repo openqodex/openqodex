@@ -18,6 +18,9 @@
 // 8. The memory bound holds only while files are read: resolution, the
 //    framework plugins and the second world of the export comparison run
 //    past it until the process runs out of memory.
+// 9. A shared throttle across stages lets a heap crossing after the first
+//    read in resolve go unseen through resolve and frameworks with no base,
+//    reporting status ok.
 import { afterAll, describe, expect, it } from "vitest";
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -183,5 +186,19 @@ describe("the caps of a build", () => {
     expect(impact.unknown.seeds.every((s) => s.floor && /memory bound/.test(s.reasons.join("; ")) && !/budget/i.test(s.reasons.join("; ")))).toBe(true);
     expect(impact.unknown.causes).toEqual({ memory: 1 });
     expect(impact.unknown.near.every((u) => u.cause === "memory")).toBe(true);
+  });
+
+  it("checks the heap unthrottled at stage boundaries and between plugins when no base is compared (9)", async () => {
+    const root = repo({ "a.ts": "export function a() {\n  return 1;\n}\n", "b.ts": "import { a } from \"./a\";\nexport function b() {\n  return a();\n}\n" });
+    // Calls 1-2 read the two files; call 3 is the first read in resolve;
+    // the heap crosses the bound right after it.
+    let reads = 0;
+    const g = await buildGraph({ repoRoot: root, store: null, maxHeapMb: 1, heapUsed: () => (++reads > 3 ? 2 * 1024 * 1024 : 0) });
+    expect(g.status.filesParsed).toBe(2);
+    expect(g.status.status).toBe("partial");
+    expect(g.status.reasons.some((r) => r.includes("1 MB memory bound"))).toBe(true);
+    const skipped = g.frameworks.plugins.filter((p) => p.status === "stopped");
+    expect(skipped.length).toBeGreaterThan(0);
+    expect(skipped.every((p) => p.stoppedBy === "memory" && p.reason?.includes("memory bound"))).toBe(true);
   });
 });

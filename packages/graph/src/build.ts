@@ -512,15 +512,20 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
     // the graph is partial.
     let heapStopped = false;
     let heapReadAt = Number.NEGATIVE_INFINITY;
-    const overHeap = () => (heapStopped ||= heapUsed() > maxHeap);
+    const overHeap = () => {
+      if (heapStopped) return true;
+      heapReadAt = performance.now();
+      if (heapUsed() > maxHeap) heapStopped = true;
+      return heapStopped;
+    };
     const heapNote = `the heap passed the ${config.maxHeapMb} MB memory bound`;
     const stop = () => {
       if (overBudget() || heapStopped) return true;
       const now = performance.now();
       if (now - heapReadAt < HEAP_CHECK_MS) return false;
-      heapReadAt = now;
       return overHeap();
     };
+    const stopUnthrottled = () => overBudget() || overHeap();
 
     // ---------- projects and resolution ----------
     // Asked once per file by the resolver and by every framework plugin: kept per file.
@@ -531,6 +536,8 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       return p;
     };
     const declared = await declaredPlain(declarations, deadline, maxParseMs);
+    // Read the heap unthrottled at the resolve stage boundary.
+    if (!overBudget()) overHeap();
     const world = createWorld({ files: inputs, known, model, goModules, declared, stop });
     const resolved = world.resolveAll();
     // What resolution left undone, the memory bound's when it stopped it.
@@ -542,8 +549,10 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
     // ---------- frameworks ----------
     // After symbol resolution, on every build: a file whose content did not
     // change is re-read when a framework is newly detected around it.
+    // Read the heap unthrottled before frameworks and before each plugin.
+    if (!overBudget()) overHeap();
     const frameworkCalls: FrameworkCall[] = [];
-    const frameworks = runFrameworks({ files: inputs, paths: inv.all, nodes: resolved.nodes, defsByFile: resolved.defsByFile, edges: resolved.edges, world, model, projectOf, stop, stopBy: () => (heapStopped ? "memory" : "budget"), stopCause: () => (heapStopped ? heapNote : "the budget ran out"), calls: frameworkCalls });
+    const frameworks = runFrameworks({ files: inputs, paths: inv.all, nodes: resolved.nodes, defsByFile: resolved.defsByFile, edges: resolved.edges, world, model, projectOf, stop: stopUnthrottled, stopBy: () => (heapStopped ? "memory" : "budget"), stopCause: () => (heapStopped ? heapNote : "the budget ran out"), calls: frameworkCalls });
     addFrameworkCalls(resolved.edges, frameworkCalls);
     for (const p of frameworks.plugins) if (p.status === "failed" || (p.status === "stopped" && inputs.some((i) => i.facts.frameworks?.[p.id]))) reasons.push(p.reason ?? `the ${p.id} plugin did not run`);
     // A function written in place that no plugin bound is the code around it again.
