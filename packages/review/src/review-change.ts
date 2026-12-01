@@ -1446,8 +1446,12 @@ async function reviewInScope(
     ? cover.inventory.filter((h) => h.by !== undefined).map((h) => h.path)
     : cover.covered === 0 ? [] : [...changedHunks(r.change).filter((h) => !unread.has(`${h.path}:${h.start}:${h.end}`)).map((h) => h.path), ...(r.change.uncovered ?? []).filter((path) => !cover.unread.some((h) => h.path === path))];
   const outcome = incomplete ? { status: "incomplete" as const, reason: shortenedMissing(completion.missing).join("; "), incomplete } : { status: report.verdict === "blocked" ? "complete_blocking" as const : "complete" as const };
-  // A single pass finishes every file or none.
-  const unfinished = new Set(r.progress.unfinished ?? (complete ? [] : r.progress.paths));
+  // A single pass finishes every file or none. A cause that puts every
+  // answer in doubt (the snapshot or the boundary broken, a secret in the
+  // change) leaves no file finished, so a host reading only these lists
+  // reads every file again.
+  const doubted = incomplete?.causes.some((c) => c === "boundary_breach" || c === "secret_in_change") === true;
+  const unfinished = new Set(doubted ? r.progress.paths : r.progress.unfinished ?? (complete ? [] : r.progress.paths));
   const result: Untimed = {
     ...outcome,
     reasonCode: incomplete?.cause ?? null,

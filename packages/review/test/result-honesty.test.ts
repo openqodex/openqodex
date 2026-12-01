@@ -30,6 +30,13 @@
 //     it finished, so a host cannot keep that work and read only the rest
 //     next time. A file split across two units, one finished and one not,
 //     is called finished when it is not.
+//  7. A file whose candidate no verifier ruled on is called finished, so a
+//     host skips it next time and the candidate is never checked.
+//  8. A review whose finders ran out of time part way calls the unit they
+//     did not answer finished, because its brief was sent.
+//  9. A review whose snapshot changed under it, which puts every answer in
+//     doubt, still calls files finished, so a host that reads only the
+//     lists skips them.
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -338,6 +345,62 @@ describe("4. every result path is honest", () => {
     expect(result.dispositions.map((d) => d.file)).toContain("db/x.sql");
     expect(result.finishedFiles).toEqual(["db/x.sql", "late.ts"]);
     expect(result.unfinishedFiles).toEqual(["split.ts", "src/math.ts"]);
+  });
+
+  it("7. a file whose candidate no verifier ruled on is unfinished, and a sibling whose candidates were all ruled on is finished", async () => {
+    // Verifier 1 takes src/math.ts (the finders' candidate), verifier 2
+    // db/x.sql (the scanner's), so refusing verifier 2 leaves db/x.sql's
+    // candidate without a verdict.
+    const result = await review(repo(), { model: provider(false, [SUBTRACTION]), authorize: (call) => call.reviewer !== "verifier:2" });
+    honest(result);
+    expect(result.status).toBe("incomplete");
+    expect(result.incomplete!.causes).toContain("candidates_not_disposed");
+    expect(result.findings.map((f) => [f.file, f.title])).toEqual([["src/math.ts", SUBTRACTION.title]]);
+    expect(result.dispositions.map((d) => d.file)).not.toContain("db/x.sql");
+    expect(result.finishedFiles).toEqual(["src/math.ts"]);
+    expect(result.unfinishedFiles).toEqual(["db/x.sql"]);
+  });
+
+  it("8. finders that ran out of time part way leave the unit they did not answer unfinished", async () => {
+    const r = repo();
+    writeFileSync(join(r.dir, "late.ts"), Array.from({ length: 1200 }, (_, i) => `export const late${i + 1} = ${i + 1};`).join("\n") + "\n");
+    git(r.dir, "add", "late.ts");
+    git(r.dir, "commit", "-qm", "Add a file of its own unit");
+    // The finders of the unit holding late.ts never answer: the find
+    // stage's half of the deadline stops them after their brief was sent.
+    const inner = provider();
+    const model: ModelReviewer = { ...inner, async complete(request) {
+      const brief = request.messages.find((m) => m.role === "user")!.text;
+      const files = /^Unit: u\d+\n\n((?:- .+\n)+)/m.exec(brief)?.[1] ?? "";
+      if (files.includes("- late.ts\n")) await new Promise((resolve) => setTimeout(resolve, 60_000).unref());
+      return inner.complete(request);
+    } };
+    const result = await review({ ...r, head: git(r.dir, "rev-parse", "HEAD") }, { model, deadlineMs: 8_000 });
+    honest(result);
+    expect(result.status).toBe("incomplete");
+    expect(result.incomplete!.causes).toContain("deadline_timeout");
+    expect(result.incomplete!.causes).not.toContain("budget_refused");
+    expect(result.finishedFiles).toEqual(["db/x.sql", "src/math.ts"]);
+    expect(result.unfinishedFiles).toEqual(["late.ts"]);
+  }, 30_000);
+
+  it("9. a snapshot changed during the review leaves no file finished", async () => {
+    // The first call writes into the snapshot the brief names.
+    const inner = provider();
+    let written = false;
+    const model: ModelReviewer = { ...inner, async complete(request) {
+      const brief = request.messages.find((m) => m.role === "user")!.text;
+      const tree = /checked out at `([^`]+)`/.exec(brief)?.[1];
+      if (tree && !written) { writeFileSync(join(tree, "planted.ts"), "export const planted = 1;\n"); written = true; }
+      return inner.complete(request);
+    } };
+    const result = await review(repo(), { model });
+    honest(result);
+    expect(written).toBe(true);
+    expect(result.status).toBe("incomplete");
+    expect(result.incomplete!.causes).toContain("boundary_breach");
+    expect(result.finishedFiles).toEqual([]);
+    expect(result.unfinishedFiles).toEqual(["db/x.sql", "src/math.ts"]);
   });
 
   it("5. a modified JSON file rebuilds its old side across a >5 MB patch and falls back to parts when the old side exceeds 5 MB", async () => {

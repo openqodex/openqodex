@@ -318,7 +318,8 @@ export type Disposition = {
 // read (a binary file, a rename) is finished unless a candidate on it went
 // unverified. A file whose ranges span several units is unfinished while
 // any of them is. A single pass finishes every file or none, as the review
-// is complete or not. `neighbourhood`: how the
+// is complete or not. A review incomplete for `boundary_breach` or
+// `secret_in_change` finishes no file. `neighbourhood`: how the
 // code around the change reached the briefs; null when no reviewer ran. An
 // incomplete review keeps the findings of an answer that passed every
 // check. `coverage` and `evidence` are null when the review stopped before
