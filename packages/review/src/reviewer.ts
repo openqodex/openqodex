@@ -314,12 +314,13 @@ export type Disposition = {
 // the change's order; null when no reviewer was given the change. In a
 // staged review a file is finished when every unit holding one of its
 // ranges was answered by both finder passes, none of its ranges is left
-// unread, and every candidate on it got a verdict; a file with no range to
-// read (a binary file, a rename) is finished unless a candidate on it went
-// unverified. A file whose ranges span several units is unfinished while
+// unread, and every candidate on it, or raised by one of those units, got
+// a verdict; a file with no range to read (a binary file, a rename) is
+// finished unless a candidate on it went unverified. A file whose ranges span several units is unfinished while
 // any of them is. A single pass finishes every file or none, as the review
 // is complete or not. A review incomplete for `boundary_breach` or
-// `secret_in_change` finishes no file. `neighbourhood`: how the
+// `secret_in_change` finishes no file, and so does any other incomplete
+// review that names no unfinished file. `neighbourhood`: how the
 // code around the change reached the briefs; null when no reviewer ran. An
 // incomplete review keeps the findings of an answer that passed every
 // check. `coverage` and `evidence` are null when the review stopped before

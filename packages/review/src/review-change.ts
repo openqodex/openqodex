@@ -1449,9 +1449,11 @@ async function reviewInScope(
   // A single pass finishes every file or none. A cause that puts every
   // answer in doubt (the snapshot or the boundary broken, a secret in the
   // change) leaves no file finished, so a host reading only these lists
-  // reads every file again.
+  // reads every file again. An incomplete review that names no unfinished
+  // file leaves every file unfinished, so no gap is ever skipped next time.
   const doubted = incomplete?.causes.some((c) => c === "boundary_breach" || c === "secret_in_change") === true;
-  const unfinished = new Set(doubted ? r.progress.paths : r.progress.unfinished ?? (complete ? [] : r.progress.paths));
+  const open = doubted ? r.progress.paths : r.progress.unfinished ?? (complete ? [] : r.progress.paths);
+  const unfinished = new Set(incomplete && open.length === 0 ? r.progress.paths : open);
   const result: Untimed = {
     ...outcome,
     reasonCode: incomplete?.cause ?? null,

@@ -37,6 +37,11 @@
 //  9. A review whose snapshot changed under it, which puts every answer in
 //     doubt, still calls files finished, so a host that reads only the
 //     lists skips them.
+// 10. A finder's candidate that cites a file outside the change, and that
+//     no verifier ruled on, leaves every changed file finished, so a host
+//     skips the file that raised it and the candidate is never checked.
+// 11. A review incomplete for a cause no file is named for (a second
+//     reviewer the budget refused) still calls every file finished.
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -399,6 +404,44 @@ describe("4. every result path is honest", () => {
     expect(written).toBe(true);
     expect(result.status).toBe("incomplete");
     expect(result.incomplete!.causes).toContain("boundary_breach");
+    expect(result.finishedFiles).toEqual([]);
+    expect(result.unfinishedFiles).toEqual(["db/x.sql", "src/math.ts"]);
+  });
+
+  it("10. a finder's candidate on an unchanged file that no verifier ruled on leaves the files of its unit unfinished", async () => {
+    // A finder of the unit holding src/math.ts blames its caller,
+    // src/use.ts, which the change did not touch; the verifier of that
+    // file fails twice. The verifier of db/x.sql fails too, so one file is
+    // named unfinished and the backstop for a review naming none stays off.
+    const inner = provider();
+    const model: ModelReviewer = { ...inner, async complete(request) {
+      const brief = request.messages.find((m) => m.role === "user")!.text;
+      if (brief.startsWith("# OpenQodex review brief: verify") && /Location: (src\/use\.ts|db\/x\.sql)/.test(brief)) throw new Error("connection reset by the provider");
+      const answer = await inner.complete(request);
+      if (!brief.startsWith("# OpenQodex review brief: find") || !/^### h\d+ src\/math\.ts /m.test(brief)) return answer;
+      const find = JSON.parse(answer.message.text);
+      find.candidates.push({ ...SUBTRACTION, file_path: "src/use.ts", line_number: 4, title: "Total now subtracts", problem: "The total uses add, which now subtracts.", consequence: "Every total is wrong.", fix: "Restore addition.", claim: "The total uses add, which now subtracts. Every total is wrong.", lens: null, evidence: [{ file_path: "src/use.ts", line_number: 4, quote: "  return xs.reduce((s, x) => add(s, x), 0);" }] });
+      return { ...answer, message: { ...answer.message, text: JSON.stringify(find) } };
+    } };
+    const result = await review(repo(), { model });
+    honest(result);
+    expect(result.status).toBe("incomplete");
+    expect(result.reason).toMatch(/candidates k\d+ were not verified/);
+    expect(result.finishedFiles).toEqual([]);
+    expect(result.unfinishedFiles).toEqual(["db/x.sql", "src/math.ts"]);
+  });
+
+  it("11. a review incomplete with no unfinished file named leaves every file unfinished", async () => {
+    // The staged review finishes every file; the budget then refuses the
+    // second reviewer, so the review is incomplete.
+    const r = repo();
+    const result = await reviewChange({ clonePath: r.dir, mergeBaseSha: r.base, headSha: r.head, config: { ...DEFAULT_CONFIG, stages: true } }, provider(), {
+      profile: "server", workDir: tempDir("oq-honest-work-"), installRoot: tempDir("oq-honest-tools-"), tools: { web: false, shell: false }, scanners: "preinstalled",
+      secondReviewer: provider(), budget: { deadlineMs: 120_000, authorize: async (call) => call.reviewer !== "second" },
+    });
+    honest(result);
+    expect(result.status).toBe("incomplete");
+    expect(result.incomplete!.causes).toEqual(["budget_refused"]);
     expect(result.finishedFiles).toEqual([]);
     expect(result.unfinishedFiles).toEqual(["db/x.sql", "src/math.ts"]);
   });

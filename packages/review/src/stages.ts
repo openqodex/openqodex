@@ -68,8 +68,10 @@ export type StagedResult = {
   briefCarried: HunkRef[];
   digestCarried: HunkRef[];
   delivered: Hunk[];
-  // The units both finder passes answered, and the files of the candidates
-  // no verifier gave a verdict (fileProgress).
+  // The units both finder passes answered, and the files left open by the
+  // candidates no verifier gave a verdict: each one's own file, and for a
+  // finder's candidate the files of the units that raised it, since it may
+  // cite a file outside the change (fileProgress).
   finishedUnits: string[];
   unverifiedFiles: string[];
 };
@@ -84,9 +86,10 @@ const candidateLine = (c: VerifyCandidate) => c.kind === "finder" ? c.candidate.
 
 // Which changed files a staged review finished. A file is finished when
 // every unit holding one of its ranges was answered by both finder passes,
-// none of its ranges is left unread, and every candidate on it got a
-// verdict. A file with no range to read is finished unless a candidate on
-// it went unverified. Both lists keep the order of `paths`.
+// none of its ranges is left unread, every candidate on it got a verdict,
+// and every candidate its units raised got one. A file with no range to read
+// is finished unless such a candidate went unverified. Both lists keep the
+// order of `paths`.
 export function fileProgress(args: { paths: readonly string[]; units: readonly ReviewUnit[]; finishedUnits: readonly string[]; unread: readonly Hunk[]; unverifiedFiles: readonly string[] }): { finished: string[]; unfinished: string[] } {
   const done = new Set(args.finishedUnits);
   const open = new Set([...args.unread.map((h) => h.path), ...args.unverifiedFiles]);
@@ -713,7 +716,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     }
     return { report, submission, sessions, trace, usage: { calls, totals: usageTotals(calls) }, rounds, missing: [...new Set(missing)], causes, required: requiredCandidates(scan, config).length, disposed: requiredCandidates(scan, config).filter((c) => !unverified.has(c.id)).length, obligations: hunks, briefCarried: sent.flatMap((r) => r.briefCarried), digestCarried: sent.flatMap((r) => r.digestCarried), delivered: runs.flatMap((r) => r.talk.carried.slice(0, Math.max(0, (r.session.sentRounds ?? r.talk.rounds) - 1)).flat()),
       finishedUnits: units.filter((u) => (["local", "contracts"] as const).every((pass) => findings.some((f) => f.passRole === `finder:${u.id}:${pass}`))).map((u) => u.id),
-      unverifiedFiles: [...new Set(allCandidates.filter((c) => unverified.has(c.id)).map(candidateFile))] };
+      unverifiedFiles: [...new Set(allCandidates.filter((c) => unverified.has(c.id)).flatMap((c) => [candidateFile(c), ...(c.kind === "finder" ? units.filter((u) => c.foundBy.some((role) => role.startsWith(`finder:${u.id}:`))).flatMap((u) => [...u.files, ...u.hunks.map((h) => h.path)]) : [])]))] };
   } finally {
     clearInterval(heartbeat);
     await Promise.all(runs.map(close));
