@@ -26,6 +26,10 @@
 //  5. A modified JSON file with a disk-spilled >5 MB patch loses its old side,
 //     or one whose old side exceeds 5 MB is credited by a digest instead of
 //     falling back to parts with honest incomplete reporting on budget refusal.
+//  6. A review the budget stopped part way does not say which changed files
+//     it finished, so a host cannot keep that work and read only the rest
+//     next time. A file split across two units, one finished and one not,
+//     is called finished when it is not.
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -99,6 +103,8 @@ describe("the result says what a staged review examined and why it is not comple
     expect(result.hunksExamined).toBe(result.coverage!.hunks);
     expect(result.hunksExamined).toBeGreaterThanOrEqual(2);
     expect(result.neighbourhood).toEqual({ partial: false, cause: null, droppedLinked: 0, droppedOther: 0 });
+    expect(result.finishedFiles).toEqual(["db/x.sql", "src/math.ts"]);
+    expect(result.unfinishedFiles).toEqual([]);
   });
 
   it("1. a single-pass review, which saves no range list, counts its files too", async () => {
@@ -301,6 +307,37 @@ describe("4. every result path is honest", () => {
     expect(result.findings.map((f) => f.title)).toEqual([SUBTRACTION.title]);
     expect(result.usage.calls.some((c) => c.outcome === "refused" && c.reviewer.startsWith("finder:u2"))).toBe(true);
     expect(result.usage.calls.some((c) => c.outcome === "ok" && c.reviewer.startsWith("verifier:"))).toBe(true);
+  });
+
+  it("6. a review whose finders were refused part way names its finished and unfinished files, a file split across two units among the unfinished", async () => {
+    const r = repo();
+    const lines = (n: number, name: string) => Array.from({ length: n }, (_, i) => `export const ${name}${i + 1} = ${i + 1};`).join("\n") + "\n";
+    writeFileSync(join(r.dir, "late.ts"), lines(1200, "late"));
+    writeFileSync(join(r.dir, "split.ts"), lines(6000, "split"));
+    git(r.dir, "add", "late.ts", "split.ts");
+    git(r.dir, "commit", "-qm", "Add a file of one unit and a file of two");
+    // Each finder brief's unit and the ranges of split.ts it holds.
+    const splitRanges = new Map<string, number[][]>();
+    const inner = provider();
+    const model: ModelReviewer = { ...inner, async complete(request) {
+      const brief = request.messages.find((m) => m.role === "user")!.text;
+      const unit = /^Unit: (u\d+)$/m.exec(brief)?.[1];
+      if (unit) splitRanges.set(unit, [...brief.matchAll(/^### h\d+ split\.ts (\d+)-(\d+)/gm)].map((m) => [Number(m[1]), Number(m[2])]));
+      return inner.complete(request);
+    } };
+    // The units are db/x.sql, late.ts, split.ts in two parts, then src/math.ts.
+    const result = await review({ ...r, head: git(r.dir, "rev-parse", "HEAD") }, { model, authorize: (call) => !/^finder:u[45]:/.test(call.reviewer) });
+    honest(result);
+    expect(result.status).toBe("incomplete");
+    expect(result.incomplete).toMatchObject({ cause: "budget_refused", units: ["u4", "u5"] });
+    // u3 finished and held only the first part of split.ts; u4 held the rest.
+    expect(splitRanges.get("u3")!.length).toBeGreaterThan(0);
+    expect(Math.max(...splitRanges.get("u3")!.map(([, end]) => end!))).toBeLessThan(6000);
+    // The verifier still ran after the refusal: db/x.sql's scanner candidate
+    // has its disposition, so the file is finished.
+    expect(result.dispositions.map((d) => d.file)).toContain("db/x.sql");
+    expect(result.finishedFiles).toEqual(["db/x.sql", "late.ts"]);
+    expect(result.unfinishedFiles).toEqual(["split.ts", "src/math.ts"]);
   });
 
   it("5. a modified JSON file rebuilds its old side across a >5 MB patch and falls back to parts when the old side exceeds 5 MB", async () => {

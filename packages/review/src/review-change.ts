@@ -105,7 +105,7 @@ import type { ModelSession } from "./model-loop.js";
 import { NEIGHBOURHOOD_BLOCK_BYTES, buildNeighbourhood, renderCitedBlock, renderContractsBlock, renderNeighbourhoodBlock } from "./neighbourhood.js";
 import type { Neighbourhood } from "./neighbourhood.js";
 import { longestBrief, obligations, partBudget, unitsOf } from "./units.js";
-import { runStagedReview } from "./stages.js";
+import { fileProgress, runStagedReview } from "./stages.js";
 import { modelEvidence } from "./evidence.js";
 import { modelRecord, modelReport, reviewRender } from "./model-record.js";
 import { agentReviewer } from "./reviewer.js";
@@ -327,10 +327,15 @@ export type ReviewCoreResult =
   // items as the manifest lists them, when any were given. `neighbourhood`:
   // how the code around the change reached the briefs. `causes`: what the
   // staged review recorded about each part it could not finish.
+  // `progress.paths`: the changed files this review was obliged to read
+  // (the delta, for a delta review). `progress.unfinished`: those a staged
+  // review did not finish (stages.ts fileProgress); null for a single pass,
+  // whose files are finished only when the whole review is complete.
   | {
       ended: "model-reviewed";
       neighbourhood: NeighbourhoodStatus;
       causes: StagedCause[];
+      progress: { paths: string[]; unfinished: string[] | null };
       report: Report;
       evidence: ModelReviewEvidence;
       submission: unknown;
@@ -890,7 +895,8 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
             clock.enter("finalize");
           }
           const calls = [...stagedRun.usage.calls, ...(second?.evidence.attempts ?? [])];
-          return await finish({ ended: "model-reviewed", neighbourhood: neighbourhoodStatus(neighbourhood), causes: stagedRun.causes, report, evidence, submission: stagedRun.submission, change: full, scan, secrets: p.secrets, usage: { calls, totals: usageTotals(calls) }, rounds: redactStored(stagedRun.rounds, p.secrets), ...(second ? { second } : {}), ...(context ? { context: context.manifest } : {}) });
+          const progress = { paths: change.files.map((f) => f.path), unfinished: fileProgress({ paths: change.files.map((f) => f.path), units, finishedUnits: stagedRun.finishedUnits, unread: coverage.unread, unverifiedFiles: stagedRun.unverifiedFiles }).unfinished };
+          return await finish({ ended: "model-reviewed", neighbourhood: neighbourhoodStatus(neighbourhood), causes: stagedRun.causes, progress, report, evidence, submission: stagedRun.submission, change: full, scan, secrets: p.secrets, usage: { calls, totals: usageTotals(calls) }, rounds: redactStored(stagedRun.rounds, p.secrets), ...(second ? { second } : {}), ...(context ? { context: context.manifest } : {}) });
         }
         const totals = stagedRun.usage.totals;
         const reviewer: ReviewerRecord = { driver: agent!.driver.name, version: agent!.version, ...tuned, ...(passed.length > 0 ? { passed } : {}), pid: null, started_at: startedIso, ended_at: new Date(deps.now()).toISOString(), duration_ms: deps.now() - started, rounds: stagedRun.sessions.reduce((n, s) => n + s.rounds, 0), usage: { turns: stagedRun.sessions.reduce((n, s) => n + s.usage.turns, 0), input_tokens: totals.inputTokens, output_tokens: totals.outputTokens, cost_usd: totals.costUsd }, sessions: stagedRun.sessions };
@@ -1000,7 +1006,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         // reads it again once it has finished the report.
         const report: Report = { ...(talk.report ?? talk.checked?.report ?? incompleteReport(full, scan, config, deps.now())), ...((instructions.notes?.length || neighbourhood.partial) ? { notes: [...(instructions.notes ?? []), ...(neighbourhood.partial ? [`Code around the change is partial: ${neighbourhood.partial}`] : [])] } : {}), impact, timings: clock.timings() };
         const calls = [...evidence.attempts, ...(second?.evidence.attempts ?? [])];
-        return await finish({ ended: "model-reviewed", neighbourhood: neighbourhoodStatus(neighbourhood), causes: [], report, evidence, submission: talk.report ? talk.submission : (talk.checked?.submission ?? talk.submission), change: full, scan, secrets: p.secrets, usage: { calls, totals: usageTotals(calls) }, rounds, ...(second ? { second } : {}), ...(context ? { context: context.manifest } : {}) });
+        return await finish({ ended: "model-reviewed", neighbourhood: neighbourhoodStatus(neighbourhood), causes: [], progress: { paths: change.files.map((f) => f.path), unfinished: null }, report, evidence, submission: talk.report ? talk.submission : (talk.checked?.submission ?? talk.submission), change: full, scan, secrets: p.secrets, usage: { calls, totals: usageTotals(calls) }, rounds, ...(second ? { second } : {}), ...(context ? { context: context.manifest } : {}) });
       }
 
       const reviewer: ReviewerRecord | null = session === null ? null : {
@@ -1167,6 +1173,8 @@ function stoppedResult(stop: "nothing_to_review" | IncompleteCause, reason: stri
     reasonCode: stop,
     filesExamined: 0,
     hunksExamined: 0,
+    finishedFiles: null,
+    unfinishedFiles: null,
     neighbourhood: null,
     scope,
     findings: [],
@@ -1438,11 +1446,15 @@ async function reviewInScope(
     ? cover.inventory.filter((h) => h.by !== undefined).map((h) => h.path)
     : cover.covered === 0 ? [] : [...changedHunks(r.change).filter((h) => !unread.has(`${h.path}:${h.start}:${h.end}`)).map((h) => h.path), ...(r.change.uncovered ?? []).filter((path) => !cover.unread.some((h) => h.path === path))];
   const outcome = incomplete ? { status: "incomplete" as const, reason: shortenedMissing(completion.missing).join("; "), incomplete } : { status: report.verdict === "blocked" ? "complete_blocking" as const : "complete" as const };
+  // A single pass finishes every file or none.
+  const unfinished = new Set(r.progress.unfinished ?? (complete ? [] : r.progress.paths));
   const result: Untimed = {
     ...outcome,
     reasonCode: incomplete?.cause ?? null,
     filesExamined: new Set(examined).size,
     hunksExamined: r.evidence.coverage.covered,
+    finishedFiles: redactStored(r.progress.paths.filter((p) => !unfinished.has(p)), r.secrets),
+    unfinishedFiles: redactStored(r.progress.paths.filter((p) => unfinished.has(p)), r.secrets),
     neighbourhood: r.neighbourhood,
     scope: decision.scope,
     findings: resultFindings(report.findings, foundBy),
