@@ -283,6 +283,26 @@ describe("4. every result path is honest", () => {
     expect(incomplete.status).toBe("incomplete");
   });
 
+  it("refusing only finder:u2* calls returns verified findings, incomplete budget_refused, retryable false, and the missed units", async () => {
+    const r = repo();
+    const lines = Array.from({ length: 1200 }, (_, i) => `export const value${i + 1} = ${i + 1};`).join("\n") + "\n";
+    writeFileSync(join(r.dir, "z1.ts"), lines);
+    writeFileSync(join(r.dir, "z2.ts"), lines);
+    git(r.dir, "add", "z1.ts", "z2.ts");
+    git(r.dir, "commit", "-qm", "Add two later review units");
+    const result = await review({ ...r, head: git(r.dir, "rev-parse", "HEAD") }, {
+      model: provider(false, [SUBTRACTION]),
+      authorize: (call) => !call.reviewer.startsWith("finder:u2"),
+    });
+    honest(result);
+    expect(result.status).toBe("incomplete");
+    expect(result.reasonCode).toBe("budget_refused");
+    expect(result.incomplete).toMatchObject({ cause: "budget_refused", retryable: false, units: ["u2", "u3"] });
+    expect(result.findings.map((f) => f.title)).toEqual([SUBTRACTION.title]);
+    expect(result.usage.calls.some((c) => c.outcome === "refused" && c.reviewer.startsWith("finder:u2"))).toBe(true);
+    expect(result.usage.calls.some((c) => c.outcome === "ok" && c.reviewer.startsWith("verifier:"))).toBe(true);
+  });
+
   it("5. a modified JSON file rebuilds its old side across a >5 MB patch and falls back to parts when the old side exceeds 5 MB", async () => {
     const r = repo();
     const format = (records: unknown[]) => "[\n" + records.map((row) => "  " + JSON.stringify(row)).join(",\n") + "\n]\n";

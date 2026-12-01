@@ -59,6 +59,8 @@ export type PluginRun = {
   version: number;
   status: "ok" | "failed" | "not-detected" | "stopped";
   reason: string | null;
+  // Why the plugin was stopped when `status` is "stopped": "budget" when omitted.
+  stoppedBy?: "budget" | "memory";
   apps: number;
   ms: number;
   invalid: number; // evidence records dropped by the check
@@ -88,6 +90,11 @@ export type StageInput = {
   projectOf: (file: string) => string;
   plugins?: readonly FrameworkPlugin[];
   stop?: () => boolean;
+  // Which bound stopped the plugin when `stop` said yes: "budget" when not set.
+  stopBy?: () => "budget" | "memory";
+  // What ran out when `stop` said yes, for the reason of a plugin it kept
+  // from running: "the budget ran out" when not set.
+  stopCause?: () => string;
   // Where the plugins' calls go (PluginOutput.calls), each checked; the
   // build adds them to the code graph's calls edges.
   calls?: FrameworkCall[];
@@ -191,7 +198,9 @@ export function runFrameworks(input: StageInput): FrameworkData {
     data.plugins.push(run);
     if (input.stop?.()) {
       run.status = "stopped";
-      run.reason = "the budget ran out before this plugin ran";
+      const by = input.stopBy?.() ?? "budget";
+      run.stoppedBy = by;
+      run.reason = `${input.stopCause?.() ?? (by === "memory" ? "the memory bound was reached" : "the budget ran out")} before this plugin ran`;
       continue;
     }
     const dropped: FrameworkUnknown[] = [];

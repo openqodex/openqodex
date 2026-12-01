@@ -124,8 +124,10 @@ export function agentReviewer(driver: ReviewerDriver, opts: Parameters<ReviewerD
 // ---------- the budget ----------
 
 // Asked before every model attempt, with the usage of every attempt so far.
-// `false` (or a throw) refuses: nothing is sent, and the whole review ends
-// incomplete with the usage so far. `deadlineMs`: how long the review may
+// `false` (or a throw) refuses: nothing is sent, and the review ends
+// incomplete with the usage so far. In a staged review, a refused finder
+// call stops only the finders. Verifiers still ask `authorize` before each
+// call. `deadlineMs`: how long the review may
 // run, in milliseconds from the call to reviewChange. `requestChars`: the
 // size of the request about to be sent, the characters of its messages and
 // its tool definitions written as JSON, so a host can price the call
