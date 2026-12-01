@@ -68,6 +68,12 @@ export type StagedResult = {
   briefCarried: HunkRef[];
   digestCarried: HunkRef[];
   delivered: Hunk[];
+  // The units both finder passes answered, and the files left open by the
+  // candidates no verifier gave a verdict: each one's own file, and for a
+  // finder's candidate the files of the units that raised it, since it may
+  // cite a file outside the change (fileProgress).
+  finishedUnits: string[];
+  unverifiedFiles: string[];
 };
 export type StagedSessionRecord = ReviewerSessionRecord & { dropped?: { title: string; file_path: string; line_number: number; reason: string; confidence: number }[] };
 type Run = { order: number; name: string; dropped?: StagedSessionRecord["dropped"]; role: ReviewerRole; unit?: string; session: StagedSession; talk: Conversation; briefCarried: HunkRef[]; digestCarried: HunkRef[]; examined?: string[] };
@@ -77,6 +83,19 @@ const noDelivery = () => ({ text: "", delivered: [], left: [], later: 0, leak: f
 const normalTitle = (title: string) => title.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 const candidateFile = (c: VerifyCandidate) => c.kind === "finder" ? c.candidate.file_path : c.candidate.filePath;
 const candidateLine = (c: VerifyCandidate) => c.kind === "finder" ? c.candidate.line_number : c.candidate.lineStart;
+
+// Which changed files a staged review finished. A file is finished when
+// every unit holding one of its ranges was answered by both finder passes,
+// none of its ranges is left unread, every candidate on it got a verdict,
+// and every candidate its units raised got one. A file with no range to read
+// is finished unless such a candidate went unverified. Both lists keep the
+// order of `paths`.
+export function fileProgress(args: { paths: readonly string[]; units: readonly ReviewUnit[]; finishedUnits: readonly string[]; unread: readonly Hunk[]; unverifiedFiles: readonly string[] }): { finished: string[]; unfinished: string[] } {
+  const done = new Set(args.finishedUnits);
+  const open = new Set([...args.unread.map((h) => h.path), ...args.unverifiedFiles]);
+  for (const unit of args.units) if (!done.has(unit.id)) for (const path of [...unit.files, ...unit.hunks.map((h) => h.path)]) open.add(path);
+  return { finished: args.paths.filter((p) => !open.has(p)), unfinished: args.paths.filter((p) => open.has(p)) };
+}
 
 async function pool<T>(jobs: T[], limit: number, work: (job: T) => Promise<void>): Promise<void> {
   let next = 0;
@@ -695,7 +714,9 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     for (const unit of units) if (unit.digest && digested.has(unit.id)) {
       (report.notes ??= []).push(`structural summary coverage (${unit.digest.kind}): ${unit.hunks.filter((h) => unit.digest!.processed.includes(h.id)).map((h) => `${h.path}:${h.start}-${h.end}`).join(", ")}`);
     }
-    return { report, submission, sessions, trace, usage: { calls, totals: usageTotals(calls) }, rounds, missing: [...new Set(missing)], causes, required: requiredCandidates(scan, config).length, disposed: requiredCandidates(scan, config).filter((c) => !unverified.has(c.id)).length, obligations: hunks, briefCarried: sent.flatMap((r) => r.briefCarried), digestCarried: sent.flatMap((r) => r.digestCarried), delivered: runs.flatMap((r) => r.talk.carried.slice(0, Math.max(0, (r.session.sentRounds ?? r.talk.rounds) - 1)).flat()) };
+    return { report, submission, sessions, trace, usage: { calls, totals: usageTotals(calls) }, rounds, missing: [...new Set(missing)], causes, required: requiredCandidates(scan, config).length, disposed: requiredCandidates(scan, config).filter((c) => !unverified.has(c.id)).length, obligations: hunks, briefCarried: sent.flatMap((r) => r.briefCarried), digestCarried: sent.flatMap((r) => r.digestCarried), delivered: runs.flatMap((r) => r.talk.carried.slice(0, Math.max(0, (r.session.sentRounds ?? r.talk.rounds) - 1)).flat()),
+      finishedUnits: units.filter((u) => (["local", "contracts"] as const).every((pass) => findings.some((f) => f.passRole === `finder:${u.id}:${pass}`))).map((u) => u.id),
+      unverifiedFiles: [...new Set(allCandidates.filter((c) => unverified.has(c.id)).flatMap((c) => [candidateFile(c), ...(c.kind === "finder" ? units.filter((u) => c.foundBy.some((role) => role.startsWith(`finder:${u.id}:`))).flatMap((u) => [...u.files, ...u.hunks.map((h) => h.path)]) : [])]))] };
   } finally {
     clearInterval(heartbeat);
     await Promise.all(runs.map(close));

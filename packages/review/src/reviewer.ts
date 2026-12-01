@@ -308,7 +308,19 @@ export type Disposition = {
 // `incomplete` (a complete review has no `reason`). `reasonCode`: the
 // same, as a code (ReasonCode). `filesExamined` and `hunksExamined`: the
 // changed files and changed ranges a reviewer was shown or read, as the
-// coverage counts them; 0 when no reviewer ran. `neighbourhood`: how the
+// coverage counts them; 0 when no reviewer ran. `finishedFiles` and
+// `unfinishedFiles`: every changed file the review was obliged to read
+// (the delta, for a delta review), split by whether its review finished, in
+// the change's order; null when no reviewer was given the change. In a
+// staged review a file is finished when every unit holding one of its
+// ranges was answered by both finder passes, none of its ranges is left
+// unread, and every candidate on it, or raised by one of those units, got
+// a verdict; a file with no range to read (a binary file, a rename) is
+// finished unless a candidate on it went unverified. A file whose ranges span several units is unfinished while
+// any of them is. A single pass finishes every file or none, as the review
+// is complete or not. A review incomplete for `boundary_breach` or
+// `secret_in_change` finishes no file, and so does any other incomplete
+// review that names no unfinished file. `neighbourhood`: how the
 // code around the change reached the briefs; null when no reviewer ran. An
 // incomplete review keeps the findings of an answer that passed every
 // check. `coverage` and `evidence` are null when the review stopped before
@@ -340,6 +352,8 @@ export type ReviewResult = {
   incomplete?: IncompleteDetail;
   filesExamined: number;
   hunksExamined: number;
+  finishedFiles: string[] | null;
+  unfinishedFiles: string[] | null;
   neighbourhood: NeighbourhoodStatus | null;
   scope: ReviewScope | null;
   findings: ResultFinding[];
