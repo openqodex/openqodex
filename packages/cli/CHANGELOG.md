@@ -1,5 +1,41 @@
 # openqodex
 
+## 0.27.0
+
+### Minor Changes
+
+- [#492](https://github.com/openqodex/openqodex/pull/492) [`d38856b`](https://github.com/openqodex/openqodex/commit/d38856bbbf41322bb5a7fefcb52ac3ca79b5b359) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - A library review now names the changed files it finished and the ones it did not, as `finishedFiles` and `unfinishedFiles` on the result. In a staged review, a file is finished when both finder passes answered every unit holding its changed ranges, none of its ranges was left unread and every candidate on it got a verdict. A file split across two units stays unfinished while either unit does. A review whose snapshot or boundary was broken, or that found a secret in the change, finishes no file. So does any other incomplete review that names no unfinished file. A host whose budget stopped a large review can keep that work and read only the unfinished files next time. The library docs also say how a host keeps part of its budget for verification: refuse calls whose `reviewer` starts with `finder:` past a threshold.
+
+### Patch Changes
+
+- [#481](https://github.com/openqodex/openqodex/pull/481) [`79f6fd9`](https://github.com/openqodex/openqodex/commit/79f6fd9d0299db10be1cd848bf260d825a643fd3) Thanks [@thinking-bot-01](https://github.com/thinking-bot-01)! - The benchmark index now records a release run of the published npm package. Its entry names the package, its integrity and the benchmark checkout's commit. Publish and accept ask the npm registry for the integrity again. The benchmark guide in `docs/benchmark.md` describes what is refused.
+
+- [#479](https://github.com/openqodex/openqodex/pull/479) [`77dea51`](https://github.com/openqodex/openqodex/commit/77dea51dfad28749f524ca242a71fc047a5e0d3b) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - In a staged library review, a refused finder call now stops only the finders. The units finders did not reach stay listed as not examined. Verifiers still check candidates already found, and ask `authorize` before each call. Verification runs only if the host refuses finder calls before its cap. A host that refuses all calls at its cap behaves as before.
+
+- [#482](https://github.com/openqodex/openqodex/pull/482) [`42524db`](https://github.com/openqodex/openqodex/commit/42524db01d9d6dc508deea733689bdb3373be387) Thanks [@thinking-bot-01](https://github.com/thinking-bot-01)! - A git command that stops before it has read all of its input (for example `git hash-object --stdin-paths` at a path it cannot open) now fails that one review with git's own message, instead of an uncaught `write EPIPE` that ended the whole process and every other review running in it.
+
+- [#482](https://github.com/openqodex/openqodex/pull/482) [`48a2773`](https://github.com/openqodex/openqodex/commit/48a2773774ffd828c0359f5e461a2d782be9a4ec) Thanks [@thinking-bot-01](https://github.com/thinking-bot-01)! - The refusal of a glob over 1,024 characters now names the pattern itself, not only the file and the key, so a long glob can be found in the config and fixed.
+
+- [#479](https://github.com/openqodex/openqodex/pull/479) [`c67c8c0`](https://github.com/openqodex/openqodex/commit/c67c8c09b50f4bf7ee349247220da5db42004958) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - The code graph's memory bound (`graph.max_heap_mb`) now holds in every stage of a build, not only while files are read. Before, resolving the calls, the framework plugins and the comparison of the export surface with the base ran past it, and a large repository could crash the review with an out-of-memory error. Now a build past the bound stops those stages, returns a partial graph, and says the memory bound stopped it.
+
+- [#482](https://github.com/openqodex/openqodex/pull/482) [`0b1c6be`](https://github.com/openqodex/openqodex/commit/0b1c6be0e26541258c526fe9fded09c436907aa7) Thanks [@thinking-bot-01](https://github.com/thinking-bot-01)! - init now replaces the OpenQodex instructions section that versions 0.2.0 to 0.4.0 wrote, instead of leaving it in place forever on a repository (or teammate's machine) with no init record of it.
+
+- [#482](https://github.com/openqodex/openqodex/pull/482) [`723507e`](https://github.com/openqodex/openqodex/commit/723507e486ffb7347420b8684a9cb7c1575e121c) Thanks [@thinking-bot-01](https://github.com/thinking-bot-01)! - Python code graph: clear an unannotated class field's inferred type when another assignment gives it a value of unknown type, while ignoring literal `None` placeholders so lazy-initialized fields keep a certain call edge to their concrete class.
+
+- [#482](https://github.com/openqodex/openqodex/pull/482) [`a067cb9`](https://github.com/openqodex/openqodex/commit/a067cb9ec8e631b5bfb9747b1f4b491171cc19f8) Thanks [@thinking-bot-01](https://github.com/thinking-bot-01)! - Target reviews with `--report-dir` no longer read the caller repository's `.openqodex` settings when preparing the target snapshot.
+
+- [#482](https://github.com/openqodex/openqodex/pull/482) [`3174008`](https://github.com/openqodex/openqodex/commit/3174008cdda136fda0b50a43759be58eed52be1d) Thanks [@thinking-bot-01](https://github.com/thinking-bot-01)! - A scanner finding's message no longer carries the developer's absolute checkout path (for example rubocop's Lint/DuplicateMethods, which names both definitions by the path it was given); toRunDirRelative now rebases the message the same way it already rebases filePath.
+
+- [#491](https://github.com/openqodex/openqodex/pull/491) [`7ad38ff`](https://github.com/openqodex/openqodex/commit/7ad38ff46ba61bf3648c1ca307bb1a28cb393e9c) Thanks [@thinking-bot-01](https://github.com/thinking-bot-01)! - OpenQodex now rebuilds a modified JSON file's old side from the retained diff, up to 5 MB. When the old side exceeds 5 MB or does not parse, OpenQodex reviews the file in parts. A modified JSON file is no longer credited as a structural summary without its old side.
+
+  osv-scanner advisories now match a lockfile entry only by the exact package name and version inside that entry. Adding a dependency beside a vulnerable one, or a package whose name contains its name, no longer reports the untouched advisory. A newly added lockfile still reports every advisory, at line 1 when no entry matches. In a modified lockfile, an advisory that matches no changed line appears under "Outside the changed lines". Its note says that no changed line matched it.
+
+  Scans and reviews now raise `brakeman:settings-file` when a change touches `config/brakeman.ignore` in any folder. A rename-only change moving a file to `config/brakeman.ignore` is now reviewed instead of skipped.
+
+- [#482](https://github.com/openqodex/openqodex/pull/482) [`2691f9f`](https://github.com/openqodex/openqodex/commit/2691f9fcdcd8e7ad718eb57e618cb8424abfb64b) Thanks [@thinking-bot-01](https://github.com/thinking-bot-01)! - Whole-repo review briefs (`review --all`) now state the configured confidence floor instead of always printing the 0.7 default.
+
+- [#482](https://github.com/openqodex/openqodex/pull/482) [`b8f4f7d`](https://github.com/openqodex/openqodex/commit/b8f4f7dd6dd00fb83e04d42bdf19ebf6f0f6189c) Thanks [@thinking-bot-01](https://github.com/thinking-bot-01)! - A repository reached through a linked folder (`/tmp` on macOS, linked to `/private/tmp`) printed the "could be read by other users" notice with a path climbing out of the repository with `../../../../private/...` instead of a path relative to it. The checked writer followed links when it walked the path it wrote, but not when it walked the root the notice is shown relative to. It now resolves the root the same way.
+
 ## 0.26.0
 
 ### Minor Changes
