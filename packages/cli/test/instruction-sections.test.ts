@@ -74,6 +74,25 @@ it("omits whole shipped rules by content while preserving edited rules", async (
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
 
+// 31. A user-scope rule (it calls the launcher) taken for a project-scope
+// one, or the reverse, lets one scope's uninstall count or remove the other
+// scope's Cursor rule (init.test.ts, item 31).
+it("31. tells a user-scope rule from a project-scope one, for every rule any version shipped", () => {
+  const templates = fileURLToPath(new URL("../templates/", import.meta.url));
+  const seen = { user: 0, project: 0 };
+  for (const name of readdirSync(templates, { recursive: true }) as string[]) {
+    if (!/^(cursor\/|cline\/|previous\/rules\/)/.test(name) || !/\.(md|mdc)$/.test(name)) continue;
+    const user = /-user\.mdc?$/.test(name);
+    seen[user ? "user" : "project"]++;
+    const raw = readFileSync(join(templates, name), "utf8").replaceAll("{{INSTRUCTIONS}}", instructionSection()).replaceAll("{{VERSION}}", "0.12.0").replaceAll("{{LAUNCHER}}", "'/home/dev with space/.openqodex/bin/openqodex'");
+    expect(isShippedInstructionFile(raw, "user"), name).toBe(user);
+    expect(isShippedInstructionFile(raw, "project"), name).toBe(!user);
+    expect(isShippedInstructionFile(raw), name).toBe(true);
+  }
+  expect(seen.user).toBeGreaterThan(0);
+  expect(seen.project).toBeGreaterThan(0);
+});
+
 it("keeps convention precedence when the picker returns candidates in another order", () => {
   const previous = ["AGENTS.md", "docs/*.md", "CONTRIBUTING.md"];
   const candidates = ["CONTRIBUTING.md", "AGENTS.md", "CLAUDE.md"];

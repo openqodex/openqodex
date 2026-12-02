@@ -6,7 +6,7 @@
 // what the record says init wrote.
 import { readText } from "./files.js";
 import type { Action, Ctx } from "./plan.js";
-import { canonical, type InstallRecord, type McpRecord } from "./record.js";
+import { canonical, samePinned, type InstallRecord, type McpRecord } from "./record.js";
 import type { Target } from "./targets.js";
 import { readTomlKeys } from "./toml-keys.js";
 
@@ -125,6 +125,18 @@ export function planJsonInstall(t: JsonTarget, ctx: Ctx, before: string | null):
       remember(record, entry(recorded?.createdFile ?? absent, recorded?.createdKey ?? createdKey));
     },
   };
+}
+
+// Whether the openqodex server in `text` is what init wrote: the recorded
+// entry, or with no record (a project file a teammate's init wrote) the
+// entry `expected` up to its version pin. A recorded file that does not
+// parse counts as set up, so a doubt keeps what another agent uses.
+export function isMcpJsonSetUp(text: string, expected: Record<string, unknown>, recorded?: JsonRecord): boolean {
+  const parsed = parseMcpFile(text);
+  if (typeof parsed === "string") return recorded !== undefined;
+  const there = serverKey(parsed);
+  if (there === undefined) return false;
+  return recorded ? there === canonical(recorded.entry) : samePinned(canonical(expected), there);
 }
 
 // `recordedOnly`: remove only what the record names (--no-mcp). Without it,
@@ -292,6 +304,17 @@ function tomlTableOutside(text: string, block: string): string | null {
   const all = count(text);
   if (all === null) return "the file could not be read as TOML, so what belongs to the block's table cannot be told";
   return all > (count(block) ?? 0) ? `a key after the block belongs to its [mcp_servers.${MCP_SERVER}] table, and would move to the table before the block if the block went` : null;
+}
+
+// Whether `text` holds a closed openqodex block init wrote: the recorded
+// block, or with no record the block `expected` up to its version pin. A
+// block whose table runs on past its end marker is not ours alone.
+export function isMcpTomlSetUp(text: string, expected: string, recorded?: TomlRecord): boolean {
+  const at = blockBounds(text);
+  if (at === null) return false;
+  const existing = text.slice(at.start, at.end);
+  if (tomlTableOutside(text, existing) !== null) return false;
+  return recorded ? existing === recorded.block : samePinned(expected, existing);
 }
 
 export function planTomlRemoval(t: TomlTarget, ctx: Ctx, before: string | null, recordedOnly: boolean): Action | null {

@@ -121,6 +121,15 @@ export function serialize(record: InstallRecord): string {
   return `${JSON.stringify(record, null, 2)}\n`;
 }
 
+// Whether `actual` is `expected` with every openqodex@<version> pin naming
+// the version the first pin in `actual` names, as sameSection does for a
+// section: a project file a teammate's older or newer init wrote.
+export function samePinned(expected: string, actual: string): boolean {
+  const pin = /openqodex@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/;
+  const at = pin.exec(actual)?.[0];
+  return at === undefined ? expected === actual : expected.replace(new RegExp(pin.source, "g"), () => at) === actual;
+}
+
 // JSON with object keys sorted, so equal values compare equal.
 export function canonical(value: unknown): string {
   return JSON.stringify(value, (_k, v: unknown) =>
