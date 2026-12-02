@@ -43,7 +43,9 @@ function clineExtension(home: string): boolean {
 export function detectAgents(home: string = homedir()): AgentId[] {
   const found: AgentId[] = [];
   if (onPath("claude") || existsSync(claudeHome(home))) found.push("claude-code");
-  if (existsSync(join(home, ".cursor")) || existsSync("/Applications/Cursor.app")) found.push("cursor");
+  // Cursor by its folder in the home only, where init writes its files. The
+  // app in /Applications may belong to another user of the Mac.
+  if (existsSync(join(home, ".cursor"))) found.push("cursor");
   if (onPath("codex") || existsSync(codexHome(home))) found.push("codex");
   if (existsSync(join(home, ".cline")) || clineExtension(home)) found.push("cline");
   // Goose by its config folder only: another program named goose (the

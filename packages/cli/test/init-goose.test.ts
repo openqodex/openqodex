@@ -82,8 +82,7 @@ describe("1. naming Goose", () => {
 });
 
 describe("2. finding Goose", () => {
-  // Agent detection also sees a real system Cursor installation.
-  it.skipIf(existsSync("/Applications/Cursor.app"))("with nothing found, the list names goose", () => {
+  it("with nothing found, the list names goose", () => {
     const s = sandbox();
     const r = cli(s, ["init", "--yes", "--dry-run"], { cwd: s.home });
     expect(r.status).toBe(2);

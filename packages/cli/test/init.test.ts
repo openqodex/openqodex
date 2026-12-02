@@ -74,7 +74,8 @@
 //     so pasting it exits 127.
 // 19. With no agent found, init stops with a flag list although a terminal
 //     could ask which agents to install into; or, with no terminal, it asks
-//     or installs instead of exiting 2 with that list.
+//     or installs instead of exiting 2 with that list; or Cursor is not
+//     found by its folder in the home, ~/.cursor.
 // 29. The scanners init downloads ignore the repo's config (scanners.disable,
 //     review.paths.exclude), take a React Native app's CocoaPods Gemfile for
 //     a Rails app, give no reason line per scanner, or --dry-run downloads.
@@ -973,8 +974,7 @@ describe("20. the global section and what init says it wrote", () => {
 });
 
 describe("19. init with no agent found", () => {
-  // Agent detection also sees a real system Cursor installation.
-  it.skipIf(existsSync("/Applications/Cursor.app"))("in a terminal, offers the five agents and installs into the one chosen", () => {
+  it("in a terminal, offers the five agents and installs into the one chosen", () => {
     const s = sandbox();
     // Space ticks the first agent, Claude Code; clack redraws that line only.
     const r = inTerminal(s, ["init"], [["Space: select", " "], ["◼ Claude Code", "\r"], ["Write these files?", "\r"]]);
@@ -987,13 +987,21 @@ describe("19. init with no agent found", () => {
     expect(existsSync(join(s.home, ".agents/skills/openqodex/SKILL.md"))).toBe(false);
   });
 
-  it.skipIf(existsSync("/Applications/Cursor.app"))("without a terminal, exits 2 with the --agent list and writes nothing", () => {
+  it("without a terminal, exits 2 with the --agent list and writes nothing", () => {
     const s = sandbox();
     const before = snapshot(s);
     const r = cli(s, ["init", "--yes"]);
     expect(r.status).toBe(2);
     for (const agent of ["claude-code", "cursor", "codex", "cline", "goose", "all"]) expect(r.stderr).toContain(`--agent ${agent}`);
     expect(snapshot(s)).toEqual(before);
+  });
+
+  it("finds Cursor by its folder, ~/.cursor, and plans its files", () => {
+    const s = sandbox();
+    mkdirSync(join(s.home, ".cursor"));
+    const r = cli(s, ["init", "--dry-run"], { cwd: s.home });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain(join(s.home, ".cursor/skills/openqodex/SKILL.md"));
   });
 });
 
