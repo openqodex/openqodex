@@ -485,7 +485,11 @@ async function runLocked(s: Setup): Promise<Outcome> {
     // record and shown as kept.
     const other = `${s.scope === "user" ? "project" : "user"} scope`;
     const inScope = staying.inScope.map((a) => AGENT_NAMES[a]);
-    const inEither = [...inScope, ...staying.inOtherScope.map((a) => `${AGENT_NAMES[a]} (${other})`)];
+    // A user-scope agent uses this repository's setup only once a user-scope
+    // init ran here (its team section choice), as stayingSetup asks of the
+    // other scope.
+    const forRepo = s.scope === "project" || record.teamChoices.some((c) => c.repo === s.repoRoot);
+    const inEither = [...(forRepo ? inScope : []), ...staying.inOtherScope.map((a) => `${AGENT_NAMES[a]} (${other})`)];
     if (inScope.length === 0) record.mcpOff = record.mcpOff.filter((c) => c.repo !== mcpKey(s));
     if (s.repoRoot !== null) {
       if (inEither.length > 0) {

@@ -987,6 +987,31 @@ describe("31. uninstalling one agent keeps the repo setup another agent still us
     expect(readJson<{ excludes: unknown[] }>(join(s.oqHome, "install.json")).excludes).toEqual([]);
   });
 
+  it("31. user-scope agents set up from outside this repo never keep its git hook on a user-scope uninstall", () => {
+    const s = sandbox();
+    const plain = join(s.root, "plain");
+    mkdirSync(plain);
+    init(s, ["--agent", "claude-code", "--agent", "codex"], plain);
+    const hook = cli(s, ["hook", "install"]);
+    expect(hook.status, hook.stderr).toBe(0);
+    expect(existsSync(join(s.repo, ".git/hooks/pre-push"))).toBe(true);
+    init(s, ["--uninstall", "--agent", "codex"]);
+    expect(existsSync(join(s.repo, ".git/hooks/pre-push")), "no user-scope init ran in this repo, the git hook").toBe(false);
+    expect(choices(s).hookChoices).toEqual([]);
+  });
+
+  it("31. a recorded Codex MCP block in a config.toml the TOML reader cannot read keeps Codex set up", () => {
+    const s = sandbox();
+    init(s, ["--project", "--hook", "none", "--agent", "codex", "--agent", "cursor"]);
+    // Only the MCP block is left of Codex, unchanged, in a file the reader rejects after it.
+    unlinkSync(join(s.repo, "AGENTS.md"));
+    unlinkSync(join(s.repo, ".codex/hooks.json"));
+    const toml = join(s.repo, ".codex/config.toml");
+    writeFileSync(toml, `${readFileSync(toml, "utf8")}[broken\n`);
+    init(s, ["--project", "--uninstall", "--agent", "cursor"]);
+    expect(existsSync(join(s.repo, SHARED_SKILL)), "Codex still set up, the shared skill").toBe(true);
+  });
+
   it("31. a shared skill that is gone gets no keep line", () => {
     const s = sandbox();
     init(s, ["--project", "--agent", "codex", "--agent", "cursor"]);
