@@ -12,7 +12,7 @@ import type { Guard } from "./guarded-fs.js";
 import { isMcpJsonSetUp, isMcpTomlSetUp, planJsonInstall, planJsonRemoval, planTomlInstall, planTomlRemoval } from "./mcp.js";
 import { canonical, samePinned, type InstallRecord } from "./record.js";
 import type { Scope, Target } from "./targets.js";
-import { fromSkillsAdd, isShippedSkill, sameSection, SECTION_END, SECTION_START, TEAM_OPENINGS } from "./targets.js";
+import { fromSkillsAdd, isShippedSkill, legacyCursorRuleShas, sameSection, SECTION_END, SECTION_START, TEAM_OPENINGS } from "./targets.js";
 
 export type Verb = "create" | "update" | "merge" | "append" | "replace" | "remove" | "restore" | "skip" | "keep" | "refuse";
 
@@ -161,9 +161,14 @@ type SectionTarget = Extract<Target, { kind: "md-section" }>;
 // repository (the user-scope Cursor rule calls the launcher, the
 // project-scope one does not), so an in-repo file matches by that too. A
 // file outside the repository matches by path: versions before 0.3.0
-// recorded every file without the launcher.
+// recorded every file without the launcher. So did their user-scope Cursor
+// rule, the project rule of that version, which either scope may remove.
 function sameFile(f: InstallRecord["files"][number], t: FileTarget): boolean {
-  return f.path === t.path && (!t.inRepo || Boolean(f.usesLauncher) === Boolean(t.usesLauncher));
+  return f.path === t.path && (!t.inRepo || Boolean(f.usesLauncher) === Boolean(t.usesLauncher) || (Boolean(t.usesLauncher) && isLegacyRule(f)));
+}
+
+function isLegacyRule(f: InstallRecord["files"][number]): boolean {
+  return !f.usesLauncher && legacyCursorRuleShas().has(f.sha256);
 }
 
 function dropFile(record: InstallRecord, t: FileTarget): void {
@@ -424,10 +429,12 @@ function probeRead(guard: Guard, path: string): Probe {
   }
 }
 
-function isRecorded(t: Exclude<Target, { kind: "allow-rules" }>, record: InstallRecord): boolean {
+// `other`: the target is asked about for the other scope, where a record
+// entry either scope may hold is no evidence (isTargetSetUp).
+function isRecorded(t: Exclude<Target, { kind: "allow-rules" }>, record: InstallRecord, other: boolean): boolean {
   switch (t.kind) {
     case "file":
-      return record.files.some((f) => sameFile(f, t));
+      return record.files.some((f) => sameFile(f, t) && !(other && isLegacyRule(f)));
     case "md-section":
       return record.sections.some((s) => sameSectionEntry(s, t));
     case "hook-json":
@@ -447,18 +454,23 @@ function isRecorded(t: Exclude<Target, { kind: "allow-rules" }>, record: Install
 // edited file, a folder, or a file `npx skills add` copied is not. A file
 // the record names that cannot be read, or is not a regular file, counts
 // as there, so a doubt keeps a shared file.
-export function isTargetSetUp(t: Target, record: InstallRecord, scope: Scope, guard: Guard): boolean {
+// `evidence` "other": asked by an uninstall in the other scope. Only what
+// this machine's record holds counts then: files a teammate committed say
+// nothing about this machine, and a rule either scope may have recorded
+// says nothing about either.
+export function isTargetSetUp(t: Target, record: InstallRecord, scope: Scope, guard: Guard, evidence: "own" | "other" = "own"): boolean {
   if (t.kind === "allow-rules") return false;
-  const recorded = isRecorded(t, record);
-  if (scope === "user" && !recorded) return false;
+  const other = evidence === "other";
+  const recorded = isRecorded(t, record, other);
+  if ((scope === "user" || other) && !recorded) return false;
   const read = probeRead(guard, t.path);
   if (read === "missing" || read === "dir") return false;
   if (read === "special" || read === "unreadable") return recorded;
   const { text } = read;
-  const project = scope === "project";
+  const project = scope === "project" && !other;
   switch (t.kind) {
     case "file": {
-      const rec = record.files.find((f) => sameFile(f, t));
+      const rec = record.files.find((f) => sameFile(f, t) && !(other && isLegacyRule(f)));
       if (rec !== undefined && sha256(text) === rec.sha256) return true;
       if (!project) return false;
       if (text === t.content) return true;
