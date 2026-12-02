@@ -366,7 +366,9 @@ function collectTargets(s: Setup, record: InstallRecord, mcpOn: boolean): { targ
 // only while OpenQodex's part of it is there.
 async function planAgents(s: Setup, record: InstallRecord, targets: Target[], mcpOn: boolean, kept: Map<string, AgentId[]>): Promise<Action[]> {
   const ctx: Ctx = { record, scope: s.scope, repoRoot: s.repoRoot, guard: s.guard };
-  const excludeFile = s.repoRoot !== null && !s.flags.project ? await gitPath(s.repoRoot, "info/exclude") : null;
+  // A project-scope uninstall too: removing a rule removes the exclude line
+  // a user-scope rule at that path left (planUnexclude takes only recorded lines).
+  const excludeFile = s.repoRoot !== null && (!s.flags.project || s.flags.uninstall) ? await gitPath(s.repoRoot, "info/exclude") : null;
   const actions: Action[] = [];
   for (const agent of s.agents) {
     const mine = targets.filter((t) => t.agent === agent);

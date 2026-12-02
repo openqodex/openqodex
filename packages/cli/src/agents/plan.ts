@@ -454,10 +454,11 @@ function isRecorded(t: Exclude<Target, { kind: "allow-rules" }>, record: Install
 // edited file, a folder, or a file `npx skills add` copied is not. A file
 // the record names that cannot be read, or is not a regular file, counts
 // as there, so a doubt keeps a shared file.
-// `evidence` "other": asked by an uninstall in the other scope. Only what
-// this machine's record holds counts then: files a teammate committed say
-// nothing about this machine, and a rule either scope may have recorded
-// says nothing about either.
+// `evidence` "other": asked by an uninstall in the other scope. Only a
+// target this machine's record holds counts then: files a teammate
+// committed say nothing about this machine, and a rule either scope may
+// have recorded says nothing about either. A recorded project file then
+// counts as any version shipped it (a `git pull` moves the version).
 export function isTargetSetUp(t: Target, record: InstallRecord, scope: Scope, guard: Guard, evidence: "own" | "other" = "own"): boolean {
   if (t.kind === "allow-rules") return false;
   const other = evidence === "other";
@@ -467,7 +468,7 @@ export function isTargetSetUp(t: Target, record: InstallRecord, scope: Scope, gu
   if (read === "missing" || read === "dir") return false;
   if (read === "special" || read === "unreadable") return recorded;
   const { text } = read;
-  const project = scope === "project" && !other;
+  const project = scope === "project";
   switch (t.kind) {
     case "file": {
       const rec = record.files.find((f) => sameFile(f, t) && !(other && isLegacyRule(f)));

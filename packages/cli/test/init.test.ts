@@ -960,6 +960,32 @@ describe("31. uninstalling one agent keeps the repo setup another agent still us
     expect(readFileSync(join(s.repo, ".git/info/exclude"), "utf8")).toContain(".cursor/rules/openqodex.mdc");
   });
 
+  it("31. a recorded project-scope Cursor that a git pull moved to another version keeps the repo setup on a full user-scope uninstall", () => {
+    const s = sandbox();
+    init(s, ["--agent", "claude-code"]);
+    init(s, ["--project", "--agent", "cursor"]);
+    const before = repoWide(s);
+    // The team's newer Cursor files, as a pull brings them.
+    const rule = readFileSync(join(BIN, "..", "..", "templates/previous/rules/cursor-0.13.0.mdc"), "utf8").replaceAll("{{VERSION}}", "0.28.0");
+    writeFileSync(join(s.repo, ".cursor/rules/openqodex.mdc"), rule);
+    writeFileSync(join(s.repo, ".cursor/mcp.json"), `${JSON.stringify({ mcpServers: { openqodex: { type: "stdio", command: "npx", args: ["-y", "openqodex@0.28.0", "mcp"] } } }, null, 2)}\n`);
+    const r = init(s, ["--uninstall"]);
+    expect(r.stdout).toContain("Cursor (project scope) is still set up");
+    expect(repoWide(s), "Cursor still set up in project scope").toEqual(before);
+    expect(existsSync(join(s.oqHome, "bin/openqodex")), "the git hook still calls the launcher").toBe(true);
+  });
+
+  it("31. a project-scope uninstall that removes the rule removes the exclude line a user-scope rule left at its path", () => {
+    const s = sandbox();
+    init(s, ["--agent", "cursor", "--no-repo"]);
+    init(s, ["--project", "--agent", "cursor"]);
+    init(s, ["--uninstall"]);
+    init(s, ["--project", "--uninstall"]);
+    expect(existsSync(join(s.repo, ".cursor/rules/openqodex.mdc"))).toBe(false);
+    expect(readFileSync(join(s.repo, ".git/info/exclude"), "utf8")).not.toContain(".cursor/rules/openqodex.mdc");
+    expect(readJson<{ excludes: unknown[] }>(join(s.oqHome, "install.json")).excludes).toEqual([]);
+  });
+
   it("31. a shared skill that is gone gets no keep line", () => {
     const s = sandbox();
     init(s, ["--project", "--agent", "codex", "--agent", "cursor"]);
