@@ -19,7 +19,7 @@ import { readText, sha256 } from "../agents/files.js";
 import { Guard } from "../agents/guarded-fs.js";
 import { claudeHome, codexHome, gooseHome } from "../agents/homes.js";
 import { excludeLine, gitDirs, gitPath, inWorkTree, planExclude, planUnexclude, repoRootOf } from "../agents/git.js";
-import { planInstall, planMcpOff, planUninstall, setUpAt, type Action, type Ctx } from "../agents/plan.js";
+import { isTargetSetUp, planInstall, planMcpOff, planUninstall, type Action, type Ctx } from "../agents/plan.js";
 import { withBoundary } from "../agents/lock.js";
 import { loadRecord, saveRecord, serialize, type InstallRecord } from "../agents/record.js";
 import { commitLines, INSTRUCTIONS_LINE, planRepoFiles, planRepoFilesRemoval, ROOT_CONFIG_NOTE } from "../agents/repo-folder.js";
@@ -253,41 +253,63 @@ type Setup = {
   chosen?: { hook: HookChoice | null; mcp: boolean };
 };
 
-// On uninstall: the files this run would remove that an agent staying set up
-// also writes (in project scope Codex and Cursor share the skill), each with
-// the agents that keep it. An agent counts as set up when a target of its
-// own, at a path no agent being removed writes and the guard allows, is on
-// disk (setUpAt). Read from disk, never from the record, so it holds on a
-// machine with no record.
-function stillUsed(s: Setup, targets: Target[], args: { runner: string; launcher: string; clineCli: boolean }): Map<string, AgentId[]> {
-  const removed = new Set(targets.filter((t) => t.kind === "file").map((t) => t.path));
-  const touched = new Set(targets.map((t) => t.path));
+// One target per kind and path: two agents can share a project skill path
+// (.agents/skills); the hook and the permission rules share settings.json.
+function targetKey(t: Target): string {
+  return `${t.kind} ${t.path}`;
+}
+
+// On uninstall, the agents that stay set up, so what they use stays.
+// `inScope`: agents not being removed, in this scope, with a target of
+// their own (one no agent being removed writes) set up (isTargetSetUp).
+// `kept`: each target this run would remove that one of them writes too
+// (in project scope Codex and Cursor share the skill), with those agents.
+// `inOtherScope`: inside a repository, the agents set up in the other
+// scope, which use the repository's team files and git hook too. Read from
+// disk and the record, so it holds on a teammate's machine with no record.
+// Worked out before anything is planned, while the record is as loaded.
+type Staying = { inScope: AgentId[]; kept: Map<string, AgentId[]>; inOtherScope: AgentId[] };
+
+function stayingSetup(s: Setup, record: InstallRecord, targets: Target[], args: { launcher: string; clineCli: boolean }): Staying {
+  const touched = new Set(targets.map(targetKey));
+  const own = (agent: AgentId, scope: Scope): Target[] => {
+    const runner = scope === "project" ? `npx -y openqodex@${s.version}` : launcherRunner(args.launcher);
+    return targetsFor({ agent, scope, home: s.home, repoRoot: s.repoRoot, version: s.version, runner, ...args }).targets;
+  };
+  const inScope: AgentId[] = [];
   const kept = new Map<string, AgentId[]>();
   for (const agent of AGENTS) {
     if (s.agents.includes(agent)) continue;
-    const own = targetsFor({ agent, scope: s.scope, home: s.home, repoRoot: s.repoRoot, version: s.version, ...args }).targets;
-    const shared = own.filter((t) => t.kind === "file" && removed.has(t.path));
-    if (shared.length === 0 || !own.some((t) => !touched.has(t.path) && guarded(s, t) && setUpAt(t))) continue;
-    for (const t of shared) kept.set(t.path, [...(kept.get(t.path) ?? []), agent]);
+    const mine = own(agent, s.scope);
+    if (!mine.some((t) => !touched.has(targetKey(t)) && isTargetSetUp(t, record, s.scope, s.guard))) continue;
+    inScope.push(agent);
+    for (const t of mine.filter((t) => touched.has(targetKey(t)))) kept.set(targetKey(t), [...(kept.get(targetKey(t)) ?? []), agent]);
   }
-  return kept;
+  const other: Scope = s.scope === "user" ? "project" : "user";
+  const inOtherScope = s.repoRoot === null ? [] : AGENTS.filter((agent) => own(agent, other).some((t) => isTargetSetUp(t, record, other, s.guard)));
+  return { inScope, kept, inOtherScope };
 }
 
-// Whether init could have written `t`: a path the guard refuses (a link the
-// repository holds on the way, or outside every folder init writes) holds
-// nothing of ours, so setUpAt never reads through it. The last name is not
-// followed, so a link there still counts as there.
-function guarded(s: Setup, t: Target): boolean {
-  try {
-    s.guard.check(t.path, false);
-    return true;
-  } catch {
-    return false;
-  }
+// The note on what stays because these agents are still set up.
+function stillSetUp(agents: string[]): string {
+  return `${agents.join(" and ")} ${agents.length === 1 ? "is" : "are"} still set up and ${agents.length === 1 ? "uses" : "use"} it; left in place`;
+}
+
+// What a removal would have changed, shown as kept with `note`. Its skip,
+// keep and refuse lines are left out: nothing was going to change there.
+function keepPlanned(actions: Action[], note: string): Action[] {
+  return actions.filter((a) => a.apply !== undefined).map((a) => ({ verb: "keep", path: a.path, note }));
+}
+
+// The repository's team files and the git pre-push hook, as a removal.
+async function planRepoRemoval(s: Setup, record: InstallRecord): Promise<Action[]> {
+  const actions = await planRepoFilesRemoval(s.repoRoot!, record, s.guard);
+  const hook = await planGitHookRemoval(s.repoRoot!, record, s.oqHome, s.guard);
+  return hook ? [...actions, hook] : actions;
 }
 
 // `mcpOn`: whether this run registers the code graph's MCP server.
-function collectTargets(s: Setup, mcpOn: boolean): { targets: Target[]; notes: string[]; kept: Map<string, AgentId[]> } {
+function collectTargets(s: Setup, record: InstallRecord, mcpOn: boolean): { targets: Target[]; notes: string[]; staying: Staying } {
   const launcher = launcherPath(s.oqHome);
   const runner = s.flags.project ? `npx -y openqodex@${s.version}` : launcherRunner(launcher);
   // A removal plans the Cline CLI's MCP file whatever is there now, so one
@@ -301,23 +323,22 @@ function collectTargets(s: Setup, mcpOn: boolean): { targets: Target[]; notes: s
     notes.push(...r.skipped);
     if (mcpOn && !s.flags.uninstall) notes.push(...r.mcpNotes);
     for (const t of r.targets) {
-      // Two agents can share a project skill path (.agents/skills); the hook
-      // and the permission rules share settings.json.
-      const key = `${t.kind} ${t.path}`;
+      const key = targetKey(t);
       if (seen.has(key)) continue;
       seen.add(key);
       targets.push(t);
     }
   }
-  const kept = s.flags.uninstall ? stillUsed(s, targets, { runner, launcher, clineCli }) : new Map<string, AgentId[]>();
-  return { targets, notes, kept };
+  const staying = s.flags.uninstall ? stayingSetup(s, record, targets, { launcher, clineCli }) : { inScope: [], kept: new Map<string, AgentId[]>(), inOtherScope: [] };
+  return { targets, notes, staying };
 }
 
 // Plans one agent's targets. A file that cannot be read, or a path through
 // a link the repository holds, stops that agent with the reason. With
 // `mcpOn` false, the MCP server registrations init recorded are removed.
-// `kept`: the shared files an agent staying set up still uses (stillUsed),
-// left in place and in the record.
+// `kept`: the shared targets an agent staying set up still uses
+// (stayingSetup), left in place and in the record; a keep line names one
+// only while OpenQodex's part of it is there.
 async function planAgents(s: Setup, record: InstallRecord, targets: Target[], mcpOn: boolean, kept: Map<string, AgentId[]>): Promise<Action[]> {
   const ctx: Ctx = { record, scope: s.scope, repoRoot: s.repoRoot, guard: s.guard };
   const excludeFile = s.repoRoot !== null && !s.flags.project ? await gitPath(s.repoRoot, "info/exclude") : null;
@@ -327,10 +348,12 @@ async function planAgents(s: Setup, record: InstallRecord, targets: Target[], mc
     const planned: Action[] = [];
     try {
       for (const t of mine) {
-        const users = s.flags.uninstall && t.kind === "file" ? kept.get(t.path) : undefined;
+        const users = s.flags.uninstall ? kept.get(targetKey(t)) : undefined;
         if (users !== undefined) {
-          planned.push({ verb: "keep", path: t.path, agent, note: `${t.label}: ${users.map((a) => AGENT_NAMES[a]).join(" and ")} is still set up and uses it; left in place` });
-        } else if (s.flags.uninstall) {
+          if (isTargetSetUp(t, record, s.scope, s.guard)) planned.push({ verb: "keep", path: t.path, agent, note: `${t.label}: ${stillSetUp(users.map((a) => AGENT_NAMES[a]))}` });
+          continue;
+        }
+        if (s.flags.uninstall) {
           const a = planUninstall(t, ctx);
           if (a) planned.push(a);
         } else if (!mcpOn && isMcp(t)) {
@@ -410,7 +433,7 @@ async function runLocked(s: Setup): Promise<Outcome> {
   const record = loadRecord(s.oqHome);
   const recordBefore = serialize(record);
   const mcp = mcpChoiceFor(s, record);
-  const { targets, notes, kept } = collectTargets(s, mcp.on);
+  const { targets, notes, staying } = collectTargets(s, record, mcp.on);
   if (!s.flags.uninstall && s.agents.includes("cursor") && s.repoRoot !== null) {
     notes.push("Cursor has no global instruction file: its rule in this repo carries the review instructions");
   }
@@ -426,20 +449,35 @@ async function runLocked(s: Setup): Promise<Outcome> {
   let failed = false;
 
   s.chosen = { hook: null, mcp: mcp.on };
-  const agentActions = await planAgents(s, record, targets, mcp.on, kept);
+  const agentActions = await planAgents(s, record, targets, mcp.on, staying.kept);
   let rootConfig = false;
   let hookChoice: HookChoice | null = null;
   // The git pre-push hook action, when the plan holds one.
   let gitHook: Action | null = null;
   if (s.flags.uninstall) {
     actions.push(...agentActions);
-    record.mcpOff = record.mcpOff.filter((c) => c.repo !== mcpKey(s));
+    // While an agent stays set up, what it uses stays, and so do the choices
+    // made with it: in this scope the --no-mcp choice and, in user scope, the
+    // team sections; in either scope the repository's team files and git
+    // pre-push hook, and the hook choice. Each is planned on a copy of the
+    // record and shown as kept.
+    const other = `${s.scope === "user" ? "project" : "user"} scope`;
+    const inScope = staying.inScope.map((a) => AGENT_NAMES[a]);
+    const inEither = [...inScope, ...staying.inOtherScope.map((a) => `${AGENT_NAMES[a]} (${other})`)];
+    if (inScope.length === 0) record.mcpOff = record.mcpOff.filter((c) => c.repo !== mcpKey(s));
     if (s.repoRoot !== null) {
-      actions.push(...(await planRepoFilesRemoval(s.repoRoot, record, s.guard)));
-      const hook = await planGitHookRemoval(s.repoRoot, record, s.oqHome, s.guard);
-      if (hook) actions.push(hook);
-      record.hookChoices = record.hookChoices.filter((c) => c.repo !== s.repoRoot);
-      if (!s.flags.project) {
+      if (inEither.length > 0) {
+        try {
+          actions.push(...keepPlanned(await planRepoRemoval(s, structuredClone(record)), stillSetUp(inEither)));
+        } catch {
+          // A keep line only names what stays; there is nothing to stop.
+        }
+      } else {
+        actions.push(...(await planRepoRemoval(s, record)));
+        record.hookChoices = record.hookChoices.filter((c) => c.repo !== s.repoRoot);
+      }
+      if (!s.flags.project && inScope.length > 0) actions.push(...keepPlanned(planTeam(s, structuredClone(record)), stillSetUp(inScope)));
+      else if (!s.flags.project) {
         actions.push(...planTeam(s, record));
         record.teamChoices = record.teamChoices.filter((c) => c.repo !== s.repoRoot);
       }
