@@ -307,14 +307,15 @@ function tomlTableOutside(text: string, block: string): string | null {
 }
 
 // Whether `text` holds a closed openqodex block init wrote: the recorded
-// block, or with no record the block `expected` up to its version pin. A
-// block whose table runs on past its end marker is not ours alone.
+// block, unchanged, whatever the rest of the file holds (a doubt keeps it),
+// or with no record the block `expected` up to its version pin, when no key
+// past its end marker belongs to its table.
 export function isMcpTomlSetUp(text: string, expected: string, recorded?: TomlRecord): boolean {
   const at = blockBounds(text);
   if (at === null) return false;
   const existing = text.slice(at.start, at.end);
-  if (tomlTableOutside(text, existing) !== null) return false;
-  return recorded ? existing === recorded.block : samePinned(expected, existing);
+  if (recorded) return existing === recorded.block;
+  return tomlTableOutside(text, existing) === null && samePinned(expected, existing);
 }
 
 export function planTomlRemoval(t: TomlTarget, ctx: Ctx, before: string | null, recordedOnly: boolean): Action | null {
