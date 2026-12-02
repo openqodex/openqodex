@@ -7,7 +7,7 @@
 // evidence record is checked; a plugin that emits an invalid one has that
 // record dropped and the count reported, never published.
 import { createHash } from "node:crypto";
-import type { ProjectModel } from "../discovery/projects.js";
+import type { NodeProject, ProjectModel } from "../discovery/projects.js";
 import { normalisePy } from "../discovery/projects.js";
 import type { World } from "../resolve.js";
 import type { FileFacts, GraphEdge, GraphNode } from "../types.js";
@@ -117,8 +117,10 @@ export function emptyFrameworkData(fingerprint = ""): FrameworkData {
 }
 
 // What every plugin's index reads alike, made once per build: each file's
-// language facts, and every path sorted.
-type Shared = { facts: Map<string, FileFacts>; sortedPaths: string[] };
+// language facts, and every path sorted. Built on first use and kept for
+// every plugin after: each file's definitions for enclosing(), the
+// package.json projects by folder, and whether any project declares an npm name.
+type Shared = { facts: Map<string, FileFacts>; sortedPaths: string[]; spans: Map<string, GraphNode[]>; nodeByDir: Map<string, NodeProject[]> | null; npmAny: Map<string, boolean> };
 
 function makeIndex(input: StageInput, shared: Shared, out: Map<string, GraphEdge[]>, plugin: FrameworkPlugin, dropped: FrameworkUnknown[]): PluginIndex {
   const { facts, sortedPaths } = shared;
@@ -149,7 +151,7 @@ function makeIndex(input: StageInput, shared: Shared, out: Map<string, GraphEdge
     if (kept.length > 0) valid.set(f.path, kept);
   }
   const factFiles = [...valid.keys()].sort();
-  const spans = new Map<string, GraphNode[]>();
+  const { spans } = shared;
   const symbolsOf = (file: string): GraphNode[] => input.defsByFile.get(file) ?? [];
   return {
     paths: () => sortedPaths,
@@ -180,7 +182,16 @@ function makeIndex(input: StageInput, shared: Shared, out: Map<string, GraphEdge
       if (ecosystem === "python") return input.model.pyDeclared.has(normalisePy(name));
       if (ecosystem === "gems") return input.model.gems.has(name);
       if (ecosystem === "go") return input.model.goRequires.some((r) => r === name || r.startsWith(`${name}/`));
-      return input.model.node.some((p) => (project === "" || p.dir === project) && p.pkg.deps.has(name));
+      if (project === "") {
+        let any = shared.npmAny.get(name);
+        if (any === undefined) shared.npmAny.set(name, (any = input.model.node.some((p) => p.pkg.deps.has(name))));
+        return any;
+      }
+      if (shared.nodeByDir === null) {
+        shared.nodeByDir = new Map();
+        for (const p of input.model.node) (shared.nodeByDir.get(p.dir) ?? shared.nodeByDir.set(p.dir, []).get(p.dir))?.push(p);
+      }
+      return (shared.nodeByDir.get(project) ?? []).some((p) => p.pkg.deps.has(name));
     },
   };
 }
@@ -190,7 +201,7 @@ export function runFrameworks(input: StageInput): FrameworkData {
   const data = emptyFrameworkData(contextFingerprint(input.paths, plugins));
   const out = new Map<string, GraphEdge[]>();
   for (const e of input.edges) if (e.kind === "calls") (out.get(e.from) ?? out.set(e.from, []).get(e.from))?.push(e);
-  const shared: Shared = { facts: new Map(), sortedPaths: [...input.paths].sort() };
+  const shared: Shared = { facts: new Map(), sortedPaths: [...input.paths].sort(), spans: new Map(), nodeByDir: null, npmAny: new Map() };
   for (const f of input.files) shared.facts.set(f.path, f.facts);
   for (const plugin of plugins) {
     const started = performance.now();
