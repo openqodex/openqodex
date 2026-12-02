@@ -197,6 +197,7 @@ describe("the output Claude Code saved for the session", () => {
     const dir = join(home, "claude-config");
     mkdirSync(join(dir, "projects"), { recursive: true });
     vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
     vi.stubEnv("CLAUDE_CONFIG_DIR", dir);
     return dir;
   }

@@ -12,11 +12,13 @@
 // 11. An excerpt span past EOF consumes the row budget instead of showing rows.
 // 12. An over-budget excerpt discards earlier spans or claims the file is unreadable.
 // 13. A read stopped by an oversized row keeps asking for that same row.
+// 14. On Windows a path leaves the snapshot or reaches .git (#207): `..\`,
+//     another folder on the drive, the drive's root, or `.git\` in any case.
 import { closeSync, openSync, utimesSync, writeFileSync, writeSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { afterAll, expect, it } from "vitest";
 import * as snapshot from "../src/snapshot.js";
-import { hashSnapshot, lineCounter, lineIndex, readLines, snapshotText } from "../src/snapshot.js";
+import { hashSnapshot, lineCounter, lineIndex, readLines, snapshotPath, snapshotText } from "../src/snapshot.js";
 import { buildExcerptDisplay, completionRecord, readCoverage, renderHtml, scanReport } from "@openqodex/core";
 import { fragmentSnapshotText } from "../src/line-fragments.js";
 import { deliverRanges } from "../src/conversation.js";
@@ -222,4 +224,17 @@ it("releases only the finished review's cached indexes", () => {
   snapshot.clearLineIndexes(dirs[0]!);
   expect(lineIndex(dirs[0]!, "a.txt")).not.toBe(before[0]);
   expect(lineIndex(dirs[1]!, "a.txt")).toBe(before[1]);
+});
+
+it.each(["..\\secret.txt", "../secret.txt", ".git\\HEAD", ".GIT\\config", "C:\\other\\x", "\\Windows\\win.ini"])("14. the Windows path %s, outside the snapshot or in .git, is refused", (path) => {
+  expect(snapshotPath("C:\\work\\snap", path, win32)).toBeNull();
+});
+
+it("14. .git in any case is refused on Linux and macOS too, as the model's tools refuse it", () => {
+  expect(snapshotPath("/work/snap", ".GIT/config", posix)).toBeNull();
+});
+
+it("14. a path inside the snapshot is still read, on Windows and as an absolute path elsewhere", () => {
+  expect(snapshotPath("C:\\work\\snap", "src\\a.ts", win32)).toBe("C:\\work\\snap\\src\\a.ts");
+  expect(snapshotPath("/work/snap", "/work/snap/src/a.ts", posix)).toBe("/work/snap/src/a.ts");
 });
