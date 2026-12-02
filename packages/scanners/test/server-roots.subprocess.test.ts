@@ -30,13 +30,17 @@
 // 6. A symbolic link under the scratch root is followed: a cache folder
 //    reached through a link is used because it is already there, so a
 //    scanner writes outside the root.
+// Added for issue 305:
+// 7. The strict check runs its check cases inside the install root: a long
+//    root makes TFLint's socket folder too long and its check is refused,
+//    and a read-only root fails every check.
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { parseConfig } from "@openqodex/core";
 import type { BuiltinScanner } from "@openqodex/core";
-import { ADAPTERS, CHECK_CASES, IN_PROCESS, checkCase, createToolResolver, loadToolchain, preinstallScanners, runScanners } from "@openqodex/scanners";
+import { ADAPTERS, CHECK_CASES, IN_PROCESS, checkCase, checkScanners, createToolResolver, loadToolchain, preinstallScanners, runScanners } from "@openqodex/scanners";
 import { adoptTempDir, removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 // Points OPENQODEX_HOME at the end-to-end setup's home, whose tools folder
 // is the install root here.
@@ -219,6 +223,34 @@ describe("server runs of the scanners", () => {
 
     // Installs on demand never go into a root other than the home's tools folder.
     expect(() => createToolResolver({ allowInstall: true, installRoot: root })).toThrow(/preinstallScanners/);
+  }, 300_000);
+
+  it("checks TFLint in a read-only install root over 80 bytes, with a temporary folder over 70 bytes, and writes nothing in the root (failure 7)", async () => {
+    const version = loadToolchain().tools.tflint!.version;
+    const root = join(tempDir("oq-server-long-root-"), "an install root with a long name, over 80 bytes", "tools");
+    expect(Buffer.byteLength(root)).toBeGreaterThan(80);
+    mkdirSync(join(root, "tflint"), { recursive: true });
+    cpSync(join(installRoot, "tflint", version), join(root, "tflint", version), { recursive: true });
+    const temp = join(tempDir("oq-server-long-tmp-"), "a temporary folder with a long name, over 70 bytes");
+    mkdirSync(temp);
+    expect(Buffer.byteLength(temp)).toBeGreaterThan(70);
+
+    const before = shape(root);
+    const saved = process.env.TMPDIR;
+    process.env.TMPDIR = temp;
+    chmodSync(root, 0o555);
+    let result: Awaited<ReturnType<typeof checkScanners>>;
+    try {
+      result = await checkScanners({ installRoot: root, require: ["tflint"] });
+    } finally {
+      chmodSync(root, 0o755);
+      if (saved === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = saved;
+    }
+    expect(result.missing).toEqual([]);
+    expect(result.tools).toEqual([{ scanner: "tflint", version, ok: true, detail: "reported terraform_unused_declarations on infra/variables.tf" }]);
+    expect(shape(root)).toEqual(before);
+    expect(readdirSync(temp)).toEqual([]);
   }, 300_000);
 
   it("refuses a link under the scratch root, even on the way to a cache folder already there, and writes nothing through it (failure 6)", async () => {
