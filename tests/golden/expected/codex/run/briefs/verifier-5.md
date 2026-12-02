@@ -30,7 +30,7 @@ index 8dbf18e..1ad9982 100644
 
 Built on this machine from 4 files of 4 eligible files in <SECONDS> s, fresh from cached facts; 6 call sites in the repository could not be bound.
 
-How to read this block. A change in behaviour to a touched symbol (its signature, return shape, errors, side effects or ordering) can break a caller outside the diff. Open the call sites that matter for this change and read them. Raise a finding only when a caller actually breaks, and anchor it on the changed line that breaks it. "certain" means an import, a definition in the same scope or a known receiver type proves the call, and every step it rests on is proved. "likely" means a stated convention picked the one target; its note says which, and it is a lead to check, not a fact. "possible" means the call may run this code and nothing proves it does: a call through an interface or a base type that one of several implementations or overrides answers, or a function used as a value that a callee, an alias, a table or a returned value may call. A possible caller is a lead to check, never proof that the code runs, and never proof that nothing else does. A caller list marked as a floor may be short: the graph could not bind some calls (a value of unknown type, a callback, a computed member), a call may reach the symbol only possibly, or some files were not read. Zero callers on a floor never means unused. Everything this block leaves out is in `.openqodex-review/graph/`, inside the folder you read: `index.md` lists the files, `callers/<key>.json` holds every caller of a symbol with its tier, `implementers/<key>.json` what implements or overrides it, `references/<key>.json` where it is used as a value or a type, `unknowns.json` what the graph could not see. Reading them does not count as reading the changed lines.
+How to read this block. A change in behaviour to a touched symbol (its signature, return shape, errors, side effects or ordering) can break a caller outside the diff. Open the call sites that matter for this change and read them. Raise a finding only when a caller actually breaks, and anchor it on the changed line that breaks it. "certain" means an import, a definition in the same scope or a known receiver type proves the call, and every step it rests on is proved. "likely" means a stated convention picked the one target; its note says which, and it is a lead to check, not a fact. "possible" means the call may run this code and nothing proves it does: a call through an interface or a base type that one of several implementations or overrides answers, or a function used as a value that a callee, an alias, a table or a returned value may call. A possible caller is a lead to check, never proof that the code runs, and never proof that nothing else does. A caller list marked as a floor may be short: the graph could not bind some calls (a value of unknown type, a callback, a computed member), a call may reach the symbol only possibly, or some files were not read. Zero callers on a floor never means unused. Everything this block leaves out is in `.openqodex-review/graph/`, inside the folder you read: `index.md` lists the files, `callers/<key>.json` holds each caller the graph found for a symbol, with its tier, `implementers/<key>.json` what implements or overrides it, `references/<key>.json` where it is used as a value or a type, `unknowns.json` what the graph could not see. Reading them does not count as reading the changed lines.
 
 Risk: low (2 symbols touched, 0 callers in 0 files)
 
@@ -60,6 +60,30 @@ What the graph could not see:
 The identifiers on the changed lines, and where the repository declares and uses them. Graph entries are certain callers; name matches are unverified. Read the other side of every changed call here before judging it.
 
 ### infra/main.tf
+
+#### cidr\_blocks: 1 snapshot files
+
+used at infra/main.tf:36 (by name, unverified: the same name may be another thing)
+
+```
+34	    to_port     = 443
+35	    protocol    = "tcp"
+36	    cidr_blocks = ["10.0.0.0/16"]
+37	  }
+38	}
+```
+
+#### office: 1 snapshot files
+
+used at infra/main.tf:23 (by name, unverified: the same name may be another thing)
+
+```
+21	
+22	  ingress {
+23	    description = "SSH from the office"
+24	    from_port   = 22
+25	    to_port     = 22
+```
 
 #### the: 7 snapshot files
 
@@ -148,30 +172,6 @@ used at scripts/deploy.sh:2 (by name, unverified: the same name may be another t
 2	# Copies the app to the deploy folder and lists what was deployed.
 3	set -euo pipefail
 4	
-```
-
-#### cidr\_blocks: 1 snapshot files
-
-used at infra/main.tf:36 (by name, unverified: the same name may be another thing)
-
-```
-34	    to_port     = 443
-35	    protocol    = "tcp"
-36	    cidr_blocks = ["10.0.0.0/16"]
-37	  }
-38	}
-```
-
-#### office: 1 snapshot files
-
-used at infra/main.tf:23 (by name, unverified: the same name may be another thing)
-
-```
-21	
-22	  ingress {
-23	    description = "SSH from the office"
-24	    from_port   = 22
-25	    to_port     = 22
 ```
 
 

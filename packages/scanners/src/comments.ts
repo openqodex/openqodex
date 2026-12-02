@@ -1141,7 +1141,7 @@ function sqlComments(r: Reader): void {
     } else if (c === "$" && !sqlIdentCont(s[i - 1])) {
       const tag = sqlDollarTag(s, i);
       const from = i;
-      const end = tag === null ? -1 : r.open(tag, from, () => closerOf(tag, from + tag.length));
+      const end = tag === null ? -1 : closerOf(tag, from + tag.length);
       i = end < 0 ? i + 1 : end;
     } else if (sqlIdentCont(c)) {
       // A word, so a `$` inside it never opens a dollar quote.

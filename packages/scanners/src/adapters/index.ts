@@ -116,17 +116,19 @@ export const ADAPTERS: readonly Adapter[] = [
 
 // The settings and ignore files each scanner really reads from the scanned
 // tree, as the adapter runs it. A change to one can hide that scanner's
-// findings, so the runner notes it. `path` with no folder and `anyFolder`
-// false: only the copy at the repository root (the scanner's working folder
-// or the adapter's own lookup). `anyFolder`: that name in any folder, which
-// the tool finds by walking up from the scanned file. `reader`: a file the
-// scanner shares with other tools (pyproject.toml, setup.cfg), which counts
-// only when what the scanner reads from it differs between the base and the
-// head, as shared-settings.ts reads it.
-// Not listed: oxlint, rubocop, brakeman, golangci, checkov, tflint and
-// kube-linter run on settings of their own; kubeconform reads no settings
-// file; bandit reads `.bandit` only with -r, which the adapter never passes
-// (it names the files).
+// findings, so the runner notes it. `path` with `anyFolder` unset: only that
+// exact relative path from the repository root (the scanner's working folder
+// or the adapter's own lookup). `anyFolder: true`: that relative path at the
+// repository root or inside any subfolder (`<dir>/<path>`), such as a tool
+// that walks up from a file or reads a path relative to each project root.
+// `reader`: a file the scanner shares with other tools (pyproject.toml,
+// setup.cfg), which counts only when what the scanner reads from it differs
+// between the base and the head, as shared-settings.ts reads it.
+// Not listed: oxlint, rubocop, golangci, checkov, tflint and kube-linter run
+// on settings of their own; kubeconform reads no settings file; bandit reads
+// `.bandit` only with -r, which the adapter never passes (it names the
+// files). brakeman's `config/brakeman.yml` stays overridden by `-c`, while
+// `config/brakeman.ignore` is read from each Rails app root.
 export type SettingsFile = { path: string; anyFolder?: true; reader?: SettingsReader };
 
 export const SETTINGS_FILES: Partial<Record<BuiltinScanner, readonly SettingsFile[]>> = {
@@ -163,4 +165,15 @@ export const SETTINGS_FILES: Partial<Record<BuiltinScanner, readonly SettingsFil
   ],
   // trivy.ts hands trivy the ignore list at the repository root.
   trivy: [{ path: ".trivyignore" }],
+  // brakeman.ts runs brakeman inside each Rails app folder without -i, so
+  // brakeman loads config/brakeman.ignore relative to that app root.
+  brakeman: [{ path: "config/brakeman.ignore", anyFolder: true }],
 };
+
+export function matchesSettingsFile(filePath: string, file: SettingsFile): boolean {
+  return filePath === file.path || (file.anyFolder === true && filePath.endsWith(`/${file.path}`));
+}
+
+export function isSettingsFilePath(filePath: string): boolean {
+  return Object.values(SETTINGS_FILES).some((files) => files.some((f) => matchesSettingsFile(filePath, f)));
+}

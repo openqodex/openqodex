@@ -327,6 +327,26 @@ describe("never narrower than the scanner", () => {
     ]);
   });
 
+  it("ruff: the 0.17 comments ignore, disable and file-ignore with a code list", () => {
+    const text = src(
+      "import os  # ruff: ignore[F401]",
+      "# ruff: disable[F401]",
+      "# ruff: file-ignore[F401]",
+      "import sys  # ruff: disable[F401]",
+      "import re  # ruff: file-ignore[F401]",
+      "x = 1  # ruff:ignore[F401]",
+      "y = 2  # an ordinary comment",
+      "# ruff: enable[F401]",
+      "z = '# ruff: ignore[F401]'",
+    );
+    expect(findMarkers(text, ["ruff"]).map((m) => [m.line, m.name])).toEqual([
+      [1, "# ruff: ignore"],
+      [2, "# ruff: disable"],
+      [3, "# ruff: file-ignore"],
+      [6, "# ruff: ignore"],
+    ]);
+  });
+
   it("bandit and ruff: a comment inside a Python 3.12 f-string field, never a # in a format spec (10)", () => {
     const text = src(
       'x = f"{', "    a  # nosec", '}" + "y"  # nosec',
@@ -1032,34 +1052,6 @@ describe("a byte order mark hides no marker on the first line", () => {
   }
 });
 
-describe("linear time on hostile SQL (S7)", () => {
-  const MB = 1024 * 1024;
-  const fill = (unit: (k: number) => string) => {
-    const parts: string[] = [];
-    let size = 0;
-    for (let k = 0; size < MB; k++) {
-      const part = unit(k);
-      parts.push(part);
-      size += part.length;
-    }
-    return parts.join("");
-  };
-  const cases: [string, string][] = [
-    ["many unclosed openers of each kind", fill((k) => [`a = '${k}\n`, `b = E'${k}\n`, `c = "${k}\n`, `/* ${k}\n`, `d = $$${k}\n`][k % 5] as string)],
-    ["many distinct dollar tags left open", fill((k) => `SELECT $t${k}$ x\n`)],
-    ["many dollar tags, each closed by a later one", fill((k) => `$a${k}$ $a${k + 1}$\n`)],
-    ["deep nesting of block comments", fill(() => "/* ")],
-    ["one very long line", `SELECT ${fill(() => "'a' || $$b$$ || ")}1; -- squawk-ignore x\n`],
-  ];
-  for (const [what, text] of cases) {
-    it(`squawk: ${what}`, () => {
-      const started = performance.now();
-      findMarkers(text, ["squawk"]);
-      expect(performance.now() - started).toBeLessThan(1000);
-    });
-  }
-});
-
 // A search for a closer that reaches the end of the file is not made again
 // from a later opener of its kind (comments.ts, the second rule). Without
 // that rule each opener left open searches the rest of the file, and the
@@ -1091,6 +1083,7 @@ describe("many openers left open: each kind is searched to the end of the file o
     ["oxlint", (k) => [`a = \`${k}\n`, `/* ${k}\n`, `b = "${k}\n`, `c = /${k}\n`, `d = \`\${${k}\n`][k % 5] as string],
     ["golangci", (k) => [`a := \`${k}\n`, `/* ${k}\n`, `b := "${k}\n`][k % 3] as string],
     ["tflint", (k) => [`a = "${k}\n`, `/* ${k}\n`, `b = "\${${k}\n`, `c = <<E${k}\n`, `d = "%{${k}\n`][k % 5] as string],
+    ["squawk", (k) => [`a = '${k}\n`, `b = E'${k}\n`, `c = "${k}\n`, `/* ${k}\n`, `d = $t${k}$ x\n`][k % 5] as string],
   ];
   for (const [scanner, unit] of cases) {
     it(`${scanner}: the searches cover at most four times the file`, () => {

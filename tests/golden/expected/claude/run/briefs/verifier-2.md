@@ -29,7 +29,7 @@ index 49324d8..d66b940 100644
 
 Built on this machine from 4 files of 4 eligible files in <SECONDS> s, fresh from cached facts; 6 call sites in the repository could not be bound.
 
-How to read this block. A change in behaviour to a touched symbol (its signature, return shape, errors, side effects or ordering) can break a caller outside the diff. Open the call sites that matter for this change and read them. Raise a finding only when a caller actually breaks, and anchor it on the changed line that breaks it. "certain" means an import, a definition in the same scope or a known receiver type proves the call, and every step it rests on is proved. "likely" means a stated convention picked the one target; its note says which, and it is a lead to check, not a fact. "possible" means the call may run this code and nothing proves it does: a call through an interface or a base type that one of several implementations or overrides answers, or a function used as a value that a callee, an alias, a table or a returned value may call. A possible caller is a lead to check, never proof that the code runs, and never proof that nothing else does. A caller list marked as a floor may be short: the graph could not bind some calls (a value of unknown type, a callback, a computed member), a call may reach the symbol only possibly, or some files were not read. Zero callers on a floor never means unused. Everything this block leaves out is in `.openqodex-review/graph/`, inside the folder you read: `index.md` lists the files, `callers/<key>.json` holds every caller of a symbol with its tier, `implementers/<key>.json` what implements or overrides it, `references/<key>.json` where it is used as a value or a type, `unknowns.json` what the graph could not see. Reading them does not count as reading the changed lines.
+How to read this block. A change in behaviour to a touched symbol (its signature, return shape, errors, side effects or ordering) can break a caller outside the diff. Open the call sites that matter for this change and read them. Raise a finding only when a caller actually breaks, and anchor it on the changed line that breaks it. "certain" means an import, a definition in the same scope or a known receiver type proves the call, and every step it rests on is proved. "likely" means a stated convention picked the one target; its note says which, and it is a lead to check, not a fact. "possible" means the call may run this code and nothing proves it does: a call through an interface or a base type that one of several implementations or overrides answers, or a function used as a value that a callee, an alias, a table or a returned value may call. A possible caller is a lead to check, never proof that the code runs, and never proof that nothing else does. A caller list marked as a floor may be short: the graph could not bind some calls (a value of unknown type, a callback, a computed member), a call may reach the symbol only possibly, or some files were not read. Zero callers on a floor never means unused. Everything this block leaves out is in `.openqodex-review/graph/`, inside the folder you read: `index.md` lists the files, `callers/<key>.json` holds each caller the graph found for a symbol, with its tier, `implementers/<key>.json` what implements or overrides it, `references/<key>.json` where it is used as a value or a type, `unknowns.json` what the graph could not see. Reading them does not count as reading the changed lines.
 
 Risk: low (2 symbols touched, 0 callers in 0 files)
 
@@ -59,51 +59,6 @@ What the graph could not see:
 The identifiers on the changed lines, and where the repository declares and uses them. Graph entries are certain callers; name matches are unverified. Read the other side of every changed call here before judging it.
 
 ### .github/workflows/ci.yml
-
-#### pull\_request: 1 snapshot files
-
-used at .github/workflows/ci.yml:4 (by name, unverified: the same name may be another thing)
-
-```
-2	
-3	on:
-4	  pull_request:
-5	
-6	permissions:
-```
-
-#### echo: 2 snapshot files
-
-used at scripts/deploy.sh:12 (by name, unverified: the same name may be another thing)
-
-```
-10	
-11	for file in $(ls $DEPLOY_DIR); do
-12	  echo "deployed: $file"
-13	done
-```
-
-#### request: 3 snapshot files
-
-used at app/server.py:3 (by name, unverified: the same name may be another thing)
-
-```
-1	import sqlite3
-2	
-3	from flask import Flask, jsonify, request
-4	
-5	from app.search import search
-```
-
-used at app/server.py:22 (by name, unverified: the same name may be another thing)
-
-```
-20	@app.get("/items")
-21	def list_items():
-22	    page = max(int(request.args.get("page", "1")), 1)
-23	    offset = page * PAGE_SIZE
-24	    with get_db() as conn:
-```
 
 #### run: 3 snapshot files
 
@@ -140,95 +95,6 @@ used at infra/main.tf:42 (by name, unverified: the same name may be another thin
 42	  description = "The private subnet the shop API hosts run in."
 43	}
 44	
-```
-
-#### the: 7 snapshot files
-
-used at db/migrations/001\_create\_items.sql:1 (by name, unverified: the same name may be another thing)
-
-```
-1	-- The items table of the production Postgres database.
-2	CREATE TABLE IF NOT EXISTS items (
-3	    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-```
-
-used at deploy/deployment.yaml:63 (by name, unverified: the same name may be another thing)
-
-```
-61	              port: 5000
-62	---
-63	# Only port 5000 of the API pods takes traffic.
-64	apiVersion: networking.k8s.io/v1
-65	kind: NetworkPolicy
-```
-
-used at infra/main.tf:14 (by name, unverified: the same name may be another thing)
-
-```
-12	variable "vpc_id" {
-13	  type        = string
-14	  description = "The VPC the shop API runs in."
-15	}
-16	
-```
-
-used at infra/main.tf:19 (by name, unverified: the same name may be another thing)
-
-```
-17	resource "aws_security_group" "api" {
-18	  name        = "shop-api"
-19	  description = "Traffic to the shop API hosts"
-20	  vpc_id      = var.vpc_id
-21	
-```
-
-used at infra/main.tf:23 (by name, unverified: the same name may be another thing)
-
-```
-21	
-22	  ingress {
-23	    description = "SSH from the office"
-24	    from_port   = 22
-25	    to_port     = 22
-```
-
-used at infra/main.tf:32 (by name, unverified: the same name may be another thing)
-
-```
-30	
-31	  egress {
-32	    description = "HTTPS to the package mirrors"
-33	    from_port   = 443
-34	    to_port     = 443
-```
-
-used at infra/main.tf:42 (by name, unverified: the same name may be another thing)
-
-```
-40	variable "subnet_id" {
-41	  type        = string
-42	  description = "The private subnet the shop API hosts run in."
-43	}
-44	
-```
-
-used at package.json:5 (by name, unverified: the same name may be another thing)
-
-```
-3	  "version": "1.0.0",
-4	  "private": true,
-5	  "description": "Front-end helpers for the demo shop.",
-6	  "dependencies": {
-7	    "lodash": "4.17.15"
-```
-
-used at scripts/deploy.sh:2 (by name, unverified: the same name may be another thing)
-
-```
-1	#!/usr/bin/env bash
-2	# Copies the app to the deploy folder and lists what was deployed.
-3	set -euo pipefail
-4	
 ```
 
 #### name: 9 snapshot files

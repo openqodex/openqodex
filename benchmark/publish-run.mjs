@@ -67,7 +67,8 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { benchRoot, generatedValue, repoRoot } from "./lib/cases.mjs";
-import { RELEASE, REPOSITORY, assetUrl, boardHash, buildEntry, byBytes, entryProblems, fileList, hashReviewedFolder, listHash, readEntry, runsRoot, reviewedBytes, sha256, writeEntry } from "./lib/index.mjs";
+import { RELEASE, REPOSITORY, acceptedRecord, assetUrl, boardHash, buildEntry, byBytes, entryProblems, fileList, hashReviewedFolder, heldOutAccessPath, listHash, readEntry, resolvePackageHarness, runsRoot, reviewedBytes, sha256, writeEntry } from "./lib/index.mjs";
+import { npmRegistryAnswer, verifyNpmPackageManifest } from "./lib/package.mjs";
 import { boardRefusal } from "./lib/board-readback.mjs";
 import { archiveDir, readRecipes, scorerFiles, scorerHash } from "./legacy/rescore.mjs";
 import { redactMachinePaths, redactRowReasons } from "./lib/runner.mjs";
@@ -479,7 +480,7 @@ function recordBoard(entry, runs) {
   const before = readFileSync(path, "utf8");
   const pointer = JSON.parse(before);
   const board = boardHash(entry);
-  const mark = (a) => (a?.runId !== entry.runId ? a : { runId: a.runId, commit: a.commit, scoreHash: a.scoreHash, ...(board === null ? {} : { boardHash: board }), acceptedAt: a.acceptedAt, acceptedBy: a.acceptedBy });
+  const mark = (a) => (a?.runId !== entry.runId ? a : acceptedRecord(entry, { score: a.scoreHash, board, acceptedAt: a.acceptedAt, acceptedBy: a.acceptedBy }));
   const { version, groups, ...top } = pointer;
   const next = { version, ...mark(top), groups: Object.fromEntries(Object.entries(groups ?? {}).map(([k, a]) => [k, mark(a)])) };
   const after = `${JSON.stringify(next, null, 2)}\n`;
@@ -503,12 +504,25 @@ function upload(tarPath, runId) {
   if (sent.status !== 0) throw new Error(`gh release upload failed: ${sent.stderr.trim()}`);
 }
 
-export async function publishRun(folder, { dryRun = false, writeIndex = false, out = null, env = process.env, runs = runsRoot, boardOptions = {} } = {}) {
+export async function publishRun(folder, { dryRun = false, writeIndex = false, out = null, env = process.env, runs = runsRoot, boardOptions = {}, registry = npmRegistryAnswer, accessLog = heldOutAccessPath(dirname(runs)) } = {}) {
   folder = resolve(folder);
   const recipes = readRecipes();
   const runId = basename(folder);
+  const initialManifest = existsSync(join(folder, "manifest.json")) ? readJson(join(folder, "manifest.json")) : null;
   // A smoke run (run.mjs --smoke) checks that the runner works; its numbers are never indexed.
-  if (existsSync(join(folder, "manifest.json")) && readJson(join(folder, "manifest.json")).smoke === true) throw new Error(`refused: ${runId} is a smoke run (run.mjs --smoke), which is never indexed or published`);
+  if (initialManifest?.smoke === true) throw new Error(`refused: ${runId} is a smoke run (run.mjs --smoke), which is never indexed or published`);
+  // For a published npm package run, re-check the registry and resolve the
+  // harness commit before scoring, packaging or writing any file.
+  let resolvedHarness = undefined;
+  if (initialManifest !== null) {
+    const verified = await verifyNpmPackageManifest(initialManifest, { registry });
+    if (verified !== null) {
+      resolvedHarness = resolvePackageHarness({ runId, manifest: initialManifest, accessLog });
+      if (!/^[0-9a-f]{40}$/.test(resolvedHarness.harness ?? "")) {
+        throw new Error(`refused: ${runId} has no harness commit in manifest.json or ${accessLog}`);
+      }
+    }
+  }
   const recipe = recipes.runs[runId] ?? null;
   if (!recipe && !existsSync(join(folder, "score.json"))) {
     const scored = spawnSync(process.execPath, [join(benchRoot, "score.mjs"), folder], { encoding: "utf8" });
@@ -533,6 +547,7 @@ export async function publishRun(folder, { dryRun = false, writeIndex = false, o
     asset: { url: assetUrl(runId), sha256: asset.sha256, bytes: asset.bytes, files: asset.files, listHash: asset.listHash },
     privateListHash: asset.privateListHash,
     legacy: recipe,
+    ...(resolvedHarness !== undefined ? { harness: resolvedHarness } : {}),
   });
   const problems = entryProblems(entry);
   if (problems.length > 0) throw new Error(`the entry for ${runId} is not sound:\n${problems.join("\n")}`);

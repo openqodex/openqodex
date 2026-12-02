@@ -47,9 +47,10 @@
 //      the GHSA id, so cargo-deny's finding of the same advisory, named by
 //      its RustSec id, never merges with it.
 
+import { makeLineSet } from "../../../../tests/line-set.mjs";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { parseOsvScannerJson } from "./osv-scanner.js";
+import { isUnanchoredFinding, parseOsvScannerJson } from "./osv-scanner.js";
 
 type Vuln = Record<string, unknown>;
 
@@ -87,9 +88,10 @@ describe("anchoring an advisory to lockfile lines (A)", () => {
       new Map([["package-lock.json", LOCK]]),
     );
     // Line 3 is the bare declaration, with no version anywhere near it;
-    // lines 17 to 18 are the resolved entry that the bump changed.
+    // lines 17 to 19 are the resolved entry (excluding closing brace).
     expect(out).toHaveLength(1);
-    expect(out[0]).toMatchObject({ lineStart: 17, lineEnd: 18 });
+    expect(out[0]).toMatchObject({ lineStart: 17, lineEnd: 19 });
+    expect(isUnanchoredFinding(out[0]!)).toBe(false);
   });
 
   it("covers the version line when the name and version are adjacent (1)", () => {
@@ -99,14 +101,30 @@ describe("anchoring an advisory to lockfile lines (A)", () => {
       new Map([["package-lock.json", lines]]),
     );
     expect(finding).toMatchObject({ lineStart: 2, lineEnd: 3 });
+    expect(isUnanchoredFinding(finding!)).toBe(false);
   });
 
-  it("falls back to line 1 with no lockfile content (3)", () => {
-    const [finding] = parseOsvScannerJson(
+  it("falls back to line 1 and marks unanchored when lockfile lines are missing, empty or unmatched (3)", () => {
+    const [missing] = parseOsvScannerJson(
       report("go.mod", [pkg("golang.org/x/net", undefined, [{ id: "GO-2022-0001" }])]),
       new Map(),
     );
-    expect(finding).toMatchObject({ lineStart: 1, lineEnd: 1 });
+    expect(missing).toMatchObject({ lineStart: 1, lineEnd: 1 });
+    expect(isUnanchoredFinding(missing!)).toBe(true);
+
+    const [empty] = parseOsvScannerJson(
+      report("package-lock.json", [pkg("lodash", "4.17.20", [{ id: "GHSA-x" }])]),
+      new Map([["package-lock.json", []]]),
+    );
+    expect(empty).toMatchObject({ lineStart: 1, lineEnd: 1 });
+    expect(isUnanchoredFinding(empty!)).toBe(true);
+
+    const [unmatched] = parseOsvScannerJson(
+      report("package-lock.json", [pkg("lodash", "9.9.9", [{ id: "GHSA-x" }])]),
+      new Map([["package-lock.json", LOCK]]),
+    );
+    expect(unmatched).toMatchObject({ lineStart: 1, lineEnd: 1 });
+    expect(isUnanchoredFinding(unmatched!)).toBe(true);
   });
 
   it("reports the repository-relative path, not the absolute one osv printed (11)", () => {
@@ -245,9 +263,10 @@ describe("choosing the place to anchor (13, 14)", () => {
     const [finding] = parseOsvScannerJson(
       report("package-lock.json", [pkg("lodash", "4.17.20", [{ id: "GHSA-x" }])]),
       new Map([["package-lock.json", DECLARED]]),
-      { coverage: new Map([["package-lock.json", new Set([6, 7])]]) },
+      { coverage: new Map([["package-lock.json", makeLineSet([6, 7])]]) },
     );
-    expect(finding).toMatchObject({ lineStart: 5, lineEnd: 6 });
+    expect(finding).toMatchObject({ lineStart: 5, lineEnd: 7 });
+    expect(isUnanchoredFinding(finding!)).toBe(false);
   });
 
   it("gives a nested lockfile its own path, with or without the repo root (14)", () => {

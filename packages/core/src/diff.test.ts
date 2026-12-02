@@ -10,8 +10,31 @@
 // 6. A second hunk in the same file keeps the first hunk's counter.
 // 7. A file name ending in a space loses the space (git ends such a header
 //    path with a tab).
-import { describe, expect, it } from "vitest";
+// 8. Reconstructing old text fails on disk-spilled >5 MB patches, multi-page
+//    >64 KB hunks, pure deletions at line 0 or mid-file, pure additions, or
+//    missing final newlines.
+// 9. Reconstructing old text reads oversized removed rows or '+' rows before
+//    enforcing maxBytes, or accepts multi-section, empty, or mismatched diffs.
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
 import { parseDiffCoverage, unquoteDiffPath } from "./diff.js";
+import { patchIndex, reconstructOldText } from "./diff-index.js";
+import { DiffStore, cleanupDiffs } from "./diff-store.js";
+import type { DiffEntry } from "./types.js";
+
+// The temp folders this file made, removed when it ends: a source-package
+// test cannot import tests/temp-dirs.mjs, so it keeps its own list.
+const made: string[] = [];
+const tempDir = (prefix: string): string => {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  made.push(dir);
+  return dir;
+};
+afterAll(() => {
+  for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 
 // `"src/caf\303\251 menu.ts"` as git prints it, and the path it means.
 const QUOTED = 'src/caf\\303\\251 menu.ts"';
@@ -33,7 +56,7 @@ describe("unquoteDiffPath", () => {
 describe("parseDiffCoverage", () => {
   it("anchors coverage on the decoded path", () => {
     expect([...parseDiffCoverage(DIFF).keys()]).toEqual([PATH]);
-    expect(parseDiffCoverage(DIFF).get(PATH)).toEqual(new Set([1, 2, 3]));
+    expect(Array.from(parseDiffCoverage(DIFF).get(PATH) ?? [])).toEqual(Array.from([1, 2, 3]));
   });
 
   it("reads an added '++ x' line as content, not as a file header", () => {
@@ -42,7 +65,7 @@ describe("parseDiffCoverage", () => {
       "@@ -1,1 +1,3 @@\n a\n+++ added comment\n+b\n";
     const coverage = parseDiffCoverage(diff);
     expect([...coverage.keys()]).toEqual(["q.sql"]);
-    expect(coverage.get("q.sql")).toEqual(new Set([1, 2, 3]));
+    expect(Array.from(coverage.get("q.sql") ?? [])).toEqual(Array.from([1, 2, 3]));
   });
 
   it("gives a deleted file no coverage", () => {
@@ -60,13 +83,175 @@ describe("parseDiffCoverage", () => {
       "@@ -10,2 +9,0 @@\n-x\n-y\n" +
       "@@ -20,0 +20,2 @@\n+p\n+q\n" +
       "\\ No newline at end of file\n";
-    expect(parseDiffCoverage(diff).get("a.ts")).toEqual(new Set([2, 20, 21]));
+    expect(Array.from(parseDiffCoverage(diff).get("a.ts") ?? [])).toEqual(Array.from([2, 20, 21]));
   });
 
   it("keeps a trailing space in a file name", () => {
     // Real git output for a file named "sp " (git adds a tab after the path).
     const diff = "diff --git a/sp  b/sp \nindex 7898192..422c2b7 100644\n--- a/sp \t\n+++ b/sp \t\n@@ -1,0 +2 @@ a\n+b\n";
     expect([...parseDiffCoverage(diff).keys()]).toEqual(["sp "]);
-    expect(parseDiffCoverage(diff).get("sp ")).toEqual(new Set([2]));
+    expect(Array.from(parseDiffCoverage(diff).get("sp ") ?? [])).toEqual(Array.from([2]));
+  });
+});
+
+function spillPatch(path: string, patch: string): { entry: DiffEntry; dispose: () => void } {
+  const root = tempDir("oq-diff-reconstruct-");
+  const store = new DiffStore("reconstruct", root);
+  // Push a 5 MB dummy file first when the patch itself is under 5 MB, or push the patch directly when over 5 MB.
+  if (Buffer.byteLength(patch, "utf8") <= 5 * 1024 * 1024) {
+    store.push("pad.txt", Buffer.alloc(5 * 1024 * 1024 + 1, 97));
+  }
+  store.push(path, Buffer.from(patch, "utf8"));
+  const entries = store.finish();
+  const entry = entries.find((e) => e.path === path)!;
+  expect(entry.file).toBeTruthy();
+  expect(entry.text).toBeUndefined();
+  return { entry, dispose: () => { cleanupDiffs({ diffs: entries }); store.dispose(); } };
+}
+
+describe("reconstructOldText", () => {
+  it("rebuilds old text from a disk-spilled patch over 5 MB", () => {
+    const oldLines = Array.from({ length: 300 }, (_, i) => `old-${i}-${"a".repeat(11_000)}`);
+    const newLines = Array.from({ length: 298 }, (_, i) => `new-${i}-${"b".repeat(11_000)}`);
+    const patch =
+      "diff --git a/data.json b/data.json\n--- a/data.json\n+++ b/data.json\n" +
+      `@@ -1,${oldLines.length} +1,${newLines.length} @@\n` +
+      oldLines.map((l) => `-${l}\n`).join("") +
+      newLines.map((l) => `+${l}\n`).join("");
+    expect(Buffer.byteLength(patch, "utf8")).toBeGreaterThan(6 * 1024 * 1024);
+    const { entry, dispose } = spillPatch("data.json", patch);
+    try {
+      const rebuilt = reconstructOldText(entry, newLines.join("\n") + "\n", 5 * 1024 * 1024);
+      expect(rebuilt).toBe(oldLines.join("\n"));
+    } finally {
+      dispose();
+    }
+  });
+
+  it("rebuilds across multi-page >64 KB hunks with context, additions, and deletions", () => {
+    const oldLines = [
+      "head",
+      ...Array.from({ length: 80 }, (_, i) => `old-body-${i}-${"x".repeat(1000)}`),
+      "middle",
+      ...Array.from({ length: 80 }, (_, i) => `old-tail-${i}-${"y".repeat(1000)}`),
+      "foot",
+    ];
+    const newLines = [
+      "head",
+      ...Array.from({ length: 80 }, (_, i) => `new-body-${i}-${"z".repeat(1000)}`),
+      "middle",
+      "foot",
+    ];
+    const patch =
+      "diff --git a/big.txt b/big.txt\n--- a/big.txt\n+++ b/big.txt\n" +
+      `@@ -1,${oldLines.length} +1,${newLines.length} @@\n` +
+      " head\n" +
+      oldLines.slice(1, 81).map((l) => `-${l}\n`).join("") +
+      newLines.slice(1, 81).map((l) => `+${l}\n`).join("") +
+      " middle\n" +
+      oldLines.slice(82, 162).map((l) => `-${l}\n`).join("") +
+      " foot\n";
+    const { entry, dispose } = spillPatch("big.txt", patch);
+    try {
+      expect(patchIndex(entry).hunks.length).toBeGreaterThan(2);
+      const rebuilt = reconstructOldText(entry, newLines.join("\n") + "\n", 5 * 1024 * 1024);
+      expect(rebuilt).toBe(oldLines.join("\n"));
+    } finally {
+      dispose();
+    }
+  });
+
+  it("rebuilds pure deletions at line 0 and mid-file, pure additions, and missing final newlines", () => {
+    // Pure deletion at line 0 into an empty file
+    const delEmpty: DiffEntry = { path: "a.txt", text: "@@ -1,2 +0,0 @@\n-alpha\n-beta\n" };
+    expect(reconstructOldText(delEmpty, "", 1024)).toBe("alpha\nbeta");
+
+    // Pure deletion at line 0 before surviving lines
+    const delTop: DiffEntry = { path: "a.txt", text: "@@ -1,2 +0,0 @@\n-alpha\n-beta\n" };
+    expect(reconstructOldText(delTop, "gamma\n", 1024)).toBe("alpha\nbeta\ngamma");
+
+    // Pure deletion mid-file
+    const delMid: DiffEntry = { path: "a.txt", text: "@@ -2,2 +1,0 @@\n-b\n-c\n" };
+    expect(reconstructOldText(delMid, "a\nd\n", 1024)).toBe("a\nb\nc\nd");
+
+    // Pure addition mid-file and from empty
+    const addMid: DiffEntry = { path: "a.txt", text: "@@ -1,0 +2,2 @@\n+b\n+c\n" };
+    expect(reconstructOldText(addMid, "a\nb\nc\nd\n", 1024)).toBe("a\nd");
+    const addAll: DiffEntry = { path: "a.txt", text: "@@ -0,0 +1,2 @@\n+x\n+y\n" };
+    expect(reconstructOldText(addAll, "x\ny\n", 1024)).toBe("");
+
+    // "\ No newline at end of file" on both sides
+    const noNewline: DiffEntry = {
+      path: "a.txt",
+      text: "@@ -1,2 +1,2 @@\n keep\n-old-end\n\\ No newline at end of file\n+new-end\n\\ No newline at end of file\n",
+    };
+    expect(reconstructOldText(noNewline, "keep\nnew-end", 1024)).toBe("keep\nold-end");
+
+    // Patch itself missing a trailing LF on the last '-' row
+    const openPatch: DiffEntry = { path: "a.txt", text: "@@ -1,2 +0,0 @@\n-first\n-last" };
+    expect(reconstructOldText(openPatch, "", 1024)).toBe("first\nlast");
+  });
+
+  it("aborts over maxBytes before reading oversized removed payload or '+' rows", () => {
+    const bigRemoved = "r".repeat(200_000);
+    const bigAdded = "a".repeat(200_000);
+    const patch =
+      "diff --git a/x.json b/x.json\n--- a/x.json\n+++ b/x.json\n" +
+      "@@ -1,2 +1,2 @@\n" +
+      "-small\n" +
+      `-${bigRemoved}\n` +
+      `+${bigAdded}\n` +
+      "+tail\n";
+    const { entry, dispose } = spillPatch("x.json", patch);
+    try {
+      const index = patchIndex(entry);
+      const beforeReads = index.readBytes;
+      expect(reconstructOldText(entry, `${bigAdded}\ntail\n`, 1024)).toBeNull();
+      // Only "small" (5 bytes) was read before the 200 KB removed row aborted; neither 200 KB row was read.
+      expect(index.readBytes - beforeReads).toBe(5);
+    } finally {
+      dispose();
+    }
+
+    // Pure addition patch over disk reads zero payload bytes for '+' rows.
+    const addOnlyPatch =
+      "diff --git a/y.json b/y.json\n--- a/y.json\n+++ b/y.json\n" +
+      `@@ -1,0 +2,1 @@\n+${bigAdded}\n`;
+    const addSpill = spillPatch("y.json", addOnlyPatch);
+    try {
+      const index = patchIndex(addSpill.entry);
+      const beforeReads = index.readBytes;
+      expect(reconstructOldText(addSpill.entry, `keep\n${bigAdded}\n`, 1024)).toBe("keep");
+      expect(index.readBytes - beforeReads).toBe(0);
+    } finally {
+      addSpill.dispose();
+    }
+  });
+
+  it("returns null on multi-section, empty, and mismatched diffs", () => {
+    // Multi-section typechange patch (deletion section + addition section)
+    const multiSection: DiffEntry = {
+      path: "t.json",
+      text:
+        "diff --git a/t.json b/t.json\ndeleted file mode 120000\n--- a/t.json\n+++ /dev/null\n@@ -1 +0,0 @@\n-target.json\n" +
+        "diff --git a/t.json b/t.json\nnew file mode 100644\n--- /dev/null\n+++ b/t.json\n@@ -0,0 +1 @@\n+{}\n",
+    };
+    expect(reconstructOldText(multiSection, "{}\n", 1024)).toBeNull();
+
+    // Empty diff (no hunks)
+    const noHunks: DiffEntry = { path: "e.json", text: "diff --git a/e.json b/e.json\nrename from a.json\nrename to e.json\n" };
+    expect(reconstructOldText(noHunks, "{}\n", 1024)).toBeNull();
+
+    // Mismatched diff: hunk starts past next.length
+    const pastEnd: DiffEntry = { path: "m.json", text: "@@ -10,1 +10,1 @@\n-old\n+new\n" };
+    expect(reconstructOldText(pastEnd, "only-one-line\n", 1024)).toBeNull();
+
+    // Mismatched diff: '+' row advances past next.length
+    const extraPlus: DiffEntry = { path: "m.json", text: "@@ -1,1 +1,3 @@\n-old\n+a\n+b\n+c\n" };
+    expect(reconstructOldText(extraPlus, "a\nb\n", 1024)).toBeNull();
+
+    // Mismatched diff: context row past next.length
+    const extraContext: DiffEntry = { path: "m.json", text: "@@ -1,2 +1,2 @@\n a\n b\n" };
+    expect(reconstructOldText(extraContext, "a\n", 1024)).toBeNull();
   });
 });

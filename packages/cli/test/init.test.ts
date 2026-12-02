@@ -78,6 +78,11 @@
 // 29. The scanners init downloads ignore the repo's config (scanners.disable,
 //     review.paths.exclude), take a React Native app's CocoaPods Gemfile for
 //     a Rails app, give no reason line per scanner, or --dry-run downloads.
+// 30. Uninstalling one agent removes a file another agent still set up
+//     needs (the project skill Codex and Cursor share, issue 343), whether
+//     both were set up in one init or in two, or on a teammate's machine
+//     that has no record; or the file stays once neither agent is set up;
+//     or a named pipe at a file of the agent that stays hangs the uninstall.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -88,6 +93,7 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
+  renameSync,
   statSync,
   symlinkSync,
   utimesSync,
@@ -95,10 +101,10 @@ import {
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { BIN, cli, env, git, inTerminal, promptsAsked, sandbox, snapshot, status, tree, type Sandbox } from "./init-helpers.js";
+import { BIN, cli, env, git, inTerminal, lockTools, promptsAsked, sandbox, snapshot, status, tree, type Sandbox } from "./init-helpers.js";
 import { gitDirs } from "../src/agents/git.js";
 import { Guard } from "../src/agents/guarded-fs.js";
-import { isShippedSkill } from "../src/agents/targets.js";
+import { isShippedSkill, teamSection } from "../src/agents/targets.js";
 import { adoptTempDir, removeTempDirs } from "../../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -182,7 +188,7 @@ describe("init, user scope, all agents", () => {
 
   it("20. writes one line into each agent's global instruction file", () => {
     for (const file of [join(s.home, ".claude/CLAUDE.md"), join(s.home, ".codex/AGENTS.md")]) {
-      expect(sectionOf(file)).toEqual(["Before any push, review the change with the openqodex skill."]);
+      expect(sectionOf(file)).toEqual(["Before any push in a repository that has an OpenQodex settings file (`.openqodex/config.yaml`, or `.openqodex.yaml` at its root), review the change with the openqodex skill."]);
     }
   });
 
@@ -464,11 +470,89 @@ describe("init, project scope", () => {
     expect(existsSync(join(s.repo, ".claude/settings.json"))).toBe(false);
   });
 
+  const SHARED_SKILL = ".agents/skills/openqodex/SKILL.md";
+  const project = (s: Sandbox, ...args: string[]) => {
+    const r = cli(s, ["init", "--yes", "--project", "--hook", "none", ...args]);
+    expect(r.status, r.stderr).toBe(0);
+  };
+
+  it("30. uninstalling Codex or Cursor keeps the skill the other still uses, set up in one init or in two", () => {
+    for (const [setup, first, second] of [
+      [[["--agent", "codex", "--agent", "cursor"]], "codex", "cursor"],
+      [[["--agent", "codex", "--agent", "cursor"]], "cursor", "codex"],
+      [[["--agent", "codex"], ["--agent", "cursor"]], "cursor", "codex"],
+      [[["--agent", "cursor"], ["--agent", "codex"]], "codex", "cursor"],
+    ] as const) {
+      const s = sandbox();
+      for (const args of setup) project(s, ...args);
+      const skill = join(s.repo, SHARED_SKILL);
+      expect(existsSync(skill)).toBe(true);
+      project(s, "--uninstall", "--agent", first);
+      expect(existsSync(skill), `${second} still set up after ${first} was removed, its skill`).toBe(true);
+      project(s, "--uninstall", "--agent", second);
+      expect(existsSync(skill), `both removed, the skill`).toBe(false);
+    }
+  });
+
+  it("30. on a teammate's machine with no record, uninstalling Codex keeps the skill Cursor still uses", () => {
+    const s = sandbox();
+    project(s, "--agent", "codex", "--agent", "cursor");
+    git(s.repo, "add", "-A");
+    git(s.repo, "commit", "-q", "-m", "openqodex");
+    const teammate = { ...s, home: join(s.root, "teammate"), oqHome: join(s.root, "teammate", ".openqodex") };
+    mkdirSync(teammate.home);
+    const skill = join(s.repo, SHARED_SKILL);
+    project(teammate, "--uninstall", "--agent", "codex");
+    expect(existsSync(skill), "Cursor still set up, its skill").toBe(true);
+    expect(existsSync(join(s.repo, ".codex/hooks.json")), "Codex's own hook file").toBe(false);
+    project(teammate, "--uninstall", "--agent", "cursor");
+    expect(existsSync(skill), "both removed, the skill").toBe(false);
+  });
+
+  it("30. a named pipe at a file of the agent that stays never hangs the uninstall, and keeps the shared skill", () => {
+    const s = sandbox();
+    project(s, "--agent", "codex", "--agent", "cursor");
+    // Cursor's rule gone, so the uninstall has to read its MCP file to tell
+    // whether Cursor is still set up; that file is a named pipe with no writer.
+    renameSync(join(s.repo, ".cursor/rules/openqodex.mdc"), join(s.root, "rule.mdc"));
+    const mcp = join(s.repo, ".cursor/mcp.json");
+    renameSync(mcp, join(s.root, "mcp.json"));
+    expect(spawnSync("mkfifo", [mcp]).status).toBe(0);
+    const r = spawnSync(process.execPath, [BIN, "init", "--yes", "--project", "--uninstall", "--agent", "codex", "--no-review"], { cwd: s.repo, env: env(s), encoding: "utf8", timeout: 15_000 });
+    expect(r.error, "the uninstall did not finish in 15 seconds").toBeUndefined();
+    expect(r.status, r.stderr).toBe(0);
+    expect(existsSync(join(s.repo, SHARED_SKILL)), "a pipe there counts as Cursor still set up").toBe(true);
+  }, 30_000);
+
+  it("30. the team section in AGENTS.md never counts as Codex set up, so uninstalling Cursor removes the skill", () => {
+    const s = sandbox();
+    const agents = join(s.repo, "AGENTS.md");
+    writeFileSync(agents, `${teamSection("0.12.0")}\n`);
+    project(s, "--agent", "cursor");
+    const skill = join(s.repo, SHARED_SKILL);
+    expect(existsSync(skill)).toBe(true);
+    project(s, "--uninstall", "--agent", "cursor");
+    expect(existsSync(skill), "only Cursor was set up, its skill").toBe(false);
+    expect(readFileSync(agents, "utf8")).toBe(`${teamSection("0.12.0")}\n`);
+  });
+
+  it("30. a file reached through a folder link the repository holds never counts as Cursor set up", () => {
+    const s = sandbox();
+    project(s, "--agent", "codex");
+    const outside = join(s.root, "outside-cursor");
+    mkdirSync(join(outside, "rules"), { recursive: true });
+    writeFileSync(join(outside, "rules", "openqodex.mdc"), "not ours\n");
+    symlinkSync(outside, join(s.repo, ".cursor"));
+    project(s, "--uninstall", "--agent", "codex");
+    expect(existsSync(join(s.repo, SHARED_SKILL)), "Cursor's files lie behind a link init never writes through, the skill").toBe(false);
+    expect(readFileSync(join(outside, "rules", "openqodex.mdc"), "utf8")).toBe("not ours\n");
+  });
+
   it("keeps an AGENTS.md section the developer edited", () => {
     const s = sandbox();
     expect(cli(s, ["init", "--yes", "--project", "--agent", "codex"]).status).toBe(0);
     const agents = join(s.repo, "AGENTS.md");
-    const edited = readFileSync(agents, "utf8").replace("## Review with OpenQodex", "## Review with OpenQodex, our way");
+    const edited = readFileSync(agents, "utf8").replace("review the change", "review the change our way");
     writeFileSync(agents, edited);
     const again = cli(s, ["init", "--yes", "--project", "--agent", "codex"]);
     expect(again.status, again.stderr).toBe(0);
@@ -522,17 +606,36 @@ describe("20. the global section and what init says it wrote", () => {
     expect(sectionOf(claudeMd)).toHaveLength(1);
     expect(readFileSync(claudeMd, "utf8").startsWith("# Mine\n")).toBe(true);
   });
+
+  // The one-line note of 0.9.0 to 0.24.0 asked for a review in every
+  // repository; the current one only where a settings file opts in.
+  const ONE_LINE = [START, "Before any push, review the change with the openqodex skill.", "<!-- openqodex:end -->"].join("\n");
+
+  it("replaces the one-line note of an earlier version in place, recorded or not, and keeps an edited one", () => {
+    const s = sandbox();
+    const claudeMd = join(s.home, ".claude/CLAUDE.md");
+    const codexMd = join(s.home, ".codex/AGENTS.md");
+    mkdirSync(join(s.home, ".claude"), { recursive: true });
+    mkdirSync(join(s.home, ".codex"), { recursive: true });
+    writeFileSync(claudeMd, `# Mine\n\n${ONE_LINE}\n\nAfter.\n`);
+    const edited = ONE_LINE.replace("openqodex skill.", "openqodex skill, always.");
+    writeFileSync(codexMd, `${edited}\n`);
+    const r = cli(s, ["init", "--yes", "--agent", "claude-code", "--agent", "codex"]);
+    expect(r.status, r.stderr).toBe(0);
+    expect(readFileSync(claudeMd, "utf8")).toMatch(/^# Mine\n\n<!-- openqodex:start -->\nBefore any push in a repository that has an OpenQodex settings file [^\n]*\n<!-- openqodex:end -->\n\nAfter\.\n$/);
+    expect(readFileSync(codexMd, "utf8")).toBe(`${edited}\n`);
+  });
 });
 
 describe("19. init with no agent found", () => {
   // Agent detection also sees a real system Cursor installation.
-  it.skipIf(existsSync("/Applications/Cursor.app"))("in a terminal, offers the four agents and installs into the one chosen", () => {
+  it.skipIf(existsSync("/Applications/Cursor.app"))("in a terminal, offers the five agents and installs into the one chosen", () => {
     const s = sandbox();
     // Space ticks the first agent, Claude Code; clack redraws that line only.
     const r = inTerminal(s, ["init"], [["Space: select", " "], ["◼ Claude Code", "\r"], ["Write these files?", "\r"]]);
     expect(r.stdout).toContain("No coding agent found on this machine");
     expect(r.status, r.stdout).toBe(0);
-    for (const name of ["Claude Code", "Cursor", "Codex CLI", "Cline"]) expect(r.stdout).toContain(name);
+    for (const name of ["Claude Code", "Cursor", "Codex CLI", "Cline", "Goose"]) expect(r.stdout).toContain(name);
     // No other question than the chooser and the one confirmation.
     expect(promptsAsked(r.stdout).filter((p) => p !== "Write these files?" && !p.startsWith("No coding agent found"))).toEqual([]);
     expect(existsSync(join(s.home, ".claude/skills/openqodex/SKILL.md"))).toBe(true);
@@ -544,7 +647,7 @@ describe("19. init with no agent found", () => {
     const before = snapshot(s);
     const r = cli(s, ["init", "--yes"]);
     expect(r.status).toBe(2);
-    for (const agent of ["claude-code", "cursor", "codex", "cline", "all"]) expect(r.stderr).toContain(`--agent ${agent}`);
+    for (const agent of ["claude-code", "cursor", "codex", "cline", "goose", "all"]) expect(r.stderr).toContain(`--agent ${agent}`);
     expect(snapshot(s)).toEqual(before);
   });
 });
@@ -592,16 +695,6 @@ describe("18. init asks once", () => {
     }
   });
 });
-
-// A live lock on every tool makes the background install skip it, so a test
-// that tracks files never starts a download.
-function lockTools(s: Sandbox): void {
-  const tools = Object.keys(readJson<{ tools: Record<string, unknown> }>(join(BIN, "..", "..", "toolchain.json")).tools);
-  for (const tool of tools) {
-    mkdirSync(join(s.oqHome, "tools", tool), { recursive: true });
-    writeFileSync(join(s.oqHome, "tools", tool, ".lock"), `${process.pid} test\n`);
-  }
-}
 
 describe("init, after writing", () => {
   it("downloads what the repo's files and config call for, says why, and --dry-run downloads nothing (29)", () => {

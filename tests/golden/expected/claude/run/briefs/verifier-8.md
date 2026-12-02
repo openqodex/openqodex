@@ -30,7 +30,7 @@ index 0000000..d551e32
 
 Built on this machine from 4 files of 4 eligible files in <SECONDS> s, fresh from cached facts; 6 call sites in the repository could not be bound.
 
-How to read this block. A change in behaviour to a touched symbol (its signature, return shape, errors, side effects or ordering) can break a caller outside the diff. Open the call sites that matter for this change and read them. Raise a finding only when a caller actually breaks, and anchor it on the changed line that breaks it. "certain" means an import, a definition in the same scope or a known receiver type proves the call, and every step it rests on is proved. "likely" means a stated convention picked the one target; its note says which, and it is a lead to check, not a fact. "possible" means the call may run this code and nothing proves it does: a call through an interface or a base type that one of several implementations or overrides answers, or a function used as a value that a callee, an alias, a table or a returned value may call. A possible caller is a lead to check, never proof that the code runs, and never proof that nothing else does. A caller list marked as a floor may be short: the graph could not bind some calls (a value of unknown type, a callback, a computed member), a call may reach the symbol only possibly, or some files were not read. Zero callers on a floor never means unused. Everything this block leaves out is in `.openqodex-review/graph/`, inside the folder you read: `index.md` lists the files, `callers/<key>.json` holds every caller of a symbol with its tier, `implementers/<key>.json` what implements or overrides it, `references/<key>.json` where it is used as a value or a type, `unknowns.json` what the graph could not see. Reading them does not count as reading the changed lines.
+How to read this block. A change in behaviour to a touched symbol (its signature, return shape, errors, side effects or ordering) can break a caller outside the diff. Open the call sites that matter for this change and read them. Raise a finding only when a caller actually breaks, and anchor it on the changed line that breaks it. "certain" means an import, a definition in the same scope or a known receiver type proves the call, and every step it rests on is proved. "likely" means a stated convention picked the one target; its note says which, and it is a lead to check, not a fact. "possible" means the call may run this code and nothing proves it does: a call through an interface or a base type that one of several implementations or overrides answers, or a function used as a value that a callee, an alias, a table or a returned value may call. A possible caller is a lead to check, never proof that the code runs, and never proof that nothing else does. A caller list marked as a floor may be short: the graph could not bind some calls (a value of unknown type, a callback, a computed member), a call may reach the symbol only possibly, or some files were not read. Zero callers on a floor never means unused. Everything this block leaves out is in `.openqodex-review/graph/`, inside the folder you read: `index.md` lists the files, `callers/<key>.json` holds each caller the graph found for a symbol, with its tier, `implementers/<key>.json` what implements or overrides it, `references/<key>.json` where it is used as a value or a type, `unknowns.json` what the graph could not see. Reading them does not count as reading the changed lines.
 
 Risk: low (2 symbols touched, 0 callers in 0 files)
 
@@ -169,6 +169,17 @@ used at package.json:2 (by name, unverified: the same name may be another thing)
 4	  "private": true,
 ```
 
+#### CREATE: 2 snapshot files
+
+used at db/migrations/001\_create\_items.sql:2 (by name, unverified: the same name may be another thing)
+
+```
+1	-- The items table of the production Postgres database.
+2	CREATE TABLE IF NOT EXISTS items (
+3	    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+4	    name text NOT NULL,
+```
+
 #### items: 5 snapshot files
 
 used at app/server.py:10 (by name, unverified: the same name may be another thing)
@@ -256,57 +267,6 @@ used at deploy/deployment.yaml:60 (by name, unverified: the same name may be ano
 60	              path: /items
 61	              port: 5000
 62	---
-```
-
-#### CREATE: 2 snapshot files
-
-used at db/migrations/001\_create\_items.sql:2 (by name, unverified: the same name may be another thing)
-
-```
-1	-- The items table of the production Postgres database.
-2	CREATE TABLE IF NOT EXISTS items (
-3	    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-4	    name text NOT NULL,
-```
-
-#### The: 4 snapshot files
-
-used at db/migrations/001\_create\_items.sql:1 (by name, unverified: the same name may be another thing)
-
-```
-1	-- The items table of the production Postgres database.
-2	CREATE TABLE IF NOT EXISTS items (
-3	    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-```
-
-used at infra/main.tf:14 (by name, unverified: the same name may be another thing)
-
-```
-12	variable "vpc_id" {
-13	  type        = string
-14	  description = "The VPC the shop API runs in."
-15	}
-16	
-```
-
-used at infra/main.tf:42 (by name, unverified: the same name may be another thing)
-
-```
-40	variable "subnet_id" {
-41	  type        = string
-42	  description = "The private subnet the shop API hosts run in."
-43	}
-44	
-```
-
-used at infra/main.tf:46 (by name, unverified: the same name may be another thing)
-
-```
-44	
-45	resource "aws_network_interface" "api" {
-46	  description     = "The shop API host's interface"
-47	  subnet_id       = var.subnet_id
-48	  security_groups = [aws_security_group.api.id]
 ```
 
 

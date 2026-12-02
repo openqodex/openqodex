@@ -11,6 +11,7 @@
 // it resolves only the scanners its own change calls for.
 import { isAbsolute, relative, resolve } from "node:path";
 import { getChange, loadConfig } from "@openqodex/core";
+import { removeDiffs } from "../pipeline.js";
 import { parseFlags } from "../flags.js";
 import { ALL_TIMEOUT_SECONDS, CHANGE_TIMEOUT_SECONDS, runReview } from "../review-run.js";
 import type { ReviewEnd, ReviewOptions } from "../review-run.js";
@@ -73,9 +74,12 @@ export async function reviewAfterInit(o: {
   ask?: () => Promise<Choice>;
   // FIRST_REVIEW_INSTALL_WAIT_MS unless a test asks for less.
   installWaitMs?: number;
+  // Filled with why the review was skipped, for the usage data.
+  end?: { why?: string };
 }): Promise<FirstReview> {
   const ended = await firstReview(o);
   firstReviewLine(ended.ended, ended.why);
+  if (o.end) o.end.why = ended.why;
   return ended.ended;
 }
 
@@ -85,7 +89,7 @@ async function firstReview(o: Parameters<typeof reviewAfterInit>[0]): Promise<{ 
     const installBudgetMs = o.installWaitMs ?? FIRST_REVIEW_INSTALL_WAIT_MS;
     const review = async (extra: Partial<ReviewOptions>): Promise<{ ended: FirstReview; why?: string }> => {
       const end: ReviewEnd = { ended: "nothing", installing: [] };
-      await runReview({ flags: global, scope: {}, noGraph: false, timeoutMs: CHANGE_TIMEOUT_SECONDS * 1000, drivers: o.drivers, end, installBudgetMs, ...extra });
+      await runReview({ flags: global, scope: {}, noGraph: false, timeoutMs: CHANGE_TIMEOUT_SECONDS * 1000, drivers: o.drivers, end, installBudgetMs, fromInit: true, ...extra });
       if (end.installing.length > 0) out(`Still downloading: ${end.installing.join(", ")}. The next review includes them once they finish.`);
       return end.ended === "nothing" ? { ended: "skipped", why: "nothing to review" } : { ended: end.ended, why: end.why };
     };
@@ -94,22 +98,24 @@ async function firstReview(o: Parameters<typeof reviewAfterInit>[0]): Promise<{ 
       .map(([path, content]) => ({ path: relative(resolve(o.repoRoot), resolve(path)), content }))
       .filter((f) => f.path !== "" && !f.path.startsWith("..") && !isAbsolute(f.path));
     const change = await getChange({ repoRoot: o.repoRoot, scope: {}, exclude: config.exclude, defaultBase: config.defaultBase, overlay });
-    if (change.files.length > 0) {
-      out();
-      out("Reviewing your change now. This takes a few minutes.");
-      return await review({ overlay });
-    }
-    if (!o.interactive) {
-      out();
-      out("No change to review here. To review something else, run one of these:");
-      out(`  ${o.runner} review --all          the whole repository`);
-      out(`  ${o.runner} review '#<number>'    a pull request`);
-      out(`  ${o.runner} review <branch>       a branch`);
-      return { ended: "skipped", why: "no change to review" };
-    }
-    const choice = await (o.ask ?? askWhat)();
-    if (choice === null) return { ended: "skipped", why: "not now" };
-    return await review(choice.kind === "all" ? { all: true, timeoutMs: ALL_TIMEOUT_SECONDS * 1000 } : { target: choice.target });
+    try {
+      if (change.files.length > 0) {
+        out();
+        out("Reviewing your change now. This takes a few minutes.");
+        return await review({ overlay });
+      }
+      if (!o.interactive) {
+        out();
+        out("No change to review here. To review something else, run one of these:");
+        out(`  ${o.runner} review --all          the whole repository`);
+        out(`  ${o.runner} review '#<number>'    a pull request`);
+        out(`  ${o.runner} review <branch>       a branch`);
+        return { ended: "skipped", why: "no change to review" };
+      }
+      const choice = await (o.ask ?? askWhat)();
+      if (choice === null) return { ended: "skipped", why: "not now" };
+      return await review(choice.kind === "all" ? { all: true, timeoutMs: ALL_TIMEOUT_SECONDS * 1000 } : { target: choice.target });
+    } finally { removeDiffs(change); }
   } catch (error) {
     process.stderr.write(`openqodex: the review after init did not run: ${error instanceof Error ? error.message : String(error)}\n`);
     return { ended: "incomplete", why: "the review stopped with an error, shown above" };

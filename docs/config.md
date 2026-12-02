@@ -1,6 +1,6 @@
 # Configuration
 
-OpenQodex reads `.openqodex/config.yaml` in the repository. Every key is optional. With no file, the defaults apply, and OpenQodex warns but never blocks.
+OpenQodex reads `.openqodex/config.yaml` in the repository. Every key is optional. With no file, the defaults apply, and OpenQodex warns but never blocks. The file is also what opts a repository in: the line `init` adds to each agent's global instructions, and the push checks inside Claude Code and Codex, act only in a repository that has it (or `.openqodex.yaml`).
 
 - `.openqodex.yaml` at the root, the 0.1.0 location, is still read when `.openqodex/config.yaml` does not exist. With both, OpenQodex reads `.openqodex/config.yaml` only and warns.
 - `--config <path>` reads another file instead of either.
@@ -23,7 +23,9 @@ An unknown key prints a warning and is ignored. A name in `scanners.disable` tha
 | `review.default_base` | `null` | The branch or ref to diff against when the branch has no upstream; null uses the remote's default branch. |
 | `review.include_fixtures` | `false` | Keep scanner findings in test fixtures, mocks and snapshots. |
 | `review.instructions_files` | `[]` | Repo-relative convention paths or globs the owners chose for the reviewer. Empty reads none. |
-| `review.stages` | `true` | The staged review when openqodex starts its own reviewer: two finder sessions per changed file, then a fresh verifier per batch of candidates. false runs one pass. --agent and --all always run one pass. |
+| `review.stages` | `true` | Staged review, the default, splits the change into units. A unit holds a few small files, one measured part or one [structural summary](claude-code-review.md#structural-summaries). Two fresh finder sessions read each unit. A fresh verifier then checks the candidates on each changed file. `false` selects the legacy single pass, without parts, structural summaries or coverage labels. The single pass brief carries at most 200 KB of diff text. Only the single pass has that cap. Its delivery pages hold at most 4,000 rows and 512 KB, as in the staged review. Both routes cut a line over 2,000 bytes into fragments. The single pass does not require a replaced line's old text; its pages still carry pure deletions in fragments. `--agent` and `--all` always run one pass. |
+| `review.reviewers` | `[]` | The reviewers to try, top to bottom, each a `tool` (claude or codex) with an optional `model` and `effort`. One that cannot start here is passed over with its reason; one whose model hits a limit or cannot serve stops the review, which starts again on the next entry. Empty: the agent you run the review from, then Claude Code, then Codex. `openqodex guide config` lists the values each tool takes. |
+| `review.reviewer_web` | `on` | `off` removes the reviewer's web tools: Claude Code's WebSearch and WebFetch, Codex's cached web search. `--reviewer-web` wins for one run. |
 | `scanners.disable` | `[]` | Built-in scanners to switch off, by name. |
 | `scanners.custom` | `[]` | Open source scanners to add by GitHub link; each runs only after openqodex trust. |
 | `graph.enabled` | `true` | Show the callers and importers of the changed code in the brief. |
@@ -31,8 +33,11 @@ An unknown key prints a warning and is ignored. A name in `scanners.disable` tha
 | `graph.max_files` | `4000` | New parses per build: files past this count wait for a later build. Facts already cached are not counted. |
 | `graph.max_file_bytes` | `524288` | Files larger than this, in bytes, are left out of the code graph. |
 | `graph.max_cache_mb` | `512` | The size bound of .openqodex/graph/, in MB; the oldest builds and facts no kept build names are removed first. |
-| `graph.max_heap_mb` | `1536` | The memory the code graph may use, in MB; files past it are left out and the graph says so. |
+| `graph.max_heap_mb` | `1536` | Heap bound for the code graph, in MB. Past it, every stage stops and returns a partial graph. |
+| `openqodex_telemetry` | `1` | 0 stops the anonymous usage data for this repository: nothing is sent. `openqodex guide telemetry` lists what is sent. |
 <!-- config-keys:end -->
+
+`openqodex_telemetry` is not in the config file `init` writes; add the line yourself. `telemetry` lists the other ways to turn usage data off.
 
 ## A full example
 
@@ -70,6 +75,8 @@ Paths are relative to the repository. Globs use `*`, `**` and `?`. They match tr
 `init` lists known candidates with their sizes and asks which files the reviewer may use. With no interactive terminal, including `--yes`, it selects nothing and prints the key to set. A review with an empty list prints one hint when candidates exist. Files containing only shipped OpenQodex sections or an unchanged shipped rule file do not count as candidates. Re-running init keeps existing entries in place, drops deselected candidates and appends new choices. It keeps comments and anchors on retained entries. It writes into `pr_review` when that is the existing block. An agent must ask the developer before adding paths.
 
 The brief quotes the chosen files after `.openqodex/custom-instructions.md`. Only conventions that apply to the changed code count. Stated scopes and exceptions apply. Custom instructions win on conflict; a later file never silently overrides an earlier one.
+
+A written rule is a statement the code can be checked against, such as "every tenant-scoped query goes through the permission gate". A change that breaks one is a finding, not an observation. The finding keeps the category of the problem, such as security or bug, and cites the rule: the file, the heading it sits under, and the rule's exact words. The report prints it as `Rule: AGENTS.md > Data access: "<the rule>"`, and `report.json` keeps it under `rule` with the commit or work tree the file was read from. Before confirming, the verifier checks any exception the file states, such as "except in tests". A citation whose quoted words or heading are not in the file it cites is dropped from its finding, and a note on the finding says why. The finding stays. A quote of fewer than three words never counts as a citation. The heading is matched in any case, with or without a trailing colon, and may be the rule id that starts it, such as `R-7` for `## R-7: No raw SQL`. Curly quotes, emphasis and backticks do not have to match. A convention that is a wish or a matter of taste, such as style, naming, docs or test coverage, stays an observation.
 
 Exact shipped OpenQodex team and instruction sections, current and previous, are removed from the quoted copy, with a note. An unchanged shipped Cursor or Cline rule file is omitted whole, with a note when chosen. Edited files and edited text between those markers stay. A changed launcher command also makes a shipped rule file an owner-edited file. The manifest binds to each supplied file's original bytes and source. Finalize checks only that selection, so changing a skipped file does not invalidate the review.
 
@@ -130,13 +137,21 @@ A finding below this severity is left out of the report's findings and counted i
 One of `critical`, `major`, `minor`, `nitpick`, `info`. The default is unset.
 
 - Unset: OpenQodex warns and never blocks. No command exits 1. The push gate never denies a push.
-- Set: the verdict is `blocked` when a finding on a changed line is at or above this severity. `scan` and `review` exit 1. The push gate denies a push unless a finished review of the current change passed.
+- Set: the verdict is `blocked` when a finding on a changed line is at or above this severity. `scan` and `review` exit 1. The push gate denies a push unless a finished review of the current change passed. One exception: a review of the current change that did not finish never blocks the push. The hook prints one line saying the review is incomplete.
 
 Findings outside the changed lines never count toward the verdict.
 
 ## review.paths.exclude
 
 A list of globs. The default is an empty list. A matching file is left out of the change. The brief does not show it, and no finding in it is kept. Scanners do not receive it as a changed file. A scanner that reads a whole project, such as brakeman or golangci-lint, may still read it.
+
+A big file needs no exclusion.
+The default staged review cuts a large changed range into measured parts.
+Each part holds at most 4,000 rendered rows and 120 KB of rendered diff.
+A big JSON file or dependency store can get a [structural summary](claude-code-review.md#structural-summaries) instead.
+A structural summary is text that code builds from the parsed file.
+Smaller JSON changes are shown as rows.
+Use exclusions only when you want a file left out of the review.
 
 A renamed file has two paths, and each is matched on its own. A file renamed out of an excluded path is reviewed as a new file, with none of the excluded file's removed lines. A file renamed into an excluded path is reviewed as a deleted file.
 
@@ -274,16 +289,57 @@ The brief lists a function, class or type the change deletes as removed, with ea
 - `graph.max_files`: the most files one build parses. Files whose facts are already in `.openqodex/graph/` do not count, so a large repository completes over a few reviews, or in one `openqodex graph build`. The default is `4000`.
 - `graph.max_file_bytes`: a file larger than this, in bytes, is left out of the graph. The default is `524288`.
 - `graph.max_cache_mb`: the size bound of `.openqodex/graph/`, in MB. The oldest builds and facts no kept build names are removed first; builds in use are never removed. The default is `512`.
-- `graph.max_heap_mb`: the memory the graph may take, in MB. Past it no more files are read, and the graph says how many it left out. The default is `1536`: a whole build of a 14,000-file repository from cached facts needs about 1 GB.
+- `graph.max_heap_mb`: the memory the graph may take, in MB. Past it no more files are read, and the graph says how many it left out. The bound holds after the files are read too: past it, the calls not yet resolved stay unresolved, the framework plugins not yet run are skipped, the export surface is not compared, and the graph is partial and says so. The default is `1536`: a whole build of a 14,000-file repository from cached facts needs about 1 GB.
+
+## Reviewers
+
+`review.reviewers` says who reviews a change, for the whole team, in the order to try them. Each entry is a `tool`, `claude` or `codex`, with an optional `model` and `effort`:
+
+```yaml
+review:
+  reviewers:
+    - tool: claude
+      model: opus
+      effort: high
+    - tool: codex
+      model: gpt-5.5
+      effort: high
+  reviewer_web: on
+```
+
+- `tool: claude` is Claude Code. `model` is an alias (`fable`, `opus`, `sonnet`, `haiku`, also with a suffix such as `sonnet[1m]`) or a full model id. `effort` is `low`, `medium`, `high`, `xhigh` or `max`. Claude Code gets them as `--model` and `--effort`, so a model set here wins over `ANTHROPIC_MODEL`. Without a model, Claude Code takes `ANTHROPIC_MODEL`, else its own default.
+- `tool: codex` is Codex. `model` is a Codex model id. `effort` is `low`, `medium`, `high` or `xhigh`; `minimal` is refused, because OpenAI refuses web search at that effort. Codex gets them as `-m` and `-c model_reasoning_effort`. Without them, Codex uses its own defaults: the reviewer runs without your Codex `config.toml`.
+
+A value a tool cannot take, or one that starts like a flag, stops `review` with one line that names the file and the key, such as `review.reviewers[0].effort`.
+
+How `review` tries the list:
+
+1. Before anything starts, it passes over each entry that cannot start on this machine, with one line saying why: the agent is not installed, not logged in, or refused. A Codex entry is also passed over when the login's own list of models (`codex debug models`) does not hold its model. When that list cannot be read, the entry is tried.
+2. The first entry left reviews. When its reviewer hits a usage, rate or plan limit, or says its model does not exist, is not allowed for this login or is overloaded, `review` stops every reviewer session, drops their answers and starts the whole review again on the next entry. The next entry gets a fresh conversation and its own time budget. A timeout or a crash does not move to the next entry: it ends the run as before, since the next entry would most likely fail the same way. An overload Codex retries and recovers from within the same turn is not a failure. An entry that read or used anything outside the review copy, or during which the copy changed, is never dropped this way: the review ends incomplete and says why, as any review does.
+3. When no entry is left, the review is unavailable, and `review` names every entry and why. When an entry had started, `reviewer.json` in the run's folder says a reviewer started, and `usage.json` keeps the calls those runs made.
+
+`review` never starts a reviewer the list does not name. The report's reviewer line names the entry that reviewed, and each entry tried before it, with why.
+
+With no list, or `reviewers: []`, `review` picks the agent you run it from, then Claude Code, then Codex, as before lists existed.
+
+With no `review.reviewers` key at all, a review adds one line to its receipt and to the report's notes: the reviewer the automatic order picked, and that `openqodex init` pins the reviewers for the whole team. The line is left out with `reviewers: []`, which is the team's choice, with `--reviewer`, `--report-dir` or `--config`.
+
+On the command line, `--reviewer <tool>` or `--reviewer <tool>:<model>`, with `--reviewer-effort`, replaces the list for one run, with no fallback. `--reviewer auto` ignores the list.
+
+`init` writes a list when the file has none: the agent running `init` first, then the other one when it can start on this machine. Claude Code gets `model: opus` and `effort: high`. Codex gets the first model its login lists, and `effort: high`. In your own terminal, `init` shows that list and asks before writing it: keep it as shown, change it (it asks for the reviewer in each place in turn, so you can reorder it or leave reviewers out), or write no list. The models and effort stay as shown; to change one, edit the file afterwards. With `--yes`, with `--dry-run`, or from an agent with no terminal, `init` asks nothing and writes the list as shown. Running `init` again in a project whose file has no list offers the same choice. `init` keeps the rest of the file and its comments, and leaves a list the team already set, even an empty one. It also sets `min_version` to the release that reads the list (0.24.0) when the file has none, or sets it in place when it is empty, so an older openqodex stops and names the version it needs instead of ignoring the list. A `min_version` already there is never changed: a lower one is named, a higher one is kept.
+
+`review.reviewer_web` is `on` or `off`. The default is `on`: the reviewer gets Claude Code's WebSearch and WebFetch, or Codex's cached web search. `off` removes them. A reviewer that reads private code and untrusted text and can open web addresses can be talked into sending the code out, so set `off` if you do not accept that (`security`). `--reviewer-web` on the command line wins for one run.
+
+The list and `reviewer_web` are part of the config: a review briefed under one list does not finalize under another, and a review made under one list or `reviewer_web` does not satisfy the push hooks under another. In the GitHub Action they come from the pull request's base commit, like every other key; with `config-from: head`, a pull request can choose its own reviewer.
 
 ## The user config, ~/.openqodex/config.yaml
 
 One file in your home folder holds what is yours, not the team's. `OPENQODEX_HOME` moves it with the rest of `~/.openqodex/`.
 
 - `update`: `on` or `off`. The default is `on`. `off` stops the daily version check. `openqodex update --off` and `--on` write it.
-- `reviewer`: `auto`, `claude`, `codex` or `cursor`. The default is `auto`. The agent `review` starts as its reviewer; `--reviewer` on the command line wins. `claude` and `codex` are enabled; `cursor` makes `review` say why and exit 2. `auto` picks the agent running the command, then Claude Code, then Codex.
 - `skip_version`: a version such as `0.9.2`. No default. `openqodex update --rollback` writes it: the update never installs that release or an older one, and stays on for the next. A value that is not such a version pauses automatic updates, naming the value, until it is fixed.
-- `reviewer_web`: `on` or `off`. The default is `on`: the reviewer gets Claude Code's WebSearch and WebFetch, or Codex's cached web search. `off` removes them. A reviewer that reads private code and untrusted text and can open web addresses can be talked into sending the code out, so set `off` if you do not accept that (`security`). `--reviewer-web` on the command line wins for one run.
 
-A key OpenQodex does not know is ignored and named, with the known key nearest to it (`updat` is named with `update`), by `review`, `doctor` and `update --status`. While it is there, automatic updates pause: it may be a misspelled `update: off`. A file that does not parse or is not a list of keys and values, or an `update` value that is neither `on` nor `off`, turns updates off until it is fixed. A file that does not parse or is not a list of keys and values, or a `reviewer` or `reviewer_web` value not listed above, stops `review` with one line naming the file. `openqodex doctor` prints each key with the value in force and where it comes from: the file, the default, or an environment variable that turns updates off.
+Up to 0.23.0 this file also held `reviewer`, `reviewer_web`, `reviewer_model` and `reviewer_effort`. The project's `review.reviewers` and `review.reviewer_web` replace them. While they are there, `review` and `doctor` print one warning that names them and the lines to add to the project's config file: the one a review reads (`.openqodex/config.yaml`, or `.openqodex.yaml` in a project that still uses it), inside its `review:` or `pr_review:` block when it has one, leaving out a key it already holds. `reviewer: auto` needs no line: a project with no `review.reviewers` keeps the auto order. `reviewer`, `reviewer_model` and `reviewer_effort` are not read. A personal `reviewer_web: off` still keeps the web tools off, for now, unless `--reviewer-web on` is given; a later release stops reading it, so move it into the project's file. They are still known keys, so they never pause automatic updates.
+
+A key OpenQodex does not know is ignored and named, with the known key nearest to it (`updat` is named with `update`), by `review`, `doctor` and `update --status`. While it is there, automatic updates pause: it may be a misspelled `update: off`. A file that does not parse or is not a list of keys and values, or an `update` value that is neither `on` nor `off`, turns updates off until it is fixed. `review` names a file that does not parse or is not a list of keys and values, and goes on; `doctor` and `update --status` also name an `update` value that is neither `on` nor `off`. `openqodex doctor` prints each key with the value in force and where it comes from: the file, the default, or an environment variable that turns updates off.
 

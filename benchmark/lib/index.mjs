@@ -56,11 +56,18 @@
 //    purpose its run named (tune, score, diagnostic), the group key ends
 //    with it, and `tunedOn: true` marks an older entry whose reviewer was
 //    tuned on the cases it scored, so every generator labels the number.
+// 14. A release run of the published npm package is refused for lacking a
+//    local build commit, or accepted with a missing integrity, missing
+//    harness, dirty harness, file: tarball or mixed local/package shape: a
+//    package build names its published npm package, sha512 integrity, clean
+//    harness commit and harnessDirty flag, carries no local commit or dirty
+//    flag, and binds those fields into scoreHash and accepted.json.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { benchRoot } from "./cases.mjs";
 import { ISSUE_METRICS } from "./interval.mjs";
+import { NPM_PACKAGE_LABEL, PACKAGE_NAME, SHA512_SRI, VERSION, npmPackageLabel } from "./package.mjs";
 import { canonical, caseSetHash } from "./score.mjs";
 import { outsideProblems } from "./outside-boards.mjs";
 import { PURPOSES } from "./suites.mjs";
@@ -208,12 +215,100 @@ export function endedOf(manifest, resumes = []) {
   return { how: e.how ?? null, why: e.why ?? null };
 }
 
+export const isPackageBuild = (b) => Boolean(b && typeof b.package === "string");
+
+// Resolves `{ harness, harnessDirty }` for a published npm package run:
+// from `manifest.build` when present (refusing a malformed harness without
+// falling through to the access log, and checking agreement if the log also
+// has release-run harness lines), or from `accessLog` (`heldout-access.jsonl`)
+// for runs written before `run.mjs` recorded `build.harness`.
+export function resolvePackageHarness({ runId, manifest, accessLog = heldOutAccessPath() }) {
+  const b = manifest?.build ?? {};
+  const p = manifest?.package ?? {};
+  const expectedLabel = typeof p.name === "string" && typeof p.version === "string" ? npmPackageLabel(p.name, p.version) : null;
+  const expectedSuite = manifest?.suite ?? "planted";
+  const tagged = [];
+  if (accessLog && existsSync(accessLog)) {
+    for (const raw of readFileSync(accessLog, "utf8").split("\n")) {
+      if (!raw.trim()) continue;
+      let line;
+      try {
+        line = JSON.parse(raw);
+      } catch {
+        continue;
+      }
+      if (line?.runId === runId && line?.purpose === "release-run" && "harness" in line) tagged.push(line);
+    }
+  }
+  const matching = tagged.filter(
+    (line) =>
+      line.suite === expectedSuite
+      && line.release === manifest?.release
+      && expectedLabel !== null
+      && line.build === expectedLabel
+      && typeof p.integrity === "string"
+      && line.integrity === p.integrity
+      && HEX40.test(line.harness ?? ""),
+  );
+  const logHarnesses = new Set(matching.map((line) => line.harness));
+  if (logHarnesses.size > 1) {
+    throw new Error(`refused: ${runId} names ${logHarnesses.size} conflicting harness commits in ${accessLog}: ${[...logHarnesses].sort().join(", ")}`);
+  }
+  if (matching.length > 0 && matching.length < tagged.length) {
+    throw new Error(`refused: ${runId} has conflicting release-run harness lines in ${accessLog}`);
+  }
+  const logHarness = logHarnesses.size === 1 ? [...logHarnesses][0] : null;
+  if ("harness" in b || "harnessDirty" in b) {
+    if (!HEX40.test(b.harness ?? "")) {
+      throw new Error(`refused: ${runId}'s manifest has a malformed build.harness (${JSON.stringify(b.harness)})`);
+    }
+    if (typeof b.harnessDirty !== "boolean") {
+      throw new Error(`refused: ${runId}'s manifest has a malformed build.harnessDirty (${JSON.stringify(b.harnessDirty)})`);
+    }
+    if (logHarness !== null && logHarness !== b.harness) {
+      throw new Error(`refused: ${runId}'s manifest names harness ${b.harness}, which differs from ${logHarness} in ${accessLog}`);
+    }
+    if (tagged.length > 0 && logHarness === null) {
+      throw new Error(`refused: ${runId}'s manifest disagrees with its release-run harness line in ${accessLog}`);
+    }
+    return { harness: b.harness, harnessDirty: b.harnessDirty };
+  }
+  if (logHarness === null) return { harness: null, harnessDirty: null };
+  return { harness: logHarness, harnessDirty: false };
+}
+
 // The entry for a run, from its manifest and the score file it is cited by:
 // a format 3 score for a new run, the stored format 2 score for a legacy
 // one. `legacy` is that run's recipe (benchmark/legacy/recipes.json), or
 // null. A test-split entry gets no per-case detail.
-export function buildEntry({ runId, manifest, resumes, score, asset, privateListHash, legacy = null }) {
+export function buildEntry({ runId, manifest, resumes, score, asset, privateListHash, legacy = null, harness = undefined }) {
   const b = manifest.build ?? {};
+  const pkg = manifest.package ?? null;
+  const hasBuildPackage = typeof b.package === "string";
+  const mixedLocal = !hasBuildPackage && pkg !== null && typeof pkg.spec === "string" && pkg.spec !== "local" && (b.commit != null || b.dirty != null);
+  let build;
+  if (hasBuildPackage) {
+    const validNpm = pkg !== null && pkg.spec === b.package && pkg.spec === `npm:${pkg.version}` && pkg.name === PACKAGE_NAME && typeof pkg.version === "string" && VERSION.test(pkg.version);
+    const label = validNpm ? npmPackageLabel(pkg.name, pkg.version) : b.package;
+    const integrity = validNpm && pkg.registryIntegrity === pkg.integrity && typeof pkg.integrity === "string" ? pkg.integrity : null;
+    const harnessCommit = harness === undefined ? (b.harness ?? null) : (harness?.harness ?? null);
+    const harnessDirty = harness === undefined ? (b.harnessDirty ?? null) : (harness?.harnessDirty ?? null);
+    build = {
+      package: label,
+      integrity,
+      harness: harnessCommit,
+      harnessDirty,
+      short: b.short ?? null,
+      cliVersion: b.cliVersion ?? null,
+      bundleHash: b.bundleHash ?? b.bundleSha256 ?? null,
+      ...(b.commit !== null && b.commit !== undefined ? { commit: b.commit } : {}),
+      ...(b.dirty !== null && b.dirty !== undefined ? { dirty: b.dirty } : {}),
+    };
+  } else if (mixedLocal) {
+    build = { package: pkg.spec, commit: b.commit ?? null, short: b.short ?? null, cliVersion: b.cliVersion ?? null, dirty: b.dirty ?? null, bundleHash: b.bundleHash ?? b.bundleSha256 ?? null };
+  } else {
+    build = { commit: b.commit ?? null, short: b.short ?? null, cliVersion: b.cliVersion ?? null, dirty: b.dirty ?? null, bundleHash: b.bundleHash ?? b.bundleSha256 ?? null };
+  }
   const v3 = score.version === 3;
   const split = manifest.split ?? "dev";
   const reviewers = {};
@@ -247,7 +342,7 @@ export function buildEntry({ runId, manifest, resumes, score, asset, privateList
     ...(manifest.purpose ? { purpose: manifest.purpose } : {}),
     mode: manifest.mode ?? "review",
     path: manifest.path ?? "laptop",
-    build: { commit: b.commit ?? null, short: b.short ?? null, cliVersion: b.cliVersion ?? null, dirty: b.dirty ?? null, bundleHash: b.bundleHash ?? b.bundleSha256 ?? null },
+    build,
     reviewers,
     configs: manifest.configs ?? Object.keys(scores),
     repeat: manifest.repeat ?? null,
@@ -347,7 +442,27 @@ export function entryProblems(e) {
   need(e.tunedOn === undefined || e.tunedOn === true, "tunedOn must be true, or absent: the reviewer was tuned on these cases");
   need(e.mode === "review" || e.mode === "scan", "mode must be review or scan");
   need(e.path === "laptop" || e.path === "server", "path must be laptop or server");
-  need(e.build && HEX40.test(e.build.commit ?? "") && typeof e.build.short === "string" && e.build.commit.startsWith(e.build.short) && typeof e.build.dirty === "boolean", "build must name the full commit, its short form and whether the tree was dirty");
+  const b = e.build;
+  if (!b || typeof b !== "object") {
+    need(false, "build is missing");
+  } else if (b.package !== undefined) {
+    need(b.commit === undefined && b.dirty === undefined, "a package build must not mix local build fields (commit, dirty) with package");
+    const match = typeof b.package === "string" ? NPM_PACKAGE_LABEL.exec(b.package) : null;
+    need(match !== null, `package build must name a published npm package ("npm ${PACKAGE_NAME}@<version>"), not ${JSON.stringify(b.package)}`);
+    need(SHA512_SRI.test(b.integrity ?? ""), "a package build must give its full sha512 integrity");
+    need(HEX40.test(b.harness ?? ""), "a package build must name the full 40-character harness commit");
+    need(typeof b.harnessDirty === "boolean", "a package build must record harnessDirty as true or false");
+    if (match) {
+      const version = match[1];
+      need(b.short === `v${version}`, `a package build's short name must be v${version}, not ${JSON.stringify(b.short)}`);
+      need(b.cliVersion === null || b.cliVersion === version, `a package build's cliVersion must be ${version} (or null), not ${JSON.stringify(b.cliVersion)}`);
+      need(e.release === version, `a package build entry's release must match its package version ${version}, not ${JSON.stringify(e.release)}`);
+    }
+    need(e.split === "test", "a package build entry must be a held-out (test split) release run");
+  } else {
+    need(b.integrity === undefined && b.harness === undefined && b.harnessDirty === undefined, "a local build must not mix package build fields (integrity, harness, harnessDirty) with commit");
+    need(HEX40.test(b.commit ?? "") && typeof b.short === "string" && b.commit.startsWith(b.short) && typeof b.dirty === "boolean", "build must name the full commit, its short form and whether the tree was dirty");
+  }
   need(e.reviewers && typeof e.reviewers === "object" && Object.values(e.reviewers).every((r) => r && "version" in r && "model" in r), "reviewers must give each reviewer's version and model");
   need(Array.isArray(e.configs) && e.configs.length > 0 && e.configs.every((c) => typeof c === "string"), "configs must list the run's configurations");
   need(isInt(e.repeat, 1), "repeat must be a whole number of at least 1");
@@ -449,12 +564,25 @@ export function groupKeys(e) {
 }
 
 // The hash the accepted pointer records for an entry: sha256 over the
-// canonical JSON of the run, its build commit, its rules and rulings, its
-// cases and every number the trend reads. Marking the entry accepted does
-// not change it.
+// canonical JSON of the run, its build commit (or package build identity),
+// its rules and rulings, its cases and every number the trend reads.
+// Marking the entry accepted does not change it.
 export function scoreHash(e) {
   const pick = (k) => e[k] ?? null;
-  return sha256(canonical({ runId: pick("runId"), commit: e.build?.commit ?? null, rulesVersion: pick("rulesVersion"), rulesHash: pick("rulesHash"), decisionsHash: pick("decisionsHash"), caseSetHash: pick("caseSetHash"), caseIds: pick("caseIds"), scores: pick("scores"), perCase: pick("perCase"), perBug: pick("perBug"), intervals: pick("intervals") }));
+  const base = { runId: pick("runId"), commit: e.build?.commit ?? null, rulesVersion: pick("rulesVersion"), rulesHash: pick("rulesHash"), decisionsHash: pick("decisionsHash"), caseSetHash: pick("caseSetHash"), caseIds: pick("caseIds"), scores: pick("scores"), perCase: pick("perCase"), perBug: pick("perBug"), intervals: pick("intervals") };
+  if (isPackageBuild(e.build)) {
+    return sha256(canonical({
+      ...base,
+      package: e.build.package,
+      integrity: e.build.integrity ?? null,
+      harness: e.build.harness ?? null,
+      harnessDirty: e.build.harnessDirty ?? null,
+      short: e.build.short ?? null,
+      cliVersion: e.build.cliVersion ?? null,
+      release: pick("release"),
+    }));
+  }
+  return sha256(canonical(base));
 }
 
 // The hash the accepted pointer records for an entry's board numbers
@@ -464,6 +592,41 @@ export function scoreHash(e) {
 export function boardHash(e) {
   return e.outside === undefined ? null : sha256(canonical(e.outside));
 }
+
+// One accepted pointer record, in canonical key order for both local and
+// package builds. Both trend.mjs --accept and publish-run.mjs recordBoard
+// call this helper so a board refresh keeps every package field.
+export function acceptedRecord(entry, { acceptedAt = entry.acceptedAt, acceptedBy = entry.acceptedBy, score = scoreHash(entry), board = boardHash(entry) } = {}) {
+  const identity = isPackageBuild(entry.build)
+    ? { package: entry.build.package, integrity: entry.build.integrity, harness: entry.build.harness }
+    : { commit: entry.build.commit };
+  return {
+    runId: entry.runId,
+    ...identity,
+    scoreHash: score,
+    ...(board === null ? {} : { boardHash: board }),
+    acceptedAt,
+    acceptedBy,
+  };
+}
+
+// Structural check for a package-build pointer record in accepted.json:
+// no local commit, plus every field acceptedProblems requires. Used by
+// both acceptedProblems and loop/propose.mjs trustedBase.
+export const isValidPackagePointer = (a) => Boolean(
+  a
+  && typeof a === "object"
+  && a.commit === undefined
+  && typeof a.runId === "string"
+  && typeof a.package === "string"
+  && NPM_PACKAGE_LABEL.test(a.package)
+  && SHA512_SRI.test(a.integrity ?? "")
+  && HEX40.test(a.harness ?? "")
+  && HEX64.test(a.scoreHash ?? "")
+  && typeof a.acceptedAt === "string"
+  && typeof a.acceptedBy === "string"
+  && a.acceptedBy !== "",
+);
 
 // Every problem with the accepted pointer against the index entries
 // (`entries`: run id to entry), one line each; empty when it is sound.
@@ -475,14 +638,28 @@ export function acceptedProblems(pointer, entries) {
   };
   need(pointer.version === ACCEPTED_VERSION, `version must be ${ACCEPTED_VERSION}`);
   const named = (a, at) => {
-    need(typeof a?.runId === "string" && HEX40.test(a?.commit ?? "") && HEX64.test(a?.scoreHash ?? "") && typeof a?.acceptedAt === "string" && typeof a?.acceptedBy === "string" && a.acceptedBy !== "", `${at} must give the run id, its full commit, the score hash, when it was accepted and by whom`);
+    const pkg = a?.package !== undefined || a?.integrity !== undefined || a?.harness !== undefined;
+    if (pkg) {
+      need(a?.commit === undefined, `${at} must not mix commit with package pointer fields`);
+      need(isValidPackagePointer(a && typeof a === "object" && a.commit !== undefined ? { ...a, commit: undefined } : a), `${at} must give the run id, its published npm package, sha512 integrity, full harness commit, score hash, when it was accepted and by whom`);
+    } else {
+      need(typeof a?.runId === "string" && HEX40.test(a?.commit ?? "") && HEX64.test(a?.scoreHash ?? "") && typeof a?.acceptedAt === "string" && typeof a?.acceptedBy === "string" && a.acceptedBy !== "", `${at} must give the run id, its full commit, the score hash, when it was accepted and by whom`);
+    }
     const e = entries.get(a?.runId);
     if (!e) {
       need(false, `${at} names ${a?.runId}, which the index does not hold`);
       return null;
     }
     need(e.accepted === true, `${at} names ${e.runId}, whose entry is not marked accepted`);
-    need(e.build?.commit === a.commit, `${at} names the commit ${a.commit}, not ${e.runId}'s build commit`);
+    if (isPackageBuild(e.build)) {
+      need(pkg && a?.commit === undefined, `${at} names package build ${e.runId} without a package pointer`);
+      need(e.build.package === a?.package, `${at} names package ${a?.package}, not ${e.runId}'s package ${e.build.package}`);
+      need(e.build.integrity === a?.integrity, `${at} names integrity ${a?.integrity}, not ${e.runId}'s integrity`);
+      need(e.build.harness === a?.harness, `${at} names harness ${a?.harness}, not ${e.runId}'s harness commit`);
+    } else {
+      need(!pkg, `${at} names local build ${e.runId} with package pointer fields`);
+      need(e.build?.commit === a.commit, `${at} names the commit ${a.commit}, not ${e.runId}'s build commit`);
+    }
     need(scoreHash(e) === a.scoreHash, `${at}: the entry ${e.runId} changed since it was accepted (its score hash is now ${scoreHash(e)}, the pointer holds ${a.scoreHash}); restore the entry from git, since a published entry's numbers never change`);
     need((a.boardHash ?? null) === boardHash(e), `${at}: the board numbers of ${e.runId} are not the ones recorded (their hash is ${boardHash(e) ?? "none"}, the pointer holds ${a.boardHash ?? "none"}); restore the entry from git, or refresh them with node benchmark/publish-run.mjs <run folder> --write-index`);
     return e;

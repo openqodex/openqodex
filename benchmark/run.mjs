@@ -59,8 +59,10 @@
 // request cases); for a real suite (aacr, clean), without --cases, every usable
 // case on the development side of its split file runs, or the subset that
 // --subset names there (dev-smoke, dev-laptop). The test split is held out
-// and refused outside an accepted comparison release (lib/suites.mjs
-// selectCases). The manifest records suite, split, splitHash and subset.
+// and refused outside a release: an accepted comparison's local build, or
+// the published package of the release, --package npm:<release>, which the
+// registry confirms again (lib/suites.mjs selectCases). The manifest
+// records suite, split, splitHash and subset.
 // A real suite's development cases run in scan mode and with laptop or
 // model reviewers, scored against the same saved truth.
 //
@@ -307,7 +309,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdir
 import { cpus, homedir, totalmem, tmpdir, platform, arch, release } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { benchRoot, casesRoot, buildCase, caseHash, caseIdFromHash, generatedValue, git, listCases, loadRunLock, lockPath, lockRefusals, readCase, repoRoot, snapshotCases } from "./lib/cases.mjs";
 import { estimateRun, loadPrices, manifestBudget, readLedger, runBudget, startRefusals } from "./lib/budget.mjs";
 import { externalOf, toolchainOf } from "./lib/external.mjs";
@@ -316,7 +318,7 @@ import { comparePasses } from "./lib/identical.mjs";
 import { heldOutAccessPath } from "./lib/index.mjs";
 import { controlCaseData, controlEnv, controlSample, probeControl } from "./lib/claude-control.mjs";
 import { materialiseOnly } from "./lib/materialise-only.mjs";
-import { parsePackageSpec, preparePackage } from "./lib/package.mjs";
+import { npmRegistryAnswer, npmRelease, npmReleaseRecord, PACKAGE_NAME, parsePackageSpec, preparePackage, REGISTRY } from "./lib/package.mjs";
 import { laptopMetered, probeReviewer, BLOCKED } from "./lib/reviewers.mjs";
 import { attemptDir, bundleHash, CLAUDE_MODEL_FROM, claudeRunModels, executeRun, failureOf, jobState, laptopInvocation, planJobs, preflightRefusals, provenanceProblems, resumeProblems, runManifest, saveSampleRow, sampleRecord, savedSampleRows, scannerPreflight, scanSampleRecord } from "./lib/runner.mjs";
 import { SCAN_CONFIG, SCAN_RULES_VERSION } from "./lib/scan-score.mjs";
@@ -450,7 +452,10 @@ function parseArgs(argv) {
   // The server profile always builds the code graph.
   o.graph ??= o.control ? ["off"] : server ? ["on"] : ["off", "on"];
   if (o.control && (o.graph.some((g) => g !== "off") || o.web !== "off")) throw new Error("the control reviewer uses no OpenQodex graph or web tools: use --graph off --web off");
-  if (o.release && (o.smoke || o.draft || o.package !== "local" || o.split !== "test" || !o.real)) throw new Error("--release requires a comparison's local build and a real suite's test split, without --smoke or --draft");
+  if (o.release && (o.smoke || o.draft || (o.package !== "local" && !o.package.startsWith("npm:")) || o.split !== "test" || !o.real)) throw new Error("--release requires a comparison's local build or a published npm package and a real suite's test split, without --smoke or --draft");
+  // The Greptile judge checks the run's build against the comparison's local
+  // build (lib/comparison.mjs validateRunManifest); an npm package has none.
+  if (o.release && o.package.startsWith("npm:") && SUITES[o.suite]?.board === "greptile") throw new Error("--release with an npm package runs only where its judge reads an npm build: the Greptile judge reads a comparison's local build, so use --package local");
   if (o.release && !scan && SUITES[o.suite]?.board && o.repeat < BOARD_REPEATS) throw new Error(`--repeat ${o.repeat}: a release review run of a board suite attaches with ${BOARD_REPEATS} repeats (the comparison record's pin), so a run of fewer is refused before it spends`);
   // Model reviews wait on the endpoint, not this machine, so two run at once.
   o.concurrency ??= server ? 2 : 1;
@@ -535,7 +540,7 @@ function modelChecks(o, given, models) {
 // now from the pinned files, saved as the run's spec copy with the accepted
 // comments only (failure 30, lib/suites.mjs specCopy). Exits 2 on a
 // refusal, leaving no temp folder.
-function realCases(o, { build, packageRecord, out } = {}) {
+function realCases(o, { build, packageRecord, out, registryAnswer } = {}) {
   const tempRoot = makeTempRoot();
   const refuse = (lines) => {
     rmSync(tempRoot, { recursive: true, force: true });
@@ -545,7 +550,7 @@ function realCases(o, { build, packageRecord, out } = {}) {
   };
   let picked = [];
   try {
-    picked = selectCases({ suite: o.suite, split: o.split, subset: o.subset, refs: o.realRefs, release: o.release ?? null, build, packageRecord, runId: out ? basename(out) : null, by: gitUserName(), purpose: o.purpose, change: o.change, ...(o.purpose !== null ? { accessLog: heldOutAccessPath() } : {}) });
+    picked = selectCases({ suite: o.suite, split: o.split, subset: o.subset, refs: o.realRefs, release: o.release ?? null, build, packageRecord, runId: out ? basename(out) : null, by: gitUserName(), purpose: o.purpose, change: o.change, registryAnswer, ...(o.purpose !== null ? { accessLog: heldOutAccessPath() } : {}) });
   } catch (error) {
     refuse(error.message.split("\n"));
   }
@@ -626,17 +631,20 @@ function buildInfo(cli) {
 }
 
 // A package build as a run's build record (failure 31): no commit, its
-// version as the short name, and the hash of the bundle it holds.
-function packageBuild(pkg) {
+// version as the short name, the harness checkout commit and dirty state,
+// and the hash of the bundle it holds.
+export function packageBuild(pkg, { root = repoRoot } = {}) {
   let cliVersion = null;
   try {
     cliVersion = execFileSync(process.execPath, [pkg.cli, "--version"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   } catch {
     cliVersion = null;
   }
+  const harness = git(root, "rev-parse", "HEAD").trim();
+  const harnessDirty = git(root, "status", "--porcelain").trim() !== "";
   return {
     problems: [],
-    build: { package: pkg.record.spec, commit: null, short: `v${pkg.record.version}`, tree: null, commitTree: null, dirty: null, bundleHash: bundleHash(pkg.dir), builtAt: null, builtWithNode: null, cli: `${pkg.record.name}@${pkg.record.version}/dist/bin.js`, cliVersion },
+    build: { package: pkg.record.spec, commit: null, short: `v${pkg.record.version}`, tree: null, commitTree: null, dirty: null, bundleHash: bundleHash(pkg.dir), builtAt: null, builtWithNode: null, cli: `${pkg.record.name}@${pkg.record.version}/dist/bin.js`, cliVersion, harness, harnessDirty },
   };
 }
 
@@ -647,12 +655,25 @@ async function prepareRunBuild(o, date) {
   try { pkg = await preparePackage(o.package); }
   catch (error) { throw new Error(`--package ${o.package}: ${error.message}`); }
   if (pkg) o.cli = pkg.cli;
+  const pkgRecord = pkg ? (({ files, ...rest }) => ({ ...rest, fileCount: Object.keys(files).length }))(pkg.record) : null;
+  // A release run on the published package checks its record, then asks the
+  // npm registry for its release again, before any code of the package runs
+  // (packageBuild asks its CLI for --version). lib/suites.mjs selectCases
+  // checks the answer again before any held-out case is read
+  // (lib/package.mjs npmRelease).
+  let registryAnswer = null;
+  if (o.release && pkgRecord?.spec.startsWith("npm:")) {
+    npmReleaseRecord(o.release, pkgRecord);
+    try { registryAnswer = await npmRegistryAnswer(o.release); }
+    catch (error) { throw new Error(`refused: the npm registry (${REGISTRY}) could not confirm ${PACKAGE_NAME}@${o.release}: ${error.message.split("\n")[0]}`); }
+    npmRelease(o.release, pkgRecord, registryAnswer);
+  }
   const controlBuild = o.control && !o.release ? { problems: [], build: { commit: git(repoRoot, "rev-parse", "HEAD").trim(), short: git(repoRoot, "rev-parse", "--short=7", "HEAD").trim(), bundleHash: null, cliVersion: null, dirty: git(repoRoot, "status", "--porcelain").trim() !== "" } } : null;
   const { problems, build } = controlBuild ?? (pkg ? packageBuild(pkg) : buildInfo(o.cli));
   if (problems.length > 0) throw new Error(problems.join("\n"));
-  const packageRecord = pkg ? (({ files, ...rest }) => ({ ...rest, fileCount: Object.keys(files).length }))(pkg.record) : { spec: "local", commit: build.commit, dirty: build.dirty };
+  const packageRecord = pkgRecord ?? { spec: "local", commit: build.commit, dirty: build.dirty };
   const out = o.out ?? join(benchRoot, "results", o.mode === "scan" ? `${date}-${build.short}-${o.suite}-scan-laptop` : o.control ? `${date}-${build.short}-control` : o.path === "server" ? `${date}-${build.short}-${o.suite}-review-server` : `${date}-${build.short}`);
-  return { pkg, build, packageRecord, out };
+  return { pkg, build, packageRecord, out, registryAnswer };
 }
 
 // The board a real suite's cases come from, at the commit boards.json pins (failure 35).
@@ -704,34 +725,37 @@ function makeTempRoot() {
   tempRoots.add(dir);
   return dir;
 }
-process.on("exit", () => {
-  for (const c of children) {
-    try {
-      process.kill(-c.pid, "SIGKILL");
-    } catch {
-      // gone already
-    }
-  }
-  // At most five seconds in all: a group whose leader is not yet reaped
-  // can still answer on Linux, and its processes are already killed.
-  const pause = new Int32Array(new SharedArrayBuffer(4));
-  const until = Date.now() + 5000;
-  for (const c of children) {
-    while (Date.now() < until) {
+const isCliEntry = () => Boolean(process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url));
+if (isCliEntry()) {
+  process.on("exit", () => {
+    for (const c of children) {
       try {
-        process.kill(-c.pid, 0);
+        process.kill(-c.pid, "SIGKILL");
       } catch {
-        break;
+        // gone already
       }
-      Atomics.wait(pause, 0, 0, 20);
     }
-  }
-  for (const dir of tempRoots) rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
-});
-for (const [signal, code] of [["SIGTERM", 143], ["SIGINT", 130]]) {
-  process.on(signal, () => {
-    if (process.listenerCount(signal) === 1) process.exit(code);
+    // At most five seconds in all: a group whose leader is not yet reaped
+    // can still answer on Linux, and its processes are already killed.
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    const until = Date.now() + 5000;
+    for (const c of children) {
+      while (Date.now() < until) {
+        try {
+          process.kill(-c.pid, 0);
+        } catch {
+          break;
+        }
+        Atomics.wait(pause, 0, 0, 20);
+      }
+    }
+    for (const dir of tempRoots) rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   });
+  for (const [signal, code] of [["SIGTERM", 143], ["SIGINT", 130]]) {
+    process.on(signal, () => {
+      if (process.listenerCount(signal) === 1) process.exit(code);
+    });
+  }
 }
 
 function runCli(cli, args, env, cwd, timeoutMs, graceMs = 120_000, invocation = null) {
@@ -809,7 +833,7 @@ function runHome(tempRoot) {
 // own home, no update check, no colour, and none of the caller's git
 // variables.
 function cliEnv(home) {
-  const env = { ...process.env, OPENQODEX_AUTO_UPDATE: "0", NO_COLOR: "1", OPENQODEX_HOME: home };
+  const env = { ...process.env, OPENQODEX_AUTO_UPDATE: "0", OPENQODEX_TELEMETRY: "0", NO_COLOR: "1", OPENQODEX_HOME: home };
   for (const k of Object.keys(env)) if (k.startsWith("GIT_") || k === "FORCE_COLOR") delete env[k];
   return env;
 }
@@ -922,7 +946,7 @@ async function scanMain(o, { cases, snap, hashes, tempRoot, build, leave, real, 
   const settings = {
     runId,
     mode: "scan",
-    ...(o.release ? { release: o.release, buildLabel: `local build ${build.commit}` } : {}),
+    ...(o.release ? { release: o.release, buildLabel: packageRecord.spec === "local" ? `local build ${build.commit}` : `npm ${packageRecord.name}@${packageRecord.version}` } : {}),
     path: "laptop",
     suite: o.suite,
     split: o.split,
@@ -1229,7 +1253,7 @@ async function main() {
   if (o.web === "on") console.log("Web access is on: the reviewer may read each case and its discussion online.");
 
   // The environment every review, probe and doctor run gets.
-  const env = { ...process.env, OPENQODEX_AUTO_UPDATE: "0", NO_COLOR: "1" };
+  const env = { ...process.env, OPENQODEX_AUTO_UPDATE: "0", OPENQODEX_TELEMETRY: "0", NO_COLOR: "1" };
   for (const k of Object.keys(env)) if (k.startsWith("GIT_") || k === "FORCE_COLOR") delete env[k];
   if (o.model) env.ANTHROPIC_MODEL = o.model;
 
@@ -1356,7 +1380,7 @@ async function main() {
   const settings = {
     runId: basename(out),
     mode: "review",
-    ...(o.release ? { release: o.release, buildLabel: `local build ${build.commit}` } : {}),
+    ...(o.release ? { release: o.release, buildLabel: packageRecord.spec === "local" ? `local build ${build.commit}` : `npm ${packageRecord.name}@${packageRecord.version}` } : {}),
     suite,
     split: o.split,
     splitHash: real?.splitHash ?? null,
@@ -1677,4 +1701,4 @@ async function main() {
   process.exit(ended.how === "finished" ? 0 : 1);
 }
 
-await main();
+if (isCliEntry()) await main();

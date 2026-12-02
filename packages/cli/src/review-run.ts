@@ -2,9 +2,9 @@
 //
 // The review itself (prepare, scan, redact, review, check, report, clean)
 // is @openqodex/review's runReviewCore. This file is the command around it:
-//   before    the flags and the user config turned into the core's inputs,
-//             the repository's config, the team files, the --report-dir
-//             folder checked before anything runs
+//   before    the flags and the repository's config turned into the core's
+//             inputs (the reviewer list, its web tools), the team files,
+//             the --report-dir folder checked before anything runs
 //   parts     the laptop's parts the core runs with: snapshots under
 //             <openqodex home>/checkouts/, scanners from the pinned table
 //             with the install wait, the graph's kept store, the owners'
@@ -21,6 +21,7 @@ import { join, relative, resolve } from "node:path";
 import { OpenQodexError, STATE_DIR, gateReceipt, openReportDir, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, writeLatest, writeReportFiles } from "@openqodex/core";
 import type { ChangeScope, Config, Latest, ReviewerSessionRecord, Severity } from "@openqodex/core";
 import { DEPTH_ENV, TIMED_OUT, claudeDriver, codexDriver, cursorDriver, redactStored, reviewerOrder, runReviewCore } from "@openqodex/review";
+import { loadConfig, passedLines } from "@openqodex/core";
 import type { CorrectionRound, ReviewCoreResult, ReviewDeps, ReviewerDriver } from "@openqodex/review";
 import { createToolResolver } from "@openqodex/scanners";
 import { announceRepoFiles } from "./agents/repo-folder.js";
@@ -32,9 +33,12 @@ import { INSTALL_BUDGET_MS, emitReview, exitFor, graphStore, loadRepo, ownersIns
 import { keepRunStateOutOfRepo, noteScan } from "./feedback.js";
 import { directRunner, launcherPath, launcherRunner, launcherStarted, openqodexHomeDir, shQuote } from "./launcher.js";
 import { writeHomeLastReview, writeHomeReceipt } from "./receipts.js";
-import { readReviewerSettings } from "./reviewers/settings.js";
+import { listReadiness, projectNamesReviewers, reviewerChoice } from "./reviewers/list.js";
+import { personalWebOff, userConfigNotes } from "./reviewers/settings.js";
 import { conventionHint } from "./instructions.js";
 import { dropTempRef, resolveTarget } from "./target.js";
+import { dispatch, record, recordCommand } from "./telemetry/dispatch.js";
+import { reviewProps, type ReviewInput } from "./telemetry/events.js";
 
 // How long a review runs before its reviewer is stopped, when --timeout
 // does not say: a change, a branch or a pull request, and the whole
@@ -65,7 +69,8 @@ export type ReviewOptions = {
   only?: string;
   skip?: string;
   noGraph: boolean;
-  // --reviewer; when left out, `reviewer:` in the user config, else auto.
+  // --reviewer: auto, a tool, or <tool>:<model>; when left out, the
+  // project's review.reviewers, else auto (reviewers/list.ts).
   reviewer?: string;
   timeoutMs: number;
   // The drivers to choose from; tests pass a model provider stand-in.
@@ -88,15 +93,20 @@ export type ReviewOptions = {
   // reviewer.json there says whether a reviewer started (and which), and
   // why none could when none did.
   reportDir?: string;
-  // --reviewer-web: the reviewer's web tools for this run, over the user
-  // config's reviewer_web.
+  // --reviewer-web: the reviewer's web tools for this run, over the
+  // project's review.reviewer_web.
   web?: boolean;
+  // --reviewer-effort: with --reviewer <tool>[:<model>], that one entry's
+  // reasoning effort for this run.
+  reviewerEffort?: string;
   // Filled with how the review ended, beside the exit code, which cannot
   // tell an incomplete review from one that never had a reviewer.
   end?: ReviewEnd;
   // How long a scanner still downloading is waited for; the scan's default
   // (INSTALL_BUDGET_MS) when left out.
   installBudgetMs?: number;
+  // The first review `init` runs, for the usage data.
+  fromInit?: boolean;
 };
 
 // The agents' names as a developer knows them.
@@ -105,10 +115,18 @@ export const REVIEWER_LABELS: Record<string, string> = { claude: "Claude Code", 
 export type Readiness = { ready: { name: string; version: string } | null; reasons: string[] };
 
 // The reviewer a review started now would use, by the same choice and order
-// as `review`, with every driver's detect() run at once; or, when none can
-// start, each one's reason and fix. Nothing is started.
+// as `review`: the project's list when it has one, each entry checked as a
+// review checks it, else `auto` with every driver's detect() run at once;
+// or, when none can start, each one's reason and fix. Nothing is started.
 export async function reviewerReadiness(repoRoot: string, drivers: ReviewerDriver[] = DRIVERS): Promise<Readiness> {
-  const choice = readReviewerSettings().reviewer;
+  const listed = loadConfig(repoRoot, undefined, { runtimeVersion: __OPENQODEX_VERSION__ }).config.reviewers;
+  if (listed !== undefined) {
+    const rows = await listReadiness(listed, drivers, repoRoot);
+    const first = rows.find((r) => r.version !== null);
+    if (first !== undefined) return { ready: { name: first.entry.tool, version: first.version! }, reasons: [] };
+    return { ready: null, reasons: rows.map((r) => `${r.label}: ${r.line}`) };
+  }
+  const choice = "auto";
   const order = reviewerOrder(choice, drivers);
   const found = await Promise.all(order.map((d) => d.detect(repoRoot)));
   const reasons: string[] = [];
@@ -134,7 +152,8 @@ export type ReviewEnd = { ended: "finished" | "incomplete" | "unavailable" | "no
 export function laptopParts(o: ReviewOptions, repoRoot: string, config: Config): Omit<ReviewDeps, "onEvent" | "onStop"> {
   return {
     drivers: o.drivers ?? DRIVERS,
-    snapshots: laptopSnapshots,
+    snapshots: laptopSnapshots(o.reportDir === undefined),
+    diffTempRoot: join(openqodexHomeDir(), "tmp"),
     resolveTool: createToolResolver({ allowInstall: !o.flags.noInstall, installBudgetMs: o.installBudgetMs ?? INSTALL_BUDGET_MS, onProgress: progress(o.flags) }),
     resolveTarget: async (spec) => {
       const t = await resolveTarget({ repoRoot, spec, offline: o.flags.offline, base: o.base, defaultBase: config.defaultBase });
@@ -197,6 +216,12 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   const repoRoot = loaded.repoRoot;
   const instructionsRef = o.instructionsRef === undefined ? undefined : await resolveInstructionRef(repoRoot, o.instructionsRef);
   const config: Config = o.blockOn === undefined ? loaded.config : { ...loaded.config, blockOnSeverity: o.blockOn };
+  // A project with no reviewer list, reviewed without --reviewer: one note
+  // in the receipt and the report names the pick and how to pin the list.
+  // Not with --report-dir or --config, which read another settings file.
+  // Read now, not at the end: the settings file may be edited, even broken,
+  // while the reviewer works, and the finished review must still be saved.
+  const unlisted = o.reviewer === undefined && o.reportDir === undefined && o.flags.config === undefined && config.reviewers === undefined && !projectNamesReviewers(repoRoot);
   if (o.reportDir === undefined) {
     const hint = conventionHint(repoRoot, config.instructionsFiles);
     if (hint) warn(hint);
@@ -206,15 +231,16 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   // A --report-dir reached through a link stops the run here, before
   // anything is made, scanned or written.
   const reportWriter = o.reportDir === undefined ? null : reportFolderWriter(o.reportDir, repoRoot);
+  // A flag that does not name a reviewer stops the run before any file is
+  // made, and before the scanner lists are read.
+  const choice = reviewerChoice(o.reviewer, o.reviewerEffort, config.reviewers);
   if (o.reportDir === undefined) announceRepoFiles(repoRoot);
   else keepRunStateOutOfRepo();
-  const settings = readReviewerSettings();
-  for (const w of settings.warnings) warn(`openqodex: ${w}`);
-  const web = o.web ?? settings.web;
+  for (const w of userConfigNotes(undefined, repoRoot)) warn(`openqodex: ${w}`);
+  // A retired personal reviewer_web: off still holds (settings.ts).
+  const web = o.web ?? (config.reviewerWeb === false || personalWebOff() ? false : true);
   const parts = laptopParts({ ...o, instructionsRef }, repoRoot, config);
-  const choice = o.reviewer ?? settings.reviewer;
-  // An unknown reviewer name stops the run before the scanner lists are read.
-  reviewerOrder(choice, parts.drivers);
+  if (typeof choice === "string") reviewerOrder(choice, parts.drivers);
   const only = scannerList("--only", o.only);
   const skip = scannerList("--skip", o.skip);
 
@@ -235,7 +261,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   // Every run folder records whether a reviewer started and its sessions.
   // A caller tells
   // a review that stopped from one that never began without reading stderr.
-  const noteReviewer = (record: { started: boolean; reasons?: string[]; driver?: string; version?: string; sessions?: ReviewerSessionRecord[] }): void => {
+  const noteReviewer = (record: { started: boolean; reasons?: string[]; driver?: string; version?: string; model?: string; effort?: string; passed?: string[]; sessions?: ReviewerSessionRecord[] }): void => {
     write({ "reviewer.json": `${JSON.stringify(redactStored(record, secrets))}\n` });
   };
   const sessions: ReviewerSessionRecord[] = [];
@@ -269,6 +295,8 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   // Everything the run writes and prints from its result, before the core
   // removes the snapshot: a cleanup that fails then fails the command after
   // the review is on disk, recorded and printed.
+  // report.html could not be written: the review exits 2 and is not finished.
+  let htmlFailed = false;
   const finish = (result: ReviewCoreResult): number => {
     if (result.ended === "nothing") {
       if (o.end) o.end.ended = "nothing";
@@ -289,8 +317,11 @@ export async function runReview(o: ReviewOptions): Promise<number> {
         "unchecked-candidates.json": `${JSON.stringify({ label: "unchecked scanner candidates, not a review: no reviewer checked them", change_id: result.change.id, candidates: result.scan.candidates }, null, 2)}\n`,
         "report.html": renderUnavailableHtml({ changeId: result.change.id, reasons, candidatesPath: path, fallback, version: __OPENQODEX_VERSION__ }),
       });
-      noteReviewer({ started: false, reasons });
-      warn("Full review unavailable: openqodex could not start a reviewer.");
+      // A list whose entries all failed after one started: the record says
+      // a reviewer started, and the calls those runs made are kept.
+      noteReviewer({ started: result.started === true, reasons });
+      if (result.usage) write({ "usage.json": `${JSON.stringify(redactStored(result.usage, secrets), null, 2)}\n` });
+      warn(result.started ? "Full review unavailable: every reviewer of the project's list failed or was passed over." : "Full review unavailable: openqodex could not start a reviewer.");
       for (const line of reasons) warn(`- ${line}`);
       warn(`Unchecked scanner candidates, not a review: ${path}`);
       warn(`To review with the agent you are in instead, run \`${fallback}\` and follow the brief it prints.`);
@@ -301,9 +332,12 @@ export async function runReview(o: ReviewOptions): Promise<number> {
 
     // The command passes no model reviewer, so the core never ends this way here.
     if (result.ended === "model-reviewed") throw new OpenQodexError("the review core ended with a model reviewer, which the command never gives it");
-    const { report, completion, change } = result;
+    const { completion, change } = result;
     if (result.rounds) writeRounds(result.rounds);
-    noteReviewer({ started: completion.reviewer !== null, driver: completion.reviewer?.driver, version: completion.reviewer?.version, sessions: completion.reviewer?.sessions });
+    const served = completion.reviewer;
+    const picked = unlisted && served !== null ? (REVIEWER_LABELS[served.driver] ?? served.driver) : null;
+    const report = picked === null ? result.report : { ...result.report, notes: [...(result.report.notes ?? []), `Reviewer list: none set for this project, so the automatic order picked ${picked}. Run \`openqodex init\` to pin the reviewers for the whole team.`] };
+    noteReviewer({ started: served !== null, driver: served?.driver, version: served?.version, model: served?.model, effort: served?.effort, ...(served?.passed?.length ? { passed: passedLines(served.passed) } : {}), sessions: served?.sessions });
     const shown = (folder as RunFolder | null)!.shown;
     // Every file, record and line printed from here on is drawn from `out`.
     const out = reviewOutputs({ report, display: result.display, dir, redact, version: __OPENQODEX_VERSION__ });
@@ -316,6 +350,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       "trace.json": `${JSON.stringify(redactStored(result.trace, secrets), null, 2)}\n`,
     });
     if (!writeReportHtml(write, html!)) {
+      htmlFailed = true;
       if (o.end) {
         o.end.ended = "incomplete";
         o.end.why = "report.html could not be written";
@@ -350,7 +385,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       // The record the push hooks trust, in the developer's home: a branch
       // cannot plant it the way it can carry files under .openqodex/.
       try {
-        writeHomeReceipt(openqodexHomeDir(), repoRoot, gateReceipt(out.report, completion.status, shown, out.paths.html));
+        writeHomeReceipt(openqodexHomeDir(), repoRoot, gateReceipt(out.report, completion.status, shown, out.paths.html, config));
       } catch (error) {
         warn(`openqodex: could not record this review for the push hooks: ${(error as Error).message.split("\n")[0]}`);
       }
@@ -367,6 +402,36 @@ export async function runReview(o: ReviewOptions): Promise<number> {
     return exitFor(report);
   };
   let code: number = EXIT_OK;
+  // The usage data of this review: recorded once the core call returned or
+  // threw, so a review is never counted as done before its cleanup.
+  let kept: ReviewCoreResult | null = null;
+  const usage: Pick<ReviewInput, "mode" | "scope" | "fromInit" | "staged" | "web"> = { mode: "reviewer", scope: o.all ? "all" : o.target !== undefined ? "target" : "change", fromInit: o.fromInit === true, staged: false, web };
+  const noteReview = (result: ReviewCoreResult | null, exitCode: number, cleanupFailed: boolean): void => {
+    try {
+      if (result === null) {
+        record("review.completed", () => reviewProps({ ...usage, ended: "error", cleanupFailed: false, exitCode, reviewer: reviewer?.driver ?? null }));
+        return;
+      }
+      const ended = result.ended === "nothing" ? "nothing" : result.ended === "unavailable" ? "unavailable" : htmlFailed || o.end?.ended === "incomplete" || (result.ended === "reviewed" && result.completion.status !== "complete") ? "incomplete" : "finished";
+      const calls = result.ended === "nothing" ? undefined : result.usage?.calls;
+      const totals = result.ended === "nothing" ? undefined : result.usage?.totals;
+      record("review.completed", () => reviewProps({
+        ...usage,
+        ended,
+        cleanupFailed,
+        exitCode,
+        reviewer: reviewer?.driver ?? null,
+        ...(reviewer ? { reviewerVersion: reviewer.version } : {}),
+        completion: result.ended === "reviewed" ? result.completion : null,
+        report: result.ended === "reviewed" ? result.report : null,
+        ...(calls !== undefined ? { modelsReported: calls.map((c) => c.model) } : {}),
+        inputTokens: totals?.inputTokens,
+        outputTokens: totals?.outputTokens,
+      }));
+    } catch {
+      // never a reason to fail
+    }
+  };
   try {
     await runReviewCore(
       { repoRoot, config, scope: o.scope, all: o.all, target: o.target, overlay: o.overlay, only, skip, noGraph: o.noGraph, reviewer: choice, web, timeoutMs: o.timeoutMs, timedOut: timedOutLine(o.timeoutMs), runtimeVersion: __OPENQODEX_VERSION__ },
@@ -388,6 +453,25 @@ export async function runReview(o: ReviewOptions): Promise<number> {
               "brief.md": e.brief,
               "impact.json": `${JSON.stringify(e.impact, null, 2)}\n`,
             });
+          } else if (e.type === "staged-units") {
+            // Only a review that ran in stages says so: a whole-repository
+            // review, or one with nothing to split, runs as one pass.
+            usage.staged = true;
+            write({ "units.json": `${JSON.stringify(redactStored(e.units, secrets), null, 2)}\n` });
+            const digests = e.units.filter((unit) => unit.digest);
+            if (digests.length) {
+              const dir = join(folder!.dir, "digests");
+              const files = Object.fromEntries(digests.map((unit) => [`${unit.id}.md`, redact([
+                `# ${unit.id}: structural summary coverage (${unit.digest!.kind})`,
+                unit.digest!.text,
+                "Processed ranges:",
+                ...unit.hunks.filter((h) => unit.digest!.processed.includes(h.id)).map((h) => `${h.id} ${h.path}:${h.start}-${h.end}`),
+                "Omissions:",
+                ...unit.digest!.omitted.map((o) => `${o.path}:${o.lines.join("-")}: ${o.why}`),
+              ].join("\n\n") + "\n")]));
+              if (reportWriter) reportFolderWriter(dir, repoRoot)(files);
+              else writeReportFiles(repoRoot, dir, files, PRIVATE);
+            }
           } else if (e.type === "staged-brief") {
             writeStagedBrief(e.role, e.brief);
           } else if (e.type === "started") {
@@ -403,12 +487,29 @@ export async function runReview(o: ReviewOptions): Promise<number> {
           } else if (e.type === "round") {
             rounds.push(e.round);
             writeRounds();
+          } else if (e.type === "reviewer-restarted") {
+            // The next entry starts from nothing: the records of the runs
+            // before it are dropped, as their answers are.
+            warn(e.line);
+            sessions.length = 0;
+            rounds.length = 0;
+            writeRounds();
           }
         },
         onStop: (stop) => {
           onSignal = (signal) => {
             stop();
-            process.exit(signal === "SIGINT" ? 130 : 143);
+            const exit = signal === "SIGINT" ? 130 : 143;
+            // spawn has started the worker by the time it returns, so the
+            // events of a stopped review still leave.
+            try {
+              record("review.completed", () => reviewProps({ ...usage, ended: "interrupted", cleanupFailed: false, exitCode: exit, reviewer: reviewer?.driver ?? null, ...(reviewer ? { reviewerVersion: reviewer.version } : {}) }));
+              recordCommand({ exitCode: exit, threw: false, interrupted: true });
+              dispatch();
+            } catch {
+              // never a reason to fail
+            }
+            process.exit(exit);
           };
           process.once("SIGINT", onSignal);
           process.once("SIGTERM", onSignal);
@@ -416,13 +517,21 @@ export async function runReview(o: ReviewOptions): Promise<number> {
         onResult: (result) => {
           try {
             code = finish(result);
+            // Kept only once its report is written: a failure in finish is
+            // an error, not a finished review whose cleanup failed.
+            kept = result;
           } finally {
             offSignals();
           }
         },
       },
     );
+    noteReview(kept, code, false);
     return code;
+  } catch (error) {
+    // A result kept, then a failure: the review was written and its cleanup failed.
+    noteReview(kept, EXIT_TOOL_FAILED, kept !== null);
+    throw error;
   } finally {
     offSignals();
   }

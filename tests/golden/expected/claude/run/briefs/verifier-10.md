@@ -41,7 +41,7 @@ index 3c85fc0..1f8bfd5 100644
 
 Built on this machine from 4 files of 4 eligible files in <SECONDS> s, fresh from cached facts; 6 call sites in the repository could not be bound.
 
-How to read this block. A change in behaviour to a touched symbol (its signature, return shape, errors, side effects or ordering) can break a caller outside the diff. Open the call sites that matter for this change and read them. Raise a finding only when a caller actually breaks, and anchor it on the changed line that breaks it. "certain" means an import, a definition in the same scope or a known receiver type proves the call, and every step it rests on is proved. "likely" means a stated convention picked the one target; its note says which, and it is a lead to check, not a fact. "possible" means the call may run this code and nothing proves it does: a call through an interface or a base type that one of several implementations or overrides answers, or a function used as a value that a callee, an alias, a table or a returned value may call. A possible caller is a lead to check, never proof that the code runs, and never proof that nothing else does. A caller list marked as a floor may be short: the graph could not bind some calls (a value of unknown type, a callback, a computed member), a call may reach the symbol only possibly, or some files were not read. Zero callers on a floor never means unused. Everything this block leaves out is in `.openqodex-review/graph/`, inside the folder you read: `index.md` lists the files, `callers/<key>.json` holds every caller of a symbol with its tier, `implementers/<key>.json` what implements or overrides it, `references/<key>.json` where it is used as a value or a type, `unknowns.json` what the graph could not see. Reading them does not count as reading the changed lines.
+How to read this block. A change in behaviour to a touched symbol (its signature, return shape, errors, side effects or ordering) can break a caller outside the diff. Open the call sites that matter for this change and read them. Raise a finding only when a caller actually breaks, and anchor it on the changed line that breaks it. "certain" means an import, a definition in the same scope or a known receiver type proves the call, and every step it rests on is proved. "likely" means a stated convention picked the one target; its note says which, and it is a lead to check, not a fact. "possible" means the call may run this code and nothing proves it does: a call through an interface or a base type that one of several implementations or overrides answers, or a function used as a value that a callee, an alias, a table or a returned value may call. A possible caller is a lead to check, never proof that the code runs, and never proof that nothing else does. A caller list marked as a floor may be short: the graph could not bind some calls (a value of unknown type, a callback, a computed member), a call may reach the symbol only possibly, or some files were not read. Zero callers on a floor never means unused. Everything this block leaves out is in `.openqodex-review/graph/`, inside the folder you read: `index.md` lists the files, `callers/<key>.json` holds each caller the graph found for a symbol, with its tier, `implementers/<key>.json` what implements or overrides it, `references/<key>.json` where it is used as a value or a type, `unknowns.json` what the graph could not see. Reading them does not count as reading the changed lines.
 
 Risk: low (2 symbols touched, 0 callers in 0 files)
 
@@ -65,77 +65,6 @@ What the graph could not see:
   - app/server.py:25 `execute`: no-receiver-type
   - app/server.py:37 `fetchone`: no-receiver-type, the type conn.execute is not found in the graph
   - app/server.py:35 `execute`: no-receiver-type
-
-## Code around the change
-
-The identifiers on the changed lines, and where the repository declares and uses them. Graph entries are certain callers; name matches are unverified. Read the other side of every changed call here before judging it.
-
-### package-lock.json
-
-#### lodash: 2 snapshot files
-
-used at package-lock.json:14 (by name, unverified: the same name may be another thing)
-
-```
-12	      }
-13	    },
-14	    "node_modules/lodash": {
-15	      "version": "4.17.15",
-16	      "resolved": "https://registry.npmjs.org/lodash/-/lodash-4.17.15.tgz",
-```
-
-#### version: 4 snapshot files
-
-used at .github/workflows/ci.yml:20 (by name, unverified: the same name may be another thing)
-
-```
-18	      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-19	        with:
-20	          python-version: "3.12"
-21	      - run: pip install -r requirements.txt
-22	      - run: python -m compileall app
-```
-
-used at infra/main.tf:7 (by name, unverified: the same name may be another thing)
-
-```
-5	    aws = {
-6	      source  = "hashicorp/aws"
-7	      version = "~> 5.0"
-8	    }
-9	  }
-```
-
-used at package-lock.json:3 (by name, unverified: the same name may be another thing)
-
-```
-1	{
-2	  "name": "demo-shop",
-3	  "version": "1.0.0",
-4	  "lockfileVersion": 3,
-5	  "requires": true,
-```
-
-used at package-lock.json:9 (by name, unverified: the same name may be another thing)
-
-```
-7	    "": {
-8	      "name": "demo-shop",
-9	      "version": "1.0.0",
-10	      "dependencies": {
-11	        "lodash": "4.17.15"
-```
-
-used at package.json:3 (by name, unverified: the same name may be another thing)
-
-```
-1	{
-2	  "name": "demo-shop",
-3	  "version": "1.0.0",
-4	  "private": true,
-5	  "description": "Front-end helpers for the demo shop.",
-```
-
 
 ## Candidates to verify
 

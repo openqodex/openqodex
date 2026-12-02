@@ -35,7 +35,7 @@ A selected scanner reads the whole changed file, except where its section below 
 | cargo-deny | the Rust project |
 | trivy, Checkov and TFLint | the folder of each changed Terraform file |
 
-OpenQodex keeps scanner findings on changed lines as candidates. Dependency advisories from osv-scanner outside those lines appear under "Outside the changed lines": shown for information, never counted toward the verdict, and never in the reviewer's brief. Each osv-scanner advisory names its fixed versions or says "No fixed version published". The fixture and disabled-rule filters also apply to these advisories. The severity threshold does not hide them. SARIF includes only findings and unreviewed candidates, so it carries no outside advisories.
+OpenQodex keeps scanner findings on changed lines as candidates. For osv-scanner, each advisory matches a bounded lockfile entry by package name and version. An unmatched advisory in a newly added lockfile still counts at line 1. In a modified lockfile, an advisory that matches no changed line appears under "Outside the changed lines". Its note explains that no changed line matched. Advisories from untouched lockfiles appear there too. Outside advisories are shown for information, never counted toward the verdict, and never in the reviewer's brief. Each osv-scanner advisory names its fixed versions or says "No fixed version published". The fixture and disabled-rule filters also apply to these advisories. The severity threshold does not hide them. SARIF includes only findings and unreviewed candidates, so it carries no outside advisories.
 
 OpenQodex keeps the scanner findings on changed lines. Then it drops findings in fixture files, unless `review.include_fixtures` is on. It also drops findings of the rules that `review.disabled_rules` names. Then it merges findings that name the same problem on the same lines. "What scan.json records" below lists these steps.
 
@@ -50,7 +50,7 @@ OpenQodex keeps the scanner findings on changed lines. Then it drops findings in
 | Security problems in code | brakeman | 6.2.1 | a Ruby or Rails file in a Rails app | Ruby 3.0 or newer |
 | Dependencies with known vulnerabilities | osv-scanner | 2.6.0 | every supported lockfile in the repository at every review and scan of a change, less excluded paths | osv.dev |
 | Dependencies with known vulnerabilities | cargo-deny | 0.20.2 | `Cargo.lock` | Cargo; github.com for the RustSec database |
-| Lint | ruff | 0.8.4 | a `.py` or `.pyi` file | nothing |
+| Lint | ruff | 0.17.3 | a `.py` or `.pyi` file | nothing |
 | Lint | oxlint | 1.86.0 | a JavaScript or TypeScript file | nothing |
 | Lint | rubocop | 1.69.2 | a `.rb`, `.rake` or `.gemspec` file, or a `Rakefile` | Ruby 2.7 or newer |
 | Lint | golangci-lint | 2.14.0 | a `.go` file | Go |
@@ -142,7 +142,7 @@ A download size is the size of the release asset, as GitHub reported it on 2026-
 | actionlint | 1.7.7 | 2.0 MB | 2.1 MB | 5 MiB |
 | hadolint | 2.15.1 | 102.6 MB | 55.7 MB | 98 MiB |
 | shellcheck | 0.10.0 | 7.2 MB | 2.4 MB | 58 MiB |
-| ruff | 0.8.4 | 9.9 MB | 11.2 MB | 27 MiB |
+| ruff | 0.17.3 | 9.4 MB | 10.2 MB | 22 MiB |
 | golangci-lint | 2.14.0 | 14.8 MB | 15.5 MB | not installed on that Mac (needs Go) |
 | oxlint | 1.86.0 | 5.5 MB | 6.4 MB | 12 MiB |
 | zizmor | 1.30.1 | 8.4 MB | 9.2 MB | 22 MiB |
@@ -219,11 +219,12 @@ Several scanners read settings or an ignore list from the repository, as OpenQod
 | zizmor | `.github/zizmor.yml`, `.github/zizmor.yaml`, `zizmor.yml`, `zizmor.yaml` | the repository root only |
 | squawk | `.squawk.toml` | the repository root only |
 | trivy | `.trivyignore` | the repository root only |
-| ruff | `ruff.toml`, `.ruff.toml`; `pyproject.toml` when the change alters its `[tool.ruff]` table, or the `requires-python` beside that table, which ruff reads as its target version | any folder |
+| ruff | `ruff.toml`, `.ruff.toml`; `pyproject.toml` when the change alters its `[tool.ruff]` table or its `requires-python`, which ruff reads as its target version | any folder |
 | shellcheck | `.shellcheckrc`, `shellcheckrc` | any folder |
 | osv-scanner | `osv-scanner.toml` | any folder |
 | SQLFluff | `.sqlfluff`, `.sqlfluffignore`; `setup.cfg`, `tox.ini` and `pep8.ini` when the change alters their `[sqlfluff]` and `[sqlfluff:...]` sections, with their `[DEFAULT]` keys; `pyproject.toml` when the change alters its `[tool.sqlfluff]` table | any folder |
 | cargo-deny | `deny.exceptions.toml`, `.deny.exceptions.toml` | any folder |
+| brakeman | `config/brakeman.ignore` | any folder |
 
 `pyproject.toml`, `setup.cfg`, `tox.ini` and `pep8.ini` belong to other tools too. So OpenQodex compares only what the scanner reads from them, in the base and in the change. It compares by meaning. It reads `pyproject.toml` with a TOML parser. It reads the INI files by the rules of Python's configparser, as SQLFluff reads them. A version bump in `[project]` raises nothing. A rule switched off in any TOML form raises a candidate, even with a quoted or escaped key. A file that does not parse, or that OpenQodex cannot read, on either side counts as changed.
 
@@ -246,7 +247,7 @@ A string, heredoc, template, raw string or block comment can be left open at the
 | semgrep | `nosemgrep` or `nosem`, in any case | anywhere on the line | the 1.94.0 binary; [docs](https://docs.semgrep.dev/ignoring-files-folders-code) |
 | gitleaks | `gitleaks:allow` | anywhere on the line | the 8.21.2 binary; [detect.go](https://github.com/gitleaks/gitleaks/blob/v8.21.2/detect/detect.go) |
 | bandit | `# nosec`, with or without the space | anywhere in a Python comment | the 1.9.4 binary; [manager.py](https://github.com/PyCQA/bandit/blob/1.9.4/bandit/core/manager.py) |
-| ruff | `# noqa` in any case; `# ruff: noqa` and `# flake8: noqa`; `isort: skip`, `isort: skip_file`, `# isort: off` | anywhere in a Python comment; `# ruff: noqa` and `# flake8: noqa` on a line of their own | the 0.8.4 binary; [noqa.rs](https://github.com/astral-sh/ruff/blob/0.8.4/crates/ruff_linter/src/noqa.rs), [directives.rs](https://github.com/astral-sh/ruff/blob/0.8.4/crates/ruff_linter/src/directives.rs) |
+| ruff | `# noqa` in any case; `# ruff: noqa` and `# flake8: noqa`; `# ruff: ignore[CODES]`, `# ruff: disable[CODES]` and `# ruff: file-ignore[CODES]`; `isort: skip`, `isort: skip_file`, `# isort: off` | anywhere in a Python comment; `# ruff: noqa`, `# flake8: noqa`, `# ruff: disable[...]` and `# ruff: file-ignore[...]` on a line of their own; `# ruff: ignore[...]` at the start of a comment, on a code line or its own | the 0.17.3 binary; [noqa.rs](https://github.com/astral-sh/ruff/blob/0.17.3/crates/ruff_linter/src/noqa.rs), [directives.rs](https://github.com/astral-sh/ruff/blob/0.17.3/crates/ruff_linter/src/directives.rs) |
 | shellcheck | `disable=` or `extended-analysis=false` anywhere after `# shellcheck` | a shell comment | the 0.10.0 binary; [Parser.hs](https://github.com/koalaman/shellcheck/blob/v0.10.0/src/ShellCheck/Parser.hs) |
 | hadolint | `# hadolint ignore=`, `# hadolint global ignore=`, `# hadolint stage ignore=` | a Dockerfile comment line, also inside a continued instruction | the 2.15.1 binary; [Pragma.hs](https://github.com/hadolint/hadolint/blob/v2.15.1/src/Hadolint/Pragma.hs) |
 | oxlint | `eslint-disable`, `oxlint-disable`, each also with `-line` or `-next-line` | the start of a `//` or `/* */` comment | the 1.86.0 binary; [disable_directives.rs](https://github.com/oxc-project/oxc/blob/oxlint_v1.86.0/crates/oxc_linter/src/disable_directives.rs) |
@@ -355,9 +356,10 @@ Every reviewer brief explains that OpenQodex replaced matched values with `[reda
 
 ## ruff
 
-- Version: 0.8.4.
+- Version: 0.17.3.
 - Runs when: a `.py` or `.pyi` file changed.
 - Needs: nothing.
+- Default rules: ruff 0.17 selects 407 rules by default where ruff 0.8 selected 59. A repository with no ruff `select` now gets more findings, including the security rules S102, S110 and S112, which OpenQodex ranks as high severity. To keep the old set, put `select = ["E4", "E7", "E9", "F"]` in the ruff config.
 - Settings: ruff reads the repository's own ruff settings. OpenQodex runs it with fixes and its cache switched off, so ruff writes no fix and no cache file.
 - Frameworks: in a Django, FastAPI or Airflow project, OpenQodex adds ruff's `DJ`, `FAST` or `AIR` rules with `--extend-select`. These come on top of the repository's own selection. ruff applies a command-line selection after the repository's settings. So an `ignore` in those settings does not take these rules off again. A `# noqa`, `per-file-ignores` and `review.disabled_rules` (such as `ruff:DJ001`) do take them off.
 - Network: OpenQodex starts it with no network option. It needs none.
@@ -430,7 +432,7 @@ Every reviewer brief explains that OpenQodex replaced matched values with `[reda
 - Settings: OpenQodex's own, with gosec switched on. OpenQodex does not load a `.golangci.yml` from the repository. As OpenQodex runs it, golangci-lint does not rewrite `go.mod` or `go.sum`.
 - Go version: golangci-lint 2.14.0 is built with Go 1.27. It checks code with Go 1.26 or 1.27 on your `PATH`. With a Go newer than 1.27, it cannot check the code. The report then lists `golangci` as failed, with the reason.
 - Network: OpenQodex runs it with the Go module proxy off, so it downloads no module. The modules that the repository needs must already be in your Go module cache.
-- Skipped: a module's dependencies can be listed in `go.sum` but missing from your Go module cache. The report names the Go module, the missing dependencies and the fix, `go mod download`. When a changed `.go` file has no `go.mod` in its folder or above it, the report names that folder. When no module was linted, the report lists `golangci` as skipped. Otherwise it lists `golangci` as ran, with the note in its reason. A skip is not a failure. A changed file that does not compile is still a failure, also next to a dependency that is not downloaded.
+- Skipped: a module's dependencies can be listed in `go.sum` but missing from your Go module cache. The report names the Go module, the missing dependencies and the fix, `go mod download`. When a changed `.go` file has no `go.mod` in its folder or above it, the report names that folder. When no module was linted, the report lists `golangci` as skipped. Otherwise it lists `golangci` as ran, with the note in its reason. A skip is not a failure. A changed file that does not compile is still a failure, also next to a dependency that is not downloaded, and also when another module of the change gave findings. The findings stay in the report.
 
 ## brakeman
 

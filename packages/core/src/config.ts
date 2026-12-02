@@ -8,13 +8,15 @@
 // the developer's machine. Hosted keys with no local meaning are read, warned
 // about once each and ignored, so one file can serve both.
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { MAX_GLOB } from "./glob.js";
 import { nearestName } from "./names.js";
 import { isRepoState, readFileBounded, readRepoFile } from "./repo-state.js";
+import { LISTED_REVIEWERS, reviewerEffortProblem, reviewerModelProblem } from "./reviewers.js";
+import type { ReviewerEntry } from "./reviewers.js";
 import { SEVERITIES } from "./severity.js";
 import type { BuiltinScanner, Config, CustomInstall, CustomScanner, JsonMap, LoadedConfig, Severity } from "./types.js";
 import { OpenQodexError } from "./types.js";
@@ -47,8 +49,9 @@ export const DEFAULT_CONFIG: Config = {
 // Every key of the file in order, with its default as YAML text and one line
 // on what it does. The default config text and the key table in
 // docs/config.md are both written from this list, and a test holds it equal
-// to the schema's keys and to DEFAULT_CONFIG.
-export type ConfigKey = { key: string; default: string; description: string };
+// to the schema's keys and to DEFAULT_CONFIG. `unlisted`: a key the default
+// config text leaves out, not even as a comment; docs/config.md still lists it.
+export type ConfigKey = { key: string; default: string; description: string; unlisted?: true };
 
 export const CONFIG_KEYS: readonly ConfigKey[] = [
   { key: "version", default: "1", description: "The file format version. 1 is the only one." },
@@ -87,7 +90,17 @@ export const CONFIG_KEYS: readonly ConfigKey[] = [
   {
     key: "review.stages",
     default: "true",
-    description: "The staged review when openqodex starts its own reviewer: two finder sessions per changed file, then a fresh verifier per batch of candidates. false runs one pass. --agent and --all always run one pass.",
+    description: "Staged review, the default, splits the change into units. A unit holds a few small files, one measured part or one [structural summary](claude-code-review.md#structural-summaries). Two fresh finder sessions read each unit. A fresh verifier then checks the candidates on each changed file. `false` selects the legacy single pass, without parts, structural summaries or coverage labels. The single pass brief carries at most 200 KB of diff text. Only the single pass has that cap. Its delivery pages hold at most 4,000 rows and 512 KB, as in the staged review. Both routes cut a line over 2,000 bytes into fragments. The single pass does not require a replaced line's old text; its pages still carry pure deletions in fragments. `--agent` and `--all` always run one pass.",
+  },
+  {
+    key: "review.reviewers",
+    default: "[]",
+    description: "The reviewers to try, top to bottom, each a `tool` (claude or codex) with an optional `model` and `effort`. One that cannot start here is passed over with its reason; one whose model hits a limit or cannot serve stops the review, which starts again on the next entry. Empty: the agent you run the review from, then Claude Code, then Codex. `openqodex guide config` lists the values each tool takes.",
+  },
+  {
+    key: "review.reviewer_web",
+    default: "on",
+    description: "`off` removes the reviewer's web tools: Claude Code's WebSearch and WebFetch, Codex's cached web search. `--reviewer-web` wins for one run.",
   },
   { key: "scanners.disable", default: "[]", description: "Built-in scanners to switch off, by name." },
   {
@@ -115,7 +128,13 @@ export const CONFIG_KEYS: readonly ConfigKey[] = [
   {
     key: "graph.max_heap_mb",
     default: "1536",
-    description: "The memory the code graph may use, in MB; files past it are left out and the graph says so.",
+    description: "Heap bound for the code graph, in MB. Past it, every stage stops and returns a partial graph.",
+  },
+  {
+    key: "openqodex_telemetry",
+    default: "1",
+    unlisted: true,
+    description: "0 stops the anonymous usage data for this repository: nothing is sent. `openqodex guide telemetry` lists what is sent.",
   },
 ];
 
@@ -138,7 +157,8 @@ function defaultYaml(): string {
     "# above it. Each key is explained by: openqodex guide config",
   ];
   let open: string[] = [];
-  for (const { key, default: value, description } of CONFIG_KEYS) {
+  for (const { key, default: value, description, unlisted } of CONFIG_KEYS) {
+    if (unlisted) continue;
     if (key === "version") {
       out.push(`${key}: ${value}`);
       continue;
@@ -241,7 +261,9 @@ const strings = z.array(z.string());
 // The matcher matches nothing with a longer glob, which would quietly undo
 // the key: an exclude would keep its files, a disabled rule would come back
 // on, a custom scanner's paths would select no file. So the file is refused.
-const globs = z.array(z.string().max(MAX_GLOB, `longer than ${MAX_GLOB} characters, the most a glob can have; shorten it`));
+const globs = z.array(
+  z.string().max(MAX_GLOB, { error: (issue) => `longer than ${MAX_GLOB} characters, the most a glob can have: ${JSON.stringify(issue.input)}; shorten it` }),
+);
 // YAML reads `version: 1.2` as a number; a version is always text here.
 const text = z.union([z.string(), z.number()]).transform(String);
 const scannerSeverity = z.enum(["critical", "high", "medium", "low", "info"]);
@@ -289,6 +311,14 @@ function schemas(strict: boolean) {
     install: install.optional(),
   });
 
+  // Each tool's model and effort are checked once the entry is read
+  // (parseConfig), where the tool is known.
+  const reviewer = obj({
+    tool: z.enum(LISTED_REVIEWERS),
+    model: z.string().optional(),
+    effort: z.string().optional(),
+  });
+
   const hostedOnly = (keys: string[]) => Object.fromEntries(keys.map((k) => [k, z.unknown().optional()]));
   const positive = z.number().int().positive();
 
@@ -304,6 +334,8 @@ function schemas(strict: boolean) {
       include_fixtures: z.boolean().optional(),
       instructions_files: strings.optional(),
       stages: z.boolean().optional(),
+      reviewers: z.array(reviewer).nullish(),
+      reviewer_web: z.union([z.enum(["on", "off"]), z.boolean()]).optional(),
       ...hostedOnly(HOSTED_ONLY_REVIEW_KEYS),
     }).optional(),
     scanners: obj({
@@ -321,6 +353,10 @@ function schemas(strict: boolean) {
       max_heap_mb: positive.optional(),
     }).optional(),
     ...hostedOnly(HOSTED_ONLY_TOP_KEYS),
+    // Any value is accepted: a wrong one turns usage data off with a
+    // warning and never fails a command (telemetryValue). Not z.unknown(),
+    // which schemaKeys() leaves out of the key table.
+    openqodex_telemetry: z.any().optional(),
   });
 
   return { file, map, custom };
@@ -550,6 +586,21 @@ export function parseConfig(source: string, file: string = CONFIG_FILE, opts: Pa
     seen.add(c.name);
   });
 
+  // Read for the warning only: the key is not part of Config, so no value
+  // changes the config hash, a brief or a receipt.
+  if (isRecord(data) && "openqodex_telemetry" in data && telemetryValue(data.openqodex_telemetry) === "invalid") {
+    warnings.push("openqodex_telemetry: expected 0 or 1 (true, false, on and off also work); usage data is off for this repository");
+  }
+
+  const reviewers: ReviewerEntry[] = (yaml.review?.reviewers ?? []).map((entry, i) => {
+    for (const [key, problem] of [["model", reviewerModelProblem], ["effort", reviewerEffortProblem]] as const) {
+      const why = entry[key] === undefined ? null : problem(entry.tool, entry[key]);
+      if (why !== null) failAt(["review", "reviewers", i, key], why);
+    }
+    return { tool: entry.tool, ...(entry.model !== undefined ? { model: entry.model } : {}), ...(entry.effort !== undefined ? { effort: entry.effort } : {}) };
+  });
+  const web = yaml.review?.reviewer_web;
+
   const graph = DEFAULT_CONFIG.graph;
   return {
     config: {
@@ -561,6 +612,10 @@ export function parseConfig(source: string, file: string = CONFIG_FILE, opts: Pa
       includeFixtures: yaml.review?.include_fixtures ?? false,
       instructionsFiles: yaml.review?.instructions_files ?? [],
       stages: yaml.review?.stages ?? DEFAULT_CONFIG.stages,
+      // Set only when they differ from the defaults, so a file that leaves
+      // them out, or writes the defaults, hashes as before.
+      ...(reviewers.length > 0 ? { reviewers } : {}),
+      ...(web === "off" || web === false ? { reviewerWeb: false } : {}),
       disabledScanners: disabled,
       custom,
       graph: {
@@ -623,6 +678,89 @@ export function loadConfig(repoRoot: string, explicitPath?: string, opts: ParseO
     );
   }
   return { config, path, warnings };
+}
+
+// The project switch for the anonymous usage data, `openqodex_telemetry`:
+// 1, true or on leave it on; 0, false or off turn it off; anything else is
+// invalid, which turns it off too.
+export function telemetryValue(raw: unknown): "on" | "off" | "invalid" {
+  const v = typeof raw === "string" ? raw.trim().toLowerCase() : raw;
+  if (v === 1 || v === true || v === "1" || v === "true" || v === "on") return "on";
+  if (v === 0 || v === false || v === "0" || v === "false" || v === "off") return "off";
+  return "invalid";
+}
+
+// Whether a project config near `dir` switches usage data off. It walks up
+// from the real folder of `dir` (links resolved) to the filesystem root, and
+// reads at each
+// `.openqodex/config.yaml` and `.openqodex.yaml` (never through a link,
+// within the size cap), plus the `--config` file when one is given: as
+// given when absolute, else against `dir` and each folder above it. It
+// never calls git. A file that says anything but on, or that cannot be
+// read or parsed, turns it off: reading more can only turn it off.
+export function telemetrySwitch(dir: string, configFlag?: string): { on: boolean; why: string | null } {
+  const offIn = (text: string | null, label: string): string | null => {
+    if (text === null) return null;
+    let data: unknown;
+    try {
+      data = parseYaml(text);
+    } catch {
+      return `${label} does not parse`;
+    }
+    // An empty file says nothing; anything else that is not a mapping is
+    // a file the command refuses, and its switch cannot be read: off.
+    if (data === null || data === undefined) return null;
+    if (!isRecord(data)) return `${label} is not a mapping`;
+    if (!("openqodex_telemetry" in data)) return null;
+    return telemetryValue(data.openqodex_telemetry) === "on" ? null : `openqodex_telemetry in ${label}`;
+  };
+  const readAt = (folder: string, name: string): string | null => {
+    try {
+      return offIn(readRepoFile(folder, name, CONFIG_MAX_BYTES), name);
+    } catch {
+      return `${name} cannot be read`;
+    }
+  };
+  // Both the folder as given and its real place, so a link into an
+  // opted-out repository, and a link that sits inside one, both count.
+  const given = resolve(dir);
+  let real = given;
+  try {
+    real = realpathSync(given);
+  } catch {
+    // A folder that cannot be resolved is walked as given.
+  }
+  const folders: string[] = [];
+  for (const start of [real, given]) {
+    for (let at = start; ; ) {
+      if (!folders.includes(at)) folders.push(at);
+      const up = dirname(at);
+      if (up === at) break;
+      at = up;
+    }
+  }
+  for (const folder of folders) {
+    const why = readAt(folder, CONFIG_FILE) ?? readAt(folder, LEGACY_CONFIG_FILE);
+    if (why !== null) return { on: false, why };
+  }
+  if (configFlag !== undefined) {
+    const candidates = isAbsolute(configFlag) ? [configFlag] : [join(resolve(dir), configFlag), ...folders.map((f) => join(f, configFlag))];
+    for (const path of candidates) {
+      // Only a file that is not there is passed over: one that cannot be
+      // reached (a folder without access on the way) turns usage data off.
+      let text: string;
+      try {
+        text = readFileBounded(path, CONFIG_MAX_BYTES);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT" || code === "ENOTDIR") continue;
+        return { on: false, why: "the --config file cannot be read" };
+      }
+      const why = offIn(text, "the --config file");
+      if (why !== null) return { on: false, why };
+    }
+  }
+  return { on: true, why: null };
 }
 
 // JSON with object keys sorted at every level, so equal values hash equally.

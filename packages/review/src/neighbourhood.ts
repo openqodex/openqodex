@@ -2,11 +2,11 @@
 // declarations and uses. The snapshot is plain files, not a git database.
 import { lstatSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { changedHunks, display, escapeMarkdown, redactSecrets, secretTexts } from "@openqodex/core";
-import type { Change, ImpactSummary } from "@openqodex/core";
+import { changedHunks, diffHunks, display, escapeMarkdown, redactSecrets, secretTexts } from "@openqodex/core";
+import type { Change, ImpactSummary, VerifyCandidate } from "@openqodex/core";
 import { PACKET_DIR, PACKET_ROOT } from "@openqodex/graph";
 import { redactStored } from "./redact.js";
-import { MAX_FILE_BYTES, snapshotText } from "./snapshot.js";
+import { lineIndex, readLines, snapshotText } from "./snapshot.js";
 
 // One place a symbol occurs. `kind` says whether a declaration regex matched
 // the line (a label, never a selector). `context` is the lines around it,
@@ -20,13 +20,33 @@ export type NeighbourhoodSymbol = { name: string; changedIn: string[]; files: nu
 
 // The packet: the symbols, where the packet was written inside the snapshot
 // (a path relative to the snapshot root, null when nothing was written), and
-// whether the time or size cap cut it (`partial` with the reason).
+// whether the time or size cap cut it (`partial` with the reason, `cause`
+// with its kind). `droppedLinked` and `droppedOther`: the symbols the byte
+// cap cut that the code graph links to the change, and the others. Only a
+// linked one cut makes the packet partial; the others are counted alone.
 export type Neighbourhood = {
   symbols: NeighbourhoodSymbol[];
   packetPath: string | null;
   partial: string | null;
+  cause?: "bytes" | "time" | "error" | null;
+  droppedLinked?: number;
+  droppedOther?: number;
   durationMs: number;
+  contracts?: Contract[];
+  // Per declaring file, the changed declarations past CONTRACT_SYMBOLS that
+  // were never searched for callers.
+  contractsLeftOut?: { path: string; count: number }[];
 };
+
+// A declaration the change adds, alters or removes, and where other files
+// call or use it, for the interfaces finder. `declaredIn`: the changed files
+// that declare it. `declared`: the declaration's first lines, null when only
+// a removed line declared it; `declared.context` is empty when its file was
+// not read (an ignored folder, or the time cap). `callers`: at most CONTRACT_CALLERS sites in
+// other files, graph sites first. `sites` and `files` count every site and
+// file seen, so a brief can say how many were cut.
+export type ContractSite = { path: string; line: number; context: string; from: "graph" | "text" };
+export type Contract = { name: string; declaredIn: string[]; declared: ContractSite | null; callers: ContractSite[]; sites: number; files: number };
 
 export const NEIGHBOURHOOD_TIME_MS = 10_000;
 export const NEIGHBOURHOOD_MAX_BYTES = 64 * 1024;
@@ -34,8 +54,14 @@ export const NEIGHBOURHOOD_BLOCK_BYTES = 24 * 1024;
 export const NEIGHBOURHOOD_MAX_FILES_PER_SYMBOL = 200;
 export const NEIGHBOURHOOD_SITES_PER_SYMBOL = 12;
 export const NEIGHBOURHOOD_SYMBOLS_PER_FILE = 30;
+export const CONTRACT_CALLERS = 8;
+export const CONTRACT_SYMBOLS = 200;
+export const CONTRACTS_BLOCK_BYTES = 12 * 1024;
+// Lines shown above and below a caller, and below a declaration.
+const CONTRACT_CONTEXT = 4;
+const CONTRACT_DECLARATION_LINES = 5;
 
-const MAX_TEXT_BYTES = Math.min(MAX_FILE_BYTES, 512 * 1024);
+const MAX_TEXT_BYTES = 512 * 1024;
 const IGNORED = new Set([".git", "node_modules", "vendor", "dist", "build", "target", ".openqodex", PACKET_ROOT]);
 const STOP_WORDS = new Set([
   "if", "else", "for", "while", "return", "function", "const", "let", "var", "val", "def", "class", "import", "from",
@@ -54,11 +80,86 @@ const DECLARATIONS = [
   /\b(?:const|let|var|val)\s+([A-Za-z_][A-Za-z0-9_]{2,})\b/g,
   /\b(?:public|private|protected|internal)\s+(?:(?:static|final|abstract|virtual|override|async)\s+)*[A-Za-z_][A-Za-z0-9_<>,.?[\]]*\s+([A-Za-z_][A-Za-z0-9_]{2,})\s*\(/g,
 ];
+// The declarations a contract is seeded from: functions, types, methods
+// and exported values. A local `const` is not a contract between files.
+const CONTRACT_DECLARATIONS = [
+  DECLARATIONS[0]!, DECLARATIONS[1]!, DECLARATIONS[3]!,
+  /^\s*export\s+(?:default\s+)?(?:declare\s+)?(?:const|let|var|type|async\s+function)\s+([A-Za-z_][A-Za-z0-9_]{2,})\b/g,
+];
+// A method name every class of its language shares (`constructor`, Python's
+// `__init__` and other dunders): other files mention it for their own
+// classes, so a name match is never a caller of this declaration.
+const SHARED_METHOD = /^(?:constructor|__[A-Za-z0-9_]+__)$/;
+const CONTRACTS_HEADER = "## Callers of the changed declarations\n\nEach declaration this change adds, alters or removes, and where other files call or use it. Graph entries are certain callers; name matches are unverified. Check that every caller still fits the declaration as changed: its arguments, its use of the result, the errors it expects.";
 const HEADER = "## Code around the change\n\nThe identifiers on the changed lines, and where the repository declares and uses them. Graph entries are certain callers; name matches are unverified. Read the other side of every changed call here before judging it.";
 const PACKET_PATH = `${PACKET_ROOT}/neighbourhood.md`;
 
 type Collected = { name: string; files: number; graph: NeighbourhoodSite[]; declared: NeighbourhoodSite[]; used: NeighbourhoodSite[] };
 type GraphSites = Map<string, Map<number, Set<string>>>;
+
+// Files whose changed lines are prose or generated, never code: no name on
+// them is searched for.
+const PROSE = /\.(?:md|markdown|mdx|txt|text|rst|adoc|asciidoc|org)$|(?:^|\/)(?:LICEN[CS]E|COPYING|NOTICE|AUTHORS|CHANGELOG|README)(?:\.[^/]*)?$/i;
+const LOCKFILE = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|Gemfile\.lock|poetry\.lock|Pipfile\.lock|composer\.lock|go\.sum|mix\.lock|pubspec\.lock|packages\.lock\.json|flake\.lock|uv\.lock)$|\.lock$/;
+// Config files: only the key a line sets is a name. Code reads a key by its
+// name, so the code that reads a changed key is the code around it; the
+// value and the comments are data.
+const CONFIG = /\.(?:json|jsonc|json5|ya?ml|toml|ini|cfg|conf|properties|env)$/i;
+const CONFIG_KEY = /^\s*(?:-\s+)?(?:"([^"\\]+)"|'([^'\\]+)'|([A-Za-z_][\w.-]*))\s*[:=]/;
+// Comment syntax by file kind; a file of any other kind is read whole.
+const SLASH_COMMENTS = /\.(?:[cm]?[jt]sx?|java|kts?|scala|groovy|go|rs|swift|c|cc|cpp|cxx|h|hh|hpp|cs|php|dart|mm|proto|zig|sol)$/i;
+const HASH_COMMENTS = /\.(?:py|pyi|rb|sh|bash|zsh|fish|pl|pm|r|ex|exs|nim|cr|jl|ps1|tcl|mk|cmake)$|(?:^|\/)(?:Makefile|Dockerfile|Rakefile|Gemfile)$/i;
+const DASH_COMMENTS = /\.(?:sql|lua|hs|elm)$/i;
+
+// The part of a changed line its names are read from: the code, without its
+// comments and its string literals (a template's interpolations stay); a
+// config line's key; nothing for a prose file or a lock file. A changed
+// line inside a block comment that its leading star marks is a comment.
+export function codeOf(path: string, line: string): string {
+  if (PROSE.test(path) || LOCKFILE.test(path)) return "";
+  if (CONFIG.test(path)) {
+    const key = CONFIG_KEY.exec(line);
+    return key ? (key[1] ?? key[2] ?? key[3])! : "";
+  }
+  const slash = SLASH_COMMENTS.test(path);
+  const hash = HASH_COMMENTS.test(path);
+  const dash = DASH_COMMENTS.test(path);
+  if (!slash && !hash && !dash) return line;
+  if (slash && /^\s*\*(?:\s|\/|$)/.test(line)) return "";
+  // A Rust apostrophe opens a lifetime more often than a character.
+  const apostrophe = !/\.rs$/i.test(path);
+  let out = "";
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i]!;
+    if (slash && c === "/" && line[i + 1] === "/") break;
+    if (slash && c === "/" && line[i + 1] === "*") {
+      const end = line.indexOf("*/", i + 2);
+      if (end < 0) break;
+      out += " ";
+      i = end + 1;
+      continue;
+    }
+    if (hash && c === "#") break;
+    if (dash && c === "-" && line[i + 1] === "-") break;
+    if (c === '"' || c === "`" || (c === "'" && apostrophe)) {
+      let j = i + 1;
+      for (; j < line.length && line[j] !== c; j++) {
+        if (line[j] === "\\") j++;
+        else if (c === "`" && line[j] === "$" && line[j + 1] === "{") {
+          const end = line.indexOf("}", j + 2);
+          if (end < 0) { j = line.length; break; }
+          out += ` ${line.slice(j + 2, end)} `;
+          j = end;
+        }
+      }
+      out += " ";
+      i = j;
+      continue;
+    }
+    out += c;
+  }
+  return out;
+}
 
 function eligible(path: string): boolean {
   return !path.split("/").some((part) => IGNORED.has(part));
@@ -68,19 +169,27 @@ function declaredNames(line: string): Set<string> {
   return new Set(DECLARATIONS.flatMap((pattern) => [...line.matchAll(pattern)].map((m) => m[1])));
 }
 
-function contextAt(lines: string[], index: number, secrets: string[]): string {
+function contractNames(line: string): string[] {
+  return [...new Set(CONTRACT_DECLARATIONS.flatMap((pattern) => [...line.matchAll(pattern)].map((m) => m[1]!)))].filter((name) => !STOP_WORDS.has(name));
+}
+
+function contextAt(lines: string[], index: number, secrets: string[], before = 2, after = 2): string {
   // Two lines above, the site, and two below, clipped at the file's ends.
   // Redact before clipping so a cut cannot leave part of a secret behind.
-  const start = Math.max(0, index - 2);
-  return lines.slice(start, index + 3).map((line, i) => {
+  const start = Math.max(0, index - before);
+  return lines.slice(start, index + after + 1).map((line, i) => {
     const clean = redactSecrets(line, secrets);
     return `${start + i + 1}\t${clean.length > 240 ? `${clean.slice(0, 240)} [cut]` : clean}`;
   }).join("\n");
 }
 
+// A declaration's identity: the file that declares it and its name.
+const declarationKey = (path: string, name: string) => `${path}\0${name}`;
+
 // Only the edge into the touched symbol proves a caller of that symbol.
 // A second hop calls the first caller, not necessarily the changed name.
-function graphSites(impact: ImpactSummary | null, names: Map<string, Collected>): GraphSites {
+// `declarations` gets the same sites keyed by the target's declarationKey.
+function graphSites(impact: ImpactSummary | null, names: Map<string, Collected>, declarations: GraphSites): GraphSites {
   const out: GraphSites = new Map();
   if (!impact) return out;
   const symbols = new Map(impact.symbols.map((s) => [s.id, s]));
@@ -97,32 +206,41 @@ function graphSites(impact: ImpactSummary | null, names: Map<string, Collected>)
       let at = lines.get(site.line);
       if (!at) lines.set(site.line, (at = new Set()));
       at.add(target.name);
+      let byLine = declarations.get(site.file);
+      if (!byLine) declarations.set(site.file, (byLine = new Map()));
+      let keys = byLine.get(site.line);
+      if (!keys) byLine.set(site.line, (keys = new Set()));
+      keys.add(declarationKey(target.file, target.name));
     }
   }
   return out;
 }
 
+// A repository fence must not close the fence around its context.
+function fenced(context: string): string {
+  let longest = 2;
+  for (const match of context.matchAll(/`+/g)) longest = Math.max(longest, match[0].length);
+  const fence = "`".repeat(longest + 1);
+  return `${fence}\n${context}\n${fence}`;
+}
+
+const fromLabel = (from: "graph" | "text") => from === "graph" ? "from the code graph" : "by name, unverified: the same name may be another thing";
+
 function renderSymbol(symbol: NeighbourhoodSymbol): string {
   const count = symbol.filesOverCap === undefined ? String(symbol.files) : `over ${symbol.filesOverCap}`;
   const out = [`#### ${escapeMarkdown(display(symbol.name))}: ${count} snapshot files`];
-  for (const site of symbol.sites) {
-    const from = site.from === "graph" ? "from the code graph" : "by name, unverified: the same name may be another thing";
-    // A repository fence must not close the fence around its context.
-    let longest = 2;
-    for (const match of site.context.matchAll(/`+/g)) longest = Math.max(longest, match[0].length);
-    const fence = "`".repeat(longest + 1);
-    out.push(`${site.kind} at ${escapeMarkdown(display(site.path))}:${site.line} (${from})\n\n${fence}\n${site.context}\n${fence}`);
-  }
+  for (const site of symbol.sites) out.push(`${site.kind} at ${escapeMarkdown(display(site.path))}:${site.line} (${fromLabel(site.from)})\n\n${fenced(site.context)}`);
   return out.join("\n\n");
 }
 
 // Both budgets keep whole symbols, including all their changed-file headings.
-function capped(symbols: NeighbourhoodSymbol[], maxBytes: number, tail: (kept: number) => string[], forFiles?: ReadonlySet<string>): { symbols: NeighbourhoodSymbol[]; text: string } {
+// `tail` is given the symbols kept.
+function capped(symbols: NeighbourhoodSymbol[], maxBytes: number, tail: (kept: readonly NeighbourhoodSymbol[]) => string[], forFiles?: ReadonlySet<string>): { symbols: NeighbourhoodSymbol[]; text: string } {
   const kept: NeighbourhoodSymbol[] = [];
   const files = new Map<string, { heading: string; entries: string[] }>();
   // Reserve the longest omission note. Its count can only shrink as we keep
   // symbols. The last byte is the final newline.
-  const notes = tail(0);
+  const notes = tail([]);
   const reserved = notes.length > 0 ? Buffer.byteLength(notes.join("\n\n")) + 2 : 0;
   let bytes = Buffer.byteLength(HEADER) + reserved + 1;
   for (const symbol of symbols) {
@@ -143,7 +261,7 @@ function capped(symbols: NeighbourhoodSymbol[], maxBytes: number, tail: (kept: n
   }
   const out = [HEADER];
   for (const group of files.values()) out.push(group.heading, ...group.entries);
-  out.push(...tail(kept.length));
+  out.push(...tail(kept));
   return { symbols: kept, text: out.join("\n\n") + "\n" };
 }
 
@@ -231,27 +349,70 @@ export function buildNeighbourhood(args: { change: Change; snapshotDir: string; 
       inFile.add(name);
       if (!names.has(name)) names.set(name, { name, files: 0, graph: [], declared: [], used: [] });
     };
+    // Only the code of a changed line seeds names (codeOf).
     const add = (file: string, line: string): void => {
       if (binary.has(file)) return;
-      for (const [name] of line.matchAll(IDENTIFIER)) {
+      for (const [name] of codeOf(file, line).matchAll(IDENTIFIER)) {
         if (STOP_WORDS.has(name)) continue;
         addName(file, name);
       }
     };
+    // The declarations the change adds, alters or removes, at most
+    // CONTRACT_SYMBOLS, with where each is declared (none for a removed one).
+    // Two changed files that declare the same name are two declarations,
+    // each with its own callers.
+    type Seed = { key: string; name: string; declaredIn: Set<string>; at: { path: string; line: number; end: number } | null; declared: ContractSite | null; graph: ContractSite[]; text: ContractSite[]; sites: number; files: number; last: string | null };
+    const contracts = new Map<string, Seed>();
+    const contractsByName = new Map<string, Seed[]>();
+    const leftOut = new Map<string, string>();
+    const seed = (name: string, path: string, at: { line: number; end: number } | null): void => {
+      if (SHARED_METHOD.test(name)) return;
+      const key = declarationKey(path, name);
+      let c = contracts.get(key);
+      if (!c) {
+        if (contracts.size >= CONTRACT_SYMBOLS) { leftOut.set(key, path); return; }
+        contracts.set(key, (c = { key, name, declaredIn: new Set(), at: null, declared: null, graph: [], text: [], sites: 0, files: 0, last: null }));
+        contractsByName.set(name, [...(contractsByName.get(name) ?? []), c]);
+      }
+      c.declaredIn.add(path);
+      if (at && !c.at) c.at = { path, ...at };
+    };
     // A body edit need not spell its enclosing symbol's name. The graph
     // knows which declarations were touched or removed, even without text.
     const touched = new Set([...(args.impact?.touched ?? []), ...(args.impact?.removed ?? [])]);
-    for (const symbol of args.impact?.symbols ?? []) if (touched.has(symbol.id)) addName(symbol.file, symbol.name);
+    // The names the code graph links to the change: each touched or removed
+    // declaration, and each certain callee of one. They go before the names
+    // found by text alone, and only one of them cut makes the packet partial.
+    const linked = new Set<string>();
+    const impactSymbols = new Map((args.impact?.symbols ?? []).map((s) => [s.id, s]));
+    for (const path of args.impact?.callees ?? []) {
+      const edge = path.edges[0];
+      const callee = impactSymbols.get(edge.to);
+      if (callee && touched.has(path.seed) && edge.sites.some((site) => site.tier === "certain")) linked.add(callee.name);
+    }
+    for (const symbol of args.impact?.symbols ?? []) {
+      if (!touched.has(symbol.id)) continue;
+      linked.add(symbol.name);
+      addName(symbol.file, symbol.name);
+      if (symbol.kind !== "file" && symbol.kind !== "module") seed(symbol.name, symbol.file, symbol.snapshot === "current" ? { line: symbol.startLine, end: symbol.endLine } : null);
+    }
 
+    let skippedPages = 0;
     for (const diff of args.change.diffs ?? []) {
       if (expired()) break;
       let inHunk = false;
       let n = 0;
-      for (const line of diff.text.split("\n")) {
-        if (n++ % 256 === 0 && expired()) break;
-        if (line.startsWith("@@")) inHunk = /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/.test(line);
-        else if (inHunk && line.startsWith("-")) add(diff.path, line.slice(1));
-        else if (!/^[ +\\]/.test(line)) inHunk = false;
+      for (const hunk of diffHunks(args.change, diff.path, undefined, MAX_TEXT_BYTES, { onLimit: () => { skippedPages++; } })) {
+        if (expired()) break;
+        for (const line of redactSecrets(hunk, args.secrets).split("\n")) {
+          if (n++ % 256 === 0 && expired()) break;
+          if (line.startsWith("@@")) inHunk = /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/.test(line);
+          else if (inHunk && line.startsWith("-")) {
+            add(diff.path, line.slice(1));
+            if (!binary.has(diff.path)) for (const name of contractNames(line.slice(1))) seed(name, diff.path, null);
+          }
+          else if (!/^[ +\\]/.test(line)) inHunk = false;
+        }
       }
     }
     const ranges = new Map<string, { start: number; end: number }[]>();
@@ -274,11 +435,13 @@ export function buildNeighbourhood(args: { change: Change; snapshotDir: string; 
         for (let i = Math.max(0, hunk.start - 1); i < Math.min(lines.length, hunk.end); i++) {
           if (i % 256 === 0 && expired()) break;
           add(path, lines[i]);
+          for (const name of contractNames(lines[i])) seed(name, path, { line: i + 1, end: i + 1 + CONTRACT_DECLARATION_LINES });
         }
         if (timedOut) break;
       }
     }
-    const graph = graphSites(args.impact, names);
+    const graphDeclarations: GraphSites = new Map();
+    const graph = graphSites(args.impact, names, graphDeclarations);
     const maxFiles = args.maxFilesPerSymbol ?? NEIGHBOURHOOD_MAX_FILES_PER_SYMBOL;
     for (const path of paths) {
       if (expired()) break;
@@ -288,10 +451,17 @@ export function buildNeighbourhood(args: { change: Change; snapshotDir: string; 
       const seen = new Set<string>();
       const changed = args.change.coverage.get(path);
       const graphLines = graph.get(path);
+      const declarationLines = graphDeclarations.get(path);
+      for (const c of contracts.values()) {
+        if (c.at?.path !== path || c.declared || c.at.line > lines.length) continue;
+        c.declared = { path, line: c.at.line, from: args.impact?.symbols.some((s) => s.file === path && s.name === c.name) ? "graph" : "text", context: contextAt(lines, c.at.line - 1, args.secrets, 0, Math.max(0, Math.min(CONTRACT_DECLARATION_LINES, c.at.end - c.at.line))) };
+      }
       for (let i = 0; i < lines.length; i++) {
         if (i % 256 === 0 && expired()) break;
         const matches = new Set<string>();
+        let callers: Set<Seed> | undefined;
         for (const [name] of lines[i].matchAll(IDENTIFIER)) {
+          for (const c of contractsByName.get(name) ?? []) if (!c.declaredIn.has(path)) (callers ??= new Set()).add(c);
           const symbol = names.get(name);
           if (!symbol || symbol.files > maxFiles) continue;
           if (!seen.has(name)) {
@@ -303,6 +473,18 @@ export function buildNeighbourhood(args: { change: Change; snapshotDir: string; 
             }
           }
           matches.add(name);
+        }
+        // Every caller in another file is counted; the first few are kept.
+        // A name match is not counted for a declaration when the graph ties
+        // the line to another declaration of the name, or the line's file
+        // declares one.
+        const certain = declarationLines?.get(i + 1);
+        for (const c of callers ?? []) {
+          const from = certain?.has(c.key) ? "graph" : "text";
+          if (from === "text" && contractsByName.get(c.name)!.some((other) => certain?.has(other.key) || other.declaredIn.has(path))) continue;
+          c.sites++;
+          if (c.last !== path) { c.last = path; c.files++; }
+          if (c[from].length < CONTRACT_CALLERS) c[from].push({ path, line: i + 1, from, context: contextAt(lines, i, args.secrets, CONTRACT_CONTEXT, CONTRACT_CONTEXT) });
         }
         if (changed?.has(i + 1)) continue;
         let context: string | undefined;
@@ -323,11 +505,15 @@ export function buildNeighbourhood(args: { change: Change; snapshotDir: string; 
         }
       }
     }
+    const isLinked = (s: Collected) => linked.has(s.name) || s.graph.length > 0;
     const selected = new Map<string, NeighbourhoodSymbol>();
     for (const [file, candidates] of byFile) {
       const ranked = [...candidates].map((name) => names.get(name)!)
         .filter((s) => s.graph.length > 0 || (s.files <= maxFiles && s.declared.length + s.used.length > 0))
-        .sort((a, b) => a.files - b.files || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)).slice(0, NEIGHBOURHOOD_SYMBOLS_PER_FILE);
+        .sort((a, b) => Number(!isLinked(a)) - Number(!isLinked(b)) || a.files - b.files || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+        // Every linked name stays, so only the byte cap, which counts it,
+        // can cut one; names found by text alone fill the file's places.
+        .filter((s, i) => isLinked(s) || i < NEIGHBOURHOOD_SYMBOLS_PER_FILE);
       for (const symbol of ranked) {
         let kept = selected.get(symbol.name);
         if (!kept) {
@@ -342,33 +528,138 @@ export function buildNeighbourhood(args: { change: Change; snapshotDir: string; 
       }
     }
     duration();
-    const symbols = redactStored([...selected.values()], args.secrets);
-    const timeReason = timedOut ? `Time cap reached after ${filesRead} of ${totalFiles} files; file counts and sites are partial.` : null;
-    if (symbols.length === 0) return { symbols, packetPath: null, partial: timeReason, durationMs: elapsed };
-    const sizeReason = (kept: number) => kept < symbols.length ? `${symbols.length - kept} symbols cut at the packet byte cap.` : null;
+    // Linked symbols first, so the byte cap cuts the others before them.
+    const linkedNames = new Set([...selected.keys()].filter((name) => isLinked(names.get(name)!)));
+    const symbols = redactStored([...selected.values()].sort((a, b) => Number(!linkedNames.has(a.name)) - Number(!linkedNames.has(b.name))), args.secrets);
+    const leftOutCounts = new Map<string, number>();
+    for (const path of leftOut.values()) leftOutCounts.set(path, (leftOutCounts.get(path) ?? 0) + 1);
+    const contractsLeftOut = leftOutCounts.size ? { contractsLeftOut: redactStored([...leftOutCounts].map(([path, count]) => ({ path, count })), args.secrets) } : {};
+    // A declaration on a current line whose file was never read keeps its
+    // place with no lines, so it is not mistaken for a removed one.
+    const declaredAt = (c: Seed): ContractSite | null => c.declared ?? (c.at ? { path: c.at.path, line: c.at.line, from: "text", context: "" } : null);
+    const found: Contract[] = redactStored([...contracts.values()].filter((c) => c.sites > 0).map((c) => ({ name: c.name, declaredIn: [...c.declaredIn], declared: declaredAt(c), callers: [...c.graph, ...c.text].slice(0, CONTRACT_CALLERS), sites: c.sites, files: c.files })), args.secrets);
+    const timeReason = [timedOut ? `Time cap reached after ${filesRead} of ${totalFiles} files; file counts and sites are partial.` : null, skippedPages ? `Skipped ${skippedPages} diff pages over the 512 KB byte budget.` : null].filter(Boolean).join(" ") || null;
+    const causeOf = (cut: boolean) => timedOut ? "time" as const : skippedPages || cut ? "bytes" as const : null;
+    if (symbols.length === 0) return { symbols, packetPath: null, partial: timeReason, cause: causeOf(false), droppedLinked: 0, droppedOther: 0, durationMs: elapsed, contracts: found, ...contractsLeftOut };
+    // The symbols the byte cap cut, linked and other. The note names the
+    // cut only when a linked one is among them, and then counts them all.
+    const dropped = (kept: readonly NeighbourhoodSymbol[]) => {
+      const keptNames = new Set(kept.map((s) => s.name));
+      const cut = symbols.filter((s) => !keptNames.has(s.name));
+      const linkedCut = cut.filter((s) => linkedNames.has(s.name)).length;
+      return { linked: linkedCut, other: cut.length - linkedCut };
+    };
+    const sizeReason = (kept: readonly NeighbourhoodSymbol[]) => {
+      const cut = dropped(kept);
+      return cut.linked > 0 ? `${cut.linked + cut.other} symbols cut at the packet byte cap.` : null;
+    };
     const fit = capped(symbols, NEIGHBOURHOOD_MAX_BYTES, (kept) => [timeReason, sizeReason(kept)].filter((x): x is string => x !== null));
     const text = redactSecrets(fit.text, args.secrets);
     if (secretTexts(args.secrets).some((secret) => PACKET_PATH.includes(secret) || text.includes(secret))) throw new Error("A secret remains in the neighbourhood packet or its path");
     writePacket(args.snapshotDir, args.impact, text);
     duration();
-    return { symbols: fit.symbols, packetPath: PACKET_PATH, partial: [timeReason, sizeReason(fit.symbols.length)].filter(Boolean).join(" ") || null, durationMs: elapsed };
+    const cut = dropped(fit.symbols);
+    return { symbols: fit.symbols, packetPath: PACKET_PATH, partial: [timeReason, sizeReason(fit.symbols)].filter(Boolean).join(" ") || null, cause: causeOf(cut.linked > 0), droppedLinked: cut.linked, droppedOther: cut.other, durationMs: elapsed, contracts: found, ...contractsLeftOut };
   } catch (error) {
     try { duration(); } catch { /* Keep the last duration if the clock failed. */ }
-    return { symbols: [], packetPath: null, partial: redactSecrets(`Could not build code around the change: ${display(error instanceof Error ? error.message : String(error))}`, args.secrets), durationMs: elapsed };
+    return { symbols: [], packetPath: null, partial: redactSecrets(`Could not build code around the change: ${display(error instanceof Error ? error.message : String(error))}`, args.secrets), cause: "error", droppedLinked: 0, droppedOther: 0, durationMs: elapsed };
   }
 }
 
 // The "## Code around the change" block for a brief: the entries whose
 // symbols were changed in `forFiles` (every changed file when left out), at
-// most NEIGHBOURHOOD_BLOCK_BYTES, and the packet's path for the rest. Empty
-// string when the packet has nothing.
-export function renderNeighbourhoodBlock(packet: Neighbourhood, forFiles?: readonly string[]): string {
+// most `maxBytes`, and the packet's path for the rest. Empty string when the
+// packet has nothing.
+export function renderNeighbourhoodBlock(packet: Neighbourhood, forFiles?: readonly string[], maxBytes = NEIGHBOURHOOD_BLOCK_BYTES): string {
   const files = forFiles ? new Set(forFiles) : undefined;
   const symbols = packet.symbols.filter((s) => !files || s.changedIn.some((file) => files.has(file)));
   if (symbols.length === 0) return "";
-  return capped(symbols, NEIGHBOURHOOD_BLOCK_BYTES, (kept) => {
+  return capped(symbols, maxBytes, ({ length: kept }) => {
     const notes = packet.partial ? [packet.partial] : [];
     if (kept < symbols.length) notes.push(packet.packetPath ? `Read ${escapeMarkdown(display(packet.packetPath))} for the remaining ${symbols.length - kept} symbols.` : `${symbols.length - kept} symbols left out; no packet was written.`);
     return notes;
   }, files).text;
+}
+
+// The "## Callers of the changed declarations" block for the interfaces
+// finder: each declaration changed in `forFiles`, its first lines and its
+// callers in other files, at most `maxBytes`. Whatever a cap or the budget
+// cut is said, with the count of what remains. Empty string when no changed
+// declaration has a caller in another file and none was left out at the cap.
+export function renderContractsBlock(packet: Neighbourhood, forFiles: readonly string[], maxBytes = CONTRACTS_BLOCK_BYTES): string {
+  const files = new Set(forFiles);
+  const contracts = (packet.contracts ?? []).filter((c) => c.declaredIn.some((file) => files.has(file)));
+  const unsearched = (packet.contractsLeftOut ?? []).reduce((n, e) => n + (files.has(e.path) ? e.count : 0), 0);
+  if (contracts.length === 0 && unsearched === 0) return "";
+  const out = [CONTRACTS_HEADER];
+  const leftOutNote = (n: number) => `${n} more changed ${n === 1 ? "declaration was" : "declarations were"} left out at this brief's size budget: search for ${n === 1 ? "its" : "their"} callers with your tools.`;
+  const capNote = unsearched > 0 ? `${unsearched} more changed ${unsearched === 1 ? "declaration was" : "declarations were"} left out because the change has more than ${CONTRACT_SYMBOLS}: search for ${unsearched === 1 ? "its" : "their"} callers with your tools.` : null;
+  // The longest notes are reserved, so they always fit.
+  let bytes = Buffer.byteLength(CONTRACTS_HEADER) + Buffer.byteLength(leftOutNote(contracts.length)) + 4 + (capNote ? Buffer.byteLength(capNote) + 2 : 0);
+  let left = 0;
+  for (const c of contracts) {
+    const where = c.declared
+      ? `declared at ${escapeMarkdown(display(c.declared.path))}:${c.declared.line}${c.declared.context ? `\n\n${fenced(c.declared.context)}` : " (its lines were not read for this brief: read them with your tools)"}`
+      : `declared on a removed line of ${c.declaredIn.map((file) => escapeMarkdown(display(file))).join(", ")}`;
+    const head = `### ${escapeMarkdown(display(c.name))}, ${where}`;
+    const callers = c.callers.map((site) => `${site.from === "graph" ? "caller" : "use"} at ${escapeMarkdown(display(site.path))}:${site.line} (${fromLabel(site.from)})\n\n${fenced(site.context)}`);
+    const count = (shown: number, why: string | null) => `The name appears at ${c.sites} ${c.sites === 1 ? "site" : "sites"} in ${c.files} other ${c.files === 1 ? "file" : "files"}.${shown < c.sites ? ` ${shown} shown; ${c.sites - shown} cut ${why}: search for the rest with your tools.` : ""}`;
+    // The longest count line is reserved before any caller is kept.
+    const reserve = Math.max(...["at this brief's size budget", `at the cap of ${CONTRACT_CALLERS} per declaration`].map((why) => Buffer.byteLength(count(0, why)))) + 2;
+    let size = Buffer.byteLength(head) + 2 + reserve;
+    if (bytes + size > maxBytes) { left++; continue; }
+    const kept: string[] = [];
+    for (const caller of callers) {
+      const extra = Buffer.byteLength(caller) + 2;
+      if (bytes + size + extra > maxBytes) break;
+      size += extra;
+      kept.push(caller);
+    }
+    const why = kept.length < callers.length ? "at this brief's size budget" : `at the cap of ${CONTRACT_CALLERS} per declaration`;
+    out.push(head, count(kept.length, why), ...kept);
+    bytes += size;
+  }
+  if (left > 0) out.push(leftOutNote(left));
+  if (capNote) out.push(capNote);
+  return out.join("\n\n") + "\n";
+}
+
+export const CITED_BLOCK_BYTES = 12 * 1024;
+// Lines shown above and below a line a candidate cites in another file.
+const CITED_CONTEXT = 6;
+
+// The "## Cited code in other files" block for a verifier: the lines around
+// each line a finder candidate cites outside `batch.file`, read from the
+// snapshot, at most `maxBytes`. A removed line, or a path the snapshot does
+// not hold as a text file inside it (outside the folder, under .git, a
+// link, missing), is never read: it is named as not shown.
+export function renderCitedBlock(snapshotDir: string, batch: { file: string; candidates: VerifyCandidate[] }, secrets: string[], maxBytes = CITED_BLOCK_BYTES): string {
+  const cited = new Map<string, { id: string; path: string; line: number }>();
+  for (const c of batch.candidates) {
+    if (c.kind !== "finder") continue;
+    for (const e of c.candidate.evidence) if (!e.removed && e.file_path !== batch.file && !cited.has(`${e.file_path}\0${e.line_number}`)) cited.set(`${e.file_path}\0${e.line_number}`, { id: c.id, path: e.file_path, line: e.line_number });
+  }
+  if (cited.size === 0) return "";
+  const header = `## Cited code in other files\n\nThe lines the candidates cite outside ${escapeMarkdown(display(batch.file))}, as the snapshot holds them. Read them before you confirm or refute: a caller, a guard or a check there can prove or disprove the claim.`;
+  const out = [header];
+  const notShown: string[] = [];
+  // Room for the note, which names at most five ranges of 200 characters.
+  let bytes = Buffer.byteLength(header) + 1536;
+  for (const { id, path, line } of cited.values()) {
+    const from = Math.max(1, line - CITED_CONTEXT);
+    const text = readLines(snapshotDir, path, from, line + CITED_CONTEXT, 64 * 1024);
+    const label = `${escapeMarkdown(display(path))}:${line}`;
+    if (text === null && lineIndex(snapshotDir, path)?.text) { notShown.push(`${label} (over 64 KB around the line; read it with your tools)`); continue; }
+    if (text === null || text === "") { notShown.push(`${label} (not a text file in the snapshot)`); continue; }
+    const rows = text.replace(/\n$/, "").split("\n").map((row, i) => {
+      const clean = redactSecrets(row, secrets);
+      return `${from + i}\t${clean.length > 240 ? `${clean.slice(0, 240)} [cut]` : clean}`;
+    }).join("\n");
+    const entry = `### ${id} cites ${label}\n\n${fenced(rows)}`;
+    if (bytes + Buffer.byteLength(entry) + 2 > maxBytes) { notShown.push(`${label} (over this brief's size budget; read it with your tools)`); continue; }
+    bytes += Buffer.byteLength(entry) + 2;
+    out.push(entry);
+  }
+  if (notShown.length > 0) out.push(`Not shown: ${notShown.slice(0, 5).map((label) => label.length > 200 ? `${label.slice(0, 200)} [cut]` : label).join("; ")}${notShown.length > 5 ? `; and ${notShown.length - 5} more` : ""}.`);
+  return redactSecrets(out.join("\n\n") + "\n", secrets);
 }
