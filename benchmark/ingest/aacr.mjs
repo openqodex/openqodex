@@ -100,18 +100,44 @@ const pct = (n, of) => (of === 0 ? "0.0" : ((100 * n) / of).toFixed(1));
 
 // ---------- pinned files ----------
 
+// One pinned file's bytes from one URL; throws on a network error or non-2xx.
+async function download(url) {
+  let res;
+  try {
+    res = await fetch(url);
+  } catch (error) {
+    throw new Error(`downloading ${url} failed: ${error.message}`);
+  }
+  if (!res.ok) throw new Error(`downloading ${url} answered HTTP ${res.status}`);
+  return Buffer.from(await res.arrayBuffer());
+}
+
+// A pin may name a `mirror`, tried only when its url fails. The sha256 check
+// applies to whichever copy was fetched.
 export async function fetchPinned(cache, board, pin, { offline }) {
   const path = rawPath(cache, board, pin);
   if (existsSync(path)) return checkPinned(readFileSync(path), pin, path);
   if (offline) throw new Error(`${pin.path} of board ${board} is not in the cache (${path}), and the ingest is offline`);
-  let res;
+  let from = pin.url;
+  let body;
   try {
-    res = await fetch(pin.url);
+    body = await download(pin.url);
   } catch (error) {
-    throw new Error(`downloading ${pin.url} failed: ${error.message}`);
+    if (!pin.mirror) throw error;
+    from = pin.mirror;
+    try {
+      body = await download(pin.mirror);
+    } catch (mirrorError) {
+      throw new Error(`${error.message}; the mirror failed too: ${mirrorError.message}`);
+    }
   }
-  if (!res.ok) throw new Error(`downloading ${pin.url} answered HTTP ${res.status}`);
-  const bytes = checkPinned(Buffer.from(await res.arrayBuffer()), pin, pin.url);
+  let bytes;
+  try {
+    bytes = checkPinned(body, pin, from);
+  } catch (error) {
+    if (from === pin.url) throw error;
+    throw new Error(`${pin.url} failed and the mirror ${pin.mirror} served other bytes: ${error.message}`);
+  }
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(`${path}.tmp`, bytes);
   renameSync(`${path}.tmp`, path);

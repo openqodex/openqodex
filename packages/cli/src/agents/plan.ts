@@ -3,15 +3,16 @@
 // installation record: a thing is changed or removed only while it is still
 // exactly what we wrote. In project scope a machine with no record (a
 // teammate's) counts a thing as ours only when it equals the current output.
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
-import { basename, dirname } from "node:path";
+import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { isShippedInstructionFile } from "@openqodex/core";
 import type { AgentId } from "./detect.js";
 import { readText, sha256 } from "./files.js";
 import type { Guard } from "./guarded-fs.js";
-import { MCP_SERVER, planJsonInstall, planJsonRemoval, planTomlInstall, planTomlRemoval, TOML_START } from "./mcp.js";
-import { canonical, type InstallRecord } from "./record.js";
+import { isMcpJsonSetUp, isMcpTomlSetUp, planJsonInstall, planJsonRemoval, planTomlInstall, planTomlRemoval } from "./mcp.js";
+import { canonical, samePinned, type InstallRecord } from "./record.js";
 import type { Scope, Target } from "./targets.js";
-import { isShippedSkill, sameSection, SECTION_END, SECTION_START, TEAM_OPENINGS } from "./targets.js";
+import { fromSkillsAdd, isShippedSkill, legacyCursorRuleShas, sameSection, SECTION_END, SECTION_START, TEAM_OPENINGS } from "./targets.js";
 
 export type Verb = "create" | "update" | "merge" | "append" | "replace" | "remove" | "restore" | "skip" | "keep" | "refuse";
 
@@ -153,8 +154,38 @@ function setFile(record: InstallRecord, path: string, content: string, usesLaunc
   record.files.push({ path, sha256: sha256(content), usesLauncher });
 }
 
-function dropFile(record: InstallRecord, path: string): void {
-  record.files = record.files.filter((f) => f.path !== path);
+type FileTarget = Extract<Target, { kind: "file" }>;
+type SectionTarget = Extract<Target, { kind: "md-section" }>;
+
+// Whether a recorded file is this target's. Two scopes write one path in a
+// repository (the user-scope Cursor rule calls the launcher, the
+// project-scope one does not), so an in-repo file matches by that too. A
+// file outside the repository matches by path: versions before 0.3.0
+// recorded every file without the launcher. So did their user-scope Cursor
+// rule, the project rule of that version, which either scope may remove.
+function sameFile(f: InstallRecord["files"][number], t: FileTarget): boolean {
+  return f.path === t.path && (!t.inRepo || Boolean(f.usesLauncher) === Boolean(t.usesLauncher) || (Boolean(t.usesLauncher) && isLegacyRule(f)));
+}
+
+function isLegacyRule(f: InstallRecord["files"][number]): boolean {
+  return !f.usesLauncher && legacyCursorRuleShas().has(f.sha256);
+}
+
+function dropFile(record: InstallRecord, t: FileTarget): void {
+  record.files = record.files.filter((f) => !sameFile(f, t));
+}
+
+// The team section shares the markers and a repository's CLAUDE.md and
+// AGENTS.md with a project-scope agent's own section, but is the team's,
+// never an agent's: a section is told apart by how it opens.
+function isTeamSection(section: string): boolean {
+  const at = section.indexOf(SECTION_START);
+  const inside = at === -1 ? "" : section.slice(at + SECTION_START.length).replace(/^\r?\n/, "");
+  return at !== -1 && TEAM_OPENINGS.some((o) => inside.startsWith(o));
+}
+
+function sameSectionEntry(s: InstallRecord["sections"][number], t: SectionTarget): boolean {
+  return s.path === t.path && isTeamSection(s.text) === isTeamSection(t.section);
 }
 
 // The recorded file entry when the file on disk is still what we wrote.
@@ -365,65 +396,112 @@ export function planInstall(t: Target, ctx: Ctx): Action {
   }
 }
 
-// The text of the regular file at `path`, opened without blocking (a named
-// pipe cannot hold the open) and without following a link: null when it is
-// missing, "other" when it is not a regular file or cannot be read.
-function readPlain(path: string): string | null | "other" {
+// What is at a path, read the way init would write it: through the guard,
+// so a path through a link the repository holds, or outside every folder
+// init writes, holds nothing of ours. A link at the last name is followed
+// (a settings file kept in a dotfiles folder). A regular file is opened
+// without blocking (a named pipe cannot hold the open) and without
+// following a link, and its text returned.
+type Probe = { text: string } | "missing" | "dir" | "special" | "unreadable";
+
+function probeRead(guard: Guard, path: string): Probe {
+  let w: ReturnType<Guard["check"]>;
+  try {
+    w = guard.check(path, true);
+  } catch {
+    return "missing";
+  }
+  if (w.stat === null) return "missing";
+  if (w.stat.isDirectory()) return "dir";
+  if (!w.stat.isFile()) return "special";
   let fd: number;
   try {
-    fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? null : "other";
+    fd = openSync(join(w.dir, w.final), constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
+  } catch {
+    return "unreadable";
   }
   try {
-    return fstatSync(fd).isFile() ? readFileSync(fd, "utf8") : "other";
+    return fstatSync(fd).isFile() ? { text: readFileSync(fd, "utf8") } : "special";
   } catch {
-    return "other";
+    return "unreadable";
   } finally {
     closeSync(fd);
   }
 }
 
-// Whether OpenQodex's part of `t` is on disk, as any version wrote it and
-// whether or not a record names it: the file, a marked section other than
-// the team section, a hook group whose command runs openqodex, the openqodex
-// MCP server entry or block.
-// Uninstall asks it of an agent that stays (init.ts). A file it cannot read
-// or parse, a link or anything but a regular file counts as there, so a
-// doubt keeps a shared file.
-export function setUpAt(t: Target): boolean {
-  if (t.kind === "allow-rules") return false;
-  if (t.kind === "file") {
-    try {
-      lstatSync(t.path);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-  const text = readPlain(t.path);
-  if (text === "other") return true;
-  if (text === null) return false;
+// `other`: the target is asked about for the other scope, where a record
+// entry either scope may hold is no evidence (isTargetSetUp).
+function isRecorded(t: Exclude<Target, { kind: "allow-rules" }>, record: InstallRecord, other: boolean): boolean {
   switch (t.kind) {
-    case "md-section": {
-      // The team section shares the markers but is the team's, never an agent's.
-      const at = text.indexOf(SECTION_START);
-      const inside = at === -1 ? "" : text.slice(at + SECTION_START.length).replace(/^\r?\n/, "");
-      return at !== -1 && !TEAM_OPENINGS.some((o) => inside.startsWith(o));
-    }
+    case "file":
+      return record.files.some((f) => sameFile(f, t) && !(other && isLegacyRule(f)));
+    case "md-section":
+      return record.sections.some((s) => sameSectionEntry(s, t));
+    case "hook-json":
+      return record.hooks.some((h) => h.path === t.path);
+    case "mcp-json":
+      return record.mcp.some((m) => m.path === t.path && m.kind === "json");
     case "mcp-toml":
-      return text.includes(TOML_START);
+      return record.mcp.some((m) => m.path === t.path && m.kind === "toml");
+  }
+}
+
+// Whether OpenQodex's part of `t` is on disk, exactly as init wrote it.
+// Uninstall asks it of the agents that stay (init.ts). Ours is what the
+// record says init wrote and is still unchanged; in project scope also
+// what some version ships for the team (a teammate's machine has no
+// record, and a `git pull` brings another version's files). A foreign or
+// edited file, a folder, or a file `npx skills add` copied is not. A file
+// the record names that cannot be read, or is not a regular file, counts
+// as there, so a doubt keeps a shared file.
+// `evidence` "other": asked by an uninstall in the other scope. Only a
+// target this machine's record holds counts then: files a teammate
+// committed say nothing about this machine, and a rule either scope may
+// have recorded says nothing about either. A recorded project file then
+// counts as any version shipped it (a `git pull` moves the version).
+export function isTargetSetUp(t: Target, record: InstallRecord, scope: Scope, guard: Guard, evidence: "own" | "other" = "own"): boolean {
+  if (t.kind === "allow-rules") return false;
+  const other = evidence === "other";
+  const recorded = isRecorded(t, record, other);
+  if ((scope === "user" || other) && !recorded) return false;
+  const read = probeRead(guard, t.path);
+  if (read === "missing" || read === "dir") return false;
+  if (read === "special" || read === "unreadable") return recorded;
+  const { text } = read;
+  const project = scope === "project";
+  switch (t.kind) {
+    case "file": {
+      const rec = record.files.find((f) => sameFile(f, t) && !(other && isLegacyRule(f)));
+      if (rec !== undefined && sha256(text) === rec.sha256) return true;
+      if (!project) return false;
+      if (text === t.content) return true;
+      return t.skillRunner !== undefined ? !fromSkillsAdd(text) && isShippedSkill(text, t.skillRunner) : isShippedInstructionFile(text, "project");
+    }
+    case "md-section": {
+      const at = sectionBounds(text);
+      if (at === null) return false;
+      const existing = text.slice(at.start, at.end);
+      const rec = record.sections.find((s) => sameSectionEntry(s, t));
+      if (rec !== undefined && existing === rec.text) return true;
+      return project && (existing === t.section || (t.replaces ?? []).some((r) => sameSection(existing, r)));
+    }
     case "hook-json": {
       const data = parseSettings(text);
-      return typeof data === "string" || (data.hooks?.PreToolUse ?? []).some((g) => commandsOf(g).some((c) => c.includes("openqodex")));
+      if (typeof data === "string") return recorded;
+      const groups = data.hooks?.PreToolUse ?? [];
+      const recs = record.hooks.filter((h) => h.path === t.path).map((h) => canonical(h.entry));
+      if (groups.some((g) => recs.includes(canonical(g)))) return true;
+      return project && groups.some((g) => samePinned(canonical(t.group), canonical(g)));
     }
     case "mcp-json": {
-      try {
-        const data: unknown = JSON.parse(text);
-        return !isObject(data) || (isObject(data.mcpServers) && data.mcpServers[MCP_SERVER] !== undefined);
-      } catch {
-        return true;
-      }
+      const rec = record.mcp.find((m) => m.path === t.path && m.kind === "json");
+      if (rec?.kind === "json" && isMcpJsonSetUp(text, t.entry, rec)) return true;
+      return project && isMcpJsonSetUp(text, t.entry);
+    }
+    case "mcp-toml": {
+      const rec = record.mcp.find((m) => m.path === t.path && m.kind === "toml");
+      if (rec?.kind === "toml" && isMcpTomlSetUp(text, t.block, rec)) return true;
+      return project && isMcpTomlSetUp(text, t.block);
     }
   }
 }
@@ -436,14 +514,14 @@ export function planUninstall(t: Target, ctx: Ctx): Action | null {
   const base = { path: t.path, agent: t.agent, guard: { path: t.path, before } };
   switch (t.kind) {
     case "file": {
-      const recorded = record.files.some((f) => f.path === t.path);
-      const ours = recorded ? ownedFile(record, t.path, before) : scope === "project" && before === t.content;
-      if (before === null || (!ours && !recorded)) {
-        dropFile(record, t.path);
+      const rec = record.files.find((f) => sameFile(f, t));
+      const ours = rec ? before !== null && sha256(before) === rec.sha256 : scope === "project" && before === t.content;
+      if (before === null || (!ours && !rec)) {
+        dropFile(record, t);
         return null;
       }
       if (!ours) {
-        dropFile(record, t.path);
+        dropFile(record, t);
         return { ...base, verb: "keep", note: `${t.label} was edited after install; left in place` };
       }
       return {
@@ -452,7 +530,7 @@ export function planUninstall(t: Target, ctx: Ctx): Action | null {
         note: t.label,
         apply: () => {
           removeFile(ctx.guard, t.path);
-          dropFile(record, t.path);
+          dropFile(record, t);
         },
       };
     }
@@ -558,9 +636,9 @@ export function planUninstall(t: Target, ctx: Ctx): Action | null {
       };
     }
     case "md-section": {
-      const rec = record.sections.find((s) => s.path === t.path);
+      const rec = record.sections.find((s) => sameSectionEntry(s, t));
       const forget = (): void => {
-        record.sections = record.sections.filter((s) => s.path !== t.path);
+        record.sections = record.sections.filter((s) => !sameSectionEntry(s, t));
       };
       const at = before === null ? null : sectionBounds(before);
       if (before === null || at === null) {

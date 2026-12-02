@@ -116,6 +116,27 @@ function hookGroup(file: string, runner: string): HookGroup {
 const LAUNCHER_PARAGRAPH = /^When the file `~\/\.openqodex\/bin\/openqodex` exists[^\n]*\n\n/m;
 const PINNED_NPX = /npx -y openqodex@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/g;
 
+// The sha256 of each Cursor rule 0.1.0 to 0.2.1 wrote. Those versions wrote
+// the project rule in user scope too, and recorded it without the launcher,
+// so such a record entry may be either scope's (plan.ts, sameFile).
+let legacyRules: Set<string> | null = null;
+export function legacyCursorRuleShas(): Set<string> {
+  legacyRules ??= new Set(
+    [
+      ["cursor-0.1.0.mdc", "0.1.0"],
+      ["cursor-0.2.0.mdc", "0.2.0"],
+      ["cursor-0.2.0.mdc", "0.2.1"],
+    ].map(([file, version]) => createHash("sha256").update(template("previous", "rules", file!).replaceAll("{{VERSION}}", () => version!)).digest("hex")),
+  );
+  return legacyRules;
+}
+
+// Whether a skill text keeps the launcher paragraph: a copy `npx skills
+// add` installed, which no init writes.
+export function fromSkillsAdd(text: string): boolean {
+  return LAUNCHER_PARAGRAPH.test(text);
+}
+
 function shippedSkill(): string {
   return readFileSync(assetPath("skills", "openqodex", "SKILL.md"), "utf8");
 }
@@ -230,8 +251,8 @@ function fileTarget(agent: AgentId, label: string, path: string, content: string
 // only the npx command, never the skill or the launcher, and no version, so
 // it never goes stale.
 // What every version of the team section opens with, after the start marker:
-// the heading of the earlier sections, then the current line. setUpAt
-// tells it from an agent's own section by them (plan.ts).
+// the heading of the earlier sections, then the current line. Uninstall
+// tells it from an agent's own section by them (isTeamSection, plan.ts).
 export const TEAM_OPENINGS = ["## Review with OpenQodex before you push", "Before any push, review the change with OpenQodex:"];
 
 export function teamSection(version: string): string {
@@ -268,6 +289,9 @@ export function targetsFor(args: {
   // Whether the Cline CLI's data folder (clineCliData) is there.
   clineCli: boolean;
 }): { targets: Target[]; skipped: string[]; mcpNotes: string[] } {
+  // Every agent needs at least one target per scope that no other agent
+  // writes: uninstall tells an agent still set up by those (isTargetSetUp),
+  // and an agent with only shared paths would never count as set up.
   const { agent, scope, home, repoRoot, version, runner, launcher, clineCli } = args;
   const targets: Target[] = [];
   const skipped: string[] = [];

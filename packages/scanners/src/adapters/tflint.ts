@@ -72,11 +72,11 @@ export function tflintConfig(pluginDir: string): string {
 // folder of 86 characters works and one of 88 does not; 80 leaves room. The
 // folder must be absolute: TFLint runs each folder of a recursive run from
 // inside it, so a relative one moves. The run's temporary folder when it is
-// short. Else, on the laptop, /tmp; a server run writes nowhere outside its
-// scratch root, so it gets null and TFLint is not started.
-const SOCKET_DIR_MAX = 80;
+// short, measured in bytes. Else, on the laptop, /tmp; a server run writes
+// nowhere outside its scratch root, so it gets null and TFLint is not started.
+export const SOCKET_DIR_MAX = 80;
 function socketDir(scratch: Scratch): string | null {
-  if (scratch.temp.length <= SOCKET_DIR_MAX) return scratch.temp;
+  if (Buffer.byteLength(scratch.temp, "utf8") <= SOCKET_DIR_MAX) return scratch.temp;
   return scratch.laptop ? "/tmp" : null;
 }
 
@@ -88,7 +88,7 @@ export async function runTflint(args: { repoDir: string; changedPaths: string[];
   const folders = [...new Set(files.map(folderOf))].sort();
   const socket = socketDir(args.scratch);
   if (socket === null) {
-    return { findings: [], error: `the run's temporary folder is ${args.scratch.temp.length} characters long, and TFLint's plugin socket needs one of ${SOCKET_DIR_MAX} or fewer; give a shorter scratch root` };
+    return { findings: [], error: `the run's temporary folder is ${Buffer.byteLength(args.scratch.temp, "utf8")} bytes long, and TFLint's plugin socket needs one of ${SOCKET_DIR_MAX} or fewer; give a shorter scratch root` };
   }
 
   try {

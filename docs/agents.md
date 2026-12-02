@@ -40,7 +40,7 @@ The tables below name the file for each agent. In an existing file, the section 
 
 ## The team section in the repository
 
-Inside a repository, the plan of `init` in user scope also holds a review section for this repo's `CLAUDE.md` and `AGENTS.md`, so teammates' agents review before they push too. `--no-repo` leaves it out, and the choice is recorded for that repository: a later `init`, with `--yes` or without, keeps it out. `init --uninstall` in that repository forgets the choice.
+Inside a repository, the plan of `init` in user scope also holds a review section for this repo's `CLAUDE.md` and `AGENTS.md`, so teammates' agents review before they push too. `--no-repo` leaves it out, and the choice is recorded for that repository: a later `init`, with `--yes` or without, keeps it out. `init --uninstall` in that repository removes the section and forgets the choice once no agent stays set up in user scope.
 
 The section goes into `CLAUDE.md` and `AGENTS.md` at the root of the repository, and `init` creates a file that is not there. It is meant for a teammate who has installed nothing, so it names only the `npx` command, with no version, so it never goes out of date:
 
@@ -119,7 +119,7 @@ In project scope, the hooks, the skill and the rules call `npx -y openqodex@<ver
 - `init` adds the `openqodex` entry and keeps every other server and setting in the file. A file that does not parse, or whose `mcpServers` is not an object, is left untouched, and `init` exits 2. A server named `openqodex` that `init` did not write is left alone, and so is one you edited.
 - In Codex's `config.toml`, `init` first reads every key the file defines, the way TOML reads them: quoted and escaped keys decoded, text inside strings and comments left out. It appends its block only when no key is `mcp_servers.openqodex` or under it, and `mcp_servers` is not set to an inline table or another value. A second definition would make Codex refuse the whole file. A file `init` cannot read as TOML is left untouched, and the plan says so. The table the block opens runs on to the next header, so a key you write after `# openqodex:end` belongs to it; `--no-mcp` and `init --uninstall` then leave the block in place, since removing it would move that key under the table before it, and the plan says so.
 - Claude Code rewrites `~/.claude.json` while it runs. `init` reads the file again just before it writes and adds its entry to what is there then. It refuses only when the `openqodex` entry itself changed after the plan was printed.
-- `--no-mcp` leaves the server out of the plan and removes the registrations `init` recorded. The choice is recorded for this machine in user scope, and for the repository in project scope, so a later `init`, with `--yes` or without, keeps it out. `--mcp` puts it back. `init --uninstall` forgets the choice.
+- `--no-mcp` leaves the server out of the plan and removes the registrations `init` recorded. The choice is recorded for this machine in user scope, and for the repository in project scope, so a later `init`, with `--yes` or without, keeps it out. `--mcp` puts it back. `init --uninstall` forgets the choice once no agent stays set up in that scope.
 
 ## Claude Code
 
@@ -249,10 +249,13 @@ Add `--project` to remove project files. `init` records what it wrote in `~/.ope
 
 - A skill or rule file is removed only when it is unchanged since `init` wrote it, and no agent that stays set up uses it. In project scope Codex and Cursor share `.agents/skills/openqodex/SKILL.md`: `--uninstall --agent codex` leaves it for Cursor.
 - The instruction section is removed from each file; your own text in that file stays.
-- In the repository you run it in: the git pre-push hook, when it is still the one OpenQodex wrote, and the `.openqodex/config.yaml` and `.openqodex/custom-instructions.md` that `init` created, when they are unchanged and not committed.
+- In the repository you run it in: the git pre-push hook, when it is still the one OpenQodex wrote, and the `.openqodex/config.yaml` and `.openqodex/custom-instructions.md` that `init` created, when they are unchanged and not committed. These stay while another agent stays set up in either scope, and so does the hook choice. The plan lists them as kept and names those agents. An agent in the other scope counts only when this machine's install record holds it. A user-scope agent counts for a repository only after a user-scope `init` ran there.
+- In user scope, the team section and the `--no-repo` and `--no-mcp` choices stay while another agent stays set up in user scope.
+- An agent counts as set up while one of its own files is as OpenQodex wrote it. In project scope that includes a file some version ships, as a teammate's `init` wrote it. A file you edited, a foreign file or a folder at that path does not count.
+- Each scope removes only its own files. The user-scope and project-scope Cursor rules share one path; each uninstall leaves the other one. A Cursor rule that 0.2.1 or earlier wrote is the same in both scopes, so either uninstall removes it.
 - The hook entry is removed from the settings file. Other settings stay. When `init` saved a backup and nothing else changed, the backup is put back.
 - The `openqodex` MCP server entry, or Codex's marked block, is removed while it is still as `init` wrote it. Other servers and settings stay; `mcpServers` goes only when `init` added it, and the file only when `init` created it and nothing else is left in it.
-- The `.git/info/exclude` lines are removed.
+- The `.git/info/exclude` lines are removed. A line stays while a file stays at its path.
 - The launcher and the runtime copies are removed when no hook or MCP server entry still calls them. The git pre-push hook counts as one.
 
 Scanners stay in `~/.openqodex/tools/`. Delete that folder to remove them too.
