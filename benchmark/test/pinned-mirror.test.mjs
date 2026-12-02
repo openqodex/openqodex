@@ -7,7 +7,6 @@
 //    error naming both URLs, and nothing is cached.
 import { createServer } from "node:http";
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import { afterAll, expect, it } from "vitest";
 import { fetchPinned } from "../ingest/aacr.mjs";
 import { rawPath, sha256 } from "../lib/suites.mjs";
