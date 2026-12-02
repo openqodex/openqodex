@@ -25,6 +25,8 @@
 //     through a ternary and called through a parameter reads as whole; or
 //     a function passed straight to a caller of its parameter loses its
 //     floor because it is listed as a possible caller.
+// 12. On Windows the CLI runs in the developer's real profile: the test's
+//     home sets HOME, but Node's homedir() reads USERPROFILE there.
 import { afterAll, describe, expect, it } from "vitest";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -33,6 +35,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openStore, pinGeneration, query } from "@openqodex/graph";
 import type { Answer } from "@openqodex/graph";
+import { homeEnv } from "../../../tests/home-env.mjs";
 import { removeTempDirs } from "../../../tests/temp-dirs.mjs";
 
 // Every folder the shared helpers made for this file goes when it ends (tests/temp-guard.ts).
@@ -63,8 +66,8 @@ function repo(files: Record<string, string>): string {
   return root;
 }
 
+const env = { ...homeEnv(home), OPENQODEX_HOME: join(home, ".openqodex"), OPENQODEX_AUTO_UPDATE: "0" };
 function cli(cwd: string, ...args: string[]) {
-  const env = { ...process.env, OPENQODEX_HOME: join(home, ".openqodex"), HOME: home, OPENQODEX_AUTO_UPDATE: "0" };
   return spawnSync(process.execPath, [BIN, ...args], { cwd, env, encoding: "utf8", timeout: 60_000 });
 }
 
@@ -305,4 +308,8 @@ describe("routes of applications built in tests (10)", () => {
     expect(text.status, text.stderr).toBe(0);
     expect(text.stdout).not.toContain("/fake");
   });
+});
+
+it("12. the home gives USERPROFILE the same folder as HOME", () => {
+  expect(env.USERPROFILE).toBe(home);
 });

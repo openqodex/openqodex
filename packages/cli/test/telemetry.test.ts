@@ -29,6 +29,8 @@
 // 17. The feedback question is inside the duration, or holds the event back.
 // 18. A relative OPENQODEX_HOME sends the worker to another home's config.
 // 19. A custom scanner's name reaches the scanner fields of an event.
+// 20. On Windows the CLI runs in the developer's real profile: the test's
+//     home sets HOME, but Node's homedir() reads USERPROFILE there.
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingHttpHeaders } from "node:http";
@@ -38,6 +40,7 @@ import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { stagedAnswer } from "../../review/test/staged-fake.js";
+import { homeEnv } from "../../../tests/home-env.mjs";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 import { run as e2eRun } from "../../../tests/e2e/support.js";
 import { AGENT_ENV, agentFreePath, BIN } from "./init-helpers.js";
@@ -192,9 +195,9 @@ function seedId(b: Box): void {
 // `extra` is applied; a key set to undefined is removed. The host is never
 // left out, so no run can reach the real one.
 function onEnv(b: Box, host: string, extra: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
-  const e: NodeJS.ProcessEnv = { ...process.env };
+  const e: NodeJS.ProcessEnv = homeEnv(b.home);
   for (const key of Object.keys(e)) if (STRIP.includes(key) || INHERITED_GIT_CONFIG.test(key)) delete e[key];
-  Object.assign(e, { HOME: b.home, OPENQODEX_HOME: b.oqHome, OPENQODEX_AUTO_UPDATE: "0", OPENQODEX_TELEMETRY: "1", OPENQODEX_TELEMETRY_HOST: host, PATH: agentFreePath(), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" });
+  Object.assign(e, { OPENQODEX_HOME: b.oqHome, OPENQODEX_AUTO_UPDATE: "0", OPENQODEX_TELEMETRY: "1", OPENQODEX_TELEMETRY_HOST: host, PATH: agentFreePath(), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" });
   for (const [key, value] of Object.entries(extra)) {
     if (value === undefined) delete e[key];
     else e[key] = value;
@@ -1397,4 +1400,9 @@ describe("values built from text (failure 4)", () => {
     await waitFor(() => server.hits.length === 1, 10_000, "the request");
     expect(named(server, "command.completed")[0]!.properties).toMatchObject({ command: "graph", sub: "help" });
   }, 30_000);
+});
+
+it("20. the usage data home gives USERPROFILE the same folder as HOME", () => {
+  const b = box();
+  expect(onEnv(b, "http://127.0.0.1:9").USERPROFILE).toBe(b.home);
 });

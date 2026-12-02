@@ -2,7 +2,7 @@
 // them, line counts, text and the files Git LFS holds. Nothing here writes.
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, readdirSync } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DELIVERY_ROW_BYTES, safeGit } from "@openqodex/core";
 import type { LineCount } from "@openqodex/core";
 
@@ -41,10 +41,15 @@ export function clearLineIndexes(dir: string): void {
   indexes.delete(resolve(dir));
 }
 
-function snapshotPath(dir: string, path: string): string | null {
-  const full = resolve(dir, path);
-  const rel = relative(resolve(dir), full);
-  return rel === "" || rel === ".." || rel.startsWith("../") || isAbsolute(rel) || rel === ".git" || rel.startsWith(".git/") ? null : full;
+// The full path of `path` in the snapshot, or null when it names the
+// snapshot itself, leaves it or reaches .git. The first part is checked as
+// `paths` splits it, so on Windows `..\` and `.git\` are caught. .git is
+// matched in any case: Windows and macOS file names usually ignore case.
+export function snapshotPath(dir: string, path: string, paths = { resolve, relative, isAbsolute, sep }): string | null {
+  const full = paths.resolve(dir, path);
+  const rel = paths.relative(paths.resolve(dir), full);
+  const first = rel.split(paths.sep)[0]!;
+  return rel === "" || paths.isAbsolute(rel) || first === ".." || /^\.git$/i.test(first) ? null : full;
 }
 
 // Sparse byte offsets and their line numbers. A final LF does not invent a line.

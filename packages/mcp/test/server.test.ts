@@ -47,6 +47,8 @@
 // 18. A question that compares (`impact` of the change) is answered from
 //     the comparison's build, not the held one: a short edge id it gives
 //     is kept where `graph_explain` never looks, and explains to nothing.
+// 19. On Windows the CLI runs in the developer's real profile: the test's
+//     home sets HOME, but Node's homedir() reads USERPROFILE there.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -57,6 +59,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { OPERATIONS } from "@openqodex/graph";
 import type { Answer } from "@openqodex/graph";
+import { homeEnv } from "../../../tests/home-env.mjs";
 import { removeTempDirs } from "../../../tests/temp-dirs.mjs";
 
 // Every folder the shared helpers made for this file goes when it ends (tests/temp-guard.ts).
@@ -66,7 +69,7 @@ const BIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "cli", "di
 const dirs: string[] = [];
 const home = realpathSync(mkdtempSync(join(tmpdir(), "oq-mcp-home-")));
 dirs.push(home);
-const env: Record<string, string> = { ...(process.env as Record<string, string>), HOME: home, OPENQODEX_HOME: join(home, ".openqodex"), OPENQODEX_AUTO_UPDATE: "0" };
+const env: Record<string, string> = { ...(homeEnv(home) as Record<string, string>), OPENQODEX_HOME: join(home, ".openqodex"), OPENQODEX_AUTO_UPDATE: "0" };
 
 function repo(files: Record<string, string>): string {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "oq-mcp-")));
@@ -521,4 +524,8 @@ describe("a comparison's cursor", () => {
     expect(same.answer.error).toBeNull();
     expect(same.answer.items).not.toEqual(first.answer.items);
   }, 180_000);
+});
+
+it("19. the home gives USERPROFILE the same folder as HOME", () => {
+  expect(env.USERPROFILE).toBe(home);
 });

@@ -6,12 +6,12 @@
 import { execFile } from "node:child_process";
 import { lstatSync, realpathSync, rmdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, sep } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { promisify } from "node:util";
 import type { ReviewerUsage } from "@openqodex/core";
 import { DELIVERY_ROW_BYTES, REVIEWER_TOOLS, REVIEWER_WEB_TOOLS } from "@openqodex/core";
 import { checkoutsDir } from "../checkouts.js";
-import { claudeHome } from "./homes.js";
+import { fromEnv } from "./homes.js";
 import { DEPTH_ENV, TIMED_OUT, findOnPath, killGroup, launch, onAllowlist, reviewerError, spawnGroup } from "./driver.js";
 import type { Detected, ReviewerDriver, ReviewerSession, StartOptions, Turn } from "./driver.js";
 import type { ToolCall } from "./trace.js";
@@ -104,7 +104,7 @@ async function detect(repoRoot: string): Promise<Detected> {
   const env = reviewerEnv();
   let version: string;
   try {
-    const { stdout } = await execFileAsync(...launch(bin, ["--version"]), { env, timeout: DETECT_TIMEOUT_MS });
+    const { stdout } = await execFileAsync(...launch(bin, ["--version"]), { env, timeout: DETECT_TIMEOUT_MS, windowsHide: true });
     version = /\d+\.\d+\.\d+/.exec(stdout)?.[0] ?? stdout.trim();
   } catch (error) {
     return { ok: false, missing: `claude --version failed: ${String((error as Error).message).split("\n")[0]}`, fix: "reinstall Claude Code" };
@@ -112,7 +112,7 @@ async function detect(repoRoot: string): Promise<Detected> {
   if (env.ANTHROPIC_API_KEY) return { ok: true, version, bin };
   let status: { loggedIn?: unknown } = {};
   try {
-    const { stdout } = await execFileAsync(...launch(bin, ["auth", "status"]), { env, timeout: DETECT_TIMEOUT_MS });
+    const { stdout } = await execFileAsync(...launch(bin, ["auth", "status"]), { env, timeout: DETECT_TIMEOUT_MS, windowsHide: true });
     status = JSON.parse(stdout) as { loggedIn?: unknown };
   } catch (error) {
     const out = (error as { stdout?: string }).stdout;
@@ -183,18 +183,34 @@ function removeSavedOutput(configDir: string, snapshotDir: string, sessionId: st
   }
 }
 
+// The value of the variable `name` in `env`, a plain copy of an environment.
+// On Windows a variable's name has no case and the copy keeps the case it
+// was set with, so there the name is matched ignoring ASCII case.
+function envValue(env: NodeJS.ProcessEnv, name: string, platform: NodeJS.Platform): string | undefined {
+  if (platform !== "win32") return env[name];
+  return Object.entries(env).find(([k]) => k.replace(/[a-z]+/g, (c) => c.toUpperCase()) === name)?.[1];
+}
+
+// The configuration folder the agent uses, read from the environment it
+// was given as init reads it; it saves its own output for the session there.
+// Claude Code joins a relative CLAUDE_CONFIG_DIR as given, so it lands in
+// its working folder, the snapshot. Without one it is .claude in the home
+// folder: on Windows USERPROFILE, which Claude Code reads, not the POSIX
+// HOME that Git Bash sets.
+export function claudeConfigDir(snapshotDir: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform, fallbackHome: string = homedir()): string {
+  const paths = platform === "win32" ? win32 : posix;
+  const dir = envValue(env, "CLAUDE_CONFIG_DIR", platform);
+  const home = (platform === "win32" ? envValue(env, "USERPROFILE", platform) : undefined) ?? envValue(env, "HOME", platform) ?? fallbackHome;
+  return fromEnv(dir && !paths.isAbsolute(dir) ? `${snapshotDir}${paths.sep}${dir}` : dir, paths) ?? paths.join(home, ".claude");
+}
+
 // Without a model, Claude Code's model comes from ANTHROPIC_MODEL, which
 // reviewerEnv passes on, else from its own default.
 function start(opts: StartOptions): ReviewerSession {
   const allowed = opts.web ? [...REVIEWER_TOOLS, ...REVIEWER_WEB_TOOLS] : REVIEWER_TOOLS;
   const env = reviewerEnv();
   const child = spawnGroup(opts.bin, claudeArgs(opts.web, opts.model ?? null, opts.effort ?? null), { cwd: opts.snapshotDir, env });
-  // The configuration folder the agent uses, read from the environment it
-  // was given as init reads it; it saves its own output for the session there.
-  // Claude Code joins a relative CLAUDE_CONFIG_DIR as given, so it lands in
-  // its working folder, the snapshot.
-  const relative = env.CLAUDE_CONFIG_DIR && !isAbsolute(env.CLAUDE_CONFIG_DIR) ? { ...env, CLAUDE_CONFIG_DIR: `${opts.snapshotDir}${sep}${env.CLAUDE_CONFIG_DIR}` } : env;
-  const configDir = claudeHome(env.HOME ?? homedir(), relative);
+  const configDir = claudeConfigDir(opts.snapshotDir, env);
   // Every tool call is kept from the moment the agent asks for it, whether or
   // not a result follows, and whichever turn or nesting it came from.
   const pending = new Map<string, ToolCall>();
