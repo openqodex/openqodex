@@ -725,7 +725,10 @@ describe("31. uninstalling one agent keeps the repo setup another agent still us
     init(s, ["--project", "--agent", "cursor"]);
     const before = repoWide(s);
     const rec = choices(s);
-    init(s, ["--uninstall", "--agent", "claude-code"]);
+    const partial = init(s, ["--uninstall", "--agent", "claude-code"]);
+    // The keep lines name the agent that is set up, not one sharing its paths.
+    expect(partial.stdout).toContain("Cursor (project scope) is still set up");
+    expect(partial.stdout).not.toContain("Codex");
     expect(existsSync(join(s.home, ".claude/skills/openqodex/SKILL.md")), "Claude Code's own skill").toBe(false);
     expect(sections(s), "the team sections").toEqual({ claude: null, agents: null });
     expect(repoWide(s), "Cursor still set up in project scope").toEqual(before);
@@ -898,6 +901,64 @@ describe("31. uninstalling one agent keeps the repo setup another agent still us
     init(l, ["--uninstall", "--agent", "codex"]);
     expect(readFileSync(real, "utf8")).toBe(text);
     expect(readlinkSync(join(l.repo, "CLAUDE.md"))).toBe(real);
+  });
+
+  it("31. a user-scope agent installed outside this repo never keeps the repo setup a project-scope uninstall removes", () => {
+    const s = sandbox();
+    const start = status(s);
+    const plain = join(s.root, "plain");
+    mkdirSync(plain);
+    init(s, ["--agent", "claude-code"], plain);
+    init(s, ["--project", "--agent", "cursor"]);
+    init(s, ["--project", "--uninstall"]);
+    expect(status(s)).toBe(start);
+    expectRepoSetupGone(s, "Claude Code was never set up for this repo");
+    expect(choices(s).hookChoices).toEqual([]);
+  });
+
+  it("31. project files a teammate committed never keep this clone's git hook, launcher or record on a full user-scope uninstall", () => {
+    const s = sandbox();
+    const mate = { ...s, home: join(s.root, "mate"), oqHome: join(s.root, "mate", ".openqodex") };
+    mkdirSync(mate.home);
+    init(mate, ["--project", "--agent", "cursor", "--hook", "none"]);
+    git(s.repo, "add", "-A");
+    git(s.repo, "commit", "-q", "-m", "team setup");
+    init(s, ["--agent", "claude-code"]);
+    const r = init(s, ["--uninstall"]);
+    expect(r.stdout, "no project-scope agent is recorded on this machine").not.toContain("project scope");
+    expect(existsSync(join(s.repo, ".git/hooks/pre-push")), "the git hook").toBe(false);
+    expect(existsSync(join(s.oqHome, "bin/openqodex")), "the launcher").toBe(false);
+    expect(existsSync(join(s.oqHome, "install.json")), "the record").toBe(false);
+  });
+
+  it("31. a user-scope Cursor rule recorded by 0.1.0 to 0.2.1 goes with a full user-scope uninstall, and keeps nothing", () => {
+    const s = sandbox();
+    const start = status(s);
+    init(s, ["--agent", "cursor", "--agent", "claude-code"]);
+    // An unrefreshed 0.2.0 install: the rule 0.2.0 wrote, recorded without the launcher.
+    const rule = join(s.repo, ".cursor/rules/openqodex.mdc");
+    const old = readFileSync(join(BIN, "..", "..", "templates/previous/rules/cursor-0.2.0.mdc"), "utf8").replaceAll("{{VERSION}}", "0.2.0");
+    writeFileSync(rule, old);
+    const path = join(s.oqHome, "install.json");
+    const rec = readJson<{ files: { path: string; sha256: string; usesLauncher: boolean }[] }>(path);
+    for (const f of rec.files) if (f.path === rule) Object.assign(f, { usesLauncher: false, sha256: createHash("sha256").update(old).digest("hex") });
+    writeFileSync(path, `${JSON.stringify(rec, null, 2)}\n`);
+    const r = init(s, ["--uninstall"]);
+    expect(r.stdout).not.toContain("project scope");
+    expect(existsSync(rule), "the 0.2.0 rule").toBe(false);
+    expect(status(s)).toBe(start);
+    expectRepoSetupGone(s, "no agent left");
+    expect(existsSync(path), "the record").toBe(false);
+  });
+
+  it("31. a user-scope uninstall keeps the exclude line of a rule file that stays", () => {
+    const s = sandbox();
+    init(s, ["--agent", "cursor", "--no-repo"]);
+    // The project-scope Cursor rule now stands where the user-scope one was.
+    init(s, ["--project", "--agent", "cursor"]);
+    init(s, ["--uninstall", "--agent", "cursor"]);
+    expect(existsSync(join(s.repo, ".cursor/rules/openqodex.mdc")), "the project-scope rule").toBe(true);
+    expect(readFileSync(join(s.repo, ".git/info/exclude"), "utf8")).toContain(".cursor/rules/openqodex.mdc");
   });
 
   it("31. a shared skill that is gone gets no keep line", () => {

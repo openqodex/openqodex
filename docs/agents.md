@@ -249,13 +249,13 @@ Add `--project` to remove project files. `init` records what it wrote in `~/.ope
 
 - A skill or rule file is removed only when it is unchanged since `init` wrote it, and no agent that stays set up uses it. In project scope Codex and Cursor share `.agents/skills/openqodex/SKILL.md`: `--uninstall --agent codex` leaves it for Cursor.
 - The instruction section is removed from each file; your own text in that file stays.
-- In the repository you run it in: the git pre-push hook, when it is still the one OpenQodex wrote, and the `.openqodex/config.yaml` and `.openqodex/custom-instructions.md` that `init` created, when they are unchanged and not committed. These stay while another agent stays set up in either scope, and so does the hook choice. The plan lists them as kept and names those agents.
+- In the repository you run it in: the git pre-push hook, when it is still the one OpenQodex wrote, and the `.openqodex/config.yaml` and `.openqodex/custom-instructions.md` that `init` created, when they are unchanged and not committed. These stay while another agent stays set up in either scope, and so does the hook choice. The plan lists them as kept and names those agents. An agent in the other scope counts only when this machine's install record holds it. A user-scope agent counts for a repository only after a user-scope `init` ran there.
 - In user scope, the team section and the `--no-repo` and `--no-mcp` choices stay while another agent stays set up in user scope.
 - An agent counts as set up while one of its own files is as OpenQodex wrote it. In project scope that includes a file some version ships, as a teammate's `init` wrote it. A file you edited, a foreign file or a folder at that path does not count.
-- Each scope removes only its own files. The user-scope and project-scope Cursor rules share one path; each uninstall leaves the other one.
+- Each scope removes only its own files. The user-scope and project-scope Cursor rules share one path; each uninstall leaves the other one. A Cursor rule that 0.2.1 or earlier wrote is the same in both scopes, so either uninstall removes it.
 - The hook entry is removed from the settings file. Other settings stay. When `init` saved a backup and nothing else changed, the backup is put back.
 - The `openqodex` MCP server entry, or Codex's marked block, is removed while it is still as `init` wrote it. Other servers and settings stay; `mcpServers` goes only when `init` added it, and the file only when `init` created it and nothing else is left in it.
-- The `.git/info/exclude` lines are removed.
+- The `.git/info/exclude` lines are removed. A line stays while a file stays at its path.
 - The launcher and the runtime copies are removed when no hook or MCP server entry still calls them. The git pre-push hook counts as one.
 
 Scanners stay in `~/.openqodex/tools/`. Delete that folder to remove them too.

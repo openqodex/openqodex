@@ -9,7 +9,7 @@
 // developer and for the team, and asks once.
 // It ends with a review (init-review.ts) unless --no-review is given.
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
 import { CONFIG_MAX_BYTES, DEFAULT_CONFIG_YAML, REVIEWERS_SINCE, readRepoFile, FOLDER_CONFIG, INSTRUCTIONS_FILE, STATE_DIR, loadConfig, repoStat } from "@openqodex/core";
@@ -253,40 +253,65 @@ type Setup = {
   chosen?: { hook: HookChoice | null; mcp: boolean };
 };
 
+// Whether anything is at `path`, a link as itself.
+function present(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // One target per kind and path: two agents can share a project skill path
 // (.agents/skills); the hook and the permission rules share settings.json.
 function targetKey(t: Target): string {
   return `${t.kind} ${t.path}`;
 }
 
-// On uninstall, the agents that stay set up, so what they use stays.
-// `inScope`: agents not being removed, in this scope, with a target of
-// their own (one no agent being removed writes) set up (isTargetSetUp).
-// `kept`: each target this run would remove that one of them writes too
-// (in project scope Codex and Cursor share the skill), with those agents.
+// On uninstall, the agents that stay set up, so what they use stays. An
+// agent counts by a target of its own: one no other agent of that scope
+// writes (Codex and Cursor share the project skill) and, in this scope, no
+// agent being removed writes either.
+// `inScope`: agents not being removed, set up in this scope
+// (isTargetSetUp). Read from disk and the record, so it holds on a
+// teammate's machine with no record.
+// `kept`: each target this run would remove that one of them writes too,
+// with those agents.
 // `inOtherScope`: inside a repository, the agents set up in the other
-// scope, which use the repository's team files and git hook too. Read from
-// disk and the record, so it holds on a teammate's machine with no record.
+// scope for it, which use its team files and git hook too: only as this
+// machine's record holds them, and user-scope agents only once a
+// user-scope init ran in this repository (its team section choice).
 // Worked out before anything is planned, while the record is as loaded.
 type Staying = { inScope: AgentId[]; kept: Map<string, AgentId[]>; inOtherScope: AgentId[] };
 
 function stayingSetup(s: Setup, record: InstallRecord, targets: Target[], args: { launcher: string; clineCli: boolean }): Staying {
   const touched = new Set(targets.map(targetKey));
-  const own = (agent: AgentId, scope: Scope): Target[] => {
+  // Each agent's targets in `scope`, and whether a target is that agent's alone.
+  const inScopeOf = (scope: Scope): { agent: AgentId; targets: Target[] }[] => {
     const runner = scope === "project" ? `npx -y openqodex@${s.version}` : launcherRunner(args.launcher);
-    return targetsFor({ agent, scope, home: s.home, repoRoot: s.repoRoot, version: s.version, runner, ...args }).targets;
+    return AGENTS.map((agent) => ({ agent, targets: targetsFor({ agent, scope, home: s.home, repoRoot: s.repoRoot, version: s.version, runner, ...args }).targets }));
   };
+  const alone = (all: { targets: Target[] }[]): ((t: Target) => boolean) => {
+    const writers = new Map<string, number>();
+    for (const t of all.flatMap((a) => a.targets)) writers.set(targetKey(t), (writers.get(targetKey(t)) ?? 0) + 1);
+    return (t) => writers.get(targetKey(t)) === 1;
+  };
+  const here = inScopeOf(s.scope);
+  const hereAlone = alone(here);
   const inScope: AgentId[] = [];
   const kept = new Map<string, AgentId[]>();
-  for (const agent of AGENTS) {
+  for (const { agent, targets: mine } of here) {
     if (s.agents.includes(agent)) continue;
-    const mine = own(agent, s.scope);
-    if (!mine.some((t) => !touched.has(targetKey(t)) && isTargetSetUp(t, record, s.scope, s.guard))) continue;
+    if (!mine.some((t) => hereAlone(t) && !touched.has(targetKey(t)) && isTargetSetUp(t, record, s.scope, s.guard))) continue;
     inScope.push(agent);
     for (const t of mine.filter((t) => touched.has(targetKey(t)))) kept.set(targetKey(t), [...(kept.get(targetKey(t)) ?? []), agent]);
   }
   const other: Scope = s.scope === "user" ? "project" : "user";
-  const inOtherScope = s.repoRoot === null ? [] : AGENTS.filter((agent) => own(agent, other).some((t) => isTargetSetUp(t, record, other, s.guard)));
+  const forRepo = s.repoRoot !== null && (other === "project" || record.teamChoices.some((c) => c.repo === s.repoRoot));
+  const there = forRepo ? inScopeOf(other) : [];
+  const thereAlone = alone(there);
+  const inOtherScope = there.filter(({ targets: theirs }) => theirs.some((t) => thereAlone(t) && isTargetSetUp(t, record, other, s.guard, "other"))).map((a) => a.agent);
   return { inScope, kept, inOtherScope };
 }
 
@@ -353,19 +378,14 @@ async function planAgents(s: Setup, record: InstallRecord, targets: Target[], mc
           if (isTargetSetUp(t, record, s.scope, s.guard)) planned.push({ verb: "keep", path: t.path, agent, note: `${t.label}: ${stillSetUp(users.map((a) => AGENT_NAMES[a]))}` });
           continue;
         }
-        if (s.flags.uninstall) {
-          const a = planUninstall(t, ctx);
-          if (a) planned.push(a);
-        } else if (!mcpOn && isMcp(t)) {
-          const a = planMcpOff(t, ctx);
-          if (a) planned.push(a);
-        } else planned.push(planInstall(t, ctx));
+        const a = s.flags.uninstall ? planUninstall(t, ctx) : !mcpOn && isMcp(t) ? planMcpOff(t, ctx) : planInstall(t, ctx);
+        if (a) planned.push(a);
         // A repo file written in user scope is hidden from git status.
         if (excludeFile !== null && t.kind === "file" && t.inRepo) {
           const line = excludeLine(s.repoRoot!, t.path);
-          const last = planned[planned.length - 1];
-          // A rule the developer edited or owns stays, and so does its exclude line.
-          const stays = last !== undefined && (last.verb === "keep" || last.verb === "refuse");
+          // A rule the developer edited or owns stays, and so does its
+          // exclude line; on uninstall so does any file left at that path.
+          const stays = a !== null ? a.verb === "keep" || a.verb === "refuse" : s.flags.uninstall && present(t.path);
           if (stays) continue;
           if (s.flags.uninstall) {
             const a = planUnexclude(excludeFile, line, s.repoRoot!, record, s.guard);

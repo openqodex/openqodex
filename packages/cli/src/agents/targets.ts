@@ -116,6 +116,21 @@ function hookGroup(file: string, runner: string): HookGroup {
 const LAUNCHER_PARAGRAPH = /^When the file `~\/\.openqodex\/bin\/openqodex` exists[^\n]*\n\n/m;
 const PINNED_NPX = /npx -y openqodex@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/g;
 
+// The sha256 of each Cursor rule 0.1.0 to 0.2.1 wrote. Those versions wrote
+// the project rule in user scope too, and recorded it without the launcher,
+// so such a record entry may be either scope's (plan.ts, sameFile).
+let legacyRules: Set<string> | null = null;
+export function legacyCursorRuleShas(): Set<string> {
+  legacyRules ??= new Set(
+    [
+      ["cursor-0.1.0.mdc", "0.1.0"],
+      ["cursor-0.2.0.mdc", "0.2.0"],
+      ["cursor-0.2.0.mdc", "0.2.1"],
+    ].map(([file, version]) => createHash("sha256").update(template("previous", "rules", file!).replaceAll("{{VERSION}}", () => version!)).digest("hex")),
+  );
+  return legacyRules;
+}
+
 // Whether a skill text keeps the launcher paragraph: a copy `npx skills
 // add` installed, which no init writes.
 export function fromSkillsAdd(text: string): boolean {
