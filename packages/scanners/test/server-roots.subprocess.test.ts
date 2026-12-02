@@ -51,7 +51,7 @@ afterAll(removeTempDirs);
 const offline = () => process.env.OPENQODEX_E2E_OFFLINE === "1";
 
 // A folder for scratch roots with a short path. TFLint's plugin socket goes
-// in <root>/tmp, which must be 64 characters or fewer, and a server run
+// in <root>/tmp, which must be 80 bytes or fewer, and a server run
 // refuses to start TFLint otherwise; the test run's own temp folder can be
 // longer than that (macOS's is), so these live directly under /tmp.
 function shortParent(): string {

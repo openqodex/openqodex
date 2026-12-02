@@ -11,10 +11,12 @@
 //    TFLint check is refused; it should go under /tmp instead.
 // 3. A temporary folder is measured in characters, not bytes: one with
 //    multibyte names fits by characters and not by bytes, and is kept.
+// 5. A short temporary folder that does not exist makes the check throw,
+//    where /tmp would have worked.
 // 4. A server run whose temporary folder fits TFLint's socket by characters
 //    but not by bytes starts TFLint, which then cannot bind its socket; it
 //    should be refused before TFLint starts, with the length in bytes.
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { runTflint } from "../src/adapters/tflint.js";
@@ -78,6 +80,14 @@ describe.skipIf(process.platform === "win32")("the strict check's work folder", 
     expect(bytes(temp)).toBeGreaterThan(62);
     const work = workDirWith(temp);
     expect(dirname(work)).toBe("/tmp");
+  });
+
+  it("5. is under /tmp when the temporary folder is short but missing", () => {
+    const temp = join(shortParent(), "missing");
+    expect(existsSync(temp)).toBe(false);
+    const work = workDirWith(temp);
+    expect(dirname(work)).toBe("/tmp");
+    expect(existsSync(temp)).toBe(false);
   });
 });
 

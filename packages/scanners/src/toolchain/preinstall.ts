@@ -149,12 +149,18 @@ function markedVersion(root: string, tool: string, recipe: Recipe): string | nul
 // be long or read-only. TFLint binds a Unix socket in the scratch root's
 // temporary folder, <work>/s/tmp, which must be SOCKET_DIR_MAX bytes or
 // fewer (tflint.ts). So: under the system's temporary folder when that
-// fits; else under /tmp off Windows; else, when /tmp cannot be used, under
-// the temporary folder anyway, where only the TFLint check is refused.
+// fits and can be written; else under /tmp off Windows; else under the
+// temporary folder anyway, where only the TFLint check is refused.
 const CHECK_TMP = join("oq-c-000000", "s", "tmp");
 export function makeCheckWorkDir(): string {
   const temp = resolve(tmpdir());
-  if (Buffer.byteLength(join(temp, CHECK_TMP), "utf8") <= SOCKET_DIR_MAX) return mkdtempSync(join(temp, "oq-c-"));
+  if (Buffer.byteLength(join(temp, CHECK_TMP), "utf8") <= SOCKET_DIR_MAX) {
+    try {
+      return mkdtempSync(join(temp, "oq-c-"));
+    } catch {
+      // A missing or read-only temporary folder: /tmp below.
+    }
+  }
   if (process.platform !== "win32") {
     try {
       return mkdtempSync("/tmp/oq-c-");
