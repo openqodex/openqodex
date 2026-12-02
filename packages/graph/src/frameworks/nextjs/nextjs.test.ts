@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { buildGraph, frameworkLayer } from "../../index.js";
-import type { FrameworkLayer, Graph } from "../../index.js";
+import type { FrameworkLayer, Graph, Registration } from "../../index.js";
 import { cpuMs, expectLinear, growthTests } from "../../test-timing.js";
 import { intersects, MAX_PATTERN_SEGMENTS, parseMatcher, routeSegments } from "./resolve.js";
 
@@ -130,5 +130,161 @@ describe("the Next.js plugin at its route depth", () => {
     expect(handled(deep(MAX_PATTERN_SEGMENTS + 1, "b"))).toBe(false);
     const cut = graph.frameworks?.unknowns.filter((u) => u.plugin === "nextjs" && u.note.includes(`more than ${MAX_PATTERN_SEGMENTS} folders deep`));
     expect(cut?.map((u) => u.count)).toEqual([1]);
+  });
+});
+
+describe("the Next.js plugin on nested projects and routers", () => {
+  // Ways it could fail, each an edge moved from one application to another:
+  // 1. a route file under two router folders goes to another router than
+  //    the first one found in project order (a nested project's own app
+  //    folder, an outer project's src/app folder that holds an inner project);
+  // 2. a server action or a client component of a project goes to another
+  //    project's router, or to its pages router when it has an app router;
+  // 3. a middleware links routes of another project, or misses its own;
+  // 4. two projects that own one router folder (a root falling back to
+  //    src/app, and src/package.json owning src/app) lose its routes, actions or middleware.
+  let root: string;
+  let graph: Graph;
+  const pkg = (name: string, next = true) => JSON.stringify({ name, private: true, dependencies: next ? { next: "^15.1.6", react: "^19.0.0" } : { react: "^19.0.0" } });
+  const page = (name: string) => `export default function ${name}() {\n  return null;\n}\n`;
+  const mw = (matcher: string | null) => `export function middleware() {\n  return undefined;\n}\n${matcher === null ? "" : `export const config = { matcher: [${JSON.stringify(matcher)}] };\n`}`;
+  beforeAll(async () => {
+    const files: Record<string, string> = {
+      // The root project: an app router, a pages router under src, a middleware for every route.
+      "package.json": pkg("root"),
+      "app/page.tsx": page("Home"),
+      "app/layout.tsx": page("Layout"),
+      "app/blog/[slug]/page.tsx": page("Post"),
+      "app/api/ping/route.ts": 'export function GET() {\n  return new Response("pong");\n}\n',
+      "app/actions.ts": '"use server";\nexport async function save() {\n  return 1;\n}\n',
+      "app/button.tsx": '"use client";\nexport function Button() {\n  return null;\n}\n',
+      "src/pages/about.tsx": page("About"),
+      "src/lib/act.ts": '"use server";\nexport async function track() {\n  return 1;\n}\n',
+      "middleware.ts": mw(null),
+      // A project nested inside the root's app folder, with its own app router and middleware.
+      "app/sub/package.json": pkg("sub"),
+      "app/sub/app/page.tsx": page("SubHome"),
+      "app/sub/middleware.ts": mw(null),
+      // A project with only a pages router: its client component goes to it.
+      "docs/package.json": pkg("docs"),
+      "docs/pages/index.tsx": page("Docs"),
+      "docs/widget.tsx": '"use client";\nexport function Widget() {\n  return null;\n}\n',
+      // A project whose app router is under src, a matcher, and a project nested inside that router.
+      "web/package.json": pkg("web"),
+      "web/src/app/page.tsx": page("WebHome"),
+      "web/src/app/dash/page.tsx": page("Dash"),
+      "web/src/middleware.ts": mw("/dash/:path*"),
+      "web/src/app/sub/package.json": pkg("websub"),
+      "web/src/app/sub/app/page.tsx": page("WebSub"),
+      // Two projects owning one router folder.
+      "shared/package.json": pkg("shared"),
+      "shared/src/package.json": pkg("sharedsrc"),
+      "shared/src/app/page.tsx": page("SharedHome"),
+      "shared/src/app/actions.ts": '"use server";\nexport async function act() {\n  return 1;\n}\n',
+      "shared/middleware.ts": mw(null),
+      // A project with an app folder that does not declare next: no router.
+      "lib/package.json": pkg("lib", false),
+      "lib/app/page.tsx": page("Lib"),
+    };
+    root = mkdtempSync(join(tmpdir(), "oq-next-nested-"));
+    for (const [path, content] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), content);
+    }
+    commit(root);
+    graph = await buildGraph({ repoRoot: root, store: null });
+  }, 60_000);
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  const app = (dir: string) => `fw:nextjs:app:${dir}/:1`;
+  const fileOf = (id: string) => id.slice(0, id.indexOf("#"));
+  const fw = () => {
+    if (!graph.frameworks) throw new Error("the graph has no framework data");
+    return graph.frameworks;
+  };
+  const regs = () => fw().entities.filter((e): e is Registration => e.kind === "registration" && e.plugin === "nextjs");
+
+  it("finds one router per project and router folder, two projects owning one folder included", () => {
+    expect(
+      fw()
+        .apps.filter((a) => a.plugin === "nextjs")
+        .map((a) => `${a.project}|${a.root}`)
+        .sort(),
+    ).toEqual(["app/sub|app/sub/app", "docs|docs/pages", "shared/src|shared/src/app", "shared|shared/src/app", "web/src/app/sub|web/src/app/sub/app", "web|web/src/app", "|app", "|src/pages"].sort());
+  });
+
+  it("gives every route, action and handler to the router of its own project", () => {
+    const got = regs()
+      .map((r) => `${r.site.file} ${r.methods.join(",")} ${r.pattern ?? "-"} ${r.app}`)
+      .sort();
+    // The inner projects under web/src/app and shared/src are shadowed by the
+    // outer router found first today (a follow-up): their pages serve nothing.
+    expect(got).toEqual(
+      [
+        `app/actions.ts POST - ${app("app")}`,
+        `app/api/ping/route.ts GET /api/ping ${app("app")}`,
+        `app/blog/[slug]/page.tsx GET /blog/[slug] ${app("app")}`,
+        `app/page.tsx GET / ${app("app")}`,
+        `app/sub/app/page.tsx GET / ${app("app/sub/app")}`,
+        `docs/pages/index.tsx GET / ${app("docs/pages")}`,
+        `shared/src/app/actions.ts POST - ${app("shared/src/app")}`,
+        `src/lib/act.ts POST - ${app("app")}`,
+        `src/pages/about.tsx GET /about ${app("src/pages")}`,
+        `web/src/app/dash/page.tsx GET /dash ${app("web/src/app")}`,
+        `web/src/app/page.tsx GET / ${app("web/src/app")}`,
+      ].sort(),
+    );
+    const handled = fw()
+      .edges.filter((e) => e.plugin === "nextjs" && e.kind === "handles")
+      .map((e) => `${fileOf(e.to)} ${e.app}`)
+      .sort();
+    expect(handled).toEqual(regs().map((r) => `${r.site?.file} ${r.app}`).sort());
+  });
+
+  it("links each middleware to the routes of its own project only", () => {
+    const byId = new Map(regs().map((r) => [r.id, r]));
+    const got = fw()
+      .edges.filter((e) => e.plugin === "nextjs" && e.kind === "applies_middleware")
+      .map((e) => `${byId.get(e.from)?.site?.file} ${fileOf(e.to)} ${e.evidence.tier}`)
+      .sort();
+    expect(got).toEqual(
+      [
+        "app/api/ping/route.ts middleware.ts certain",
+        "app/blog/[slug]/page.tsx middleware.ts certain",
+        "app/page.tsx middleware.ts certain",
+        "app/sub/app/page.tsx app/sub/middleware.ts certain",
+        "src/pages/about.tsx middleware.ts certain",
+        "web/src/app/dash/page.tsx web/src/middleware.ts certain",
+      ].sort(),
+    );
+  });
+
+  it("gives each convention, client component and middleware its role in its own application", () => {
+    const got = fw()
+      .roles.filter((r) => r.plugin === "nextjs")
+      .map((r) => `${fileOf(r.target)} ${r.role} ${r.detail} ${r.app ?? "-"}`)
+      .sort();
+    expect(got).toEqual(
+      [
+        `app/actions.ts route_handler server-action ${app("app")}`,
+        `app/api/ping/route.ts route_handler route ${app("app")}`,
+        `app/blog/[slug]/page.tsx route_handler page ${app("app")}`,
+        `app/button.tsx component client ${app("app")}`,
+        `app/layout.tsx component layout ${app("app")}`,
+        `app/page.tsx route_handler page ${app("app")}`,
+        `app/sub/app/page.tsx route_handler page ${app("app/sub/app")}`,
+        "app/sub/middleware.ts middleware nextjs -",
+        `docs/pages/index.tsx route_handler page ${app("docs/pages")}`,
+        `docs/widget.tsx component client ${app("docs/pages")}`,
+        "middleware.ts middleware nextjs -",
+        `shared/src/app/actions.ts route_handler server-action ${app("shared/src/app")}`,
+        "shared/middleware.ts middleware nextjs -",
+        `src/lib/act.ts route_handler server-action ${app("app")}`,
+        `src/pages/about.tsx route_handler page ${app("src/pages")}`,
+        `web/src/app/dash/page.tsx route_handler page ${app("web/src/app")}`,
+        `web/src/app/page.tsx route_handler page ${app("web/src/app")}`,
+        "web/src/middleware.ts middleware nextjs -",
+      ].sort(),
+    );
   });
 });

@@ -50,7 +50,8 @@ const EXTS = new Set(["js", "jsx", "ts", "tsx"]);
 // The app router's file conventions that are no route of their own, with the detail of their role.
 const APP_ROLES: Record<string, string> = { layout: "layout", template: "template", loading: "loading", error: "error", "global-error": "global-error", "not-found": "not-found", default: "default" };
 
-type Router = { id: string; kind: "app" | "pages"; dir: string; project: string };
+// `order`: where the router stands in the list of every router, the first found first.
+type Router = { id: string; kind: "app" | "pages"; dir: string; project: string; order: number };
 
 type Fact<K extends NextFact["kind"]> = Extract<NextFact, { kind: K }>;
 
@@ -123,14 +124,24 @@ function run(index: PluginIndex<NextFact>): Analysis {
   };
   const join = (a: string, b: string) => (a === "" ? b : `${a}/${b}`);
   const routers: Router[] = [];
+  // The routers by folder (the first of a folder), by project, and the
+  // projects that own each router id: two projects can own one folder (a
+  // root falling back to src/app, and src/package.json owning src/app).
+  const routerByDir = new Map<string, Router>();
+  const routersByProject = new Map<string, Router[]>();
+  const ownersOf = new Map<string, Set<string>>();
   for (const p of index.model().node) {
     if (!p.pkg.deps.has("next") || !index.declares(p.dir, "npm", "next")) continue;
     for (const kind of ["app", "pages"] as const) {
       const dir = hasDir(join(p.dir, kind)) ? join(p.dir, kind) : hasDir(join(p.dir, `src/${kind}`)) ? join(p.dir, `src/${kind}`) : null;
       if (dir === null) continue;
-      routers.push({ id: appId(PLUGIN, `${dir}/`, 1), kind, dir, project: p.dir });
+      const router: Router = { id: appId(PLUGIN, `${dir}/`, 1), kind, dir, project: p.dir, order: routers.length };
+      routers.push(router);
+      if (!routerByDir.has(dir)) routerByDir.set(dir, router);
+      (routersByProject.get(p.dir) ?? routersByProject.set(p.dir, []).get(p.dir))?.push(router);
+      (ownersOf.get(router.id) ?? ownersOf.set(router.id, new Set()).get(router.id))?.add(p.dir);
       apps.push({
-        id: appId(PLUGIN, `${dir}/`, 1),
+        id: router.id,
         name: `${kind === "app" ? "app router" : "pages router"} (${dir})`,
         project: p.dir,
         root: dir,
@@ -193,13 +204,18 @@ function run(index: PluginIndex<NextFact>): Analysis {
     roles.push({ target, role, detail, app, evidence });
   };
   const at = (file: string, n: GraphNode | null): Site => ({ file, line: n?.startLine ?? 1, column: 1 });
+  // Each project's registrations, in the order they were made: those of
+  // every router id the project owns, for its middleware.
+  const registrationsByProject = new Map<string, Registration[]>();
 
   // A server action has no URL of its own (Next.js serves it on the page that
   // posts it): its pattern is null.
   const register = (router: Router, file: string, methods: string[], pattern: string | null, b: Bound, site: Site, detail: string) => {
     if (!take("registrations")) return;
     const id = entityId(PLUGIN, router.id, "registration", `${file}:${site.line}:${methods.join(",")}`);
-    registrations.push({ kind: "registration", id, plugin: PLUGIN, app: router.id, methods, pattern, written: pattern, name: null, site, mountedVia: [], mounted: true, handler: { written: b.target?.name ?? "default export", status: b.status, targets: b.target ? [b.target.id] : [] } });
+    const reg: Registration = { kind: "registration", id, plugin: PLUGIN, app: router.id, methods, pattern, written: pattern, name: null, site, mountedVia: [], mounted: true, handler: { written: b.target?.name ?? "default export", status: b.status, targets: b.target ? [b.target.id] : [] } };
+    registrations.push(reg);
+    for (const project of ownersOf.get(router.id) ?? []) (registrationsByProject.get(project) ?? registrationsByProject.set(project, []).get(project))?.push(reg);
     if (b.target) {
       const ev: FrameworkEvidence = { kind: "route-path", tier: "certain", site, via: null, premises: [], rule: rule(`nextjs-${router.kind}-${detail}`), note: null };
       edges.push({ from: id, to: b.target.id, kind: "handles", plugin: PLUGIN, app: router.id, evidence: ev });
@@ -208,11 +224,27 @@ function run(index: PluginIndex<NextFact>): Analysis {
   };
 
   // ---------- routes from the file tree ----------
+  // The router whose folder holds `path`, the first in `routers` when two
+  // do. Every router folder ends in an app or a pages segment, so only the
+  // folders of the path that end in one are looked up.
+  const routerFor = (path: string): Router | null => {
+    let best: Router | null = null;
+    let start = 0;
+    for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1)) {
+      const length = i - start;
+      if ((length === 3 && path.startsWith("app", start)) || (length === 5 && path.startsWith("pages", start))) {
+        const r = routerByDir.get(path.slice(0, i));
+        if (r && (best === null || r.order < best.order)) best = r;
+      }
+      start = i + 1;
+    }
+    return best;
+  };
   let segmentsCut = 0;
   for (const path of paths) {
     if (routers.length === 0) break;
     if (!take("paths")) break;
-    const router = routers.find((r) => path.startsWith(`${r.dir}/`));
+    const router = routerFor(path);
     if (!router) continue;
     const parts = path.slice(router.dir.length + 1).split("/");
     // The folders are the route's segments; the last part is the file.
@@ -291,8 +323,8 @@ function run(index: PluginIndex<NextFact>): Analysis {
 
   // ---------- server actions and client components ----------
   const appRouterOf = (file: string): Router | null => {
-    const project = index.projectOf(file);
-    return routers.find((r) => r.project === project && r.kind === "app") ?? routers.find((r) => r.project === project) ?? null;
+    const own = routersByProject.get(index.projectOf(file)) ?? [];
+    return own.find((r) => r.kind === "app") ?? own[0] ?? null;
   };
   for (const file of index.factFiles()) {
     const router = appRouterOf(file);
@@ -321,7 +353,7 @@ function run(index: PluginIndex<NextFact>): Analysis {
   }
 
   // ---------- middleware ----------
-  for (const project of new Set(routers.map((r) => r.project))) {
+  for (const project of routersByProject.keys()) {
     // One middleware file per project: at its root, or under src.
     const file = ["middleware.ts", "middleware.js", "src/middleware.ts", "src/middleware.js"].map((f) => join(project, f)).find((f) => index.languageFacts(f) !== null);
     if (!file) continue;
@@ -330,7 +362,6 @@ function run(index: PluginIndex<NextFact>): Analysis {
       addUnknown({ plugin: PLUGIN, site: { file, line: 1, column: 1 }, scope: { project }, affects: ["applies_middleware"], cause: "dynamic", name: "middleware", note: "the middleware file exports no function definition named middleware and no named default export, so which routes its middleware runs for is not known", count: null, exact: false });
       continue;
     }
-    const own = new Set(routers.filter((r) => r.project === project).map((r) => r.id));
     const matcher = of(file, "matcher")[0];
     const site = at(file, fn);
     addRole(fn.id, "middleware", "nextjs", null, { kind: "role-path", tier: "certain", site, via: null, premises: [], rule: rule("nextjs-middleware"), note: null });
@@ -344,8 +375,8 @@ function run(index: PluginIndex<NextFact>): Analysis {
     if (cutList > 0) addUnknown({ plugin: PLUGIN, site: { file, line: matcher?.line ?? 1, column: matcher?.column ?? 1 }, scope: { project }, affects: ["applies_middleware"], cause: "fan-out-capped", name: "matcher", note: `the matcher list has ${cutList} entries past the ${matcher?.values?.length ?? 0} the plugin reads, so a route only those entries select is linked as possible`, count: cutList, exact: true, symbol: fn.id });
     const tooLong = parsed?.filter((m) => m === "cap").length ?? 0;
     if (tooLong > 0) addUnknown({ plugin: PLUGIN, site: { file, line: matcher?.line ?? 1, column: matcher?.column ?? 1 }, scope: { project }, affects: ["applies_middleware"], cause: "fan-out-capped", name: "matcher", note: `${tooLong} matcher entries have more than ${MAX_PATTERN_SEGMENTS} segments, which the plugin does not compare, so a route they may select is linked as possible`, count: tooLong, exact: true, symbol: fn.id });
-    for (const reg of registrations) {
-      if (reg.app === null || !own.has(reg.app) || reg.pattern === null) continue;
+    for (const reg of registrationsByProject.get(project) ?? []) {
+      if (reg.app === null || reg.pattern === null) continue;
       let tier: "certain" | "possible" | null = null;
       let why: string | null = null;
       if (!parsed) tier = "certain"; // no matcher: every request
