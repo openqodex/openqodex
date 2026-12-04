@@ -535,13 +535,14 @@ describe("grouped finder answer", () => {
   const many: ReviewUnit = { ...unit, hunks: Array.from({ length: 81 }, (_, i) => ({ id: `h${i + 1}`, path: "app/search.py", start: 14, end: 15, deletion: false })) };
   const example = (text: string) => JSON.parse(/```json\n([\s\S]*?)\n```/.exec(text)![1]!);
 
-  it("shows one analysis entry in the example of an 81 hunk unit, and lists every id once in examined", () => {
+  it("shows one analysis entry in the example of an 81 hunk unit, and leaves the examined list for the finder to write", () => {
     const text = buildFindBrief(args(), many, "local").text;
     const shape = example(text);
     expect(shape.version).toBe("find-2");
     expect(shape.analysis).toHaveLength(1);
     expect(Object.keys(shape.analysis[0])).toEqual(["hunks", "changed", "could_break", "outcome"]);
-    expect(shape.examined).toEqual(many.hunks.map((h) => h.id));
+    expect(shape.examined).toEqual(["h1"]);
+    expect(text).toContain("- `examined`: every hunk id of this unit, exactly once. Listing a hunk states that you read it.");
     expect(text.match(/The query now includes request input directly\./g)).toHaveLength(1);
   });
 

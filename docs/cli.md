@@ -71,8 +71,9 @@ openqodex review <branch | #number | pull request link> [--base <ref>] [--review
   The interfaces finder's steps also name its block of caller code.
   They also name the graph's answer files, which hold every caller a list in the brief cut short.
   Finders name candidate defects with the lines that show them.
-  A finder lists every changed range it examined.
-  It writes a note only for each change that alters behaviour, and says whether it raised that change or ruled it out.
+  A finder lists every changed range it read.
+  It writes a note for each change that alters behaviour.
+  The note says whether the finder raised or ruled out that change.
   A script refuses a note that says raised when no candidate names its ranges.
   A script checks every quoted line against the snapshot.
   Candidates without matching evidence are dropped.

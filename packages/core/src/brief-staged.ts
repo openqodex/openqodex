@@ -929,12 +929,13 @@ function findAnswerBlock(change: Change, unit: ReviewUnit): string {
   const path = unit.hunks[0]?.path ?? unit.files[0] ?? "app/search.py";
   const line = unit.hunks[0]?.start ?? 14;
   const ids = unit.digest ? [unit.digest.id] : unit.hunks.map((h) => h.id);
-  // One analysis entry, whatever the hunk count: the finder groups hunks by change.
+  // One analysis entry, whatever the hunk count: the finder groups hunks by
+  // change. The examined list shows one id, so the finder writes its own.
   const example: FindAnswer = {
     version: "find-2",
     change_id: change.shortId,
     unit: unit.id,
-    examined: ids,
+    examined: ids.slice(0, 1),
     analysis: [{ hunks: ids.slice(0, 1), changed: "The query now includes request input directly.", could_break: "Request input could change the query's meaning.", outcome: "candidate" }],
     candidates: [{
       severity: "critical", category: "security", confidence: 0.9,
@@ -951,7 +952,7 @@ function findAnswerBlock(change: Change, unit: ReviewUnit): string {
     '- `version`: always "find-2".',
     `- \`change_id\`: \`${change.shortId}\`.`,
     `- \`unit\`: \`${unit.id}\`.`,
-    unit.digest ? '- `examined`: ["d1"], the structural summary id, exactly once.' : "- `examined`: every hunk id of this unit, exactly once.",
+    unit.digest ? '- `examined`: ["d1"], the structural summary id, exactly once.' : "- `examined`: every hunk id of this unit, exactly once. Listing a hunk states that you read it.",
     "- `analysis`: one entry per change that alters behaviour, before candidates. A hunk that changes only comments, blank lines, imports or formatting needs no entry.",
     unit.digest ? '- `hunks`: ["d1"], the structural summary id.' : "- `hunks`: the ids of the hunks that make that change, one or more.",
     "- `changed`: what changed. `could_break`: what that change could break. Use one or two short sentences each.",
