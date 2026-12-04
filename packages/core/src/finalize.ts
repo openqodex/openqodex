@@ -602,22 +602,39 @@ export function scannerTerms(scan: ScanResult): { term: string; re: RegExp; what
   return terms;
 }
 
-// The mechanical style rules of one prose field. `banned` is null for text
-// that may name a scanner (a dropped candidate's reason).
-export function proseErrors(at: string, text: string, banned: ReturnType<typeof scannerTerms> | null, sentenceLimit: number | null): string[] {
+// The rules of a field pasted on one line: no em dash, no control character.
+export function plainTextErrors(at: string, text: string): string[] {
   const errors: string[] = [];
   if (text.includes(EM_DASH)) errors.push(`${at}: has an em dash; use a comma, a colon or a full stop`);
   if (CONTROL_CHAR.test(text)) errors.push(`${at}: has a control character or a line break; write one line of plain text`);
-  const parts = sentences(text);
-  if (sentenceLimit !== null && parts.length > sentenceLimit) errors.push(`${at}: has ${parts.length} sentences; the limit is ${sentenceLimit}`);
-  parts.forEach((s, i) => {
-    const n = wordCount(s);
-    if (n > MAX_SENTENCE_WORDS) errors.push(`${at}: sentence ${i + 1} has ${n} words; the limit is ${MAX_SENTENCE_WORDS}`);
-  });
+  return errors;
+}
+
+// The mechanical style rules of one prose field that reject an answer.
+// `banned` is null for text that may name a scanner (a dropped candidate's
+// reason).
+export function proseErrors(at: string, text: string, banned: ReturnType<typeof scannerTerms> | null): string[] {
+  const errors = plainTextErrors(at, text);
   for (const b of banned ?? []) {
     if (b.re.test(text)) errors.push(`${at}: names the ${b.what} "${b.term}"; describe the problem in your own words, the source is shown on its own line`);
   }
   return errors;
+}
+
+// The length the brief asks for: MAX_SENTENCE_WORDS words a sentence, and at
+// most `sentenceLimit` sentences. A long field never rejects an answer by
+// itself. A correction round costs more than the extra words, and a verifier
+// out of rounds drops a real bug. These notes go only with a round that
+// another error forces.
+export function lengthNotes(at: string, text: string, sentenceLimit: number | null): string[] {
+  const notes: string[] = [];
+  const parts = sentences(text);
+  if (sentenceLimit !== null && parts.length > sentenceLimit) notes.push(`${at}: has ${parts.length} sentences; the limit is ${sentenceLimit}`);
+  parts.forEach((s, i) => {
+    const n = wordCount(s);
+    if (n > MAX_SENTENCE_WORDS) notes.push(`${at}: sentence ${i + 1} has ${n} words; the limit is ${MAX_SENTENCE_WORDS}`);
+  });
+  return notes;
 }
 
 // The scanner candidates a reviewer must raise or drop: those no disabled
@@ -628,8 +645,9 @@ export function requiredCandidates(scan: ScanResult, config: Config): Candidate[
 }
 
 // `required`: the candidates that need a disposition (requiredCandidates);
-// `disposed`: how many of them have exactly one.
-export type SubmissionCheck = { ok: true; report: Report; required: number; disposed: number } | { ok: false; errors: string[]; required: number; disposed: number };
+// `disposed`: how many of them have exactly one. `notes`: the length notes
+// (lengthNotes) of a rejected answer, never a reason to reject it.
+export type SubmissionCheck = { ok: true; report: Report; required: number; disposed: number } | { ok: false; errors: string[]; notes: string[]; required: number; disposed: number };
 
 // Checks a version 2 submission with no model and returns every rejection at
 // once, numbered, so the reviewer can fix them all in one round; or the
@@ -658,8 +676,9 @@ export function checkSubmission(args: {
   const { change, scan, manifest, config } = args;
   const clean = (text: string) => redactByFingerprint(text, scan.secretFingerprints);
   const errors: string[] = [];
+  const notes: string[] = [];
   const live = requiredCandidates(scan, config);
-  const done = (disposed: number): SubmissionCheck => ({ ok: false, errors: errors.map((e, i) => `${i + 1}. ${clean(e)}`), required: live.length, disposed });
+  const done = (disposed: number): SubmissionCheck => ({ ok: false, errors: errors.map((e, i) => `${i + 1}. ${clean(e)}`), notes: notes.map(clean), required: live.length, disposed });
 
   const parsed = submissionV2Schema.safeParse(args.submission);
   if (!parsed.success) {
@@ -679,8 +698,12 @@ export function checkSubmission(args: {
   sub.findings.forEach((f, i) => {
     const at = `findings[${i}] ("${f.title}")`;
     if (f.line_end !== undefined && f.line_end < f.line_number) errors.push(`${at}.line_end: it is before line_number`);
-    errors.push(...proseErrors(`${at}.title`, f.title, banned, null));
-    for (const field of ["problem", "consequence", "fix"] as const) errors.push(...proseErrors(`${at}.${field}`, f[field], banned, FIELD_SENTENCE_LIMITS[field]));
+    errors.push(...proseErrors(`${at}.title`, f.title, banned));
+    notes.push(...lengthNotes(`${at}.title`, f.title, null));
+    for (const field of ["problem", "consequence", "fix"] as const) {
+      errors.push(...proseErrors(`${at}.${field}`, f[field], banned));
+      notes.push(...lengthNotes(`${at}.${field}`, f[field], FIELD_SENTENCE_LIMITS[field]));
+    }
     const src = f.source ?? null;
     if (src !== null && !tokens.has(src) && !(src.startsWith("lens:") && lenses.has(src.slice("lens:".length)))) {
       errors.push(`${at}.source: "${src}" is neither a candidate token in this review nor a listed pattern; use one of those or null`);
@@ -708,7 +731,8 @@ export function checkSubmission(args: {
     const at = `dropped[${j}] (${d.candidate})`;
     if (!byId.has(d.candidate)) errors.push(`${at}: "${d.candidate}" is not a candidate in this review`);
     else dispose(d.candidate);
-    errors.push(...proseErrors(`${at}.reason`, d.reason, null, 2));
+    errors.push(...proseErrors(`${at}.reason`, d.reason, null));
+    notes.push(...lengthNotes(`${at}.reason`, d.reason, 2));
     const count = args.lineCount(d.file_path);
     if (count === null) errors.push(`${at}: ${d.file_path} is not a file in the code under review; cite the line that shows why`);
     else if (d.line_number > count) errors.push(`${at}: it cites line ${d.line_number} of ${d.file_path}, which has ${count} lines`);

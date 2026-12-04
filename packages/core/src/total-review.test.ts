@@ -6,8 +6,9 @@
 //  1. A candidate with no disposition yields a passing or complete result.
 //  2. Scanner text (a rule id or a scanner name) in problem, consequence or
 //     fix is accepted, so it reaches the printed report.
-//  3. A sentence over 20 words, an em dash or a control character in a
-//     prose field is accepted.
+//  3. An em dash or a control character in a prose field is accepted; or a
+//     sentence over 20 words rejects the answer by itself, though it is
+//     listed beside a real error.
 //  4. A finding cited outside the change, or a dropped candidate cited on a
 //     line that does not exist, is accepted.
 //  5. A missing problem, consequence or fix field is accepted.
@@ -121,9 +122,13 @@ describe("submission version 2", () => {
     expect(errorsOf(withFinding({ consequence: "Semgrep says anyone can read every row." })).join("\n")).toMatch(/consequence.*scanner name/);
     expect(errorsOf(withFinding({ fix: `Silence ${LINT_CANDIDATE.token} and move on.` })).join("\n")).toMatch(/fix/);
   });
-  it("3. rejects a sentence over 20 words, an em dash and a control character", () => {
+  it("3. rejects an em dash and a control character, accepts a sentence over 20 words and notes it beside a real error", () => {
     const long = "This sentence has far too many words in it because it keeps going on and on about the query that is built here.";
-    expect(errorsOf(withFinding({ problem: long })).join("\n")).toMatch(/problem: sentence 1 has 2\d words; the limit is 20/);
+    expect(check(withFinding({ problem: long })).ok).toBe(true);
+    const both = check(withFinding({ problem: long, fix: `Bind q ${EM} never format it.` }));
+    expect(both.ok ? [] : both.errors.join("\n")).toMatch(/fix.*em dash/);
+    expect(both.ok ? [] : both.errors.join("\n")).not.toMatch(/words/);
+    expect(both.ok ? [] : both.notes.join("\n")).toMatch(/problem: sentence 1 has 2\d words; the limit is 20/);
     expect(errorsOf(withFinding({ fix: `Bind q ${EM} never format it.` })).join("\n")).toMatch(/fix.*em dash/);
     expect(errorsOf(withFinding({ consequence: `Anyone can read${BEL} every row.` })).join("\n")).toMatch(/consequence.*control character/);
   });
@@ -365,10 +370,12 @@ describe("12. markdown injection from the reviewer's text or a repo path", () =>
   });
 });
 
-// Failure cases: problem loses its third sentence, or other fields gain one.
-it("accepts three problem sentences but rejects four and three consequence sentences", () => {
+// Failure cases: a field over its sentence count rejects the answer by
+// itself; or the count stops being noted beside a real error.
+it("accepts four problem sentences and three consequence sentences, and notes them beside a real error", () => {
   const three = "close shuts down the pool. put raises ShutDown. submit catches it and commits.";
-  expect(check(withFinding({ problem: three })).ok).toBe(true);
-  expect(errorsOf(withFinding({ problem: `${three} Results disappear.` })).join(" ")).toContain("has 4 sentences; the limit is 3");
-  expect(errorsOf(withFinding({ consequence: three })).join(" ")).toContain("has 3 sentences; the limit is 2");
+  expect(check(withFinding({ problem: `${three} Results disappear.`, consequence: three })).ok).toBe(true);
+  const both = check(withFinding({ problem: `${three} Results disappear.`, consequence: three, title: `Pool ${EM} closed` }));
+  expect(both.ok ? [] : both.notes.join(" ")).toContain("problem: has 4 sentences; the limit is 3");
+  expect(both.ok ? [] : both.notes.join(" ")).toContain("consequence: has 3 sentences; the limit is 2");
 });

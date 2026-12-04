@@ -759,14 +759,15 @@ export const SEVERITY_RULES = [
 export function writingRules(fields: string[], namedFields = ["title", ...fields]): string[] {
   const list = (names: string[]) => names.map((name) => `\`${name}\``).join(", ");
   return [
-    "Writing rules, checked by a script that sends back every broken rule:",
+    "Writing rules:",
     // wording: session
     "- At most 20 words per sentence.",
     // wording: session
     ...fields.map((field) => `- At most ${field === "claim" ? FIELD_SENTENCE_LIMITS.problem : FIELD_SENTENCE_LIMITS[field as keyof typeof FIELD_SENTENCE_LIMITS] ?? 2} sentences in ${list([field])}.`),
+    "- Use the active voice and name the actor. Say one fact per sentence. Use the same word for the same thing every time.",
+    "A script checks the next two rules and sends back every break:",
     "- Plain text on one line: no line break, no em dash.",
     `- Never name a scanner or a rule id in ${list(namedFields)}. The report shows the source separately.`,
-    "- Use the active voice and name the actor. Say one fact per sentence. Use the same word for the same thing every time.",
   ];
 }
 
