@@ -25,7 +25,9 @@
 // 14. The work dispatch adds to a command grows without anyone seeing it.
 // 15. A private model name passes, or asked-for and reported are merged.
 // 16. A review is counted as finished before its cleanup, counted twice, or
-//     not counted; a handed-off finalize is counted by the wrong process.
+//     not counted; a handed-off finalize is counted by the wrong process; a
+//     stopped keyed review is counted as another reviewer, with its model
+//     as a version.
 // 17. The feedback question is inside the duration, or holds the event back.
 // 18. A relative OPENQODEX_HOME sends the worker to another home's config.
 // 19. A custom scanner's name reaches the scanner fields of an event.
@@ -1261,6 +1263,27 @@ describe("counting reviews (failure 16)", () => {
     const command = named(server, "command.completed");
     expect(command).toHaveLength(1);
     expect(command[0]!.properties).toMatchObject({ exitCode: 2, threw: true });
+  }, 90_000);
+
+  it("a keyed review stopped by Ctrl-C is counted as keyed, with no reviewer version", async () => {
+    const server = await capture();
+    // The keyed provider: a stand-in on loopback that takes the request and never answers.
+    const asked = join(realpathSync(tempDir("oq-tel-keyed-")), "asked");
+    const provider = await capture("hold", asked);
+    const b = box({ change: NOTES });
+    seedId(b);
+    mkdirSync(b.oqHome, { recursive: true });
+    writeFileSync(join(b.oqHome, "config.yaml"), `providers:\n  stub:\n    base_url: ${provider.url}/v1\n    key_env: STUB_KEY\n`);
+    const review = start([...REVIEW, "--reviewer", "stub:stub-model-v1.2"], { cwd: b.repo, env: onEnv(b, server.url, { STUB_KEY: "sk-stub-telemetry" }) });
+    await waitFor(() => existsSync(asked), 60_000, "the keyed provider to be asked");
+    review.kill("SIGINT");
+    const r = await review.done;
+    expect(r.status, r.stderr).toBe(130);
+    await waitFor(() => named(server, "review.completed").length === 1, 10_000, "the stopped review's event");
+    const props = named(server, "review.completed")[0]!.properties;
+    expect(props).toMatchObject({ ended: "interrupted", reviewer: "keyed" });
+    expect(props).not.toHaveProperty("reviewerVersion");
+    for (const secret of ["sk-stub-telemetry", "stub-model", provider.url]) expect(JSON.stringify(events(server))).not.toContain(secret);
   }, 90_000);
 
   it("a review with no reviewer is counted once, as unavailable", async () => {

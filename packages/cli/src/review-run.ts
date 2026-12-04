@@ -304,7 +304,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   // seats/<n>-<name>/ with reviewer.json, rounds.json and briefs/.
   const seatSet = picked.seats;
   const seatFolderNames = seatSet ? seatNames(seatSet).map((n, i) => `${i + 1}-${n.replace(/[^A-Za-z0-9._-]+/g, "-")}`) : [];
-  type SeatLive = { sessions: ReviewerSessionRecord[]; rounds: CorrectionRound[]; reviewer: { driver: string; version: string } | null; under: string };
+  type SeatLive = { sessions: ReviewerSessionRecord[]; rounds: CorrectionRound[]; reviewer: { driver: string; version: string; kind?: "keyed" } | null; under: string };
   const seatLive = new Map<number, SeatLive>();
   const liveOf = (seat: number): SeatLive => {
     let live = seatLive.get(seat);
@@ -315,7 +315,11 @@ export async function runReview(o: ReviewOptions): Promise<number> {
     return live;
   };
   const sessions: ReviewerSessionRecord[] = [];
-  let reviewer: { driver: string; version: string } | null = null;
+  let reviewer: { driver: string; version: string; kind?: "keyed" } | null = null;
+  // The reviewer as usage data names it: a keyed provider's name and model
+  // never leave the machine.
+  const reviewerProps = (): { reviewer: string | null; reviewerVersion?: string } =>
+    reviewer?.kind === "keyed" ? { reviewer: "keyed" } : { reviewer: reviewer?.driver ?? null, ...(reviewer ? { reviewerVersion: reviewer.version } : {}) };
   // rounds.json: every correction round sent to the reviewer, already
   // redacted by the core, written when the reviewer starts and again as
   // each round goes, so a run stopped part way still holds the rounds sent.
@@ -533,7 +537,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   const noteReview = (result: ReviewCoreResult | null, exitCode: number, cleanupFailed: boolean): void => {
     try {
       if (result === null) {
-        record("review.completed", () => reviewProps({ ...usage, ended: "error", cleanupFailed: false, exitCode, reviewer: reviewer?.driver ?? null }));
+        record("review.completed", () => reviewProps({ ...usage, ended: "error", cleanupFailed: false, exitCode, reviewer: reviewerProps().reviewer }));
         return;
       }
       const ended = result.ended === "nothing" ? "nothing" : result.ended === "unavailable" ? "unavailable" : htmlFailed || o.end?.ended === "incomplete" || (result.ended === "reviewed" && result.completion.status !== "complete") || (keyedClosed !== null && keyedClosed.completion.status !== "complete") || (result.ended === "side-by-side" && result.report.completion?.status !== "complete") ? "incomplete" : "finished";
@@ -588,7 +592,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
             const live = liveOf(e.seat);
             if (e.type === "staged-brief") writeStagedBrief(e.role, e.brief, live.under);
             else if (e.type === "started") {
-              live.reviewer = { driver: e.driver, version: e.version };
+              live.reviewer = { driver: e.driver, version: e.version, ...(e.kind ? { kind: e.kind } : {}) };
               reviewer ??= live.reviewer;
               if (e.role) live.sessions.push({ role: e.role, rounds: 0, usage: { turns: 0, input_tokens: null, output_tokens: null, cost_usd: null }, failure: "the session had not ended when this was written" });
               noteReviewer({ started: true, ...live.reviewer, sessions: live.sessions }, live.under);
@@ -630,7 +634,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
           } else if (e.type === "staged-brief") {
             writeStagedBrief(e.role, e.brief);
           } else if (e.type === "started") {
-            reviewer = { driver: e.driver, version: e.version };
+            reviewer = { driver: e.driver, version: e.version, ...(e.kind ? { kind: e.kind } : {}) };
             if (e.role) sessions.push({ role: e.role, rounds: 0, usage: { turns: 0, input_tokens: null, output_tokens: null, cost_usd: null }, failure: "the session had not ended when this was written" });
             noteReviewer({ started: true, ...reviewer, sessions });
             writeRounds();
@@ -658,7 +662,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
             // spawn has started the worker by the time it returns, so the
             // events of a stopped review still leave.
             try {
-              record("review.completed", () => reviewProps({ ...usage, ended: "interrupted", cleanupFailed: false, exitCode: exit, reviewer: reviewer?.driver ?? null, ...(reviewer ? { reviewerVersion: reviewer.version } : {}) }));
+              record("review.completed", () => reviewProps({ ...usage, ended: "interrupted", cleanupFailed: false, exitCode: exit, ...reviewerProps() }));
               recordCommand({ exitCode: exit, threw: false, interrupted: true });
               dispatch();
             } catch {

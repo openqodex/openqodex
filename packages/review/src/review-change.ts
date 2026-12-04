@@ -247,8 +247,9 @@ export type ReviewEvent =
   // (from 1) of the seat that made it. A run with one seat leaves it out.
   | { type: "staged-units"; units: ReviewUnit[]; seat?: number }
   | { type: "staged-brief"; role: ReviewerRole; brief: string; seat?: number }
-  // The reviewer started.
-  | { type: "started"; driver: string; version: string; pid: number | null; role?: ReviewerRole; seat?: number }
+  // The reviewer started. `kind` "keyed": a keyed provider, named by
+  // `driver`, with its model as `version`.
+  | { type: "started"; driver: string; version: string; pid: number | null; role?: ReviewerRole; seat?: number; kind?: "keyed" }
   // A list's entry could not serve, and the reviewer phase starts again on
   // the next entry: every session, round and answer so far is discarded.
   // `line` says which entry failed, why, and what comes next. Side by side,
@@ -1061,7 +1062,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
             };
           },
           onStarted: (role, pid) => {
-            ctx.emit({ type: "started", driver: agent?.driver.name ?? keyed?.provider ?? "model", version: agent?.version ?? model!.reviewer.model, pid, role });
+            ctx.emit({ type: "started", driver: agent?.driver.name ?? keyed?.provider ?? "model", version: agent?.version ?? model!.reviewer.model, pid, role, ...(!agent && keyed ? { kind: "keyed" as const } : {}) });
           },
           onEnded: (session) => ctx.emit({ type: "session-ended", session: redactStored(session, p.secrets) }),
           onBrief: (role, text) => ctx.emit({ type: "staged-brief", role, brief: redact(text) }),
@@ -1129,7 +1130,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           ...paced,
         });
         session = register(modelTalk, ctx);
-        ctx.emit({ type: "started", driver: keyed?.provider ?? "model", version: model.reviewer.model, pid: null });
+        ctx.emit({ type: "started", driver: keyed?.provider ?? "model", version: model.reviewer.model, pid: null, ...(keyed ? { kind: "keyed" as const } : {}) });
         say(`Reviewer: ${label} started; this takes several minutes`);
       } else if (notStarted === null && agent) {
         metered = meterSession(agentReviewer(agent.driver, { snapshotDir: prep.snapshot.tree, deadline, bin: agent.bin, web: inputs.web, ...tuned, secrets: p.secrets }), { driver: agent.driver.name, now: deps.now });
