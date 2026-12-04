@@ -348,6 +348,9 @@ export type ReviewCoreResult =
       // Staged correction rounds in session order, after the live events.
       rounds?: CorrectionRound[];
       context?: NonNullable<RunManifest["context"]>;
+      // A staged review no finder or verifier answered: its summary is
+      // written, but it gave no answer.
+      unanswered?: true;
     }
   // A model reviewer ran (`ReviewDeps.model`). No agent completion record is
   // made for it: `report` is the checked report without one, and `evidence`
@@ -384,6 +387,7 @@ export type ReviewCoreResult =
       passed?: PassedReviewer[];
       // A keyed review: the branch or pull request reviewed, or null.
       target?: RunTarget | null;
+      unanswered?: true;
     }
   // Side by side: every seat's own result, in config order, and the merged
   // report, whose completion record is the lead seat's and whose `seats`
@@ -1106,14 +1110,14 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           }
           const calls = [...ctx.earlierCalls, ...stagedRun.usage.calls, ...(second?.evidence.attempts ?? [])];
           const progress = { paths: change.files.map((f) => f.path), unfinished: fileProgress({ paths: change.files.map((f) => f.path), units, finishedUnits: stagedRun.finishedUnits, unread: coverage.unread, unverifiedFiles: stagedRun.unverifiedFiles }).unfinished };
-          return { ended: "model-reviewed", neighbourhood: neighbourhoodStatus(neighbourhood), causes: stagedRun.causes, progress, report, evidence, submission: stagedRun.submission, change: full, scan, secrets: p.secrets, usage: { calls, totals: usageTotals(calls) }, rounds: redactStored(stagedRun.rounds, p.secrets), ...(second ? { second } : {}), ...(context ? { context: context.manifest } : {}), ...keyedResult(ctx, keyed) };
+          return { ended: "model-reviewed", neighbourhood: neighbourhoodStatus(neighbourhood), causes: stagedRun.causes, progress, report, evidence, submission: stagedRun.submission, change: full, scan, secrets: p.secrets, usage: { calls, totals: usageTotals(calls) }, rounds: redactStored(stagedRun.rounds, p.secrets), ...(second ? { second } : {}), ...(context ? { context: context.manifest } : {}), ...keyedResult(ctx, keyed), ...(stagedRun.answered ? {} : { unanswered: true as const }) };
         }
         const totals = stagedRun.usage.totals;
         const reviewer: ReviewerRecord = { driver: agent!.driver.name, version: agent!.version, ...tuned, ...(passed.length > 0 ? { passed } : {}), pid: null, started_at: startedIso, ended_at: new Date(deps.now()).toISOString(), duration_ms: deps.now() - started, rounds: stagedRun.sessions.reduce((n, s) => n + s.rounds, 0), usage: { turns: stagedRun.sessions.reduce((n, s) => n + s.usage.turns, 0), input_tokens: totals.inputTokens, output_tokens: totals.outputTokens, cost_usd: totals.costUsd }, sessions: stagedRun.sessions };
         const completion = redactStored(completionRecord({ change, reviewer, snapshot: { tree: prep.tree, before, after }, candidates: { total: stagedRun.required, disposed: stagedRun.disposed }, coverage, trace: stagedRun.trace, submissionErrors: [], wholeRepo: false, missing: stagedRun.missing, traced, tools }), p.secrets);
         report.completion = completion;
         if (completion.status !== "complete") report.verdict = "incomplete";
-        return { ended: "reviewed", report, completion, display: buildDisplay({ change: full, secrets: p.secrets }), submission: stagedRun.submission, trace: redactStored(stagedRun.trace, p.secrets), change: full, secrets: p.secrets, whole: false, target: prep.target ?? null, usage: redactStored(withEarlier(ctx, stagedRun.usage), p.secrets), rounds: redactStored(stagedRun.rounds, p.secrets), ...(context ? { context: context.manifest } : {}) };
+        return { ended: "reviewed", report, completion, display: buildDisplay({ change: full, secrets: p.secrets }), submission: stagedRun.submission, trace: redactStored(stagedRun.trace, p.secrets), change: full, secrets: p.secrets, whole: false, target: prep.target ?? null, usage: redactStored(withEarlier(ctx, stagedRun.usage), p.secrets), rounds: redactStored(stagedRun.rounds, p.secrets), ...(context ? { context: context.manifest } : {}), ...(stagedRun.answered ? {} : { unanswered: true as const }) };
       }
       let modelTalk: ModelSession | null = null;
       // An agent's usage is recorded round by round as its turns come back;
@@ -1473,7 +1477,9 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       const { report, record } = result.ended === "model-reviewed"
         ? (() => { const c = closeModelReview(result, { config, name }); return { report: c.report, record: c.completion as AnyCompletionRecord }; })()
         : { report: result.report, record: result.completion as AnyCompletionRecord };
-      const answered = report.summary !== null;
+      // A staged review always writes a summary: it answered only when a
+      // finder or verifier did.
+      const answered = report.summary !== null && result.unanswered !== true;
       const status: SeatStatus = record.status === "complete"
         ? "complete"
         : record.missing.some((m) => BREACH.test(m))

@@ -24,10 +24,15 @@
 //     nobody can say what it read.
 //  4c. The text of a seat that left its boundary reaches the report: its
 //     summary as the review's, or as its own seat's.
+//  10. In stages, the seats' finders and verifiers mix, or a seat's findings
+//     lose its name.
+//  11. In stages, a seat whose every session crashed, or that timed out
+//     before any answer, counts as one that answered: its findings are
+//     "kept" and it joins the merge.
 //  9. A run with no side by side set changes: it makes a seat-tagged event or
 //     a side by side result.
 import { execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import type { ReviewerEntry } from "@openqodex/core";
@@ -40,6 +45,7 @@ import { reviewerError } from "../src/agents/driver.js";
 import type { ReviewerDriver, ReviewerSession, Turn } from "../src/agents/driver.js";
 import type { ModelReviewer } from "../src/reviewer.js";
 import { fixtureModel } from "./fixture-model.js";
+import { reviewAnswer } from "../../../tests/chat-stub.mjs";
 import { tempDir, removeTempDirs } from "../../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -57,7 +63,10 @@ type Log = string[];
 // `write`: its turn writes a file into the snapshot. `cannot`: it cannot start.
 type Tool = ReviewerDriver & { starts: number };
 // `breach`: its trace shows a shell call, a tool it was not given.
-function tool(name: string, log: Log, how: { findings?: Found[]; limit?: boolean; hold?: () => Promise<void>; write?: boolean; cannot?: boolean; probe?: boolean; breach?: boolean } = {}): Tool {
+// `staged`: it answers the staged briefs, raising and confirming these
+// lines of code.txt. `crash`: every turn ends with the process exiting.
+// `hang`: no turn ever answers.
+function tool(name: string, log: Log, how: { findings?: Found[]; limit?: boolean; hold?: () => Promise<void>; write?: boolean; cannot?: boolean; probe?: boolean; breach?: boolean; staged?: Found[]; crash?: boolean; hang?: boolean } = {}): Tool {
   const driver: Tool = {
     name,
     traced: how.breach === true,
@@ -77,6 +86,13 @@ function tool(name: string, log: Log, how: { findings?: Found[]; limit?: boolean
           if (how.hold) await how.hold();
           if (!alive) return { finalText: "", calls: [], usage, sessionId: null, failure: "the reviewer was stopped" };
           if (how.limit) return { finalText: "", calls: [], usage, sessionId: null, failure: LIMIT };
+          if (how.crash) return { finalText: "", calls: [], usage, sessionId: null, failure: `${name} exited with code 1` };
+          if (how.hang) return await new Promise<Turn>(() => {});
+          if (how.staged) {
+            const read = (file: string, line: number) => readFileSync(join(opts.snapshotDir, file), "utf8").split("\n")[line - 1] ?? "";
+            log.push(`answer ${name}`);
+            return { finalText: reviewAnswer(text, how.staged.map((f) => ({ file: "code.txt", line: f.line, title: f.title })), read), calls: [], usage, sessionId: null, failure: null };
+          }
           if (how.write) writeFileSync(join(opts.snapshotDir, "planted.txt"), "x\n");
           const id = /`change_id`: `([0-9a-f]{12})`/.exec(text)?.[1] ?? "missing";
           log.push(`answer ${name}`);
@@ -91,7 +107,7 @@ function tool(name: string, log: Log, how: { findings?: Found[]; limit?: boolean
   return driver;
 }
 
-async function review(opts: { seats: ReviewerEntry[]; standIns?: ReviewerEntry[]; drivers: ReviewerDriver[]; keyed?: Record<string, ModelReviewer>; blockOn?: "major"; log?: Log }) {
+async function review(opts: { seats: ReviewerEntry[]; standIns?: ReviewerEntry[]; drivers: ReviewerDriver[]; keyed?: Record<string, ModelReviewer>; blockOn?: "major"; log?: Log; stages?: boolean; timeoutMs?: number }) {
   const dir = tempDir("oq-sbs-repo-");
   const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@openqodex.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: dir, encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main");
@@ -116,7 +132,7 @@ async function review(opts: { seats: ReviewerEntry[]; standIns?: ReviewerEntry[]
     return { ok: true, reviewer, host: `${entry.provider}.example`, baseUrl: `https://${entry.provider}.example/v1`, keyEnv: `${entry.provider.toUpperCase()}_KEY`, fallback: false };
   };
   const result: ReviewCoreResult = await runReviewCore(
-    { repoRoot: dir, config: makeConfig({ stages: false, ...(opts.blockOn ? { blockOnSeverity: opts.blockOn } : {}) }), scope: {}, target: head, only: ["osv-scanner"], noGraph: true, reviewer: opts.standIns ?? "auto", sideBySide: opts.seats, web: false, timeoutMs: 30_000, runtimeVersion: "0.0.0-test" },
+    { repoRoot: dir, config: makeConfig({ stages: opts.stages ?? false, ...(opts.blockOn ? { blockOnSeverity: opts.blockOn } : {}) }), scope: {}, target: head, only: ["osv-scanner"], noGraph: true, reviewer: opts.standIns ?? "auto", sideBySide: opts.seats, web: false, timeoutMs: opts.timeoutMs ?? 30_000, runtimeVersion: "0.0.0-test" },
     {
       drivers: opts.drivers,
       snapshots: server.snapshots,
@@ -287,6 +303,37 @@ describe("reviewers side by side in the review core", () => {
     expect(t.finalize_ms).toBeGreaterThanOrEqual(0);
     const phases = t.change_ms + t.scan_ms + (t.graph_ms ?? 0) + (t.brief_ms ?? 0) + (t.reviewer_ms ?? 0) + (t.finalize_ms ?? 0);
     expect(phases).toBeLessThanOrEqual(t.total_ms + 1);
+  });
+
+  it("10. in stages, each seat runs its own finders and verifiers; a shared finding names both", async () => {
+    const log: Log = [];
+    const claude = tool("claude", log, { staged: [{ line: 3, title: "Shared" }, { line: 20, title: "Only claude" }] });
+    const codex = tool("codex", log, { staged: [{ line: 3, title: "Shared" }] });
+    const { result, events } = await review({ seats: [{ tool: "claude" }, { tool: "codex" }], drivers: [claude, codex], log, stages: true });
+    const r = sideBySide(result);
+    expect(events.some((e) => e.type === "staged-units")).toBe(true);
+    expect(r.report.seats!.map((s) => [s.name, s.status, s.merged])).toEqual([["claude", "complete", true], ["codex", "complete", true]]);
+    expect(Object.fromEntries(r.report.findings.map((f) => [f.title, f.found_by]))).toEqual({ Shared: ["claude", "codex"], "Only claude": ["claude"] });
+    expect(r.report.completion?.status).toBe("complete");
+  });
+
+  it("11. in stages, a seat whose every session crashed gave no answer: it failed, and nothing of it is merged", async () => {
+    const log: Log = [];
+    const claude = tool("claude", log, { crash: true });
+    const codex = tool("codex", log, { staged: [{ line: 3, title: "Codex found" }] });
+    const { result } = await review({ seats: [{ tool: "claude" }, { tool: "codex" }], drivers: [claude, codex], log, stages: true });
+    const r = sideBySide(result);
+    expect(r.report.seats!.map((s) => [s.name, s.status, s.merged, s.summary === null])).toEqual([["claude", "failed", false, true], ["codex", "complete", true, false]]);
+    expect(r.report.findings.map((f) => [f.title, f.found_by])).toEqual([["Codex found", ["codex"]]]);
+  });
+
+  it("11. in stages, a seat that timed out before any answer gave none: its findings are not said to be kept", async () => {
+    const log: Log = [];
+    const claude = tool("claude", log, { hang: true });
+    const codex = tool("codex", log, { staged: [{ line: 3, title: "Codex found" }] });
+    const { result } = await review({ seats: [{ tool: "claude" }, { tool: "codex" }], drivers: [claude, codex], log, stages: true, timeoutMs: 2_000 });
+    const r = sideBySide(result);
+    expect(r.report.seats!.map((s) => [s.name, s.status, s.merged, s.summary === null])).toEqual([["claude", "timed_out", false, true], ["codex", "complete", true, false]]);
   });
 
   it("9. one entry is not side by side: the result and events are a single review's", async () => {
