@@ -29,6 +29,7 @@ const corpus = join(here, "escape-corpus");
 type Excuse = { kind: "no-caller" | "elsewhere"; why: string };
 const EXCUSED: Record<string, Excuse> = {
   "build.ts#DEFAULT_BUDGET_MS": { kind: "elsewhere", why: "caps.test.ts (2): a build out of time reads no more files and is partial, which floors every answer; how far it gets is time, not input" },
+  "build.ts#MAX_ORDER_MS": { kind: "elsewhere", why: "parse-order.test.ts: it bounds the search that orders the files; past it the build reads in git's order and says so" },
   "build.ts#MAX_ORDER_NAMES": { kind: "elsewhere", why: "parse-order.test.ts: it only orders the files a capped build parses; nothing is left out by it" },
   "build.ts#DEFAULT_MAX_HEAP_MB": { kind: "elsewhere", why: "caps.test.ts (3): a build past the memory bound reads no more files and is partial; the bound is the heap, not input" },
   "capture/capture.ts#MAX_CAPTURE_FILE_BYTES": { kind: "no-caller", why: "bounds the copy of a file kept for later reading; the graph reads the file itself, under DEFAULT_MAX_FILE_BYTES" },
