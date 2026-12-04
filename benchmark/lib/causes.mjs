@@ -91,7 +91,7 @@ import { bugRuling, matchRuling, specHashOf } from "./rulings.mjs";
 import { classify, locatedBy, names, normPath, normText, scannerPlaces, shownFindings } from "./score.mjs";
 
 // Bump on any change to a rule below: a score records it beside the causes.
-export const CAUSES_VERSION = 1;
+export const CAUSES_VERSION = 2;
 export const MISS_CAUSES = Object.freeze(["incomplete", "spec-disputed", "not-in-brief", "not-read", "finalize-floor", "finalize-threshold", "finalize-rejected", "line-off", "wrong-kind", "unresolved", "candidate-dropped", "judged-wrong"]);
 export const NON_HIT_CAUSES = Object.freeze(["real-unlisted", "line-off", "wrong-kind", "false", "unresolved"]);
 // One line each, for the tables.
