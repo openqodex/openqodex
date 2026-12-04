@@ -874,6 +874,12 @@ export function detectImpact(graph: Graph, change: Pick<Change, "files" | "cover
   });
   const nearFiles = new Set<string>([...change.files.map((f) => f.path), ...[...callers, ...possible].flatMap((p) => p.edges.flatMap((e) => e.sites.map((x) => x.file)))]);
   const near = graph.unknowns.filter((u) => nearFiles.has(u.file));
+  // The summary keeps NEAR_SHOWN of them: the calls to a definition that
+  // does not exist now first, the changed files' before the callers',
+  // so the cut never hides a row the brief lists. The sort is stable.
+  const changedPaths = new Set(change.files.map((f) => f.path));
+  const missRank = (u: UnknownSite) => (u.cause !== "miss" ? 2 : changedPaths.has(u.file) ? 0 : 1);
+  const nearKept = [...near].sort((a, b) => missRank(a) - missRank(b)).slice(0, NEAR_SHOWN);
   const causes: Record<string, number | null> = {};
   for (const u of near) causes[u.cause] = (causes[u.cause] ?? 0) + 1;
   // The graph keeps every consumer of a changed public name; the summary
@@ -921,7 +927,7 @@ export function detectImpact(graph: Graph, change: Pick<Change, "files" | "cover
       floor: seeds.some((x) => x.floor) || s.status === "partial",
       seeds,
       causes,
-      near: near.slice(0, NEAR_SHOWN).map(toImpactUnknown),
+      near: nearKept.map(toImpactUnknown),
       nearTotal: near.length,
       notRead: s.notRead.slice(0, NEAR_SHOWN),
       notReadTotal: s.notRead.length,

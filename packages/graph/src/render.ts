@@ -292,7 +292,7 @@ export function renderImpactBlock(impact: ImpactSummary, opts: { overflow?: stri
   // 9. What the graph could not see near the change.
   const floors = impact.unknown.seeds.filter((s) => s.floor);
   const near = impact.unknown.near;
-  if (floors.length > 0 || near.length > 0 || impact.unknown.notReadTotal > 0) {
+  if (floors.length > 0 || near.length > 0 || impact.unknown.nearTotal > 0 || impact.unknown.notReadTotal > 0) {
     out.push("", "What the graph could not see:");
     for (const s of floors.slice(0, MAX_FLOOR_SEEDS)) out.push(`- The callers of ${name(s.seed)} are a floor: ${prose(s.reasons.join("; "))}.`);
     if (floors.length > MAX_FLOOR_SEEDS) out.push(`- and ${floors.length - MAX_FLOOR_SEEDS} more symbols with a floor`);
@@ -302,17 +302,18 @@ export function renderImpactBlock(impact: ImpactSummary, opts: { overflow?: stri
     // One count line, never a row per site: the rows crowded the callers out of the brief.
     if (byCause.length > 0) out.push(`- In the changed files and their callers' files, ${n(impact.unknown.nearTotal, "call site")} could not be bound to one definition (${byCause.join(", ")})${at("unknowns.json", ", listed in")}.`);
     // A call to a name that does not exist now may be the bug itself: a few
-    // rows, the changed files' first (the build resolves them first).
+    // rows, the changed files' first (the summary sorts them first). With
+    // no row to show, the count says where the list is.
     const misses = near.filter((u) => u.cause === "miss");
     const missTotal = Math.max(impact.unknown.causes.miss ?? 0, misses.length);
+    const shown = Math.min(misses.length, MAX_MISSES);
     if (missTotal > 0) {
-      out.push(`- ${n(missTotal, "call names", "calls name")} a definition that does not exist now:`);
+      out.push(`- ${n(missTotal, "call names", "calls name")} a definition that does not exist now${shown > 0 ? ":" : `${at("unknowns.json", ", listed in")}.`}`);
       for (const u of misses.slice(0, MAX_MISSES)) {
         const where = u.file && u.line ? `${path(u.file)}:${u.line}` : u.file ? path(u.file) : "the repository";
         out.push(`  - ${where}${u.name ? ` ${code(u.name)}` : ""}${u.note ? `: ${prose(u.note)}` : ""}`);
       }
-      const shown = Math.min(misses.length, MAX_MISSES);
-      if (missTotal > shown) out.push(`  - and ${missTotal - shown} more${at("unknowns.json", ", listed in")}`);
+      if (shown > 0 && missTotal > shown) out.push(`  - and ${missTotal - shown} more${at("unknowns.json", ", listed in")}`);
     }
     if (impact.unknown.notReadTotal > 0) {
       const sample = impact.unknown.notRead.slice(0, 5).map((f) => `${path(f.file)} (${f.reason})`);
