@@ -62,6 +62,11 @@ const GOLANGCI_OUTPUT_MAX_BYTES = 16 * 1024 * 1024;
 // how many changed files they hold, so the cap sheds the least of the
 // diff; whatever it sheds is reported, never dropped silently.
 const GOLANGCI_MAX_MODULES = 4;
+// The cache folders kept after a run: the most recently used ones, and any
+// used within the busy window, over three times the whole run's time limit,
+// so a folder another run is using now is never removed.
+const GOLANGCI_CACHE_KEEP = 8;
+const GOLANGCI_CACHE_BUSY_MS = 10 * 60_000;
 
 export type GolangciRunArgs = {
   repoDir: string;
@@ -203,6 +208,8 @@ export async function runGolangci(args: GolangciRunArgs): Promise<AdapterResult>
   // A module with more packages than one process may take as arguments runs
   // once per chunk of packages, under the same deadline.
   const runs = running.flatMap((group) => splitArgs(group.packages, ARG_BUDGET_BYTES).map((packages) => ({ group, packages })));
+  // The cache folders this run used.
+  const caches = new Set<string>();
   for (const { group, packages } of runs) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
@@ -222,7 +229,9 @@ export async function runGolangci(args: GolangciRunArgs): Promise<AdapterResult>
       }
       let stdout: string;
       try {
-        stdout = await execGolangci(args.tool!, golangciArgs(pkgs), cwd, left, args.scratch);
+        const cache = golangciCacheDir(args.scratch, cwd);
+        caches.add(cache);
+        stdout = await execGolangci(args.tool!, golangciArgs(pkgs), cwd, left, cache);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         notes.push(`${toolText(group.moduleRoot)}: ${toolText(message).slice(0, 200)}`);
@@ -281,6 +290,11 @@ export async function runGolangci(args: GolangciRunArgs): Promise<AdapterResult>
       linted.add(group.moduleRoot);
     }
   }
+  // A snapshot's folder is new for each review, so no later run can use its
+  // cache folders: they go now, and never push out a warm cache of a real
+  // repository. Then the rest are trimmed.
+  if (inSnapshot(args.scratch, args.repoDir)) for (const cache of caches) await removeCache(cache);
+  await trimGolangciCaches(args.scratch);
 
   for (const [moduleRoot, imports] of notDownloaded) {
     skips.push(notDownloadedSkip(moduleRoot, imports, linted.has(moduleRoot)));
@@ -459,13 +473,13 @@ async function execGolangci(
   cliArgs: string[],
   cwd: string,
   timeoutMs: number,
-  scratch: Scratch,
+  cache: string,
 ): Promise<string> {
   const result = await execTool(tool.path, cliArgs, {
     cwd,
     timeoutMs,
     maxBytes: GOLANGCI_OUTPUT_MAX_BYTES,
-    env: { ...tool.env, GOTOOLCHAIN: "local", GOLANGCI_LINT_CACHE: golangciCacheDir(scratch, cwd) },
+    env: { ...tool.env, GOTOOLCHAIN: "local", GOLANGCI_LINT_CACHE: cache },
   });
   // golangci-lint exit codes: 0 = no issues, 1 = issues found,
   // higher = config / analysis error. It writes the JSON report
@@ -490,7 +504,8 @@ async function execGolangci(
 // the speed of a warm cache without replaying another folder's paths. The
 // folders live under the run's scratch root (scratch.ts): the OpenQodex
 // home on the laptop; each is made or checked through the scratch's guarded
-// writer, so a link on the way is refused.
+// writer, so a link on the way is refused. Each use stamps the folder with
+// the time, which the trim reads as its last use.
 function golangciCacheDir(scratch: Scratch, moduleDir: string): string {
   let real = moduleDir;
   try {
@@ -499,7 +514,68 @@ function golangciCacheDir(scratch: Scratch, moduleDir: string): string {
     // The run itself reports a missing folder.
   }
   const key = createHash("sha256").update(real).digest("hex").slice(0, 16);
-  return scratch.cache("golangci", key);
+  const dir = scratch.cache("golangci", key);
+  try {
+    const now = new Date();
+    fs.utimesSync(dir, now, now);
+  } catch {
+    // An unstamped folder only looks older to the trim.
+  }
+  return dir;
+}
+
+// True when `repoDir` is a snapshot under <scratch root>/checkouts/, made
+// for one review and removed after it.
+function inSnapshot(scratch: Scratch, repoDir: string): boolean {
+  try {
+    const rel = path.relative(fs.realpathSync(path.join(scratch.root, "checkouts")), fs.realpathSync(repoDir));
+    return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+  } catch {
+    return false;
+  }
+}
+
+// Removing a cache folder never fails the scan: one that cannot go is left
+// for the next trim. The removal does not hold up the other scanners of the
+// run: a cache folder can hold thousands of files.
+async function removeCache(dir: string): Promise<void> {
+  try {
+    await fs.promises.rm(dir, { recursive: true, force: true });
+  } catch {
+    // Left for the next trim.
+  }
+}
+
+// Keeps the GOLANGCI_CACHE_KEEP most recently used cache folders and every
+// one used within GOLANGCI_CACHE_BUSY_MS, and removes the rest. Only real
+// folders named like a key count: never a link, never anything else. A review
+// runs it when it starts, so a scratch root with no cache folder returns at
+// once and none is made. It never throws.
+export async function trimGolangciCaches(scratch: Scratch, now: number = Date.now()): Promise<void> {
+  let parent: string;
+  let names: string[];
+  try {
+    if (!fs.existsSync(path.join(scratch.root, "cache", "golangci"))) return;
+    parent = scratch.cache("golangci");
+    names = fs.readdirSync(parent);
+  } catch {
+    return;
+  }
+  const found: { dir: string; used: number }[] = [];
+  for (const name of names) {
+    if (!/^[0-9a-f]{16}$/.test(name)) continue;
+    const dir = path.join(parent, name);
+    try {
+      const st = fs.lstatSync(dir);
+      if (st.isDirectory() && !st.isSymbolicLink()) found.push({ dir, used: st.mtimeMs });
+    } catch {
+      // Removed by another run just now.
+    }
+  }
+  found.sort((a, b) => b.used - a.used);
+  for (const { dir, used } of found.slice(GOLANGCI_CACHE_KEEP)) {
+    if (now - used >= GOLANGCI_CACHE_BUSY_MS) await removeCache(dir);
+  }
 }
 
 type GolangciIssue = {

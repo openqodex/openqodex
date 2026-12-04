@@ -379,6 +379,87 @@ describe("review <target>: checkouts live only in the developer's openqodex home
     expect(existsSync(join(outside, "keep.txt"))).toBe(true);
     expect(existsSync(join(a.dir, "report.json"))).toBe(false);
   });
+  it("never follows the checkouts folder when it is itself a link", () => {
+    const linkedHome = tempDir("oq-target-linked-home-");
+    const victim = tempDir("oq-victim-");
+    decoy(join(victim, "marked"));
+    write(victim, "bare/tree/keep.txt", "not openqodex's to delete\n");
+    utimesSync(join(victim, "bare"), old, old);
+    symlinkSync(victim, join(linkedHome, "checkouts"));
+    const out = run("target-linked-checkouts", r.dev, ["review", "--agent", "feature", "--base", "origin/main", ...FAST], { env: { OPENQODEX_HOME: linkedHome } });
+    expect(out.stderr).toContain("is not a real folder");
+    expect(existsSync(join(victim, "marked", "keep.txt"))).toBe(true);
+    expect(existsSync(join(victim, "bare", "tree", "keep.txt"))).toBe(true);
+  });
+
+  // Leftovers of every repository. A marker gives the age, or the folder
+  // itself when the marker is gone. One test per row:
+  //   marker         age           expected
+  //   another repo   under a day   kept
+  //   another repo   over a day    removed, and that repo's git forgets it
+  //   none           under a day   kept
+  //   none           over a day    removed
+  //   none           over a day    one that cannot be removed: the others go, the review runs
+  let s: Repos; let elsewhere: Agent;
+  // A leftover whose marker is gone, as a removal cut short leaves it: only `tree/`.
+  const markerless = (age: Date | null) => {
+    const folder = join(home, "checkouts", `work-${randomBytes(4).toString("hex")}`);
+    write(folder, "tree/keep.txt", "left behind\n");
+    if (age !== null) utimesSync(folder, age, age);
+    return folder;
+  };
+  it("keeps a checkout under a day old that a review of another repository left", () => {
+    s = repos();
+    elsewhere = agentReview("target-sweep-other", s.dev, ["feature", "--base", "origin/main"], { OPENQODEX_HOME: home });
+    expect(review("target-sweep-other-young").status).toBe(0);
+    expect(existsSync(checkoutOf(elsewhere)!)).toBe(true);
+  });
+  it("removes a checkout over a day old that a review of another repository left", () => {
+    utimesSync(join(dirname(checkoutOf(elsewhere)!), MARKER), old, old);
+    expect(review("target-sweep-other-old").status).toBe(0);
+    expect(existsSync(dirname(checkoutOf(elsewhere)!))).toBe(false);
+    expect(git(s.dev, "worktree", "list")).not.toContain(checkoutOf(elsewhere)!);
+  });
+  it("keeps a leftover under a day old whose marker is gone", () => {
+    const folder = markerless(null);
+    expect(review("target-sweep-bare-young").status).toBe(0);
+    expect(existsSync(join(folder, "tree", "keep.txt"))).toBe(true);
+  });
+  it("removes a leftover over a day old whose marker is gone", () => {
+    const folder = markerless(old);
+    expect(review("target-sweep-bare-old").status).toBe(0);
+    expect(existsSync(folder)).toBe(false);
+  });
+  it("removes the other old leftovers when one cannot be removed, and the review still runs", () => {
+    const stuck = markerless(null);
+    const locked = join(stuck, "tree", "locked");
+    write(locked, "entry", "left behind\n");
+    chmodSync(locked, 0o500);
+    utimesSync(stuck, old, old);
+    const others = [markerless(old), markerless(old), markerless(old)];
+    try {
+      expect(review("target-sweep-stuck").status).toBe(0);
+      for (const folder of others) expect(existsSync(folder), folder).toBe(false);
+    } finally {
+      chmodSync(locked, 0o700);
+    }
+  });
+  // The Go linter's cache is trimmed when a review starts, so a developer
+  // who no longer reviews Go code still gets the old cache folders back.
+  it("trims an old Go linter cache when a review of a repository with no Go files starts", () => {
+    const parent = join(home, "cache", "golangci");
+    // Twelve folders an hour old and older, the first one the newest.
+    const names = Array.from({ length: 12 }, (_, i) => {
+      const name = i.toString(16).padStart(16, "0");
+      write(parent, `${name}/entry`, "cached\n");
+      const when = new Date(Date.now() - (60 + i) * 60_000);
+      utimesSync(join(parent, name), when, when);
+      return name;
+    });
+    expect(review("target-trim-golangci").status).toBe(0);
+    for (const name of names.slice(0, 8)) expect(existsSync(join(parent, name)), name).toBe(true);
+    for (const name of names.slice(8)) expect(existsSync(join(parent, name)), name).toBe(false);
+  });
 });
 
 describe("a change that only deletes code", () => {

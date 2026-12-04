@@ -13,7 +13,7 @@ import { execFile, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
-import { OpenQodexError, quoteAlternate, readRepoFile, safeGit } from "@openqodex/core";
+import { OpenQodexError, quoteAlternate, readRepoFile, safeGit, safeGitEnv } from "@openqodex/core";
 import { checkoutsDir, lfsPaths } from "@openqodex/review";
 import type { SnapshotMaker } from "@openqodex/review";
 
@@ -97,15 +97,23 @@ export async function addTargetCheckout(
   return { folder, tree: work };
 }
 
+// A checkout folder, its tree first and its marker last: a removal cut short
+// (Node 22 removes a folder's entries in name order, the marker before the
+// tree) still leaves a marked folder the sweep can age.
+function removeFolder(folder: string): void {
+  rmSync(join(folder, "tree"), { recursive: true, force: true });
+  rmSync(folder, { recursive: true, force: true });
+}
+
 export async function removeCheckout(repoRoot: string, folder: string): Promise<void> {
   await gitOut(repoRoot, ["worktree", "remove", "--force", join(folder, "tree")]);
-  rmSync(folder, { recursive: true, force: true });
+  removeFolder(folder);
 }
 
 // The same at once and synchronously, for a signal handler that exits right
 // after it: the folder goes, then git forgets the work tree.
 export function removeCheckoutNow(repoRoot: string, checkout: Checkout): void {
-  rmSync(checkout.folder, { recursive: true, force: true });
+  removeFolder(checkout.folder);
   spawnSync("git", ["worktree", "prune"], { cwd: repoRoot, stdio: "ignore", timeout: 5_000 });
 }
 
@@ -138,26 +146,52 @@ export function checkoutOwner(root: string): string | null {
   return markerOf(dirname(root))?.repo ?? null;
 }
 
-// Removes this repository's target checkouts whose marker is older than a
-// day: a review that was never finalized. A younger one may belong to a
-// review still in progress. Lists only <home>/checkouts/, by lstat, and
-// never follows a link. Then git forgets the work trees that are gone.
-export async function sweepCheckouts(repoRoot: string): Promise<void> {
+// Removes every checkout older than a day, whichever repository made it: a
+// review that was never finalized, or a removal cut short. A younger one may
+// belong to a review still in progress, in any repository. A folder is aged
+// by its marker, or by the folder itself when the marker is gone. Lists only
+// <home>/checkouts/, which must be a real folder, by lstat, and never follows
+// a link. A folder that cannot be removed is left for the next sweep. Then
+// git forgets the work trees that are gone, in each repository still there.
+export async function sweepCheckouts(): Promise<void> {
+  const parent = checkoutsDir();
   let names: string[];
   try {
-    names = readdirSync(checkoutsDir());
+    const st = lstatSync(parent);
+    if (!st.isDirectory() || st.isSymbolicLink()) return;
+    names = readdirSync(parent);
   } catch {
     return;
   }
-  let removed = false;
+  const repos = new Set<string>();
   for (const name of names) {
-    const folder = join(checkoutsDir(), name);
-    const marker = markerOf(folder);
-    if (marker === null || marker.repo !== repoRoot || Date.now() - marker.mtimeMs < ABANDONED_MS) continue;
-    rmSync(folder, { recursive: true, force: true });
-    removed = true;
+    const folder = join(parent, name);
+    try {
+      const st = lstatSync(folder);
+      if (!st.isDirectory() || st.isSymbolicLink()) continue;
+      const marker = markerOf(folder);
+      if (Date.now() - (marker?.mtimeMs ?? st.mtimeMs) < ABANDONED_MS) continue;
+      removeFolder(folder);
+      if (marker !== null) repos.add(marker.repo);
+    } catch {
+      // Gone already, or locked: the next sweep tries again.
+    }
   }
-  if (removed && existsSync(repoRoot)) await gitOut(repoRoot, ["worktree", "prune"]);
+  await Promise.all([...repos].map(pruneWorktrees));
+}
+
+// git forgets the work trees of `repo` whose folder is gone. The path comes
+// from an old marker, so the repository may be gone or replaced: git runs
+// only in a real folder holding .git, with no hook, no file system monitor
+// and no inherited GIT_* variable, for at most five seconds.
+async function pruneWorktrees(repo: string): Promise<void> {
+  try {
+    const st = lstatSync(repo);
+    if (!st.isDirectory() || st.isSymbolicLink() || !existsSync(join(repo, ".git"))) return;
+    await execFileAsync("git", ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "worktree", "prune"], { cwd: repo, env: safeGitEnv(), timeout: 5_000 });
+  } catch {
+    // A repository git cannot prune keeps its records; they name no folder.
+  }
 }
 
 // The repo's settings files as they are in its work tree, never the ones the
