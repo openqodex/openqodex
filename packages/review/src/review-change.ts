@@ -106,6 +106,7 @@ import { NEIGHBOURHOOD_BLOCK_BYTES, buildNeighbourhood, renderCitedBlock, render
 import type { Neighbourhood } from "./neighbourhood.js";
 import { longestBrief, obligations, partBudget, unitsOf } from "./units.js";
 import { fileProgress, runStagedReview } from "./stages.js";
+import type { VerdictRecord } from "./stages.js";
 import { modelEvidence } from "./evidence.js";
 import { modelRecord, modelReport, reviewRender } from "./model-record.js";
 import { agentReviewer } from "./reviewer.js";
@@ -315,6 +316,9 @@ export type ReviewCoreResult =
       usage: { calls: CallRecord[]; totals: UsageTotals };
       // Staged correction rounds in session order, after the live events.
       rounds?: CorrectionRound[];
+      // Staged only: every candidate the verifiers were given, with its
+      // verdict, reason and outcome (stages.ts VerdictRecord).
+      verdicts?: VerdictRecord[];
       context?: NonNullable<RunManifest["context"]>;
     }
   // A model reviewer ran (`ReviewDeps.model`). No agent completion record is
@@ -908,7 +912,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         const completion = redactStored(completionRecord({ change, reviewer, snapshot: { tree: prep.tree, before, after }, candidates: { total: stagedRun.required, disposed: stagedRun.disposed }, coverage, trace: stagedRun.trace, submissionErrors: [], wholeRepo: false, missing: stagedRun.missing, traced, tools }), p.secrets);
         report.completion = completion;
         if (completion.status !== "complete") report.verdict = "incomplete";
-        return await finish({ ended: "reviewed", report, completion, display: buildDisplay({ change: full, secrets: p.secrets }), submission: stagedRun.submission, trace: redactStored(stagedRun.trace, p.secrets), change: full, secrets: p.secrets, whole: false, target: prep.target ?? null, usage: redactStored(withEarlier(stagedRun.usage), p.secrets), rounds: redactStored(stagedRun.rounds, p.secrets), ...(context ? { context: context.manifest } : {}) });
+        return await finish({ ended: "reviewed", report, completion, display: buildDisplay({ change: full, secrets: p.secrets }), submission: stagedRun.submission, trace: redactStored(stagedRun.trace, p.secrets), change: full, secrets: p.secrets, whole: false, target: prep.target ?? null, usage: redactStored(withEarlier(stagedRun.usage), p.secrets), rounds: redactStored(stagedRun.rounds, p.secrets), verdicts: redactStored(stagedRun.verdicts, p.secrets), ...(context ? { context: context.manifest } : {}) });
       }
       let modelTalk: ModelSession | null = null;
       // An agent's usage is recorded round by round as its turns come back;

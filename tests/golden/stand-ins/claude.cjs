@@ -131,6 +131,8 @@ function answerForPrompt(prompt) {
     if (location) candidates.set(m[1], { id: m[1], file_path: location[1], line_number: Number(location[2]), line_end: Number(location[3] ?? location[2]), title: /^- Title: (.*)$/m.exec(m[3])?.[1], category: /^- Category: (.*)$/m.exec(m[3])?.[1] });
   }
   if (!candidates.size) throw new Error("verify brief has no candidate ids");
+  // OPENQODEX_STANDIN_FAIL_VERIFIER names a file whose verifier fails in every session.
+  if (process.env.OPENQODEX_STANDIN_FAIL_VERIFIER && /^## The file\n\n(.+)$/m.exec(brief)?.[1] === process.env.OPENQODEX_STANDIN_FAIL_VERIFIER) throw new Error("selected verifier fails in every session");
   const unresolved = process.env.OPENQODEX_STANDIN_UNRESOLVED_SCANNER === "1" && answerRound === 1;
   const verdicts = [...candidates].map(([id, c]) => {
     const details = c.candidate ?? c;
@@ -146,6 +148,8 @@ function answerForPrompt(prompt) {
     const scanner = verdicts.find((s) => s.id.startsWith("c") && s.file_path === v.file_path && s.line_number === v.line_number);
     if (scanner) v.duplicate_of = scanner.id;
   }
+  // OPENQODEX_STANDIN_REFUTE names a finder candidate's title the verifier refutes.
+  for (const v of verdicts) if (v.id.startsWith("k") && process.env.OPENQODEX_STANDIN_REFUTE === v.title) Object.assign(v, { verdict: "refuted", reason: "The value is checked on the line before, so this input never arrives.", duplicate_of: null, problem: "", consequence: "", fix: "" });
   return JSON.stringify({ version: "verify-1", change_id, verdicts });
 }
 

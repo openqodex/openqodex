@@ -334,6 +334,16 @@ export async function runReview(o: ReviewOptions): Promise<number> {
     if (result.ended === "model-reviewed") throw new OpenQodexError("the review core ended with a model reviewer, which the command never gives it");
     const { completion, change } = result;
     if (result.rounds) writeRounds(result.rounds);
+    // verdicts.json: each candidate a staged review's verifiers were given,
+    // with its verdict, reason and what the review did with it. A record of
+    // the review like rounds.json: a write that fails warns and goes on.
+    if (result.verdicts) {
+      try {
+        write({ "verdicts.json": `${JSON.stringify(result.verdicts, null, 2)}\n` });
+      } catch (error) {
+        warn(`openqodex: could not write verdicts.json, so this run's verifier verdicts are not saved: ${redact((error as Error).message.split("\n")[0] ?? "")}`);
+      }
+    }
     const served = completion.reviewer;
     const picked = unlisted && served !== null ? (REVIEWER_LABELS[served.driver] ?? served.driver) : null;
     const report = picked === null ? result.report : { ...result.report, notes: [...(result.report.notes ?? []), `Reviewer list: none set for this project, so the automatic order picked ${picked}. Run \`openqodex init\` to pin the reviewers for the whole team.`] };
