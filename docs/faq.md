@@ -2,11 +2,11 @@
 
 ## Do I need an API key or an account?
 
-No other key and no account. The reviewer is Claude Code or Codex, on your own login and plan. OpenQodex itself calls no model. Without Claude Code or Codex, there is no full review. The GitHub Action is the exception. Its review needs an Anthropic API key, or a self-hosted runner with Claude Code or Codex logged in. With a key, the default `review: auto` reviews with Claude Code. Claude Code on the runner's login, with no key, needs `review: required`. Codex needs the config's reviewer list to name it.
+No other key and no account. The reviewer is Claude Code or Codex, on your own login and plan. OpenQodex itself calls no model. Without Claude Code or Codex, there is no full review. The GitHub Action is the exception. Its review needs an Anthropic API key, or a self-hosted runner with Claude Code or Codex logged in. With a key, the default `review: auto` reviews with Claude Code, unless the config's reviewer list leaves Claude Code out. Claude Code on the runner's login, with no key, needs `review: required`. Codex needs the config's reviewer list to name it.
 
 ## Can OpenQodex review pull requests?
 
-Yes. `~/.openqodex/bin/openqodex review '#42'` reviews a GitHub pull request from your machine. A pull request link works too. The GitHub Action reviews pull requests in your own CI. GitHub gives pull requests from forks, and Dependabot's, no repository secrets. Without a reviewer on the runner's own login, they get the scanners only. When the review completes, the job summary shows its report. Code scanning shows the uploaded findings on the pull request's changed lines. Code scanning on a private repository needs a GitHub Code Security licence. `github-action` has the workflows.
+Yes. `~/.openqodex/bin/openqodex review '#42'` reviews a GitHub pull request from your machine. A pull request link works too. The GitHub Action reviews pull requests in your own CI. GitHub gives pull requests from forks, and Dependabot's, no repository secrets. Without a reviewer on the runner's own login, they get the scanners only. Under `review: required`, their job fails, unless the config's exclusions leave nothing to review. When the review completes, the job summary shows its report. Code scanning shows the uploaded findings on the pull request's changed lines. Code scanning on a private repository needs a GitHub Code Security licence. `github-action` has the workflows.
 
 ## Can I self-host OpenQodex?
 

@@ -18,30 +18,40 @@ const FIRST = ["index.md", "for-agents.md", "faq.md", "quickstart.md", "github-a
 const pages = existsSync(docs) ? readdirSync(docs).filter((name) => name.endsWith(".md")).sort() : [];
 const ordered = [...FIRST.filter((name) => pages.includes(name)), ...pages.filter((name) => !FIRST.includes(name))];
 
-// The paragraphs between the title and the first `## ` heading, with fenced
-// code left out whole. A block that opens with a heading, a list marker, a
-// table, a quote or HTML is not prose.
+// The paragraphs between the title and the first `## ` heading. Fenced code,
+// with backticks or tildes, is left out whole, and a `## ` line inside it is
+// not a heading. A block that opens with a heading, a list marker, a table, a
+// quote or HTML is not prose.
 function firstParagraph(text) {
-  const body = text.split("\n## ")[0].split("\n").filter((line) => !line.startsWith("# "));
-  const prose = body.join("\n").replace(/^```[\s\S]*?^```[^\n]*$/gm, "");
-  const blocks = prose.split(/\n\s*\n/).map((block) => block.trim()).filter(Boolean);
+  const kept = [];
+  let fence = null;
+  for (const line of text.split("\n")) {
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (fence) {
+      if (marker && marker[0] === fence[0] && marker.length >= fence.length && line.trim() === marker) fence = null;
+      kept.push("");
+    } else if (marker) {
+      fence = marker;
+      kept.push("");
+    } else if (line.startsWith("## ")) break;
+    else if (!line.startsWith("# ")) kept.push(line);
+  }
+  const blocks = kept.join("\n").split(/\n\s*\n/).map((block) => block.trim()).filter(Boolean);
   return blocks.find((block) => !/^(#|[-*+]\s|\||>|<|\d+\.\s)/.test(block) && !block.includes("by hand")) ?? "";
 }
 
 // The text up to the first full stop or question mark that is followed by a
 // space or the end of the paragraph, outside a code span. A code span opens
-// with a run of backticks and closes with a run of the same length.
+// with a run of backticks and closes with the next run of the same length. A
+// run with no such closing run is plain text.
 function firstSentence(paragraph) {
   const text = paragraph.replace(/\s*\n\s*/g, " ");
-  let fence = 0;
   for (let i = 0; i < text.length; i++) {
     if (text[i] === "`") {
-      let run = 1;
-      while (text[i + run] === "`") run++;
-      if (fence === 0) fence = run;
-      else if (fence === run) fence = 0;
-      i += run - 1;
-    } else if (fence === 0 && /[.?]/.test(text[i]) && (i + 1 === text.length || text[i + 1] === " ")) return text.slice(0, i + 1);
+      const open = /^`+/.exec(text.slice(i))[0].length;
+      const close = new RegExp(`(?<!\`)\`{${open}}(?!\`)`).exec(text.slice(i + open));
+      i += open - 1 + (close ? close.index + open : 0);
+    } else if (/[.?]/.test(text[i]) && (i + 1 === text.length || text[i + 1] === " ")) return text.slice(0, i + 1);
   }
   return text;
 }
