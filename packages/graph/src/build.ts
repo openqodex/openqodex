@@ -96,6 +96,10 @@ export type BuildArgs = {
   // How the heap in use is read, in bytes: process.memoryUsage().heapUsed
   // when not set. A test gives its own so it need not fill the heap.
   heapUsed?: () => number;
+  // How time is read, in ms: performance.now when not set. Every deadline
+  // of the build reads it. A test gives its own, so where a build is cut
+  // does not depend on the machine's speed.
+  now?: () => number;
   // Where facts and generations are kept: the owning repository's
   // .openqodex/graph/. Null keeps nothing (the GitHub Action's
   // --report-dir runs write nothing under .openqodex/).
@@ -214,17 +218,17 @@ function readDeclarations(reader: RepoReader, all: string[]): [string, string][]
 
 // The global names each declaration file declares as plain data, parsed and
 // extracted as a source file is, with the same limit on one parse.
-export async function declaredPlain(files: [string, string][], deadline: number, parseMs = MAX_PARSE_MS, stop?: () => boolean): Promise<{ file: string; names: string[] }[]> {
+export async function declaredPlain(files: [string, string][], deadline: number, parseMs = MAX_PARSE_MS, stop?: () => boolean, now: () => number = () => performance.now()): Promise<{ file: string; names: string[] }[]> {
   if (files.length === 0) return [];
-  if (performance.now() > deadline || stop?.()) return [];
+  if (now() > deadline || stop?.()) return [];
   const out: { file: string; names: string[] }[] = [];
   const parser = await parserFor("typescript");
   try {
     for (const [file, text] of files) {
       // Past the build's budget or memory bound no parse starts: the names stay unknown, a floor.
-      if (performance.now() > deadline || stop?.()) break;
-      const limit = Math.min(performance.now() + parseMs, deadline);
-      const tree = parser.parse(text, null, { progressCallback: (() => performance.now() > limit) as unknown as (state: unknown) => void });
+      if (now() > deadline || stop?.()) break;
+      const limit = Math.min(now() + parseMs, deadline);
+      const tree = parser.parse(text, null, { progressCallback: (() => now() > limit) as unknown as (state: unknown) => void });
       if (!tree) continue;
       try {
         const names = ambientOf(file, extract(tree, "typescript"));
@@ -252,7 +256,10 @@ function plural(n: number, one: string, many = `${one}s`): string {
 export const MAX_PARSE_MS = 2000;
 
 class Parsers {
-  constructor(private readonly parseMs = MAX_PARSE_MS) {}
+  constructor(
+    private readonly parseMs = MAX_PARSE_MS,
+    private readonly now: () => number = () => performance.now(),
+  ) {}
   private map = new Map<Lang, Parser>();
   count = 0; // parses started: what the parse cap counts
   // "slow" when the last parse was stopped at MAX_PARSE_MS, "budget" when at the build's deadline.
@@ -265,10 +272,10 @@ class Parsers {
     }
     this.count++;
     this.stopped = null;
-    const started = performance.now();
+    const started = this.now();
     const limit = Math.min(started + this.parseMs, deadline);
     // Returning true from the progress callback cancels the parse.
-    const progressCallback = (() => performance.now() > limit) as unknown as (state: unknown) => void;
+    const progressCallback = (() => this.now() > limit) as unknown as (state: unknown) => void;
     const tree = parser.parse(content, null, { progressCallback });
     if (!tree) {
       this.stopped = limit === deadline && deadline < started + this.parseMs ? "budget" : "slow";
@@ -356,7 +363,8 @@ export async function callerFirst(repoRoot: string, rest: InventoryEntry[], name
 }
 
 export async function buildGraph(args: BuildArgs): Promise<Graph> {
-  const started = performance.now();
+  const now = args.now ?? (() => performance.now());
+  const started = now();
   const budgetMs = args.budgetMs ?? DEFAULT_BUDGET_MS;
   const deadline = started + budgetMs;
   const maxParseMs = args.maxParseMs ?? MAX_PARSE_MS;
@@ -366,17 +374,17 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
   const heapUsed = args.heapUsed ?? (() => process.memoryUsage().heapUsed);
   const store = args.store ?? null;
   const stages: Record<string, number> = {};
-  let mark = performance.now();
+  let mark = now();
   const stage = (name: string) => {
-    const now = performance.now();
-    stages[name] = Math.round((stages[name] ?? 0) + (now - mark));
-    mark = now;
+    const t = now();
+    stages[name] = Math.round((stages[name] ?? 0) + (t - mark));
+    mark = t;
   };
-  const overBudget = () => performance.now() > deadline;
+  const overBudget = () => now() > deadline;
   // Reading files stops at this deadline; resolution and the stages after it run to the budget's.
   let filesRead = 0;
   const readDeadline = () => deadline - Math.max(filesRead * RESOLVE_MS, budgetMs * RESOLVE_SHARE);
-  const overRead = () => performance.now() > readDeadline();
+  const overRead = () => now() > readDeadline();
   const reasons: string[] = [];
   if (!store && args.storeRefused) reasons.push(`the graph folder is not used: ${args.storeRefused}`);
   const refusedBefore = store?.refusedFacts ?? 0;
@@ -437,7 +445,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
     const loaded = opened ? readIndex(opened) : null;
     if (kept && loaded) {
       stage("load-index");
-      const durationMs = Math.round(performance.now() - started);
+      const durationMs = Math.round(now() - started);
       args.onProgress?.(`Code graph: ${plural(loaded.status.filesParsed, "file")} from the kept index in ${(durationMs / 1000).toFixed(1)} s`);
       return { ...loaded, repoRoot: args.repoRoot, digest, status: { ...loaded.status, durationMs, parses: 0, cacheHits: 0, mode: meta.mode, generation: kept.id, predictedMs: null, stages } };
     }
@@ -456,7 +464,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
     const loaded = opened ? readIndex(opened) : null;
     if (reused && loaded) {
       stage("load-index");
-      const durationMs = Math.round(performance.now() - started);
+      const durationMs = Math.round(now() - started);
       // Recorded for the mode and its streak; nothing was parsed or resolved, so no rate is measured.
       const next = recordBuild(meta, { eligible, parsed: 0, cached: 0, stages: { parse: 0, facts: 0, other: durationMs }, predictedMs: predicted, actualMs: durationMs, mode: decided.mode, streak: decided.streak }, { rates: false });
       try {
@@ -470,7 +478,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
   }
 
   // ---------- facts ----------
-  const parsers = new Parsers(maxParseMs);
+  const parsers = new Parsers(maxParseMs, now);
   const inputs: FileInput[] = [];
   const keys = new Map<string, { key: string; blob: string; lang: Lang }>();
   let hits = 0;
@@ -484,15 +492,15 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
   let storageRefused = 0;
   const factsFor = async (lang: Lang, blob: string, read: () => Buffer | null, canParse: boolean): Promise<{ facts: FileFacts | null; key: string; blob: string; parsed: boolean; stopped?: "slow" | "budget" | null }> => {
     let key = factsKey(lang, blob);
-    const t0 = performance.now();
+    const t0 = now();
     const hit = memo.get(key) ?? store?.readFacts(key) ?? null;
     if (hit) {
-      factsMs += performance.now() - t0;
+      factsMs += now() - t0;
       memo.set(key, hit);
       return { facts: hit, key, blob, parsed: false };
     }
     if (!canParse) return { facts: null, key, blob, parsed: false };
-    const t1 = performance.now();
+    const t1 = now();
     const bytes = read();
     if (bytes === null) return { facts: null, key, blob, parsed: false };
     // A file that changed since the inventory is keyed by what was read.
@@ -503,7 +511,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       key = factsKey(lang, blob);
     }
     const facts = await parsers.facts(lang, bytes.toString("utf8"), readDeadline());
-    parseMs += performance.now() - t1;
+    parseMs += now() - t1;
     if (!facts) return { facts: null, key, blob, parsed: true, stopped: parsers.stopped };
     memo.set(key, facts);
     // The graph folder's bound holds while the build writes, not only when it publishes.
@@ -560,7 +568,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
     let heapReadAt = Number.NEGATIVE_INFINITY;
     const overHeap = () => {
       if (heapStopped) return true;
-      heapReadAt = performance.now();
+      heapReadAt = now();
       if (heapUsed() > maxHeap) heapStopped = true;
       return heapStopped;
     };
@@ -627,7 +635,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       if (p === undefined) projects.set(file, (p = projectFolder(model, goModules, file)));
       return p;
     };
-    const declared = await declaredPlain(declarations, readDeadline(), maxParseMs, overHeap);
+    const declared = await declaredPlain(declarations, readDeadline(), maxParseMs, overHeap, now);
     // Read the heap unthrottled at the resolve stage boundary.
     if (!overBudget()) overHeap();
     let resolveStop: "budget" | "memory" | null = null;
@@ -641,8 +649,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
         resolveStop = "memory";
         return true;
       }
-      const now = performance.now();
-      if (now - heapReadAt < HEAP_CHECK_MS) return false;
+      if (now() - heapReadAt < HEAP_CHECK_MS) return false;
       if (overHeap()) {
         resolveStop = "memory";
         return true;
@@ -769,7 +776,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       const lost = [left > 0 ? `${plural(left, "file")} not read` : "", unresolved > 0 ? `the calls of ${plural(unresolved, "file")} not resolved` : ""].filter(Boolean).join(" and ");
       reasons.push(`the ${(budgetMs / 1000).toFixed(budgetMs < 1000 ? 3 : 0)} s budget ran out${lost ? ` with ${lost}` : ""}${escapesCut ? ", before every way a function escapes was found" : ""}`);
       const omitted = left + unresolved;
-      cuts.push({ by: "budget", at: null, omitted: omitted > 0 ? omitted : null, exact: omitted > 0, unit: "files", note: overBudget() ? `stopped ${Math.round(performance.now() - deadline)} ms after the ${budgetMs} ms budget` : `files stopped being read early, keeping ${RESOLVE_MS} ms of the ${budgetMs} ms budget for each file read, and at least ${RESOLVE_SHARE * 100}% of it, to resolve them` });
+      cuts.push({ by: "budget", at: null, omitted: omitted > 0 ? omitted : null, exact: omitted > 0, unit: "files", note: overBudget() ? `stopped ${Math.round(now() - deadline)} ms after the ${budgetMs} ms budget` : `files stopped being read early, keeping ${RESOLVE_MS} ms of the ${budgetMs} ms budget for each file read, and at least ${RESOLVE_SHARE * 100}% of it, to resolve them` });
     }
     if (memoryFilesStopped || heapStopped) {
       const left = notRead.filter((n) => n.reason === "memory").length;
@@ -811,7 +818,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
     if (changed > 0) reasons.push(`${plural(changed, "facts file")} in the graph folder differed from what openqodex recorded and ${changed === 1 ? "was" : "were"} parsed again`);
     stage("assemble");
 
-    const durationMs = Math.round(performance.now() - started);
+    const durationMs = Math.round(now() - started);
     const graph: Graph = {
       repoRoot: args.repoRoot,
       nodes: resolved.nodes,
@@ -923,7 +930,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       graph.status.reason = reasons[0] ?? null;
     }
     // The whole build, capture and publication included, measured for the five-second rule.
-    const actualMs = Math.round(performance.now() - started);
+    const actualMs = Math.round(now() - started);
     graph.status.durationMs = actualMs;
     if (store && !store.diskFull) {
       const other = Math.max(0, actualMs - Math.round(parseMs) - Math.round(factsMs));

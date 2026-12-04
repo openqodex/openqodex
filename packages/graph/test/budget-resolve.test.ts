@@ -9,45 +9,90 @@
 //  2. Resolution is given time past the budget with no bound, so a
 //     review waits on the graph far past the budget it was promised.
 //  3. The graph is cut short but does not say so: no reason names the
-//     files left unread.
+//     files left unread, and the callers are not marked a floor.
+//  4. The time kept to resolve does not grow with the files read, so a
+//     build that read many files has too little left to resolve them.
+//  5. The test itself races real parsing against a wall clock, so it
+//     passes or fails with the machine's speed.
+//
+// The build reads a clock the test gives it (5): each read moves it by a
+// fixed step, so where reading stops depends only on how often the build
+// asks the time, never on how fast this machine parses.
 import { afterAll, describe, expect, it } from "vitest";
 import { getChange } from "@openqodex/core";
 import { buildGraph, detectImpact } from "../src/index.js";
+import type { Graph } from "../src/index.js";
+import { RESOLVE_MS, RESOLVE_SHARE } from "../src/build.js";
 import { commitAll, makeRepo, writeFiles } from "./helpers.js";
 import { removeTempDirs } from "../../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
 
-// Many ordinary files that together outlast the budget: each takes tens of
-// milliseconds to parse on a laptop and holds no call and no definition.
-const filler = (i: number) => `export default [\n${Array.from({ length: 1500 }, (_, j) => `  { a: [${i}, ${j}, 3], b: "x" },\n`).join("")}];\n`;
-const FILLERS = 120;
-const BUDGET_MS = 2000;
+const BUDGET_MS = 1000;
+// The stages that run before resolution: when they end, reading has stopped.
+const READING = ["inventory", "projects", "predict", "facts", "base", "order"];
+
+// A clock that moves `step` ms each time it is read.
+function stepClock(step: number): () => number {
+  let t = 0;
+  return () => (t += step);
+}
+
+// `src/lib.ts` changes; `src/use.ts` calls it. The fillers come after both
+// in git's order and hold one definition each.
+async function cutBuild(fillers: number, step: number) {
+  const files: Record<string, string> = {
+    "src/lib.ts": "export function save(rows: number[]) {\n  return rows.length;\n}\n",
+    "src/use.ts": 'import { save } from "./lib";\n\nexport function run() {\n  return save([1]);\n}\n',
+  };
+  for (let i = 0; i < fillers; i++) files[`src/z${String(i).padStart(3, "0")}.ts`] = `export const v${i} = ${i};\n`;
+  const root = makeRepo(files);
+  commitAll(root);
+  writeFiles(root, { "src/lib.ts": "export function save(rows: number[]) {\n  return rows.length + 1;\n}\n" });
+  const change = await getChange({ repoRoot: root, scope: { uncommitted: true }, exclude: [] });
+  const graph = await buildGraph({ repoRoot: root, store: null, budgetMs: BUDGET_MS, now: stepClock(step), files: change.changedPaths, base: { sha: change.baseSha, files: change.files } });
+  return { graph, impact: detectImpact(graph, change), step };
+}
+
+// When reading stopped, in the build's own clock, from its start.
+const readEnd = (graph: Graph) => READING.reduce((n, k) => n + (graph.status.stages?.[k] ?? 0), 0);
+// The files whose reading the reserve counts: those read, and the changed file's base.
+const counted = (graph: Graph) => graph.status.filesParsed + 1;
+
+function expectCaughtAndSaid({ graph, impact, step }: Awaited<ReturnType<typeof cutBuild>>) {
+  // The case this test is about: the budget left files unread, and the graph says so (3).
+  expect(graph.status.status).toBe("partial");
+  expect(graph.status.notRead.some((n) => n.reason === "budget")).toBe(true);
+  expect(graph.status.reasons.some((r) => /[\d,]+ files? not read/.test(r))).toBe(true);
+  expect(impact.unknown.floor).toBe(true);
+  // The caller in a file that was read is found (1).
+  const sites = impact.callers.flatMap((p) => p.edges.flatMap((e) => e.sites.map((s) => `${s.file}:${s.line}`)));
+  expect(sites).toContain("src/use.ts:4");
+  // The bound holds: past its budget the build asks the time a few dozen
+  // times more, to finish its stages, and does no more work (2).
+  expect(graph.status.durationMs).toBeLessThan(BUDGET_MS + 50 * step);
+}
 
 describe("a build cut short while it reads files", () => {
-  it("still binds the calls of the files it read, within its budget (1, 2, 3)", async () => {
-    const files: Record<string, string> = {
-      "src/lib.ts": "export function save(rows: number[]) {\n  return rows.length;\n}\n",
-      "src/use.ts": 'import { save } from "./lib";\n\nexport function run() {\n  return save([1]);\n}\n',
-    };
-    // Named after src/use.ts, so git lists them after it.
-    for (let i = 0; i < FILLERS; i++) files[`src/z${String(i).padStart(3, "0")}.ts`] = filler(i);
-    const root = makeRepo(files);
-    commitAll(root);
-    writeFiles(root, { "src/lib.ts": "export function save(rows: number[]) {\n  return rows.length + 1;\n}\n" });
-    const change = await getChange({ repoRoot: root, scope: { uncommitted: true }, exclude: [] });
+  it("stops reading at the reserve's floor when few files were read, and still binds the calls read (1, 2, 3, 5)", async () => {
+    const built = await cutBuild(300, 4);
+    const { graph } = built;
+    expectCaughtAndSaid(built);
+    // Few files: the floor, a share of the budget, is the larger reserve.
+    expect(counted(graph) * RESOLVE_MS).toBeLessThan(BUDGET_MS * RESOLVE_SHARE);
+    const floorAt = BUDGET_MS * (1 - RESOLVE_SHARE);
+    expect(readEnd(graph)).toBeGreaterThanOrEqual(floorAt);
+    expect(readEnd(graph)).toBeLessThan(floorAt + 60);
+  }, 60_000);
 
-    const graph = await buildGraph({ repoRoot: root, store: null, budgetMs: BUDGET_MS, files: change.changedPaths, base: { sha: change.baseSha, files: change.files } });
-
-    // The case this test is about: the budget left files unread, and the graph says so (3).
-    expect(graph.status.status).toBe("partial");
-    expect(graph.status.notRead.some((n) => n.reason === "budget")).toBe(true);
-    expect(graph.status.reasons.some((r) => /budget ran out with [\d,]+ files? not read/.test(r))).toBe(true);
-    // The caller in a file that was read is found (1).
-    const impact = detectImpact(graph, change);
-    const sites = impact.callers.flatMap((p) => p.edges.flatMap((e) => e.sites.map((s) => `${s.file}:${s.line}`)));
-    expect(sites).toContain("src/use.ts:4");
-    // The bound holds: the build ends near its budget, not long past it (2).
-    expect(graph.status.durationMs).toBeLessThan(BUDGET_MS + 1000);
+  it("keeps more time to resolve when more files were read (4, 5)", async () => {
+    const built = await cutBuild(400, 1);
+    const { graph } = built;
+    expectCaughtAndSaid(built);
+    // Many files: the time kept per file read is the larger reserve.
+    const reserve = counted(graph) * RESOLVE_MS;
+    expect(reserve).toBeGreaterThan(BUDGET_MS * RESOLVE_SHARE * 1.5);
+    expect(readEnd(graph)).toBeGreaterThanOrEqual(BUDGET_MS - reserve);
+    expect(readEnd(graph)).toBeLessThan(BUDGET_MS - reserve + 20);
   }, 60_000);
 });
