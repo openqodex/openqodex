@@ -12,7 +12,7 @@ import { cacheRoot } from "../lib/licence.mjs";
 import { comparisonHash } from "../lib/comparison.mjs";
 import { hash } from "../lib/calibration.mjs";
 import { attemptDir, planJobs, runManifest, sampleRecord } from "../lib/runner.mjs";
-import { SUITES, rawPath, readCase, readSuite, specCopy, truthOf } from "../lib/suites.mjs";
+import { SUITES, rawPath, readCase, readSuite, sha256, specCopy, truthOf } from "../lib/suites.mjs";
 import { removeTempDirs, tempDir } from "../../tests/temp-dirs.mjs";
 import { newWave, openWave, reserve, settle, waveState } from "../lib/wave.mjs";
 import { boardSuiteFixture } from "./board-suite-fixture.mjs";
@@ -570,6 +570,10 @@ test("a tune run that holds a review of a score case is refused before any truth
 //     that carries the diagnostic label, so score.mjs and publish-run.mjs get
 //     no board number from it; the index refuses a board block that carries
 //     the label, so the results page never shows one.
+// T10. A score case is judged through an edited split: a split moved to put
+//     a score case on the tune side, with the run's split hash edited to
+//     match, lets the run read its truth. The diagnostic reads only the split
+//     committed at HEAD, and only one that passes the exposure split check.
 // T8. A run that dies loses its spend: a judge call that fails settles the
 //     reservation with what the relay measured, and a killed run leaves its
 //     whole reservation standing against the cap.
@@ -787,4 +791,58 @@ it("T9: a tune diagnostic copied into the run's board folder gives no board numb
   const block = BOARDS.greptile(folder, jobs, {}, options);
   expect(outsideProblems({ greptile: block })).toEqual([]);
   expect(outsideProblems({ greptile: { ...block, diagnostic: evaluation.diagnostic } }), "the index took a board block labelled a diagnostic").toEqual(["outside.greptile: a diagnostic is never a board result"]);
+});
+
+it("T10: a tune diagnostic refuses a split edited to move a score case into tune, with the run's hash edited to match, and reads, judges and prints no score case", async () => {
+  const fixture = tuneFixture();
+  const moved = fixture.score[0];
+  const truthText = `Fixture defect in ${moved.name}.`;
+  const splitPath = join(fixture.root, SUITES.greptile.split);
+  const committed = readFileSync(splitPath);
+  const edit = (split) => {
+    write(splitPath, split);
+    return sha256(readFileSync(splitPath));
+  };
+  const moveIntoTune = () => {
+    const split = JSON.parse(committed.toString("utf8"));
+    split.cases.test = split.cases.test.filter((n) => n !== moved.name);
+    split.cases.dev = [...split.cases.dev, moved.name].sort();
+    split.subsets = { ...split.subsets, tune: split.cases.dev, score: split.cases.test };
+    return edit(split);
+  };
+  const runOn = (splitHash) => {
+    const folder = tuneRun(fixture, { planned: [fixture.tune[0], moved] });
+    const manifest = read(join(folder, "manifest.json"));
+    manifest.splitHash = splitHash;
+    write(join(folder, "manifest.json"), manifest);
+    return folder;
+  };
+  const git = (...args) => execFileSync("git", args, { cwd: fixture.root, stdio: ["ignore", "pipe", "pipe"] });
+  const model = await provider();
+  try {
+    // Each refusal runs at once, against the split file as it stands then.
+    const refused = async (folder, extra, why) => {
+      const out = join(tempDir("oq-greptile-tune-split-"), "tune");
+      const result = await tuneCli([folder, "--tune-diagnostic", "--out", out, ...extra], model, fixture);
+      expect(result.code, result.stdout).toBe(2);
+      expect(result.stderr).toMatch(why);
+      expect(existsSync(out) || existsSync(`${out}.pending`), "a refused run wrote output").toBe(false);
+      expect(result.stdout, "a refused run printed past the split check").toBe("");
+      expect(`${result.stdout}${result.stderr}`, "a refused run printed the score case").not.toContain(moved.name);
+      expect(`${result.stdout}${result.stderr}`, "a refused run printed the score case's truth").not.toContain(truthText);
+    };
+    // The move, not committed: refused by the committed split check.
+    const uncommitted = runOn(moveIntoTune());
+    await refused(uncommitted, ["--dry-run"], /committed at HEAD/);
+    await refused(uncommitted, ["--max-usd", "1", "--wave", "fixture-wave"], /committed at HEAD/);
+    // The committed split rewritten with another layout: still not the committed file.
+    writeFileSync(splitPath, JSON.stringify(JSON.parse(committed.toString("utf8"))));
+    await refused(runOn(sha256(readFileSync(splitPath))), ["--dry-run"], /committed at HEAD/);
+    // The move, committed: refused by the exposure split check.
+    const hash = moveIntoTune();
+    git("add", "."); git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "Move a score case");
+    await refused(runOn(hash), ["--dry-run"], /exposure split check/);
+    expect(model.calls, "a refused run reached the provider").toHaveLength(0);
+    expect(waveLines(fixture.root).filter((l) => l.kind !== "wave"), "a refused run reserved in the wave").toEqual([]);
+  } finally { await model.close(); }
 });

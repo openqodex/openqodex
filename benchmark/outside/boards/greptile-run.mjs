@@ -20,8 +20,8 @@ import { boardFingerprint, validateComparison, validateRunManifest } from "../..
 import { calibrationUnit, diagnosticLabel, diagnosticOut, spendOnJudge } from "../../lib/diagnostic-judge.mjs";
 import { repeatRange } from "../../lib/noise.mjs";
 import { value } from "../../lib/score.mjs";
-import { PURPOSES, needsPurpose, readSuite } from "../../lib/suites.mjs";
-import { openWave, reserve, settle } from "../../lib/wave.mjs";
+import { PURPOSES, SUITES, exposureSplitProblems, needsPurpose, readSuite } from "../../lib/suites.mjs";
+import { committedAtHead, openWave, reserve, settle } from "../../lib/wave.mjs";
 import { GREPTILE_PROMPT, GREPTILE_PROMPT_HASH, judgeGreptile } from "./greptile-judge.mjs";
 
 const read = (file) => JSON.parse(readFileSync(file, "utf8"));
@@ -119,7 +119,12 @@ export async function tuneDiagnostic(opts, { root = benchRoot } = {}) {
   if (manifest.suite !== "greptile") throw new Error(`a tune diagnostic judges Greptile tune cases only, and the run is of suite ${manifest.suite}: held-out cases are judged only on a release run with a signed comparison record`);
   if (manifest.mode === "scan") throw new Error("a scanner-only run shows no review for the board to judge");
   if (manifest.purpose !== "tune") throw new Error(`a tune diagnostic judges a tune run only, and this run's purpose is ${manifest.purpose ?? "none"}: score and test cases are judged only on a release run with a signed comparison record (--release)`);
+  // No signed record pins the split here, so the split's sides are trusted
+  // only as committed at HEAD and only when they pass the exposure check.
+  if (!committedAtHead(root, join(root, SUITES.greptile.split))) throw new Error(`${SUITES.greptile.split} differs from the one committed at HEAD: a tune diagnostic reads only the committed split, so no score case moves to the tune side`);
   const suite = readSuite("greptile", { root });
+  const exposure = exposureSplitProblems(suite.split, suite.file.cases);
+  if (exposure.length > 0) throw new Error(`${SUITES.greptile.split} fails the exposure split check, so its tune cases cannot be told from its score cases: ${exposure.join("; ")}`);
   if (manifest.splitHash !== suite.splitHash) throw new Error(`the run's split hash ${manifest.splitHash} differs from the split the suite reads now (${suite.splitHash}), so its tune cases cannot be told from its score cases`);
   const run = readBoardReviews(folder, { root, heading: `${folder} is not a tune run the diagnostic can judge:` });
   const outsideTune = run.cases.filter((c) => c.split !== "dev").map((c) => c.id);

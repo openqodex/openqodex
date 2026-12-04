@@ -83,7 +83,7 @@ function append(file, line) {
 // person in review-queue/people.json signed (its acceptance hash matches),
 // committed at HEAD as it stands, whose capUsd allows the cap. A record
 // written locally with a made-up person authorises nothing.
-function committedAtHead(root, path) {
+export function committedAtHead(root, path) {
   try {
     const top = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     const rel = relative(realpathSync(top), realpathSync(path)).split(sep).join("/");
