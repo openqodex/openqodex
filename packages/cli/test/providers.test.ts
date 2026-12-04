@@ -32,7 +32,8 @@
 // 12. A misspelled key under a provider is ignored silently; providers
 //     written as a list reads as nothing.
 // 13. The process accepts any TLS certificate, routes through a proxy from
-//     the environment, or trusts a CA file inside a repository, and the
+//     the environment, or trusts a CA file inside a repository (by
+//     NODE_EXTRA_CA_CERTS, SSL_CERT_FILE or SSL_CERT_DIR), and the
 //     provider is used anyway; allow_env_proxy also lifts the TLS check;
 //     a spelling Node takes (--use_env_proxy, a quoted flag) or a link to
 //     the CA file gets past the check.
@@ -42,7 +43,7 @@
 //     is taken, and shadows the reviewer or reads two ways.
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { machineProviders, networkProblem, resolveProvider, trustedProviderHome, untrustedHomeLines } from "../src/providers.js";
 import type { MachineHomes } from "../src/providers.js";
@@ -313,6 +314,31 @@ describe("the environment between the tool and the provider", () => {
     const link = join(tempDir("oq-prov-calink-"), "ca.pem");
     symlinkSync(join(repo, "ca.pem"), link);
     expect(networkProblem("p", { NODE_EXTRA_CA_CERTS: link }, [], false)).toMatch(/^p was not used\. NODE_EXTRA_CA_CERTS names a file inside a git repository/);
+  });
+
+  it("13. SSL_CERT_FILE or SSL_CERT_DIR in a repository stops the provider, with no flag set", () => {
+    // Node reads both under --use-openssl-ca, under --use-system-ca off macOS
+    // and Windows, and with no flag in a build that uses OpenSSL's store
+    // (Homebrew's Node is one). So no flag is needed to stop the provider.
+    const repo = gitRepo();
+    mkdirSync(join(repo, "certs"));
+    writeFileSync(join(repo, "certs", "ca.pem"), "x");
+    const outside = tempDir("oq-prov-sslcert-");
+    writeFileSync(join(outside, "ca.pem"), "x");
+    expect(networkProblem("p", { SSL_CERT_FILE: join(repo, "certs", "ca.pem") }, [], true)).toBe("p was not used. SSL_CERT_FILE names a file inside a git repository. A repository can set that.");
+    expect(networkProblem("p", { SSL_CERT_FILE: join(outside, "ca.pem") }, [], false)).toBeNull();
+    expect(networkProblem("p", { SSL_CERT_DIR: join(repo, "certs") }, [], true)).toBe("p was not used. SSL_CERT_DIR names a folder inside a git repository. A repository can set that.");
+    expect(networkProblem("p", { SSL_CERT_DIR: repo }, [], false)).toMatch(/SSL_CERT_DIR names a folder inside a git repository/);
+    // OpenSSL reads SSL_CERT_DIR as a list of folders.
+    expect(networkProblem("p", { SSL_CERT_DIR: `${outside}${delimiter}${join(repo, "certs")}` }, [], false)).toMatch(/SSL_CERT_DIR names a folder inside a git repository/);
+    expect(networkProblem("p", { SSL_CERT_DIR: `${outside}${delimiter}` }, [], false)).toBeNull();
+    expect(networkProblem("p", { SSL_CERT_FILE: "", SSL_CERT_DIR: "" }, [], false)).toBeNull();
+    const link = join(tempDir("oq-prov-sslcertlink-"), "certs");
+    symlinkSync(join(repo, "certs"), link);
+    expect(networkProblem("p", { SSL_CERT_DIR: link }, [], false)).toMatch(/SSL_CERT_DIR names a folder inside a git repository/);
+    expect(networkProblem("p", { SSL_CERT_FILE: join(link, "ca.pem") }, [], false)).toMatch(/SSL_CERT_FILE names a file inside a git repository/);
+    const yaml = "providers:\n  mine:\n    base_url: https://x.example.com\n    key_env: none\n";
+    expect(reason(resolve(yaml, "mine", "m-1", { SSL_CERT_FILE: join(repo, "certs", "ca.pem") }))).toMatch(/SSL_CERT_FILE names a file inside a git repository/);
   });
 });
 

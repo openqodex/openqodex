@@ -18,7 +18,7 @@
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import type { Stats } from "node:fs";
 import { userInfo } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { delimiter, dirname, join, resolve, sep } from "node:path";
 import { parseDocument } from "yaml";
 import { FolderReader, NEVER_KEY_LINE, PROVIDER_MODEL, VENDOR_KEYS, neverAKey, nearestName, notSetUpLine, providerNameProblem, providerPreset, shownValue, writableByMeAlone } from "@openqodex/core";
 import { openqodexHomeDir } from "./launcher.js";
@@ -300,8 +300,8 @@ function nodeOptionsWords(options: string): string[] {
 // Why a keyed provider must not be used from this process, or null. Each is
 // something a repository can set without running code (an .envrc, an
 // editor's workspace settings): any certificate accepted, a proxy taken
-// from the environment, a certificate authority file inside a repository.
-// `allowProxy` lifts the proxy check only.
+// from the environment, a certificate authority file or folder inside a
+// repository. `allowProxy` lifts the proxy check only.
 export function networkProblem(name: string, env: NodeJS.ProcessEnv, execArgv: readonly string[], allowProxy: boolean): string | null {
   const repoCanSet = "A repository can set that.";
   if (env.NODE_TLS_REJECT_UNAUTHORIZED === "0") return `${name} was not used. This process accepts any TLS certificate (NODE_TLS_REJECT_UNAUTHORIZED is 0). ${repoCanSet}`;
@@ -309,9 +309,17 @@ export function networkProblem(name: string, env: NodeJS.ProcessEnv, execArgv: r
   // Node reads _ as - in a flag's name and takes =value.
   const proxyFlag = [...execArgv, ...nodeOptionsWords(env.NODE_OPTIONS ?? "")].some((a) => a.split("=")[0]!.replace(/_/g, "-") === "--use-env-proxy");
   if (!allowProxy && (proxyVar || proxyFlag)) return `${name} was not used. This process routes network calls through a proxy from its environment. ${repoCanSet} Allow it with allow_env_proxy: true under providers.${name}.`;
-  const ca = env.NODE_EXTRA_CA_CERTS;
-  // The folder the file sits in as written, and the one a link at it leads to.
-  if (ca !== undefined && ca !== "" && [resolve(ca), realOr(ca)].some((path) => inGitWorkTree(dirname(path)))) return `${name} was not used. NODE_EXTRA_CA_CERTS names a file inside a git repository. ${repoCanSet}`;
+  // Node trusts NODE_EXTRA_CA_CERTS always. It trusts SSL_CERT_FILE and
+  // SSL_CERT_DIR under --use-openssl-ca, under --use-system-ca off macOS and
+  // Windows, and with no flag in a build that uses OpenSSL's store
+  // (Homebrew's Node is one). So all three are checked whatever the flags.
+  for (const key of ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE"] as const) {
+    const ca = env[key];
+    // The folder the file sits in as written, and the one a link at it leads to.
+    if (ca !== undefined && ca !== "" && [resolve(ca), realOr(ca)].some((path) => inGitWorkTree(dirname(path)))) return `${name} was not used. ${key} names a file inside a git repository. ${repoCanSet}`;
+  }
+  // OpenSSL reads SSL_CERT_DIR as a list of folders.
+  if ((env.SSL_CERT_DIR ?? "").split(delimiter).some((dir) => dir !== "" && inGitWorkTree(dir))) return `${name} was not used. SSL_CERT_DIR names a folder inside a git repository. ${repoCanSet}`;
   return null;
 }
 

@@ -148,7 +148,7 @@ Where the change goes is the developer's choice, never the repository's:
 - That file is read only from a home no repository can write. An `OPENQODEX_HOME` inside a git repository or inside the review snapshots, a home or file reached through a link, one not owned by you, or one others can write turns keyed providers off.
 - A vendor's own key variable, such as `OPENROUTER_API_KEY`, goes only to that vendor's address over https. One variable goes to one address. Variables such as `GITHUB_TOKEN` and `NPM_TOKEN` are never sent.
 - No redirect is followed. A provider that answers with one fails, and the key and the code go nowhere else.
-- A provider is not used when the process accepts any TLS certificate, takes a proxy from its environment (unless `allow_env_proxy: true`), or trusts a certificate authority file inside a git repository. A repository can set each of these.
+- A provider is not used when the process accepts any TLS certificate, takes a proxy from its environment (unless `allow_env_proxy: true`), or trusts a certificate authority file or folder inside a git repository (`NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` or `SSL_CERT_DIR`). A repository can set each of these.
 - A provider reached after another entry could not start or serve reviews only with `fallback: true` on the machine.
 - Before the first request, one line names the provider and its address. `--quiet` does not hide it.
 
