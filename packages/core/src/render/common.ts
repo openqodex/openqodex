@@ -206,9 +206,12 @@ function seatOutcome(s: SeatRecord): string {
 }
 
 // The same line with the reviewer's time and cost, for the text and HTML
-// reports: "... 1 only it found. 4m 10s, 0.42 USD".
+// reports: "... 1 only it found. 4m 10s, 0.42 USD", then a keyed
+// reviewer's address.
 export function seatDetailLine(s: SeatRecord): string {
-  return `${seatLine(s)} ${seatDuration(s.duration_ms)}, ${s.usage.cost_usd === null ? "cost not reported" : `${s.usage.cost_usd.toFixed(2)} USD`}`;
+  const line = `${seatOutcome(s)} ${seatDuration(s.duration_ms)}, ${s.usage.cost_usd === null ? "cost not reported" : `${s.usage.cost_usd.toFixed(2)} USD`}`;
+  const keyed = keyedSeat(s);
+  return keyed ? `${line}.${keyed}` : line;
 }
 
 // "Reviewers: 1 of 2 finished."

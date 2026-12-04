@@ -89,6 +89,7 @@ describe("a side by side review's reviewers in the outputs", () => {
     const keyed = seat({ name: "deepseek:deepseek-chat", label: "deepseek, model deepseek-chat", kind: "keyed", sent_to: ["api.deepseek.com"], passed: [{ tool: "claude", model: "sonnet", outcome: "failed", reason: limit }] });
     const behind = renderReceipt(report({ seats: [seat({ lead: true }), keyed] }), { html: "r.html", md: "r.md" });
     expect(behind).toContain(`- deepseek:deepseek-chat finished. No findings. Sent by key to api.deepseek.com. It took over from claude, model sonnet: ${limit}.`);
+    expect(renderReview(report({ seats: [seat({ lead: true }), keyed] }), { format: "terminal" })).toContain(`deepseek:deepseek-chat finished. No findings. 4m 10s, 0.42 USD. Sent by key to api.deepseek.com. It took over from claude, model sonnet: ${limit}.`);
     const record = modelCompletionRecord({ changeId: "0123456789abcdef", model: "deepseek-chat", snapshot: { tree: null, before: "a", after: "a" }, candidates: { total: 0, disposed: 0 }, coverage: { covered: 1, unread: [], given: 1 } as unknown as Parameters<typeof modelCompletionRecord>[0]["coverage"], toolLog: [], attempts: [], tools: ["read_file"], submissionErrors: [], keyed: { provider: "deepseek", host: "api.deepseek.com" } });
     const leading = renderReceipt(report({ completion: record, seats: [{ ...keyed, lead: true, passed: undefined }, seat({ name: "codex", label: "codex" })] }), { html: "r.html", md: "r.md" });
     expect(leading.split("api.deepseek.com")).toHaveLength(2);
