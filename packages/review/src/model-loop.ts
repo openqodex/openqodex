@@ -17,7 +17,8 @@
 // it read is used: the log is the brain's.
 import { budgetRefusedLine } from "@openqodex/core";
 import type { ModelToolEntry, ReviewerUsage } from "@openqodex/core";
-import { TIMED_OUT } from "./agents/driver.js";
+import { TIMED_OUT, servingFailure } from "./agents/driver.js";
+import { ProviderError } from "./providers/openai-chat.js";
 import type { Turn } from "./agents/driver.js";
 import type { Budget, Message, ModelResponse, ModelReviewer, ModelUsage, ToolCallRequest, ToolDefinition } from "./reviewer.js";
 import { TOOL_DEFINITIONS, TOOL_NAMES, runTool } from "./tools/index.js";
@@ -40,6 +41,30 @@ export const MODEL_SYSTEM = [
 // refused and say why).
 export const MAX_CALLS_PER_ANSWER = 40;
 export const MAX_TOOL_CALLS_PER_REPLY = 16;
+
+// ---------- retries, for a keyed provider only ----------
+
+// How a keyed provider's transient failures (a rate limit, an overload, a
+// dropped connection) are retried. The library passes no policy, so a
+// host's client gets exactly one attempt per call. Each retry is a request
+// of its own, recorded as its own call (`retryOf` names the first). The
+// wait is the provider's Retry-After when it sends one, else the next of
+// `delaysMs`, each made up to a quarter longer at random; a Retry-After
+// past `maxRetryAfterMs` is not waited: the next reviewer takes over.
+// `perSeat`: the most retries all sessions of one reviewer make in one
+// review. `staggerMs`: after a hold, the seat's sessions go one at a time,
+// this far apart.
+export type RetryPolicy = { delaysMs: readonly number[]; perSeat: number; maxRetryAfterMs: number; staggerMs: number; jitter: () => number };
+export const RETRIES_PER_CALL = 3;
+export const RETRIES_PER_REVIEW = 16;
+export const DEFAULT_RETRY: RetryPolicy = { delaysMs: [2_000, 6_000, 15_000], perSeat: RETRIES_PER_REVIEW, maxRetryAfterMs: 60_000, staggerMs: 500, jitter: () => Math.random() * 0.25 };
+
+// One reviewer's shared pace: no session of it sends before `notBefore`
+// (set by a rate limit), and `left` retries remain for all of them.
+export type SeatPace = { notBefore: number; left: number };
+export const seatPace = (policy: RetryPolicy = DEFAULT_RETRY): SeatPace => ({ notBefore: 0, left: policy.perSeat });
+
+const RETRIED = new Set(["rate-limit", "overloaded", "network"]);
 
 // ---------- callModel: the boundary every model attempt crosses ----------
 
@@ -114,7 +139,9 @@ function readMessage(response: unknown): ModelResponse["message"] | string {
 // primary's, for the second reviewer), counted in the usage the budget sees.
 // `deadline`: on the `now` clock; no budget is asked and no transport is
 // called once it has passed, however quickly the calls before it resolved.
-export function callModel(args: { reviewer: ModelReviewer; role: ReviewerRole; budget?: Budget; now: () => number; tools?: ToolDefinition[]; earlier?: readonly CallRecord[]; shared?: CallRecord[]; budgetState?: ModelBudgetState; deadline?: number }): ModelCaller {
+// `retry` and `pace`: a keyed provider's retries (RetryPolicy); left out,
+// each call is one attempt, as the contract gives a host.
+export function callModel(args: { reviewer: ModelReviewer; role: ReviewerRole; budget?: Budget; now: () => number; tools?: ToolDefinition[]; earlier?: readonly CallRecord[]; shared?: CallRecord[]; budgetState?: ModelBudgetState; deadline?: number; retry?: RetryPolicy; pace?: SeatPace }): ModelCaller {
   const { reviewer, role, budget, now } = args;
   const budgetState = args.budgetState ?? { pending: Promise.resolve(), refused: false };
   const keep = (record: CallRecord) => { attempts.push(record); args.shared?.push(record); };
@@ -127,88 +154,151 @@ export function callModel(args: { reviewer: ModelReviewer; role: ReviewerRole; b
   let resolveStop: (value: typeof stoppedReply) => void;
   const stopReply = new Promise<typeof stoppedReply>((resolve) => { resolveStop = resolve; });
   let running: { record: CallRecord; started: number } | null = null;
-  return {
+  // The request in flight's own stop: a stopped review ends it at once.
+  let inFlight: AbortController | null = null;
+  // Waits `ms`, or less when the caller stops: true when the wait ran out.
+  const sleep = (ms: number) =>
+    new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => resolve(true), Math.max(0, ms));
+      void stopReply.then(() => {
+        clearTimeout(timer);
+        resolve(false);
+      });
+    });
+  // The failure line of a thrown call: a keyed provider's kind that says
+  // its model cannot serve reads as a login tool's would, so the list moves
+  // on; a cut answer or a redirect is its own plain line.
+  const failureOf = (error: unknown): string => {
+    if (error instanceof ProviderError) {
+      if (error.kind === "stopped") return stopped ?? "the review stopped";
+      if (error.kind === "truncated" || error.kind === "redirect") return error.message;
+      return servingFailure(error.kind, error.message) ?? `the model call failed: ${firstLine(error)}`;
+    }
+    return `the model call failed: ${firstLine(error)}`;
+  };
+  type Once = Called | { error: unknown; callId: string; failure: string };
+  const caller: ModelCaller = {
     attempts,
     stop(reason) {
       stopped ??= reason;
       resolveStop(stoppedReply);
+      inFlight?.abort();
       if (running !== null) {
         running.record.durationMs = now() - running.started;
         running = null;
       }
     },
     async call(purpose, messages, onInvoke) {
+      let retryOf: string | null = null;
+      for (let retries = 0; ; retries++) {
+        // A rate limit holds every session of the seat; after the hold they
+        // go one at a time.
+        const pace = args.pace;
+        if (pace !== undefined && now() < pace.notBefore) {
+          const slot = pace.notBefore;
+          pace.notBefore = slot + (args.retry?.staggerMs ?? 0);
+          if (args.deadline !== undefined && slot >= args.deadline) return { failure: DEADLINE_PASSED };
+          if (!(await sleep(slot - now()))) return { failure: stopped ?? "the review stopped" };
+        }
+        const out = await once(purpose, messages, onInvoke, retryOf);
+        if (!("error" in out)) return out;
+        const failed = { failure: out.failure };
+        const policy = args.retry;
+        const e = out.error;
+        if (policy === undefined || pace === undefined || stopped !== null || !(e instanceof ProviderError) || !RETRIED.has(e.kind) || retries >= policy.delaysMs.length || pace.left <= 0) return failed;
+        if (e.retryAfterMs !== null && e.retryAfterMs > policy.maxRetryAfterMs) return failed;
+        const wait = (e.retryAfterMs ?? policy.delaysMs[retries]!) * (1 + policy.jitter());
+        if (args.deadline !== undefined && now() + wait >= args.deadline) return failed;
+        pace.left--;
+        pace.notBefore = Math.max(pace.notBefore, now() + wait);
+        retryOf ??= out.callId;
+      }
+    },
+  };
+  // One request: the budget asked, the transport called once.
+  async function once(purpose: ModelPurpose, messages: readonly Message[], onInvoke: () => void, retryOf: string | null): Promise<Once> {
+    if (stopped !== null) return { failure: stopped };
+    if (late()) return { failure: DEADLINE_PASSED };
+    n++;
+    const callId = `${role}-${n}`;
+    const base = { callId, reviewer: role, purpose, attempt: 1 as const, model: reviewer.model, ...(retryOf !== null ? { retryOf } : {}) };
+    // The request as it will be sent, so the budget prices what is sent.
+    const request = { callId, attempt: 1 as const, purpose, messages: [...messages], tools: structuredClone(tools), maxOutputTokens: reviewer.maxOutputTokens };
+    const record: CallRecord = { ...base, inputTokens: null, outputTokens: null, outcome: "failed", durationMs: 0 };
+    const earlier = budgetState.pending;
+    let release!: () => void;
+    budgetState.pending = new Promise<void>((resolve) => { release = resolve; });
+    // A stop while waiting leaves the queue; this slot opens once the holder is done.
+    const acquired = await Promise.race([earlier.then(() => true), stopReply.then(() => false)]);
+    if (!acquired) { void earlier.then(release); return { failure: stopped ?? "the review stopped" }; }
+    try {
       if (stopped !== null) return { failure: stopped };
       if (late()) return { failure: DEADLINE_PASSED };
-      n++;
-      const callId = `${role}-${n}`;
-      const base = { callId, reviewer: role, purpose, attempt: 1 as const, model: reviewer.model };
-      // The request as it will be sent, so the budget prices what is sent.
-      const request = { callId, attempt: 1 as const, purpose, messages: [...messages], tools: structuredClone(tools), maxOutputTokens: reviewer.maxOutputTokens };
-      const record: CallRecord = { ...base, inputTokens: null, outputTokens: null, outcome: "failed", durationMs: 0 };
-      const earlier = budgetState.pending;
-      let release!: () => void;
-      budgetState.pending = new Promise<void>((resolve) => { release = resolve; });
-      // A stop while waiting leaves the queue; this slot opens once the holder is done.
-      const acquired = await Promise.race([earlier.then(() => true), stopReply.then(() => false)]);
-      if (!acquired) { void earlier.then(release); return { failure: stopped ?? "the review stopped" }; }
-      try {
-        if (stopped !== null) return { failure: stopped };
-        if (late()) return { failure: DEADLINE_PASSED };
-        if (budget) {
-          // Reserve the call before another session asks against shared usage.
-          let yes = false;
-          const finder = role.startsWith("finder:");
-          if (!budgetState.refused && !(finder && budgetState.findRefused === true)) try {
-            const requestChars = JSON.stringify(request.messages).length + JSON.stringify(request.tools).length;
-            yes = (await Promise.race([budget.authorize({ callId, attempt: 1, reviewer: role, purpose, model: reviewer.model, maxOutputTokens: reviewer.maxOutputTokens, requestChars, usageSoFar: usageTotals(args.shared ?? [...(args.earlier ?? []), ...attempts]) }), stopReply])) === true;
-          } catch {
-            yes = false;
-          }
-          if (stopped !== null) return { failure: stopped };
-          if (!yes) {
-            if (finder) budgetState.findRefused = true;
-            else budgetState.refused = true;
-            keep({ ...record, outcome: "refused" });
-            return { failure: budgetRefusedLine(purpose, n) };
-          }
+      if (budget) {
+        // Reserve the call before another session asks against shared usage.
+        let yes = false;
+        const finder = role.startsWith("finder:");
+        if (!budgetState.refused && !(finder && budgetState.findRefused === true)) try {
+          const requestChars = JSON.stringify(request.messages).length + JSON.stringify(request.tools).length;
+          yes = (await Promise.race([budget.authorize({ callId, attempt: 1, reviewer: role, purpose, model: reviewer.model, maxOutputTokens: reviewer.maxOutputTokens, requestChars, usageSoFar: usageTotals(args.shared ?? [...(args.earlier ?? []), ...attempts]) }), stopReply])) === true;
+        } catch {
+          yes = false;
         }
-        if (late()) return { failure: DEADLINE_PASSED };
-        onInvoke();
-        keep(record);
-      } finally { release(); }
-      const started = now();
-      running = { record, started };
-      let response: unknown;
-      try {
-        // One attempt: the contract allows no retry, here or in the host.
-        response = await Promise.race([reviewer.complete(request), stopReply]);
-      } catch (error) {
-        if (running?.record !== record) return { failure: stopped ?? "the review stopped" };
-        running = null;
-        record.durationMs = now() - started;
-        return { failure: `the model call failed: ${firstLine(error)}` };
+        if (stopped !== null) return { failure: stopped };
+        if (!yes) {
+          if (finder) budgetState.findRefused = true;
+          else budgetState.refused = true;
+          keep({ ...record, outcome: "refused" });
+          return { failure: budgetRefusedLine(purpose, n) };
+        }
       }
-      // Stopped while the call ran: it is recorded as failed already.
+      if (late()) return { failure: DEADLINE_PASSED };
+      onInvoke();
+      keep(record);
+    } finally { release(); }
+    const started = now();
+    running = { record, started };
+    // Ends the request when the review stops or its deadline passes.
+    const abort = new AbortController();
+    inFlight = abort;
+    const timer = args.deadline !== undefined ? setTimeout(() => abort.abort(), Math.max(0, args.deadline - now())) : null;
+    timer?.unref?.();
+    let response: unknown;
+    try {
+      // One attempt per request: the client never retries, and the host's
+      // client gets no second one (only a keyed provider's policy, above,
+      // sends a new request, recorded as its own call).
+      response = await Promise.race([reviewer.complete({ ...request, signal: abort.signal }), stopReply]);
+    } catch (error) {
       if (running?.record !== record) return { failure: stopped ?? "the review stopped" };
       running = null;
       record.durationMs = now() - started;
-      const usage = readUsage(response);
-      if (typeof usage === "string") return { failure: `the model reviewer's reply could not be read: ${usage}` };
-      Object.assign(record, {
-        outcome: "ok",
-        inputTokens: usage.inputTokens,
-        outputTokens: usage.outputTokens,
-        ...(usage.servedModel !== undefined ? { servedModel: usage.servedModel } : {}),
-        ...(usage.cacheReadTokens !== undefined ? { cacheReadTokens: usage.cacheReadTokens } : {}),
-        ...(usage.cacheWriteTokens !== undefined ? { cacheWriteTokens: usage.cacheWriteTokens } : {}),
-        ...(usage.costUsd !== undefined ? { costUsd: usage.costUsd } : {}),
-      } satisfies Partial<CallRecord>);
-      const message = readMessage(response);
-      if (typeof message === "string") return { failure: `the model reviewer's reply could not be read: ${message}` };
-      return { response: { message, usage }, callId };
-    },
-  };
+      if (error instanceof ProviderError) record.failureKind = error.kind;
+      return { error, callId, failure: late() ? DEADLINE_PASSED : failureOf(error) };
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+      if (inFlight === abort) inFlight = null;
+    }
+    // Stopped while the call ran: it is recorded as failed already.
+    if (running?.record !== record) return { failure: stopped ?? "the review stopped" };
+    running = null;
+    record.durationMs = now() - started;
+    const usage = readUsage(response);
+    if (typeof usage === "string") return { failure: `the model reviewer's reply could not be read: ${usage}` };
+    Object.assign(record, {
+      outcome: "ok",
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      ...(usage.servedModel !== undefined ? { servedModel: usage.servedModel } : {}),
+      ...(usage.cacheReadTokens !== undefined ? { cacheReadTokens: usage.cacheReadTokens } : {}),
+      ...(usage.cacheWriteTokens !== undefined ? { cacheWriteTokens: usage.cacheWriteTokens } : {}),
+      ...(usage.costUsd !== undefined ? { costUsd: usage.costUsd } : {}),
+    } satisfies Partial<CallRecord>);
+    const message = readMessage(response);
+    if (typeof message === "string") return { failure: `the model reviewer's reply could not be read: ${message}` };
+    return { response: { message, usage }, callId };
+  }
+  return caller;
 }
 
 // ---------- the session ----------
@@ -240,8 +330,8 @@ function runningUsage(attempts: CallRecord[]): ReviewerUsage {
   return { turns: t.invoked, input_tokens: t.inputTokens, output_tokens: t.outputTokens, cost_usd: t.costUsd };
 }
 
-export function modelSession(args: { reviewer: ModelReviewer; role: ReviewerRole; box: ToolBox; budget?: Budget; now: () => number; earlier?: readonly CallRecord[]; shared?: CallRecord[]; budgetState?: ModelBudgetState; deadline?: number }): ModelSession {
-  const caller = callModel({ reviewer: args.reviewer, role: args.role, budget: args.budget, now: args.now, earlier: args.earlier, shared: args.shared, budgetState: args.budgetState, ...(args.deadline !== undefined ? { deadline: args.deadline } : {}) });
+export function modelSession(args: { reviewer: ModelReviewer; role: ReviewerRole; box: ToolBox; budget?: Budget; now: () => number; earlier?: readonly CallRecord[]; shared?: CallRecord[]; budgetState?: ModelBudgetState; deadline?: number; retry?: RetryPolicy; pace?: SeatPace }): ModelSession {
+  const caller = callModel({ reviewer: args.reviewer, role: args.role, budget: args.budget, now: args.now, earlier: args.earlier, shared: args.shared, budgetState: args.budgetState, ...(args.deadline !== undefined ? { deadline: args.deadline } : {}), ...(args.retry && args.pace ? { retry: args.retry, pace: args.pace } : {}) });
   const log: ToolLogEntry[] = [];
   const transcript: Message[] = [freeze({ role: "system", text: MODEL_SYSTEM })];
   // Results served and not yet carried by an invoked request.

@@ -67,13 +67,41 @@ const OVERLOADED = /overloaded/i;
 export function reviewerError(message: string | null, fallback = "unknown", secrets: string[] = []): string {
   const whole = message === null ? "" : redactSecrets(message, secrets).replace(/\s+/g, " ").trim();
   const said = whole.slice(0, 200) || fallback;
-  if (RATE_LIMIT.test(whole)) return `the reviewer hit a rate limit (${said})`;
-  if (PLAN_LIMIT.test(whole)) return `the reviewer hit its usage or plan limit (${said})`;
-  if (MODEL_UNAVAILABLE.test(whole)) return `${MODEL_CANNOT_SERVE}: it does not exist or this login has no access to it (${said})`;
-  return OVERLOADED.test(whole) ? `${MODEL_CANNOT_SERVE}: it is overloaded (${said})` : `the reviewer stopped with an error (${said})`;
+  if (RATE_LIMIT.test(whole)) return servingFailure("rate-limit", said)!;
+  if (PLAN_LIMIT.test(whole)) return servingFailure("plan-limit", said)!;
+  if (MODEL_UNAVAILABLE.test(whole)) return servingFailure("model-unavailable", said)!;
+  return OVERLOADED.test(whole) ? servingFailure("overloaded", said)! : `the reviewer stopped with an error (${said})`;
 }
 
 const MODEL_CANNOT_SERVE = "the reviewer's model cannot serve this review";
+
+// The failure line of a reviewer whose model cannot serve the review, for a
+// login tool's own words (reviewerError) and a keyed provider's failure kind
+// (model-loop.ts) alike, so both read the same and cannotServe() matches
+// both. Null for a kind that says nothing about the model: the session
+// fails as any failure does, and the list does not move on.
+export function servingFailure(kind: string, said: string): string | null {
+  switch (kind) {
+    case "rate-limit":
+      return `the reviewer hit a rate limit (${said})`;
+    case "plan-limit":
+      return `the reviewer hit its usage or plan limit (${said})`;
+    case "model-unavailable":
+      return `${MODEL_CANNOT_SERVE}: it does not exist or this login has no access to it (${said})`;
+    case "overloaded":
+      return `${MODEL_CANNOT_SERVE}: it is overloaded (${said})`;
+    case "key-refused":
+      return `${MODEL_CANNOT_SERVE}: the provider refused the key (${said})`;
+    case "too-large":
+      return `${MODEL_CANNOT_SERVE}: the review is larger than its context (${said})`;
+    case "unreachable":
+      return `${MODEL_CANNOT_SERVE}: nothing answered at its address (${said})`;
+    case "network":
+      return `${MODEL_CANNOT_SERVE}: the connection kept failing (${said})`;
+    default:
+      return null;
+  }
+}
 
 // The failure names a rate, usage or plan limit (reviewerError).
 export function namesLimit(failure: string): boolean {

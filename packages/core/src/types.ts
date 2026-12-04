@@ -857,6 +857,10 @@ export type ModelAttempt = {
   outcome: "ok" | "failed" | "refused";
   usage: ModelCallUsage | null;
   durationMs: number;
+  // A keyed provider's retry: the first request of the call this one
+  // repeats, and why a failed request failed.
+  retryOf?: string;
+  failureKind?: string;
 };
 
 // The completion record of a review by a model reviewer: the brain built

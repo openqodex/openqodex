@@ -34,6 +34,8 @@ function attempt(c: CallRecord, model: string): ModelAttempt {
             ...(c.costUsd !== undefined ? { costUsd: c.costUsd } : {}),
           },
     durationMs: c.durationMs,
+    ...(c.retryOf !== undefined ? { retryOf: c.retryOf } : {}),
+    ...(c.failureKind !== undefined ? { failureKind: c.failureKind } : {}),
   };
 }
 
