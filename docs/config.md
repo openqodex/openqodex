@@ -379,7 +379,7 @@ It has no web search.
 It takes no effort setting.
 It has no spend cap. The call limit and the time limit bound a review.
 The cost is shown only when the provider reports it.
-A long review can pass a small model's context limit. The review then moves to the next reviewer, or ends incomplete.
+A long review can pass a small model's context limit. The review then moves to the next reviewer. With none left, the full review is unavailable.
 Prompt caching depends on the provider. A review may cost more than on a plan login.
 It cannot review the whole repository (--all) yet.
 Your code goes to the provider you set up. Its retention rules are that provider's.

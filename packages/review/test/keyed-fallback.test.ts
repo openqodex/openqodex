@@ -87,7 +87,8 @@ function limited(name: string): ModelReviewer & { sent: number } {
   return m;
 }
 
-type Keyed = { reviewer: ModelReviewer & { requests?: unknown[]; sent?: number }; fallback: boolean };
+// `keyEnv` null: an address that takes no key.
+type Keyed = { reviewer: ModelReviewer & { requests?: unknown[]; sent?: number }; fallback: boolean; keyEnv?: null };
 
 async function review(list: ReviewerEntry[], drivers: ReviewerDriver[], keyed: Record<string, Keyed>, more: { all?: boolean; noModels?: boolean; model?: ReviewDeps["model"]; onWork?: (work: string) => void } = {}) {
   const dir = tempDir("oq-keyed-repo-");
@@ -118,7 +119,7 @@ async function review(list: ReviewerEntry[], drivers: ReviewerDriver[], keyed: R
         if (k === undefined) return { ok: false, reason: `${entry.provider} is not set up on this machine` };
         const inner = k.reviewer;
         const reviewer: ModelReviewer = { ...inner, complete: (request) => { order.push(`request ${entry.provider}`); return inner.complete.call(inner, request); } };
-        return { ok: true, reviewer, host: `${entry.provider}.example`, baseUrl: `https://${entry.provider}.example/v1`, keyEnv: `${entry.provider.toUpperCase()}_KEY`, fallback: k.fallback };
+        return { ok: true, reviewer, host: `${entry.provider}.example`, baseUrl: `https://${entry.provider}.example/v1`, keyEnv: k.keyEnv === null ? null : `${entry.provider.toUpperCase()}_KEY`, fallback: k.fallback };
       };
   const result: ReviewCoreResult = await runReviewCore(
     { repoRoot: dir, config: makeConfig({ stages: false }), scope: {}, target: head, only: ["osv-scanner"], noGraph: true, reviewer: list, web: false, timeoutMs: 30_000, runtimeVersion: "0.0.0-test", ...(more.all ? { all: true } : {}) },
@@ -158,6 +159,14 @@ describe("the fallback table", () => {
     expect(result.report.findings).toEqual([]);
     expect(stub.requests.length).toBeGreaterThan(0);
     const line = order.indexOf(`warning ${SENDS}`);
+    expect(line).toBeGreaterThanOrEqual(0);
+    expect(line).toBeLessThan(order.indexOf("request stub"));
+  });
+
+  it("3. a provider that takes no key says so, never naming a key, before its first request", async () => {
+    const stub = fixtureModel({ model: "stub-model" });
+    const { order } = await review([{ provider: "stub", model: "stub-model" }], [], { stub: { reviewer: stub, fallback: false, keyEnv: null } });
+    const line = order.indexOf("warning openqodex: this review sends the change to stub at https://stub.example/v1. It sends no key.");
     expect(line).toBeGreaterThanOrEqual(0);
     expect(line).toBeLessThan(order.indexOf("request stub"));
   });

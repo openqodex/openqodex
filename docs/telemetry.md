@@ -85,7 +85,7 @@ Sent once for each OpenQodex home, by the background process that creates its in
 | `exitCode` | The exit code. |
 | `nothing` | For a scan: whether there was no change to scan. |
 | `demo` | For a scan: whether `openqodex demo` ran it. |
-| `reviewer`, `reviewerVersion` | The reviewer (`claude`, `codex`, `cursor` or `other`) and its version number. |
+| `reviewer`, `reviewerVersion` | The reviewer (`claude`, `codex`, `cursor`, `keyed` or `other`) and its version number. A keyed provider sends no version. |
 | `modelRequested` | The model the config or the command line asked for, `default` when none, `other` when it is not a known public model. |
 | `modelReported` | The model the reviewer said it used, `unknown` when it named none, `mixed` when it named more than one. |
 | `effortRequested` | The reasoning effort asked for, or `default`. |

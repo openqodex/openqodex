@@ -38,6 +38,8 @@
 //     the CA file gets past the check.
 // 14. A home that is a file, or sits under one, crashes the run instead
 //     of being refused with its reason.
+// 15. A machine provider named like a reviewer (claude) or in capitals
+//     is taken, and shadows the reviewer or reads two ways.
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -163,6 +165,11 @@ describe("the providers block", () => {
     expect(reason(resolve(repos, "openrouter", "m", env, tempDir("oq-prov-other-")))).toBe("openrouter is limited to some repositories on this machine. This repository is not one of them.");
   });
 
+  it("15. a machine provider named as a reviewer, or not in lower case, is refused", () => {
+    expect(reason(resolve("providers:\n  claude:\n    base_url: https://x.example.com\n    key_env: none\n", "claude"))).toBe("providers.claude: claude is a reviewer's name, not a provider's");
+    expect(reason(resolve("providers:\n  OpenRouter:\n", "OpenRouter"))).toMatch(/^providers\.OpenRouter: a provider's name is lower case letters/);
+  });
+
   it("12. a misspelled key is named with the near one, and a list is refused in plain words", () => {
     expect(reason(resolve("providers:\n  mine:\n    baseUrl: https://x.example.com\n    key_env: none\n", "mine"))).toBe("unknown key baseUrl under providers.mine (did you mean base_url?)");
     const listed = machineProviders(machine("providers:\n  - openrouter\n"));
@@ -198,6 +205,15 @@ describe("the folder provider settings are read from", () => {
     const a = account();
     const snapshot = trustedProviderHome({ home: withConfig(join(a, ".openqodex", "checkouts", "abc", "home")), account: a });
     expect(snapshot.ok || snapshot.why).toBe("is inside the review snapshots folder");
+  });
+
+  it("10. a home under a link that leads into a repository is not trusted", () => {
+    const repo = gitRepo();
+    mkdirSync(join(repo, "inner"));
+    const link = join(tempDir("oq-prov-parent-"), "linked");
+    symlinkSync(join(repo, "inner"), link);
+    const t = trustedProviderHome({ home: withConfig(join(link, ".openqodex")), account: account() });
+    expect(t.ok || t.why).toBe("is inside a git repository");
   });
 
   it("10. HOME moved into a repository is not trusted", () => {
@@ -279,6 +295,16 @@ describe("the environment between the tool and the provider", () => {
     for (const flag of ["--use_env_proxy", "--use-env-proxy=true", "--use_env-proxy"]) expect(networkProblem("p", {}, [flag], false), flag).toMatch(/through a proxy/);
     expect(networkProblem("p", { NODE_OPTIONS: "--max-old-space-size=100" }, ["--max-old-space-size=100"], false)).toBeNull();
     expect(networkProblem("p", { NODE_OPTIONS: "--use_env_proxy" }, ["--use_env_proxy"], true)).toBeNull();
+  });
+
+  it("13. the run's own resolution applies every environment check, not only the check itself", () => {
+    const yaml = "providers:\n  mine:\n    base_url: https://x.example.com\n    key_env: none\n";
+    expect(reason(resolve(yaml, "mine", "m-1", { NODE_OPTIONS: '"--use_env_proxy"' }))).toMatch(/^mine was not used\. This process routes network calls through a proxy/);
+    expect(reason(resolveProvider("mine", "m-1", { repoRoot: tempDir("oq-prov-cwd-"), env: {}, execArgv: ["--use_env_proxy"], homes: machine(yaml) }))).toMatch(/through a proxy/);
+    expect(reason(resolve(yaml, "mine", "m-1", { NODE_TLS_REJECT_UNAUTHORIZED: "0" }))).toMatch(/accepts any TLS certificate/);
+    const repo = gitRepo();
+    writeFileSync(join(repo, "ca.pem"), "x");
+    expect(reason(resolve(yaml, "mine", "m-1", { NODE_EXTRA_CA_CERTS: join(repo, "ca.pem") }))).toMatch(/NODE_EXTRA_CA_CERTS names a file inside a git repository/);
   });
 
   it("13. a CA file reached through a link outside any repository, pointing into one, stops the provider", () => {
