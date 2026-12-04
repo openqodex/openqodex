@@ -640,7 +640,7 @@ const WORDS: Record<string, readonly string[]> = {
   blockOn: SEVERITIES,
 };
 const LISTS: Record<string, readonly string[]> = {
-  flags: ["--cwd", "--config", "--format", "--output", "--no-color", "--quiet", "--verbose", "--no-install", "--offline", "--uncommitted", "--base", "--only", "--skip", "--agent", "--finalize", "--all", "--no-graph", "--run", "--reviewer", "--timeout", "--block-on-severity", "--instructions", "--instructions-ref", "--report-dir", "--reviewer-web", "--reviewer-model", "--reviewer-effort", "--install", "--all-scanners", "--json", "--require-all", "--project", "--hook", "--no-repo", "--no-review", "--mcp", "--no-mcp", "--yes", "-y", "--uninstall", "--dry-run", "--now", "--rollback", "--off", "--on", "--status", "--write", "--repo", "--send-last", "--list", "--revoke", "--force", "--full", "--compact", "--exclude-tests", "--file", "--name", "--tier", "--depth", "--limit", "--cursor", "--generation", "--edges", "--level", "--text", "--tokens", "--budget-ms", "--context"],
+  flags: ["--cwd", "--config", "--format", "--output", "--no-color", "--quiet", "--verbose", "--no-install", "--offline", "--uncommitted", "--base", "--only", "--skip", "--agent", "--finalize", "--all", "--no-graph", "--run", "--reviewer", "--timeout", "--block-on-severity", "--instructions", "--instructions-ref", "--report-dir", "--reviewer-web", "--reviewer-model", "--reviewer-effort", "--intent-file", "--install", "--all-scanners", "--json", "--require-all", "--project", "--hook", "--no-repo", "--no-review", "--mcp", "--no-mcp", "--yes", "-y", "--uninstall", "--dry-run", "--now", "--rollback", "--off", "--on", "--status", "--write", "--repo", "--send-last", "--list", "--revoke", "--force", "--full", "--compact", "--exclude-tests", "--file", "--name", "--tier", "--depth", "--limit", "--cursor", "--generation", "--edges", "--level", "--text", "--tokens", "--budget-ms", "--context"],
   agents: ["claude-code", "cursor", "codex", "cline", "goose"],
   scannersRan: SCANNERS,
   scannersFailed: SCANNERS,
@@ -1375,6 +1375,10 @@ describe("values built from text (failure 4)", () => {
     expect(format([])).toBe("terminal");
     const flags = commandProps({ command: "graph", args: ["callers", "x", "--depth", "2", "--generation", "g1", "--budget-ms=100", "--json"], exitCode: 0, durationMs: 1, threw: false, interrupted: false }).flags;
     expect(flags).toEqual(["--depth", "--generation", "--budget-ms", "--json"]);
+    // A review with --intent-file sends the flag's name, a word the payload check takes.
+    const review = commandProps({ command: "review", args: ["--intent-file", "/x/intent.md"], exitCode: 0, durationMs: 1, threw: false, interrupted: false }).flags;
+    expect(review).toEqual(["--intent-file"]);
+    expect(badValue("flags", review)).toBeNull();
   });
 
   it("one public model under two spellings is that model; two names off the list are mixed", () => {

@@ -96,13 +96,13 @@ import { createToolResolver, isSettingsFilePath } from "@openqodex/scanners";
 import { meterSession } from "./agent-usage.js";
 import { REVIEWER_NAMES, cannotServe, hostAgent, startUnchecked } from "./agents/driver.js";
 import type { Detected, ReviewerDriver, ReviewerSession, Turn } from "./agents/driver.js";
-import { checkContext, useContext } from "./context.js";
+import { checkContext, guardIntent, useContext } from "./context.js";
 import type { ContextItem } from "./context.js";
 import { converse, deliverRanges, redactSnapshot } from "./conversation.js";
 import type { Conversation, CorrectionRound, Speaker } from "./conversation.js";
 import { modelSession, modelToolEntry } from "./model-loop.js";
 import type { ModelSession } from "./model-loop.js";
-import { NEIGHBOURHOOD_BLOCK_BYTES, buildNeighbourhood, renderCitedBlock, renderContractsBlock, renderNeighbourhoodBlock } from "./neighbourhood.js";
+import { NEIGHBOURHOOD_BLOCK_BYTES, buildNeighbourhood, contractsBlock, renderCitedBlock, renderContractsBlock, renderNeighbourhoodBlock } from "./neighbourhood.js";
 import type { Neighbourhood } from "./neighbourhood.js";
 import { longestBrief, obligations, partBudget, unitsOf } from "./units.js";
 import { fileProgress, runStagedReview } from "./stages.js";
@@ -158,7 +158,29 @@ export type SnapshotMaker = {
 // its head, its base and their merge base, the lines it has to say, and
 // `release`, which removes anything the host made to resolve it (the CLI's
 // temporary ref of a fetched pull request head) once the scan is done.
-export type ResolvedTarget = { headSha: string; baseRef: string; baseSource: BaseSource; baseSha: string; mergeBase: string; notes: string[]; release(): Promise<void> };
+// `pullRequest`: a pull request's title and body, when the host read them;
+// they reach the brief as the author's stated intent, never the run target.
+export type ResolvedTarget = { headSha: string; baseRef: string; baseSource: BaseSource; baseSha: string; mergeBase: string; notes: string[]; pullRequest?: PullRequestText | null; release(): Promise<void> };
+
+// A pull request's own words, as the host read them.
+export type PullRequestText = { title: string; body: string; url: string | null };
+
+// What a host is asked for the author's stated intent, once the change and
+// its target are known: the repository, the change's base, the branch or
+// pull request reviewed (null for your own work) and its text, and the
+// scope and scanner choice the review runs with.
+export type IntentQuery = {
+  repoRoot: string;
+  baseSha: string;
+  target: RunTarget | null;
+  pullRequest: PullRequestText | null;
+  uncommitted: boolean;
+  only?: ScannerSource[];
+  skip?: ScannerSource[];
+};
+// The item to quote (kind "intent"), or null, and lines for the report
+// (why the text was left out).
+export type IntentAnswer = { item: ContextItem | null; notes: string[] };
 
 export type ReviewInputs = {
   // The developer's repository: its git, its approvals.
@@ -246,6 +268,10 @@ export type ReviewDeps = {
   resolveTool: ResolveTool;
   // Resolves `ReviewInputs.target`, when there is one.
   resolveTarget: (spec: string) => Promise<ResolvedTarget>;
+  // What the author says the change does (the CLI's intent.ts), asked once
+  // for a change review, never for --all. Its item is checked and quoted
+  // as every context item is; its notes go to the report and the warnings.
+  intent?: (query: IntentQuery) => Promise<IntentAnswer>;
   // The code graph's kept store; left out, the graph is built in memory.
   graphStore?: () => Promise<{ store: GraphStore | null; refused?: string }>;
   // The owners' instructions for the brief, redacted with the scan's
@@ -441,6 +467,7 @@ type Prepared = {
   snapshot: Snapshot;
   tree: string | null;
   target?: RunTarget;
+  pullRequest?: PullRequestText | null;
   whole?: WholeRepo;
   // The whole change findings anchor on, when the scan and the brief took
   // less of it (an incremental review); else the scan's change is the whole.
@@ -542,7 +569,7 @@ async function prepare(inputs: ReviewInputs, deps: ReviewDeps, scanHost: ScanHos
         ? (await scanChange({ repoRoot, workDir: snapshot.tree, config, change: scoped.full, only: ["gitleaks"], host: { resolveTool: scanHost.resolveTool, onProgress: () => {}, ...(scanHost.scratchRoot !== undefined ? { scratchRoot: scanHost.scratchRoot } : {}) }, ...readBase })).secrets
         : [];
       const p = wholeSecrets.length === 0 ? scanned : { ...scanned, secrets: [...new Set([...scanned.secrets, ...wholeSecrets])] };
-      return { p, snapshot, tree: null, target: runTarget, ...(scoped ? { full: scoped.full } : {}) };
+      return { p, snapshot, tree: null, target: runTarget, pullRequest: t.pullRequest ?? null, ...(scoped ? { full: scoped.full } : {}) };
     } finally {
       clock.enter("change");
       await t.release();
@@ -673,15 +700,31 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     const redaction = redactSnapshot(prep.snapshot.tree, p.secrets);
     if (redaction.redacted > 0) say(`Redacted secrets in ${redaction.redacted} ${redaction.redacted === 1 ? "file" : "files"} of the snapshot`);
     const instructions = await deps.instructions(p.secrets);
-    const context = contextItems ? useContext(contextItems, change, p.secrets, deps.scoped?.admit) : null;
+    // The author's stated intent, quoted first among the context items. An
+    // item the context limits refuse is left out with a note, never the review.
+    const stated = deps.intent && !prep.whole ? await deps.intent({ repoRoot, baseSha: change.baseSha, target: prep.target ?? null, pullRequest: prep.pullRequest ?? null, uncommitted: inputs.scope.uncommitted === true, only: inputs.only, skip: inputs.skip }) : null;
+    const intentNotes = [...(stated?.notes ?? [])];
+    let items = contextItems;
+    if (stated?.item) {
+      try {
+        items = checkContext([stated.item, ...(contextItems ?? [])]);
+        say(`Stated intent: ${redact(stated.item.source)}`);
+      } catch (error) {
+        intentNotes.push(`Stated intent was left out: ${(error as Error).message}`);
+      }
+    }
+    for (const note of intentNotes) warn(note);
+    // Every note the report carries from before the reviewer runs.
+    const runNotes = [...(instructions.notes ?? []), ...intentNotes];
+    const context = items ? useContext(items, change, p.secrets, deps.scoped?.admit) : null;
     let lenses: SelectedLens[];
     let impact: ImpactSummary;
     let brief: { text: string; diffFiles: Set<string> };
     // The graph a model reviewer's find_callers asks, and why there is none.
     let graph: Graph | null = null;
     let neighbourhood: Neighbourhood = { symbols: [], packetPath: null, partial: null, durationMs: 0 };
-    const neighbourhoodBlock = (files?: readonly string[], maxBytes?: number) => {
-      try { return renderNeighbourhoodBlock(neighbourhood, files, maxBytes); }
+    const neighbourhoodBlock = (files?: readonly string[], maxBytes?: number, shown?: ReadonlySet<string>) => {
+      try { return renderNeighbourhoodBlock(neighbourhood, files, maxBytes, shown); }
       catch (error) { neighbourhood.partial = (error instanceof Error ? error.message : String(error)).split("\n")[0]!; neighbourhood.cause = "error"; return ""; }
     };
     // A staged brief's cross-file block (the callers of the changed
@@ -725,7 +768,13 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       }
       clock.enter("brief");
       lenses = selectLenses(change, undefined, ruleCoverage(p));
-      brief = buildReviewerBrief({ change, scan, lenses, config, secrets: p.secrets, impactBlock: [renderImpactBlock(impact), neighbourhoodBlock()].filter(Boolean).join("\n\n"), instructions: instructions.text, instructionFiles: instructions.files, ...(instructions.from ? { instructionsFrom: instructions.from } : {}), target: prep.target, confidenceFloor: inputs.confidenceFloor, context: context?.shown, byteLines: (path, from, to) => snapshotByteLines(prep.snapshot.tree, path, from, to) });
+      // The code of the callers the graph names for the changed
+      // declarations, as the staged contracts finder gets it, within that
+      // block's own cap; left out when it cannot be rendered. It comes
+      // before the code around the change, which leaves out its sites.
+      let callers: { text: string; shown: Set<string> } = { text: "", shown: new Set() };
+      try { callers = contractsBlock(neighbourhood, change.changedPaths); } catch { /* The brief keeps the code around the change. */ }
+      brief = buildReviewerBrief({ change, scan, lenses, config, secrets: p.secrets, impactBlock: [renderImpactBlock(impact), callers.text, neighbourhoodBlock(undefined, undefined, callers.shown)].filter(Boolean).join("\n\n"), hasGraph: impact.status === "ok" || impact.status === "partial", instructions: instructions.text, instructionFiles: instructions.files, ...(instructions.from ? { instructionsFrom: instructions.from } : {}), target: prep.target, confidenceFloor: inputs.confidenceFloor, context: context?.shown, byteLines: (path, from, to) => snapshotByteLines(prep.snapshot.tree, path, from, to) });
     }
     const manifest: RunManifest = {
       version: MANIFEST_VERSION,
@@ -879,7 +928,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         const coverage = model
           ? modelCoverage({ change, briefSent: true, obligations: stagedRun.obligations, briefCarried: stagedRun.briefCarried, digestCarried: stagedRun.digestCarried, toolLog: modelLog.map(modelToolEntry), delivered: stagedRun.delivered, lineCount })
           : readCoverage({ change, obligations: stagedRun.obligations, briefCarried: stagedRun.briefCarried, digestCarried: stagedRun.digestCarried, trace: traced ? stagedRun.trace : [], lineCount, delivered: stagedRun.delivered });
-        const notes = [...(stagedRun.report.notes ?? []), ...(instructions.notes ?? []), ...(neighbourhood.partial ? [`Code around the change is partial: ${neighbourhood.partial}`] : [])];
+        const notes = [...(stagedRun.report.notes ?? []), ...runNotes, ...(neighbourhood.partial ? [`Code around the change is partial: ${neighbourhood.partial}`] : [])];
         const report = redactStored({ ...stagedRun.report, impact, ...(notes.length ? { notes } : {}), timings: clock.timings() }, p.secrets);
         if (model) {
           const evidence: ModelReviewEvidence = redactStored({
@@ -1013,7 +1062,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         // The checked report, or an empty one; the model record goes in it
         // where the record is built (modelReport). A host that gave the clock
         // reads it again once it has finished the report.
-        const report: Report = { ...(talk.report ?? talk.checked?.report ?? incompleteReport(full, scan, config, deps.now())), ...((instructions.notes?.length || neighbourhood.partial) ? { notes: [...(instructions.notes ?? []), ...(neighbourhood.partial ? [`Code around the change is partial: ${neighbourhood.partial}`] : [])] } : {}), impact, timings: clock.timings() };
+        const report: Report = { ...(talk.report ?? talk.checked?.report ?? incompleteReport(full, scan, config, deps.now())), ...((runNotes.length || neighbourhood.partial) ? { notes: [...runNotes, ...(neighbourhood.partial ? [`Code around the change is partial: ${neighbourhood.partial}`] : [])] } : {}), impact, timings: clock.timings() };
         const calls = [...evidence.attempts, ...(second?.evidence.attempts ?? [])];
         return await finish({ ended: "model-reviewed", neighbourhood: neighbourhoodStatus(neighbourhood), causes: [], progress: { paths: change.files.map((f) => f.path), unfinished: null }, report, evidence, submission: talk.report ? talk.submission : (talk.checked?.submission ?? talk.submission), change: full, scan, secrets: p.secrets, usage: { calls, totals: usageTotals(calls) }, rounds, ...(second ? { second } : {}), ...(context ? { context: context.manifest } : {}) });
       }
@@ -1052,7 +1101,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         ...(talk.report ?? talk.checked?.report ?? incompleteReport(full, scan, config, deps.now())),
         impact: prep.whole ? null : impact,
         completion,
-        ...((instructions.notes?.length || neighbourhood.partial) ? { notes: [...(instructions.notes ?? []), ...(neighbourhood.partial ? [`Code around the change is partial: ${neighbourhood.partial}`] : [])] } : {}),
+        ...((runNotes.length || neighbourhood.partial) ? { notes: [...runNotes, ...(neighbourhood.partial ? [`Code around the change is partial: ${neighbourhood.partial}`] : [])] } : {}),
       };
       if (completion.status !== "complete") report.verdict = "incomplete";
 
@@ -1346,7 +1395,11 @@ async function reviewInScope(
   let r: ReviewCoreResult;
   try {
     const conventions = await resolveInstructionFiles({ repoRoot: input.clonePath, paths: config.instructionsFiles ?? [], owners: input.instructions ?? "", source: decision.mergeBase.sha, admit: withinScopes(input.scopes) });
-    instructionNotes = conventions.notes;
+    const resolveTool = createToolResolver({ allowInstall: false, installBudgetMs: null, installRoot: options.installRoot });
+    // A stated intent item is scanned for secrets as the laptop's is: the
+    // change's own secrets are not enough for a pull request's text.
+    const intent = input.context !== undefined ? await guardIntent(input.context, { resolveTool, scratchRoot: scratch }) : null;
+    instructionNotes = [...conventions.notes, ...(intent?.notes ?? [])];
     r = await runReviewCore(
       {
         repoRoot: input.clonePath,
@@ -1360,19 +1413,19 @@ async function reviewInScope(
         deadlineAt,
         runtimeVersion,
         ...(options.confidenceFloor !== undefined ? { confidenceFloor: options.confidenceFloor } : {}),
-        ...(input.context !== undefined ? { context: input.context } : {}),
+        ...(intent !== null ? { context: intent.items } : {}),
       },
       {
         drivers: [],
         snapshots: scope.snapshots,
         scoped: scope.scoped,
         scratchRoot: scratch,
-        resolveTool: createToolResolver({ allowInstall: false, installBudgetMs: null, installRoot: options.installRoot }),
+        resolveTool,
         resolveTarget: async () => ({ headSha: input.headSha, baseRef: "the merge base", baseSource: "the host", baseSha: input.mergeBaseSha, mergeBase: input.mergeBaseSha, notes: [], release: async () => {} }),
         // The owners' instructions the host gave, quoted as the laptop quotes
         // its file. Chosen convention files come from the merge base inside the scopes.
         instructions: async (secrets) => {
-          return { ...conventions, text: redactSecrets(input.instructions ?? "", secrets), from: "host" as const };
+          return { ...conventions, notes: instructionNotes, text: redactSecrets(input.instructions ?? "", secrets), from: "host" as const };
         },
         onEvent: (e) => {
           if (e.type === "progress" || e.type === "warning") say(e.line);
