@@ -10,7 +10,7 @@
 [![CI](https://github.com/openqodex/openqodex/actions/workflows/ci.yml/badge.svg)](https://github.com/openqodex/openqodex/actions/workflows/ci.yml)
 [![Discussions](https://img.shields.io/github/discussions/openqodex/openqodex)](https://github.com/openqodex/openqodex/discussions)
 
-[OpenQodex](https://openqodex.com) is open source AI code review, under Apache 2.0. A separate reviewer checks every change your agent writes, before you push. It also reviews pull requests in your own CI, through the GitHub Action. `openqodex review '#42'` reviews one from your laptop. It has no server of its own. It runs on your machine, your CI runners or your own server. A code graph gives your agent a map of your codebase. Works in Claude Code, Codex, Cursor, Cline and Goose.
+[OpenQodex](https://openqodex.com) is open source AI code review, under Apache 2.0. A separate reviewer checks every change your agent writes, before you push. It also reviews pull requests in your own CI, through the GitHub Action. `~/.openqodex/bin/openqodex review '#42'` reviews one from your laptop. It has no server of its own. It runs on your machine, your CI runners or your own server. A code graph gives your agent a map of your codebase. Works in Claude Code, Codex, Cursor, Cline and Goose.
 
 ## Install
 
@@ -55,10 +55,12 @@ Looking for a hosted version? [Get the pricing here](https://openqodex.com/prici
 
 - `~/.openqodex/bin/openqodex review '#42'` reviews a GitHub pull request from your laptop. A pull request link works too.
 - The GitHub Action reviews pull requests in your own workflow: `uses: openqodex/openqodex@v0`.
-- With `ANTHROPIC_API_KEY` set on the step, the Action runs the full review. Without a key, it runs the scanners only.
-- A self-hosted runner where Claude Code or Codex is logged in can review with no key. The Action page names the settings it needs.
-- Pull requests from forks, and Dependabot's, get the scanners only.
-- The job summary shows the report. Code scanning shows the findings on the pull request's changed lines. Code scanning on a private repository needs a GitHub Code Security licence.
+- With `ANTHROPIC_API_KEY` set on the step, the Action runs the full review with Claude Code.
+- On a self-hosted runner, a logged-in Claude Code or Codex can review with no key. The Action page names the settings each needs.
+- The config's reviewer list decides which of them may review. With `review: off`, the Action runs the scanners only.
+- With no reviewer that can start, the Action runs the scanners only.
+- GitHub gives pull requests from forks, and Dependabot's, no repository secrets. Without a reviewer on the runner's own login, they get the scanners only. With `review: required`, the job fails instead.
+- When the review completes, the job summary shows its report. Code scanning shows the uploaded findings on the pull request's changed lines. Code scanning on a private repository needs a GitHub Code Security licence.
 - The Node library reviews a change on your own server, with your own model ([library](https://github.com/openqodex/openqodex/blob/main/docs/library.md)).
 - The [GitHub Action page](https://github.com/openqodex/openqodex/blob/main/docs/github-action.md) has the workflows.
 
@@ -167,7 +169,6 @@ You or your agent can also add a compatible scanner by its GitHub link in `.open
 - No reviewer other than Claude Code or Codex. Cursor cannot be the reviewer. `cursor-agent` 2025.09.18 offered no way to limit it to reading.
 - Without a reviewer, `review` prints "Full review unavailable" and exits 2. It saves the scanner findings, unchecked, to `unchecked-candidates.json`. It also names a fallback command, `review --agent`. In that fallback, your coding agent reviews its own change.
 - Inside the Codex sandbox, a second Codex process does not start. So Codex cannot be the reviewer there. OpenQodex tested this with codex-cli 0.160.0 on macOS.
-- No review on your own API key from the command line. The GitHub Action takes an Anthropic key, and the Node library takes your own model.
 - No Homebrew formula, no install script and no Docker image in this version. Install through npm.
 - No offline copy of the vulnerability databases. osv-scanner checks every lockfile through osv.dev. cargo-deny downloads the RustSec advisory database.
 - No review finds every problem. The report names each stage that did not run.
