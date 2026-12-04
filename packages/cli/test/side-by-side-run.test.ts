@@ -15,6 +15,9 @@
 //     finding.
 //  6. One seat blocking and the other passing exits 0.
 //  7. A run with one reviewer writes a seats folder.
+//  8. A whole-repository run with the set replaces the push hooks' record
+//     of the developer's change, or the checkout's record of the last
+//     change review.
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -93,10 +96,12 @@ afterEach(() => {
 });
 
 let runDir = "";
-async function review(drivers: ReviewerDriver[], sideBySide: { tool: string; model?: string }[] | undefined, format = "terminal"): Promise<number> {
+let repoDir = "";
+async function review(drivers: ReviewerDriver[], sideBySide: { tool: string; model?: string }[] | undefined, format = "terminal", more: { all?: boolean } = {}): Promise<number> {
   const dir = repo();
+  repoDir = dir;
   const { global } = parseFlags(["--cwd", dir, "--no-color", "--format", format], {});
-  const code = await runReview({ flags: global, scope: {}, noGraph: true, only: "sqllint", timeoutMs: 60_000, drivers, ...(sideBySide ? { sideBySide } : {}) });
+  const code = await runReview({ flags: global, scope: {}, noGraph: true, only: "sqllint", timeoutMs: 60_000, drivers, ...(sideBySide ? { sideBySide } : {}), ...more });
   const reviews = join(dir, ".openqodex", "reviews");
   runDir = join(reviews, readdirSync(reviews)[0]!);
   return code;
@@ -145,5 +150,13 @@ describe("the command with reviewers side by side", () => {
     expect(json("reviewer.json").seats).toBeUndefined();
     expect((json("report.json") as Report).seats).toBeUndefined();
     expect(err + out).not.toContain("Reviewers:");
+  });
+
+  it("8. a whole-repository run with the set writes no record of the developer's change for the push hooks", async () => {
+    const code = await review([fake("claude"), fake("codex")], [{ tool: "claude" }, { tool: "codex" }], "terminal", { all: true });
+    expect(code).toBe(0);
+    expect(existsSync(join(repoDir, ".openqodex", "latest.json"))).toBe(false);
+    expect(existsSync(join(repoDir, ".openqodex", "latest-all.json"))).toBe(true);
+    expect(existsSync(join(process.env.OPENQODEX_HOME!, "receipts"))).toBe(false);
   });
 });

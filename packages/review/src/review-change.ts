@@ -396,6 +396,8 @@ export type ReviewCoreResult =
       change: Change;
       scan: ScanResult;
       secrets: string[];
+      // Whether it reviewed the whole repository (--all).
+      whole: boolean;
       target: RunTarget | null;
       usage: { calls: CallRecord[]; totals: UsageTotals };
       seats: SeatRun[];
@@ -1441,7 +1443,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           })
         : buildDisplay({ change: full, secrets: p.secrets });
       const runs: SeatRun[] = closed.map((c, i) => ({ seat: i + 1, name: c.name, status: c.status, lead: i === leadAt, result: ran[i]!.result }));
-      return { ended: "side-by-side", report, display, change: full, scan, secrets: p.secrets, target: prep.target ?? null, usage: { calls, totals: usageTotals(calls) }, seats: runs, ...(context ? { context: context.manifest } : {}) };
+      return { ended: "side-by-side", report, display, change: full, scan, secrets: p.secrets, whole: prep.whole !== undefined, target: prep.target ?? null, usage: { calls, totals: usageTotals(calls) }, seats: runs, ...(context ? { context: context.manifest } : {}) };
     };
     // One seat's result as the merge reads it: its report with its record
     // in it, how it ended and why. A keyed seat's record closes as the

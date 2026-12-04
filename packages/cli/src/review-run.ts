@@ -443,7 +443,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       }
     }
     noteReviewer({ ...leadNote, seats: result.seats.map((s) => ({ name: s.name, status: s.status })) });
-    const written = writeOutputs(report, result.display, status, { "usage.json": `${JSON.stringify(redactStored(result.usage, secrets), null, 2)}\n` }, result.change, false, result.target);
+    const written = writeOutputs(report, result.display, status, { "usage.json": `${JSON.stringify(redactStored(result.usage, secrets), null, 2)}\n` }, result.change, result.whole, result.target);
     if (!written.ok) return EXIT_TOOL_FAILED;
     emitReview(written.out.report, o.flags, repoRoot, written.out.paths);
     if (o.end) o.end.ended = status === "complete" ? "finished" : "incomplete";
