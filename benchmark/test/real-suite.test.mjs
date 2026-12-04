@@ -20,7 +20,6 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { benchRoot } from "../lib/cases.mjs";
-import { CAUSES_VERSION } from "../lib/causes.mjs";
 import { attemptDir, executeRun, planJobs, runManifest, sampleRecord, scanSampleRecord } from "../lib/runner.mjs";
 import { aacrTruth, listCases, readCase, readSuite, selectCases, specCopy } from "../lib/suites.mjs";
 import { loadRun, scoreRun } from "../score.mjs";
@@ -283,8 +282,9 @@ describe("fixing issue 141 changes the score of a planted sample", () => {
     const golden = JSON.parse(readFileSync(GOLDEN, "utf8"));
     // The samples name their served model: a review whose record names none is unhealthy (issue 284).
     golden.score.reviewers.claude.model = "claude-opus-5-5";
-    // The causes carry their rule version, bumped since; their counts are unchanged.
-    golden.score.byConfig["claude-graph-on"].causes.version = CAUSES_VERSION;
+    // The causes carry their rule version, 2 since correction rounds are read
+    // per session; the counts are unchanged.
+    golden.score.byConfig["claude-graph-on"].causes.version = 2;
     expect({ ...now, unresolved: withoutQueueFields8(now.unresolved) }).toEqual(golden);
     for (const item of now.unresolved) for (const k of QUEUE_FIELDS_8) expect(item, k).toHaveProperty(k);
   });
@@ -314,7 +314,7 @@ describe("keying rulings on the spec version changes the score of a planted samp
   const golden = () => {
     const saved = JSON.parse(readFileSync(GOLDEN, "utf8"));
     saved.score.reviewers.claude.model = "claude-opus-5-5";
-    saved.score.byConfig["claude-graph-on"].causes.version = CAUSES_VERSION;
+    saved.score.byConfig["claude-graph-on"].causes.version = 2;
     return saved;
   };
   const nearId = () => golden().outcomes.find((o) => o.outcome === "near").findingId;

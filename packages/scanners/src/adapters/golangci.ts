@@ -574,7 +574,15 @@ export async function trimGolangciCaches(scratch: Scratch, now: number = Date.no
   }
   found.sort((a, b) => b.used - a.used);
   for (const { dir, used } of found.slice(GOLANGCI_CACHE_KEEP)) {
-    if (now - used >= GOLANGCI_CACHE_BUSY_MS) await removeCache(dir);
+    if (now - used < GOLANGCI_CACHE_BUSY_MS) continue;
+    // A scan of another review may have used the folder while an earlier
+    // removal ran: a folder stamped since the listing is kept.
+    try {
+      if (fs.lstatSync(dir).mtimeMs !== used) continue;
+    } catch {
+      continue;
+    }
+    await removeCache(dir);
   }
 }
 

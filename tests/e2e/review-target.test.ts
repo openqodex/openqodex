@@ -400,7 +400,16 @@ describe("review <target>: checkouts live only in the developer's openqodex home
   //   none           under a day   kept
   //   none           over a day    removed
   //   none           over a day    one that cannot be removed: the others go, the review runs
-  let s: Repos; let elsewhere: Agent;
+  // Another repository's review leaves its checkout, made once for both rows
+  // that use it, so either row also runs alone.
+  let elsewhere: { s: Repos; agent: Agent } | null = null;
+  const other = () => {
+    if (elsewhere === null) {
+      const s = repos();
+      elsewhere = { s, agent: agentReview("target-sweep-other", s.dev, ["feature", "--base", "origin/main"], { OPENQODEX_HOME: home }) };
+    }
+    return elsewhere;
+  };
   // A leftover whose marker is gone, as a removal cut short leaves it: only `tree/`.
   const markerless = (age: Date | null) => {
     const folder = join(home, "checkouts", `work-${randomBytes(4).toString("hex")}`);
@@ -409,16 +418,16 @@ describe("review <target>: checkouts live only in the developer's openqodex home
     return folder;
   };
   it("keeps a checkout under a day old that a review of another repository left", () => {
-    s = repos();
-    elsewhere = agentReview("target-sweep-other", s.dev, ["feature", "--base", "origin/main"], { OPENQODEX_HOME: home });
+    const { agent } = other();
     expect(review("target-sweep-other-young").status).toBe(0);
-    expect(existsSync(checkoutOf(elsewhere)!)).toBe(true);
+    expect(existsSync(checkoutOf(agent)!)).toBe(true);
   });
   it("removes a checkout over a day old that a review of another repository left", () => {
-    utimesSync(join(dirname(checkoutOf(elsewhere)!), MARKER), old, old);
+    const { s, agent } = other();
+    utimesSync(join(dirname(checkoutOf(agent)!), MARKER), old, old);
     expect(review("target-sweep-other-old").status).toBe(0);
-    expect(existsSync(dirname(checkoutOf(elsewhere)!))).toBe(false);
-    expect(git(s.dev, "worktree", "list")).not.toContain(checkoutOf(elsewhere)!);
+    expect(existsSync(dirname(checkoutOf(agent)!))).toBe(false);
+    expect(git(s.dev, "worktree", "list")).not.toContain(checkoutOf(agent)!);
   });
   it("keeps a leftover under a day old whose marker is gone", () => {
     const folder = markerless(null);
