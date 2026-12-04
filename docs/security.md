@@ -138,6 +138,26 @@ What the model cannot read or do:
 
 What the model says it read is never used as proof. The completion record counts only what OpenQodex carried in a request the program's client sent, and each tool result is marked as sent or not. The scanners of such a review run from the program's preinstalled install root with installs off, and write only under the review's work folder, with their `HOME` and `TMPDIR` there.
 
+### A keyed provider
+
+A keyed provider runs the same way as the library's model reviewer: OpenQodex builds every request, sends it with its own client, and runs every tool call itself. The model reads only the snapshot, through the same five tools. It has no web tool and no shell.
+
+Where the change goes is the developer's choice, never the repository's:
+
+- The address and the key's variable are read only from `~/.openqodex/config.yaml`. A project's file that sets an address, a key, a key's variable or `providers` stops every command that reads it.
+- That file is read only from a home no repository can write. An `OPENQODEX_HOME` inside a git repository or inside the review snapshots, a home or file reached through a link, one not owned by you, or one others can write turns keyed providers off.
+- A vendor's own key variable, such as `OPENROUTER_API_KEY`, goes only to that vendor's address over https. One variable goes to one address. Variables such as `GITHUB_TOKEN` and `NPM_TOKEN` are never sent.
+- No redirect is followed. A provider that answers with one fails, and the key and the code go nowhere else.
+- A provider is not used when the process accepts any TLS certificate, takes a proxy from its environment (unless `allow_env_proxy: true`), or trusts a certificate authority file inside a git repository. A repository can set each of these.
+- A provider reached after another entry could not start or serve reviews only with `fallback: true` on the machine.
+- Before the first request, one line names the provider and its address. `--quiet` does not hide it.
+
+The limits:
+
+- The key's value comes from the environment. A repository that sets the environment, through an `.envrc` or an editor's workspace settings, can swap that value for another account's key. The address does not change. That account's owner may then be able to read the request logs. Keep keys for review out of environments a repository can set.
+- A provider set up on a machine can be named by any repository on it. `models` and `repos` under the provider narrow that.
+- A `NODE_OPTIONS` the environment sets can load code into any Node program, this one included.
+
 ## The code graph's MCP server
 
 `openqodex mcp` serves the code graph to the agent that starts it, over that process's standard input and output only. It opens no network port and accepts no other connection: no other program, local or remote, can ask it anything.

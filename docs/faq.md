@@ -2,7 +2,7 @@
 
 ## Do I need an API key or an account?
 
-No other key and no account. The reviewer is Claude Code or Codex, on your own login and plan. OpenQodex itself calls no model. Without Claude Code or Codex, there is no full review. The GitHub Action is the exception: its review needs an Anthropic API key.
+No key needed, and no account. By default the reviewer is Claude Code or Codex, on your own login and plan. You can add a provider reached by key. OpenQodex then calls that provider's model with your key. Without Claude Code, Codex or a keyed provider, there is no full review. The GitHub Action is the exception: its review needs an Anthropic API key.
 
 ## Does OpenQodex send my code anywhere?
 

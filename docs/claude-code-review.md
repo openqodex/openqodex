@@ -247,7 +247,7 @@ Add the key as a repository secret named `ANTHROPIC_API_KEY`, and set it on the 
 ## What it does not do yet
 
 - The reviewer needs Claude Code or Codex, installed and logged in. Without either, `review` prints "Full review unavailable", says what is missing, saves the unchecked scanner findings to a file it names, and names the command with which the agent you are in reviews the change itself (`review --agent`).
-- No review on your own API key without Claude Code or Codex.
+- A review on your own key goes through a keyed provider you set up on your machine (`config` docs, Keyed providers).
 
 ## Where the report goes
 

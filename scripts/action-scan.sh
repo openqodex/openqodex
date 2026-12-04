@@ -358,7 +358,7 @@ const severities = r ? (r.findings || []).map((f) => f.severity).concat(complete
 const blocking = Boolean(r) && (r.verdict === "blocked" || (at >= 0 && severities.some((x) => order.indexOf(x) >= at)));
 const line = (x) => String(x).replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 300);
 const report = r === null ? "none" : r === undefined ? "unreadable" : complete ? "complete" : "incomplete";
-const who = c.reviewer ? `${c.reviewer.driver} ${c.reviewer.version}` : s && s.driver ? `${s.driver} ${s.version}` : "";
+const who = c.reviewer ? (c.reviewer.driver ? `${c.reviewer.driver} ${c.reviewer.version}` : `${c.reviewer.provider || "model"} ${c.reviewer.model}`) : s && s.driver ? `${s.driver} ${s.version}` : "";
 const started = s ? (s.started === true ? "true" : "false") : "";
 const reasons = s && Array.isArray(s.reasons) ? s.reasons.join("; ") : "";
 process.stdout.write([report, blocking ? "1" : "0", line(who), line((c.missing || []).join("; ")), started, line(reasons)].join("\n") + "\n");
@@ -452,7 +452,8 @@ fi
 # The reviewers this job may start: the list (review.reviewers) of the
 # config file the review reads, from the same settings commit, as this
 # step's doctor reads it. `list` is known when doctor answered; `listed`
-# holds the list's tools in order, empty when it lists none. Without a
+# holds the list's tools in order, empty when it lists none; `keyed` counts
+# its keyed provider entries, which a runner never defines. Without a
 # list, Claude Code alone, as before lists existed. When doctor gave no
 # answer (it failed, or the pinned openqodex is older than lists), the
 # review reads the list itself, and no reviewer is forced on it. Claude
@@ -460,18 +461,24 @@ fi
 # the runner's PATH that is logged in, since the Action installs none.
 list=""
 listed=""
+keyed=0
 if [ "$REVIEW" != "off" ] && { [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "push" ]; }; then
   set +e
   npx_openqodex doctor --json "${config_args[@]}" > "${out_dir}/reviewers.json" 2> "${out_dir}/reviewers-stderr.txt"
   set -e
-  tools="$("$node_bin" -e '
+  read_list="$("$node_bin" -e '
 const fs = require("fs");
 let r;
 try { r = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); } catch { process.exit(1); }
 if (!r || !r.reviewers || typeof r.reviewers !== "object") process.exit(1);
-const tools = (r.reviewers.entries || []).map((e) => e && e.tool).filter((t) => t === "claude" || t === "codex");
-process.stdout.write(`${tools.join(" ")}\n`);
-' "${out_dir}/reviewers.json")" && list=known || tools=""
+const entries = r.reviewers.entries || [];
+const tools = entries.map((e) => e && e.tool).filter((t) => t === "claude" || t === "codex");
+const keyed = entries.filter((e) => e && typeof e.provider === "string").length;
+process.stdout.write(`${tools.join(" ")}\n${keyed}\n`);
+' "${out_dir}/reviewers.json")" && list=known || read_list=""
+  tools="$(printf '%s\n' "$read_list" | sed -n 1p)"
+  keyed="$(printf '%s\n' "$read_list" | sed -n 2p)"
+  case "$keyed" in '' | *[!0-9]*) keyed=0 ;; esac
   for tool in $tools; do
     case "$tool" in claude | codex) listed="${listed:+${listed} }${tool}" ;; esac
   done
@@ -502,6 +509,8 @@ elif [ "$EVENT_NAME" = "pull_request_target" ]; then
   note="The review never runs on pull_request_target, which hands the repository's secrets to code from forks, so this job runs the scanners only."
 elif [ "$EVENT_NAME" != "pull_request" ] && [ "$EVENT_NAME" != "push" ]; then
   note="The review runs on pull_request and push events only, so this job runs the scanners only."
+elif [ "$list" = "known" ] && [ -z "$listed" ] && [ "$keyed" -gt 0 ] && [ "$REVIEW" != "required" ]; then
+  note="The config's reviewer list names keyed providers only, and this runner defines none, so this job runs the scanners only."
 elif { wants claude && [ -n "$key" ]; } || [ -n "$codex_bin" ] || [ "$REVIEW" = "required" ]; then
   mode=review
 elif wants claude; then
@@ -559,7 +568,8 @@ else
   report_dir="${out_dir}/review"
   review_err="${out_dir}/review-stderr.txt"
   rargs=(review "${config_args[@]}" "${instructions_args[@]}" --reviewer-web off --report-dir "$report_dir")
-  if [ "$list" = "known" ] && [ -z "$listed" ]; then rargs+=(--reviewer claude); fi
+  # A list of keyed providers only is never replaced by Claude Code.
+  if [ "$list" = "known" ] && [ -z "$listed" ] && [ "$keyed" -eq 0 ]; then rargs+=(--reviewer claude); fi
   if [ -n "$base" ]; then rargs+=(--base "$base"); fi
   if [ -n "$BLOCK_ON_SEVERITY" ]; then rargs+=(--block-on-severity "$BLOCK_ON_SEVERITY"); fi
   if [ -n "$key" ]; then

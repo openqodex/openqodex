@@ -186,3 +186,25 @@ A switch that leaves out `$CODEX_HOME/AGENTS.md` without moving the login, and a
 ## Cursor
 
 Not enabled. `cursor-agent` 2025.09.18-7ae6800 was on this Mac and not logged in. Its help shows `-p` ("Has access to all tools, including write and bash"), `--output-format stream-json`, `--model`, `--force` and `--resume`: no option to limit its tools, no read-only sandbox, no switch to skip the repository's rules or the developer's settings. None of the checks above can pass with those options, so no invocation was built. Cursor users get the full review through Claude Code or Codex when one is installed.
+
+## Keyed provider
+
+Not a driver: no agent is started, so there is no agent to isolate. OpenQodex sends each request itself, to the address the developer set up on their machine (`config` docs, Keyed providers). Row by row, against the rules the drivers above are held to:
+
+| # | Rule | Keyed route |
+|---|---|---|
+| 1 | Environment | No child process. The key goes in one header to the address the developer chose. |
+| 2 | Read-only tool list | Exactly five tools, fixed in code (`packages/review/src/tools/index.ts`). |
+| 3 | Writes refused | No write tool and no shell exist. |
+| 4 | Reads outside the folder | Refused by the tool box. A served read outside ends the conversation. |
+| 5 | Instruction files | None is loaded. A file is seen only if the model asks to read it, as data. |
+| 6 | MCP, hooks, skills, memory | None exist on this route. |
+| 7 | Complete trace | Yes. OpenQodex runs every tool call itself. |
+| 8 | Correction rounds | Yes. |
+| 9 | Storage | Nothing on disk but the run's files. What the provider keeps is the provider's policy. |
+| 10 | Web | No web tool. |
+| 11 | Answer shape | The same checks as every reviewer. |
+
+What it does not give: the change and every file the model reads go to a company the developer picked. Known secrets are removed before sending.
+
+The real run is `tests/e2e/keyed-review.test.ts`: a local stand-in provider on 127.0.0.1 records every request, and the test checks the address, the key header, the line printed first, and that the key is in no saved file. No test reaches a real provider.

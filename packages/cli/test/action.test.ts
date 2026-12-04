@@ -555,6 +555,18 @@ describe("the review mode, without a reviewer", () => {
     expect(outputOf(out.outputs, "review-status")).toBe("off");
   }, 60_000);
 
+  it("R39. a list of keyed providers alone runs the scanners only, even with the Anthropic key, and forces no Claude Code", () => {
+    const calls = callsFile();
+    const why = "The config's reviewer list names keyed providers only, and this runner defines none, so this job runs the scanners only.";
+    const r = runStep(listedRepo("version: 1\nreview:\n  reviewers:\n    - provider: openrouter\n      model: deepseek/deepseek-chat\n"), { OQ_CALLS: calls, ...noAgents(), ANTHROPIC_API_KEY: KEY });
+    expect(r.stdout.split("\n")[0]).toMatch(/^OpenQodex scanners only/);
+    expect(r.stdout.split("\n")[1]).toBe(why);
+    expect(r.summary).toContain(why);
+    expect(r.stdout).not.toContain("Installing Claude Code");
+    expect(readFileSync(calls, "utf8")).not.toContain("review");
+    expect(outputOf(r.outputs, "review-status")).toBe("off");
+  }, 60_000);
+
   it("R36, R38. with a list the review gets no --reviewer claude and Codex from the runner; without one it gets --reviewer claude, as before; when doctor cannot say, none is forced", () => {
     const codex = tempDir("oq-agent-");
     writeFileSync(join(codex, "codex"), "#!/bin/sh\necho \"codex-cli 0.160.0\"\nexit 0\n");
