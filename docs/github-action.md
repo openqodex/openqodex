@@ -1,9 +1,13 @@
 # GitHub Action
 
-The OpenQodex Action checks a pull request's change in one of two modes:
+The OpenQodex Action is open source AI code review for pull requests, in your own GitHub Actions workflow. It runs on GitHub-hosted and self-hosted runners.
+
+It checks a pull request's change in one of two modes:
 
 - The review, when the workflow gives the step an Anthropic API key. The Action runs the full `openqodex review` on the change: the scanners, the code graph and a separate Claude Code reviewer, with script checks of its answer. The job summary shows the report, and the findings go to GitHub code scanning as SARIF.
 - The scanners only, without a key. The Action runs `openqodex scan`. No model is involved, and the first output line says it is not a review. The findings go to code scanning as SARIF.
+
+The job summary shows the report. Code scanning shows the findings on the pull request's changed lines. Code scanning on a private repository needs a GitHub Code Security licence.
 
 ## Example workflow: the scanners only
 

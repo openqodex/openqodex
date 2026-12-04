@@ -2,7 +2,19 @@
 
 ## Do I need an API key or an account?
 
-No other key and no account. The reviewer is Claude Code or Codex, on your own login and plan. OpenQodex itself calls no model. Without Claude Code or Codex, there is no full review. The GitHub Action is the exception: its review needs an Anthropic API key.
+No other key and no account. The reviewer is Claude Code or Codex, on your own login and plan. OpenQodex itself calls no model. Without Claude Code or Codex, there is no full review. The GitHub Action is the exception. Its review needs an Anthropic API key, or a self-hosted runner with Claude Code or Codex logged in. Claude Code needs `review: required`. Codex needs the config's reviewer list to name it.
+
+## Can OpenQodex review pull requests?
+
+Yes. `~/.openqodex/bin/openqodex review '#42'` reviews a GitHub pull request from your machine. A pull request link works too. The GitHub Action reviews pull requests in your own CI. Pull requests from forks, and Dependabot's, get the scanners only. Its job summary shows the report. Code scanning shows the findings on the pull request's changed lines. Code scanning on a private repository needs a GitHub Code Security licence. `github-action` has the workflows.
+
+## Can I self-host OpenQodex?
+
+Yes. OpenQodex has no server of its own. It runs on your machine and on GitHub-hosted or self-hosted runners. On your own server, the Node library's `reviewChange` reviews a change with your own model. `library` explains the server profile. Usage data goes to PostHog unless you turn it off. `telemetry` says how.
+
+## Is OpenQodex the same as OpenAI Codex or Qodo?
+
+No. Qodex makes OpenQodex. Codex is OpenAI's coding agent, and OpenQodex can use it as its reviewer. Qodo is a separate company.
 
 ## Does OpenQodex send my code anywhere?
 

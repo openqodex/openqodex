@@ -1,22 +1,24 @@
 # OpenQodex docs
 
-- [OpenQodex for AI agents](for-agents.md)
-- [Agents](agents.md)
-- [Benchmark results](benchmark-results.md)
-- [The review benchmark](benchmark.md)
-- [Code review in Claude Code](claude-code-review.md)
-- [Commands](cli.md)
-- [Configuration](config.md)
-- [Custom scanners](custom-scanners.md)
+> OpenQodex is open source AI code review.
+
+- [OpenQodex docs](index.md): OpenQodex is open source AI code review.
+- [OpenQodex for AI agents](for-agents.md): This page is for an AI coding agent that installs or configures OpenQodex for a developer.
 - [FAQ](faq.md)
-- [GitHub Action](github-action.md)
-- [The code graph](graph.md)
-- [OpenQodex docs](index.md)
-- [Reviewer drivers](internal-reviewer-drivers.md)
-- [Library](library.md)
-- [Plumbing commands](plumbing.md)
-- [Privacy](privacy.md)
 - [Quickstart](quickstart.md)
-- [Scanners](scanners.md)
-- [Security](security.md)
-- [Telemetry](telemetry.md)
+- [GitHub Action](github-action.md): The OpenQodex Action is open source AI code review for pull requests, in your own GitHub Actions workflow.
+- [Library](library.md): `openqodex` is also a library.
+- [Agents](agents.md): OpenQodex runs from Claude Code, Cursor, Codex CLI, Cline and Goose.
+- [Benchmark results](benchmark-results.md)
+- [The review benchmark](benchmark.md): This page is for contributors and for anyone who wants to check a claim about review quality.
+- [Code review in Claude Code](claude-code-review.md): OpenQodex gives you code review in Claude Code before you push.
+- [Commands](cli.md): Run every command with `npx openqodex <command>`, or `openqodex <command>` when the package is installed.
+- [Configuration](config.md): OpenQodex reads `.openqodex/config.yaml` in the repository.
+- [Custom scanners](custom-scanners.md): You or your agent can configure a compatible scanner from GitHub.
+- [The code graph](graph.md): The code graph is a map of your repository: every function, method, class and type as a point, and every call, import and inheritance between them as a line, with the proof attached.
+- [Reviewer drivers](internal-reviewer-drivers.md): This page is for contributors.
+- [Plumbing commands](plumbing.md): `openqodex --help` lists five commands: `init`, `review`, `update`, `trust` and `graph`.
+- [Privacy](privacy.md): This page is the privacy policy for OpenQodex: the `openqodex` package on npm, its skill, its plugins for Claude Code, Codex and Cursor, its GitHub Action and its pre-commit hook.
+- [Scanners](scanners.md): OpenQodex has twenty-two built-in scanners.
+- [Security](security.md): This page says what OpenQodex runs, what it sends where, and what it writes.
+- [Telemetry](telemetry.md): OpenQodex sends anonymous usage data.
