@@ -102,7 +102,7 @@ import { converse, deliverRanges, redactSnapshot } from "./conversation.js";
 import type { Conversation, CorrectionRound, Speaker } from "./conversation.js";
 import { modelSession, modelToolEntry } from "./model-loop.js";
 import type { ModelSession } from "./model-loop.js";
-import { NEIGHBOURHOOD_BLOCK_BYTES, buildNeighbourhood, renderCitedBlock, renderContractsBlock, renderNeighbourhoodBlock } from "./neighbourhood.js";
+import { NEIGHBOURHOOD_BLOCK_BYTES, buildNeighbourhood, contractsBlock, renderCitedBlock, renderContractsBlock, renderNeighbourhoodBlock } from "./neighbourhood.js";
 import type { Neighbourhood } from "./neighbourhood.js";
 import { longestBrief, obligations, partBudget, unitsOf } from "./units.js";
 import { fileProgress, runStagedReview } from "./stages.js";
@@ -723,8 +723,8 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     // The graph a model reviewer's find_callers asks, and why there is none.
     let graph: Graph | null = null;
     let neighbourhood: Neighbourhood = { symbols: [], packetPath: null, partial: null, durationMs: 0 };
-    const neighbourhoodBlock = (files?: readonly string[], maxBytes?: number) => {
-      try { return renderNeighbourhoodBlock(neighbourhood, files, maxBytes); }
+    const neighbourhoodBlock = (files?: readonly string[], maxBytes?: number, shown?: ReadonlySet<string>) => {
+      try { return renderNeighbourhoodBlock(neighbourhood, files, maxBytes, shown); }
       catch (error) { neighbourhood.partial = (error instanceof Error ? error.message : String(error)).split("\n")[0]!; neighbourhood.cause = "error"; return ""; }
     };
     // A staged brief's cross-file block (the callers of the changed
@@ -770,10 +770,11 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       lenses = selectLenses(change, undefined, ruleCoverage(p));
       // The code of the callers the graph names for the changed
       // declarations, as the staged contracts finder gets it, within that
-      // block's own cap; left out when it cannot be rendered.
-      let callers = "";
-      try { callers = renderContractsBlock(neighbourhood, change.changedPaths); } catch { /* The brief keeps the code around the change. */ }
-      brief = buildReviewerBrief({ change, scan, lenses, config, secrets: p.secrets, impactBlock: [renderImpactBlock(impact), neighbourhoodBlock(), callers].filter(Boolean).join("\n\n"), hasGraph: impact.status === "ok" || impact.status === "partial", instructions: instructions.text, instructionFiles: instructions.files, ...(instructions.from ? { instructionsFrom: instructions.from } : {}), target: prep.target, confidenceFloor: inputs.confidenceFloor, context: context?.shown, byteLines: (path, from, to) => snapshotByteLines(prep.snapshot.tree, path, from, to) });
+      // block's own cap; left out when it cannot be rendered. It comes
+      // before the code around the change, which leaves out its sites.
+      let callers: { text: string; shown: Set<string> } = { text: "", shown: new Set() };
+      try { callers = contractsBlock(neighbourhood, change.changedPaths); } catch { /* The brief keeps the code around the change. */ }
+      brief = buildReviewerBrief({ change, scan, lenses, config, secrets: p.secrets, impactBlock: [renderImpactBlock(impact), callers.text, neighbourhoodBlock(undefined, undefined, callers.shown)].filter(Boolean).join("\n\n"), hasGraph: impact.status === "ok" || impact.status === "partial", instructions: instructions.text, instructionFiles: instructions.files, ...(instructions.from ? { instructionsFrom: instructions.from } : {}), target: prep.target, confidenceFloor: inputs.confidenceFloor, context: context?.shown, byteLines: (path, from, to) => snapshotByteLines(prep.snapshot.tree, path, from, to) });
     }
     const manifest: RunManifest = {
       version: MANIFEST_VERSION,

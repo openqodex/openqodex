@@ -43,12 +43,14 @@ function callerRepo(edit: "callee" | "caller"): string {
   mkdirSync(join(dir, "app"));
   writeFileSync(join(dir, "lib/__init__.py"), "");
   writeFileSync(join(dir, "app/__init__.py"), "");
-  writeFileSync(join(dir, "lib/pricing.py"), "def total(items):\n    return sum(i.price for i in items)\n");
+  // A helper the changed function calls: code around the change that is not a caller.
+  writeFileSync(join(dir, "lib/fees.py"), "def handling_fee(items):\n    return len(items)\n");
+  writeFileSync(join(dir, "lib/pricing.py"), "from lib.fees import handling_fee\n\n\ndef total(items):\n    return sum(i.price for i in items)\n");
   writeFileSync(join(dir, "app/cart.py"), "from lib.pricing import total\n\n\ndef checkout(cart):\n    return total(cart.items)\n");
   git(dir, "init", "-q", "-b", "main");
   git(dir, "add", "-A");
   git(dir, "commit", "-qm", "Base");
-  if (edit === "callee") writeFileSync(join(dir, "lib/pricing.py"), "def total(items, tax):\n    return sum(i.price for i in items) * (1 + tax)\n");
+  if (edit === "callee") writeFileSync(join(dir, "lib/pricing.py"), "from lib.fees import handling_fee\n\n\ndef total(items, tax):\n    return sum(i.price for i in items) * (1 + tax) + handling_fee(items)\n");
   else writeFileSync(join(dir, "app/cart.py"), "from lib.pricing import total\n\n\ndef checkout(cart):\n    return round(total(cart.items), 2)\n");
   writeConfig(dir, "review:\n  stages: false\n");
   return dir;
@@ -66,9 +68,16 @@ it("the one-step brief shows the code of a changed function's callers, and no su
   const at = lines.indexOf("## Callers of the changed declarations");
   expect(at).toBeGreaterThan(0);
   const block = lines.slice(at, lines.findIndex((l, i) => i > at && l.startsWith("## "))).join("\n");
-  expect(block).toContain("### total, declared at lib/pricing.py:1");
+  expect(block).toContain("### total, declared at lib/pricing.py:4");
   expect(block).toMatch(/at app\/cart\.py:5 /);
   expect(block).toContain("return total(cart.items)");
+  // The callers come before the code around the change, and no site is shown in both.
+  const around = lines.indexOf("## Code around the change");
+  expect(around).toBeGreaterThan(at);
+  const aroundBlock = lines.slice(around, lines.findIndex((l, i) => i > around && l.startsWith("## "))).join("\n");
+  const sites = (text: string) => [...text.matchAll(/ at (\S+:\d+) \(/g)].map((m) => m[1]);
+  expect(sites(block)).toContain("app/cart.py:5");
+  expect(sites(aroundBlock).filter((s) => sites(block).includes(s))).toEqual([]);
   const unchanged = briefOf("onestep-no-callers", callerRepo("caller"));
   expect(unchanged).not.toContain("## Callers of the changed declarations");
 });

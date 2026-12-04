@@ -589,9 +589,14 @@ export function buildNeighbourhood(args: { change: Change; snapshotDir: string; 
 // symbols were changed in `forFiles` (every changed file when left out), at
 // most `maxBytes`, and the packet's path for the rest. Empty string when the
 // packet has nothing.
-export function renderNeighbourhoodBlock(packet: Neighbourhood, forFiles?: readonly string[], maxBytes = NEIGHBOURHOOD_BLOCK_BYTES): string {
+// `shown`: sites ("path:line") another block of the brief already shows,
+// left out here; a symbol left with no site is left out.
+export function renderNeighbourhoodBlock(packet: Neighbourhood, forFiles?: readonly string[], maxBytes = NEIGHBOURHOOD_BLOCK_BYTES, shown?: ReadonlySet<string>): string {
   const files = forFiles ? new Set(forFiles) : undefined;
-  const symbols = packet.symbols.filter((s) => !files || s.changedIn.some((file) => files.has(file)));
+  const symbols = packet.symbols
+    .filter((s) => !files || s.changedIn.some((file) => files.has(file)))
+    .map((s) => (shown ? { ...s, sites: s.sites.filter((site) => !shown.has(`${site.path}:${site.line}`)) } : s))
+    .filter((s) => !shown || s.sites.length > 0);
   if (symbols.length === 0) return "";
   return capped(symbols, maxBytes, ({ length: kept }) => {
     const notes = packet.partial ? [packet.partial] : [];
@@ -606,10 +611,17 @@ export function renderNeighbourhoodBlock(packet: Neighbourhood, forFiles?: reado
 // cut is said, with the count of what remains. Empty string when no changed
 // declaration has a caller in another file and none was left out at the cap.
 export function renderContractsBlock(packet: Neighbourhood, forFiles: readonly string[], maxBytes = CONTRACTS_BLOCK_BYTES): string {
+  return contractsBlock(packet, forFiles, maxBytes).text;
+}
+
+// The callers block and the sites it shows ("path:line": each declaration
+// shown with its lines, each caller kept), so another block can leave them out.
+export function contractsBlock(packet: Neighbourhood, forFiles: readonly string[], maxBytes = CONTRACTS_BLOCK_BYTES): { text: string; shown: Set<string> } {
+  const shown = new Set<string>();
   const files = new Set(forFiles);
   const contracts = (packet.contracts ?? []).filter((c) => c.declaredIn.some((file) => files.has(file)));
   const unsearched = (packet.contractsLeftOut ?? []).reduce((n, e) => n + (files.has(e.path) ? e.count : 0), 0);
-  if (contracts.length === 0 && unsearched === 0) return "";
+  if (contracts.length === 0 && unsearched === 0) return { text: "", shown };
   const out = [CONTRACTS_HEADER];
   const leftOutNote = (n: number) => `${n} more changed ${n === 1 ? "declaration was" : "declarations were"} left out at this brief's size budget: search for ${n === 1 ? "its" : "their"} callers with your tools.`;
   const capNote = unsearched > 0 ? `${unsearched} more changed ${unsearched === 1 ? "declaration was" : "declarations were"} left out because the change has more than ${CONTRACT_SYMBOLS}: search for ${unsearched === 1 ? "its" : "their"} callers with your tools.` : null;
@@ -633,6 +645,7 @@ export function renderContractsBlock(packet: Neighbourhood, forFiles: readonly s
     if (bytes + size > maxBytes) { left++; continue; }
     bytes += size;
     plans.push({ c, head, callers, kept: [], count });
+    if (c.declared?.context) shown.add(`${c.declared.path}:${c.declared.line}`);
   }
   // A declaration whose next caller does not fit stops there, so its
   // callers keep their order.
@@ -645,6 +658,8 @@ export function renderContractsBlock(packet: Neighbourhood, forFiles: readonly s
       if (bytes + extra > maxBytes) { full.add(at); return; }
       bytes += extra;
       p.kept.push(caller);
+      const site = p.c.callers[round]!;
+      shown.add(`${site.path}:${site.line}`);
     });
   }
   for (const p of plans) {
@@ -653,7 +668,7 @@ export function renderContractsBlock(packet: Neighbourhood, forFiles: readonly s
   }
   if (left > 0) out.push(leftOutNote(left));
   if (capNote) out.push(capNote);
-  return out.join("\n\n") + "\n";
+  return { text: out.join("\n\n") + "\n", shown };
 }
 
 export const CITED_BLOCK_BYTES = 12 * 1024;
