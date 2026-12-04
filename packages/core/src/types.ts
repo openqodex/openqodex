@@ -875,7 +875,11 @@ export type ModelCompletionRecord = {
   missing: string[];
   // Outside paths and tools not given whose calls were refused.
   refused: string[];
-  reviewer: { kind: "model"; model: string; servedModels: string[]; calls: number };
+  // `provider` and `host`: a keyed provider reviewed, reached at that host
+  // (the command); left out for the library's model reviewer.
+  reviewer: { kind: "model"; model: string; provider?: string; host?: string; servedModels: string[]; calls: number };
+  // A keyed review: the list's entries passed over or failed before it.
+  passed?: PassedReviewer[];
   snapshot: { change_id: string; tree: string | null; before: string; after: string | null };
   candidates: { total: number; disposed: number };
   coverage: CompletionRecord["coverage"];

@@ -74,6 +74,7 @@ import type {
   ReviewerEntry,
   ChangeScope,
   CompletionRecord,
+  ModelCompletionRecord,
   Config,
   Display,
   ImpactSummary,
@@ -364,6 +365,8 @@ export type ReviewCoreResult =
       // the list's entries passed over or failed before it, each with why.
       keyed?: KeyedWhere;
       passed?: PassedReviewer[];
+      // A keyed review: the branch or pull request reviewed, or null.
+      target?: RunTarget | null;
     };
 
 // A keyed provider entry as the host resolved it (ReviewDeps.models).
@@ -832,7 +835,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     // A keyed seat's result names where the change went, and the entries
     // passed over before it.
     const keyedResult = (keyed: (KeyedWhere & { reviewer: ModelReviewer }) | null) =>
-      keyed ? { keyed: { provider: keyed.provider, host: keyed.host, baseUrl: keyed.baseUrl, keyEnv: keyed.keyEnv }, ...(passed.length > 0 ? { passed: [...passed] } : {}) } : {};
+      keyed ? { keyed: { provider: keyed.provider, host: keyed.host, baseUrl: keyed.baseUrl, keyEnv: keyed.keyEnv }, ...(passed.length > 0 ? { passed: [...passed] } : {}), target: prep.target ?? null } : {};
     // The reviewer phase with one reviewer, from its boundary check to the
     // result: a fresh conversation, coverage counted from nothing, the
     // driver's own `traced`, and `deadline`. The snapshot, the scan and the
@@ -1488,52 +1491,8 @@ async function reviewInScope(
     return { result: stoppedResult("nothing_to_review", `nothing to review: the head adds no change ${since}${input.scopes !== undefined ? " inside the review's scopes" : ""}`, decision.scope, stoppedNotes()), report: null };
   }
   if (r.ended !== "model-reviewed") return { result: stoppedResult(r.ended === "unavailable" ? "reviewer_unavailable" : "setup_failed", r.ended === "unavailable" ? r.reasons.join("; ") : "an agent reviewer ran where a model reviewer was given", decision.scope, stoppedNotes(), scan), report: null };
-  // Only an answer that passed every check has dispositions; the empty
-  // report of one that did not has no summary.
-  const answered = r.report.summary !== null;
-  const dispositions = answered ? dispositionsOf(r.report, r.submission, r.scan) : [];
+  const { report, completion, foundBy, dispositions } = closeModelReview(r, { config, name: model.model, notes: scope.notes() });
   const second = r.second ?? null;
-  let completion = modelRecord(r.evidence, { second: second?.evidence ?? null, secrets: r.secrets, change: r.change });
-  let checked = r.report;
-  let foundBy = r.report.findings.map((f) => f.found_by ?? [model.model]);
-  let disagreements: ReviewResult["disagreements"] = [];
-  let secondDropped: Report["dropped"] | null = null;
-  if (second) {
-    // The second reviewer's work joins only when its own review completed.
-    // One that failed is advisory: its record and a note stay, and nothing
-    // it answered changes the primary's findings, dispositions or verdict.
-    const joined = second.report !== null && completion.second?.status === "complete" ? second.report : null;
-    if (joined) {
-      const theirs = dispositionsOf(joined, second.submission, r.scan, "second");
-      const merged = mergeFindings({ name: model.model, findings: r.report.findings }, { name: second.name, findings: joined.findings });
-      // A candidate the second reviewer raised or dropped is no longer
-      // unchecked, even when the primary never answered.
-      const disposed = new Set(theirs.map((d) => d.candidate));
-      checked = { ...r.report, findings: merged.findings, possible: possibleAfterSecond(r.report.possible, merged), not_reviewed: r.report.not_reviewed.filter((c) => !disposed.has(c.id)), ...(answered ? { verdict: verdictFor(config.blockOnSeverity, merged.findings.map((f) => f.severity)) } : {}) };
-      foundBy = merged.foundBy;
-      if (answered) disagreements = disagreementsOf({ name: model.model, dispositions }, { name: second.name, dispositions: theirs });
-      dispositions.push(...theirs);
-      secondDropped = joined.dropped;
-    }
-    completion = withSecondReviewer(completion, disagreements, r.secrets);
-  }
-  const notes = [...(r.report.notes ?? []), ...(completion.notes ?? []), ...scope.notes()];
-  // Every renderer gets who found each finding, the second reviewer's
-  // dropped candidates and the notes, as the result holds them, and the
-  // timings reviewChange reads last (timed).
-  const report = modelReport(
-    redactStored(
-      {
-        ...checked,
-        findings: r.evidence.sessions && !second ? checked.findings : checked.findings.map((f, i) => ({ ...f, found_by: foundBy[i] ?? [] })),
-        possible: r.evidence.sessions && !second ? checked.possible : checked.possible.map((f) => ({ ...f, found_by: [model.model] })),
-        ...(secondDropped ? { second_dropped: secondDropped } : {}),
-        ...(notes.length > 0 ? { notes } : {}),
-      },
-      r.secrets,
-    ),
-    completion,
-  );
   const complete = completion.status === "complete";
   const incomplete = complete ? null : incompleteDetail({ evidence: r.evidence, calls: r.usage.calls, staged: r.causes });
   // The files a reviewer was shown or read: from the range list, or, for a
@@ -1579,6 +1538,62 @@ async function reviewInScope(
     render: reviewRender(report),
   };
   return { result, report };
+}
+
+// The closing steps of a model review, for the library and the command
+// alike: the model record (the second reviewer's beside it, and a keyed
+// provider's name, host and passed entries), the second reviewer's work
+// joined when its own review completed, and the report with the record in
+// it. `name`: the primary model's name, for who found each finding.
+// `notes`: the host's own notes, after the report's and the record's.
+export function closeModelReview(r: Extract<ReviewCoreResult, { ended: "model-reviewed" }>, opts: { config: Config; name: string; notes?: string[] }): { report: Report; completion: ModelCompletionRecord; foundBy: string[][]; dispositions: Disposition[] } {
+  // Only an answer that passed every check has dispositions; the empty
+  // report of one that did not has no summary.
+  const answered = r.report.summary !== null;
+  const dispositions = answered ? dispositionsOf(r.report, r.submission, r.scan) : [];
+  const second = r.second ?? null;
+  let completion = modelRecord(r.evidence, { second: second?.evidence ?? null, secrets: r.secrets, change: r.change, ...(r.keyed ? { keyed: { where: r.keyed, ...(r.passed ? { passed: r.passed } : {}) } } : {}) });
+  let checked = r.report;
+  let foundBy = r.report.findings.map((f) => f.found_by ?? [opts.name]);
+  let disagreements: ReviewResult["disagreements"] = [];
+  let secondDropped: Report["dropped"] | null = null;
+  if (second) {
+    // The second reviewer's work joins only when its own review completed.
+    // One that failed is advisory: its record and a note stay, and nothing
+    // it answered changes the primary's findings, dispositions or verdict.
+    const joined = second.report !== null && completion.second?.status === "complete" ? second.report : null;
+    if (joined) {
+      const theirs = dispositionsOf(joined, second.submission, r.scan, "second");
+      const merged = mergeFindings({ name: opts.name, findings: r.report.findings }, { name: second.name, findings: joined.findings });
+      // A candidate the second reviewer raised or dropped is no longer
+      // unchecked, even when the primary never answered.
+      const disposed = new Set(theirs.map((d) => d.candidate));
+      checked = { ...r.report, findings: merged.findings, possible: possibleAfterSecond(r.report.possible, merged), not_reviewed: r.report.not_reviewed.filter((c) => !disposed.has(c.id)), ...(answered ? { verdict: verdictFor(opts.config.blockOnSeverity, merged.findings.map((f) => f.severity)) } : {}) };
+      foundBy = merged.foundBy;
+      if (answered) disagreements = disagreementsOf({ name: opts.name, dispositions }, { name: second.name, dispositions: theirs });
+      dispositions.push(...theirs);
+      secondDropped = joined.dropped;
+    }
+    completion = withSecondReviewer(completion, disagreements, r.secrets);
+  }
+  const notes = [...(r.report.notes ?? []), ...(completion.notes ?? []), ...(opts.notes ?? [])];
+  // Every renderer gets who found each finding, the second reviewer's
+  // dropped candidates and the notes, as the result holds them, and the
+  // timings reviewChange reads last (timed).
+  const report = modelReport(
+    redactStored(
+      {
+        ...checked,
+        findings: r.evidence.sessions && !second ? checked.findings : checked.findings.map((f, i) => ({ ...f, found_by: foundBy[i] ?? [] })),
+        possible: r.evidence.sessions && !second ? checked.possible : checked.possible.map((f) => ({ ...f, found_by: [opts.name] })),
+        ...(secondDropped ? { second_dropped: secondDropped } : {}),
+        ...(notes.length > 0 ? { notes } : {}),
+      },
+      r.secrets,
+    ),
+    completion,
+  );
+  return { report, completion, foundBy, dispositions };
 }
 
 // The scan record a host reads (ReviewResult.scan): the scan as the command

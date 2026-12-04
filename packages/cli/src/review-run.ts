@@ -18,11 +18,11 @@
 // The developer's files are never written. A tool failure, an incomplete
 // review and a missing reviewer all exit 2.
 import { join, relative, resolve } from "node:path";
-import { OpenQodexError, STATE_DIR, gateReceipt, openReportDir, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, writeLatest, writeReportFiles } from "@openqodex/core";
-import type { ChangeScope, Config, Latest, ReviewerSessionRecord, Severity } from "@openqodex/core";
-import { DEPTH_ENV, DRIVERS, TIMED_OUT, redactStored, reviewerOrder, runReviewCore } from "@openqodex/review";
+import { OpenQodexError, STATE_DIR, buildDisplay, gateReceipt, openReportDir, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, writeLatest, writeReportFiles } from "@openqodex/core";
+import type { ChangeScope, Config, Display, Latest, ModelCompletionRecord, Report, ReviewerSessionRecord, RunTarget, Severity } from "@openqodex/core";
+import { DEPTH_ENV, DRIVERS, TIMED_OUT, closeModelReview, openaiChatReviewer, redactStored, reviewerOrder, runReviewCore } from "@openqodex/review";
 import { REVIEWER_NAMES, entryName, loadConfig, passedLines, reviewerLabel } from "@openqodex/core";
-import { machineProviders } from "./providers.js";
+import { machineProviders, resolveProvider, untrustedHomeLines } from "./providers.js";
 import type { CorrectionRound, ReviewCoreResult, ReviewDeps, ReviewerDriver } from "@openqodex/review";
 import { createToolResolver } from "@openqodex/scanners";
 import { announceRepoFiles } from "./agents/repo-folder.js";
@@ -164,7 +164,17 @@ export function laptopParts(o: ReviewOptions, repoRoot: string, config: Config):
     graphStore: o.reportDir === undefined ? () => graphStore(repoRoot, config) : undefined,
     instructions: (secrets) => ownersInstructions(repoRoot, secrets, o.instructions, { paths: config.instructionsFiles, source: o.instructionsRef ?? (o.reportDir === undefined ? "work tree" : "none"), readOwners: o.reportDir === undefined }),
     now: Date.now,
+    models: (entry) => keyedSeat(entry.provider, entry.model, repoRoot),
   };
+}
+
+// A list's keyed provider, resolved from this machine only when the review
+// reaches it (providers.ts): its chat client, where it sends, and whether
+// it may take over from an entry above it. The key stays in the client.
+function keyedSeat(name: string, model: string, repoRoot: string): ReturnType<NonNullable<ReviewDeps["models"]>> {
+  const r = resolveProvider(name, model, { repoRoot });
+  if (!r.ok) return r;
+  return { ok: true, reviewer: openaiChatReviewer({ name: r.name, baseUrl: r.baseUrl, keyEnv: r.keyEnv, key: r.key, model: r.model, maxOutputTokens: r.maxOutputTokens }), host: r.host, baseUrl: r.baseUrl, keyEnv: r.keyEnv, fallback: r.fallback };
 }
 
 // The two-step review through the agent the developer works in, for when no
@@ -234,6 +244,12 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   const flagName = o.reviewer?.split(":")[0];
   const defined = flagName !== undefined && flagName !== "auto" && !REVIEWER_NAMES.includes(flagName) ? [...machineProviders().definitions.keys()] : undefined;
   const choice = reviewerChoice(o.reviewer, o.reviewerEffort, config.reviewers, undefined, defined);
+  // A list naming a keyed provider, on a machine whose home no repository
+  // must be able to write: the four lines, once, before the review.
+  if (typeof choice !== "string" && choice.some((e) => e.provider !== undefined)) {
+    const trust = machineProviders().trust;
+    if (!trust.ok) for (const line of untrustedHomeLines(trust)) warn(line);
+  }
   if (o.reportDir === undefined) announceRepoFiles(repoRoot);
   else keepRunStateOutOfRepo();
   for (const w of userConfigNotes(undefined, repoRoot)) warn(`openqodex: ${w}`);
@@ -261,7 +277,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   // Every run folder records whether a reviewer started and its sessions.
   // A caller tells
   // a review that stopped from one that never began without reading stderr.
-  const noteReviewer = (record: { started: boolean; reasons?: string[]; driver?: string; version?: string; model?: string; effort?: string; passed?: string[]; sessions?: ReviewerSessionRecord[] }): void => {
+  const noteReviewer = (record: { started: boolean; reasons?: string[]; driver?: string; version?: string; kind?: "keyed"; host?: string; model?: string; effort?: string; passed?: string[]; sessions?: ReviewerSessionRecord[] }): void => {
     write({ "reviewer.json": `${JSON.stringify(redactStored(record, secrets))}\n` });
   };
   const sessions: ReviewerSessionRecord[] = [];
@@ -297,6 +313,8 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   // the review is on disk, recorded and printed.
   // report.html could not be written: the review exits 2 and is not finished.
   let htmlFailed = false;
+  // A keyed review's closed record and report, for its usage data.
+  let keyedClosed: { report: Report; completion: ModelCompletionRecord } | null = null;
   const finish = (result: ReviewCoreResult): number => {
     if (result.ended === "nothing") {
       if (o.end) o.end.ended = "nothing";
@@ -330,24 +348,49 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       return EXIT_TOOL_FAILED;
     }
 
-    // The command passes no model reviewer, so the core never ends this way here.
-    if (result.ended === "model-reviewed") throw new OpenQodexError("the review core ended with a model reviewer, which the command never gives it");
-    const { completion, change } = result;
-    if (result.rounds) writeRounds(result.rounds);
-    const served = completion.reviewer;
-    const picked = unlisted && served !== null ? reviewerLabel(served.driver) : null;
-    const report = picked === null ? result.report : { ...result.report, notes: [...(result.report.notes ?? []), `Reviewer list: none set for this project, so the automatic order picked ${picked}. Run \`openqodex init\` to pin the reviewers for the whole team.`] };
-    noteReviewer({ started: served !== null, driver: served?.driver, version: served?.version, model: served?.model, effort: served?.effort, ...(served?.passed?.length ? { passed: passedLines(served.passed) } : {}), sessions: served?.sessions });
+    // A model result is a keyed provider's: the command passes no model of
+    // its own. Its record and report close as the library's do.
+    let report: Report;
+    let status: "complete" | "incomplete";
+    let display: Display | null;
+    let trace: unknown;
+    let whole: boolean;
+    let target: RunTarget | null;
+    const { change } = result;
+    if (result.ended === "model-reviewed") {
+      const closed = closeModelReview(result, { config, name: result.evidence.model });
+      keyedClosed = closed;
+      report = closed.report;
+      status = closed.completion.status;
+      display = buildDisplay({ change, secrets });
+      trace = result.evidence.toolLog;
+      whole = false;
+      target = result.target ?? null;
+      writeRounds(result.rounds);
+      noteReviewer({ started: true, driver: result.keyed?.provider, version: result.evidence.model, kind: "keyed", host: result.keyed?.host, ...(result.passed?.length ? { passed: passedLines(result.passed) } : {}), sessions: result.evidence.sessions });
+    } else {
+      const { completion } = result;
+      if (result.rounds) writeRounds(result.rounds);
+      const served = completion.reviewer;
+      const picked = unlisted && served !== null ? reviewerLabel(served.driver) : null;
+      report = picked === null ? result.report : { ...result.report, notes: [...(result.report.notes ?? []), `Reviewer list: none set for this project, so the automatic order picked ${picked}. Run \`openqodex init\` to pin the reviewers for the whole team.`] };
+      noteReviewer({ started: served !== null, driver: served?.driver, version: served?.version, model: served?.model, effort: served?.effort, ...(served?.passed?.length ? { passed: passedLines(served.passed) } : {}), sessions: served?.sessions });
+      status = completion.status;
+      display = result.display;
+      trace = result.trace;
+      whole = result.whole;
+      target = result.target;
+    }
     const shown = (folder as RunFolder | null)!.shown;
     // Every file, record and line printed from here on is drawn from `out`.
-    const out = reviewOutputs({ report, display: result.display, dir, redact, version: __OPENQODEX_VERSION__ });
+    const out = reviewOutputs({ report, display, dir, redact, version: __OPENQODEX_VERSION__ });
     const { "report.html": html, ...files } = out.files;
 
     write({
       ...files,
       "usage.json": `${JSON.stringify(redactStored(result.usage, secrets), null, 2)}\n`,
       "submission.json": `${JSON.stringify(redactStored(result.submission, secrets), null, 2)}\n`,
-      "trace.json": `${JSON.stringify(redactStored(result.trace, secrets), null, 2)}\n`,
+      "trace.json": `${JSON.stringify(redactStored(trace, secrets), null, 2)}\n`,
     });
     if (!writeReportHtml(write, html!)) {
       htmlFailed = true;
@@ -361,17 +404,17 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       dir: shown,
       change_id: change.id,
       kind: "review",
-      finalized: completion.status === "complete",
-      verdict: completion.status === "complete" ? report.verdict : null,
-      completion: completion.status,
+      finalized: status === "complete",
+      verdict: status === "complete" ? report.verdict : null,
+      completion: status,
     };
     // The push gate's receipt is the developer's own change only. With
     // --report-dir no receipt is written in the checkout; the one in the
     // developer's home still is.
     const inCheckout = o.reportDir === undefined;
-    if (result.whole) {
+    if (whole) {
       if (inCheckout) writeReportFiles(repoRoot, join(repoRoot, STATE_DIR), { "latest-all.json": `${JSON.stringify(receipt, null, 2)}\n` });
-    } else if (result.target === null) {
+    } else if (target === null) {
       // A link a branch put at .openqodex/latest.json stops this record only,
       // never the review: the report is written, and the push hooks trust the
       // record in the developer's home below.
@@ -385,7 +428,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       // The record the push hooks trust, in the developer's home: a branch
       // cannot plant it the way it can carry files under .openqodex/.
       try {
-        writeHomeReceipt(openqodexHomeDir(), repoRoot, gateReceipt(out.report, completion.status, shown, out.paths.html, config));
+        writeHomeReceipt(openqodexHomeDir(), repoRoot, gateReceipt(out.report, status, shown, out.paths.html, config));
       } catch (error) {
         warn(`openqodex: could not record this review for the push hooks: ${(error as Error).message.split("\n")[0]}`);
       }
@@ -398,7 +441,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       warn(`openqodex: could not record this review for openqodex findings: ${(error as Error).message.split("\n")[0]}`);
     }
     emitReview(out.report, o.flags, repoRoot, out.paths);
-    if (o.end) o.end.ended = completion.status === "complete" ? "finished" : "incomplete";
+    if (o.end) o.end.ended = status === "complete" ? "finished" : "incomplete";
     return exitFor(report);
   };
   let code: number = EXIT_OK;
@@ -412,7 +455,9 @@ export async function runReview(o: ReviewOptions): Promise<number> {
         record("review.completed", () => reviewProps({ ...usage, ended: "error", cleanupFailed: false, exitCode, reviewer: reviewer?.driver ?? null }));
         return;
       }
-      const ended = result.ended === "nothing" ? "nothing" : result.ended === "unavailable" ? "unavailable" : htmlFailed || o.end?.ended === "incomplete" || (result.ended === "reviewed" && result.completion.status !== "complete") ? "incomplete" : "finished";
+      const ended = result.ended === "nothing" ? "nothing" : result.ended === "unavailable" ? "unavailable" : htmlFailed || o.end?.ended === "incomplete" || (result.ended === "reviewed" && result.completion.status !== "complete") || (keyedClosed !== null && keyedClosed.completion.status !== "complete") ? "incomplete" : "finished";
+      // A keyed provider's name and host never leave the machine.
+      const keyed = result.ended === "model-reviewed";
       const calls = result.ended === "nothing" ? undefined : result.usage?.calls;
       const totals = result.ended === "nothing" ? undefined : result.usage?.totals;
       record("review.completed", () => reviewProps({
@@ -420,10 +465,10 @@ export async function runReview(o: ReviewOptions): Promise<number> {
         ended,
         cleanupFailed,
         exitCode,
-        reviewer: reviewer?.driver ?? null,
-        ...(reviewer ? { reviewerVersion: reviewer.version } : {}),
-        completion: result.ended === "reviewed" ? result.completion : null,
-        report: result.ended === "reviewed" ? result.report : null,
+        reviewer: keyed ? "keyed" : (reviewer?.driver ?? null),
+        ...(reviewer && !keyed ? { reviewerVersion: reviewer.version } : {}),
+        completion: result.ended === "reviewed" ? result.completion : (keyedClosed?.completion ?? null),
+        report: result.ended === "reviewed" ? result.report : (keyedClosed?.report ?? null),
         ...(calls !== undefined ? { modelsReported: calls.map((c) => c.model) } : {}),
         inputTokens: totals?.inputTokens,
         outputTokens: totals?.outputTokens,

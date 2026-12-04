@@ -7,7 +7,7 @@ import { deletionLabel, unreadRangeCount, deletionLabels, shortenedMissing } fro
 import { hunkFragmentLabel } from "../delivery.js";
 import type { CompletionRecord, ModelCompletionRecord, Report, ReportFinding, ReviewerRecord } from "../types.js";
 import { passedLines } from "../types.js";
-import { reviewerLabel } from "../reviewers.js";
+import { entryLabel, reviewerLabel } from "../reviewers.js";
 import type { ReviewerSpec } from "../reviewers.js";
 import { candidateLocation, coverageLine, display, escapeMarkdown, findingTitle, firstLine, location, lowConfidenceReason, notOpenedLabel, observationsOmittedLine, orderFindings, orderObservations, orderPossible, ruleLabel, severityBreakdown, verdictLine } from "./common.js";
 import { impactLine } from "./terminal.js";
@@ -57,7 +57,21 @@ export function modelReviewerLine(record: ModelCompletionRecord): string {
   const cost = sum(answered.map((a) => a.usage?.costUsd));
   const served = r.servedModels.length > 0 && (r.servedModels.length !== 1 || r.servedModels[0] !== r.model) ? ` (served by ${r.servedModels.join(", ")})` : "";
   const shown = (n: number | null) => (n === null ? "not reported" : n.toLocaleString("en-US"));
-  return `Reviewed by a model reviewer, ${r.model}${served}, ${plural(r.calls, "call", "calls")}, tokens in ${shown(input)}, out ${shown(output)}, cost ${cost === null ? "not reported" : `$${cost.toFixed(2)}`}`;
+  const usage = `${plural(r.calls, "call", "calls")}, tokens in ${shown(input)}, out ${shown(output)}, cost ${cost === null ? "not reported" : `$${cost.toFixed(2)}`}`;
+  if (r.provider !== undefined) {
+    const passed = passedLines(record.passed);
+    return `Reviewer: ${r.model}${served} through ${r.provider} (${r.host}), by key, ${usage}${passed.length > 0 ? `; tried first: ${passed.join("; ")}` : ""}`;
+  }
+  return `Reviewed by a model reviewer, ${r.model}${served}, ${usage}`;
+}
+
+// The receipt's lines for a keyed review: who reviewed and where the change
+// went, and the entry it took over from, when one failed before it. None
+// for any other review, whose receipt is unchanged.
+function keyedReceiptLines(record: Report["completion"]): string[] {
+  if (record?.contract !== "openqodex-model-review-1" || record.reviewer.provider === undefined) return [];
+  const took = [...(record.passed ?? [])].reverse().find((p) => p.outcome === "failed");
+  return [modelReviewerLine(record), ...(took ? [`It took over from ${entryLabel(took)}: ${took.reason.replace(/\.$/, "")}.`] : [])];
 }
 
 // "1. Critical security: Search query built from request input"
@@ -298,6 +312,7 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
   const out: string[] = [report.verdict === "blocked" || !complete ? c.red(c.bold(verdict)) : c.green(c.bold(verdict))];
   if (report.reviewed_by && record === undefined) out.push(display(report.reviewed_by));
   out.push(display(`Change ${report.change_id.slice(0, 12)} against ${report.base.ref}, ${plural(files, "file", "files")}, +${additions} -${deletions}`));
+  for (const line of keyedReceiptLines(record)) out.push(display(line));
   if (hasSummary(report)) out.push(display(`Summary: ${report.summary}`));
   if (!complete) {
     out.push(display(`Missing: ${shortenedMissing(record?.missing ?? ["no completion record"]).join("; ")}`));
