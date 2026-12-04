@@ -922,8 +922,9 @@ export function buildReviewerBrief(args: {
   // change review or a whole-repo review; GLOBAL_CONFIDENCE_FLOOR when left
   // out. The caller passes the same value to checkSubmission.
   confidenceFloor?: number;
-  // A host's context items (reviewChange), already checked; quoted after the
-  // owners' instructions. None on the laptop.
+  // Context items, already checked, quoted after the owners' instructions:
+  // a host's (reviewChange), and on the laptop the author's stated intent
+  // (the CLI's intent.ts).
   context?: readonly ContextItem[];
   // Where `instructions` came from: the repository's file (the laptop), or
   // the host of the library (reviewChange's `instructions`).
