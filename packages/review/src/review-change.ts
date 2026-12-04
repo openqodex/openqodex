@@ -1403,7 +1403,12 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         leadRecord = { ...leadRecord, status: "incomplete", missing: ["the snapshot changed while the reviewer read it", ...leadRecord.missing], snapshot: { ...leadRecord.snapshot, after } } as AnyCompletionRecord;
         lead.status = "boundary";
       }
-      const merged = mergeSeats(closed.map((c, i) => ({ index: i + 1, name: c.name, status: c.status, report: c.answered ? c.report : null })), { config, base: lead.report! });
+      // A seat that left its boundary gives the report no text: the
+      // review's summary is the lead's, else the first other seat's that
+      // answered within its boundary, else none.
+      const trusted = (c: (typeof closed)[number]) => c.answered && c.status !== "boundary";
+      const summary = (trusted(lead) ? lead : closed.find(trusted))?.report!.summary ?? null;
+      const merged = mergeSeats(closed.map((c, i) => ({ index: i + 1, name: c.name, status: c.status, report: c.answered ? c.report : null })), { config, base: { ...lead.report!, summary } });
       const notes = [...runNotes(), ...(merged.report.notes ?? [])];
       const records: SeatRecord[] = closed.map((c, i) => {
         const totals = usageOf(ran[i]!.result).totals;
@@ -1418,7 +1423,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           merged: tally.merged,
           findings: tally.findings,
           alone: tally.alone,
-          summary: c.answered ? c.report!.summary : null,
+          summary: trusted(c) ? c.report!.summary : null,
           duration_ms: ran[i]!.durationMs,
           usage: { calls: totals.invoked, input_tokens: totals.inputTokens, output_tokens: totals.outputTokens, cost_usd: totals.costUsd },
           ...(ran[i]!.ctx.passed.length > 0 ? { passed: [...ran[i]!.ctx.passed] } : {}),

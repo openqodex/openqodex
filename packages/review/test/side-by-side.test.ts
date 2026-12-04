@@ -19,6 +19,8 @@
 //  7. The phase timings are wrong with two seats: a phase counted twice, or
 //     the reviewer phase missing.
 //  8. A seat's events carry no seat, so the host mixes two seats' records.
+//  4c. The text of a seat that left its boundary reaches the report: its
+//     summary as the review's, or as its own seat's.
 //  9. A run with no side by side set changes: it makes a seat-tagged event or
 //     a side by side result.
 import { execFileSync } from "node:child_process";
@@ -211,6 +213,16 @@ describe("reviewers side by side in the review core", () => {
     expect(r.report.findings.map((f) => f.title)).toEqual(["Clean find"]);
     expect(r.report.seats!.find((s) => s.name === "codex")).toMatchObject({ status: "boundary", merged: false, lead: true });
     expect(r.report.seats!.find((s) => s.name === "claude")).toMatchObject({ status: "complete", merged: true, lead: false });
+  });
+
+  it("4c. a seat that left its boundary supplies no summary: the review's is the clean seat's, and its own is empty", async () => {
+    const log: Log = [];
+    const claude = tool("claude", log, { findings: [] });
+    const codex = tool("codex", log, { breach: true, findings: [] });
+    const { result } = await review({ seats: [{ tool: "claude" }, { tool: "codex" }], drivers: [claude, codex], log });
+    const r = sideBySide(result);
+    expect(r.report.summary).toBe("Reviewed by claude.");
+    expect(r.report.seats!.map((s) => [s.name, s.status, s.summary])).toEqual([["claude", "complete", "Reviewed by claude."], ["codex", "boundary", null]]);
   });
 
   it("4b. a seat that writes into the snapshot fails the whole review: nobody can say which seat wrote", async () => {
