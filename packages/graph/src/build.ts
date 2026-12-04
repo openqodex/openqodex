@@ -224,16 +224,19 @@ function readDeclarations(reader: RepoReader, all: string[]): [string, string][]
 }
 
 // The global names each declaration file declares as plain data, parsed and
-// extracted as a source file is, with the same limit on one parse.
-export async function declaredPlain(files: [string, string][], deadline: number, parseMs = MAX_PARSE_MS, stop?: () => boolean, now: () => number = () => performance.now()): Promise<{ file: string; names: string[] }[]> {
-  if (files.length === 0) return [];
-  if (now() > deadline || stop?.()) return [];
+// extracted as a source file is, with the same limit on one parse, and how
+// many files the deadline or `stop` left unread.
+export async function declaredPlain(files: [string, string][], deadline: number, parseMs = MAX_PARSE_MS, stop?: () => boolean, now: () => number = () => performance.now()): Promise<{ declared: { file: string; names: string[] }[]; notRead: number }> {
+  if (files.length === 0) return { declared: [], notRead: 0 };
+  if (now() > deadline || stop?.()) return { declared: [], notRead: files.length };
   const out: { file: string; names: string[] }[] = [];
+  let read = 0;
   const parser = await parserFor("typescript");
   try {
     for (const [file, text] of files) {
       // Past the build's budget or memory bound no parse starts: the names stay unknown, a floor.
       if (now() > deadline || stop?.()) break;
+      read++;
       const limit = Math.min(now() + parseMs, deadline);
       const tree = parser.parse(text, null, { progressCallback: (() => now() > limit) as unknown as (state: unknown) => void });
       if (!tree) continue;
@@ -247,7 +250,7 @@ export async function declaredPlain(files: [string, string][], deadline: number,
   } finally {
     parser.delete();
   }
-  return out;
+  return { declared: out, notRead: files.length - read };
 }
 
 
@@ -698,7 +701,12 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       if (p === undefined) projects.set(file, (p = projectFolder(model, goModules, file)));
       return p;
     };
-    const declared = await declaredPlain(declarations, readDeadline(), maxParseMs, overHeap, now);
+    const plain = await declaredPlain(declarations, readDeadline(), maxParseMs, overHeap, now);
+    const declared = plain.declared;
+    // Cut by the time budget, as reading the files is: the build is partial
+    // and says so. Cut by the memory bound, overHeap already marked it.
+    const declarationsCut = plain.notRead > 0 && !heapStopped ? plain.notRead : 0;
+    if (declarationsCut > 0) budgetStopped = true;
     // Read the heap unthrottled at the resolve stage boundary.
     if (!overBudget()) overHeap();
     let resolveStop: "budget" | "memory" | null = null;
@@ -842,9 +850,9 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       const left = notRead.filter((n) => n.reason === "budget").length;
       const unresolved = resolveBudget ? resolved.budgetFiles.length : 0;
       const escapesCut = resolveBudget && resolved.escapesCut;
-      const lost = [left > 0 ? `${plural(left, "file")} not read` : "", unresolved > 0 ? `the calls of ${plural(unresolved, "file")} not resolved` : ""].filter(Boolean).join(" and ");
+      const lost = [left > 0 ? `${plural(left, "file")} not read` : "", declarationsCut > 0 ? `${plural(declarationsCut, "declaration file")} not read` : "", unresolved > 0 ? `the calls of ${plural(unresolved, "file")} not resolved` : ""].filter(Boolean).join(" and ");
       reasons.push(`the ${(budgetMs / 1000).toFixed(budgetMs < 1000 ? 3 : 0)} s budget ran out${lost ? ` with ${lost}` : ""}${escapesCut ? ", before every way a function escapes was found" : ""}`);
-      const omitted = left + unresolved;
+      const omitted = left + declarationsCut + unresolved;
       cuts.push({ by: "budget", at: null, omitted: omitted > 0 ? omitted : null, exact: omitted > 0, unit: "files", note: overBudget() ? `stopped ${Math.round(now() - deadline)} ms after the ${budgetMs} ms budget` : `files stopped being read early, keeping ${RESOLVE_MS} ms of the ${budgetMs} ms budget for each file read, and at least ${RESOLVE_SHARE * 100}% of it, to resolve them` });
     }
     if (memoryFilesStopped || heapStopped) {

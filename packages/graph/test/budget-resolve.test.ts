@@ -14,6 +14,8 @@
 //     build that read many files has too little left to resolve them.
 //  5. The test itself races real parsing against a wall clock, so it
 //     passes or fails with the machine's speed.
+//  6. The declaration files are read until the read deadline and the rest
+//     dropped, while the build says it is whole.
 //
 // The build reads a clock the test gives it (5): each read moves it by a
 // fixed step, so where reading stops depends only on how often the build
@@ -40,18 +42,19 @@ function stepClock(step: number): () => number {
 
 // `src/lib.ts` changes; `src/use.ts` calls it. The fillers come after both
 // in git's order and hold one definition each.
-async function cutBuild(fillers: number, step: number) {
+async function cutBuild(fillers: number, step: number, extra: Record<string, string> = {}, filler = (i: number) => `export const v${i} = ${i};\n`, budget = BUDGET_MS) {
   const files: Record<string, string> = {
+    ...extra,
     "src/lib.ts": "export function save(rows: number[]) {\n  return rows.length;\n}\n",
     "src/use.ts": 'import { save } from "./lib";\n\nexport function run() {\n  return save([1]);\n}\n',
   };
-  for (let i = 0; i < fillers; i++) files[`src/z${String(i).padStart(3, "0")}.ts`] = `export const v${i} = ${i};\n`;
+  for (let i = 0; i < fillers; i++) files[`src/z${String(i).padStart(3, "0")}.ts`] = filler(i);
   const root = makeRepo(files);
   commitAll(root);
   writeFiles(root, { "src/lib.ts": "export function save(rows: number[]) {\n  return rows.length + 1;\n}\n" });
   const change = await getChange({ repoRoot: root, scope: { uncommitted: true }, exclude: [] });
-  const graph = await buildGraph({ repoRoot: root, store: null, budgetMs: BUDGET_MS, now: stepClock(step), files: change.changedPaths, base: { sha: change.baseSha, files: change.files } });
-  return { graph, impact: detectImpact(graph, change), step };
+  const graph = await buildGraph({ repoRoot: root, store: null, budgetMs: budget, now: stepClock(step), files: change.changedPaths, base: { sha: change.baseSha, files: change.files } });
+  return { graph, impact: detectImpact(graph, change), step, budget };
 }
 
 // When reading stopped, in the build's own clock, from its start.
@@ -59,7 +62,7 @@ const readEnd = (graph: Graph) => READING.reduce((n, k) => n + (graph.status.sta
 // The files whose reading the reserve counts: those read, and the changed file's base.
 const counted = (graph: Graph) => graph.status.filesParsed + 1;
 
-function expectCaughtAndSaid({ graph, impact, step }: Awaited<ReturnType<typeof cutBuild>>) {
+function expectCaughtAndSaid({ graph, impact, step, budget }: Awaited<ReturnType<typeof cutBuild>>) {
   // The case this test is about: the budget left files unread, and the graph says so (3).
   expect(graph.status.status).toBe("partial");
   expect(graph.status.notRead.some((n) => n.reason === "budget")).toBe(true);
@@ -70,7 +73,7 @@ function expectCaughtAndSaid({ graph, impact, step }: Awaited<ReturnType<typeof 
   expect(sites).toContain("src/use.ts:4");
   // The bound holds: past its budget the build asks the time a few dozen
   // times more, to finish its stages, and does no more work (2).
-  expect(graph.status.durationMs).toBeLessThan(BUDGET_MS + 50 * step);
+  expect(graph.status.durationMs).toBeLessThan(budget + 50 * step);
 }
 
 describe("a build cut short while it reads files", () => {
@@ -94,5 +97,15 @@ describe("a build cut short while it reads files", () => {
     expect(reserve).toBeGreaterThan(BUDGET_MS * RESOLVE_SHARE * 1.5);
     expect(readEnd(graph)).toBeGreaterThanOrEqual(BUDGET_MS - reserve);
     expect(readEnd(graph)).toBeLessThan(BUDGET_MS - reserve + 20);
+  }, 60_000);
+
+  it("marks the build cut when the declaration files run past the read deadline (6)", async () => {
+    // Plain declaration files, read after the source files and before resolution.
+    const declarations = Object.fromEntries(Array.from({ length: 450 }, (_, i) => [`types/d${String(i).padStart(3, "0")}.d.ts`, `declare const D${i}: string;\n`]));
+    const { graph } = await cutBuild(0, 1, declarations);
+    // Every source file was read: only the declaration files were cut.
+    expect(graph.status.notRead).toEqual([]);
+    expect(graph.status.status).toBe("partial");
+    expect(graph.status.reasons.some((r) => /[\d,]+ declaration files not read/.test(r))).toBe(true);
   }, 60_000);
 });
