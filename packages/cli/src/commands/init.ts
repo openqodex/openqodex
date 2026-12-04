@@ -854,6 +854,10 @@ async function reviewerCheck(s: Setup): Promise<boolean> {
     process.stderr.write(`openqodex: ${message(error)}\n`);
     return false;
   }
+  if (found.ready?.keyed !== undefined) {
+    out(`Reviewer ready: ${found.ready.name}, model ${found.ready.version}, reached by key at ${found.ready.keyed.host}. Each review sends the change there.`);
+    return true;
+  }
   if (found.ready !== null) {
     out(`Reviewer ready: ${reviewerLabel(found.ready.name)} ${found.ready.version}, installed and logged in. Each review starts it as a separate process.`);
     return true;

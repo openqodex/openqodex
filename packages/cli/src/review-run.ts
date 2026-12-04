@@ -21,7 +21,8 @@ import { join, relative, resolve } from "node:path";
 import { OpenQodexError, STATE_DIR, gateReceipt, openReportDir, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, writeLatest, writeReportFiles } from "@openqodex/core";
 import type { ChangeScope, Config, Latest, ReviewerSessionRecord, Severity } from "@openqodex/core";
 import { DEPTH_ENV, DRIVERS, TIMED_OUT, redactStored, reviewerOrder, runReviewCore } from "@openqodex/review";
-import { entryName, loadConfig, passedLines, reviewerLabel } from "@openqodex/core";
+import { REVIEWER_NAMES, entryName, loadConfig, passedLines, reviewerLabel } from "@openqodex/core";
+import { machineProviders } from "./providers.js";
 import type { CorrectionRound, ReviewCoreResult, ReviewDeps, ReviewerDriver } from "@openqodex/review";
 import { createToolResolver } from "@openqodex/scanners";
 import { announceRepoFiles } from "./agents/repo-folder.js";
@@ -106,7 +107,9 @@ export type ReviewOptions = {
   fromInit?: boolean;
 };
 
-export type Readiness = { ready: { name: string; version: string } | null; reasons: string[] };
+// `keyed`: the first entry that can start is a keyed provider, reached at
+// that host.
+export type Readiness = { ready: { name: string; version: string; keyed?: { host: string } } | null; reasons: string[] };
 
 // The reviewer a review started now would use, by the same choice and order
 // as `review`: the project's list when it has one, each entry checked as a
@@ -117,7 +120,7 @@ export async function reviewerReadiness(repoRoot: string, drivers: readonly Revi
   if (listed !== undefined) {
     const rows = await listReadiness(listed, drivers, repoRoot);
     const first = rows.find((r) => r.version !== null);
-    if (first !== undefined) return { ready: { name: entryName(first.entry), version: first.version! }, reasons: [] };
+    if (first !== undefined) return { ready: { name: entryName(first.entry), version: first.version!, ...(first.host !== undefined ? { keyed: { host: first.host } } : {}) }, reasons: [] };
     return { ready: null, reasons: rows.map((r) => `${r.label}: ${r.line}`) };
   }
   const choice = "auto";
@@ -227,7 +230,10 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   const reportWriter = o.reportDir === undefined ? null : reportFolderWriter(o.reportDir, repoRoot);
   // A flag that does not name a reviewer stops the run before any file is
   // made, and before the scanner lists are read.
-  const choice = reviewerChoice(o.reviewer, o.reviewerEffort, config.reviewers);
+  // A flag naming no reviewer may name a provider this machine defines.
+  const flagName = o.reviewer?.split(":")[0];
+  const defined = flagName !== undefined && flagName !== "auto" && !REVIEWER_NAMES.includes(flagName) ? [...machineProviders().definitions.keys()] : undefined;
+  const choice = reviewerChoice(o.reviewer, o.reviewerEffort, config.reviewers, undefined, defined);
   if (o.reportDir === undefined) announceRepoFiles(repoRoot);
   else keepRunStateOutOfRepo();
   for (const w of userConfigNotes(undefined, repoRoot)) warn(`openqodex: ${w}`);

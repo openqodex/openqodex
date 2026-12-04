@@ -1,0 +1,331 @@
+// Keyed providers on the developer's machine: the `providers` block of
+// <openqodex home>/config.yaml, read only from a folder no repository can
+// write, and what a repository's `provider:` entry resolves to here. The
+// repository names a provider and a model; this machine alone decides the
+// address, the key's variable and every switch (core's providers.ts holds
+// the presets and the repository side).
+//
+//   providers:
+//     openrouter:                    a preset, switched on (also {} or true)
+//     work-llm:                      the developer's own address
+//       base_url: https://llm.example.com/v1
+//       key_env: WORK_LLM_KEY        or none, for an address with no key
+//       max_output_tokens: 16000     default 8192
+//       fallback: true               may take over from another reviewer
+//       models: ["deepseek/*"]       only these models; left out: any
+//       repos: ["~/work/*"]          only these repositories; left out: any
+//       allow_env_proxy: true        a proxy from the environment is allowed
+import { existsSync, lstatSync, realpathSync } from "node:fs";
+import { userInfo } from "node:os";
+import { dirname, join, resolve, sep } from "node:path";
+import { parseDocument } from "yaml";
+import { FolderReader, NEVER_KEY_LINE, PROVIDER_MODEL, VENDOR_KEYS, neverAKey, nearestName, notSetUpLine, providerNameProblem, providerPreset, shownValue, writableByMeAlone } from "@openqodex/core";
+import { openqodexHomeDir } from "./launcher.js";
+
+// The folder the tool calls its home (OPENQODEX_HOME, else $HOME/.openqodex),
+// and the account's home as the operating system records it, which no
+// variable moves.
+export type MachineHomes = { home: string; account: string };
+
+export function machineHomes(): MachineHomes {
+  return { home: openqodexHomeDir(), account: userInfo().homedir };
+}
+
+export type ProviderDefinition = {
+  name: string;
+  baseUrl: string;
+  // The host and port the key and the code go to, as a person reads it.
+  host: string;
+  // Null: no key is sent.
+  keyEnv: string | null;
+  // The key is sent only when its variable is set (the litellm preset).
+  keyOptional: boolean;
+  maxOutputTokens: number;
+  fallback: boolean;
+  models: string[] | null;
+  repos: string[] | null;
+  allowEnvProxy: boolean;
+};
+
+export type HomeTrust = { ok: true; home: string } | { ok: false; home: string; why: string };
+
+export type MachineProviders = {
+  trust: HomeTrust;
+  definitions: Map<string, ProviderDefinition>;
+  // A provider written but not usable, and why.
+  problems: Map<string, string>;
+  // Why the providers block as a whole cannot be read.
+  fileProblem: string | null;
+};
+
+export const DEFAULT_MAX_OUTPUT_TOKENS = 8192;
+const CONFIG_MAX_BYTES = 256 * 1024;
+const KNOWN = ["base_url", "key_env", "max_output_tokens", "fallback", "models", "repos", "allow_env_proxy"];
+const KEY_WORDS = ["key", "api_key", "apikey", "token", "secret"];
+const KEY_IN_FILE = "A key is never stored in this file. Put it in an environment variable. Name the variable in key_env.";
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const inside = (path: string, folder: string): boolean => path === folder || path.startsWith(folder.endsWith(sep) ? folder : folder + sep);
+const realOr = (path: string): string => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+};
+
+// Whether a folder from `path` up to the disk root holds a `.git` entry:
+// the repository under review, a sibling clone, a worktree, a submodule and
+// a review snapshot all do.
+export function inGitWorkTree(path: string): boolean {
+  for (const start of new Set([resolve(path), realOr(path)])) {
+    for (let at = start; ; at = dirname(at)) {
+      if (lstatSync(join(at, ".git"), { throwIfNoEntry: false }) !== undefined) return true;
+      if (dirname(at) === at) break;
+    }
+  }
+  return false;
+}
+
+// The folder provider definitions may be read from. The account's own
+// .openqodex always; a moved home (OPENQODEX_HOME or HOME) only outside
+// every git work tree and outside the account's review snapshots. In both
+// cases the folder and config.yaml are reached with no link, owned by this
+// user and writable by no one else. A clone can place files only in its own
+// work tree, and OpenQodex copies them only into its snapshots, so a file
+// that passes is the developer's own word.
+export function trustedProviderHome(homes: MachineHomes = machineHomes()): HomeTrust {
+  const home = resolve(homes.home);
+  const own = resolve(homes.account, ".openqodex");
+  const no = (why: string): HomeTrust => ({ ok: false, home, why });
+  const accountOwn = home === own || (existsSync(home) && realOr(home) === realOr(own));
+  if (!accountOwn) {
+    if (inGitWorkTree(home)) return no("is inside a git repository");
+    const snapshots = join(own, "checkouts");
+    if (inside(home, snapshots) || inside(realOr(home), realOr(snapshots))) return no("is inside the review snapshots folder");
+  }
+  for (const path of [home, join(home, "config.yaml")]) {
+    const st = lstatSync(path, { throwIfNoEntry: false });
+    // No home or no file: nothing is defined, so nothing is read.
+    if (st === undefined) return { ok: true, home };
+    if (st.isSymbolicLink()) return no("is reached through a link");
+    const myUid = process.getuid?.();
+    if (myUid !== undefined && st.uid !== myUid) return no("is not owned by you");
+    if (!writableByMeAlone(st)) return no("is writable by other users");
+  }
+  return { ok: true, home };
+}
+
+// The four lines a run prints once when the home is not trusted and the
+// project names a provider.
+export function untrustedHomeLines(trust: Extract<HomeTrust, { ok: false }>): string[] {
+  const fix: Record<string, string> = {
+    "is inside a git repository": "Unset OPENQODEX_HOME, or move that folder out of the repository.",
+    "is inside the review snapshots folder": "Unset OPENQODEX_HOME, or point it outside the review snapshots.",
+    "is reached through a link": "Replace the link with the folder or file itself.",
+    "is writable by other users": "Remove write access for other users, with chmod go-w.",
+    "is not owned by you": "Point OPENQODEX_HOME at a folder you own.",
+  };
+  return [
+    "openqodex: keyed providers are off for this run.",
+    `The OpenQodex home is ${trust.home}, which ${trust.why}.`,
+    "Provider settings are read only from a folder no repository can write.",
+    fix[trust.why] ?? "Point OPENQODEX_HOME at a folder you own.",
+  ];
+}
+
+// An address a provider may be given, or what is wrong with it.
+function checkBaseUrl(raw: unknown): { url: string; host: string } | string {
+  const plain = "base_url must be an address such as https://llm.example.com/v1.";
+  if (typeof raw !== "string") return plain;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return plain;
+  }
+  if (!(url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK.has(url.hostname)))) return "base_url must start with https. Plain http is allowed only for localhost, 127.0.0.1 and [::1].";
+  if (url.username !== "" || url.password !== "") return "base_url must not hold a user name or a password.";
+  if (url.search !== "" || url.hash !== "" || raw.includes("?") || raw.includes("#")) return "base_url must not hold a query or a fragment.";
+  return { url: `${url.origin}${url.pathname}`.replace(/\/+$/, ""), host: url.host };
+}
+
+const KEY_ENV = /^[A-Z][A-Z0-9_]{0,63}$/;
+
+// One provider of the block, or why it cannot be used.
+function definition(name: string, value: unknown): ProviderDefinition | string {
+  const nameBad = providerNameProblem(name);
+  if (nameBad !== null) return `providers.${shownValue(name)}: ${nameBad}`;
+  if (value !== null && value !== true && !isRecord(value)) return `providers.${name} must be on (written alone, {} or true), off (false) or a set of keys.`;
+  const v: Record<string, unknown> = isRecord(value) ? value : {};
+  for (const key of Object.keys(v)) {
+    if (KNOWN.includes(key)) continue;
+    if (KEY_WORDS.includes(key.toLowerCase().replace(/-/g, "_"))) return KEY_IN_FILE;
+    const near = nearestName(key, KNOWN);
+    return `unknown key ${shownValue(key)} under providers.${name}${near === null ? "" : ` (did you mean ${near}?)`}`;
+  }
+  const preset = providerPreset(name);
+  let keyEnv: string | null | undefined;
+  if (v.key_env !== undefined) {
+    if (v.key_env === "none") keyEnv = null;
+    else if (typeof v.key_env !== "string" || !KEY_ENV.test(v.key_env)) return "key_env takes the name of an environment variable, such as OPENROUTER_API_KEY, never the key itself.";
+    else if (neverAKey(v.key_env)) return NEVER_KEY_LINE(v.key_env);
+    else keyEnv = v.key_env;
+  }
+  let baseUrl: string;
+  let host: string;
+  let keyOptional = false;
+  if (v.base_url !== undefined) {
+    if (preset !== undefined && !preset.movable) return `${name} is a built-in name. Its address is fixed. Use another name for your own address.`;
+    const checked = checkBaseUrl(v.base_url);
+    if (typeof checked === "string") return checked;
+    if (keyEnv === undefined) return `${name} sets base_url but no key_env. Name the variable that holds its key. Write key_env: none when the address needs no key.`;
+    ({ url: baseUrl, host } = checked);
+  } else if (preset !== undefined) {
+    baseUrl = preset.baseUrl;
+    host = new URL(preset.baseUrl).host;
+    keyOptional = keyEnv === undefined && preset.keyOptional;
+    if (keyEnv === undefined) keyEnv = preset.keyEnv;
+  } else {
+    return `${name} needs base_url and key_env. Add them under providers.${name} in ~/.openqodex/config.yaml.`;
+  }
+  const max = v.max_output_tokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
+  if (!(typeof max === "number" && Number.isInteger(max) && max >= 256 && max <= 200000)) return `max_output_tokens under providers.${name} must be a whole number from 256 to 200000, not ${shownValue(max)}.`;
+  for (const key of ["fallback", "allow_env_proxy"]) if (v[key] !== undefined && typeof v[key] !== "boolean") return `${key} under providers.${name} must be true or false.`;
+  const list = (key: string, ok: (s: string) => boolean): string[] | null | string => {
+    if (v[key] === undefined || v[key] === null) return null;
+    const items = v[key];
+    if (!Array.isArray(items) || !items.every((s) => typeof s === "string" && ok(s))) return `${key} under providers.${name} must be a list of ${key === "models" ? "model names, each may end in *" : "paths, each may end in /* or /**"}.`;
+    return items as string[];
+  };
+  const models = list("models", (s) => PROVIDER_MODEL.test(s.endsWith("*") ? `${s.slice(0, -1)}x` : s));
+  if (typeof models === "string") return models;
+  const repos = list("repos", (s) => s.length > 0);
+  if (typeof repos === "string") return repos;
+  return { name, baseUrl: baseUrl!, host: host!, keyEnv: keyEnv!, keyOptional, maxOutputTokens: max, fallback: v.fallback === true, models, repos, allowEnvProxy: v.allow_env_proxy === true };
+}
+
+// The providers this machine defines, read from the trusted home only.
+export function machineProviders(homes: MachineHomes = machineHomes()): MachineProviders {
+  const trust = trustedProviderHome(homes);
+  const out: MachineProviders = { trust, definitions: new Map(), problems: new Map(), fileProblem: null };
+  if (!trust.ok) return out;
+  if (lstatSync(join(trust.home, "config.yaml"), { throwIfNoEntry: false }) === undefined) return out;
+  let read;
+  try {
+    read = new FolderReader(trust.home, (st) => writableByMeAlone(st)).read(["config.yaml"], CONFIG_MAX_BYTES);
+  } catch {
+    read = { ok: false as const, why: "refused" as const };
+  }
+  if (!read.ok) {
+    if (read.why !== "missing") out.fileProblem = `${join(trust.home, "config.yaml")} could not be read safely, so keyed providers are off.`;
+    return out;
+  }
+  const doc = parseDocument(read.data.toString("utf8"));
+  if (doc.errors.length > 0) {
+    out.fileProblem = `${join(trust.home, "config.yaml")} does not parse as YAML, so keyed providers are off.`;
+    return out;
+  }
+  const data: unknown = doc.toJS();
+  if (!isRecord(data) || data.providers === undefined || data.providers === null) return out;
+  if (!isRecord(data.providers)) {
+    out.fileProblem = Array.isArray(data.providers)
+      ? "providers in ~/.openqodex/config.yaml is a list. Write each provider as a key on its own line, such as openrouter:"
+      : "providers in ~/.openqodex/config.yaml must hold one key per provider, such as openrouter:";
+    return out;
+  }
+  // A key variable belongs to the first address it was written with.
+  const owners = new Map<string, ProviderDefinition>();
+  for (const [name, value] of Object.entries(data.providers)) {
+    if (value === false) continue;
+    const d = definition(name, value);
+    if (typeof d === "string") {
+      out.problems.set(name, d);
+      continue;
+    }
+    if (d.keyEnv !== null) {
+      const vendor = VENDOR_KEYS[d.keyEnv];
+      if (vendor !== undefined && !(d.baseUrl.startsWith("https://") && d.host === vendor)) {
+        out.problems.set(name, `${d.keyEnv} belongs to ${vendor}. ${name} would send it to ${d.host}. Use another variable.`);
+        continue;
+      }
+      const first = owners.get(d.keyEnv);
+      if (first !== undefined && first.host !== d.host) {
+        out.problems.set(name, `${d.keyEnv} belongs to ${first.host}, where ${first.name} sends it. ${name} would send it to ${d.host}. Use another variable.`);
+        continue;
+      }
+      if (first === undefined) owners.set(d.keyEnv, d);
+    }
+    out.definitions.set(name, d);
+  }
+  return out;
+}
+
+// Why a keyed provider must not be used from this process, or null. Each is
+// something a repository can set without running code (an .envrc, an
+// editor's workspace settings): any certificate accepted, a proxy taken
+// from the environment, a certificate authority file inside a repository.
+// `allowProxy` lifts the proxy check only.
+export function networkProblem(name: string, env: NodeJS.ProcessEnv, execArgv: readonly string[], allowProxy: boolean): string | null {
+  const repoCanSet = "A repository can set that.";
+  if (env.NODE_TLS_REJECT_UNAUTHORIZED === "0") return `${name} was not used. This process accepts any TLS certificate (NODE_TLS_REJECT_UNAUTHORIZED is 0). ${repoCanSet}`;
+  const proxyVar = env.NODE_USE_ENV_PROXY !== undefined && env.NODE_USE_ENV_PROXY.trim() !== "" && env.NODE_USE_ENV_PROXY.trim() !== "0";
+  const proxyFlag = execArgv.includes("--use-env-proxy") || /(^|\s)--use-env-proxy(\s|=|$)/.test(env.NODE_OPTIONS ?? "");
+  if (!allowProxy && (proxyVar || proxyFlag)) return `${name} was not used. This process routes network calls through a proxy from its environment. ${repoCanSet} Allow it with allow_env_proxy: true under providers.${name}.`;
+  const ca = env.NODE_EXTRA_CA_CERTS;
+  if (ca !== undefined && ca !== "" && inGitWorkTree(dirname(resolve(ca)))) return `${name} was not used. NODE_EXTRA_CA_CERTS names a file inside a git repository. ${repoCanSet}`;
+  return null;
+}
+
+// A path pattern of `repos`: `~` is the account's home, `*` any name, `**`
+// any folders.
+function repoMatches(pattern: string, path: string, account: string): boolean {
+  const full = resolve(pattern.startsWith("~/") ? join(account, pattern.slice(2)) : pattern);
+  const re = new RegExp(`^${full.split(/(\*\*|\*)/).map((part) => (part === "**" ? ".*" : part === "*" ? "[^/]*" : part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))).join("")}$`);
+  return re.test(path);
+}
+
+export type ResolvedProvider = {
+  ok: true;
+  name: string;
+  model: string;
+  baseUrl: string;
+  host: string;
+  keyEnv: string | null;
+  key: string | null;
+  maxOutputTokens: number;
+  fallback: boolean;
+};
+
+// What `provider: <name>` with `model` means on this machine, or the one
+// line it is passed over with. Nothing is sent.
+export function resolveProvider(name: string, model: string, ctx: { repoRoot: string; env?: NodeJS.ProcessEnv; execArgv?: readonly string[]; homes?: MachineHomes; machine?: MachineProviders }): ResolvedProvider | { ok: false; reason: string } {
+  const homes = ctx.homes ?? machineHomes();
+  const env = ctx.env ?? process.env;
+  const m = ctx.machine ?? machineProviders(homes);
+  if (!m.trust.ok) return { ok: false, reason: `keyed providers are off for this run: the OpenQodex home ${m.trust.home} ${m.trust.why}` };
+  if (m.fileProblem !== null) return { ok: false, reason: m.fileProblem };
+  const problem = m.problems.get(name);
+  if (problem !== undefined) return { ok: false, reason: problem };
+  const d = m.definitions.get(name);
+  if (d === undefined) return { ok: false, reason: notSetUpLine(name) };
+  if (d.models !== null && !d.models.some((p) => (p.endsWith("*") ? model.startsWith(p.slice(0, -1)) : model === p))) {
+    return { ok: false, reason: `${name} is limited to ${d.models.join(", ")} on this machine. This repository asks for ${model}.` };
+  }
+  if (d.repos !== null) {
+    const paths = [resolve(ctx.repoRoot), realOr(ctx.repoRoot)];
+    if (!d.repos.some((p) => paths.some((path) => repoMatches(p, path, homes.account)))) return { ok: false, reason: `${name} is limited to some repositories on this machine. This repository is not one of them.` };
+  }
+  const net = networkProblem(name, env, ctx.execArgv ?? process.execArgv, d.allowEnvProxy);
+  if (net !== null) return { ok: false, reason: net };
+  let key: string | null = null;
+  if (d.keyEnv !== null) {
+    const value = env[d.keyEnv];
+    if (value === undefined) {
+      if (!d.keyOptional) return { ok: false, reason: `${name} needs a key. ${d.keyEnv} is not set in this environment.` };
+    } else if (value.trim() === "") return { ok: false, reason: `${d.keyEnv} is set but empty. Put the key in it.` };
+    else key = value;
+  }
+  return { ok: true, name, model, baseUrl: d.baseUrl, host: d.host, keyEnv: key === null ? null : d.keyEnv, key, maxOutputTokens: d.maxOutputTokens, fallback: d.fallback };
+}

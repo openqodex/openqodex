@@ -2,13 +2,14 @@
 // as the commands use it: the one-run override from the command line, the
 // list `init` writes when the file has none, and whether each entry can
 // start on this machine (doctor, init).
-import { CONFIG_MAX_BYTES, OpenQodexError, REVIEWERS_SINCE, REVIEWER_SPECS, entryLabel, hostReviewer, loadConfig, orList, readRepoFile, reviewerEffortProblem, reviewerModelProblem } from "@openqodex/core";
+import { CONFIG_MAX_BYTES, OpenQodexError, PROVIDER_MODEL, REVIEWERS_SINCE, REVIEWER_SPECS, entryLabel, hostReviewer, loadConfig, nearestName, notSetUpLine, orList, providerNameProblem, providerPreset, readRepoFile, reviewerEffortProblem, reviewerModelProblem, shownValue } from "@openqodex/core";
 import type { ReviewerEntry, ReviewerSpec } from "@openqodex/core";
 import { entryCanStart, readinessCache } from "@openqodex/review";
 import type { ReviewerDriver } from "@openqodex/review";
 import { isMap, parseDocument } from "yaml";
 import type { Document, Pair } from "yaml";
 import { asMapping } from "../user-config.js";
+import { machineProviders, resolveProvider } from "../providers.js";
 
 // What reviews this run. `--reviewer <tool>:<model>`, or a tool with
 // --reviewer-effort, replaces the project's list for this run with that
@@ -18,7 +19,12 @@ import { asMapping } from "../user-config.js";
 // project's list, else `auto`. The model is cut at the first `:` only, so
 // a Bedrock id (`...-v1:0`) stays whole. `specs`: the reviewer table; tests
 // pass their own.
-export function reviewerChoice(flag: string | undefined, effort: string | undefined, listed: readonly ReviewerEntry[] | undefined, specs: readonly ReviewerSpec[] = REVIEWER_SPECS): string | ReviewerEntry[] {
+//
+// A name that is no reviewer is a keyed provider, which needs a model
+// (`--reviewer deepseek:deepseek-chat`) and takes no effort; whether this
+// machine set it up is checked when the review starts. `providers`: the
+// names this machine defines, so a misspelled tool is named as one.
+export function reviewerChoice(flag: string | undefined, effort: string | undefined, listed: readonly ReviewerEntry[] | undefined, specs: readonly ReviewerSpec[] = REVIEWER_SPECS, providers?: readonly string[]): string | ReviewerEntry[] {
   if (flag === undefined || flag === "auto") {
     if (effort !== undefined) throw new OpenQodexError(`--reviewer-effort goes with --reviewer <tool> or --reviewer <tool>:<model>, which says whose effort it is${flag === "auto" ? ", not auto" : ""}`);
     return flag ?? (listed !== undefined && listed.length > 0 ? [...listed] : "auto");
@@ -27,7 +33,23 @@ export function reviewerChoice(flag: string | undefined, effort: string | undefi
   const tool = at < 0 ? flag : flag.slice(0, at);
   const model = at < 0 ? undefined : flag.slice(at + 1);
   const names = specs.map((s) => s.name);
-  if (!names.includes(tool)) throw new OpenQodexError(`--reviewer must be auto, one of ${names.join(", ")}, or <tool>:<model> such as claude:opus, not ${flag}`);
+  const unknown = `--reviewer must be auto, one of ${names.join(", ")}, or <tool>:<model> such as claude:opus, not ${flag}`;
+  if (!names.includes(tool) && providerNameProblem(tool) === null) {
+    const preset = providerPreset(tool) !== undefined;
+    const definedHere = providers === undefined || providers.includes(tool);
+    if (model === undefined && (preset || providers?.includes(tool) === true)) throw new OpenQodexError(`--reviewer ${flag} needs a model, such as ${tool}:<model>.`);
+    if (model !== undefined) {
+      if (!definedHere) {
+        const near = nearestName(tool, names);
+        if (near !== null) throw new OpenQodexError(`--reviewer ${flag}: ${tool} is no reviewer, and no provider of that name is set up on this machine (did you mean ${near}?)`);
+        throw new OpenQodexError(preset ? `--reviewer ${flag}: ${notSetUpLine(tool)}` : `${unknown}. No provider of that name is set up on this machine.`);
+      }
+      if (effort !== undefined) throw new OpenQodexError("--reviewer-effort goes with a login tool. A provider takes no effort.");
+      if (!PROVIDER_MODEL.test(model)) throw new OpenQodexError(`--reviewer ${flag}: the model must be a model name of letters, digits and . _ : / @ -, not ${shownValue(model)}`);
+      return [{ provider: tool, model }];
+    }
+  }
+  if (!names.includes(tool)) throw new OpenQodexError(unknown);
   if (model === undefined && effort === undefined) return tool;
   const modelBad = model === undefined ? null : reviewerModelProblem(tool, model, specs);
   if (modelBad !== null) throw new OpenQodexError(`--reviewer ${flag}: the model ${modelBad}`);
@@ -177,10 +199,19 @@ export function insertReviewerList(before: string, entries: readonly ReviewerEnt
 // machine, with the reason when it cannot, and whether its model was
 // confirmed. Nothing is started. Every entry shares one readiness cache, so
 // each tool is checked once, however long the list.
-export async function listReadiness(entries: readonly ReviewerEntry[], drivers: readonly ReviewerDriver[], repoRoot: string): Promise<{ entry: ReviewerEntry; label: string; version: string | null; line: string }[]> {
+//
+// A keyed provider's row says where the code would go and which variable
+// holds the key, never the key; `host` is set when it can start.
+export async function listReadiness(entries: readonly ReviewerEntry[], drivers: readonly ReviewerDriver[], repoRoot: string): Promise<{ entry: ReviewerEntry; label: string; version: string | null; line: string; host?: string }[]> {
   const cache = readinessCache();
   const found = await Promise.all(entries.map((e) => entryCanStart(e, drivers, repoRoot, cache)));
+  const machine = entries.some((e) => e.provider !== undefined) ? machineProviders() : undefined;
   return entries.map((entry, i) => {
+    if (entry.provider !== undefined) {
+      const r = resolveProvider(entry.provider, entry.model, { repoRoot, machine });
+      if (!r.ok) return { entry, label: entryLabel(entry), version: null, line: `cannot start here: ${r.reason}` };
+      return { entry, label: entryLabel(entry), version: entry.model, host: r.host, line: `can start here (${r.name} at ${r.host}, ${r.keyEnv === null ? "no key" : `key in ${r.keyEnv}`})` };
+    }
     const f = found[i]!;
     return { entry, label: entryLabel(entry), version: f.ok ? f.version : null, line: f.ok ? `can start here (${f.driver.name} ${f.version})${f.modelChecked ? "" : `; whether model ${entry.model} serves this login shows only when a review starts`}` : `cannot start here: ${f.reason}` };
   });

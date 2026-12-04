@@ -50,6 +50,8 @@ export function neverAKey(name: string): boolean {
   return ["GITHUB_TOKEN", "GH_TOKEN", "NPM_TOKEN"].includes(name) || name.startsWith("AWS_");
 }
 
+export const NEVER_KEY_LINE = (name: string): string => `${name} is not a model key. Name the variable that holds this provider's key.`;
+
 // Null when `name` may name a provider, else why not.
 export function providerNameProblem(name: unknown): string | null {
   if (typeof name !== "string" || !PROVIDER_NAME.test(name)) return `a provider's name is lower case letters, digits and -, starting with a letter, at most 32 characters, not ${shownValue(name)}`;

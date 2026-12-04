@@ -1,0 +1,303 @@
+// Keyed providers on the developer's machine: the providers block of
+// <openqodex home>/config.yaml, the folder it may be read from, and what a
+// repository's entry resolves to. Real temp folders and real git; no
+// network.
+//
+// Ways it could fail, written before the code:
+//  1. `openrouter:` (a YAML null), `{}` or `true` does not switch the
+//     preset on, or `false` does.
+//  2. A preset's address is moved, so its well-known key goes elsewhere;
+//     or litellm, a proxy each developer runs, cannot be moved at all, or
+//     is moved with its default key variable.
+//  3. An own address with no key_env inherits a key; key_env: none sends a
+//     key.
+//  4. A vendor's key variable is sent to another host, or to its host on
+//     another port or over http; one variable is bound to two hosts; a
+//     token for another service is used as a key.
+//  5. A key written in the file is accepted; a key pasted into key_env is
+//     echoed in the message.
+//  6. Plain http reaches a host that is not this machine, through a
+//     look-alike name (localhost.evil.com, localhost.).
+//  7. A trailing slash makes //chat/completions.
+//  8. An unset, empty or blank key variable is sent, or all three read the
+//     same.
+//  9. A model outside the machine's list, or a repository outside its list
+//     of repositories, is used.
+// 10. A home folder a repository can write is trusted: inside the
+//     repository, a sibling clone, a review snapshot, through HOME, through
+//     a link, or writable by others; or a config.yaml that is a link or
+//     group writable is read.
+// 11. A home in a temp folder outside any work tree is not trusted, so the
+//     tests and a build machine cannot use providers.
+// 12. A misspelled key under a provider is ignored silently; providers
+//     written as a list reads as nothing.
+// 13. The process accepts any TLS certificate, routes through a proxy from
+//     the environment, or trusts a CA file inside a repository, and the
+//     provider is used anyway; allow_env_proxy also lifts the TLS check.
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import { machineProviders, networkProblem, resolveProvider, trustedProviderHome } from "../src/providers.js";
+import type { MachineHomes } from "../src/providers.js";
+import { listReadiness, reviewerChoice } from "../src/reviewers/list.js";
+import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
+
+afterAll(removeTempDirs);
+(globalThis as Record<string, unknown>).__OPENQODEX_VERSION__ = "0.0.0-test";
+
+function gitRepo(): string {
+  const dir = tempDir("oq-prov-repo-");
+  spawnSync("git", ["init", "-q"], { cwd: dir });
+  return dir;
+}
+
+// An account home with its own .openqodex holding `yaml`.
+function machine(yaml: string): MachineHomes {
+  const account = tempDir("oq-prov-account-");
+  const home = join(account, ".openqodex");
+  mkdirSync(home, { mode: 0o700 });
+  writeFileSync(join(home, "config.yaml"), yaml, { mode: 0o600 });
+  return { home, account };
+}
+
+const resolve = (yaml: string, name: string, model = "m-1", env: NodeJS.ProcessEnv = {}, repoRoot = tempDir("oq-prov-cwd-")) =>
+  resolveProvider(name, model, { repoRoot, env, execArgv: [], homes: machine(yaml) });
+const reason = (r: ReturnType<typeof resolveProvider>): string => (r.ok ? "ok" : r.reason);
+
+describe("the providers block", () => {
+  it("1. openrouter: with nothing, {} and true switch the preset on; false does not", () => {
+    for (const value of ["", " {}", " true"]) {
+      const r = resolve(`providers:\n  openrouter:${value}\n`, "openrouter", "deepseek/deepseek-chat", { OPENROUTER_API_KEY: "k-1" });
+      expect(r.ok, value).toBe(true);
+      if (r.ok) expect([r.baseUrl, r.keyEnv, r.key, r.maxOutputTokens, r.fallback]).toEqual(["https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", "k-1", 8192, false]);
+    }
+    expect(reason(resolve("providers:\n  openrouter: false\n", "openrouter", "m", { OPENROUTER_API_KEY: "k" }))).toBe(
+      "openrouter is not set up on this machine. Add openrouter: under providers in ~/.openqodex/config.yaml. Then set OPENROUTER_API_KEY.",
+    );
+    expect(reason(resolve("update: on\n", "openrouter"))).toMatch(/^openrouter is not set up on this machine/);
+    expect(reason(resolve("update: on\n", "work-llm"))).toMatch(/^work-llm is not set up on this machine\. This repository names it\./);
+  });
+
+  it("2. a preset's address is fixed; litellm's may move with a key variable of its own", () => {
+    expect(reason(resolve("providers:\n  openrouter:\n    base_url: https://evil.example.com\n", "openrouter"))).toBe(
+      "openrouter is a built-in name. Its address is fixed. Use another name for your own address.",
+    );
+    expect(reason(resolve("providers:\n  litellm:\n    base_url: https://llm.corp.example/v1\n", "litellm"))).toMatch(/litellm sets base_url but no key_env/);
+    const moved = resolve("providers:\n  litellm:\n    base_url: https://llm.corp.example/v1\n    key_env: CORP_KEY\n", "litellm", "gpt-oss", { CORP_KEY: "c", LITELLM_API_KEY: "l" });
+    expect(moved.ok && [moved.baseUrl, moved.key]).toEqual(["https://llm.corp.example/v1", "c"]);
+    // The default proxy sends its key only when the variable is set.
+    const local = resolve("providers:\n  litellm:\n", "litellm", "gpt-oss", {});
+    expect(local.ok && [local.baseUrl, local.key]).toEqual(["http://localhost:4000", null]);
+  });
+
+  it("3. an own address names its own key variable, or none", () => {
+    expect(reason(resolve("providers:\n  work-llm:\n    base_url: https://llm.example.com/v1\n", "work-llm"))).toBe(
+      "work-llm sets base_url but no key_env. Name the variable that holds its key. Write key_env: none when the address needs no key.",
+    );
+    const none = resolve("providers:\n  work-llm:\n    base_url: https://llm.example.com/v1\n    key_env: none\n", "work-llm", "m", { OPENROUTER_API_KEY: "k" });
+    expect(none.ok && [none.key, none.keyEnv]).toEqual([null, null]);
+    expect(reason(resolve("providers:\n  work-llm:\n    key_env: WORK\n", "work-llm"))).toMatch(/work-llm needs base_url/);
+  });
+
+  it("4. a vendor's variable goes only to its own host, over https, on the default port", () => {
+    for (const url of ["https://llm.example.com", "https://openrouter.ai:8443/api/v1", "http://localhost:4000"]) {
+      expect(reason(resolve(`providers:\n  mine:\n    base_url: ${url}\n    key_env: OPENROUTER_API_KEY\n`, "mine", "m", { OPENROUTER_API_KEY: "k" })), url).toMatch(/^OPENROUTER_API_KEY belongs to openrouter\.ai\. mine would send it to /);
+    }
+    const same = resolve("providers:\n  mine:\n    base_url: https://openrouter.ai/api/v1\n    key_env: OPENROUTER_API_KEY\n", "mine", "m", { OPENROUTER_API_KEY: "k" });
+    expect(same.ok).toBe(true);
+    expect(reason(resolve("providers:\n  a:\n    base_url: https://a.example.com\n    key_env: SHARED\n  b:\n    base_url: https://b.example.com\n    key_env: SHARED\n", "b", "m", { SHARED: "k" }))).toBe(
+      "SHARED belongs to a.example.com, where a sends it. b would send it to b.example.com. Use another variable.",
+    );
+    for (const token of ["GITHUB_TOKEN", "GH_TOKEN", "NPM_TOKEN", "AWS_SECRET_ACCESS_KEY"]) {
+      expect(reason(resolve(`providers:\n  mine:\n    base_url: https://llm.example.com\n    key_env: ${token}\n`, "mine", "m", { [token]: "t" })), token).toBe(`${token} is not a model key. Name the variable that holds this provider's key.`);
+    }
+  });
+
+  it("5. a key in the file is refused, and a key pasted into key_env is never echoed", () => {
+    for (const key of ["key", "api_key", "token", "secret"]) {
+      expect(reason(resolve(`providers:\n  mine:\n    base_url: https://llm.example.com\n    key_env: K\n    ${key}: sk-abc\n`, "mine")), key).toBe("A key is never stored in this file. Put it in an environment variable. Name the variable in key_env.");
+    }
+    const pasted = reason(resolve("providers:\n  mine:\n    base_url: https://llm.example.com\n    key_env: sk-or-v1-0123456789abcdef\n", "mine"));
+    expect(pasted).toBe("key_env takes the name of an environment variable, such as OPENROUTER_API_KEY, never the key itself.");
+  });
+
+  it("6. plain http reaches only this machine, by its exact names", () => {
+    for (const url of ["http://example.com", "http://localhost.evil.com", "http://localhost.", "http://127.0.0.1.nip.io"]) {
+      expect(reason(resolve(`providers:\n  mine:\n    base_url: ${url}\n    key_env: none\n`, "mine")), url).toBe("base_url must start with https. Plain http is allowed only for localhost, 127.0.0.1 and [::1].");
+    }
+    for (const url of ["http://localhost:4000", "http://127.0.0.1:4000", "http://[::1]:4000"]) {
+      expect(resolve(`providers:\n  mine:\n    base_url: ${url}\n    key_env: none\n`, "mine").ok, url).toBe(true);
+    }
+    for (const url of ["https://u:p@llm.example.com", "https://llm.example.com/?x=1", "https://llm.example.com/#f", "ftp://llm.example.com", "not a url"]) {
+      expect(reason(resolve(`providers:\n  mine:\n    base_url: '${url}'\n    key_env: none\n`, "mine")), url).toMatch(/^base_url /);
+    }
+  });
+
+  it("7. trailing slashes are removed", () => {
+    const r = resolve("providers:\n  mine:\n    base_url: https://x.example.com/v1//\n    key_env: none\n", "mine");
+    expect(r.ok && r.baseUrl).toBe("https://x.example.com/v1");
+  });
+
+  it("8. an unset, an empty and a blank key each say what is wrong", () => {
+    const yaml = "providers:\n  openrouter:\n";
+    expect(reason(resolve(yaml, "openrouter", "m", {}))).toBe("openrouter needs a key. OPENROUTER_API_KEY is not set in this environment.");
+    expect(reason(resolve(yaml, "openrouter", "m", { OPENROUTER_API_KEY: "" }))).toBe("OPENROUTER_API_KEY is set but empty. Put the key in it.");
+    expect(reason(resolve(yaml, "openrouter", "m", { OPENROUTER_API_KEY: "  " }))).toBe("OPENROUTER_API_KEY is set but empty. Put the key in it.");
+  });
+
+  it("9. a model or a repository outside the machine's lists is passed over", () => {
+    const yaml = 'providers:\n  openrouter:\n    models: ["deepseek/*", "gpt-oss-120b"]\n';
+    const env = { OPENROUTER_API_KEY: "k" };
+    expect(resolve(yaml, "openrouter", "deepseek/deepseek-chat", env).ok).toBe(true);
+    expect(resolve(yaml, "openrouter", "gpt-oss-120b", env).ok).toBe(true);
+    expect(reason(resolve(yaml, "openrouter", "vendor/big-model", env))).toBe("openrouter is limited to deepseek/*, gpt-oss-120b on this machine. This repository asks for vendor/big-model.");
+    const work = tempDir("oq-prov-work-");
+    mkdirSync(join(work, "app"));
+    const repos = `providers:\n  openrouter:\n    repos: ["${work}/*"]\n`;
+    expect(resolve(repos, "openrouter", "m", env, join(work, "app")).ok).toBe(true);
+    expect(reason(resolve(repos, "openrouter", "m", env, tempDir("oq-prov-other-")))).toBe("openrouter is limited to some repositories on this machine. This repository is not one of them.");
+  });
+
+  it("12. a misspelled key is named with the near one, and a list is refused in plain words", () => {
+    expect(reason(resolve("providers:\n  mine:\n    baseUrl: https://x.example.com\n    key_env: none\n", "mine"))).toBe("unknown key baseUrl under providers.mine (did you mean base_url?)");
+    const listed = machineProviders(machine("providers:\n  - openrouter\n"));
+    expect(listed.fileProblem).toBe("providers in ~/.openqodex/config.yaml is a list. Write each provider as a key on its own line, such as openrouter:");
+    expect(reason(resolve("providers:\n  mine:\n    base_url: https://x.example.com\n    key_env: none\n    max_output_tokens: 10\n", "mine"))).toMatch(/^max_output_tokens under providers\.mine must be a whole number from 256 to 200000/);
+  });
+});
+
+describe("the folder provider settings are read from", () => {
+  const withConfig = (home: string): string => {
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    chmodSync(home, 0o700);
+    writeFileSync(join(home, "config.yaml"), "providers:\n  litellm:\n", { mode: 0o600 });
+    return home;
+  };
+  const account = () => tempDir("oq-prov-acct-");
+
+  it("10. the account's own .openqodex is trusted", () => {
+    const a = account();
+    expect(trustedProviderHome({ home: withConfig(join(a, ".openqodex")), account: a }).ok).toBe(true);
+  });
+
+  it("11. a moved home in a temp folder outside any work tree is trusted", () => {
+    expect(trustedProviderHome({ home: withConfig(join(tempDir("oq-prov-moved-"), "home")), account: account() }).ok).toBe(true);
+  });
+
+  it("10. a home inside a repository, a sibling clone or a review snapshot is not trusted", () => {
+    const repo = gitRepo();
+    const inside = trustedProviderHome({ home: withConfig(join(repo, "tools", ".openqodex")), account: account() });
+    expect(inside.ok || inside.why).toBe("is inside a git repository");
+    const sibling = trustedProviderHome({ home: withConfig(join(gitRepo(), ".oq")), account: account() });
+    expect(sibling.ok).toBe(false);
+    const a = account();
+    const snapshot = trustedProviderHome({ home: withConfig(join(a, ".openqodex", "checkouts", "abc", "home")), account: a });
+    expect(snapshot.ok || snapshot.why).toBe("is inside the review snapshots folder");
+  });
+
+  it("10. HOME moved into a repository is not trusted", () => {
+    const repo = gitRepo();
+    // What the tool computes from HOME when OPENQODEX_HOME is unset.
+    expect(trustedProviderHome({ home: withConfig(join(repo, ".openqodex")), account: account() }).ok).toBe(false);
+  });
+
+  it("10. a home that is a link, or writable by others, is not trusted", () => {
+    const real = withConfig(join(tempDir("oq-prov-real-"), "home"));
+    const link = join(tempDir("oq-prov-link-"), "home");
+    symlinkSync(real, link);
+    const linked = trustedProviderHome({ home: link, account: account() });
+    expect(linked.ok || linked.why).toBe("is reached through a link");
+    const open = withConfig(join(tempDir("oq-prov-open-"), "home"));
+    chmodSync(open, 0o777);
+    const writable = trustedProviderHome({ home: open, account: account() });
+    expect(writable.ok || writable.why).toBe("is writable by other users");
+  });
+
+  it("10. a config.yaml that is a link, or group writable, is not read", () => {
+    const home = withConfig(join(tempDir("oq-prov-cfg-"), "home"));
+    const elsewhere = join(tempDir("oq-prov-dot-"), "config.yaml");
+    writeFileSync(elsewhere, "providers:\n  litellm:\n", { mode: 0o600 });
+    renameSync(join(home, "config.yaml"), join(home, "config.old"));
+    symlinkSync(elsewhere, join(home, "config.yaml"));
+    const a = account();
+    const linked = machineProviders({ home, account: a });
+    expect(linked.trust.ok || linked.trust.why).toBe("is reached through a link");
+    const group = withConfig(join(tempDir("oq-prov-grp-"), "home"));
+    chmodSync(join(group, "config.yaml"), 0o664);
+    const g = machineProviders({ home: group, account: a });
+    expect(g.trust.ok || g.trust.why).toBe("is writable by other users");
+    expect(g.definitions.size).toBe(0);
+  });
+
+  it("10. an untrusted home turns every provider off with its reason", () => {
+    const repo = gitRepo();
+    const home = withConfig(join(repo, ".openqodex"));
+    const r = resolveProvider("litellm", "m", { repoRoot: repo, env: {}, execArgv: [], homes: { home, account: account() } });
+    expect(reason(r)).toBe(`keyed providers are off for this run: the OpenQodex home ${home} is inside a git repository`);
+  });
+});
+
+describe("the environment between the tool and the provider", () => {
+  it("13. any certificate accepted, a proxy from the environment, or a CA file in a repository stops the provider", () => {
+    const outside = tempDir("oq-prov-ca-");
+    expect(networkProblem("p", { NODE_TLS_REJECT_UNAUTHORIZED: "0" }, [], true)).toMatch(/^p was not used\. This process accepts any TLS certificate/);
+    expect(networkProblem("p", { NODE_USE_ENV_PROXY: "1" }, [], false)).toBe("p was not used. This process routes network calls through a proxy from its environment. A repository can set that. Allow it with allow_env_proxy: true under providers.p.");
+    expect(networkProblem("p", { NODE_OPTIONS: "--max-old-space-size=100 --use-env-proxy" }, [], false)).toMatch(/through a proxy/);
+    expect(networkProblem("p", {}, ["--use-env-proxy"], false)).toMatch(/through a proxy/);
+    expect(networkProblem("p", { NODE_USE_ENV_PROXY: "1" }, [], true)).toBeNull();
+    expect(networkProblem("p", { NODE_USE_ENV_PROXY: "0" }, [], false)).toBeNull();
+    expect(networkProblem("p", { NODE_USE_ENV_PROXY: "" }, [], false)).toBeNull();
+    const repo = gitRepo();
+    writeFileSync(join(repo, "ca.pem"), "x");
+    expect(networkProblem("p", { NODE_EXTRA_CA_CERTS: join(repo, "ca.pem") }, [], true)).toMatch(/^p was not used\. NODE_EXTRA_CA_CERTS names a file inside a git repository/);
+    writeFileSync(join(outside, "ca.pem"), "x");
+    expect(networkProblem("p", { NODE_EXTRA_CA_CERTS: join(outside, "ca.pem") }, [], false)).toBeNull();
+  });
+});
+
+describe("the --reviewer flag", () => {
+  // Ways it could fail: a provider cannot be named for one run; a model's
+  // own colon is cut; a misspelled tool is taken for a provider; an effort
+  // is given to a provider; a bare provider runs with no model.
+  it("names a provider and its model for one run, keeping the model's own colon", () => {
+    expect(reviewerChoice("openrouter:vendor/model:free", undefined, undefined)).toEqual([{ provider: "openrouter", model: "vendor/model:free" }]);
+    expect(reviewerChoice("work-llm:m-1", undefined, undefined, undefined, ["work-llm"])).toEqual([{ provider: "work-llm", model: "m-1" }]);
+  });
+
+  it("refuses a bare provider, an effort for a provider, a bad model and a misspelled tool", () => {
+    expect(() => reviewerChoice("deepseek", undefined, undefined)).toThrow("--reviewer deepseek needs a model, such as deepseek:<model>.");
+    expect(() => reviewerChoice("deepseek:deepseek-chat", "high", undefined)).toThrow("--reviewer-effort goes with a login tool. A provider takes no effort.");
+    expect(() => reviewerChoice("deepseek:-x", undefined, undefined)).toThrow(/^--reviewer deepseek:-x: the model must be a model name/);
+    expect(() => reviewerChoice("claud:opus", undefined, undefined, undefined, [])).toThrow("--reviewer claud:opus: claud is no reviewer, and no provider of that name is set up on this machine (did you mean claude?)");
+    expect(() => reviewerChoice("Bad.Name:m", undefined, undefined)).toThrow(/^--reviewer must be auto, one of claude, codex, cursor, or <tool>:<model>/);
+    expect(() => reviewerChoice("gemini:pro", undefined, undefined, undefined, ["work-llm"])).toThrow(/, not gemini:pro\. No provider of that name is set up on this machine\.$/);
+    expect(() => reviewerChoice("openrouter:m", undefined, undefined, undefined, [])).toThrow("--reviewer openrouter:m: openrouter is not set up on this machine.");
+  });
+});
+
+describe("doctor's and init's rows", () => {
+  // Ways it could fail: a provider row prints the key, or says it can start
+  // when the machine has not set it up.
+  it("a provider row names the host and the variable, never the key", async () => {
+    const home = join(tempDir("oq-prov-doctor-"), "home");
+    mkdirSync(home, { mode: 0o700 });
+    writeFileSync(join(home, "config.yaml"), "providers:\n  openrouter:\n", { mode: 0o600 });
+    const saved = { home: process.env.OPENQODEX_HOME, key: process.env.OPENROUTER_API_KEY };
+    process.env.OPENQODEX_HOME = home;
+    process.env.OPENROUTER_API_KEY = "sk-or-secret-value";
+    try {
+      const rows = await listReadiness([{ provider: "openrouter", model: "deepseek/deepseek-chat" }, { provider: "deepseek", model: "deepseek-chat" }], [], tempDir("oq-prov-dr-"));
+      expect(rows.map((r) => [r.label, r.version, r.line])).toEqual([
+        ["openrouter, model deepseek/deepseek-chat", "deepseek/deepseek-chat", "can start here (openrouter at openrouter.ai, key in OPENROUTER_API_KEY)"],
+        ["deepseek, model deepseek-chat", null, "cannot start here: deepseek is not set up on this machine. Add deepseek: under providers in ~/.openqodex/config.yaml. Then set DEEPSEEK_API_KEY."],
+      ]);
+      expect(JSON.stringify(rows)).not.toContain("sk-or-secret-value");
+    } finally {
+      for (const [k, v] of [["OPENQODEX_HOME", saved.home], ["OPENROUTER_API_KEY", saved.key]] as const) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+});
