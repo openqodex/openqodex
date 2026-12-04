@@ -154,14 +154,15 @@ describe("the caps of a build", () => {
     writeFiles(root, { "a.ts": "export function a() {\n  return 2;\n}\nexport function c() {\n  return 3;\n}\n" });
     const change = await getChange({ repoRoot: root, scope: { uncommitted: true }, exclude: [] });
     // The heap is under the bound while the files and the base version are
-    // read, and over it from then on.
+    // read, and over it from then on. The base version is read after the
+    // files named first and before the rest, so both files are named.
     let over = false;
     const read = async (path: string, maxBytes: number) => {
       const bytes = await showBlob(root, change.baseSha, path, maxBytes);
       over = true;
       return bytes;
     };
-    const g = await buildGraph({ repoRoot: root, store: null, maxHeapMb: 1, heapUsed: () => (over ? 2 * 1024 * 1024 : 0), files: change.changedPaths, base: { sha: change.baseSha, files: change.files, read } });
+    const g = await buildGraph({ repoRoot: root, store: null, maxHeapMb: 1, heapUsed: () => (over ? 2 * 1024 * 1024 : 0), files: [...change.changedPaths, "b.ts"], base: { sha: change.baseSha, files: change.files, read } });
     expect(g.status.filesParsed).toBe(2);
     expect(g.status.status).toBe("partial");
     expect(g.unknowns.filter((u) => u.cause === "memory").map((u) => u.file).sort()).toEqual(["a.ts", "b.ts"]);
