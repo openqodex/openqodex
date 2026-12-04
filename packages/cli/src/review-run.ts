@@ -593,6 +593,9 @@ export async function runReview(o: ReviewOptions): Promise<number> {
             if (e.type === "staged-brief") writeStagedBrief(e.role, e.brief, live.under);
             else if (e.type === "started") {
               live.reviewer = { driver: e.driver, version: e.version, ...(e.kind ? { kind: e.kind } : {}) };
+              // The first seat to start also writes the top-level record, so
+              // a run stopped part way reads as one that started.
+              if (reviewer === null) noteReviewer({ started: true, ...live.reviewer });
               reviewer ??= live.reviewer;
               if (e.role) live.sessions.push({ role: e.role, rounds: 0, usage: { turns: 0, input_tokens: null, output_tokens: null, cost_usd: null }, failure: "the session had not ended when this was written" });
               noteReviewer({ started: true, ...live.reviewer, sessions: live.sessions }, live.under);

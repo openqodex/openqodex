@@ -15,6 +15,8 @@
 //     finding.
 //  6. One seat blocking and the other passing exits 0.
 //  7. A run with one reviewer writes a seats folder.
+//  9. A run killed while its seats review leaves no top-level reviewer.json,
+//     so the Action reads a review that started as one that never did.
 //  8. A whole-repository run with the set replaces the push hooks' record
 //     of the developer's change, or the checkout's record of the last
 //     change review.
@@ -53,7 +55,8 @@ function repo(): string {
 const LIMIT = reviewerError("You've hit your usage limit. Upgrade to Pro or try again later.");
 type Found = { line: number; title: string; severity?: string };
 
-function fake(name: string, how: { findings?: Found[]; limit?: boolean } = {}): ReviewerDriver {
+// `during`: runs in each turn, before the answer.
+function fake(name: string, how: { findings?: Found[]; limit?: boolean; during?: () => void } = {}): ReviewerDriver {
   return {
     name,
     traced: false,
@@ -65,6 +68,7 @@ function fake(name: string, how: { findings?: Found[]; limit?: boolean } = {}): 
         pid: 4242,
         async send(text: string): Promise<Turn> {
           const usage = { turns: 1, input_tokens: 10, output_tokens: 5, cost_usd: 0.01 };
+          how.during?.();
           if (how.limit) return { finalText: "", calls: [], usage, sessionId: null, failure: LIMIT };
           const id = /`change_id`: `([0-9a-f]{12})`/.exec(text)?.[1] ?? "missing";
           const findings = (how.findings ?? []).map((f) => ({ severity: f.severity ?? "minor", category: "bug", confidence: 0.9, file_path: "notes.txt", line_number: f.line, title: f.title, problem: `${f.title}.`, consequence: "It breaks.", fix: "Fix it." }));
@@ -158,5 +162,16 @@ describe("the command with reviewers side by side", () => {
     expect(existsSync(join(repoDir, ".openqodex", "latest.json"))).toBe(false);
     expect(existsSync(join(repoDir, ".openqodex", "latest-all.json"))).toBe(true);
     expect(existsSync(join(process.env.OPENQODEX_HOME!, "receipts"))).toBe(false);
+  });
+
+  it("9. while the seats review, the top-level reviewer.json already says a reviewer started", async () => {
+    let seen: unknown = null;
+    const during = () => {
+      const reviews = join(repoDir, ".openqodex", "reviews");
+      const top = join(reviews, readdirSync(reviews)[0]!, "reviewer.json");
+      seen = existsSync(top) ? JSON.parse(readFileSync(top, "utf8")) : "missing";
+    };
+    expect(await review([fake("claude", { during }), fake("codex")], [{ tool: "claude" }, { tool: "codex" }])).toBe(0);
+    expect(seen).toMatchObject({ started: true });
   });
 });
