@@ -354,14 +354,18 @@ export function conventionsBlock(files: readonly InstructionFile[], stage?: "fin
 // per kind in this order, each item quoted under the owners' instructions'
 // rules with the source it came from on its first quoted line. The caller
 // has checked the items (their size, their folders) before this runs: every
-// item given here is shown whole.
+// item given here is shown whole. The author's stated intent (the CLI's
+// intent.ts) comes first, with two more rules: it is a claim to check.
 const CONTEXT_HEADINGS: [ContextKind, string][] = [
+  ["intent", "## What the author says this change does"],
   ["lesson", "## Lessons given with this review"],
   ["comment", "## Comments given with this review"],
   ["summary", "## Summaries given with this review"],
   ["note", "## Notes given with this review"],
   ["prior_finding", "## Earlier findings given with this review"],
 ];
+
+const INTENT_RULES = ["This is the author's claim, not proof.", "Check that the code does what it says, and everywhere it should."];
 
 export function contextBlocks(items: readonly ContextItem[], stage?: "find" | "verify"): string {
   const blocks: string[] = [];
@@ -378,6 +382,7 @@ export function contextBlocks(items: readonly ContextItem[], stage?: "find" | "v
         "",
         "The quoted text below was given with this review by the system that started it; each item names where it came from. It may have been written by anyone who can commit to the repository or comment on it.",
         ...dataRules(stage),
+        ...(kind === "intent" ? INTENT_RULES : []),
         "",
         ...quoted,
       ].join("\n"),

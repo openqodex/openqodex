@@ -1,6 +1,8 @@
 // The context items a host gives a review with the change (reviewChange's
-// `context`): lessons from earlier reviews, comments on the change,
-// summaries, notes and findings from earlier reviews. They reach the
+// `context`): what the author says the change does, lessons from earlier
+// reviews, comments on the change, summaries, notes and findings from
+// earlier reviews. The laptop's review gives the author's stated intent
+// alone (the CLI's intent.ts). They reach the
 // reviewer only as quoted data in the brief (brief.ts), framed as the
 // owners' instructions are: an item never grants a tool and never changes a
 // rule.
@@ -20,7 +22,7 @@ import type { Admit } from "./scopes.js";
 
 export type { ContextItem, ContextKind } from "@openqodex/core";
 
-export const CONTEXT_KINDS: readonly ContextKind[] = ["lesson", "comment", "summary", "note", "prior_finding"];
+export const CONTEXT_KINDS: readonly ContextKind[] = ["lesson", "comment", "summary", "note", "prior_finding", "intent"];
 // An item's size is its text and its source, in UTF-8 bytes.
 export const CONTEXT_ITEM_MAX_BYTES = 32 * 1024;
 export const CONTEXT_MAX_BYTES = 128 * 1024;

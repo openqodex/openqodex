@@ -3,8 +3,8 @@
 // its remote first unless --offline, so a stale remote-tracking ref is
 // refreshed. A pull request's head is GitHub's `pull/<n>/head` ref, read with
 // git's own credentials. `gh`, when it is installed and signed in, only names
-// a pull request's base; without it the next source is used. No token is
-// ever read here.
+// a pull request's base and its title and body (the author's stated intent,
+// intent.ts); without it the next source is used. No token is ever read here.
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { promisify } from "node:util";
@@ -27,7 +27,12 @@ export type Resolved = {
   tmpRef: string | null;
   // One plain line each, for stderr.
   notes: string[];
+  // A pull request's title and body as gh read them; null for a branch,
+  // offline, or without gh.
+  pullRequest: PullRequestText | null;
 };
+
+export type PullRequestText = { title: string; body: string; url: string | null };
 
 type Parsed = { kind: "branch"; name: string } | { kind: "pr"; number: number; owner: string | null; repo: string | null };
 
@@ -182,15 +187,41 @@ async function ghBase(repoRoot: string, args: string[]): Promise<string | null> 
   }
 }
 
-// For a pull request, the base branch gh names and the repository it was
-// opened against ("owner/repo"), or null without gh.
-async function ghPullRequest(repoRoot: string, which: string): Promise<{ base: string; repo: string | null } | null> {
-  const line = await ghBase(repoRoot, ["pr", "view", which, "--json", "baseRefName,url", "--jq", '.baseRefName + " " + .url']);
-  if (line === null) return null;
-  const [base, url] = line.split(" ");
-  if (!base) return null;
-  const m = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/\d+/.exec(url ?? "");
-  return { base, repo: m ? `${m[1]}/${m[2]}` : null };
+type GhPullRequest = { base: string; repo: string | null; pullRequest: PullRequestText };
+
+// gh's JSON for a pull request: the base branch it names, the repository it
+// was opened against ("owner/repo"), and its title and body whole, line
+// breaks kept (as \n). Null when the answer is not that JSON or names no base.
+export function parsePullRequestView(stdout: string): GhPullRequest | null {
+  let v: Record<string, unknown>;
+  try {
+    v = JSON.parse(stdout) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  const text = (key: string) => (typeof v?.[key] === "string" ? (v[key] as string) : "");
+  const base = text("baseRefName").trim();
+  if (base === "") return null;
+  const url = text("url").trim();
+  const m = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/\d+/.exec(url);
+  const lines = (s: string) => s.replace(/\r\n?/g, "\n");
+  return { base, repo: m ? `${m[1]}/${m[2]}` : null, pullRequest: { title: lines(text("title")).trim(), body: lines(text("body")), url: url === "" ? null : url } };
+}
+
+// For a pull request, what gh says of it, or null without gh. Read as JSON,
+// never through ghBase's one-line reader: a body runs over many lines.
+async function ghPullRequest(repoRoot: string, which: string): Promise<GhPullRequest | null> {
+  try {
+    const { stdout } = await execFileAsync("gh", ["pr", "view", which, "--json", "baseRefName,url,title,body"], {
+      cwd: repoRoot,
+      timeout: GH_TIMEOUT_MS,
+      maxBuffer: 16 << 20,
+      env: { ...process.env, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" },
+    });
+    return parsePullRequestView(stdout);
+  } catch {
+    return null;
+  }
 }
 
 type Head = {
@@ -199,8 +230,10 @@ type Head = {
   branch: string | null;
   prNumber: number | null;
   tmpRef?: string;
-  // For a pull request online: the base gh named (null: gh had no answer).
+  // For a pull request online: the base gh named (null: gh had no answer),
+  // and its title and body.
   ghBase?: string | null;
+  pullRequest?: PullRequestText | null;
   note?: string;
 };
 
@@ -219,7 +252,7 @@ async function resolveHead(repoRoot: string, spec: string, parsed: Parsed, offli
       const viaGh = owner && repo ? await remoteFor(repoRoot, owner, repo).catch(() => null) : null;
       remote = viaGh ?? (await defaultRemote(repoRoot));
     }
-    const ghInfo = offline ? {} : { ghBase: gh?.base ?? null, note: `pull request ${parsed.number} is read from the remote ${remote}` };
+    const ghInfo = offline ? {} : { ghBase: gh?.base ?? null, pullRequest: gh?.pullRequest ?? null, note: `pull request ${parsed.number} is read from the remote ${remote}` };
     if (offline) {
       // Only what a fetch configured for pull requests left here.
       for (const ref of [`refs/remotes/${remote}/pr/${parsed.number}`, `refs/pull/${parsed.number}/head`]) {
@@ -353,5 +386,5 @@ async function resolveBase(
 
   const mb = await git(repoRoot, ["merge-base", base.sha, head.sha]);
   if (!mb.ok || mb.out === "") throw new OpenQodexError(`${spec} shares no history with its base ${base.ref}; pass --base <ref>`);
-  return { spec, headSha: head.sha, baseRef: base.ref, baseSource: base.source, baseSha: base.sha, mergeBase: mb.out, notes };
+  return { spec, headSha: head.sha, baseRef: base.ref, baseSource: base.source, baseSha: base.sha, mergeBase: mb.out, notes, pullRequest: head.pullRequest ?? null };
 }

@@ -158,7 +158,31 @@ export type SnapshotMaker = {
 // its head, its base and their merge base, the lines it has to say, and
 // `release`, which removes anything the host made to resolve it (the CLI's
 // temporary ref of a fetched pull request head) once the scan is done.
-export type ResolvedTarget = { headSha: string; baseRef: string; baseSource: BaseSource; baseSha: string; mergeBase: string; notes: string[]; release(): Promise<void> };
+// `pullRequest`: a pull request's title and body, when the host read them;
+// they reach the brief as the author's stated intent, never the run target.
+export type ResolvedTarget = { headSha: string; baseRef: string; baseSource: BaseSource; baseSha: string; mergeBase: string; notes: string[]; pullRequest?: PullRequestText | null; release(): Promise<void> };
+
+// A pull request's own words, as the host read them.
+export type PullRequestText = { title: string; body: string; url: string | null };
+
+// What a host is asked for the author's stated intent, once the change and
+// its target are known: the repository, the change's base, the branch or
+// pull request reviewed (null for your own work) and its text, the tree of
+// the working state your own work was read from (null for a target), and
+// the scope and scanner choice the review runs with.
+export type IntentQuery = {
+  repoRoot: string;
+  baseSha: string;
+  target: RunTarget | null;
+  pullRequest: PullRequestText | null;
+  workTree: string | null;
+  uncommitted: boolean;
+  only?: ScannerSource[];
+  skip?: ScannerSource[];
+};
+// The item to quote (kind "intent"), or null, and lines for the report
+// (why the text was left out).
+export type IntentAnswer = { item: ContextItem | null; notes: string[] };
 
 export type ReviewInputs = {
   // The developer's repository: its git, its approvals.
@@ -246,6 +270,10 @@ export type ReviewDeps = {
   resolveTool: ResolveTool;
   // Resolves `ReviewInputs.target`, when there is one.
   resolveTarget: (spec: string) => Promise<ResolvedTarget>;
+  // What the author says the change does (the CLI's intent.ts), asked once
+  // for a change review, never for --all. Its item is checked and quoted
+  // as every context item is; its notes go to the report and the warnings.
+  intent?: (query: IntentQuery) => Promise<IntentAnswer>;
   // The code graph's kept store; left out, the graph is built in memory.
   graphStore?: () => Promise<{ store: GraphStore | null; refused?: string }>;
   // The owners' instructions for the brief, redacted with the scan's
@@ -441,6 +469,7 @@ type Prepared = {
   snapshot: Snapshot;
   tree: string | null;
   target?: RunTarget;
+  pullRequest?: PullRequestText | null;
   whole?: WholeRepo;
   // The whole change findings anchor on, when the scan and the brief took
   // less of it (an incremental review); else the scan's change is the whole.
@@ -542,7 +571,7 @@ async function prepare(inputs: ReviewInputs, deps: ReviewDeps, scanHost: ScanHos
         ? (await scanChange({ repoRoot, workDir: snapshot.tree, config, change: scoped.full, only: ["gitleaks"], host: { resolveTool: scanHost.resolveTool, onProgress: () => {}, ...(scanHost.scratchRoot !== undefined ? { scratchRoot: scanHost.scratchRoot } : {}) }, ...readBase })).secrets
         : [];
       const p = wholeSecrets.length === 0 ? scanned : { ...scanned, secrets: [...new Set([...scanned.secrets, ...wholeSecrets])] };
-      return { p, snapshot, tree: null, target: runTarget, ...(scoped ? { full: scoped.full } : {}) };
+      return { p, snapshot, tree: null, target: runTarget, pullRequest: t.pullRequest ?? null, ...(scoped ? { full: scoped.full } : {}) };
     } finally {
       clock.enter("change");
       await t.release();
@@ -673,7 +702,23 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     const redaction = redactSnapshot(prep.snapshot.tree, p.secrets);
     if (redaction.redacted > 0) say(`Redacted secrets in ${redaction.redacted} ${redaction.redacted === 1 ? "file" : "files"} of the snapshot`);
     const instructions = await deps.instructions(p.secrets);
-    const context = contextItems ? useContext(contextItems, change, p.secrets, deps.scoped?.admit) : null;
+    // The author's stated intent, quoted first among the context items. An
+    // item the context limits refuse is left out with a note, never the review.
+    const stated = deps.intent && !prep.whole ? await deps.intent({ repoRoot, baseSha: change.baseSha, target: prep.target ?? null, pullRequest: prep.pullRequest ?? null, workTree: prep.tree, uncommitted: inputs.scope.uncommitted === true, only: inputs.only, skip: inputs.skip }) : null;
+    const intentNotes = [...(stated?.notes ?? [])];
+    let items = contextItems;
+    if (stated?.item) {
+      try {
+        items = checkContext([stated.item, ...(contextItems ?? [])]);
+        say(`Stated intent: ${redact(stated.item.source)}`);
+      } catch (error) {
+        intentNotes.push(`Stated intent was left out: ${(error as Error).message}`);
+      }
+    }
+    for (const note of intentNotes) warn(note);
+    // Every note the report carries from before the reviewer runs.
+    const runNotes = [...(instructions.notes ?? []), ...intentNotes];
+    const context = items ? useContext(items, change, p.secrets, deps.scoped?.admit) : null;
     let lenses: SelectedLens[];
     let impact: ImpactSummary;
     let brief: { text: string; diffFiles: Set<string> };
@@ -879,7 +924,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         const coverage = model
           ? modelCoverage({ change, briefSent: true, obligations: stagedRun.obligations, briefCarried: stagedRun.briefCarried, digestCarried: stagedRun.digestCarried, toolLog: modelLog.map(modelToolEntry), delivered: stagedRun.delivered, lineCount })
           : readCoverage({ change, obligations: stagedRun.obligations, briefCarried: stagedRun.briefCarried, digestCarried: stagedRun.digestCarried, trace: traced ? stagedRun.trace : [], lineCount, delivered: stagedRun.delivered });
-        const notes = [...(stagedRun.report.notes ?? []), ...(instructions.notes ?? []), ...(neighbourhood.partial ? [`Code around the change is partial: ${neighbourhood.partial}`] : [])];
+        const notes = [...(stagedRun.report.notes ?? []), ...runNotes, ...(neighbourhood.partial ? [`Code around the change is partial: ${neighbourhood.partial}`] : [])];
         const report = redactStored({ ...stagedRun.report, impact, ...(notes.length ? { notes } : {}), timings: clock.timings() }, p.secrets);
         if (model) {
           const evidence: ModelReviewEvidence = redactStored({
@@ -1013,7 +1058,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         // The checked report, or an empty one; the model record goes in it
         // where the record is built (modelReport). A host that gave the clock
         // reads it again once it has finished the report.
-        const report: Report = { ...(talk.report ?? talk.checked?.report ?? incompleteReport(full, scan, config, deps.now())), ...((instructions.notes?.length || neighbourhood.partial) ? { notes: [...(instructions.notes ?? []), ...(neighbourhood.partial ? [`Code around the change is partial: ${neighbourhood.partial}`] : [])] } : {}), impact, timings: clock.timings() };
+        const report: Report = { ...(talk.report ?? talk.checked?.report ?? incompleteReport(full, scan, config, deps.now())), ...((runNotes.length || neighbourhood.partial) ? { notes: [...runNotes, ...(neighbourhood.partial ? [`Code around the change is partial: ${neighbourhood.partial}`] : [])] } : {}), impact, timings: clock.timings() };
         const calls = [...evidence.attempts, ...(second?.evidence.attempts ?? [])];
         return await finish({ ended: "model-reviewed", neighbourhood: neighbourhoodStatus(neighbourhood), causes: [], progress: { paths: change.files.map((f) => f.path), unfinished: null }, report, evidence, submission: talk.report ? talk.submission : (talk.checked?.submission ?? talk.submission), change: full, scan, secrets: p.secrets, usage: { calls, totals: usageTotals(calls) }, rounds, ...(second ? { second } : {}), ...(context ? { context: context.manifest } : {}) });
       }
@@ -1052,7 +1097,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         ...(talk.report ?? talk.checked?.report ?? incompleteReport(full, scan, config, deps.now())),
         impact: prep.whole ? null : impact,
         completion,
-        ...((instructions.notes?.length || neighbourhood.partial) ? { notes: [...(instructions.notes ?? []), ...(neighbourhood.partial ? [`Code around the change is partial: ${neighbourhood.partial}`] : [])] } : {}),
+        ...((runNotes.length || neighbourhood.partial) ? { notes: [...runNotes, ...(neighbourhood.partial ? [`Code around the change is partial: ${neighbourhood.partial}`] : [])] } : {}),
       };
       if (completion.status !== "complete") report.verdict = "incomplete";
 

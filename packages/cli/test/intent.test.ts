@@ -1,0 +1,154 @@
+// What the author says the change is for (intent.ts), read on real git
+// repositories, with the real secret scanner.
+//
+// Ways it could fail, written before the code:
+//  1. A commit message with a body loses its later paragraphs on the way to
+//     the brief, or the messages of your own work are not the ones read.
+//  2. A branch or pull request review reads the checkout's commits instead
+//     of the target's own (merge base to head).
+//  3. An --uncommitted review, or own work with no commit past its base,
+//     passes some commit message that does not describe the change.
+//  4. Uncommitted edits on top of commits are passed as if the messages
+//     described all of the change.
+//  5. The order of the sources is wrong: an --intent-file must win over a
+//     pull request's text, and the pull request's text over its commits.
+//  6. A long text is refused or cut mid-line, or cut without a word.
+//  7. A token pasted only in a commit message reaches the brief.
+//  8. With no secret scanner, or the scanner skipped, the text is passed
+//     unscanned, or it is dropped without the report saying so.
+//  9. gh's answer for a pull request loses a body that runs over several
+//     lines, as the base lookup's one-line reader did.
+import { spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import { createToolResolver } from "@openqodex/scanners";
+import type { ResolveTool } from "@openqodex/core";
+import type { IntentQuery } from "@openqodex/review";
+import { INTENT_LEFT_OUT, INTENT_MAX_BYTES, statedIntent } from "../src/intent.js";
+import { parsePullRequestView } from "../src/target.js";
+import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
+
+afterAll(removeTempDirs);
+
+function git(cwd: string, ...args: string[]): string {
+  const r = spawnSync("git", ["-c", "user.name=T", "-c", "user.email=t@openqodex.invalid", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
+  if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+  return r.stdout.trim();
+}
+
+// A repository with one base commit.
+function base(): { dir: string; base: string } {
+  const dir = tempDir("oq-intent-");
+  git(dir, "init", "-q", "-b", "main");
+  writeFileSync(join(dir, "a.txt"), "one\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "Base");
+  return { dir, base: git(dir, "rev-parse", "HEAD") };
+}
+
+// A commit on top, its message read from stdin, so it keeps its line breaks.
+function commit(dir: string, file: string, text: string, message: string): void {
+  writeFileSync(join(dir, file), text);
+  git(dir, "add", "-A");
+  const r = spawnSync("git", ["-c", "user.name=T", "-c", "user.email=t@openqodex.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-F", "-"], { cwd: dir, input: message, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
+  if (r.status !== 0) throw new Error(r.stderr);
+}
+
+const tools: ResolveTool = createToolResolver({ allowInstall: false, installBudgetMs: null });
+const noScanner: ResolveTool = async () => ({ ok: false, status: "not_installed", reason: "gitleaks is not installed" });
+const workTree = (dir: string) => git(dir, "rev-parse", "HEAD^{tree}");
+const own = (dir: string, baseSha: string, over: Partial<IntentQuery> = {}): IntentQuery => ({ repoRoot: dir, baseSha, target: null, pullRequest: null, workTree: workTree(dir), uncommitted: false, ...over });
+
+const TWO_PARAGRAPHS = "Keep the group count when a group is deleted\n\nThe count read the group model directly and threw for a group another request had just removed.\n\nNow a missing group counts as zero, in all three overloads.";
+
+describe("stated intent", () => {
+  it("1. passes every paragraph of the commit messages of your own work, oldest first", async () => {
+    const r = base();
+    commit(r.dir, "a.txt", "two\n", TWO_PARAGRAPHS);
+    commit(r.dir, "b.txt", "three\n", "Add the second file");
+    const answer = await statedIntent({ resolveTool: tools })(own(r.dir, r.base));
+    expect(answer.notes).toEqual([]);
+    expect(answer.item).toEqual({ kind: "intent", source: "Commit messages", text: `${TWO_PARAGRAPHS}\n\nAdd the second file` });
+  });
+
+  it("2. reads a target's own commits, merge base to head, not the checkout's", async () => {
+    const r = base();
+    git(r.dir, "checkout", "-qb", "feature");
+    commit(r.dir, "a.txt", "feature\n", "Feature work the target holds");
+    const head = git(r.dir, "rev-parse", "HEAD");
+    git(r.dir, "checkout", "-q", "main");
+    commit(r.dir, "c.txt", "main\n", "Main work the checkout holds");
+    const target = { spec: "feature", base_ref: "main", base_source: "--base" as const, base_sha: r.base, merge_base: r.base, head_sha: head, repo_root: r.dir, checkout: null };
+    const answer = await statedIntent({ resolveTool: tools })(own(r.dir, r.base, { target, workTree: null }));
+    expect(answer.item?.text).toBe("Feature work the target holds");
+  });
+
+  it("3. passes nothing for --uncommitted, or for own work with no commit past its base", async () => {
+    const r = base();
+    writeFileSync(join(r.dir, "a.txt"), "edited\n");
+    expect(await statedIntent({ resolveTool: tools })(own(r.dir, r.base, { uncommitted: true, workTree: "0".repeat(40) }))).toEqual({ item: null, notes: [] });
+    expect(await statedIntent({ resolveTool: tools })(own(r.dir, r.base, { workTree: "0".repeat(40) }))).toEqual({ item: null, notes: [] });
+  });
+
+  it("4. says so when uncommitted edits sit on top of the commits", async () => {
+    const r = base();
+    commit(r.dir, "a.txt", "two\n", "Committed part");
+    const answer = await statedIntent({ resolveTool: tools })(own(r.dir, r.base, { workTree: "0".repeat(40) }));
+    expect(answer.item?.source).toBe("Commit messages. Uncommitted changes are also in this review.");
+    expect(answer.item?.text).toBe("Committed part");
+  });
+
+  it("5. takes the intent file over the pull request's text, and that over its commits", async () => {
+    const r = base();
+    commit(r.dir, "a.txt", "two\n", "A commit message");
+    const head = git(r.dir, "rev-parse", "HEAD");
+    const target = { spec: "#7", base_ref: "origin/main", base_source: "the pull request" as const, base_sha: r.base, merge_base: r.base, head_sha: head, repo_root: r.dir, checkout: null };
+    const pullRequest = { title: "Fix the count", body: "First paragraph.\n\nSecond paragraph.", url: "https://github.com/o/r/pull/7" };
+    const commits = await statedIntent({ resolveTool: tools })(own(r.dir, r.base, { target, workTree: null }));
+    expect(commits.item?.text).toBe("A commit message");
+    const pr = await statedIntent({ resolveTool: tools })(own(r.dir, r.base, { target, pullRequest, workTree: null }));
+    expect(pr.item).toEqual({ kind: "intent", source: "Pull request title and body, https://github.com/o/r/pull/7", text: "Fix the count\n\nFirst paragraph.\n\nSecond paragraph." });
+    const file = await statedIntent({ resolveTool: tools, intentFile: { text: "Given by hand.\n", path: "/x/intent.md" } })(own(r.dir, r.base, { target, pullRequest, workTree: null }));
+    expect(file.item).toEqual({ kind: "intent", source: "The file given with --intent-file", text: "Given by hand." });
+  });
+
+  it("6. cuts a long text at a line end under 8 KB and says so on its own line", async () => {
+    const r = base();
+    const line = `${"x".repeat(99)}\n`;
+    const body = line.repeat(200);
+    const answer = await statedIntent({ resolveTool: tools, intentFile: { text: body, path: "/x/i" } })(own(r.dir, r.base));
+    const text = answer.item!.text;
+    expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(INTENT_MAX_BYTES);
+    const lines = text.split("\n");
+    expect(lines.at(-1)).toBe("OpenQodex cut the rest of this text: it is over 8 KB.");
+    expect(lines.slice(0, -1).every((l) => l === "x".repeat(99))).toBe(true);
+    expect(lines.length).toBeGreaterThan(70);
+  });
+
+  it("7. redacts a token pasted only in a commit message", async () => {
+    const r = base();
+    const token = "ghp_" + "R7tK2mQ9vX4bN8cL1pZ6wY3sD5fH0jA2eG7u";
+    commit(r.dir, "a.txt", "two\n", `Fix the login\n\nTested with GITHUB_TOKEN=${token} in my shell.`);
+    const answer = await statedIntent({ resolveTool: tools })(own(r.dir, r.base));
+    expect(answer.notes).toEqual([]);
+    expect(answer.item?.text).toBe("Fix the login\n\nTested with GITHUB_TOKEN=[redacted] in my shell.");
+  });
+
+  it("8. leaves the text out with a note when the secret scanner cannot check it", async () => {
+    const r = base();
+    commit(r.dir, "a.txt", "two\n", "Fix the login");
+    expect(await statedIntent({ resolveTool: noScanner })(own(r.dir, r.base))).toEqual({ item: null, notes: [INTENT_LEFT_OUT] });
+    expect(await statedIntent({ resolveTool: tools })(own(r.dir, r.base, { skip: ["gitleaks"] }))).toEqual({ item: null, notes: [INTENT_LEFT_OUT] });
+    expect(await statedIntent({ resolveTool: tools })(own(r.dir, r.base, { only: ["semgrep"] }))).toEqual({ item: null, notes: [INTENT_LEFT_OUT] });
+  });
+});
+
+describe("gh's answer for a pull request", () => {
+  it("9. keeps a body that runs over several lines, and the base and repository", () => {
+    const stdout = `${JSON.stringify({ baseRefName: "main", url: "https://github.com/o/r/pull/7", title: "Fix the count", body: "First paragraph.\r\n\r\nSecond paragraph.\n- a list" })}\n`;
+    expect(parsePullRequestView(stdout)).toEqual({ base: "main", repo: "o/r", pullRequest: { title: "Fix the count", body: "First paragraph.\n\nSecond paragraph.\n- a list", url: "https://github.com/o/r/pull/7" } });
+    expect(parsePullRequestView("not json")).toBeNull();
+    expect(parsePullRequestView(JSON.stringify({ baseRefName: "", url: "", title: "", body: "" }))).toBeNull();
+  });
+});

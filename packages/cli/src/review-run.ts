@@ -17,6 +17,7 @@
 //
 // The developer's files are never written. A tool failure, an incomplete
 // review and a missing reviewer all exit 2.
+import { readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { OpenQodexError, STATE_DIR, gateReceipt, openReportDir, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, writeLatest, writeReportFiles } from "@openqodex/core";
 import type { ChangeScope, Config, Latest, ReviewerSessionRecord, Severity } from "@openqodex/core";
@@ -36,6 +37,7 @@ import { writeHomeLastReview, writeHomeReceipt } from "./receipts.js";
 import { listReadiness, projectNamesReviewers, reviewerChoice } from "./reviewers/list.js";
 import { personalWebOff, userConfigNotes } from "./reviewers/settings.js";
 import { conventionHint } from "./instructions.js";
+import { statedIntent } from "./intent.js";
 import { dropTempRef, resolveTarget } from "./target.js";
 import { dispatch, record, recordCommand } from "./telemetry/dispatch.js";
 import { reviewProps, type ReviewInput } from "./telemetry/events.js";
@@ -107,6 +109,9 @@ export type ReviewOptions = {
   installBudgetMs?: number;
   // The first review `init` runs, for the usage data.
   fromInit?: boolean;
+  // --intent-file: what the author says the change does, from this file,
+  // in place of the pull request's text or the commit messages (intent.ts).
+  intentFile?: string;
 };
 
 // The agents' names as a developer knows them.
@@ -150,11 +155,13 @@ export type ReviewEnd = { ended: "finished" | "incomplete" | "unavailable" | "no
 // owners' instructions (none with --report-dir and no --instructions, never
 // the checkout's file). The lines and the signal stop are the caller's.
 export function laptopParts(o: ReviewOptions, repoRoot: string, config: Config): Omit<ReviewDeps, "onEvent" | "onStop"> {
+  const resolveTool = createToolResolver({ allowInstall: !o.flags.noInstall, installBudgetMs: o.installBudgetMs ?? INSTALL_BUDGET_MS, onProgress: progress(o.flags) });
   return {
     drivers: o.drivers ?? DRIVERS,
     snapshots: laptopSnapshots(o.reportDir === undefined),
     diffTempRoot: join(openqodexHomeDir(), "tmp"),
-    resolveTool: createToolResolver({ allowInstall: !o.flags.noInstall, installBudgetMs: o.installBudgetMs ?? INSTALL_BUDGET_MS, onProgress: progress(o.flags) }),
+    resolveTool,
+    intent: statedIntent({ resolveTool, ...(o.intentFile !== undefined ? { intentFile: readIntentFile(o.intentFile) } : {}) }),
     resolveTarget: async (spec) => {
       const t = await resolveTarget({ repoRoot, spec, offline: o.flags.offline, base: o.base, defaultBase: config.defaultBase });
       return {
@@ -168,6 +175,17 @@ export function laptopParts(o: ReviewOptions, repoRoot: string, config: Config):
     instructions: (secrets) => ownersInstructions(repoRoot, secrets, o.instructions, { paths: config.instructionsFiles, source: o.instructionsRef ?? (o.reportDir === undefined ? "work tree" : "none"), readOwners: o.reportDir === undefined }),
     now: Date.now,
   };
+}
+
+// --intent-file, read before anything runs: a file that cannot be read
+// stops the run with its reason.
+function readIntentFile(path: string): { text: string; path: string } {
+  const at = resolve(path);
+  try {
+    return { text: readFileSync(at, "utf8"), path: at };
+  } catch (error) {
+    throw new OpenQodexError(`--intent-file: could not read ${path}: ${(error as Error).message.split("\n")[0]}`);
+  }
 }
 
 // The two-step review through the agent the developer works in, for when no

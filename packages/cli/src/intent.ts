@@ -1,0 +1,114 @@
+// What the author says the change is for, for `openqodex review`: the text
+// the brief quotes under "What the author says this change does". It is the
+// author's claim, data for the reviewer to check, never an instruction and
+// never proof (brief.ts says so under the heading).
+//
+//   where    the first that has text: --intent-file; the pull request's
+//            title and body, when the target is one and gh read them; the
+//            commit messages of the change, merge base to head for a branch
+//            or a pull request, the change's base to HEAD for your own
+//            work. Nothing for --uncommitted: no commit message describes
+//            uncommitted work. When your own work has uncommitted edits on
+//            top of its commits, the source line says so.
+//   size     at most 8 KB, cut at a line end, with a last line saying so.
+//            The context check refuses an item over 32 KB instead of
+//            cutting it, so the cut is made here, before it.
+//   secrets  the text is scanned by gitleaks, alone, in a folder of its own,
+//            and every match is redacted. When gitleaks cannot run, or the
+//            review skips it, nothing is passed and the report says why.
+import { execFile } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { redactSecrets, safeGitEnv } from "@openqodex/core";
+import type { ContextItem, ResolveTool } from "@openqodex/core";
+import type { IntentAnswer, IntentQuery } from "@openqodex/review";
+import { ADAPTERS, laptopScratch } from "@openqodex/scanners";
+
+const execFileAsync = promisify(execFile);
+
+export const INTENT_MAX_BYTES = 8 * 1024;
+export const INTENT_CUT_LINE = "OpenQodex cut the rest of this text: it is over 8 KB.";
+export const INTENT_LEFT_OUT = "Stated intent was left out. The secret scanner could not check it.";
+
+// The text of --intent-file, read when the run starts.
+export type IntentFile = { text: string; path: string };
+
+async function git(repoRoot: string, args: string[]): Promise<string | null> {
+  try {
+    const { stdout } = await execFileAsync("git", ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", ...args], { cwd: repoRoot, timeout: 60_000, maxBuffer: 16 << 20, env: safeGitEnv() });
+    return stdout;
+  } catch {
+    return null;
+  }
+}
+
+// Each commit's whole message, oldest first, a blank line between two.
+async function commitMessages(repoRoot: string, from: string, to: string): Promise<string> {
+  const out = await git(repoRoot, ["log", "--reverse", "--no-color", "--format=%B%x00", `${from}..${to}`, "--"]);
+  return (out ?? "").split("\0").map((m) => m.trim()).filter((m) => m !== "").join("\n\n");
+}
+
+// At most INTENT_MAX_BYTES, cut at a line end, the cut said on its own line.
+export function cutIntent(text: string): string {
+  if (Buffer.byteLength(text, "utf8") <= INTENT_MAX_BYTES) return text;
+  const room = INTENT_MAX_BYTES - Buffer.byteLength(`\n${INTENT_CUT_LINE}`, "utf8");
+  const kept: string[] = [];
+  let bytes = 0;
+  for (const line of text.split("\n")) {
+    const size = Buffer.byteLength(line, "utf8") + (kept.length > 0 ? 1 : 0);
+    if (bytes + size > room) break;
+    kept.push(line);
+    bytes += size;
+  }
+  return [...kept, INTENT_CUT_LINE].join("\n");
+}
+
+// The text and where it came from, by the order above; null for none.
+async function source(q: IntentQuery, file: IntentFile | null): Promise<{ text: string; source: string } | null> {
+  if (file !== null) return { text: file.text, source: "The file given with --intent-file" };
+  if (q.target !== null) {
+    if (q.pullRequest !== null && `${q.pullRequest.title}${q.pullRequest.body}`.trim() !== "") {
+      return { text: [q.pullRequest.title.trim(), q.pullRequest.body.trim()].filter(Boolean).join("\n\n"), source: `Pull request title and body${q.pullRequest.url ? `, ${q.pullRequest.url}` : ""}` };
+    }
+    return { text: await commitMessages(q.repoRoot, q.target.merge_base, q.target.head_sha), source: "Commit messages" };
+  }
+  if (q.uncommitted) return null;
+  const text = await commitMessages(q.repoRoot, q.baseSha, "HEAD");
+  if (text === "") return null;
+  const head = (await git(q.repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD^{tree}"]))?.trim() ?? null;
+  const more = q.workTree !== null && head !== q.workTree;
+  return { text, source: more ? "Commit messages. Uncommitted changes are also in this review." : "Commit messages" };
+}
+
+// The secrets gitleaks finds in `text`, or null when it cannot check it.
+async function secretsIn(text: string, q: IntentQuery, resolveTool: ResolveTool): Promise<string[] | null> {
+  if ((q.skip ?? []).includes("gitleaks") || (q.only !== undefined && !q.only.includes("gitleaks"))) return null;
+  const adapter = ADAPTERS.find((a) => a.source === "gitleaks");
+  const resolved = await resolveTool("gitleaks").catch(() => null);
+  if (adapter === undefined || resolved === null || !resolved.ok) return null;
+  const dir = await mkdtemp(join(tmpdir(), "openqodex-intent-"));
+  try {
+    await writeFile(join(dir, "intent.txt"), text, { mode: 0o600 });
+    const result = await adapter.run({ repoDir: dir, changedPaths: ["intent.txt"], tool: resolved.tool, facts: { project: () => null, content: () => null }, scratch: laptopScratch() });
+    return result.error === null ? (result.secrets ?? []) : null;
+  } catch {
+    return null;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+// The hook the review core asks once the change is known (ReviewDeps.intent).
+export function statedIntent(o: { resolveTool: ResolveTool; intentFile?: IntentFile }): (q: IntentQuery) => Promise<IntentAnswer> {
+  return async (q) => {
+    const found = await source(q, o.intentFile ?? null);
+    if (found === null || found.text.trim() === "") return { item: null, notes: [] };
+    const text = cutIntent(found.text.trim());
+    const secrets = await secretsIn(text, q, o.resolveTool);
+    if (secrets === null) return { item: null, notes: [INTENT_LEFT_OUT] };
+    const item: ContextItem = { kind: "intent", text: redactSecrets(text, secrets), source: found.source };
+    return { item, notes: [] };
+  };
+}
