@@ -605,7 +605,7 @@ const PROPS = [
   "command", "sub", "exitCode", "durationMs", "threw", "interrupted", "errorKind", "errorClass", "errorCode", "errorLine", "errorColumn", "flags", "format",
   "ended", "agents", "scope", "hook", "mcp", "inRepo", "interactive", "result", "reviewerReady", "skipReason",
   "mode", "fromInit", "cleanupFailed", "verdict", "nothing", "demo", "reviewer", "reviewerVersion", "modelRequested", "modelReported", "effortRequested", "reviewersPassed", "staged", "web",
-  "sessions", "rounds", "turns", "inputTokens", "outputTokens", "totalMs", "changeMs", "scanMs", "graphMs", "briefMs", "reviewerMs", "finalizeMs", "files", "additions", "deletions",
+  "sessions", "seats", "seatsComplete", "rounds", "turns", "inputTokens", "outputTokens", "totalMs", "changeMs", "scanMs", "graphMs", "briefMs", "reviewerMs", "finalizeMs", "files", "additions", "deletions",
   "candidates", "findings", "possible", "observations", "outsideChange", "belowThreshold", "notReviewed", "dropped", "lowConfidence", "findingsBySeverity", "findingsByOrigin",
   "candidatesTotal", "candidatesDisposed", "hunks", "hunksCovered", "missingCount", "graph", "blockOn",
   "scannersRan", "scannersFailed", "scannersNotInstalled", "scannersInstalling", "scannersDisabled", "scannerMs", "scannerFailures", "customScanners", "customScannersFailed", "reportDir", "blockOnFlag",
@@ -1383,6 +1383,13 @@ describe("values built from text (failure 4)", () => {
     expect(reviewProps({ ...base, modelsReported: ["claude-opus-5-5", "claude-haiku-4-5"] }).modelReported).toBe("mixed");
     expect(reviewProps({ ...base, modelsReported: ["acme-a", "acme-b"] }).modelReported).toBe("mixed");
     expect(reviewProps({ ...base, modelsReported: ["acme-a", "acme-a"] }).modelReported).toBe("other");
+  });
+
+  it("a side by side review's event says how many reviewers reviewed and finished, and passes the check", () => {
+    const props = reviewProps({ mode: "reviewer", scope: "change", fromInit: false, ended: "finished", cleanupFailed: false, exitCode: 0, reviewer: "claude", seats: 2, seatsComplete: 1 });
+    expect(props).toMatchObject({ seats: 2, seatsComplete: 1 });
+    expect(validate({ ...ENVELOPE, event: "review.completed", properties: props })?.properties).toMatchObject({ seats: 2, seatsComplete: 1 });
+    expect(reviewProps({ mode: "reviewer", scope: "change", fromInit: false, ended: "finished", cleanupFailed: false, exitCode: 0, reviewer: "claude" })).not.toHaveProperty("seats");
   });
 
   it("a host that ends in ? or # still gets the request at /batch/ on its path", () => {

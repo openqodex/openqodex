@@ -333,6 +333,42 @@ On the command line, `--reviewer <tool>` or `--reviewer <tool>:<model>`, with `-
 
 The list and `reviewer_web` are part of the config: a review briefed under one list does not finalize under another, and a review made under one list or `reviewer_web` does not satisfy the push hooks under another. In the GitHub Action they come from the pull request's base commit, like every other key; with `config-from: head`, a pull request can choose its own reviewer.
 
+## Reviewers side by side
+
+`review.side_by_side` names two or three reviewers. Each reviews the whole change at the same time, on its own. Each entry takes the shape of a `review.reviewers` entry:
+
+```yaml
+review:
+  side_by_side:
+    - tool: claude
+      model: opus
+    - tool: codex
+  reviewers:
+    - tool: claude
+      model: sonnet
+```
+
+- Any reviewer's finding counts. You do not need two reviewers to agree.
+- When two reviewers report the same defect, the report shows it once. It names both reviewers, and the higher severity wins.
+- The receipt adds a `Reviewers:` block: who finished, who did not, and why. Each finding ends with the names of the reviewers who found it, in square brackets.
+- The report says each reviewer's time and cost. `report.html` adds who found each finding, and the candidates one reviewer raised and another dropped.
+- One reviewer that fails, times out or cannot start never stops the others. Its findings are kept when it gave an answer, and the report says why it did not finish.
+- A reviewer that reads or runs anything outside the review copy makes the review incomplete, as with one reviewer.
+- When one reviewer blocks and another passes, the review is blocked.
+- The reviewers share one time budget: `--timeout` and the 30 minute cap count for all of them together.
+- `review.reviewers` keeps its meaning: it names who takes the place of a reviewer that cannot start or hits a limit. Without `review.reviewers`, nobody takes its place.
+- Two entries of one tool, such as two Claude Code models, share one login and its limits. `openqodex doctor` says so.
+- A keyed provider works here too, under the same rules as in `review.reviewers`. Its provider line prints before its first request.
+- An entry cannot appear twice. One entry, or four, stops `review` with a line that names the key.
+
+Each reviewer's own files go to `seats/<n>-<name>/` in the run's folder: `reviewer.json`, `rounds.json`, `usage.json`, `submission.json`, `trace.json` and its briefs. The top-level `reviewer.json` lists every reviewer and how it ended. `usage.json` holds every call, each with the reviewer that made it.
+
+On the command line, `--reviewer claude:opus,codex` names two or three reviewers side by side, for one run, with nobody to take a place. One `--reviewer` name turns the set off for that run. `--reviewer-effort` goes with one reviewer only: write the effort in the config for a set.
+
+The set is part of the reviewer policy. A review made without the set does not satisfy the push hooks once the set is added, and the other way around. A config without `review.side_by_side` keeps the policy it had, so earlier reviews still count. A review run with one reviewer, such as `--reviewer codex`, satisfies the push hooks under the set too: the flag is the developer's choice for that run. When only some reviewers finished, the push goes on, with one line that says how many finished.
+
+Set `min_version` to the release that reads `review.side_by_side` in a project that sets it. An older openqodex warns that the key is unknown, ignores the set and reviews with one reviewer. With `min_version`, it stops and names the version it needs.
+
 ## Keyed providers
 
 A keyed provider is a model you reach with your own key: OpenRouter, DeepSeek, a LiteLLM proxy, or any address that speaks the OpenAI chat format. It reviews only when you set it up on your own machine.

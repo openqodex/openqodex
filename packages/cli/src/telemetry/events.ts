@@ -258,6 +258,8 @@ export const TABLES: Record<EventName, Record<string, Kind>> = {
     modelReported: { kind: "model" },
     effortRequested: word([...EFFORTS, "other", "default"]),
     reviewersPassed: N,
+    seats: N,
+    seatsComplete: N,
     staged: B,
     web: B,
     sessions: N,

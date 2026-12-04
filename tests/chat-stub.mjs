@@ -17,8 +17,9 @@
 // first requests with those statuses (429 with Retry-After: 1), then
 // `always` (a status) answers every later one, else the review answers
 // below. The review answers read the brief the way a reviewer would and
-// raise the config's `plant` ({ file, line, title }) when a finder's unit
-// holds that line, quoting it from the config's `repo` folder.
+// raise the config's `plant` ({ file, line, title }, or a list of them)
+// when a finder's unit holds that line, quoting it from the config's `repo`
+// folder.
 import { appendFileSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
@@ -84,22 +85,22 @@ export function chatReply({ text = "", toolCall = null, finish = "stop", model =
 }
 
 // The answer a careful reviewer gives to an OpenQodex find or verify brief:
-// every hunk of the unit examined, and the planted line raised (finder) or
+// every hunk of the unit examined, and each planted line raised (finder) or
 // confirmed (verifier). Anything else gets a reply that fails the checks.
+// `plant` is one plant, a list of them, or null.
 export function reviewAnswer(brief, plant, read) {
+  const plants = Array.isArray(plant) ? plant : plant ? [plant] : [];
   const changeId = /change[_ ]id[`:\s]+"?([0-9a-f]{12,})/i.exec(brief)?.[1] ?? "";
   if (brief.startsWith("# OpenQodex review brief: find")) {
     const hunks = [...brief.matchAll(/^### (h\d+) (.+) (\d+)-(\d+)(?: \([^\n]*\))*$/gm)].map((m) => ({ id: m[1], file: m[2], start: Number(m[3]), end: Number(m[4]) }));
-    const raised = plant && hunks.some((h) => h.file === plant.file && plant.line >= h.start && plant.line <= h.end);
+    const raised = plants.filter((p) => hunks.some((h) => h.file === p.file && p.line >= h.start && p.line <= h.end));
     return JSON.stringify({
       version: "find-1",
       change_id: changeId,
       unit: /^Unit: (u\d+)$/m.exec(brief)?.[1],
       examined: hunks.map((h) => h.id),
       analysis: hunks.map((h) => ({ hunk: h.id, changed: "The operation changed.", could_break: "The changed behavior can fail." })),
-      candidates: raised
-        ? [{ file_path: plant.file, line_number: plant.line, title: plant.title, severity: "major", category: "bug", confidence: 0.9, problem: "The planted operation accepts an invalid value.", consequence: "A caller gets incorrect output.", fix: "Validate the value before using it.", suggested_change: null, source: null, claim: "The planted operation accepts an invalid value.", lens: null, evidence: [{ file_path: plant.file, line_number: plant.line, quote: read(plant.file, plant.line) }] }]
-        : [],
+      candidates: raised.map((p) => ({ file_path: p.file, line_number: p.line, title: p.title, severity: "major", category: "bug", confidence: 0.9, problem: "The planted operation accepts an invalid value.", consequence: "A caller gets incorrect output.", fix: "Validate the value before using it.", suggested_change: null, source: null, claim: "The planted operation accepts an invalid value.", lens: null, evidence: [{ file_path: p.file, line_number: p.line, quote: read(p.file, p.line) }] })),
     });
   }
   if (brief.startsWith("# OpenQodex review brief: verify")) {
@@ -111,8 +112,8 @@ export function reviewAnswer(brief, plant, read) {
       version: "verify-1",
       change_id: changeId,
       verdicts: candidates.map((c) => {
-        const ours = plant && c.kind === "finder" && c.file === plant.file && c.line === plant.line;
-        return { id: c.id, verdict: ours ? "confirmed" : "refuted", reason: ours ? "The cited operation confirms the claim." : "The cited line does not show this.", duplicate_of: null, severity: "major", category: "bug", confidence: 0.9, file_path: c.file, line_number: c.line, title: ours ? plant.title : "Refuted claim", problem: ours ? "The planted operation accepts an invalid value." : "", consequence: ours ? "A caller gets incorrect output." : "", fix: ours ? "Validate the value before using it." : "", suggested_change: null, tier: "finding" };
+        const ours = c.kind === "finder" ? plants.find((p) => c.file === p.file && c.line === p.line) : undefined;
+        return { id: c.id, verdict: ours ? "confirmed" : "refuted", reason: ours ? "The cited operation confirms the claim." : "The cited line does not show this.", duplicate_of: null, severity: "major", category: "bug", confidence: 0.9, file_path: c.file, line_number: c.line, title: ours ? ours.title : "Refuted claim", problem: ours ? "The planted operation accepts an invalid value." : "", consequence: ours ? "A caller gets incorrect output." : "", fix: ours ? "Validate the value before using it." : "", suggested_change: null, tier: "finding" };
       }),
     });
   }
