@@ -137,7 +137,8 @@ export async function tuneDiagnostic(opts, { root = benchRoot } = {}) {
   await spendOnJudge({ wave: opts.wave, maxUsd: opts.maxUsd, forecast, id: `${run.manifest.runId ?? folder}:judge-greptile-tune`, path: "judge-greptile", calls: judgedCases, root }, async (relay) => {
     write(join(pending, "input.json"), input);
     const perTool = await judgeTools(run, input, { truthSet, relay, into: pending });
-    write(join(pending, "eval.json"), {
+    // diagnostic.json, never eval.json: the board reader reads only eval.json.
+    write(join(pending, "diagnostic.json"), {
       version: 1, diagnostic: label, board: { name: pin.name, repository: pin.repository, commit: pin.commit, judgeModel: pin.judgeModel, promptHash: pin.promptHash },
       truthSet, judgeModel: relay?.model ?? null, promptHash: GREPTILE_PROMPT_HASH,
       manifestSha256: run.manifestSha256, splitHash: run.manifest.splitHash, half: { purpose: "tune", subset: run.suite.subset, cases: run.suite.size },

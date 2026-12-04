@@ -33,6 +33,7 @@ export function outsideProblems(outside) {
     if (block === null) continue;
     need(object(block), "block must be an object or null");
     if (!object(block)) continue;
+    need(block.diagnostic === undefined, "a diagnostic is never a board result");
     need(/^[a-f0-9]{64}$/.test(block.evidenceHash ?? ""), "evidenceHash must be a sha256");
     need(object(block.board), "board must give its pins");
     const tools = name === "aacr" ? block.folders : object(block.perTool) ? Object.values(block.perTool) : null;

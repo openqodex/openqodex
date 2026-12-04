@@ -9,7 +9,7 @@
 //
 //   node benchmark/planted-judge.mjs <run> --out <folder outside the run> [--dry-run] [--max-usd <n> --wave <id>]
 //
-// Writes <out>/eval.json (labelled a diagnostic, never published) and
+// Writes <out>/diagnostic.json (labelled a diagnostic, never published) and
 // <out>/<tool>/verdicts.json, one row per bug with the judge's reason.
 // Planted truth is in the repository and is not held out; a run of any
 // other suite is refused. Failure cases are listed in
@@ -118,7 +118,7 @@ export async function main(argv = process.argv.slice(2), { root = benchRoot } = 
       perTool[t.tool] = { ...counts, found: verdicts.filter((v) => v.label === "found").length };
       write(join(pending, t.tool, "verdicts.json"), verdicts);
     }
-    write(join(pending, "eval.json"), {
+    write(join(pending, "diagnostic.json"), {
       version: 1, diagnostic: diagnosticLabel("planted text diagnostic", { suite: "planted", build: run.manifest.build ?? null }),
       board: { name: pin.name, judgeModel: pin.judgeModel }, judgeModel: relay?.model ?? null, promptHash: GREPTILE_PROMPT_HASH,
       runId: run.manifest.runId ?? null, relay: relay ? await relay.counts() : null, perTool,

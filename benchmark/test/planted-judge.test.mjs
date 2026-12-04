@@ -145,7 +145,7 @@ it("P1 P2 P4 P7 P8: the control's text that names a planted bug counts it found,
     const sent = model.seen.map(sentOf);
     expect(sent.map((s) => s.golden), "a bug was sent with another bug's truth").toEqual([[SPECS["one-bug"].bugs[0].truth], [SPECS["two-bugs"].bugs[0].truth], [SPECS["two-bugs"].bugs[1].truth]]);
     expect(sent[0].comments, "the control's text was not sent whole").toEqual([body("one-bug")]);
-    const evaluation = read(join(out, "eval.json"));
+    const evaluation = read(join(out, "diagnostic.json"));
     expect(evaluation.diagnostic).toMatchObject({ publishable: false });
     expect(evaluation.promptHash, "another prompt than the board pins").toBe(read(join(benchRoot, "index/comparisons/compare-2026-10.json")).boards.greptile.promptHash);
     expect(evaluation.perTool["claude-code-control-r1"]).toMatchObject({ found: 2, of: 3, cases: 3, clean: 1 });
@@ -170,7 +170,7 @@ it("P2: the OpenQodex arm's findings are sent as the Greptile board formats them
     expect(model.seen).toHaveLength(3);
     const f = finding();
     expect(sentOf(model.seen[0]).comments, "the finding is not formatted as the board formats it").toEqual([`${f.file_path}:${f.line_number}: ${f.title}${/[.!?]$/.test(f.title) ? "" : "."} ${f.problem} ${f.consequence} Fix: ${f.fix}`]);
-    expect(read(join(out, "eval.json")).perTool["openqodex-cli-claude-r1"]).toMatchObject({ found: 2, of: 3 });
+    expect(read(join(out, "diagnostic.json")).perTool["openqodex-cli-claude-r1"]).toMatchObject({ found: 2, of: 3 });
   } finally { await model.close(); }
 });
 
@@ -198,7 +198,7 @@ it("P5: a finding without a fix sentence holds its whole tool, with no call", as
     expect(result.code, result.stderr).toBe(0);
     expect(result.stdout).toMatch(/Held, not sent: openqodex-cli-claude-r1/);
     expect(model.seen).toHaveLength(0);
-    expect(read(join(out, "eval.json")).perTool["openqodex-cli-claude-r1"]).toMatchObject({ found: null, of: 3, held: [{ case: "one-bug", index: 0, lacking: ["fix"] }] });
+    expect(read(join(out, "diagnostic.json")).perTool["openqodex-cli-claude-r1"]).toMatchObject({ found: null, of: 3, held: [{ case: "one-bug", index: 0, lacking: ["fix"] }] });
   } finally { await model.close(); }
 });
 

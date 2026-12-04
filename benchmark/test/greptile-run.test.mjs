@@ -3,7 +3,7 @@
 // ignored, empty reviews sent to the model, an unbounded priced run, and a repeat range that is the best repeat.
 import { execFileSync, spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, expect, it } from "vitest";
@@ -17,7 +17,8 @@ import { removeTempDirs, tempDir } from "../../tests/temp-dirs.mjs";
 import { newWave, openWave, reserve, settle, waveState } from "../lib/wave.mjs";
 import { boardSuiteFixture } from "./board-suite-fixture.mjs";
 import { GREPTILE_PROMPT } from "../outside/boards/greptile-judge.mjs";
-import { BOARDS } from "../lib/outside-boards.mjs";
+import { BOARDS, outsideProblems, readOutside } from "../lib/outside-boards.mjs";
+import { boardRefusal } from "../lib/board-readback.mjs";
 import { convertOpts, finding, fixturePlan, savedRun as martianRun, suite as martianSuite } from "./martian-board-fixture.mjs";
 import { main as judgeMartian } from "../outside/boards/martian-judge.mjs";
 import { convertRun } from "../outside/convert/martian.mjs";
@@ -563,6 +564,12 @@ test("a tune run that holds a review of a score case is refused before any truth
 //     (test/board-suite-fixture.mjs), in a fixture root committed to git.
 // T7. The wave cap is passed: a wave with too little room left refuses the
 //     diagnostic before any truth is read or any call is made.
+// T9. A diagnostic passes as a board number when its folder is copied into
+//     the run's outside/greptile: its result is diagnostic.json, not the
+//     eval.json the board reader reads, and the reader refuses an eval.json
+//     that carries the diagnostic label, so score.mjs and publish-run.mjs get
+//     no board number from it; the index refuses a board block that carries
+//     the label, so the results page never shows one.
 // T8. A run that dies loses its spend: a judge call that fails settles the
 //     reservation with what the relay measured, and a killed run leaves its
 //     whole reservation standing against the cap.
@@ -611,7 +618,7 @@ it("T1 T3 T4 T6: a tune run of a build no record pins is judged by the board's j
     expect(model.seen, "one call per case with comments").toHaveLength(1);
     expect(model.seen[0].messages.find((m) => m.role === "system").content, "another prompt than the board's").toBe(GREPTILE_PROMPT);
     const pin = read(join(fixture.root, "index/comparisons/fixture-release.json")).boards.greptile;
-    const evaluation = read(join(out, "eval.json"));
+    const evaluation = read(join(out, "diagnostic.json"));
     expect(evaluation.diagnostic, "the result is not labelled a tune-side diagnostic").toMatchObject({ kind: "tune-side diagnostic", purpose: "tune", publishable: false });
     expect(evaluation.board, "another board pin than the record's").toMatchObject({ commit: pin.commit, promptHash: pin.promptHash, judgeModel: pin.judgeModel });
     expect(evaluation.truthSet).toBe(pin.profile);
@@ -750,4 +757,34 @@ it("T8: a run killed mid-judge leaves its whole reservation counting against the
     expect(state.roomUsd).toBe(8);
     expect(state.outstanding.map((r) => r.id)).toEqual(["greptile-board-test:judge-greptile-tune"]);
   } finally { await model.close(); }
+});
+
+it("T9: a tune diagnostic copied into the run's board folder gives no board number to score, publish or the results page", async () => {
+  const fixture = tuneFixture();
+  const folder = tuneRun(fixture, { planned: fixture.tune.slice(0, 2) });
+  const out = join(tempDir("oq-greptile-tune-copy-"), "tune");
+  const model = await provider();
+  try {
+    const result = await tuneCli([folder, "--tune-diagnostic", "--out", out, "--max-usd", "1", "--wave", "fixture-wave"], model, fixture);
+    expect(result.code, result.stderr).toBe(0);
+  } finally { await model.close(); }
+  expect(existsSync(join(out, "eval.json")), "a diagnostic wrote the file the board reads").toBe(false);
+  expect(read(join(out, "diagnostic.json")).diagnostic).toMatchObject({ publishable: false });
+  const options = { root: fixture.root, cache: fixture.truth };
+  const jobs = read(join(folder, "manifest.json")).jobs;
+  const board = join(folder, "outside/greptile");
+  cpSync(out, board, { recursive: true });
+  expect(() => BOARDS.greptile(folder, jobs, {}, options), "the board read a copied diagnostic").toThrow(/holds no eval\.json/);
+  renameSync(join(board, "diagnostic.json"), join(board, "eval.json"));
+  expect(() => BOARDS.greptile(folder, jobs, {}, options), "the board read a diagnostic renamed eval.json").toThrow(/eval\.json is a diagnostic/);
+  // score.mjs --outside greptile reads the board through readOutside.
+  expect(readOutside(folder, jobs, {}, ["greptile"], options), "score.mjs took a board number from a diagnostic").toEqual({ greptile: null });
+  // publish-run.mjs recomputes the board block and refuses any number the entry claims.
+  expect(boardRefusal(folder, "greptile-board-test", { greptile: { perTool: {} } }, options), "publish-run.mjs accepted board numbers from a diagnostic").toMatch(/^refused: /);
+  // The results page shows only index entries that pass outsideProblems (lib/index.mjs entryProblems).
+  const evaluation = read(join(board, "eval.json"));
+  write(join(board, "eval.json"), { ...evaluation, diagnostic: undefined });
+  const block = BOARDS.greptile(folder, jobs, {}, options);
+  expect(outsideProblems({ greptile: block })).toEqual([]);
+  expect(outsideProblems({ greptile: { ...block, diagnostic: evaluation.diagnostic } }), "the index took a board block labelled a diagnostic").toEqual(["outside.greptile: a diagnostic is never a board result"]);
 });
