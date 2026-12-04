@@ -145,12 +145,12 @@ With reviewers side by side, a `Reviewers:` block follows the change line. It sa
 
 ```
 Reviewers: 1 of 2 finished.
-- claude, model opus: finished. 3 findings, 1 only it found.
-- codex: did not finish. Codex failed: the reviewer hit its usage or plan limit. It gave no answer.
+- claude:opus finished. 3 findings, 1 only it found.
+- codex did not finish. Codex failed: the reviewer hit its usage or plan limit. It gave no answer.
 1. Critical security: Search query built from request input (app/search.py:14) [claude:opus, codex]
 ```
 
-Each finding then ends with the names of the reviewers who found it, in square brackets.
+Each finding then ends with the names of the reviewers who found it, in square brackets. Each reviewer has one name in both places, written as `--reviewer` takes it.
 
 Possible issues follow observations under `Possible issues (N), not counted`. Their numbers continue after observations. `openqodex findings <n>` prints a possible issue by its receipt number. `openqodex findings all` still prints counted findings only.
 

@@ -120,7 +120,7 @@ describe("the command with reviewers side by side", () => {
     expect(report.seats?.map((s) => s.name)).toEqual(["claude:opus", "codex"]);
     expect(Object.fromEntries(report.findings.map((f) => [f.title, f.found_by]))).toEqual({ Shared: ["claude:opus", "codex"], "Only claude": ["claude:opus"] });
     expect(out).toContain("Reviewers: 2 of 2 finished.");
-    expect(out).toContain("- claude, model opus: finished. 2 findings, 1 only it found.");
+    expect(out).toContain("- claude:opus finished. 2 findings, 1 only it found.");
     expect(out).toMatch(/Shared \(notes\.txt:2\) \[claude:opus, codex\]/);
     expect(readFileSync(join(runDir, "report.md"), "utf8")).toContain("Reviewers");
   });
@@ -129,7 +129,7 @@ describe("the command with reviewers side by side", () => {
     const code = await review([fake("claude", { limit: true }), fake("codex", { findings: [{ line: 4, title: "Codex found" }] })], [{ tool: "claude" }, { tool: "codex" }]);
     expect(code).toBe(0);
     expect(out).toContain("Reviewers: 1 of 2 finished.");
-    expect(out).toMatch(/- claude: did not finish\. Claude failed: the reviewer hit its usage or plan limit/);
+    expect(out).toMatch(/- claude did not finish\. Claude failed: the reviewer hit its usage or plan limit/);
     expect(out).toMatch(/Codex found \(notes\.txt:4\) \[codex\]/);
     expect(json("reviewer.json").seats).toEqual([{ name: "claude", status: "failed" }, { name: "codex", status: "complete" }]);
   });

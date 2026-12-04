@@ -171,23 +171,24 @@ export function seatDuration(ms: number): string {
   return s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
 }
 
-// One reviewer of a side by side review, as the receipt prints it:
-// "claude, model opus: finished. 3 findings, 1 only it found."
+// One reviewer of a side by side review, as the receipt prints it, by the
+// name the brackets after each finding use, which --reviewer takes back:
+// "claude:opus finished. 3 findings, 1 only it found."
 export function seatLine(s: SeatRecord): string {
   const why = s.reason ? ` ${sentence(s.reason)}` : "";
   switch (s.status) {
     case "complete":
-      return `${s.label}: finished. ${s.findings === 0 ? "No findings." : `${plural(s.findings, "finding", "findings")}, ${s.alone} only it found.`}`;
+      return `${s.name} finished. ${s.findings === 0 ? "No findings." : `${plural(s.findings, "finding", "findings")}, ${s.alone} only it found.`}`;
     case "incomplete":
-      return `${s.label}: did not finish.${why} Its findings are kept.`;
+      return `${s.name} did not finish.${why} Its findings are kept.`;
     case "timed_out":
-      return `${s.label}: timed out.${why} ${s.merged ? "Its findings are kept." : "It gave no answer."}`;
+      return `${s.name} timed out.${why} ${s.merged ? "Its findings are kept." : "It gave no answer."}`;
     case "failed":
-      return `${s.label}: did not finish.${why} It gave no answer.`;
+      return `${s.name} did not finish.${why} It gave no answer.`;
     case "unavailable":
-      return `${s.label}: could not start.${why}`;
+      return `${s.name} could not start.${why}`;
     case "boundary":
-      return `${s.label}: left its boundary.${why} Its findings are not used.`;
+      return `${s.name} left its boundary.${why} Its findings are not used.`;
   }
 }
 

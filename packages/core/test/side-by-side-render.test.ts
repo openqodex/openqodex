@@ -11,6 +11,8 @@
 //  4. The HTML report leaves out who found a main finding.
 //  5. The disagreements of a side by side review are in no report.
 //  6. A report with no seats renders differently than before.
+//  7. A reviewer's line names it one way and the names after a finding
+//     another, so a name cannot be pasted back into --reviewer.
 import { describe, expect, it } from "vitest";
 import type { Report, ReportFinding, SeatRecord } from "../src/types.js";
 import { renderHtml } from "../src/render/html.js";
@@ -35,34 +37,34 @@ describe("a side by side review's reviewers in the outputs", () => {
   it("1, 2. the receipt says how many finished, each reviewer's line, and who found each finding", () => {
     const r = report({ seats: two({ status: "timed_out", reason: "the reviewer timed out and was stopped at the 30 minute cap", merged: false }) });
     const out = renderReceipt(r, { html: "r.html", md: "r.md" });
-    expect(out).toContain("Reviewers: 1 of 2 finished.\n- claude, model opus: finished. 3 findings, 1 only it found.\n- codex: timed out. The reviewer timed out and was stopped at the 30 minute cap. It gave no answer.");
+    expect(out).toContain("Reviewers: 1 of 2 finished.\n- claude:opus finished. 3 findings, 1 only it found.\n- codex timed out. The reviewer timed out and was stopped at the 30 minute cap. It gave no answer.");
     expect(out).toContain("1. Critical security: Search query built from request input (src/search.ts:42) [claude:opus, codex]");
   });
 
   it("3. a reviewer that timed out with findings kept says so", () => {
     const out = renderReceipt(report({ seats: two({ status: "timed_out", reason: "the reviewer timed out and was stopped at the 30 minute cap", merged: true, findings: 1 }) }), { html: "r.html", md: "r.md" });
-    expect(out).toContain("- codex: timed out. The reviewer timed out and was stopped at the 30 minute cap. Its findings are kept.");
+    expect(out).toContain("- codex timed out. The reviewer timed out and was stopped at the 30 minute cap. Its findings are kept.");
   });
 
   it("1. every other status has its own line", () => {
     const out = renderReceipt(report({ seats: [seat({ lead: true }), seat({ name: "codex", label: "codex", status: "unavailable", reason: "codex is not logged in", merged: false }), seat({ name: "cursor", label: "cursor", status: "boundary", reason: "the reviewer used a tool it was not given: Bash", merged: false })] }), { html: "r.html", md: "r.md" });
     expect(out).toContain("Reviewers: 1 of 3 finished.");
-    expect(out).toContain("- claude, model opus: finished. No findings.");
-    expect(out).toContain("- codex: could not start. Codex is not logged in.");
-    expect(out).toContain("- cursor: left its boundary. The reviewer used a tool it was not given: Bash. Its findings are not used.");
+    expect(out).toContain("- claude:opus finished. No findings.");
+    expect(out).toContain("- codex could not start. Codex is not logged in.");
+    expect(out).toContain("- cursor left its boundary. The reviewer used a tool it was not given: Bash. Its findings are not used.");
   });
 
   it("the text report has a Reviewers block with time and cost", () => {
     const md = renderReview(report({ seats: two({ findings: 1, duration_ms: 12_000, usage: { ...usage, cost_usd: null } }) }), { format: "markdown" });
-    expect(md).toContain("claude, model opus: finished. 3 findings, 1 only it found. 4m 10s, 0.42 USD");
-    expect(md).toContain("codex: finished. 1 finding, 0 only it found. 12s, cost not reported");
+    expect(md).toContain("claude:opus finished. 3 findings, 1 only it found. 4m 10s, 0.42 USD");
+    expect(md).toContain("codex finished. 1 finding, 0 only it found. 12s, cost not reported");
   });
 
   it("4, 5. the HTML report names who found a main finding, the reviewers and the disagreements", () => {
     const html = renderHtml({ report: report({ seats: two({}), disagreements: [{ candidate: "C1", token: "tok", raisedBy: "claude:opus", droppedBy: "codex", reason: "not reachable" }] }), display: null, paths: { html: "r.html", md: "r.md", json: "r.json" }, version: "0.0.0" } as unknown as Parameters<typeof renderHtml>[0]);
     expect(html).toContain("Found by: claude:opus, codex");
     expect(html).toContain('id="reviewers"');
-    expect(html).toContain("claude, model opus: finished. 3 findings, 1 only it found. 4m 10s, 0.42 USD");
+    expect(html).toContain("claude:opus finished. 3 findings, 1 only it found. 4m 10s, 0.42 USD");
     expect(html).toContain("C1: raised by claude:opus, dropped by codex (not reachable)");
   });
 

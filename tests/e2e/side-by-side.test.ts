@@ -150,11 +150,11 @@ describe("two reviewers side by side, through the command", () => {
     expect(calls.length).toBe(a.requests().length + b.requests().length);
     expect(new Set(calls.map((c) => c.seat))).toEqual(new Set(["alpha:alpha-model", "beta:beta-model"]));
     expect(r.stdout).toContain("Reviewers: 2 of 2 finished.");
-    expect(r.stdout).toMatch(/- alpha, model alpha-model: finished\. 2 findings, 1 only it found\./);
+    expect(r.stdout).toMatch(/- alpha:alpha-model finished\. 2 findings, 1 only it found\./);
     expect(r.stdout).toMatch(new RegExp(`${SHARED.title} \\(src/math\\.ts:2\\) \\[alpha:alpha-model, beta:beta-model\\]`));
     expect(r.stdout).toMatch(new RegExp(`${ALONE.title} \\(src/math\\.ts:5\\) \\[alpha:alpha-model\\]`));
     // Time and cost per reviewer in the text report.
-    expect(readFileSync(join(run, "report.md"), "utf8")).toMatch(/alpha, model alpha-model: finished\. 2 findings, 1 only it found\. \d+(\.\d+)?s, (cost not reported|[\d.]+ USD)/);
+    expect(readFileSync(join(run, "report.md"), "utf8")).toMatch(/alpha:alpha-model finished\. 2 findings, 1 only it found\. \d+(\.\d+)?s, (cost not reported|[\d.]+ USD)/);
     expect(homeReceipt(home)).not.toHaveProperty("seats_finished");
   });
 
@@ -172,7 +172,7 @@ describe("two reviewers side by side, through the command", () => {
       ["beta:beta-model", "failed"],
     ]);
     expect(r.stdout).toContain("Reviewers: 1 of 2 finished.");
-    expect(r.stdout).toMatch(/- beta, model beta-model: did not finish\. .+\. It gave no answer\./);
+    expect(r.stdout).toMatch(/- beta:beta-model did not finish\. .+\. It gave no answer\./);
     expect(homeReceipt(home)).toMatchObject({ seats_finished: 1, seats_asked: 2 });
   });
 
