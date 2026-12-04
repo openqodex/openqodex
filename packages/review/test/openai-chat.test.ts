@@ -137,11 +137,14 @@ describe("the chat client", () => {
   it("2. never follows a redirect, and names only the host it pointed at", async () => {
     for (const status of [301, 302, 307, 308]) {
       const target: Stub = await startChatStub(() => ({ body: chatReply({ text: "x" }) }));
-      const s: Stub = await startChatStub(() => ({ status, headers: { location: `http://evil.example.com:8080/steal?token=abc` }, body: "" }));
-      const e = await thrown(client(s.url).complete(request()));
-      expect(e.kind).toBe("redirect");
-      expect(e.message).toBe("stub answered with a redirect to evil.example.com:8080. OpenQodex does not follow redirects, so your key and code went nowhere else. Set base_url to the final address.");
+      // The redirect points at a live server, so a followed one would reach it.
+      const s: Stub = await startChatStub(() => ({ status, headers: { location: `${target.url}/v1/chat/completions?token=abc` }, body: "" }));
+      const sent = client(s.url).complete(request());
+      await sent.catch(() => undefined);
       expect(target.requests).toHaveLength(0);
+      const e = await thrown(sent);
+      expect(e.kind).toBe("redirect");
+      expect(e.message).toBe(`stub answered with a redirect to ${new URL(target.url).host}. OpenQodex does not follow redirects, so your key and code went nowhere else. Set base_url to the final address.`);
       await Promise.all([s.close(), target.close()]);
     }
   });
