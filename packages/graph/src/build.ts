@@ -12,19 +12,21 @@
 // stops early enough to leave time to resolve the files read (RESOLVE_MS).
 // Facts come in changed files first, so a cut never loses them. The parse
 // cap counts parses, never cached facts. The heap bound holds in every
-// stage and marks the graph partial when passed. Nothing here sets a timer.
+// stage and marks the graph partial when passed. The one timer stops the
+// search for the files that name the change at its limit (callerFiles).
 //
 // A generation is published to the store (store/types.ts) with its
 // inventory, its project model and what it could not read; the capture's
 // tree is written into the repository's objects so its bytes stay readable.
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
-import { safeGit } from "@openqodex/core";
+import { spawn } from "node:child_process";
+import { safeGitConfig, safeGitEnv } from "@openqodex/core";
 import type { ImpactExportChange } from "@openqodex/core";
 import type { Parser } from "web-tree-sitter";
 import { captureSnapshot, captureWorkingTree } from "./capture/capture.js";
 import { showBlob } from "./capture/git.js";
-import { blobId, inventoryDigest, langOf, listInventory, takeInventory, unreadList } from "./capture/inventory.js";
+import { SOURCE_EXTENSIONS, blobId, inventoryDigest, langOf, listInventory, takeInventory, unreadList } from "./capture/inventory.js";
 import type { Inventory, InventoryEntry, ListedFile } from "./capture/inventory.js";
 import { exportChanges } from "./changes/exports.js";
 import type { ChangedFile } from "./changes/exports.js";
@@ -90,6 +92,11 @@ export type BuildArgs = {
   // The longest one file's parse may take, MAX_PARSE_MS when not set. A
   // test lifts it so a loaded machine does not leave a file unread.
   maxParseMs?: number;
+  // The longest the search for the files that name the change may take, in
+  // ms: a third of the time left to read, at most MAX_ORDER_MS, when not
+  // set. A test sets it, so where the search ends does not depend on the
+  // machine.
+  maxOrderMs?: number;
   maxFiles?: number;
   maxFileBytes?: number;
   maxHeapMb?: number;
@@ -344,22 +351,63 @@ export function changedNames(inputs: FileInput[], changed: ReadonlySet<string>, 
   return [...new Set(out)].filter((n) => n.length >= 3 && ORDER_NAME.test(n) && !COMMON_NAMES.has(n)).slice(0, MAX_ORDER_NAMES);
 }
 
-// `rest` with the files that name one of `names` as a whole word first,
-// each part in its own order. One `git grep` over the work tree and its
-// untracked files, as the inventory lists them. When git fails, `rest`
-// as it is.
-export async function callerFirst(repoRoot: string, rest: InventoryEntry[], names: string[]): Promise<InventoryEntry[]> {
-  if (names.length === 0) return rest;
-  let found: Set<string>;
+// The longest the search for the files that name the change may take.
+export const MAX_ORDER_MS = 1500;
+// The most output the search may give: past it the order is git's.
+const ORDER_BYTES = 32 * 1024 * 1024;
+
+// The source files of the work tree and its untracked files, as the
+// inventory lists them, that name one of `names` as a whole word: one `git
+// grep`, run as safeGit runs git, over the extensions the graph reads.
+// "timeout" when it runs past `limitMs`, which stops it; null when git
+// fails or says too much.
+export async function callerFiles(repoRoot: string, names: string[], limitMs: number): Promise<Set<string> | "timeout" | null> {
+  if (names.length === 0) return new Set();
+  if (!(limitMs > 0)) return "timeout";
+  let config: string[];
   try {
-    const r = await safeGit(repoRoot, ["grep", "-l", "-z", "-I", "-w", "-F", "--untracked", "--no-color", ...names.flatMap((n) => ["-e", n])]);
-    // 1: no file names any of them.
-    if (r.code !== 0 && r.code !== 1) return rest;
-    found = new Set(r.stdout.toString("utf8").split("\0").filter(Boolean));
+    config = await safeGitConfig(repoRoot);
   } catch {
-    return rest;
+    return null;
   }
-  return [...rest.filter((e) => found.has(e.path)), ...rest.filter((e) => !found.has(e.path))];
+  const argv = [...config, "grep", "-l", "-z", "-I", "-w", "-F", "--untracked", "--no-color", ...names.flatMap((n) => ["-e", n]), "--", ...SOURCE_EXTENSIONS.map((ext) => `:(icase)*${ext}`)];
+  return new Promise((done) => {
+    const child = spawn("git", argv, { cwd: repoRoot, env: safeGitEnv(), stdio: ["ignore", "pipe", "ignore"] });
+    const out: Buffer[] = [];
+    let bytes = 0;
+    let ended: "timeout" | "overflow" | null = null;
+    const timer = setTimeout(() => {
+      ended ??= "timeout";
+      child.kill("SIGKILL");
+    }, limitMs);
+    child.stdout?.on("data", (b: Buffer) => {
+      bytes += b.length;
+      if (bytes > ORDER_BYTES) {
+        ended ??= "overflow";
+        child.kill("SIGKILL");
+      } else out.push(b);
+    });
+    child.on("error", () => {
+      clearTimeout(timer);
+      done(null);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (ended === "timeout") done("timeout");
+      // 1: no file names any of them.
+      else if (ended !== null || (code !== 0 && code !== 1)) done(null);
+      else done(new Set(Buffer.concat(out).toString("utf8").split("\0").filter(Boolean)));
+    });
+  });
+}
+
+// `rest` with the files that name one of `names` first, each part in its
+// own order (callerFiles). When the search fails or runs out of time,
+// `rest` as it is.
+export async function callerFirst(repoRoot: string, rest: InventoryEntry[], names: string[], limitMs: number): Promise<{ order: InventoryEntry[]; timedOut: boolean }> {
+  const found = await callerFiles(repoRoot, names, limitMs);
+  if (found === null || found === "timeout") return { order: rest, timedOut: found === "timeout" };
+  return { order: [...rest.filter((e) => found.has(e.path)), ...rest.filter((e) => !found.has(e.path))], timedOut: false };
 }
 
 export async function buildGraph(args: BuildArgs): Promise<Graph> {
@@ -629,8 +677,15 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       const mayRunOut = now() + restMs > deadline - Math.max((filesRead + rest.length) * RESOLVE_MS, budgetMs * RESOLVE_SHARE);
       // Only a build a cap may cut, read through git: an inventory build has no .git.
       const reorder = (uncached > room || mayRunOut) && !args.inventory && !overRead();
-      const ordered = reorder ? await callerFirst(args.repoRoot, rest, changedNames(inputs, firstSet, baseFacts)) : rest;
-      if (reorder) stage("order");
+      let ordered = rest;
+      if (reorder) {
+        // A third of the time left to read: the search is part of the budget.
+        const limit = args.maxOrderMs ?? Math.min(MAX_ORDER_MS, Math.floor((readDeadline() - now()) / 3));
+        const found = await callerFirst(args.repoRoot, rest, changedNames(inputs, firstSet, baseFacts), limit);
+        ordered = found.order;
+        if (found.timedOut) reasons.push(`the search for files naming the changed code passed its ${limit} ms limit, so files were read in git's order`);
+        stage("order");
+      }
       await readFiles(ordered);
       stage("facts");
     }

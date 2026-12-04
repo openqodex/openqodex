@@ -21,11 +21,20 @@
 //  7. A second review reads kept facts for every file, nothing is left to
 //     parse, and the order never changes: the time kept to resolve stops
 //     reading early, before the caller.
+//  8. The search for the callers' files reads every text file (docs, data,
+//     lockfiles) and has no time limit, so on a large repository it uses
+//     the budget before a file is read.
+//  9. When the search runs out of time the build fails, or reads in some
+//     order without saying the search did not finish.
+//
+// The tests whose order is the point give the search a long limit, so a
+// busy machine cannot end it early.
 import { cpSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { getChange } from "@openqodex/core";
 import { buildGraph, detectImpact } from "../src/index.js";
+import { callerFiles } from "../src/build.js";
 import { blobId } from "../src/capture/inventory.js";
 import { showBlob } from "../src/capture/git.js";
 import { openStore } from "../src/store/store.js";
@@ -43,7 +52,7 @@ async function changed(before: Record<string, string>, after: Record<string, str
   commitAll(root);
   writeFiles(root, after);
   const change = await getChange({ repoRoot: root, scope: { uncommitted: true }, exclude: [] });
-  const graph = await buildGraph({ repoRoot: root, store: null, maxFiles, files: change.changedPaths, base: { sha: change.baseSha, files: change.files } });
+  const graph = await buildGraph({ repoRoot: root, store: null, maxFiles, maxOrderMs: 60_000, files: change.changedPaths, base: { sha: change.baseSha, files: change.files } });
   return { root, change, graph, impact: detectImpact(graph, change) };
 }
 
@@ -64,7 +73,7 @@ describe("the read order of a build the time budget cuts", () => {
     commitAll(root);
     writeFiles(root, { "src/target.ts": TARGET_AFTER });
     const change = await getChange({ repoRoot: root, scope: { uncommitted: true }, exclude: [] });
-    const graph = await buildGraph({ repoRoot: root, store: null, budgetMs: 1000, now: stepClock(), files: change.changedPaths, base: { sha: change.baseSha, files: change.files } });
+    const graph = await buildGraph({ repoRoot: root, store: null, budgetMs: 1000, now: stepClock(), maxOrderMs: 60_000, files: change.changedPaths, base: { sha: change.baseSha, files: change.files } });
     expect(graph.status.notRead.filter((f) => f.reason === "budget").length).toBeGreaterThan(50);
     expect(graph.status.notRead.some((f) => f.reason === "parse-cap")).toBe(false);
     expect(callSites(graph, symbol(graph, "src/target.ts", "uniqueTarget"))).toEqual(["src/zz.ts:3"]);
@@ -84,11 +93,33 @@ describe("the read order of a build the time budget cuts", () => {
     expect(first.status.status).toBe("ok");
     writeFiles(root, { "src/target.ts": TARGET_AFTER });
     const change = await getChange({ repoRoot: root, scope: { uncommitted: true }, exclude: [] });
-    const graph = await buildGraph({ repoRoot: root, store: await open(), budgetMs: 500, now: stepClock(), files: change.changedPaths, base: { sha: change.baseSha, files: change.files } });
+    const graph = await buildGraph({ repoRoot: root, store: await open(), budgetMs: 500, now: stepClock(), maxOrderMs: 60_000, files: change.changedPaths, base: { sha: change.baseSha, files: change.files } });
     // Only the changed file was parsed; reading stopped early to keep time to resolve.
     expect(graph.status.parses).toBeLessThanOrEqual(2);
     expect(graph.status.notRead.filter((f) => f.reason === "budget").length).toBeGreaterThan(50);
     expect(callSites(graph, symbol(graph, "src/target.ts", "uniqueTarget"))).toEqual(["src/zz.ts:3"]);
+  }, 60_000);
+
+  it("searches only the source files the graph reads (8)", async () => {
+    const root = makeRepo({ "src/a.ts": "export const a = uniqueTarget;\n", "app/b.py": "uniqueTarget()\n", "README.md": "Call uniqueTarget.\n", "data/names.json": '["uniqueTarget"]\n', "src/c.ts": "export const c = 1;\n" });
+    commitAll(root);
+    writeFiles(root, { "src/new.go": "package src\n\nvar X = uniqueTarget\n" });
+    const found = await callerFiles(root, ["uniqueTarget"], 60_000);
+    expect(found instanceof Set ? [...found].sort() : found).toEqual(["app/b.py", "src/a.ts", "src/new.go"]);
+  }, 60_000);
+
+  it("reads in git's order and says so when the search runs out of time (9)", async () => {
+    const root = makeRepo({ ...filler(300), "src/target.ts": TARGET_BEFORE, "src/zz.ts": CALLER });
+    commitAll(root);
+    writeFiles(root, { "src/target.ts": TARGET_AFTER });
+    const change = await getChange({ repoRoot: root, scope: { uncommitted: true }, exclude: [] });
+    expect(await callerFiles(root, ["uniqueTarget"], 0)).toBe("timeout");
+    const graph = await buildGraph({ repoRoot: root, store: null, budgetMs: 1000, now: stepClock(), maxOrderMs: 0, files: change.changedPaths, base: { sha: change.baseSha, files: change.files } });
+    expect(graph.status.reasons).toContain("the search for files naming the changed code passed its 0 ms limit, so files were read in git's order");
+    expect(graph.status.status).toBe("partial");
+    // Git's order: the fillers before the caller, which the budget left unread.
+    expect(graph.status.notRead.some((f) => f.file === "src/zz.ts" && f.reason === "budget")).toBe(true);
+    expect(graph.status.notRead.some((f) => f.file === "src/a000.ts")).toBe(false);
   }, 60_000);
 });
 
