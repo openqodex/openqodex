@@ -901,6 +901,14 @@ export type ModelCompletionRecord = {
 // reviewers (the model's or the driver's name); `reason` is the drop's.
 export type Disagreement = { candidate: string; token: string; raisedBy: string; droppedBy: string; reason: string | null };
 
+// How one seat of a side by side review ended. "complete": it finished a
+// complete review. "incomplete": its answer passed every check, but it did
+// not cover every changed line or candidate. "timed_out": the deadline
+// stopped it. "failed": it gave no answer that passed the checks.
+// "unavailable": no reviewer could start for it. "boundary": it read outside
+// the snapshot, used a tool it was not given, or the snapshot changed.
+export type SeatStatus = "complete" | "incomplete" | "timed_out" | "failed" | "unavailable" | "boundary";
+
 // Either record: an agent review's or a model review's.
 export type AnyCompletionRecord = CompletionRecord | ModelCompletionRecord;
 
@@ -924,7 +932,8 @@ export type ReportFinding = {
   problem?: string;
   consequence?: string;
   fix?: string;
-  // A model review only: the reviewers that raised it, the primary first.
+  // The reviewers that raised it, in their order: a model review with a
+  // second reviewer, and a side by side review (each seat's name).
   found_by?: string[];
   // A staged review only: the lines in other files the finding's evidence
   // rests on (a caller, a guard, a validator), as the finder cited them and
@@ -969,8 +978,9 @@ export type Report = {
   // toward the verdict at their reviewSeverity.
   not_reviewed: Candidate[];
   // review only: candidates the agent dropped, with its reason and, from
-  // submission version 2 on, the line it cited
-  dropped: { candidate: Candidate; reason: string; cited?: { file_path: string; line_number: number } }[];
+  // submission version 2 on, the line it cited. `dropped_by`: side by side
+  // only, every seat that dropped it; the reason is the first one's.
+  dropped: { candidate: Candidate; reason: string; cited?: { file_path: string; line_number: number }; dropped_by?: string[] }[];
   scanners: ScannerRunSummary[];
   // The code graph's view of the change. Always present: status "off",
   // "skipped" or "failed" says why there is nothing in it.
@@ -989,6 +999,9 @@ export type Report = {
   // not hold or a second reviewer's failure, one plain line each.
   second_dropped?: { candidate: Candidate; reason: string; cited?: { file_path: string; line_number: number } }[];
   notes?: string[];
+  // Side by side only: each candidate one seat raised and another dropped,
+  // one entry per seat that dropped it.
+  disagreements?: Disagreement[];
   // A staged review only: confirmed items the verifier tiered as
   // observations (style, naming, docs, clarity, conventions, test coverage,
   // and anything else that is not a defect). Shown after the findings,

@@ -20,8 +20,8 @@
 //                  record says so in `missing`, the primary's findings stay);
 //                  any other failure leaves the review as the primary made it
 //                  and is named in the notes and the record
-import { findingKey, mergedParts, sameDefect, severityRank, shortenedMissing, uncounted } from "@openqodex/core";
-import type { Disagreement, ModelCompletionRecord, Report, ReportFinding } from "@openqodex/core";
+import { findingKey, mergedParts, sameDefect, severityRank, shortenedMissing, uncounted, verdictFor } from "@openqodex/core";
+import type { Candidate, Config, Disagreement, ModelCompletionRecord, Report, ReportFinding, SeatStatus } from "@openqodex/core";
 import type { Conversation } from "./conversation.js";
 import { modelSession } from "./model-loop.js";
 import type { ModelSession } from "./model-loop.js";
@@ -121,4 +121,170 @@ export function withSecondReviewer(record: ModelCompletionRecord, disagreements:
   const notes = second && second.status !== "complete" && !refused ? [`the second reviewer (${second.reviewer.model}) did not complete: ${shortenedMissing(second.missing).join("; ")}`] : [];
   const { trace_complete, ...rest } = record;
   return redactStored({ ...rest, disagreements, notes, trace_complete }, secrets);
+}
+
+// ---------- side by side: every seat's report as one ----------
+//
+// Each seat reviewed the whole change alone. Their reports join here,
+// directly, never by folding mergeFindings over the seats (which loses
+// names with three). Two items of different seats are one item when, in
+// this order:
+//   1. both cite one scanner candidate (lines and category do not matter)
+//   2. their findingKey is equal
+//   3. one defect: neither cites a candidate, same file and category,
+//      overlapping lines, sources equal or one of them none, and each is the
+//      other's only such match across the two seats
+// Then the higher severity wins: a later seat's text takes over only with
+// a higher severity, keeping the earlier evidence and rule citation when it
+// has none. By rule 3 the lines become the span of both. Two items of one
+// seat are never joined here: each seat's list is already deduplicated.
+// Two findings of different seats a few lines apart that did not join are
+// both kept, and the later one carries a note naming the other.
+
+// One seat's report, or null when it gave no answer that passed the checks.
+export type SeatReport = { index: number; name: string; status: SeatStatus; report: Report | null };
+
+// A seat's line: how many merged findings it raised, how many of those no
+// other seat raised, and whether its report joined the merge.
+export type SeatTally = { name: string; findings: number; alone: number; merged: boolean };
+
+type Group = { finding: ReportFinding; foundBy: string[]; seats: Set<number> };
+
+const sameCandidate = (a: ReportFinding, b: ReportFinding): boolean => a.candidate !== null && a.candidate === b.candidate;
+const sourcesAgree = (a: string | null, b: string | null): boolean => a === b || a === null || b === null;
+const oneDefect = (a: ReportFinding, b: ReportFinding): boolean =>
+  a.candidate === null && b.candidate === null && a.file_path === b.file_path && a.category === b.category && a.line_number <= b.line_end && b.line_number <= a.line_end && sourcesAgree(a.source, b.source);
+// Two findings that may be one defect, for the note: one file, ranges at
+// most three lines apart.
+const NEAR_LINES = 3;
+const near = (a: ReportFinding, b: ReportFinding): boolean => a.file_path === b.file_path && a.line_number <= b.line_end + NEAR_LINES && b.line_number <= a.line_end + NEAR_LINES;
+
+// The seats' lists of one kind (findings, possible issues, observations,
+// outside findings) as one list, each item with the seats that raised it.
+function joinSeats(lists: { seat: number; name: string; items: readonly ReportFinding[] }[]): Group[] {
+  const groups: Group[] = [];
+  for (const { seat, name, items } of lists) {
+    const claimed = new Set<Group>();
+    const open = (g: Group) => !claimed.has(g) && !g.seats.has(seat);
+    for (const f of items) {
+      let defect = false;
+      let g = groups.find((x) => open(x) && sameCandidate(x.finding, f)) ?? groups.find((x) => open(x) && findingKey(x.finding) === findingKey(f));
+      if (g === undefined) {
+        const matches = groups.filter((x) => !x.seats.has(seat) && oneDefect(x.finding, f));
+        if (matches.length === 1 && open(matches[0]!) && items.filter((y) => oneDefect(matches[0]!.finding, y)).length === 1) {
+          g = matches[0];
+          defect = true;
+        }
+      }
+      if (g === undefined) {
+        groups.push({ finding: f, foundBy: [name], seats: new Set([seat]) });
+        continue;
+      }
+      claimed.add(g);
+      g.foundBy.push(name);
+      g.seats.add(seat);
+      const was = g.finding;
+      if (severityRank(f.severity) > severityRank(was.severity)) {
+        g.finding = { ...f, ...(!f.evidence && was.evidence ? { evidence: was.evidence } : {}), ...(!f.rule && was.rule ? { rule: was.rule, notes: f.notes.filter((n) => !n.startsWith("Rule citation dropped: ")) } : {}) };
+      }
+      if (defect) g.finding = { ...g.finding, line_number: Math.min(was.line_number, f.line_number), line_end: Math.max(was.line_end, f.line_end) };
+    }
+  }
+  return groups;
+}
+
+const named = (groups: Group[]): ReportFinding[] => groups.map((g) => ({ ...g.finding, found_by: [...g.foundBy] }));
+
+// Whether `item` is one of the merged findings: the same candidate, the
+// same key, or one defect with exactly one of them.
+const amongFindings = (item: ReportFinding, findings: readonly ReportFinding[]): boolean =>
+  findings.some((f) => sameCandidate(f, item) || findingKey(f) === findingKey(item)) || findings.filter((f) => oneDefect(f, item)).length === 1;
+
+// The notes of findings of different seats that may be one defect: the
+// later one names the earlier.
+function noteNeighbours(findings: ReportFinding[]): ReportFinding[] {
+  return findings.map((f, j) => {
+    const notes = findings.slice(0, j)
+      .filter((e) => near(e, f) && !(e.found_by ?? []).some((n) => (f.found_by ?? []).includes(n)))
+      .map((e) => `May be the same defect as "${e.title}" at ${e.file_path}:${e.line_number}, found by ${(e.found_by ?? []).join(", ")}.`);
+    return notes.length === 0 ? f : { ...f, notes: [...f.notes, ...notes] };
+  });
+}
+
+const OBSERVATION_CAP = 12;
+
+// The seats' reports as one report, in config order whatever order the
+// seats finished in. `base`: the report whose summary, scanners, impact and
+// stats stand (the lead's). Left out of the merge: a seat with no answer
+// that passed the checks, and a seat that left its boundary. `complete`: at
+// least one seat finished a complete review and none left its boundary; the
+// verdict is then computed from the merged findings and the candidates no
+// seat disposed of, as a single review's is, else it is incomplete.
+export function mergeSeats(seats: readonly SeatReport[], opts: { config: Config; base: Report }): { report: Report; complete: boolean; tallies: SeatTally[] } {
+  const ordered = [...seats].sort((a, b) => a.index - b.index);
+  const joined = ordered.filter((s): s is SeatReport & { report: Report } => s.report !== null && s.status !== "boundary");
+  const lists = (pick: (r: Report) => readonly ReportFinding[] | undefined) => joinSeats(joined.map((s) => ({ seat: s.index, name: s.name, items: pick(s.report) ?? [] })));
+  const findings = noteNeighbours(named(lists((r) => r.findings)));
+  const possible = named(lists((r) => r.possible)).filter((p) => !amongFindings(p, findings));
+  const allObservations = named(lists((r) => r.observations)).filter((o) => !amongFindings(o, findings));
+  allObservations.sort((a, b) => severityRank(b.severity) - severityRank(a.severity) || (b.confidence ?? 0) - (a.confidence ?? 0));
+  const anyObservations = joined.some((s) => s.report.observations !== undefined);
+  const omitted = joined.reduce((n, s) => n + (s.report.observations_omitted ?? 0), 0) + Math.max(0, allObservations.length - OBSERVATION_CAP);
+  const outside = named(lists((r) => r.outside_change));
+
+  // Each candidate, as each seat disposed of it.
+  const raisedBy = new Map<string, string[]>();
+  for (const s of joined) {
+    const cited = new Set([...s.report.findings, ...s.report.possible, ...(s.report.observations ?? []), ...s.report.outside_change].map((f) => f.candidate).filter((c): c is string => c !== null));
+    for (const c of cited) raisedBy.set(c, [...(raisedBy.get(c) ?? []), s.name]);
+  }
+  const dropped: Report["dropped"] = [];
+  const disagreements: Disagreement[] = [];
+  const disposed = new Set(raisedBy.keys());
+  for (const s of joined) {
+    for (const d of s.report.dropped) {
+      disposed.add(d.candidate.id);
+      const raisers = raisedBy.get(d.candidate.id);
+      if (raisers !== undefined) {
+        disagreements.push({ candidate: d.candidate.id, token: d.candidate.token, raisedBy: raisers.join(", "), droppedBy: s.name, reason: d.reason });
+        continue;
+      }
+      const kept = dropped.find((x) => x.candidate.id === d.candidate.id);
+      if (kept) kept.dropped_by!.push(s.name);
+      else dropped.push({ ...d, dropped_by: [s.name] });
+    }
+  }
+  const unchecked = new Map<string, Candidate>();
+  for (const s of joined) for (const c of s.report.not_reviewed) if (!disposed.has(c.id) && !unchecked.has(c.id)) unchecked.set(c.id, c);
+  const notReviewed = joined.length === 0 ? opts.base.not_reviewed : [...unchecked.values()];
+
+  const lowConfidence = new Map<string, Report["low_confidence"][number]>();
+  for (const s of joined) for (const l of s.report.low_confidence) {
+    const key = `${l.file_path}\0${l.title}`;
+    const had = lowConfidence.get(key);
+    if (had === undefined || l.confidence > had.confidence) lowConfidence.set(key, l);
+  }
+  const notes = joined.flatMap((s) => (s.report.notes ?? []).map((n) => `${s.name}: ${n}`));
+  const complete = ordered.some((s) => s.status === "complete") && !ordered.some((s) => s.status === "boundary");
+  const verdict = complete ? verdictFor(opts.config.blockOnSeverity, [...findings.map((f) => f.severity), ...notReviewed.map((c) => c.reviewSeverity)]) : "incomplete";
+  const { notes: _baseNotes, observations: _o, observations_omitted: _oo, disagreements: _d, ...base } = opts.base;
+  const report: Report = {
+    ...base,
+    verdict,
+    findings,
+    possible,
+    below_threshold: joined.reduce((n, s) => Math.max(n, s.report.below_threshold), 0),
+    outside_change: outside,
+    low_confidence: [...lowConfidence.values()],
+    not_reviewed: notReviewed,
+    dropped,
+    disagreements,
+    ...(anyObservations || allObservations.length > 0 ? { observations: allObservations.slice(0, OBSERVATION_CAP), observations_omitted: omitted } : {}),
+    ...(notes.length > 0 ? { notes } : {}),
+  };
+  const tallies = ordered.map((s) => {
+    const mine = findings.filter((f) => f.found_by!.includes(s.name));
+    return { name: s.name, findings: mine.length, alone: mine.filter((f) => f.found_by!.length === 1).length, merged: joined.includes(s as SeatReport & { report: Report }) };
+  });
+  return { report, complete, tallies };
 }
