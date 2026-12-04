@@ -197,3 +197,12 @@ export function orList(words: readonly string[]): string {
 export function entryLabel(entry: { tool?: string; provider?: string; model?: string; effort?: string }): string {
   return [entryName(entry), ...(entry.model !== undefined ? [`model ${entry.model}`] : []), ...(entry.effort !== undefined ? [`effort ${entry.effort}`] : [])].join(", ");
 }
+
+// A seat's short name in a side by side review, as `found_by` and the
+// receipt name it: `claude`, `claude:opus`, `deepseek:deepseek-chat`. Two
+// entries of one name and model also show their effort, so every name in a
+// set is distinct: `claude:opus:high`.
+export function seatNames(entries: readonly { tool?: string; provider?: string; model?: string; effort?: string }[]): string[] {
+  const short = entries.map((e) => [entryName(e), ...(e.model !== undefined ? [e.model] : [])].join(":"));
+  return entries.map((e, i) => (short.filter((s) => s === short[i]).length > 1 ? `${short[i]}:${e.effort ?? "default"}` : short[i]!));
+}

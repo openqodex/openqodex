@@ -909,6 +909,30 @@ export type Disagreement = { candidate: string; token: string; raisedBy: string;
 // the snapshot, used a tool it was not given, or the snapshot changed.
 export type SeatStatus = "complete" | "incomplete" | "timed_out" | "failed" | "unavailable" | "boundary";
 
+// One seat of a side by side review, as report.json, the receipt and the
+// reports list it. `name`: the reviewer that served the seat (a stand-in
+// when one took over). `lead`: the seat whose record is report.completion:
+// the first complete seat; when a seat left its boundary, that seat; when
+// none is complete, the first that started. `merged`: its findings joined
+// the report. `findings`: merged findings it raised; `alone`: of those, the
+// ones no other seat raised. `passed`: entries this seat tried first, each
+// with why it did not serve. `completion`: left out for the lead.
+export type SeatRecord = {
+  name: string;
+  kind: "agent" | "keyed";
+  lead: boolean;
+  status: SeatStatus;
+  reason?: string;
+  merged: boolean;
+  findings: number;
+  alone: number;
+  summary: string | null;
+  duration_ms: number;
+  usage: { calls: number; input_tokens: number | null; output_tokens: number | null; cost_usd: number | null };
+  passed?: PassedReviewer[];
+  completion?: AnyCompletionRecord;
+};
+
 // Either record: an agent review's or a model review's.
 export type AnyCompletionRecord = CompletionRecord | ModelCompletionRecord;
 
@@ -1002,6 +1026,8 @@ export type Report = {
   // Side by side only: each candidate one seat raised and another dropped,
   // one entry per seat that dropped it.
   disagreements?: Disagreement[];
+  // Side by side only: every seat asked for, in config order.
+  seats?: SeatRecord[];
   // A staged review only: confirmed items the verifier tiered as
   // observations (style, naming, docs, clarity, conventions, test coverage,
   // and anything else that is not a defect). Shown after the findings,

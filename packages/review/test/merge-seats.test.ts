@@ -124,7 +124,7 @@ describe("mergeSeats: the combination table", () => {
   });
 
   it("8. another category a line away is two findings, the later carrying a note", () => {
-    const m = merge(seat(1, "A", { findings: [finding({ category: "bug", line_number: 42, line_end: 42, title: "F" })] }), seat(2, "B", { findings: [finding({ category: "reliability", line_number: 43, line_end: 43, title: "G" })] }));
+    const m = merge(seat(1, "A", { findings: [finding({ category: "bug", line_number: 42, line_end: 42, title: "F" })] }), seat(2, "B", { findings: [finding({ category: "performance", line_number: 43, line_end: 43, title: "G" })] }));
     expect(m.report.findings).toHaveLength(2);
     const g = m.report.findings.find((f) => f.title === "G")!;
     expect(g.notes).toContain('May be the same defect as "F" at src/a.ts:42, found by A.');
@@ -199,7 +199,7 @@ describe("mergeSeats: the combination table", () => {
   });
 
   it("19. ten observations each are cut to 12, with 8 omitted", () => {
-    const obs = (seatName: string) => Array.from({ length: 10 }, (_, i) => finding({ title: `${seatName}${i}`, file_path: `src/${seatName}${i}.ts`, category: "style" as ReportFinding["category"] }));
+    const obs = (seatName: string) => Array.from({ length: 10 }, (_, i) => finding({ title: `${seatName}${i}`, file_path: `src/${seatName}${i}.ts`, category: "style" }));
     const m = merge(seat(1, "A", { observations: obs("a"), observations_omitted: 0 }), seat(2, "B", { observations: obs("b"), observations_omitted: 0 }));
     expect(m.report.observations).toHaveLength(12);
     expect(m.report.observations_omitted).toBe(8);

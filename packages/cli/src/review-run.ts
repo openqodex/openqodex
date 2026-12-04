@@ -348,6 +348,9 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       return EXIT_TOOL_FAILED;
     }
 
+    // Nothing here sets side by side yet: the command's seat records come next.
+    if (result.ended === "side-by-side") throw new OpenQodexError("this command cannot save a side by side review yet");
+
     // A model result is a keyed provider's: the command passes no model of
     // its own. Its record and report close as the library's do.
     let report: Report;

@@ -44,6 +44,8 @@ export type CallRecord = {
   // ProviderError's kind). Each request is still its own call, attempt 1.
   retryOf?: string;
   failureKind?: string;
+  // Side by side: the name of the seat that made the call.
+  seat?: string;
 };
 
 // The calls added up. `invoked`: calls handed to the transport (ok or

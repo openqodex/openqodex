@@ -1,0 +1,266 @@
+// Reviewers side by side in the review core: two or three seats review one
+// snapshot at the same time, each on its own, and their reports join. The
+// login tools are scripted drivers and the keyed model a scripted model
+// provider, the two stand-ins the repo's rules allow; git, the snapshot,
+// the brief and the checks are real.
+//
+// Ways it could fail, written before the code:
+//  1. The seats run one after another, so the wait doubles.
+//  2. One seat's "cannot serve" stops the other seat's live session, or its
+//     failure loses the other seat's findings.
+//  3. A boundary check runs while another seat reads the snapshot (Codex's
+//     probe writes files into it), or a stand-in's check runs after the
+//     seats started.
+//  4. A seat that left its boundary hides behind the other seat's clean
+//     result, and the review reads complete.
+//  5. One seat blocks and the other passes, and the review passes.
+//  6. A keyed seat sends the change without the line that names where it
+//     goes, or its findings are not named after it.
+//  7. The phase timings are wrong with two seats: a phase counted twice, or
+//     the reviewer phase missing.
+//  8. A seat's events carry no seat, so the host mixes two seats' records.
+//  9. A run with no side by side set changes: it makes a seat-tagged event or
+//     a side by side result.
+import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import type { ReviewerEntry } from "@openqodex/core";
+import { makeConfig } from "../../core/src/test-fixtures.js";
+import { runReviewCore } from "../src/review-change.js";
+import type { ReviewCoreResult, ReviewDeps, ReviewEvent } from "../src/review-change.js";
+import { serverScope } from "../src/scoped.js";
+import { decideIncremental } from "../src/incremental.js";
+import { reviewerError } from "../src/agents/driver.js";
+import type { ReviewerDriver, ReviewerSession, Turn } from "../src/agents/driver.js";
+import type { ModelReviewer } from "../src/reviewer.js";
+import { fixtureModel } from "./fixture-model.js";
+import { tempDir, removeTempDirs } from "../../../tests/temp-dirs.mjs";
+
+afterAll(removeTempDirs);
+
+const LIMIT = reviewerError("You've hit your usage limit. Upgrade to Pro or try again later.");
+
+type Found = { line: number; title: string; severity?: string; category?: string };
+const v2 = (f: Found) => ({ severity: f.severity ?? "minor", category: f.category ?? "bug", confidence: 0.9, file_path: "code.txt", line_number: f.line, title: f.title, problem: `${f.title}.`, consequence: "It breaks.", fix: "Fix it." });
+
+// A shared log of what happened, in order, across every seat.
+type Log = string[];
+
+// A login tool. `findings`: what it answers. `limit`: its first turn fails
+// with a usage limit. `hold`: its turn waits for what this returns first.
+// `write`: its turn writes a file into the snapshot. `cannot`: it cannot start.
+type Tool = ReviewerDriver & { starts: number };
+// `breach`: its trace shows a shell call, a tool it was not given.
+function tool(name: string, log: Log, how: { findings?: Found[]; limit?: boolean; hold?: () => Promise<void>; write?: boolean; cannot?: boolean; probe?: boolean; breach?: boolean } = {}): Tool {
+  const driver: Tool = {
+    name,
+    traced: how.breach === true,
+    starts: 0,
+    async detect() {
+      return how.cannot ? { ok: false as const, missing: `${name} is not logged in`, fix: `run ${name} login` } : { ok: true as const, version: "9.9.9", bin: `/fake/${name}` };
+    },
+    ...(how.probe ? { async check() { log.push(`check ${name}`); return null; } } : {}),
+    start(opts): ReviewerSession {
+      driver.starts++;
+      log.push(`start ${name}`);
+      let alive = true;
+      return {
+        pid: null,
+        async send(text: string): Promise<Turn> {
+          const usage = { turns: 1, input_tokens: 10, output_tokens: 5, cost_usd: 0.01 };
+          if (how.hold) await how.hold();
+          if (!alive) return { finalText: "", calls: [], usage, sessionId: null, failure: "the reviewer was stopped" };
+          if (how.limit) return { finalText: "", calls: [], usage, sessionId: null, failure: LIMIT };
+          if (how.write) writeFileSync(join(opts.snapshotDir, "planted.txt"), "x\n");
+          const id = /`change_id`: `([0-9a-f]{12})`/.exec(text)?.[1] ?? "missing";
+          log.push(`answer ${name}`);
+          const calls = how.breach ? [{ tool: "Bash", input: { command: "ls" }, ok: true, read: null }] : [];
+          return { finalText: JSON.stringify({ version: 2, change_id: id, summary: `Reviewed by ${name}.`, findings: (how.findings ?? []).map(v2), dropped: [] }), calls, usage, sessionId: null, failure: null };
+        },
+        kill() { alive = false; log.push(`kill ${name}`); },
+        async close() { log.push(`close ${name}`); },
+      };
+    },
+  };
+  return driver;
+}
+
+async function review(opts: { seats: ReviewerEntry[]; standIns?: ReviewerEntry[]; drivers: ReviewerDriver[]; keyed?: Record<string, ModelReviewer>; blockOn?: "major"; log?: Log }) {
+  const dir = tempDir("oq-sbs-repo-");
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@openqodex.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: dir, encoding: "utf8" }).trim();
+  git("init", "-q", "-b", "main");
+  writeFileSync(join(dir, "code.txt"), Array.from({ length: 30 }, (_, i) => `old ${i + 1}`).join("\n") + "\n");
+  git("add", ".");
+  git("commit", "-qm", "Base");
+  const base = git("rev-parse", "HEAD");
+  writeFileSync(join(dir, "code.txt"), Array.from({ length: 30 }, (_, i) => `new ${i + 1}`).join("\n") + "\n");
+  git("add", ".");
+  git("commit", "-qm", "Edit");
+  const head = git("rev-parse", "HEAD");
+  const decision = await decideIncremental({ clonePath: dir, mergeBaseSha: base, headSha: head });
+  if (!decision.ok) throw new Error(decision.reason);
+  const work = tempDir("oq-sbs-work-");
+  const server = serverScope({ clonePath: dir, workDir: work, exclude: [], decision });
+  const events: ReviewEvent[] = [];
+  const log = opts.log ?? [];
+  const models: ReviewDeps["models"] = (entry) => {
+    const k = opts.keyed?.[entry.provider];
+    if (k === undefined) return { ok: false, reason: `${entry.provider} is not set up on this machine` };
+    const reviewer: ModelReviewer = { ...k, complete: (request) => { log.push(`request ${entry.provider}`); return k.complete.call(k, request); } };
+    return { ok: true, reviewer, host: `${entry.provider}.example`, baseUrl: `https://${entry.provider}.example/v1`, keyEnv: `${entry.provider.toUpperCase()}_KEY`, fallback: false };
+  };
+  const result: ReviewCoreResult = await runReviewCore(
+    { repoRoot: dir, config: makeConfig({ stages: false, ...(opts.blockOn ? { blockOnSeverity: opts.blockOn } : {}) }), scope: {}, target: head, only: ["osv-scanner"], noGraph: true, reviewer: opts.standIns ?? "auto", sideBySide: opts.seats, web: false, timeoutMs: 30_000, runtimeVersion: "0.0.0-test" },
+    {
+      drivers: opts.drivers,
+      snapshots: server.snapshots,
+      scoped: server.scoped,
+      resolveTool: async () => { throw new Error("no matching scanner"); },
+      resolveTarget: async () => ({ headSha: head, baseRef: "main", baseSource: "the host", baseSha: base, mergeBase: base, notes: [], release: async () => {} }),
+      instructions: () => ({ text: "", hash: null }),
+      onEvent: (e) => {
+        events.push(e);
+        if (e.type === "warning") log.push(`warning ${e.line}`);
+      },
+      now: Date.now,
+      models,
+      retry: { delaysMs: [5, 5, 5], perSeat: 16, maxRetryAfterMs: 60_000, staggerMs: 0, jitter: () => 0 },
+    },
+  );
+  return { result, events, log };
+}
+
+// Both seats must reach their turn before either answers: a run that starts
+// them one after the other never opens the gate, and the test times out.
+function gate(n: number): { arrive: () => Promise<void> } {
+  let count = 0;
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => (open = resolve));
+  return { arrive: () => { count++; if (count === n) open(); return opened; } };
+}
+
+const sideBySide = (r: ReviewCoreResult) => {
+  if (r.ended !== "side-by-side") throw new Error(`expected a side by side result, got ${r.ended}`);
+  return r;
+};
+
+describe("reviewers side by side in the review core", () => {
+  it("1, 8. two seats start before either ends; one shared finding names both, a lone one names its seat", async () => {
+    const log: Log = [];
+    const g = gate(2);
+    const claude = tool("claude", log, { hold: g.arrive, findings: [{ line: 3, title: "Shared" }, { line: 20, title: "Only claude" }] });
+    const codex = tool("codex", log, { hold: g.arrive, findings: [{ line: 3, title: "Shared" }] });
+    const { result, events } = await review({ seats: [{ tool: "claude", model: "opus" }, { tool: "codex" }], drivers: [claude, codex], log });
+    const r = sideBySide(result);
+    expect(log.indexOf("start codex")).toBeLessThan(log.indexOf("answer claude"));
+    expect(log.indexOf("start claude")).toBeLessThan(log.indexOf("answer codex"));
+    const byTitle = Object.fromEntries(r.report.findings.map((f) => [f.title, f.found_by]));
+    expect(byTitle).toEqual({ Shared: ["claude:opus", "codex"], "Only claude": ["claude:opus"] });
+    expect(r.report.seats?.map((s) => [s.name, s.status, s.lead, s.findings, s.alone])).toEqual([["claude:opus", "complete", true, 2, 1], ["codex", "complete", false, 1, 0]]);
+    expect(r.report.verdict).toBe("passed");
+    expect(r.report.completion?.status).toBe("complete");
+    const started = events.filter((e) => e.type === "started");
+    expect(started.map((e) => e.seat).sort()).toEqual([1, 2]);
+    expect(r.seats.map((s) => s.name)).toEqual(["claude:opus", "codex"]);
+  });
+
+  it("2. seat 1 cannot serve while seat 2 is mid-turn: seat 2 is not stopped and its findings make the review complete", async () => {
+    const log: Log = [];
+    let release!: () => void;
+    const later = new Promise<void>((resolve) => (release = resolve));
+    const claude = tool("claude", log, { limit: true });
+    const codex = tool("codex", log, { hold: () => later, findings: [{ line: 5, title: "Codex found" }] });
+    const run = review({ seats: [{ tool: "claude" }, { tool: "codex" }], drivers: [claude, codex], log });
+    // Seat 1 fails at once; seat 2 answers only after that.
+    const wait = setInterval(() => { if (log.includes("close claude")) { clearInterval(wait); release(); } }, 5);
+    const { result } = await run;
+    const r = sideBySide(result);
+    expect(log).not.toContain("kill codex");
+    expect(r.report.findings.map((f) => [f.title, f.found_by])).toEqual([["Codex found", ["codex"]]]);
+    expect(r.report.completion?.status).toBe("complete");
+    const seats = r.report.seats!;
+    expect(seats.map((s) => [s.name, s.status, s.lead])).toEqual([["claude", "failed", false], ["codex", "complete", true]]);
+    expect(seats[0]!.reason).toMatch(/usage or plan limit/);
+  });
+
+  it("3. a stand-in takes a seat whose tool cannot start, and every boundary check ran before any seat started", async () => {
+    const log: Log = [];
+    const claude = tool("claude", log, { cannot: true });
+    const codex = tool("codex", log, { probe: true, findings: [] });
+    const cursor = tool("cursor", log, { probe: true, findings: [] });
+    const { result } = await review({ seats: [{ tool: "claude" }, { tool: "codex" }], standIns: [{ tool: "cursor" }], drivers: [claude, codex, cursor], log });
+    const r = sideBySide(result);
+    const lastCheck = Math.max(log.lastIndexOf("check codex"), log.lastIndexOf("check cursor"));
+    const firstStart = Math.min(...["start codex", "start cursor"].map((s) => log.indexOf(s)));
+    expect(lastCheck).toBeGreaterThanOrEqual(0);
+    expect(lastCheck).toBeLessThan(firstStart);
+    expect(r.report.seats!.map((s) => [s.name, s.status])).toEqual([["cursor", "complete"], ["codex", "complete"]]);
+    expect(r.report.seats![0]!.passed?.map((p) => [p.tool, p.outcome])).toEqual([["claude", "skipped"]]);
+  });
+
+  it("4. a seat that used a tool it was not given makes the review incomplete; the other seat's findings stay as findings so far", async () => {
+    const log: Log = [];
+    const claude = tool("claude", log, { findings: [{ line: 4, title: "Clean find" }] });
+    const codex = tool("codex", log, { breach: true, findings: [{ line: 9, title: "Breach find" }] });
+    const { result } = await review({ seats: [{ tool: "claude" }, { tool: "codex" }], drivers: [claude, codex], log });
+    const r = sideBySide(result);
+    expect(r.report.verdict).toBe("incomplete");
+    expect(r.report.completion?.status).toBe("incomplete");
+    expect(r.report.completion?.missing.join("; ")).toMatch(/used a tool it was not given: Bash/);
+    expect(r.report.findings.map((f) => f.title)).toEqual(["Clean find"]);
+    expect(r.report.seats!.find((s) => s.name === "codex")).toMatchObject({ status: "boundary", merged: false, lead: true });
+    expect(r.report.seats!.find((s) => s.name === "claude")).toMatchObject({ status: "complete", merged: true, lead: false });
+  });
+
+  it("4b. a seat that writes into the snapshot fails the whole review: nobody can say which seat wrote", async () => {
+    const log: Log = [];
+    const claude = tool("claude", log, { findings: [{ line: 4, title: "Clean find" }] });
+    const codex = tool("codex", log, { write: true, findings: [{ line: 9, title: "Breach find" }] });
+    const { result } = await review({ seats: [{ tool: "claude" }, { tool: "codex" }], drivers: [claude, codex], log });
+    const r = sideBySide(result);
+    expect(r.report.verdict).toBe("incomplete");
+    expect(r.report.completion?.missing).toContain("the snapshot changed while the reviewer read it");
+    expect(r.report.seats!.find((s) => s.name === "codex")).toMatchObject({ status: "boundary", merged: false });
+  });
+
+  it("5. one seat blocks and the other passes: the review is blocked", async () => {
+    const log: Log = [];
+    const claude = tool("claude", log, { findings: [] });
+    const codex = tool("codex", log, { findings: [{ line: 7, title: "Bad", severity: "critical" }] });
+    const { result } = await review({ seats: [{ tool: "claude" }, { tool: "codex" }], drivers: [claude, codex], blockOn: "major", log });
+    const r = sideBySide(result);
+    expect(r.report.verdict).toBe("blocked");
+    expect(r.report.findings.map((f) => f.found_by)).toEqual([["codex"]]);
+  });
+
+  it("6. a keyed seat beside a login tool: the line naming its address comes before its first request", async () => {
+    const log: Log = [];
+    const claude = tool("claude", log, { findings: [] });
+    const stub = fixtureModel({ model: "stub-model" });
+    const { result } = await review({ seats: [{ tool: "claude" }, { provider: "stub", model: "stub-model" }], drivers: [claude], keyed: { stub }, log });
+    const r = sideBySide(result);
+    const line = log.findIndex((l) => l.startsWith("warning [stub:stub-model] openqodex: this review sends the change to stub at https://stub.example/v1."));
+    expect(line).toBeGreaterThanOrEqual(0);
+    expect(line).toBeLessThan(log.indexOf("request stub"));
+    expect(r.report.seats!.map((s) => [s.name, s.kind, s.status])).toEqual([["claude", "agent", "complete"], ["stub:stub-model", "keyed", "complete"]]);
+  });
+
+  it("7. the timings count each phase once, the reviewer phase included", async () => {
+    const log: Log = [];
+    const { result } = await review({ seats: [{ tool: "claude" }, { tool: "codex" }], drivers: [tool("claude", log), tool("codex", log)], log });
+    const t = sideBySide(result).report.timings!;
+    expect(t.reviewer_ms).toBeGreaterThanOrEqual(0);
+    expect(t.brief_ms).toBeGreaterThanOrEqual(0);
+    expect(t.finalize_ms).toBeGreaterThanOrEqual(0);
+    const phases = t.change_ms + t.scan_ms + (t.graph_ms ?? 0) + (t.brief_ms ?? 0) + (t.reviewer_ms ?? 0) + (t.finalize_ms ?? 0);
+    expect(phases).toBeLessThanOrEqual(t.total_ms + 1);
+  });
+
+  it("9. one entry is not side by side: the result and events are a single review's", async () => {
+    const log: Log = [];
+    const { result, events } = await review({ seats: [{ tool: "claude" }], drivers: [tool("claude", log)], log });
+    expect(result.ended).toBe("reviewed");
+    expect(events.some((e) => "seat" in e)).toBe(false);
+  });
+});

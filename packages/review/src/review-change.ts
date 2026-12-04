@@ -63,12 +63,16 @@ import {
   entryLabel,
   entryName,
   notSetUpLine,
+  seatNames,
   passedLines,
   REVIEWER_SPECS,
   hostReviewer,
   reviewerSpec,
 } from "@openqodex/core";
 import type {
+  AnyCompletionRecord,
+  SeatRecord,
+  SeatStatus,
   BaseSource,
   Change,
   PassedReviewer,
@@ -101,7 +105,7 @@ import { PacketCollision, PacketLeak, renderImpactBlock, writePacket } from "@op
 import type { Graph, GraphStore, Lease } from "@openqodex/graph";
 import { createToolResolver, isSettingsFilePath } from "@openqodex/scanners";
 import { meterSession } from "./agent-usage.js";
-import { cannotServe } from "./agents/driver.js";
+import { TIMED_OUT, cannotServe } from "./agents/driver.js";
 import type { Detected, ReviewerDriver, ReviewerSession, Turn } from "./agents/driver.js";
 import { checkContext, useContext } from "./context.js";
 import type { ContextItem } from "./context.js";
@@ -119,7 +123,7 @@ import { agentReviewer } from "./reviewer.js";
 import type { Budget, Disposition, IncompleteCause, IncompleteDetail, ModelReviewer, NeighbourhoodStatus, ResultFinding, ReviewChangeInput, ReviewChangeOptions, Reviewer, ReviewResult, ReviewStatus } from "./reviewer.js";
 import { incompleteDetail, stoppedDetail } from "./outcome.js";
 import type { StagedCause } from "./outcome.js";
-import { disagreementsOf, mergeFindings, possibleAfterSecond, runSecondReviewer, withSecondReviewer } from "./second.js";
+import { disagreementsOf, mergeFindings, mergeSeats, possibleAfterSecond, runSecondReviewer, withSecondReviewer } from "./second.js";
 import type { SecondRun } from "./second.js";
 import { buildGraphRun, buildHotSpots, nothingToReviewLine, ruleCoverage, scanChange, wholeRepoLenses } from "./pipeline.js";
 import type { GraphHost, PipelineResult, ScanHost } from "./pipeline.js";
@@ -193,6 +197,14 @@ export type ReviewInputs = {
   // the next entry. A driver the list does not name is never started, and
   // a list used up ends the review unavailable, every entry's reason given.
   reviewer: string | readonly ReviewerEntry[];
+  // Side by side (review.side_by_side, or --reviewer a,b): two or three
+  // entries that each review the whole change at the same time, on their
+  // own, their findings then joined (second.ts mergeSeats). `reviewer` is
+  // then the pool of stand-ins: a seat whose entry cannot start or cannot
+  // serve takes the first entry of the list that no seat holds or has
+  // tried. Fewer than two entries, or a host model, is a review with one
+  // reviewer, as before.
+  sideBySide?: readonly ReviewerEntry[];
   // The reviewer gets its agent's web tools.
   web: boolean;
   // The deadline for the scan, the graph and every reviewer turn, fixed
@@ -371,7 +383,28 @@ export type ReviewCoreResult =
       passed?: PassedReviewer[];
       // A keyed review: the branch or pull request reviewed, or null.
       target?: RunTarget | null;
+    }
+  // Side by side: every seat's own result, in config order, and the merged
+  // report, whose completion record is the lead seat's and whose `seats`
+  // say how each seat ended. `usage`: every seat's calls, each with its
+  // seat's name.
+  | {
+      ended: "side-by-side";
+      report: Report;
+      display: Display;
+      change: Change;
+      scan: ScanResult;
+      secrets: string[];
+      target: RunTarget | null;
+      usage: { calls: CallRecord[]; totals: UsageTotals };
+      seats: SeatRun[];
+      context?: NonNullable<RunManifest["context"]>;
     };
+
+// One seat of a side by side review: its place from 1, the name it is
+// shown by, how it ended, and its own result (null when no reviewer could
+// start for it at all).
+export type SeatRun = { seat: number; name: string; status: SeatStatus; lead: boolean; result: Exclude<ReviewCoreResult, { ended: "nothing" | "side-by-side" }> };
 
 // A keyed provider entry as the host resolved it (ReviewDeps.models).
 export type KeyedWhere = { provider: string; host: string; baseUrl: string; keyEnv: string | null };
@@ -385,7 +418,7 @@ type KeyedSeat = { keyed: KeyedWhere & { reviewer: ModelReviewer }; entry: Revie
 // A seat of the reviewer phase: a login tool or a keyed model.
 type Seat = Picked | KeyedSeat;
 // A seat's result, before the run hands it to the host.
-type SeatResult = Exclude<ReviewCoreResult, { ended: "nothing" }>;
+type SeatResult = Exclude<ReviewCoreResult, { ended: "nothing" | "side-by-side" }>;
 type Chosen = (Seat & { passed: PassedReviewer[] }) | { unavailable: string[]; passed: PassedReviewer[] } | { model: NonNullable<ReviewDeps["model"]> };
 // How a list's keyed entries are resolved, and whether the run reviews the
 // whole repository, which a keyed provider cannot yet.
@@ -393,6 +426,16 @@ type KeyedPick = { models?: ReviewDeps["models"]; all: boolean };
 
 // A reviewer session the run can stop.
 type Live = { kill?(): void; close(): void | Promise<void> };
+
+// A seat's record says it left its boundary, or the snapshot changed.
+const BREACH = /read outside the snapshot|used a tool it was not given|returned a tool call the brain did not define|asked for a path outside the review's scopes|the snapshot changed while the reviewer read it/;
+
+// The calls a seat's result made.
+const usageOf = (r: Exclude<ReviewCoreResult, { ended: "nothing" | "side-by-side" }>): { calls: CallRecord[]; totals: UsageTotals } => (r.ended === "unavailable" ? (r.usage ?? { calls: [], totals: usageTotals([]) }) : r.usage);
+
+// A clock for one of several seats running at once: the run enters the
+// phases, and every reading is the run's.
+const seatClock = (run: PhaseClock): PhaseClock => ({ enter: () => {}, timings: () => run.timings() });
 
 // What one seat of the reviewer phase owns: a run with one reviewer has one
 // seat, and side by side has one per reviewer. `seat`: its place, from 1,
@@ -473,7 +516,9 @@ export async function entryCanStart(entry: ReviewerEntry, drivers: readonly Revi
 // without further consent only when the run starts with it (the list's
 // first entry, or --reviewer); reached any other way, the developer's
 // machine must allow it (`fallback`), else it is passed over.
-async function pickFrom(list: readonly ReviewerEntry[], from: number, drivers: readonly ReviewerDriver[], repoRoot: string, cache: ReadinessCache, keyedPick: KeyedPick): Promise<{ picked: Seat | null; passed: PassedReviewer[] }> {
+// `freeAt`: where a keyed entry needs no consent: the list's first entry
+// (one reviewer); every seat a side by side set names; never a stand-in.
+async function pickFrom(list: readonly ReviewerEntry[], from: number, drivers: readonly ReviewerDriver[], repoRoot: string, cache: ReadinessCache, keyedPick: KeyedPick, freeAt: (i: number) => boolean = (i) => i === 0): Promise<{ picked: Seat | null; passed: PassedReviewer[] }> {
   const passed: PassedReviewer[] = [];
   for (let i = from; i < list.length; i++) {
     const entry = list[i]!;
@@ -492,7 +537,7 @@ async function pickFrom(list: readonly ReviewerEntry[], from: number, drivers: r
         passed.push({ ...entryOf(entry), outcome: "skipped", reason: r.reason });
         continue;
       }
-      if (i > 0 && !r.fallback) {
+      if (!freeAt(i) && !r.fallback) {
         passed.push({ ...entryOf(entry), outcome: "skipped", reason: `${entry.provider} did not take over: it is a keyed provider and this machine has not allowed that. To allow it, add fallback: true under providers.${entry.provider} in ~/.openqodex/config.yaml.` });
         continue;
       }
@@ -719,7 +764,9 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
   // One run's readiness answers, kept for the entries a fallback reaches.
   const readiness = readinessCache();
   const keyedPick: KeyedPick = { ...(deps.models ? { models: deps.models } : {}), all: inputs.all === true };
-  const chosen: Chosen = deps.model ? { model: deps.model } : await chooseReviewer(inputs.reviewer, deps.drivers, repoRoot, readiness, keyedPick);
+  // Side by side chooses its seats once the snapshot exists (runSeats).
+  const set = !deps.model && (inputs.sideBySide?.length ?? 0) > 1 ? inputs.sideBySide! : null;
+  const chosen: Chosen | null = deps.model ? { model: deps.model } : set ? null : await chooseReviewer(inputs.reviewer, deps.drivers, repoRoot, readiness, keyedPick);
   const deadline = inputs.deadlineAt ?? deps.now() + inputs.timeoutMs;
 
   const changes = new Set<Change>();
@@ -786,7 +833,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     const full = prep.full ?? change;
     deps.onEvent({ type: "prepared", change, scan, secrets: p.secrets });
     // No reviewer can start: the scanner candidates stay unchecked, never a review.
-    if ("unavailable" in chosen) return await finish({ ended: "unavailable", reasons: chosen.unavailable, change, scan, secrets: p.secrets });
+    if (chosen !== null && "unavailable" in chosen) return await finish({ ended: "unavailable", reasons: chosen.unavailable, change, scan, secrets: p.secrets });
 
     // The one redaction every output of this run goes through (redact.ts:
     // each matched secret and each line of a multi-line one).
@@ -864,7 +911,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
 
     // The host's own model reviewer (the library): it runs in the brain's
     // own loop, with the brain's tools, as a keyed seat's model does.
-    const hostModel = "model" in chosen ? chosen.model : null;
+    const hostModel = chosen !== null && "model" in chosen ? chosen.model : null;
     // A project's list, or null for `auto` or a reviewer named alone.
     const list = typeof inputs.reviewer === "string" ? null : inputs.reviewer;
     // The usage of runs a later entry replaced: their calls were made.
@@ -1257,8 +1304,172 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         if (fresh) until = deps.now() + inputs.timeoutMs;
       }
     };
-    const only: Seat | null = "driver" in chosen || "keyed" in chosen ? chosen : null;
-    const one = seatState(null, only?.entry ? entryName(only.entry) : "", "passed" in chosen ? [...chosen.passed] : [], clock);
+
+    // Side by side: two or three seats, each reviewing the whole change on
+    // its own, at the same time, then one report.
+    //   1. choose: each entry that can start; one that cannot takes a
+    //      stand-in at once; one with neither is unavailable
+    //   2. every boundary check, one after another, before anything reads
+    //   3. the snapshot's hash, once
+    //   4. every seat together, sharing the review's one deadline
+    //   5. the hash again, then the merge
+    const runSeats = async (entries: readonly ReviewerEntry[]): Promise<ReviewCoreResult> => {
+      const pool = list ?? [];
+      const keyOf = (e: ReviewerEntry) => JSON.stringify(entryOf(e));
+      // Entries a seat holds or has tried are never a stand-in. Taken before
+      // any await, so two seats never take one stand-in.
+      const tried = new Set(entries.map(keyOf));
+      const standIn = async (): Promise<{ picked: Seat | null; passed: PassedReviewer[] }> => {
+        const passed: PassedReviewer[] = [];
+        for (let i = 0; i < pool.length; i++) {
+          const e = pool[i]!;
+          if (tried.has(keyOf(e))) continue;
+          tried.add(keyOf(e));
+          const r = await pickFrom([e], 0, deps.drivers, repoRoot, readiness, keyedPick, () => false);
+          passed.push(...r.passed);
+          if (r.picked !== null) return { picked: { ...r.picked, index: i }, passed };
+        }
+        return { picked: null, passed };
+      };
+      const names = seatNames(entries);
+      // 1. The seats.
+      clock.enter("reviewer");
+      const seats: { ctx: SeatState; first: Seat | null }[] = [];
+      for (const [i, entry] of entries.entries()) {
+        const own = await pickFrom([entry], 0, deps.drivers, repoRoot, readiness, keyedPick, () => true);
+        const passed = [...own.passed];
+        let first = own.picked;
+        if (first === null) {
+          const other = await standIn();
+          passed.push(...other.passed);
+          first = other.picked;
+        }
+        const ctx = seatState(i + 1, names[i]!, passed, seatClock(clock));
+        if (first === null) ctx.warn(redact(`openqodex: no reviewer can take this seat: ${passed.map(passedReason).join("; ")}`));
+        seats.push({ ctx, first });
+      }
+      // 2. Each driver a seat or a stand-in may use proves its boundary
+      // once, before the hash and before any seat starts.
+      const prechecked = new Map<string, string | null>();
+      const drivers = new Map<string, { driver: ReviewerDriver; bin: string }>();
+      for (const s of seats) if (s.first !== null && "driver" in s.first) drivers.set(s.first.driver.name, { driver: s.first.driver, bin: s.first.bin });
+      for (const e of pool) {
+        if (e.tool === undefined || tried.has(keyOf(e))) continue;
+        const can = await entryCanStart(e, deps.drivers, repoRoot, readiness);
+        if (can.ok && !drivers.has(can.driver.name)) drivers.set(can.driver.name, { driver: can.driver, bin: can.bin });
+      }
+      for (const [name, { driver, bin }] of drivers) {
+        if (stopped) break;
+        prechecked.set(name, (await driver.check?.({ snapshotDir: prep.snapshot.tree, bin, register: (cleanup) => (checking = cleanup) })) ?? null);
+      }
+      // 3. The baseline every seat is checked against.
+      clock.enter("brief");
+      const baseline = hashSnapshot(prep.snapshot.tree);
+      for (const s of seats) {
+        s.ctx.prechecked = prechecked;
+        s.ctx.baseline = baseline;
+      }
+      // 4. Every seat at once. A seat that cannot serve takes a stand-in in
+      // the time left; it gets no fresh time.
+      clock.enter("reviewer");
+      const ran = await Promise.all(seats.map(async (s) => {
+        const started = deps.now();
+        const result: SeatResult = s.first === null
+          ? { ended: "unavailable", reasons: s.ctx.passed.map(passedReason).map(redact), change, scan, secrets: p.secrets }
+          : await seatLoop(s.ctx, s.first, deadline, () => standIn(), false);
+        return { ...s, result, durationMs: deps.now() - started };
+      }));
+      // 5. The hash again, then one report.
+      clock.enter("finalize");
+      const after = hashSnapshot(prep.snapshot.tree);
+      const closed = ran.map((r, i) => closeSeat(r.ctx, r.result, i + 1));
+      const leadAt = closed.findIndex((c) => c.status === "boundary") >= 0
+        ? closed.findIndex((c) => c.status === "boundary")
+        : closed.findIndex((c) => c.status === "complete") >= 0
+          ? closed.findIndex((c) => c.status === "complete")
+          : closed.findIndex((c) => c.record !== null);
+      const calls = ran.flatMap((r, i) => usageOf(r.result).calls.map((c) => ({ ...c, seat: closed[i]!.name })));
+      if (leadAt < 0) {
+        const started = ran.some((r) => r.result.ended === "unavailable" && r.result.started === true);
+        return { ended: "unavailable", reasons: closed.flatMap((c) => c.reasons.map((line) => `${c.name}: ${line}`)), change, scan, secrets: p.secrets, ...(started ? { started: true as const } : {}), ...(calls.length > 0 ? { usage: { calls, totals: usageTotals(calls) } } : {}) };
+      }
+      const lead = closed[leadAt]!;
+      let leadRecord = lead.record!;
+      // A change to the snapshot no seat saw (rule 7) fails the whole review.
+      if (after !== baseline && leadRecord.status === "complete") {
+        leadRecord = { ...leadRecord, status: "incomplete", missing: ["the snapshot changed while the reviewer read it", ...leadRecord.missing], snapshot: { ...leadRecord.snapshot, after } } as AnyCompletionRecord;
+        lead.status = "boundary";
+      }
+      const merged = mergeSeats(closed.map((c, i) => ({ index: i + 1, name: c.name, status: c.status, report: c.answered ? c.report : null })), { config, base: lead.report! });
+      const notes = [...runNotes(), ...(merged.report.notes ?? [])];
+      const records: SeatRecord[] = closed.map((c, i) => {
+        const totals = usageOf(ran[i]!.result).totals;
+        const tally = merged.tallies[i]!;
+        return {
+          name: c.name,
+          kind: c.keyed ? "keyed" : "agent",
+          lead: i === leadAt,
+          status: c.status,
+          ...(c.status !== "complete" ? { reason: c.reason } : {}),
+          merged: tally.merged,
+          findings: tally.findings,
+          alone: tally.alone,
+          summary: c.answered ? c.report!.summary : null,
+          duration_ms: ran[i]!.durationMs,
+          usage: { calls: totals.invoked, input_tokens: totals.inputTokens, output_tokens: totals.outputTokens, cost_usd: totals.costUsd },
+          ...(ran[i]!.ctx.passed.length > 0 ? { passed: [...ran[i]!.ctx.passed] } : {}),
+          ...(i !== leadAt && c.record !== null ? { completion: c.record } : {}),
+        };
+      });
+      const report: Report = redactStored({
+        ...merged.report,
+        completion: leadRecord,
+        ...(leadRecord.status !== "complete" ? { verdict: "incomplete" as const } : {}),
+        impact: prep.whole ? null : impact,
+        seats: records,
+        ...(notes.length > 0 ? { notes } : {}),
+        timings: clock.timings(),
+      }, p.secrets);
+      const display = prep.whole
+        ? buildExcerptDisplay({
+            changeId: change.id,
+            cited: [...report.findings, ...report.dropped.map((d) => (d.cited ? { ...d.cited, line_end: d.cited.line_number } : { file_path: d.candidate.filePath, line_number: d.candidate.lineStart, line_end: d.candidate.lineEnd }))],
+            read: snapshotText(prep.snapshot.tree),
+            secrets: p.secrets,
+          })
+        : buildDisplay({ change: full, secrets: p.secrets });
+      const runs: SeatRun[] = closed.map((c, i) => ({ seat: i + 1, name: c.name, status: c.status, lead: i === leadAt, result: ran[i]!.result }));
+      return { ended: "side-by-side", report, display, change: full, scan, secrets: p.secrets, target: prep.target ?? null, usage: { calls, totals: usageTotals(calls) }, seats: runs, ...(context ? { context: context.manifest } : {}) };
+    };
+    // One seat's result as the merge reads it: its report with its record
+    // in it, how it ended and why. A keyed seat's record closes as the
+    // command's single keyed review does.
+    const closeSeat = (ctx: SeatState, result: SeatResult, _seat: number) => {
+      const served = result.ended === "reviewed" ? result.completion.reviewer : null;
+      const keyed = result.ended === "model-reviewed" ? result.keyed : undefined;
+      const name = served ? seatNames([{ tool: served.driver, ...(served.model !== undefined ? { model: served.model } : {}) }])[0]! : keyed && result.ended === "model-reviewed" ? `${keyed.provider}:${result.evidence.model}` : ctx.name;
+      if (result.ended === "unavailable") {
+        const status: SeatStatus = result.started ? "failed" : "unavailable";
+        return { name: ctx.name, status, reason: result.reasons.join("; "), reasons: result.reasons, record: null, report: null, answered: false, keyed: false };
+      }
+      const { report, record } = result.ended === "model-reviewed"
+        ? (() => { const c = closeModelReview(result, { config, name }); return { report: c.report, record: c.completion as AnyCompletionRecord }; })()
+        : { report: result.report, record: result.completion as AnyCompletionRecord };
+      const answered = report.summary !== null;
+      const status: SeatStatus = record.status === "complete"
+        ? "complete"
+        : record.missing.some((m) => BREACH.test(m))
+          ? "boundary"
+          : record.missing.some((m) => m.startsWith(TIMED_OUT) || (inputs.timedOut !== undefined && m.startsWith(inputs.timedOut)))
+            ? "timed_out"
+            : answered ? "incomplete" : "failed";
+      // Distinct from every other seat: a stand-in is never a seat's entry.
+      const shown = ctx.passed.length > 0 ? name : ctx.name;
+      return { name: shown, status, reason: shortenedMissing(record.missing).join("; "), reasons: [] as string[], record, report, answered, keyed: result.ended === "model-reviewed" };
+    };
+    if (set !== null) return await finish(await runSeats(set));
+    const only: Seat | null = chosen !== null && ("driver" in chosen || "keyed" in chosen) ? chosen : null;
+    const one = seatState(null, only?.entry ? entryName(only.entry) : "", chosen !== null && "passed" in chosen ? [...chosen.passed] : [], clock);
     return await finish(await seatLoop(one, only, deadline, (failed) => pickFrom(list!, failed.index + 1, deps.drivers, repoRoot, readiness, keyedPick), true));
   } finally {
     over = true;
