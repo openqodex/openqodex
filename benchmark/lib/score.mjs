@@ -421,6 +421,15 @@ export function groupBy(samples, key) {
   return out;
 }
 
+// Whether a run's reviewers got the case's title and body, each setting
+// once: the control always does; OpenQodex only with --intent on, and a run
+// made before --intent existed is off.
+function intentOf(m) {
+  const flag = m.review?.intent ?? "off";
+  const names = Object.keys(m.reviewers ?? (m.reviewer ? { [m.reviewer.name]: m.reviewer } : {}));
+  return [...new Set(names.length > 0 ? names.map((n) => (n === "control" ? "on" : flag)) : [flag])].sort();
+}
+
 // What differs between two runs other than the build: printed above any
 // comparison so a model change is not read as a product change.
 export function runDifferences(a, b) {
@@ -434,6 +443,7 @@ export function runDifferences(a, b) {
   same("machine", a.machine, b.machine);
   same("concurrency", a.concurrency, b.concurrency);
   same("reviewer web access", a.review?.web, b.review?.web);
+  same("stated intent (the case's title and body given to the reviewer)", intentOf(a), intentOf(b));
   same("review timeout in seconds", a.review?.timeoutSeconds, b.review?.timeoutSeconds);
   same("cases", [...(a.cases ?? [])].sort(), [...(b.cases ?? [])].sort());
   same("repeats", a.repeat, b.repeat);

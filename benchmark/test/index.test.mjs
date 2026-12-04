@@ -121,6 +121,22 @@ describe("a test-split entry without a release is accepted", () => {
   });
 });
 
+describe("two runs that differ only in their stated intent setting", () => {
+  it("puts them in two trend groups, and keeps the key and hash a run made without intent had", () => {
+    const off = scoredRun({ review: { web: "off", intent: "off" } });
+    const before = scoredRun();
+    const on = scoredRun({ review: { web: "off", intent: "on" } });
+    expect("intent" in off).toBe(false);
+    expect(groupKeys(off)).toEqual(groupKeys(before));
+    expect(scoreHash(off)).toBe(scoreHash(before));
+    expect(on.intent).toBe("on");
+    expect(groupKeys(on)[0].key).not.toBe(groupKeys(off)[0].key);
+    expect(scoreHash(on)).not.toBe(scoreHash(off));
+    expect(entryProblems(on)).toEqual([]);
+    expect(entryProblems({ ...off, intent: "off" }).join("\n")).toMatch(/intent/);
+  });
+});
+
 describe("two runs that differ only in their subset share a trend group and an accepted pointer", () => {
   const real = { suite: "aacr", split: "dev", splitHash: "ab".repeat(32) };
 
