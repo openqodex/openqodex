@@ -19,6 +19,9 @@
 //  7. The phase timings are wrong with two seats: a phase counted twice, or
 //     the reviewer phase missing.
 //  8. A seat's events carry no seat, so the host mixes two seats' records.
+//  4b2. A change to the snapshot after one seat finished blames only the seat
+//     that saw it: the seat that finished first keeps its findings, though
+//     nobody can say what it read.
 //  4c. The text of a seat that left its boundary reaches the report: its
 //     summary as the review's, or as its own seat's.
 //  9. A run with no side by side set changes: it makes a seat-tagged event or
@@ -213,6 +216,23 @@ describe("reviewers side by side in the review core", () => {
     expect(r.report.findings.map((f) => f.title)).toEqual(["Clean find"]);
     expect(r.report.seats!.find((s) => s.name === "codex")).toMatchObject({ status: "boundary", merged: false, lead: true });
     expect(r.report.seats!.find((s) => s.name === "claude")).toMatchObject({ status: "complete", merged: true, lead: false });
+  });
+
+  it("4b2. the snapshot changes after the first seat finished: every seat that ran is out, each with the reason, and no finding is used", async () => {
+    const log: Log = [];
+    // Codex writes only once claude's seat has closed and hashed the snapshot.
+    const afterClaude = () => new Promise<void>((resolve) => { const t = setInterval(() => { if (log.includes("close claude")) { clearInterval(t); resolve(); } }, 5); });
+    const claude = tool("claude", log, { findings: [{ line: 4, title: "Clean find" }] });
+    const codex = tool("codex", log, { hold: afterClaude, write: true, findings: [{ line: 9, title: "Breach find" }] });
+    const { result } = await review({ seats: [{ tool: "claude" }, { tool: "codex" }], drivers: [claude, codex], log });
+    const r = sideBySide(result);
+    expect(r.report.verdict).toBe("incomplete");
+    expect(r.report.findings).toEqual([]);
+    expect(r.report.completion?.missing.filter((m) => m === "the snapshot changed while the reviewer read it")).toHaveLength(1);
+    expect(r.report.seats!.map((s) => [s.name, s.status, s.reason, s.merged])).toEqual([
+      ["claude", "boundary", "the snapshot changed while the reviewer read it", false],
+      ["codex", "boundary", "the snapshot changed while the reviewer read it", false],
+    ]);
   });
 
   it("4c. a seat that left its boundary supplies no summary: the review's is the clean seat's, and its own is empty", async () => {

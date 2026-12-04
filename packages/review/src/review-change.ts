@@ -431,7 +431,8 @@ type KeyedPick = { models?: ReviewDeps["models"]; all: boolean };
 type Live = { kill?(): void; close(): void | Promise<void> };
 
 // A seat's record says it left its boundary, or the snapshot changed.
-const BREACH = /read outside the snapshot|used a tool it was not given|returned a tool call the brain did not define|asked for a path outside the review's scopes|the snapshot changed while the reviewer read it/;
+const SNAPSHOT_CHANGED = "the snapshot changed while the reviewer read it";
+const BREACH = new RegExp(`read outside the snapshot|used a tool it was not given|returned a tool call the brain did not define|asked for a path outside the review's scopes|${SNAPSHOT_CHANGED}`);
 
 // The calls a seat's result made.
 const usageOf = (r: Exclude<ReviewCoreResult, { ended: "nothing" | "side-by-side" }>): { calls: CallRecord[]; totals: UsageTotals } => (r.ended === "unavailable" ? (r.usage ?? { calls: [], totals: usageTotals([]) }) : r.usage);
@@ -1398,10 +1399,17 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       }
       const lead = closed[leadAt]!;
       let leadRecord = lead.record!;
-      // A change to the snapshot no seat saw (rule 7) fails the whole review.
-      if (after !== baseline && leadRecord.status === "complete") {
-        leadRecord = { ...leadRecord, status: "incomplete", missing: ["the snapshot changed while the reviewer read it", ...leadRecord.missing], snapshot: { ...leadRecord.snapshot, after } } as AnyCompletionRecord;
-        lead.status = "boundary";
+      // A change to the snapshot (rule 7) fails the whole review, whichever
+      // seat saw it: nobody can say which seat wrote, or what the others
+      // then read. Every seat that ran is out, with the reason, and none of
+      // their findings is used.
+      if (after !== baseline) {
+        for (const c of closed) {
+          if (c.record === null || c.status === "boundary") continue;
+          c.status = "boundary";
+          c.reason = SNAPSHOT_CHANGED;
+        }
+        leadRecord = { ...leadRecord, status: "incomplete", missing: leadRecord.missing.includes(SNAPSHOT_CHANGED) ? leadRecord.missing : [SNAPSHOT_CHANGED, ...leadRecord.missing], snapshot: { ...leadRecord.snapshot, after } } as AnyCompletionRecord;
       }
       // A seat that left its boundary gives the report no text: the
       // review's summary is the lead's, else the first other seat's that
