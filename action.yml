@@ -1,5 +1,5 @@
 name: "OpenQodex AI Code Review: SAST, Secret Scanning and Lint for Pull Requests"
-description: "AI code review and scanners for pull requests: SAST, secrets, dependencies, lint. Review needs your Anthropic key."
+description: "AI code review for pull requests. Review needs an Anthropic key or a Claude Code or Codex login. Without one, scanners only."
 author: OpenQodex
 branding:
   icon: check-circle
