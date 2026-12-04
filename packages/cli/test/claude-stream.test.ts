@@ -32,10 +32,12 @@
 //     fixture claude-stream-bad-model.jsonl is the assistant and result
 //     events of a real `claude -p --model bogus-model-xyz` run (Claude Code
 //     2.1.331, 2026-11-24), its init event left out.
-// 11. The start-up event never arrives, or lists its tools in a shape the
-//     driver cannot read, so no tool, MCP or memory check runs, and the
-//     review still counts. A real run of Claude Code 2.1.336 with the
-//     driver's flags (2026-12-04) sent the start-up event first on each turn.
+// 11. The start-up event never arrives, or lists its tools or MCP servers
+//     in a shape the driver cannot read, so no tool, MCP or memory check
+//     runs, and the review still counts. A real run of Claude Code 2.1.336
+//     with the driver's flags (2026-12-04) sent the start-up event first on
+//     each turn, its MCP servers as a list, as the recordings of 2.1.289 and
+//     2.1.296 do.
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -181,6 +183,17 @@ describe("the Claude Code stream reader, on a recorded run", () => {
     const odd = [JSON.stringify({ ...init, tools: "Glob,Grep,Read" }), NO_INIT].join("\n");
     const { turn, pids } = await runOnce(standIn(`${JSON.stringify(odd)}.split('__SNAPSHOT__').join(snapshot)`));
     expect(turn.failure).toMatch(/^the reviewer's start-up could not be checked/);
+    expect(turn.finalText).toBe("");
+    expect(pids.filter(alive)).toEqual([]);
+  });
+
+  it("11. a start-up event with no MCP server list ends the turn as a failure that says what to do", async () => {
+    const { mcp_servers: _gone, ...init } = JSON.parse(INIT!) as Record<string, unknown>;
+    const odd = [JSON.stringify(init), NO_INIT].join("\n");
+    const { turn, pids } = await runOnce(standIn(`${JSON.stringify(odd)}.split('__SNAPSHOT__').join(snapshot)`));
+    expect(turn.failure).toMatch(/^the reviewer's start-up could not be checked/);
+    expect(turn.failure).toContain("Update OpenQodex with openqodex update, and check your Claude Code version with claude --version.");
+    expect(turn.calls).toEqual([]);
     expect(turn.finalText).toBe("");
     expect(pids.filter(alive)).toEqual([]);
   });

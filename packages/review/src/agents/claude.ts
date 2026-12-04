@@ -12,7 +12,7 @@ import type { ReviewerUsage } from "@openqodex/core";
 import { DELIVERY_ROW_BYTES, REVIEWER_TOOLS, REVIEWER_WEB_TOOLS } from "@openqodex/core";
 import { checkoutsDir } from "../checkouts.js";
 import { fromEnv } from "./homes.js";
-import { DEPTH_ENV, TIMED_OUT, findOnPath, killGroup, launch, onAllowlist, reviewerError, spawnGroup } from "./driver.js";
+import { DEPTH_ENV, START_UNCHECKED, TIMED_OUT, findOnPath, killGroup, launch, onAllowlist, reviewerError, spawnGroup } from "./driver.js";
 import type { Detected, ReviewerDriver, ReviewerSession, StartOptions, Turn } from "./driver.js";
 import type { ToolCall } from "./trace.js";
 
@@ -98,8 +98,8 @@ const MAX_EVENT_LINE_CHARS = 16 * 1024 * 1024;
 const MAX_TRACE_CHARS = 8 * 1024 * 1024;
 const MAX_ANSWER_BYTES = 2 * 1024 * 1024;
 // A tool call or an answer before the start-up event passed its checks, or a
-// start-up event whose tool list the driver cannot read.
-const UNCHECKED_START = "the reviewer's start-up could not be checked: Claude Code sent no readable start-up event with its tools, MCP servers and memory";
+// start-up event whose tool or MCP server list the driver cannot read.
+const UNCHECKED_START = `${START_UNCHECKED}: Claude Code gave no readable list of tools, MCP servers and memory. Update OpenQodex with openqodex update, and check your Claude Code version with claude --version.`;
 
 async function detect(repoRoot: string): Promise<Detected> {
   const bin = findOnPath("claude", [repoRoot, checkoutsDir()]);
@@ -260,9 +260,9 @@ function start(opts: StartOptions): ReviewerSession {
     }
     if (e.type === "system" && e.subtype === "init") {
       sessionId = str(e.session_id);
-      if (!Array.isArray(e.tools) || (e.mcp_servers !== undefined && !Array.isArray(e.mcp_servers))) return fail(UNCHECKED_START);
+      if (!Array.isArray(e.tools) || !Array.isArray(e.mcp_servers)) return fail(UNCHECKED_START);
       const extra = (e.tools as unknown[]).map(String).filter((t) => !allowed.includes(t));
-      const mcp = Array.isArray(e.mcp_servers) ? e.mcp_servers.length : 0;
+      const mcp = (e.mcp_servers as unknown[]).length;
       if (extra.length > 0) fail(`the reviewer started with tools it must not have: ${extra.join(", ")}`);
       else if (mcp > 0) fail("the reviewer started with MCP servers");
       else if (e.memory_paths !== undefined && e.memory_paths !== null) fail("the reviewer started with memory turned on");

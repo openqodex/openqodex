@@ -402,6 +402,8 @@ describe("11. the reviewer line's correction rounds", () => {
     for (const line of lines(4, [session("finder:u1:local", 2), session("finder:u2:local", 1), session("verifier:1", 1)])) expect(line).toContain(", 1 correction round,");
   });
   it("an assembly session's one answer is 1 correction round", () => {
-    for (const line of lines(2, [session("verifier:1", 1), session("verifier:1:assembly1", 1)])) expect(line).toContain(", 1 correction round,");
+    // Three answers: the stored total less one would print 2, and every
+    // session less its first answer would print none.
+    for (const line of lines(3, [session("finder:u1:local", 1), session("verifier:1", 1), session("verifier:1:assembly1", 1)])) expect(line).toContain(", 1 correction round,");
   });
 });
