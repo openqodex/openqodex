@@ -983,7 +983,7 @@ export type Report = {
   second_dropped?: { candidate: Candidate; reason: string; cited?: { file_path: string; line_number: number } }[];
   notes?: string[];
   // A staged review only: confirmed items the verifier tiered as
-  // observations (style, naming, docs, clarity, conventions, test coverage,
+  // observations (style, naming, wording, clarity, conventions, test coverage,
   // and anything else that is not a defect). Shown after the findings,
   // ranked by severity then confidence, never counted toward the verdict.
   // `observations_omitted`: how many were cut by the cap of 12.

@@ -75,7 +75,8 @@ openqodex review <branch | #number | pull request link> [--base <ref>] [--review
   `report.json` holds them under the finding's `evidence`, and the report shows them as "Evidence in other files".
   Only confirmed defects become findings or possible issues.
   So does a confirmed break of a written rule in a chosen convention file, with the rule cited; see [Convention files](config.md#convention-files).
-  Style, naming, docs and test items remain observations.
+  Style, naming, wording and test items remain observations.
+  A changed doc line that the code contradicts is a finding.
   Observations never count toward the verdict.
   Half the time left after the scan is kept for the verifiers.
   A unit no finder examined leaves the review incomplete.
