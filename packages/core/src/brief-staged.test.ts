@@ -19,6 +19,8 @@
 // 15. A binary deletion has no readable lines and is never counted as covered.
 // 17. Replacement parts repeat removed rows or lose their owner.
 // 16. Reviewer briefs leave masked values unexplained or permit placeholder claims.
+// 22. Reviewers ignore the graph block and its answer files because the work
+//     steps never name them, or the steps name a graph that did not run.
 // 21. The finder's answer example repeats one entry per hunk, so a large unit
 //     buries real bugs in notes, or the finder is not told how to group,
 //     raise or rule out a change, or to check the siblings of a fixed piece.
@@ -550,5 +552,26 @@ describe("grouped finder answer", () => {
     expect(text).toContain("- `analysis`: one entry per change that alters behaviour, before candidates. A hunk that changes only comments, blank lines, imports or formatting needs no entry.");
     expect(text).toContain("- `outcome`: `candidate` when a candidate below raises it, or `ruled_out` when the code shows it is safe.");
     expect(text).toContain("- `why`: for `ruled_out` only, one sentence naming the code that rules it out.");
+  });
+});
+
+describe("graph work steps", () => {
+  const READ = 'Read "What this change reaches" first. It lists the call sites of the changed code, and what implements or overrides it.';
+  const CUT = "When a list there is cut short, read the answer file it names. `.openqodex-review/graph/index.md` lists every answer file.";
+  it("names the graph block and its answer files in both staged briefs when the graph answered", () => {
+    const find = buildFindBrief(args({ hasGraph: true, impactBlock: "## What this change reaches" }), unit, "local").text;
+    expect(find).toContain(`${READ}\nBefore you call a changed function or contract safe, open the call sites there that matter for the behaviour you changed.\n${CUT}\nThen use "Code around the change", then your tools.`);
+    const verify = buildVerifyBrief(args({ hasGraph: true, impactBlock: "## What this change reaches" }), batch).text;
+    expect(verify).toContain(`For a claim about callers, ${READ.charAt(0).toLowerCase()}${READ.slice(1)}\nOpen the call sites there that matter for the claim before you confirm or refute it.\n${CUT}\nThen use "Code around the change", then your tools.`);
+  });
+
+  it("leaves the steps as they were when the graph did not answer", () => {
+    for (const over of [{}, { hasGraph: false, impactBlock: "## What this change reaches\n\nThe code graph is off: disabled." }]) {
+      for (const text of [buildFindBrief(args(over), unit, "local").text, buildVerifyBrief(args(over), batch).text]) {
+        expect(text).not.toContain("What this change reaches\" first");
+        expect(text).not.toContain(".openqodex-review/graph/index.md");
+        expect(text).toContain('Use "Code around the change" first, then your tools.');
+      }
+    }
   });
 });
