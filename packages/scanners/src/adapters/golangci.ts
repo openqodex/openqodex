@@ -293,8 +293,8 @@ export async function runGolangci(args: GolangciRunArgs): Promise<AdapterResult>
   // A snapshot's folder is new for each review, so no later run can use its
   // cache folders: they go now, and never push out a warm cache of a real
   // repository. Then the rest are trimmed.
-  if (inSnapshot(args.scratch, args.repoDir)) for (const cache of caches) removeCache(cache);
-  trimGolangciCaches(args.scratch);
+  if (inSnapshot(args.scratch, args.repoDir)) for (const cache of caches) await removeCache(cache);
+  await trimGolangciCaches(args.scratch);
 
   for (const [moduleRoot, imports] of notDownloaded) {
     skips.push(notDownloadedSkip(moduleRoot, imports, linted.has(moduleRoot)));
@@ -536,10 +536,11 @@ function inSnapshot(scratch: Scratch, repoDir: string): boolean {
 }
 
 // Removing a cache folder never fails the scan: one that cannot go is left
-// for the next trim.
-function removeCache(dir: string): void {
+// for the next trim. The removal does not hold up the other scanners of the
+// run: a cache folder can hold thousands of files.
+async function removeCache(dir: string): Promise<void> {
   try {
-    fs.rmSync(dir, { recursive: true, force: true });
+    await fs.promises.rm(dir, { recursive: true, force: true });
   } catch {
     // Left for the next trim.
   }
@@ -547,11 +548,14 @@ function removeCache(dir: string): void {
 
 // Keeps the GOLANGCI_CACHE_KEEP most recently used cache folders and every
 // one used within GOLANGCI_CACHE_BUSY_MS, and removes the rest. Only real
-// folders named like a key count: never a link, never anything else.
-export function trimGolangciCaches(scratch: Scratch, now: number = Date.now()): void {
+// folders named like a key count: never a link, never anything else. A review
+// runs it when it starts, so a scratch root with no cache folder returns at
+// once and none is made. It never throws.
+export async function trimGolangciCaches(scratch: Scratch, now: number = Date.now()): Promise<void> {
   let parent: string;
   let names: string[];
   try {
+    if (!fs.existsSync(path.join(scratch.root, "cache", "golangci"))) return;
     parent = scratch.cache("golangci");
     names = fs.readdirSync(parent);
   } catch {
@@ -570,7 +574,7 @@ export function trimGolangciCaches(scratch: Scratch, now: number = Date.now()): 
   }
   found.sort((a, b) => b.used - a.used);
   for (const { dir, used } of found.slice(GOLANGCI_CACHE_KEEP)) {
-    if (now - used >= GOLANGCI_CACHE_BUSY_MS) removeCache(dir);
+    if (now - used >= GOLANGCI_CACHE_BUSY_MS) await removeCache(dir);
   }
 }
 

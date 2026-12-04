@@ -444,6 +444,22 @@ describe("review <target>: checkouts live only in the developer's openqodex home
       chmodSync(locked, 0o700);
     }
   });
+  // The Go linter's cache is trimmed when a review starts, so a developer
+  // who no longer reviews Go code still gets the old cache folders back.
+  it("trims an old Go linter cache when a review of a repository with no Go files starts", () => {
+    const parent = join(home, "cache", "golangci");
+    // Twelve folders an hour old and older, the first one the newest.
+    const names = Array.from({ length: 12 }, (_, i) => {
+      const name = i.toString(16).padStart(16, "0");
+      write(parent, `${name}/entry`, "cached\n");
+      const when = new Date(Date.now() - (60 + i) * 60_000);
+      utimesSync(join(parent, name), when, when);
+      return name;
+    });
+    expect(review("target-trim-golangci").status).toBe(0);
+    for (const name of names.slice(0, 8)) expect(existsSync(join(parent, name)), name).toBe(true);
+    for (const name of names.slice(8)) expect(existsSync(join(parent, name)), name).toBe(false);
+  });
 });
 
 describe("a change that only deletes code", () => {

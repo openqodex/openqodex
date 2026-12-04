@@ -40,25 +40,25 @@ function setup() {
 }
 
 describe("trimGolangciCaches", () => {
-  it("1. keeps only the 8 most recently used cache folders", () => {
+  it("1. keeps only the 8 most recently used cache folders", async () => {
     const { scratch, parent, now } = setup();
     // Twelve folders an hour old and older, the first one the newest.
     const names = Array.from({ length: 12 }, (_, i) => cache(parent, i, now, 60 * MINUTE + i * MINUTE));
-    trimGolangciCaches(scratch, now);
+    await trimGolangciCaches(scratch, now);
     expect(readdirSync(parent).sort()).toEqual(names.slice(0, 8).sort());
   });
 
-  it("2. keeps a folder past the cap that was used in the last 10 minutes", () => {
+  it("2. keeps a folder past the cap that was used in the last 10 minutes", async () => {
     const { scratch, parent, now } = setup();
     const newest = Array.from({ length: 8 }, (_, i) => cache(parent, i, now, MINUTE));
     const busy = [cache(parent, 8, now, 5 * MINUTE), cache(parent, 9, now, 5 * MINUTE)];
     const idle = cache(parent, 10, now, 11 * MINUTE);
-    trimGolangciCaches(scratch, now);
+    await trimGolangciCaches(scratch, now);
     expect(readdirSync(parent).sort()).toEqual([...newest, ...busy].sort());
     expect(existsSync(join(parent, idle))).toBe(false);
   });
 
-  it("3. leaves a folder or a file that is not named like a cache folder", () => {
+  it("3. leaves a folder or a file that is not named like a cache folder", async () => {
     const { scratch, parent, now } = setup();
     for (let i = 0; i < 12; i++) cache(parent, i, now, 60 * MINUTE + i * MINUTE);
     mkdirSync(join(parent, "notes"));
@@ -67,13 +67,13 @@ describe("trimGolangciCaches", () => {
     const old = new Date(now - 48 * 60 * MINUTE);
     utimesSync(join(parent, "notes"), old, old);
     utimesSync(join(parent, "readme"), old, old);
-    trimGolangciCaches(scratch, now);
+    await trimGolangciCaches(scratch, now);
     expect(existsSync(join(parent, "notes", "keep.txt"))).toBe(true);
     expect(existsSync(join(parent, "readme"))).toBe(true);
     expect(readdirSync(parent)).toHaveLength(10);
   });
 
-  it("4. never follows a link named like a cache folder", () => {
+  it("4. never follows a link named like a cache folder", async () => {
     const { scratch, parent, now } = setup();
     for (let i = 0; i < 12; i++) cache(parent, i, now, 60 * MINUTE + i * MINUTE);
     const outside = tempDir("oq-golangci-outside-");
@@ -81,12 +81,12 @@ describe("trimGolangciCaches", () => {
     const old = new Date(now - 48 * 60 * MINUTE);
     utimesSync(outside, old, old);
     symlinkSync(outside, join(parent, "ffffffffffffffff"));
-    trimGolangciCaches(scratch, now);
+    await trimGolangciCaches(scratch, now);
     expect(existsSync(join(outside, "keep.txt"))).toBe(true);
     expect(readdirSync(parent)).toContain("ffffffffffffffff");
   });
 
-  it("5. removes the other folders when one cannot be removed, and does not throw", () => {
+  it("5. removes the other folders when one cannot be removed, and does not throw", async () => {
     const { scratch, parent, now } = setup();
     const names = Array.from({ length: 12 }, (_, i) => cache(parent, i, now, 60 * MINUTE + i * MINUTE));
     // The newest folder past the cap, the first one the trim removes, holds
@@ -98,7 +98,7 @@ describe("trimGolangciCaches", () => {
     const when = new Date(now - 68 * MINUTE);
     utimesSync(join(parent, names[8]!), when, when);
     try {
-      expect(() => trimGolangciCaches(scratch, now)).not.toThrow();
+      await expect(trimGolangciCaches(scratch, now)).resolves.toBeUndefined();
       for (const name of names.slice(9)) expect(existsSync(join(parent, name)), name).toBe(false);
       for (const name of names.slice(0, 8)) expect(existsSync(join(parent, name)), name).toBe(true);
     } finally {
