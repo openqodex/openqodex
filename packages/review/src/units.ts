@@ -523,7 +523,9 @@ export function unitsOf(change: Change, hunks: HunkRef[], brief?: (unit: ReviewU
     id: `u${out.length + 1}`, files: [...new Set(refs.map((h) => h.path))], hunks: refs, diffBytes: 0,
     digest: { id: "d1", kind: digest.kind, text: digest.text, processed: digest.processed.map((h) => h.id), omitted: digest.omitted },
   });
-  const fitsDigest = (candidate: ReviewUnit) => Buffer.byteLength(brief ? brief(candidate) : JSON.stringify(candidate), "utf8") <= MAX_BRIEF_BYTES;
+  // A digest page goes to both finder passes, so it fits only when the
+  // longer of its two briefs does.
+  const fitsDigest = (candidate: ReviewUnit) => Buffer.byteLength(brief ? brief(candidate, true) : JSON.stringify(candidate), "utf8") <= MAX_BRIEF_BYTES;
   for (const ref of hunks) {
     const input = routes?.get(ref.path);
     if (input) {
