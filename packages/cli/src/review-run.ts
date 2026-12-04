@@ -20,8 +20,8 @@
 import { join, relative, resolve } from "node:path";
 import { OpenQodexError, STATE_DIR, gateReceipt, openReportDir, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, writeLatest, writeReportFiles } from "@openqodex/core";
 import type { ChangeScope, Config, Latest, ReviewerSessionRecord, Severity } from "@openqodex/core";
-import { DEPTH_ENV, TIMED_OUT, claudeDriver, codexDriver, cursorDriver, redactStored, reviewerOrder, runReviewCore } from "@openqodex/review";
-import { loadConfig, passedLines } from "@openqodex/core";
+import { DEPTH_ENV, DRIVERS, TIMED_OUT, redactStored, reviewerOrder, runReviewCore } from "@openqodex/review";
+import { loadConfig, passedLines, reviewerLabel } from "@openqodex/core";
 import type { CorrectionRound, ReviewCoreResult, ReviewDeps, ReviewerDriver } from "@openqodex/review";
 import { createToolResolver } from "@openqodex/scanners";
 import { announceRepoFiles } from "./agents/repo-folder.js";
@@ -53,9 +53,6 @@ function timedOutLine(timeoutMs: number): string {
   const cap = seconds % 60 === 0 ? `${seconds / 60} minute` : `${seconds} second`;
   return `${TIMED_OUT} at the ${cap} cap; pass --timeout <seconds> to allow more`;
 }
-
-// The order `auto` tries them in, after the agent running the command.
-const DRIVERS: ReviewerDriver[] = [claudeDriver, codexDriver, cursorDriver];
 
 // Every file a review writes in its run folder may quote the code under review.
 const PRIVATE = 0o600;
@@ -109,16 +106,13 @@ export type ReviewOptions = {
   fromInit?: boolean;
 };
 
-// The agents' names as a developer knows them.
-export const REVIEWER_LABELS: Record<string, string> = { claude: "Claude Code", codex: "Codex", cursor: "Cursor" };
-
 export type Readiness = { ready: { name: string; version: string } | null; reasons: string[] };
 
 // The reviewer a review started now would use, by the same choice and order
 // as `review`: the project's list when it has one, each entry checked as a
 // review checks it, else `auto` with every driver's detect() run at once;
 // or, when none can start, each one's reason and fix. Nothing is started.
-export async function reviewerReadiness(repoRoot: string, drivers: ReviewerDriver[] = DRIVERS): Promise<Readiness> {
+export async function reviewerReadiness(repoRoot: string, drivers: readonly ReviewerDriver[] = DRIVERS): Promise<Readiness> {
   const listed = loadConfig(repoRoot, undefined, { runtimeVersion: __OPENQODEX_VERSION__ }).config.reviewers;
   if (listed !== undefined) {
     const rows = await listReadiness(listed, drivers, repoRoot);
@@ -335,7 +329,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
     const { completion, change } = result;
     if (result.rounds) writeRounds(result.rounds);
     const served = completion.reviewer;
-    const picked = unlisted && served !== null ? (REVIEWER_LABELS[served.driver] ?? served.driver) : null;
+    const picked = unlisted && served !== null ? reviewerLabel(served.driver) : null;
     const report = picked === null ? result.report : { ...result.report, notes: [...(result.report.notes ?? []), `Reviewer list: none set for this project, so the automatic order picked ${picked}. Run \`openqodex init\` to pin the reviewers for the whole team.`] };
     noteReviewer({ started: served !== null, driver: served?.driver, version: served?.version, model: served?.model, effort: served?.effort, ...(served?.passed?.length ? { passed: passedLines(served.passed) } : {}), sessions: served?.sessions });
     const shown = (folder as RunFolder | null)!.shown;

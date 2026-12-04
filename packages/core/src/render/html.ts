@@ -22,7 +22,8 @@ import { passedLines } from "../types.js";
 import type { Display, DisplayFile, DisplayHunk } from "./display.js";
 import { coverageLine, lowConfidenceReason, observationsOmittedLine, orderObservations, orderPossible, ruleLabel, verdictLine } from "./common.js";
 import { REPORT_CSS } from "./html-style.js";
-import { fileCoverageLines, modelReviewerLine, product } from "./review.js";
+import { fileCoverageLines, modelReviewerLine } from "./review.js";
+import { reviewerLabel } from "../reviewers.js";
 
 export type HtmlInput = {
   report: Report;
@@ -531,7 +532,7 @@ function coverage(report: Report): string {
     const cov = completion.coverage;
     ranges = `${num(cov.covered)} of ${num(cov.hunks)}`;
     if (completion.trace_complete === false) {
-      read = `not recorded by ${text(completion.reviewer ? product(completion.reviewer.driver) : "the reviewer")}`;
+      read = `not recorded by ${text(completion.reviewer ? reviewerLabel(completion.reviewer.driver) : "the reviewer")}`;
     } else {
       read = cov.files_read.length > 0 ? cov.files_read.map((p) => text(p)).join(", ") : "none";
       if (cov.files_not_read.length > 0) {

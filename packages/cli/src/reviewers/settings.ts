@@ -12,7 +12,7 @@
 // the user config (user-config.ts), so a file that still holds them never
 // pauses automatic updates; a review prints one warning that names them and
 // the exact lines to add to the project's file instead.
-import { CONFIG_FILE, CONFIG_MAX_BYTES, LEGACY_CONFIG_FILE, REVIEWER_EFFORTS, readRepoFile, reviewerModelProblem, shownValue } from "@openqodex/core";
+import { CONFIG_FILE, CONFIG_MAX_BYTES, LEGACY_CONFIG_FILE, REVIEWER_EFFORTS, autoOrderText, readRepoFile, reviewerModelProblem, shownValue } from "@openqodex/core";
 import { isMap, parseDocument } from "yaml";
 import { openqodexHomeDir } from "../launcher.js";
 import { readUserConfig, unknownKeysWarning } from "../user-config.js";
@@ -87,7 +87,7 @@ export function retiredReviewerWarning(config: UserConfig, project: ProjectFile 
     else out.push(`To keep this choice, add these lines inside the ${project.block}: block of the project's ${project.file}:`, ...lines.map((l) => `    ${l}`));
   } else if (project.has.reviewers || project.has.reviewer_web) out.push(`The project's ${project.file} already sets its own, and a review uses that.`);
   if (config.values.reviewer === "auto" || (!set(config.values.reviewer) && (set(config.values.reviewer_model) || set(config.values.reviewer_effort)))) {
-    out.push("reviewer: auto needs no line: a project with no review.reviewers keeps the auto order (the agent you run the review from, then Claude Code, then Codex). A list is optional; `openqodex guide config` says how to write one with a model and effort.");
+    out.push(`reviewer: auto needs no line: a project with no review.reviewers keeps the auto order (${autoOrderText()}). A list is optional; \`openqodex guide config\` says how to write one with a model and effort.`);
   }
   out.push(`Then delete ${present.join(", ")} from ${config.path}.`);
   if (off(config.values.reviewer_web)) out.push(`Your reviewer_web: off still keeps the reviewer's web tools off for now, unless --reviewer-web on is given; a later release stops reading it here, so move it into the project's ${project.file}.`);

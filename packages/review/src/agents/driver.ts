@@ -321,17 +321,6 @@ export function findOnPath(name: string, forbidden: string[], path = process.env
   return null;
 }
 
-// The reviewers `--reviewer` accepts, besides `auto`.
-export const REVIEWER_NAMES = ["claude", "codex", "cursor"] as const;
-
-// The agent running this command, when its environment says so. Claude Code
-// sets CLAUDECODE=1 for its commands; Codex sets CODEX_THREAD_ID (seen with
-// codex-cli 0.160.0); Cursor sets CURSOR_AGENT in its agent's shell (the
-// marker the skills CLI reads). `review` tries this agent first, and `init`
-// takes it as consent to its defaults when there is no terminal.
-export function hostAgent(env: NodeJS.ProcessEnv = process.env): (typeof REVIEWER_NAMES)[number] | null {
-  if (env.CLAUDECODE === "1") return "claude";
-  if (env.CODEX_THREAD_ID) return "codex";
-  if (env.CURSOR_AGENT) return "cursor";
-  return null;
-}
+// The reviewers `--reviewer` accepts, besides `auto`, and the agent running
+// this command: both read from the reviewer table in @openqodex/core.
+export { REVIEWER_NAMES, hostReviewer as hostAgent } from "@openqodex/core";

@@ -2,9 +2,9 @@
 // as the commands use it: the one-run override from the command line, the
 // list `init` writes when the file has none, and whether each entry can
 // start on this machine (doctor, init).
-import { CONFIG_MAX_BYTES, OpenQodexError, REVIEWERS_SINCE, entryLabel, loadConfig, readRepoFile, reviewerEffortProblem, reviewerModelProblem } from "@openqodex/core";
-import type { ReviewerEntry } from "@openqodex/core";
-import { REVIEWER_NAMES, entryCanStart, hostAgent, readinessCache } from "@openqodex/review";
+import { CONFIG_MAX_BYTES, OpenQodexError, REVIEWERS_SINCE, REVIEWER_SPECS, entryLabel, hostReviewer, loadConfig, readRepoFile, reviewerEffortProblem, reviewerModelProblem } from "@openqodex/core";
+import type { ReviewerEntry, ReviewerSpec } from "@openqodex/core";
+import { entryCanStart, readinessCache } from "@openqodex/review";
 import type { ReviewerDriver } from "@openqodex/review";
 import { isMap, parseDocument } from "yaml";
 import type { Document, Pair } from "yaml";
@@ -16,8 +16,9 @@ import { asMapping } from "../user-config.js";
 // named alone keep their old meaning: the first reviewer that can start, as
 // `auto` orders them, with its own default model. With no flag, the
 // project's list, else `auto`. The model is cut at the first `:` only, so
-// a Bedrock id (`...-v1:0`) stays whole.
-export function reviewerChoice(flag: string | undefined, effort: string | undefined, listed: readonly ReviewerEntry[] | undefined): string | ReviewerEntry[] {
+// a Bedrock id (`...-v1:0`) stays whole. `specs`: the reviewer table; tests
+// pass their own.
+export function reviewerChoice(flag: string | undefined, effort: string | undefined, listed: readonly ReviewerEntry[] | undefined, specs: readonly ReviewerSpec[] = REVIEWER_SPECS): string | ReviewerEntry[] {
   if (flag === undefined || flag === "auto") {
     if (effort !== undefined) throw new OpenQodexError(`--reviewer-effort goes with --reviewer <tool> or --reviewer <tool>:<model>, which says whose effort it is${flag === "auto" ? ", not auto" : ""}`);
     return flag ?? (listed !== undefined && listed.length > 0 ? [...listed] : "auto");
@@ -25,36 +26,41 @@ export function reviewerChoice(flag: string | undefined, effort: string | undefi
   const at = flag.indexOf(":");
   const tool = at < 0 ? flag : flag.slice(0, at);
   const model = at < 0 ? undefined : flag.slice(at + 1);
-  if (!(REVIEWER_NAMES as readonly string[]).includes(tool)) throw new OpenQodexError(`--reviewer must be auto, one of ${REVIEWER_NAMES.join(", ")}, or <tool>:<model> such as claude:opus, not ${flag}`);
+  const names = specs.map((s) => s.name);
+  if (!names.includes(tool)) throw new OpenQodexError(`--reviewer must be auto, one of ${names.join(", ")}, or <tool>:<model> such as claude:opus, not ${flag}`);
   if (model === undefined && effort === undefined) return tool;
-  const modelBad = model === undefined ? null : reviewerModelProblem(tool, model);
+  const modelBad = model === undefined ? null : reviewerModelProblem(tool, model, specs);
   if (modelBad !== null) throw new OpenQodexError(`--reviewer ${flag}: the model ${modelBad}`);
-  const effortBad = effort === undefined ? null : reviewerEffortProblem(tool, effort);
+  const effortBad = effort === undefined ? null : reviewerEffortProblem(tool, effort, specs);
   if (effortBad !== null) throw new OpenQodexError(`--reviewer-effort ${effortBad}`);
   return [{ tool, ...(model !== undefined ? { model } : {}), ...(effort !== undefined ? { effort } : {}) }];
 }
 
 // The list `init` writes when the project has none: the agent running init
-// first, then the other one when it can start here. Claude Code reviews with
-// opus at high effort; Codex with the first model its login lists (left
-// out when that list cannot be read) at high effort. Nothing when neither
-// agent runs init nor can start: the project then reviews with `auto`.
-export async function defaultReviewerList(drivers: readonly ReviewerDriver[], repoRoot: string): Promise<{ entries: ReviewerEntry[]; ready: boolean[] }> {
-  const host = hostAgent();
-  const order = (["claude", "codex"] as const).slice().sort((a, b) => Number(b === host) - Number(a === host));
+// first, then each other one a list may name, when it can start here. Each
+// entry is its row's initEntry: Claude Code reviews with opus at high
+// effort; Codex with the first model its login lists (left out when that
+// list cannot be read, or its row's model rule refuses it) at high effort.
+// Nothing when no such agent runs init nor can start: the project then
+// reviews with `auto`.
+export async function defaultReviewerList(drivers: readonly ReviewerDriver[], repoRoot: string, specs: readonly ReviewerSpec[] = REVIEWER_SPECS): Promise<{ entries: ReviewerEntry[]; ready: boolean[] }> {
+  const host = hostReviewer(process.env, specs);
+  const order = specs.filter((s) => s.listed && s.initEntry !== null).sort((a, b) => Number(b.name === host) - Number(a.name === host));
   const entries: ReviewerEntry[] = [];
   const ready: boolean[] = [];
-  for (const tool of order) {
+  for (const spec of order) {
+    const tool = spec.name;
+    const init = spec.initEntry!;
     const driver = drivers.find((d) => d.name === tool);
     if (driver === undefined) continue;
     const d = await driver.detect(repoRoot);
     if (!d.ok && tool !== host) continue;
-    if (tool === "claude") entries.push({ tool, model: "opus", effort: "high" });
-    else {
+    let model = init.model;
+    if (init.firstModel) {
       const top = d.ok && driver.models ? ((await driver.models(d.bin))?.top ?? null) : null;
-      // A slug the config would refuse is left out: Codex's own default then.
-      entries.push({ tool, ...(top !== null && reviewerModelProblem("codex", top) === null ? { model: top } : {}), effort: "high" });
+      if (top !== null && reviewerModelProblem(tool, top, specs) === null) model = top;
     }
+    entries.push({ tool, ...(model !== undefined ? { model } : {}), ...(init.effort !== undefined ? { effort: init.effort } : {}) });
     ready.push(d.ok);
   }
   return { entries, ready };

@@ -15,7 +15,8 @@ import { z } from "zod";
 import { MAX_GLOB } from "./glob.js";
 import { nearestName } from "./names.js";
 import { isRepoState, readFileBounded, readRepoFile } from "./repo-state.js";
-import { LISTED_REVIEWERS, reviewerEffortProblem, reviewerModelProblem } from "./reviewers.js";
+import { LISTED_REVIEWERS, REVIEWER_SPECS, autoOrderText, orList, reviewerEffortProblem, reviewerModelProblem } from "./reviewers.js";
+import type { ReviewerSpec } from "./reviewers.js";
 import type { ReviewerEntry } from "./reviewers.js";
 import { SEVERITIES } from "./severity.js";
 import type { BuiltinScanner, Config, CustomInstall, CustomScanner, JsonMap, LoadedConfig, Severity } from "./types.js";
@@ -95,7 +96,7 @@ export const CONFIG_KEYS: readonly ConfigKey[] = [
   {
     key: "review.reviewers",
     default: "[]",
-    description: "The reviewers to try, top to bottom, each a `tool` (claude or codex) with an optional `model` and `effort`. One that cannot start here is passed over with its reason; one whose model hits a limit or cannot serve stops the review, which starts again on the next entry. Empty: the agent you run the review from, then Claude Code, then Codex. `openqodex guide config` lists the values each tool takes.",
+    description: `The reviewers to try, top to bottom, each a \`tool\` (${orList(LISTED_REVIEWERS)}) with an optional \`model\` and \`effort\`. One that cannot start here is passed over with its reason; one whose model hits a limit or cannot serve stops the review, which starts again on the next entry. Empty: ${autoOrderText()}. \`openqodex guide config\` lists the values each tool takes.`,
   },
   {
     key: "review.reviewer_web",
@@ -272,7 +273,7 @@ const severityLevel = z.enum(SEVERITIES as [Severity, ...Severity[]]);
 // Built twice: strict, to name every unknown key, and stripping, to read the
 // values. The parsed YAML is never edited, because a YAML alias can share one
 // object between two sections.
-function schemas(strict: boolean) {
+function schemas(strict: boolean, listed: [string, ...string[]] = LISTED_REVIEWERS) {
   const obj = strict ? z.strictObject : z.object;
 
   const map = obj({
@@ -314,7 +315,7 @@ function schemas(strict: boolean) {
   // Each tool's model and effort are checked once the entry is read
   // (parseConfig), where the tool is known.
   const reviewer = obj({
-    tool: z.enum(LISTED_REVIEWERS),
+    tool: z.enum(listed),
     model: z.string().optional(),
     effort: z.string().optional(),
   });
@@ -467,6 +468,8 @@ export type ParseOptions = {
   runtimeVersion?: string;
   // The table of changes; tests pass their own rows.
   changes?: readonly ConfigChange[];
+  // The table of reviewers; tests pass their own rows.
+  specs?: readonly ReviewerSpec[];
 };
 
 function versionParts(v: string): [number, number, number] | null {
@@ -494,6 +497,9 @@ function lookup(data: unknown, path: string[]): { set: boolean; value: unknown }
 // Parses the text of a config file. `file` names it in error messages.
 export function parseConfig(source: string, file: string = CONFIG_FILE, opts: ParseOptions = {}): { config: Config; warnings: string[] } {
   const changes = opts.changes ?? CONFIG_CHANGES;
+  const specs = opts.specs ?? REVIEWER_SPECS;
+  const listed = specs.filter((s) => s.listed).map((s) => s.name) as [string, ...string[]];
+  const { STRICT: strictSchemas, STRIPPING: strippingSchemas } = opts.specs === undefined ? { STRICT, STRIPPING } : { STRICT: schemas(true, listed), STRIPPING: schemas(false, listed) };
   let data: unknown;
   try {
     data = parseYaml(source);
@@ -545,7 +551,7 @@ export function parseConfig(source: string, file: string = CONFIG_FILE, opts: Pa
     }
   }
 
-  const strict = STRICT.file.safeParse(data);
+  const strict = strictSchemas.file.safeParse(data);
   if (!strict.success) {
     const real = strict.error.issues.find((i) => i.code !== "unrecognized_keys");
     if (real) failAt(real.path, real.message);
@@ -557,7 +563,7 @@ export function parseConfig(source: string, file: string = CONFIG_FILE, opts: Pa
       }
     }
   }
-  const result = STRIPPING.file.safeParse(data);
+  const result = strippingSchemas.file.safeParse(data);
   if (!result.success) failAt(result.error.issues[0].path, result.error.issues[0].message);
   const yaml = result.data;
 
@@ -594,7 +600,7 @@ export function parseConfig(source: string, file: string = CONFIG_FILE, opts: Pa
 
   const reviewers: ReviewerEntry[] = (yaml.review?.reviewers ?? []).map((entry, i) => {
     for (const [key, problem] of [["model", reviewerModelProblem], ["effort", reviewerEffortProblem]] as const) {
-      const why = entry[key] === undefined ? null : problem(entry.tool, entry[key]);
+      const why = entry[key] === undefined ? null : problem(entry.tool, entry[key], specs);
       if (why !== null) failAt(["review", "reviewers", i, key], why);
     }
     return { tool: entry.tool, ...(entry.model !== undefined ? { model: entry.model } : {}), ...(entry.effort !== undefined ? { effort: entry.effort } : {}) };

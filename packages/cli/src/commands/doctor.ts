@@ -12,14 +12,14 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { statSync } from "node:fs";
-import { OpenQodexError, findRepoRoot, loadConfig } from "@openqodex/core";
+import { OpenQodexError, autoOrderText, entryLabel, findRepoRoot, loadConfig } from "@openqodex/core";
 import type { ToolStatus } from "@openqodex/core";
 import { checkScanners, choiceLine, downloadsFor, installTools, openqodexHome, repoInventory, selectScanners, toolchainHash, toolsDir, toolStatuses, trustState } from "@openqodex/scanners";
 import type { PreinstallResult, ScannerChoice } from "@openqodex/scanners";
 import { EXIT_OK, EXIT_TOOL_FAILED } from "../exit-codes.js";
 import { parseFlags } from "../flags.js";
 import { progress } from "../pipeline.js";
-import { claudeDriver, codexDriver, cursorDriver } from "@openqodex/review";
+import { DRIVERS } from "@openqodex/review";
 import type { ReviewerEntry } from "@openqodex/core";
 import { listReadiness } from "../reviewers/list.js";
 import { personalWebOff, projectFile, retiredReviewerWarning } from "../reviewers/settings.js";
@@ -133,10 +133,10 @@ function text(r: Report): string {
     for (const c of r.custom) lines.push(`  ${c.name}  ${c.source}  ${c.trust}`);
   }
   if (r.reviewers !== null) {
-    if (r.reviewers.entries === null) lines.push("", "Reviewers  none listed in the project's config: the agent you run the review from, then Claude Code, then Codex");
+    if (r.reviewers.entries === null) lines.push("", `Reviewers  none listed in the project's config: ${autoOrderText()}`);
     else {
       lines.push("", "Reviewers  the project's list, tried top to bottom");
-      r.reviewers.entries.forEach((e, i) => lines.push(`  ${i + 1}. ${[e.tool, ...(e.model !== undefined ? [`model ${e.model}`] : []), ...(e.effort !== undefined ? [`effort ${e.effort}`] : [])].join(", ")}: ${e.line}`));
+      r.reviewers.entries.forEach((e, i) => lines.push(`  ${i + 1}. ${entryLabel(e)}: ${e.line}`));
     }
     lines.push(`  reviewer_web: ${r.reviewers.web}`);
   }
@@ -199,7 +199,7 @@ export async function run(args: string[]): Promise<number> {
       const n = loaded.config.custom.length;
       configLine = loaded.path === null ? "no config, defaults in use" : `ok, ${n} custom scanner${n === 1 ? "" : "s"}`;
       const listed = loaded.config.reviewers;
-      const rows = listed === undefined ? null : await listReadiness(listed, [claudeDriver, codexDriver, cursorDriver], repo);
+      const rows = listed === undefined ? null : await listReadiness(listed, DRIVERS, repo);
       reviewers = { web: loaded.config.reviewerWeb === false || personalWebOff(openqodexHome()) ? "off" : "on", entries: rows === null ? null : rows.map((row) => ({ ...row.entry, ready: row.version !== null, line: row.line })) };
       if (loaded.warnings.length > 0) configLine += ` (${loaded.warnings.join("; ")})`;
       for (const row of n > 0 ? trustState(repo, loaded.config) : []) {

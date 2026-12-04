@@ -7,6 +7,7 @@ import { deletionLabel, unreadRangeCount, deletionLabels, shortenedMissing } fro
 import { hunkFragmentLabel } from "../delivery.js";
 import type { CompletionRecord, ModelCompletionRecord, Report, ReportFinding, ReviewerRecord } from "../types.js";
 import { passedLines } from "../types.js";
+import { reviewerLabel } from "../reviewers.js";
 import { candidateLocation, coverageLine, display, escapeMarkdown, findingTitle, firstLine, location, lowConfidenceReason, notOpenedLabel, observationsOmittedLine, orderFindings, orderObservations, orderPossible, ruleLabel, severityBreakdown, verdictLine } from "./common.js";
 import { impactLine } from "./terminal.js";
 
@@ -26,9 +27,6 @@ const UNCHECKED = "Unchecked scanner candidates, not a review";
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-// The product name of a driver, for the report.
-const PRODUCT: Record<string, string> = { claude: "Claude Code", codex: "Codex", cursor: "Cursor" };
-export const product = (driver: string) => PRODUCT[driver] ?? driver;
 
 export function reviewerLine(r: ReviewerRecord | null): string {
   if (r === null) return "Reviewer: none started";
@@ -199,7 +197,7 @@ function lines(report: Report): Line[] {
     if (c.refused?.length) out.push({ kind: "text", text: `These requests were refused and were not served: ${c.refused.join(", ")}` });
     if (c.trace_complete === false) {
       // Reads were not measured: say so, never "Files not read".
-      const by = `not recorded by ${c.reviewer ? product(c.reviewer.driver) : "the reviewer"}`;
+      const by = `not recorded by ${c.reviewer ? reviewerLabel(c.reviewer.driver) : "the reviewer"}`;
       out.push({ kind: "field", label: "Files the reviewer opened", text: by });
       out.push({ kind: "field", label: "Reads outside the snapshot", text: by });
     } else {
