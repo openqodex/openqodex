@@ -450,7 +450,7 @@ A rate limit, an overload or a dropped connection is retried, up to three times 
 
 ### When the home folder is not trusted
 
-Provider settings are read only from a home no repository can write. When `OPENQODEX_HOME` points inside a git repository or the review snapshots, or the home or its `config.yaml` is a link, not yours, or writable by others, keyed providers are off. A review whose list names a provider then prints four lines that say why and how to fix it. Everything else in the file works as before.
+Provider settings are read only from a home no repository can write. When `OPENQODEX_HOME` points inside a git repository or the review snapshots, or at a file, or the home or its `config.yaml` is a link, not yours, or writable by others, keyed providers are off. A review whose list names a provider then prints four lines that say why and how to fix it. Everything else in the file works as before.
 
 ## The user config, ~/.openqodex/config.yaml
 

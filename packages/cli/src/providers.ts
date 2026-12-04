@@ -16,6 +16,7 @@
 //       repos: ["~/work/*"]          only these repositories; left out: any
 //       allow_env_proxy: true        a proxy from the environment is allowed
 import { existsSync, lstatSync, realpathSync } from "node:fs";
+import type { Stats } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { parseDocument } from "yaml";
@@ -75,13 +76,24 @@ const realOr = (path: string): string => {
   }
 };
 
+// What is at `path`: undefined when nothing is, null when a part of the
+// path above it is a file.
+function entryAt(path: string): Stats | undefined | null {
+  try {
+    return lstatSync(path, { throwIfNoEntry: false });
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOTDIR") return null;
+    throw e;
+  }
+}
+
 // Whether a folder from `path` up to the disk root holds a `.git` entry:
 // the repository under review, a sibling clone, a worktree, a submodule and
 // a review snapshot all do.
 export function inGitWorkTree(path: string): boolean {
   for (const start of new Set([resolve(path), realOr(path)])) {
     for (let at = start; ; at = dirname(at)) {
-      if (lstatSync(join(at, ".git"), { throwIfNoEntry: false }) !== undefined) return true;
+      if (entryAt(join(at, ".git"))) return true;
       if (dirname(at) === at) break;
     }
   }
@@ -99,6 +111,8 @@ export function trustedProviderHome(homes: MachineHomes = machineHomes()): HomeT
   const home = resolve(homes.home);
   const own = resolve(homes.account, ".openqodex");
   const no = (why: string): HomeTrust => ({ ok: false, home, why });
+  const at = entryAt(home);
+  if (at === null || (at !== undefined && !at.isSymbolicLink() && !at.isDirectory())) return no("is not a folder");
   const accountOwn = home === own || (existsSync(home) && realOr(home) === realOr(own));
   if (!accountOwn) {
     if (inGitWorkTree(home)) return no("is inside a git repository");
@@ -126,6 +140,7 @@ export function untrustedHomeLines(trust: Extract<HomeTrust, { ok: false }>): st
     "is reached through a link": "Replace the link with the folder or file itself.",
     "is writable by other users": "Remove write access for other users, with chmod go-w.",
     "is not owned by you": "Point OPENQODEX_HOME at a folder you own.",
+    "is not a folder": "Point OPENQODEX_HOME at a folder, not a file.",
   };
   return [
     "openqodex: keyed providers are off for this run.",

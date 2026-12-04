@@ -36,11 +36,13 @@
 //     provider is used anyway; allow_env_proxy also lifts the TLS check;
 //     a spelling Node takes (--use_env_proxy, a quoted flag) or a link to
 //     the CA file gets past the check.
+// 14. A home that is a file, or sits under one, crashes the run instead
+//     of being refused with its reason.
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { machineProviders, networkProblem, resolveProvider, trustedProviderHome } from "../src/providers.js";
+import { machineProviders, networkProblem, resolveProvider, trustedProviderHome, untrustedHomeLines } from "../src/providers.js";
 import type { MachineHomes } from "../src/providers.js";
 import { listReadiness, reviewerChoice } from "../src/reviewers/list.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
@@ -230,6 +232,17 @@ describe("the folder provider settings are read from", () => {
     const g = machineProviders({ home: group, account: a });
     expect(g.trust.ok || g.trust.why).toBe("is writable by other users");
     expect(g.definitions.size).toBe(0);
+  });
+
+  it("14. a home that is a file, or sits under a file, is refused in one line instead of crashing", () => {
+    const outside = tempDir("oq-prov-file-");
+    writeFileSync(join(outside, "config.yaml"), "providers:\n  litellm:\n", { mode: 0o600 });
+    for (const home of [join(outside, "config.yaml"), join(outside, "config.yaml", "home")]) {
+      const t = trustedProviderHome({ home, account: account() });
+      expect(t.ok || t.why, home).toBe("is not a folder");
+      expect(reason(resolveProvider("litellm", "m", { repoRoot: outside, env: {}, execArgv: [], homes: { home, account: account() } }))).toBe(`keyed providers are off for this run: the OpenQodex home ${home} is not a folder`);
+    }
+    expect(untrustedHomeLines({ ok: false, home: join(outside, "config.yaml"), why: "is not a folder" })[3]).toBe("Point OPENQODEX_HOME at a folder, not a file.");
   });
 
   it("10. an untrusted home turns every provider off with its reason", () => {
