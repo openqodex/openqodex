@@ -21,6 +21,8 @@
 // 16. Reviewer briefs leave masked values unexplained or permit placeholder claims.
 // 22. Reviewers ignore the graph block and its answer files because the work
 //     steps never name them, or the steps name a graph that did not run.
+// 23. The verifier never sees the context items given with the review, so it
+//     judges a candidate without what the author says the change does.
 // 21. The finder's answer example repeats one entry per hunk, so a large unit
 //     buries real bugs in notes, or the finder is not told how to group,
 //     raise or rule out a change, or to check the siblings of a fixed piece.
@@ -574,4 +576,14 @@ describe("graph work steps", () => {
       }
     }
   });
+});
+
+it("shows the verifier the context items given with the review, after the conventions", () => {
+  const context = [{ kind: "note" as const, source: "host", text: "The search now matches partial names." }];
+  const text = buildVerifyBrief(args({ instructionFiles: [{ path: "STYLE.md", text: "Use clear names." }], context }), batch).text;
+  expect(text).toContain("## Notes given with this review");
+  expect(text).toContain("> The search now matches partial names.");
+  expect(text.indexOf("STYLE.md")).toBeLessThan(text.indexOf("## Notes given with this review"));
+  expect(text.indexOf("## Notes given with this review")).toBeLessThan(text.indexOf("## The file"));
+  expect(buildVerifyBrief(args(), batch).text).not.toContain("given with this review\n");
 });

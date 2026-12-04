@@ -74,10 +74,10 @@ export function buildFindBrief(args: StagedBriefArgs, unit: ReviewUnit, pass: Fi
   return { text, diffFiles: hunks.diffFiles, carried: hunks.carried, bytes: Buffer.byteLength(text, "utf8") };
 }
 
-// The brief of one verifier session: that file's hunks with their ids, the
-// code around the file, each candidate with its claim, evidence and the
-// passes that raised it, the scanner candidates of the file, and the verdict
-// shape (VerifyAnswer).
+// The brief of one verifier session: the context items given with the
+// review, that file's hunks with their ids, the code around the file, each
+// candidate with its claim, evidence and the passes that raised it, the
+// scanner candidates of the file, and the verdict shape (VerifyAnswer).
 export function buildVerifyBrief(args: StagedBriefArgs, batch: VerifyBatch): { text: string } {
   // With convention files supplied, a broken written rule is a finding.
   const rules = (args.instructionFiles ?? []).length > 0;
@@ -89,6 +89,8 @@ export function buildVerifyBrief(args: StagedBriefArgs, batch: VerifyBatch): { t
     targetBlock(args.target, true),
     instructionsBlock(args.instructions ?? "", args.instructionsFrom, "verify"),
     conventionsBlock(args.instructionFiles ?? [], "verify"),
+    // Stated intent among them: the verifier checks a claim against it too.
+    contextBlocks(args.context ?? [], "verify"),
     `## The file\n\n${batch.file}`,
     batch.digest ? digestBlock(batch.digest, batch.hunks, batch.file) : hunksBlock(args.change, shown, args.secrets).text,
     batch.digest ? batch.citedText ?? "Read the cited lines with your tools." : omittedHeadings(omitted, args.change),
