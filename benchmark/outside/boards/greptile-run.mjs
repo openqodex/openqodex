@@ -5,6 +5,9 @@
 // A priced run names its wave (--wave): the forecast is reserved in the
 // wave journal (lib/wave.mjs) after --max-usd passes it, and settled with
 // the relay's reported usage at the pinned prices.
+// --tune-diagnostic judges a saved tune run of any build with the same judge,
+// prompt and scoring, and no comparison record: a tune-side diagnostic,
+// written only to --out, never published (failures T1 to T5 in the test).
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,11 +16,12 @@ import { greptileInput, readBoardReviews } from "../../lib/board-reviews.mjs";
 import { benchRoot } from "../../lib/cases.mjs";
 import { relayClient } from "../../lib/calibration-relay.mjs";
 import { costOfUsage } from "../../lib/calibration.mjs";
-import { validateComparison, validateRunManifest } from "../../lib/comparison.mjs";
+import { boardFingerprint, validateComparison, validateRunManifest } from "../../lib/comparison.mjs";
+import { calibrationUnit, diagnosticLabel, diagnosticOut, spendOnJudge, waveRunId } from "../../lib/diagnostic-judge.mjs";
 import { repeatRange } from "../../lib/noise.mjs";
 import { value } from "../../lib/score.mjs";
-import { PURPOSES, needsPurpose, readSuite } from "../../lib/suites.mjs";
-import { openWave, reserve, settle } from "../../lib/wave.mjs";
+import { PURPOSES, SUITES, exposureSplitProblems, needsPurpose, readSuite } from "../../lib/suites.mjs";
+import { committedAtHead, openWave, reserve, settle } from "../../lib/wave.mjs";
 import { GREPTILE_PROMPT, GREPTILE_PROMPT_HASH, judgeGreptile } from "./greptile-judge.mjs";
 
 const read = (file) => JSON.parse(readFileSync(file, "utf8"));
@@ -25,12 +29,14 @@ const write = (file, data) => { mkdirSync(join(file, ".."), { recursive: true })
 
 function options(argv) {
   const [folder, ...args] = argv;
-  const opts = { folder, release: null, dryRun: false, force: false, maxUsd: null, wave: null };
-  if (!folder || folder.startsWith("--")) throw new Error("usage: greptile-run.mjs <run> --release <name> [--dry-run (refuses a folder holding eval.json)] [--max-usd <n> --wave <id>] [--force (priced runs only; after judging succeeds, moves old outside/greptile/ to outside/greptile.superseded-<UTC timestamp>/; nothing is deleted)]");
+  const opts = { folder, release: null, dryRun: false, force: false, maxUsd: null, wave: null, tune: false, out: null };
+  if (!folder || folder.startsWith("--")) throw new Error("usage: greptile-run.mjs <run> --release <name> [--dry-run (refuses a folder holding eval.json)] [--max-usd <n> --wave <id>] [--force (priced runs only; after judging succeeds, moves old outside/greptile/ to outside/greptile.superseded-<UTC timestamp>/; nothing is deleted)]\n       greptile-run.mjs <tune run> --tune-diagnostic --out <folder outside the run> [--dry-run] [--max-usd <n> --wave <id>]");
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
     if (flag === "--dry-run") opts.dryRun = true;
     else if (flag === "--force") opts.force = true;
+    else if (flag === "--tune-diagnostic") opts.tune = true;
+    else if (flag === "--out" && args[i + 1]) opts.out = args[++i];
     else if (flag === "--release" && args[i + 1]) {
       opts.release = args[++i];
       if (!/^[a-z0-9][a-z0-9.-]*$/.test(opts.release)) throw new Error("--release must name a comparison record");
@@ -40,6 +46,13 @@ function options(argv) {
       if (!Number.isFinite(opts.maxUsd) || opts.maxUsd < 0) throw new Error("--max-usd must be a nonnegative dollar amount");
     } else throw new Error(`unknown or incomplete option ${flag}`);
   }
+  if (opts.tune) {
+    if (opts.release !== null) throw new Error("a tune diagnostic names no comparison record: drop --release, or drop --tune-diagnostic for a board run");
+    if (opts.force) throw new Error("a tune diagnostic never writes over one: drop --force");
+    if (opts.out === null) throw new Error("--out <folder> is required: a tune diagnostic is written only outside the run");
+    return opts;
+  }
+  if (opts.out !== null) throw new Error("--out is for --tune-diagnostic only; a board run writes outside/greptile in the run");
   if (opts.release === null) throw new Error("--release <name> is required");
   if (opts.force && opts.dryRun) throw new Error("--force is accepted only on a priced run");
   if (!opts.dryRun && opts.wave === null) throw new Error("--wave <id> is required for a priced run: its forecast is reserved in the wave's journal before any judge call (node benchmark/lib/wave.mjs --wave-new <id> starts one)");
@@ -49,11 +62,96 @@ function options(argv) {
 /** Convert and, unless dry, judge a run through the uncached relay. */
 export async function main(argv = process.argv.slice(2), { root = benchRoot } = {}) {
   const opts = options(argv);
+  if (opts.tune) return tuneDiagnostic(opts, { root });
   const record = read(join(root, "index/comparisons", `${opts.release}.json`));
   if (record.release !== opts.release) throw new Error("comparison record names another release");
   // Record validation covers the calibration bytes.
   if (!validateComparison(record, { root, build: record.build }).accepted) throw new Error("the comparison record is not accepted");
   return judgeRun(opts, record, { root });
+}
+
+/**
+ * The board's scoring of every tool of a converted run: each case with a
+ * comment goes to the board's judge, a case with none is missed by script,
+ * and a held tool is not sent. Writes <into>/<tool>/verdicts.json.
+ */
+async function judgeTools(run, input, { truthSet, relay, into }) {
+  const perTool = {};
+  for (const t of run.tools) {
+    // Keep suite order in the file, including misses which use no model.
+    const mine = input.cases.filter((c) => c.tool === t.tool);
+    const of = run.suite.cases.length;
+    const notRun = mine.filter((c) => c.status === "not-run").length;
+    if (t.held) {
+      perTool[t.tool] = { config: t.config, boardConfig: t.boardConfig, held: input.tools.find((row) => row.tool === t.tool).held, caught: null, missed: null, of, planned: of - notRun, notRun, rate: null };
+      continue;
+    }
+    const reasons = [];
+    const judged = await judgeGreptile(mine.filter((c) => c.comments.length > 0), { truthSet, complete: async (request) => {
+      const answer = await relay.complete(GREPTILE_PROMPT, request);
+      reasons.push(typeof answer.reasoning === "string" ? answer.reasoning : "judge");
+      return answer;
+    } });
+    const labels = new Map(judged.map((v, i) => [v.id, { ...v, reason: reasons[i] }]));
+    const verdicts = mine.map((c) => labels.get(c.id) ?? { id: c.id, label: "missed", reason: ["not-run", "failed", "unstarted"].includes(c.status) ? c.status : "empty" });
+    const caught = verdicts.filter((v) => v.label === "caught").length;
+    perTool[t.tool] = { config: t.config, boardConfig: t.boardConfig, caught, missed: of - caught, of, planned: of - notRun, notRun, rate: value({ hit: caught, of }) };
+    write(join(into, t.tool, "verdicts.json"), verdicts);
+  }
+  return perTool;
+}
+
+/**
+ * A tune-side diagnostic: a saved tune run of any build, judged on the tune
+ * cases with the board's judge, prompt, truth profile and scoring, and no
+ * comparison record. Every other run is refused before any truth is read:
+ * score and test cases are judged only on a release run with a signed
+ * record. The result goes to --out, outside the run, labelled never
+ * publishable, so the board and the comparison never read it.
+ */
+export async function tuneDiagnostic(opts, { root = benchRoot } = {}) {
+  const pin = boardFingerprint("greptile", { root });
+  const truthSet = pin.profile;
+  if (GREPTILE_PROMPT_HASH !== pin.promptHash) throw new Error("Greptile prompts differ from the board pin");
+  const folder = resolve(opts.folder);
+  const out = diagnosticOut(opts.out, folder);
+  const manifest = read(join(folder, "manifest.json"));
+  if (manifest.suite !== "greptile") throw new Error(`a tune diagnostic judges Greptile tune cases only, and the run is of suite ${manifest.suite}: held-out cases are judged only on a release run with a signed comparison record`);
+  if (manifest.mode === "scan") throw new Error("a scanner-only run shows no review for the board to judge");
+  if (manifest.purpose !== "tune") throw new Error(`a tune diagnostic judges a tune run only, and this run's purpose is ${manifest.purpose ?? "none"}: score and test cases are judged only on a release run with a signed comparison record (--release)`);
+  // No signed record pins the split here, so the split's sides are trusted
+  // only as committed at HEAD and only when they pass the exposure check.
+  if (!committedAtHead(root, join(root, SUITES.greptile.split))) throw new Error(`${SUITES.greptile.split} differs from the one committed at HEAD: a tune diagnostic reads only the committed split, so no score case moves to the tune side`);
+  const suite = readSuite("greptile", { root });
+  const exposure = exposureSplitProblems(suite.split, suite.file.cases);
+  if (exposure.length > 0) throw new Error(`${SUITES.greptile.split} fails the exposure split check, so its tune cases cannot be told from its score cases: ${exposure.join("; ")}`);
+  if (manifest.splitHash !== suite.splitHash) throw new Error(`the run's split hash ${manifest.splitHash} differs from the split the suite reads now (${suite.splitHash}), so its tune cases cannot be told from its score cases`);
+  const run = readBoardReviews(folder, { root, heading: `${folder} is not a tune run the diagnostic can judge:` });
+  const outsideTune = run.cases.filter((c) => c.split !== "dev").map((c) => c.id);
+  if (run.suite.subset !== "tune" || outsideTune.length > 0) throw new Error(`a tune diagnostic reads tune cases only; it would read ${outsideTune.join(", ") || run.suite.subset}`);
+  const input = greptileInput(folder, truthSet, { root });
+  const held = new Set(run.tools.filter((t) => t.held).map((t) => t.tool));
+  for (const t of run.tools) if (t.held) console.log(`Held, not sent: ${t.tool}: ${run.held.filter((h) => h.tool === t.tool).map((h) => `${h.case} index ${h.index}: lacks ${h.lacking.join(", ")}`).join("; ")}`);
+  const judgedCases = input.cases.filter((c) => !held.has(c.tool) && c.comments.length > 0).length;
+  const forecast = judgedCases * calibrationUnit(pin, { root });
+  console.log(`A tune-side diagnostic, never published: ${run.suite.size} tune cases of the suite's ${suite.file.cases.length}. Forecast: USD ${forecast.toFixed(6)} for ${judgedCases} judged cases.`);
+  if (opts.dryRun) { write(join(out, "input.json"), input); return 0; }
+  const label = diagnosticLabel("tune-side diagnostic", { purpose: "tune", subset: run.suite.subset, cases: run.suite.size, build: manifest.build ?? null });
+  const pending = `${out}.pending`;
+  if (existsSync(pending)) throw new Error(`${pending} exists already; move it aside first`);
+  await spendOnJudge({ wave: opts.wave, maxUsd: opts.maxUsd, forecast, id: `${waveRunId(run.manifest)}:judge-greptile-tune`, path: "judge-greptile", calls: judgedCases, root }, async (relay) => {
+    write(join(pending, "input.json"), input);
+    const perTool = await judgeTools(run, input, { truthSet, relay, into: pending });
+    // diagnostic.json, never eval.json: the board reader reads only eval.json.
+    write(join(pending, "diagnostic.json"), {
+      version: 1, diagnostic: label, board: { name: pin.name, repository: pin.repository, commit: pin.commit, judgeModel: pin.judgeModel, promptHash: pin.promptHash },
+      truthSet, judgeModel: relay?.model ?? null, promptHash: GREPTILE_PROMPT_HASH,
+      manifestSha256: run.manifestSha256, splitHash: run.manifest.splitHash, half: { purpose: "tune", subset: run.suite.subset, cases: run.suite.size },
+      relay: relay ? await relay.counts() : null, perTool, range: repeatRange("greptile", perTool),
+    });
+  });
+  renameSync(pending, out);
+  return 0;
 }
 
 /** Judge with the accepted record supplied by main, or a fixture record. */
@@ -120,28 +218,7 @@ export async function judgeRun(opts, record, { root = benchRoot } = {}) {
   let relay;
   try {
     if (judgedCases > 0) relay = await relayClient({});
-    const perTool = {};
-    for (const t of run.tools) {
-      // Keep suite order in the file, including misses which use no model.
-      const mine = input.cases.filter((c) => c.tool === t.tool);
-      const of = run.suite.cases.length;
-      const notRun = mine.filter((c) => c.status === "not-run").length;
-      if (t.held) {
-        perTool[t.tool] = { config: t.config, boardConfig: t.boardConfig, held: input.tools.find((row) => row.tool === t.tool).held, caught: null, missed: null, of, planned: of - notRun, notRun, rate: null };
-        continue;
-      }
-      const reasons = [];
-      const judged = await judgeGreptile(mine.filter((c) => c.comments.length > 0), { truthSet, complete: async (request) => {
-        const answer = await relay.complete(GREPTILE_PROMPT, request);
-        reasons.push(typeof answer.reasoning === "string" ? answer.reasoning : "judge");
-        return answer;
-      } });
-      const labels = new Map(judged.map((v, i) => [v.id, { ...v, reason: reasons[i] }]));
-      const verdicts = mine.map((c) => labels.get(c.id) ?? { id: c.id, label: "missed", reason: ["not-run", "failed", "unstarted"].includes(c.status) ? c.status : "empty" });
-      const caught = verdicts.filter((v) => v.label === "caught").length;
-      perTool[t.tool] = { config: t.config, boardConfig: t.boardConfig, caught, missed: of - caught, of, planned: of - notRun, notRun, rate: value({ hit: caught, of }) };
-      write(join(pending, t.tool, "verdicts.json"), verdicts);
-    }
+    const perTool = await judgeTools(run, input, { truthSet, relay, into: pending });
     const counts = relay ? await relay.counts() : null;
     write(join(pending, "eval.json"), {
       version: 1, board: { name: pin.name, repository: pin.repository, commit: pin.commit, judgeModel: pin.judgeModel, promptHash: pin.promptHash },

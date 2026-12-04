@@ -19,6 +19,7 @@
 // would pass the wave's cap. At its end the path settles with what it
 // spent. A path that dies leaves its reservation standing, so it keeps
 // counting until a person settles it with --settle.
+// The planted text judge (planted-judge.mjs) is a paid path too.
 //
 // The cap counts money billed. A run that bills nothing per call (Claude
 // Code on a subscription, Codex on a ChatGPT login) still reports a dollar
@@ -55,7 +56,7 @@ import { comparisonHash } from "./comparison.mjs";
 import { isPersonName, readPeople } from "./rulings.mjs";
 
 export const WAVE_CAP_USD = 10;
-export const WAVE_PATHS = ["run", "loop", "judge-greptile", "judge-martian", "judge-aacr", "judge-wording", "calibrate"];
+export const WAVE_PATHS = ["run", "loop", "judge-greptile", "judge-martian", "judge-aacr", "judge-wording", "judge-planted", "calibrate"];
 const ID = /^[a-z0-9][a-z0-9.-]*$/;
 
 /** A refusal of the wave journal: nothing was spent. */
@@ -82,7 +83,7 @@ function append(file, line) {
 // person in review-queue/people.json signed (its acceptance hash matches),
 // committed at HEAD as it stands, whose capUsd allows the cap. A record
 // written locally with a made-up person authorises nothing.
-function committedAtHead(root, path) {
+export function committedAtHead(root, path) {
   try {
     const top = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     const rel = relative(realpathSync(top), realpathSync(path)).split(sep).join("/");
