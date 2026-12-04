@@ -326,3 +326,16 @@ it("12. keeps 81 hunks of one file in one unit once briefs show their context ro
   expect(text).toContain(" context line 807\n context line 808\n context line 809\n-old 810");
   expect(Buffer.byteLength(text)).toBeLessThanOrEqual(256 * 1024);
 });
+
+it("13. keeps 380 small hunks of one file in one unit when their brief is far under the bound", () => {
+  const { change, config, scan } = fixture(["a.txt"]);
+  const lines = Array.from({ length: 380 }, (_, i) => 10 + 10 * i);
+  change.coverage.set("a.txt", makeLineSet(lines));
+  change.diffs![0]!.text = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n" + lines.map((l) => [`@@ -${l},1 +${l},1 @@`, `-old ${l}`, `+new ${l}`].join("\n")).join("\n") + "\n";
+  const refs = hunkRefs(change);
+  const render = (unit: import("@openqodex/core").ReviewUnit) => buildFindBrief({ change, config, scan, lenses: [], secrets: [] }, unit, "local").text;
+  const units = unitsOf(change, refs, render);
+  expect(refs).toHaveLength(380);
+  expect(Buffer.byteLength(render({ id: "u1", files: ["a.txt"], hunks: refs, diffBytes: 0 }))).toBeLessThan(64 * 1024);
+  expect(units).toHaveLength(1);
+});

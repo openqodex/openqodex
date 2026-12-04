@@ -477,9 +477,10 @@ export function unitsOf(change: Change, hunks: HunkRef[], brief?: (unit: ReviewU
   let unit: ReviewUnit | null = null;
   let rows = 0;
   let estimate = base;
-  // Include the per-entry answer example, file listing and diff framing,
-  // and the unchanged rows a brief shows around the hunk: six of 80 bytes.
-  const weight = (ref: HunkRef) => ref.bytes! + Buffer.byteLength(partHeading(ref, true, change), "utf8") + 220 + Buffer.byteLength(ref.path, "utf8") + 2 * HUNK_CONTEXT_ROWS * 80;
+  // Include the heading, the file listing, the diff fence and spacing (about
+  // 20 bytes, so 32), and the unchanged rows a brief shows around the hunk:
+  // six of 80 bytes. The answer example no longer grows with each hunk.
+  const weight = (ref: HunkRef) => ref.bytes! + Buffer.byteLength(partHeading(ref, true, change), "utf8") + 32 + Buffer.byteLength(ref.path, "utf8") + 2 * HUNK_CONTEXT_ROWS * 80;
   const close = () => {
     if (!unit) return;
     // Estimates avoid growing trial renders. Check the real serialization only

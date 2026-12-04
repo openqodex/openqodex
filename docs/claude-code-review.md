@@ -39,7 +39,7 @@ OpenQodex cuts a large changed range into measured parts.
 Each part holds at most 4,000 rendered rows (`DELIVER_LINES`).
 Each part holds at most 120 KB of rendered diff (`MAX_UNIT_DIFF_BYTES`).
 KB means 1,024 bytes here.
-Headers and context lines count towards both limits.
+Headers count towards both limits.
 A finder or verifier brief also shows up to three unchanged lines on each side of a changed range.
 Those lines are for reading: they count towards neither limit, and they never count as reviewed.
 A unit is the work one pair of finder sessions receives.
