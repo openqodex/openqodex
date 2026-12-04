@@ -164,7 +164,8 @@ describe("two reviewers side by side, through the command", () => {
     const b = await stub(dir, { always: 401 });
     const home = machine(a, b);
     const r = review(dir, home);
-    expect([0, 1], r.stderr).toContain(r.status);
+    // The surviving reviewer's major finding blocks.
+    expect(r.status, r.stderr).toBe(1);
     const report = json<Report>(join(runDir(dir), "report.json"));
     expect(report.findings.map((f) => [f.title, f.found_by])).toEqual([[SHARED.title, ["alpha:alpha-model"]]]);
     expect(report.seats?.map((s) => [s.name, s.status])).toEqual([
@@ -172,8 +173,25 @@ describe("two reviewers side by side, through the command", () => {
       ["beta:beta-model", "failed"],
     ]);
     expect(r.stdout).toContain("Reviewers: 1 of 2 finished.");
-    expect(r.stdout).toMatch(/- beta:beta-model did not finish\. .+\. It gave no answer\./);
+    expect(r.stdout).toMatch(/- beta:beta-model did not finish\. .+\. It gave no answer\. Sent by key to 127\.0\.0\.1/);
+    expect(report.seats?.map((s) => (s as Seat & { kind: string }).kind)).toEqual(["keyed", "keyed"]);
     expect(homeReceipt(home)).toMatchObject({ seats_finished: 1, seats_asked: 2 });
+  });
+
+  it("5. one reviewer blocks and the other finds nothing: the review blocks, and each address shows once", async () => {
+    const dir = repo(SET);
+    const a = await stub(dir, { plants: [SHARED] });
+    const b = await stub(dir);
+    const home = machine(a, b);
+    const r = review(dir, home);
+    expect(r.status, r.stderr).toBe(1);
+    const report = json<Report>(join(runDir(dir), "report.json"));
+    expect(report.verdict).toBe("blocked");
+    expect(report.findings.map((f) => [f.title, f.found_by])).toEqual([[SHARED.title, ["alpha:alpha-model"]]]);
+    expect(report.seats?.map((s) => [s.name, s.status, s.findings])).toEqual([["alpha:alpha-model", "complete", 1], ["beta:beta-model", "complete", 0]]);
+    expect(r.stdout).not.toMatch(/^Reviewer: /m);
+    expect(r.stdout).toMatch(/- alpha:alpha-model finished\. .+ Sent by key to 127\.0\.0\.1:\d+\./);
+    expect(r.stdout).toMatch(/- beta:beta-model finished\. No findings\. Sent by key to 127\.0\.0\.1:\d+\./);
   });
 
   it("6. a config without review.side_by_side reviews as before: no seats, no names, no Reviewers block", async () => {
@@ -201,12 +219,12 @@ describe("two reviewers side by side, through the command", () => {
     const b = await stub(dir, { plants: [SHARED] });
     const home = machine(a, b);
     const both = review(dir, home);
-    expect([0, 1], both.stderr).toContain(both.status);
+    expect(both.status, both.stderr).toBe(1);
     const policy = homeReceipt(home).reviewer_policy;
     expect(policy).toBeDefined();
     const before = b.requests().length;
     const one = review(dir, home, ["--reviewer", "alpha:alpha-model"]);
-    expect([0, 1], one.stderr).toContain(one.status);
+    expect(one.status, one.stderr).toBe(1);
     expect(b.requests().length).toBe(before);
     expect(one.stdout).not.toContain("Reviewers:");
     expect(homeReceipt(home).reviewer_policy).toBe(policy);
