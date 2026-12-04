@@ -16,6 +16,11 @@
 //     or the disagreement is not recorded.
 //  9. A candidate a seat disposed of is still listed as unchecked.
 // 10. Observations past the cap of 12 are kept, or the omitted count is wrong.
+// 11. One broad finding takes two possible issues of another seat with it.
+// 12. A finding with no source joins two findings of different lenses, which
+//     are two defects.
+// 13. A note every seat carries (a part of the change, a coverage line) is
+//     listed once per seat.
 import { DEFAULT_CONFIG } from "@openqodex/core";
 import type { Candidate, Report, ReportFinding, Severity } from "@openqodex/core";
 import { describe, expect, it } from "vitest";
@@ -245,5 +250,27 @@ describe("mergeSeats: the counts each seat's line gives", () => {
   it("a seat's own notes carry its name; the merged report keeps every seat's", () => {
     const m = merge(seat(1, "A", { notes: ["Unit u2 was cut short"] }), seat(2, "B", { notes: ["Unit u3 was cut short"] }));
     expect(m.report.notes).toEqual(["A: Unit u2 was cut short", "B: Unit u3 was cut short"]);
+  });
+
+  it("11. one broad finding of a seat does not take two possible issues of another", () => {
+    const m = merge(
+      seat(1, "claude", { findings: [finding({ line_number: 1, line_end: 20, title: "Broad" })] }),
+      seat(2, "codex", { possible: [finding({ line_number: 3, line_end: 3, title: "First", confidence: 0.6 }), finding({ line_number: 9, line_end: 9, title: "Second", confidence: 0.6 })] }),
+    );
+    expect(m.report.possible.map((p) => p.title)).toEqual(["First", "Second"]);
+  });
+
+  it("12. three seats: a higher finding with no source does not join two different lenses", () => {
+    const m = merge(
+      seat(1, "a", { findings: [finding({ source: "lens:security", title: "Security" })] }),
+      seat(2, "b", { findings: [finding({ source: null, severity: "major", title: "Plain" })] }),
+      seat(3, "c", { findings: [finding({ source: "lens:performance", title: "Performance" })] }),
+    );
+    expect(names(m.report.findings)).toEqual([["a", "b"], ["c"]]);
+  });
+
+  it("13. a note every seat carries is listed once; a note of one seat names it", () => {
+    const m = merge(seat(1, "a", { notes: ["h1 src/a.ts:1-9: cut", "only a"] }), seat(2, "b", { notes: ["h1 src/a.ts:1-9: cut"] }));
+    expect(m.report.notes).toEqual(["h1 src/a.ts:1-9: cut", "a: only a"]);
   });
 });

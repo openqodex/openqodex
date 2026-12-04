@@ -73,6 +73,10 @@ describe("a project that sets only review.side_by_side", () => {
     writeFileSync(join(repo, ".openqodex", "config.yaml"), "version: 1\nreview:\n  side_by_side:\n    - tool: claude\n    - tool: codex\n");
     expect(projectNamesReviewers(repo)).toBe(true);
     expect(insertReviewerList("version: 1\nreview:\n  side_by_side:\n    - tool: claude\n    - tool: codex\n", [{ tool: "claude" }])).toBeNull();
+    // The old name of the block, pr_review, is read as review.
+    writeFileSync(join(repo, ".openqodex", "config.yaml"), "version: 1\npr_review:\n  side_by_side:\n    - tool: claude\n    - tool: codex\n");
+    expect(projectNamesReviewers(repo)).toBe(true);
+    expect(insertReviewerList("version: 1\npr_review:\n  side_by_side:\n    - tool: claude\n    - tool: codex\n", [{ tool: "claude" }])).toBeNull();
     // An empty set means one reviewer: it names none.
     writeFileSync(join(repo, ".openqodex", "config.yaml"), "version: 1\nreview:\n  side_by_side: []\n");
     expect(projectNamesReviewers(repo)).toBe(false);

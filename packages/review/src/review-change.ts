@@ -937,15 +937,27 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     // code around the change partial.
     const runNotes = (): string[] => [...(instructions.notes ?? []), ...(neighbourhood.partial ? [`Code around the change is partial: ${neighbourhood.partial}`] : [])];
     // A seat: its place, its name, and its own sessions, lines and records.
+    // Side by side, a seat's lines carry its name, which a stand-in that
+    // takes the seat changes. The change is cut into parts once for all.
+    let unitsSaid = false;
+    let sharedParts: { inventory: ReturnType<typeof obligations>; units: ReturnType<typeof unitsOf> } | null = null;
     const seatState = (seat: number | null, name: string, passed: PassedReviewer[], clockOf: PhaseClock): SeatState => {
-      const prefix = seat === null ? "" : `[${name}] `;
-      return {
+      const prefix = () => (seat === null ? "" : `[${state.name}] `);
+      const state: SeatState = {
         seat, name, sessions: new Set(), passed, earlierCalls: [], anyStarted: false, baseline: null, clock: clockOf,
         canRestart: list !== null || seat !== null, prechecked: null, runNotes: seat === null, sentTo: [],
-        say: (line) => say(`${prefix}${line}`),
-        warn: (line) => warn(`${prefix}${line}`),
-        emit: (event) => deps.onEvent(seat === null ? event : { ...event, seat }),
+        say: (line) => say(`${prefix()}${line}`),
+        warn: (line) => warn(`${prefix()}${line}`),
+        emit: (event) => {
+          if (seat === null) return deps.onEvent(event);
+          if (event.type === "staged-units") {
+            if (unitsSaid) return;
+            unitsSaid = true;
+          }
+          deps.onEvent({ ...event, seat });
+        },
       };
+      return state;
     };
     // The reviewer phase with one reviewer, from its boundary check to the
     // result: a fresh conversation, coverage counted from nothing, the
@@ -1034,11 +1046,18 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       // and the most its own unit's code around the change can add.
       const stageable = config.stages && !prep.whole && refused === null;
       const partBytes = stageable ? partBudget(Buffer.byteLength(longestBrief({ id: "u1", files: [], hunks: [], diffBytes: 0 }, findBrief, true), "utf8") + NEIGHBOURHOOD_BLOCK_BYTES) : undefined;
-      const inventory = stageable ? obligations(change, fragmentSnapshotText(prep.snapshot.tree), stagedDiffCache(change, p.secrets), partBytes) : [];
-      // The single pass builds no inventory, but its pages still cut removed
-      // lines into fragments. They need the run's one secrets list on record.
-      if (inventory.length === 0) setFragmentSource(change, (path, from, to) => snapshotByteLines(prep.snapshot.tree, path, from, to), p.secrets);
-      const units = unitsOf(change, inventory, (unit, both) => longestBrief(unit, findBrief, both));
+      // Side by side, the parts depend on the change only: every seat takes
+      // the first seat's.
+      const parts = ctx.seat !== null && sharedParts !== null ? sharedParts : (() => {
+        const inventory = stageable ? obligations(change, fragmentSnapshotText(prep.snapshot.tree), stagedDiffCache(change, p.secrets), partBytes) : [];
+        // The single pass builds no inventory, but its pages still cut removed
+        // lines into fragments. They need the run's one secrets list on record.
+        if (inventory.length === 0) setFragmentSource(change, (path, from, to) => snapshotByteLines(prep.snapshot.tree, path, from, to), p.secrets);
+        return { inventory, units: unitsOf(change, inventory, (unit, both) => longestBrief(unit, findBrief, both)) };
+      })();
+      if (ctx.seat !== null) sharedParts = parts;
+      // Each seat works on its own copy: a staged run notes on its parts.
+      const { inventory, units } = ctx.seat !== null ? structuredClone(parts) : parts;
       const unitCount = units.length;
       const staged = config.stages && !prep.whole && refused === null && inventory.length > 0;
       if (staged) {
@@ -1287,6 +1306,9 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       report.timings = clock.timings();
       return { ended: "reviewed", report, completion, display, submission: talk.submission, trace: talk.trace, change: full, secrets: p.secrets, whole: prep.whole !== undefined, target: prep.target ?? null, usage: { calls, totals: usageTotals(calls) }, ...(context ? { context: context.manifest } : {}) };
     };
+    // A stand-in's name while it reviews, told apart from every seat's entry.
+    // The seats' names are made again together once they end (runSeats).
+    const liveName = (entry: ReviewerEntry): string => seatNames([...(set ?? []), entry]).at(-1)!;
     // One seat from its first entry to its result: an entry that cannot
     // serve hands over to `next`, which picks the entry that takes its place
     // (the list's next one, or side by side a stand-in). `fresh`: the entry
@@ -1312,6 +1334,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           return { ended: "unavailable", reasons, change, scan, secrets: p.secrets, ...(ctx.anyStarted ? { started: true as const } : {}), ...(ctx.earlierCalls.length > 0 ? { usage: { calls: ctx.earlierCalls, totals: usageTotals(ctx.earlierCalls) } } : {}) };
         }
         seat = after.picked;
+        if (ctx.seat !== null) ctx.name = liveName(seat.entry!);
         ctx.emit({ type: "reviewer-restarted", line: redact(`openqodex: ${passedReason(failed)}; the review starts again with ${entryLabel(seat.entry!)}`) });
         // A fresh time budget: the first reviewer's time is not taken from it.
         if (fresh) until = deps.now() + inputs.timeoutMs;
@@ -1357,7 +1380,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           passed.push(...other.passed);
           first = other.picked;
         }
-        const ctx = seatState(i + 1, names[i]!, passed, seatClock(clock));
+        const ctx = seatState(i + 1, own.picked === null && first !== null ? liveName(first.entry!) : names[i]!, passed, seatClock(clock));
         if (first === null) ctx.warn(redact(`openqodex: no reviewer can take this seat: ${passed.map(passedReason).join("; ")}`));
         seats.push({ ctx, first });
       }
@@ -1483,7 +1506,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       const entry = standIn ?? asked;
       if (result.ended === "unavailable") {
         const status: SeatStatus = result.started ? "failed" : "unavailable";
-        return { name: ctx.name, entry: asked, label: entryLabel(asked), status, reason: result.reasons.join("; "), reasons: result.reasons, record: null, report: null, answered: false, keyed: false };
+        return { name: ctx.name, entry: asked, label: entryLabel(asked), status, reason: result.reasons.join("; "), reasons: result.reasons, record: null, report: null, answered: false, keyed: asked.provider !== undefined || ctx.sentTo.length > 0 };
       }
       const { report, record } = result.ended === "model-reviewed"
         ? (() => { const c = closeModelReview(result, { config, name: ctx.name }); return { report: c.report, record: c.completion as AnyCompletionRecord }; })()

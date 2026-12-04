@@ -140,11 +140,14 @@ export function projectNamesReviewers(repoRoot: string): boolean {
   return doc.hasIn(["review", "reviewers"]) || doc.hasIn(["pr_review", "reviewers"]) || namesSet(doc);
 }
 
-// Whether the file names a side by side set with entries. An empty one
-// means one reviewer, so it names no reviewers.
+// Whether the file names a side by side set with entries, under review or
+// its old name pr_review. An empty one means one reviewer, so it names no
+// reviewers.
 function namesSet(doc: { getIn(path: unknown[]): unknown }): boolean {
-  const set = doc.getIn(["review", "side_by_side"]);
-  return isSeq(set) && set.items.length > 0;
+  return ["review", "pr_review"].some((block) => {
+    const set = doc.getIn([block, "side_by_side"]);
+    return isSeq(set) && set.items.length > 0;
+  });
 }
 
 // One question with a list of answers; null when the person cancels. init

@@ -90,7 +90,7 @@ Sent once for each OpenQodex home, by the background process that creates its in
 | `modelReported` | The model the reviewer said it used, `unknown` when it named none, `mixed` when it named more than one. |
 | `effortRequested` | The reasoning effort asked for, or `default`. |
 | `reviewersPassed` | How many entries of `review.reviewers` were passed over. |
-| `seats`, `seatsComplete` | With reviewers side by side: how many reviewed, and how many of them finished. Left out with one reviewer. |
+| `seats`, `seatsComplete` | With reviewers side by side: how many were asked, and how many of them finished. Left out with one reviewer. |
 | `staged`, `web` | Whether the review ran in stages, and whether the reviewer had web tools. |
 | `sessions`, `rounds`, `turns` | How many reviewer sessions, answers and turns the review took. |
 | `inputTokens`, `outputTokens` | The token counts the reviewer reported. |

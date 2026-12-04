@@ -148,7 +148,9 @@ export type SeatReport = { index: number; name: string; status: SeatStatus; repo
 // other seat raised, and whether its report joined the merge.
 export type SeatTally = { name: string; findings: number; alone: number; merged: boolean };
 
-type Group = { finding: ReportFinding; foundBy: string[]; seats: Set<number> };
+// `sources`: every source of the findings joined, so a later finding of
+// another lens never joins through one with no source.
+type Group = { finding: ReportFinding; foundBy: string[]; seats: Set<number>; sources: Set<string> };
 
 const sameCandidate = (a: ReportFinding, b: ReportFinding): boolean => a.candidate !== null && a.candidate === b.candidate;
 const sourcesAgree = (a: string | null, b: string | null): boolean => a === b || a === null || b === null;
@@ -170,19 +172,20 @@ function joinSeats(lists: { seat: number; name: string; items: readonly ReportFi
       let defect = false;
       let g = groups.find((x) => open(x) && sameCandidate(x.finding, f)) ?? groups.find((x) => open(x) && findingKey(x.finding) === findingKey(f));
       if (g === undefined) {
-        const matches = groups.filter((x) => !x.seats.has(seat) && oneDefect(x.finding, f));
+        const matches = groups.filter((x) => !x.seats.has(seat) && oneDefect(x.finding, f) && (f.source === null || [...x.sources].every((src) => src === f.source)));
         if (matches.length === 1 && open(matches[0]!) && items.filter((y) => oneDefect(matches[0]!.finding, y)).length === 1) {
           g = matches[0];
           defect = true;
         }
       }
       if (g === undefined) {
-        groups.push({ finding: f, foundBy: [name], seats: new Set([seat]) });
+        groups.push({ finding: f, foundBy: [name], seats: new Set([seat]), sources: new Set(f.source === null ? [] : [f.source]) });
         continue;
       }
       claimed.add(g);
       g.foundBy.push(name);
       g.seats.add(seat);
+      if (f.source !== null) g.sources.add(f.source);
       const was = g.finding;
       if (severityRank(f.severity) > severityRank(was.severity)) {
         g.finding = { ...f, ...(!f.evidence && was.evidence ? { evidence: was.evidence } : {}), ...(!f.rule && was.rule ? { rule: was.rule, notes: f.notes.filter((n) => !n.startsWith("Rule citation dropped: ")) } : {}) };
@@ -195,10 +198,15 @@ function joinSeats(lists: { seat: number; name: string; items: readonly ReportFi
 
 const named = (groups: Group[]): ReportFinding[] => groups.map((g) => ({ ...g.finding, found_by: [...g.foundBy] }));
 
-// Whether `item` is one of the merged findings: the same candidate, the
-// same key, or one defect with exactly one of them.
-const amongFindings = (item: ReportFinding, findings: readonly ReportFinding[]): boolean =>
-  findings.some((f) => sameCandidate(f, item) || findingKey(f) === findingKey(item)) || findings.filter((f) => oneDefect(f, item)).length === 1;
+// Whether `item` of `items` is one of the merged findings: the same
+// candidate, the same key, or one defect with exactly one of them when
+// that one is one defect with no other item, so a broad finding never
+// takes two.
+const amongFindings = (item: ReportFinding, items: readonly ReportFinding[], findings: readonly ReportFinding[]): boolean => {
+  if (findings.some((f) => sameCandidate(f, item) || findingKey(f) === findingKey(item))) return true;
+  const near = findings.filter((f) => oneDefect(f, item));
+  return near.length === 1 && items.filter((i) => oneDefect(near[0]!, i)).length === 1;
+};
 
 // The notes of findings of different seats that may be one defect: the
 // later one names the earlier.
@@ -225,8 +233,10 @@ export function mergeSeats(seats: readonly SeatReport[], opts: { config: Config;
   const joined = ordered.filter((s): s is SeatReport & { report: Report } => s.report !== null && s.status !== "boundary");
   const lists = (pick: (r: Report) => readonly ReportFinding[] | undefined) => joinSeats(joined.map((s) => ({ seat: s.index, name: s.name, items: pick(s.report) ?? [] })));
   const findings = noteNeighbours(named(lists((r) => r.findings)));
-  const possible = named(lists((r) => r.possible)).filter((p) => !amongFindings(p, findings));
-  const allObservations = named(lists((r) => r.observations)).filter((o) => !amongFindings(o, findings));
+  const possibleAll = named(lists((r) => r.possible));
+  const possible = possibleAll.filter((p) => !amongFindings(p, possibleAll, findings));
+  const observationsAll = named(lists((r) => r.observations));
+  const allObservations = observationsAll.filter((o) => !amongFindings(o, observationsAll, findings));
   allObservations.sort((a, b) => severityRank(b.severity) - severityRank(a.severity) || (b.confidence ?? 0) - (a.confidence ?? 0));
   const anyObservations = joined.some((s) => s.report.observations !== undefined);
   const omitted = joined.reduce((n, s) => n + (s.report.observations_omitted ?? 0), 0) + Math.max(0, allObservations.length - OBSERVATION_CAP);
@@ -264,7 +274,11 @@ export function mergeSeats(seats: readonly SeatReport[], opts: { config: Config;
     const had = lowConfidence.get(key);
     if (had === undefined || l.confidence > had.confidence) lowConfidence.set(key, l);
   }
-  const notes = joined.flatMap((s) => (s.report.notes ?? []).map((n) => `${s.name}: ${n}`));
+  // A note every seat carries (a part of the change, say) is listed once;
+  // any other names its seat.
+  const everyone = (n: string) => joined.length > 1 && joined.every((s) => (s.report.notes ?? []).includes(n));
+  const shared = [...new Set(joined.flatMap((s) => s.report.notes ?? []))].filter(everyone);
+  const notes = [...shared, ...joined.flatMap((s) => (s.report.notes ?? []).filter((n) => !everyone(n)).map((n) => `${s.name}: ${n}`))];
   const complete = ordered.some((s) => s.status === "complete") && !ordered.some((s) => s.status === "boundary");
   const verdict = complete ? verdictFor(opts.config.blockOnSeverity, [...findings.map((f) => f.severity), ...notReviewed.map((c) => c.reviewSeverity)]) : "incomplete";
   const { notes: _baseNotes, observations: _o, observations_omitted: _oo, disagreements: _d, ...base } = opts.base;

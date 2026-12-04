@@ -31,6 +31,10 @@
 //     "kept" and it joins the merge.
 //  12. A stand-in of the same tool and model as another seat takes that
 //     seat's name, so found-by, the tallies and the usage mix the two.
+//  13. A keyed seat that could not start is recorded as a login tool.
+//  14. After a stand-in takes a seat, its lines still carry the name of the
+//     reviewer it replaced.
+//  15. In stages, each seat cuts the change into parts again and says so.
 //  9. A run with no side by side set changes: it makes a seat-tagged event or
 //     a side by side result.
 import { execFileSync } from "node:child_process";
@@ -109,7 +113,7 @@ function tool(name: string, log: Log, how: { findings?: Found[]; limit?: boolean
   return driver;
 }
 
-async function review(opts: { seats: ReviewerEntry[]; standIns?: ReviewerEntry[]; drivers: ReviewerDriver[]; keyed?: Record<string, ModelReviewer>; blockOn?: "major"; log?: Log; stages?: boolean; timeoutMs?: number }) {
+async function review(opts: { seats: ReviewerEntry[]; standIns?: ReviewerEntry[]; drivers: ReviewerDriver[]; keyed?: Record<string, ModelReviewer>; blockOn?: "major"; log?: Log; stages?: boolean; timeoutMs?: number; fallback?: boolean }) {
   const dir = tempDir("oq-sbs-repo-");
   const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@openqodex.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: dir, encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main");
@@ -131,7 +135,7 @@ async function review(opts: { seats: ReviewerEntry[]; standIns?: ReviewerEntry[]
     const k = opts.keyed?.[entry.provider];
     if (k === undefined) return { ok: false, reason: `${entry.provider} is not set up on this machine` };
     const reviewer: ModelReviewer = { ...k, complete: (request) => { log.push(`request ${entry.provider}`); return k.complete.call(k, request); } };
-    return { ok: true, reviewer, host: `${entry.provider}.example`, baseUrl: `https://${entry.provider}.example/v1`, keyEnv: `${entry.provider.toUpperCase()}_KEY`, fallback: false };
+    return { ok: true, reviewer, host: `${entry.provider}.example`, baseUrl: `https://${entry.provider}.example/v1`, keyEnv: `${entry.provider.toUpperCase()}_KEY`, fallback: opts.fallback ?? false };
   };
   const result: ReviewCoreResult = await runReviewCore(
     { repoRoot: dir, config: makeConfig({ stages: opts.stages ?? false, ...(opts.blockOn ? { blockOnSeverity: opts.blockOn } : {}) }), scope: {}, target: head, only: ["osv-scanner"], noGraph: true, reviewer: opts.standIns ?? "auto", sideBySide: opts.seats, web: false, timeoutMs: opts.timeoutMs ?? 30_000, runtimeVersion: "0.0.0-test" },
@@ -349,6 +353,26 @@ describe("reviewers side by side in the review core", () => {
     expect(r.report.findings.map((f) => f.found_by)).toEqual([["claude:opus:high", "claude:opus:low"]]);
     expect(new Set(r.usage.calls.map((c) => c.seat))).toEqual(new Set(["claude:opus:high", "claude:opus:low"]));
     expect(r.seats.map((s) => s.name)).toEqual(["claude:opus:high", "claude:opus:low"]);
+  });
+
+  it("13. a keyed seat that could not start is still a keyed seat", async () => {
+    const log: Log = [];
+    const { result } = await review({ seats: [{ tool: "claude" }, { provider: "gone", model: "m" }], drivers: [tool("claude", log)], keyed: {}, log });
+    expect(sideBySide(result).report.seats!.map((s) => [s.name, s.kind, s.status])).toEqual([["claude", "agent", "complete"], ["gone:m", "keyed", "unavailable"]]);
+  });
+
+  it("14. a stand-in's lines carry its own name", async () => {
+    const log: Log = [];
+    const stub = fixtureModel({ model: "stub-model" });
+    const { result } = await review({ seats: [{ tool: "claude" }, { tool: "codex" }], standIns: [{ provider: "stub", model: "stub-model" }], drivers: [tool("claude", log, { cannot: true }), tool("codex", log)], keyed: { stub }, fallback: true, log });
+    expect(sideBySide(result).report.seats!.map((s) => [s.name, s.status])).toEqual([["stub:stub-model", "complete"], ["codex", "complete"]]);
+    expect(log.filter((l) => l.includes("this review sends the change to stub"))).toEqual([expect.stringMatching(/^warning \[stub:stub-model\] openqodex: /)]);
+  });
+
+  it("15. in stages, the change is cut into parts once for every seat", async () => {
+    const log: Log = [];
+    const { events } = await review({ seats: [{ tool: "claude" }, { tool: "codex" }], drivers: [tool("claude", log, { staged: [] }), tool("codex", log, { staged: [] })], log, stages: true });
+    expect(events.filter((e) => e.type === "staged-units")).toHaveLength(1);
   });
 
   it("9. one entry is not side by side: the result and events are a single review's", async () => {
