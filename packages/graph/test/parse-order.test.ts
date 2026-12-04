@@ -15,6 +15,12 @@
 //  4. A build from an inventory (a folder with no .git) fails or loses the
 //     changed files when the cap is reached, because the new order asks git.
 //  5. The cap is no longer reported once the order changes.
+//  6. The order changes only when the parse cap will cut, so a mid-size
+//     repository under the cap, cut by the time budget, still reads in
+//     git's order and leaves the caller unread.
+//  7. A second review reads kept facts for every file, nothing is left to
+//     parse, and the order never changes: the time kept to resolve stops
+//     reading early, before the caller.
 import { cpSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -22,7 +28,8 @@ import { getChange } from "@openqodex/core";
 import { buildGraph, detectImpact } from "../src/index.js";
 import { blobId } from "../src/capture/inventory.js";
 import { showBlob } from "../src/capture/git.js";
-import { callSites, commitAll, makeRepo, symbol, writeFiles } from "./helpers.js";
+import { openStore } from "../src/store/store.js";
+import { callSites, commitAll, makeHome, makeRepo, symbol, writeFiles } from "./helpers.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -43,6 +50,47 @@ async function changed(before: Record<string, string>, after: Record<string, str
 const TARGET_BEFORE = "export function uniqueTarget(): number {\n  return 1;\n}\n";
 const TARGET_AFTER = "export function uniqueTarget(): number {\n  return 2;\n}\n";
 const CALLER = 'import { uniqueTarget } from "./target";\nexport function useIt(): number {\n  return uniqueTarget();\n}\n';
+
+// A clock that moves one ms each time it is read: where the budget cuts
+// depends on how often the build asks the time, not on the machine.
+function stepClock(): () => number {
+  let t = 0;
+  return () => (t += 1);
+}
+
+describe("the read order of a build the time budget cuts", () => {
+  it("reads the caller first on a repository under the parse cap (6)", async () => {
+    const root = makeRepo({ ...filler(300), "src/target.ts": TARGET_BEFORE, "src/zz.ts": CALLER });
+    commitAll(root);
+    writeFiles(root, { "src/target.ts": TARGET_AFTER });
+    const change = await getChange({ repoRoot: root, scope: { uncommitted: true }, exclude: [] });
+    const graph = await buildGraph({ repoRoot: root, store: null, budgetMs: 1000, now: stepClock(), files: change.changedPaths, base: { sha: change.baseSha, files: change.files } });
+    expect(graph.status.notRead.filter((f) => f.reason === "budget").length).toBeGreaterThan(50);
+    expect(graph.status.notRead.some((f) => f.reason === "parse-cap")).toBe(false);
+    expect(callSites(graph, symbol(graph, "src/target.ts", "uniqueTarget"))).toEqual(["src/zz.ts:3"]);
+  }, 60_000);
+
+  it("reads the caller first on a second review from kept facts (7)", async () => {
+    const root = makeRepo({ ...filler(400), "src/target.ts": TARGET_BEFORE, "src/zz.ts": CALLER });
+    commitAll(root);
+    const home = makeHome();
+    const open = async () => {
+      const o = await openStore(root, { home });
+      if (!o.ok) throw new Error(o.reason);
+      return o.store;
+    };
+    // The first build reads and keeps every file.
+    const first = await buildGraph({ repoRoot: root, store: await open() });
+    expect(first.status.status).toBe("ok");
+    writeFiles(root, { "src/target.ts": TARGET_AFTER });
+    const change = await getChange({ repoRoot: root, scope: { uncommitted: true }, exclude: [] });
+    const graph = await buildGraph({ repoRoot: root, store: await open(), budgetMs: 500, now: stepClock(), files: change.changedPaths, base: { sha: change.baseSha, files: change.files } });
+    // Only the changed file was parsed; reading stopped early to keep time to resolve.
+    expect(graph.status.parses).toBeLessThanOrEqual(2);
+    expect(graph.status.notRead.filter((f) => f.reason === "budget").length).toBeGreaterThan(50);
+    expect(callSites(graph, symbol(graph, "src/target.ts", "uniqueTarget"))).toEqual(["src/zz.ts:3"]);
+  }, 60_000);
+});
 
 describe("the parse order of a capped build", () => {
   it("parses the caller of a changed function before the rest, and still reports the cap (1, 5)", async () => {

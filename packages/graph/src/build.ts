@@ -44,7 +44,7 @@ import type { Cut } from "./model/records.js";
 import { grammarVersion, parserFor } from "./parser.js";
 import { RESOLVER_VERSION, createWorld, projectFolder, stableKey, symbolId } from "./resolve.js";
 import type { FileInput, Resolved, World } from "./resolve.js";
-import { asPredictMeta, decideMode, predictMs, recordBuild } from "./runtime/predict.js";
+import { DEFAULT_RATES, asPredictMeta, decideMode, predictMs, recordBuild } from "./runtime/predict.js";
 import type { Mode } from "./runtime/predict.js";
 import { RepoReader } from "./safe-fs.js";
 import { NEXT, gap, namesReached } from "./gap.js";
@@ -403,9 +403,9 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
   for (const f of inv.unreadable) notRead.push({ file: f, reason: "unreadable" });
   const eligible = inv.entries.length + inv.tooBig.length + inv.unreadable.length;
   const unreadLanguages = unreadList(inv.unread);
-  // The change first, then everything else in git's order. When the rest
-  // will not fit under the parse cap, the files that name a changed
-  // declaration move ahead of it (callerFirst, below).
+  // The change first, then everything else in git's order. When the parse
+  // cap or the time budget may stop reading the rest, the files that name
+  // a changed declaration move ahead of it (callerFirst, below).
   const firstSet = new Set((args.files ?? []).filter((f) => known.has(f)));
   const first = inv.entries.filter((e) => firstSet.has(e.path));
   const rest = inv.entries.filter((e) => !firstSet.has(e.path));
@@ -452,7 +452,9 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
   }
 
   // ---------- the mode ----------
-  const cached = store ? order.reduce((n, e) => n + Number(store.hasFacts(factsKey(e.lang, e.blob))), 0) : 0;
+  // Asked once per file: on a kept store each question looks on disk.
+  const cachedPaths = new Set(store ? order.filter((e) => store.hasFacts(factsKey(e.lang, e.blob))).map((e) => e.path) : []);
+  const cached = cachedPaths.size;
   const predicted = predictMs(meta, { eligible, cached });
   const decided = args.mode ? { mode: args.mode, streak: 0 } : decideMode(meta, predicted);
   stage("predict");
@@ -618,9 +620,15 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       for (const left of rest) notRead.push({ file: left.path, reason: firstStop });
     } else {
       const room = maxFiles - parsers.count;
-      const uncached = store ? rest.reduce((n, e) => n + Number(!store.hasFacts(factsKey(e.lang, e.blob))), 0) : rest.length;
-      // Only a build the cap will cut, read through git: an inventory build has no .git.
-      const reorder = uncached > room && !args.inventory && !overRead();
+      const uncached = rest.reduce((n, e) => n + Number(!cachedPaths.has(e.path)), 0);
+      // Whether the budget may stop reading before the end: the rest's
+      // predicted read time, doubled for a slower or busier machine, against
+      // the time left once the reserve for every file is kept.
+      const rates = meta?.rates ?? DEFAULT_RATES;
+      const restMs = 2000 * (uncached / rates.coldPerSec + (rest.length - uncached) / rates.warmPerSec);
+      const mayRunOut = now() + restMs > deadline - Math.max((filesRead + rest.length) * RESOLVE_MS, budgetMs * RESOLVE_SHARE);
+      // Only a build a cap may cut, read through git: an inventory build has no .git.
+      const reorder = (uncached > room || mayRunOut) && !args.inventory && !overRead();
       const ordered = reorder ? await callerFirst(args.repoRoot, rest, changedNames(inputs, firstSet, baseFacts)) : rest;
       if (reorder) stage("order");
       await readFiles(ordered);
