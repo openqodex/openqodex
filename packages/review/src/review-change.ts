@@ -770,7 +770,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       }
       clock.enter("brief");
       lenses = selectLenses(change, undefined, ruleCoverage(p));
-      brief = buildReviewerBrief({ change, scan, lenses, config, secrets: p.secrets, impactBlock: [renderImpactBlock(impact), neighbourhoodBlock()].filter(Boolean).join("\n\n"), instructions: instructions.text, instructionFiles: instructions.files, ...(instructions.from ? { instructionsFrom: instructions.from } : {}), target: prep.target, confidenceFloor: inputs.confidenceFloor, context: context?.shown, byteLines: (path, from, to) => snapshotByteLines(prep.snapshot.tree, path, from, to) });
+      brief = buildReviewerBrief({ change, scan, lenses, config, secrets: p.secrets, impactBlock: [renderImpactBlock(impact), neighbourhoodBlock()].filter(Boolean).join("\n\n"), hasGraph: impact.status === "ok" || impact.status === "partial", instructions: instructions.text, instructionFiles: instructions.files, ...(instructions.from ? { instructionsFrom: instructions.from } : {}), target: prep.target, confidenceFloor: inputs.confidenceFloor, context: context?.shown, byteLines: (path, from, to) => snapshotByteLines(prep.snapshot.tree, path, from, to) });
     }
     const manifest: RunManifest = {
       version: MANIFEST_VERSION,
