@@ -64,7 +64,9 @@ function answerForPrompt(prompt) {
       if (!quote?.trim()) continue;
       candidates.push({ severity: f.severity, category: f.category, confidence: 0.8, file_path: f.file_path, line_number: anchor, line_end: Math.max(anchor, f.line_end ?? f.line_number), title: f.title, claim: f.problem, evidence: [{ file_path: f.file_path, line_number: f.line_number, quote }] });
     }
-    return JSON.stringify({ version: "find-1", change_id, unit, examined: hunks.map((h) => h.id), analysis: hunks.map((h) => ({ hunk: h.id, changed: "The planted operation changes here.", could_break: "Unsafe inputs can affect this operation." })), candidates });
+    const ids = hunks.map((h) => h.id);
+    const analysis = ids.length ? [{ hunks: ids, changed: "The planted operation changes here.", could_break: "Unsafe inputs can affect this operation.", ...(candidates.length ? { outcome: "candidate" } : { outcome: "ruled_out", why: "No planted defect sits in these lines." }) }] : [];
+    return JSON.stringify({ version: "find-2", change_id, unit, examined: ids, analysis, candidates });
   }
   const candidates = new Map();
   for (const m of brief.matchAll(/^### ([ck]\d+) \((finder|scanner)\)\n([\s\S]*?)(?=^### |^## )/gm)) {

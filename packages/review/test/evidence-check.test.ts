@@ -5,9 +5,17 @@
 // A sentence's length alone never rejects an answer: it is a note.
 // A finder candidate on an unchanged line is kept for the verifier, and a
 // verifier's confirmed verdict there is refused, so it must re-anchor.
-import { afterAll, expect, it } from "vitest";
+// The grouped finder answer (find-2): a hunk listed twice or left out of
+// `examined`, an entry with no hunk, an outcome of candidate that no candidate
+// backs (a bug written in the analysis and never raised), a ruled-out entry
+// with no reason, and a backing candidate missed because it sits on a context
+// row, cites a removed line, or names a digest unit's file.
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import { makeLineSet } from "../../../tests/line-set.mjs";
 import { checkEvidence, checkFindAnswer, checkVerifyAnswer } from "../src/evidence-check.js";
-import { hunkRefs, unitsOf } from "../src/units.js";
+import { hunkRefs, obligations, unitsOf } from "../src/units.js";
 import { snapshotText, lineCounter } from "../src/snapshot.js";
 import { cleanupFixtures, candidate, fixture, scanner, verdict } from "./staged-fixture.js";
 
@@ -33,7 +41,7 @@ it("keeps a deleted-file candidate and its confirmed verdict with removed eviden
   change.diffs = [{ path: "a.txt", text: "@@ -1 +0,0 @@\n-old operation\n" }];
   const unit = unitsOf(change, hunkRefs(change))[0]!;
   const c = { ...candidate("a.txt"), evidence: [{ file_path: "a.txt", line_number: 1, quote: "old operation", removed: true as const }] };
-  const found = checkFindAnswer({ version: "find-1", change_id: change.id, unit: unit.id, examined: ["h1"], analysis: [{ hunk: "h1", changed: "The module was deleted.", could_break: "Callers still import it." }], candidates: [c] }, unit, change, () => null);
+  const found = checkFindAnswer({ version: "find-2", change_id: change.id, unit: unit.id, examined: ["h1"], analysis: [{ hunks: ["h1"], changed: "The module was deleted.", could_break: "Callers still import it.", outcome: "ruled_out" as const, why: "No defect here." }], candidates: [c] }, unit, change, () => null);
   expect(found.errors).toEqual([]);
   expect(found.rejected).toEqual([]);
   const item = { id: "k1", kind: "finder" as const, candidate: c, foundBy: [] };
@@ -47,14 +55,14 @@ it.each(["unsafe operation", "unsafe operation\n"])("rejects a quote at line 3 p
 it("strips unknown keys and names a missing examination and analysis", () => {
   const { change, dir } = fixture();
   const unit = unitsOf(change, hunkRefs(change))[0]!;
-  const out = checkFindAnswer({ version: "find-1", change_id: change.id, unit: unit.id, examined: [], analysis: [], candidates: [], extra: true }, unit, change, snapshotText(dir));
+  const out = checkFindAnswer({ version: "find-2", change_id: change.id, unit: unit.id, examined: [], analysis: [], candidates: [], extra: true }, unit, change, snapshotText(dir));
   expect(out.errors.join(" ")).toContain("h1");
   expect(out.answer).not.toHaveProperty("extra");
 });
 it("rejects a finder below the confidence floor or without evidence", () => {
   const { change, dir } = fixture();
   const unit = unitsOf(change, hunkRefs(change))[0]!;
-  const out = checkFindAnswer({ version: "find-1", change_id: change.id, unit: unit.id, examined: ["h1"], analysis: [{ hunk: "h1", changed: "Operation changed", could_break: "Inputs" }], candidates: [{ ...candidate("a.txt"), confidence: 0.49, evidence: [] }] }, unit, change, snapshotText(dir));
+  const out = checkFindAnswer({ version: "find-2", change_id: change.id, unit: unit.id, examined: ["h1"], analysis: [{ hunks: ["h1"], changed: "Operation changed", could_break: "Inputs", outcome: "ruled_out" as const, why: "No defect here." }], candidates: [{ ...candidate("a.txt"), confidence: 0.49, evidence: [] }] }, unit, change, snapshotText(dir));
   expect(out.errors.join(" ")).toMatch(/confidence/);
   expect(out.errors.join(" ")).toMatch(/evidence/);
 });
@@ -115,7 +123,7 @@ it.each([
 ])("rejects a finder %s with %s", (field, _name, text, error) => {
   const { change, dir } = fixture();
   const unit = unitsOf(change, hunkRefs(change))[0]!;
-  const out = checkFindAnswer({ version: "find-1", change_id: change.id, unit: unit.id, examined: ["h1"], analysis: [{ hunk: "h1", changed: "Changed.", could_break: "Output." }], candidates: [{ ...candidate("a.txt"), [field]: text }] }, unit, change, snapshotText(dir));
+  const out = checkFindAnswer({ version: "find-2", change_id: change.id, unit: unit.id, examined: ["h1"], analysis: [{ hunks: ["h1"], changed: "Changed.", could_break: "Output.", outcome: "ruled_out" as const, why: "No defect here." }], candidates: [{ ...candidate("a.txt"), [field]: text }] }, unit, change, snapshotText(dir));
   expect(out.errors.join(" ")).toContain(`candidates[0].${field}`);
   expect(out.rejected[0]?.errors.join(" ")).toContain(error);
 });
@@ -125,7 +133,7 @@ it.each([
 ])("accepts a finder claim with %s and only notes it", (_name, claim, note) => {
   const { change, dir } = fixture();
   const unit = unitsOf(change, hunkRefs(change))[0]!;
-  const out = checkFindAnswer({ version: "find-1", change_id: change.id, unit: unit.id, examined: ["h1"], analysis: [{ hunk: "h1", changed: "Changed.", could_break: "Output." }], candidates: [{ ...candidate("a.txt"), claim }] }, unit, change, snapshotText(dir));
+  const out = checkFindAnswer({ version: "find-2", change_id: change.id, unit: unit.id, examined: ["h1"], analysis: [{ hunks: ["h1"], changed: "Changed.", could_break: "Output.", outcome: "ruled_out" as const, why: "No defect here." }], candidates: [{ ...candidate("a.txt"), claim }] }, unit, change, snapshotText(dir));
   expect(out.errors).toEqual([]);
   expect(out.rejected).toEqual([]);
   expect(out.notes).toEqual([note]);
@@ -147,7 +155,7 @@ it("accepts only the digest id and rejects summary text used as snapshot evidenc
   const { change } = fixture(["a.txt"]);
   const unit = unitsOf(change, hunkRefs(change))[0]!;
   unit.digest = { id: "d1", kind: "json", text: "array length 300", processed: unit.hunks.map((h) => h.id), omitted: [] };
-  const answer = { version: "find-1", change_id: change.id, unit: unit.id, examined: ["d1"], analysis: [{ hunk: "d1", changed: "Records changed.", could_break: "Values can be invalid." }], candidates: [] };
+  const answer = { version: "find-2", change_id: change.id, unit: unit.id, examined: ["d1"], analysis: [{ hunks: ["d1"], changed: "Records changed.", could_break: "Values can be invalid.", outcome: "ruled_out" as const, why: "No defect here." }], candidates: [] };
   expect(checkFindAnswer(answer, unit, change, () => "unsafe operation").errors).toEqual([]);
   expect(checkFindAnswer({ ...answer, examined: unit.hunks.map((h) => h.id) }, unit, change, () => "unsafe operation").answerErrors.join(" ")).toContain("d1");
   const invented = { ...candidate("a.txt"), evidence: [{ file_path: "a.txt", line_number: 1, quote: "array length 300" }] };
@@ -159,9 +167,85 @@ it("keeps a finder candidate on an unchanged line and refuses a confirmed verdic
   const unit = unitsOf(change, hunkRefs(change))[0]!;
   // Line 2 of a.txt is unchanged code the brief shows for reading.
   const c = { ...candidate("a.txt"), line_number: 2, evidence: [{ file_path: "a.txt", line_number: 2, quote: "safe operation" }] };
-  const found = checkFindAnswer({ version: "find-1", change_id: change.id, unit: unit.id, examined: ["h1"], analysis: [{ hunk: "h1", changed: "The operation changed.", could_break: "The next line relies on it." }], candidates: [c] }, unit, change, snapshotText(dir));
+  const found = checkFindAnswer({ version: "find-2", change_id: change.id, unit: unit.id, examined: ["h1"], analysis: [{ hunks: ["h1"], changed: "The operation changed.", could_break: "The next line relies on it.", outcome: "ruled_out" as const, why: "No defect here." }], candidates: [c] }, unit, change, snapshotText(dir));
   expect(found.errors).toEqual([]);
   const item = { id: "k1", kind: "finder" as const, candidate: c, foundBy: [] };
   const checked = checkVerifyAnswer({ version: "verify-1", change_id: change.id, verdicts: [{ ...verdict(item), line_number: 2 }] }, { file: "a.txt", hunks: unit.hunks, candidates: [item] }, change, snapshotText(dir), lineCounter(dir));
   expect(checked.errors.join(" ")).toContain("line 2 of a.txt is not a line this change added or modified");
+});
+
+describe("grouped finder answer", () => {
+  // Three one-line edits at lines 5, 15 and 25 of a 30 line file.
+  function grouped() {
+    const f = fixture(["a.txt"]);
+    writeFileSync(join(f.dir, "a.txt"), Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join("\n") + "\n");
+    f.change.coverage.set("a.txt", makeLineSet([5, 15, 25]));
+    f.change.diffs = [{ path: "a.txt", text: "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n" + [5, 15, 25].map((l) => `@@ -${l} +${l} @@\n-old ${l}\n+line ${l}`).join("\n") + "\n" }];
+    const unit = unitsOf(f.change, hunkRefs(f.change))[0]!;
+    const answer = (over: Record<string, unknown> = {}) => ({ version: "find-2", change_id: f.change.id, unit: unit.id, examined: ["h1", "h2", "h3"], analysis: [], candidates: [], ...over });
+    return { ...f, unit, answer, check: (value: unknown) => checkFindAnswer(value, unit, f.change, snapshotText(f.dir)) };
+  }
+  const at = (line: number, cited = line) => ({ ...candidate("a.txt"), line_number: line, evidence: [{ file_path: "a.txt", line_number: cited, quote: `line ${cited}` }] });
+  const entry = (hunks: string[], outcome: "candidate" | "ruled_out", more: Record<string, unknown> = {}) => ({ hunks, changed: "The limit changed.", could_break: "A caller can pass the old limit.", outcome, ...more });
+
+  it("accepts two grouped entries and a hunk with no entry", () => {
+    const g = grouped();
+    const out = g.check(g.answer({ analysis: [entry(["h1", "h2"], "candidate"), entry(["h3"], "ruled_out", { why: "The guard at line 24 rejects the old limit." })], candidates: [at(15)] }));
+    expect(out.errors).toEqual([]);
+    expect(g.check(g.answer()).errors).toEqual([]);
+  });
+
+  it("names a hunk left out of examined, and one listed twice", () => {
+    const g = grouped();
+    expect(g.check(g.answer({ examined: ["h1", "h3"] })).errors).toContain("hunk h2 of a.txt:15-15 was not examined");
+    expect(g.check(g.answer({ examined: ["h1", "h2", "h2", "h3"] })).errors).toContain("examined: hunk h2 is listed more than once");
+  });
+
+  it("refuses an entry that says candidate when no candidate names its hunks", () => {
+    const g = grouped();
+    const out = g.check(g.answer({ analysis: [entry(["h1", "h2"], "candidate")], candidates: [at(25)] }));
+    expect(out.answerErrors).toContain("analysis for h1, h2 says candidate, and no candidate names those hunks");
+  });
+
+  it("matches a candidate by its evidence or a context row, and not four rows away", () => {
+    const g = grouped();
+    expect(g.check(g.answer({ analysis: [entry(["h2"], "candidate")], candidates: [at(10, 15)] })).errors).toEqual([]);
+    expect(g.check(g.answer({ analysis: [entry(["h2"], "candidate")], candidates: [at(18)] })).errors).toEqual([]);
+    expect(g.check(g.answer({ analysis: [entry(["h2"], "candidate")], candidates: [at(19)] })).answerErrors).toContain("analysis for h2 says candidate, and no candidate names those hunks");
+  });
+
+  it("needs a reason for a ruled out entry and at least one hunk per entry", () => {
+    const g = grouped();
+    expect(g.check(g.answer({ analysis: [entry(["h3"], "ruled_out")] })).answerErrors).toContain("analysis for h3 is ruled_out and needs `why`, one sentence");
+    expect(g.check(g.answer({ analysis: [entry([], "ruled_out", { why: "Nothing changed." })] })).parsed).toBe(false);
+    expect(g.check(g.answer({ analysis: [entry(["h9"], "ruled_out", { why: "Nothing changed." })] })).answerErrors).toContain("hunk h9 is not in unit u1");
+  });
+
+  it("refuses the per-hunk answer of the earlier version", () => {
+    const g = grouped();
+    const out = g.check({ ...g.answer(), version: "find-1", analysis: [{ hunk: "h1", changed: "x", could_break: "y" }] });
+    expect(out.parsed).toBe(false);
+  });
+
+  it("matches a candidate whose removed evidence lies in a deletion hunk", () => {
+    const f = fixture(["a.txt"]);
+    writeFileSync(join(f.dir, "a.txt"), Array.from({ length: 27 }, (_, i) => `line ${i + 1}`).join("\n") + "\n");
+    f.change.coverage.clear();
+    f.change.deletionPoints.set("a.txt", [{ after: 9, lines: 3, anchors: [9, 10] }]);
+    f.change.diffs = [{ path: "a.txt", text: "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -10,3 +9,0 @@\n-gone 10\n-gone 11\n-gone 12\n" }];
+    const unit = unitsOf(f.change, obligations(f.change, () => null))[0]!;
+    expect(unit.hunks.map((h) => [h.id, h.deletion !== false])).toEqual([["h1", true]]);
+    const c = { ...candidate("a.txt"), line_number: 20, evidence: [{ file_path: "a.txt", line_number: 11, quote: "gone 11", removed: true as const }] };
+    const out = checkFindAnswer({ version: "find-2", change_id: f.change.id, unit: unit.id, examined: ["h1"], analysis: [entry(["h1"], "candidate")], candidates: [c] }, unit, f.change, snapshotText(f.dir));
+    expect(out.errors).toEqual([]);
+  });
+
+  it("matches any candidate in a digest unit's files", () => {
+    const { change } = fixture(["a.txt"]);
+    const unit = unitsOf(change, hunkRefs(change))[0]!;
+    unit.digest = { id: "d1", kind: "json", text: "array length 300", processed: unit.hunks.map((h) => h.id), omitted: [] };
+    const value = { version: "find-2", change_id: change.id, unit: unit.id, examined: ["d1"], analysis: [entry(["d1"], "candidate")], candidates: [candidate("a.txt")] };
+    expect(checkFindAnswer(value, unit, change, () => "unsafe operation").errors).toEqual([]);
+    expect(checkFindAnswer({ ...value, candidates: [] }, unit, change, () => "unsafe operation").answerErrors).toContain("analysis for d1 says candidate, and no candidate names those hunks");
+  });
 });

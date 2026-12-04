@@ -893,12 +893,13 @@ function passBlock(pass: FindPass): string {
 const FIND_WORK = [
   "## How to work",
   "",
-  "For each hunk, write what changed and what it could break before anything else.",
+  "For each change that alters behaviour, write what changed and what it could break. Then decide: raise it or rule it out.",
   // wording: session
   "Then follow each changed condition, mutation, async completion and cleanup through the whole flow it belongs to.",
   "Look across the other hunks of this unit and the code around the change.",
   "Rows that start with a space are unchanged code. They are there for reading.",
   "Before judging a changed call, contract, default or fallback, read the other side in the other file.",
+  "When the change fixes one of several similar pieces, check the others. Raise the gap on the changed line and cite the unchanged sibling as evidence.",
   'Use "Code around the change" first, then your tools. Name the question you are answering before each read.',
   `Raise every defect you can show with a line of code at confidence ${FINDER_CONFIDENCE_FLOOR} or higher.`,
   "Another session verifies each candidate. Do not hold back a candidate you can point at.",
@@ -909,12 +910,13 @@ function findAnswerBlock(change: Change, unit: ReviewUnit): string {
   const path = unit.hunks[0]?.path ?? unit.files[0] ?? "app/search.py";
   const line = unit.hunks[0]?.start ?? 14;
   const ids = unit.digest ? [unit.digest.id] : unit.hunks.map((h) => h.id);
+  // One analysis entry, whatever the hunk count: the finder groups hunks by change.
   const example: FindAnswer = {
-    version: "find-1",
+    version: "find-2",
     change_id: change.shortId,
     unit: unit.id,
     examined: ids,
-    analysis: ids.map((id) => ({ hunk: id, changed: "The query now includes request input directly.", could_break: "Request input could change the query's meaning." })),
+    analysis: [{ hunks: ids.slice(0, 1), changed: "The query now includes request input directly.", could_break: "Request input could change the query's meaning.", outcome: "candidate" }],
     candidates: [{
       severity: "critical", category: "security", confidence: 0.9,
       file_path: path, line_number: line, line_end: line,
@@ -927,12 +929,15 @@ function findAnswerBlock(change: Change, unit: ReviewUnit): string {
   return [
     "## Answer", "", "The example's code and claims are illustrations. Use this unit's code and hunk ids.",
     "", "```json", JSON.stringify(example, null, 2), "```", "", "Fields:",
-    '- `version`: always "find-1".',
+    '- `version`: always "find-2".',
     `- \`change_id\`: \`${change.shortId}\`.`,
     `- \`unit\`: \`${unit.id}\`.`,
     unit.digest ? '- `examined`: ["d1"], the structural summary id, exactly once.' : "- `examined`: every hunk id of this unit, exactly once.",
-    "- `analysis`: one entry per hunk, before candidates. `hunk` is its id.",
+    "- `analysis`: one entry per change that alters behaviour, before candidates. A hunk that changes only comments, blank lines, imports or formatting needs no entry.",
+    unit.digest ? '- `hunks`: ["d1"], the structural summary id.' : "- `hunks`: the ids of the hunks that make that change, one or more.",
     "- `changed`: what changed. `could_break`: what that change could break. Use one or two short sentences each.",
+    "- `outcome`: `candidate` when a candidate below raises it, or `ruled_out` when the code shows it is safe.",
+    "- `why`: for `ruled_out` only, one sentence naming the code that rules it out.",
     "- `candidates`: every code-backed defect or convention issue you found. This list may be empty.",
     ...SEVERITY_RULES,
     "- `category`: one of `bug`, `security`, `performance`, `maintainability`, `style`.",

@@ -114,8 +114,8 @@ function provider(raised: Raised[]): ModelReviewer & { finds: Map<string, string
         if (pass === "contracts") contracts.push(brief);
         const hunks = [...brief.matchAll(/^### (h\d+) /gm)].map((m) => m[1]!);
         answer = {
-          version: "find-1", change_id: changeId, unit: /^Unit: (u\d+)$/m.exec(brief)![1], examined: hunks,
-          analysis: hunks.map((hunk) => ({ hunk, changed: "The lookup changed.", could_break: "A caller can get no user." })),
+          version: "find-2", change_id: changeId, unit: /^Unit: (u\d+)$/m.exec(brief)![1], examined: hunks,
+          analysis: (hunks.length ? [{ hunks: hunks, changed: "The lookup changed.", could_break: "A caller can get no user.", outcome: "ruled_out" as const, why: "No defect here." }] : []),
           candidates: raised.filter((r) => r.pass === pass).map((r) => ({ severity: "major", category: "bug", confidence: 0.9, file_path: "src/users.ts", line_number: r.line, title: r.title, claim: "The lookup can return no user. A caller then reads a field of nothing.", evidence: r.evidence })),
         };
       } else {

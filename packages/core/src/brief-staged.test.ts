@@ -19,6 +19,9 @@
 // 15. A binary deletion has no readable lines and is never counted as covered.
 // 17. Replacement parts repeat removed rows or lose their owner.
 // 16. Reviewer briefs leave masked values unexplained or permit placeholder claims.
+// 21. The finder's answer example repeats one entry per hunk, so a large unit
+//     buries real bugs in notes, or the finder is not told how to group,
+//     raise or rule out a change, or to check the siblings of a fixed piece.
 import { describe, expect, it } from "vitest";
 import { buildFindBrief, buildVerifyBrief, FINDER_CONFIDENCE_FLOOR, hunkRows } from "./brief-staged.js";
 import type { StagedBriefArgs, VerifyBatch } from "./brief-staged.js";
@@ -522,4 +525,30 @@ it("names a cut part once and retains old lines on an unsplit deletion", () => {
   expect(text).not.toContain("(part 2 of 5) (part 2");
   const deletion = { ...cut, deletion: { id: "d", oldStart: 8, oldEnd: 9 }, part: { n: 1, of: 1, whole: "d" } };
   expect(buildFindBrief(args(), { ...unit, hunks: [deletion] }, "local").text).toContain("(old lines 8-9)");
+});
+
+describe("grouped finder answer", () => {
+  const many: ReviewUnit = { ...unit, hunks: Array.from({ length: 81 }, (_, i) => ({ id: `h${i + 1}`, path: "app/search.py", start: 14, end: 15, deletion: false })) };
+  const example = (text: string) => JSON.parse(/```json\n([\s\S]*?)\n```/.exec(text)![1]!);
+
+  it("shows one analysis entry in the example of an 81 hunk unit, and lists every id once in examined", () => {
+    const text = buildFindBrief(args(), many, "local").text;
+    const shape = example(text);
+    expect(shape.version).toBe("find-2");
+    expect(shape.analysis).toHaveLength(1);
+    expect(Object.keys(shape.analysis[0])).toEqual(["hunks", "changed", "could_break", "outcome"]);
+    expect(shape.examined).toEqual(many.hunks.map((h) => h.id));
+    expect(text.match(/The query now includes request input directly\./g)).toHaveLength(1);
+  });
+
+  it("tells the finder to group changes, decide each one and check the siblings of a fixed piece", () => {
+    const text = buildFindBrief(args(), unit, "local").text;
+    expect(text).toContain("For each change that alters behaviour, write what changed and what it could break. Then decide: raise it or rule it out.");
+    expect(text).not.toContain("For each hunk, write what changed");
+    expect(text).toContain("When the change fixes one of several similar pieces, check the others. Raise the gap on the changed line and cite the unchanged sibling as evidence.");
+    expect(text).toContain('- `version`: always "find-2".');
+    expect(text).toContain("- `analysis`: one entry per change that alters behaviour, before candidates. A hunk that changes only comments, blank lines, imports or formatting needs no entry.");
+    expect(text).toContain("- `outcome`: `candidate` when a candidate below raises it, or `ruled_out` when the code shows it is safe.");
+    expect(text).toContain("- `why`: for `ruled_out` only, one sentence naming the code that rules it out.");
+  });
 });
