@@ -30,6 +30,8 @@ export { modelRecord, modelReport, reviewRender } from "./model-record.js";
 export { mergeFindings } from "./second.js";
 export { MODEL_SYSTEM, callModel, modelSession, modelToolEntry } from "./model-loop.js";
 export type { ModelCaller, ModelSession } from "./model-loop.js";
+export { CALL_TIMEOUT_MS, ProviderError, openaiChatReviewer } from "./providers/openai-chat.js";
+export type { ChatOptions, ProviderErrorKind } from "./providers/openai-chat.js";
 export { TOOL_DEFINITIONS, TOOL_NAMES, TOOL_REPLY_BYTES, runTool } from "./tools/index.js";
 export type { ToolBox, ToolOutcome } from "./tools/index.js";
 export { admitted } from "./scopes.js";
