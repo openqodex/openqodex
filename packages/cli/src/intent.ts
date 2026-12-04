@@ -12,27 +12,26 @@
 //            top of its commits, the source line says so.
 //   plain    every line break becomes \n, and control, bidirectional and
 //            tag characters are dropped (plainText in brief.ts).
+//   secrets  the whole text is scanned by gitleaks, alone, in a folder of
+//            its own, and every match is redacted, before any cut: a cut
+//            could split a secret of several lines and hide it from the
+//            scan. When gitleaks cannot run, or the review skips it,
+//            nothing is passed and the report says why.
 //   size     at most 8 KB, cut at a line end, with a last line saying so.
 //            The context check refuses an item over 32 KB instead of
 //            cutting it, so the cut is made here, before it.
-//   secrets  the text is scanned by gitleaks, alone, in a folder of its own,
-//            and every match is redacted. When gitleaks cannot run, or the
-//            review skips it, nothing is passed and the report says why.
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { promisify } from "node:util";
 import { STATE_DIR, plainText, redactSecrets, safeGitEnv } from "@openqodex/core";
 import type { ContextItem, ResolveTool } from "@openqodex/core";
+import { INTENT_LEFT_OUT, textSecrets } from "@openqodex/review";
 import type { IntentAnswer, IntentQuery } from "@openqodex/review";
-import { ADAPTERS, laptopScratch } from "@openqodex/scanners";
 
 const execFileAsync = promisify(execFile);
 
 export const INTENT_MAX_BYTES = 8 * 1024;
 export const INTENT_CUT_LINE = "OpenQodex cut the rest of this text: it is over 8 KB.";
-export const INTENT_LEFT_OUT = "Stated intent was left out. The secret scanner could not check it.";
+export { INTENT_LEFT_OUT };
 
 // The text of --intent-file, read when the run starts.
 export type IntentFile = { text: string; path: string };
@@ -86,33 +85,15 @@ async function source(q: IntentQuery, file: IntentFile | null): Promise<{ text: 
   return { text, source: more ? "Commit messages. Uncommitted changes are also in this review." : "Commit messages" };
 }
 
-// The secrets gitleaks finds in `text`, or null when it cannot check it.
-async function secretsIn(text: string, q: IntentQuery, resolveTool: ResolveTool): Promise<string[] | null> {
-  if ((q.skip ?? []).includes("gitleaks") || (q.only !== undefined && !q.only.includes("gitleaks"))) return null;
-  const adapter = ADAPTERS.find((a) => a.source === "gitleaks");
-  const resolved = await resolveTool("gitleaks").catch(() => null);
-  if (adapter === undefined || resolved === null || !resolved.ok) return null;
-  const dir = await mkdtemp(join(tmpdir(), "openqodex-intent-"));
-  try {
-    await writeFile(join(dir, "intent.txt"), text, { mode: 0o600 });
-    const result = await adapter.run({ repoDir: dir, changedPaths: ["intent.txt"], tool: resolved.tool, facts: { project: () => null, content: () => null }, scratch: laptopScratch() });
-    return result.error === null ? (result.secrets ?? []) : null;
-  } catch {
-    return null;
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-}
-
 // The hook the review core asks once the change is known (ReviewDeps.intent).
 export function statedIntent(o: { resolveTool: ResolveTool; intentFile?: IntentFile }): (q: IntentQuery) => Promise<IntentAnswer> {
   return async (q) => {
     const found = await source(q, o.intentFile ?? null);
     if (found === null || found.text.trim() === "") return { item: null, notes: [] };
-    const text = cutIntent(plainText(found.text).trim());
-    const secrets = await secretsIn(text, q, o.resolveTool);
+    const text = plainText(found.text).trim();
+    const secrets = await textSecrets(text, { resolveTool: o.resolveTool, ...(q.only !== undefined ? { only: q.only } : {}), ...(q.skip !== undefined ? { skip: q.skip } : {}) });
     if (secrets === null) return { item: null, notes: [INTENT_LEFT_OUT] };
-    const item: ContextItem = { kind: "intent", text: redactSecrets(text, secrets), source: found.source };
+    const item: ContextItem = { kind: "intent", text: cutIntent(redactSecrets(text, secrets)), source: found.source };
     return { item, notes: [] };
   };
 }

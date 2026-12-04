@@ -96,7 +96,7 @@ import { createToolResolver, isSettingsFilePath } from "@openqodex/scanners";
 import { meterSession } from "./agent-usage.js";
 import { REVIEWER_NAMES, cannotServe, hostAgent, startUnchecked } from "./agents/driver.js";
 import type { Detected, ReviewerDriver, ReviewerSession, Turn } from "./agents/driver.js";
-import { checkContext, useContext } from "./context.js";
+import { checkContext, guardIntent, useContext } from "./context.js";
 import type { ContextItem } from "./context.js";
 import { converse, deliverRanges, redactSnapshot } from "./conversation.js";
 import type { Conversation, CorrectionRound, Speaker } from "./conversation.js";
@@ -1394,7 +1394,11 @@ async function reviewInScope(
   let r: ReviewCoreResult;
   try {
     const conventions = await resolveInstructionFiles({ repoRoot: input.clonePath, paths: config.instructionsFiles ?? [], owners: input.instructions ?? "", source: decision.mergeBase.sha, admit: withinScopes(input.scopes) });
-    instructionNotes = conventions.notes;
+    const resolveTool = createToolResolver({ allowInstall: false, installBudgetMs: null, installRoot: options.installRoot });
+    // A stated intent item is scanned for secrets as the laptop's is: the
+    // change's own secrets are not enough for a pull request's text.
+    const intent = input.context !== undefined ? await guardIntent(input.context, { resolveTool, scratchRoot: scratch }) : null;
+    instructionNotes = [...conventions.notes, ...(intent?.notes ?? [])];
     r = await runReviewCore(
       {
         repoRoot: input.clonePath,
@@ -1408,19 +1412,19 @@ async function reviewInScope(
         deadlineAt,
         runtimeVersion,
         ...(options.confidenceFloor !== undefined ? { confidenceFloor: options.confidenceFloor } : {}),
-        ...(input.context !== undefined ? { context: input.context } : {}),
+        ...(intent !== null ? { context: intent.items } : {}),
       },
       {
         drivers: [],
         snapshots: scope.snapshots,
         scoped: scope.scoped,
         scratchRoot: scratch,
-        resolveTool: createToolResolver({ allowInstall: false, installBudgetMs: null, installRoot: options.installRoot }),
+        resolveTool,
         resolveTarget: async () => ({ headSha: input.headSha, baseRef: "the merge base", baseSource: "the host", baseSha: input.mergeBaseSha, mergeBase: input.mergeBaseSha, notes: [], release: async () => {} }),
         // The owners' instructions the host gave, quoted as the laptop quotes
         // its file. Chosen convention files come from the merge base inside the scopes.
         instructions: async (secrets) => {
-          return { ...conventions, text: redactSecrets(input.instructions ?? "", secrets), from: "host" as const };
+          return { ...conventions, notes: instructionNotes, text: redactSecrets(input.instructions ?? "", secrets), from: "host" as const };
         },
         onEvent: (e) => {
           if (e.type === "progress" || e.type === "warning") say(e.line);

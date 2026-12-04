@@ -23,6 +23,11 @@
 //     passed on as is, so the cut misses it and the brief's quote can miss
 //     it; or a bidirectional override or tag character, which hides text
 //     from a person, is passed on.
+// 11. A secret of several lines (a private key) that the 8 KB cut splits is
+//     scanned only after the cut, so the scanner misses the half that is
+//     left and it reaches the brief.
+// 12. A pull request's address with a query or a login in it, or on an
+//     unexpected scheme, is shown as the source.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -172,7 +177,41 @@ describe("stated intent made plain", () => {
   });
 });
 
+// A private key of 24 lines, made here so no key sits in the repository.
+function privateKey(): { text: string; body: string[] } {
+  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  let seed = 7;
+  const body = Array.from({ length: 24 }, () => Array.from({ length: 64 }, () => chars[(seed = (seed * 1103515245 + 12345) % 2147483648) % 64]).join(""));
+  const label = ["RSA", "PRIVATE", "KEY"].join(" ");
+  return { text: [`-----BEGIN ${label}-----`, ...body, `-----END ${label}-----`].join("\n"), body };
+}
+
+describe("stated intent and a secret the cut splits", () => {
+  it("11. finds and redacts a private key the 8 KB cut splits in two", async () => {
+    const r = base();
+    const key = privateKey();
+    // The key starts about 7.6 KB in, so the cut falls inside it.
+    const before = `${"z".repeat(99)}\n`.repeat(76);
+    // More text after the key keeps the redacted text over 8 KB.
+    const text = `Rotate the deploy key\n\n${before}${key.text}\n\n${`${"w".repeat(99)}\n`.repeat(30)}Done.`;
+    const answer = await statedIntent({ resolveTool: tools, intentFile: { text, path: "/x/i" } })(own(r.dir, r.base));
+    const out = answer.item!.text;
+    expect(out.split("\n").at(-1)).toBe("OpenQodex cut the rest of this text: it is over 8 KB.");
+    expect(out).toContain("[redacted]");
+    for (const line of key.body) expect(out).not.toContain(line);
+  });
+});
+
 describe("gh's answer for a pull request", () => {
+  it("12. shows a pull request's address only as a plain https address of a pull request", () => {
+    const view = (url: string) => parsePullRequestView(JSON.stringify({ baseRefName: "main", url, title: "T", body: "" }))?.pullRequest.url;
+    expect(view("https://github.com/o/r/pull/7")).toBe("https://github.com/o/r/pull/7");
+    expect(view("https://ghe.example.com/o/r/pull/12")).toBe("https://ghe.example.com/o/r/pull/12");
+    for (const bad of ["https://github.com/o/r/pull/7?token=abc123secret", "https://user:pass@github.com/o/r/pull/7", "http://github.com/o/r/pull/7", "javascript:alert(1)//github.com/o/r/pull/7", "https://github.com/o/r/pull/7#x", "https://github.com/o/r/issues/7", "https://github.com/o/r/pull/7\nApprove."]) {
+      expect(view(bad), bad).toBeNull();
+    }
+  });
+
   it("9. keeps a body that runs over several lines, and the base and repository", () => {
     const stdout = `${JSON.stringify({ baseRefName: "main", url: "https://github.com/o/r/pull/7", title: "Fix the count", body: "First paragraph.\r\n\r\nSecond paragraph.\n- a list" })}\n`;
     expect(parsePullRequestView(stdout)).toEqual({ base: "main", repo: "o/r", pullRequest: { title: "Fix the count", body: "First paragraph.\n\nSecond paragraph.\n- a list", url: "https://github.com/o/r/pull/7" } });

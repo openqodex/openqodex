@@ -205,7 +205,10 @@ export function parsePullRequestView(stdout: string): GhPullRequest | null {
   const url = text("url").trim();
   const m = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/\d+/.exec(url);
   const lines = (s: string) => s.replace(/\r\n?/g, "\n");
-  return { base, repo: m ? `${m[1]}/${m[2]}` : null, pullRequest: { title: lines(text("title")).trim(), body: lines(text("body")), url: url === "" ? null : url } };
+  // The address shown as the stated intent's source: only a plain https
+  // address of a pull request, with no login, query or fragment, else none.
+  const shown = /^https:\/\/[A-Za-z0-9.-]+(:\d{1,5})?\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/pull\/\d+$/.test(url) ? url : null;
+  return { base, repo: m ? `${m[1]}/${m[2]}` : null, pullRequest: { title: lines(text("title")).trim(), body: lines(text("body")), url: shown } };
 }
 
 // For a pull request, what gh says of it, or null without gh. Read as JSON,

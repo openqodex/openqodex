@@ -15,8 +15,11 @@
 //          file of the change is left out of the brief and reported; every
 //          item given is hashed into the run manifest, its source redacted.
 import { createHash } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { OpenQodexError, canonicalJson, redactSecrets } from "@openqodex/core";
-import type { Change, ContextItem, ContextKind, RunManifest } from "@openqodex/core";
+import type { Change, ContextItem, ContextKind, ResolveTool, RunManifest } from "@openqodex/core";
+import { ADAPTERS, laptopScratch, scratchAt } from "@openqodex/scanners";
 import { admitted } from "./scopes.js";
 import type { Admit } from "./scopes.js";
 
@@ -105,4 +108,53 @@ export function useContext(items: readonly ContextItem[], change: Change, secret
     use.manifest.push({ kind: item.kind, source: clean(item.source), sha256, omitted: reason });
   });
   return use;
+}
+
+export const INTENT_LEFT_OUT = "Stated intent was left out. The secret scanner could not check it.";
+
+// The secrets gitleaks finds in `text`, scanned alone in a folder of its own
+// that is removed after; null when gitleaks cannot check it (not installed,
+// failed, or left out by `only` or `skip`). `scratchRoot`: a server run's
+// scratch folder, which the scan writes under, as runScanners does.
+export async function textSecrets(text: string, o: { resolveTool: ResolveTool; scratchRoot?: string; only?: readonly string[]; skip?: readonly string[] }): Promise<string[] | null> {
+  if ((o.skip ?? []).includes("gitleaks") || (o.only !== undefined && !o.only.includes("gitleaks"))) return null;
+  const adapter = ADAPTERS.find((a) => a.source === "gitleaks");
+  if (adapter === undefined) return null;
+  let dir: string | null = null;
+  try {
+    const scratch = o.scratchRoot === undefined ? laptopScratch() : scratchAt(o.scratchRoot);
+    const resolved = await o.resolveTool("gitleaks", scratch.laptop ? undefined : { probeHome: scratch.cache("runtime-probe") });
+    if (!resolved.ok) return null;
+    const tool = scratch.laptop ? resolved.tool : { ...resolved.tool, env: scratch.toolEnv(resolved.tool.env) };
+    dir = await mkdtemp(join(scratch.temp, "openqodex-intent-"));
+    await writeFile(join(dir, "intent.txt"), text, { mode: 0o600 });
+    const result = await adapter.run({ repoDir: dir, changedPaths: ["intent.txt"], tool, facts: { project: () => null, content: () => null }, scratch });
+    return result.error === null ? (result.secrets ?? []) : null;
+  } catch {
+    return null;
+  } finally {
+    if (dir !== null) await rm(dir, { recursive: true, force: true });
+  }
+}
+
+// A host's stated intent items (reviewChange's `context`), scanned for
+// secrets as the laptop's are (the CLI's intent.ts): each one's text and
+// source redacted, or, when gitleaks cannot check it, left out with a note.
+// Every other item is passed as given.
+export async function guardIntent(items: readonly ContextItem[], o: { resolveTool: ResolveTool; scratchRoot?: string }): Promise<{ items: ContextItem[]; notes: string[] }> {
+  const out: ContextItem[] = [];
+  const notes: string[] = [];
+  for (const item of items) {
+    if (item.kind !== "intent") {
+      out.push(item);
+      continue;
+    }
+    const secrets = await textSecrets(`${item.text}\n${item.source}`, o);
+    if (secrets === null) {
+      if (!notes.includes(INTENT_LEFT_OUT)) notes.push(INTENT_LEFT_OUT);
+      continue;
+    }
+    out.push({ ...item, text: redactSecrets(item.text, secrets), source: redactSecrets(item.source, secrets) });
+  }
+  return { items: out, notes };
 }

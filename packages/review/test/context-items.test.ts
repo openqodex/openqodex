@@ -12,8 +12,13 @@
 //  3. An item over 32 KB, items over 128 KB together, or a malformed item
 //     are cut or dropped and the review runs on the rest, instead of being
 //     refused with the reason before anything runs.
+//  4. A host's stated intent item (such as a pull request's title and body)
+//     reaches the model with a secret in its text or source, because only
+//     the change's own secrets are redacted from it; or, when gitleaks
+//     cannot check it, it is passed unscanned, or dropped without a note.
 import { afterAll, describe, expect, it } from "vitest";
 import type { ContextItem } from "@openqodex/core";
+import { openqodexHome, toolsDir } from "@openqodex/scanners";
 import { reviewChange } from "../src/review-change.js";
 import type { ReviewChangeOptions } from "../src/reviewer.js";
 import { stagedAnswer } from "./staged-fake.js";
@@ -104,5 +109,47 @@ describe("context items through reviewChange", () => {
       await expect(reviewChange({ clonePath: repo.dir, mergeBaseSha: repo.base, headSha: repo.head, context: context as unknown as ContextItem[] }, model, options())).rejects.toThrow(error);
     }
     expect(model.requests).toEqual([]);
+  });
+
+  it("4. scans a host's stated intent for secrets, and leaves it out with a note when it cannot", async () => {
+    const token = "ghp_" + "R7tK2mQ9vX4bN8cL1pZ6wY3sD5fH0jA2eG7u";
+    const context: ContextItem[] = [
+      { kind: "intent", text: `Fix the sum\n\nTested with GITHUB_TOKEN=${token} in my shell.`, source: `pull request 7, GITHUB_TOKEN=${token}` },
+      { kind: "lesson", text: "This team keeps SQL functions private.", source: "lessons ledger" },
+    ];
+    const answer = (model: ReturnType<typeof fixtureModel>) => {
+      const complete = model.complete.bind(model);
+      model.complete = async (request) => {
+        const response = await complete(request);
+        const brief = request.messages.find((m) => m.role === "user")!.text;
+        const fixed = JSON.parse(response.message.text);
+        for (const m of brief.matchAll(/^### (c\d+) \(scanner\)\n([\s\S]*?)(?=^### |^## )/gm)) {
+          const at = /^- Location: (.+):(\d+)$/m.exec(m[2]!)!;
+          fixed.dropped.push({ candidate: m[1], reason: "The function is internal and never exposed.", file_path: at[1], line_number: Number(at[2]) });
+        }
+        response.message.text = stagedAnswer(brief, JSON.stringify(fixed), () => "");
+        return response;
+      };
+      return model;
+    };
+    // With the gitleaks this machine has installed.
+    const repo = changeRepo();
+    const scanned = answer(fixtureModel());
+    const result = await reviewChange({ clonePath: repo.dir, mergeBaseSha: repo.base, headSha: repo.head, context }, scanned, { ...options(), installRoot: toolsDir(openqodexHome()) });
+    expect(result.status, result.reason).toBe("complete");
+    const brief = scanned.requests[0]!.messages.find((m) => m.role === "user")!.text;
+    expect(brief).toContain("> Tested with GITHUB_TOKEN=[redacted] in my shell.");
+    expect(brief).toContain("> From: pull request 7, GITHUB_TOKEN=[redacted]");
+    expect(JSON.stringify(scanned.requests)).not.toContain(token);
+    expect(JSON.stringify(result)).not.toContain(token);
+    // With no gitleaks: the intent is left out and the result says so; the rest is shown.
+    const blind = answer(fixtureModel());
+    const left = await reviewChange({ clonePath: repo.dir, mergeBaseSha: repo.base, headSha: repo.head, context }, blind, options());
+    expect(left.status, left.reason).toBe("complete");
+    const leftBrief = blind.requests[0]!.messages.find((m) => m.role === "user")!.text;
+    expect(leftBrief).not.toContain("## What the author says this change does");
+    expect(leftBrief).toContain("> This team keeps SQL functions private.");
+    expect(JSON.stringify(blind.requests)).not.toContain(token);
+    expect(left.notes).toContain("Stated intent was left out. The secret scanner could not check it.");
   });
 });
