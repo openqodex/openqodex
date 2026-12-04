@@ -63,8 +63,10 @@ openqodex review <branch | #number | pull request link> [--base <ref>] [--review
   The other checks interfaces and conventions.
   Each finder gets the unit's changed ranges, nearby code and matching patterns.
   The interfaces finder also gets the callers of each changed declaration in other files.
-  The code graph's callers come first, then matches by name.
+  Callers in code come before callers in test files.
+  Then callers in files the change touched come first, then the code graph's callers, then matches by name.
   At most 8 callers per declaration are shown, and the brief says how many were cut.
+  Each changed declaration gets a caller before any gets a second, so one declaration cannot use the whole block.
   Finders name candidate defects with the lines that show them.
   A script checks every quoted line against the snapshot.
   Candidates without matching evidence are dropped.
