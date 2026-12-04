@@ -28,9 +28,16 @@
 // P8. The spend escapes the wave: a priced pass names --wave and --max-usd,
 //     a forecast above the cap is refused before any call, and the journal
 //     holds the reservation and its settlement.
+// P9. A standard planted run cannot be judged: it reviews with the graph off
+//     and on, and the board has no name for a graph-off configuration. Each
+//     configuration gets its own tool name, and two configurations that
+//     would share one are refused, never pooled.
+// P10. The judged truth is not the repository's: each saved case file must
+//     be the case.json that benchmark/cases.lock.json froze, under the run's
+//     case id and hash, before any call.
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, expect, it } from "vitest";
@@ -38,7 +45,7 @@ import { attemptDir, planJobs, runManifest, sampleRecord } from "../lib/runner.m
 import { newWave } from "../lib/wave.mjs";
 import { GREPTILE_PROMPT } from "../outside/boards/greptile-judge.mjs";
 import { removeTempDirs, tempDir } from "../../tests/temp-dirs.mjs";
-import { benchRoot } from "../lib/cases.mjs";
+import { benchRoot, caseHash, caseIdFromHash } from "../lib/cases.mjs";
 import { finding } from "./martian-board-fixture.mjs";
 
 afterAll(removeTempDirs);
@@ -47,25 +54,34 @@ const SCRIPT = fileURLToPath(new URL("../planted-judge.mjs", import.meta.url));
 const read = (path) => JSON.parse(readFileSync(path, "utf8"));
 const write = (path, value) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`); };
 
-const bug = (id, truth) => ({ id, file: "src/a.ts", lines: [10, 12], anchor: { line: 10, text: "x" }, mentions: ["x"], kind: ["bug"], severity: "major", found_by: ["reasoning"], truth });
+const bug = (id, truth) => ({ id, file: "src/a.ts", lines: [10, 12], anchor: { line: 10, text: "x" }, mentions: ["x"], kind: ["bug"], class: "access-control", tags: [], evidence: [], severity: "major", found_by: ["reasoning"], truth });
 const SPECS = {
   "two-bugs": { id: "two-bugs", guards: "g", language: "ts", framework: "none", clean: false, graph: {}, bugs: [bug("first", "NAMED: the loop reads one element past the array."), bug("second", "The cache key drops the tenant, so tenants read each other's rows.")] },
   "one-bug": { id: "one-bug", guards: "g", language: "ts", framework: "none", clean: false, graph: {}, bugs: [bug("only", "NAMED: the handler reads req.params.userId, which the route never sets.")] },
   "clean-one": { id: "clean-one", guards: "g", language: "ts", framework: "none", clean: true, graph: {}, bugs: [] },
 };
 const NAMES = Object.keys(SPECS);
-const caseIds = Object.fromEntries(NAMES.map((n, i) => [n, `planted/${n}@${String(i + 1).repeat(8)}`]));
+// The cases as the repository holds them, with a case lock of their own.
+const CASES = tempDir("oq-planted-judge-cases-");
+for (const n of NAMES) {
+  write(join(CASES, n, "case.json"), SPECS[n]);
+  for (const side of ["base", "change"]) writeFileSync((mkdirSync(join(CASES, n, side, "src"), { recursive: true }), join(CASES, n, side, "src/a.ts")), `export const side = "${side}";\n`);
+}
+const HASHES = Object.fromEntries(NAMES.map((n) => [n, caseHash(n, CASES)]));
+const LOCK = { version: 1, cases: Object.fromEntries(NAMES.map((n) => [n, { hash: HASHES[n], frozenAt: "2026-12-04", history: null, retired: false }])) };
+const caseIds = Object.fromEntries(NAMES.map((n) => [n, caseIdFromHash(n, HASHES[n])]));
 
 // A planted run folder made by the runner's own helpers. `body(name)` is the
 // control's answer for a case, `findings(name)` the OpenQodex arm's; either
 // may return "unstarted" (no attempt) or "failed" (a failed attempt).
-function savedRun({ reviewer = "control", body = () => "The change reads past the array end.", findings = () => [finding()], suite = "planted" } = {}) {
+function savedRun({ reviewer = "control", reviewers = [reviewer], graph = [reviewer === "control" ? "off" : "on"], body = () => "The change reads past the array end.", findings = () => [finding()], suite = "planted" } = {}) {
   const folder = tempDir("oq-planted-judge-run-");
-  const { jobs, configs } = planJobs({ cases: NAMES, caseIds, reviewers: [reviewer], graph: [reviewer === "control" ? "off" : "on"], repeat: 1 });
-  const settings = { runId: "planted-judge-test", mode: "review", suite, split: "dev", purpose: null, splitHash: null, path: "laptop", cases: NAMES, caseIds: NAMES.map((n) => caseIds[n]), caseHashes: Object.fromEntries(NAMES.map((n) => [n, `${String(NAMES.indexOf(n) + 1).repeat(8)}${"0".repeat(56)}`])), configs, repeat: 1, reviewers: { [reviewer]: { model: "claude-opus-5-5", version: "fixture" } }, build: { commit: "d".repeat(40), dirty: true } };
+  const { jobs, configs } = planJobs({ cases: NAMES, caseIds, reviewers, graph, repeat: 1 });
+  const settings = { runId: "planted-judge-test", mode: "review", suite, split: "dev", purpose: null, splitHash: null, path: "laptop", cases: NAMES, caseIds: NAMES.map((n) => caseIds[n]), caseHashes: HASHES, configs, repeat: 1, reviewers: Object.fromEntries(reviewers.map((r) => [r, { model: "claude-opus-5-5", version: "fixture" }])), build: { commit: "d".repeat(40), dirty: true } };
   write(join(folder, "manifest.json"), runManifest({ startedAt: "2026-12-04T00:00:00Z", settings, jobs }));
-  for (const n of NAMES) write(join(folder, "cases", `${n}.json`), SPECS[n]);
+  for (const n of NAMES) writeFileSync((mkdirSync(join(folder, "cases"), { recursive: true }), join(folder, "cases", `${n}.json`)), readFileSync(join(CASES, n, "case.json")));
   for (const job of jobs) {
+    const reviewer = job.reviewer;
     const given = reviewer === "control" ? body(job.case) : findings(job.case);
     if (given === "unstarted") continue;
     const dir = attemptDir(folder, job, 1);
@@ -113,6 +129,8 @@ function rootFixture() {
   const calibration = read(join(benchRoot, "index/calibration/greptile-2026-10-27.json"));
   calibration.costUsd = 0.5;
   write(join(root, "index/calibration/fixture-calibration.json"), calibration);
+  cpSync(CASES, join(root, "cases"), { recursive: true });
+  write(join(root, "cases.lock.json"), LOCK);
   newWave("fixture-wave", { root });
   return root;
 }
@@ -223,5 +241,60 @@ it("P6 P7 P8: a run that is not planted, an --out inside the run, a missing wave
       expect(existsSync(join(folder, "judged"))).toBe(false);
     }
     expect(model.calls).toHaveLength(0);
+  } finally { await model.close(); }
+});
+
+it("P9: a standard planted run, with the graph off and on, is judged with a tool name per configuration", async () => {
+  const root = rootFixture();
+  const folder = savedRun({ reviewer: "claude", graph: ["off", "on"], findings: (name) => (name === "clean-one" ? [] : [finding()]) });
+  const out = join(tempDir("oq-planted-judge-out-"), "standard");
+  const model = await provider();
+  try {
+    const result = await cli(priced(folder, out), model, root);
+    expect(result.code, result.stderr).toBe(0);
+    expect(model.seen, "not one call per bug per configuration").toHaveLength(6);
+    const perTool = read(join(out, "diagnostic.json")).perTool;
+    expect(Object.keys(perTool).sort()).toEqual(["openqodex-claude-graph-off-r1", "openqodex-cli-claude-r1"]);
+    expect(perTool["openqodex-claude-graph-off-r1"]).toMatchObject({ config: "claude-graph-off", found: 2, of: 3, cases: 3 });
+    expect(perTool["openqodex-cli-claude-r1"]).toMatchObject({ config: "claude-graph-on", found: 2, of: 3, cases: 3 });
+  } finally { await model.close(); }
+});
+
+it("P9: two configurations that would share one tool name are refused before any call, never pooled", async () => {
+  const root = rootFixture();
+  const folder = savedRun({ reviewers: ["model:one", "model:two"], graph: ["on"] });
+  const out = join(tempDir("oq-planted-judge-out-"), "pooled");
+  const model = await provider();
+  try {
+    const result = await cli(priced(folder, out), model, root);
+    expect(result.code, result.stdout).toBe(2);
+    expect(result.stderr).toMatch(/model-one-graph-on and model-two-graph-on would both go by the tool name openqodex-library-r1/);
+    expect(model.calls).toHaveLength(0);
+    expect(existsSync(out)).toBe(false);
+  } finally { await model.close(); }
+});
+
+it("P10: a saved case file that is not the one the case lock froze is refused before any call", async () => {
+  const model = await provider();
+  try {
+    const cases = [
+      ["an edited saved truth", (folder) => write(join(folder, "cases/one-bug.json"), { ...SPECS["one-bug"], bugs: [{ ...SPECS["one-bug"].bugs[0], truth: "NAMED: any text at all." }] }), /one-bug.*differs from the case\.json the case lock froze/],
+      ["a case the lock does not hold", (folder, root) => { const lock = structuredClone(LOCK); delete lock.cases["one-bug"]; write(join(root, "cases.lock.json"), lock); }, /one-bug: the case lock holds no such case/],
+      ["a run's case hash that differs from the lock", (folder) => { const m = read(join(folder, "manifest.json")); m.caseHashes["one-bug"] = "a".repeat(64); write(join(folder, "manifest.json"), m); }, /one-bug: the run's case id or hash differs from the case lock/],
+      ["a repository case folder edited after the lock", (folder, root) => writeFileSync(join(root, "cases/one-bug/change/src/a.ts"), "edited\n"), /one-bug: the repository's case folder differs from its lock entry/],
+    ];
+    for (const [what, edit, why] of cases) {
+      const root = rootFixture();
+      const folder = savedRun();
+      edit(folder, root);
+      const out = join(tempDir("oq-planted-judge-out-"), "locked");
+      for (const extra of [["--dry-run"], ["--max-usd", "1", "--wave", "fixture-wave"]]) {
+        const result = await cli([folder, "--out", out, ...extra], model, root);
+        expect(result.code, `${what}: ${result.stdout}`).toBe(2);
+        expect(result.stderr, what).toMatch(why);
+        expect(existsSync(out), what).toBe(false);
+      }
+    }
+    expect(model.calls, "a refused run reached the provider").toHaveLength(0);
   } finally { await model.close(); }
 });

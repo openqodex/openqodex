@@ -12,13 +12,14 @@
 // Writes <out>/diagnostic.json (labelled a diagnostic, never published) and
 // <out>/<tool>/verdicts.json, one row per bug with the judge's reason.
 // Planted truth is in the repository and is not held out; a run of any
-// other suite is refused. Failure cases are listed in
-// test/planted-judge.test.mjs (P1 to P8) before this code.
+// other suite is refused, and each saved case file must be the case.json
+// that cases.lock.json froze. Failure cases are listed in
+// test/planted-judge.test.mjs (P1 to P10) before this code.
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { boardComments, boardReview, heldFindings, readAttempts } from "./lib/board-reviews.mjs";
-import { benchRoot } from "./lib/cases.mjs";
+import { benchRoot, caseHash, caseIdFromHash, readLock } from "./lib/cases.mjs";
 import { boardFingerprint } from "./lib/comparison.mjs";
 import { calibrationUnit, diagnosticLabel, diagnosticOut, spendOnJudge } from "./lib/diagnostic-judge.mjs";
 import { boardConfigOf, boardToolName } from "./lib/martian-board.mjs";
@@ -47,27 +48,54 @@ function options(argv) {
 }
 
 /**
- * Every planned review of a planted run with its comments and its bugs, by
- * board tool name, in case order. No model is called here.
+ * The name a configuration and repeat go by here: the board's name, and for
+ * a graph-off review, which the board does not score, one of its own.
  */
-export function plantedReviews(folder) {
+function plantedToolName(config, repeat) {
+  const off = /^(.+)-graph-off$/.exec(config);
+  return off && off[1] !== "control" ? { tool: `openqodex-${off[1]}-graph-off-r${repeat}`, boardConfig: null } : { tool: boardToolName(config, repeat), boardConfig: boardConfigOf(config) };
+}
+
+/**
+ * The saved case file of a planted case, refused unless it is the case.json
+ * that the case lock froze, under the run's case id and hash.
+ */
+function lockedSpec(folder, job, manifest, lock, root) {
+  const entry = lock.cases[job.case];
+  if (!entry) throw new Error(`${job.case}: the case lock holds no such case, so its truth is not the repository's`);
+  if (job.caseId !== caseIdFromHash(job.case, entry.hash) || manifest.caseHashes?.[job.case] !== entry.hash) throw new Error(`${job.case}: the run's case id or hash differs from the case lock; a spec edit after a run is a new case`);
+  const cases = join(root, "cases");
+  if (caseHash(job.case, cases) !== entry.hash) throw new Error(`${job.case}: the repository's case folder differs from its lock entry`);
+  const file = join(folder, "cases", `${job.case}.json`);
+  if (!existsSync(file)) throw new Error(`${file} is missing: the run saved no truth for ${job.case}`);
+  if (!readFileSync(file).equals(readFileSync(join(cases, job.case, "case.json")))) throw new Error(`${file} differs from the case.json the case lock froze for ${job.case}`);
+  return read(file);
+}
+
+/**
+ * Every planned review of a planted run with its comments and its bugs, by
+ * tool name, in case order. No model is called here.
+ */
+export function plantedReviews(folder, { root = benchRoot } = {}) {
   const manifest = read(join(folder, "manifest.json"));
   if ((manifest.suite ?? "planted") !== "planted") throw new Error(`the text judge reads planted runs only, and the run is of suite ${manifest.suite}: held-out cases are judged only on a release run with a signed comparison record`);
   if (manifest.mode === "scan") throw new Error("a scanner-only run shows no review to judge");
   const pop = reviewPopulation(manifest, readAttempts(folder));
   if (pop.problems.length > 0) throw new Error(`${folder} cannot be read:\n${pop.problems.join("\n")}`);
+  const lock = readLock(join(root, "cases.lock.json"));
   const specs = new Map();
   const tools = new Map();
   for (const job of [...pop.jobs].sort((a, b) => (a.case < b.case ? -1 : a.case > b.case ? 1 : 0))) {
     if (!specs.has(job.case)) {
       const file = join(folder, "cases", `${job.case}.json`);
-      if (!existsSync(file)) throw new Error(`${file} is missing: the run saved no truth for ${job.case}`);
-      const spec = read(file);
+      const spec = lockedSpec(folder, job, manifest, lock, root);
       if (spec.id !== job.case || !Array.isArray(spec.bugs) || spec.bugs.some((b) => typeof b.id !== "string" || typeof b.truth !== "string" || b.truth.trim() === "")) throw new Error(`${file} is not the planted spec of ${job.case}`);
       specs.set(job.case, spec);
     }
-    const tool = boardToolName(job.config, job.repeat);
-    if (!tools.has(tool)) tools.set(tool, { tool, config: job.config, boardConfig: boardConfigOf(job.config), repeat: job.repeat, reviews: [] });
+    const { tool, boardConfig } = plantedToolName(job.config, job.repeat);
+    const was = tools.get(tool);
+    if (was && was.config !== job.config) throw new Error(`${was.config} and ${job.config} would both go by the tool name ${tool}; judge them in separate runs`);
+    if (!was) tools.set(tool, { tool, config: job.config, boardConfig, repeat: job.repeat, reviews: [] });
     const review = boardReview({ ...job, tool });
     tools.get(tool).reviews.push({ ...review, spec: specs.get(job.case), text: boardComments(review) });
   }
@@ -100,7 +128,7 @@ export async function main(argv = process.argv.slice(2), { root = benchRoot } = 
   const out = diagnosticOut(opts.out, folder);
   const pin = boardFingerprint("greptile", { root });
   if (GREPTILE_PROMPT_HASH !== pin.promptHash) throw new Error("Greptile prompts differ from the board pin");
-  const run = plantedReviews(folder);
+  const run = plantedReviews(folder, { root });
   for (const t of run.tools) if (t.held.length > 0) console.log(`Held, not sent: ${t.tool}: ${t.held.map((h) => `${h.case} index ${h.index}: lacks ${h.lacking.join(", ")}`).join("; ")}`);
   const calls = run.tools.filter((t) => t.held.length === 0).reduce((n, t) => n + t.reviews.filter((r) => r.text.length > 0).reduce((m, r) => m + r.spec.bugs.length, 0), 0);
   const forecast = calls * calibrationUnit(pin, { root });
