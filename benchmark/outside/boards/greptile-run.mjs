@@ -17,7 +17,7 @@ import { benchRoot } from "../../lib/cases.mjs";
 import { relayClient } from "../../lib/calibration-relay.mjs";
 import { costOfUsage } from "../../lib/calibration.mjs";
 import { boardFingerprint, validateComparison, validateRunManifest } from "../../lib/comparison.mjs";
-import { calibrationUnit, diagnosticLabel, diagnosticOut, spendOnJudge } from "../../lib/diagnostic-judge.mjs";
+import { calibrationUnit, diagnosticLabel, diagnosticOut, spendOnJudge, waveRunId } from "../../lib/diagnostic-judge.mjs";
 import { repeatRange } from "../../lib/noise.mjs";
 import { value } from "../../lib/score.mjs";
 import { PURPOSES, SUITES, exposureSplitProblems, needsPurpose, readSuite } from "../../lib/suites.mjs";
@@ -139,7 +139,7 @@ export async function tuneDiagnostic(opts, { root = benchRoot } = {}) {
   const label = diagnosticLabel("tune-side diagnostic", { purpose: "tune", subset: run.suite.subset, cases: run.suite.size, build: manifest.build ?? null });
   const pending = `${out}.pending`;
   if (existsSync(pending)) throw new Error(`${pending} exists already; move it aside first`);
-  await spendOnJudge({ wave: opts.wave, maxUsd: opts.maxUsd, forecast, id: `${run.manifest.runId ?? folder}:judge-greptile-tune`, path: "judge-greptile", calls: judgedCases, root }, async (relay) => {
+  await spendOnJudge({ wave: opts.wave, maxUsd: opts.maxUsd, forecast, id: `${waveRunId(run.manifest)}:judge-greptile-tune`, path: "judge-greptile", calls: judgedCases, root }, async (relay) => {
     write(join(pending, "input.json"), input);
     const perTool = await judgeTools(run, input, { truthSet, relay, into: pending });
     // diagnostic.json, never eval.json: the board reader reads only eval.json.

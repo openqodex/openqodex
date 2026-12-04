@@ -574,6 +574,8 @@ test("a tune run that holds a review of a score case is refused before any truth
 //     a score case on the tune side, with the run's split hash edited to
 //     match, lets the run read its truth. The diagnostic reads only the split
 //     committed at HEAD, and only one that passes the exposure split check.
+// T11. A run whose manifest names no runId writes this machine's folder
+//     path into the committed wave journal: it is refused before any call.
 // T8. A run that dies loses its spend: a judge call that fails settles the
 //     reservation with what the relay measured, and a killed run leaves its
 //     whole reservation standing against the cap.
@@ -844,5 +846,24 @@ it("T10: a tune diagnostic refuses a split edited to move a score case into tune
     await refused(runOn(hash), ["--dry-run"], /exposure split check/);
     expect(model.calls, "a refused run reached the provider").toHaveLength(0);
     expect(waveLines(fixture.root).filter((l) => l.kind !== "wave"), "a refused run reserved in the wave").toEqual([]);
+  } finally { await model.close(); }
+});
+
+it("T11: a priced tune diagnostic of a run whose manifest names no runId is refused before any call, and the wave journal is unchanged", async () => {
+  const fixture = tuneFixture();
+  const folder = tuneRun(fixture, { planned: fixture.tune.slice(0, 2) });
+  const manifest = read(join(folder, "manifest.json"));
+  delete manifest.runId;
+  write(join(folder, "manifest.json"), manifest);
+  const before = readFileSync(join(fixture.root, "index/waves/fixture-wave.jsonl"), "utf8");
+  const out = join(tempDir("oq-greptile-tune-runid-"), "tune");
+  const model = await provider();
+  try {
+    const result = await tuneCli([folder, "--tune-diagnostic", "--out", out, "--max-usd", "1", "--wave", "fixture-wave"], model, fixture);
+    expect(result.code, result.stdout).toBe(2);
+    expect(result.stderr).toMatch(/names no runId/);
+    expect(model.calls).toHaveLength(0);
+    expect(existsSync(out)).toBe(false);
+    expect(readFileSync(join(fixture.root, "index/waves/fixture-wave.jsonl"), "utf8"), "the wave journal changed").toBe(before);
   } finally { await model.close(); }
 });

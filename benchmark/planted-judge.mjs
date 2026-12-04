@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 import { boardComments, boardReview, heldFindings, readAttempts } from "./lib/board-reviews.mjs";
 import { benchRoot, caseHash, caseIdFromHash, readLock } from "./lib/cases.mjs";
 import { boardFingerprint } from "./lib/comparison.mjs";
-import { calibrationUnit, diagnosticLabel, diagnosticOut, spendOnJudge } from "./lib/diagnostic-judge.mjs";
+import { calibrationUnit, diagnosticLabel, diagnosticOut, spendOnJudge, waveRunId } from "./lib/diagnostic-judge.mjs";
 import { boardConfigOf, boardToolName } from "./lib/martian-board.mjs";
 import { reviewPopulation } from "./lib/score.mjs";
 import { GREPTILE_PROMPT, GREPTILE_PROMPT_HASH, judgeGreptile } from "./outside/boards/greptile-judge.mjs";
@@ -136,7 +136,7 @@ export async function main(argv = process.argv.slice(2), { root = benchRoot } = 
   if (opts.dryRun) return 0;
   const pending = `${out}.pending`;
   if (existsSync(pending)) throw new Error(`${pending} exists already; move it aside first`);
-  await spendOnJudge({ wave: opts.wave, maxUsd: opts.maxUsd, forecast, id: `${run.manifest.runId ?? folder}:judge-planted`, path: "judge-planted", calls, root }, async (relay) => {
+  await spendOnJudge({ wave: opts.wave, maxUsd: opts.maxUsd, forecast, id: `${waveRunId(run.manifest)}:judge-planted`, path: "judge-planted", calls, root }, async (relay) => {
     const perTool = {};
     for (const t of run.tools) {
       const bugs = t.reviews.reduce((n, r) => n + r.spec.bugs.length, 0);

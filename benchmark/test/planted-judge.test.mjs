@@ -32,6 +32,8 @@
 //     and on, and the board has no name for a graph-off configuration. Each
 //     configuration gets its own tool name, and two configurations that
 //     would share one are refused, never pooled.
+// P11. A run whose manifest names no runId writes this machine's folder
+//     path into the committed wave journal: it is refused before any call.
 // P10. The judged truth is not the repository's: each saved case file must
 //     be the case.json that benchmark/cases.lock.json froze, under the run's
 //     case id and hash, before any call.
@@ -296,5 +298,24 @@ it("P10: a saved case file that is not the one the case lock froze is refused be
       }
     }
     expect(model.calls, "a refused run reached the provider").toHaveLength(0);
+  } finally { await model.close(); }
+});
+
+it("P11: a priced pass on a run whose manifest names no runId is refused before any call, and the wave journal is unchanged", async () => {
+  const root = rootFixture();
+  const folder = savedRun();
+  const manifest = read(join(folder, "manifest.json"));
+  delete manifest.runId;
+  write(join(folder, "manifest.json"), manifest);
+  const before = readFileSync(join(root, "index/waves/fixture-wave.jsonl"), "utf8");
+  const out = join(tempDir("oq-planted-judge-out-"), "runid");
+  const model = await provider();
+  try {
+    const result = await cli(priced(folder, out), model, root);
+    expect(result.code, result.stdout).toBe(2);
+    expect(result.stderr).toMatch(/names no runId/);
+    expect(model.calls).toHaveLength(0);
+    expect(existsSync(out)).toBe(false);
+    expect(readFileSync(join(root, "index/waves/fixture-wave.jsonl"), "utf8"), "the wave journal changed").toBe(before);
   } finally { await model.close(); }
 });

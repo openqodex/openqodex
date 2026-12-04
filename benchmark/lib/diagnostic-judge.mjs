@@ -31,15 +31,23 @@ export function diagnosticOut(out, folder) {
 
 /**
  * The newest Greptile calibration whose board pin matches `pin`: its cost
- * per judged case is the forecast's unit. Refused when none matches.
+ * per judged case is the forecast's unit. A form or failed calibration is
+ * never used in a comparison, so it never sets the unit either. Refused
+ * when none matches.
  */
 export function calibrationUnit(pin, { root }) {
   const dir = join(root, "index/calibration");
   const found = (existsSync(dir) ? readdirSync(dir) : []).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(readFileSync(join(dir, f), "utf8")))
-    .filter((c) => c.board?.name === "greptile" && c.board.promptHash === pin.promptHash && c.board.judgeModel === pin.judgeModel && Number.isFinite(c.costUsd) && c.counts?.total > 0)
+    .filter((c) => c.board?.name === "greptile" && c.board.promptHash === pin.promptHash && c.board.judgeModel === pin.judgeModel && !Object.hasOwn(c, "form") && c.status !== "failed" && Number.isFinite(c.costUsd) && c.counts?.total > 0)
     .sort((a, b) => String(b.endedAt ?? "").localeCompare(String(a.endedAt ?? "")));
   if (found.length === 0) throw new Error(`no Greptile calibration under ${dir} matches the board's judge and prompt, so there is no forecast`);
   return found[0].costUsd / found[0].counts.total;
+}
+
+/** The run id a priced pass names its wave reservation by; never a folder path, which would put this machine's path in the committed journal. */
+export function waveRunId(manifest) {
+  if (typeof manifest?.runId !== "string" || manifest.runId.trim() === "") throw new Error("the run's manifest names no runId, so its spend has no name in the wave journal");
+  return manifest.runId;
 }
 
 /**
