@@ -161,9 +161,9 @@ describe("find brief", () => {
   it("trims a shared unified hunk to the unit's assigned range", () => {
     const diff = "diff --git a/app/search.py b/app/search.py\n--- a/app/search.py\n+++ b/app/search.py\n@@ -14,3 +14,3 @@\n-old_first()\n+new_first()\n context()\n-old_second()\n+new_second()\n";
     const { text } = buildFindBrief(args({ change: makeChange({ diffs: [{ path: "app/search.py", text: diff }] }) }), { ...unit, hunks: [{ ...unit.hunks[0]!, end: 14 }] }, "local");
-    expect(text).toContain("-old_first()\n+new_first()");
+    // The unchanged row after the range is shown for reading; the next edit is not.
+    expect(text).toContain("-old_first()\n+new_first()\n context()");
     expect(text).not.toContain("second()");
-    expect(text).not.toContain(" context()");
   });
 
   it.each(["find", "verify"] as const)("numbers separate ranges correctly after omitted context in the %s brief", (kind) => {
@@ -180,10 +180,10 @@ describe("find brief", () => {
     const { text } = kind === "find"
       ? buildFindBrief(input, { ...unit, hunks }, "local")
       : buildVerifyBrief(input, { ...batch, hunks });
-    expect(text).toContain("@@ -13,0 +14,1 @@\n+inserted()");
-    expect(text).toContain("@@ -16,1 +17,1 @@\n-old_second()\n+new_second()");
+    // Each range shows up to three unchanged rows a side, stopping at the other edit.
+    expect(text).toContain("@@ -11,5 +11,6 @@\n context_11()\n context_12()\n context_13()\n+inserted()\n context_14()\n context_15()\n");
+    expect(text).toContain("@@ -14,3 +15,3 @@\n context_14()\n context_15()\n-old_second()\n+new_second()");
     expect(text).not.toContain("@@ -11,6 +11,7 @@");
-    expect(text).not.toContain("context_11()");
   });
 
   it("gives separated shown runs their own header and counts", () => {

@@ -5,6 +5,7 @@
 // 11. On-disk long rows are materialised whole to measure or carry a part.
 // 10. A part cannot cut inside a long added line or carry its byte ref.
 // 9. Oversized removed rows are described as an oversized new line.
+// 12. The unchanged rows a brief shows around each hunk split a large unit.
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { afterAll, expect, it } from "vitest";
 import { buildFindBrief, buildVerifyBrief, hunkRows, readCoverage, completionRecord, verifyPartDistance } from "@openqodex/core";
@@ -307,4 +308,21 @@ it("carries the byte part a verifier quote starts in when it crosses a boundary"
   // The match belongs to the fragment it starts in, so the next part is not the candidate's.
   const cited = [{ id: "k1", kind: "finder" as const, candidate: c, foundBy: [] }];
   expect(refs.slice(0, 2).map((p) => verifyPartDistance(p, cited, f.change))).toEqual([0, Infinity]);
+});
+
+it("12. keeps 81 hunks of one file in one unit once briefs show their context rows", () => {
+  const { change, config, scan } = fixture(["a.txt"]);
+  const lines = Array.from({ length: 81 }, (_, i) => 10 + 10 * i);
+  change.coverage.set("a.txt", makeLineSet(lines));
+  change.diffs![0]!.text = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n" + lines.map((l) => [
+    `@@ -${l - 3},7 +${l - 3},7 @@`, ...[3, 2, 1].map((d) => ` context line ${l - d}`), `-old ${l}`, `+${"n".repeat(900)} ${l}`, ...[1, 2, 3].map((d) => ` context line ${l + d}`),
+  ].join("\n")).join("\n") + "\n";
+  const refs = hunkRefs(change);
+  const render = (unit: import("@openqodex/core").ReviewUnit) => buildFindBrief({ change, config, scan, lenses: [], secrets: [] }, unit, "local").text;
+  const units = unitsOf(change, refs, render);
+  expect(refs).toHaveLength(81);
+  expect(units).toHaveLength(1);
+  const text = render(units[0]!);
+  expect(text).toContain(" context line 807\n context line 808\n context line 809\n-old 810");
+  expect(Buffer.byteLength(text)).toBeLessThanOrEqual(256 * 1024);
 });

@@ -3,6 +3,8 @@
 // unresolved scanners, and confirmed anchors outside the change.
 // A refuted scanner's reason must pass prose checks before assembly.
 // A sentence's length alone never rejects an answer: it is a note.
+// A finder candidate on an unchanged line is kept for the verifier, and a
+// verifier's confirmed verdict there is refused, so it must re-anchor.
 import { afterAll, expect, it } from "vitest";
 import { checkEvidence, checkFindAnswer, checkVerifyAnswer } from "../src/evidence-check.js";
 import { hunkRefs, unitsOf } from "../src/units.js";
@@ -150,4 +152,16 @@ it("accepts only the digest id and rejects summary text used as snapshot evidenc
   expect(checkFindAnswer({ ...answer, examined: unit.hunks.map((h) => h.id) }, unit, change, () => "unsafe operation").answerErrors.join(" ")).toContain("d1");
   const invented = { ...candidate("a.txt"), evidence: [{ file_path: "a.txt", line_number: 1, quote: "array length 300" }] };
   expect(checkFindAnswer({ ...answer, candidates: [invented] }, unit, change, () => "unsafe operation").rejected).toHaveLength(1);
+});
+
+it("keeps a finder candidate on an unchanged line and refuses a confirmed verdict there", () => {
+  const { change, dir } = fixture(["a.txt"]);
+  const unit = unitsOf(change, hunkRefs(change))[0]!;
+  // Line 2 of a.txt is unchanged code the brief shows for reading.
+  const c = { ...candidate("a.txt"), line_number: 2, evidence: [{ file_path: "a.txt", line_number: 2, quote: "safe operation" }] };
+  const found = checkFindAnswer({ version: "find-1", change_id: change.id, unit: unit.id, examined: ["h1"], analysis: [{ hunk: "h1", changed: "The operation changed.", could_break: "The next line relies on it." }], candidates: [c] }, unit, change, snapshotText(dir));
+  expect(found.errors).toEqual([]);
+  const item = { id: "k1", kind: "finder" as const, candidate: c, foundBy: [] };
+  const checked = checkVerifyAnswer({ version: "verify-1", change_id: change.id, verdicts: [{ ...verdict(item), line_number: 2 }] }, { file: "a.txt", hunks: unit.hunks, candidates: [item] }, change, snapshotText(dir), lineCounter(dir));
+  expect(checked.errors.join(" ")).toContain("line 2 of a.txt is not a line this change added or modified");
 });

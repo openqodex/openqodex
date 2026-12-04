@@ -42,6 +42,12 @@ export const FINDER_CONFIDENCE_FLOOR = POSSIBLE_CONFIDENCE_FLOOR;
 export type VerifyBatch = { file: string; hunks: HunkRef[]; candidates: VerifyCandidate[]; shown?: string[]; digest?: ReviewUnit["digest"]; citedText?: string };
 export const VERIFY_BATCH_SIZE = 6;
 
+// A staged hunk shows up to this many unchanged rows on each side of its
+// changed rows, each at most HUNK_CONTEXT_ROW_BYTES long, for reading only.
+// The unit cutter measures hunks without them.
+export const HUNK_CONTEXT_ROWS = 3;
+export const HUNK_CONTEXT_ROW_BYTES = 400;
+
 // The brief of one finder session: the unit's hunks with their ids, the
 // code around its files, the matched lenses, the pass's questions and the
 // find answer shape (FindAnswer).
@@ -188,7 +194,7 @@ function renderRun(rows: DiffRow[]): string[] {
   return [`@@ -${old},${oldCount} +${next},${newCount} @@`, ...rows.map((row) => row.text)];
 }
 
-function selectedRows(ref: HunkRef, diff: ReturnType<typeof splitDiff>, removed: ReturnType<typeof removedRuns>, point?: DeletionPoint, shownHeaders?: Set<string>): string[] {
+function selectedRows(ref: HunkRef, diff: ReturnType<typeof splitDiff>, removed: ReturnType<typeof removedRuns>, point?: DeletionPoint, shownHeaders?: Set<string>, context = 0): string[] {
   const out: string[] = [];
   let sectionHeader: string[] | undefined;
   const run = point && removed.find((run) => point.after === run.after && point.lines === run.lines.length);
@@ -255,6 +261,7 @@ function selectedRows(ref: HunkRef, diff: ReturnType<typeof splitDiff>, removed:
         first = end;
       }
     }
+    if (context > 0) addContext(hunk.rows, selected, context);
     let shown: DiffRow[] = [];
     hunk.rows.forEach((row, i) => {
       if (selected.has(i) || (row.text.startsWith("\\") && selected.has(i - 1))) shown.push(row);
@@ -268,8 +275,33 @@ function selectedRows(ref: HunkRef, diff: ReturnType<typeof splitDiff>, removed:
   return out;
 }
 
+// Walks out from the first and last changed row of each run of selected
+// rows, so a deletion's anchors count toward its context and a row two runs
+// share is added once. A walk stops at a changed row, a row over
+// HUNK_CONTEXT_ROW_BYTES, or after `context` unchanged rows.
+function addContext(rows: DiffRow[], selected: Set<number>, context: number): void {
+  const changed = (i: number) => /^[+-]/.test(rows[i]!.text);
+  const readable = (i: number) => rows[i]!.text.startsWith(" ") && Buffer.byteLength(rows[i]!.text, "utf8") - 1 <= HUNK_CONTEXT_ROW_BYTES;
+  const runs: [number, number][] = [];
+  for (const i of [...selected].sort((a, b) => a - b)) {
+    const last = runs.at(-1);
+    if (last && i === last[1] + 1) last[1] = i; else runs.push([i, i]);
+  }
+  for (const [from, to] of runs) {
+    let first = from;
+    while (first <= to && !changed(first)) first++;
+    if (first > to) continue;
+    let last = to;
+    while (!changed(last)) last--;
+    for (let i = first - 1, n = 0; i >= 0 && n < context && readable(i); i--, n++) selected.add(i);
+    for (let i = last + 1, n = 0; i < rows.length && n < context && readable(i); i++, n++) selected.add(i);
+  }
+}
+
 type ParsedFile = { overflow?: boolean; diff: ReturnType<typeof splitDiff>; removed: ReturnType<typeof removedRuns>; replacements: ReturnType<typeof replacementRuns> };
-export type StagedDiffCache = { readonly secrets: string[]; file(path: string, ref?: HunkRef): ParsedFile; info(path: string): ReturnType<typeof diffIndex> };
+// `context`: unchanged rows to read around a bounded patch's range, for a
+// brief. A read that overflows with them is read again without them.
+export type StagedDiffCache = { readonly secrets: string[]; file(path: string, ref?: HunkRef, context?: number): ParsedFile; info(path: string): ReturnType<typeof diffIndex> };
 type CachedDiff = { sources: Change["diffs"]; variants: Map<string, StagedDiffCache>; file?: { key: string; path: string; entry: unknown; text?: string; range?: string; parsed: ParsedFile } };
 const stagedCaches = new WeakMap<Change, CachedDiff>();
 // An in-memory patch's byte count, measured once per entry and text.
@@ -294,10 +326,10 @@ export function stagedDiffCache(change: Change, secrets: string[] = []): StagedD
   let cache = cached.variants.get(key);
   if (!cache) {
     const shared = cached;
-    cache = { secrets, info: (path) => diffIndex(change, path), file(path, ref) {
+    const self: StagedDiffCache = { secrets, info: (path) => diffIndex(change, path), file(path, ref, context = 0) {
       const entry = diffEntry(change, path);
       const bounded = entry?.file !== undefined || entry?.text !== undefined && entryTextBytes(entry, entry.text) > 2 * MAX_DIFF_BYTES;
-      const rangeKey = bounded ? JSON.stringify(ref) : undefined;
+      const rangeKey = bounded ? JSON.stringify([ref, context]) : undefined;
       if (!shared.file || shared.file.key !== key || shared.file.path !== path || shared.file.entry !== entry || shared.file.text !== entry?.text || shared.file.range !== rangeKey) {
         // Evict the prior file before reading the next streamed patch.
         shared.file = undefined;
@@ -330,7 +362,7 @@ export function stagedDiffCache(change: Change, secrets: string[] = []): StagedD
           const chunks = [raw];
           let bytes = Buffer.byteLength(raw);
           try {
-            for (const hunk of diffHunks(change, path, range, 2 * MAX_DIFF_BYTES, { join: true, exact: true, sections: true, oldRanges })) {
+            for (const hunk of diffHunks(change, path, range, 2 * MAX_DIFF_BYTES, { join: true, exact: true, sections: true, oldRanges, context, contextRowBytes: HUNK_CONTEXT_ROW_BYTES })) {
               bytes += Buffer.byteLength(hunk);
               if (bytes > 2 * MAX_DIFF_BYTES) { overflow = true; break; }
               chunks.push(hunk);
@@ -342,6 +374,8 @@ export function stagedDiffCache(change: Change, secrets: string[] = []): StagedD
           // Only selected rows count toward overflow. Oversized neighbours
           // are skipped as bytes before the cutter measures this part.
           raw = overflow ? "" : chunks.join("");
+          // Context never makes a hunk unreadable.
+          if (overflow && context > 0) return self.file(path, ref, 0);
         }
         const text = redactSecretsKeepingLines(raw, secrets);
         const diff = splitDiff(text);
@@ -349,6 +383,7 @@ export function stagedDiffCache(change: Change, secrets: string[] = []): StagedD
       }
       return shared.file.parsed;
     } };
+    cache = self;
     cached.variants.set(key, cache);
   }
   return cache;
@@ -759,8 +794,9 @@ export function verifyPartDistance(h: HunkRef, candidates: VerifyCandidate[], ch
 // A retained diff can be partial for a hand-built Change. Credit the rows
 // actually present, never the enclosing heading alone.
 function carriedRows(ref: HunkRef, rows: string[]): HunkRef[] {
+  // Context rows outside the range are shown for reading and never credited.
   const positions = splitDiff(rows.join("\n")).hunks.flatMap((h) => h.rows)
-    .filter((r) => ref.deletion ? r.text.startsWith("-") : /^[ +]/.test(r.text))
+    .filter((r) => ref.deletion ? r.text.startsWith("-") : /^[ +]/.test(r.text) && r.next >= ref.start && r.next <= ref.end)
     .map((r) => ref.deletion ? r.old : r.next).sort((a, b) => a - b);
   const intervals: [number, number][] = [];
   for (const n of positions) {
@@ -803,17 +839,23 @@ export function hunksBlock(change: Change, hunks: HunkRef[], secrets: string[]):
       if (fits) { shown.add(ref.path); carried.push(ref); } else missing.add(ref.path);
       continue;
     }
-    const file = cache.file(ref.path, ref);
     let point: DeletionPoint | undefined;
     if (ref.deletion) {
       const points = change.deletionPoints.get(ref.path) ?? [];
       point = ref.point !== undefined ? points[ref.point] : points.find((p) => Math.min(...p.anchors) === ref.start && Math.max(...p.anchors) === ref.end);
     }
-    const headers = new Set(shownHeaders);
-    const rows = selectedRows(ref, file.diff, file.removed, point, headers);
-    const labelled = labelledRows(change, ref.path, rows);
-    const body = labelled.rows.join("\n");
-    const size = Buffer.byteLength(body, "utf8");
+    const read = (context: number) => {
+      const file = cache.file(ref.path, ref, context);
+      const headers = new Set(shownHeaders);
+      const rows = selectedRows(ref, file.diff, file.removed, point, headers, context);
+      const labelled = labelledRows(change, ref.path, rows);
+      const body = labelled.rows.join("\n");
+      return { file, headers, rows, labelled, body, size: Buffer.byteLength(body, "utf8") };
+    };
+    // A hunk that fits only without its context is shown without it.
+    let shownRead = read(HUNK_CONTEXT_ROWS);
+    if (shownRead.size > MAX_DIFF_BYTES) shownRead = read(0);
+    const { file, headers, rows, labelled, body, size } = shownRead;
     const over = file.overflow || labelled.missing || rows.length > 0 && (size > MAX_DIFF_BYTES || ref.note !== undefined);
     if (rows.length > 0 && !over && !ref.note) { shown.add(ref.path); for (const header of headers) shownHeaders.add(header); carried.push(...carriedRows(ref, rows)); } else missing.add(ref.path);
     const fence = fenceFor(body);
@@ -855,6 +897,7 @@ const FIND_WORK = [
   // wording: session
   "Then follow each changed condition, mutation, async completion and cleanup through the whole flow it belongs to.",
   "Look across the other hunks of this unit and the code around the change.",
+  "Rows that start with a space are unchanged code. They are there for reading.",
   "Before judging a changed call, contract, default or fallback, read the other side in the other file.",
   'Use "Code around the change" first, then your tools. Name the question you are answering before each read.',
   `Raise every defect you can show with a line of code at confidence ${FINDER_CONFIDENCE_FLOOR} or higher.`,
@@ -939,6 +982,7 @@ const verifyWork = (rules: boolean) => [
   'Use "Code around the change" first, then your tools. Name the question you are answering before each read.',
   "Confirm when the code shows the claim is true. Cite the line where the defect manifests.",
   "That line must be one this change added or modified, or an anchor of a deletion. The finding starts there.",
+  "When a candidate sits on an unchanged line, cite the changed line that causes it or leaves it unfixed.",
   // wording: session
   "When you confirm, keep the candidate's cause and consequence as its claim and evidence show them.",
   "Name each step by its code: the call, the exception, the keyword, the field.",

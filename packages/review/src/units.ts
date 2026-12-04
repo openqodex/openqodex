@@ -1,4 +1,4 @@
-import { DELIVERY_ROW_BYTES, registeredSecrets, fragmentSizes, fragmentSources, oldPathOf, setFragmentSource, changedHunks, diffEntry, indexedLines, reconstructOldText, fragmentLabel, textByteLine, hunkRows, partHeading, stagedDiffCache } from "@openqodex/core";
+import { DELIVERY_ROW_BYTES, HUNK_CONTEXT_ROWS, registeredSecrets, fragmentSizes, fragmentSources, oldPathOf, setFragmentSource, changedHunks, diffEntry, indexedLines, reconstructOldText, fragmentLabel, textByteLine, hunkRows, partHeading, stagedDiffCache } from "@openqodex/core";
 import type { ByteLines, Change, HunkRef, ReviewUnit } from "@openqodex/core";
 import { jsonSections, recognise, storeSections, storeRoot } from "./digest.js";
 import type { Digest, JsonEntry, JsonSections, StoreFile } from "./digest.js";
@@ -477,8 +477,9 @@ export function unitsOf(change: Change, hunks: HunkRef[], brief?: (unit: ReviewU
   let unit: ReviewUnit | null = null;
   let rows = 0;
   let estimate = base;
-  // Include the per-entry answer example, file listing and diff framing.
-  const weight = (ref: HunkRef) => ref.bytes! + Buffer.byteLength(partHeading(ref, true, change), "utf8") + 220 + Buffer.byteLength(ref.path, "utf8");
+  // Include the per-entry answer example, file listing and diff framing,
+  // and the unchanged rows a brief shows around the hunk: six of 80 bytes.
+  const weight = (ref: HunkRef) => ref.bytes! + Buffer.byteLength(partHeading(ref, true, change), "utf8") + 220 + Buffer.byteLength(ref.path, "utf8") + 2 * HUNK_CONTEXT_ROWS * 80;
   const close = () => {
     if (!unit) return;
     // Estimates avoid growing trial renders. Check the real serialization only
