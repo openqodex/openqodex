@@ -784,6 +784,17 @@ export function writingRules(fields: string[], namedFields = ["title", ...fields
   ];
 }
 
+// A changed doc line the code contradicts, in the staged verifier's words
+// (brief-staged.ts). The one-step answer has no tier, so the tier sentence
+// is left out and a history item is "not a defect".
+const DOC_RULE = [
+  "- A doc that states something the code in this snapshot contradicts is a defect.",
+  "  It can be a wrong command, flag, default or path, a behaviour the code lacks, or an example that cannot work.",
+  "  Its severity is `minor` or higher, by the scale above.",
+  "  Cite the changed doc line. When only the code changed, cite the changed code line and name the doc.",
+  "  A changelog, release note, plan or work log records history: an item on one is not a defect.",
+];
+
 function answerBlock(change: Change, whole: boolean, floor: number = GLOBAL_CONFIDENCE_FLOOR, rules = false): string {
   const example = {
     version: 2,
@@ -823,6 +834,7 @@ function answerBlock(change: Change, whole: boolean, floor: number = GLOBAL_CONF
       : `- \`change_id\`: \`${change.shortId}\`, the change this brief is for.`,
     "- `summary`: one or two short sentences on what the code does.",
     ...SEVERITY_RULES,
+    ...(whole ? [] : DOC_RULE),
     "- `category`: one of `bug`, `security`, `performance`, `maintainability`, `style`.",
     // wording: session
     `- \`confidence\`: 0 to 1, set honestly. Findings at ${floor} or higher, and at a cited lens's floor, count toward the verdict.${floor > POSSIBLE_CONFIDENCE_FLOOR ? ` Findings from ${POSSIBLE_CONFIDENCE_FLOOR} up to the floor are shown as possible issues and never counted. Findings under ${POSSIBLE_CONFIDENCE_FLOOR} are dropped.` : ` Findings under ${floor} are dropped. A finding under its cited lens's floor is a possible issue at ${POSSIBLE_CONFIDENCE_FLOOR} or higher, and dropped under ${POSSIBLE_CONFIDENCE_FLOOR}.`}`,
