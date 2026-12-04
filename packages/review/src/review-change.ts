@@ -61,6 +61,7 @@ import {
   resolveInstructionFiles,
   shortenedMissing,
   entryLabel,
+  entryName,
   notSetUpLine,
   passedLines,
   REVIEWER_SPECS,
@@ -230,17 +231,20 @@ export type ReviewEvent =
   | { type: "prepared"; change: Change; scan: ScanResult; secrets: string[] }
   // The brief and what goes with it, before the reviewer starts.
   | { type: "brief"; manifest: RunManifest; scan: ScanResult; brief: string; impact: ImpactSummary }
-  | { type: "staged-units"; units: ReviewUnit[] }
-  | { type: "staged-brief"; role: ReviewerRole; brief: string }
+  // `seat`, on this and every event below: side by side only, the place
+  // (from 1) of the seat that made it. A run with one seat leaves it out.
+  | { type: "staged-units"; units: ReviewUnit[]; seat?: number }
+  | { type: "staged-brief"; role: ReviewerRole; brief: string; seat?: number }
   // The reviewer started.
-  | { type: "started"; driver: string; version: string; pid: number | null; role?: ReviewerRole }
+  | { type: "started"; driver: string; version: string; pid: number | null; role?: ReviewerRole; seat?: number }
   // A list's entry could not serve, and the reviewer phase starts again on
   // the next entry: every session, round and answer so far is discarded.
-  // `line` says which entry failed, why, and what comes next.
-  | { type: "reviewer-restarted"; line: string }
-  | { type: "session-ended"; session: ReviewerSessionRecord }
+  // `line` says which entry failed, why, and what comes next. Side by side,
+  // only that seat starts again.
+  | { type: "reviewer-restarted"; line: string; seat?: number }
+  | { type: "session-ended"; session: ReviewerSessionRecord; seat?: number }
   // A correction round, as it is sent, redacted with the scan's secrets.
-  | { type: "round"; round: CorrectionRound };
+  | { type: "round"; round: CorrectionRound; seat?: number };
 
 export type ReviewDeps = {
   // The drivers `auto` tries, in order, after the agent running the host.
@@ -380,10 +384,49 @@ type Picked = { driver: ReviewerDriver; version: string; bin: string; entry: Rev
 type KeyedSeat = { keyed: KeyedWhere & { reviewer: ModelReviewer }; entry: ReviewerEntry; index: number };
 // A seat of the reviewer phase: a login tool or a keyed model.
 type Seat = Picked | KeyedSeat;
+// A seat's result, before the run hands it to the host.
+type SeatResult = Exclude<ReviewCoreResult, { ended: "nothing" }>;
 type Chosen = (Seat & { passed: PassedReviewer[] }) | { unavailable: string[]; passed: PassedReviewer[] } | { model: NonNullable<ReviewDeps["model"]> };
 // How a list's keyed entries are resolved, and whether the run reviews the
 // whole repository, which a keyed provider cannot yet.
 type KeyedPick = { models?: ReviewDeps["models"]; all: boolean };
+
+// A reviewer session the run can stop.
+type Live = { kill?(): void; close(): void | Promise<void> };
+
+// What one seat of the reviewer phase owns: a run with one reviewer has one
+// seat, and side by side has one per reviewer. `seat`: its place, from 1,
+// when the run has more than one seat, else null, so a run with one seat
+// makes exactly today's events, lines and timings. `clock`: the run's own
+// clock with one seat; with more, one whose enter() does nothing, since the
+// seats run at once and the run enters each phase itself. `canRestart`: a
+// failed entry hands over to the next one (a list, or side by side).
+// `prechecked`: side by side only, each driver's boundary check, run once
+// for every seat before any seat started, so no check runs after.
+// `baseline`: the snapshot's hash before the first reviewer started, kept
+// across a seat's fallbacks. `runNotes`: the run's own notes (the owners'
+// instructions, the code around the change) go in this seat's report; side
+// by side adds them once to the merged report instead.
+type SeatState = {
+  seat: number | null;
+  name: string;
+  sessions: Set<Live>;
+  passed: PassedReviewer[];
+  earlierCalls: CallRecord[];
+  anyStarted: boolean;
+  baseline: string | null;
+  clock: PhaseClock;
+  canRestart: boolean;
+  prechecked: Map<string, string | null> | null;
+  runNotes: boolean;
+  say: (line: string) => void;
+  warn: (line: string) => void;
+  emit: (event: SeatEvent) => void;
+};
+
+// The events a seat makes, which carry its place when there is more than one.
+type SeatEvent = Extract<ReviewEvent, { type: "staged-units" | "staged-brief" | "started" | "reviewer-restarted" | "session-ended" | "round" }>;
+
 
 // One passed entry as the unavailable page and the receipt list it.
 // One entry passed over or failed, as the run's lines and reasons name it.
@@ -681,7 +724,6 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
 
   const changes = new Set<Change>();
   let snapshot: Snapshot | null = null;
-  let session: (Speaker & { close(): Promise<void>; kill?(): void }) | null = null;
   // The graph build this review read, held until the review ends.
   let graphLease: Lease | null = null;
   // A driver's boundary check that is running (Codex's sandbox probe): its
@@ -689,18 +731,22 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
   let checking: (() => void) | null = null;
   let over = false;
   let stopped = false;
-  const liveSessions = new Set<{ kill?(): void; close(): void | Promise<void> }>();
-  const register = <T extends { close(): void | Promise<void>; kill?(): void }>(opened: T): T => {
+  const liveSessions = new Set<Live>();
+  // Every session goes in the run's set, which a stop walks, and in its
+  // seat's, which that seat's "cannot serve" walks: one seat's model at its
+  // limit never stops another seat.
+  const register = <T extends Live>(opened: T, seat: SeatState): T => {
     const close = opened.close.bind(opened);
     let closed = false;
     opened.close = async () => {
       if (closed) return;
       closed = true;
       try { await close(); }
-      catch (error) { warn(`Could not close reviewer: ${(error as Error).message}`); }
-      finally { liveSessions.delete(opened); }
+      catch (error) { seat.warn(`Could not close reviewer: ${(error as Error).message}`); }
+      finally { liveSessions.delete(opened); seat.sessions.delete(opened); }
     };
     liveSessions.add(opened);
+    seat.sessions.add(opened);
     return opened;
   };
   // Ctrl-C or a kill in the host: the reviewer's process group and the
@@ -821,27 +867,38 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     const hostModel = "model" in chosen ? chosen.model : null;
     // A project's list, or null for `auto` or a reviewer named alone.
     const list = typeof inputs.reviewer === "string" ? null : inputs.reviewer;
-    // The list's entries passed over so far, each with why, in order.
-    const passed: PassedReviewer[] = "passed" in chosen ? [...chosen.passed] : [];
     // The usage of runs a later entry replaced: their calls were made.
-    const earlierCalls: CallRecord[] = [];
-    const withEarlier = (usage: { calls: CallRecord[]; totals: UsageTotals }) => (earlierCalls.length === 0 ? usage : { calls: [...earlierCalls, ...usage.calls], totals: usageTotals([...earlierCalls, ...usage.calls]) });
-    // Whether any entry's reviewer started, and the snapshot's hash before
-    // the first one did: every attempt is checked against that one baseline,
-    // so a change made during an attempt a later entry replaced still counts.
-    let anyStarted = false;
-    let baseline: string | null = null;
+    const withEarlier = (ctx: SeatState, usage: { calls: CallRecord[]; totals: UsageTotals }) => (ctx.earlierCalls.length === 0 ? usage : { calls: [...ctx.earlierCalls, ...usage.calls], totals: usageTotals([...ctx.earlierCalls, ...usage.calls]) });
     const tools = inputs.web ? [...REVIEWER_TOOLS, ...REVIEWER_WEB_TOOLS] : REVIEWER_TOOLS;
     // A keyed seat's result names where the change went, and the entries
     // passed over before it.
-    const keyedResult = (keyed: (KeyedWhere & { reviewer: ModelReviewer }) | null) =>
-      keyed ? { keyed: { provider: keyed.provider, host: keyed.host, baseUrl: keyed.baseUrl, keyEnv: keyed.keyEnv }, ...(passed.length > 0 ? { passed: [...passed] } : {}), target: prep.target ?? null } : {};
+    const keyedResult = (ctx: SeatState, keyed: (KeyedWhere & { reviewer: ModelReviewer }) | null) =>
+      keyed ? { keyed: { provider: keyed.provider, host: keyed.host, baseUrl: keyed.baseUrl, keyEnv: keyed.keyEnv }, ...(ctx.passed.length > 0 ? { passed: [...ctx.passed] } : {}), target: prep.target ?? null } : {};
+    // The run's own notes: the owners' instructions, and the code around the
+    // change when it is partial.
+    // Read when a report is made: rendering a brief can still mark the
+    // code around the change partial.
+    const runNotes = (): string[] => [...(instructions.notes ?? []), ...(neighbourhood.partial ? [`Code around the change is partial: ${neighbourhood.partial}`] : [])];
+    // A seat: its place, its name, and its own sessions, lines and records.
+    const seatState = (seat: number | null, name: string, passed: PassedReviewer[], clockOf: PhaseClock): SeatState => {
+      const prefix = seat === null ? "" : `[${name}] `;
+      return {
+        seat, name, sessions: new Set(), passed, earlierCalls: [], anyStarted: false, baseline: null, clock: clockOf,
+        canRestart: list !== null || seat !== null, prechecked: null, runNotes: seat === null,
+        say: (line) => say(`${prefix}${line}`),
+        warn: (line) => warn(`${prefix}${line}`),
+        emit: (event) => deps.onEvent(seat === null ? event : { ...event, seat }),
+      };
+    };
     // The reviewer phase with one reviewer, from its boundary check to the
     // result: a fresh conversation, coverage counted from nothing, the
     // driver's own `traced`, and `deadline`. The snapshot, the scan and the
     // brief's inputs are the run's. Returns `restart` when a list's entry
     // could not serve, before anything is finished or handed to the host.
-    const reviewWith = async (seat: Seat | null, deadline: number): Promise<ReviewCoreResult | { restart: PassedReviewer["outcome"]; reason: string; calls: CallRecord[] }> => {
+    // The result is not yet handed to the host: the caller does that.
+    const reviewWith = async (seat: Seat | null, deadline: number, ctx: SeatState): Promise<SeatResult | { restart: PassedReviewer["outcome"]; reason: string; calls: CallRecord[] }> => {
+      const { say, warn, clock, passed } = ctx;
+      let session: (Speaker & { close(): Promise<void>; kill?(): void }) | null = null;
       const agent = seat !== null && "driver" in seat ? seat : null;
       const keyed = seat !== null && "keyed" in seat ? seat.keyed : null;
       // The model this seat reviews with: a keyed provider's, or the host's.
@@ -872,9 +929,9 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         (keyed ? !log.some((t) => t.ok && (!(TOOL_NAMES as readonly string[]).includes(t.tool) || t.inside !== true || t.inScope === false)) : !(traced && crossedBoundary(trace, tools))) && hashSnapshot(prep.snapshot.tree) === before;
       const watch = async (sent: Promise<Turn>): Promise<Turn> => {
         const turn = await sent;
-        if (list !== null && seat !== null && unserved === null && cannotServe(turn.failure)) {
+        if (ctx.canRestart && seat !== null && unserved === null && cannotServe(turn.failure)) {
           unserved = turn.failure;
-          for (const live of liveSessions) {
+          for (const live of ctx.sessions) {
             try { live.kill?.(); } catch { /* Stop the remaining sessions too. */ }
           }
         }
@@ -882,15 +939,17 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       };
       // The driver's per-run proof of its boundary (Codex's sandbox probe),
       // on the redacted snapshot, before its hash is taken.
+      // Side by side, every check ran before any seat started: the answer is
+      // looked up, and no check runs while another seat reads the snapshot.
       clock.enter("reviewer");
-      const unsafe = agent ? ((await agent.driver.check?.({ snapshotDir: prep.snapshot.tree, bin: agent.bin, register: (cleanup) => (checking = cleanup) })) ?? null) : null;
+      const unsafe = !agent ? null : ctx.prechecked ? (ctx.prechecked.has(agent.driver.name) ? ctx.prechecked.get(agent.driver.name)! : "its boundary check did not run before the reviewers started") : ((await agent.driver.check?.({ snapshotDir: prep.snapshot.tree, bin: agent.bin, register: (cleanup) => (checking = cleanup) })) ?? null);
       if (agent && unsafe !== null) {
         // A list moves on to its next entry, which runs its own check.
-        if (list !== null) return { restart: "skipped", reason: unsafe, calls: [] };
-        return await finish({ ended: "unavailable", reasons: [`${agent.driver.name}: ${unsafe}`], change, scan, secrets: p.secrets });
+        if (ctx.canRestart) return { restart: "skipped", reason: unsafe, calls: [] };
+        return { ended: "unavailable", reasons: [`${agent.driver.name}: ${unsafe}`], change, scan, secrets: p.secrets };
       }
       clock.enter("brief");
-      const before = (baseline ??= hashSnapshot(prep.snapshot.tree));
+      const before = (ctx.baseline ??= hashSnapshot(prep.snapshot.tree));
       const lineCount = lineCounter(prep.snapshot.tree);
       // A secret in a path would reach the reviewer through any listing: the
       // reviewer is not started and the review is incomplete.
@@ -933,7 +992,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         const stagedRun = await runStagedReview({
           snapshotDir: prep.snapshot.tree, change, citationChange: full, scan, config, manifest, secrets: p.secrets, deadline, now: deps.now, traced, model: model !== null, timedOut: inputs.timedOut, confidenceFloor: inputs.confidenceFloor, instructionFiles: instructions.files, say, stopped: () => stopped || unserved !== null,
           inventory, units, findBrief,
-          onUnits: (units) => deps.onEvent({ type: "staged-units", units }),
+          onUnits: (units) => ctx.emit({ type: "staged-units", units }),
           // The verifier also gets the code around every changed file its
           // candidates cite, and the cited lines of every other file.
           verifyBrief: (batch) => buildVerifyBrief({ ...briefArgs, neighbourhoodBlock: withCrossFile(() => renderCitedBlock(prep.snapshot.tree, batch, p.secrets), [batch.file, ...batch.candidates.flatMap((c) => c.kind === "finder" ? c.candidate.evidence.filter((e) => !e.removed).map((e) => e.file_path) : [])]) }, batch),
@@ -943,7 +1002,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
             const modelSessionForRole = model ? modelSession({ reviewer: model.reviewer, role, budget: model.budget, box, now: deps.now, deadline, shared, budgetState, ...paced }) : null;
             if (modelSessionForRole) modelSessions.push(modelSessionForRole);
             const metered = agent ? meterSession(agentReviewer(agent.driver, { snapshotDir: prep.snapshot.tree, deadline, bin: agent.bin, web: inputs.web, ...tuned, secrets: p.secrets }), { driver: agent.driver.name, role, now: deps.now }) : null;
-            const opened = register(modelSessionForRole ?? metered!.session);
+            const opened = register(modelSessionForRole ?? metered!.session, ctx);
             return {
               send: (text) => watch(opened.send(text)),
               pid: metered?.session.pid ?? null,
@@ -955,11 +1014,11 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
             };
           },
           onStarted: (role, pid) => {
-            deps.onEvent({ type: "started", driver: agent?.driver.name ?? keyed?.provider ?? "model", version: agent?.version ?? model!.reviewer.model, pid, role });
+            ctx.emit({ type: "started", driver: agent?.driver.name ?? keyed?.provider ?? "model", version: agent?.version ?? model!.reviewer.model, pid, role });
           },
-          onEnded: (session) => deps.onEvent({ type: "session-ended", session: redactStored(session, p.secrets) }),
-          onBrief: (role, text) => deps.onEvent({ type: "staged-brief", role, brief: redact(text) }),
-          onRound: (round) => deps.onEvent({ type: "round", round: redactStored(round, p.secrets) }),
+          onEnded: (session) => ctx.emit({ type: "session-ended", session: redactStored(session, p.secrets) }),
+          onBrief: (role, text) => ctx.emit({ type: "staged-brief", role, brief: redact(text) }),
+          onRound: (round) => ctx.emit({ type: "round", round: redactStored(round, p.secrets) }),
         });
         if (unserved !== null && keptBoundary(stagedRun.trace, modelSessions.flatMap((s) => s.log))) return { restart: "failed", reason: unserved, calls: stagedRun.usage.calls };
         clock.enter("finalize");
@@ -969,7 +1028,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         const coverage = model
           ? modelCoverage({ change, briefSent: true, obligations: stagedRun.obligations, briefCarried: stagedRun.briefCarried, digestCarried: stagedRun.digestCarried, toolLog: modelLog.map(modelToolEntry), delivered: stagedRun.delivered, lineCount })
           : readCoverage({ change, obligations: stagedRun.obligations, briefCarried: stagedRun.briefCarried, digestCarried: stagedRun.digestCarried, trace: traced ? stagedRun.trace : [], lineCount, delivered: stagedRun.delivered });
-        const notes = [...(stagedRun.report.notes ?? []), ...(instructions.notes ?? []), ...(neighbourhood.partial ? [`Code around the change is partial: ${neighbourhood.partial}`] : [])];
+        const notes = [...(stagedRun.report.notes ?? []), ...(ctx.runNotes ? runNotes() : [])];
         const report = redactStored({ ...stagedRun.report, impact, ...(notes.length ? { notes } : {}), timings: clock.timings() }, p.secrets);
         if (model) {
           const evidence: ModelReviewEvidence = redactStored({
@@ -981,29 +1040,29 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           if (secondModel && !evidence.attempts.some((a) => a.outcome === "refused") && !stopped) {
             clock.enter("reviewer");
             second = await runSecondReviewer({ reviewer: secondModel, budget: model.budget, box, earlier: evidence.attempts, now: deps.now, deadline,
-              started: (s) => { session = register(s); say(`Second reviewer: model ${secondModel.model} started`); },
+              started: (s) => { session = register(s, ctx); say(`Second reviewer: model ${secondModel.model} started`); },
               converse: (s) => converse({ session: s, snapshotDir: prep.snapshot.tree, brief: brief.text, deadline, traced: true, say, now: deps.now,
                 check: (submission, trace, delivered) => {
                   const checked = checkSubmission({ change: full, scan, manifest, config, submission, lineCount, confidenceFloor: inputs.confidenceFloor, instructionFiles: instructions.files });
                   return { report: checked.ok ? checked.report : null, errors: checked.ok ? [] : checked.errors, unread: singlePassModelCoverage({ change, briefSent: true, diffFiles: brief.diffFiles, toolLog: (trace as ToolLogEntry[]).map(modelToolEntry), delivered, lineCount }).unread, required: checked.required, disposed: checked.disposed };
                 },
                 deliver: (unread, earlier) => deliverRanges({ snapshotDir: prep.snapshot.tree, unread, earlier, secrets: p.secrets, change }),
-                onRound: (round) => { const kept = redactStored({ ...round, by: "second" as const }, p.secrets); stagedRun.rounds.push(kept); deps.onEvent({ type: "round", round: kept }); },
+                onRound: (round) => { const kept = redactStored({ ...round, by: "second" as const }, p.secrets); stagedRun.rounds.push(kept); ctx.emit({ type: "round", round: kept }); },
               }),
               evidence: (s, t, startedAt) => modelEvidence({ role: "second", model: secondModel.model, session: s, talk: t, change, snapshot: { tree: prep.tree, before: after, after: hashSnapshot(prep.snapshot.tree) }, diffFiles: brief.diffFiles, lineCount, secrets: p.secrets, startedAt }),
             });
             clock.enter("finalize");
           }
-          const calls = [...earlierCalls, ...stagedRun.usage.calls, ...(second?.evidence.attempts ?? [])];
+          const calls = [...ctx.earlierCalls, ...stagedRun.usage.calls, ...(second?.evidence.attempts ?? [])];
           const progress = { paths: change.files.map((f) => f.path), unfinished: fileProgress({ paths: change.files.map((f) => f.path), units, finishedUnits: stagedRun.finishedUnits, unread: coverage.unread, unverifiedFiles: stagedRun.unverifiedFiles }).unfinished };
-          return await finish({ ended: "model-reviewed", neighbourhood: neighbourhoodStatus(neighbourhood), causes: stagedRun.causes, progress, report, evidence, submission: stagedRun.submission, change: full, scan, secrets: p.secrets, usage: { calls, totals: usageTotals(calls) }, rounds: redactStored(stagedRun.rounds, p.secrets), ...(second ? { second } : {}), ...(context ? { context: context.manifest } : {}), ...keyedResult(keyed) });
+          return { ended: "model-reviewed", neighbourhood: neighbourhoodStatus(neighbourhood), causes: stagedRun.causes, progress, report, evidence, submission: stagedRun.submission, change: full, scan, secrets: p.secrets, usage: { calls, totals: usageTotals(calls) }, rounds: redactStored(stagedRun.rounds, p.secrets), ...(second ? { second } : {}), ...(context ? { context: context.manifest } : {}), ...keyedResult(ctx, keyed) };
         }
         const totals = stagedRun.usage.totals;
         const reviewer: ReviewerRecord = { driver: agent!.driver.name, version: agent!.version, ...tuned, ...(passed.length > 0 ? { passed } : {}), pid: null, started_at: startedIso, ended_at: new Date(deps.now()).toISOString(), duration_ms: deps.now() - started, rounds: stagedRun.sessions.reduce((n, s) => n + s.rounds, 0), usage: { turns: stagedRun.sessions.reduce((n, s) => n + s.usage.turns, 0), input_tokens: totals.inputTokens, output_tokens: totals.outputTokens, cost_usd: totals.costUsd }, sessions: stagedRun.sessions };
         const completion = redactStored(completionRecord({ change, reviewer, snapshot: { tree: prep.tree, before, after }, candidates: { total: stagedRun.required, disposed: stagedRun.disposed }, coverage, trace: stagedRun.trace, submissionErrors: [], wholeRepo: false, missing: stagedRun.missing, traced, tools }), p.secrets);
         report.completion = completion;
         if (completion.status !== "complete") report.verdict = "incomplete";
-        return await finish({ ended: "reviewed", report, completion, display: buildDisplay({ change: full, secrets: p.secrets }), submission: stagedRun.submission, trace: redactStored(stagedRun.trace, p.secrets), change: full, secrets: p.secrets, whole: false, target: prep.target ?? null, usage: redactStored(withEarlier(stagedRun.usage), p.secrets), rounds: redactStored(stagedRun.rounds, p.secrets), ...(context ? { context: context.manifest } : {}) });
+        return { ended: "reviewed", report, completion, display: buildDisplay({ change: full, secrets: p.secrets }), submission: stagedRun.submission, trace: redactStored(stagedRun.trace, p.secrets), change: full, secrets: p.secrets, whole: false, target: prep.target ?? null, usage: redactStored(withEarlier(ctx, stagedRun.usage), p.secrets), rounds: redactStored(stagedRun.rounds, p.secrets), ...(context ? { context: context.manifest } : {}) };
       }
       let modelTalk: ModelSession | null = null;
       // An agent's usage is recorded round by round as its turns come back;
@@ -1022,14 +1081,14 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           deadline,
           ...paced,
         });
-        session = register(modelTalk);
-        deps.onEvent({ type: "started", driver: keyed?.provider ?? "model", version: model.reviewer.model, pid: null });
+        session = register(modelTalk, ctx);
+        ctx.emit({ type: "started", driver: keyed?.provider ?? "model", version: model.reviewer.model, pid: null });
         say(`Reviewer: ${label} started; this takes several minutes`);
       } else if (notStarted === null && agent) {
         metered = meterSession(agentReviewer(agent.driver, { snapshotDir: prep.snapshot.tree, deadline, bin: agent.bin, web: inputs.web, ...tuned, secrets: p.secrets }), { driver: agent.driver.name, now: deps.now });
-        session = register(metered.session);
+        session = register(metered.session, ctx);
         pid = metered.session.pid;
-        deps.onEvent({ type: "started", driver: agent.driver.name, version: agent.version, pid });
+        ctx.emit({ type: "started", driver: agent.driver.name, version: agent.version, pid });
         say(`Reviewer: ${label} started${pid !== null ? ` (process ${pid})` : ""}; this takes several minutes`);
       }
       const startedIso = new Date(deps.now()).toISOString();
@@ -1053,7 +1112,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       const onRound = (by: ReviewerRole) => (round: Omit<CorrectionRound, "by">): void => {
         const kept = redactStored({ by, ...round }, p.secrets);
         rounds.push(kept);
-        deps.onEvent({ type: "round", round: kept });
+        ctx.emit({ type: "round", round: kept });
       };
       // The second reviewer, once the primary is done: on the same brief,
       // snapshot, tools, checks, deadline and budget. Not after a budget
@@ -1070,7 +1129,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           now: deps.now,
           deadline,
           started: (s) => {
-            session = register(s);
+            session = register(s, ctx);
             say(`Second reviewer: model ${reviewer.model} started`);
           },
           converse: (s) => converse({ session: s, snapshotDir: prep.snapshot.tree, brief: brief.text, deadline, traced: true, say, now: deps.now, check, deliver, onRound: onRound("second"), timedOut: inputs.timedOut }),
@@ -1092,7 +1151,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       }).finally(async () => {
         await session?.close();
       });
-      if (list !== null && seat !== null && cannotServe(talk.failure) && keptBoundary(talk.trace, modelTalk?.log ?? [])) return { restart: "failed", reason: talk.failure!, calls: metered?.calls() ?? modelTalk?.attempts ?? [] };
+      if (ctx.canRestart && seat !== null && cannotServe(talk.failure) && keptBoundary(talk.trace, modelTalk?.log ?? [])) return { restart: "failed", reason: talk.failure!, calls: metered?.calls() ?? modelTalk?.attempts ?? [] };
       clock.enter("finalize");
       if (talk.failure !== null) warn(`openqodex: ${talk.failure}`);
       const after = hashSnapshot(prep.snapshot.tree);
@@ -1105,9 +1164,10 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         // The checked report, or an empty one; the model record goes in it
         // where the record is built (modelReport). A host that gave the clock
         // reads it again once it has finished the report.
-        const report: Report = { ...(talk.report ?? talk.checked?.report ?? incompleteReport(full, scan, config, deps.now())), ...((instructions.notes?.length || neighbourhood.partial) ? { notes: [...(instructions.notes ?? []), ...(neighbourhood.partial ? [`Code around the change is partial: ${neighbourhood.partial}`] : [])] } : {}), impact, timings: clock.timings() };
-        const calls = [...earlierCalls, ...evidence.attempts, ...(second?.evidence.attempts ?? [])];
-        return await finish({ ended: "model-reviewed", neighbourhood: neighbourhoodStatus(neighbourhood), causes: [], progress: { paths: change.files.map((f) => f.path), unfinished: null }, report, evidence, submission: talk.report ? talk.submission : (talk.checked?.submission ?? talk.submission), change: full, scan, secrets: p.secrets, usage: { calls, totals: usageTotals(calls) }, rounds, ...(second ? { second } : {}), ...(context ? { context: context.manifest } : {}), ...keyedResult(keyed) });
+        const notes = ctx.runNotes ? runNotes() : [];
+        const report: Report = { ...(talk.report ?? talk.checked?.report ?? incompleteReport(full, scan, config, deps.now())), ...(notes.length ? { notes } : {}), impact, timings: clock.timings() };
+        const calls = [...ctx.earlierCalls, ...evidence.attempts, ...(second?.evidence.attempts ?? [])];
+        return { ended: "model-reviewed", neighbourhood: neighbourhoodStatus(neighbourhood), causes: [], progress: { paths: change.files.map((f) => f.path), unfinished: null }, report, evidence, submission: talk.report ? talk.submission : (talk.checked?.submission ?? talk.submission), change: full, scan, secrets: p.secrets, usage: { calls, totals: usageTotals(calls) }, rounds, ...(second ? { second } : {}), ...(context ? { context: context.manifest } : {}), ...keyedResult(ctx, keyed) };
       }
 
       const reviewer: ReviewerRecord | null = session === null ? null : {
@@ -1140,11 +1200,12 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       }), p.secrets);
       // An incomplete review keeps the findings of an answer that passed every
       // check: the report prints them as the findings so far.
+      const notes = ctx.runNotes ? runNotes() : [];
       const report: Report = {
         ...(talk.report ?? talk.checked?.report ?? incompleteReport(full, scan, config, deps.now())),
         impact: prep.whole ? null : impact,
         completion,
-        ...((instructions.notes?.length || neighbourhood.partial) ? { notes: [...(instructions.notes ?? []), ...(neighbourhood.partial ? [`Code around the change is partial: ${neighbourhood.partial}`] : [])] } : {}),
+        ...(notes.length ? { notes } : {}),
       };
       if (completion.status !== "complete") report.verdict = "incomplete";
 
@@ -1162,34 +1223,43 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
             secrets: p.secrets,
           })
         : buildDisplay({ change: full, secrets: p.secrets });
-      const calls = [...earlierCalls, ...(metered?.calls() ?? [])];
+      const calls = [...ctx.earlierCalls, ...(metered?.calls() ?? [])];
       report.timings = clock.timings();
-      return await finish({ ended: "reviewed", report, completion, display, submission: talk.submission, trace: talk.trace, change: full, secrets: p.secrets, whole: prep.whole !== undefined, target: prep.target ?? null, usage: { calls, totals: usageTotals(calls) }, ...(context ? { context: context.manifest } : {}) });
+      return { ended: "reviewed", report, completion, display, submission: talk.submission, trace: talk.trace, change: full, secrets: p.secrets, whole: prep.whole !== undefined, target: prep.target ?? null, usage: { calls, totals: usageTotals(calls) }, ...(context ? { context: context.manifest } : {}) };
     };
-    let seat: Seat | null = "driver" in chosen || "keyed" in chosen ? chosen : null;
-    let until = deadline;
-    for (;;) {
-      const outcome = await reviewWith(seat, until);
-      if (!("restart" in outcome)) return outcome;
-      const failed: PassedReviewer = { ...entryOf(seat!.entry!), outcome: outcome.restart, reason: redact(outcome.reason) };
-      passed.push(failed);
-      earlierCalls.push(...outcome.calls);
-      // A boundary check that failed (`skipped`) started no reviewer.
-      if (outcome.restart === "failed") anyStarted = true;
-      const next = stopped ? { picked: null, passed: [] } : await pickFrom(list!, seat!.index + 1, deps.drivers, repoRoot, readiness, keyedPick);
-      passed.push(...next.passed);
-      // Every line here goes through the run's redaction, the entries'
-      // models included: a model value can match a secret.
-      if (next.picked === null) {
-        warn(redact(`openqodex: ${passedReason(failed)}; no reviewer of the project's list is left`));
-        const reasons = [...passed.map(passedReason), ...(stopped ? ["the review stopped"] : [])].map(redact);
-        return await finish({ ended: "unavailable", reasons, change, scan, secrets: p.secrets, ...(anyStarted ? { started: true as const } : {}), ...(earlierCalls.length > 0 ? { usage: { calls: earlierCalls, totals: usageTotals(earlierCalls) } } : {}) });
+    // One seat from its first entry to its result: an entry that cannot
+    // serve hands over to `next`, which picks the entry that takes its place
+    // (the list's next one, or side by side a stand-in). `fresh`: the entry
+    // that takes over gets a fresh time budget (one reviewer); side by side
+    // the seats share one deadline.
+    const seatLoop = async (ctx: SeatState, first: Seat | null, until: number, next: (failed: Seat) => Promise<{ picked: Seat | null; passed: PassedReviewer[] }>, fresh: boolean): Promise<SeatResult> => {
+      let seat = first;
+      for (;;) {
+        const outcome = await reviewWith(seat, until, ctx);
+        if (!("restart" in outcome)) return outcome;
+        const failed: PassedReviewer = { ...entryOf(seat!.entry!), outcome: outcome.restart, reason: redact(outcome.reason) };
+        ctx.passed.push(failed);
+        ctx.earlierCalls.push(...outcome.calls);
+        // A boundary check that failed (`skipped`) started no reviewer.
+        if (outcome.restart === "failed") ctx.anyStarted = true;
+        const after = stopped ? { picked: null, passed: [] } : await next(seat!);
+        ctx.passed.push(...after.passed);
+        // Every line here goes through the run's redaction, the entries'
+        // models included: a model value can match a secret.
+        if (after.picked === null) {
+          ctx.warn(redact(`openqodex: ${passedReason(failed)}; no reviewer of the project's list is left`));
+          const reasons = [...ctx.passed.map(passedReason), ...(stopped ? ["the review stopped"] : [])].map(redact);
+          return { ended: "unavailable", reasons, change, scan, secrets: p.secrets, ...(ctx.anyStarted ? { started: true as const } : {}), ...(ctx.earlierCalls.length > 0 ? { usage: { calls: ctx.earlierCalls, totals: usageTotals(ctx.earlierCalls) } } : {}) };
+        }
+        seat = after.picked;
+        ctx.emit({ type: "reviewer-restarted", line: redact(`openqodex: ${passedReason(failed)}; the review starts again with ${entryLabel(seat.entry!)}`) });
+        // A fresh time budget: the first reviewer's time is not taken from it.
+        if (fresh) until = deps.now() + inputs.timeoutMs;
       }
-      seat = next.picked;
-      deps.onEvent({ type: "reviewer-restarted", line: redact(`openqodex: ${passedReason(failed)}; the review starts again with ${entryLabel(seat.entry!)}`) });
-      // A fresh time budget: the first reviewer's time is not taken from it.
-      until = deps.now() + inputs.timeoutMs;
-    }
+    };
+    const only: Seat | null = "driver" in chosen || "keyed" in chosen ? chosen : null;
+    const one = seatState(null, only?.entry ? entryName(only.entry) : "", "passed" in chosen ? [...chosen.passed] : [], clock);
+    return await finish(await seatLoop(one, only, deadline, (failed) => pickFrom(list!, failed.index + 1, deps.drivers, repoRoot, readiness, keyedPick), true));
   } finally {
     over = true;
     for (const live of liveSessions) { try { await live.close(); } catch { /* Other cleanup must still run. */ } }
