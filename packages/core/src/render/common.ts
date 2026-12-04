@@ -1,6 +1,7 @@
 // Wording shared by the renderers and the brief, so the terminal, the
 // markdown report and the brief say the same thing the same way.
 import { DISABLED_REASON } from "../config.js";
+import { entryLabel } from "../reviewers.js";
 import { SEVERITIES, atOrAbove } from "../severity.js";
 import type { Candidate, Disagreement, Report, ReportFinding, ScannerRunSummary, SeatRecord, Severity } from "../types.js";
 
@@ -175,6 +176,18 @@ export function seatDuration(ms: number): string {
 // name the brackets after each finding use, which --reviewer takes back:
 // "claude:opus finished. 3 findings, 1 only it found."
 export function seatLine(s: SeatRecord): string {
+  return `${seatOutcome(s)}${keyedSeat(s)}`;
+}
+
+// A keyed reviewer's address, and the entry it took over from, as the
+// receipt of one keyed review names them.
+function keyedSeat(s: SeatRecord): string {
+  if (s.sent_to === undefined || s.sent_to.length === 0) return "";
+  const took = [...(s.passed ?? [])].reverse().find((p) => p.outcome === "failed");
+  return ` Sent by key to ${s.sent_to.join(", ")}.${took ? ` It took over from ${entryLabel(took)}: ${took.reason.replace(/\.$/, "")}.` : ""}`;
+}
+
+function seatOutcome(s: SeatRecord): string {
   const why = s.reason ? ` ${sentence(s.reason)}` : "";
   switch (s.status) {
     case "complete":

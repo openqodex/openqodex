@@ -936,6 +936,8 @@ export type SeatRecord = {
   duration_ms: number;
   usage: { calls: number; input_tokens: number | null; output_tokens: number | null; cost_usd: number | null };
   passed?: PassedReviewer[];
+  // A keyed provider only: each address the change was sent to by key.
+  sent_to?: string[];
   completion?: AnyCompletionRecord;
 };
 

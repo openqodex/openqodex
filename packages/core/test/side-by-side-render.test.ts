@@ -13,7 +13,10 @@
 //  6. A report with no seats renders differently than before.
 //  7. A reviewer's line names it one way and the names after a finding
 //     another, so a name cannot be pasted back into --reviewer.
+//  8. A keyed reviewer that is not the lead is never named with its
+//     address, or the lead's address is named twice.
 import { describe, expect, it } from "vitest";
+import { modelCompletionRecord } from "../src/completion.js";
 import type { Report, ReportFinding, SeatRecord } from "../src/types.js";
 import { renderHtml } from "../src/render/html.js";
 import { renderReceipt, renderReview } from "../src/render/review.js";
@@ -79,5 +82,17 @@ describe("a side by side review's reviewers in the outputs", () => {
     expect(renderReceipt(r, { html: "r.html", md: "r.md" })).toContain("(src/search.ts:42)\n");
     const html = renderHtml({ report: r, display: null, paths: { html: "r.html", md: "r.md", json: "r.json" }, version: "0.0.0" } as unknown as Parameters<typeof renderHtml>[0]);
     expect(html).not.toContain('id="reviewers"');
+  });
+
+  it("8. every keyed reviewer is named with its address once, lead or not, with any takeover", () => {
+    const limit = "the reviewer hit its usage or plan limit (limit)";
+    const keyed = seat({ name: "deepseek:deepseek-chat", label: "deepseek, model deepseek-chat", kind: "keyed", sent_to: ["api.deepseek.com"], passed: [{ tool: "claude", model: "sonnet", outcome: "failed", reason: limit }] });
+    const behind = renderReceipt(report({ seats: [seat({ lead: true }), keyed] }), { html: "r.html", md: "r.md" });
+    expect(behind).toContain(`- deepseek:deepseek-chat finished. No findings. Sent by key to api.deepseek.com. It took over from claude, model sonnet: ${limit}.`);
+    const record = modelCompletionRecord({ changeId: "0123456789abcdef", model: "deepseek-chat", snapshot: { tree: null, before: "a", after: "a" }, candidates: { total: 0, disposed: 0 }, coverage: { covered: 1, unread: [], given: 1 } as unknown as Parameters<typeof modelCompletionRecord>[0]["coverage"], toolLog: [], attempts: [], tools: ["read_file"], submissionErrors: [], keyed: { provider: "deepseek", host: "api.deepseek.com" } });
+    const leading = renderReceipt(report({ completion: record, seats: [{ ...keyed, lead: true, passed: undefined }, seat({ name: "codex", label: "codex" })] }), { html: "r.html", md: "r.md" });
+    expect(leading.split("api.deepseek.com")).toHaveLength(2);
+    expect(leading).toContain("- deepseek:deepseek-chat finished. No findings. Sent by key to api.deepseek.com.");
+    expect(leading).not.toMatch(/^Reviewer: /m);
   });
 });

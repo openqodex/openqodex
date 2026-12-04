@@ -470,6 +470,8 @@ type SeatState = {
   canRestart: boolean;
   prechecked: Map<string, string | null> | null;
   runNotes: boolean;
+  // Each address a keyed reviewer of this seat sent the change to.
+  sentTo: string[];
   say: (line: string) => void;
   warn: (line: string) => void;
   emit: (event: SeatEvent) => void;
@@ -939,7 +941,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       const prefix = seat === null ? "" : `[${name}] `;
       return {
         seat, name, sessions: new Set(), passed, earlierCalls: [], anyStarted: false, baseline: null, clock: clockOf,
-        canRestart: list !== null || seat !== null, prechecked: null, runNotes: seat === null,
+        canRestart: list !== null || seat !== null, prechecked: null, runNotes: seat === null, sentTo: [],
         say: (line) => say(`${prefix}${line}`),
         warn: (line) => warn(`${prefix}${line}`),
         emit: (event) => deps.onEvent(seat === null ? event : { ...event, seat }),
@@ -1011,7 +1013,10 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       const refused = redaction.named > 0 ? "a file name in the change holds a secret the scanners found, so the reviewer was not started; rename the file" : null;
       // Before a keyed seat's first request: where the change goes, as a
       // warning, which --quiet does not hide.
-      if (keyed && refused === null && !stopped) warn(`openqodex: this review sends the change to ${keyed.provider} at ${keyed.baseUrl}. ${keyed.keyEnv !== null ? `It uses the key in ${keyed.keyEnv}.` : "It sends no key."}`);
+      if (keyed && refused === null && !stopped) {
+        warn(`openqodex: this review sends the change to ${keyed.provider} at ${keyed.baseUrl}. ${keyed.keyEnv !== null ? `It uses the key in ${keyed.keyEnv}.` : "It sends no key."}`);
+        if (!ctx.sentTo.includes(keyed.host)) ctx.sentTo.push(keyed.host);
+      }
       // What a model reviewer's tools read: the snapshot, the change, the
       // graph, and the folder scopes when the review has any.
       const box: ToolBox = {
@@ -1442,6 +1447,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           duration_ms: ran[i]!.durationMs,
           usage: { calls: totals.invoked, input_tokens: totals.inputTokens, output_tokens: totals.outputTokens, cost_usd: totals.costUsd },
           ...(ran[i]!.ctx.passed.length > 0 ? { passed: [...ran[i]!.ctx.passed] } : {}),
+          ...(ran[i]!.ctx.sentTo.length > 0 ? { sent_to: [...ran[i]!.ctx.sentTo] } : {}),
           ...(i !== leadAt && c.record !== null ? { completion: c.record } : {}),
         };
       });

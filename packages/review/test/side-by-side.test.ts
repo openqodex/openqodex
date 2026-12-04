@@ -294,6 +294,7 @@ describe("reviewers side by side in the review core", () => {
     expect(line).toBeGreaterThanOrEqual(0);
     expect(line).toBeLessThan(log.indexOf("request stub"));
     expect(r.report.seats!.map((s) => [s.name, s.kind, s.status])).toEqual([["claude", "agent", "complete"], ["stub:stub-model", "keyed", "complete"]]);
+    expect(r.report.seats!.map((s) => s.sent_to)).toEqual([undefined, ["stub.example"]]);
   });
 
   it("7. the timings count each phase once, the reviewer phase included", async () => {

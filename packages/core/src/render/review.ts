@@ -314,7 +314,8 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
   const out: string[] = [report.verdict === "blocked" || !complete ? c.red(c.bold(verdict)) : c.green(c.bold(verdict))];
   if (report.reviewed_by && record === undefined) out.push(display(report.reviewed_by));
   out.push(display(`Change ${report.change_id.slice(0, 12)} against ${report.base.ref}, ${plural(files, "file", "files")}, +${additions} -${deletions}`));
-  for (const line of keyedReceiptLines(record)) out.push(display(line));
+  // Side by side, each keyed reviewer's line below names its address.
+  if (!report.seats) for (const line of keyedReceiptLines(record)) out.push(display(line));
   // Side by side: how many reviewers finished, and why each other did not.
   // From the report's seats, never from its notes, which the receipt
   // filters.
