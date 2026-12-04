@@ -105,8 +105,8 @@ import { checkContext, useContext } from "./context.js";
 import type { ContextItem } from "./context.js";
 import { converse, deliverRanges, redactSnapshot } from "./conversation.js";
 import type { Conversation, CorrectionRound, Speaker } from "./conversation.js";
-import { modelSession, modelToolEntry } from "./model-loop.js";
-import type { ModelSession } from "./model-loop.js";
+import { DEFAULT_RETRY, modelSession, modelToolEntry, seatPace } from "./model-loop.js";
+import type { ModelSession, RetryPolicy } from "./model-loop.js";
 import { NEIGHBOURHOOD_BLOCK_BYTES, buildNeighbourhood, renderCitedBlock, renderContractsBlock, renderNeighbourhoodBlock } from "./neighbourhood.js";
 import type { Neighbourhood } from "./neighbourhood.js";
 import { longestBrief, obligations, partBudget, unitsOf } from "./units.js";
@@ -276,6 +276,15 @@ export type ReviewDeps = {
   // its own five tools and asks `budget` before every model call.
   // `second`: a model that reviews the change again after it (second.ts).
   model?: { reviewer: ModelReviewer; budget?: Budget; second?: ModelReviewer };
+  // A list's keyed provider entry, resolved from the developer's machine
+  // when the list reaches it (the command's providers.ts): its model, where
+  // it sends the change, and whether this machine lets it take over from an
+  // entry above it (rule 2.3). Left out (the library), a provider entry is
+  // passed over as not set up.
+  models?: (entry: { provider: string; model: string }) => KeyedResolution;
+  // How a keyed seat's passing failures are retried (model-loop.ts); left
+  // out, DEFAULT_RETRY. The library's own model is never retried.
+  retry?: RetryPolicy;
   // The server review's scoped parts (scoped.ts): a target's change over the
   // admitted paths and the review's obligation (the delta of an incremental
   // review), base versions read through the scope check, and the graph's
@@ -351,12 +360,27 @@ export type ReviewCoreResult =
       rounds: CorrectionRound[];
       second?: SecondRun;
       context?: NonNullable<RunManifest["context"]>;
+      // A list's keyed provider reviewed: where the change went. `passed`:
+      // the list's entries passed over or failed before it, each with why.
+      keyed?: KeyedWhere;
+      passed?: PassedReviewer[];
     };
+
+// A keyed provider entry as the host resolved it (ReviewDeps.models).
+export type KeyedWhere = { provider: string; host: string; baseUrl: string; keyEnv: string | null };
+export type KeyedResolution = ({ ok: true; reviewer: ModelReviewer; fallback: boolean } & Omit<KeyedWhere, "provider">) | { ok: false; reason: string };
 
 // An agent reviewer that can start: its driver, and for a list its entry
 // and the entry's place in the list.
 type Picked = { driver: ReviewerDriver; version: string; bin: string; entry: ReviewerEntry | null; index: number };
-type Chosen = (Picked & { passed: PassedReviewer[] }) | { unavailable: string[]; passed: PassedReviewer[] } | { model: { reviewer: ModelReviewer; budget?: Budget } };
+// A list's keyed provider that can start: its model and where it sends.
+type KeyedSeat = { keyed: KeyedWhere & { reviewer: ModelReviewer }; entry: ReviewerEntry; index: number };
+// A seat of the reviewer phase: a login tool or a keyed model.
+type Seat = Picked | KeyedSeat;
+type Chosen = (Seat & { passed: PassedReviewer[] }) | { unavailable: string[]; passed: PassedReviewer[] } | { model: NonNullable<ReviewDeps["model"]> };
+// How a list's keyed entries are resolved, and whether the run reviews the
+// whole repository, which a keyed provider cannot yet.
+type KeyedPick = { models?: ReviewDeps["models"]; all: boolean };
 
 // One passed entry as the unavailable page and the receipt list it.
 // One entry passed over or failed, as the run's lines and reasons name it.
@@ -399,11 +423,35 @@ export async function entryCanStart(entry: ReviewerEntry, drivers: readonly Revi
 }
 
 // The first entry of `list` from `from` on that can start here, and every
-// entry before it that cannot, each with why.
-async function pickFrom(list: readonly ReviewerEntry[], from: number, drivers: readonly ReviewerDriver[], repoRoot: string, cache: ReadinessCache): Promise<{ picked: Picked | null; passed: PassedReviewer[] }> {
+// entry before it that cannot, each with why. A keyed provider reviews
+// without further consent only when the run starts with it (the list's
+// first entry, or --reviewer); reached any other way, the developer's
+// machine must allow it (`fallback`), else it is passed over.
+async function pickFrom(list: readonly ReviewerEntry[], from: number, drivers: readonly ReviewerDriver[], repoRoot: string, cache: ReadinessCache, keyedPick: KeyedPick): Promise<{ picked: Seat | null; passed: PassedReviewer[] }> {
   const passed: PassedReviewer[] = [];
   for (let i = from; i < list.length; i++) {
     const entry = list[i]!;
+    if (entry.provider !== undefined) {
+      const reason = keyedPick.all
+        ? "A keyed provider cannot review the whole repository yet. Use a login tool for --all."
+        : keyedPick.models === undefined
+          ? notSetUpLine(entry.provider)
+          : null;
+      if (reason !== null) {
+        passed.push({ ...entryOf(entry), outcome: "skipped", reason });
+        continue;
+      }
+      const r = keyedPick.models!({ provider: entry.provider, model: entry.model });
+      if (!r.ok) {
+        passed.push({ ...entryOf(entry), outcome: "skipped", reason: r.reason });
+        continue;
+      }
+      if (i > 0 && !r.fallback) {
+        passed.push({ ...entryOf(entry), outcome: "skipped", reason: `${entry.provider} did not take over: it is a keyed provider and this machine has not allowed that. To allow it, add fallback: true under providers.${entry.provider} in ~/.openqodex/config.yaml.` });
+        continue;
+      }
+      return { picked: { keyed: { reviewer: r.reviewer, provider: entry.provider, host: r.host, baseUrl: r.baseUrl, keyEnv: r.keyEnv }, entry, index: i }, passed };
+    }
     const can = await entryCanStart(entry, drivers, repoRoot, cache);
     if (can.ok) return { picked: { driver: can.driver, version: can.version, bin: can.bin, entry, index: i }, passed };
     passed.push({ ...entryOf(entry), outcome: "skipped", reason: can.reason });
@@ -444,9 +492,9 @@ function namedOnly(driver: ReviewerDriver): ReviewerDriver {
   };
 }
 
-async function chooseReviewer(choice: string | readonly ReviewerEntry[], drivers: readonly ReviewerDriver[], repoRoot: string, cache: ReadinessCache): Promise<Chosen> {
+async function chooseReviewer(choice: string | readonly ReviewerEntry[], drivers: readonly ReviewerDriver[], repoRoot: string, cache: ReadinessCache, keyedPick: KeyedPick): Promise<Chosen> {
   if (typeof choice !== "string") {
-    const { picked, passed } = await pickFrom(choice, 0, drivers, repoRoot, cache);
+    const { picked, passed } = await pickFrom(choice, 0, drivers, repoRoot, cache, keyedPick);
     return picked === null ? { unavailable: passed.length > 0 ? passed.map(passedReason) : ["the project's reviewer list is empty"], passed } : { ...picked, passed };
   }
   const order = reviewerOrder(choice, drivers);
@@ -624,7 +672,8 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
   clock.enter("reviewer");
   // One run's readiness answers, kept for the entries a fallback reaches.
   const readiness = readinessCache();
-  const chosen: Chosen = deps.model ? { model: deps.model } : await chooseReviewer(inputs.reviewer, deps.drivers, repoRoot, readiness);
+  const keyedPick: KeyedPick = { ...(deps.models ? { models: deps.models } : {}), all: inputs.all === true };
+  const chosen: Chosen = deps.model ? { model: deps.model } : await chooseReviewer(inputs.reviewer, deps.drivers, repoRoot, readiness, keyedPick);
   const deadline = inputs.deadlineAt ?? deps.now() + inputs.timeoutMs;
 
   const changes = new Set<Change>();
@@ -764,8 +813,9 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     };
     deps.onEvent({ type: "brief", manifest, scan, brief: brief.text, impact });
 
-    // A model reviewer runs in the brain's own loop, with the brain's tools.
-    const model = "model" in chosen ? chosen.model : null;
+    // The host's own model reviewer (the library): it runs in the brain's
+    // own loop, with the brain's tools, as a keyed seat's model does.
+    const hostModel = "model" in chosen ? chosen.model : null;
     // A project's list, or null for `auto` or a reviewer named alone.
     const list = typeof inputs.reviewer === "string" ? null : inputs.reviewer;
     // The list's entries passed over so far, each with why, in order.
@@ -779,12 +829,25 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     let anyStarted = false;
     let baseline: string | null = null;
     const tools = inputs.web ? [...REVIEWER_TOOLS, ...REVIEWER_WEB_TOOLS] : REVIEWER_TOOLS;
+    // A keyed seat's result names where the change went, and the entries
+    // passed over before it.
+    const keyedResult = (keyed: (KeyedWhere & { reviewer: ModelReviewer }) | null) =>
+      keyed ? { keyed: { provider: keyed.provider, host: keyed.host, baseUrl: keyed.baseUrl, keyEnv: keyed.keyEnv }, ...(passed.length > 0 ? { passed: [...passed] } : {}) } : {};
     // The reviewer phase with one reviewer, from its boundary check to the
     // result: a fresh conversation, coverage counted from nothing, the
     // driver's own `traced`, and `deadline`. The snapshot, the scan and the
     // brief's inputs are the run's. Returns `restart` when a list's entry
     // could not serve, before anything is finished or handed to the host.
-    const reviewWith = async (agent: Picked | null, deadline: number): Promise<ReviewCoreResult | { restart: PassedReviewer["outcome"]; reason: string; calls: CallRecord[] }> => {
+    const reviewWith = async (seat: Seat | null, deadline: number): Promise<ReviewCoreResult | { restart: PassedReviewer["outcome"]; reason: string; calls: CallRecord[] }> => {
+      const agent = seat !== null && "driver" in seat ? seat : null;
+      const keyed = seat !== null && "keyed" in seat ? seat.keyed : null;
+      // The model this seat reviews with: a keyed provider's, or the host's.
+      const model: NonNullable<ReviewDeps["model"]> | null = keyed ? { reviewer: keyed.reviewer } : hostModel;
+      // A keyed seat's calls retry their passing failures, its sessions
+      // sharing one pace, so one rate limit slows the whole seat.
+      const retry = keyed ? (deps.retry ?? DEFAULT_RETRY) : null;
+      const pace = retry ? seatPace(retry) : null;
+      const paced = retry && pace ? { retry, pace } : {};
       // A reviewer whose trace is not complete (Codex) has no read counted:
       // coverage is the brief and the correction rounds only. The brain's own
       // log of a model reviewer's tools is complete.
@@ -792,7 +855,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       // The list entry's model and effort, for either agent; none for `auto`
       // or a reviewer named alone, which take their agent's own default.
       const tuned = { ...(agent?.entry?.model !== undefined ? { model: agent.entry.model } : {}), ...(agent?.entry?.effort !== undefined ? { effort: agent.entry.effort } : {}) };
-      const label = agent ? `${agent.driver.name} ${agent.version}${tuned.model !== undefined ? `, model ${tuned.model}` : ""}${tuned.effort !== undefined ? `, effort ${tuned.effort}` : ""}` : "";
+      const label = agent ? `${agent.driver.name} ${agent.version}${tuned.model !== undefined ? `, model ${tuned.model}` : ""}${tuned.effort !== undefined ? `, effort ${tuned.effort}` : ""}` : keyed ? `model ${keyed.reviewer.model} through ${keyed.provider}` : `model ${model?.reviewer.model}`;
       // The first failure of this run that says the entry's model cannot
       // serve (a list only). It stops every live session at once, and no new
       // one starts: none of their answers is used.
@@ -800,10 +863,13 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       // A failed attempt is dropped for the next entry only when it kept to
       // its boundary: no served call outside it, no tool it was not given,
       // the snapshot as it was. Else it ends the review, as any run does.
-      const keptBoundary = (trace: readonly TraceEntry[]): boolean => !(traced && crossedBoundary(trace, tools)) && hashSnapshot(prep.snapshot.tree) === before;
+      // A keyed seat's tools are the brain's own, logged whole: the model
+      // record's rule (outcome.ts) says whether one served call left them.
+      const keptBoundary = (trace: readonly TraceEntry[], log: readonly ToolLogEntry[]): boolean =>
+        (keyed ? !log.some((t) => t.ok && (!(TOOL_NAMES as readonly string[]).includes(t.tool) || t.inside !== true || t.inScope === false)) : !(traced && crossedBoundary(trace, tools))) && hashSnapshot(prep.snapshot.tree) === before;
       const watch = async (sent: Promise<Turn>): Promise<Turn> => {
         const turn = await sent;
-        if (list !== null && agent !== null && unserved === null && cannotServe(turn.failure)) {
+        if (list !== null && seat !== null && unserved === null && cannotServe(turn.failure)) {
           unserved = turn.failure;
           for (const live of liveSessions) {
             try { live.kill?.(); } catch { /* Stop the remaining sessions too. */ }
@@ -826,6 +892,9 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       // A secret in a path would reach the reviewer through any listing: the
       // reviewer is not started and the review is incomplete.
       const refused = redaction.named > 0 ? "a file name in the change holds a secret the scanners found, so the reviewer was not started; rename the file" : null;
+      // Before a keyed seat's first request: where the change goes, as a
+      // warning, which --quiet does not hide.
+      if (keyed && refused === null && !stopped) warn(`openqodex: this review sends the change to ${keyed.provider} at ${keyed.baseUrl}. ${keyed.keyEnv !== null ? `It uses the key in ${keyed.keyEnv}.` : "It sends no key."}`);
       // What a model reviewer's tools read: the snapshot, the change, the
       // graph, and the folder scopes when the review has any.
       const box: ToolBox = {
@@ -857,7 +926,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         const budgetState = { pending: Promise.resolve(), refused: false };
         const modelSessions: ModelSession[] = [];
         clock.enter("reviewer");
-        say(`Reviewer: ${agent ? label : `model ${model!.reviewer.model}`}; staged review, ${unitCount} units, ${unitCount * 2} finder sessions, then verifiers; this takes several minutes`);
+        say(`Reviewer: ${label}; staged review, ${unitCount} units, ${unitCount * 2} finder sessions, then verifiers; this takes several minutes`);
         const stagedRun = await runStagedReview({
           snapshotDir: prep.snapshot.tree, change, citationChange: full, scan, config, manifest, secrets: p.secrets, deadline, now: deps.now, traced, model: model !== null, timedOut: inputs.timedOut, confidenceFloor: inputs.confidenceFloor, instructionFiles: instructions.files, say, stopped: () => stopped || unserved !== null,
           inventory, units, findBrief,
@@ -868,7 +937,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           openSession: (role) => {
             if (stopped) throw new Error("the review stopped");
             if (unserved !== null) throw new Error(unserved);
-            const modelSessionForRole = model ? modelSession({ reviewer: model.reviewer, role, budget: model.budget, box, now: deps.now, deadline, shared, budgetState }) : null;
+            const modelSessionForRole = model ? modelSession({ reviewer: model.reviewer, role, budget: model.budget, box, now: deps.now, deadline, shared, budgetState, ...paced }) : null;
             if (modelSessionForRole) modelSessions.push(modelSessionForRole);
             const metered = agent ? meterSession(agentReviewer(agent.driver, { snapshotDir: prep.snapshot.tree, deadline, bin: agent.bin, web: inputs.web, ...tuned, secrets: p.secrets }), { driver: agent.driver.name, role, now: deps.now }) : null;
             const opened = register(modelSessionForRole ?? metered!.session);
@@ -883,13 +952,13 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
             };
           },
           onStarted: (role, pid) => {
-            deps.onEvent({ type: "started", driver: agent?.driver.name ?? "model", version: agent?.version ?? model!.reviewer.model, pid, role });
+            deps.onEvent({ type: "started", driver: agent?.driver.name ?? keyed?.provider ?? "model", version: agent?.version ?? model!.reviewer.model, pid, role });
           },
           onEnded: (session) => deps.onEvent({ type: "session-ended", session: redactStored(session, p.secrets) }),
           onBrief: (role, text) => deps.onEvent({ type: "staged-brief", role, brief: redact(text) }),
           onRound: (round) => deps.onEvent({ type: "round", round: redactStored(round, p.secrets) }),
         });
-        if (unserved !== null && keptBoundary(stagedRun.trace)) return { restart: "failed", reason: unserved, calls: stagedRun.usage.calls };
+        if (unserved !== null && keptBoundary(stagedRun.trace, modelSessions.flatMap((s) => s.log))) return { restart: "failed", reason: unserved, calls: stagedRun.usage.calls };
         clock.enter("finalize");
         const after = hashSnapshot(prep.snapshot.tree);
         const sessionOrder = new Map(stagedRun.sessions.map((s, i) => [s.role, i]));
@@ -905,10 +974,11 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           }, p.secrets);
           // The optional second reviewer retains its existing single pass.
           let second: SecondRun | null = null;
-          if (deps.model?.second && !evidence.attempts.some((a) => a.outcome === "refused") && !stopped) {
+          const secondModel = model.second;
+          if (secondModel && !evidence.attempts.some((a) => a.outcome === "refused") && !stopped) {
             clock.enter("reviewer");
-            second = await runSecondReviewer({ reviewer: deps.model.second, budget: model.budget, box, earlier: evidence.attempts, now: deps.now, deadline,
-              started: (s) => { session = register(s); say(`Second reviewer: model ${deps.model!.second!.model} started`); },
+            second = await runSecondReviewer({ reviewer: secondModel, budget: model.budget, box, earlier: evidence.attempts, now: deps.now, deadline,
+              started: (s) => { session = register(s); say(`Second reviewer: model ${secondModel.model} started`); },
               converse: (s) => converse({ session: s, snapshotDir: prep.snapshot.tree, brief: brief.text, deadline, traced: true, say, now: deps.now,
                 check: (submission, trace, delivered) => {
                   const checked = checkSubmission({ change: full, scan, manifest, config, submission, lineCount, confidenceFloor: inputs.confidenceFloor, instructionFiles: instructions.files });
@@ -917,13 +987,13 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
                 deliver: (unread, earlier) => deliverRanges({ snapshotDir: prep.snapshot.tree, unread, earlier, secrets: p.secrets, change }),
                 onRound: (round) => { const kept = redactStored({ ...round, by: "second" as const }, p.secrets); stagedRun.rounds.push(kept); deps.onEvent({ type: "round", round: kept }); },
               }),
-              evidence: (s, t, startedAt) => modelEvidence({ role: "second", model: deps.model!.second!.model, session: s, talk: t, change, snapshot: { tree: prep.tree, before: after, after: hashSnapshot(prep.snapshot.tree) }, diffFiles: brief.diffFiles, lineCount, secrets: p.secrets, startedAt }),
+              evidence: (s, t, startedAt) => modelEvidence({ role: "second", model: secondModel.model, session: s, talk: t, change, snapshot: { tree: prep.tree, before: after, after: hashSnapshot(prep.snapshot.tree) }, diffFiles: brief.diffFiles, lineCount, secrets: p.secrets, startedAt }),
             });
             clock.enter("finalize");
           }
-          const calls = [...stagedRun.usage.calls, ...(second?.evidence.attempts ?? [])];
+          const calls = [...earlierCalls, ...stagedRun.usage.calls, ...(second?.evidence.attempts ?? [])];
           const progress = { paths: change.files.map((f) => f.path), unfinished: fileProgress({ paths: change.files.map((f) => f.path), units, finishedUnits: stagedRun.finishedUnits, unread: coverage.unread, unverifiedFiles: stagedRun.unverifiedFiles }).unfinished };
-          return await finish({ ended: "model-reviewed", neighbourhood: neighbourhoodStatus(neighbourhood), causes: stagedRun.causes, progress, report, evidence, submission: stagedRun.submission, change: full, scan, secrets: p.secrets, usage: { calls, totals: usageTotals(calls) }, rounds: redactStored(stagedRun.rounds, p.secrets), ...(second ? { second } : {}), ...(context ? { context: context.manifest } : {}) });
+          return await finish({ ended: "model-reviewed", neighbourhood: neighbourhoodStatus(neighbourhood), causes: stagedRun.causes, progress, report, evidence, submission: stagedRun.submission, change: full, scan, secrets: p.secrets, usage: { calls, totals: usageTotals(calls) }, rounds: redactStored(stagedRun.rounds, p.secrets), ...(second ? { second } : {}), ...(context ? { context: context.manifest } : {}), ...keyedResult(keyed) });
         }
         const totals = stagedRun.usage.totals;
         const reviewer: ReviewerRecord = { driver: agent!.driver.name, version: agent!.version, ...tuned, ...(passed.length > 0 ? { passed } : {}), pid: null, started_at: startedIso, ended_at: new Date(deps.now()).toISOString(), duration_ms: deps.now() - started, rounds: stagedRun.sessions.reduce((n, s) => n + s.rounds, 0), usage: { turns: stagedRun.sessions.reduce((n, s) => n + s.usage.turns, 0), input_tokens: totals.inputTokens, output_tokens: totals.outputTokens, cost_usd: totals.costUsd }, sessions: stagedRun.sessions };
@@ -947,10 +1017,11 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           box,
           now: deps.now,
           deadline,
+          ...paced,
         });
         session = register(modelTalk);
-        deps.onEvent({ type: "started", driver: "model", version: model.reviewer.model, pid: null });
-        say(`Reviewer: model ${model.reviewer.model} started; this takes several minutes`);
+        deps.onEvent({ type: "started", driver: keyed?.provider ?? "model", version: model.reviewer.model, pid: null });
+        say(`Reviewer: ${label} started; this takes several minutes`);
       } else if (notStarted === null && agent) {
         metered = meterSession(agentReviewer(agent.driver, { snapshotDir: prep.snapshot.tree, deadline, bin: agent.bin, web: inputs.web, ...tuned, secrets: p.secrets }), { driver: agent.driver.name, now: deps.now });
         session = register(metered.session);
@@ -1018,22 +1089,22 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       }).finally(async () => {
         await session?.close();
       });
-      if (list !== null && agent !== null && cannotServe(talk.failure) && keptBoundary(talk.trace)) return { restart: "failed", reason: talk.failure!, calls: metered?.calls() ?? [] };
+      if (list !== null && seat !== null && cannotServe(talk.failure) && keptBoundary(talk.trace, modelTalk?.log ?? [])) return { restart: "failed", reason: talk.failure!, calls: metered?.calls() ?? modelTalk?.attempts ?? [] };
       clock.enter("finalize");
       if (talk.failure !== null) warn(`openqodex: ${talk.failure}`);
       const after = hashSnapshot(prep.snapshot.tree);
 
-      if ("model" in chosen) {
-        const evidence = modelEvidence({ role: "primary", model: chosen.model.reviewer.model, session: modelTalk, talk, change, snapshot: { tree: prep.tree, before, after }, diffFiles: brief.diffFiles, lineCount, secrets: p.secrets, startedAt: startedIso });
+      if (model) {
+        const evidence = modelEvidence({ role: "primary", model: model.reviewer.model, session: modelTalk, talk, change, snapshot: { tree: prep.tree, before, after }, diffFiles: brief.diffFiles, lineCount, secrets: p.secrets, startedAt: startedIso });
         clock.enter("reviewer");
-        const second = await secondReview(chosen.model, modelTalk, evidence);
+        const second = await secondReview(model, modelTalk, evidence);
         clock.enter("finalize");
         // The checked report, or an empty one; the model record goes in it
         // where the record is built (modelReport). A host that gave the clock
         // reads it again once it has finished the report.
         const report: Report = { ...(talk.report ?? talk.checked?.report ?? incompleteReport(full, scan, config, deps.now())), ...((instructions.notes?.length || neighbourhood.partial) ? { notes: [...(instructions.notes ?? []), ...(neighbourhood.partial ? [`Code around the change is partial: ${neighbourhood.partial}`] : [])] } : {}), impact, timings: clock.timings() };
-        const calls = [...evidence.attempts, ...(second?.evidence.attempts ?? [])];
-        return await finish({ ended: "model-reviewed", neighbourhood: neighbourhoodStatus(neighbourhood), causes: [], progress: { paths: change.files.map((f) => f.path), unfinished: null }, report, evidence, submission: talk.report ? talk.submission : (talk.checked?.submission ?? talk.submission), change: full, scan, secrets: p.secrets, usage: { calls, totals: usageTotals(calls) }, rounds, ...(second ? { second } : {}), ...(context ? { context: context.manifest } : {}) });
+        const calls = [...earlierCalls, ...evidence.attempts, ...(second?.evidence.attempts ?? [])];
+        return await finish({ ended: "model-reviewed", neighbourhood: neighbourhoodStatus(neighbourhood), causes: [], progress: { paths: change.files.map((f) => f.path), unfinished: null }, report, evidence, submission: talk.report ? talk.submission : (talk.checked?.submission ?? talk.submission), change: full, scan, secrets: p.secrets, usage: { calls, totals: usageTotals(calls) }, rounds, ...(second ? { second } : {}), ...(context ? { context: context.manifest } : {}), ...keyedResult(keyed) });
       }
 
       const reviewer: ReviewerRecord | null = session === null ? null : {
@@ -1092,17 +1163,17 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       report.timings = clock.timings();
       return await finish({ ended: "reviewed", report, completion, display, submission: talk.submission, trace: talk.trace, change: full, secrets: p.secrets, whole: prep.whole !== undefined, target: prep.target ?? null, usage: { calls, totals: usageTotals(calls) }, ...(context ? { context: context.manifest } : {}) });
     };
-    let agent: Picked | null = "driver" in chosen ? chosen : null;
+    let seat: Seat | null = "driver" in chosen || "keyed" in chosen ? chosen : null;
     let until = deadline;
     for (;;) {
-      const outcome = await reviewWith(agent, until);
+      const outcome = await reviewWith(seat, until);
       if (!("restart" in outcome)) return outcome;
-      const failed: PassedReviewer = { ...entryOf(agent!.entry!), outcome: outcome.restart, reason: redact(outcome.reason) };
+      const failed: PassedReviewer = { ...entryOf(seat!.entry!), outcome: outcome.restart, reason: redact(outcome.reason) };
       passed.push(failed);
       earlierCalls.push(...outcome.calls);
       // A boundary check that failed (`skipped`) started no reviewer.
       if (outcome.restart === "failed") anyStarted = true;
-      const next = stopped ? { picked: null, passed: [] } : await pickFrom(list!, agent!.index + 1, deps.drivers, repoRoot, readiness);
+      const next = stopped ? { picked: null, passed: [] } : await pickFrom(list!, seat!.index + 1, deps.drivers, repoRoot, readiness, keyedPick);
       passed.push(...next.passed);
       // Every line here goes through the run's redaction, the entries'
       // models included: a model value can match a secret.
@@ -1111,8 +1182,8 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         const reasons = [...passed.map(passedReason), ...(stopped ? ["the review stopped"] : [])].map(redact);
         return await finish({ ended: "unavailable", reasons, change, scan, secrets: p.secrets, ...(anyStarted ? { started: true as const } : {}), ...(earlierCalls.length > 0 ? { usage: { calls: earlierCalls, totals: usageTotals(earlierCalls) } } : {}) });
       }
-      agent = next.picked;
-      deps.onEvent({ type: "reviewer-restarted", line: redact(`openqodex: ${passedReason(failed)}; the review starts again with ${entryLabel(agent.entry!)}`) });
+      seat = next.picked;
+      deps.onEvent({ type: "reviewer-restarted", line: redact(`openqodex: ${passedReason(failed)}; the review starts again with ${entryLabel(seat.entry!)}`) });
       // A fresh time budget: the first reviewer's time is not taken from it.
       until = deps.now() + inputs.timeoutMs;
     }
