@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { lineFragments, FIELD_SENTENCE_LIMITS, FINDER_CONFIDENCE_FLOOR, diffEntry, diffHunks, proseErrors, scannerTerms } from "@openqodex/core";
+import { lineFragments, FIELD_SENTENCE_LIMITS, FINDER_CONFIDENCE_FLOOR, diffEntry, diffHunks, lengthNotes, plainTextErrors, proseErrors, scannerTerms } from "@openqodex/core";
 import type { Change, EvidenceCitation, FindAnswer, FindCandidate, ReviewUnit, ScanResult, VerifyAnswer, VerifyBatch } from "@openqodex/core";
 
 import type { FragmentRead as SnapshotText } from "./line-fragments.js";
@@ -221,11 +221,13 @@ export function evidenceCacheBytes(read: SnapshotText): number {
 }
 
 export type RejectedEvidence = { candidate: FindCandidate; errors: string[] };
-export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change, snapshotText: SnapshotText, lenses: readonly string[] = []): { answer: FindAnswer; errors: string[]; answerErrors: string[]; rejected: RejectedEvidence[]; parsed: boolean } {
+// `notes`: the claims' length notes (lengthNotes), never a reason to reject.
+export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change, snapshotText: SnapshotText, lenses: readonly string[] = []): { answer: FindAnswer; errors: string[]; notes: string[]; answerErrors: string[]; rejected: RejectedEvidence[]; parsed: boolean } {
   const parsed = findSchema.safeParse(value);
-  if (!parsed.success) return { answer: { version: "find-1", change_id: change.id, unit: unit.id, examined: [], analysis: [], candidates: [] }, errors: shapeErrors(parsed.error), answerErrors: shapeErrors(parsed.error), rejected: [], parsed: false };
+  if (!parsed.success) return { answer: { version: "find-1", change_id: change.id, unit: unit.id, examined: [], analysis: [], candidates: [] }, errors: shapeErrors(parsed.error), notes: [], answerErrors: shapeErrors(parsed.error), rejected: [], parsed: false };
   const answer = parsed.data;
   const errors: string[] = [];
+  const notes: string[] = [];
   if (!sameChange(answer.change_id, change)) errors.push(`change_id: use ${change.shortId}`);
   if (answer.unit !== unit.id) errors.push(`unit: use ${unit.id}`);
   const required = unit.digest ? [{ id: unit.digest.id, path: unit.files[0], start: 0, end: 0 }] : unit.hunks;
@@ -238,7 +240,9 @@ export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change
   expectCitations(snapshotText, answer.candidates.flatMap((c) => c.evidence));
   answer.candidates.forEach((c, i) => {
     if (c.lens && !lenses.includes(c.lens)) c.lens = null;
-    const candidateErrors = proseErrors(`candidates[${i}].claim`, c.claim, null, FIELD_SENTENCE_LIMITS.problem);
+    // The verifier's brief pastes the title and the claim on one line each.
+    const candidateErrors = [...plainTextErrors(`candidates[${i}].title`, c.title), ...plainTextErrors(`candidates[${i}].claim`, c.claim)];
+    notes.push(...lengthNotes(`candidates[${i}].claim`, c.claim, FIELD_SENTENCE_LIMITS.problem));
     if (!change.files.some((f) => f.path === c.file_path && f.status === "deleted")) {
       const error = citedLineError(snapshotText, c.file_path, c.line_number);
       if (error) candidateErrors.push(`candidates[${i}].file_path: ${c.file_path}: ${error}`);
@@ -250,7 +254,7 @@ export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change
     }
     if (candidateErrors.length) rejected.push({ candidate: c, errors: candidateErrors });
   });
-  return { answer, errors: [...errors, ...rejected.flatMap((r) => r.errors)], answerErrors: errors, rejected, parsed: true };
+  return { answer, errors: [...errors, ...rejected.flatMap((r) => r.errors)], notes, answerErrors: errors, rejected, parsed: true };
 }
 
 // This repeats finalize.ts's private citesChange rule, including its
@@ -265,11 +269,13 @@ function citesChange(path: string, start: number, end: number, change: Change, l
   return null;
 }
 
-export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Change, snapshotText: SnapshotText, lineCount: (path: string) => number | null, scan?: ScanResult): { answer: VerifyAnswer; errors: string[] } {
+// `notes`: the length notes (lengthNotes), never a reason to reject.
+export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Change, snapshotText: SnapshotText, lineCount: (path: string) => number | null, scan?: ScanResult): { answer: VerifyAnswer; errors: string[]; notes: string[] } {
   const parsed = verifySchema.safeParse(value);
-  if (!parsed.success) return { answer: { version: "verify-1", change_id: change.id, verdicts: [] }, errors: shapeErrors(parsed.error) };
+  if (!parsed.success) return { answer: { version: "verify-1", change_id: change.id, verdicts: [] }, errors: shapeErrors(parsed.error), notes: [] };
   const answer = parsed.data;
   const errors: string[] = [];
+  const notes: string[] = [];
   if (!sameChange(answer.change_id, change)) errors.push(`change_id: use ${change.shortId}`);
   const ids = new Set(batch.candidates.map((c) => c.id));
   const banned = scannerTerms(scan ?? { candidates: batch.candidates.flatMap((c) => c.kind === "scanner" ? [c.candidate] : []), scanners: [] } as unknown as ScanResult);
@@ -284,7 +290,10 @@ export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Ch
     if (v.duplicate_of && (!ids.has(v.duplicate_of) || v.duplicate_of === v.id)) errors.push(`${at}.duplicate_of: name another id in this batch`);
     const c = batch.candidates.find((c) => c.id === v.id);
     if (c?.kind === "scanner" && v.verdict === "unresolved") errors.push(`${at}: a scanner candidate is confirmed or refuted`);
-    if (c?.kind === "scanner" && v.verdict === "refuted") errors.push(...proseErrors(`${at}.reason`, v.reason, null, 2));
+    if (c?.kind === "scanner" && v.verdict === "refuted") {
+      errors.push(...proseErrors(`${at}.reason`, v.reason, null));
+      notes.push(...lengthNotes(`${at}.reason`, v.reason, 2));
+    }
     if (v.line_end !== undefined && v.line_end < v.line_number) errors.push(`${at}.line_end: it is before line_number`);
     if (v.duplicate_of) {
       const target = answer.verdicts.find((item) => item.id === v.duplicate_of);
@@ -294,7 +303,8 @@ export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Ch
     if (v.verdict === "confirmed") {
       for (const field of ["title", "problem", "consequence", "fix"] as const) {
         if (v[field].trim() === "") errors.push(`${at}.${field}: must not be empty`);
-        errors.push(...proseErrors(`${at}.${field}`, v[field], banned, field === "title" ? null : FIELD_SENTENCE_LIMITS[field]));
+        errors.push(...proseErrors(`${at}.${field}`, v[field], banned));
+        notes.push(...lengthNotes(`${at}.${field}`, v[field], field === "title" ? null : FIELD_SENTENCE_LIMITS[field]));
       }
       if (!change.files.some((f) => f.path === v.file_path && f.status === "deleted")) {
         const error = citedLineError(snapshotText, v.file_path, v.line_number);
@@ -319,5 +329,5 @@ export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Ch
       next = links.get(next);
     }
   }
-  return { answer, errors };
+  return { answer, errors, notes };
 }

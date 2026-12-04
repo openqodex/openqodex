@@ -885,7 +885,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
               converse: (s) => converse({ session: s, snapshotDir: prep.snapshot.tree, brief: brief.text, deadline, traced: true, say, now: deps.now,
                 check: (submission, trace, delivered) => {
                   const checked = checkSubmission({ change: full, scan, manifest, config, submission, lineCount, confidenceFloor: inputs.confidenceFloor, instructionFiles: instructions.files });
-                  return { report: checked.ok ? checked.report : null, errors: checked.ok ? [] : checked.errors, unread: singlePassModelCoverage({ change, briefSent: true, diffFiles: brief.diffFiles, toolLog: (trace as ToolLogEntry[]).map(modelToolEntry), delivered, lineCount }).unread, required: checked.required, disposed: checked.disposed };
+                  return { report: checked.ok ? checked.report : null, errors: checked.ok ? [] : checked.errors, notes: checked.ok ? [] : checked.notes, unread: singlePassModelCoverage({ change, briefSent: true, diffFiles: brief.diffFiles, toolLog: (trace as ToolLogEntry[]).map(modelToolEntry), delivered, lineCount }).unread, required: checked.required, disposed: checked.disposed };
                 },
                 deliver: (unread, earlier) => deliverRanges({ snapshotDir: prep.snapshot.tree, unread, earlier, secrets: p.secrets, change }),
                 onRound: (round) => { const kept = redactStored({ ...round, by: "second" as const }, p.secrets); stagedRun.rounds.push(kept); deps.onEvent({ type: "round", round: kept }); },
@@ -943,7 +943,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           : model
             ? singlePassModelCoverage({ change, briefSent: true, diffFiles: brief.diffFiles, toolLog: (trace as ToolLogEntry[]).map(modelToolEntry), delivered, lineCount }).unread
             : singlePassCoverage({ change, diffFiles: brief.diffFiles, trace: traced ? trace : [], lineCount, delivered }).unread;
-        return { report: r.ok ? r.report : null, errors: r.ok ? [] : r.errors, unread, required: r.required, disposed: r.disposed };
+        return { report: r.ok ? r.report : null, errors: r.ok ? [] : r.errors, notes: r.ok ? [] : r.notes, unread, required: r.required, disposed: r.disposed };
       };
       const deliver: Parameters<typeof converse>[0]["deliver"] = (unread, earlier) => deliverRanges({ snapshotDir: prep.snapshot.tree, unread, earlier, secrets: p.secrets, change });
       // Every correction round, redacted as the report is (an answer or a

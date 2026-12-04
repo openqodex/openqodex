@@ -233,14 +233,14 @@ it("reserves verifier time when the finder share expires with units unstarted", 
   expect(r.report.findings.length).toBeGreaterThan(0);
 });
 it("corrects verifier prose before assembly and closes accepted sessions", async () => {
-  const f = setup((answer, request) => { if (answer.version === "verify-1" && request.purpose === "verify") answer.verdicts.forEach((v) => { v.problem = "word ".repeat(30); }); return answer; });
+  const f = setup((answer, request) => { if (answer.version === "verify-1" && request.purpose === "verify") answer.verdicts.forEach((v) => { v.problem = `Unsafe ${String.fromCharCode(0x2014)} input.`; }); return answer; });
   const r = await runStagedReview(f.args);
-  expect(r.rounds.some((r) => r.errors.some((e) => e.includes("limit is 20")))).toBe(true);
+  expect(r.rounds.some((r) => r.errors.some((e) => e.includes("em dash")))).toBe(true);
   expect(r.report.findings).toHaveLength(2);
   expect(r.missing).toEqual([]);
 });
 it("keeps findings from other batches when one verifier cannot fix its prose", async () => {
-  const f = setup((answer, _request, brief) => { if (answer.version === "verify-1" && brief.batch?.file === "a.txt") answer.verdicts.forEach((v) => { v.problem = "word ".repeat(30); }); return answer; });
+  const f = setup((answer, _request, brief) => { if (answer.version === "verify-1" && brief.batch?.file === "a.txt") answer.verdicts.forEach((v) => { v.problem = `Unsafe ${String.fromCharCode(0x2014)} input.`; }); return answer; });
   f.scan.candidates.push(scanner("a.txt"));
   const r = await runStagedReview(f.args);
   expect(r.report.not_reviewed.map((c) => c.id)).toEqual(["c1"]);
@@ -1005,20 +1005,55 @@ it("keeps six scanners and two finders on one line in a single batch so both can
   expect(batches.map((b) => b.candidates.map((c) => c.id))).toEqual([["c1", "c2", "c3", "c4", "c5", "c6", "k1", "k2"]]);
 });
 
-it("corrects a long scanner refutation in its existing verifier session", async () => {
+it("corrects a scanner refutation with an em dash in its existing verifier session", async () => {
   const f = setup((answer, request) => {
     if (answer.version === "find-1") answer.candidates = [];
     else for (const v of answer.verdicts) {
       v.verdict = "refuted";
-      v.reason = request.purpose === "verify" ? "The input is checked. The operation is safe. The caller is trusted." : "The input is checked before this operation.";
+      v.reason = request.purpose === "verify" ? `The input is checked ${String.fromCharCode(0x2014)} the operation is safe.` : "The input is checked before this operation.";
     }
     return answer;
   }, ["a.txt"]);
   f.scan.candidates.push(scanner("a.txt"));
   const r = await runStagedReview(f.args);
   expect(r.sessions.filter((s) => s.role.startsWith("verifier:")).map((s) => s.role)).toEqual(["verifier:1"]);
-  expect(r.rounds[0]!.errors).toContain("candidate c1.reason: has 3 sentences; the limit is 2");
+  expect(r.rounds[0]!.errors).toContain("candidate c1.reason: has an em dash; use a comma, a colon or a full stop");
   expect(r.submission.dropped).toHaveLength(1);
+  expect(completion(r, f).status).toBe("complete");
+});
+
+// Failure cases: a sentence over the length the brief asks for sends a
+// finder or a verifier back by itself, so a verifier that runs out of rounds
+// drops a real bug; or the length rule, kept as a note, stops riding along on
+// a round another error forces.
+const LONG = "The handler reads the user id from the request and passes it straight into the query builder without any check, so a caller can read another account.";
+const correctionTexts = (f: ReturnType<typeof setup>) => f.requests.map((request) => request.messages.at(-1)!.text).filter((text) => text.includes("Your answer failed these checks"));
+it("accepts a finder claim and a verifier problem with one long sentence, with no correction round", async () => {
+  const f = setup((answer) => {
+    if (answer.version === "find-1") for (const c of answer.candidates) c.claim = LONG;
+    else for (const v of answer.verdicts) v.problem = LONG;
+    return answer;
+  }, ["a.txt"]);
+  const r = await runStagedReview(f.args);
+  expect(r.rounds).toEqual([]);
+  expect(r.sessions.map((s) => s.rounds)).toEqual(r.sessions.map(() => 1));
+  expect(f.requests.filter((request) => request.purpose === "verify").some((request) => request.messages[1]!.text.includes(LONG))).toBe(true);
+  expect(r.submission.findings.map((x) => x.problem)).toEqual([LONG]);
+  expect(completion(r, f).status).toBe("complete");
+});
+it("sends one correction round for an em dash beside a long sentence, and lists the long sentence as a note", async () => {
+  const f = setup((answer, request) => {
+    if (answer.version === "verify-1") for (const v of answer.verdicts) {
+      v.problem = LONG;
+      if (!request.messages.some((m) => m.text.includes("Your answer failed these checks"))) v.fix = `Validate the input ${String.fromCharCode(0x2014)} always.`;
+    }
+    return answer;
+  }, ["a.txt"]);
+  const r = await runStagedReview(f.args);
+  expect(r.rounds.map((round) => [round.by, round.errors])).toEqual([["verifier:1", ["candidate k1.fix: has an em dash; use a comma, a colon or a full stop"]]]);
+  expect(correctionTexts(f)).toHaveLength(1);
+  expect(correctionTexts(f)[0]).toContain("candidate k1.problem: sentence 1 has 27 words; the limit is 20");
+  expect(r.submission.findings.map((x) => x.problem)).toEqual([LONG]);
   expect(completion(r, f).status).toBe("complete");
 });
 
