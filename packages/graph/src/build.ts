@@ -8,16 +8,18 @@
 // already holds a complete build of, with its index, loads that index.
 //
 // Every stage checks the budget between files, so a 1 ms budget stops a
-// cached vscode build within moments, partial and saying so. Facts come in
-// changed files first, so a cut never loses them. The parse cap counts
-// parses, never cached facts. The heap bound holds in every stage and marks
-// the graph partial when passed. Nothing here sets a timer.
+// cached vscode build within moments, partial and saying so. Reading files
+// stops early enough to leave time to resolve the files read (RESOLVE_MS).
+// Facts come in changed files first, so a cut never loses them. The parse
+// cap counts parses, never cached facts. The heap bound holds in every
+// stage and marks the graph partial when passed. Nothing here sets a timer.
 //
 // A generation is published to the store (store/types.ts) with its
 // inventory, its project model and what it could not read; the capture's
 // tree is written into the repository's objects so its bytes stay readable.
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
+import { safeGit } from "@openqodex/core";
 import type { ImpactExportChange } from "@openqodex/core";
 import type { Parser } from "web-tree-sitter";
 import { captureSnapshot, captureWorkingTree } from "./capture/capture.js";
@@ -59,6 +61,16 @@ export const DEFAULT_MAX_FILE_BYTES = 512 * 1024;
 // 1 GB of heap (it fails under 900 MB) and 1.7 GB resident. The bound holds
 // across every build stage.
 export const DEFAULT_MAX_HEAP_MB = 1536;
+// The time kept per file read for the stages after reading, so a build cut
+// short while it reads still binds the calls of the files it read: those
+// come first (the change, then the files that name it). Reading stops when
+// what is left of the budget falls under this times the files read, and
+// never later than RESOLVE_SHARE of the budget from its end: resolution has
+// a cost of its own before its first file. Measured on an 11,000-file
+// repository: the resolution, plugins and comparison of 4,091 files took
+// 1.3 s, 0.32 ms a file; RESOLVE_MS is about twice that.
+export const RESOLVE_MS = 0.6;
+export const RESOLVE_SHARE = 0.05;
 // After the files are read, the stages ask whether to stop many times a
 // file: the heap is read at most this often there.
 const HEAP_CHECK_MS = 10;
@@ -295,6 +307,54 @@ export function isManifest(path: string): boolean {
   return MANIFESTS.test(path);
 }
 
+// The names a capped build orders the rest of the files by: the
+// declarations the change added, changed or removed (a body that differs
+// from the base, or a name on one side only), or every declaration of a
+// changed file whose base was not read. A name shorter than three
+// characters, or one most files of a repository use, would pull most files
+// ahead and order nothing, so it is left out; at most MAX_ORDER_NAMES.
+export const MAX_ORDER_NAMES = 200;
+const COMMON_NAMES = new Set(["get", "set", "run", "new", "init", "close", "open", "call", "apply", "main", "test", "setUp", "tearDown", "toString", "equals", "hashCode", "valueOf", "render", "constructor", "__init__", "String", "Error", "value", "name", "type", "data", "id", "key", "size", "length", "start", "stop", "update", "create", "delete", "remove", "add", "build", "handle", "execute", "process", "load", "save", "read", "write", "reset", "clear", "list", "map", "filter", "find", "parse", "format", "validate", "next", "default", "index", "props", "self", "this", "super"]);
+const ORDER_NAME = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+export function changedNames(inputs: FileInput[], changed: ReadonlySet<string>, baseFacts: ReadonlyMap<string, { facts: FileFacts }>): string[] {
+  const out: string[] = [];
+  const key = (d: DefFact) => `${d.kind}\0${d.owner ?? ""}\0${d.name}`;
+  const outward = (d: DefFact) => d.topLevel || d.bodyHash !== undefined;
+  const current = new Map(inputs.filter((i) => changed.has(i.path)).map((i) => [i.path, i.facts]));
+  for (const path of new Set([...current.keys(), ...baseFacts.keys()])) {
+    const now = current.get(path)?.defs ?? [];
+    const was = baseFacts.get(path)?.facts.defs;
+    if (was === undefined) {
+      for (const d of now) if (outward(d)) out.push(d.name);
+      continue;
+    }
+    const before = new Map(was.map((d) => [key(d), d.bodyHash]));
+    const after = new Set(now.map(key));
+    for (const d of now) if (outward(d) && (!before.has(key(d)) || before.get(key(d)) !== d.bodyHash)) out.push(d.name);
+    for (const d of was) if (outward(d) && !after.has(key(d))) out.push(d.name);
+  }
+  return [...new Set(out)].filter((n) => n.length >= 3 && ORDER_NAME.test(n) && !COMMON_NAMES.has(n)).slice(0, MAX_ORDER_NAMES);
+}
+
+// `rest` with the files that name one of `names` as a whole word first,
+// each part in its own order. One `git grep` over the work tree and its
+// untracked files, as the inventory lists them. When git fails, `rest`
+// as it is.
+export async function callerFirst(repoRoot: string, rest: InventoryEntry[], names: string[]): Promise<InventoryEntry[]> {
+  if (names.length === 0) return rest;
+  let found: Set<string>;
+  try {
+    const r = await safeGit(repoRoot, ["grep", "-l", "-z", "-I", "-w", "-F", "--untracked", "--no-color", ...names.flatMap((n) => ["-e", n])]);
+    // 1: no file names any of them.
+    if (r.code !== 0 && r.code !== 1) return rest;
+    found = new Set(r.stdout.toString("utf8").split("\0").filter(Boolean));
+  } catch {
+    return rest;
+  }
+  return [...rest.filter((e) => found.has(e.path)), ...rest.filter((e) => !found.has(e.path))];
+}
+
 export async function buildGraph(args: BuildArgs): Promise<Graph> {
   const started = performance.now();
   const budgetMs = args.budgetMs ?? DEFAULT_BUDGET_MS;
@@ -313,6 +373,10 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
     mark = now;
   };
   const overBudget = () => performance.now() > deadline;
+  // Reading files stops at this deadline; resolution and the stages after it run to the budget's.
+  let filesRead = 0;
+  const readDeadline = () => deadline - Math.max(filesRead * RESOLVE_MS, budgetMs * RESOLVE_SHARE);
+  const overRead = () => performance.now() > readDeadline();
   const reasons: string[] = [];
   if (!store && args.storeRefused) reasons.push(`the graph folder is not used: ${args.storeRefused}`);
   const refusedBefore = store?.refusedFacts ?? 0;
@@ -331,9 +395,13 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
   for (const f of inv.unreadable) notRead.push({ file: f, reason: "unreadable" });
   const eligible = inv.entries.length + inv.tooBig.length + inv.unreadable.length;
   const unreadLanguages = unreadList(inv.unread);
-  // The change first, then everything else in git's order.
+  // The change first, then everything else in git's order. When the rest
+  // will not fit under the parse cap, the files that name a changed
+  // declaration move ahead of it (callerFirst, below).
   const firstSet = new Set((args.files ?? []).filter((f) => known.has(f)));
-  const order = [...inv.entries.filter((e) => firstSet.has(e.path)), ...inv.entries.filter((e) => !firstSet.has(e.path))];
+  const first = inv.entries.filter((e) => firstSet.has(e.path));
+  const rest = inv.entries.filter((e) => !firstSet.has(e.path));
+  const order = [...first, ...rest];
   stage("inventory");
 
   // ---------- projects ----------
@@ -434,7 +502,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       blob = actual;
       key = factsKey(lang, blob);
     }
-    const facts = await parsers.facts(lang, bytes.toString("utf8"), deadline);
+    const facts = await parsers.facts(lang, bytes.toString("utf8"), readDeadline());
     parseMs += performance.now() - t1;
     if (!facts) return { facts: null, key, blob, parsed: true, stopped: parsers.stopped };
     memo.set(key, facts);
@@ -442,21 +510,21 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
     if (store && store.writeFacts(key, facts) === "over-budget") storageRefused++;
     return { facts, key, blob, parsed: true };
   };
-  try {
-    for (const [i, e] of order.entries()) {
-      // Every cap holds for every file, the changed ones too: they come
-      // first, so a cap reached late never loses them, and one reached early
-      // says so. Past the budget or the memory bound nothing more is
-      // admitted, cached facts included.
-      if (overBudget()) {
+  // Reads the facts of each file of `list` in turn, under every cap. Past
+  // the budget or the memory bound nothing more is admitted, cached facts
+  // included: the files left are listed as not read, and the cause is
+  // returned.
+  const readFiles = async (list: InventoryEntry[]): Promise<"budget" | "memory" | null> => {
+    for (const [i, e] of list.entries()) {
+      if (overRead()) {
         budgetStopped = true;
-        for (const rest of order.slice(i)) notRead.push({ file: rest.path, reason: "budget" });
-        break;
+        for (const left of list.slice(i)) notRead.push({ file: left.path, reason: "budget" });
+        return "budget";
       }
       if (heapUsed() > maxHeap) {
         memoryFilesStopped = true;
-        for (const rest of order.slice(i)) notRead.push({ file: rest.path, reason: "memory" });
-        break;
+        for (const left of list.slice(i)) notRead.push({ file: left.path, reason: "memory" });
+        return "memory";
       }
       const canParse = parsers.count < maxFiles;
       const got = await factsFor(e.lang, e.blob, () => reader.readBytes(e.path, maxFileBytes), canParse);
@@ -473,7 +541,15 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       if (!got.parsed) hits++;
       keys.set(e.path, { key: got.key, blob: got.blob, lang: e.lang });
       inputs.push({ path: e.path, facts: got.facts });
+      filesRead++;
     }
+    return null;
+  };
+  try {
+    // Every cap holds for every file, the changed ones too: they come
+    // first, so a cap reached late never loses them, and one reached early
+    // says so.
+    const firstStop = await readFiles(first);
     stage("facts");
 
     // ---------- the memory bound past the files ----------
@@ -491,6 +567,9 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
     const heapNote = `the heap passed the ${config.maxHeapMb} MB memory bound`;
 
     // ---------- base versions of the changed files ----------
+    // Read right after the changed files and before the rest, so the parse
+    // cap never leaves them out: a removed symbol is then known on a large
+    // repository too, and its name orders the rest.
     const baseFacts = new Map<string, { file: string; facts: FileFacts }>();
     const current = new Set(inputs.map((i) => i.path));
     let removalUnchecked = 0;
@@ -501,7 +580,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       if (f.status === "added" || !args.base) continue;
       const basePath = f.oldPath ?? f.path;
       if (isManifest(basePath)) {
-        if (overBudget()) budgetStopped = true;
+        if (overRead()) budgetStopped = true;
         else if (!overHeap()) {
           const bytes = await readBase(basePath, LOCKFILE_BYTES);
           baseManifests.set(basePath, bytes === null ? null : bytes.toString("utf8"));
@@ -514,16 +593,31 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       // Base versions count against the same caps: the size is asked
       // before the bytes are read, and the budget, the memory bound and the
       // parse cap hold.
-      const admitted = !overBudget() && !overHeap();
+      const admitted = !overRead() && !overHeap();
       const bytes = admitted ? await readBase(basePath, maxFileBytes) : null;
-      const got = bytes === null ? null : await factsFor(lang, blobId(bytes), () => bytes, !overBudget() && parsers.count < maxFiles);
+      const got = bytes === null ? null : await factsFor(lang, blobId(bytes), () => bytes, !overRead() && parsers.count < maxFiles);
       if (!got?.facts) {
         removalUnchecked++;
         continue;
       }
       baseFacts.set(f.path, { file: basePath, facts: got.facts });
+      filesRead++;
     }
     stage("base");
+
+    // ---------- the rest of the files ----------
+    if (firstStop !== null) {
+      for (const left of rest) notRead.push({ file: left.path, reason: firstStop });
+    } else {
+      const room = maxFiles - parsers.count;
+      const uncached = store ? rest.reduce((n, e) => n + Number(!store.hasFacts(factsKey(e.lang, e.blob))), 0) : rest.length;
+      // Only a build the cap will cut, read through git: an inventory build has no .git.
+      const reorder = uncached > room && !args.inventory && !overRead();
+      const ordered = reorder ? await callerFirst(args.repoRoot, rest, changedNames(inputs, firstSet, baseFacts)) : rest;
+      if (reorder) stage("order");
+      await readFiles(ordered);
+      stage("facts");
+    }
 
     // ---------- projects and resolution ----------
     // Asked once per file by the resolver and by every framework plugin: kept per file.
@@ -533,7 +627,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       if (p === undefined) projects.set(file, (p = projectFolder(model, goModules, file)));
       return p;
     };
-    const declared = await declaredPlain(declarations, deadline, maxParseMs, overHeap);
+    const declared = await declaredPlain(declarations, readDeadline(), maxParseMs, overHeap);
     // Read the heap unthrottled at the resolve stage boundary.
     if (!overBudget()) overHeap();
     let resolveStop: "budget" | "memory" | null = null;
@@ -675,7 +769,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       const lost = [left > 0 ? `${plural(left, "file")} not read` : "", unresolved > 0 ? `the calls of ${plural(unresolved, "file")} not resolved` : ""].filter(Boolean).join(" and ");
       reasons.push(`the ${(budgetMs / 1000).toFixed(budgetMs < 1000 ? 3 : 0)} s budget ran out${lost ? ` with ${lost}` : ""}${escapesCut ? ", before every way a function escapes was found" : ""}`);
       const omitted = left + unresolved;
-      cuts.push({ by: "budget", at: null, omitted: omitted > 0 ? omitted : null, exact: omitted > 0, unit: "files", note: `stopped ${Math.max(0, Math.round(performance.now() - deadline))} ms after the ${budgetMs} ms budget` });
+      cuts.push({ by: "budget", at: null, omitted: omitted > 0 ? omitted : null, exact: omitted > 0, unit: "files", note: overBudget() ? `stopped ${Math.round(performance.now() - deadline)} ms after the ${budgetMs} ms budget` : `files stopped being read early, keeping ${RESOLVE_MS} ms of the ${budgetMs} ms budget for each file read, and at least ${RESOLVE_SHARE * 100}% of it, to resolve them` });
     }
     if (memoryFilesStopped || heapStopped) {
       const left = notRead.filter((n) => n.reason === "memory").length;

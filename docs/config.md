@@ -285,7 +285,7 @@ The code graph lists the callers and importers of the code a change touches, for
 The brief lists a function, class or type the change deletes as removed, with each call site that still reaches it. When exactly one file of the change now defines it with the same name and kind, or exactly one definition gained the same body under another name, and no call site still reaches the old place, it is listed as moved to that file and does not raise the risk. A public name the change stops exporting, or binds to another definition, is listed with the places that used it.
 
 - `graph.enabled`: `true` or `false`. The default is `true`.
-- `graph.budget_ms`: the time the graph may take, in milliseconds, checked between files in every stage. The default is `10000`. A build past it is partial and says what it left out.
+- `graph.budget_ms`: the time the graph may take, in milliseconds, checked between files in every stage. The default is `10000`. A build past it is partial and says what it left out. Reading files stops early enough to keep 0.6 ms of it per file read, and at least 5% of it, so the calls of the files read are still resolved.
 - `graph.max_files`: the most files one build parses. Files whose facts are already in `.openqodex/graph/` do not count, so a large repository completes over a few reviews, or in one `openqodex graph build`. The default is `4000`.
 - `graph.max_file_bytes`: a file larger than this, in bytes, is left out of the graph. The default is `524288`.
 - `graph.max_cache_mb`: the size bound of `.openqodex/graph/`, in MB. The oldest builds and facts no kept build names are removed first; builds in use are never removed. The default is `512`.

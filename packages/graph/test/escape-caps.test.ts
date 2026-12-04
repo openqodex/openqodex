@@ -29,6 +29,7 @@ const corpus = join(here, "escape-corpus");
 type Excuse = { kind: "no-caller" | "elsewhere"; why: string };
 const EXCUSED: Record<string, Excuse> = {
   "build.ts#DEFAULT_BUDGET_MS": { kind: "elsewhere", why: "caps.test.ts (2): a build out of time reads no more files and is partial, which floors every answer; how far it gets is time, not input" },
+  "build.ts#MAX_ORDER_NAMES": { kind: "elsewhere", why: "parse-order.test.ts: it only orders the files a capped build parses; nothing is left out by it" },
   "build.ts#DEFAULT_MAX_HEAP_MB": { kind: "elsewhere", why: "caps.test.ts (3): a build past the memory bound reads no more files and is partial; the bound is the heap, not input" },
   "capture/capture.ts#MAX_CAPTURE_FILE_BYTES": { kind: "no-caller", why: "bounds the copy of a file kept for later reading; the graph reads the file itself, under DEFAULT_MAX_FILE_BYTES" },
   "discovery/projects.ts#MAX_REQUIREMENT_INCLUDES": { kind: "no-caller", why: "a requirements file past it only leaves a Python package undeclared, which hides no call (docs/graph.md, the metadata table)" },
@@ -115,8 +116,8 @@ const EXCUSED: Record<string, Excuse> = {
   "render.ts#MAX_EXPORTS": { kind: "no-caller", why: "what the review brief shows; it says how much it left out, and the packet holds the rest" },
   "render.ts#MAX_FLOOR_SEEDS": { kind: "no-caller", why: "what the review brief shows; it says how much it left out, and the packet holds the rest" },
   "render.ts#MAX_IMPORTERS": { kind: "no-caller", why: "what the review brief shows; it says how much it left out, and the packet holds the rest" },
+  "render.ts#MAX_MISSES": { kind: "no-caller", why: "what the review brief shows; it says how much it left out, and the packet holds the rest" },
   "render.ts#MAX_NAME": { kind: "no-caller", why: "what the review brief shows; it says how much it left out, and the packet holds the rest" },
-  "render.ts#MAX_NEAR": { kind: "no-caller", why: "what the review brief shows; it says how much it left out, and the packet holds the rest" },
   "render.ts#MAX_PROSE": { kind: "no-caller", why: "what the review brief shows; it says how much it left out, and the packet holds the rest" },
   "render.ts#MAX_REFERENCES": { kind: "no-caller", why: "what the review brief shows; it says how much it left out, and the packet holds the rest" },
   "render.ts#MAX_TOUCHED": { kind: "no-caller", why: "what the review brief shows; it says how much it left out, and the packet holds the rest" },

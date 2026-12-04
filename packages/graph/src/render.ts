@@ -54,9 +54,9 @@ const MAX_IMPORTERS = 12;
 const MAX_CALLEES = 12;
 const MAX_EXPORTS = 12;
 const MAX_CONSUMERS = 8;
-const MAX_NEAR = 12;
 const MAX_FLOOR_SEEDS = 8;
 const MAX_REFERENCES = 20;
+const MAX_MISSES = 5;
 
 function n(count: number, one: string, many = `${one}s`): string {
   return `${count.toLocaleString("en-US")} ${count === 1 ? one : many}`;
@@ -299,12 +299,21 @@ export function renderImpactBlock(impact: ImpactSummary, opts: { overflow?: stri
     const byCause = Object.entries(impact.unknown.causes)
       .filter(([, v]) => v !== null && v > 0)
       .map(([k, v]) => `${v} ${k}`);
-    if (byCause.length > 0) out.push(`- In the changed files and their callers' files, ${n(impact.unknown.nearTotal, "call site")} could not be bound to one definition (${byCause.join(", ")}):`);
-    for (const u of near.slice(0, MAX_NEAR)) {
-      const at = u.file && u.line ? `${path(u.file)}:${u.line}` : u.file ? path(u.file) : "the repository";
-      out.push(`  - ${at}${u.name ? ` ${code(u.name)}` : ""}: ${u.cause}${u.note ? `, ${prose(u.note)}` : ""}`);
+    // One count line, never a row per site: the rows crowded the callers out of the brief.
+    if (byCause.length > 0) out.push(`- In the changed files and their callers' files, ${n(impact.unknown.nearTotal, "call site")} could not be bound to one definition (${byCause.join(", ")})${at("unknowns.json", ", listed in")}.`);
+    // A call to a name that does not exist now may be the bug itself: a few
+    // rows, the changed files' first (the build resolves them first).
+    const misses = near.filter((u) => u.cause === "miss");
+    const missTotal = Math.max(impact.unknown.causes.miss ?? 0, misses.length);
+    if (missTotal > 0) {
+      out.push(`- ${n(missTotal, "call names", "calls name")} a definition that does not exist now:`);
+      for (const u of misses.slice(0, MAX_MISSES)) {
+        const where = u.file && u.line ? `${path(u.file)}:${u.line}` : u.file ? path(u.file) : "the repository";
+        out.push(`  - ${where}${u.name ? ` ${code(u.name)}` : ""}${u.note ? `: ${prose(u.note)}` : ""}`);
+      }
+      const shown = Math.min(misses.length, MAX_MISSES);
+      if (missTotal > shown) out.push(`  - and ${missTotal - shown} more${at("unknowns.json", ", listed in")}`);
     }
-    if (impact.unknown.nearTotal > MAX_NEAR) out.push(`  - and ${impact.unknown.nearTotal - MAX_NEAR} more${at("unknowns.json")}`);
     if (impact.unknown.notReadTotal > 0) {
       const sample = impact.unknown.notRead.slice(0, 5).map((f) => `${path(f.file)} (${f.reason})`);
       out.push(`- ${n(impact.unknown.notReadTotal, "eligible file")} ${impact.unknown.notReadTotal === 1 ? "was" : "were"} not read: ${sample.join(", ")}${impact.unknown.notReadTotal > sample.length ? ", ..." : ""}`);
