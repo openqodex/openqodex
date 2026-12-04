@@ -19,6 +19,7 @@
 // would pass the wave's cap. At its end the path settles with what it
 // spent. A path that dies leaves its reservation standing, so it keeps
 // counting until a person settles it with --settle.
+// The planted text judge (planted-judge.mjs) is a paid path too.
 //
 // The cap counts money billed. A run that bills nothing per call (Claude
 // Code on a subscription, Codex on a ChatGPT login) still reports a dollar
@@ -55,7 +56,7 @@ import { comparisonHash } from "./comparison.mjs";
 import { isPersonName, readPeople } from "./rulings.mjs";
 
 export const WAVE_CAP_USD = 10;
-export const WAVE_PATHS = ["run", "loop", "judge-greptile", "judge-martian", "judge-aacr", "judge-wording", "calibrate"];
+export const WAVE_PATHS = ["run", "loop", "judge-greptile", "judge-martian", "judge-aacr", "judge-wording", "judge-planted", "calibrate"];
 const ID = /^[a-z0-9][a-z0-9.-]*$/;
 
 /** A refusal of the wave journal: nothing was spent. */

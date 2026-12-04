@@ -229,6 +229,8 @@ Every path that pays a model names its wave with `--wave <wave>` and refuses to 
 | `martian.sh`, `martian-judge.mjs` | always | the newest complete Martian calibration's cost per review, times the reviews sent | the forecast, marked estimated: their pipeline reports no cost |
 | `aacr.sh`, `aacr-judge.mjs` | always but a dry run | the newest calibration of any board's cost per review (a tie of dates takes the dearer board: Martian on 2026-10-27, $1.838 for 50 reviews), times the reviews and the rounds, estimated (never the run's `--max-usd`, which is its review budget) | the relay's reported usage at the pinned prices; the forecast, marked estimated, when the relay could not count every answer |
 | `judge.mjs` (the wording pass) | always | the smaller of every planned call's worst case and the room the run's `--max-usd` leaves | what the run's `budget.jsonl` says the pass spent |
+| `greptile-run.mjs --tune-diagnostic`, priced | always | its `--max-usd` (the relay has no per-call stop); refused first when its forecast is above that | the relay's reported usage at the pinned prices |
+| `planted-judge.mjs`, priced | always | its `--max-usd`; refused first when its forecast is above that | the relay's reported usage at the pinned prices |
 | `calibrate.mjs` | always | the cost of the newest earlier calibration of the same board and form | the relay's reported usage at the pinned prices |
 | `calibrate.mjs --judge-twice`, each of its two passes | always | the calibration's cost per review, times the 10 reviews of the sample | the relay's reported usage at the pinned prices |
 
@@ -543,6 +545,38 @@ The control's native body is one comment.
 A finding lacking a judge sentence holds every review of its tool name.
 The script writes `<run>/outside/greptile/<tool>/verdicts.json` in suite order.
 It writes `<run>/outside/greptile/eval.json` with the pins, relay counts and totals.
+
+### A tune-side diagnostic of any build
+
+```
+node benchmark/outside/boards/greptile-run.mjs <tune run> --tune-diagnostic --out <folder> [--dry-run] [--max-usd <n> --wave <wave>]
+```
+
+This judges a saved tune run of any build, with no comparison record.
+The judge, prompt, truth profile and scoring are the board's own, read from `outside/boards.json`.
+It reads the tune cases only, so no held-out truth is read.
+It refuses a run whose purpose is not tune, and a tune run that holds a score case.
+It refuses a run of another suite: every Martian case is held out.
+It refuses a run made on another split hash, whose sides may have moved.
+The score and test cases stay refused without a signed record, as before.
+It writes only to `--out`, outside the run, so the board and the comparison never read it.
+Its `eval.json` carries `diagnostic.publishable: false`.
+A tune-side number is never published and never attached to a comparison.
+
+### The planted text judge
+
+```
+node benchmark/planted-judge.mjs <planted run> --out <folder> [--dry-run] [--max-usd <n> --wave <wave>]
+```
+
+`score.mjs` matches findings to planted bugs by line, so it cannot read the plain Claude control's free-text answer.
+This judge asks the Greptile board's judge one question per planted bug: does this review name this bug?
+It uses the board's own judge function, prompt and model, with the bug's planted truth as the golden text.
+Both arms read the same way: the control's answer whole, and OpenQodex's findings as the Greptile board formats them.
+A failed or unstarted review sends nothing, and its bugs are missed with the reason.
+A clean case has no bug, so it sends nothing; the judge gives no false alarm count.
+It reads planted runs only, whose truth is in the repository.
+It writes `<out>/eval.json`, labelled a diagnostic that is never published, and `<out>/<tool>/verdicts.json`, one row per bug with the judge's reason.
 A dry run refuses a folder holding `eval.json` in one line.
 Rewriting `input.json` would disagree with the saved verdicts.
 The reader rebuilds `input.json` from first attempts and refuses a difference.

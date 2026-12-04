@@ -15,6 +15,7 @@ import { attemptDir, planJobs, runManifest, sampleRecord } from "../lib/runner.m
 import { SUITES, rawPath, readCase, readSuite, specCopy, truthOf } from "../lib/suites.mjs";
 import { removeTempDirs, tempDir } from "../../tests/temp-dirs.mjs";
 import { newWave } from "../lib/wave.mjs";
+import { GREPTILE_PROMPT } from "../outside/boards/greptile-judge.mjs";
 import { BOARDS } from "../lib/outside-boards.mjs";
 import { convertOpts, finding, fixturePlan, savedRun as martianRun, suite as martianSuite } from "./martian-board-fixture.mjs";
 import { main as judgeMartian } from "../outside/boards/martian-judge.mjs";
@@ -532,4 +533,125 @@ test("a tune run that holds a review of a score case is refused before any truth
   expect(result.code).toBe(2);
   expect(result.stderr, "the refusal does not name the score case").toContain(`${score.id}: a tune run reads tune cases only`);
   expect(existsSync(boardPath(folder, "input.json")), "an input was written for a refused run").toBe(false);
+});
+
+// A tune-side diagnostic (greptile-run.mjs --tune-diagnostic): a saved tune
+// run of any build is judged with the board's judge, prompt and scoring,
+// with no comparison record. Failures guarded, written before the code:
+// T1. A tune diagnostic is read as a board number: its eval.json says it is
+//     a tune-side diagnostic that is never published, and it is written only
+//     to --out, never inside the run folder, where the board and the
+//     comparison read outside/greptile.
+// T2. A score or test case is judged without a signed record: a run whose
+//     purpose is not tune (score, diagnostic or none) is refused before any
+//     truth is read or any model is called; so is a tune run holding a score
+//     case, a run of another suite (every Martian case is held out), and a
+//     run made on another split hash, whose sides may have moved.
+// T3. The diagnostic uses another judge or prompt: the board pin is read
+//     from boards.json, the prompt must hash to it, and the judge is the
+//     board's own function.
+// T4. The spend escapes the wave: a priced diagnostic names --wave and
+//     --max-usd, a forecast above the cap is refused before any call, and
+//     the wave journal holds its reservation and its settlement.
+// T5. The release path changes: a score run of another build is still
+//     refused there exactly as before.
+async function tuneCli(args, model, root) {
+  return new Promise((resolve, reject) => {
+    const module = JSON.stringify(pathToFileURL(join(benchRoot, "outside/boards/greptile-run.mjs")).href);
+    const child = spawn(process.execPath, ["--input-type=module", "--eval", `import { main } from ${module}; main(${JSON.stringify(args)}, { root: ${JSON.stringify(root)} }).catch((e) => { console.error(e.message.replaceAll("\\n", " ")); process.exitCode = 2; });`], { env: { ...process.env, OPENQODEX_BENCH_MODEL_ENV: model ? model.envFile : join(root, "must-not-read-model.env") } });
+    let stdout = ""; let stderr = "";
+    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code, stdout, stderr }));
+  });
+}
+const otherBuild = (folder) => {
+  const manifest = read(join(folder, "manifest.json"));
+  manifest.build = { ...manifest.build, commit: "d".repeat(40), bundleHash: "e".repeat(64), cliVersion: "9.9.9" };
+  write(join(folder, "manifest.json"), manifest);
+  return folder;
+};
+const waveLines = (root) => readFileSync(join(root, "index/waves/fixture-wave.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+
+test("T1 T3 T4: a tune run of a build no record pins is judged by the board's judge as a tune-side diagnostic, outside the run, with its spend in the wave", async () => {
+  const folder = otherBuild(savedRun({ planned: tuneCases.slice(0, 2), purpose: "tune" }));
+  const fixture = recordFixture();
+  const out = join(tempDir("oq-greptile-tune-out-"), "tune");
+  const model = await provider();
+  try {
+    const result = await tuneCli([folder, "--tune-diagnostic", "--out", out, "--max-usd", "1", "--wave", "fixture-wave"], model, fixture.root);
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout, "the printed line does not say it is a diagnostic").toMatch(/tune-side diagnostic/);
+    expect(model.seen, "one call per case with comments").toHaveLength(1);
+    expect(model.seen[0].messages.find((m) => m.role === "system").content, "another prompt than the board's").toBe(GREPTILE_PROMPT);
+    const evaluation = read(join(out, "eval.json"));
+    expect(evaluation.diagnostic, "the result is not labelled a tune-side diagnostic").toMatchObject({ kind: "tune-side diagnostic", purpose: "tune", publishable: false });
+    expect(evaluation.board, "another board pin than the record's").toMatchObject({ commit: fixture.record.boards.greptile.commit, promptHash: fixture.record.boards.greptile.promptHash, judgeModel: fixture.record.boards.greptile.judgeModel });
+    expect(evaluation.truthSet).toBe(fixture.record.boards.greptile.profile);
+    expect(evaluation.perTool[tool], "the denominator is not the tune half").toMatchObject({ caught: 1, missed: 29, of: 30, planned: 2, notRun: 28 });
+    expect(read(join(out, tool, "verdicts.json")).some((v) => scoreIds.has(v.id)), "a score case has a verdict").toBe(false);
+    expect(existsSync(join(folder, "outside")), "the diagnostic wrote inside the run").toBe(false);
+    const lines = waveLines(fixture.root);
+    const reservation = lines.find((l) => l.kind === "reserve");
+    expect(reservation, "no reservation in the wave").toMatchObject({ path: "judge-greptile", forecastUsd: 1 });
+    expect(lines.some((l) => l.kind === "settle" && l.id === reservation.id), "the reservation was not settled").toBe(true);
+  } finally { await model.close(); }
+});
+
+test("T2 T5: a tune diagnostic refuses every run that is not a tune run of Greptile on the split it reads now, before any truth or model call", async () => {
+  const fixture = recordFixture();
+  const score = cases.find((c) => scoreIds.has(c.id));
+  const runs = [
+    [savedRun({ planned: [score], purpose: "score" }), /tune run only.*purpose is score/],
+    [savedRun({ planned: tuneCases.slice(0, 1), purpose: "diagnostic" }), /tune run only.*purpose is diagnostic/],
+    [savedRun({ planned: tuneCases.slice(0, 1), purpose: null }), /tune run only.*purpose is none/],
+    [savedRun({ planned: [tuneCases[0], score], purpose: "tune" }), new RegExp(`${score.id.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}: a tune run reads tune cases only`)],
+  ];
+  const moved = savedRun({ planned: tuneCases.slice(0, 1), purpose: "tune" });
+  const manifest = read(join(moved, "manifest.json")); manifest.splitHash = "f".repeat(64); write(join(moved, "manifest.json"), manifest);
+  runs.push([moved, /split hash/]);
+  const martian = tempDir("oq-greptile-tune-martian-");
+  write(join(martian, "manifest.json"), { suite: "martian", purpose: "tune", split: "dev", mode: "review" });
+  runs.push([martian, /Greptile tune cases only.*martian/]);
+  const model = await provider();
+  try {
+    for (const [folder, why] of runs) {
+      const out = join(tempDir("oq-greptile-tune-refused-"), "tune");
+      const result = await tuneCli([folder, "--tune-diagnostic", "--out", out, "--max-usd", "1", "--wave", "fixture-wave"], model, fixture.root);
+      expect(result.code, result.stdout).toBe(2);
+      expect(result.stderr).toMatch(why);
+      expect(existsSync(out), "a refused run wrote output").toBe(false);
+    }
+    expect(model.calls, "a refused run reached the provider").toHaveLength(0);
+    expect(existsSync(join(fixture.root, "index/waves/fixture-wave.lock")), "a refused run holds the wave").toBe(false);
+    // The release path still refuses a score run of another build, as before.
+    const release = await cli(otherBuild(savedRun({ planned: [score], purpose: "score" })), ["--max-usd", "1"], model, { root: fixture.root, release: fixture.record.release });
+    expect(release.code).toBe(2);
+    expect(release.stderr).toMatch(/build.*comparison/);
+    expect(model.calls).toHaveLength(0);
+  } finally { await model.close(); }
+});
+
+test("T1 T4: a tune diagnostic refuses an --out inside the run, a --release beside it, a missing wave and a forecast above its cap, before any call", async () => {
+  const fixture = recordFixture();
+  const folder = savedRun({ planned: tuneCases.slice(0, 2), purpose: "tune" });
+  const out = join(tempDir("oq-greptile-tune-flags-"), "tune");
+  const model = await provider();
+  try {
+    for (const [args, why] of [
+      [["--out", join(folder, "outside/greptile"), "--max-usd", "1", "--wave", "fixture-wave"], /inside the run/],
+      [["--out", out, "--release", fixture.record.release, "--max-usd", "1", "--wave", "fixture-wave"], /names no comparison record/],
+      [["--out", out, "--max-usd", "1"], /--wave/],
+      [["--out", out, "--max-usd", "0", "--wave", "fixture-wave"], /forecast.*exceeds/],
+      [["--max-usd", "1", "--wave", "fixture-wave"], /--out/],
+    ]) {
+      const result = await tuneCli([folder, "--tune-diagnostic", ...args], model, fixture.root);
+      expect(result.code, result.stdout).toBe(2);
+      expect(result.stderr).toMatch(why);
+      expect(existsSync(out)).toBe(false);
+      expect(existsSync(join(folder, "outside"))).toBe(false);
+    }
+    expect(model.calls).toHaveLength(0);
+  } finally { await model.close(); }
 });
