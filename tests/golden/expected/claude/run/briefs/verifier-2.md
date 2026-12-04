@@ -253,7 +253,12 @@ Candidates whose ranges overlap or touch and that name one defect are the same p
 Every duplicate carries verdict `confirmed` and `duplicate_of` the surviving id.
 When a scanner candidate is among duplicates, keep the scanner candidate as the survivor.
 Mark the finder candidate `duplicate_of` the scanner candidate.
-Set `tier` to `observation` for style, naming, docs, clarity, conventions and test coverage items. Set it to `finding` for defects.
+Set `tier` to `observation` for style, naming, wording, clarity, conventions and test coverage items. Set it to `finding` for defects.
+A doc that states something the code in this snapshot contradicts is a defect.
+It can be a wrong command, flag, default or path, a behaviour the code lacks, or an example that cannot work.
+Its tier is `finding`. Its severity is `minor` or higher, by the scale below.
+Cite the changed doc line. When only the code changed, cite the changed code line and name the doc.
+A changelog, release note, plan or work log records history: an item on one is an observation.
 Set severity by the scale below and confidence honestly.
 - `severity` reflects impact on users or the system, not your confidence:
   - `critical`: data loss, a security breach, a crash on a common path, broken auth.
@@ -315,17 +320,18 @@ Fields:
   Name each step by its code: the call, the exception, the keyword, the field.
   Correct a detail only when you cite the line that refutes it, and say so in `reason`.
 - `suggested_change`: the literal replacement for the cited lines when the fix fits in them, else null.
-- `tier`: `finding` for defects, `observation` for style, naming, docs, clarity, conventions and test coverage.
+- `tier`: `finding` for defects, `observation` for style, naming, wording, clarity, conventions and test coverage. A doc the code contradicts is a defect.
 - Supply every required field for every verdict. For refuted or unresolved items, use empty problem, consequence and fix strings.
 
-Writing rules, checked by a script that sends back every broken rule:
+Writing rules:
 - At most 20 words per sentence.
 - At most 3 sentences in `problem`.
 - At most 2 sentences in `consequence`.
 - At most 2 sentences in `fix`.
 - At most 2 sentences in `reason`.
+- Use the active voice and name the actor. Say one fact per sentence. Use the same word for the same thing every time.
+A script checks the next two rules and sends back every break:
 - Plain text on one line: no line break, no em dash.
 - Never name a scanner or a rule id in `title`, `problem`, `consequence`, `fix`, `reason`. The report shows the source separately.
-- Use the active voice and name the actor. Say one fact per sentence. Use the same word for the same thing every time.
 
 Your final message is one JSON object in exactly this shape and nothing else
