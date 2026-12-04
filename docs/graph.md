@@ -24,7 +24,7 @@ For a review, the brief's block "What this change reaches" lists:
 - who calls the touched code, one and two hops out, certain callers first, then the possible ones apart (calls through an interface or a base type, functions used as values; see "Dispatch, values and types");
 - where the touched code is used as a value or named as a type, and what implements or overrides it;
 - what the touched code calls, and the files that import a changed file;
-- what the graph could not see near the change, and which caller lists are a floor. A list with no floor names no place where the graph gave up; it is never called complete. The calls it could not bind near the change are one count line by cause; the packet's `unknowns.json` lists them.
+- what the graph could not see near the change, and which caller lists are a floor. A list with no floor names no place where the graph gave up; it is never called complete. The calls it could not bind near the change are one count line by cause; the packet's `unknowns.json` lists them. Calls that name a definition that does not exist now are listed too, at most five, the changed files' first, since such a call may be the bug.
 
 Everything the brief leaves out is in the review's packet (below).
 

@@ -116,6 +116,7 @@ const EXCUSED: Record<string, Excuse> = {
   "render.ts#MAX_EXPORTS": { kind: "no-caller", why: "what the review brief shows; it says how much it left out, and the packet holds the rest" },
   "render.ts#MAX_FLOOR_SEEDS": { kind: "no-caller", why: "what the review brief shows; it says how much it left out, and the packet holds the rest" },
   "render.ts#MAX_IMPORTERS": { kind: "no-caller", why: "what the review brief shows; it says how much it left out, and the packet holds the rest" },
+  "render.ts#MAX_MISSES": { kind: "no-caller", why: "what the review brief shows; it says how much it left out, and the packet holds the rest" },
   "render.ts#MAX_NAME": { kind: "no-caller", why: "what the review brief shows; it says how much it left out, and the packet holds the rest" },
   "render.ts#MAX_PROSE": { kind: "no-caller", why: "what the review brief shows; it says how much it left out, and the packet holds the rest" },
   "render.ts#MAX_REFERENCES": { kind: "no-caller", why: "what the review brief shows; it says how much it left out, and the packet holds the rest" },
