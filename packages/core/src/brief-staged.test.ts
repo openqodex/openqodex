@@ -610,6 +610,17 @@ describe("graph work steps", () => {
   });
 });
 
+it("confirms a candidate on an unchanged line only when a changed line causes it", () => {
+  const text = buildVerifyBrief(args(), batch).text;
+  expect(text).toContain([
+    "That line must be one this change added or modified, or an anchor of a deletion. The finding starts there.",
+    "A candidate on an unchanged line is about this change only when a changed line causes it.",
+    "So is one the change fixed in a similar piece but not here. Cite that changed line.",
+    "Refute any other candidate on an unchanged line: its defect was there before this change.",
+  ].join("\n"));
+  expect(text).not.toContain("leaves it unfixed");
+});
+
 it("shows the verifier the context items given with the review, after the conventions", () => {
   const context = [{ kind: "note" as const, source: "host", text: "The search now matches partial names." }];
   const text = buildVerifyBrief(args({ instructionFiles: [{ path: "STYLE.md", text: "Use clear names." }], context }), batch).text;

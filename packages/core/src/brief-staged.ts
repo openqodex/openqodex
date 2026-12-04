@@ -1006,7 +1006,11 @@ const verifyWork = (rules: boolean, graph = false) => [
   ...(graph ? [`For a claim about callers, callees or overrides, ${GRAPH_BLOCK.charAt(0).toLowerCase()}${GRAPH_BLOCK.slice(1)}`, "Open the callers and callees there that matter for the claim before you confirm or refute it.", GRAPH_FILES, AROUND_THEN] : [AROUND_FIRST]),
   "Confirm when the code shows the claim is true. Cite the line where the defect manifests.",
   "That line must be one this change added or modified, or an anchor of a deletion. The finding starts there.",
-  "When a candidate sits on an unchanged line, cite the changed line that causes it or leaves it unfixed.",
+  // A defect already there before the change is not this change's finding,
+  // even next to a changed line; a fix that misses a sibling is.
+  "A candidate on an unchanged line is about this change only when a changed line causes it.",
+  "So is one the change fixed in a similar piece but not here. Cite that changed line.",
+  "Refute any other candidate on an unchanged line: its defect was there before this change.",
   // wording: session
   "When you confirm, keep the candidate's cause and consequence as its claim and evidence show them.",
   "Name each step by its code: the call, the exception, the keyword, the field.",

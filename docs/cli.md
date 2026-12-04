@@ -63,6 +63,7 @@ openqodex review <branch | #number | pull request link> [--base <ref>] [--review
   The other checks interfaces and conventions.
   Each finder gets the unit's changed ranges, nearby code and matching patterns.
   Each changed range shows up to three unchanged lines on each side, for reading only.
+  A verifier refutes a defect on an unchanged line that was there before the change.
   The interfaces finder also gets the callers of each changed declaration in other files.
   The code graph's callers come first, then matches by name.
   At most 8 callers per declaration are shown, and the brief says how many were cut.
