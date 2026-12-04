@@ -66,7 +66,8 @@ openqodex review <branch | #number | pull request link> [--base <ref>] [--review
   The interfaces finder also gets the callers of each changed declaration in other files.
   The code graph's callers come first, then matches by name.
   At most 8 callers per declaration are shown, and the brief says how many were cut.
-  When the code graph answered, the work steps of each finder and verifier tell it to read the graph's call sites first.
+  When the code graph answered, the work steps first tell each reviewer to read the graph's callers and callees.
+  The interfaces finder's steps also name its block of caller code.
   They also name the graph's answer files, which hold every caller a list in the brief cut short.
   Finders name candidate defects with the lines that show them.
   A finder lists every changed range it examined.

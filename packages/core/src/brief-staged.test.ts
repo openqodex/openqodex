@@ -558,20 +558,52 @@ describe("grouped finder answer", () => {
 });
 
 describe("graph work steps", () => {
-  const READ = 'Read "What this change reaches" first. It lists the call sites of the changed code, and what implements or overrides it.';
+  const READ = 'Read "What this change reaches" first. It lists the call sites of the changed code, what that code calls, and what implements or overrides it.';
+  const OPEN = "Before calling a changed function or contract safe, open its callers and callees there that matter for your change.";
   const CUT = "When a list there is cut short, read the answer file it names. `.openqodex-review/graph/index.md` lists every answer file.";
-  it("names the graph block and its answer files in both staged briefs when the graph answered", () => {
-    const find = buildFindBrief(args({ hasGraph: true, impactBlock: "## What this change reaches" }), unit, "local").text;
-    expect(find).toContain(`${READ}\nBefore you call a changed function or contract safe, open the call sites there that matter for the behaviour you changed.\n${CUT}\nThen use "Code around the change", then your tools.`);
-    const verify = buildVerifyBrief(args({ hasGraph: true, impactBlock: "## What this change reaches" }), batch).text;
-    expect(verify).toContain(`For a claim about callers, ${READ.charAt(0).toLowerCase()}${READ.slice(1)}\nOpen the call sites there that matter for the claim before you confirm or refute it.\n${CUT}\nThen use "Code around the change", then your tools.`);
+  const CALLERS = 'Then read "Callers of the changed declarations". It quotes the code at each caller: check that each still fits the change.';
+  const graph = { hasGraph: true, impactBlock: "## What this change reaches" };
+  const work = (text: string) => text.slice(text.indexOf("## How to work"), text.indexOf("## Answer"));
+
+  it("opens the finder's work steps with the graph block, its callers and callees, and its answer files", () => {
+    const find = buildFindBrief(args(graph), unit, "local").text;
+    expect(work(find).startsWith(`## How to work\n\n${READ}\n${OPEN}\n${CUT}\nFor each change that alters behaviour,`)).toBe(true);
+    expect(find).toContain('When the change fixes one of several similar pieces, check the others. Raise the gap on the changed line and cite the unchanged sibling as evidence.\nThen use "Code around the change", then your tools.');
+    expect(find).not.toContain(CALLERS);
+  });
+
+  it("names the callers block in the interfaces finder's steps only when that block is in the brief", () => {
+    const callers = "## Callers of the changed declarations\n\nEach declaration this change adds.";
+    const with_ = buildFindBrief(args({ ...graph, neighbourhoodBlock: callers }), unit, "contracts").text;
+    expect(work(with_)).toContain(`${CUT}\n${CALLERS}\nFor each change that alters behaviour,`);
+    expect(work(buildFindBrief(args(graph), unit, "contracts").text)).not.toContain(CALLERS);
+    expect(work(buildFindBrief(args({ ...graph, neighbourhoodBlock: callers }), unit, "local").text)).not.toContain(CALLERS);
+  });
+
+  it("points the verifier at callers, callees and overrides in the graph block", () => {
+    const verify = buildVerifyBrief(args(graph), batch).text;
+    expect(verify).toContain(`For a claim about callers, callees or overrides, ${READ.charAt(0).toLowerCase()}${READ.slice(1)}\nOpen the callers and callees there that matter for the claim before you confirm or refute it.\n${CUT}\nThen use "Code around the change", then your tools.`);
   });
 
   it("leaves the steps as they were when the graph did not answer", () => {
-    for (const over of [{}, { hasGraph: false, impactBlock: "## What this change reaches\n\nThe code graph is off: disabled." }]) {
-      for (const text of [buildFindBrief(args(over), unit, "local").text, buildVerifyBrief(args(over), batch).text]) {
+    const before = [
+      "## How to work",
+      "",
+      "For each change that alters behaviour, write what changed and what it could break. Then decide: raise it or rule it out.",
+      "Then follow each changed condition, mutation, async completion and cleanup through the whole flow it belongs to.",
+      "Look across the other hunks of this unit and the code around the change.",
+      "Rows that start with a space are unchanged code. They are there for reading.",
+      "Before judging a changed call, contract, default or fallback, read the other side in the other file.",
+      "When the change fixes one of several similar pieces, check the others. Raise the gap on the changed line and cite the unchanged sibling as evidence.",
+      'Use "Code around the change" first, then your tools. Name the question you are answering before each read.',
+    ].join("\n");
+    const callers = "## Callers of the changed declarations\n\nEach declaration this change adds.";
+    for (const over of [{}, { hasGraph: false, impactBlock: "## What this change reaches\n\nThe code graph is off: disabled.", neighbourhoodBlock: callers }]) {
+      for (const pass of ["local", "contracts"] as const) expect(work(buildFindBrief(args(over), unit, pass).text).startsWith(before)).toBe(true);
+      for (const text of [buildFindBrief(args(over), unit, "contracts").text, buildVerifyBrief(args(over), batch).text]) {
         expect(text).not.toContain("What this change reaches\" first");
         expect(text).not.toContain(".openqodex-review/graph/index.md");
+        expect(text).not.toContain(CALLERS);
         expect(text).toContain('Use "Code around the change" first, then your tools.');
       }
     }
