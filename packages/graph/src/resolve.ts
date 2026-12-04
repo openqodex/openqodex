@@ -241,6 +241,10 @@ type ClassInfo = { file: string; family: Family; ids: string[]; files: Set<strin
 export type ResolveInput = {
   files: FileInput[];
   known: ReadonlySet<string>; // every path import resolution may land on: eligible files and removed ones
+  // The files of `known` that are there and were not read (the budget, the
+  // parse cap, the memory bound, a slow parse): what one defines is not
+  // known, so a lookup in one is a gap, never a missing definition.
+  unread?: ReadonlySet<string>;
   model: ProjectModel;
   goModules: [string, string][]; // module path, folder ("" for the root)
   // The global names each declaration file (`.d.ts`, read beside the
@@ -380,6 +384,17 @@ export function createWorld(input: ResolveInput): World {
   const facts = new Map<string, FileFacts>();
   for (const f of input.files) facts.set(f.path, f.facts);
   const model = input.model;
+  const unread = input.unread ?? new Set<string>();
+  // Go folders and the Ruby files with a file left unread: a name of the
+  // package, or a Ruby global, may be defined there.
+  const unreadGo = new Set([...unread].filter((f) => f.endsWith(".go")).map(dirOf));
+  const unreadRuby = [...unread].filter((f) => f.endsWith(".rb")).length;
+  const unreadGap = (where: string, name: string): Value => ({ v: "gap", cause: "file-not-parsed", note: `${where} was not read, so whether it defines ${name} is not known`, candidates: null });
+  const unreadGoGap = (dir: string, name: string): Value | null => {
+    const folder = dir.replace(/#test$/, "");
+    if (BUILTINS.go.has(name) || BUILTIN_TYPES.go.has(name) || name === "any" || name === "comparable") return null;
+    return unreadGo.has(folder) ? unreadGap(`a Go file of the package in ${folder === "" ? "the root folder" : folder}`, name) : null;
+  };
 
   const nodes = new Map<string, GraphNode>();
   const defsByFile = new Map<string, GraphNode[]>();
@@ -1066,7 +1081,10 @@ export function createWorld(input: ResolveInput): World {
   function exportsOf(file: string, name: string, depth: number): Value | null {
     {
       const f = facts.get(file);
-      if (!f) return known.has(file) ? { v: "miss", target: file, name, ev: SAME_SCOPE } : null;
+      if (!f) {
+        if (unread.has(file)) return unreadGap(file, name);
+        return known.has(file) ? { v: "miss", target: file, name, ev: SAME_SCOPE } : null;
+      }
       const family = familyOf(f.lang);
       if (family === "go") return pkgValue(pkgOf(file), name);
       if (family === "java") return javaExport(file, name);
@@ -1322,7 +1340,7 @@ export function createWorld(input: ResolveInput): World {
 
   const pkgValue = (dir: string, name: string): Value => {
     const ids = pkgTop.get(dir)?.get(name);
-    return ids ? { v: "sym", ids, ev: SAME_SCOPE } : { v: "miss", target: `go:${dir}`, name, ev: SAME_SCOPE };
+    return ids ? { v: "sym", ids, ev: SAME_SCOPE } : (unreadGoGap(dir, name) ?? { v: "miss", target: `go:${dir}`, name, ev: SAME_SCOPE });
   };
 
   const modValue = (mod: Mod | { ns: string; ev: Ev }, family: Family, name: string, file: string): Value => {
@@ -1380,6 +1398,7 @@ export function createWorld(input: ResolveInput): World {
     if (family === "go") {
       // Dot imports bring a package's names into scope.
       for (const star of index.bindings(file).stars) if (star !== null && "ext" in star) return { v: "ext" };
+      return unreadGoGap(pkgOf(file), name);
     }
     return null;
   };
@@ -2821,6 +2840,7 @@ export function createWorld(input: ResolveInput): World {
       return { ids, ev: { kind: "autoload", tier: "likely", via: null, note: "The only Ruby definition of this name, in at most 8 files, bound by the autoload convention.", rule: "rb-autoload-global" } };
     }
     if (files > 0) return { unknown: "ambiguous", shape: "bare", note: `${files} files define ${name}`, candidates: [...(filesByName.get(`ruby:${name}`) ?? [])].slice(0, 8) };
+    if (unreadRuby > 0) return { unknown: "file-not-parsed", shape: "bare", note: `no definition of ${name} in the Ruby files read; ${unreadRuby} ${unreadRuby === 1 ? "was" : "were"} not read` };
     return { unknown: "miss", shape: "bare", note: `no definition of ${name} in the repository` };
   };
 

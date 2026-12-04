@@ -656,7 +656,12 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       }
       return false;
     };
-    const world = createWorld({ files: inputs, known, model, goModules, declared, stop: stopResolve });
+    // What a file left unread defines is not known: a lookup there is a gap,
+    // never a miss. A file the change deleted or moved away is gone, not
+    // unread: a call to it is the surviving caller of a removed symbol.
+    const gone = new Set((args.base?.files ?? []).flatMap((f) => (f.status === "deleted" ? [f.path] : f.oldPath && f.oldPath !== f.path ? [f.oldPath] : [])));
+    const unread = new Set(notRead.map((n) => n.file).filter((f) => known.has(f) && !gone.has(f)));
+    const world = createWorld({ files: inputs, known, unread, model, goModules, declared, stop: stopResolve });
     const resolved = world.resolveAll();
     // What resolution left undone: the memory bound's or the time budget's.
     const resolveCut = resolved.budgetFiles.length > 0 || resolved.escapesCut;
@@ -718,6 +723,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
         baseFacts,
         baseManifests,
         known,
+        unread,
         reader,
         all: inv.all,
         model,
@@ -1071,6 +1077,8 @@ async function compareWorlds(c: {
   baseFacts: Map<string, { file: string; facts: FileFacts }>;
   baseManifests: Map<string, string | null>;
   known: Set<string>;
+  // The files there and not read; a changed file is unread in the base when its base version was not read.
+  unread: Set<string>;
   reader: RepoReader;
   all: string[];
   model: ProjectModel;
@@ -1087,6 +1095,8 @@ async function compareWorlds(c: {
   for (const [, b] of c.baseFacts) baseInputs.push({ path: b.file, facts: b.facts });
   const baseKnown = new Set([...c.known].filter((p) => !changed.some((f) => f.status === "added" && f.path === p)));
   for (const [, b] of c.baseFacts) baseKnown.add(b.file);
+  const baseUnread = new Set([...c.unread].filter((p) => !drop.has(p)));
+  for (const f of changed) if (f.status !== "added" && !c.baseFacts.has(f.path) && langOf(f.oldPath ?? f.path)) baseUnread.add(f.oldPath ?? f.path);
   // The base model: the manifests as the base had them.
   let baseModel = c.model;
   const seeds: { manifest: string; files: string[] }[] = [];
@@ -1119,7 +1129,7 @@ async function compareWorlds(c: {
       seeds.push({ manifest, files });
     }
   }
-  const baseWorld = createWorld({ files: baseInputs, known: baseKnown, model: baseModel, goModules: c.goModules });
+  const baseWorld = createWorld({ files: baseInputs, known: baseKnown, unread: baseUnread, model: baseModel, goModules: c.goModules });
   if (c.overHeap()) return null;
   const changes = exportChanges({
     current: c.world,

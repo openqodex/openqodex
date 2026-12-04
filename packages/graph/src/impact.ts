@@ -361,7 +361,8 @@ const calls = (n: number) => `${n} ${n === 1 ? "call" : "calls"}`;
 // A gap of a region the parser could not read, and one of a call that
 // finds a method by a name given at run time (reflection): the reasons
 // say what they are, not only that a call could not be bound.
-const isUnread = (u: UnknownSite) => u.cause === "file-not-parsed";
+// A call into a file the build did not read is a gap of that cause too, though no region of it was unreadable.
+const isUnread = (u: UnknownSite) => u.cause === "file-not-parsed" && u.next === NEXT.unread;
 const isByName = (u: UnknownSite) => u.next === NEXT.byName;
 
 // One reason per kind of same-name gap, each with its gaps.
