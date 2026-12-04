@@ -20,6 +20,9 @@ export type StagedBriefArgs = {
   config: Config;
   secrets: string[];
   impactBlock?: string;
+  // True when the graph answered (impact status ok or partial). The graph
+  // block is rendered even when the graph did not run.
+  hasGraph?: boolean;
   neighbourhoodBlock?: string;
   instructions?: string;
   instructionFiles?: readonly InstructionFile[];

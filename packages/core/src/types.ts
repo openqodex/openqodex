@@ -1030,7 +1030,7 @@ export type RunTimings = {
 // tool and never changes a rule. `source`: where it came from, as the host
 // names it. `scopes`: the folders it is about; an item whose folders hold no
 // file of the change is left out of the brief, and the result says so.
-export type ContextKind = "lesson" | "comment" | "summary" | "note" | "prior_finding";
+export type ContextKind = "lesson" | "comment" | "summary" | "note" | "prior_finding" | "intent";
 export type ContextItem = { kind: ContextKind; text: string; source: string; scopes?: string[] };
 
 // A convention quoted in the brief, chosen explicitly in the repository config.
