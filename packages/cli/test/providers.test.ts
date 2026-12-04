@@ -33,7 +33,9 @@
 //     written as a list reads as nothing.
 // 13. The process accepts any TLS certificate, routes through a proxy from
 //     the environment, or trusts a CA file inside a repository, and the
-//     provider is used anyway; allow_env_proxy also lifts the TLS check.
+//     provider is used anyway; allow_env_proxy also lifts the TLS check;
+//     a spelling Node takes (--use_env_proxy, a quoted flag) or a link to
+//     the CA file gets past the check.
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -253,6 +255,25 @@ describe("the environment between the tool and the provider", () => {
     expect(networkProblem("p", { NODE_EXTRA_CA_CERTS: join(repo, "ca.pem") }, [], true)).toMatch(/^p was not used\. NODE_EXTRA_CA_CERTS names a file inside a git repository/);
     writeFileSync(join(outside, "ca.pem"), "x");
     expect(networkProblem("p", { NODE_EXTRA_CA_CERTS: join(outside, "ca.pem") }, [], false)).toBeNull();
+  });
+
+  it("13. every spelling Node takes for the proxy flag stops the provider, in NODE_OPTIONS and on the command line", () => {
+    // Node reads _ as -, takes =value, and in NODE_OPTIONS drops double
+    // quotes anywhere in a word and reads \x inside them as x.
+    for (const options of ["--use_env_proxy", "--use-env_proxy", '"--use-env-proxy"', '"--use_env_proxy"', "--use-env-proxy=true", '--max-old-space-size=100 "--use-env-proxy"', "--max-old-space-size=100\t--use-env-proxy", '"--use-env\\-proxy"', '--use-env-pro"xy"', '"--use"_env_proxy']) {
+      expect(networkProblem("p", { NODE_OPTIONS: options }, [], false), options).toMatch(/through a proxy/);
+    }
+    for (const flag of ["--use_env_proxy", "--use-env-proxy=true", "--use_env-proxy"]) expect(networkProblem("p", {}, [flag], false), flag).toMatch(/through a proxy/);
+    expect(networkProblem("p", { NODE_OPTIONS: "--max-old-space-size=100" }, ["--max-old-space-size=100"], false)).toBeNull();
+    expect(networkProblem("p", { NODE_OPTIONS: "--use_env_proxy" }, ["--use_env_proxy"], true)).toBeNull();
+  });
+
+  it("13. a CA file reached through a link outside any repository, pointing into one, stops the provider", () => {
+    const repo = gitRepo();
+    writeFileSync(join(repo, "ca.pem"), "x");
+    const link = join(tempDir("oq-prov-calink-"), "ca.pem");
+    symlinkSync(join(repo, "ca.pem"), link);
+    expect(networkProblem("p", { NODE_EXTRA_CA_CERTS: link }, [], false)).toMatch(/^p was not used\. NODE_EXTRA_CA_CERTS names a file inside a git repository/);
   });
 });
 

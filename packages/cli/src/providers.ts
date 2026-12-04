@@ -262,6 +262,26 @@ export function machineProviders(homes: MachineHomes = machineHomes()): MachineP
   return out;
 }
 
+// NODE_OPTIONS cut into words as Node cuts it: a double quote is dropped
+// wherever it stands, and inside quotes \x is x. Any white space splits,
+// where Node splits on spaces only, so a word may be split that Node keeps.
+function nodeOptionsWords(options: string): string[] {
+  const words: string[] = [];
+  let word = "";
+  let quoted = false;
+  for (let i = 0; i < options.length; i++) {
+    const c = options[i]!;
+    if (quoted && c === "\\" && i + 1 < options.length) word += options[++i];
+    else if (c === '"') quoted = !quoted;
+    else if (!quoted && /\s/.test(c)) {
+      if (word !== "") words.push(word);
+      word = "";
+    } else word += c;
+  }
+  if (word !== "") words.push(word);
+  return words;
+}
+
 // Why a keyed provider must not be used from this process, or null. Each is
 // something a repository can set without running code (an .envrc, an
 // editor's workspace settings): any certificate accepted, a proxy taken
@@ -271,10 +291,12 @@ export function networkProblem(name: string, env: NodeJS.ProcessEnv, execArgv: r
   const repoCanSet = "A repository can set that.";
   if (env.NODE_TLS_REJECT_UNAUTHORIZED === "0") return `${name} was not used. This process accepts any TLS certificate (NODE_TLS_REJECT_UNAUTHORIZED is 0). ${repoCanSet}`;
   const proxyVar = env.NODE_USE_ENV_PROXY !== undefined && env.NODE_USE_ENV_PROXY.trim() !== "" && env.NODE_USE_ENV_PROXY.trim() !== "0";
-  const proxyFlag = execArgv.includes("--use-env-proxy") || /(^|\s)--use-env-proxy(\s|=|$)/.test(env.NODE_OPTIONS ?? "");
+  // Node reads _ as - in a flag's name and takes =value.
+  const proxyFlag = [...execArgv, ...nodeOptionsWords(env.NODE_OPTIONS ?? "")].some((a) => a.split("=")[0]!.replace(/_/g, "-") === "--use-env-proxy");
   if (!allowProxy && (proxyVar || proxyFlag)) return `${name} was not used. This process routes network calls through a proxy from its environment. ${repoCanSet} Allow it with allow_env_proxy: true under providers.${name}.`;
   const ca = env.NODE_EXTRA_CA_CERTS;
-  if (ca !== undefined && ca !== "" && inGitWorkTree(dirname(resolve(ca)))) return `${name} was not used. NODE_EXTRA_CA_CERTS names a file inside a git repository. ${repoCanSet}`;
+  // The folder the file sits in as written, and the one a link at it leads to.
+  if (ca !== undefined && ca !== "" && [resolve(ca), realOr(ca)].some((path) => inGitWorkTree(dirname(path)))) return `${name} was not used. NODE_EXTRA_CA_CERTS names a file inside a git repository. ${repoCanSet}`;
   return null;
 }
 
