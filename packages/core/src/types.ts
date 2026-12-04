@@ -318,6 +318,10 @@ export type Config = {
   // then Codex). Part of the config hash, so a run briefed under another
   // list is not finalized or trusted as this one.
   reviewers?: ReviewerEntry[];
+  // review.side_by_side: two or three reviewers that each review the whole
+  // change at the same time; absent when the file lists none, so a config
+  // without it hashes as before. `reviewers` is then the pool of stand-ins.
+  sideBySide?: ReviewerEntry[];
   // review.reviewer_web: false when the file sets off; absent means on.
   reviewerWeb?: boolean;
   disabledScanners: BuiltinScanner[];

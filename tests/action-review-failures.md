@@ -57,3 +57,7 @@ Added with the project's reviewer list (`review.reviewers`):
 Added with keyed providers (C9):
 
 39. A list that names only keyed providers, which a runner never defines, forces Claude Code or sends the change anywhere, instead of running the scanners only and saying why in the log and the job summary.
+
+Added with side by side reviewers (C10):
+
+40. A config that names only review.side_by_side reads as one with no list, so the job forces Claude Code alone on it.

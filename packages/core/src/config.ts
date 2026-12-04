@@ -15,7 +15,7 @@ import { z } from "zod";
 import { MAX_GLOB } from "./glob.js";
 import { nearestName } from "./names.js";
 import { isRepoState, readFileBounded, readRepoFile } from "./repo-state.js";
-import { LISTED_REVIEWERS, REVIEWER_SPECS, autoOrderText, orList, reviewerEffortProblem, reviewerModelProblem, shownValue } from "./reviewers.js";
+import { LISTED_REVIEWERS, REVIEWER_SPECS, autoOrderText, entryLabel, orList, reviewerEffortProblem, reviewerModelProblem, shownValue } from "./reviewers.js";
 import { PROVIDER_MODEL, providerNameProblem, refuseProviderKeys } from "./providers.js";
 import type { ReviewerSpec } from "./reviewers.js";
 import type { ReviewerEntry } from "./reviewers.js";
@@ -98,6 +98,11 @@ export const CONFIG_KEYS: readonly ConfigKey[] = [
     key: "review.reviewers",
     default: "[]",
     description: `The reviewers to try, top to bottom, each a \`tool\` (${orList(LISTED_REVIEWERS)}) with an optional \`model\` and \`effort\`, or a keyed \`provider\` with a \`model\`. A provider reviews only when the developer set it up in their own ~/.openqodex/config.yaml; this file never holds its address or key. One that cannot start here is passed over with its reason; one whose model hits a limit or cannot serve stops the review, which starts again on the next entry. Empty: ${autoOrderText()}. \`openqodex guide config\` lists the values each tool takes.`,
+  },
+  {
+    key: "review.side_by_side",
+    default: "[]",
+    description: "Two or three reviewers that each review the whole change at the same time, on their own. Each entry takes the shape of a `review.reviewers` entry. Any reviewer's finding counts, and the report names who found each one. `review.reviewers` then names who takes a seat whose reviewer cannot review. Empty: one reviewer.",
   },
   {
     key: "review.reviewer_web",
@@ -339,6 +344,7 @@ function schemas(strict: boolean, listed: readonly string[] = LISTED_REVIEWERS) 
       instructions_files: strings.optional(),
       stages: z.boolean().optional(),
       reviewers: z.array(reviewer).nullish(),
+      side_by_side: z.array(reviewer).nullish(),
       reviewer_web: z.union([z.enum(["on", "off"]), z.boolean()]).optional(),
       ...hostedOnly(HOSTED_ONLY_REVIEW_KEYS),
     }).optional(),
@@ -604,8 +610,9 @@ export function parseConfig(source: string, file: string = CONFIG_FILE, opts: Pa
     warnings.push("openqodex_telemetry: expected 0 or 1 (true, false, on and off also work); usage data is off for this repository");
   }
 
-  const reviewers: ReviewerEntry[] = (yaml.review?.reviewers ?? []).map((entry, i): ReviewerEntry => {
-    const at = (...key: string[]) => ["review", "reviewers", i, ...key];
+  // review.reviewers and review.side_by_side take the same entries.
+  const entriesOf = (listKey: "reviewers" | "side_by_side", list: NonNullable<NonNullable<typeof yaml.review>["reviewers"]>): ReviewerEntry[] => list.map((entry, i): ReviewerEntry => {
+    const at = (...key: string[]) => ["review", listKey, i, ...key];
     if (entry.tool !== undefined && entry.provider !== undefined) failAt(at(), "an entry names a tool or a provider, not both");
     if (entry.provider !== undefined) {
       const name = entry.provider;
@@ -620,9 +627,17 @@ export function parseConfig(source: string, file: string = CONFIG_FILE, opts: Pa
     const tool = entry.tool;
     for (const [key, problem] of [["model", reviewerModelProblem], ["effort", reviewerEffortProblem]] as const) {
       const why = entry[key] === undefined ? null : problem(tool, entry[key], specs);
-      if (why !== null) failAt(["review", "reviewers", i, key], why);
+      if (why !== null) failAt(at(key), why);
     }
     return { tool, ...(entry.model !== undefined ? { model: entry.model } : {}), ...(entry.effort !== undefined ? { effort: entry.effort } : {}) };
+  });
+  const reviewers = entriesOf("reviewers", yaml.review?.reviewers ?? []);
+  // Two or three seats, each a different entry.
+  const sideBySide = entriesOf("side_by_side", yaml.review?.side_by_side ?? []);
+  if (sideBySide.length === 1) failAt(["review", "side_by_side"], "review.side_by_side needs at least 2 reviewers. For one reviewer, use review.reviewers.");
+  if (sideBySide.length > 3) failAt(["review", "side_by_side"], "review.side_by_side takes at most 3 reviewers.");
+  sideBySide.forEach((e, i) => {
+    if (sideBySide.findIndex((o) => canonicalJson(o) === canonicalJson(e)) < i) failAt(["review", "side_by_side", i], `review.side_by_side lists ${entryLabel(e)} twice.`);
   });
   const web = yaml.review?.reviewer_web;
 
@@ -640,6 +655,7 @@ export function parseConfig(source: string, file: string = CONFIG_FILE, opts: Pa
       // Set only when they differ from the defaults, so a file that leaves
       // them out, or writes the defaults, hashes as before.
       ...(reviewers.length > 0 ? { reviewers } : {}),
+      ...(sideBySide.length > 0 ? { sideBySide } : {}),
       ...(web === "off" || web === false ? { reviewerWeb: false } : {}),
       disabledScanners: disabled,
       custom,

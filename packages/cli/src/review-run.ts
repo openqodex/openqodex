@@ -34,7 +34,7 @@ import { INSTALL_BUDGET_MS, emitReview, exitFor, graphStore, loadRepo, ownersIns
 import { keepRunStateOutOfRepo, noteScan } from "./feedback.js";
 import { directRunner, launcherPath, launcherRunner, launcherStarted, openqodexHomeDir, shQuote } from "./launcher.js";
 import { writeHomeLastReview, writeHomeReceipt } from "./receipts.js";
-import { listReadiness, projectNamesReviewers, reviewerChoice } from "./reviewers/list.js";
+import { listReadiness, projectNamesReviewers, sideBySideChoice } from "./reviewers/list.js";
 import { personalWebOff, userConfigNotes } from "./reviewers/settings.js";
 import { conventionHint } from "./instructions.js";
 import { dropTempRef, resolveTarget } from "./target.js";
@@ -119,7 +119,9 @@ export type Readiness = { ready: { name: string; version: string; keyed?: { host
 // review checks it, else `auto` with every driver's detect() run at once;
 // or, when none can start, each one's reason and fix. Nothing is started.
 export async function reviewerReadiness(repoRoot: string, drivers: readonly ReviewerDriver[] = DRIVERS): Promise<Readiness> {
-  const listed = loadConfig(repoRoot, undefined, { runtimeVersion: __OPENQODEX_VERSION__ }).config.reviewers;
+  const loaded = loadConfig(repoRoot, undefined, { runtimeVersion: __OPENQODEX_VERSION__ }).config;
+  // Side by side: the seats first, then the list that stands in for them.
+  const listed = loaded.sideBySide !== undefined ? [...loaded.sideBySide, ...(loaded.reviewers ?? [])] : loaded.reviewers;
   if (listed !== undefined) {
     const rows = await listReadiness(listed, drivers, repoRoot);
     const first = rows.find((r) => r.version !== null);
@@ -231,7 +233,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   // Not with --report-dir or --config, which read another settings file.
   // Read now, not at the end: the settings file may be edited, even broken,
   // while the reviewer works, and the finished review must still be saved.
-  const unlisted = o.reviewer === undefined && o.reportDir === undefined && o.flags.config === undefined && config.reviewers === undefined && !projectNamesReviewers(repoRoot);
+  const unlisted = o.reviewer === undefined && o.reportDir === undefined && o.flags.config === undefined && config.reviewers === undefined && config.sideBySide === undefined && !projectNamesReviewers(repoRoot);
   if (o.reportDir === undefined) {
     const hint = conventionHint(repoRoot, config.instructionsFiles);
     if (hint) warn(hint);
@@ -244,12 +246,17 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   // A flag that does not name a reviewer stops the run before any file is
   // made, and before the scanner lists are read.
   // A flag naming no reviewer may name a provider this machine defines.
-  const flagName = o.reviewer?.split(":")[0];
-  const defined = flagName !== undefined && flagName !== "auto" && !REVIEWER_NAMES.includes(flagName) ? [...machineProviders().definitions.keys()] : undefined;
-  const choice = reviewerChoice(o.reviewer, o.reviewerEffort, config.reviewers, undefined, defined);
-  // A list naming a keyed provider, on a machine whose home no repository
-  // must be able to write: the four lines, once, before the review.
-  if (typeof choice !== "string" && choice.some((e) => e.provider !== undefined)) {
+  // `--reviewer a,b` names each seat as --reviewer names one reviewer.
+  const flagNames = o.reviewer?.split(",").map((part) => part.trim().split(":")[0]!) ?? [];
+  const defined = flagNames.some((n) => n !== "auto" && !REVIEWER_NAMES.includes(n)) ? [...machineProviders().definitions.keys()] : undefined;
+  // Who reviews side by side: --reviewer a,b, else the caller's set, else
+  // the project's review.side_by_side; one --reviewer name turns it off.
+  const picked = sideBySideChoice(o.reviewer, o.reviewerEffort, o.sideBySide ?? config.sideBySide, config.reviewers, undefined, defined);
+  const choice = picked.choice;
+  // A list or a set naming a keyed provider, on a machine whose home no
+  // repository must be able to write: the four lines, once, before the
+  // review.
+  if ([...(typeof choice === "string" ? [] : choice), ...(picked.seats ?? [])].some((e) => e.provider !== undefined)) {
     const trust = machineProviders().trust;
     if (!trust.ok) for (const line of untrustedHomeLines(trust)) warn(line);
   }
@@ -291,7 +298,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   // Side by side: each seat's live records, in its own folder of the run
   // folder from its first event on, so two seats never share a path:
   // seats/<n>-<name>/ with reviewer.json, rounds.json and briefs/.
-  const seatSet = o.sideBySide !== undefined && o.sideBySide.length > 1 ? o.sideBySide : null;
+  const seatSet = picked.seats;
   const seatFolderNames = seatSet ? seatNames(seatSet).map((n, i) => `${i + 1}-${n.replace(/[^A-Za-z0-9._-]+/g, "-")}`) : [];
   type SeatLive = { sessions: ReviewerSessionRecord[]; rounds: CorrectionRound[]; reviewer: { driver: string; version: string } | null; under: string };
   const seatLive = new Map<number, SeatLive>();

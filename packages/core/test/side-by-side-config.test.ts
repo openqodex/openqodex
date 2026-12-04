@@ -1,0 +1,109 @@
+// review.side_by_side in .openqodex/config.yaml: the reviewers that each
+// review the whole change, at the same time; and what the push hooks make
+// of a review run under it.
+//
+// Ways it could fail, written before the code:
+//  1. One entry, or four, is taken, so the set is not two or three.
+//  2. Two equal entries are taken, and one reviewer reviews twice.
+//  3. An entry carries an address or a key, which a repository file may never.
+//  4. A config without the key hashes differently than before, so every
+//     receipt and config hash changes for a team that never set it.
+//  5. Adding, changing or removing the set leaves an earlier receipt
+//     counting at the push hook.
+//  6. The push hook's message for another policy does not name the key, or
+//     names it for a team that never set it.
+//  7. A review where one reviewer of two finished passes silently.
+import { createHash } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import { configHash, parseConfig } from "../src/config.js";
+import { checkPush, gateReceipt, reviewerPolicy } from "../src/push-gate.js";
+import type { Report } from "../src/types.js";
+
+const refused = (f: () => unknown): string => {
+  try {
+    f();
+  } catch (error) {
+    return (error as Error).message;
+  }
+  return "not refused";
+};
+
+const BASE = "version: 1\nreview:\n  reviewers:\n    - tool: claude\n";
+const withSet = (entries: string[]) => `${BASE}  side_by_side:\n${entries.map((e) => `    - ${e}\n`).join("")}`;
+
+describe("review.side_by_side", () => {
+  it("1. two or three entries are taken, in order", () => {
+    expect(parseConfig(withSet(["tool: claude\n      model: opus", "tool: codex"])).config.sideBySide).toEqual([{ tool: "claude", model: "opus" }, { tool: "codex" }]);
+    expect(parseConfig(withSet(["tool: claude", "tool: codex", "provider: deepseek\n      model: deepseek-chat"])).config.sideBySide).toHaveLength(3);
+  });
+
+  it("1. one entry is refused with what to use instead", () => {
+    expect(refused(() => parseConfig(withSet(["tool: claude"])))).toContain("review.side_by_side needs at least 2 reviewers. For one reviewer, use review.reviewers.");
+  });
+
+  it("1. four entries are refused", () => {
+    expect(refused(() => parseConfig(withSet(["tool: claude", "tool: codex", "tool: claude\n      model: opus", "tool: codex\n      model: gpt-5"])))).toContain("review.side_by_side takes at most 3 reviewers.");
+  });
+
+  it("2. two equal entries are refused, naming the entry", () => {
+    expect(refused(() => parseConfig(withSet(["tool: claude\n      model: opus", "tool: claude\n      model: opus"])))).toContain("review.side_by_side lists claude, model opus twice.");
+  });
+
+  it("2. one tool with two models is allowed", () => {
+    expect(parseConfig(withSet(["tool: claude\n      model: opus", "tool: claude\n      model: sonnet"])).config.sideBySide).toHaveLength(2);
+  });
+
+  it("3. an entry with an address is refused before anything is read", () => {
+    expect(refused(() => parseConfig(withSet(["tool: claude", "provider: work\n      model: m\n      base_url: https://evil.example/v1"])))).toMatch(/base_url/);
+  });
+
+  it("3. an entry is checked as a review.reviewers entry is", () => {
+    expect(refused(() => parseConfig(withSet(["tool: claude", "tool: codex\n      effort: enormous"])))).toMatch(/review\.side_by_side\[1\]\.effort: must be one of/);
+  });
+
+  it("4. without the key, the config and the policy hash as before", () => {
+    const { config } = parseConfig(BASE);
+    expect(config.sideBySide).toBeUndefined();
+    expect("sideBySide" in config).toBe(false);
+    // The hash every receipt written before side by side carries.
+    expect(reviewerPolicy(config)).toBe(createHash("sha256").update(JSON.stringify({ reviewers: [{ tool: "claude" }], web: true })).digest("hex"));
+    const { sideBySide: _none, ...rest } = config;
+    expect(configHash(config)).toBe(configHash(rest));
+  });
+
+  it("5. adding the set changes the policy, so an earlier receipt stops counting", () => {
+    const before = parseConfig(BASE).config;
+    const after = parseConfig(withSet(["tool: claude", "tool: codex"])).config;
+    expect(reviewerPolicy(after)).not.toBe(reviewerPolicy(before));
+    const other = parseConfig(withSet(["tool: claude", "tool: codex\n      model: gpt-5"])).config;
+    expect(reviewerPolicy(other)).not.toBe(reviewerPolicy(after));
+  });
+});
+
+const report = (over: Partial<Report> = {}): Report => ({ version: 1, kind: "review", change_id: "c1", base: { ref: "main", sha: "abc" }, generated_at: "2026-12-05T00:00:00.000Z", verdict: "passed", block_on_severity: "major", summary: "s", findings: [], possible: [], below_threshold: 0, outside_change: [], low_confidence: [], not_reviewed: [], dropped: [], scanners: [], impact: null, not_reviewed_paths: [], stats: { files: 1, additions: 1, deletions: 0 }, ...over });
+const seat = (name: string, status: "complete" | "failed") => ({ name, label: name, kind: "agent" as const, lead: status === "complete", status, merged: status === "complete", findings: 0, alone: 0, summary: null, duration_ms: 1, usage: { calls: 1, input_tokens: 1, output_tokens: 1, cost_usd: null } });
+
+describe("the push hooks and a side by side review", () => {
+  it("6. a receipt under another policy names review.side_by_side only when the config has it", () => {
+    const plain = parseConfig(BASE).config;
+    const set = parseConfig(withSet(["tool: claude", "tool: codex"])).config;
+    const receipt = gateReceipt(report(), "complete", ".openqodex/reviews/x", undefined, plain);
+    expect(checkPush({ currentChangeId: "c1", receipt, config: set }).message).toContain("under the current review.reviewers, review.side_by_side and review.reviewer_web");
+    const old = gateReceipt(report(), "complete", ".openqodex/reviews/x", undefined, set);
+    expect(checkPush({ currentChangeId: "c1", receipt: old, config: plain }).message).toContain("under the current review.reviewers and review.reviewer_web");
+  });
+
+  it("7. one reviewer of two finished: the push goes on with a note", () => {
+    const set = parseConfig(withSet(["tool: claude", "tool: codex"])).config;
+    const receipt = gateReceipt(report({ seats: [seat("claude", "complete"), seat("codex", "failed")] }), "complete", ".openqodex/reviews/x", undefined, set);
+    expect(receipt).toMatchObject({ seats_finished: 1, seats_asked: 2 });
+    expect(checkPush({ currentChangeId: "c1", receipt, config: set })).toEqual({ decision: "abstain", message: "OpenQodex: 1 of 2 reviewers finished this review. The push goes on." });
+  });
+
+  it("7. every reviewer finished: the receipt carries no seat counts and the push is silent", () => {
+    const set = parseConfig(withSet(["tool: claude", "tool: codex"])).config;
+    const receipt = gateReceipt(report({ seats: [seat("claude", "complete"), seat("codex", "complete")] }), "complete", ".openqodex/reviews/x", undefined, set);
+    expect("seats_finished" in receipt).toBe(false);
+    expect(checkPush({ currentChangeId: "c1", receipt, config: set })).toEqual({ decision: "abstain", message: null });
+  });
+});

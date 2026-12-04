@@ -6,7 +6,7 @@ import { CONFIG_MAX_BYTES, OpenQodexError, PROVIDER_MODEL, REVIEWERS_SINCE, REVI
 import type { ReviewerEntry, ReviewerSpec } from "@openqodex/core";
 import { entryCanStart, readinessCache } from "@openqodex/review";
 import type { ReviewerDriver } from "@openqodex/review";
-import { isMap, parseDocument } from "yaml";
+import { isMap, isSeq, parseDocument } from "yaml";
 import type { Document, Pair } from "yaml";
 import { asMapping } from "../user-config.js";
 import { machineProviders, resolveProvider } from "../providers.js";
@@ -58,6 +58,36 @@ export function reviewerChoice(flag: string | undefined, effort: string | undefi
   return [{ tool, ...(model !== undefined ? { model } : {}), ...(effort !== undefined ? { effort } : {}) }];
 }
 
+// Who reviews this run side by side, and who stands in. `--reviewer a,b`
+// or `a,b,c` names two or three reviewers for this run, each written as
+// --reviewer takes one; nothing stands in for them. One --reviewer name
+// turns the project's review.side_by_side off for the run. With no flag the
+// project's set reviews, and its review.reviewers stand in for a seat that
+// cannot. `seats` is null when one reviewer reviews; `choice` is then what
+// reviewerChoice gives.
+export function sideBySideChoice(flag: string | undefined, effort: string | undefined, set: readonly ReviewerEntry[] | undefined, listed: readonly ReviewerEntry[] | undefined, specs: readonly ReviewerSpec[] = REVIEWER_SPECS, providers?: readonly string[]): { seats: ReviewerEntry[] | null; choice: string | ReviewerEntry[] } {
+  if (flag === undefined || !flag.includes(",")) {
+    const seats = flag === undefined && set !== undefined && set.length > 1 ? [...set] : null;
+    return { seats, choice: reviewerChoice(flag, effort, listed, specs, providers) };
+  }
+  if (effort !== undefined) throw new OpenQodexError("--reviewer-effort goes with one reviewer. Write the effort in the config for a set.");
+  const parts = flag.split(",").map((p) => p.trim());
+  if (parts.length > 3) throw new OpenQodexError("--reviewer takes at most 3 reviewers side by side.");
+  const seats: ReviewerEntry[] = [];
+  const seen = new Map<string, string>();
+  for (const part of parts) {
+    const names = specs.map((s) => s.name);
+    if (part === "auto") throw new OpenQodexError(`--reviewer must be one of ${names.join(", ")}, or <tool>:<model> such as claude:opus, for each reviewer of a set, not auto`);
+    const one = reviewerChoice(part, undefined, undefined, specs, providers);
+    const entry = typeof one === "string" ? { tool: one } : one[0]!;
+    const key = JSON.stringify(entry);
+    if (seen.has(key)) throw new OpenQodexError(`--reviewer lists ${part} twice.`);
+    seen.set(key, part);
+    seats.push(entry);
+  }
+  return { seats, choice: "auto" };
+}
+
 // The rows init may propose: a list may name them, and each has an init
 // entry.
 const proposable = (specs: readonly ReviewerSpec[]): ReviewerSpec[] => specs.filter((s) => s.listed && s.initEntry !== null);
@@ -107,7 +137,14 @@ export function projectNamesReviewers(repoRoot: string): boolean {
   const text = path === null ? null : readRepoFile(repoRoot, path, CONFIG_MAX_BYTES);
   if (text === null) return false;
   const doc = parseDocument(text);
-  return doc.hasIn(["review", "reviewers"]) || doc.hasIn(["pr_review", "reviewers"]);
+  return doc.hasIn(["review", "reviewers"]) || doc.hasIn(["pr_review", "reviewers"]) || namesSet(doc);
+}
+
+// Whether the file names a side by side set with entries. An empty one
+// means one reviewer, so it names no reviewers.
+function namesSet(doc: { getIn(path: unknown[]): unknown }): boolean {
+  const set = doc.getIn(["review", "side_by_side"]);
+  return isSeq(set) && set.items.length > 0;
 }
 
 // One question with a list of answers; null when the person cancels. init
@@ -156,7 +193,8 @@ const newer = (a: string, b: string): boolean => {
 // REVIEWERS_SINCE right after `version` when the file has none, so an older
 // openqodex stops and names the version it needs instead of ignoring the
 // list. Null when the file already has review.reviewers (even an empty
-// list): that is the team's choice and stays. Every other key, value and
+// list), or names a review.side_by_side set: that is the team's choice and
+// stays. Every other key, value and
 // comment of the file is kept; a min_version already there is never
 // changed. `oldMin` names a min_version older than REVIEWERS_SINCE.
 //
@@ -168,7 +206,7 @@ export function insertReviewerList(before: string, entries: readonly ReviewerEnt
   if (parsed.errors.length > 0) return null;
   const doc = parsed as unknown as Document;
   const block = doc.has("pr_review") && !doc.has("review") ? "pr_review" : "review";
-  if (doc.hasIn([block, "reviewers"])) return null;
+  if (doc.hasIn([block, "reviewers"]) || namesSet(doc)) return null;
   // A file of comments only keeps them.
   asMapping(doc);
   if (!isMap(doc.contents)) return null;

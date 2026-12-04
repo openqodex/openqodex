@@ -567,6 +567,19 @@ describe("the review mode, without a reviewer", () => {
     expect(outputOf(r.outputs, "review-status")).toBe("off");
   }, 60_000);
 
+  it("R40. a side by side set alone counts as a list: the review gets no --reviewer claude, and the log says side by side", () => {
+    const codex = tempDir("oq-agent-");
+    writeFileSync(join(codex, "codex"), "#!/bin/sh\necho \"codex-cli 0.160.0\"\nexit 0\n");
+    chmodSync(join(codex, "codex"), 0o755);
+    const env = noAgents();
+    const args = callsFile();
+    const r = runStep(listedRepo("version: 1\nreview:\n  side_by_side:\n    - tool: codex\n    - tool: codex\n      model: gpt-x\n"), { ...env, OQ_ARGS: args, OQ_ONLY_SQLLINT: "1", PATH: `${codex}${delimiter}${env.PATH}` });
+    expect(r.stdout.split("\n")[0]).toMatch(/^OpenQodex review: this job runs the full review of the change, with 2 reviewers side by side from the config\./);
+    expect(r.stdout).not.toContain("Installing Claude Code");
+    const review = readFileSync(args, "utf8").split("\n").find((l) => l.startsWith("review "))!;
+    expect(review).not.toContain("--reviewer claude");
+  }, 60_000);
+
   it("R36, R38. with a list the review gets no --reviewer claude and Codex from the runner; without one it gets --reviewer claude, as before; when doctor cannot say, none is forced", () => {
     const codex = tempDir("oq-agent-");
     writeFileSync(join(codex, "codex"), "#!/bin/sh\necho \"codex-cli 0.160.0\"\nexit 0\n");

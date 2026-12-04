@@ -47,6 +47,7 @@ const SHIPPED_KEYS = [
   "review.instructions_files",
   "review.stages",
   "review.reviewers",
+  "review.side_by_side",
   "review.reviewer_web",
   "scanners.disable",
   "scanners.custom",

@@ -453,7 +453,9 @@ fi
 # config file the review reads, from the same settings commit, as this
 # step's doctor reads it. `list` is known when doctor answered; `listed`
 # holds the list's tools in order, empty when it lists none; `keyed` counts
-# its keyed provider entries, which a runner never defines. Without a
+# its keyed provider entries, which a runner never defines. A side by side
+# set (review.side_by_side) counts as part of the list, its seats first;
+# `seats` is how many it names, 0 without one. Without a
 # list, Claude Code alone, as before lists existed. When doctor gave no
 # answer (it failed, or the pinned openqodex is older than lists), the
 # review reads the list itself, and no reviewer is forced on it. Claude
@@ -462,6 +464,7 @@ fi
 list=""
 listed=""
 keyed=0
+seats=0
 if [ "$REVIEW" != "off" ] && { [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "push" ]; }; then
   set +e
   npx_openqodex doctor --json "${config_args[@]}" > "${out_dir}/reviewers.json" 2> "${out_dir}/reviewers-stderr.txt"
@@ -471,14 +474,17 @@ const fs = require("fs");
 let r;
 try { r = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); } catch { process.exit(1); }
 if (!r || !r.reviewers || typeof r.reviewers !== "object") process.exit(1);
-const entries = r.reviewers.entries || [];
-const tools = entries.map((e) => e && e.tool).filter((t) => t === "claude" || t === "codex");
+const set = Array.isArray(r.reviewers.side_by_side) ? r.reviewers.side_by_side : [];
+const entries = [...set, ...(r.reviewers.entries || [])];
+const tools = [...new Set(entries.map((e) => e && e.tool).filter((t) => t === "claude" || t === "codex"))];
 const keyed = entries.filter((e) => e && typeof e.provider === "string").length;
-process.stdout.write(`${tools.join(" ")}\n${keyed}\n`);
+process.stdout.write(`${tools.join(" ")}\n${keyed}\n${set.length}\n`);
 ' "${out_dir}/reviewers.json")" && list=known || read_list=""
   tools="$(printf '%s\n' "$read_list" | sed -n 1p)"
   keyed="$(printf '%s\n' "$read_list" | sed -n 2p)"
   case "$keyed" in '' | *[!0-9]*) keyed=0 ;; esac
+  seats="$(printf '%s\n' "$read_list" | sed -n 3p)"
+  case "$seats" in '' | *[!0-9]*) seats=0 ;; esac
   for tool in $tools; do
     case "$tool" in claude | codex) listed="${listed:+${listed} }${tool}" ;; esac
   done
@@ -521,7 +527,9 @@ else
 fi
 
 if [ "$mode" = "review" ]; then
-  if [ -z "$listed" ] || [ "$listed" = "claude" ]; then
+  if [ "$seats" -gt 0 ]; then
+    echo "OpenQodex review: this job runs the full review of the change, with ${seats} reviewers side by side from the config.${no_base}"
+  elif [ -z "$listed" ] || [ "$listed" = "claude" ]; then
     if [ -n "$key" ]; then who="on the repository's Anthropic API key"; else who="on this runner's Claude Code login"; fi
     echo "OpenQodex review: this job runs the full review of the change, with Claude Code ${CLAUDE_CODE_VERSION} as the reviewer, ${who}.${no_base}"
   else

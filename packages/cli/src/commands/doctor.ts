@@ -12,7 +12,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { statSync } from "node:fs";
-import { OpenQodexError, autoOrderText, entryLabel, findRepoRoot, loadConfig } from "@openqodex/core";
+import { OpenQodexError, REVIEWER_SPECS, autoOrderText, entryLabel, findRepoRoot, loadConfig } from "@openqodex/core";
 import type { ToolStatus } from "@openqodex/core";
 import { checkScanners, choiceLine, downloadsFor, installTools, openqodexHome, repoInventory, selectScanners, toolchainHash, toolsDir, toolStatuses, trustState } from "@openqodex/scanners";
 import type { PreinstallResult, ScannerChoice } from "@openqodex/scanners";
@@ -56,8 +56,10 @@ type Report = {
   custom: { name: string; source: string; trust: string }[];
   // In a repository whose config loads: the project's reviewer list, each
   // entry and whether it can start on this machine, and the web tools.
-  // `entries` is null when the file lists none (auto).
-  reviewers: { web: "on" | "off"; entries: (ReviewerEntry & { ready: boolean; line: string })[] | null } | null;
+  // `entries` is null when the file lists none (auto). `side_by_side`:
+  // review.side_by_side, each seat and whether it can start; left out when
+  // the file has none.
+  reviewers: Reviewers | null;
   home: string;
   settings: { file: string; values: Setting[]; warnings: string[] };
   update: string[];
@@ -68,6 +70,34 @@ type Report = {
 };
 
 type Setting = { key: string; value: string; source: string };
+type ReviewerRow = ReviewerEntry & { ready: boolean; line: string };
+type Reviewers = { web: "on" | "off"; entries: ReviewerRow[] | null; side_by_side?: ReviewerRow[] | null };
+
+// The Reviewers block of doctor's text. With review.side_by_side: each
+// seat, the seats that share one login, and the list that stands in for a
+// seat that cannot review. Without it: the list, as before.
+export function reviewerLines(r: Reviewers): string[] {
+  const lines: string[] = [];
+  const seats = r.side_by_side ?? null;
+  if (seats !== null) {
+    lines.push("", "Reviewers  side by side");
+    seats.forEach((e, i) => lines.push(`  Seat ${i + 1}. ${entryLabel(e)}: ${e.line}`));
+    const tools = [...new Set(seats.flatMap((e) => (e.tool === undefined ? [] : [e.tool])))];
+    for (const tool of tools) {
+      const at = seats.flatMap((e, i) => (e.tool === tool ? [i + 1] : []));
+      if (at.length < 2) continue;
+      const label = REVIEWER_SPECS.find((s) => s.name === tool)?.label ?? tool;
+      lines.push(`  Seats ${at.slice(0, -1).join(", ")} and ${at.at(-1)} use one ${label} login. They share its limits.`);
+    }
+    lines.push(`  Takes over when a seat cannot review: ${r.entries === null || r.entries.length === 0 ? "none" : r.entries.map((e) => entryLabel(e)).join(", then ")}`);
+  } else if (r.entries === null) lines.push("", `Reviewers  none listed in the project's config: ${autoOrderText()}`);
+  else {
+    lines.push("", "Reviewers  the project's list, tried top to bottom");
+    r.entries.forEach((e, i) => lines.push(`  ${i + 1}. ${entryLabel(e)}: ${e.line}`));
+  }
+  lines.push(`  reviewer_web: ${r.web}`);
+  return lines;
+}
 
 // Each key of the user config with the value in force and where it comes
 // from: the environment, the file, or the default. The reviewer keys it held
@@ -132,14 +162,7 @@ function text(r: Report): string {
     lines.push("", "Custom scanners");
     for (const c of r.custom) lines.push(`  ${c.name}  ${c.source}  ${c.trust}`);
   }
-  if (r.reviewers !== null) {
-    if (r.reviewers.entries === null) lines.push("", `Reviewers  none listed in the project's config: ${autoOrderText()}`);
-    else {
-      lines.push("", "Reviewers  the project's list, tried top to bottom");
-      r.reviewers.entries.forEach((e, i) => lines.push(`  ${i + 1}. ${entryLabel(e)}: ${e.line}`));
-    }
-    lines.push(`  reviewer_web: ${r.reviewers.web}`);
-  }
+  if (r.reviewers !== null) lines.push(...reviewerLines(r.reviewers));
   lines.push("", `Your settings  ${r.settings.file}`);
   for (const s of r.settings.values) lines.push(`  ${s.key.padEnd(15)}  ${s.value} (${s.source})`);
   for (const w of r.settings.warnings) lines.push(`  ${w}`);
@@ -200,7 +223,10 @@ export async function run(args: string[]): Promise<number> {
       configLine = loaded.path === null ? "no config, defaults in use" : `ok, ${n} custom scanner${n === 1 ? "" : "s"}`;
       const listed = loaded.config.reviewers;
       const rows = listed === undefined ? null : await listReadiness(listed, DRIVERS, repo);
-      reviewers = { web: loaded.config.reviewerWeb === false || personalWebOff(openqodexHome()) ? "off" : "on", entries: rows === null ? null : rows.map((row) => ({ ...row.entry, ready: row.version !== null, line: row.line })) };
+      const set = loaded.config.sideBySide;
+      const seatRows = set === undefined ? null : await listReadiness(set, DRIVERS, repo);
+      const shown = (row: { entry: ReviewerEntry; version: string | null; line: string }): ReviewerRow => ({ ...row.entry, ready: row.version !== null, line: row.line });
+      reviewers = { web: loaded.config.reviewerWeb === false || personalWebOff(openqodexHome()) ? "off" : "on", entries: rows === null ? null : rows.map(shown), ...(seatRows === null ? {} : { side_by_side: seatRows.map(shown) }) };
       if (loaded.warnings.length > 0) configLine += ` (${loaded.warnings.join("; ")})`;
       for (const row of n > 0 ? trustState(repo, loaded.config) : []) {
         const trust =
