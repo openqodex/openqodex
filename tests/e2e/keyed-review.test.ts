@@ -178,18 +178,21 @@ describe("a keyed review through the command", () => {
     expect(JSON.parse(r.stdout).completion.reviewer).toMatchObject({ provider: "stub", model: "stub-model" });
   });
 
-  it("4. a 429 with Retry-After is retried, the review completes, and usage.json holds both requests", async () => {
+  it("4. two 429s with Retry-After are retried, the review completes, and usage.json holds every request", async () => {
     const dir = repo(listing("provider: stub\n      model: stub-model"));
-    const s = await stub(dir, { fail: [429] });
+    const s = await stub(dir, { fail: [429, 429] });
     const home = machine(`  stub:\n    base_url: ${s.url}\n    key_env: STUB_KEY\n`);
     const r = review(dir, home, ["--format", "json"]);
     expect([0, 1], r.stderr).toContain(r.status);
     const report = JSON.parse(r.stdout) as { completion: Record };
     expect(report.completion.status).toBe("complete");
     const calls = json<{ calls: { callId: string; outcome: string; retryOf?: string; failureKind?: string }[] }>(join(runDir(dir), "usage.json")).calls;
-    const failed = calls.find((c) => c.failureKind === "rate-limit");
-    expect(failed).toBeDefined();
-    expect(calls.some((c) => c.retryOf === failed!.callId && c.outcome === "ok")).toBe(true);
+    const failed = calls.filter((c) => c.failureKind === "rate-limit");
+    expect(failed).toHaveLength(2);
+    // Each first request that failed was answered by a retry of its own.
+    const firsts = failed.map((c) => c.retryOf ?? c.callId);
+    for (const id of firsts) expect(calls.some((c) => c.retryOf === id && c.outcome === "ok"), id).toBe(true);
+    expect(s.requests().length).toBe(calls.length);
   });
 
   it("5. a provider that always fails hands the review to the login tool below it", async () => {
