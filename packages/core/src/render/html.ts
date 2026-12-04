@@ -24,6 +24,7 @@ import { coverageLine, lowConfidenceReason, observationsOmittedLine, orderObserv
 import { REPORT_CSS } from "./html-style.js";
 import { fileCoverageLines, modelReviewerLine } from "./review.js";
 import { reviewerLabel } from "../reviewers.js";
+import type { ReviewerSpec } from "../reviewers.js";
 
 export type HtmlInput = {
   report: Report;
@@ -34,6 +35,8 @@ export type HtmlInput = {
   version?: string;
   // The report.md path the footer tells the developer to name to the agent.
   reportMd?: string;
+  // The reviewer table the labels come from; tests pass their own.
+  specs?: readonly ReviewerSpec[];
 };
 
 // ---------- vocabulary (mirrors common.ts) ----------
@@ -512,7 +515,7 @@ function summary(report: Report): string {
   return `<section class="summary" id="summary"><h2>Summary</h2><div class="prose">${body}</div></section>`;
 }
 
-function coverage(report: Report): string {
+function coverage(report: Report, specs?: readonly ReviewerSpec[]): string {
   const completion = report.completion;
   const scanners = report.scanners ?? [];
   const findings = report.findings ?? [];
@@ -532,7 +535,7 @@ function coverage(report: Report): string {
     const cov = completion.coverage;
     ranges = `${num(cov.covered)} of ${num(cov.hunks)}`;
     if (completion.trace_complete === false) {
-      read = `not recorded by ${text(completion.reviewer ? reviewerLabel(completion.reviewer.driver) : "the reviewer")}`;
+      read = `not recorded by ${text(completion.reviewer ? reviewerLabel(completion.reviewer.driver, specs) : "the reviewer")}`;
     } else {
       read = cov.files_read.length > 0 ? cov.files_read.map((p) => text(p)).join(", ") : "none";
       if (cov.files_not_read.length > 0) {
@@ -837,7 +840,7 @@ ${verdictBar(report, complete, findings, filesTotal)}
 <main class="page">
 ${summary(report)}${report.notes?.length ? `
 <section class="coverage" aria-label="Review notes"><h2>Review notes</h2><ul>${report.notes.map((note) => `<li>${text(note)}</li>`).join("")}</ul></section>` : ""}
-${coverage(report)}
+${coverage(report, input.specs)}
 <div class="review-body">
 ${filesNav(entries, findingsByPath, filesTotal)}
 <div class="review-main">

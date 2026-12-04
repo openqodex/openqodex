@@ -8,6 +8,7 @@ import { hunkFragmentLabel } from "../delivery.js";
 import type { CompletionRecord, ModelCompletionRecord, Report, ReportFinding, ReviewerRecord } from "../types.js";
 import { passedLines } from "../types.js";
 import { reviewerLabel } from "../reviewers.js";
+import type { ReviewerSpec } from "../reviewers.js";
 import { candidateLocation, coverageLine, display, escapeMarkdown, findingTitle, firstLine, location, lowConfidenceReason, notOpenedLabel, observationsOmittedLine, orderFindings, orderObservations, orderPossible, ruleLabel, severityBreakdown, verdictLine } from "./common.js";
 import { impactLine } from "./terminal.js";
 
@@ -130,7 +131,7 @@ function uncheckedLines(c: Report["not_reviewed"][number]): Line[] {
   ];
 }
 
-function lines(report: Report): Line[] {
+function lines(report: Report, specs?: readonly ReviewerSpec[]): Line[] {
   const c = report.completion;
   const out: Line[] = [];
   const { files, additions, deletions } = report.stats;
@@ -197,7 +198,7 @@ function lines(report: Report): Line[] {
     if (c.refused?.length) out.push({ kind: "text", text: `These requests were refused and were not served: ${c.refused.join(", ")}` });
     if (c.trace_complete === false) {
       // Reads were not measured: say so, never "Files not read".
-      const by = `not recorded by ${c.reviewer ? reviewerLabel(c.reviewer.driver) : "the reviewer"}`;
+      const by = `not recorded by ${c.reviewer ? reviewerLabel(c.reviewer.driver, specs) : "the reviewer"}`;
       out.push({ kind: "field", label: "Files the reviewer opened", text: by });
       out.push({ kind: "field", label: "Reads outside the snapshot", text: by });
     } else {
@@ -418,6 +419,7 @@ export function renderObservations(report: Report): string {
   return renderLines(lines, { format: "markdown" });
 }
 
-export function renderReview(report: Report, opts: { format: "terminal" | "markdown"; color?: boolean }): string {
-  return renderLines(lines(report), opts);
+// `specs`: the reviewer table the labels come from; tests pass their own.
+export function renderReview(report: Report, opts: { format: "terminal" | "markdown"; color?: boolean; specs?: readonly ReviewerSpec[] }): string {
+  return renderLines(lines(report, opts.specs), opts);
 }

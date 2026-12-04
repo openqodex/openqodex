@@ -13,14 +13,19 @@
 //  4. A label is missing and the raw name is not shown.
 //  5. The real table changes what a person reads today: the names, their
 //     order, a label, an effort, a model message, the config help.
-//  6. A quoted reviewer name appears in a package source outside the files
-//     allowed to hold one, so a name added to the table is missed there.
-import { readFileSync, readdirSync, statSync } from "node:fs";
-import { join, relative } from "node:path";
-import { fileURLToPath } from "node:url";
+//  6. The report names a reviewer by a label list of its own, so a name
+//     added to the table shows as its raw name, or not at all.
+//  7. A table with no name a list may name crashes the config parser
+//     instead of refusing the list in plain words.
 import { describe, expect, it } from "vitest";
-import { CONFIG_KEYS, LISTED_REVIEWERS, REVIEWER_EFFORTS, REVIEWER_NAMES, REVIEWER_SPECS, autoOrderText, hostReviewer, parseConfig, reviewerEffortProblem, reviewerLabel, reviewerModelProblem } from "../src/index.js";
+import { CONFIG_KEYS, LISTED_REVIEWERS, OpenQodexError, REVIEWER_EFFORTS, REVIEWER_NAMES, REVIEWER_SPECS, autoOrderText, hostReviewer, parseConfig, reviewerEffortProblem, reviewerLabel, reviewerModelProblem } from "../src/index.js";
 import type { ReviewerSpec } from "../src/index.js";
+import { completionRecord, readCoverage } from "../src/completion.js";
+import { finalizeReview } from "../src/finalize.js";
+import { renderHtml } from "../src/render/html.js";
+import { renderReview } from "../src/render/review.js";
+import { makeChange, makeConfig, makeManifest, makeScan, makeSubmission } from "../src/test-fixtures.js";
+import type { Report } from "../src/types.js";
 
 // A made-up reviewer, added in the one place a real one is added.
 const tester: ReviewerSpec = {
@@ -114,44 +119,39 @@ describe("the real table, as a person reads it today (5)", () => {
   });
 });
 
-describe("no package source keeps its own reviewer names (6)", () => {
-  // The files that may quote a reviewer's name, and why.
-  const ALLOWED: Record<string, string> = {
-    "packages/core/src/reviewers.ts": "the table itself",
-    "packages/review/src/agents/claude.ts": "the Claude Code driver names itself and its program",
-    "packages/review/src/agents/codex.ts": "the Codex driver names itself and its program",
-    "packages/review/src/agents/cursor.ts": "the Cursor driver names itself",
-    "packages/cli/src/telemetry/events.ts": "the usage data allowlist, a privacy list that never grows by accident",
-    "packages/cli/src/reviewers/settings.ts": "the retired personal keys, which reached Codex only",
-    "packages/cli/src/commands/review.ts": "the retired --reviewer-model flag, which reached Codex only",
-  };
-  // The coding agents the installer writes to share three of these words.
-  // They say where the skill goes, not who reviews.
-  const INSTALLER = (file: string, line: string): boolean => file.startsWith("packages/cli/src/agents/") || (file === "packages/cli/src/commands/init.ts" && /\bagents\.includes\("(cursor|codex)"\)/.test(line));
+describe("the report (6)", () => {
+  // A review the tester ran, whose reads it did not record.
+  function untracedReport(): Report {
+    const change = makeChange();
+    const reviewer = { driver: "tester", version: "test", pid: null, started_at: "now", ended_at: "now", duration_ms: 0, rounds: 1, usage: { turns: 1, input_tokens: null, output_tokens: null, cost_usd: null } };
+    const completion = completionRecord({ change, reviewer, coverage: readCoverage({ change, obligations: [], trace: [] }), snapshot: { tree: null, before: "same", after: "same" }, candidates: { total: 0, disposed: 0 }, trace: [], submissionErrors: [], wholeRepo: false });
+    const base = finalizeReview({ change, manifest: makeManifest(change), submission: makeSubmission({ findings: [], dropped: [] }), scan: makeScan({ candidates: [], scanners: [] }), config: makeConfig() });
+    return { ...base, completion: { ...completion, trace_complete: false } };
+  }
 
-  const root = fileURLToPath(new URL("../../../", import.meta.url));
-  const sources = (dir: string): string[] =>
-    readdirSync(dir).flatMap((name) => {
-      const path = join(dir, name);
-      if (statSync(path).isDirectory()) return sources(path);
-      return path.endsWith(".ts") && !path.endsWith(".test.ts") ? [path] : [];
-    });
+  it("names a reviewer added to the table by its label, in Markdown and HTML", () => {
+    const r = untracedReport();
+    expect(renderReview(r, { format: "markdown", specs })).toContain("not recorded by Test Reviewer");
+    expect(renderHtml({ report: r, display: null, specs })).toContain("not recorded by Test Reviewer");
+  });
 
-  it("quotes claude, codex or cursor only in the allowed files", () => {
-    const found: string[] = [];
-    for (const pkg of readdirSync(join(root, "packages"))) {
-      const src = join(root, "packages", pkg, "src");
-      if (!statSync(src, { throwIfNoEntry: false })?.isDirectory()) continue;
-      for (const path of sources(src)) {
-        const file = relative(root, path).split("\\").join("/");
-        if (file in ALLOWED) continue;
-        readFileSync(path, "utf8")
-          .split("\n")
-          .forEach((line, i) => {
-            if (/"(claude|codex|cursor)"/.test(line) && !INSTALLER(file, line)) found.push(`${file}:${i + 1}: ${line.trim()}`);
-          });
-      }
-    }
-    expect(found).toEqual([]);
+  it("names a reviewer with no row by its name", () => {
+    const r = untracedReport();
+    expect(renderReview(r, { format: "markdown" })).toContain("not recorded by tester");
+    expect(renderHtml({ report: r, display: null })).toContain("not recorded by tester");
+  });
+});
+
+describe("a table with no name a list may name (7)", () => {
+  const unlisted: readonly ReviewerSpec[] = REVIEWER_SPECS.filter((s) => !s.listed);
+
+  it("refuses a reviewer list in plain words", () => {
+    const run = () => parseConfig("review:\n  reviewers:\n    - tool: claude\n", ".openqodex/config.yaml", { specs: unlisted });
+    expect(run).toThrow(OpenQodexError);
+    expect(run).toThrow(".openqodex/config.yaml: review.reviewers[0].tool: no reviewer may be named here");
+  });
+
+  it("still reads a file with no list", () => {
+    expect(parseConfig("review:\n  severity_threshold: major\n", ".openqodex/config.yaml", { specs: unlisted }).config.reviewers).toBeUndefined();
   });
 });

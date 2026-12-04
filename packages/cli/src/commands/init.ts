@@ -27,7 +27,7 @@ import { clineCliData, targetsFor, teamSection, teamTargets, type Scope, type Ta
 import { runningContract } from "../contract.js";
 import { EXIT_OK, EXIT_TOOL_FAILED } from "../exit-codes.js";
 import { DRIVERS, hostAgent } from "@openqodex/review";
-import { chooseReviewerList, defaultReviewerList, insertReviewerList, plannedLabel } from "../reviewers/list.js";
+import { chooseReviewerList, defaultReviewerList, insertReviewerList, noneCanStart, plannedLabel } from "../reviewers/list.js";
 import { launcherPath, launcherRunner, launcherUsers, oldLocks, openqodexHomeDir, planRuntime, planRuntimeRemoval, pruneRuntimes, removeOldLocks, staleRuntimes } from "../launcher.js";
 import { planGitHook, planGitHookRemoval, setHookChoice } from "./hook.js";
 import { instructionCandidates, mergeInstructionChoice, writeInstructionChoice } from "../instructions.js";
@@ -47,10 +47,6 @@ const USAGE =
 
 // The one question init asks, after the whole plan.
 const WRITE_QUESTION = "Write these files?";
-
-// The reviewers a list may name, as a sentence denies them all: "neither
-// Claude Code nor Codex".
-const noneOfListed = (labels: readonly string[] = listedLabels()): string => (labels.length === 2 ? `neither ${labels[0]} nor ${labels[1]}` : `none of ${orList(labels)}`);
 
 // The auto order, as init's lines name it.
 const autoTries = (): string => ["a review tries the agent it runs from", ...autoLabels().map((l) => `then ${l}`)].join(", ");
@@ -795,7 +791,7 @@ async function planReviewerList(s: Setup, actions: Action[], record: InstallReco
   if (before === null && planned === undefined) return;
   const proposed = await defaultReviewerList(DRIVERS, repoRoot);
   if (proposed.entries.length === 0) {
-    out(`Reviewer list: none written, since ${noneOfListed()} can start here; ${autoTries()}. Set review.reviewers in .openqodex/config.yaml to choose.`);
+    out(`Reviewer list: none written, since ${noneCanStart()} can start here; ${autoTries()}. Set review.reviewers in .openqodex/config.yaml to choose.`);
     return;
   }
   const numbered = (entries: ReviewerEntry[], ready: boolean[]): string => entries.map((e, i) => `${i + 1}. ${plannedLabel(e, ready[i]!)}`).join("; ");

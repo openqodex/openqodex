@@ -12,12 +12,16 @@
 //  3. doctor's readiness rows leave the new name out or label it wrongly.
 //  4. A driver has no row in the table, or a row has no driver.
 //  5. Usage data sends a reviewer or host agent name it does not list.
-import { afterAll, describe, expect, it } from "vitest";
+//  6. `auto` starts a reviewer whose row keeps it out of the auto order, or
+//     naming that reviewer does not start it.
+//  7. init names a reviewer it never proposes, one with no init entry, in
+//     the list it writes or in the line that says none can start.
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { REVIEWER_NAMES, REVIEWER_SPECS, hostReviewer } from "@openqodex/core";
 import type { ReviewerSpec } from "@openqodex/core";
-import { DRIVERS, claudeDriver, codexDriver, cursorDriver, driverFor } from "@openqodex/review";
+import { DRIVERS, claudeDriver, codexDriver, cursorDriver, driverFor, reviewerOrder } from "@openqodex/review";
 import type { ReviewerDriver } from "@openqodex/review";
-import { defaultReviewerList, listReadiness, reviewerChoice } from "../src/reviewers/list.js";
+import { defaultReviewerList, listReadiness, noneCanStart, reviewerChoice } from "../src/reviewers/list.js";
 import { commonProps, reviewProps, validate } from "../src/telemetry/events.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
@@ -37,14 +41,16 @@ const tester: ReviewerSpec = {
 };
 // A reviewer whose init entry takes the first model its login lists, as Codex's does.
 const lister: ReviewerSpec = { ...tester, name: "lister", label: "Lister", hostEnv: null, initEntry: { firstModel: true, effort: "deep" } };
-const specs: readonly ReviewerSpec[] = [...REVIEWER_SPECS, tester, lister];
+// A reviewer a list may name that auto never starts and init never proposes.
+const optin: ReviewerSpec = { ...tester, name: "optin", label: "Opt In", auto: false, hostEnv: null, initEntry: null };
+const specs: readonly ReviewerSpec[] = [...REVIEWER_SPECS, tester, lister, optin];
 
-function driver(name: string, top: string | null = null): ReviewerDriver {
+function driver(name: string, top: string | null = null, ok = true): ReviewerDriver {
   return {
     name,
     traced: false,
     async detect() {
-      return { ok: true as const, version: "1.0.0", bin: `/fake/${name}` };
+      return ok ? { ok: true as const, version: "1.0.0", bin: `/fake/${name}` } : { ok: false as const, missing: `${name} is not installed`, fix: `install ${name}` };
     },
     async models() {
       return top === null ? null : { models: [top], top };
@@ -79,6 +85,58 @@ describe("init's proposed list (2)", () => {
     expect((await defaultReviewerList([driver("lister", "t-2")], dir, specs)).entries).toEqual([{ tool: "lister", model: "t-2", effort: "deep" }]);
     // gpt-5.5 passes Codex's rule. The lister's rule refuses it, so its own default model is kept.
     expect((await defaultReviewerList([driver("lister", "gpt-5.5")], dir, specs)).entries).toEqual([{ tool: "lister", effort: "deep" }]);
+  });
+});
+
+describe("the auto order (6)", () => {
+  // Run from no agent, whatever runs these tests.
+  beforeEach(() => {
+    for (const name of ["CLAUDECODE", "CODEX_THREAD_ID", "CURSOR_AGENT"]) vi.stubEnv(name, "");
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  // What a review does with an order: the first driver whose detect() says
+  // it can start, and the reason of each one passed by.
+  async function pick(order: readonly ReviewerDriver[]): Promise<{ started: string | null; reasons: string[] }> {
+    const reasons: string[] = [];
+    for (const d of order) {
+      const found = await d.detect(".");
+      if (found.ok) return { started: d.name, reasons };
+      reasons.push(`${d.name}: ${found.missing}; ${found.fix}`);
+    }
+    return { started: null, reasons };
+  }
+
+  it("never starts a reviewer kept out of it, even one that can start", async () => {
+    expect((await pick(reviewerOrder("auto", [driver("optin"), driver("claude")], specs))).started).toBe("claude");
+    expect((await pick(reviewerOrder("auto", [driver("optin"), driver("claude", null, false)], specs))).started).toBeNull();
+  });
+
+  it("starts that reviewer when it is named", async () => {
+    expect((await pick(reviewerOrder("optin", [driver("claude"), driver("optin")], specs))).started).toBe("optin");
+  });
+
+  it("still names why Cursor cannot start, after the others", async () => {
+    const { started, reasons } = await pick(reviewerOrder("auto", [driver("claude", null, false), driver("codex", null, false), cursorDriver]));
+    expect(started).toBeNull();
+    expect(reasons.map((r) => r.split(":")[0])).toEqual(["claude", "codex", "cursor"]);
+    expect(reasons[2]).toMatch(/^cursor: not enabled/);
+  });
+});
+
+describe("init and a reviewer with no init entry (7)", () => {
+  it("leaves it out of the list it writes", async () => {
+    const dir = tempDir("oq-registry-init-");
+    const { entries } = await defaultReviewerList([driver("optin"), driver("tester")], dir, specs);
+    expect(entries.map((e) => e.tool)).toEqual(["tester"]);
+  });
+
+  it("leaves it out of the line that says none can start", () => {
+    expect(noneCanStart(specs)).toBe("none of Claude Code, Codex, Test Reviewer or Lister");
+    expect(noneCanStart([...REVIEWER_SPECS, optin])).toBe("neither Claude Code nor Codex");
+    expect(noneCanStart()).toBe("neither Claude Code nor Codex");
   });
 });
 

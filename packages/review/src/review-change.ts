@@ -62,6 +62,9 @@ import {
   shortenedMissing,
   entryLabel,
   passedLines,
+  REVIEWER_SPECS,
+  hostReviewer,
+  reviewerSpec,
 } from "@openqodex/core";
 import type {
   BaseSource,
@@ -81,6 +84,7 @@ import type {
   ResolveTool,
   ReviewerRecord,
   ReviewerSessionRecord,
+  ReviewerSpec,
   RunManifest,
   RunTarget,
   ScanResult,
@@ -94,7 +98,7 @@ import { PacketCollision, PacketLeak, renderImpactBlock, writePacket } from "@op
 import type { Graph, GraphStore, Lease } from "@openqodex/graph";
 import { createToolResolver, isSettingsFilePath } from "@openqodex/scanners";
 import { meterSession } from "./agent-usage.js";
-import { REVIEWER_NAMES, cannotServe, hostAgent } from "./agents/driver.js";
+import { cannotServe } from "./agents/driver.js";
 import type { Detected, ReviewerDriver, ReviewerSession, Turn } from "./agents/driver.js";
 import { checkContext, useContext } from "./context.js";
 import type { ContextItem } from "./context.js";
@@ -406,15 +410,33 @@ async function pickFrom(list: readonly ReviewerEntry[], from: number, drivers: r
 // when its driver is enabled, else the first enabled driver. A driver is
 // enabled when detect() says its agent is installed, logged in and
 // isolated; one that is not (Cursor, or Codex inside its own sandbox) says
-// why and is passed by. An unknown name throws.
-export function reviewerOrder(choice: string, drivers: readonly ReviewerDriver[]): ReviewerDriver[] {
-  if (choice !== "auto" && !(REVIEWER_NAMES as readonly string[]).includes(choice)) {
-    throw new OpenQodexError(`--reviewer must be auto or one of ${REVIEWER_NAMES.join(", ")}, not ${choice}`);
+// why and is passed by. In `auto`, a driver whose row says auto: false,
+// other than the agent running the command, keeps its place, so the reason
+// it cannot start is still named, but it never starts: when it could, it
+// says to name it. An unknown name throws. `specs`: the reviewer table;
+// tests pass their own.
+export function reviewerOrder(choice: string, drivers: readonly ReviewerDriver[], specs: readonly ReviewerSpec[] = REVIEWER_SPECS): ReviewerDriver[] {
+  const names = specs.map((s) => s.name);
+  if (choice !== "auto" && !names.includes(choice)) {
+    throw new OpenQodexError(`--reviewer must be auto or one of ${names.join(", ")}, not ${choice}`);
   }
-  const host = hostAgent();
-  return choice !== "auto"
-    ? drivers.filter((d) => d.name === choice)
-    : [...drivers.filter((d) => d.name === host), ...drivers.filter((d) => d.name !== host)];
+  if (choice !== "auto") return drivers.filter((d) => d.name === choice);
+  const host = hostReviewer(process.env, specs);
+  const order = [...drivers.filter((d) => d.name === host), ...drivers.filter((d) => d.name !== host)];
+  return order.map((d) => (d.name === host || reviewerSpec(d.name, specs)?.auto !== false ? d : namedOnly(d)));
+}
+
+// `driver`, whose detect() says it cannot start when it could: auto does
+// not start it, and --reviewer <name> does. Its own reason stands when it
+// cannot start anyway.
+function namedOnly(driver: ReviewerDriver): ReviewerDriver {
+  return {
+    ...driver,
+    async detect(repoRoot) {
+      const found = await driver.detect(repoRoot);
+      return found.ok ? { ok: false, missing: "auto does not start it", fix: `name it: --reviewer ${driver.name}` } : found;
+    },
+  };
 }
 
 async function chooseReviewer(choice: string | readonly ReviewerEntry[], drivers: readonly ReviewerDriver[], repoRoot: string, cache: ReadinessCache): Promise<Chosen> {

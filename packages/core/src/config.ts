@@ -273,7 +273,7 @@ const severityLevel = z.enum(SEVERITIES as [Severity, ...Severity[]]);
 // Built twice: strict, to name every unknown key, and stripping, to read the
 // values. The parsed YAML is never edited, because a YAML alias can share one
 // object between two sections.
-function schemas(strict: boolean, listed: [string, ...string[]] = LISTED_REVIEWERS) {
+function schemas(strict: boolean, listed: readonly string[] = LISTED_REVIEWERS) {
   const obj = strict ? z.strictObject : z.object;
 
   const map = obj({
@@ -315,7 +315,7 @@ function schemas(strict: boolean, listed: [string, ...string[]] = LISTED_REVIEWE
   // Each tool's model and effort are checked once the entry is read
   // (parseConfig), where the tool is known.
   const reviewer = obj({
-    tool: z.enum(listed),
+    tool: listed.length > 0 ? z.enum(listed as [string, ...string[]]) : z.never({ error: "no reviewer may be named here" }),
     model: z.string().optional(),
     effort: z.string().optional(),
   });
@@ -498,7 +498,7 @@ function lookup(data: unknown, path: string[]): { set: boolean; value: unknown }
 export function parseConfig(source: string, file: string = CONFIG_FILE, opts: ParseOptions = {}): { config: Config; warnings: string[] } {
   const changes = opts.changes ?? CONFIG_CHANGES;
   const specs = opts.specs ?? REVIEWER_SPECS;
-  const listed = specs.filter((s) => s.listed).map((s) => s.name) as [string, ...string[]];
+  const listed = specs.filter((s) => s.listed).map((s) => s.name);
   const { STRICT: strictSchemas, STRIPPING: strippingSchemas } = opts.specs === undefined ? { STRICT, STRIPPING } : { STRICT: schemas(true, listed), STRIPPING: schemas(false, listed) };
   let data: unknown;
   try {

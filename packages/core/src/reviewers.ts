@@ -33,7 +33,9 @@ export type ReviewerSpec = {
   label: string;
   // Whether review.reviewers may name it.
   listed: boolean;
-  // Whether the auto order names it, after the agent the review runs from.
+  // Whether `auto` may start it when the review runs from another agent.
+  // False: only --reviewer or a list starts it, and auto still names why it
+  // cannot start.
   auto: boolean;
   // The variable that says the review was started from inside this agent:
   // equal to `value` when given, else set and not empty.

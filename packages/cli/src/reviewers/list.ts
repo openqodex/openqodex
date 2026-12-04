@@ -2,7 +2,7 @@
 // as the commands use it: the one-run override from the command line, the
 // list `init` writes when the file has none, and whether each entry can
 // start on this machine (doctor, init).
-import { CONFIG_MAX_BYTES, OpenQodexError, REVIEWERS_SINCE, REVIEWER_SPECS, entryLabel, hostReviewer, loadConfig, readRepoFile, reviewerEffortProblem, reviewerModelProblem } from "@openqodex/core";
+import { CONFIG_MAX_BYTES, OpenQodexError, REVIEWERS_SINCE, REVIEWER_SPECS, entryLabel, hostReviewer, loadConfig, orList, readRepoFile, reviewerEffortProblem, reviewerModelProblem } from "@openqodex/core";
 import type { ReviewerEntry, ReviewerSpec } from "@openqodex/core";
 import { entryCanStart, readinessCache } from "@openqodex/review";
 import type { ReviewerDriver } from "@openqodex/review";
@@ -36,6 +36,17 @@ export function reviewerChoice(flag: string | undefined, effort: string | undefi
   return [{ tool, ...(model !== undefined ? { model } : {}), ...(effort !== undefined ? { effort } : {}) }];
 }
 
+// The rows init may propose: a list may name them, and each has an init
+// entry.
+const proposable = (specs: readonly ReviewerSpec[]): ReviewerSpec[] => specs.filter((s) => s.listed && s.initEntry !== null);
+
+// The reviewers init may propose, as a sentence denies them all: "neither
+// Claude Code nor Codex".
+export function noneCanStart(specs: readonly ReviewerSpec[] = REVIEWER_SPECS): string {
+  const labels = proposable(specs).map((s) => s.label);
+  return labels.length === 2 ? `neither ${labels[0]} nor ${labels[1]}` : `none of ${orList(labels)}`;
+}
+
 // The list `init` writes when the project has none: the agent running init
 // first, then each other one a list may name, when it can start here. Each
 // entry is its row's initEntry: Claude Code reviews with opus at high
@@ -45,7 +56,7 @@ export function reviewerChoice(flag: string | undefined, effort: string | undefi
 // reviews with `auto`.
 export async function defaultReviewerList(drivers: readonly ReviewerDriver[], repoRoot: string, specs: readonly ReviewerSpec[] = REVIEWER_SPECS): Promise<{ entries: ReviewerEntry[]; ready: boolean[] }> {
   const host = hostReviewer(process.env, specs);
-  const order = specs.filter((s) => s.listed && s.initEntry !== null).sort((a, b) => Number(b.name === host) - Number(a.name === host));
+  const order = proposable(specs).sort((a, b) => Number(b.name === host) - Number(a.name === host));
   const entries: ReviewerEntry[] = [];
   const ready: boolean[] = [];
   for (const spec of order) {
