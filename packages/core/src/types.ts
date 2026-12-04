@@ -629,8 +629,9 @@ export type ReviewerUsage = { turns: number; input_tokens: number | null; output
 // An entry of a project's reviewer list that did not review: `skipped`, it
 // could not start on this machine; `failed`, its model could not serve (a
 // limit, a model it does not have) and the review started again on the next
-// entry. `reason` is one line.
-export type PassedReviewer = { tool: string; model?: string; effort?: string; outcome: "skipped" | "failed"; reason: string };
+// entry. `reason` is one line. A keyed provider's entry has `provider` in
+// place of `tool`.
+export type PassedReviewer = { tool?: string; provider?: string; model?: string; effort?: string; outcome: "skipped" | "failed"; reason: string };
 
 // The entries passed over, as the report lines print them.
 export function passedLines(passed: readonly PassedReviewer[] | undefined): string[] {

@@ -114,7 +114,7 @@ describe("the real table, as a person reads it today (5)", () => {
 
   it("keeps the config help text", () => {
     expect(CONFIG_KEYS.find((k) => k.key === "review.reviewers")?.description).toBe(
-      "The reviewers to try, top to bottom, each a `tool` (claude or codex) with an optional `model` and `effort`. One that cannot start here is passed over with its reason; one whose model hits a limit or cannot serve stops the review, which starts again on the next entry. Empty: the agent you run the review from, then Claude Code, then Codex. `openqodex guide config` lists the values each tool takes.",
+      "The reviewers to try, top to bottom, each a `tool` (claude or codex) with an optional `model` and `effort`, or a keyed `provider` with a `model`. A provider reviews only when the developer set it up in their own ~/.openqodex/config.yaml; this file never holds its address or key. One that cannot start here is passed over with its reason; one whose model hits a limit or cannot serve stops the review, which starts again on the next entry. Empty: the agent you run the review from, then Claude Code, then Codex. `openqodex guide config` lists the values each tool takes.",
     );
   });
 });

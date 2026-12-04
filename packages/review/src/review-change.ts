@@ -61,6 +61,7 @@ import {
   resolveInstructionFiles,
   shortenedMissing,
   entryLabel,
+  notSetUpLine,
   passedLines,
   REVIEWER_SPECS,
   hostReviewer,
@@ -360,7 +361,8 @@ type Chosen = (Picked & { passed: PassedReviewer[] }) | { unavailable: string[];
 // One passed entry as the unavailable page and the receipt list it.
 // One entry passed over or failed, as the run's lines and reasons name it.
 const passedReason = (p: PassedReviewer): string => passedLines([p])[0]!;
-const entryOf = (entry: ReviewerEntry): Omit<PassedReviewer, "outcome" | "reason"> => ({ tool: entry.tool, ...(entry.model !== undefined ? { model: entry.model } : {}), ...(entry.effort !== undefined ? { effort: entry.effort } : {}) });
+const entryOf = (entry: ReviewerEntry): Omit<PassedReviewer, "outcome" | "reason"> =>
+  entry.provider !== undefined ? { provider: entry.provider, model: entry.model } : { tool: entry.tool, ...(entry.model !== undefined ? { model: entry.model } : {}), ...(entry.effort !== undefined ? { effort: entry.effort } : {}) };
 
 // Whether a list's entry can start on this machine, and why not: no driver
 // of that name, its agent not installed, not logged in or refused (detect),
@@ -377,6 +379,9 @@ export type ReadinessCache = { detect: Map<string, Promise<Detected>>; models: M
 export const readinessCache = (): ReadinessCache => ({ detect: new Map(), models: new Map() });
 
 export async function entryCanStart(entry: ReviewerEntry, drivers: readonly ReviewerDriver[], repoRoot: string, cache: ReadinessCache = readinessCache()): Promise<{ ok: true; driver: ReviewerDriver; version: string; bin: string; modelChecked: boolean } | { ok: false; reason: string }> {
+  // A keyed provider is not a driver: the command resolves it from the
+  // developer's machine (ReviewDeps.models).
+  if (entry.provider !== undefined) return { ok: false, reason: notSetUpLine(entry.provider) };
   const driver = drivers.find((d) => d.name === entry.tool);
   if (driver === undefined) return { ok: false, reason: "no reviewer of that name" };
   if (!cache.detect.has(driver.name)) cache.detect.set(driver.name, driver.detect(repoRoot));

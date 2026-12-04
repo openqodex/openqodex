@@ -100,8 +100,16 @@ export const REVIEWER_NAMES: readonly string[] = REVIEWER_SPECS.map((s) => s.nam
 export const LISTED_REVIEWERS = REVIEWER_SPECS.filter((s) => s.listed).map((s) => s.name) as [string, ...string[]];
 export type ListedReviewer = string;
 
-// One entry of the list. `model` and `effort` left out: the tool's own default.
-export type ReviewerEntry = { tool: string; model?: string; effort?: string };
+// One entry of the list: a login tool, its `model` and `effort` left out for
+// the tool's own default; or a keyed provider and its model. A provider's
+// address and key are never in an entry: the developer's machine holds them
+// (providers.ts).
+export type ReviewerEntry = { tool: string; model?: string; effort?: string; provider?: never } | { provider: string; model: string; tool?: never; effort?: never };
+
+// The tool or the provider an entry names.
+export function entryName(entry: { tool?: string; provider?: string }): string {
+  return entry.tool ?? entry.provider ?? "";
+}
 
 // The efforts of each name a list may name.
 export const REVIEWER_EFFORTS: Readonly<Record<string, readonly string[]>> = Object.fromEntries(REVIEWER_SPECS.filter((s) => s.listed).map((s) => [s.name, s.efforts]));
@@ -184,7 +192,8 @@ export function orList(words: readonly string[]): string {
   return words.length <= 1 ? (words[0] ?? "") : `${words.slice(0, -1).join(", ")} or ${words[words.length - 1]}`;
 }
 
-// One entry as a person reads it: `claude, model opus, effort high`.
-export function entryLabel(entry: ReviewerEntry): string {
-  return [entry.tool, ...(entry.model !== undefined ? [`model ${entry.model}`] : []), ...(entry.effort !== undefined ? [`effort ${entry.effort}`] : [])].join(", ");
+// One entry as a person reads it: `claude, model opus, effort high`, or
+// `deepseek, model deepseek-chat`.
+export function entryLabel(entry: { tool?: string; provider?: string; model?: string; effort?: string }): string {
+  return [entryName(entry), ...(entry.model !== undefined ? [`model ${entry.model}`] : []), ...(entry.effort !== undefined ? [`effort ${entry.effort}`] : [])].join(", ");
 }

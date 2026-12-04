@@ -15,7 +15,8 @@ import { z } from "zod";
 import { MAX_GLOB } from "./glob.js";
 import { nearestName } from "./names.js";
 import { isRepoState, readFileBounded, readRepoFile } from "./repo-state.js";
-import { LISTED_REVIEWERS, REVIEWER_SPECS, autoOrderText, orList, reviewerEffortProblem, reviewerModelProblem } from "./reviewers.js";
+import { LISTED_REVIEWERS, REVIEWER_SPECS, autoOrderText, orList, reviewerEffortProblem, reviewerModelProblem, shownValue } from "./reviewers.js";
+import { PROVIDER_MODEL, providerNameProblem, refuseProviderKeys } from "./providers.js";
 import type { ReviewerSpec } from "./reviewers.js";
 import type { ReviewerEntry } from "./reviewers.js";
 import { SEVERITIES } from "./severity.js";
@@ -96,7 +97,7 @@ export const CONFIG_KEYS: readonly ConfigKey[] = [
   {
     key: "review.reviewers",
     default: "[]",
-    description: `The reviewers to try, top to bottom, each a \`tool\` (${orList(LISTED_REVIEWERS)}) with an optional \`model\` and \`effort\`. One that cannot start here is passed over with its reason; one whose model hits a limit or cannot serve stops the review, which starts again on the next entry. Empty: ${autoOrderText()}. \`openqodex guide config\` lists the values each tool takes.`,
+    description: `The reviewers to try, top to bottom, each a \`tool\` (${orList(LISTED_REVIEWERS)}) with an optional \`model\` and \`effort\`, or a keyed \`provider\` with a \`model\`. A provider reviews only when the developer set it up in their own ~/.openqodex/config.yaml; this file never holds its address or key. One that cannot start here is passed over with its reason; one whose model hits a limit or cannot serve stops the review, which starts again on the next entry. Empty: ${autoOrderText()}. \`openqodex guide config\` lists the values each tool takes.`,
   },
   {
     key: "review.reviewer_web",
@@ -315,7 +316,9 @@ function schemas(strict: boolean, listed: readonly string[] = LISTED_REVIEWERS) 
   // Each tool's model and effort are checked once the entry is read
   // (parseConfig), where the tool is known.
   const reviewer = obj({
-    tool: listed.length > 0 ? z.enum(listed as [string, ...string[]]) : z.never({ error: "no reviewer may be named here" }),
+    tool: (listed.length > 0 ? z.enum(listed as [string, ...string[]]) : z.never({ error: "no reviewer may be named here" })).optional(),
+    // A keyed provider the developer's machine defines (providers.ts).
+    provider: z.string().optional(),
     model: z.string().optional(),
     effort: z.string().optional(),
   });
@@ -526,6 +529,9 @@ export function parseConfig(source: string, file: string = CONFIG_FILE, opts: Pa
   function failAt(path: PropertyKey[], message: string): never {
     fail(file, shown(path), message);
   }
+  // A provider's address, a key or a machine switch stops the file here,
+  // before the schema only warns about unknown keys (providers.ts).
+  refuseProviderKeys(data, file, (path) => keyPath(shown(path)));
 
   // Keys of the hosted file, and keys a release removed: each warned about
   // once, with its reason, and not again as unknown.
@@ -598,12 +604,25 @@ export function parseConfig(source: string, file: string = CONFIG_FILE, opts: Pa
     warnings.push("openqodex_telemetry: expected 0 or 1 (true, false, on and off also work); usage data is off for this repository");
   }
 
-  const reviewers: ReviewerEntry[] = (yaml.review?.reviewers ?? []).map((entry, i) => {
+  const reviewers: ReviewerEntry[] = (yaml.review?.reviewers ?? []).map((entry, i): ReviewerEntry => {
+    const at = (...key: string[]) => ["review", "reviewers", i, ...key];
+    if (entry.tool !== undefined && entry.provider !== undefined) failAt(at(), "an entry names a tool or a provider, not both");
+    if (entry.provider !== undefined) {
+      const name = entry.provider;
+      const bad = providerNameProblem(name);
+      if (bad !== null) failAt(at("provider"), bad);
+      if (entry.effort !== undefined) failAt(at("effort"), "a provider takes no effort");
+      if (entry.model === undefined) failAt(at("model"), `${name} needs a model, such as provider: ${name} with model: <name>`);
+      if (!PROVIDER_MODEL.test(entry.model)) failAt(at("model"), `must be a model name of letters, digits and . _ : / @ -, not ${shownValue(entry.model)}`);
+      return { provider: name, model: entry.model };
+    }
+    if (entry.tool === undefined) failAt(at(), `an entry needs a tool (${orList(listed)}) or a provider`);
+    const tool = entry.tool;
     for (const [key, problem] of [["model", reviewerModelProblem], ["effort", reviewerEffortProblem]] as const) {
-      const why = entry[key] === undefined ? null : problem(entry.tool, entry[key], specs);
+      const why = entry[key] === undefined ? null : problem(tool, entry[key], specs);
       if (why !== null) failAt(["review", "reviewers", i, key], why);
     }
-    return { tool: entry.tool, ...(entry.model !== undefined ? { model: entry.model } : {}), ...(entry.effort !== undefined ? { effort: entry.effort } : {}) };
+    return { tool, ...(entry.model !== undefined ? { model: entry.model } : {}), ...(entry.effort !== undefined ? { effort: entry.effort } : {}) };
   });
   const web = yaml.review?.reviewer_web;
 

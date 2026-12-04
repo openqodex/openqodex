@@ -21,7 +21,7 @@ import { join, relative, resolve } from "node:path";
 import { OpenQodexError, STATE_DIR, gateReceipt, openReportDir, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, writeLatest, writeReportFiles } from "@openqodex/core";
 import type { ChangeScope, Config, Latest, ReviewerSessionRecord, Severity } from "@openqodex/core";
 import { DEPTH_ENV, DRIVERS, TIMED_OUT, redactStored, reviewerOrder, runReviewCore } from "@openqodex/review";
-import { loadConfig, passedLines, reviewerLabel } from "@openqodex/core";
+import { entryName, loadConfig, passedLines, reviewerLabel } from "@openqodex/core";
 import type { CorrectionRound, ReviewCoreResult, ReviewDeps, ReviewerDriver } from "@openqodex/review";
 import { createToolResolver } from "@openqodex/scanners";
 import { announceRepoFiles } from "./agents/repo-folder.js";
@@ -117,7 +117,7 @@ export async function reviewerReadiness(repoRoot: string, drivers: readonly Revi
   if (listed !== undefined) {
     const rows = await listReadiness(listed, drivers, repoRoot);
     const first = rows.find((r) => r.version !== null);
-    if (first !== undefined) return { ready: { name: first.entry.tool, version: first.version! }, reasons: [] };
+    if (first !== undefined) return { ready: { name: entryName(first.entry), version: first.version! }, reasons: [] };
     return { ready: null, reasons: rows.map((r) => `${r.label}: ${r.line}`) };
   }
   const choice = "auto";
