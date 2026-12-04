@@ -215,7 +215,9 @@ function selected(spans: Span[], range?: DiffRange): [number, number][] {
 // cutRows bytes, instead of skipped; for a reader that cuts long rows anyway.
 // onCutRows: called before each page is yielded, with the rows of that page
 // the reader cut, counted from 0 over its rows other than "\" lines.
-export type DiffReadOptions = { oldRanges?: readonly (readonly [number, number])[]; exact?: boolean; sections?: boolean; original?: boolean; join?: boolean; groups?: ReadonlySet<number>; onLimit?: () => void; cutRows?: number; onCutRows?: (rows: ReadonlySet<number>) => void };
+// context: in exact mode, also the unchanged rows up to this many new-side
+// lines before and after the range, each at most contextRowBytes long.
+export type DiffReadOptions = { oldRanges?: readonly (readonly [number, number])[]; exact?: boolean; sections?: boolean; original?: boolean; join?: boolean; groups?: ReadonlySet<number>; onLimit?: () => void; cutRows?: number; onCutRows?: (rows: ReadonlySet<number>) => void; context?: number; contextRowBytes?: number };
 
 // A hunk may itself be hundreds of MB. Pages retain its cursors, so a
 // selected range reads only nearby bytes, and full walks release each page.
@@ -235,8 +237,12 @@ export function* indexedHunks(entry: DiffEntry, range?: DiffRange, maxBytes = In
   const skipped = new Set<number>();
   const noted = new Set<number>();
   if (options.original) for (const span of spans) if ((!options.groups || options.groups.has(span.group)) && span.end - span.offset > maxBytes) skipped.add(span.group);
+  // Context rows can sit in the page before or after the range's pages.
+  const context = options.exact && range && range.side !== "old" ? options.context ?? 0 : 0;
+  const window = context > 0 ? { ...range!, start: Math.max(1, range!.start - context), end: range!.end + context } : range;
+  const contextRowBytes = options.contextRowBytes ?? Infinity;
   try {
-    for (const [from, to] of selected(spans, range)) for (let at = from; at < to;) {
+    for (const [from, to] of selected(spans, window)) for (let at = from; at < to;) {
       const firstAt = at;
       const span = spans[at++]!;
       let last = span;
@@ -282,9 +288,13 @@ export function* indexedHunks(entry: DiffEntry, range?: DiffRange, maxBytes = In
           const oldRanges = options.oldRanges;
           while (oldRanges && oldAt < oldRanges.length && old > oldRanges[oldAt]![1]) oldAt++;
           const owned = !oldRanges || Boolean(oldRanges[oldAt] && old >= oldRanges[oldAt]![0]);
+          // An unchanged row near the range is wanted when its text, without
+          // marker and line feed, is short. An added row outside the range
+          // never is: it is another edit.
           const wanted = marker === "\\" ? chunks.length > 0 : marker === "-"
             ? range.side === "old" ? old >= range.start && old <= range.end : Boolean(owned && range.old && old >= range.old[0] && old <= range.old[1])
-            : range.side !== "old" && next >= range.start && next <= range.end;
+            : range.side !== "old" && (next >= range.start && next <= range.end
+              || marker === " " && next >= window!.start && next <= window!.end && row.end - row.offset - 2 <= contextRowBytes);
           if (wanted) {
             const size = row.end - row.offset;
             bytes += size;

@@ -62,10 +62,19 @@ openqodex review <branch | #number | pull request link> [--base <ref>] [--review
   One checks correctness and safety.
   The other checks interfaces and conventions.
   Each finder gets the unit's changed ranges, nearby code and matching patterns.
+  Each changed range shows up to three unchanged lines on each side, for reading only.
+  A verifier refutes a defect on an unchanged line that was there before the change.
   The interfaces finder also gets the callers of each changed declaration in other files.
   The code graph's callers come first, then matches by name.
   At most 8 callers per declaration are shown, and the brief says how many were cut.
+  When the code graph answered, the work steps first tell each reviewer to read the graph's callers and callees.
+  The interfaces finder's steps also name its block of caller code.
+  They also name the graph's answer files, which hold every caller a list in the brief cut short.
   Finders name candidate defects with the lines that show them.
+  A finder lists every changed range it read.
+  It writes a note for each change that alters behaviour.
+  The note says whether the finder raised or ruled out that change.
+  A script refuses a note that says raised when no candidate names its ranges.
   A script checks every quoted line against the snapshot.
   Candidates without matching evidence are dropped.
   For each changed file, a fresh verifier checks the finder and scanner candidates on that file.

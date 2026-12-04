@@ -114,7 +114,9 @@ function recordedFind(brief, script) {
     if (quote === undefined || quote === "") return [];
     return { severity: f.severity, category: f.category, confidence: f.confidence ?? 1, file_path: f.file_path, line_number: f.line_number, ...(f.line_end === undefined ? {} : { line_end: f.line_end }), title: f.title, claim: f.problem, evidence: [{ file_path: f.file_path, line_number: f.line_number, quote }], lens: null };
   });
-  return JSON.stringify({ version: "find-1", change_id, unit, examined: hunks.map((h) => h.id), analysis: hunks.map((h) => ({ hunk: h.id, changed: script.summary || "The scripted operation changes here.", could_break: "Unsafe inputs can affect this operation." })), candidates });
+  // One analysis entry for the whole unit: raised when a candidate is, else ruled out.
+  const analysis = hunks.length ? [{ hunks: hunks.map((h) => h.id), changed: script.summary || "The scripted operation changes here.", could_break: "Unsafe inputs can affect this operation.", ...(candidates.length ? { outcome: "candidate" } : { outcome: "ruled_out", why: "The script holds no finding for these lines." }) }] : [];
+  return JSON.stringify({ version: "find-2", change_id, unit, examined: hunks.map((h) => h.id), analysis, candidates });
 }
 
 function recordedVerify(brief, script) {
