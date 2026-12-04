@@ -1,0 +1,81 @@
+// What a side by side review's report says about its reviewers: the
+// receipt's Reviewers block and the names after each finding, the text and
+// HTML reports' Reviewers block with time and cost, who found each finding
+// in the HTML, and the candidates the reviewers disagreed on.
+//
+// Ways it could fail, written before the code:
+//  1. The receipt hides which reviewers finished, or a failed reviewer's
+//     reason, since the receipt prints only some notes.
+//  2. A finding's line in the receipt does not say who found it.
+//  3. A reviewer that timed out but kept findings reads "It gave no answer".
+//  4. The HTML report leaves out who found a main finding.
+//  5. The disagreements of a side by side review are in no report.
+//  6. A report with no seats renders differently than before.
+import { describe, expect, it } from "vitest";
+import type { Report, ReportFinding, SeatRecord } from "../src/types.js";
+import { renderHtml } from "../src/render/html.js";
+import { renderReceipt, renderReview } from "../src/render/review.js";
+
+function finding(over: Partial<ReportFinding> = {}): ReportFinding {
+  return { origin: "agent", severity: "critical", category: "security", confidence: 0.9, file_path: "src/search.ts", line_number: 42, line_end: 42, title: "Search query built from request input", description: "d", problem: "p", consequence: "c", fix: "f", suggested_change: null, source: null, candidate: null, notes: [], ...over };
+}
+
+const usage = { calls: 3, input_tokens: 100, output_tokens: 50, cost_usd: 0.42 };
+const seat = (over: Partial<SeatRecord>): SeatRecord => ({ name: "claude:opus", label: "claude, model opus", kind: "agent", lead: false, status: "complete", merged: true, findings: 0, alone: 0, summary: null, duration_ms: 250_000, usage, ...over });
+
+const complete = { contract: "openqodex-review-1", status: "complete", missing: [], reviewer: null, snapshot: { change_id: "c", tree: null, before: "a", after: "a" }, candidates: { total: 0, disposed: 0 }, coverage: { hunks: 1, covered: 1, files_read: [], files_not_read: [], unread: [] }, trace_complete: true } as unknown as NonNullable<Report["completion"]>;
+
+function report(over: Partial<Report> = {}): Report {
+  return { version: 1, kind: "review", change_id: "0123456789abcdef", base: { ref: "main", sha: "abc" }, generated_at: "2026-12-05T00:00:00.000Z", verdict: "blocked", block_on_severity: "major", summary: "Looked.", findings: [finding({ found_by: ["claude:opus", "codex"] })], possible: [], below_threshold: 0, outside_change: [], low_confidence: [], not_reviewed: [], dropped: [], scanners: [], impact: null, not_reviewed_paths: [], stats: { files: 1, additions: 2, deletions: 0 }, completion: complete, ...over };
+}
+
+const two = (codex: Partial<SeatRecord>) => [seat({ lead: true, findings: 3, alone: 1 }), seat({ name: "codex", label: "codex", ...codex })];
+
+describe("a side by side review's reviewers in the outputs", () => {
+  it("1, 2. the receipt says how many finished, each reviewer's line, and who found each finding", () => {
+    const r = report({ seats: two({ status: "timed_out", reason: "the reviewer timed out and was stopped at the 30 minute cap", merged: false }) });
+    const out = renderReceipt(r, { html: "r.html", md: "r.md" });
+    expect(out).toContain("Reviewers: 1 of 2 finished.\n- claude, model opus: finished. 3 findings, 1 only it found.\n- codex: timed out. The reviewer timed out and was stopped at the 30 minute cap. It gave no answer.");
+    expect(out).toContain("1. Critical security: Search query built from request input (src/search.ts:42) [claude:opus, codex]");
+  });
+
+  it("3. a reviewer that timed out with findings kept says so", () => {
+    const out = renderReceipt(report({ seats: two({ status: "timed_out", reason: "the reviewer timed out and was stopped at the 30 minute cap", merged: true, findings: 1 }) }), { html: "r.html", md: "r.md" });
+    expect(out).toContain("- codex: timed out. The reviewer timed out and was stopped at the 30 minute cap. Its findings are kept.");
+  });
+
+  it("1. every other status has its own line", () => {
+    const out = renderReceipt(report({ seats: [seat({ lead: true }), seat({ name: "codex", label: "codex", status: "unavailable", reason: "codex is not logged in", merged: false }), seat({ name: "cursor", label: "cursor", status: "boundary", reason: "the reviewer used a tool it was not given: Bash", merged: false })] }), { html: "r.html", md: "r.md" });
+    expect(out).toContain("Reviewers: 1 of 3 finished.");
+    expect(out).toContain("- claude, model opus: finished. No findings.");
+    expect(out).toContain("- codex: could not start. Codex is not logged in.");
+    expect(out).toContain("- cursor: left its boundary. The reviewer used a tool it was not given: Bash. Its findings are not used.");
+  });
+
+  it("the text report has a Reviewers block with time and cost", () => {
+    const md = renderReview(report({ seats: two({ findings: 1, duration_ms: 12_000, usage: { ...usage, cost_usd: null } }) }), { format: "markdown" });
+    expect(md).toContain("claude, model opus: finished. 3 findings, 1 only it found. 4m 10s, 0.42 USD");
+    expect(md).toContain("codex: finished. 1 finding, 0 only it found. 12s, cost not reported");
+  });
+
+  it("4, 5. the HTML report names who found a main finding, the reviewers and the disagreements", () => {
+    const html = renderHtml({ report: report({ seats: two({}), disagreements: [{ candidate: "C1", token: "tok", raisedBy: "claude:opus", droppedBy: "codex", reason: "not reachable" }] }), display: null, paths: { html: "r.html", md: "r.md", json: "r.json" }, version: "0.0.0" } as unknown as Parameters<typeof renderHtml>[0]);
+    expect(html).toContain("Found by: claude:opus, codex");
+    expect(html).toContain('id="reviewers"');
+    expect(html).toContain("claude, model opus: finished. 3 findings, 1 only it found. 4m 10s, 0.42 USD");
+    expect(html).toContain("C1: raised by claude:opus, dropped by codex (not reachable)");
+  });
+
+  it("5. the text report lists a side by side review's disagreements", () => {
+    const md = renderReview(report({ seats: two({}), disagreements: [{ candidate: "C1", token: "tok", raisedBy: "claude:opus", droppedBy: "codex", reason: "not reachable" }] }), { format: "terminal" });
+    expect(md).toContain("C1: raised by claude:opus, dropped by codex (not reachable)");
+  });
+
+  it("6. a report with no seats has no Reviewers block and no names after its findings", () => {
+    const r = report({ findings: [finding()] });
+    expect(renderReceipt(r, { html: "r.html", md: "r.md" })).not.toContain("Reviewers:");
+    expect(renderReceipt(r, { html: "r.html", md: "r.md" })).toContain("(src/search.ts:42)\n");
+    const html = renderHtml({ report: r, display: null, paths: { html: "r.html", md: "r.md", json: "r.json" }, version: "0.0.0" } as unknown as Parameters<typeof renderHtml>[0]);
+    expect(html).not.toContain('id="reviewers"');
+  });
+});

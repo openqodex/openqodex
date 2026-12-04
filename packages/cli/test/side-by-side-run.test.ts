@@ -1,0 +1,149 @@
+// `openqodex review` with reviewers side by side: what the command writes
+// and prints. The reviewers are scripted drivers, the one stand-in the
+// repo's rules allow; git, the snapshot, the checks and the run folder are
+// real.
+//
+// Ways it could fail, written before the code:
+//  1. Two seats write their live records to one path, so one overwrites the
+//     other: reviewer.json, rounds.json, the briefs.
+//  2. A seat's folder name holds a slash or a colon from its name, so it
+//     nests or cannot be made on Windows.
+//  3. The top-level reviewer.json loses the shape the Action reads, or does
+//     not say how each seat ended.
+//  4. usage.json drops a seat's calls, or does not say whose each call was.
+//  5. The receipt says nothing of a seat that failed, or of who found each
+//     finding.
+//  6. One seat blocking and the other passing exits 0.
+//  7. A run with one reviewer writes a seats folder.
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Report } from "@openqodex/core";
+import { parseFlags } from "../src/flags.js";
+import { runReview } from "../src/review-run.js";
+import { DEPTH_ENV, reviewerError } from "@openqodex/review";
+import type { ReviewerDriver, ReviewerSession, Turn } from "@openqodex/review";
+import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
+
+afterAll(removeTempDirs);
+
+(globalThis as Record<string, unknown>).__OPENQODEX_VERSION__ = "0.0.0-test";
+
+function git(cwd: string, ...args: string[]): void {
+  const r = spawnSync("git", ["-c", "user.name=T", "-c", "user.email=t@openqodex.invalid", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
+  if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+}
+
+function repo(): string {
+  const dir = tempDir("oq-sbs-cli-");
+  git(dir, "init", "-q", "-b", "main");
+  writeFileSync(join(dir, "notes.txt"), Array.from({ length: 12 }, (_, i) => `old ${i + 1}`).join("\n") + "\n");
+  mkdirSync(join(dir, ".openqodex"));
+  writeFileSync(join(dir, ".openqodex", "config.yaml"), "version: 1\nreview:\n  stages: false\n  block_on_severity: major\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "Base");
+  writeFileSync(join(dir, "notes.txt"), Array.from({ length: 12 }, (_, i) => `new ${i + 1}`).join("\n") + "\n");
+  return dir;
+}
+
+const LIMIT = reviewerError("You've hit your usage limit. Upgrade to Pro or try again later.");
+type Found = { line: number; title: string; severity?: string };
+
+function fake(name: string, how: { findings?: Found[]; limit?: boolean } = {}): ReviewerDriver {
+  return {
+    name,
+    traced: false,
+    async detect() {
+      return { ok: true as const, version: "9.9.9", bin: `/fake/${name}` };
+    },
+    start(): ReviewerSession {
+      return {
+        pid: 4242,
+        async send(text: string): Promise<Turn> {
+          const usage = { turns: 1, input_tokens: 10, output_tokens: 5, cost_usd: 0.01 };
+          if (how.limit) return { finalText: "", calls: [], usage, sessionId: null, failure: LIMIT };
+          const id = /`change_id`: `([0-9a-f]{12})`/.exec(text)?.[1] ?? "missing";
+          const findings = (how.findings ?? []).map((f) => ({ severity: f.severity ?? "minor", category: "bug", confidence: 0.9, file_path: "notes.txt", line_number: f.line, title: f.title, problem: `${f.title}.`, consequence: "It breaks.", fix: "Fix it." }));
+          return { finalText: JSON.stringify({ version: 2, change_id: id, summary: `Reviewed by ${name}.`, findings, dropped: [] }), calls: [], usage, sessionId: null, failure: null };
+        },
+        async close() {},
+      };
+    },
+  };
+}
+
+let out: string;
+let err: string;
+beforeEach(() => {
+  out = "";
+  err = "";
+  vi.stubEnv("OPENQODEX_HOME", tempDir("oq-sbs-home-"));
+  vi.stubEnv(DEPTH_ENV, "");
+  vi.stubEnv("CLAUDECODE", "");
+  vi.stubEnv("CODEX_THREAD_ID", "");
+  vi.stubEnv("CODEX_SANDBOX", "");
+  vi.stubEnv("CURSOR_AGENT", "");
+  vi.spyOn(process.stdout, "write").mockImplementation((s) => ((out += String(s)), true));
+  vi.spyOn(process.stderr, "write").mockImplementation((s) => ((err += String(s)), true));
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
+
+let runDir = "";
+async function review(drivers: ReviewerDriver[], sideBySide: { tool: string; model?: string }[] | undefined, format = "terminal"): Promise<number> {
+  const dir = repo();
+  const { global } = parseFlags(["--cwd", dir, "--no-color", "--format", format], {});
+  const code = await runReview({ flags: global, scope: {}, noGraph: true, only: "sqllint", timeoutMs: 60_000, drivers, ...(sideBySide ? { sideBySide } : {}) });
+  const reviews = join(dir, ".openqodex", "reviews");
+  runDir = join(reviews, readdirSync(reviews)[0]!);
+  return code;
+}
+const json = (path: string) => JSON.parse(readFileSync(join(runDir, path), "utf8"));
+
+describe("the command with reviewers side by side", () => {
+  it("1, 2, 3, 4, 5. each seat has its own folder; the top level has every seat; the receipt names who found what", async () => {
+    const code = await review([fake("claude", { findings: [{ line: 2, title: "Shared" }, { line: 9, title: "Only claude" }] }), fake("codex", { findings: [{ line: 2, title: "Shared" }] })], [{ tool: "claude", model: "opus" }, { tool: "codex" }]);
+    expect(code).toBe(0);
+    expect(readdirSync(join(runDir, "seats")).sort()).toEqual(["1-claude-opus", "2-codex"]);
+    for (const seat of ["1-claude-opus", "2-codex"]) {
+      for (const file of ["reviewer.json", "rounds.json", "usage.json", "submission.json", "trace.json"]) expect(existsSync(join(runDir, "seats", seat, file)), `${seat}/${file}`).toBe(true);
+    }
+    expect(json("seats/1-claude-opus/reviewer.json")).toMatchObject({ started: true, driver: "claude", model: "opus" });
+    expect(json("seats/2-codex/reviewer.json")).toMatchObject({ started: true, driver: "codex" });
+    expect(json("reviewer.json")).toMatchObject({ started: true, driver: "claude", seats: [{ name: "claude:opus", status: "complete" }, { name: "codex", status: "complete" }] });
+    const usage = json("usage.json") as { calls: { seat?: string }[] };
+    expect(new Set(usage.calls.map((c) => c.seat))).toEqual(new Set(["claude:opus", "codex"]));
+    const report = json("report.json") as Report;
+    expect(report.seats?.map((s) => s.name)).toEqual(["claude:opus", "codex"]);
+    expect(Object.fromEntries(report.findings.map((f) => [f.title, f.found_by]))).toEqual({ Shared: ["claude:opus", "codex"], "Only claude": ["claude:opus"] });
+    expect(out).toContain("Reviewers: 2 of 2 finished.");
+    expect(out).toContain("- claude, model opus: finished. 2 findings, 1 only it found.");
+    expect(out).toMatch(/Shared \(notes\.txt:2\) \[claude:opus, codex\]/);
+    expect(readFileSync(join(runDir, "report.md"), "utf8")).toContain("Reviewers");
+  });
+
+  it("5. a seat at its limit: the other seat's findings stand and the receipt says why", async () => {
+    const code = await review([fake("claude", { limit: true }), fake("codex", { findings: [{ line: 4, title: "Codex found" }] })], [{ tool: "claude" }, { tool: "codex" }]);
+    expect(code).toBe(0);
+    expect(out).toContain("Reviewers: 1 of 2 finished.");
+    expect(out).toMatch(/- claude: did not finish\. Claude failed: the reviewer hit its usage or plan limit/);
+    expect(out).toMatch(/Codex found \(notes\.txt:4\) \[codex\]/);
+    expect(json("reviewer.json").seats).toEqual([{ name: "claude", status: "failed" }, { name: "codex", status: "complete" }]);
+  });
+
+  it("6. one seat blocks and the other passes: exit 1", async () => {
+    const code = await review([fake("claude"), fake("codex", { findings: [{ line: 5, title: "Bad", severity: "critical" }] })], [{ tool: "claude" }, { tool: "codex" }]);
+    expect(code).toBe(1);
+  });
+
+  it("7. a run with one reviewer writes no seats folder and no seat fields", async () => {
+    expect(await review([fake("claude")], undefined)).toBe(0);
+    expect(existsSync(join(runDir, "seats"))).toBe(false);
+    expect(json("reviewer.json").seats).toBeUndefined();
+    expect((json("report.json") as Report).seats).toBeUndefined();
+    expect(err + out).not.toContain("Reviewers:");
+  });
+});

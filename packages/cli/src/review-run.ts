@@ -19,9 +19,9 @@
 // review and a missing reviewer all exit 2.
 import { join, relative, resolve } from "node:path";
 import { OpenQodexError, STATE_DIR, buildDisplay, gateReceipt, openReportDir, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, writeLatest, writeReportFiles } from "@openqodex/core";
-import type { ChangeScope, Config, Display, Latest, ModelCompletionRecord, Report, ReviewerSessionRecord, RunTarget, Severity } from "@openqodex/core";
+import type { ChangeScope, Config, Display, Latest, ModelCompletionRecord, Report, ReviewerEntry, ReviewerSessionRecord, RunTarget, Severity } from "@openqodex/core";
 import { DEPTH_ENV, DRIVERS, TIMED_OUT, closeModelReview, openaiChatReviewer, redactStored, reviewerOrder, runReviewCore } from "@openqodex/review";
-import { REVIEWER_NAMES, entryName, loadConfig, passedLines, reviewerLabel } from "@openqodex/core";
+import { REVIEWER_NAMES, entryName, loadConfig, passedLines, reviewerLabel, seatNames } from "@openqodex/core";
 import { machineProviders, resolveProvider, untrustedHomeLines } from "./providers.js";
 import type { CorrectionRound, ReviewCoreResult, ReviewDeps, ReviewerDriver } from "@openqodex/review";
 import { createToolResolver } from "@openqodex/scanners";
@@ -97,6 +97,9 @@ export type ReviewOptions = {
   // --reviewer-effort: with --reviewer <tool>[:<model>], that one entry's
   // reasoning effort for this run.
   reviewerEffort?: string;
+  // Side by side for this run: two or three entries that each review the
+  // whole change on their own. Left out, the project's review.side_by_side.
+  sideBySide?: ReviewerEntry[];
   // Filled with how the review ended, beside the exit code, which cannot
   // tell an incomplete review from one that never had a reviewer.
   end?: ReviewEnd;
@@ -265,11 +268,13 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   let folder: RunFolder | null = null;
   let secrets: string[] = [];
   const write = (files: Record<string, string>): void => (folder as RunFolder | null)!.write(files);
-  const writeStagedBrief = (role: string, text: string): void => {
-    const dir = join(folder!.dir, "briefs");
-    const files = { [`${role.replace(/:/g, "-")}.md`]: redact(text) };
+  // Files under a folder of the run folder (a seat's, or its briefs).
+  const writeIn = (dir: string, files: Record<string, string>): void => {
     if (reportWriter) reportFolderWriter(dir, repoRoot)(files);
     else writeReportFiles(repoRoot, dir, files, PRIVATE);
+  };
+  const writeStagedBrief = (role: string, text: string, under = ""): void => {
+    writeIn(join(folder!.dir, under, "briefs"), { [`${role.replace(/:/g, "-")}.md`]: redact(text) });
   };
   // The one redaction every output of this run goes through (redact.ts:
   // each matched secret and each line of a multi-line one).
@@ -277,8 +282,26 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   // Every run folder records whether a reviewer started and its sessions.
   // A caller tells
   // a review that stopped from one that never began without reading stderr.
-  const noteReviewer = (record: { started: boolean; reasons?: string[]; driver?: string; version?: string; kind?: "keyed"; host?: string; model?: string; effort?: string; passed?: string[]; sessions?: ReviewerSessionRecord[] }): void => {
-    write({ "reviewer.json": `${JSON.stringify(redactStored(record, secrets))}\n` });
+  type ReviewerNote = { started: boolean; reasons?: string[]; driver?: string; version?: string; kind?: "keyed"; host?: string; model?: string; effort?: string; passed?: string[]; sessions?: ReviewerSessionRecord[]; seats?: { name: string; status: string }[] };
+  const noteReviewer = (record: ReviewerNote, under = ""): void => {
+    const file = { "reviewer.json": `${JSON.stringify(redactStored(record, secrets))}\n` };
+    if (under === "") write(file);
+    else writeIn(join(folder!.dir, under), file);
+  };
+  // Side by side: each seat's live records, in its own folder of the run
+  // folder from its first event on, so two seats never share a path:
+  // seats/<n>-<name>/ with reviewer.json, rounds.json and briefs/.
+  const seatSet = o.sideBySide !== undefined && o.sideBySide.length > 1 ? o.sideBySide : null;
+  const seatFolderNames = seatSet ? seatNames(seatSet).map((n, i) => `${i + 1}-${n.replace(/[^A-Za-z0-9._-]+/g, "-")}`) : [];
+  type SeatLive = { sessions: ReviewerSessionRecord[]; rounds: CorrectionRound[]; reviewer: { driver: string; version: string } | null; under: string };
+  const seatLive = new Map<number, SeatLive>();
+  const liveOf = (seat: number): SeatLive => {
+    let live = seatLive.get(seat);
+    if (live === undefined) {
+      live = { sessions: [], rounds: [], reviewer: null, under: join("seats", seatFolderNames[seat - 1] ?? `${seat}`) };
+      seatLive.set(seat, live);
+    }
+    return live;
   };
   const sessions: ReviewerSessionRecord[] = [];
   let reviewer: { driver: string; version: string } | null = null;
@@ -290,9 +313,11 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   // once on stderr and the review goes on.
   const rounds: CorrectionRound[] = [];
   let roundsFailed = false;
-  const writeRounds = (saved = rounds): void => {
+  const writeRounds = (saved = rounds, under = ""): void => {
     try {
-      write({ "rounds.json": `${JSON.stringify(saved, null, 2)}\n` });
+      const file = { "rounds.json": `${JSON.stringify(saved, null, 2)}\n` };
+      if (under === "") write(file);
+      else writeIn(join(folder!.dir, under), file);
     } catch (error) {
       if (!roundsFailed) warn(`openqodex: could not write rounds.json, so this run's correction rounds are not saved: ${redact((error as Error).message.split("\n")[0] ?? "")}`);
       roundsFailed = true;
@@ -315,6 +340,100 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   let htmlFailed = false;
   // A keyed review's closed record and report, for its usage data.
   let keyedClosed: { report: Report; completion: ModelCompletionRecord } | null = null;
+  // The files, receipts and records every reviewed run writes from its
+  // report: report.json, report.md, report.html and the rest, the push
+  // hooks' record and the one openqodex findings reads. False when
+  // report.html could not be written.
+  const writeOutputs = (report: Report, display: Display | null, status: "complete" | "incomplete", extra: Record<string, string>, change: { id: string }, whole: boolean, target: RunTarget | null): { ok: boolean; out: ReturnType<typeof reviewOutputs> } => {
+    const dir = (folder as RunFolder | null)!.dir;
+    const shown = (folder as RunFolder | null)!.shown;
+    const out = reviewOutputs({ report, display, dir, redact, version: __OPENQODEX_VERSION__ });
+    const { "report.html": html, ...files } = out.files;
+    write({ ...files, ...extra });
+    if (!writeReportHtml(write, html!)) {
+      htmlFailed = true;
+      if (o.end) {
+        o.end.ended = "incomplete";
+        o.end.why = "report.html could not be written";
+      }
+      return { ok: false, out };
+    }
+    const receipt: Latest = { dir: shown, change_id: change.id, kind: "review", finalized: status === "complete", verdict: status === "complete" ? report.verdict : null, completion: status };
+    // The push gate's receipt is the developer's own change only. With
+    // --report-dir no receipt is written in the checkout; the one in the
+    // developer's home still is.
+    const inCheckout = o.reportDir === undefined;
+    if (whole) {
+      if (inCheckout) writeReportFiles(repoRoot, join(repoRoot, STATE_DIR), { "latest-all.json": `${JSON.stringify(receipt, null, 2)}\n` });
+    } else if (target === null) {
+      // A link a branch put at .openqodex/latest.json stops this record only,
+      // never the review: the report is written, and the push hooks trust the
+      // record in the developer's home below.
+      if (inCheckout) {
+        try {
+          writeLatest(repoRoot, receipt);
+        } catch (error) {
+          warn(`openqodex: could not write the review record in .openqodex: ${(error as Error).message.split("\n")[0]}`);
+        }
+      }
+      // The record the push hooks trust, in the developer's home: a branch
+      // cannot plant it the way it can carry files under .openqodex/.
+      try {
+        writeHomeReceipt(openqodexHomeDir(), repoRoot, gateReceipt(out.report, status, shown, out.paths.html, config));
+      } catch (error) {
+        warn(`openqodex: could not record this review for the push hooks: ${(error as Error).message.split("\n")[0]}`);
+      }
+    }
+    // The review `openqodex findings` reads, whatever kind it was, with the
+    // hash of the report.json it may print.
+    try {
+      writeHomeLastReview(openqodexHomeDir(), repoRoot, { dir, shown: redact(dir), changeId: change.id, reportSha256: out.reportSha256 });
+    } catch (error) {
+      warn(`openqodex: could not record this review for openqodex findings: ${(error as Error).message.split("\n")[0]}`);
+    }
+    return { ok: true, out };
+  };
+  // Side by side: the merged report as any review's, and each seat's own
+  // records in its folder. The top-level reviewer.json keeps its shape (the
+  // lead's values) with every seat's name and status beside them, and
+  // usage.json holds every seat's calls, each with its seat's name.
+  const finishSeats = (result: Extract<ReviewCoreResult, { ended: "side-by-side" }>): number => {
+    const { report } = result;
+    const status = report.completion?.status === "complete" ? "complete" : "incomplete";
+    let leadNote: ReviewerNote = { started: false };
+    for (const seat of result.seats) {
+      const under = liveOf(seat.seat).under;
+      const r = seat.result;
+      const seatFiles = (files: Record<string, string>) => writeIn(join(folder!.dir, under), files);
+      let note: ReviewerNote;
+      if (r.ended === "unavailable") {
+        note = { started: r.started === true, reasons: redactStored(r.reasons, secrets) };
+        if (r.usage) seatFiles({ "usage.json": `${JSON.stringify(redactStored(r.usage, secrets), null, 2)}\n` });
+      } else if (r.ended === "model-reviewed") {
+        note = { started: true, driver: r.keyed?.provider, version: r.evidence.model, kind: "keyed", host: r.keyed?.host, ...(r.passed?.length ? { passed: passedLines(r.passed) } : {}), sessions: r.evidence.sessions };
+        writeRounds(r.rounds, under);
+        seatFiles({ "usage.json": `${JSON.stringify(redactStored(r.usage, secrets), null, 2)}\n`, "submission.json": `${JSON.stringify(redactStored(r.submission, secrets), null, 2)}\n`, "trace.json": `${JSON.stringify(redactStored(r.evidence.toolLog, secrets), null, 2)}\n` });
+      } else {
+        const served = r.completion.reviewer;
+        note = { started: served !== null, driver: served?.driver, version: served?.version, model: served?.model, effort: served?.effort, ...(served?.passed?.length ? { passed: passedLines(served.passed) } : {}), sessions: served?.sessions };
+        if (r.rounds) writeRounds(r.rounds, under);
+        seatFiles({ "usage.json": `${JSON.stringify(redactStored(r.usage, secrets), null, 2)}\n`, "submission.json": `${JSON.stringify(redactStored(r.submission, secrets), null, 2)}\n`, "trace.json": `${JSON.stringify(redactStored(r.trace, secrets), null, 2)}\n` });
+      }
+      noteReviewer(note, under);
+      if (seat.lead) {
+        leadNote = note;
+        const lr = seat.result;
+        if (lr.ended === "reviewed") write({ "submission.json": `${JSON.stringify(redactStored(lr.submission, secrets), null, 2)}\n`, "trace.json": `${JSON.stringify(redactStored(lr.trace, secrets), null, 2)}\n` });
+        else if (lr.ended === "model-reviewed") write({ "submission.json": `${JSON.stringify(redactStored(lr.submission, secrets), null, 2)}\n`, "trace.json": `${JSON.stringify(redactStored(lr.evidence.toolLog, secrets), null, 2)}\n` });
+      }
+    }
+    noteReviewer({ ...leadNote, seats: result.seats.map((s) => ({ name: s.name, status: s.status })) });
+    const written = writeOutputs(report, result.display, status, { "usage.json": `${JSON.stringify(redactStored(result.usage, secrets), null, 2)}\n` }, result.change, false, result.target);
+    if (!written.ok) return EXIT_TOOL_FAILED;
+    emitReview(written.out.report, o.flags, repoRoot, written.out.paths);
+    if (o.end) o.end.ended = status === "complete" ? "finished" : "incomplete";
+    return exitFor(report);
+  };
   const finish = (result: ReviewCoreResult): number => {
     if (result.ended === "nothing") {
       if (o.end) o.end.ended = "nothing";
@@ -348,8 +467,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       return EXIT_TOOL_FAILED;
     }
 
-    // Nothing here sets side by side yet: the command's seat records come next.
-    if (result.ended === "side-by-side") throw new OpenQodexError("this command cannot save a side by side review yet");
+    if (result.ended === "side-by-side") return finishSeats(result);
 
     // A model result is a keyed provider's: the command passes no model of
     // its own. Its record and report close as the library's do.
@@ -384,65 +502,14 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       whole = result.whole;
       target = result.target;
     }
-    const shown = (folder as RunFolder | null)!.shown;
     // Every file, record and line printed from here on is drawn from `out`.
-    const out = reviewOutputs({ report, display, dir, redact, version: __OPENQODEX_VERSION__ });
-    const { "report.html": html, ...files } = out.files;
-
-    write({
-      ...files,
+    const written = writeOutputs(report, display, status, {
       "usage.json": `${JSON.stringify(redactStored(result.usage, secrets), null, 2)}\n`,
       "submission.json": `${JSON.stringify(redactStored(result.submission, secrets), null, 2)}\n`,
       "trace.json": `${JSON.stringify(redactStored(trace, secrets), null, 2)}\n`,
-    });
-    if (!writeReportHtml(write, html!)) {
-      htmlFailed = true;
-      if (o.end) {
-        o.end.ended = "incomplete";
-        o.end.why = "report.html could not be written";
-      }
-      return EXIT_TOOL_FAILED;
-    }
-    const receipt: Latest = {
-      dir: shown,
-      change_id: change.id,
-      kind: "review",
-      finalized: status === "complete",
-      verdict: status === "complete" ? report.verdict : null,
-      completion: status,
-    };
-    // The push gate's receipt is the developer's own change only. With
-    // --report-dir no receipt is written in the checkout; the one in the
-    // developer's home still is.
-    const inCheckout = o.reportDir === undefined;
-    if (whole) {
-      if (inCheckout) writeReportFiles(repoRoot, join(repoRoot, STATE_DIR), { "latest-all.json": `${JSON.stringify(receipt, null, 2)}\n` });
-    } else if (target === null) {
-      // A link a branch put at .openqodex/latest.json stops this record only,
-      // never the review: the report is written, and the push hooks trust the
-      // record in the developer's home below.
-      if (inCheckout) {
-        try {
-          writeLatest(repoRoot, receipt);
-        } catch (error) {
-          warn(`openqodex: could not write the review record in .openqodex: ${(error as Error).message.split("\n")[0]}`);
-        }
-      }
-      // The record the push hooks trust, in the developer's home: a branch
-      // cannot plant it the way it can carry files under .openqodex/.
-      try {
-        writeHomeReceipt(openqodexHomeDir(), repoRoot, gateReceipt(out.report, status, shown, out.paths.html, config));
-      } catch (error) {
-        warn(`openqodex: could not record this review for the push hooks: ${(error as Error).message.split("\n")[0]}`);
-      }
-    }
-    // The review `openqodex findings` reads, whatever kind it was, with the
-    // hash of the report.json it may print.
-    try {
-      writeHomeLastReview(openqodexHomeDir(), repoRoot, { dir, shown: redact(dir), changeId: change.id, reportSha256: out.reportSha256 });
-    } catch (error) {
-      warn(`openqodex: could not record this review for openqodex findings: ${(error as Error).message.split("\n")[0]}`);
-    }
+    }, change, whole, target);
+    if (!written.ok) return EXIT_TOOL_FAILED;
+    const { out } = written;
     emitReview(out.report, o.flags, repoRoot, out.paths);
     if (o.end) o.end.ended = status === "complete" ? "finished" : "incomplete";
     return exitFor(report);
@@ -458,9 +525,12 @@ export async function runReview(o: ReviewOptions): Promise<number> {
         record("review.completed", () => reviewProps({ ...usage, ended: "error", cleanupFailed: false, exitCode, reviewer: reviewer?.driver ?? null }));
         return;
       }
-      const ended = result.ended === "nothing" ? "nothing" : result.ended === "unavailable" ? "unavailable" : htmlFailed || o.end?.ended === "incomplete" || (result.ended === "reviewed" && result.completion.status !== "complete") || (keyedClosed !== null && keyedClosed.completion.status !== "complete") ? "incomplete" : "finished";
+      const ended = result.ended === "nothing" ? "nothing" : result.ended === "unavailable" ? "unavailable" : htmlFailed || o.end?.ended === "incomplete" || (result.ended === "reviewed" && result.completion.status !== "complete") || (keyedClosed !== null && keyedClosed.completion.status !== "complete") || (result.ended === "side-by-side" && result.report.completion?.status !== "complete") ? "incomplete" : "finished";
+      // Side by side: the lead's record and the merged report, and two counts.
+      const merged = result.ended === "side-by-side" ? result.report : null;
+      const leadRecord = merged?.completion ?? null;
       // A keyed provider's name and host never leave the machine.
-      const keyed = result.ended === "model-reviewed";
+      const keyed = result.ended === "model-reviewed" || leadRecord?.contract === "openqodex-model-review-1";
       const calls = result.ended === "nothing" ? undefined : result.usage?.calls;
       const totals = result.ended === "nothing" ? undefined : result.usage?.totals;
       record("review.completed", () => reviewProps({
@@ -470,8 +540,9 @@ export async function runReview(o: ReviewOptions): Promise<number> {
         exitCode,
         reviewer: keyed ? "keyed" : (reviewer?.driver ?? null),
         ...(reviewer && !keyed ? { reviewerVersion: reviewer.version } : {}),
-        completion: result.ended === "reviewed" ? result.completion : (keyedClosed?.completion ?? null),
-        report: result.ended === "reviewed" ? result.report : (keyedClosed?.report ?? null),
+        completion: result.ended === "reviewed" ? result.completion : merged ? leadRecord : (keyedClosed?.completion ?? null),
+        report: result.ended === "reviewed" ? result.report : (merged ?? keyedClosed?.report ?? null),
+        ...(merged?.seats ? { seats: merged.seats.length, seatsComplete: merged.seats.filter((x) => x.status === "complete").length } : {}),
         ...(calls !== undefined ? { modelsReported: calls.map((c) => c.model) } : {}),
         inputTokens: totals?.inputTokens,
         outputTokens: totals?.outputTokens,
@@ -482,7 +553,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   };
   try {
     await runReviewCore(
-      { repoRoot, config, scope: o.scope, all: o.all, target: o.target, overlay: o.overlay, only, skip, noGraph: o.noGraph, reviewer: choice, web, timeoutMs: o.timeoutMs, timedOut: timedOutLine(o.timeoutMs), runtimeVersion: __OPENQODEX_VERSION__ },
+      { repoRoot, config, scope: o.scope, all: o.all, target: o.target, overlay: o.overlay, only, skip, noGraph: o.noGraph, reviewer: choice, ...(seatSet ? { sideBySide: seatSet } : {}), web, timeoutMs: o.timeoutMs, timedOut: timedOutLine(o.timeoutMs), runtimeVersion: __OPENQODEX_VERSION__ },
       {
         ...parts,
         clock,
@@ -501,6 +572,31 @@ export async function runReview(o: ReviewOptions): Promise<number> {
               "brief.md": e.brief,
               "impact.json": `${JSON.stringify(e.impact, null, 2)}\n`,
             });
+          } else if ((e.type === "started" || e.type === "session-ended" || e.type === "round" || e.type === "reviewer-restarted" || e.type === "staged-brief") && e.seat !== undefined) {
+            // Side by side: the seat's own records, in its own folder.
+            const live = liveOf(e.seat);
+            if (e.type === "staged-brief") writeStagedBrief(e.role, e.brief, live.under);
+            else if (e.type === "started") {
+              live.reviewer = { driver: e.driver, version: e.version };
+              reviewer ??= live.reviewer;
+              if (e.role) live.sessions.push({ role: e.role, rounds: 0, usage: { turns: 0, input_tokens: null, output_tokens: null, cost_usd: null }, failure: "the session had not ended when this was written" });
+              noteReviewer({ started: true, ...live.reviewer, sessions: live.sessions }, live.under);
+              writeRounds(live.rounds, live.under);
+            } else if (e.type === "session-ended") {
+              const index = live.sessions.findIndex((x) => x.role === e.session.role);
+              if (index < 0) live.sessions.push(e.session);
+              else live.sessions[index] = e.session;
+              noteReviewer({ started: true, ...live.reviewer!, sessions: live.sessions }, live.under);
+            } else if (e.type === "round") {
+              live.rounds.push(e.round);
+              writeRounds(live.rounds, live.under);
+            } else {
+              // Only this seat starts again: the other seats' records stay.
+              warn(e.line);
+              live.sessions.length = 0;
+              live.rounds.length = 0;
+              writeRounds(live.rounds, live.under);
+            }
           } else if (e.type === "staged-units") {
             // Only a review that ran in stages says so: a whole-repository
             // review, or one with nothing to split, runs as one pass.

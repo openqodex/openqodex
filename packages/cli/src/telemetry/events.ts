@@ -549,6 +549,10 @@ export type ReviewInput = {
   modelsReported?: (string | null)[];
   inputTokens?: number | null;
   outputTokens?: number | null;
+  // Side by side: how many reviewers were asked, and how many finished a
+  // complete review. `reviewer` is then the lead's.
+  seats?: number;
+  seatsComplete?: number;
 };
 
 // The model the agent reported, across every call: one name, `mixed` for
@@ -595,6 +599,8 @@ export function reviewProps(o: ReviewInput): Record<string, unknown> {
     p.turns = keyed.reviewer.calls;
   }
   if (o.modelsReported !== undefined && reviewer !== null) p.modelReported = reported(o.modelsReported);
+  if (o.seats !== undefined) p.seats = o.seats;
+  if (o.seatsComplete !== undefined) p.seatsComplete = o.seatsComplete;
   if (o.inputTokens !== undefined && o.inputTokens !== null) p.inputTokens = o.inputTokens;
   if (o.outputTokens !== undefined && o.outputTokens !== null) p.outputTokens = o.outputTokens;
   const r = o.report;

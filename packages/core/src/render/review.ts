@@ -9,7 +9,7 @@ import type { CompletionRecord, ModelCompletionRecord, Report, ReportFinding, Re
 import { passedLines } from "../types.js";
 import { entryLabel, reviewerLabel } from "../reviewers.js";
 import type { ReviewerSpec } from "../reviewers.js";
-import { candidateLocation, coverageLine, display, escapeMarkdown, findingTitle, firstLine, location, lowConfidenceReason, notOpenedLabel, observationsOmittedLine, orderFindings, orderObservations, orderPossible, ruleLabel, severityBreakdown, verdictLine } from "./common.js";
+import { candidateLocation, coverageLine, disagreementLine, disagreementsOf, display, escapeMarkdown, findingTitle, firstLine, location, lowConfidenceReason, notOpenedLabel, observationsOmittedLine, orderFindings, orderObservations, orderPossible, ruleLabel, seatDetailLine, seatLine, seatsHeading, severityBreakdown, verdictLine } from "./common.js";
 import { impactLine } from "./terminal.js";
 
 type Line =
@@ -152,7 +152,9 @@ function lines(report: Report, specs?: readonly ReviewerSpec[]): Line[] {
   const changeLine = { kind: "text" as const, text: `Change ${report.change_id.slice(0, 12)} against ${report.base.ref}, ${plural(files, "file", "files")}, +${additions} -${deletions}` };
   const complete = c?.status === "complete";
   const ordered = orderFindings(report.findings);
-  const summary: Line[] = hasSummary(report) ? [{ kind: "text", text: `Summary: ${report.summary}` }] : [];
+  // Side by side: each reviewer, with its time and cost, after the summary.
+  const reviewers: Line[] = report.seats ? [{ kind: "heading", text: "Reviewers" }, { kind: "text", text: seatsHeading(report.seats) }, ...report.seats.map((s): Line => ({ kind: "item", text: seatDetailLine(s) }))] : [];
+  const summary: Line[] = [...(hasSummary(report) ? [{ kind: "text" as const, text: `Summary: ${report.summary}` }] : []), ...reviewers];
   if (!complete) {
     // What is missing comes first; the findings that passed every check
     // follow under a heading that says the change was not fully reviewed.
@@ -194,10 +196,10 @@ function lines(report: Report, specs?: readonly ReviewerSpec[]): Line[] {
     out.push({ kind: "heading", text: `Dropped by the second reviewer (${report.second_dropped.length})` });
     for (const d of report.second_dropped) out.push(...droppedLines(d));
   }
-  const disagreements = c?.contract === "openqodex-model-review-1" ? (c.disagreements ?? []) : [];
+  const disagreements = disagreementsOf(report);
   if (disagreements.length > 0) {
     out.push({ kind: "heading", text: `Disagreements (${disagreements.length})` });
-    for (const d of disagreements) out.push({ kind: "item", text: `${d.candidate}: raised by ${d.raisedBy}, dropped by ${d.droppedBy}${d.reason ? ` (${d.reason})` : ""}` });
+    for (const d of disagreements) out.push({ kind: "item", text: disagreementLine(d) });
   }
   if (report.notes && report.notes.length > 0) {
     out.push({ kind: "heading", text: "Notes" });
@@ -313,6 +315,13 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
   if (report.reviewed_by && record === undefined) out.push(display(report.reviewed_by));
   out.push(display(`Change ${report.change_id.slice(0, 12)} against ${report.base.ref}, ${plural(files, "file", "files")}, +${additions} -${deletions}`));
   for (const line of keyedReceiptLines(record)) out.push(display(line));
+  // Side by side: how many reviewers finished, and why each other did not.
+  // From the report's seats, never from its notes, which the receipt
+  // filters.
+  if (report.seats) {
+    out.push(display(seatsHeading(report.seats)));
+    for (const s of report.seats) out.push(display(`- ${seatLine(s)}`));
+  }
   if (hasSummary(report)) out.push(display(`Summary: ${report.summary}`));
   if (!complete) {
     out.push(display(`Missing: ${shortenedMissing(record?.missing ?? ["no completion record"]).join("; ")}`));
@@ -320,7 +329,9 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
   } else if (ordered.length === 0) {
     out.push("No findings on the changed lines.");
   }
-  ordered.forEach((f, i) => out.push(display(`${findingLabel(f, i + 1)} (${location(f)})`)));
+  // Side by side, each finding ends with who found it.
+  const by = (f: ReportFinding) => (report.seats && f.found_by?.length ? ` [${f.found_by.join(", ")}]` : "");
+  ordered.forEach((f, i) => out.push(display(`${findingLabel(f, i + 1)} (${location(f)})${by(f)}`)));
   const observations = orderObservations(report);
   const omitted = observationsOmittedLine(report);
   if (observations.length > 0 || omitted) {

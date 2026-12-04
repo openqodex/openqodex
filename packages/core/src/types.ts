@@ -919,6 +919,8 @@ export type SeatStatus = "complete" | "incomplete" | "timed_out" | "failed" | "u
 // with why it did not serve. `completion`: left out for the lead.
 export type SeatRecord = {
   name: string;
+  // The reviewer as a person reads it: "claude, model opus".
+  label: string;
   kind: "agent" | "keyed";
   lead: boolean;
   status: SeatStatus;

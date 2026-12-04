@@ -2,7 +2,7 @@
 // markdown report and the brief say the same thing the same way.
 import { DISABLED_REASON } from "../config.js";
 import { SEVERITIES, atOrAbove } from "../severity.js";
-import type { Candidate, Report, ReportFinding, ScannerRunSummary, Severity } from "../types.js";
+import type { Candidate, Disagreement, Report, ReportFinding, ScannerRunSummary, SeatRecord, Severity } from "../types.js";
 
 // Highest first, the order findings are shown in.
 export const SEVERITIES_DESC: readonly Severity[] = [...SEVERITIES].reverse();
@@ -157,3 +157,57 @@ export function firstLine(text: string): string {
   const line = text.split("\n").find((l) => l.trim().length > 0) ?? "";
   return line.trim();
 }
+
+// ---------- side by side: one line per reviewer ----------
+
+const sentence = (text: string): string => {
+  const t = text.trim().replace(/\.$/, "");
+  return `${t.charAt(0).toUpperCase()}${t.slice(1)}.`;
+};
+
+// "4m 10s", "12s".
+export function seatDuration(ms: number): string {
+  const s = Math.round(ms / 1000);
+  return s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
+}
+
+// One reviewer of a side by side review, as the receipt prints it:
+// "claude, model opus: finished. 3 findings, 1 only it found."
+export function seatLine(s: SeatRecord): string {
+  const why = s.reason ? ` ${sentence(s.reason)}` : "";
+  switch (s.status) {
+    case "complete":
+      return `${s.label}: finished. ${s.findings === 0 ? "No findings." : `${plural(s.findings, "finding", "findings")}, ${s.alone} only it found.`}`;
+    case "incomplete":
+      return `${s.label}: did not finish.${why} Its findings are kept.`;
+    case "timed_out":
+      return `${s.label}: timed out.${why} ${s.merged ? "Its findings are kept." : "It gave no answer."}`;
+    case "failed":
+      return `${s.label}: did not finish.${why} It gave no answer.`;
+    case "unavailable":
+      return `${s.label}: could not start.${why}`;
+    case "boundary":
+      return `${s.label}: left its boundary.${why} Its findings are not used.`;
+  }
+}
+
+// The same line with the reviewer's time and cost, for the text and HTML
+// reports: "... 1 only it found. 4m 10s, 0.42 USD".
+export function seatDetailLine(s: SeatRecord): string {
+  return `${seatLine(s)} ${seatDuration(s.duration_ms)}, ${s.usage.cost_usd === null ? "cost not reported" : `${s.usage.cost_usd.toFixed(2)} USD`}`;
+}
+
+// "Reviewers: 1 of 2 finished."
+export function seatsHeading(seats: readonly SeatRecord[]): string {
+  return `Reviewers: ${seats.filter((s) => s.status === "complete").length} of ${seats.length} finished.`;
+}
+
+// The candidates the reviewers disagreed on: a side by side review's, or a
+// model review's second reviewer's (in its record).
+export function disagreementsOf(report: Report): Disagreement[] {
+  if (report.disagreements !== undefined) return report.disagreements;
+  const c = report.completion;
+  return c?.contract === "openqodex-model-review-1" ? (c.disagreements ?? []) : [];
+}
+
+export const disagreementLine = (d: Disagreement): string => `${d.candidate}: raised by ${d.raisedBy}, dropped by ${d.droppedBy}${d.reason ? ` (${d.reason})` : ""}`;
