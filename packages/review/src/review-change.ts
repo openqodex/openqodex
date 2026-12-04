@@ -167,15 +167,13 @@ export type PullRequestText = { title: string; body: string; url: string | null 
 
 // What a host is asked for the author's stated intent, once the change and
 // its target are known: the repository, the change's base, the branch or
-// pull request reviewed (null for your own work) and its text, the tree of
-// the working state your own work was read from (null for a target), and
-// the scope and scanner choice the review runs with.
+// pull request reviewed (null for your own work) and its text, and the
+// scope and scanner choice the review runs with.
 export type IntentQuery = {
   repoRoot: string;
   baseSha: string;
   target: RunTarget | null;
   pullRequest: PullRequestText | null;
-  workTree: string | null;
   uncommitted: boolean;
   only?: ScannerSource[];
   skip?: ScannerSource[];
@@ -704,7 +702,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     const instructions = await deps.instructions(p.secrets);
     // The author's stated intent, quoted first among the context items. An
     // item the context limits refuse is left out with a note, never the review.
-    const stated = deps.intent && !prep.whole ? await deps.intent({ repoRoot, baseSha: change.baseSha, target: prep.target ?? null, pullRequest: prep.pullRequest ?? null, workTree: prep.tree, uncommitted: inputs.scope.uncommitted === true, only: inputs.only, skip: inputs.skip }) : null;
+    const stated = deps.intent && !prep.whole ? await deps.intent({ repoRoot, baseSha: change.baseSha, target: prep.target ?? null, pullRequest: prep.pullRequest ?? null, uncommitted: inputs.scope.uncommitted === true, only: inputs.only, skip: inputs.skip }) : null;
     const intentNotes = [...(stated?.notes ?? [])];
     let items = contextItems;
     if (stated?.item) {

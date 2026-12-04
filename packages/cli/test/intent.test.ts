@@ -9,7 +9,8 @@
 //  3. An --uncommitted review, or own work with no commit past its base,
 //     passes some commit message that does not describe the change.
 //  4. Uncommitted edits on top of commits are passed as if the messages
-//     described all of the change.
+//     described all of the change, or OpenQodex's own uncommitted folder
+//     (.openqodex/, which the change leaves out) is taken for such edits.
 //  5. The order of the sources is wrong: an --intent-file must win over a
 //     pull request's text, and the pull request's text over its commits.
 //  6. A long text is refused or cut mid-line, or cut without a word.
@@ -19,7 +20,7 @@
 //  9. gh's answer for a pull request loses a body that runs over several
 //     lines, as the base lookup's one-line reader did.
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { createToolResolver } from "@openqodex/scanners";
@@ -57,8 +58,7 @@ function commit(dir: string, file: string, text: string, message: string): void 
 
 const tools: ResolveTool = createToolResolver({ allowInstall: false, installBudgetMs: null });
 const noScanner: ResolveTool = async () => ({ ok: false, status: "not_installed", reason: "gitleaks is not installed" });
-const workTree = (dir: string) => git(dir, "rev-parse", "HEAD^{tree}");
-const own = (dir: string, baseSha: string, over: Partial<IntentQuery> = {}): IntentQuery => ({ repoRoot: dir, baseSha, target: null, pullRequest: null, workTree: workTree(dir), uncommitted: false, ...over });
+const own = (dir: string, baseSha: string, over: Partial<IntentQuery> = {}): IntentQuery => ({ repoRoot: dir, baseSha, target: null, pullRequest: null, uncommitted: false, ...over });
 
 const TWO_PARAGRAPHS = "Keep the group count when a group is deleted\n\nThe count read the group model directly and threw for a group another request had just removed.\n\nNow a missing group counts as zero, in all three overloads.";
 
@@ -80,21 +80,25 @@ describe("stated intent", () => {
     git(r.dir, "checkout", "-q", "main");
     commit(r.dir, "c.txt", "main\n", "Main work the checkout holds");
     const target = { spec: "feature", base_ref: "main", base_source: "--base" as const, base_sha: r.base, merge_base: r.base, head_sha: head, repo_root: r.dir, checkout: null };
-    const answer = await statedIntent({ resolveTool: tools })(own(r.dir, r.base, { target, workTree: null }));
+    const answer = await statedIntent({ resolveTool: tools })(own(r.dir, r.base, { target }));
     expect(answer.item?.text).toBe("Feature work the target holds");
   });
 
   it("3. passes nothing for --uncommitted, or for own work with no commit past its base", async () => {
     const r = base();
     writeFileSync(join(r.dir, "a.txt"), "edited\n");
-    expect(await statedIntent({ resolveTool: tools })(own(r.dir, r.base, { uncommitted: true, workTree: "0".repeat(40) }))).toEqual({ item: null, notes: [] });
-    expect(await statedIntent({ resolveTool: tools })(own(r.dir, r.base, { workTree: "0".repeat(40) }))).toEqual({ item: null, notes: [] });
+    expect(await statedIntent({ resolveTool: tools })(own(r.dir, r.base, { uncommitted: true }))).toEqual({ item: null, notes: [] });
+    expect(await statedIntent({ resolveTool: tools })(own(r.dir, r.base))).toEqual({ item: null, notes: [] });
   });
 
-  it("4. says so when uncommitted edits sit on top of the commits", async () => {
+  it("4. says so when uncommitted edits sit on top of the commits, and not for OpenQodex's own folder", async () => {
     const r = base();
     commit(r.dir, "a.txt", "two\n", "Committed part");
-    const answer = await statedIntent({ resolveTool: tools })(own(r.dir, r.base, { workTree: "0".repeat(40) }));
+    mkdirSync(join(r.dir, ".openqodex"));
+    writeFileSync(join(r.dir, ".openqodex/config.yaml"), "review:\n  stages: false\n");
+    expect((await statedIntent({ resolveTool: tools })(own(r.dir, r.base))).item?.source).toBe("Commit messages");
+    writeFileSync(join(r.dir, "new.txt"), "new\n");
+    const answer = await statedIntent({ resolveTool: tools })(own(r.dir, r.base));
     expect(answer.item?.source).toBe("Commit messages. Uncommitted changes are also in this review.");
     expect(answer.item?.text).toBe("Committed part");
   });
@@ -105,11 +109,11 @@ describe("stated intent", () => {
     const head = git(r.dir, "rev-parse", "HEAD");
     const target = { spec: "#7", base_ref: "origin/main", base_source: "the pull request" as const, base_sha: r.base, merge_base: r.base, head_sha: head, repo_root: r.dir, checkout: null };
     const pullRequest = { title: "Fix the count", body: "First paragraph.\n\nSecond paragraph.", url: "https://github.com/o/r/pull/7" };
-    const commits = await statedIntent({ resolveTool: tools })(own(r.dir, r.base, { target, workTree: null }));
+    const commits = await statedIntent({ resolveTool: tools })(own(r.dir, r.base, { target }));
     expect(commits.item?.text).toBe("A commit message");
-    const pr = await statedIntent({ resolveTool: tools })(own(r.dir, r.base, { target, pullRequest, workTree: null }));
+    const pr = await statedIntent({ resolveTool: tools })(own(r.dir, r.base, { target, pullRequest }));
     expect(pr.item).toEqual({ kind: "intent", source: "Pull request title and body, https://github.com/o/r/pull/7", text: "Fix the count\n\nFirst paragraph.\n\nSecond paragraph." });
-    const file = await statedIntent({ resolveTool: tools, intentFile: { text: "Given by hand.\n", path: "/x/intent.md" } })(own(r.dir, r.base, { target, pullRequest, workTree: null }));
+    const file = await statedIntent({ resolveTool: tools, intentFile: { text: "Given by hand.\n", path: "/x/intent.md" } })(own(r.dir, r.base, { target, pullRequest }));
     expect(file.item).toEqual({ kind: "intent", source: "The file given with --intent-file", text: "Given by hand." });
   });
 

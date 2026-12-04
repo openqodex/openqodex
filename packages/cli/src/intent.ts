@@ -21,7 +21,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { redactSecrets, safeGitEnv } from "@openqodex/core";
+import { STATE_DIR, redactSecrets, safeGitEnv } from "@openqodex/core";
 import type { ContextItem, ResolveTool } from "@openqodex/core";
 import type { IntentAnswer, IntentQuery } from "@openqodex/review";
 import { ADAPTERS, laptopScratch } from "@openqodex/scanners";
@@ -77,8 +77,10 @@ async function source(q: IntentQuery, file: IntentFile | null): Promise<{ text: 
   if (q.uncommitted) return null;
   const text = await commitMessages(q.repoRoot, q.baseSha, "HEAD");
   if (text === "") return null;
-  const head = (await git(q.repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD^{tree}"]))?.trim() ?? null;
-  const more = q.workTree !== null && head !== q.workTree;
+  // Edits or new files git does not ignore, outside .openqodex/, which the
+  // change leaves out as it does here.
+  const status = await git(q.repoRoot, ["status", "--porcelain", "-z", "--untracked-files=all", "--", ".", `:(top,exclude)${STATE_DIR}`]);
+  const more = status !== null && status !== "";
   return { text, source: more ? "Commit messages. Uncommitted changes are also in this review." : "Commit messages" };
 }
 
