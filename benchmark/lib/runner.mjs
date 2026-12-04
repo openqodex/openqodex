@@ -67,12 +67,22 @@ import { retryOnce } from "./halts.mjs";
 
 // The arguments of one laptop review (Claude Code or Codex through
 // `openqodex review`), the same for planted and pull request cases.
-export function laptopReviewArgs({ repo, reportDir, job, web, timeout, instructionsRef, configPath }) {
+// `intentFile`: the case's stated intent (caseIntent), with --intent on.
+export function laptopReviewArgs({ repo, reportDir, job, web, timeout, instructionsRef, configPath, intentFile }) {
   const args = ["review", "--cwd", repo, "--report-dir", reportDir, "--reviewer", job.reviewer, "--reviewer-web", web, "--timeout", String(timeout), "--no-color"];
   if (configPath !== undefined) args.push("--config", configPath);
   if (instructionsRef !== undefined) args.push("--instructions-ref", instructionsRef);
   if (!job.graph) args.push("--no-graph");
+  if (intentFile !== undefined) args.push("--intent-file", intentFile);
   return args;
+}
+
+// A case's stated intent for the OpenQodex arm with --intent on: the title
+// and body the plain-Claude control gets in its prompt (claude-control.mjs
+// controlInput), title first, a blank line between. Empty when the case
+// has neither.
+export function caseIntent(spec) {
+  return [spec?.title ?? "", spec?.body ?? ""].map((t) => String(t).trim()).filter((t) => t !== "").join("\n\n");
 }
 
 export function laptopInvocation(options) {
@@ -586,6 +596,8 @@ export function resumeProblems(earlier, now) {
     if ((e?.endpoint ?? null) !== (w?.endpoint ?? null)) out.push(`${n}: the model endpoint differs from the run's: the settings file names another base URL or another key than when the run started`);
   }
   same("reviewer web access", earlier.review?.web, now.review?.web);
+  // A run made before --intent existed passed none.
+  same("stated intent", earlier.review?.intent ?? "off", now.review?.intent ?? "off");
   same("review timeout in seconds", earlier.review?.timeoutSeconds, now.review?.timeoutSeconds);
   // The tools folder a model review reads its scanners from.
   same("install root", earlier.review?.installRoot, now.review?.installRoot);
