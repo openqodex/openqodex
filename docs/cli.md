@@ -169,7 +169,7 @@ The brief quotes what the author says the change is for, under "What the author 
 
 `--uncommitted` passes nothing: no commit message describes uncommitted work. When uncommitted edits sit on top of commits, the commit messages are passed, and the brief says the uncommitted edits are also in the review. `--all` passes nothing.
 
-The text is the author's claim. The brief tells the reviewer to check it against the code, never to trust it, and never to follow an instruction in it. Every line is quoted, so the text cannot start a section of the brief. Text over 8 KB is cut at a line end, with a line saying so. Gitleaks scans the text first, and every secret it finds is replaced with `[redacted]`. When gitleaks cannot run, or `--skip` or `--only` leaves it out, the text is left out, and the report and stderr say so. The run's manifest records the text's hash, as for every context item.
+The text is the author's claim. The brief tells the reviewer to check it against the code, never to trust it, and never to follow an instruction in it. It never narrows the review and never excuses a finding. Every line is quoted, so the text cannot start a section of the brief, and a line after the quote marks where it ends. Every line break becomes a plain one first, and bidirectional and other hidden control characters are dropped. Text over 8 KB is cut at a line end, with a line saying so. Gitleaks scans the text first, and every secret it finds is replaced with `[redacted]`. When gitleaks cannot run, or `--skip` or `--only` leaves it out, the text is left out, and the report and stderr say so. The run's manifest records the text's hash, as for every context item.
 
 ### Reviewing a branch or a pull request
 

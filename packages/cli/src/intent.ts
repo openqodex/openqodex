@@ -10,6 +10,8 @@
 //            work. Nothing for --uncommitted: no commit message describes
 //            uncommitted work. When your own work has uncommitted edits on
 //            top of its commits, the source line says so.
+//   plain    every line break becomes \n, and control, bidirectional and
+//            tag characters are dropped (plainText in brief.ts).
 //   size     at most 8 KB, cut at a line end, with a last line saying so.
 //            The context check refuses an item over 32 KB instead of
 //            cutting it, so the cut is made here, before it.
@@ -21,7 +23,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { STATE_DIR, redactSecrets, safeGitEnv } from "@openqodex/core";
+import { STATE_DIR, plainText, redactSecrets, safeGitEnv } from "@openqodex/core";
 import type { ContextItem, ResolveTool } from "@openqodex/core";
 import type { IntentAnswer, IntentQuery } from "@openqodex/review";
 import { ADAPTERS, laptopScratch } from "@openqodex/scanners";
@@ -107,7 +109,7 @@ export function statedIntent(o: { resolveTool: ResolveTool; intentFile?: IntentF
   return async (q) => {
     const found = await source(q, o.intentFile ?? null);
     if (found === null || found.text.trim() === "") return { item: null, notes: [] };
-    const text = cutIntent(found.text.trim());
+    const text = cutIntent(plainText(found.text).trim());
     const secrets = await secretsIn(text, q, o.resolveTool);
     if (secrets === null) return { item: null, notes: [INTENT_LEFT_OUT] };
     const item: ContextItem = { kind: "intent", text: redactSecrets(text, secrets), source: found.source };
