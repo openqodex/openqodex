@@ -661,7 +661,9 @@ export type ReviewerRecord = {
 // or `verifier:<n>`); `unit` names the find unit for a finder; `examined`
 // the distinct hunk or part ids the finder's answer listed, without path
 // or range labels; `failure` one plain
-// line when the session did not complete, else null.
+// line when the session did not complete, else null. A correction of the
+// assembled report runs in a session of its own, `verifier:<n>:assembly<k>`:
+// every answer of it is a correction, and the reports count it so.
 export type ReviewerSessionRecord = {
   role: string;
   unit?: string;

@@ -7,7 +7,7 @@ import { deletionLabel, unreadRangeCount, deletionLabels, shortenedMissing } fro
 import { hunkFragmentLabel } from "../delivery.js";
 import type { CompletionRecord, ModelCompletionRecord, Report, ReportFinding, ReviewerRecord } from "../types.js";
 import { passedLines } from "../types.js";
-import { candidateLocation, coverageLine, display, escapeMarkdown, findingTitle, firstLine, location, lowConfidenceReason, notOpenedLabel, observationsOmittedLine, orderFindings, orderObservations, orderPossible, ruleLabel, severityBreakdown, verdictLine } from "./common.js";
+import { candidateLocation, correctionRounds, coverageLine, display, escapeMarkdown, findingTitle, firstLine, location, lowConfidenceReason, notOpenedLabel, observationsOmittedLine, orderFindings, orderObservations, orderPossible, ruleLabel, severityBreakdown, verdictLine } from "./common.js";
 import { impactLine } from "./terminal.js";
 
 type Line =
@@ -36,7 +36,8 @@ export function reviewerLine(r: ReviewerRecord | null): string {
   if (r.model !== undefined) parts.push(`model ${r.model}`);
   if (r.effort !== undefined) parts.push(`effort ${r.effort}`);
   parts.push(`${Math.round(r.duration_ms / 1000)} s`, plural(r.usage.turns, "turn", "turns"));
-  if (r.rounds > 1) parts.push(plural(r.rounds - 1, "correction round", "correction rounds"));
+  const corrections = correctionRounds(r);
+  if (corrections > 0) parts.push(plural(corrections, "correction round", "correction rounds"));
   if (r.usage.input_tokens !== null) parts.push(`${r.usage.input_tokens.toLocaleString("en-US")} tokens in`);
   if (r.usage.output_tokens !== null) parts.push(`${r.usage.output_tokens.toLocaleString("en-US")} out`);
   if (r.usage.cost_usd !== null) parts.push(`$${r.usage.cost_usd.toFixed(2)}`);
