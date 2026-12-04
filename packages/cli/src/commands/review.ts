@@ -144,9 +144,10 @@ export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<n
   // Finalize reads the scope from the run; --all only picks the newest
   // whole-repo run when no findings path is given.
   if (finalize) return runFinalize(global, positionals[0], bools.has(ALL), args, bools.has(HANDED_OFF), values.get("--run"));
-  // Checkouts that a review of a branch or a pull request left behind.
+  // Snapshots that a review of any repository left behind, and this
+  // repository's temporary refs.
   const root = await findRepoRoot(global.cwd).catch(() => null);
-  if (root !== null) await Promise.all([sweepCheckouts(root), sweepTempRefs(root)]);
+  if (root !== null) await Promise.all([sweepCheckouts(), sweepTempRefs(root)]);
   const scope = scopeFrom(bools, values);
   if (!agent) {
     return runReview({
