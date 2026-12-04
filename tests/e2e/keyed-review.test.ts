@@ -23,6 +23,9 @@
 //     anything is sent.
 //  8. A home folder inside the repository defines the provider, and the
 //     code is sent to the address it names.
+//  9. --reviewer naming a provider hides what is wrong on the machine: a
+//     misspelled key, providers written as a list, or a home no
+//     repository may write each reads as "not set up on this machine".
 import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
@@ -264,5 +267,23 @@ describe("a keyed review through the command", () => {
     expect(r.status, r.stderr).toBe(2);
     expect(s.requests()).toHaveLength(0);
     expect(r.stderr).toMatch(/keyed providers are off/i);
+  });
+
+  it("9. --reviewer stub:<model> names the machine's own problem with stub, and sends nothing", async () => {
+    const dir = repo(null);
+    const s = await stub(dir);
+    const typo = review(dir, machine(`  stub:\n    baseUrl: ${s.url}\n    key_env: STUB_KEY\n`), ["--reviewer", "stub:stub-model"]);
+    expect(typo.status, typo.stderr).toBe(2);
+    expect(typo.stderr).toContain("unknown key baseUrl under providers.stub (did you mean base_url?)");
+    expect(typo.stderr).not.toContain("No provider of that name is set up on this machine");
+    const listed = review(dir, machine("  - stub\n"), ["--reviewer", "stub:stub-model"]);
+    expect(listed.status, listed.stderr).toBe(2);
+    expect(listed.stderr).toContain("providers in ~/.openqodex/config.yaml is a list. Write each provider as a key on its own line, such as openrouter:");
+    const planted = join(dir, "planted-home");
+    const inRepo = review(dir, machine(`  stub:\n    base_url: ${s.url}\n    key_env: STUB_KEY\n`, planted), ["--reviewer", "stub:stub-model"]);
+    expect(inRepo.status, inRepo.stderr).toBe(2);
+    expect(inRepo.stderr).toContain("openqodex: keyed providers are off for this run.");
+    expect(inRepo.stderr).toContain(`The OpenQodex home is ${planted}, which is inside a git repository.`);
+    expect(s.requests()).toHaveLength(0);
   });
 });

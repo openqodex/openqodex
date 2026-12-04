@@ -248,7 +248,11 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   // A flag naming no reviewer may name a provider this machine defines.
   // `--reviewer a,b` names each seat as --reviewer names one reviewer.
   const flagNames = o.reviewer?.split(",").map((part) => part.trim().split(":")[0]!) ?? [];
-  const defined = flagNames.some((n) => n !== "auto" && !REVIEWER_NAMES.includes(n)) ? [...machineProviders().definitions.keys()] : undefined;
+  // A name the machine wrote with a problem counts as defined, so the review
+  // names that problem. When the home or its file cannot be read, no name is
+  // known, and every provider name goes on to say why.
+  const machine = flagNames.some((n) => n !== "auto" && !REVIEWER_NAMES.includes(n)) ? machineProviders() : undefined;
+  const defined = machine === undefined || !machine.trust.ok || machine.fileProblem !== null ? undefined : [...machine.definitions.keys(), ...machine.problems.keys()];
   // Who reviews side by side: --reviewer a,b, else the caller's set, else
   // the project's review.side_by_side; one --reviewer name turns it off.
   const picked = sideBySideChoice(o.reviewer, o.reviewerEffort, o.sideBySide ?? config.sideBySide, config.reviewers, undefined, defined);
@@ -257,7 +261,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   // repository must be able to write: the four lines, once, before the
   // review.
   if ([...(typeof choice === "string" ? [] : choice), ...(picked.seats ?? [])].some((e) => e.provider !== undefined)) {
-    const trust = machineProviders().trust;
+    const trust = (machine ?? machineProviders()).trust;
     if (!trust.ok) for (const line of untrustedHomeLines(trust)) warn(line);
   }
   if (o.reportDir === undefined) announceRepoFiles(repoRoot);
