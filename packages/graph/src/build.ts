@@ -850,8 +850,15 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       const left = notRead.filter((n) => n.reason === "budget").length;
       const unresolved = resolveBudget ? resolved.budgetFiles.length : 0;
       const escapesCut = resolveBudget && resolved.escapesCut;
-      const lost = [left > 0 ? `${plural(left, "file")} not read` : "", declarationsCut > 0 ? `${plural(declarationsCut, "declaration file")} not read` : "", unresolved > 0 ? `the calls of ${plural(unresolved, "file")} not resolved` : ""].filter(Boolean).join(" and ");
-      reasons.push(`the ${(budgetMs / 1000).toFixed(budgetMs < 1000 ? 3 : 0)} s budget ran out${lost ? ` with ${lost}` : ""}${escapesCut ? ", before every way a function escapes was found" : ""}`);
+      const unreadParts = [left > 0 ? plural(left, "file") : "", declarationsCut > 0 ? plural(declarationsCut, "declaration file") : ""].filter(Boolean);
+      const lost = [unreadParts.length > 0 ? `${unreadParts.join(" and ")} not read` : "", unresolved > 0 ? `the calls of ${plural(unresolved, "file")} not resolved` : ""].filter(Boolean).join(" and ");
+      const budgetS = `${(budgetMs / 1000).toFixed(budgetMs < 1000 ? 3 : 0)} s`;
+      // Reading may stop early, to keep time to resolve, and the rest finish in time: the budget did not run out then.
+      reasons.push(
+        overBudget()
+          ? `the ${budgetS} budget ran out${lost ? ` with ${lost}` : ""}${escapesCut ? ", before every way a function escapes was found" : ""}`
+          : `reading stopped early to save budget for resolving${lost ? `, with ${lost}` : ""}`,
+      );
       const omitted = left + declarationsCut + unresolved;
       cuts.push({ by: "budget", at: null, omitted: omitted > 0 ? omitted : null, exact: omitted > 0, unit: "files", note: overBudget() ? `stopped ${Math.round(now() - deadline)} ms after the ${budgetMs} ms budget` : `files stopped being read early, keeping ${RESOLVE_MS} ms of the ${budgetMs} ms budget for each file read, and at least ${RESOLVE_SHARE * 100}% of it, to resolve them` });
     }
