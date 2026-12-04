@@ -12,7 +12,7 @@ import type { ReviewerUsage } from "@openqodex/core";
 import { DELIVERY_ROW_BYTES, REVIEWER_TOOLS, REVIEWER_WEB_TOOLS } from "@openqodex/core";
 import { checkoutsDir } from "../checkouts.js";
 import { fromEnv } from "./homes.js";
-import { DEPTH_ENV, TIMED_OUT, findOnPath, killGroup, launch, onAllowlist, reviewerError, spawnGroup } from "./driver.js";
+import { DEPTH_ENV, START_UNCHECKED, TIMED_OUT, findOnPath, killGroup, launch, onAllowlist, reviewerError, spawnGroup } from "./driver.js";
 import type { Detected, ReviewerDriver, ReviewerSession, StartOptions, Turn } from "./driver.js";
 import type { ToolCall } from "./trace.js";
 
@@ -97,6 +97,9 @@ const DETECT_TIMEOUT_MS = 20_000;
 const MAX_EVENT_LINE_CHARS = 16 * 1024 * 1024;
 const MAX_TRACE_CHARS = 8 * 1024 * 1024;
 const MAX_ANSWER_BYTES = 2 * 1024 * 1024;
+// A tool call or an answer before the start-up event passed its checks, or a
+// start-up event whose tool or MCP server list the driver cannot read.
+const UNCHECKED_START = `${START_UNCHECKED}: Claude Code gave no readable list of tools, MCP servers and memory. Update OpenQodex with openqodex update, and check your Claude Code version with claude --version.`;
 
 async function detect(repoRoot: string): Promise<Detected> {
   const bin = findOnPath("claude", [repoRoot, checkoutsDir()]);
@@ -228,6 +231,9 @@ function start(opts: StartOptions): ReviewerSession {
   const apiErrors = new Set<string>();
   let waiting: ((t: Turn) => void) | null = null;
   let exited = false;
+  // Set once a start-up event arrived and its tool, MCP and memory checks
+  // passed. The tools are fixed by the flags the process started with.
+  let checked = false;
 
   const finish = (finalText: string, why: string | null): void => {
     const done = waiting;
@@ -254,12 +260,13 @@ function start(opts: StartOptions): ReviewerSession {
     }
     if (e.type === "system" && e.subtype === "init") {
       sessionId = str(e.session_id);
-      const tools = Array.isArray(e.tools) ? (e.tools as unknown[]).map(String) : [];
-      const extra = tools.filter((t) => !allowed.includes(t));
-      const mcp = Array.isArray(e.mcp_servers) ? e.mcp_servers.length : 0;
+      if (!Array.isArray(e.tools) || !Array.isArray(e.mcp_servers)) return fail(UNCHECKED_START);
+      const extra = (e.tools as unknown[]).map(String).filter((t) => !allowed.includes(t));
+      const mcp = (e.mcp_servers as unknown[]).length;
       if (extra.length > 0) fail(`the reviewer started with tools it must not have: ${extra.join(", ")}`);
       else if (mcp > 0) fail("the reviewer started with MCP servers");
       else if (e.memory_paths !== undefined && e.memory_paths !== null) fail("the reviewer started with memory turned on");
+      else checked = true;
       return;
     }
     if (e.type === "rate_limit_event" && (e.rate_limit_info as { status?: unknown } | undefined)?.status === "rejected") apiErrors.add("rate_limit rejected");
@@ -268,6 +275,7 @@ function start(opts: StartOptions): ReviewerSession {
     if (e.type === "assistant" && Array.isArray(content)) {
       for (const c of content) {
         if (c.type !== "tool_use") continue;
+        if (!checked) return fail(UNCHECKED_START);
         const call: ToolCall = { tool: String(c.name), input: c.input, ok: true, read: null };
         traceChars += JSON.stringify(c.input ?? null).length;
         if (traceChars > MAX_TRACE_CHARS) return fail(`the reviewer stopped: its trace over ${MAX_TRACE_CHARS / 1024 / 1024} MB of tool input in one answer`);
@@ -315,6 +323,7 @@ function start(opts: StartOptions): ReviewerSession {
         fail(reviewerError(said === "" ? null : said, str(e.subtype) ?? undefined, opts.secrets));
       }
       else if (Buffer.byteLength(answer, "utf8") > MAX_ANSWER_BYTES) fail(`the reviewer stopped: its answer over ${MAX_ANSWER_BYTES / 1024 / 1024} MB`);
+      else if (!checked) fail(UNCHECKED_START);
       else finish(answer, null);
     }
   };

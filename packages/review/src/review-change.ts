@@ -94,7 +94,7 @@ import { PacketCollision, PacketLeak, renderImpactBlock, writePacket } from "@op
 import type { Graph, GraphStore, Lease } from "@openqodex/graph";
 import { createToolResolver, isSettingsFilePath } from "@openqodex/scanners";
 import { meterSession } from "./agent-usage.js";
-import { REVIEWER_NAMES, cannotServe, hostAgent } from "./agents/driver.js";
+import { REVIEWER_NAMES, cannotServe, hostAgent, startUnchecked } from "./agents/driver.js";
 import type { Detected, ReviewerDriver, ReviewerSession, Turn } from "./agents/driver.js";
 import { checkContext, useContext } from "./context.js";
 import type { ContextItem } from "./context.js";
@@ -770,12 +770,16 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       // serve (a list only). It stops every live session at once, and no new
       // one starts: none of their answers is used.
       let unserved: string | null = null;
+      // The first failure of this run that says a start-up could not be
+      // checked. Every later session would fail the same way, so none starts.
+      let unchecked: string | null = null;
       // A failed attempt is dropped for the next entry only when it kept to
       // its boundary: no served call outside it, no tool it was not given,
       // the snapshot as it was. Else it ends the review, as any run does.
       const keptBoundary = (trace: readonly TraceEntry[]): boolean => !(traced && crossedBoundary(trace, tools)) && hashSnapshot(prep.snapshot.tree) === before;
       const watch = async (sent: Promise<Turn>): Promise<Turn> => {
         const turn = await sent;
+        if (unchecked === null && startUnchecked(turn.failure)) unchecked = turn.failure;
         if (list !== null && agent !== null && unserved === null && cannotServe(turn.failure)) {
           unserved = turn.failure;
           for (const live of liveSessions) {
@@ -832,7 +836,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         clock.enter("reviewer");
         say(`Reviewer: ${agent ? label : `model ${model!.reviewer.model}`}; staged review, ${unitCount} units, ${unitCount * 2} finder sessions, then verifiers; this takes several minutes`);
         const stagedRun = await runStagedReview({
-          snapshotDir: prep.snapshot.tree, change, citationChange: full, scan, config, manifest, secrets: p.secrets, deadline, now: deps.now, traced, model: model !== null, timedOut: inputs.timedOut, confidenceFloor: inputs.confidenceFloor, instructionFiles: instructions.files, say, stopped: () => stopped || unserved !== null,
+          snapshotDir: prep.snapshot.tree, change, citationChange: full, scan, config, manifest, secrets: p.secrets, deadline, now: deps.now, traced, model: model !== null, timedOut: inputs.timedOut, confidenceFloor: inputs.confidenceFloor, instructionFiles: instructions.files, say, stopped: () => stopped || unserved !== null || unchecked !== null,
           inventory, units, findBrief,
           onUnits: (units) => deps.onEvent({ type: "staged-units", units }),
           // The verifier also gets the code around every changed file its
@@ -841,6 +845,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           openSession: (role) => {
             if (stopped) throw new Error("the review stopped");
             if (unserved !== null) throw new Error(unserved);
+            if (unchecked !== null) throw new Error(unchecked);
             const modelSessionForRole = model ? modelSession({ reviewer: model.reviewer, role, budget: model.budget, box, now: deps.now, deadline, shared, budgetState }) : null;
             if (modelSessionForRole) modelSessions.push(modelSessionForRole);
             const metered = agent ? meterSession(agentReviewer(agent.driver, { snapshotDir: prep.snapshot.tree, deadline, bin: agent.bin, web: inputs.web, ...tuned, secrets: p.secrets }), { driver: agent.driver.name, role, now: deps.now }) : null;
