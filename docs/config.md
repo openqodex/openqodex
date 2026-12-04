@@ -359,7 +359,7 @@ review:
 - `review.reviewers` keeps its meaning: it names who takes the place of a reviewer that cannot start or hits a limit. Without `review.reviewers`, nobody takes its place.
 - Two entries of one tool, such as two Claude Code models, share one login and its limits. `openqodex doctor` says so.
 - A keyed provider works here too, under the same rules as in `review.reviewers`. Its provider line prints before its first request.
-- An entry cannot appear twice. One entry, or four, stops `review` with a line that names the key.
+- An entry cannot appear twice. Two entries of one tool need different models: an effort cannot tell them apart. One entry, or four, stops `review` with a line that names the key.
 
 Each reviewer's own files go to `seats/<n>-<name>/` in the run's folder: `reviewer.json`, `rounds.json`, `usage.json`, `submission.json`, `trace.json` and its briefs. The top-level `reviewer.json` lists every reviewer and how it ended. `usage.json` holds every call, each with the reviewer that made it.
 

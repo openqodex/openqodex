@@ -29,6 +29,8 @@
 //  11. In stages, a seat whose every session crashed, or that timed out
 //     before any answer, counts as one that answered: its findings are
 //     "kept" and it joins the merge.
+//  12. A stand-in of the same tool and model as another seat takes that
+//     seat's name, so found-by, the tallies and the usage mix the two.
 //  9. A run with no side by side set changes: it makes a seat-tagged event or
 //     a side by side result.
 import { execFileSync } from "node:child_process";
@@ -334,6 +336,18 @@ describe("reviewers side by side in the review core", () => {
     const { result } = await review({ seats: [{ tool: "claude" }, { tool: "codex" }], drivers: [claude, codex], log, stages: true, timeoutMs: 2_000 });
     const r = sideBySide(result);
     expect(r.report.seats!.map((s) => [s.name, s.status, s.merged, s.summary === null])).toEqual([["claude", "timed_out", false, true], ["codex", "complete", true, false]]);
+  });
+
+  it("12. a stand-in of one tool and model with another seat gets its own name, effort included", async () => {
+    const log: Log = [];
+    const claude = tool("claude", log, { findings: [{ line: 3, title: "Shared" }] });
+    const codex = tool("codex", log, { cannot: true });
+    const { result } = await review({ seats: [{ tool: "claude", model: "opus", effort: "high" }, { tool: "codex" }], standIns: [{ tool: "claude", model: "opus", effort: "low" }], drivers: [claude, codex], log });
+    const r = sideBySide(result);
+    expect(r.report.seats!.map((s) => [s.name, s.status, s.findings, s.alone])).toEqual([["claude:opus:high", "complete", 1, 0], ["claude:opus:low", "complete", 1, 0]]);
+    expect(r.report.findings.map((f) => f.found_by)).toEqual([["claude:opus:high", "claude:opus:low"]]);
+    expect(new Set(r.usage.calls.map((c) => c.seat))).toEqual(new Set(["claude:opus:high", "claude:opus:low"]));
+    expect(r.seats.map((s) => s.name)).toEqual(["claude:opus:high", "claude:opus:low"]);
   });
 
   it("9. one entry is not side by side: the result and events are a single review's", async () => {

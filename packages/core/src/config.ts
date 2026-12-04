@@ -638,6 +638,10 @@ export function parseConfig(source: string, file: string = CONFIG_FILE, opts: Pa
   if (sideBySide.length > 3) failAt(["review", "side_by_side"], "review.side_by_side takes at most 3 reviewers.");
   sideBySide.forEach((e, i) => {
     if (sideBySide.findIndex((o) => canonicalJson(o) === canonicalJson(e)) < i) failAt(["review", "side_by_side", i], `review.side_by_side lists ${entryLabel(e)} twice.`);
+    // Told apart by effort only, two seats would be named claude:opus:high
+    // and claude:opus:low, which --reviewer cannot take back.
+    const same = (o: ReviewerEntry) => o.tool !== undefined && o.tool === e.tool && o.model === e.model;
+    if (e.tool !== undefined && sideBySide.findIndex(same) < i) failAt(["review", "side_by_side", i], `review.side_by_side lists ${entryLabel({ tool: e.tool!, ...(e.model !== undefined ? { model: e.model } : {}) })} twice, with different efforts. Two reviewers of one tool need different models.`);
   });
   const web = yaml.review?.reviewer_web;
 

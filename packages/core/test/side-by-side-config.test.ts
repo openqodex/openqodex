@@ -5,6 +5,8 @@
 // Ways it could fail, written before the code:
 //  1. One entry, or four, is taken, so the set is not two or three.
 //  2. Two equal entries are taken, and one reviewer reviews twice.
+//  2b. Two entries of one tool and model, with different efforts, are taken:
+//     their names (claude:opus:high) cannot go back into --reviewer.
 //  3. An entry carries an address or a key, which a repository file may never.
 //  4. A config without the key hashes differently than before, so every
 //     receipt and config hash changes for a team that never set it.
@@ -47,6 +49,11 @@ describe("review.side_by_side", () => {
 
   it("2. two equal entries are refused, naming the entry", () => {
     expect(refused(() => parseConfig(withSet(["tool: claude\n      model: opus", "tool: claude\n      model: opus"])))).toContain("review.side_by_side lists claude, model opus twice.");
+  });
+
+  it("2b. one tool and model twice, with different efforts, is refused", () => {
+    expect(refused(() => parseConfig(withSet(["tool: claude\n      model: opus\n      effort: high", "tool: claude\n      model: opus\n      effort: low"])))).toContain("review.side_by_side lists claude, model opus twice, with different efforts. Two reviewers of one tool need different models.");
+    expect(refused(() => parseConfig(withSet(["tool: codex", "tool: codex\n      effort: high"])))).toContain("review.side_by_side lists codex twice, with different efforts.");
   });
 
   it("2. one tool with two models is allowed", () => {

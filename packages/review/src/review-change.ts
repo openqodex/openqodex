@@ -1391,6 +1391,9 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       clock.enter("finalize");
       const after = hashSnapshot(prep.snapshot.tree);
       const closed = ran.map((r, i) => closeSeat(r.ctx, r.result, entries[i]!));
+      // Every seat's name from the entries that served, together, so a
+      // stand-in of one tool and model with another seat shows its effort.
+      seatNames(closed.map((c) => c.entry)).forEach((name, i) => (closed[i]!.name = name));
       const leadAt = closed.findIndex((c) => c.status === "boundary") >= 0
         ? closed.findIndex((c) => c.status === "boundary")
         : closed.findIndex((c) => c.status === "complete") >= 0
@@ -1465,17 +1468,19 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     // One seat's result as the merge reads it: its report with its record
     // in it, how it ended and why. A keyed seat's record closes as the
     // command's single keyed review does.
+    // `entry`: the entry that served the seat (a stand-in's, after a
+    // takeover), which the seat's name is made from with every other seat's.
     const closeSeat = (ctx: SeatState, result: SeatResult, asked: ReviewerEntry) => {
       const served = result.ended === "reviewed" ? result.completion.reviewer : null;
       const keyed = result.ended === "model-reviewed" ? result.keyed : undefined;
-      const name = served ? seatNames([{ tool: served.driver, ...(served.model !== undefined ? { model: served.model } : {}) }])[0]! : keyed && result.ended === "model-reviewed" ? `${keyed.provider}:${result.evidence.model}` : ctx.name;
-      const label = served ? entryLabel({ tool: served.driver, ...(served.model !== undefined ? { model: served.model } : {}), ...(served.effort !== undefined ? { effort: served.effort } : {}) }) : keyed && result.ended === "model-reviewed" ? entryLabel({ provider: keyed.provider, model: result.evidence.model }) : entryLabel(asked);
+      const standIn: ReviewerEntry | null = ctx.passed.length === 0 ? null : served ? { tool: served.driver, ...(served.model !== undefined ? { model: served.model } : {}), ...(served.effort !== undefined ? { effort: served.effort } : {}) } : keyed && result.ended === "model-reviewed" ? { provider: keyed.provider, model: result.evidence.model } : null;
+      const entry = standIn ?? asked;
       if (result.ended === "unavailable") {
         const status: SeatStatus = result.started ? "failed" : "unavailable";
-        return { name: ctx.name, label: entryLabel(asked), status, reason: result.reasons.join("; "), reasons: result.reasons, record: null, report: null, answered: false, keyed: false };
+        return { name: ctx.name, entry: asked, label: entryLabel(asked), status, reason: result.reasons.join("; "), reasons: result.reasons, record: null, report: null, answered: false, keyed: false };
       }
       const { report, record } = result.ended === "model-reviewed"
-        ? (() => { const c = closeModelReview(result, { config, name }); return { report: c.report, record: c.completion as AnyCompletionRecord }; })()
+        ? (() => { const c = closeModelReview(result, { config, name: ctx.name }); return { report: c.report, record: c.completion as AnyCompletionRecord }; })()
         : { report: result.report, record: result.completion as AnyCompletionRecord };
       // A staged review always writes a summary: it answered only when a
       // finder or verifier did.
@@ -1487,9 +1492,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           : record.missing.some((m) => m.startsWith(TIMED_OUT) || (inputs.timedOut !== undefined && m.startsWith(inputs.timedOut)))
             ? "timed_out"
             : answered ? "incomplete" : "failed";
-      // Distinct from every other seat: a stand-in is never a seat's entry.
-      const shown = ctx.passed.length > 0 ? name : ctx.name;
-      return { name: shown, label: ctx.passed.length > 0 ? label : entryLabel(asked), status, reason: shortenedMissing(record.missing).join("; "), reasons: [] as string[], record, report, answered, keyed: result.ended === "model-reviewed" };
+      return { name: ctx.name, entry, label: entryLabel(entry), status, reason: shortenedMissing(record.missing).join("; "), reasons: [] as string[], record, report, answered, keyed: result.ended === "model-reviewed" };
     };
     if (set !== null) return await finish(await runSeats(set));
     const only: Seat | null = chosen !== null && ("driver" in chosen || "keyed" in chosen) ? chosen : null;
