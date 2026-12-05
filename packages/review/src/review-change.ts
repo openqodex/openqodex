@@ -1416,13 +1416,14 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         s.ctx.baseline = baseline;
       }
       // 4. Every seat at once. A seat that cannot serve takes a stand-in in
-      // the time left; it gets no fresh time.
+      // the time left; it gets no fresh time. A seat that throws fails on
+      // its own: the others go on, and their findings stand.
       clock.enter("reviewer");
       const ran = await Promise.all(seats.map(async (s) => {
         const started = deps.now();
         const result: SeatResult = s.first === null
           ? { ended: "unavailable", reasons: s.ctx.passed.map(passedReason).map(redact), change, scan, secrets: p.secrets }
-          : await seatLoop(s.ctx, s.first, deadline, () => standIn(), false);
+          : await seatLoop(s.ctx, s.first, deadline, () => standIn(), false).catch((error: unknown): SeatResult => ({ ended: "unavailable", reasons: [redact(`the reviewer stopped on an error: ${(error instanceof Error ? error.message : String(error)).split("\n")[0]}`)], change, scan, secrets: p.secrets, started: true }));
         return { ...s, result, durationMs: deps.now() - started };
       }));
       // 5. The hash again, then one report.
@@ -1446,23 +1447,26 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       const lead = closed[leadAt]!;
       let leadRecord = lead.record!;
       // A change to the snapshot (rule 7) fails the whole review, whichever
-      // seat saw it: nobody can say which seat wrote, or what the others
-      // then read. Every seat that ran is out, with the reason, and none of
-      // their findings is used.
-      if (after !== baseline) {
+      // seat saw it, even one put back before the end: nobody can say which
+      // seat wrote, or what the others then read. Every seat that ran is
+      // out, with the reason, its record says so, and none of their findings
+      // is used.
+      if (after !== baseline || closed.some((c) => c.record?.missing.includes(SNAPSHOT_CHANGED) === true)) {
+        const moved = (r: AnyCompletionRecord): AnyCompletionRecord => ({ ...r, status: "incomplete", missing: r.missing.includes(SNAPSHOT_CHANGED) ? r.missing : [SNAPSHOT_CHANGED, ...r.missing], snapshot: { ...r.snapshot, after } }) as AnyCompletionRecord;
         for (const c of closed) {
           if (c.record === null || c.status === "boundary") continue;
           c.status = "boundary";
           c.reason = SNAPSHOT_CHANGED;
+          c.record = moved(c.record);
         }
-        leadRecord = { ...leadRecord, status: "incomplete", missing: leadRecord.missing.includes(SNAPSHOT_CHANGED) ? leadRecord.missing : [SNAPSHOT_CHANGED, ...leadRecord.missing], snapshot: { ...leadRecord.snapshot, after } } as AnyCompletionRecord;
+        leadRecord = moved(leadRecord);
       }
       // A seat that left its boundary gives the report no text: the
       // review's summary is the lead's, else the first other seat's that
       // answered within its boundary, else none.
       const trusted = (c: (typeof closed)[number]) => c.answered && c.status !== "boundary";
       const summary = (trusted(lead) ? lead : closed.find(trusted))?.report!.summary ?? null;
-      const merged = mergeSeats(closed.map((c, i) => ({ index: i + 1, name: c.name, status: c.status, report: c.answered ? c.report : null })), { config, base: { ...lead.report!, summary } });
+      const merged = mergeSeats(closed.map((c, i) => ({ index: i + 1, name: c.name, status: c.status, report: c.answered ? c.report : null })), { config, base: { ...lead.report!, summary }, required: requiredCandidates(scan, config) });
       const notes = [...runNotes(), ...(merged.report.notes ?? [])];
       const records: SeatRecord[] = closed.map((c, i) => {
         const totals = usageOf(ran[i]!.result).totals;

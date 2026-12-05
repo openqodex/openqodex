@@ -38,7 +38,7 @@
 //  9. A run with no side by side set changes: it makes a seat-tagged event or
 //     a side by side result.
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import type { ReviewerEntry } from "@openqodex/core";
@@ -255,6 +255,42 @@ describe("reviewers side by side in the review core", () => {
       ["claude", "boundary", "the snapshot changed while the reviewer read it", false],
       ["codex", "boundary", "the snapshot changed while the reviewer read it", false],
     ]);
+    // Its record says so too, never "complete" beside a lost seat (review finding 39).
+    expect(r.report.seats!.find((s) => s.name === "claude")!.completion?.status).toBe("incomplete");
+  });
+
+  it("4b3. a snapshot change one seat recorded and that was put back before the end still fails every seat (review findings 12, 39)", async () => {
+    const log: Log = [];
+    // Claude puts the snapshot back only once codex's seat has closed with
+    // the change on its record, then answers.
+    let snapshotDir = "";
+    const restore = () => new Promise<void>((resolve) => { const t = setInterval(() => { if (log.includes("close codex")) { clearInterval(t); rmSync(join(snapshotDir, "planted.txt"), { force: true }); resolve(); } }, 5); });
+    const claude = tool("claude", log, { hold: restore, findings: [{ line: 4, title: "Clean find" }] });
+    const startClaude = claude.start.bind(claude);
+    claude.start = (opts) => { snapshotDir = opts.snapshotDir; return startClaude(opts); };
+    const codex = tool("codex", log, { write: true, findings: [{ line: 9, title: "Breach find" }] });
+    const { result } = await review({ seats: [{ tool: "claude" }, { tool: "codex" }], drivers: [claude, codex], log });
+    const r = sideBySide(result);
+    expect(r.report.verdict).toBe("incomplete");
+    expect(r.report.findings).toEqual([]);
+    const seats = r.report.seats!;
+    expect(seats.map((s) => [s.name, s.status])).toEqual([["claude", "boundary"], ["codex", "boundary"]]);
+    const claudeSeat = seats.find((s) => s.name === "claude")!;
+    expect(claudeSeat.lead).toBe(false);
+    expect(claudeSeat.completion?.status).toBe("incomplete");
+    expect(claudeSeat.completion?.missing).toContain("the snapshot changed while the reviewer read it");
+  });
+
+  it("2b. a seat that throws fails alone: the other seat's findings stand (review finding 11)", async () => {
+    const log: Log = [];
+    const claude = tool("claude", log, { findings: [{ line: 4, title: "Claude found" }] });
+    const codex = tool("codex", log, {});
+    codex.start = () => { throw new Error("the brief could not be written"); };
+    const { result } = await review({ seats: [{ tool: "claude" }, { tool: "codex" }], drivers: [claude, codex], log });
+    const r = sideBySide(result);
+    expect(r.report.findings.map((f) => [f.title, f.found_by])).toEqual([["Claude found", ["claude"]]]);
+    expect(r.report.seats!.map((s) => [s.name, s.status])).toEqual([["claude", "complete"], ["codex", "failed"]]);
+    expect(r.report.seats![1]!.reason).toMatch(/the brief could not be written/);
   });
 
   it("4c. a seat that left its boundary supplies no summary: the review's is the clean seat's, and its own is empty", async () => {

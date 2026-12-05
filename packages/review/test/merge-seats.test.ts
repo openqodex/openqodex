@@ -269,6 +269,20 @@ describe("mergeSeats: the counts each seat's line gives", () => {
     expect(names(m.report.findings)).toEqual([["a", "b"], ["c"]]);
   });
 
+  it("review finding 13: with every seat out, every required candidate is unchecked, the ones the lead raised or dropped too", () => {
+    const raised = candidate("C1");
+    const gone = candidate("C2");
+    const m = mergeSeats([seat(1, "A", { findings: [finding({ candidate: "C1" })], dropped: [{ candidate: gone, reason: "r" }] }, "boundary")], { config, base: report(), required: [raised, gone] });
+    expect(m.report.not_reviewed.map((c) => c.id)).toEqual(["C1", "C2"]);
+  });
+
+  it("review finding 17: a candidate one seat confirmed but cut from its observations is not unchecked", () => {
+    const c = candidate("C1", { reviewSeverity: "major" });
+    const m = merge(seat(1, "A", { observations: [], observations_omitted: 1 }), seat(2, "B", { not_reviewed: [c] }, "incomplete"));
+    expect(m.report.not_reviewed).toEqual([]);
+    expect(m.report.verdict).toBe("passed");
+  });
+
   it("13. a note every seat carries is listed once; a note of one seat names it", () => {
     const m = merge(seat(1, "a", { notes: ["h1 src/a.ts:1-9: cut", "only a"] }), seat(2, "b", { notes: ["h1 src/a.ts:1-9: cut"] }));
     expect(m.report.notes).toEqual(["h1 src/a.ts:1-9: cut", "a: only a"]);

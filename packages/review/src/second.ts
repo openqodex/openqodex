@@ -228,7 +228,9 @@ const OBSERVATION_CAP = 12;
 // least one seat finished a complete review and none left its boundary; the
 // verdict is then computed from the merged findings and the candidates no
 // seat disposed of, as a single review's is, else it is incomplete.
-export function mergeSeats(seats: readonly SeatReport[], opts: { config: Config; base: Report }): { report: Report; complete: boolean; tallies: SeatTally[] } {
+// `required`: every candidate that needs a disposition, listed unchecked
+// when no seat joins.
+export function mergeSeats(seats: readonly SeatReport[], opts: { config: Config; base: Report; required?: readonly Candidate[] }): { report: Report; complete: boolean; tallies: SeatTally[] } {
   const ordered = [...seats].sort((a, b) => a.index - b.index);
   const joined = ordered.filter((s): s is SeatReport & { report: Report } => s.report !== null && s.status !== "boundary");
   const lists = (pick: (r: Report) => readonly ReportFinding[] | undefined) => joinSeats(joined.map((s) => ({ seat: s.index, name: s.name, items: pick(s.report) ?? [] })));
@@ -250,10 +252,8 @@ export function mergeSeats(seats: readonly SeatReport[], opts: { config: Config;
   }
   const dropped: Report["dropped"] = [];
   const disagreements: Disagreement[] = [];
-  const disposed = new Set(raisedBy.keys());
   for (const s of joined) {
     for (const d of s.report.dropped) {
-      disposed.add(d.candidate.id);
       const raisers = raisedBy.get(d.candidate.id);
       if (raisers !== undefined) {
         disagreements.push({ candidate: d.candidate.id, token: d.candidate.token, raisedBy: raisers.join(", "), droppedBy: s.name, reason: d.reason });
@@ -264,9 +264,13 @@ export function mergeSeats(seats: readonly SeatReport[], opts: { config: Config;
       else dropped.push({ ...d, dropped_by: [s.name] });
     }
   }
-  const unchecked = new Map<string, Candidate>();
-  for (const s of joined) for (const c of s.report.not_reviewed) if (!disposed.has(c.id) && !unchecked.has(c.id)) unchecked.set(c.id, c);
-  const notReviewed = joined.length === 0 ? opts.base.not_reviewed : [...unchecked.values()];
+  // A candidate is unchecked when no seat that joined disposed of it: it is
+  // in every such seat's not_reviewed. A seat's display lists can be cut
+  // (its observations), its not_reviewed is not. With no seat joined,
+  // every candidate that needs a disposition.
+  const notReviewed = joined.length === 0
+    ? [...(opts.required ?? opts.base.not_reviewed)]
+    : joined[0]!.report.not_reviewed.filter((c) => joined.every((s) => s.report.not_reviewed.some((x) => x.id === c.id)));
 
   const lowConfidence = new Map<string, Report["low_confidence"][number]>();
   for (const s of joined) for (const l of s.report.low_confidence) {
