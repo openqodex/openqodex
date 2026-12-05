@@ -17,7 +17,8 @@
 //  7. doctor does not show the set, its stand-ins, or that two seats share
 //     one login.
 //  8. The Action script forces --reviewer claude on a project that sets only
-//     review.side_by_side.
+//     review.side_by_side (action.test.ts R40 owns it: it reads the review's
+//     arguments).
 // 10. doctor shows a stand-in that is one of the seats as ready to take
 //     over, though the review never takes it.
 // 11. A set written through a YAML alias, or a review block that is an
@@ -25,7 +26,7 @@
 //     the team never chose may take a seat.
 //  9. A known provider this machine has not set up, in a comma list, stops
 //     the whole run, so a ready reviewer beside it never reviews.
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { insertReviewerList, projectNamesReviewers, sideBySideChoice } from "../src/reviewers/list.js";
@@ -144,10 +145,5 @@ describe("a project that sets only review.side_by_side", () => {
 
   it("7. doctor without a set prints the list as before", () => {
     expect(reviewerLines({ web: "off", entries: [{ tool: "codex", ready: true, line: "can start here (codex 1)" }], side_by_side: null })).toEqual(["", "Reviewers  the project's list, tried top to bottom", "  1. codex: can start here (codex 1)", "  reviewer_web: off"]);
-  });
-
-  it("8. the Action reads the set before it falls back to Claude Code", () => {
-    const script = readFileSync(join(__dirname, "../../../scripts/action-scan.sh"), "utf8");
-    expect(script).toMatch(/side_by_side/);
   });
 });
