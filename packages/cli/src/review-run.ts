@@ -394,9 +394,11 @@ export async function runReview(o: ReviewOptions): Promise<number> {
         }
       }
       // The record the push hooks trust, in the developer's home: a branch
-      // cannot plant it the way it can carry files under .openqodex/.
+      // cannot plant it the way it can carry files under .openqodex/. Its
+      // policy names the set that ran, not the project's: a run with one
+      // --reviewer, or another set, never counts under the project's set.
       try {
-        writeHomeReceipt(openqodexHomeDir(), repoRoot, gateReceipt(out.report, status, shown, out.paths.html, config));
+        writeHomeReceipt(openqodexHomeDir(), repoRoot, gateReceipt(out.report, status, shown, out.paths.html, { ...config, sideBySide: seatSet ?? undefined }));
       } catch (error) {
         warn(`openqodex: could not record this review for the push hooks: ${(error as Error).message.split("\n")[0]}`);
       }

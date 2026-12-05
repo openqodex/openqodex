@@ -15,8 +15,8 @@
 //     report does not say which one failed and why.
 //  5. One reviewer blocking and the other passing does not block.
 //  6. A config without review.side_by_side reviews differently than before.
-//  7. A run with one --reviewer under the set does not count at the push
-//     hooks (decision C).
+//  7. A run with one --reviewer under the set counts at the push hooks,
+//     though the set never reviewed (review findings 1, 6).
 import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
@@ -213,7 +213,7 @@ describe("two reviewers side by side, through the command", () => {
     expect(r.stdout).not.toMatch(/\[alpha/);
   });
 
-  it("7. one --reviewer under the set reviews alone, and records the set's policy for the push hooks", async () => {
+  it("7. one --reviewer under the set reviews alone, and its record does not carry the set's policy", async () => {
     const dir = repo(SET);
     const a = await stub(dir, { plants: [SHARED] });
     const b = await stub(dir, { plants: [SHARED] });
@@ -227,6 +227,7 @@ describe("two reviewers side by side, through the command", () => {
     expect(one.status, one.stderr).toBe(1);
     expect(b.requests().length).toBe(before);
     expect(one.stdout).not.toContain("Reviewers:");
-    expect(homeReceipt(home).reviewer_policy).toBe(policy);
+    expect(homeReceipt(home).reviewer_policy).toMatch(/^[0-9a-f]{64}$/);
+    expect(homeReceipt(home).reviewer_policy).not.toBe(policy);
   });
 });

@@ -34,9 +34,9 @@
 //     is locked out by a broken file.
 //  7. The agent hook lets `git push origin unreviewed:main` pass on the
 //     review of the current work.
-// 16. Under a side by side set, a review --agent record carries no policy,
-//     so the push hooks refuse the review the agent just made; or without a
-//     set its record changes.
+// 16. Under a side by side set, a review --agent record counts at the push
+//     hooks, though the set never reviewed; or without a set its record
+//     changes.
 import { stagedFake } from "../../review/test/staged-fake.js";
 import { mkdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -117,6 +117,21 @@ function commitAll(): void {
 }
 
 describe("the home record", () => {
+  it("17. under a side by side set, a run with one --reviewer is refused at the push hooks, and a run of the set is not (review findings 1, 6)", async () => {
+    published();
+    writeFileSync(join(s.repo, "README.md"), "changed\n");
+    commitAll();
+    mkdirSync(join(s.repo, ".openqodex"), { recursive: true });
+    writeFileSync(join(s.repo, ".openqodex/config.yaml"), "version: 1\nreview:\n  block_on_severity: major\n  side_by_side:\n    - tool: claude\n      model: opus\n    - tool: claude\n      model: sonnet\n");
+    const { global } = parseFlags(["--cwd", s.repo, "--no-color", "--format", "json", "--no-install"], {});
+    expect(await runReview({ flags: global, scope: {}, noGraph: true, timeoutMs: 60_000, drivers: [driver], reviewer: "claude" })).toBe(0);
+    const solo = check();
+    expect(solo).toContain('"permissionDecision":"deny"');
+    expect(solo).toContain("has not reviewed this change under the current review.reviewers, review.side_by_side");
+    expect(await review()).toBe(0);
+    expect(check()).not.toContain("has not reviewed this change");
+  }, 60_000);
+
   it("1, 2. a complete review writes a 0600 record in the home, and the agent hook is silent for that change", async () => {
     published();
     writeFileSync(join(s.repo, "README.md"), "changed\n");
@@ -196,7 +211,7 @@ describe("5. the legacy two-step protocol", () => {
     expect(runMatches(record, { ...now, changeId: "f".repeat(64) })).toBe(false);
   });
 
-  it("16. finalize records the policy only under a side by side set, and the push hooks take it", () => {
+  it("16. finalize never records a policy, so under a side by side set the push hooks refuse it (review findings 2, 7)", () => {
     const first = agentRun();
     expect(cli(s, ["review", "--finalize"]).status).toBe(0);
     expect("reviewer_policy" in readHomeReceipt(s.oqHome, s.repo, first.changeId)!).toBe(false);
@@ -204,8 +219,8 @@ describe("5. the legacy two-step protocol", () => {
     writeFileSync(join(s.repo, ".openqodex/config.yaml"), "version: 1\nreview:\n  side_by_side:\n    - tool: claude\n    - tool: codex\n");
     const { changeId } = agentRun();
     expect(cli(s, ["review", "--finalize"]).status).toBe(0);
-    expect(readHomeReceipt(s.oqHome, s.repo, changeId)?.reviewer_policy).toMatch(/^[0-9a-f]{64}$/);
-    expect(check()).not.toMatch(/has not reviewed this change/);
+    expect("reviewer_policy" in readHomeReceipt(s.oqHome, s.repo, changeId)!).toBe(false);
+    expect(check()).toMatch(/has not reviewed this change under the current review\.reviewers, review\.side_by_side/);
   });
 
   for (const file of ["candidates.json", "run.json"]) {
