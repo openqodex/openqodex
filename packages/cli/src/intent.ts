@@ -93,9 +93,10 @@ export function statedIntent(o: { resolveTool: ResolveTool; intentFile?: IntentF
     const found = await source(q, o.intentFile ?? null);
     if (found === null || found.text.trim() === "") return { item: null, notes: [] };
     const text = plainText(found.text).trim();
-    const secrets = await textSecrets(text, { resolveTool: o.resolveTool, ...(q.only !== undefined ? { only: q.only } : {}), ...(q.skip !== undefined ? { skip: q.skip } : {}) });
-    if (secrets === null) return { item: null, notes: [INTENT_LEFT_OUT] };
+    const notes: string[] = [];
+    const secrets = await textSecrets(text, { resolveTool: o.resolveTool, notes, ...(q.only !== undefined ? { only: q.only } : {}), ...(q.skip !== undefined ? { skip: q.skip } : {}) });
+    if (secrets === null) return { item: null, notes: [INTENT_LEFT_OUT, ...notes] };
     const item: ContextItem = { kind: "intent", text: cutIntent(redactSecrets(text, secrets)), source: found.source };
-    return { item, notes: [] };
+    return { item, notes };
   };
 }
