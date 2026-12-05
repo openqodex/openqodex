@@ -8,7 +8,8 @@
 //  1. An old folder the developer put there, with no marker, is removed.
 //  2. An old folder named like a snapshot but holding other files is removed.
 //  3. A real leftover a removal cut short (only `tree/`, or nothing) stays forever.
-import { existsSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
+//  4. The sweep starts one git process per repository all at once.
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CHECKOUT_MARKER, sweepCheckouts } from "../src/checkout.js";
@@ -19,7 +20,7 @@ afterAll(removeTempDirs);
 const old = new Date(Date.now() - 25 * 3600_000);
 let home: string;
 let checkouts: string;
-const saved = { home: process.env.OPENQODEX_HOME };
+const saved = { home: process.env.OPENQODEX_HOME, path: process.env.PATH };
 
 beforeEach(() => {
   home = tempDir("oq-sweep-home-");
@@ -30,6 +31,7 @@ beforeEach(() => {
 afterEach(() => {
   if (saved.home === undefined) delete process.env.OPENQODEX_HOME;
   else process.env.OPENQODEX_HOME = saved.home;
+  process.env.PATH = saved.path;
 });
 
 // A folder named as OpenQodex names a snapshot: a prefix and six characters from mkdtemp.
@@ -90,5 +92,25 @@ describe("sweepCheckouts", () => {
     age(join(marked, CHECKOUT_MARKER));
     await sweepCheckouts();
     expect(existsSync(marked)).toBe(false);
+  });
+
+  it("runs git in one repository at a time", async () => {
+    // A stand-in git that records when it starts and ends, and takes a moment.
+    const bin = join(home, "bin");
+    mkdirSync(bin);
+    const log = join(home, "git.log");
+    writeFileSync(join(bin, "git"), `#!/bin/sh\necho start >> '${log}'\nsleep 0.2\necho end >> '${log}'\n`);
+    chmodSync(join(bin, "git"), 0o755);
+    process.env.PATH = `${bin}:${saved.path}`;
+    for (let i = 0; i < 4; i++) {
+      const repo = join(home, `repo-${i}`);
+      mkdirSync(join(repo, ".git"), { recursive: true });
+      const marked = snapshotFolder("work-");
+      writeFileSync(join(marked, CHECKOUT_MARKER), JSON.stringify({ repo, sha: "0".repeat(40), created: old.toISOString() }));
+      age(join(marked, CHECKOUT_MARKER));
+    }
+    await sweepCheckouts();
+    const lines = readFileSync(log, "utf8").trim().split("\n");
+    expect(lines).toEqual(Array.from({ length: 4 }, () => ["start", "end"]).flat());
   });
 });

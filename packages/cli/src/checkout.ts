@@ -196,7 +196,8 @@ export async function sweepCheckouts(): Promise<void> {
       // Gone already, or locked: the next sweep tries again.
     }
   }
-  await Promise.all([...repos].map(pruneWorktrees));
+  // One repository at a time: a sweep of many never starts many git processes at once.
+  for (const repo of repos) await pruneWorktrees(repo);
 }
 
 // git forgets the work trees of `repo` whose folder is gone. The path comes
