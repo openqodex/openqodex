@@ -881,7 +881,7 @@ export type ModelCompletionRecord = {
   refused: string[];
   // `provider` and `host`: a keyed provider reviewed, reached at that host
   // (the command); left out for the library's model reviewer.
-  reviewer: { kind: "model"; model: string; provider?: string; host?: string; servedModels: string[]; calls: number };
+  reviewer: { kind: "model"; model: string; provider?: string; host?: string; keyless?: true; servedModels: string[]; calls: number };
   // A keyed review: the list's entries passed over or failed before it.
   passed?: PassedReviewer[];
   snapshot: { change_id: string; tree: string | null; before: string; after: string | null };
@@ -936,8 +936,10 @@ export type SeatRecord = {
   duration_ms: number;
   usage: { calls: number; input_tokens: number | null; output_tokens: number | null; cost_usd: number | null };
   passed?: PassedReviewer[];
-  // A keyed provider only: each address the change was sent to by key.
+  // A keyed provider only: each address the change was sent to.
   sent_to?: string[];
+  // The addresses in sent_to the change reached with no key.
+  keyless?: string[];
   completion?: AnyCompletionRecord;
 };
 

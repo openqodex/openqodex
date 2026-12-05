@@ -473,6 +473,8 @@ type SeatState = {
   runNotes: boolean;
   // Each address a keyed reviewer of this seat sent the change to.
   sentTo: string[];
+  // The addresses in sentTo reached with no key.
+  keyless: string[];
   say: (line: string) => void;
   warn: (line: string) => void;
   emit: (event: SeatEvent) => void;
@@ -955,7 +957,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       const prefix = () => (seat === null ? "" : `[${state.name}] `);
       const state: SeatState = {
         seat, name, sessions: new Set(), passed, earlierCalls: [], anyStarted: false, baseline: null, clock: clockOf,
-        canRestart: list !== null || seat !== null, prechecked: null, runNotes: seat === null, sentTo: [],
+        canRestart: list !== null || seat !== null, prechecked: null, runNotes: seat === null, sentTo: [], keyless: [],
         say: (line) => say(`${prefix()}${line}`),
         warn: (line) => warn(`${prefix()}${line}`),
         emit: (event) => {
@@ -989,6 +991,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
               ...keyed.reviewer,
               complete: (request) => {
                 if (!ctx.sentTo.includes(keyed.host)) ctx.sentTo.push(keyed.host);
+                if (keyed.keyEnv === null && !ctx.keyless.includes(keyed.host)) ctx.keyless.push(keyed.host);
                 return keyed.reviewer.complete.call(keyed.reviewer, request);
               },
             },
@@ -1497,6 +1500,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           usage: { calls: totals.invoked, input_tokens: totals.inputTokens, output_tokens: totals.outputTokens, cost_usd: totals.costUsd },
           ...(ran[i]!.ctx.passed.length > 0 ? { passed: [...ran[i]!.ctx.passed] } : {}),
           ...(ran[i]!.ctx.sentTo.length > 0 ? { sent_to: [...ran[i]!.ctx.sentTo] } : {}),
+          ...(ran[i]!.ctx.keyless.length > 0 ? { keyless: [...ran[i]!.ctx.keyless] } : {}),
           ...(i !== leadAt && c.record !== null ? { completion: c.record } : {}),
         };
       });

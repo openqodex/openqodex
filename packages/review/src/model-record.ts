@@ -41,7 +41,7 @@ function attempt(c: CallRecord, model: string): ModelAttempt {
 
 function build(e: ModelReviewEvidence, second?: ModelCompletionRecord, deletionPoints?: Change["deletionPoints"], keyed?: Keyed): ModelCompletionRecord {
   return modelCompletionRecord({
-    ...(keyed?.where ? { keyed: { provider: keyed.where.provider, host: keyed.where.host } } : {}),
+    ...(keyed?.where ? { keyed: { provider: keyed.where.provider, host: keyed.where.host, ...(keyed.where.keyEnv === null ? { keyless: true } : {}) } } : {}),
     ...(keyed?.passed?.length ? { passed: keyed.passed } : {}),
     ...(deletionPoints ? { deletionPoints } : {}),
     changeId: e.changeId,
@@ -61,7 +61,7 @@ function build(e: ModelReviewEvidence, second?: ModelCompletionRecord, deletionP
 }
 
 // A keyed provider's name and host, and the list's entries before it.
-type Keyed = { where?: { provider: string; host: string }; passed?: PassedReviewer[] };
+type Keyed = { where?: { provider: string; host: string; keyEnv?: string | null }; passed?: PassedReviewer[] };
 
 // The record of the primary reviewer's conversation, with the second
 // reviewer's own record beside it when one ran. Redacted like the agent

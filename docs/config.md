@@ -444,7 +444,7 @@ Before the first request, one line names the provider and its address. `--quiet`
 openqodex: this review sends the change to openrouter at https://openrouter.ai/api/v1. It uses the key in OPENROUTER_API_KEY.
 ```
 
-The receipt and the report name the reviewer, the provider and its host: "Reviewer: deepseek-chat through deepseek (api.deepseek.com), by key." After a takeover, the receipt adds the entry it took over from, and why.
+The receipt and the report name the reviewer, the provider and its host: "Reviewer: deepseek-chat through deepseek (api.deepseek.com), by key." A provider that takes no key is named without "by key". After a takeover, the receipt adds the entry it took over from, and why.
 
 A rate limit, an overload or a dropped connection is retried, up to three times a call and sixteen times a review, within the review's time limit. Each request is its own record in `usage.json`. A provider that still cannot serve hands the review to the next entry, under the rule of `fallback`.
 

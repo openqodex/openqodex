@@ -60,7 +60,7 @@ export function modelReviewerLine(record: ModelCompletionRecord): string {
   const usage = `${plural(r.calls, "call", "calls")}, tokens in ${shown(input)}, out ${shown(output)}, cost ${cost === null ? "not reported" : `$${cost.toFixed(2)}`}`;
   if (r.provider !== undefined) {
     const passed = passedLines(record.passed);
-    return `Reviewer: ${r.model}${served} through ${r.provider} (${r.host}), by key, ${usage}${passed.length > 0 ? `; tried first: ${passed.join("; ")}` : ""}`;
+    return `Reviewer: ${r.model}${served} through ${r.provider} (${r.host}),${r.keyless ? "" : " by key,"} ${usage}${passed.length > 0 ? `; tried first: ${passed.join("; ")}` : ""}`;
   }
   return `Reviewed by a model reviewer, ${r.model}${served}, ${usage}`;
 }

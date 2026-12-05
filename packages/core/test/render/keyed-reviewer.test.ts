@@ -21,7 +21,7 @@ const attempts = [
   { callId: "primary-1", purpose: "brief", attempt: 1, authorized: true, outcome: "ok" as const, usage: { model: "deepseek-chat", inputTokens: 1000, outputTokens: 200, costUsd: 0.01 }, durationMs: 5 },
   { callId: "primary-2", purpose: "brief", attempt: 1, authorized: true, outcome: "ok" as const, usage: { model: "deepseek-chat", inputTokens: 500, outputTokens: 100, costUsd: 0.01 }, durationMs: 5 },
 ];
-const record = (keyed?: { provider: string; host: string }, passed?: PassedReviewer[]): ModelCompletionRecord =>
+const record = (keyed?: { provider: string; host: string; keyless?: boolean }, passed?: PassedReviewer[]): ModelCompletionRecord =>
   modelCompletionRecord({ changeId: change.id, model: "deepseek-chat", snapshot: { tree: null, before: "same", after: "same" }, candidates: { total: 0, disposed: 0 }, coverage, toolLog: [], attempts, tools: ["read_file"], submissionErrors: [], ...(keyed ? { keyed } : {}), ...(passed ? { passed } : {}) });
 const paths = { html: "/r/report.html", md: "/r/report.md" };
 const report = (completion: ModelCompletionRecord): Report => ({ ...finalizeReview({ change, manifest: makeManifest(change), submission: makeSubmission({ findings: [], dropped: [] }), scan: makeScan({ candidates: [], scanners: [] }), config: makeConfig() }), completion, verdict: "passed" });
@@ -40,6 +40,13 @@ describe("the reviewer line", () => {
     expect(r.reviewer).toMatchObject({ provider: "deepseek", host: "api.deepseek.com" });
     expect(r.passed).toEqual(passed);
     expect(modelReviewerLine(r)).toBe("Reviewer: deepseek-chat through deepseek (api.deepseek.com), by key, 2 calls, tokens in 1,500, out 300, cost $0.02; tried first: claude, model opus failed: the reviewer hit its usage or plan limit (limit)");
+  });
+
+  it("1b. a provider that was sent no key is not said to be reached by key (review finding 32)", () => {
+    const r = record({ provider: "work-llm", host: "localhost:4999", keyless: true });
+    expect(r.reviewer).toMatchObject({ provider: "work-llm", host: "localhost:4999", keyless: true });
+    expect(modelReviewerLine(r)).toBe("Reviewer: deepseek-chat through work-llm (localhost:4999), 2 calls, tokens in 1,500, out 300, cost $0.02");
+    expect(record({ provider: "deepseek", host: "api.deepseek.com" }).reviewer).not.toHaveProperty("keyless");
   });
 });
 

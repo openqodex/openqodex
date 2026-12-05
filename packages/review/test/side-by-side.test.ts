@@ -113,7 +113,7 @@ function tool(name: string, log: Log, how: { findings?: Found[]; limit?: boolean
   return driver;
 }
 
-async function review(opts: { seats: ReviewerEntry[]; standIns?: ReviewerEntry[]; drivers: ReviewerDriver[]; keyed?: Record<string, ModelReviewer>; blockOn?: "major"; log?: Log; stages?: boolean; timeoutMs?: number; fallback?: boolean }) {
+async function review(opts: { seats: ReviewerEntry[]; standIns?: ReviewerEntry[]; drivers: ReviewerDriver[]; keyed?: Record<string, ModelReviewer>; blockOn?: "major"; log?: Log; stages?: boolean; timeoutMs?: number; fallback?: boolean; noKey?: string[] }) {
   const dir = tempDir("oq-sbs-repo-");
   const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@openqodex.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: dir, encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main");
@@ -135,7 +135,7 @@ async function review(opts: { seats: ReviewerEntry[]; standIns?: ReviewerEntry[]
     const k = opts.keyed?.[entry.provider];
     if (k === undefined) return { ok: false, reason: `${entry.provider} is not set up on this machine` };
     const reviewer: ModelReviewer = { ...k, complete: (request) => { log.push(`request ${entry.provider}`); return k.complete.call(k, request); } };
-    return { ok: true, reviewer, host: `${entry.provider}.example`, baseUrl: `https://${entry.provider}.example/v1`, keyEnv: `${entry.provider.toUpperCase()}_KEY`, fallback: opts.fallback ?? false };
+    return { ok: true, reviewer, host: `${entry.provider}.example`, baseUrl: `https://${entry.provider}.example/v1`, keyEnv: opts.noKey?.includes(entry.provider) ? null : `${entry.provider.toUpperCase()}_KEY`, fallback: opts.fallback ?? false };
   };
   const result: ReviewCoreResult = await runReviewCore(
     { repoRoot: dir, config: makeConfig({ stages: opts.stages ?? false, ...(opts.blockOn ? { blockOnSeverity: opts.blockOn } : {}) }), scope: {}, target: head, only: ["osv-scanner"], noGraph: true, reviewer: opts.standIns ?? "auto", sideBySide: opts.seats, web: false, timeoutMs: opts.timeoutMs ?? 30_000, runtimeVersion: "0.0.0-test" },
@@ -337,6 +337,19 @@ describe("reviewers side by side in the review core", () => {
     expect(line).toBeLessThan(log.indexOf("request stub"));
     expect(r.report.seats!.map((s) => [s.name, s.kind, s.status])).toEqual([["claude", "agent", "complete"], ["stub:stub-model", "keyed", "complete"]]);
     expect(r.report.seats!.map((s) => s.sent_to)).toEqual([undefined, ["stub.example"]]);
+  });
+
+  it("6c. a keyed seat that sent no key records its address as keyless, and its record says so (review findings 32, 34)", async () => {
+    const stub = fixtureModel({ model: "stub-model" });
+    const local = fixtureModel({ model: "local-model" });
+    const { result } = await review({ seats: [{ provider: "stub", model: "stub-model" }, { provider: "local", model: "local-model" }], drivers: [], keyed: { stub, local }, noKey: ["local"] });
+    const r = sideBySide(result);
+    expect(r.report.seats!.map((s) => [s.name, s.sent_to, s.keyless])).toEqual([["stub:stub-model", ["stub.example"], undefined], ["local:local-model", ["local.example"], ["local.example"]]]);
+    const lead = r.report.seats!.find((s) => s.lead)!;
+    const other = r.report.seats!.find((s) => !s.lead)!;
+    const keyless = (c: unknown) => (c as { reviewer: { keyless?: true } }).reviewer.keyless;
+    expect([lead.name, keyless(r.report.completion)]).toEqual(["stub:stub-model", undefined]);
+    expect(keyless(other.completion)).toBe(true);
   });
 
   it("6b. a keyed seat that sent no request names no address it sent to (review finding 38)", async () => {

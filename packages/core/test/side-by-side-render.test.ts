@@ -99,6 +99,15 @@ describe("a side by side review's reviewers in the outputs", () => {
     expect(leading).not.toMatch(/^Reviewer: /m);
   });
 
+  it("8b. an address reached with no key is not said to be reached by key (review finding 34)", () => {
+    const local = seat({ name: "work-llm:m-1", label: "work-llm, model m-1", kind: "keyed", sent_to: ["localhost:4999"], keyless: ["localhost:4999"] });
+    const out = renderReceipt(report({ seats: [seat({ lead: true }), local] }), { html: "r.html", md: "r.md" });
+    expect(out).toContain("- work-llm:m-1 finished. No findings. Sent with no key to localhost:4999.");
+    expect(out).not.toContain("by key");
+    const agent = seat({ name: "claude:sonnet", label: "claude, model sonnet", kind: "agent", sent_to: ["api.deepseek.com", "localhost:4999"], keyless: ["localhost:4999"] });
+    expect(renderReceipt(report({ seats: [seat({ lead: true, name: "codex", label: "codex" }), agent] }), { html: "r.html", md: "r.md" })).toContain("- claude:sonnet finished. No findings. The change was also sent by key to api.deepseek.com and with no key to localhost:4999.");
+  });
+
   it("9. the reviewer that served is the one named as taking over; a seat nobody served names no takeover", () => {
     const limit = "the reviewer hit its usage or plan limit (limit)";
     const failedKeyed = { provider: "deepseek", model: "deepseek-chat", outcome: "failed" as const, reason: limit };
