@@ -8,10 +8,11 @@
 //     library's one-step brief changes, with or without instruction files,
 //     at the global floor or at a host's lower floor.
 //  2. A whole-repository brief changes.
+//  3. The golden files are written again from this code, so they pin
+//     nothing: the test only reads them.
 // The golden files were written from the code before the tier existed
-// (commit b81583c7). Set OPENQODEX_RECORD_BRIEF_GOLDEN=1 to write them again;
-// only do that from a checkout of that code.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+// (commit b81583c7), by building each brief below there.
+import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { buildReviewerBrief } from "../src/brief.js";
 import { SECRET, makeChange, makeConfig, makeScan } from "../src/test-fixtures.js";
@@ -37,10 +38,6 @@ describe("the library's one-step brief", () => {
   for (const [name, build] of Object.entries(BRIEFS)) {
     it(`1, 2. ${name} is byte-identical to the brief before the tier existed`, () => {
       const file = new URL(name, DIR);
-      if (process.env.OPENQODEX_RECORD_BRIEF_GOLDEN === "1") {
-        mkdirSync(DIR, { recursive: true });
-        writeFileSync(file, build());
-      }
       expect(existsSync(file)).toBe(true);
       expect(build()).toBe(golden(file));
     });
