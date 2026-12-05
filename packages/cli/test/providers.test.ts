@@ -462,7 +462,7 @@ describe("the --reviewer flag", () => {
     expect(() => reviewerChoice("deepseek:deepseek-chat", "high", undefined)).toThrow("--reviewer-effort goes with a login tool. A provider takes no effort.");
     expect(() => reviewerChoice("deepseek:-x", undefined, undefined)).toThrow(/^--reviewer deepseek:-x: the model must be a model name/);
     expect(() => reviewerChoice("claud:opus", undefined, undefined, undefined, [])).toThrow("--reviewer claud:opus: claud is no reviewer, and no provider of that name is set up on this machine (did you mean claude?)");
-    expect(() => reviewerChoice("Bad.Name:m", undefined, undefined)).toThrow(/^--reviewer must be auto, one of claude, codex, cursor, or <tool>:<model>/);
+    expect(() => reviewerChoice("Bad.Name:m", undefined, undefined)).toThrow(/^--reviewer must be auto, one of claude, codex, antigravity, cursor, or <tool>:<model>/);
     expect(() => reviewerChoice("gemini:pro", undefined, undefined, undefined, ["work-llm"])).toThrow(/, not gemini:pro\. No provider of that name is set up on this machine\.$/);
     expect(() => reviewerChoice("openrouter:m", undefined, undefined, undefined, [])).toThrow("--reviewer openrouter:m: openrouter is not set up on this machine.");
   });
