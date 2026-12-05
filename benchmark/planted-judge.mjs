@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 import { boardComments, boardReview, heldFindings, readAttempts } from "./lib/board-reviews.mjs";
 import { benchRoot, caseHash, caseIdFromHash, readLock } from "./lib/cases.mjs";
 import { boardFingerprint } from "./lib/comparison.mjs";
-import { calibrationUnit, diagnosticLabel, diagnosticOut, spendOnJudge, waveRunId } from "./lib/diagnostic-judge.mjs";
+import { calibrationUnit, claimPending, diagnosticLabel, diagnosticOut, releasePending, spendOnJudge, waveRunId } from "./lib/diagnostic-judge.mjs";
 import { boardConfigOf, boardToolName } from "./lib/martian-board.mjs";
 import { reviewPopulation } from "./lib/score.mjs";
 import { GREPTILE_PROMPT, GREPTILE_PROMPT_HASH, judgeGreptile } from "./outside/boards/greptile-judge.mjs";
@@ -56,14 +56,27 @@ function plantedToolName(config, repeat) {
   return off && off[1] !== "control" ? { tool: `openqodex-${off[1]}-graph-off-r${repeat}`, boardConfig: null } : { tool: boardToolName(config, repeat), boardConfig: boardConfigOf(config) };
 }
 
+// A tool name is a folder under --out: one safe folder name, never a path.
+const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/**
+ * The lock entry of a job's case, refused unless the job's case id and the
+ * run's case hash are the ones the case lock froze. Checked for every job,
+ * since two jobs of one case can carry different case ids.
+ */
+function lockedEntry(job, manifest, lock) {
+  const entry = lock.cases[job.case];
+  if (!entry) throw new Error(`${job.case}: the case lock holds no such case, so its truth is not the repository's`);
+  if (job.caseId !== caseIdFromHash(job.case, entry.hash) || manifest.caseHashes?.[job.case] !== entry.hash) throw new Error(`${job.case}: the run's case id or hash differs from the case lock; a spec edit after a run is a new case`);
+  return entry;
+}
+
 /**
  * The saved case file of a planted case, refused unless it is the case.json
  * that the case lock froze, under the run's case id and hash.
  */
 function lockedSpec(folder, job, manifest, lock, root) {
-  const entry = lock.cases[job.case];
-  if (!entry) throw new Error(`${job.case}: the case lock holds no such case, so its truth is not the repository's`);
-  if (job.caseId !== caseIdFromHash(job.case, entry.hash) || manifest.caseHashes?.[job.case] !== entry.hash) throw new Error(`${job.case}: the run's case id or hash differs from the case lock; a spec edit after a run is a new case`);
+  const entry = lockedEntry(job, manifest, lock);
   const cases = join(root, "cases");
   if (caseHash(job.case, cases) !== entry.hash) throw new Error(`${job.case}: the repository's case folder differs from its lock entry`);
   const file = join(folder, "cases", `${job.case}.json`);
@@ -86,6 +99,7 @@ export function plantedReviews(folder, { root = benchRoot } = {}) {
   const specs = new Map();
   const tools = new Map();
   for (const job of [...pop.jobs].sort((a, b) => (a.case < b.case ? -1 : a.case > b.case ? 1 : 0))) {
+    lockedEntry(job, manifest, lock);
     if (!specs.has(job.case)) {
       const file = join(folder, "cases", `${job.case}.json`);
       const spec = lockedSpec(folder, job, manifest, lock, root);
@@ -93,6 +107,7 @@ export function plantedReviews(folder, { root = benchRoot } = {}) {
       specs.set(job.case, spec);
     }
     const { tool, boardConfig } = plantedToolName(job.config, job.repeat);
+    if (!SAFE_NAME.test(tool)) throw new Error(`${job.config}: its tool name ${tool} is not one safe folder name, and verdicts are written under it`);
     const was = tools.get(tool);
     if (was && was.config !== job.config) throw new Error(`${was.config} and ${job.config} would both go by the tool name ${tool}; judge them in separate runs`);
     if (!was) tools.set(tool, { tool, config: job.config, boardConfig, repeat: job.repeat, reviews: [] });
@@ -131,11 +146,11 @@ export async function main(argv = process.argv.slice(2), { root = benchRoot } = 
   const run = plantedReviews(folder, { root });
   for (const t of run.tools) if (t.held.length > 0) console.log(`Held, not sent: ${t.tool}: ${t.held.map((h) => `${h.case} index ${h.index}: lacks ${h.lacking.join(", ")}`).join("; ")}`);
   const calls = run.tools.filter((t) => t.held.length === 0).reduce((n, t) => n + t.reviews.filter((r) => r.text.length > 0).reduce((m, r) => m + r.spec.bugs.length, 0), 0);
-  const forecast = calls * calibrationUnit(pin, { root });
+  // No call needs no calibration.
+  const forecast = calls === 0 ? 0 : calls * calibrationUnit(pin, { root });
   console.log(`A planted text diagnostic, never published: ${calls} judge calls. Forecast: USD ${forecast.toFixed(6)}.`);
   if (opts.dryRun) return 0;
-  const pending = `${out}.pending`;
-  if (existsSync(pending)) throw new Error(`${pending} exists already; move it aside first`);
+  const pending = claimPending(out);
   await spendOnJudge({ wave: opts.wave, maxUsd: opts.maxUsd, forecast, id: `${waveRunId(run.manifest)}:judge-planted`, path: "judge-planted", calls, root, model: pin.judgeModel }, async (relay) => {
     const perTool = {};
     for (const t of run.tools) {
@@ -151,7 +166,7 @@ export async function main(argv = process.argv.slice(2), { root = benchRoot } = 
       board: { name: pin.name, judgeModel: pin.judgeModel }, judgeModel: relay?.model ?? null, promptHash: GREPTILE_PROMPT_HASH,
       runId: run.manifest.runId ?? null, relay: relay ? await relay.counts() : null, perTool,
     });
-  });
+  }).catch((error) => { releasePending(pending); throw error; });
   renameSync(pending, out);
   return 0;
 }

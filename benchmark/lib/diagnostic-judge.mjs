@@ -4,7 +4,7 @@
 // judge, with no comparison record, so neither result is ever a board
 // number. Failure cases are listed in test/greptile-run.test.mjs (T1 to T5)
 // and test/planted-judge.test.mjs (P1 to P8) before this code.
-import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { PROBE_MAX_OUTPUT_TOKENS, probeBody } from "./aacr-relay.mjs";
 import { JUDGE_MAX_OUTPUT_TOKENS, judgeBody, relayClient } from "./calibration-relay.mjs";
@@ -28,6 +28,28 @@ export function diagnosticOut(out, folder) {
   if (real === run || real.startsWith(`${run}${sep}`)) throw new Error(`--out ${out} is inside the run ${run}; a diagnostic is written only outside the run`);
   if (existsSync(real)) throw new Error(`--out ${out} exists already; a diagnostic never writes over one`);
   return real;
+}
+
+/**
+ * Claims `<out>.pending`, the folder a priced pass stages its result in,
+ * by making it in one step before any spend: a second pass with the same
+ * --out, on any wave, is refused while this one runs.
+ */
+export function claimPending(out) {
+  const pending = `${out}.pending`;
+  mkdirSync(dirname(pending), { recursive: true });
+  try {
+    mkdirSync(pending);
+  } catch (error) {
+    if (error.code === "EEXIST") throw new Error(`${pending} exists already; move it aside first`);
+    throw error;
+  }
+  return pending;
+}
+
+/** Gives back a claimed staging folder that holds nothing; one that holds a partial result stays. */
+export function releasePending(pending) {
+  if (existsSync(pending) && readdirSync(pending).length === 0) rmdirSync(pending);
 }
 
 /**

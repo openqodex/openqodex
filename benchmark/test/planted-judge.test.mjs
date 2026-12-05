@@ -37,17 +37,28 @@
 // P12. [finding 5 of the 2026-12-05 review] A judge call is sent though
 //     what it could cost passes what is left of --max-usd after the spend
 //     the relay measured: the forecast alone never stops a call.
+// P13. [finding 4] A later job of a case carries a stale case id, and is
+//     judged against the current truth under that id: every job's case id
+//     is checked against the case lock, not only the first job's.
+// P14. [finding 6] A configuration name with parent folder steps sends
+//     verdicts outside the staging folder: a tool name that is not one safe
+//     folder name is refused before any call.
+// P15. [finding 14] A run with no judge call to make needs a matching
+//     calibration: its forecast is 0 without one.
+// P16. [finding 17] Two runs on different waves share one staging folder:
+//     the staging folder is made by one run alone before any spend, and a
+//     second run with the same --out is refused.
 // P10. The judged truth is not the repository's: each saved case file must
 //     be the case.json that benchmark/cases.lock.json froze, under the run's
 //     case id and hash, before any call.
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, expect, it } from "vitest";
 import { attemptDir, planJobs, runManifest, sampleRecord } from "../lib/runner.mjs";
-import { newWave } from "../lib/wave.mjs";
+import { newWave, openWave, waveState } from "../lib/wave.mjs";
 import { GREPTILE_PROMPT } from "../outside/boards/greptile-judge.mjs";
 import { removeTempDirs, tempDir } from "../../tests/temp-dirs.mjs";
 import { benchRoot, caseHash, caseIdFromHash } from "../lib/cases.mjs";
@@ -102,9 +113,12 @@ function savedRun({ reviewer = "control", reviewers = [reviewer], graph = [revie
 }
 
 // `usage(request, probe)` gives each answer's token counts.
-async function provider({ usage = () => ({ prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }) } = {}) {
+// `hang` never answers a judge call; `judged` settles when the first one arrives.
+async function provider({ usage = () => ({ prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }), hang = false } = {}) {
   const seen = [];
   const calls = [];
+  let firstJudged;
+  const judged = new Promise((resolve) => { firstJudged = resolve; });
   const server = createServer((req, res) => {
     let text = "";
     req.on("data", (chunk) => { text += chunk; });
@@ -115,6 +129,8 @@ async function provider({ usage = () => ({ prompt_tokens: 1, completion_tokens: 
       let match = false;
       if (!probe) {
         seen.push(request);
+        firstJudged();
+        if (hang) return;
         match = JSON.parse(request.messages.find((m) => m.role === "user").content).golden.some((g) => g.includes("NAMED"));
       }
       res.writeHead(200, { "content-type": "application/json" });
@@ -124,7 +140,7 @@ async function provider({ usage = () => ({ prompt_tokens: 1, completion_tokens: 
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const envFile = join(tempDir("oq-planted-judge-provider-"), "model.env");
   writeFileSync(envFile, `AZURE_OPENAI_BASE_URL=http://127.0.0.1:${server.address().port}/v1\nAZURE_OPENAI_KEY=scripted-provider-key\n`);
-  return { seen, calls, envFile, close: () => new Promise((resolve) => server.close(resolve)) };
+  return { seen, calls, judged, envFile, close: () => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }) };
 }
 
 // The benchmark root the judge reads boards.json and calibrations from, with a wave of its own.
@@ -351,4 +367,88 @@ it("P12: a judge call that could cost more than is left of --max-usd is refused,
     const settlement = readFileSync(join(root, "index/waves/fixture-wave.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((l) => l.kind === "settle");
     expect(settlement?.actualUsd, "the measured spend was not settled").toBeCloseTo((1 * 1.75 + 1 * 14 + 71000 * 14) / 1e6, 9);
   } finally { await model.close(); }
+});
+
+it("P13: a later job of a case with a stale case id is refused before any call, as the first job would be", async () => {
+  const root = rootFixture();
+  const folder = savedRun({ reviewer: "claude", graph: ["off", "on"], findings: (name) => (name === "clean-one" ? [] : [finding()]) });
+  const manifest = read(join(folder, "manifest.json"));
+  const later = manifest.jobs.filter((j) => j.caseId === caseIds["one-bug"]).slice(1);
+  expect(later.length, "the fixture has no later job of one-bug").toBeGreaterThan(0);
+  for (const job of later) job.caseId = caseIdFromHash("one-bug", "a".repeat(64));
+  write(join(folder, "manifest.json"), manifest);
+  const model = await provider();
+  try {
+    for (const extra of [["--dry-run"], ["--max-usd", "1", "--wave", "fixture-wave"]]) {
+      const out = join(tempDir("oq-planted-judge-out-"), "stale");
+      const result = await cli([folder, "--out", out, ...extra], model, root);
+      expect(result.code, result.stdout).toBe(2);
+      expect(result.stderr).toMatch(/one-bug: the run's case id or hash differs from the case lock/);
+      expect(existsSync(out)).toBe(false);
+    }
+    expect(model.calls, "a stale case id reached the provider").toHaveLength(0);
+  } finally { await model.close(); }
+});
+
+it("P14: a configuration name with parent folder steps is refused before any call, and nothing is written outside --out", async () => {
+  const root = rootFixture();
+  const folder = savedRun({ reviewer: "claude", graph: ["off"], findings: () => [] });
+  const manifest = read(join(folder, "manifest.json"));
+  const config = "x/../../../escaped-graph-off";
+  for (const job of manifest.jobs) job.config = config;
+  manifest.configs = manifest.configs.map((c) => ({ ...c, id: config }));
+  write(join(folder, "manifest.json"), manifest);
+  const base = tempDir("oq-planted-judge-out-");
+  const out = join(base, "a", "b", "out");
+  const model = await provider();
+  try {
+    for (const extra of [["--dry-run"], ["--max-usd", "1", "--wave", "fixture-wave"]]) {
+      const result = await cli([folder, "--out", out, ...extra], model, root);
+      expect(result.code, result.stdout).toBe(2);
+      expect(result.stderr).toMatch(/is not one safe folder name/);
+    }
+    expect(existsSync(join(base, "a", "escaped-graph-off-r1")), "a verdict was written outside --out").toBe(false);
+    expect(existsSync(out) || existsSync(`${out}.pending`)).toBe(false);
+    expect(model.calls).toHaveLength(0);
+  } finally { await model.close(); }
+});
+
+it("P15: a run with no judge call to make is judged without a matching calibration, at a forecast of 0", async () => {
+  const root = rootFixture();
+  renameSync(join(root, "index/calibration"), join(root, "calibration-moved-aside"));
+  const folder = savedRun({ body: (name) => (name === "one-bug" ? "failed" : name === "two-bugs" ? "unstarted" : "Looks fine.") });
+  const out = join(tempDir("oq-planted-judge-out-"), "nocalls");
+  const model = await provider();
+  try {
+    const result = await cli(priced(folder, out), model, root);
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toMatch(/0 judge calls\. Forecast: USD 0\.000000/);
+    expect(model.calls, "a run with no judge call reached the provider").toHaveLength(0);
+    expect(read(join(out, "diagnostic.json")).perTool["claude-code-control-r1"]).toMatchObject({ found: 0, of: 3 });
+  } finally { await model.close(); }
+});
+
+it("P16: a second run with the same --out on another wave is refused while the first judges, before it spends", async () => {
+  const root = rootFixture();
+  newWave("fixture-wave-2", { root });
+  const folder = savedRun({ body: (name) => `Review of ${name}: the loop reads past the array end.` });
+  const out = join(tempDir("oq-planted-judge-out-"), "shared");
+  const first = await provider({ hang: true });
+  const second = await provider();
+  let run;
+  try {
+    run = cliChild(priced(folder, out), first, root);
+    const reached = await Promise.race([first.judged.then(() => "judged"), run.done.then((r) => `ended: ${r.stderr}`)]);
+    expect(reached, "the first run never reached its judge call").toBe("judged");
+    const result = await cli([folder, "--out", out, "--max-usd", "1", "--wave", "fixture-wave-2"], second, root);
+    expect(result.code, result.stdout).toBe(2);
+    expect(result.stderr).toMatch(/\.pending exists already/);
+    expect(second.calls, "the second run reached its provider").toHaveLength(0);
+    expect(waveState(openWave("fixture-wave-2", { root })).outstanding, "the second run reserved").toEqual([]);
+  } finally {
+    if (run && run.child.exitCode === null && run.child.signalCode === null) run.child.kill("SIGKILL");
+    await run?.done.catch(() => {});
+    await first.close();
+    await second.close();
+  }
 });
