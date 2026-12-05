@@ -446,6 +446,30 @@ describe("4. every result path is honest", () => {
     expect(result.unfinishedFiles).toEqual(["db/x.sql", "src/math.ts"]);
   });
 
+  it("16. a staged review that breached its boundary starts no second reviewer (Codex review finding 16)", async () => {
+    // The first call writes into the snapshot the brief names, as test 9.
+    const inner = provider();
+    let written = false;
+    const model: ModelReviewer = { ...inner, async complete(request) {
+      const brief = request.messages.find((m) => m.role === "user")!.text;
+      const tree = /checked out at `([^`]+)`/.exec(brief)?.[1];
+      if (tree && !written) { writeFileSync(join(tree, "planted.ts"), "export const planted = 1;\n"); written = true; }
+      return inner.complete(request);
+    } };
+    const second = provider();
+    let secondCalls = 0;
+    const counted: ModelReviewer = { ...second, async complete(request) { secondCalls++; return second.complete(request); } };
+    const r = repo();
+    const result = await reviewChange({ clonePath: r.dir, mergeBaseSha: r.base, headSha: r.head, config: { ...DEFAULT_CONFIG, stages: true } }, model, {
+      profile: "server", workDir: tempDir("oq-honest-work-"), installRoot: tempDir("oq-honest-tools-"), tools: { web: false, shell: false }, scanners: "preinstalled",
+      secondReviewer: counted, budget: { deadlineMs: 120_000, authorize: async () => true },
+    });
+    expect(result.status).toBe("incomplete");
+    expect(written).toBe(true);
+    expect(result.incomplete!.causes).toContain("boundary_breach");
+    expect(secondCalls).toBe(0);
+  });
+
   it("5. a modified JSON file rebuilds its old side across a >5 MB patch and falls back to parts when the old side exceeds 5 MB", async () => {
     const r = repo();
     const format = (records: unknown[]) => "[\n" + records.map((row) => "  " + JSON.stringify(row)).join(",\n") + "\n]\n";

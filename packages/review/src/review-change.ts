@@ -1177,7 +1177,10 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           // The optional second reviewer retains its existing single pass.
           let second: SecondRun | null = null;
           const secondModel = model.second;
-          if (secondModel && !evidence.attempts.some((a) => a.outcome === "refused") && !stopped) {
+          // Never after a breach: one the stages halted on, or a snapshot
+          // that changed under the primary.
+          const crossed = stagedRun.causes.some((c) => c.cause === "boundary_breach") || after !== before;
+          if (secondModel && !evidence.attempts.some((a) => a.outcome === "refused") && !stopped && !crossed) {
             clock.enter("reviewer");
             second = await runSecondReviewer({ reviewer: secondModel, budget: model.budget, box, earlier: evidence.attempts, now: deps.now, deadline,
               started: (s) => { session = register(s, ctx); say(`Second reviewer: model ${secondModel.model} started`); },
@@ -1259,7 +1262,9 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       // refusal, which has ended the review, and not when the primary was not
       // started.
       const secondReview = async (m: NonNullable<ReviewDeps["model"]>, primary: ModelSession | null, first: ModelReviewEvidence): Promise<SecondRun | null> => {
-        if (!m.second || primary === null || first.attempts.some((a) => a.outcome === "refused")) return null;
+        // Never after a breach: a turn that crossed its boundary, or a
+        // snapshot that changed under the primary.
+        if (!m.second || primary === null || first.attempts.some((a) => a.outcome === "refused") || breached || first.snapshot.after !== first.snapshot.before) return null;
         const reviewer = m.second;
         return runSecondReviewer({
           reviewer,
