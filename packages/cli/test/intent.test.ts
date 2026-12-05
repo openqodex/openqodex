@@ -1,5 +1,10 @@
 // What the author says the change is for (intent.ts), read on real git
-// repositories, with the real secret scanner.
+// repositories. The cases about secrets run the real secret scanner of the
+// end-to-end home or the developer's home, and are reported as skipped when
+// neither has it; the full gate fills the end-to-end home first
+// (scripts/require-scanners.mjs), so there they run. Every other case runs a
+// stand-in scanner that finds nothing, so it runs on a machine with no
+// scanner installed.
 //
 // Ways it could fail, written before the code:
 //  1. A commit message with a body loses its later paragraphs on the way to
@@ -28,16 +33,19 @@
 //     left and it reaches the brief.
 // 12. A pull request's address with a query or a login in it, or on an
 //     unexpected scheme, is shown as the source.
+// 13. An --intent-file that is huge is read whole into memory, or one that
+//     is a named pipe hangs the run before it starts.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { createToolResolver } from "@openqodex/scanners";
 import type { ResolveTool } from "@openqodex/core";
 import type { IntentQuery } from "@openqodex/review";
-import { INTENT_LEFT_OUT, INTENT_MAX_BYTES, statedIntent } from "../src/intent.js";
+import { INTENT_FILE_MAX_BYTES, INTENT_LEFT_OUT, INTENT_MAX_BYTES, readIntentFile, statedIntent } from "../src/intent.js";
 import { parsePullRequestView } from "../src/target.js";
-import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
+import { cacheFolder, removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
 
@@ -65,7 +73,19 @@ function commit(dir: string, file: string, text: string, message: string): void 
   if (r.status !== 0) throw new Error(r.stderr);
 }
 
-const tools: ResolveTool = createToolResolver({ allowInstall: false, installBudgetMs: null });
+// The tools folder that holds the real gitleaks, or null when no home has it.
+const gitleaksRoot = [process.env.OPENQODEX_E2E_HOME ?? cacheFolder("openqodex-e2e-home"), join(homedir(), ".openqodex")]
+  .map((h) => join(h, "tools")).find((root) => existsSync(join(root, "gitleaks"))) ?? null;
+const realScanner: ResolveTool | null = gitleaksRoot === null ? null : createToolResolver({ allowInstall: false, installBudgetMs: null, installRoot: gitleaksRoot });
+const withScanner = it.skipIf(realScanner === null);
+// A stand-in gitleaks that writes no report: the adapter reads that as no secret found.
+const standIn = (() => {
+  const bin = join(tempDir("oq-intent-scanner-"), "gitleaks");
+  writeFileSync(bin, "#!/bin/sh\nexit 0\n");
+  chmodSync(bin, 0o755);
+  return bin;
+})();
+const tools: ResolveTool = async () => ({ ok: true, tool: { path: standIn, version: "0.0.0", env: {} } });
 const noScanner: ResolveTool = async () => ({ ok: false, status: "not_installed", reason: "gitleaks is not installed" });
 const own = (dir: string, baseSha: string, over: Partial<IntentQuery> = {}): IntentQuery => ({ repoRoot: dir, baseSha, target: null, pullRequest: null, uncommitted: false, ...over });
 
@@ -126,6 +146,19 @@ describe("stated intent", () => {
     expect(file.item).toEqual({ kind: "intent", source: "The file given with --intent-file", text: "Given by hand." });
   });
 
+  it("5. takes a blank intent file as no file, and falls back to the next source", async () => {
+    const r = base();
+    commit(r.dir, "a.txt", "two\n", "A commit message");
+    const head = git(r.dir, "rev-parse", "HEAD");
+    const target = { spec: "#7", base_ref: "origin/main", base_source: "the pull request" as const, base_sha: r.base, merge_base: r.base, head_sha: head, repo_root: r.dir, checkout: null };
+    const pullRequest = { title: "Fix the count", body: "", url: "https://github.com/o/r/pull/7" };
+    for (const blank of ["", "  \n\t\r\n", "\u202e \u2066\n"]) {
+      const intentFile = { text: blank, path: "/x/intent.md" };
+      expect((await statedIntent({ resolveTool: tools, intentFile })(own(r.dir, r.base))).item?.source, JSON.stringify(blank)).toBe("Commit messages");
+      expect((await statedIntent({ resolveTool: tools, intentFile })(own(r.dir, r.base, { target, pullRequest }))).item?.text, JSON.stringify(blank)).toBe("Fix the count");
+    }
+  });
+
   it("6. cuts a long text at a line end under 8 KB and says so on its own line", async () => {
     const r = base();
     const line = `${"x".repeat(99)}\n`;
@@ -139,11 +172,11 @@ describe("stated intent", () => {
     expect(lines.length).toBeGreaterThan(70);
   });
 
-  it("7. redacts a token pasted only in a commit message", async () => {
+  withScanner("7. redacts a token pasted only in a commit message", async () => {
     const r = base();
     const token = "ghp_" + "R7tK2mQ9vX4bN8cL1pZ6wY3sD5fH0jA2eG7u";
     commit(r.dir, "a.txt", "two\n", `Fix the login\n\nTested with GITHUB_TOKEN=${token} in my shell.`);
-    const answer = await statedIntent({ resolveTool: tools })(own(r.dir, r.base));
+    const answer = await statedIntent({ resolveTool: realScanner! })(own(r.dir, r.base));
     expect(answer.notes).toEqual([]);
     expect(answer.item?.text).toBe("Fix the login\n\nTested with GITHUB_TOKEN=[redacted] in my shell.");
   });
@@ -187,14 +220,14 @@ function privateKey(): { text: string; body: string[] } {
 }
 
 describe("stated intent and a secret the cut splits", () => {
-  it("11. finds and redacts a private key the 8 KB cut splits in two", async () => {
+  withScanner("11. finds and redacts a private key the 8 KB cut splits in two", async () => {
     const r = base();
     const key = privateKey();
     // The key starts about 7.6 KB in, so the cut falls inside it.
     const before = `${"z".repeat(99)}\n`.repeat(76);
     // More text after the key keeps the redacted text over 8 KB.
     const text = `Rotate the deploy key\n\n${before}${key.text}\n\n${`${"w".repeat(99)}\n`.repeat(30)}Done.`;
-    const answer = await statedIntent({ resolveTool: tools, intentFile: { text, path: "/x/i" } })(own(r.dir, r.base));
+    const answer = await statedIntent({ resolveTool: realScanner!, intentFile: { text, path: "/x/i" } })(own(r.dir, r.base));
     const out = answer.item!.text;
     expect(out.split("\n").at(-1)).toBe("OpenQodex cut the rest of this text: it is over 8 KB.");
     expect(out).toContain("[redacted]");
@@ -217,5 +250,25 @@ describe("gh's answer for a pull request", () => {
     expect(parsePullRequestView(stdout)).toEqual({ base: "main", repo: "o/r", pullRequest: { title: "Fix the count", body: "First paragraph.\n\nSecond paragraph.\n- a list", url: "https://github.com/o/r/pull/7" } });
     expect(parsePullRequestView("not json")).toBeNull();
     expect(parsePullRequestView(JSON.stringify({ baseRefName: "", url: "", title: "", body: "" }))).toBeNull();
+  });
+});
+
+describe("reading --intent-file", () => {
+  it("13. reads a file up to the cap, and refuses a bigger one without reading it whole", () => {
+    const dir = tempDir("oq-intent-file-");
+    const fits = join(dir, "fits.md");
+    writeFileSync(fits, "x".repeat(INTENT_FILE_MAX_BYTES));
+    expect(readIntentFile(fits)).toEqual({ text: "x".repeat(INTENT_FILE_MAX_BYTES), path: fits });
+    const big = join(dir, "big.md");
+    writeFileSync(big, "x".repeat(INTENT_FILE_MAX_BYTES + 1));
+    expect(() => readIntentFile(big)).toThrow(`--intent-file: ${big} is over 1 MB`);
+  });
+
+  it.skipIf(process.platform === "win32")("13. refuses a named pipe or a folder at once", () => {
+    const dir = tempDir("oq-intent-file-");
+    const pipe = join(dir, "pipe");
+    expect(spawnSync("mkfifo", [pipe]).status).toBe(0);
+    expect(() => readIntentFile(pipe)).toThrow(`--intent-file: ${pipe} is not a regular file`);
+    expect(() => readIntentFile(dir)).toThrow(`--intent-file: ${dir} is not a regular file`);
   });
 });

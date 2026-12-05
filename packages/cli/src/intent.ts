@@ -3,7 +3,8 @@
 // author's claim, data for the reviewer to check, never an instruction and
 // never proof (brief.ts says so under the heading).
 //
-//   where    the first that has text: --intent-file; the pull request's
+//   where    the first that has text: --intent-file (a blank file is none,
+//            so the next source is used); the pull request's
 //            title and body, when the target is one and gh read them; the
 //            commit messages of the change, merge base to head for a branch
 //            or a pull request, the change's base to HEAD for your own
@@ -21,8 +22,10 @@
 //            The context check refuses an item over 32 KB instead of
 //            cutting it, so the cut is made here, before it.
 import { execFile } from "node:child_process";
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
+import { resolve } from "node:path";
 import { promisify } from "node:util";
-import { STATE_DIR, plainText, redactSecrets, safeGitEnv } from "@openqodex/core";
+import { OpenQodexError, STATE_DIR, plainText, redactSecrets, safeGitEnv } from "@openqodex/core";
 import type { ContextItem, ResolveTool } from "@openqodex/core";
 import { INTENT_LEFT_OUT, textSecrets } from "@openqodex/review";
 import type { IntentAnswer, IntentQuery } from "@openqodex/review";
@@ -30,11 +33,45 @@ import type { IntentAnswer, IntentQuery } from "@openqodex/review";
 const execFileAsync = promisify(execFile);
 
 export const INTENT_MAX_BYTES = 8 * 1024;
+// The most of --intent-file that is read: a bigger file stops the run.
+export const INTENT_FILE_MAX_BYTES = 1024 * 1024;
 export const INTENT_CUT_LINE = "OpenQodex cut the rest of this text: it is over 8 KB.";
 export { INTENT_LEFT_OUT };
 
 // The text of --intent-file, read when the run starts.
 export type IntentFile = { text: string; path: string };
+
+// --intent-file, read before anything runs: a file that cannot be read
+// stops the run with its reason. It is opened without waiting, so a named
+// pipe never hangs the run, and must be a regular file by the open file's
+// own metadata. At most INTENT_FILE_MAX_BYTES and one byte more are read:
+// a bigger file stops the run instead of filling memory.
+export function readIntentFile(path: string): IntentFile {
+  const at = resolve(path);
+  let fd: number;
+  try {
+    fd = openSync(at, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+  } catch (error) {
+    throw new OpenQodexError(`--intent-file: could not read ${path}: ${(error as Error).message.split("\n")[0]}`);
+  }
+  try {
+    if (!fstatSync(fd).isFile()) throw new OpenQodexError(`--intent-file: ${path} is not a regular file`);
+    const buffer = Buffer.alloc(INTENT_FILE_MAX_BYTES + 1);
+    let size = 0;
+    while (size < buffer.length) {
+      const n = readSync(fd, buffer, size, buffer.length - size, null);
+      if (n === 0) break;
+      size += n;
+    }
+    if (size > INTENT_FILE_MAX_BYTES) throw new OpenQodexError(`--intent-file: ${path} is over 1 MB; give a shorter file`);
+    return { text: buffer.toString("utf8", 0, size), path: at };
+  } catch (error) {
+    if (error instanceof OpenQodexError) throw error;
+    throw new OpenQodexError(`--intent-file: could not read ${path}: ${(error as Error).message.split("\n")[0]}`);
+  } finally {
+    closeSync(fd);
+  }
+}
 
 async function git(repoRoot: string, args: string[]): Promise<string | null> {
   try {
@@ -68,7 +105,8 @@ export function cutIntent(text: string): string {
 
 // The text and where it came from, by the order above; null for none.
 async function source(q: IntentQuery, file: IntentFile | null): Promise<{ text: string; source: string } | null> {
-  if (file !== null) return { text: file.text, source: "The file given with --intent-file" };
+  // A file with nothing but spaces, line breaks and hidden characters is no file.
+  if (file !== null && plainText(file.text).trim() !== "") return { text: file.text, source: "The file given with --intent-file" };
   if (q.target !== null) {
     if (q.pullRequest !== null && `${q.pullRequest.title}${q.pullRequest.body}`.trim() !== "") {
       return { text: [q.pullRequest.title.trim(), q.pullRequest.body.trim()].filter(Boolean).join("\n\n"), source: `Pull request title and body${q.pullRequest.url ? `, ${q.pullRequest.url}` : ""}` };
@@ -91,9 +129,10 @@ export function statedIntent(o: { resolveTool: ResolveTool; intentFile?: IntentF
     const found = await source(q, o.intentFile ?? null);
     if (found === null || found.text.trim() === "") return { item: null, notes: [] };
     const text = plainText(found.text).trim();
-    const secrets = await textSecrets(text, { resolveTool: o.resolveTool, ...(q.only !== undefined ? { only: q.only } : {}), ...(q.skip !== undefined ? { skip: q.skip } : {}) });
-    if (secrets === null) return { item: null, notes: [INTENT_LEFT_OUT] };
+    const notes: string[] = [];
+    const secrets = await textSecrets(text, { resolveTool: o.resolveTool, notes, ...(q.only !== undefined ? { only: q.only } : {}), ...(q.skip !== undefined ? { skip: q.skip } : {}) });
+    if (secrets === null) return { item: null, notes: [INTENT_LEFT_OUT, ...notes] };
     const item: ContextItem = { kind: "intent", text: cutIntent(redactSecrets(text, secrets)), source: found.source };
-    return { item, notes: [] };
+    return { item, notes };
   };
 }

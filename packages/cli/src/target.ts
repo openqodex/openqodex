@@ -255,7 +255,14 @@ async function resolveHead(repoRoot: string, spec: string, parsed: Parsed, offli
       const viaGh = owner && repo ? await remoteFor(repoRoot, owner, repo).catch(() => null) : null;
       remote = viaGh ?? (await defaultRemote(repoRoot));
     }
-    const ghInfo = offline ? {} : { ghBase: gh?.base ?? null, pullRequest: gh?.pullRequest ?? null, note: `pull request ${parsed.number} is read from the remote ${remote}` };
+    // The title and body are the author's claim about this change, so they
+    // pass only when gh's pull request is on the very repository the head is
+    // fetched from: a github.com remote whose owner and name gh's answer
+    // names. Any other answer, or none OpenQodex can match, passes no text.
+    const ghRepo = gh?.repo?.toLowerCase() ?? null;
+    const remoteUrl = ghRepo === null ? null : await git(repoRoot, ["remote", "get-url", remote]);
+    const sameRepo = remoteUrl !== null && remoteUrl.ok && githubRepoOf(remoteUrl.out) === ghRepo;
+    const ghInfo = offline ? {} : { ghBase: gh?.base ?? null, pullRequest: sameRepo ? (gh?.pullRequest ?? null) : null, note: `pull request ${parsed.number} is read from the remote ${remote}` };
     if (offline) {
       // Only what a fetch configured for pull requests left here.
       for (const ref of [`refs/remotes/${remote}/pr/${parsed.number}`, `refs/pull/${parsed.number}/head`]) {

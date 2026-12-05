@@ -115,8 +115,10 @@ export const INTENT_LEFT_OUT = "Stated intent was left out. The secret scanner c
 // The secrets gitleaks finds in `text`, scanned alone in a folder of its own
 // that is removed after; null when gitleaks cannot check it (not installed,
 // failed, or left out by `only` or `skip`). `scratchRoot`: a server run's
-// scratch folder, which the scan writes under, as runScanners does.
-export async function textSecrets(text: string, o: { resolveTool: ResolveTool; scratchRoot?: string; only?: readonly string[]; skip?: readonly string[] }): Promise<string[] | null> {
+// scratch folder, which the scan writes under, as runScanners does. A
+// folder that cannot be removed never fails the scan: it gets one line in
+// `notes`, and the scan's answer stands.
+export async function textSecrets(text: string, o: { resolveTool: ResolveTool; scratchRoot?: string; only?: readonly string[]; skip?: readonly string[]; notes?: string[] }): Promise<string[] | null> {
   if ((o.skip ?? []).includes("gitleaks") || (o.only !== undefined && !o.only.includes("gitleaks"))) return null;
   const adapter = ADAPTERS.find((a) => a.source === "gitleaks");
   if (adapter === undefined) return null;
@@ -133,7 +135,11 @@ export async function textSecrets(text: string, o: { resolveTool: ResolveTool; s
   } catch {
     return null;
   } finally {
-    if (dir !== null) await rm(dir, { recursive: true, force: true });
+    if (dir !== null) {
+      await rm(dir, { recursive: true, force: true }).catch((error: unknown) => {
+        o.notes?.push(`The temporary copy of the stated intent was not removed: ${(error as Error).message.split("\n")[0]}`);
+      });
+    }
   }
 }
 
@@ -149,7 +155,7 @@ export async function guardIntent(items: readonly ContextItem[], o: { resolveToo
       out.push(item);
       continue;
     }
-    const secrets = await textSecrets(`${item.text}\n${item.source}`, o);
+    const secrets = await textSecrets(`${item.text}\n${item.source}`, { ...o, notes });
     if (secrets === null) {
       if (!notes.includes(INTENT_LEFT_OUT)) notes.push(INTENT_LEFT_OUT);
       continue;
