@@ -30,7 +30,7 @@
 import { execFile } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { constants, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, constants, cpSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { promisify } from "node:util";
@@ -449,8 +449,16 @@ function start(opts: StartOptions): ReviewerSession {
       const gave = given.args !== undefined || given.rawInput !== undefined;
       const prior = turn.calls.get(id);
       // Every input agy gives counts toward the trace bound, a replacement
-      // too, and is kept for its call only until the turn ends.
-      if (prior === undefined || gave) turn.traceChars += JSON.stringify(input ?? null).length;
+      // too, and is kept for its call only until the turn ends. An input too
+      // deep to measure is a call that cannot be checked: the breach found,
+      // else that one.
+      let size: number;
+      try {
+        size = prior === undefined || gave ? JSON.stringify(input ?? null).length : 0;
+      } catch {
+        return fail(why ?? usedTool("a call that could not be checked"), true);
+      }
+      turn.traceChars += size;
       if (why === null && id !== "" && gave) inputs.set(id, input);
       if (prior === undefined) turn.calls.set(id || `call-${turn.calls.size}`, { tool: named ?? "unnamed", input, ok: update.status !== "failed", read: null });
       else prior.ok = update.status !== "failed";
@@ -503,11 +511,20 @@ function start(opts: StartOptions): ReviewerSession {
         queueMicrotask(() => fail(readOutside(String(p.path)), true));
         throw new AcpError("the client refused this read", -32000);
       }
-      // A named pipe or a device would block the read for good.
-      const st = statSync(real);
-      if (!st.isFile()) throw new AcpError("the path is not a plain file; the client does not serve it", -32000);
-      if (st.size > MAX_READ_BYTES) throw new AcpError(`the file is over ${MAX_READ_BYTES / 1024 / 1024} MB; the client does not serve it`, -32000);
-      const all = readFileSync(real, "utf8").split(/(?<=\n)/);
+      // Opened without blocking, then checked and read through that one
+      // handle: a named pipe or a device, even one swapped in after a check,
+      // never blocks the read.
+      const fd = openSync(real, constants.O_RDONLY | constants.O_NONBLOCK);
+      let text: string;
+      try {
+        const st = fstatSync(fd);
+        if (!st.isFile()) throw new AcpError("the path is not a plain file; the client does not serve it", -32000);
+        if (st.size > MAX_READ_BYTES) throw new AcpError(`the file is over ${MAX_READ_BYTES / 1024 / 1024} MB; the client does not serve it`, -32000);
+        text = readFileSync(fd, "utf8");
+      } finally {
+        closeSync(fd);
+      }
+      const all = text.split(/(?<=\n)/);
       const from = typeof p.line === "number" && p.line > 0 ? p.line - 1 : 0;
       const lines = typeof p.limit === "number" && p.limit > 0 ? all.slice(from, from + p.limit) : all.slice(from);
       return { content: lines.join("") };

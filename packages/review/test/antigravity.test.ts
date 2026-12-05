@@ -486,13 +486,15 @@ describe("the turn (T4, T5, T6, T9, T14, T15, T16)", () => {
     expect(String(reply.message)).toMatch(/not a plain file/);
   }, 10_000);
 
-  it("T15d. a permission request nested too deep to measure ends the turn as a breach, and nothing escapes", async () => {
-    const s = setup({ turns: [{ deepPermission: 200_000, answer: "{}" }] });
-    await checked(s);
-    const turn = await start(s).send("brief");
-    expect(turn.failure).toBe("the reviewer used a tool it was not given (a call that could not be checked)");
-    expect(turn.boundary).toBe(true);
-  });
+  for (const key of ["deepPermission", "deepUpdate"]) {
+    it(`T15d. a call (${key}) nested too deep to measure, with no path, ends the turn as the read breach, and nothing escapes`, async () => {
+      const s = setup({ turns: [{ [key]: 200_000, answer: "{}" }] });
+      await checked(s);
+      const turn = await start(s).send("brief");
+      expect(turn.failure).toBe("the reviewer read outside the snapshot (a path that was not text, outside the review copy)");
+      expect(turn.boundary).toBe(true);
+    });
+  }
 
   it("T16. usage adds input and cached reads, and output, across turns", async () => {
     const usage = { inputTokens: 5430, outputTokens: 1641, cachedReadTokens: 805, cachedWriteTokens: 0, thoughtTokens: 1304, totalTokens: 7876 };

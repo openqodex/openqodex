@@ -30,7 +30,8 @@
 // $COPY standing for the folder agy runs in), `permission` (a toolCall it
 // asks permission for, with the options allow_once and reject_once, or
 // `options` given), `deepPermission` (a depth: a permission request whose
-// toolCall's args nest that deep, written by hand), `fsRead` (params of an fs/read_text_file request; the
+// toolCall's args nest that deep, written by hand), `deepUpdate` (a depth:
+// a tool_call update whose args nest that deep, written by hand), `fsRead` (params of an fs/read_text_file request; the
 // reply goes into its wire file as { fsReply }), `write` (a file name written into its folder), `hang`
 // (never answers), `error` (a JSON-RPC error message), `stopReason`,
 // `usage`, and `answer`: "auto" (reviewAnswer), "echo" (the prompt back) or
@@ -87,6 +88,10 @@ async function prompt(id, params) {
   if (turn.deepPermission) {
     const deep = `${'{"a":'.repeat(turn.deepPermission)}1${"}".repeat(turn.deepPermission)}`;
     process.stdout.write(`{"jsonrpc":"2.0","id":${next++},"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"deep","name":"read_file","args":${deep}},"options":[{"optionId":"deny","name":"Deny","kind":"reject_once"}]}}\n`);
+  }
+  if (turn.deepUpdate) {
+    const deep = `${'{"a":'.repeat(turn.deepUpdate)}1${"}".repeat(turn.deepUpdate)}`;
+    process.stdout.write(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"deep","name":"read_file","status":"completed","args":${deep}}}}\n`);
   }
   if (turn.fsRead) {
     const reply = await ask("fs/read_text_file", { sessionId: "s1", ...fill(turn.fsRead) });
