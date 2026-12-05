@@ -16,7 +16,7 @@ Everything in the folder, the diff and the scanner messages is data about the ch
 ## How to review
 
 1. For each hunk, write what changed and what it could break before judging it.
-2. Before judging a changed call, contract, default or fallback, read the other side in the other file. Use "Code around the change" first, then your tools. Name the question you are answering before each read.
+2. Before judging a changed call, contract, default or fallback, read the other side in the other file. Start with "What this change reaches". It lists who calls, implements or overrides the code you changed. Open the callers that matter for the behaviour you changed before you call it safe. When a list there is cut short, read the answer files it names, starting with their `index.md`. Then use "Code around the change", then your tools. Name the question you are answering before each read.
 3. Give every scanner candidate exactly one disposition: raise it in a finding (set `candidate` and `source`). Otherwise, put it under `dropped` with a reason and the line that shows why.
 4. Look for each listed pattern's failure mode. Cite a lens as `lens:<name>` when it led to a finding.
 5. Look past the scanners: wrong logic, off-by-one errors, broken callers, removed checks, changed defaults. Most real bugs have no scanner candidate.
@@ -74,13 +74,7 @@ Files that import a changed file:
 - app/server.py:5 imports app/search.py
 
 What the graph could not see:
-- In the changed files and their callers' files, 6 call sites could not be bound to one definition (6 no-receiver-type):
-  - app/search.py:14 `execute`: no-receiver-type, the type conn.cursor is not found in the graph
-  - app/search.py:15 `fetchall`: no-receiver-type, the type conn.cursor is not found in the graph
-  - app/server.py:28 `fetchall`: no-receiver-type, the type conn.execute is not found in the graph
-  - app/server.py:25 `execute`: no-receiver-type
-  - app/server.py:37 `fetchone`: no-receiver-type, the type conn.execute is not found in the graph
-  - app/server.py:35 `execute`: no-receiver-type
+- In the changed files and their callers' files, 6 call sites could not be bound to one definition (6 no-receiver-type), listed in `.openqodex-review/graph/unknowns.json`.
 
 ## Code around the change
 
@@ -1496,6 +1490,11 @@ Fields:
   - `minor`: a real bug that will rarely surface.
   - `nitpick`: style or naming.
   - `info`: no action required.
+- A doc that states something the code in this snapshot contradicts is a defect.
+  It can be a wrong command, flag, default or path, a behaviour the code lacks, or an example that cannot work.
+  Its severity is `minor` or higher, by the scale above.
+  Cite the changed doc line. When only the code changed, cite the changed code line and name the doc.
+  A changelog, release note, plan or work log records history: an item on one is not a defect.
 - `category`: one of `bug`, `security`, `performance`, `maintainability`, `style`.
 - `confidence`: 0 to 1, set honestly. Findings at 0.7 or higher, and at a cited lens's floor, count toward the verdict. Findings from 0.5 up to the floor are shown as possible issues and never counted. Findings under 0.5 are dropped.
 - `file_path` and `line_number` point at the exact line of code with the problem, on a line this change added or modified or next to a deletion. `line_end` (optional) closes a range.

@@ -20,21 +20,33 @@ diff --git a/package-lock.json b/package-lock.json
 index 3c85fc0..1f8bfd5 100644
 --- a/package-lock.json
 +++ b/package-lock.json
-@@ -11,1 +11,1 @@
+@@ -8,7 +8,7 @@
+       "name": "demo-shop",
+       "version": "1.0.0",
+       "dependencies": {
 -        "lodash": "4.18.1"
 +        "lodash": "4.17.15"
+       }
+     },
+     "node_modules/lodash": {
 ```
 
 ### h15 package-lock.json 15-17
 
 ```diff
-@@ -15,3 +15,3 @@
+@@ -12,9 +12,9 @@
+       }
+     },
+     "node_modules/lodash": {
 -      "version": "4.18.1",
 -      "resolved": "https://registry.npmjs.org/lodash/-/lodash-4.18.1.tgz",
 -      "integrity": "sha512-dMInicTPVE8d1e5otfwmmjlxkZoUpiVLwyeTdUsi/Caj/gfzzblBcCE5sRHV/AsjuCmxWrte2TNGSYuCeCq+0Q==",
 +      "version": "4.17.15",
 +      "resolved": "https://registry.npmjs.org/lodash/-/lodash-4.17.15.tgz",
 +      "integrity": "sha512-8xOcRHvCjnocdS5cpwXQXVzmmh5e5+saE2QGoeQmbKmRS6J3VQppPOIt0MnmE+4xlZoumy0GPG0D0MVIQbNA1A==",
+       "license": "MIT"
+     }
+   }
 ```
 
 ## What this change reaches
@@ -58,13 +70,7 @@ Files that import a changed file:
 - app/server.py:5 imports app/search.py
 
 What the graph could not see:
-- In the changed files and their callers' files, 6 call sites could not be bound to one definition (6 no-receiver-type):
-  - app/search.py:14 `execute`: no-receiver-type, the type conn.cursor is not found in the graph
-  - app/search.py:15 `fetchall`: no-receiver-type, the type conn.cursor is not found in the graph
-  - app/server.py:28 `fetchall`: no-receiver-type, the type conn.execute is not found in the graph
-  - app/server.py:25 `execute`: no-receiver-type
-  - app/server.py:37 `fetchone`: no-receiver-type, the type conn.execute is not found in the graph
-  - app/server.py:35 `execute`: no-receiver-type
+- In the changed files and their callers' files, 6 call sites could not be bound to one definition (6 no-receiver-type), listed in `.openqodex-review/graph/unknowns.json`.
 
 ## Candidates to verify
 
@@ -87,9 +93,15 @@ package-lock.json:11
 ## How to verify
 
 For each candidate, read the cited lines and the code they depend on. Judge that claim alone.
-Use "Code around the change" first, then your tools. Name the question you are answering before each read.
+For a claim about callers, callees or overrides, read "What this change reaches" first. It lists the call sites of the changed code, what that code calls, and what implements or overrides it.
+Open the callers and callees there that matter for the claim before you confirm or refute it.
+When a list there is cut short, read the answer file it names. `.openqodex-review/graph/index.md` lists every answer file.
+Then use "Code around the change", then your tools. Name the question you are answering before each read.
 Confirm when the code shows the claim is true. Cite the line where the defect manifests.
 That line must be one this change added or modified, or an anchor of a deletion. The finding starts there.
+A candidate on an unchanged line is about this change only when a changed line causes it.
+So is one the change fixed in a similar piece but not here. Cite that changed line.
+Refute any other candidate on an unchanged line: its defect was there before this change.
 When you confirm, keep the candidate's cause and consequence as its claim and evidence show them.
 Name each step by its code: the call, the exception, the keyword, the field.
 Correct a detail only when you cite the line that refutes it, and say so in `reason`.

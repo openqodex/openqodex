@@ -20,29 +20,35 @@ diff --git a/Dockerfile b/Dockerfile
 index df70b04..bdc39d6 100644
 --- a/Dockerfile
 +++ b/Dockerfile
-@@ -1,1 +1,1 @@
+@@ -1,2 +1,2 @@
 -FROM python:3.12.7-slim-bookworm
 +FROM python:latest
+ 
 ```
 
 ### h3 Dockerfile 3-3
 
 ```diff
-@@ -3,2 +3,1 @@
+@@ -2,4 +2,3 @@
+ 
 -RUN useradd --create-home --uid 10001 app
 -WORKDIR /home/app
 +RUN apt-get update && apt-get install curl
+ 
 ```
 
 ### h4 Dockerfile 5-7
 
 ```diff
-@@ -6,2 +5,3 @@
+@@ -5,5 +4,6 @@
+ 
 -COPY requirements.txt .
 -RUN pip install --no-cache-dir -r requirements.txt
 +WORKDIR /app
 +ADD requirements.txt .
 +RUN pip install -r requirements.txt
+ COPY app ./app
+ 
 ```
 
 ### h5 Dockerfile 9-10 (old lines 10-10)
@@ -50,10 +56,12 @@ index df70b04..bdc39d6 100644
 Removed lines use the old file's line numbers. Cite deletion anchor 9 or 10.
 
 ```diff
-@@ -9,3 +9,2 @@
+@@ -8,5 +8,4 @@
+ COPY app ./app
  
 -USER 10001
  EXPOSE 5000
+ CMD ["python", "-m", "flask", "--app", "app.server", "run", "--host", "0.0.0.0"]
 ```
 
 ## What this change reaches
@@ -77,13 +85,7 @@ Files that import a changed file:
 - app/server.py:5 imports app/search.py
 
 What the graph could not see:
-- In the changed files and their callers' files, 6 call sites could not be bound to one definition (6 no-receiver-type):
-  - app/search.py:14 `execute`: no-receiver-type, the type conn.cursor is not found in the graph
-  - app/search.py:15 `fetchall`: no-receiver-type, the type conn.cursor is not found in the graph
-  - app/server.py:28 `fetchall`: no-receiver-type, the type conn.execute is not found in the graph
-  - app/server.py:25 `execute`: no-receiver-type
-  - app/server.py:37 `fetchone`: no-receiver-type, the type conn.execute is not found in the graph
-  - app/server.py:35 `execute`: no-receiver-type
+- In the changed files and their callers' files, 6 call sites could not be bound to one definition (6 no-receiver-type), listed in `.openqodex-review/graph/unknowns.json`.
 
 ## Code around the change
 
@@ -465,9 +467,15 @@ RUN apt-get update && apt-get install curl
 ## How to verify
 
 For each candidate, read the cited lines and the code they depend on. Judge that claim alone.
-Use "Code around the change" first, then your tools. Name the question you are answering before each read.
+For a claim about callers, callees or overrides, read "What this change reaches" first. It lists the call sites of the changed code, what that code calls, and what implements or overrides it.
+Open the callers and callees there that matter for the claim before you confirm or refute it.
+When a list there is cut short, read the answer file it names. `.openqodex-review/graph/index.md` lists every answer file.
+Then use "Code around the change", then your tools. Name the question you are answering before each read.
 Confirm when the code shows the claim is true. Cite the line where the defect manifests.
 That line must be one this change added or modified, or an anchor of a deletion. The finding starts there.
+A candidate on an unchanged line is about this change only when a changed line causes it.
+So is one the change fixed in a similar piece but not here. Cite that changed line.
+Refute any other candidate on an unchanged line: its defect was there before this change.
 When you confirm, keep the candidate's cause and consequence as its claim and evidence show them.
 Name each step by its code: the call, the exception, the keyword, the field.
 Correct a detail only when you cite the line that refutes it, and say so in `reason`.

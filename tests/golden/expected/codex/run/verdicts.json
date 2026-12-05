@@ -1,0 +1,778 @@
+[
+  {
+    "id": "k1",
+    "kind": "finder",
+    "raised_by": [
+      "finder:u1:local",
+      "finder:u1:contracts"
+    ],
+    "title": "Planted problem number 1",
+    "file_path": "app/config.py",
+    "line_number": 2,
+    "by": "verifier:1",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": "c1",
+    "folded_into": "c1",
+    "severity": "major",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "duplicate"
+  },
+  {
+    "id": "k2",
+    "kind": "finder",
+    "raised_by": [
+      "finder:u1:local",
+      "finder:u1:contracts"
+    ],
+    "title": "Planted problem number 2",
+    "file_path": ".github/workflows/ci.yml",
+    "line_number": 17,
+    "by": "verifier:2",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": "c2",
+    "folded_into": "c2",
+    "severity": "major",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "duplicate"
+  },
+  {
+    "id": "k3",
+    "kind": "finder",
+    "raised_by": [
+      "finder:u1:local",
+      "finder:u1:contracts"
+    ],
+    "title": "Planted problem number 3",
+    "file_path": "Dockerfile",
+    "line_number": 6,
+    "by": "verifier:4",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": "c3",
+    "folded_into": "c3",
+    "severity": "major",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "duplicate"
+  },
+  {
+    "id": "k4",
+    "kind": "finder",
+    "raised_by": [
+      "finder:u1:local",
+      "finder:u1:contracts"
+    ],
+    "title": "Planted problem number 9",
+    "file_path": "Dockerfile",
+    "line_number": 1,
+    "by": "verifier:3",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": "c9",
+    "folded_into": "c9",
+    "severity": "minor",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "duplicate"
+  },
+  {
+    "id": "k5",
+    "kind": "finder",
+    "raised_by": [
+      "finder:u1:local",
+      "finder:u1:contracts"
+    ],
+    "title": "Planted problem number 10",
+    "file_path": "Dockerfile",
+    "line_number": 3,
+    "by": "verifier:3",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": "c10",
+    "folded_into": "c10",
+    "severity": "minor",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "duplicate"
+  },
+  {
+    "id": "k6",
+    "kind": "finder",
+    "raised_by": [
+      "finder:u1:local",
+      "finder:u1:contracts"
+    ],
+    "title": "Planted problem number 12",
+    "file_path": "Dockerfile",
+    "line_number": 7,
+    "by": "verifier:4",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": "c12",
+    "folded_into": "c12",
+    "severity": "minor",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "duplicate"
+  },
+  {
+    "id": "k7",
+    "kind": "finder",
+    "raised_by": [
+      "finder:u1:local",
+      "finder:u1:contracts"
+    ],
+    "title": "Planted docker-root problem",
+    "file_path": "Dockerfile",
+    "line_number": 10,
+    "by": "verifier:4",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": null,
+    "folded_into": null,
+    "severity": "major",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "finding"
+  },
+  {
+    "id": "k8",
+    "kind": "finder",
+    "raised_by": [
+      "finder:u1:local",
+      "finder:u1:contracts"
+    ],
+    "title": "Planted problem number 4",
+    "file_path": "infra/main.tf",
+    "line_number": 28,
+    "by": "verifier:5",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": "c4",
+    "folded_into": "c4",
+    "severity": "major",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "duplicate"
+  },
+  {
+    "id": "k9",
+    "kind": "finder",
+    "raised_by": [
+      "finder:u1:local",
+      "finder:u1:contracts"
+    ],
+    "title": "Planted problem number 5",
+    "file_path": "deploy/deployment.yaml",
+    "line_number": 42,
+    "by": "verifier:6",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": "c5",
+    "folded_into": "c5",
+    "severity": "major",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "duplicate"
+  },
+  {
+    "id": "k10",
+    "kind": "finder",
+    "raised_by": [
+      "finder:u1:local",
+      "finder:u1:contracts"
+    ],
+    "title": "Planted problem number 6",
+    "file_path": "deploy/deployment.yaml",
+    "line_number": 43,
+    "by": "verifier:6",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": "c6",
+    "folded_into": "c6",
+    "severity": "major",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "duplicate"
+  },
+  {
+    "id": "k11",
+    "kind": "finder",
+    "raised_by": [
+      "finder:u1:local",
+      "finder:u1:contracts"
+    ],
+    "title": "Planted problem number 7",
+    "file_path": "scripts/deploy.sh",
+    "line_number": 11,
+    "by": "verifier:7",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": "c7",
+    "folded_into": "c7",
+    "severity": "major",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "duplicate"
+  },
+  {
+    "id": "k12",
+    "kind": "finder",
+    "raised_by": [
+      "finder:u1:local",
+      "finder:u1:contracts"
+    ],
+    "title": "Planted problem number 16",
+    "file_path": "scripts/deploy.sh",
+    "line_number": 7,
+    "by": "verifier:7",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": "c16",
+    "folded_into": "c16",
+    "severity": "minor",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "duplicate"
+  },
+  {
+    "id": "k13",
+    "kind": "finder",
+    "raised_by": [
+      "finder:u1:local",
+      "finder:u1:contracts"
+    ],
+    "title": "Planted problem number 8",
+    "file_path": "db/migrations/002_index_item_names.sql",
+    "line_number": 2,
+    "by": "verifier:8",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": "c8",
+    "folded_into": "c8",
+    "severity": "minor",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "duplicate"
+  },
+  {
+    "id": "k14",
+    "kind": "finder",
+    "raised_by": [
+      "finder:u1:local",
+      "finder:u1:contracts"
+    ],
+    "title": "Planted problem number 17",
+    "file_path": "app/search.py",
+    "line_number": 14,
+    "by": "verifier:9",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": "c17",
+    "folded_into": "c17",
+    "severity": "minor",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "duplicate"
+  },
+  {
+    "id": "k15",
+    "kind": "finder",
+    "raised_by": [
+      "finder:u1:local",
+      "finder:u1:contracts"
+    ],
+    "title": "Planted vulnerable-lodash problem",
+    "file_path": "package-lock.json",
+    "line_number": 11,
+    "by": "verifier:10",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": null,
+    "folded_into": null,
+    "severity": "major",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "finding"
+  },
+  {
+    "id": "k16",
+    "kind": "finder",
+    "raised_by": [
+      "finder:u1:local",
+      "finder:u1:contracts"
+    ],
+    "title": "Planted pagination-off-by-one problem",
+    "file_path": "app/server.py",
+    "line_number": 23,
+    "by": "verifier:11",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": null,
+    "folded_into": null,
+    "severity": "major",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "finding"
+  },
+  {
+    "id": "c1",
+    "kind": "scanner",
+    "raised_by": [
+      "gitleaks:stripe-access-token"
+    ],
+    "title": "Found a Stripe Access Token, posing a risk to payment processing services and sensitive financial data.",
+    "file_path": "app/config.py",
+    "line_number": 2,
+    "by": "verifier:1",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": null,
+    "folded_into": null,
+    "severity": "major",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "finding"
+  },
+  {
+    "id": "c2",
+    "kind": "scanner",
+    "raised_by": [
+      "actionlint:expression"
+    ],
+    "title": "\"github.event.pull_request.title\" is potentially untrusted. avoid using it directly in inline scripts. instead, pass it through an environment variable. see https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions for more details",
+    "file_path": ".github/workflows/ci.yml",
+    "line_number": 17,
+    "by": "verifier:2",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": null,
+    "folded_into": null,
+    "severity": "major",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "finding"
+  },
+  {
+    "id": "c3",
+    "kind": "scanner",
+    "raised_by": [
+      "hadolint:DL3020"
+    ],
+    "title": "Use COPY instead of ADD for files and folders",
+    "file_path": "Dockerfile",
+    "line_number": 6,
+    "by": "verifier:4",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": null,
+    "folded_into": null,
+    "severity": "major",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "finding"
+  },
+  {
+    "id": "c4",
+    "kind": "scanner",
+    "raised_by": [
+      "trivy:AWS-0107"
+    ],
+    "title": "Security groups should not allow unrestricted ingress to SSH or RDP from any IP address: Security group rule allows unrestricted ingress from any IP address.",
+    "file_path": "infra/main.tf",
+    "line_number": 28,
+    "by": "verifier:5",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": null,
+    "folded_into": null,
+    "severity": "major",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "finding"
+  },
+  {
+    "id": "c5",
+    "kind": "scanner",
+    "raised_by": [
+      "kube-linter:privileged-container"
+    ],
+    "title": "container \"api\" is privileged. Do not run your container as privileged unless it is required.",
+    "file_path": "deploy/deployment.yaml",
+    "line_number": 42,
+    "by": "verifier:6",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": null,
+    "folded_into": null,
+    "severity": "major",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "finding"
+  },
+  {
+    "id": "c6",
+    "kind": "scanner",
+    "raised_by": [
+      "kube-linter:privilege-escalation-container"
+    ],
+    "title": "container \"api\" has AllowPrivilegeEscalation set to true. Ensure containers do not allow privilege escalation by setting allowPrivilegeEscalation=false, privileged=false and removing CAP_SYS_ADMIN capability. See https://kubernetes.io/docs/tasks/configure-pod-container/security-context/ for more details.",
+    "file_path": "deploy/deployment.yaml",
+    "line_number": 43,
+    "by": "verifier:6",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": null,
+    "folded_into": null,
+    "severity": "major",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "finding"
+  },
+  {
+    "id": "c7",
+    "kind": "scanner",
+    "raised_by": [
+      "shellcheck:SC2045"
+    ],
+    "title": "Iterating over ls output is fragile. Use globs.",
+    "file_path": "scripts/deploy.sh",
+    "line_number": 11,
+    "by": "verifier:7",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": null,
+    "folded_into": null,
+    "severity": "major",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "finding"
+  },
+  {
+    "id": "c8",
+    "kind": "scanner",
+    "raised_by": [
+      "squawk:require-concurrent-index-creation"
+    ],
+    "title": "During normal index creation, table updates are blocked, but reads are still allowed. Use `concurrently` to avoid blocking writes.",
+    "file_path": "db/migrations/002_index_item_names.sql",
+    "line_number": 2,
+    "by": "verifier:8",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": null,
+    "folded_into": null,
+    "severity": "minor",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "finding"
+  },
+  {
+    "id": "c9",
+    "kind": "scanner",
+    "raised_by": [
+      "hadolint:DL3007"
+    ],
+    "title": "Using latest is prone to errors if the image will ever update. Pin the version explicitly to a release tag",
+    "file_path": "Dockerfile",
+    "line_number": 1,
+    "by": "verifier:3",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": null,
+    "folded_into": null,
+    "severity": "minor",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "finding"
+  },
+  {
+    "id": "c10",
+    "kind": "scanner",
+    "raised_by": [
+      "hadolint:DL3008"
+    ],
+    "title": "Pin versions in apt get install. Instead of `apt-get install <package>` use `apt-get install <package>=<version>`",
+    "file_path": "Dockerfile",
+    "line_number": 3,
+    "by": "verifier:3",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": null,
+    "folded_into": null,
+    "severity": "minor",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "finding"
+  },
+  {
+    "id": "c11",
+    "kind": "scanner",
+    "raised_by": [
+      "hadolint:DL3014"
+    ],
+    "title": "Use the `-y` switch to avoid manual input `apt-get -y install <package>`",
+    "file_path": "Dockerfile",
+    "line_number": 3,
+    "by": "verifier:3",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": null,
+    "folded_into": null,
+    "severity": "minor",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "finding"
+  },
+  {
+    "id": "c12",
+    "kind": "scanner",
+    "raised_by": [
+      "hadolint:DL3042"
+    ],
+    "title": "Avoid use of cache directory with pip. Use `pip install --no-cache-dir <package>`",
+    "file_path": "Dockerfile",
+    "line_number": 7,
+    "by": "verifier:4",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": null,
+    "folded_into": null,
+    "severity": "minor",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "finding"
+  },
+  {
+    "id": "c13",
+    "kind": "scanner",
+    "raised_by": [
+      "checkov:CKV_K8S_16"
+    ],
+    "title": "Container should not be privileged",
+    "file_path": "deploy/deployment.yaml",
+    "line_number": 42,
+    "by": "verifier:6",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": null,
+    "folded_into": null,
+    "severity": "major",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "finding"
+  },
+  {
+    "id": "c14",
+    "kind": "scanner",
+    "raised_by": [
+      "checkov:CKV_K8S_20"
+    ],
+    "title": "Containers should not run with allowPrivilegeEscalation",
+    "file_path": "deploy/deployment.yaml",
+    "line_number": 43,
+    "by": "verifier:6",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": null,
+    "folded_into": null,
+    "severity": "major",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "finding"
+  },
+  {
+    "id": "c15",
+    "kind": "scanner",
+    "raised_by": [
+      "checkov:CKV_AWS_24"
+    ],
+    "title": "Ensure no security groups allow ingress from 0.0.0.0:0 to port 22",
+    "file_path": "infra/main.tf",
+    "line_number": 28,
+    "by": "verifier:5",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": null,
+    "folded_into": null,
+    "severity": "major",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "finding"
+  },
+  {
+    "id": "c16",
+    "kind": "scanner",
+    "raised_by": [
+      "shellcheck:SC2115"
+    ],
+    "title": "Use \"${var:?}\" to ensure this never expands to / .",
+    "file_path": "scripts/deploy.sh",
+    "line_number": 7,
+    "by": "verifier:7",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": null,
+    "folded_into": null,
+    "severity": "minor",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "finding"
+  },
+  {
+    "id": "c17",
+    "kind": "scanner",
+    "raised_by": [
+      "bandit:B608"
+    ],
+    "title": "B608: Possible SQL injection vector through string-based query construction.",
+    "file_path": "app/search.py",
+    "line_number": 14,
+    "by": "verifier:9",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": null,
+    "folded_into": null,
+    "severity": "minor",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "finding"
+  },
+  {
+    "id": "c18",
+    "kind": "scanner",
+    "raised_by": [
+      "squawk:prefer-robust-stmts"
+    ],
+    "title": "Missing `IF NOT EXISTS`, the migration can't be rerun if it fails part way through. Use an explicit name for a concurrently created index",
+    "file_path": "db/migrations/002_index_item_names.sql",
+    "line_number": 2,
+    "by": "verifier:8",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": null,
+    "folded_into": null,
+    "severity": "minor",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "finding"
+  },
+  {
+    "id": "c19",
+    "kind": "scanner",
+    "raised_by": [
+      "squawk:require-lock-timeout"
+    ],
+    "title": "Missing `set lock_timeout` before potentially slow SHARE lock operations Configure a `lock_timeout` before this statement. Statement requires: SHARE lock; blocking: writes, schema changes.",
+    "file_path": "db/migrations/002_index_item_names.sql",
+    "line_number": 2,
+    "by": "verifier:8",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": null,
+    "folded_into": null,
+    "severity": "minor",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "finding"
+  },
+  {
+    "id": "c20",
+    "kind": "scanner",
+    "raised_by": [
+      "squawk:require-statement-timeout"
+    ],
+    "title": "Missing `set statement_timeout` before potentially slow operations Configure a `statement_timeout` before this statement",
+    "file_path": "db/migrations/002_index_item_names.sql",
+    "line_number": 2,
+    "by": "verifier:8",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": null,
+    "folded_into": null,
+    "severity": "minor",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "finding"
+  },
+  {
+    "id": "c21",
+    "kind": "scanner",
+    "raised_by": [
+      "hadolint:DL3009"
+    ],
+    "title": "Delete the apt lists (/var/lib/apt/lists) after installing something",
+    "file_path": "Dockerfile",
+    "line_number": 3,
+    "by": "verifier:3",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": null,
+    "folded_into": null,
+    "severity": "minor",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "finding"
+  },
+  {
+    "id": "c22",
+    "kind": "scanner",
+    "raised_by": [
+      "hadolint:DL3015"
+    ],
+    "title": "Avoid additional packages by specifying `--no-install-recommends`",
+    "file_path": "Dockerfile",
+    "line_number": 3,
+    "by": "verifier:3",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": null,
+    "folded_into": null,
+    "severity": "minor",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "finding"
+  },
+  {
+    "id": "c23",
+    "kind": "scanner",
+    "raised_by": [
+      "shellcheck:SC2086"
+    ],
+    "title": "Double quote to prevent globbing and word splitting.",
+    "file_path": "scripts/deploy.sh",
+    "line_number": 7,
+    "by": "verifier:7",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": null,
+    "folded_into": null,
+    "severity": "minor",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "finding"
+  },
+  {
+    "id": "c24",
+    "kind": "scanner",
+    "raised_by": [
+      "shellcheck:SC2086"
+    ],
+    "title": "Double quote to prevent globbing and word splitting.",
+    "file_path": "scripts/deploy.sh",
+    "line_number": 11,
+    "by": "verifier:7",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": null,
+    "folded_into": null,
+    "severity": "major",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "finding"
+  }
+]
