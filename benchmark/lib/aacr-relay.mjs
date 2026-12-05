@@ -228,8 +228,12 @@ export async function startRelay(settings, { trackUsage = false, onFailure, cach
         }
         if (trackUsage) {
           const chunks = [];
+          let ended = false;
           response.on("data", (chunk) => chunks.push(chunk));
+          // A response broken off before its end may be billed and holds no usage.
+          response.on("close", () => { if (!ended) { stats.usage.responses++; stats.usage.missing++; } });
           response.on("end", () => {
+            ended = true;
             stats.usage.responses++;
             let usage;
             try { usage = JSON.parse(Buffer.concat(chunks).toString("utf8")).usage; } catch { /* Missing usage is a refusal when cost is read. */ }

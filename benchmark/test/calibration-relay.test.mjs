@@ -103,6 +103,28 @@ it("does not retry HTTP failures or cache truncated responses", async () => {
   } finally { await relay.close(); await upstream.close(); }
 });
 
+// A response the provider broke off may still be billed, and holds no
+// usage: it counts as a response with missing usage, so the spender can
+// never settle on the subtotal of the responses before it.
+it("counts a judge response broken off before its end as one with missing usage", async () => {
+  let calls = 0;
+  const upstream = await provider((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      if (++calls === 1) res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(answer));
+      else { res.writeHead(200, { "content-type": "application/json", "content-length": 10000 }); res.write('{"choices":'); setImmediate(() => res.destroy()); }
+    });
+  });
+  const relay = await startRelay(upstream.settings, { trackUsage: true });
+  try {
+    expect(await (await complete(relay, "one")).json()).toEqual(answer);
+    await expect(complete(relay, "two").then((r) => r.text())).rejects.toThrow();
+    // The relay sees the break on its own connection a moment after the client does.
+    for (let i = 0; i < 100 && relay.counts().usage.responses < 2; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(relay.counts().usage).toMatchObject({ responses: 2, missing: 1, inputTokens: 12, outputTokens: 3 });
+  } finally { await relay.close(); await upstream.close(); }
+});
+
 // Finding 13 of the 2026-12-05 review: a usage request sent after the relay
 // child is gone never settles, so the spender never settles its wave
 // reservation and never shuts the relay down. Each request on a closed
