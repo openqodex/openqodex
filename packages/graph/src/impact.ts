@@ -14,7 +14,7 @@
 // at 200 symbols, a public name keeps its first 200 consumers), and every
 // seed says whether its caller list is a floor: a call of the same name the
 // graph could not bind, a call through a value in its project, a file of its
-// project not read, or a cut at it. The review's packet reads the uncut
+// project or of its language elsewhere not read, or a cut at it. The review's packet reads the uncut
 // lists from the graph, never from this summary.
 import { dirname } from "node:path";
 import type { Change, ImpactCut, ImpactEdge, ImpactKind, ImpactPath, ImpactSummary, ImpactSymbol, ImpactUnknown } from "@openqodex/core";
@@ -533,6 +533,11 @@ export function floorOf(graph: Graph, seed: { id: string; name: string; file: st
   // A file not read, or whose calls were not resolved, may pass the function to any code too.
   for (const n of unread) sayAt("file-not-parsed", { file: n.file, line: 0 }, NEXT.notRead);
   if (notRead > 0) why(`${notRead} ${notRead === 1 ? "file" : "files"} of its project ${notRead === 1 ? "was" : "were"} not read`, null);
+  // A file of its language in another project may import it (a workspace
+  // package, a relative path): what a file not read imports is not known.
+  const elsewhere = graph.status.notRead.filter((n) => graph.projectOf(n.file) !== project && (family === null || familyAt(graph, n.file) === family));
+  for (const n of elsewhere) sayAt("file-not-parsed", { file: n.file, line: 0 }, NEXT.notRead);
+  if (elsewhere.length > 0) why(`${elsewhere.length} ${elsewhere.length === 1 ? "file" : "files"} of its language in another project ${elsewhere.length === 1 ? "was" : "were"} not read`, null);
   const unresolvedFiles = unresolvedFilesOf(graph);
   const importers = graph.importers.get(seed.file) ?? [];
   const unresolvedBudget = importers.filter((e) => unresolvedFiles.get(e.from) === "budget");
