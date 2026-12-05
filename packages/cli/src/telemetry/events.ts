@@ -38,7 +38,7 @@ const ERROR_CODES = ["ENOENT", "EACCES", "EPERM", "ENOSPC", "EEXIST", "ENOTDIR",
 const FLAGS = [
   "--cwd", "--config", "--format", "--output", "--no-color", "--quiet", "--verbose", "--no-install", "--offline",
   "--uncommitted", "--base", "--only", "--skip", "--agent", "--finalize", "--all", "--no-graph", "--run",
-  "--reviewer", "--timeout", "--block-on-severity", "--instructions", "--instructions-ref", "--report-dir", "--reviewer-web", "--reviewer-model", "--reviewer-effort", "--intent-file",
+  "--reviewer", "--timeout", "--block-on-severity", "--instructions", "--instructions-ref", "--report-dir", "--reviewer-web", "--reviewer-model", "--reviewer-effort", "--intent-file", "--stages",
   "--install", "--all-scanners", "--json", "--require-all",
   "--project", "--hook", "--no-repo", "--no-review", "--mcp", "--no-mcp", "--yes", "-y", "--uninstall", "--dry-run",
   "--now", "--rollback", "--off", "--on", "--status", "--write", "--repo",

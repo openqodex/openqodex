@@ -18,11 +18,11 @@
 // The developer's files are never written. A tool failure, an incomplete
 // review and a missing reviewer all exit 2.
 import { join, relative, resolve } from "node:path";
-import { OpenQodexError, STATE_DIR, gateReceipt, openReportDir, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, writeLatest, writeReportFiles } from "@openqodex/core";
+import { MAX_DIFF_BYTES, OpenQodexError, STATE_DIR, gateReceipt, openReportDir, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, writeLatest, writeReportFiles } from "@openqodex/core";
 import type { ChangeScope, Config, Latest, ReviewerSessionRecord, Severity } from "@openqodex/core";
 import { DEPTH_ENV, TIMED_OUT, claudeDriver, codexDriver, cursorDriver, redactStored, reviewerOrder, runReviewCore } from "@openqodex/review";
 import { loadConfig, passedLines } from "@openqodex/core";
-import type { CorrectionRound, ReviewCoreResult, ReviewDeps, ReviewerDriver } from "@openqodex/review";
+import type { AutoLimits, CorrectionRound, ReviewCoreResult, ReviewDeps, ReviewerDriver, ReviewModeInput } from "@openqodex/review";
 import { createToolResolver } from "@openqodex/scanners";
 import { announceRepoFiles } from "./agents/repo-folder.js";
 import { checkoutOwner, laptopSnapshots } from "./checkout.js";
@@ -53,6 +53,18 @@ function timedOutLine(timeoutMs: number): string {
   const seconds = Math.round(timeoutMs / 1000);
   const cap = seconds % 60 === 0 ? `${seconds / 60} minute` : `${seconds} second`;
   return `${TIMED_OUT} at the ${cap} cap; pass --timeout <seconds> to allow more`;
+}
+
+// What `--stages auto` holds a change to before it picks one-step: the size
+// the benchmark measured, the diff text the one-step brief carries, and the
+// most scanner candidates a one-step review answered well there.
+export const AUTO_LIMITS: AutoLimits = { lines: 30, diffBytes: MAX_DIFF_BYTES, candidates: 15 };
+
+// --stages, or review.stages without it: the mode the core runs this review in.
+export function reviewMode(stages: ReviewOptions["stages"], config: Config): ReviewModeInput {
+  if (stages === "auto") return { pick: "auto", limits: AUTO_LIMITS };
+  if (stages !== undefined) return { pick: stages, source: "flag" };
+  return { pick: config.stages ? "staged" : "one-step", source: "config" };
 }
 
 // The order `auto` tries them in, after the agent running the command.
@@ -111,6 +123,10 @@ export type ReviewOptions = {
   // --intent-file: what the author says the change does, from this file,
   // in place of the pull request's text or the commit messages (intent.ts).
   intentFile?: string;
+  // --stages: this run's mode over review.stages. `auto` picks one-step for
+  // a small change (AUTO_LIMITS). The push gate still requires the mode
+  // review.stages sets.
+  stages?: "one-step" | "staged" | "auto";
 };
 
 // The agents' names as a developer knows them.
@@ -450,7 +466,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   };
   try {
     await runReviewCore(
-      { repoRoot, config, scope: o.scope, all: o.all, target: o.target, overlay: o.overlay, only, skip, noGraph: o.noGraph, reviewer: choice, web, timeoutMs: o.timeoutMs, timedOut: timedOutLine(o.timeoutMs), runtimeVersion: __OPENQODEX_VERSION__ },
+      { repoRoot, config, scope: o.scope, all: o.all, target: o.target, overlay: o.overlay, only, skip, noGraph: o.noGraph, reviewer: choice, web, timeoutMs: o.timeoutMs, timedOut: timedOutLine(o.timeoutMs), runtimeVersion: __OPENQODEX_VERSION__, mode: reviewMode(o.stages, config) },
       {
         ...parts,
         clock,
