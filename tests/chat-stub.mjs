@@ -41,16 +41,25 @@ export function startChatStub(reply) {
       }
       const request = { method: req.method, path: req.url, headers: req.headers, body };
       requests.push(request);
-      Promise.resolve(reply(request, requests.length)).then((out) => {
-        if (out.hang) return;
-        if (out.drop) {
-          req.socket.destroy();
-          return;
-        }
-        const text = typeof out.body === "string" ? out.body : JSON.stringify(out.body ?? {});
-        res.writeHead(out.status ?? 200, { "content-type": "application/json", ...out.headers });
-        res.end(text);
-      });
+      // A reply that throws or rejects answers 500 with why, never an
+      // unhandled failure that ends the stub without an answer.
+      Promise.resolve()
+        .then(() => reply(request, requests.length))
+        .then((out) => {
+          if (out.hang) return;
+          if (out.drop) {
+            req.socket.destroy();
+            return;
+          }
+          const text = typeof out.body === "string" ? out.body : JSON.stringify(out.body ?? {});
+          res.writeHead(out.status ?? 200, { "content-type": "application/json", ...out.headers });
+          res.end(text);
+        })
+        .catch((error) => {
+          if (res.headersSent) return;
+          res.writeHead(500, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: { message: `the stub failed: ${error instanceof Error ? error.message : String(error)}` } }));
+        });
     });
   });
   server.on("connection", (s) => {
