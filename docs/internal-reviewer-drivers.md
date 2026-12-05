@@ -197,7 +197,7 @@ Not a driver: no agent is started, so there is no agent to isolate. OpenQodex se
 | 2 | Read-only tool list | Exactly five tools, fixed in code (`packages/review/src/tools/index.ts`). |
 | 3 | Writes refused | No write tool and no shell exist. |
 | 4 | Reads outside the folder | Refused by the tool box. A served read outside ends the conversation. |
-| 5 | Instruction files | None is loaded. A file is seen only if the model asks to read it, as data. |
+| 5 | Instruction files | No agent loads them. The instruction files the config names go into the brief, so the provider receives them. Any other file is seen only if the model asks to read it, as data. |
 | 6 | MCP, hooks, skills, memory | None exist on this route. |
 | 7 | Complete trace | Yes. OpenQodex runs every tool call itself. |
 | 8 | Correction rounds | Yes. |
