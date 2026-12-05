@@ -68,6 +68,11 @@
 //      on; a usage limit printed by a child after agy exits is missed; a
 //      word such as "overloaded" anywhere reads as an overload; a limit
 //      wrapped across lines is missed (reviews of the gap commits).
+//  T15d. A copy folder replaced by a link to a copy of itself passes;
+//      updates that replace a call's input are never charged to the trace
+//      bound; a named pipe put in the copy blocks the read for good; a
+//      permission request nested too deep to measure escapes as an
+//      uncaught error (Codex review of the fix commits, majors 1 to 5).
 //  T27d. A temporary folder detect cannot make throws out of detect.
 //  T28. close or kill during the handshake hangs, leaves agy running or the
 //      folder behind; the copy is remembered after its folder is gone.
@@ -449,6 +454,44 @@ describe("the turn (T4, T5, T6, T9, T14, T15, T16)", () => {
     renameSync(reviewCopy(u.tree)!, join(tempDir("oq-agy-gone-"), "copy"));
     expect(copyUnchanged(u.tree)).toBe(false);
     expect(copyUnchanged(join(tempDir("oq-agy-none-"), "tree"))).toBe(false);
+  });
+
+  it("T15d. a copy folder replaced by a link to a copy of itself has changed", async () => {
+    const s = setup();
+    await checked(s);
+    const copy = reviewCopy(s.tree)!;
+    const moved = join(dirname(copy), "moved");
+    renameSync(copy, moved);
+    symlinkSync(moved, copy);
+    expect(copyUnchanged(s.tree)).toBe(false);
+  });
+
+  it("T15d. updates that replace a call's input count toward the trace bound", async () => {
+    const s = setup();
+    const pad = "x".repeat(3 * 1024 * 1024);
+    const update = { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "in_progress", args: { Path: "src/a.js", pad } };
+    writeFileSync(join(s.binDir, "agy-case.json"), JSON.stringify({ turns: [{ events: [{ ...toolCall("read_file", { Path: "src/a.js" }), toolCallId: "c1" }, update, update, update], answer: "{}" }] }));
+    await checked(s);
+    expect((await start(s).send("brief")).failure).toBe("the reviewer stopped: its trace over 8 MB of tool input in one answer");
+  });
+
+  it("T15d. a named pipe put in the copy is refused at once and the copy has changed", async () => {
+    const s = setup();
+    await checked(s);
+    execFileSync("mkfifo", [join(reviewCopy(s.tree)!, "pipe")]);
+    writeFileSync(join(s.binDir, "agy-case.json"), JSON.stringify({ turns: [{ fsRead: { path: "$COPY/pipe" }, answer: "{}" }] }));
+    const turn = await start(s).send("brief");
+    expect(turn.failure).toBe("the snapshot changed while the reviewer read it (review copy)");
+    const reply = s.wire().find((m) => "fsReply" in m)!.fsReply as Record<string, unknown>;
+    expect(String(reply.message)).toMatch(/not a plain file/);
+  }, 10_000);
+
+  it("T15d. a permission request nested too deep to measure ends the turn as a breach, and nothing escapes", async () => {
+    const s = setup({ turns: [{ deepPermission: 200_000, answer: "{}" }] });
+    await checked(s);
+    const turn = await start(s).send("brief");
+    expect(turn.failure).toBe("the reviewer used a tool it was not given (a call that could not be checked)");
+    expect(turn.boundary).toBe(true);
   });
 
   it("T16. usage adds input and cached reads, and output, across turns", async () => {

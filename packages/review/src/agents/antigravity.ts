@@ -221,7 +221,13 @@ export function reviewCopy(snapshotDir: string): string | null {
 // hash cannot see: a link, a special file or a stripped name (.git too).
 export function copyUnchanged(snapshotDir: string): boolean {
   const c = copies.get(snapshotDir);
-  if (c === undefined || !existsSync(c.copy)) return false;
+  if (c === undefined) return false;
+  // The copy itself must still be a folder, never a link to one.
+  try {
+    if (!lstatSync(c.copy).isDirectory()) return false;
+  } catch {
+    return false;
+  }
   return leftover(c.copy) === null && hashSnapshot(c.copy) === c.hash;
 }
 
@@ -438,14 +444,16 @@ function start(opts: StartOptions): ReviewerSession {
     // input already checked for its call; any paths it gives are checked.
     const update = given.args === undefined && given.rawInput === undefined && inputs.has(id) ? { ...given, args: inputs.get(id) } : given;
     const why = checkToolCall(copy, named, update);
-    if (why === null && id !== "" && (update.args !== undefined || update.rawInput !== undefined)) inputs.set(id, update.args !== undefined ? update.args : update.rawInput);
     if (turn !== null) {
       const input = update.args !== undefined ? update.args : (update.rawInput ?? null);
+      const gave = given.args !== undefined || given.rawInput !== undefined;
       const prior = turn.calls.get(id);
-      if (prior === undefined) {
-        turn.traceChars += JSON.stringify(input ?? null).length;
-        turn.calls.set(id || `call-${turn.calls.size}`, { tool: named ?? "unnamed", input, ok: update.status !== "failed", read: null });
-      } else prior.ok = update.status !== "failed";
+      // Every input agy gives counts toward the trace bound, a replacement
+      // too, and is kept for its call only until the turn ends.
+      if (prior === undefined || gave) turn.traceChars += JSON.stringify(input ?? null).length;
+      if (why === null && id !== "" && gave) inputs.set(id, input);
+      if (prior === undefined) turn.calls.set(id || `call-${turn.calls.size}`, { tool: named ?? "unnamed", input, ok: update.status !== "failed", read: null });
+      else prior.ok = update.status !== "failed";
     }
     if (why !== null) return fail(why, true);
     if (turn !== null && turn.traceChars > MAX_TRACE_CHARS) fail(`the reviewer stopped: its trace over ${MAX_TRACE_CHARS / 1024 / 1024} MB of tool input in one answer`);
@@ -471,7 +479,14 @@ function start(opts: StartOptions): ReviewerSession {
       // or a tool not given ends the session.
       // A request that names no call cannot be checked, so it fails closed.
       const call = p.toolCall;
-      if (isRecord(call)) queueMicrotask(() => record(call));
+      // A call too deep to measure is one that cannot be checked.
+      if (isRecord(call)) queueMicrotask(() => {
+        try {
+          record(call);
+        } catch {
+          fail(usedTool("a call that could not be checked"), true);
+        }
+      });
       else queueMicrotask(() => fail(usedTool("a permission request that names no tool call"), true));
       return reject === undefined ? { outcome: { outcome: "cancelled" } } : { outcome: { outcome: "selected", optionId: reject.optionId } };
     }
@@ -488,7 +503,10 @@ function start(opts: StartOptions): ReviewerSession {
         queueMicrotask(() => fail(readOutside(String(p.path)), true));
         throw new AcpError("the client refused this read", -32000);
       }
-      if (statSync(real).size > MAX_READ_BYTES) throw new AcpError(`the file is over ${MAX_READ_BYTES / 1024 / 1024} MB; the client does not serve it`, -32000);
+      // A named pipe or a device would block the read for good.
+      const st = statSync(real);
+      if (!st.isFile()) throw new AcpError("the path is not a plain file; the client does not serve it", -32000);
+      if (st.size > MAX_READ_BYTES) throw new AcpError(`the file is over ${MAX_READ_BYTES / 1024 / 1024} MB; the client does not serve it`, -32000);
       const all = readFileSync(real, "utf8").split(/(?<=\n)/);
       const from = typeof p.line === "number" && p.line > 0 ? p.line - 1 : 0;
       const lines = typeof p.limit === "number" && p.limit > 0 ? all.slice(from, from + p.limit) : all.slice(from);
@@ -565,6 +583,7 @@ function start(opts: StartOptions): ReviewerSession {
       const prompt = sent.startsWith("/") ? `\n${sent}` : sent;
       const waiting: Waiting = { chunks: [], bytes: 0, calls: new Map(), traceChars: 0 };
       turn = waiting;
+      inputs.clear();
       const ended = new Promise<Turn>((done) => (endTurn = done));
       const c = client;
       void c.request("session/prompt", { sessionId, prompt: [{ type: "text", text: prompt }] }).then(
