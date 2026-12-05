@@ -20,7 +20,7 @@
 //     so the next reviewer never takes over; a cut answer does, so it is
 //     thrown away for another reviewer to repeat.
 // 10. A stopped call keeps its request travelling.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { cannotServe } from "../src/agents/driver.js";
 import { callModel } from "../src/model-loop.js";
 import type { RetryPolicy, SeatPace } from "../src/model-loop.js";
@@ -116,18 +116,26 @@ describe("retries in the model loop", () => {
   });
 
   it("5. after one 429 the seat's other sessions hold, then go one at a time", async () => {
-    const shared = pace();
-    const first = scripted([err("rate-limit", 300), ok]);
-    const caller = callModel({ reviewer: first, role: "finder:u1:local", now: Date.now, retry: policy({ staggerMs: 100 }), pace: shared });
-    const call = caller.call("find", messages, () => {});
-    await new Promise((r) => setTimeout(r, 50));
-    const others = [1, 2, 3].map(() => scripted([ok]));
-    const sent = Date.now();
-    await Promise.all([call, ...others.map((m, i) => callModel({ reviewer: m, role: `finder:u${i + 2}:local`, now: Date.now, retry: policy({ staggerMs: 100 }), pace: shared }).call("find", messages, () => {}))]);
-    const times = [first.sent[1]!.at, ...others.map((m) => m.sent[0]!.at)].sort((a, b) => a - b);
-    // Nobody went before the provider's wait was over.
-    expect(times[0]! - sent).toBeGreaterThanOrEqual(200);
-    for (let i = 1; i < times.length; i++) expect(times[i]! - times[i - 1]!, String(times)).toBeGreaterThanOrEqual(80);
+    // A clock the test moves, so a loaded runner neither shortens the hold
+    // nor bunches the slots (review finding 46).
+    vi.useFakeTimers();
+    try {
+      const shared = pace();
+      const first = scripted([err("rate-limit", 300), ok]);
+      const caller = callModel({ reviewer: first, role: "finder:u1:local", now: Date.now, retry: policy({ staggerMs: 100 }), pace: shared });
+      const call = caller.call("find", messages, () => {});
+      await vi.advanceTimersByTimeAsync(50);
+      const others = [1, 2, 3].map(() => scripted([ok]));
+      const all = Promise.all([call, ...others.map((m, i) => callModel({ reviewer: m, role: `finder:u${i + 2}:local`, now: Date.now, retry: policy({ staggerMs: 100 }), pace: shared }).call("find", messages, () => {}))]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await all;
+      const times = [first.sent[1]!.at, ...others.map((m) => m.sent[0]!.at)].sort((a, b) => a - b);
+      // Nobody went before the provider's wait, from the first request, was over.
+      expect(times[0]! - first.sent[0]!.at).toBeGreaterThanOrEqual(300);
+      for (let i = 1; i < times.length; i++) expect(times[i]! - times[i - 1]!, String(times)).toBeGreaterThanOrEqual(100);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("7. no policy, no retry: the library's one attempt per call", async () => {

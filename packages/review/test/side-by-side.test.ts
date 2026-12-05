@@ -40,7 +40,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, onTestFinished } from "vitest";
 import type { ReviewerEntry } from "@openqodex/core";
 import { makeConfig } from "../../core/src/test-fixtures.js";
 import { runReviewCore } from "../src/review-change.js";
@@ -201,6 +201,8 @@ describe("reviewers side by side in the review core", () => {
     const run = review({ seats: [{ tool: "claude" }, { tool: "codex" }], drivers: [claude, codex], log });
     // Seat 1 fails at once; seat 2 answers only after that.
     const wait = setInterval(() => { if (log.includes("close claude")) { clearInterval(wait); release(); } }, 5);
+    // A failure before claude closes still stops the polling and lets codex answer.
+    onTestFinished(() => { clearInterval(wait); release(); });
     const { result } = await run;
     const r = sideBySide(result);
     expect(log).not.toContain("kill codex");
@@ -243,7 +245,7 @@ describe("reviewers side by side in the review core", () => {
   it("4b2. the snapshot changes after the first seat finished: every seat that ran is out, each with the reason, and no finding is used", async () => {
     const log: Log = [];
     // Codex writes only once claude's seat has closed and hashed the snapshot.
-    const afterClaude = () => new Promise<void>((resolve) => { const t = setInterval(() => { if (log.includes("close claude")) { clearInterval(t); resolve(); } }, 5); });
+    const afterClaude = () => new Promise<void>((resolve) => { const t = setInterval(() => { if (log.includes("close claude")) { clearInterval(t); resolve(); } }, 5); onTestFinished(() => { clearInterval(t); resolve(); }); });
     const claude = tool("claude", log, { findings: [{ line: 4, title: "Clean find" }] });
     const codex = tool("codex", log, { hold: afterClaude, write: true, findings: [{ line: 9, title: "Breach find" }] });
     const { result } = await review({ seats: [{ tool: "claude" }, { tool: "codex" }], drivers: [claude, codex], log });
@@ -264,7 +266,7 @@ describe("reviewers side by side in the review core", () => {
     // Claude puts the snapshot back only once codex's seat has closed with
     // the change on its record, then answers.
     let snapshotDir = "";
-    const restore = () => new Promise<void>((resolve) => { const t = setInterval(() => { if (log.includes("close codex")) { clearInterval(t); rmSync(join(snapshotDir, "planted.txt"), { force: true }); resolve(); } }, 5); });
+    const restore = () => new Promise<void>((resolve) => { const t = setInterval(() => { if (log.includes("close codex")) { clearInterval(t); rmSync(join(snapshotDir, "planted.txt"), { force: true }); resolve(); } }, 5); onTestFinished(() => { clearInterval(t); resolve(); }); });
     const claude = tool("claude", log, { hold: restore, findings: [{ line: 4, title: "Clean find" }] });
     const startClaude = claude.start.bind(claude);
     claude.start = (opts) => { snapshotDir = opts.snapshotDir; return startClaude(opts); };
