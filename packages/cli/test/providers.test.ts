@@ -338,6 +338,28 @@ describe("the folder provider settings are read from", () => {
     expect(untrustedHomeLines({ ok: false, home: join(outside, "config.yaml"), why: "is not a folder" })[3]).toBe("Point OPENQODEX_HOME at a folder, not a file.");
   });
 
+  it("14b. a home under a folder that cannot be opened turns providers off instead of throwing (review findings 3, 5)", async () => {
+    const shut = tempDir("oq-prov-shut-");
+    const home = withConfig(join(shut, "home"));
+    chmodSync(shut, 0o000);
+    try {
+      const t = trustedProviderHome({ home, account: account() });
+      expect(t.ok || t.why).toBe("could not be checked");
+      expect(untrustedHomeLines({ ok: false, home, why: "could not be checked" })[3]).toBe("Make sure you can open that folder and every folder above it.");
+      const saved = process.env.OPENQODEX_HOME;
+      process.env.OPENQODEX_HOME = home;
+      try {
+        const rows = await listReadiness([{ provider: "litellm", model: "m" }], [], tempDir("oq-prov-shut-repo-"));
+        expect(rows[0]!.line).toContain("could not be checked");
+      } finally {
+        if (saved === undefined) delete process.env.OPENQODEX_HOME;
+        else process.env.OPENQODEX_HOME = saved;
+      }
+    } finally {
+      chmodSync(shut, 0o700);
+    }
+  });
+
   it("10. an untrusted home turns every provider off with its reason", () => {
     const repo = gitRepo();
     const home = withConfig(join(repo, ".openqodex"));

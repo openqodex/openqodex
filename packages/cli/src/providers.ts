@@ -107,7 +107,17 @@ export function inGitWorkTree(path: string): boolean {
 // user and writable by no one else. A clone can place files only in its own
 // work tree, and OpenQodex copies them only into its snapshots, so a file
 // that passes is the developer's own word.
+// A folder on the way that cannot be opened leaves the home unchecked, so
+// keyed providers are off and a login reviewer still reviews.
 export function trustedProviderHome(homes: MachineHomes = machineHomes()): HomeTrust {
+  try {
+    return homeTrust(homes);
+  } catch {
+    return { ok: false, home: resolve(homes.home), why: "could not be checked" };
+  }
+}
+
+function homeTrust(homes: MachineHomes): HomeTrust {
   const home = resolve(homes.home);
   const own = resolve(homes.account, ".openqodex");
   const no = (why: string): HomeTrust => ({ ok: false, home, why });
@@ -141,6 +151,7 @@ export function untrustedHomeLines(trust: Extract<HomeTrust, { ok: false }>): st
     "is writable by other users": "Remove write access for other users, with chmod go-w.",
     "is not owned by you": "Point OPENQODEX_HOME at a folder you own.",
     "is not a folder": "Point OPENQODEX_HOME at a folder, not a file.",
+    "could not be checked": "Make sure you can open that folder and every folder above it.",
   };
   return [
     "openqodex: keyed providers are off for this run.",
