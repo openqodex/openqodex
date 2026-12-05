@@ -87,20 +87,25 @@ function refusal(file: string, where: string): never {
 // about there). `data` is the file as parsed, its review block already
 // under the name `review`; `where` prints a path as the developer wrote it
 // (pr_review, not review). A YAML alias may share or loop one object: each
-// is walked once. A providers key anywhere stops the file, except as a
-// label in a custom scanner's severity_map.
+// is walked once as a severity_map and once as anything else, so the place
+// it is first met never hides the other. A providers key anywhere stops the
+// file, except as a label in a custom scanner's severity_map, or inside the
+// hosted review's top-level probes block, which this tool never reads.
 export function refuseProviderKeys(data: unknown, file: string, where: (path: PropertyKey[]) => string): void {
-  const seen = new Set<object>();
+  const seen = { labels: new Set<object>(), plain: new Set<object>() };
   const walk = (value: unknown, path: PropertyKey[]): void => {
-    if (typeof value !== "object" || value === null || seen.has(value)) return;
-    seen.add(value);
+    if (typeof value !== "object" || value === null) return;
+    // A severity_map's keys are a scanner's own labels, never settings.
+    const labels = !Array.isArray(value) && path.length > 0 && typeof path.at(-1) === "string" && squash(path.at(-1) as string) === "severitymap";
+    const marks = labels ? seen.labels : seen.plain;
+    if (marks.has(value)) return;
+    marks.add(value);
     if (Array.isArray(value)) {
       value.forEach((v, i) => walk(v, [...path, i]));
       return;
     }
-    // A severity_map's keys are a scanner's own labels, never settings.
-    const labels = path.length > 0 && typeof path.at(-1) === "string" && squash(path.at(-1) as string) === "severitymap";
     for (const [k, v] of Object.entries(value)) {
+      if (path.length === 0 && k === "probes") continue;
       if (!labels && squash(k) === "providers") refusal(file, where([...path, k]));
       walk(v, [...path, k]);
     }

@@ -101,6 +101,18 @@ describe("a provider entry in the repository file", () => {
     expect(error(`${custom}providers: {}\n`)).toMatch(/^\.openqodex\/config\.yaml sets providers\./);
   });
 
+  it("10b. a severity_map shared by alias with an ordinary place is refused there, in either order (review findings 28, 31)", () => {
+    const custom = (map: string) => `scanners:\n  custom:\n    - source: https://github.com/example/jsontool\n      run: jsontool --json {target}\n      format: json-map\n      map:\n        items: r\n        file: f\n        line: l\n        rule: r\n        message: m\n        severity_map: ${map}\n`;
+    expect(error(`${custom("&m { providers: low }")}graph: *m\n`)).toMatch(/sets graph\.providers\./);
+    expect(error(`graph: &m { providers: low }\n${custom("*m")}`)).toMatch(/sets graph\.providers\./);
+  });
+
+  it("10c. a providers key inside the hosted probes block is the hosted review's, never refused (review finding 27)", () => {
+    const { warnings } = parseConfig("probes:\n  web:\n    providers: [a]\n");
+    expect(warnings.join("\n")).toMatch(/probes/);
+    expect(error("probes: &p\n  providers: [a]\nreview: *p\n")).toMatch(/sets review\.providers\./);
+  });
+
   it("7. refuses an address or a key directly under the review block", () => {
     expect(error("review:\n  base_url: https://x\n")).toMatch(/^\.openqodex\/config\.yaml sets review\.base_url\./);
     expect(error("review:\n  KEY: x\n")).toMatch(/sets review\.KEY\./);
