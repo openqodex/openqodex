@@ -6,7 +6,8 @@
 // test speaks to it. Every key is optional:
 //
 //   version     what `agy --version` prints (1.5.22)
-//   signedIn    false: `agy models` exits 1 with "Please sign in"
+//   signedIn    false: `agy models` exits 1 with "Please sign in"; any
+//               `agy models` leaves a file named models-ran beside it
 //   models      the model ids session/new offers
 //   hang        true: initialize is never answered
 //   plant       { file, line, title } a finder raises and a verifier confirms
@@ -34,6 +35,7 @@ const kase = existsSync(join(folder, "agy-case.json")) ? JSON.parse(readFileSync
 const args = process.argv.slice(2);
 if (args[0] === "--version") { console.log(kase.version ?? "1.5.22"); process.exit(0); }
 if (args[0] === "models") {
+  writeFileSync(join(folder, "models-ran"), String(process.pid));
   if (kase.signedIn === false) { console.error("Please sign in"); process.exit(1); }
   console.log("gemini-4-neon-high");
   process.exit(0);

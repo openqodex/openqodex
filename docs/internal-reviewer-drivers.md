@@ -222,7 +222,7 @@ The report carries a note that says so, the receipt line and the HTML say "weake
 
 ### Detecting it
 
-macOS only. `agy --version` must print a version on the tested list, exactly 1.5.22; any other is refused with the line to use another reviewer. `agy models` must exit 0, or it is not signed in. A version joins the list only after the real-agy test and an acceptance run pass on it.
+macOS only. `agy --version` must print a version on the tested list, exactly 1.5.22; any other is refused with the line to use another reviewer. Sign-in is not checked before the review: `agy models`, the check that costs no model call, takes no settings-folder option and ignores `GEMINI_HOME`, so on 1.5.22 it writes into `~/.gemini/antigravity-cli` and starts the developer's own MCP servers. A signed-out agy fails at its first session. A version joins the list only after the real-agy test and an acceptance run pass on it.
 
 ### Cleanup
 

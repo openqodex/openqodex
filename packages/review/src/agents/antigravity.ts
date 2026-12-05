@@ -70,7 +70,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 // The reviewer's environment, built from nothing: what agy needs to run and
 // find its login, the vetted binary's own folder and the system folders on
 // PATH, auto-update off. `home`: a session's private settings folder, for
-// agy acp; null for `agy --version` and `agy models`.
+// agy acp; null for `agy --version`.
 export function agyEnv(bin: string, home: string | null, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {};
   for (const k of ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "TERM"]) if (env[k] !== undefined) out[k] = env[k];
@@ -129,13 +129,10 @@ async function detect(repoRoot: string, env: NodeJS.ProcessEnv = process.env, pl
   }
   if (version === null) return { ok: false, missing: "agy --version printed no version number, so openqodex cannot tell whether it was tested", fix: OTHERS };
   if (!AGY_VERSIONS.includes(version)) return { ok: false, missing: `Antigravity ${version} is not a version OpenQodex has tested (tested: ${AGY_VERSIONS.join(", ")})`, fix: `${OTHERS}, or run openqodex update once a release has tested Antigravity ${version}` };
-  // `agy models` exits 0 when signed in and 1 with "Please sign in" when
-  // not. It costs no model call.
-  try {
-    await execFileAsync(bin, ["models"], { env: childEnv, timeout: DETECT_TIMEOUT_MS });
-  } catch {
-    return { ok: false, missing: `Antigravity ${version} is not signed in`, fix: "run agy once and sign in, then review again" };
-  }
+  // No sign-in check here: `agy models`, the one that costs no model call,
+  // takes no settings-folder option and ignores GEMINI_HOME, so on 1.5.22
+  // it writes into ~/.gemini/antigravity-cli and starts the developer's own
+  // MCP servers. A signed-out agy fails at its first session instead.
   return { ok: true, version, bin };
 }
 

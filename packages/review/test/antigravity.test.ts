@@ -41,6 +41,9 @@
 //  T15. A change to the copy between turns goes unseen.
 //  T16. Usage leaves out the cached reads, or does not add up across turns.
 //  T27. A version not on the tested list is used.
+//  T27b. detect runs `agy models`, which ignores every settings-folder
+//      option: on agy 1.5.22 it wrote into ~/.gemini/antigravity-cli and
+//      started the developer's own MCP servers (acceptance run 1).
 //  T28. close or kill during the handshake hangs, leaves agy running or the
 //      folder behind; the copy is remembered after its folder is gone.
 //  T29. review.reviewer_web: on gives agy something more.
@@ -464,12 +467,11 @@ describe("detect (T27)", () => {
     });
   }
 
-  it.skipIf(!mac)("T27. agy 1.5.22, signed in, is ready; signed out it says so", async () => {
-    const s = setup();
+  it.skipIf(!mac)("T27b. agy 1.5.22 is ready from its version alone; detect never runs agy models", async () => {
+    const s = setup({ signedIn: false });
     vi.stubEnv("PATH", `${s.binDir}:/usr/bin:/bin`);
     expect(await detectAntigravity(tempDir("oq-agy-repo-"))).toEqual({ ok: true, version: "1.5.22", bin: s.bin });
-    writeFileSync(join(s.binDir, "agy-case.json"), JSON.stringify({ signedIn: false }));
-    expect(await detectAntigravity(tempDir("oq-agy-repo-"))).toMatchObject({ ok: false, missing: "Antigravity 1.5.22 is not signed in" });
+    expect(existsSync(join(s.binDir, "models-ran"))).toBe(false);
   });
 
   it.skipIf(mac)("T27. another system is told the reviewer is tested on macOS only", async () => {
