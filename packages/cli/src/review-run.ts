@@ -18,7 +18,7 @@
 // The developer's files are never written. A tool failure, an incomplete
 // review and a missing reviewer all exit 2.
 import { join, relative, resolve, sep } from "node:path";
-import { OpenQodexError, STATE_DIR, buildDisplay, gateReceipt, openReportDir, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, writeLatest, writeReportFiles } from "@openqodex/core";
+import { OpenQodexError, STATE_DIR, buildDisplay, gateReceipt, openReportDir, reviewerPolicy, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, writeLatest, writeReportFiles } from "@openqodex/core";
 import type { ChangeScope, Config, Display, Latest, ModelCompletionRecord, Report, ReviewerEntry, ReviewerSessionRecord, RunTarget, Severity } from "@openqodex/core";
 import { DEPTH_ENV, DRIVERS, TIMED_OUT, closeModelReview, openaiChatReviewer, redactStored, reviewerOrder, runReviewCore } from "@openqodex/review";
 import { REVIEWER_NAMES, entryName, loadConfig, passedLines, reviewerLabel, seatNames } from "@openqodex/core";
@@ -327,6 +327,11 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   // folder from its first event on, so two seats never share a path:
   // seats/<n>-<name>/ with reviewer.json, rounds.json and briefs/.
   const seatSet = picked.seats;
+  // The push hooks count only a run under the project's own reviewers, set
+  // and web setting. A --reviewer or --reviewer-web that differs writes no
+  // record, so it never replaces one the project's settings earned.
+  const ran = typeof choice === "string" ? (choice === "auto" ? [] : [{ tool: choice }]) : [...choice];
+  const underPolicy = (o.web === undefined || o.web === (config.reviewerWeb !== false)) && reviewerPolicy({ ...config, reviewers: ran, sideBySide: seatSet ?? undefined }) === reviewerPolicy(config);
   const seatFolderNames = seatSet ? seatNames(seatSet).map((n, i) => `${i + 1}-${n.replace(/[^A-Za-z0-9._-]+/g, "-")}`) : [];
   type SeatLive = { sessions: ReviewerSessionRecord[]; rounds: CorrectionRound[]; reviewer: { driver: string; version: string; kind?: "keyed" } | null; under: string };
   const seatLive = new Map<number, SeatLive>();
@@ -416,13 +421,14 @@ export async function runReview(o: ReviewOptions): Promise<number> {
         }
       }
       // The record the push hooks trust, in the developer's home: a branch
-      // cannot plant it the way it can carry files under .openqodex/. Its
-      // policy names the set that ran, not the project's: a run with one
-      // --reviewer, or another set, never counts under the project's set.
-      try {
-        writeHomeReceipt(openqodexHomeDir(), repoRoot, gateReceipt(out.report, status, shown, out.paths.html, { ...config, sideBySide: seatSet ?? undefined }));
-      } catch (error) {
-        warn(`openqodex: could not record this review for the push hooks: ${(error as Error).message.split("\n")[0]}`);
+      // cannot plant it the way it can carry files under .openqodex/.
+      if (!underPolicy) warn("openqodex: this review is not recorded for the push hooks: it ran with other reviewer settings than the project's; run openqodex review without --reviewer or --reviewer-web for one that is");
+      else {
+        try {
+          writeHomeReceipt(openqodexHomeDir(), repoRoot, gateReceipt(out.report, status, shown, out.paths.html, config));
+        } catch (error) {
+          warn(`openqodex: could not record this review for the push hooks: ${(error as Error).message.split("\n")[0]}`);
+        }
       }
     }
     // The review `openqodex findings` reads, whatever kind it was, with the
