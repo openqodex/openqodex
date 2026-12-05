@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "n
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterAll, expect, it } from "vitest";
-import { startRelay } from "../lib/aacr-relay.mjs";
+import { checkRelay, startRelay } from "../lib/aacr-relay.mjs";
 import { relayClient } from "../lib/calibration-relay.mjs";
 
 // These tests start HTTP servers only, and close them before removing files.
@@ -100,6 +100,39 @@ it("does not retry HTTP failures or cache truncated responses", async () => {
     expect(calls).toBe(3);
     expect(readdirSync(cacheDir)).toHaveLength(1);
     expect(relay.counts().usage.responses).toBe(1);
+  } finally { await relay.close(); await upstream.close(); }
+});
+
+// A connection probe the provider never answers held the relay's start,
+// and with it a priced pass's wave lock, for as long as the provider liked.
+it("stops a connection probe the provider never answers at its time limit", async () => {
+  const upstream = await provider((req) => { req.resume(); });
+  try {
+    const probe = checkRelay({ baseUrl: `${upstream.settings.baseUrl}`, apiKey: "k" }, "judge", 300);
+    const ended = await Promise.race([probe.then(() => "answered", (error) => error.name), new Promise((resolve) => setTimeout(resolve, 5000, "hung"))]);
+    expect(ended).toBe("TimeoutError");
+  } finally { await upstream.close(); }
+});
+
+// A response the provider broke off may still be billed, and holds no
+// usage: it counts as a response with missing usage, so the spender can
+// never settle on the subtotal of the responses before it.
+it("counts a judge response broken off before its end as one with missing usage", async () => {
+  let calls = 0;
+  const upstream = await provider((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      if (++calls === 1) res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(answer));
+      else { res.writeHead(200, { "content-type": "application/json", "content-length": 10000 }); res.write('{"choices":'); setImmediate(() => res.destroy()); }
+    });
+  });
+  const relay = await startRelay(upstream.settings, { trackUsage: true });
+  try {
+    expect(await (await complete(relay, "one")).json()).toEqual(answer);
+    await expect(complete(relay, "two").then((r) => r.text())).rejects.toThrow();
+    // The relay sees the break on its own connection a moment after the client does.
+    for (let i = 0; i < 100 && relay.counts().usage.responses < 2; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(relay.counts().usage).toMatchObject({ responses: 2, missing: 1, inputTokens: 12, outputTokens: 3 });
   } finally { await relay.close(); await upstream.close(); }
 });
 

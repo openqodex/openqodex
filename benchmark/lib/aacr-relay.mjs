@@ -68,6 +68,8 @@ export async function startRelay(settings, { trackUsage = false, onFailure, cach
   const expected = Buffer.from(`Bearer ${apiKey}`);
   const stats = { relay: true, requests: 0, stripped: 0, parameterChanges: { chat_template_kwargs: 0, temperature: 0, top_p: 0, max_tokens: 0 }, upstreamStatuses: {} };
   if (trackUsage) stats.usage = { responses: 0, missing: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0 };
+  // Requests sent on whose answer has not ended: each counts as missing usage until it has.
+  let open = 0;
   if (cacheDir) { mkdirSync(cacheDir, { recursive: true }); stats.cacheHits = 0; stats.connectionDrops = 0; }
   let failed = false;
   const target = new URL(`${settings.baseUrl.replace(/\/+$/, "")}/chat/completions`);
@@ -213,6 +215,11 @@ export async function startRelay(settings, { trackUsage = false, onFailure, cach
         res.writeHead(result.status, { "content-type": "application/json" }).end(result.body);
         return;
       }
+      // A request sent on and never answered to its end may be billed and
+      // holds no usage: it counts as one response with missing usage.
+      let measured = false;
+      if (trackUsage) open++;
+      const unmeasured = () => { if (trackUsage && !measured) { measured = true; open--; stats.usage.responses++; stats.usage.missing++; } };
       const upstream = request(target, {
         method: "POST",
         headers: { "content-type": "application/json", [settings.authHeader]: settings.apiKey },
@@ -229,7 +236,10 @@ export async function startRelay(settings, { trackUsage = false, onFailure, cach
         if (trackUsage) {
           const chunks = [];
           response.on("data", (chunk) => chunks.push(chunk));
+          response.on("close", unmeasured);
           response.on("end", () => {
+            measured = true;
+            open--;
             stats.usage.responses++;
             let usage;
             try { usage = JSON.parse(Buffer.concat(chunks).toString("utf8")).usage; } catch { /* Missing usage is a refusal when cost is read. */ }
@@ -247,11 +257,12 @@ export async function startRelay(settings, { trackUsage = false, onFailure, cach
       });
       // Never surface a transport error, which can name the real endpoint.
       upstream.on("error", () => {
+        unmeasured();
         if (onFailure) { failed = true; onFailure("judge relay: upstream connection failed; stopped"); }
         if (!res.headersSent) res.writeHead(502).end("AACR judge relay: upstream connection failed");
         else res.destroy();
       });
-      res.on("close", () => upstream.destroy());
+      res.on("close", () => { upstream.destroy(); unmeasured(); });
       upstream.end(adapted.body);
     } catch {
       if (cacheDir) { stop("judge relay: invalid request or cached verdict; stopped"); res.writeHead(502).end("Judge relay stopped"); return; }
@@ -265,7 +276,7 @@ export async function startRelay(settings, { trackUsage = false, onFailure, cach
   return {
     baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
     apiKey,
-    counts: () => ({ ...stats, ...(trackUsage ? { usage: { ...stats.usage } } : {}), parameterChanges: { ...stats.parameterChanges }, upstreamStatuses: { ...stats.upstreamStatuses } }),
+    counts: () => ({ ...stats, ...(trackUsage ? { usage: { ...stats.usage, missing: stats.usage.missing + open } } : {}), parameterChanges: { ...stats.parameterChanges }, upstreamStatuses: { ...stats.upstreamStatuses } }),
     close: () => new Promise((down) => {
       server.close(down);
       server.closeAllConnections();
@@ -278,12 +289,16 @@ export const PROBE_MAX_OUTPUT_TOKENS = 40000;
 /** The connection probe's request body, which a spender bounds before the relay starts. */
 export const probeBody = (model) => JSON.stringify({ model, messages: [{ role: "user", content: "Reply yes." }], temperature: 0.7, max_tokens: PROBE_MAX_OUTPUT_TOKENS, top_p: 0.95, chat_template_kwargs: { enable_thinking: false } });
 
-/** Check the judge through the same route before starting any evaluation. */
-export async function checkRelay(relay, model) {
+/** The longest the connection probe may take, its answer's body included. */
+export const PROBE_TIMEOUT_MS = 300_000;
+
+/** Check the judge through the same route before starting any evaluation, within `timeoutMs`. */
+export async function checkRelay(relay, model, timeoutMs = PROBE_TIMEOUT_MS) {
   const response = await fetch(`${relay.baseUrl}/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${relay.apiKey}` },
     body: probeBody(model),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   const body = await response.text();
   if (!response.ok) {

@@ -236,10 +236,11 @@ export async function declaredPlain(files: [string, string][], deadline: number,
     for (const [file, text] of files) {
       // Past the build's budget or memory bound no parse starts: the names stay unknown, a floor.
       if (now() > deadline || stop?.()) break;
-      read++;
       const limit = Math.min(now() + parseMs, deadline);
       const tree = parser.parse(text, null, { progressCallback: (() => now() > limit) as unknown as (state: unknown) => void });
+      // A parse the limit cut read nothing: the file stays among the unread.
       if (!tree) continue;
+      read++;
       try {
         const names = ambientOf(file, extract(tree, "typescript"));
         if (names.length > 0) out.push({ file, names });

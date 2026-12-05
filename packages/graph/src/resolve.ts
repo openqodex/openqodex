@@ -2570,6 +2570,9 @@ export function createWorld(input: ResolveInput): World {
     if (!v) return { unknown: "no-receiver-type", shape };
     if (v.v === "ext") return { ext: true };
     if (v.v === "gap") return { unknown: v.cause, shape, note: v.note, candidates: v.candidates };
+    // A name the module gives out as a value (`export const { run } = ...`)
+    // is there: a call through that value, never a missing definition.
+    if (v.v === "miss" && v.held !== undefined) return { unknown: "dynamic", shape, note: `${v.name} is a value ${v.target} exports, not a definition the graph follows`, candidates: [v.target] };
     if (v.v === "miss") return { miss: { target: v.target, name: v.name }, ev: v.ev, cause: "miss" };
     if (v.v === "sym") return { ids: v.ids, ev: v.ev };
     // A CommonJS module called as a function calls what `module.exports` holds.
@@ -3196,6 +3199,8 @@ export function createWorld(input: ResolveInput): World {
           const global = rbGlobal(call.name);
           if (typeof global === "object" && "ids" in global) return global;
           if (builtin) return { ext: true };
+          // An unread file may define it: a read gap, not a missing method.
+          if (typeof global === "object" && "unknown" in global && global.unknown === "file-not-parsed") return global;
         }
         // this or self may be an instance of a subclass that overrides the
         // method; a Go value is never anything but its own type.

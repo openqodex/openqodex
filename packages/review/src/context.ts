@@ -131,7 +131,8 @@ export async function textSecrets(text: string, o: { resolveTool: ResolveTool; s
     dir = await mkdtemp(join(scratch.temp, "openqodex-intent-"));
     await writeFile(join(dir, "intent.txt"), text, { mode: 0o600 });
     const result = await adapter.run({ repoDir: dir, changedPaths: ["intent.txt"], tool, facts: { project: () => null, content: () => null }, scratch });
-    return result.error === null ? (result.secrets ?? []) : null;
+    // No `secrets`: gitleaks scanned nothing (it staged no file), so the text is unchecked.
+    return result.error === null && result.secrets !== undefined ? result.secrets : null;
   } catch {
     return null;
   } finally {

@@ -10,6 +10,11 @@
 // D3. [3] A settlement that throws skips the relay's shutdown.
 // D4. [12] A relay that fails after its probe was sent settles at 0.
 // D5. [16] The relay judges with another model than the board pins.
+// D6. [review 2, findings 3, 4, 5, 8] A judge call the provider never
+//     answers waits forever, so the pass never settles and keeps the wave's
+//     lock: no other spender can reserve while it waits.
+// D7. A pass that ends with its spend unknown keeps the wave's lock past
+//     its end, though its reservation already holds its room.
 import { createServer } from "node:http";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -18,7 +23,7 @@ import { benchRoot } from "../lib/cases.mjs";
 import { boardFingerprint } from "../lib/comparison.mjs";
 import { JUDGE_MAX_OUTPUT_TOKENS, judgeBody } from "../lib/calibration-relay.mjs";
 import { calibrationUnit, callCeilingUsd, spendOnJudge } from "../lib/diagnostic-judge.mjs";
-import { newWave, openWave, settle, waveState } from "../lib/wave.mjs";
+import { lockHolder, newWave, openWave, settle, waveState } from "../lib/wave.mjs";
 import { GREPTILE_PROMPT } from "../outside/boards/greptile-judge.mjs";
 import { removeTempDirs, tempDir } from "../../tests/temp-dirs.mjs";
 
@@ -39,7 +44,7 @@ it("D1: a form or failed calibration never sets the forecast unit, even when it 
 
 // A scripted provider: `usage(request)` gives each answer's token counts and
 // `status(request)` its HTTP status.
-async function provider({ usage = () => ({ prompt_tokens: 1, completion_tokens: 1 }), status = () => 200 } = {}) {
+async function provider({ usage = () => ({ prompt_tokens: 1, completion_tokens: 1 }), status = () => 200, hang = () => false } = {}) {
   const calls = [];
   const server = createServer((req, res) => {
     let text = "";
@@ -48,6 +53,8 @@ async function provider({ usage = () => ({ prompt_tokens: 1, completion_tokens: 
       const request = JSON.parse(text);
       calls.push(request);
       const probe = request.messages?.at(-1)?.content === "Reply yes.";
+      // A provider that never answers this request.
+      if (hang(request)) return;
       const code = status(request);
       if (code !== 200) { res.writeHead(code).end("scripted failure"); return; }
       res.writeHead(200, { "content-type": "application/json" });
@@ -136,7 +143,21 @@ it("D4: a relay that fails after its probe was sent leaves the reservation stand
     expect(waveState(openWave("w", { root: unsent })).outstanding, "a relay that sent nothing left its reservation standing").toEqual([]);
     expect(journal(unsent).find((l) => l.kind === "settle")).toMatchObject({ actualUsd: 0 });
   });
+  // D7: the standing reservation holds the room; the lock goes with the pass.
+  expect(lockHolder(openWave("w", { root: probed })), "a pass of unknown spend kept the wave's lock").toBeNull();
 });
+
+it("D6: a judge call the provider never answers stops at its time limit, leaves the reservation standing and gives back the lock", async () => {
+  const root = waveRoot();
+  const model = await provider({ hang: (r) => r.messages?.at(-1)?.content !== "Reply yes." });
+  await withProvider(model, async () => {
+    // A pass that hangs fails this test at the bound, never at a machine's speed.
+    const ended = Promise.race([spendOnJudge(pass(root, { callMs: 500 }), (relay) => relay.complete(GREPTILE_PROMPT, request)).then(() => "answered", (error) => error.message), new Promise((resolve) => setTimeout(resolve, 15_000, "hung"))]);
+    expect(await ended).toMatch(/no answer within 500 ms/);
+    expect(waveState(openWave("w", { root })).outstanding.map((r) => r.id), "a call of unknown cost was settled").toEqual(["run-1:judge-planted"]);
+    expect(lockHolder(openWave("w", { root })), "the pass kept the wave's lock").toBeNull();
+  });
+}, 30_000);
 
 it("D5: a relay serving another model than the board pins is refused before any judge call", async () => {
   const root = waveRoot();
