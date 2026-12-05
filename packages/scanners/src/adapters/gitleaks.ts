@@ -99,7 +99,11 @@ export async function runGitleaks(args: GitleaksRunArgs): Promise<AdapterResult>
 
     let reportRaw: string;
     try {
-      const stat = await fs.stat(reportPath).catch(() => null);
+      // Only a missing report is none; any other failure to look is an error below.
+      const stat = await fs.stat(reportPath).catch((err: NodeJS.ErrnoException) => {
+        if (err.code === "ENOENT") return null;
+        throw err;
+      });
       // Gitleaks didn't produce a report. Could mean zero findings
       // on older versions that omit the file when empty, or a
       // silent failure. Treat as zero findings. `secrets` says the text was
