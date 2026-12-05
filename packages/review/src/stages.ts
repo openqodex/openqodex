@@ -172,6 +172,9 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     emit(() => args.onRound?.(round));
   };
   const failed = (talk: Conversation) => talk.failure ?? (args.traced && talk.trace.some(leftSnapshot) ? "the reviewer read outside the snapshot" : talk.errors.length > 0 ? talk.errors.join("; ") : null);
+  // A breach in a conversation, found apart from its failure: a turn that
+  // failed for another reason can still have read outside the snapshot.
+  const breached = (talk: Conversation) => isBreach(talk.failure) ? talk.failure : args.traced && talk.trace.some(leftSnapshot) ? "the reviewer read outside the snapshot" : null;
   // The cause of what `failed` says, read from the same conversation.
   const failedCause = (talk: Conversation): StagedCause["cause"] => talk.failure !== null ? failureCause(talk.failure, args.timedOut) : args.traced && talk.trace.some(leftSnapshot) ? "boundary_breach" : talk.errors.length > 0 ? "answer_rejected" : "reviewer_failed";
   // A session that could not start because the review stopped: the budget's
@@ -281,7 +284,8 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           noteRefusal(run);
           last = failed(run.talk);
           lastCause = failedCause(run.talk);
-          if (isBreach(last)) halt(last!);
+          const crossed = breached(run.talk);
+          if (crossed !== null) halt(crossed);
           const result = checked as ReturnType<typeof checkFindAnswer> | null;
           if (result && result.answerErrors.length === 0 && run.talk.errors.every((error) => result.errors.includes(error)) && run.talk.failure === null && (!args.traced || !run.talk.trace.some(leftSnapshot))) {
             const rejected = new Set(result.rejected.map((r) => r.candidate));
@@ -427,7 +431,8 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           let answer: VerifyAnswer | null = null;
           run.talk = await converse({ session: run.session, snapshotDir: args.snapshotDir, brief: brief.text, deadline: args.deadline, traced: args.traced, heartbeat: false, staged: true, sessionName: run.name, say, now: args.now, timedOut: args.timedOut, onRound: roundFor(run.role), check: verifyCheck(batch, (a) => { answer = a; }), deliver: noDelivery });
           noteRefusal(run);
-          if (isBreach(failed(run.talk))) halt(failed(run.talk)!);
+          const crossed = breached(run.talk);
+          if (crossed !== null) halt(crossed);
           if (run.talk.failure === null && (!args.traced || !run.talk.trace.some(leftSnapshot)) && answer !== null && (failed(run.talk) === null || isolate(batch, answer, run.talk.errors))) {
             verified.push({ batch, run, answer, brief: brief.text, number: index + 1, corrections: 0 }); accepted = true; break;
           }
@@ -508,6 +513,8 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           // The saved answer is context, not a call in this new session.
           run.talk.rounds--;
           noteRefusal(run);
+          const crossed = breached(run.talk);
+          if (crossed !== null) halt(crossed);
           if (answer !== null && run.talk.failure === null && (!args.traced || !run.talk.trace.some(leftSnapshot)) && (failed(run.talk) === null || isolate(owner.batch, answer, run.talk.errors))) owner.answer = answer;
           else {
             if (!isolate(owner.batch, owner.answer, problems)) {
@@ -719,10 +726,11 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     runs.sort((a, b) => a.order - b.order);
     rounds.sort((a, b) => runs.findIndex((r) => r.role === a.by) - runs.findIndex((r) => r.role === b.by) || a.round - b.round);
     const blocking = config.blockOnSeverity;
-    report.verdict = missing.length > 0 ? "incomplete" : blocking && report.findings.some((f) => severityRank(f.severity) >= severityRank(blocking)) ? "blocked" : "passed";
     const calls = runs.flatMap((r) => [...(r.session.calls?.() ?? r.session.attempts ?? [])]);
     if (timedOut) { missing.unshift(args.timedOut ?? TIMED_OUT); causes.unshift({ cause: "deadline_timeout" }); }
     if (breach !== null) { missing.unshift(breach); causes.unshift({ cause: "boundary_breach" }); }
+    // The verdict reads `missing` after the timeout and the breach join it.
+    report.verdict = missing.length > 0 ? "incomplete" : blocking && report.findings.some((f) => severityRank(f.severity) >= severityRank(blocking)) ? "blocked" : "passed";
     const trace = runs.flatMap((r) => r.talk.trace.map((t) => ({ ...t, session: r.role })));
     const sessions = runs.map(recordOf);
     const submission = { ...built.submission, findings: built.submission.findings.filter((_, i) => {

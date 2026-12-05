@@ -17,12 +17,18 @@
 //     complete (T22).
 //  6. The breach line is missing from `missing`, or its cause is not
 //     boundary_breach.
+//  7. A traced finder whose turn failed for another reason also read
+//     outside the snapshot: the other failure hides the read and it is
+//     retried (Codex review finding 14).
+//  8. An assembly correction reads outside the snapshot: only its answer
+//     is dropped, the review goes on and its verdict was set before the
+//     breach was counted (solution review gap 3, Codex findings 15, 31).
 import { afterAll, expect, it } from "vitest";
 import type { FindAnswer, ReviewUnit, VerifyAnswer, VerifyBatch } from "@openqodex/core";
 import { runStagedReview } from "../src/stages.js";
 import type { StagedArgs } from "../src/stages.js";
 import type { Turn } from "../src/agents/driver.js";
-import { candidate, cleanupFixtures, fixture, verdict } from "./staged-fixture.js";
+import { candidate, cleanupFixtures, fixture, scanner, verdict } from "./staged-fixture.js";
 
 afterAll(cleanupFixtures);
 
@@ -33,18 +39,21 @@ const failTurn = (failure: string, boundary = true): Turn => ({ finalText: "", c
 type Brief = { unit?: ReviewUnit; batch?: VerifyBatch; pass?: string };
 // `first`: what a session's first turn does, by role; undefined answers well.
 // A session that waits (`hold`) answers once released or killed.
-function harness(first: (role: string) => Turn | "hold" | undefined, opts: { traced?: boolean; files?: string[] } = {}) {
+// `edit` changes a verifier's good answer, by role; `extra` adds tool calls
+// to a session's answer, by role.
+function harness(first: (role: string) => Turn | "hold" | undefined, opts: { traced?: boolean; files?: string[]; edit?: (role: string, answer: VerifyAnswer) => void; extra?: (role: string) => Turn["calls"] } = {}) {
   const f = fixture(opts.files);
   const started: string[] = [];
   const killed: string[] = [];
   const releases: (() => void)[] = [];
-  const good = (brief: Brief): Turn => {
+  const good = (brief: Brief, role: string): Turn => {
     if (brief.unit) {
       const answer: FindAnswer = { version: "find-1", change_id: f.change.id, unit: brief.unit.id, examined: brief.unit.hunks.map((h) => h.id), analysis: brief.unit.hunks.map((h) => ({ hunk: h.id, changed: "The operation changed.", could_break: "Inputs can be unsafe." })), candidates: brief.pass === "local" ? [candidate(brief.unit.files[0]!)] : [] };
       return answerTurn(answer);
     }
     const answer: VerifyAnswer = { version: "verify-1", change_id: f.change.id, verdicts: brief.batch!.candidates.map((c) => verdict(c)) };
-    return answerTurn(answer);
+    opts.edit?.(role, answer);
+    return { ...answerTurn(answer), calls: opts.extra?.(role) ?? [] };
   };
   const args: StagedArgs = {
     snapshotDir: f.dir, change: f.change, scan: f.scan, config: f.config, manifest: f.manifest, secrets: [], deadline: Date.now() + 60_000, now: Date.now, traced: opts.traced ?? false, say: () => {},
@@ -64,7 +73,7 @@ function harness(first: (role: string) => Turn | "hold" | undefined, opts: { tra
           if (how === "hold") await released;
           if (!alive) return failTurn("the reviewer was stopped", false);
           if (how !== undefined && how !== "hold") return how;
-          return good(brief);
+          return good(brief, role);
         },
         kill() { alive = false; killed.push(role); release(); },
         async close() { release(); },
@@ -123,4 +132,35 @@ it("a failure that is not a breach is still retried once", async () => {
   const r = await runStagedReview(h.args);
   expect(h.started).toContain("finder:u1:local:retry1");
   expect(r.missing).toEqual([]);
+});
+
+const OUTSIDE_READ = [{ tool: "Read", input: { file_path: "/etc/hosts" }, ok: true, read: { path: "/etc/hosts", start: 1, lines: 1 } }];
+
+it("7. a traced finder that failed for another reason but read outside is not retried, and the read comes first", async () => {
+  const h = harness((role) => role === "finder:u1:local" ? { ...failTurn("claude exited with code 1", false), calls: OUTSIDE_READ } : undefined, { traced: true, files: ["a.txt"] });
+  const r = await runStagedReview(h.args);
+  expect(h.started).not.toContain("finder:u1:local:retry1");
+  expect(r.missing[0]).toBe("the reviewer read outside the snapshot");
+  expect(r.causes[0]).toEqual({ cause: "boundary_breach" });
+  expect(r.report.verdict).toBe("incomplete");
+});
+
+it("8. an assembly correction that reads outside stops the review, and the verdict counts the breach", async () => {
+  const h = harness(() => undefined, {
+    traced: true,
+    files: ["a.txt"],
+    // The first answer cites a missing file for the scanner candidate, so
+    // assembly asks for a correction; the correction reads outside.
+    edit: (role, answer) => {
+      answer.verdicts.forEach((v) => { v.verdict = "refuted"; });
+      if (!role.includes(":assembly")) answer.verdicts.find((v) => v.id === "c1")!.file_path = "missing.txt";
+    },
+    extra: (role) => (role.includes(":assembly") ? OUTSIDE_READ : []),
+  });
+  h.f.scan.candidates.push(scanner("a.txt"));
+  const r = await runStagedReview(h.args);
+  expect(h.started.some((role) => role.includes(":assembly"))).toBe(true);
+  expect(r.missing[0]).toBe("the reviewer read outside the snapshot");
+  expect(r.causes[0]).toEqual({ cause: "boundary_breach" });
+  expect(r.report.verdict).toBe("incomplete");
 });
