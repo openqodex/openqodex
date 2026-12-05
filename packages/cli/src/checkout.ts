@@ -146,10 +146,28 @@ export function checkoutOwner(root: string): string | null {
   return markerOf(dirname(root))?.repo ?? null;
 }
 
+// The name OpenQodex gives a snapshot folder: `work-` or a change's 12
+// character short id and a dash, then the six characters mkdtemp adds.
+const SNAPSHOT_NAME = /^(?:work|[0-9a-f]{12})-[A-Za-z0-9]{6}$/;
+
+// True when a folder with no marker is a snapshot OpenQodex made, as a
+// removal cut short or a checkout that died before its marker leaves it: a
+// snapshot's name, and nothing in it but a real `tree` folder.
+function unmarkedSnapshot(name: string, folder: string): boolean {
+  if (!SNAPSHOT_NAME.test(name)) return false;
+  const entries = readdirSync(folder);
+  if (entries.length === 0) return true;
+  if (entries.length !== 1 || entries[0] !== "tree") return false;
+  const tree = lstatSync(join(folder, "tree"));
+  return tree.isDirectory() && !tree.isSymbolicLink();
+}
+
 // Removes every checkout older than a day, whichever repository made it: a
 // review that was never finalized, or a removal cut short. A younger one may
-// belong to a review still in progress, in any repository. A folder is aged
-// by its marker, or by the folder itself when the marker is gone. Lists only
+// belong to a review still in progress, in any repository; an older one is
+// removed even if a review still uses it. A folder is aged by its marker.
+// With no marker, it goes only when unmarkedSnapshot proves OpenQodex made
+// it, aged by the folder itself; anything else is left alone. Lists only
 // <home>/checkouts/, which must be a real folder, by lstat, and never follows
 // a link. A folder that cannot be removed is left for the next sweep. Then
 // git forgets the work trees that are gone, in each repository still there.
@@ -170,6 +188,7 @@ export async function sweepCheckouts(): Promise<void> {
       const st = lstatSync(folder);
       if (!st.isDirectory() || st.isSymbolicLink()) continue;
       const marker = markerOf(folder);
+      if (marker === null && !unmarkedSnapshot(name, folder)) continue;
       if (Date.now() - (marker?.mtimeMs ?? st.mtimeMs) < ABANDONED_MS) continue;
       removeFolder(folder);
       if (marker !== null) repos.add(marker.repo);
