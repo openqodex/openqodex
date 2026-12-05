@@ -36,6 +36,9 @@
 //     (finished, incomplete, skipped, unavailable) and which reviewer was found;
 //     or a review that ran but could not write report.html is called skipped,
 //     with "nothing to review".
+// 15. init says a keyed provider is reached by key when it sends no key,
+//     or says every review sends the change there when an entry above it
+//     may serve.
 import { stagedFake, stagedAnswer } from "../../review/test/staged-fake.js";
 import { appendFileSync, chmodSync, mkdirSync, readdirSync, readFileSync, realpathSync, utimesSync, writeFileSync, existsSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
@@ -258,6 +261,22 @@ describe("init as a subprocess", () => {
     expect(r.stdout).not.toContain("Reviewing your change now");
     expect(r.stdout.match(/install plan/g)).toHaveLength(1);
     expect(r.stderr + r.stdout).not.toMatch(/Installing the scanners .* first use|downloading/i);
+  });
+
+  // The Node settings a keyed provider refuses, which the developer's shell may set.
+  const NO_NODE_NETWORK = { NODE_USE_ENV_PROXY: "", NODE_OPTIONS: "", NODE_TLS_REJECT_UNAUTHORIZED: "", NODE_EXTRA_CA_CERTS: "", SSL_CERT_FILE: "", SSL_CERT_DIR: "" };
+  const withProviders = (machine: string, listed: string) => {
+    const s = sandbox({ "README.md": "hello\n", ".openqodex/config.yaml": `${NO_DOWNLOADS[".openqodex/config.yaml"]}review:\n  reviewers:\n${listed}` });
+    mkdirSync(s.oqHome, { recursive: true, mode: 0o700 });
+    writeFileSync(join(s.oqHome, "config.yaml"), machine, { mode: 0o600 });
+    return cli(s, ["init", "--yes", "--no-review", "--agent", "claude-code", "--hook", "none", "--no-repo"], { review: true, env: NO_NODE_NETWORK });
+  };
+
+  it("15. a keyed provider with no key is named by its address, and only a review it serves sends the change", () => {
+    const r = withProviders("providers:\n  work-llm:\n    base_url: http://localhost:4999/v1\n    key_env: none\n", "    - provider: work-llm\n      model: m-1\n");
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain("Reviewer ready: work-llm, model m-1, at localhost:4999. A review it serves sends the change there.");
+    expect(r.stdout).not.toContain("by key");
   });
 
   it("11. with --no-review and no reviewer, still names what is missing, and says the review was skipped", () => {

@@ -855,7 +855,8 @@ async function reviewerCheck(s: Setup): Promise<boolean> {
     return false;
   }
   if (found.ready?.keyed !== undefined) {
-    out(`Reviewer ready: ${found.ready.name}, model ${found.ready.version}, reached by key at ${found.ready.keyed.host}. Each review sends the change there.`);
+    // It may send no key, and an entry above it may serve instead.
+    out(`Reviewer ready: ${found.ready.name}, model ${found.ready.version}, at ${found.ready.keyed.host}. A review it serves sends the change there.`);
     return true;
   }
   if (found.ready !== null) {
