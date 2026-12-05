@@ -79,7 +79,7 @@ describe("a stated intent's temporary copy that cannot be removed", () => {
 describe("a stated intent gitleaks staged no file of", () => {
   it("is unchecked, never clean: the scan answers null and a host's item is left out", async () => {
     fail.link = true;
-    expect(await textSecrets("token ghp_0123456789abcdefghijklmnopqrstuvwxyzAB", { resolveTool, scratchRoot: tempDir("oq-intent-scratch-") })).toBeNull();
+    expect(await textSecrets("Fix the count", { resolveTool, scratchRoot: tempDir("oq-intent-scratch-") })).toBeNull();
     const out = await guardIntent([{ kind: "intent", text: "Fix the count", source: "Pull request title and body" }], { resolveTool, scratchRoot: tempDir("oq-intent-scratch-") });
     expect(out.items).toEqual([]);
     expect(out.notes).toContain("Stated intent was left out. The secret scanner could not check it.");
