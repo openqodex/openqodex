@@ -521,6 +521,14 @@ export async function entryCanStart(entry: ReviewerEntry, drivers: readonly Revi
   return { ok: true, driver, version: d.version, bin: d.bin, modelChecked };
 }
 
+// Why keyed provider `provider` may not review from where it stands, or
+// null. `free`: the run starts with it (see pickFrom's freeAt), so it needs
+// no consent; else this machine must allow it (`fallback`). doctor and
+// init ask the same question.
+export function keyedTakeoverProblem(provider: string, free: boolean, fallback: boolean): string | null {
+  return free || fallback ? null : `it is a keyed provider and this machine has not allowed that. To allow it, add fallback: true under providers.${provider} in ~/.openqodex/config.yaml.`;
+}
+
 // The first entry of `list` from `from` on that can start here, and every
 // entry before it that cannot, each with why. A keyed provider reviews
 // without further consent only when the run starts with it (the list's
@@ -547,8 +555,9 @@ async function pickFrom(list: readonly ReviewerEntry[], from: number, drivers: r
         passed.push({ ...entryOf(entry), outcome: "skipped", reason: r.reason });
         continue;
       }
-      if (!freeAt(i) && !r.fallback) {
-        passed.push({ ...entryOf(entry), outcome: "skipped", reason: `${entry.provider} did not take over: it is a keyed provider and this machine has not allowed that. To allow it, add fallback: true under providers.${entry.provider} in ~/.openqodex/config.yaml.` });
+      const refused = keyedTakeoverProblem(entry.provider, freeAt(i), r.fallback);
+      if (refused !== null) {
+        passed.push({ ...entryOf(entry), outcome: "skipped", reason: `${entry.provider} did not take over: ${refused}` });
         continue;
       }
       return { picked: { keyed: { reviewer: r.reviewer, provider: entry.provider, host: r.host, baseUrl: r.baseUrl, keyEnv: r.keyEnv }, entry, index: i }, passed };

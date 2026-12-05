@@ -123,7 +123,8 @@ export async function reviewerReadiness(repoRoot: string, drivers: readonly Revi
   // Side by side: the seats first, then the list that stands in for them.
   const listed = loaded.sideBySide !== undefined ? [...loaded.sideBySide, ...(loaded.reviewers ?? [])] : loaded.reviewers;
   if (listed !== undefined) {
-    const rows = await listReadiness(listed, drivers, repoRoot);
+    const seats = loaded.sideBySide?.length;
+    const rows = await listReadiness(listed, drivers, repoRoot, (i) => (seats === undefined ? i === 0 : i < seats));
     const first = rows.find((r) => r.version !== null);
     if (first !== undefined) return { ready: { name: entryName(first.entry), version: first.version!, ...(first.host !== undefined ? { keyed: { host: first.host } } : {}) }, reasons: [] };
     return { ready: null, reasons: rows.map((r) => `${r.label}: ${r.line}`) };

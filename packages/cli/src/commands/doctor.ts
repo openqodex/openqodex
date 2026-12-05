@@ -20,7 +20,8 @@ import { EXIT_OK, EXIT_TOOL_FAILED } from "../exit-codes.js";
 import { parseFlags } from "../flags.js";
 import { progress } from "../pipeline.js";
 import { DRIVERS } from "@openqodex/review";
-import type { ReviewerEntry } from "@openqodex/core";
+import type { ReviewerDriver } from "@openqodex/review";
+import type { Config, ReviewerEntry } from "@openqodex/core";
 import { listReadiness } from "../reviewers/list.js";
 import { personalWebOff, projectFile, retiredReviewerWarning } from "../reviewers/settings.js";
 import { readUserConfig, unknownKeysWarning } from "../user-config.js";
@@ -89,7 +90,12 @@ export function reviewerLines(r: Reviewers): string[] {
       const label = REVIEWER_SPECS.find((s) => s.name === tool)?.label ?? tool;
       lines.push(`  Seats ${at.slice(0, -1).join(", ")} and ${at.at(-1)} use one ${label} login. They share its limits.`);
     }
-    lines.push(`  Takes over when a seat cannot review: ${r.entries === null || r.entries.length === 0 ? "none" : r.entries.map((e) => entryLabel(e)).join(", then ")}`);
+    const standIns = r.entries ?? [];
+    if (standIns.length === 0) lines.push("  Takes over when a seat cannot review: none");
+    else {
+      lines.push("  Takes over when a seat cannot review, tried in order:");
+      standIns.forEach((e, i) => lines.push(`    ${i + 1}. ${entryLabel(e)}: ${e.line}`));
+    }
   } else if (r.entries === null) lines.push("", `Reviewers  none listed in the project's config: ${autoOrderText()}`);
   else {
     lines.push("", "Reviewers  the project's list, tried top to bottom");
@@ -97,6 +103,19 @@ export function reviewerLines(r: Reviewers): string[] {
   }
   lines.push(`  reviewer_web: ${r.web}`);
   return lines;
+}
+
+// The project's reviewer list and side by side set, each entry and whether
+// it can start on this machine, and the web tools.
+export async function reviewerRows(config: Pick<Config, "reviewers" | "sideBySide" | "reviewerWeb">, drivers: readonly ReviewerDriver[], repo: string): Promise<Reviewers> {
+  const listed = config.reviewers;
+  const set = config.sideBySide;
+  // A seat needs no consent; a stand-in, or an entry below the first of a
+  // plain list, does.
+  const rows = listed === undefined ? null : await listReadiness(listed, drivers, repo, (i) => set === undefined && i === 0);
+  const seatRows = set === undefined ? null : await listReadiness(set, drivers, repo, () => true);
+  const shown = (row: { entry: ReviewerEntry; version: string | null; line: string }): ReviewerRow => ({ ...row.entry, ready: row.version !== null, line: row.line });
+  return { web: config.reviewerWeb === false || personalWebOff(openqodexHome()) ? "off" : "on", entries: rows === null ? null : rows.map(shown), ...(seatRows === null ? {} : { side_by_side: seatRows.map(shown) }) };
 }
 
 // Each key of the user config with the value in force and where it comes
@@ -221,12 +240,7 @@ export async function run(args: string[]): Promise<number> {
       choices = selectScanners({ repoDir: repo, paths: await repoInventory(repo, loaded.config), config: loaded.config });
       const n = loaded.config.custom.length;
       configLine = loaded.path === null ? "no config, defaults in use" : `ok, ${n} custom scanner${n === 1 ? "" : "s"}`;
-      const listed = loaded.config.reviewers;
-      const rows = listed === undefined ? null : await listReadiness(listed, DRIVERS, repo);
-      const set = loaded.config.sideBySide;
-      const seatRows = set === undefined ? null : await listReadiness(set, DRIVERS, repo);
-      const shown = (row: { entry: ReviewerEntry; version: string | null; line: string }): ReviewerRow => ({ ...row.entry, ready: row.version !== null, line: row.line });
-      reviewers = { web: loaded.config.reviewerWeb === false || personalWebOff(openqodexHome()) ? "off" : "on", entries: rows === null ? null : rows.map(shown), ...(seatRows === null ? {} : { side_by_side: seatRows.map(shown) }) };
+      reviewers = await reviewerRows(loaded.config, DRIVERS, repo);
       if (loaded.warnings.length > 0) configLine += ` (${loaded.warnings.join("; ")})`;
       for (const row of n > 0 ? trustState(repo, loaded.config) : []) {
         const trust =

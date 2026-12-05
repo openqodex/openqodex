@@ -48,6 +48,8 @@ import { afterAll, describe, expect, it } from "vitest";
 import { machineProviders, networkProblem, resolveProvider, trustedProviderHome, untrustedHomeLines } from "../src/providers.js";
 import type { MachineHomes } from "../src/providers.js";
 import { listReadiness, reviewerChoice } from "../src/reviewers/list.js";
+import { reviewerLines, reviewerRows } from "../src/commands/doctor.js";
+import { reviewerReadiness } from "../src/review-run.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -385,5 +387,75 @@ describe("doctor's and init's rows", () => {
         else process.env[k] = v;
       }
     }
+  });
+
+  // Ways it could fail: doctor names a keyed provider as the one that takes
+  // over, or init says a review can start, when the review would pass it
+  // over because this machine has not allowed it to take over (fallback).
+  // A seat, or the first entry of a plain list, needs no such consent.
+  const NO_TAKEOVER = (name: string) => `cannot take over here: it is a keyed provider and this machine has not allowed that. To allow it, add fallback: true under providers.${name} in ~/.openqodex/config.yaml.`;
+  const withMachine = async (body: () => Promise<void>): Promise<void> => {
+    const home = join(tempDir("oq-prov-take-"), "home");
+    mkdirSync(home, { mode: 0o700 });
+    writeFileSync(join(home, "config.yaml"), "providers:\n  openrouter:\n  deepseek:\n    fallback: true\n", { mode: 0o600 });
+    const keys = ["OPENQODEX_HOME", "OPENROUTER_API_KEY", "DEEPSEEK_API_KEY"] as const;
+    const saved = keys.map((k) => process.env[k]);
+    process.env.OPENQODEX_HOME = home;
+    process.env.OPENROUTER_API_KEY = "sk-or-test";
+    process.env.DEEPSEEK_API_KEY = "sk-ds-test";
+    try {
+      await body();
+    } finally {
+      keys.forEach((k, i) => {
+        if (saved[i] === undefined) delete process.env[k];
+        else process.env[k] = saved[i];
+      });
+    }
+  };
+  const OR = { provider: "openrouter", model: "m-1" };
+  const DS = { provider: "deepseek", model: "deepseek-chat" };
+
+  it("doctor marks a keyed stand-in this machine has not allowed to take over", async () => {
+    await withMachine(async () => {
+      const r = await reviewerRows({ sideBySide: [OR, { tool: "claude" }], reviewers: [OR, DS] }, [], tempDir("oq-prov-take-repo-"));
+      // A keyed seat reviews from the start: it needs no consent.
+      expect(r.side_by_side?.map((e) => [e.ready, e.line])).toEqual([
+        [true, "can start here (openrouter at openrouter.ai, key in OPENROUTER_API_KEY)"],
+        [false, "cannot start here: no reviewer of that name"],
+      ]);
+      expect(r.entries?.map((e) => [e.ready, e.line])).toEqual([
+        [false, NO_TAKEOVER("openrouter")],
+        [true, "can start here (deepseek at api.deepseek.com, key in DEEPSEEK_API_KEY)"],
+      ]);
+      expect(reviewerLines(r).slice(-4)).toEqual([
+        "  Takes over when a seat cannot review, tried in order:",
+        `    1. openrouter, model m-1: ${NO_TAKEOVER("openrouter")}`,
+        "    2. deepseek, model deepseek-chat: can start here (deepseek at api.deepseek.com, key in DEEPSEEK_API_KEY)",
+        `  reviewer_web: ${r.web}`,
+      ]);
+    });
+  });
+
+  it("doctor and init pass over a keyed entry below the first of a plain list", async () => {
+    await withMachine(async () => {
+      const first = await reviewerRows({ reviewers: [OR, { tool: "claude" }] }, [], tempDir("oq-prov-take-repo-"));
+      expect(first.entries?.map((e) => e.ready)).toEqual([true, false]);
+      const below = await reviewerRows({ reviewers: [{ tool: "claude" }, OR, DS] }, [], tempDir("oq-prov-take-repo-"));
+      expect(below.entries?.map((e) => [e.ready, e.line])).toEqual([
+        [false, "cannot start here: no reviewer of that name"],
+        [false, NO_TAKEOVER("openrouter")],
+        [true, "can start here (deepseek at api.deepseek.com, key in DEEPSEEK_API_KEY)"],
+      ]);
+      // init asks the same question of the project's file.
+      const repo = gitRepo();
+      mkdirSync(join(repo, ".openqodex"));
+      writeFileSync(join(repo, ".openqodex", "config.yaml"), "version: 1\nreview:\n  reviewers:\n    - tool: claude\n    - provider: openrouter\n      model: m-1\n");
+      const ready = await reviewerReadiness(repo, []);
+      expect(ready.ready).toBeNull();
+      expect(ready.reasons).toEqual(["claude: cannot start here: no reviewer of that name", `openrouter, model m-1: ${NO_TAKEOVER("openrouter")}`]);
+      // A stand-in of a side by side set needs the same consent.
+      writeFileSync(join(repo, ".openqodex", "config.yaml"), "version: 1\nreview:\n  side_by_side:\n    - tool: claude\n    - tool: codex\n  reviewers:\n    - provider: openrouter\n      model: m-1\n");
+      expect((await reviewerReadiness(repo, [])).ready).toBeNull();
+    });
   });
 });

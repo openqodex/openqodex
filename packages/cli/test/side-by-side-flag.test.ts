@@ -94,7 +94,8 @@ describe("a project that sets only review.side_by_side", () => {
       "  Seat 1. claude, model opus: can start here (claude 2.1.331)",
       "  Seat 2. claude, model sonnet: can start here (claude 2.1.331)",
       "  Seats 1 and 2 use one Claude Code login. They share its limits.",
-      "  Takes over when a seat cannot review: deepseek, model deepseek-chat",
+      "  Takes over when a seat cannot review, tried in order:",
+      "    1. deepseek, model deepseek-chat: cannot start here: deepseek is not set up on this machine",
       "  reviewer_web: on",
     ]);
   });

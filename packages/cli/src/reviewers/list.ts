@@ -4,7 +4,7 @@
 // start on this machine (doctor, init).
 import { CONFIG_MAX_BYTES, OpenQodexError, PROVIDER_MODEL, REVIEWERS_SINCE, REVIEWER_SPECS, entryLabel, hostReviewer, loadConfig, nearestName, notSetUpLine, orList, providerNameProblem, providerPreset, readRepoFile, reviewerEffortProblem, reviewerModelProblem, shownValue } from "@openqodex/core";
 import type { ReviewerEntry, ReviewerSpec } from "@openqodex/core";
-import { entryCanStart, readinessCache } from "@openqodex/review";
+import { entryCanStart, keyedTakeoverProblem, readinessCache } from "@openqodex/review";
 import type { ReviewerDriver } from "@openqodex/review";
 import { isMap, isSeq, parseDocument } from "yaml";
 import type { Document, Pair } from "yaml";
@@ -242,8 +242,11 @@ export function insertReviewerList(before: string, entries: readonly ReviewerEnt
 // each tool is checked once, however long the list.
 //
 // A keyed provider's row says where the code would go and which variable
-// holds the key, never the key; `host` is set when it can start.
-export async function listReadiness(entries: readonly ReviewerEntry[], drivers: readonly ReviewerDriver[], repoRoot: string): Promise<{ entry: ReviewerEntry; label: string; version: string | null; line: string; host?: string }[]> {
+// holds the key, never the key; `host` is set when it can start. `free`:
+// where a keyed entry needs no consent, as the review decides it (the first
+// entry of a plain list, every seat of a side by side set); anywhere else
+// it can start only when this machine allows it to take over.
+export async function listReadiness(entries: readonly ReviewerEntry[], drivers: readonly ReviewerDriver[], repoRoot: string, free: (i: number) => boolean = (i) => i === 0): Promise<{ entry: ReviewerEntry; label: string; version: string | null; line: string; host?: string }[]> {
   const cache = readinessCache();
   const found = await Promise.all(entries.map((e) => entryCanStart(e, drivers, repoRoot, cache)));
   const machine = entries.some((e) => e.provider !== undefined) ? machineProviders() : undefined;
@@ -251,6 +254,8 @@ export async function listReadiness(entries: readonly ReviewerEntry[], drivers: 
     if (entry.provider !== undefined) {
       const r = resolveProvider(entry.provider, entry.model, { repoRoot, machine });
       if (!r.ok) return { entry, label: entryLabel(entry), version: null, line: `cannot start here: ${r.reason}` };
+      const refused = keyedTakeoverProblem(entry.provider, free(i), r.fallback);
+      if (refused !== null) return { entry, label: entryLabel(entry), version: null, line: `cannot take over here: ${refused}` };
       return { entry, label: entryLabel(entry), version: entry.model, host: r.host, line: `can start here (${r.name} at ${r.host}, ${r.keyEnv === null ? "no key" : `key in ${r.keyEnv}`})` };
     }
     const f = found[i]!;
