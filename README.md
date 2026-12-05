@@ -174,6 +174,7 @@ OpenQodex is free and open source under Apache 2.0. It runs on your machine, on 
 - Node 22 or newer, and git.
 - macOS or Linux. CI runs the gate on Node 22, on macOS and on Ubuntu Linux. No test runs on Windows or WSL.
 - For a full review: Claude Code or Codex, installed and logged in. OpenQodex needs no account. No key needed.
+- Or a [keyed provider](https://github.com/openqodex/openqodex/blob/main/docs/config.md#keyed-providers) set up on your machine, with its key. It reviews a change. A review of the whole repository (`--all`) still needs Claude Code or Codex.
 - Some scanners need a language runtime that OpenQodex does not install. brakeman and rubocop need Ruby. golangci-lint needs Go. cargo-deny needs Cargo.
 
 ## Documentation
