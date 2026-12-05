@@ -89,15 +89,20 @@ export function gateReceipt(report: Report, kind: ReceiptKind, dir: string, html
 // complete passing review is silent; a complete blocked one denies when
 // block_on_severity is set; none asks for `openqodex review` (and denies when
 // a threshold is set, so the agent reviews and retries); an incomplete record
-// never blocks. A legacy receipt counts as reviewed, with one line saying it
+// made under the current reviewer policy never blocks. A legacy receipt counts as reviewed, with one line saying it
 // was done by the coding agent in use. `receipt`: the record of this change, else
 // the newest record of the repository, else null.
 export function checkPush(args: { currentChangeId: string; receipt: GateReceipt | null; config: Config }): PushDecision {
   const { currentChangeId, receipt, config } = args;
   const threshold = config.blockOnSeverity;
   const sameId = receipt !== null && receipt.change_id === currentChangeId;
+  // A record made under another reviewer list or reviewer_web does not
+  // count, incomplete or not. One with no policy keeps the old rule, except
+  // under a side by side set: it was written before the set, or never says
+  // it ran under one.
+  const policyOff = sameId && (receipt.reviewer_policy !== undefined || config.sideBySide !== undefined) && receipt.reviewer_policy !== reviewerPolicy(config);
 
-  if (sameId && receipt.kind === "incomplete") {
+  if (sameId && receipt.kind === "incomplete" && !policyOff) {
     return {
       decision: "abstain",
       message: `OpenQodex: the last review of this change was incomplete${receipt.missing ? ` (${receipt.missing})` : ""}, so it does not block. To finish it, ${REVIEW_STEP}. Report: ${receipt.html ?? receipt.report}`,
@@ -109,14 +114,10 @@ export function checkPush(args: { currentChangeId: string; receipt: GateReceipt 
   // threshold does not move the change id: a review judged under another
   // threshold does not count once one is set.
   const otherRule = sameChange && threshold !== null && receipt.block_on_severity !== threshold;
-  // Nor does one reviewed under another reviewer list or reviewer_web. A
-  // receipt with no policy keeps the old rule, except under a side by side
-  // set: it was written before the set, or never says it ran under one.
-  const otherPolicy = sameChange && (receipt.reviewer_policy !== undefined || config.sideBySide !== undefined) && receipt.reviewer_policy !== reviewerPolicy(config);
-  const reviewed = sameChange && !otherRule && !otherPolicy;
+  const reviewed = sameChange && !otherRule && !policyOff;
   const earlier = receipt !== null && !sameId && receipt.kind !== "incomplete";
   const notReviewed = `OpenQodex has not reviewed this change${
-    otherRule ? " under the current block_on_severity" : otherPolicy ? ` under the current ${config.sideBySide ? "review.reviewers, review.side_by_side" : "review.reviewers"} and review.reviewer_web` : earlier ? " (the last review was of an earlier version)" : ""
+    otherRule ? " under the current block_on_severity" : policyOff ? ` under the current ${config.sideBySide ? "review.reviewers, review.side_by_side" : "review.reviewers"} and review.reviewer_web` : earlier ? " (the last review was of an earlier version)" : ""
   }`;
 
   if (!reviewed || receipt === null) {

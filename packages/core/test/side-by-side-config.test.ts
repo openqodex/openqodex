@@ -114,6 +114,15 @@ describe("the push hooks and a side by side review", () => {
     }
   });
 
+  it("8b. an incomplete review under another policy does not let a threshold-protected push go on (review finding 8)", () => {
+    const set = { ...parseConfig(withSet(["tool: claude", "tool: codex"])).config, blockOnSeverity: "major" as const };
+    const plain = parseConfig(BASE).config;
+    const solo = gateReceipt(report(), "incomplete", ".openqodex/reviews/x", undefined, plain);
+    expect(checkPush({ currentChangeId: "c1", receipt: solo, config: set })).toMatchObject({ decision: "deny", message: expect.stringContaining("under the current review.reviewers, review.side_by_side") });
+    const same = gateReceipt(report(), "incomplete", ".openqodex/reviews/x", undefined, set);
+    expect(checkPush({ currentChangeId: "c1", receipt: same, config: set })).toMatchObject({ decision: "abstain", message: expect.stringContaining("was incomplete") });
+  });
+
   it("7. one reviewer of two finished: the push goes on with a note", () => {
     const set = parseConfig(withSet(["tool: claude", "tool: codex"])).config;
     const receipt = gateReceipt(report({ seats: [seat("claude", "complete"), seat("codex", "failed")] }), "complete", ".openqodex/reviews/x", undefined, set);
