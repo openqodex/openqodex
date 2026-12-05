@@ -78,7 +78,10 @@ export function sideBySideChoice(flag: string | undefined, effort: string | unde
   for (const part of parts) {
     const names = specs.map((s) => s.name);
     if (part === "auto") throw new OpenQodexError(`--reviewer must be one of ${names.join(", ")}, or <tool>:<model> such as claude:opus, for each reviewer of a set, not auto`);
-    const one = reviewerChoice(part, undefined, undefined, specs, providers);
+    // A known provider this machine has not set up takes its seat: the
+    // seat says why when the review starts, and the others still review.
+    const preset = providerPreset(part.split(":")[0]!) !== undefined;
+    const one = reviewerChoice(part, undefined, undefined, specs, preset ? undefined : providers);
     const entry = typeof one === "string" ? { tool: one } : one[0]!;
     const key = JSON.stringify(entry);
     if (seen.has(key)) throw new OpenQodexError(`--reviewer lists ${part} twice.`);

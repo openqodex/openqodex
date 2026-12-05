@@ -18,6 +18,8 @@
 //     one login.
 //  8. The Action script forces --reviewer claude on a project that sets only
 //     review.side_by_side.
+//  9. A known provider this machine has not set up, in a comma list, stops
+//     the whole run, so a ready reviewer beside it never reviews.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -58,6 +60,16 @@ describe("who reviews side by side", () => {
     expect(refused(() => sideBySideChoice("claude,codex,cursor,claude:opus", undefined, undefined, undefined))).toBe("--reviewer takes at most 3 reviewers side by side.");
     expect(refused(() => sideBySideChoice("claude,claude", undefined, undefined, undefined))).toBe("--reviewer lists claude twice.");
     expect(refused(() => sideBySideChoice("auto,codex", undefined, undefined, undefined))).toMatch(/^--reviewer must be/);
+  });
+
+  it("9. a known provider not set up here takes its seat, and the seat says why when the review starts", () => {
+    const here = ["work-llm"];
+    expect(sideBySideChoice("claude,deepseek:deepseek-chat", undefined, undefined, undefined, undefined, here).seats).toEqual([{ tool: "claude" }, { provider: "deepseek", model: "deepseek-chat" }]);
+    // A bad model, and a name that is neither a reviewer nor a provider here, still stop the run.
+    expect(refused(() => sideBySideChoice("claude,deepseek:bad model", undefined, undefined, undefined, undefined, here))).toMatch(/the model must be a model name/);
+    expect(refused(() => sideBySideChoice("claude,nobody:m", undefined, undefined, undefined, undefined, here))).toMatch(/No provider of that name is set up on this machine\.$/);
+    // One --reviewer alone still names what is missing at once.
+    expect(refused(() => sideBySideChoice("deepseek:deepseek-chat", undefined, undefined, undefined, undefined, here))).toMatch(/deepseek is not set up on this machine/);
   });
 
   it("5. with no flag, the project's set reviews and its list stands in", () => {
