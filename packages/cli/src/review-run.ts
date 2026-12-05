@@ -415,11 +415,19 @@ export async function runReview(o: ReviewOptions): Promise<number> {
         }
       }
       // The record the push hooks trust, in the developer's home: a branch
-      // cannot plant it the way it can carry files under .openqodex/.
-      try {
-        writeHomeReceipt(openqodexHomeDir(), repoRoot, gateReceipt(out.report, completion.status, shown, out.paths.html, config));
-      } catch (error) {
-        warn(`openqodex: could not record this review for the push hooks: ${(error as Error).message.split("\n")[0]}`);
+      // cannot plant it the way it can carry files under .openqodex/. A review
+      // run in another mode than review.stages requires (--stages) writes
+      // none, so it never replaces the receipt the push gate counts.
+      const required = config.stages ? "staged" : "one-step";
+      const ran = out.report.review_mode?.mode;
+      if (ran !== undefined && ran !== required) {
+        warn(`openqodex: this review ran ${ran}, and review.stages: ${config.stages} needs a ${required} review before a push, so it is not recorded for the push hooks.`);
+      } else {
+        try {
+          writeHomeReceipt(openqodexHomeDir(), repoRoot, gateReceipt(out.report, completion.status, shown, out.paths.html, config));
+        } catch (error) {
+          warn(`openqodex: could not record this review for the push hooks: ${(error as Error).message.split("\n")[0]}`);
+        }
       }
     }
     // The review `openqodex findings` reads, whatever kind it was, with the

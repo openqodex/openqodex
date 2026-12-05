@@ -10,7 +10,9 @@
 //  3. `--stages auto` picks one-step past 30 changed lines or staged within
 //     them, or builds the staged units for a one-step pick.
 //  4. `--stages one-step` in a staged repo writes a receipt the push gate
-//     counts, so the flag gets past the repo's gate.
+//     counts, so the flag gets past the repo's gate; or writes one the gate
+//     refuses over the passing staged receipt of the same change, so a push
+//     the repo allowed is denied.
 //  5. A one-step review's nitpick observation blocks a push under
 //     block_on_severity: nitpick, or is not in the report.
 import { spawnSync } from "node:child_process";
@@ -153,16 +155,28 @@ describe("the mode a review runs in", () => {
     expect(existsSync(join(dir, "units.json"))).toBe(true);
   });
 
-  it("4. --stages one-step in a staged repo writes a one-step receipt the push gate does not count", async () => {
+  it("4. --stages one-step in a staged repo writes its report but no push receipt, and says so", async () => {
     change(2);
-    expect(await review("one-step")).toBe(0);
-    const dir = lastRun();
-    expect(reportOf(dir).review_mode).toEqual({ mode: "one-step", source: "flag", reason: null });
     const id = (await getChange({ repoRoot: s.repo, scope: {}, exclude: [] })).id;
-    expect(readHomeReceipt(s.oqHome, s.repo, id)?.mode).toBe("one-step");
+    expect(await review("one-step")).toBe(0);
+    expect(reportOf(lastRun()).review_mode).toEqual({ mode: "one-step", source: "flag", reason: null });
+    expect(readHomeReceipt(s.oqHome, s.repo, id)).toBeNull();
+    const said = vi.mocked(process.stderr.write).mock.calls.map((c) => String(c[0])).join("");
+    expect(said).toContain("review.stages: true needs a staged review before a push");
     const hook = cli(s, ["hook", "check"], { input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "git push" }, cwd: s.repo }) });
     expect(hook.status).toBe(0);
-    expect(hook.stdout).toContain("under the current review.stages");
+    expect(hook.stdout).toContain("OpenQodex has not reviewed this change");
+  });
+
+  it("4. --stages one-step after a passing staged review leaves the staged receipt the push gate counts", async () => {
+    change(2);
+    const id = (await getChange({ repoRoot: s.repo, scope: {}, exclude: [] })).id;
+    expect(await review()).toBe(0);
+    expect(readHomeReceipt(s.oqHome, s.repo, id)?.mode).toBe("staged");
+    expect(await review("one-step")).toBe(0);
+    expect(reportOf(lastRun()).review_mode?.mode).toBe("one-step");
+    expect(readHomeReceipt(s.oqHome, s.repo, id)?.mode).toBe("staged");
+    expect(readHomeReceipt(s.oqHome, s.repo, "latest")?.mode).toBe("staged");
   });
 
   it("5. a one-step nitpick observation is reported apart and does not block under block_on_severity: nitpick", async () => {
