@@ -14,6 +14,8 @@
 // the exact lines to add to the project's file instead.
 import { CONFIG_FILE, CONFIG_MAX_BYTES, LEGACY_CONFIG_FILE, REVIEWER_EFFORTS, autoOrderText, readRepoFile, reviewerModelProblem, shownValue } from "@openqodex/core";
 import { isMap, parseDocument } from "yaml";
+import type { Document } from "yaml";
+import { namesSet } from "./list.js";
 import { openqodexHomeDir } from "../launcher.js";
 import { readUserConfig, unknownKeysWarning } from "../user-config.js";
 import type { UserConfig } from "../user-config.js";
@@ -27,10 +29,11 @@ const off = (value: unknown): boolean => value === "off" || value === false;
 // The project file the advice is for: the one a review reads (the folder
 // file, else the root file of before 0.2.0), with its text, else the folder
 // file to create. `block` is the review block it already has, if any.
-export type ProjectFile = { file: string; block: "review" | "pr_review" | null; has: { reviewers: boolean; reviewer_web: boolean } };
+// `side_by_side`: the file names a set, which reviews instead of any list.
+export type ProjectFile = { file: string; block: "review" | "pr_review" | null; has: { reviewers: boolean; reviewer_web: boolean; side_by_side: boolean } };
 
 export function projectFile(repoRoot: string | null): ProjectFile {
-  const none: ProjectFile = { file: CONFIG_FILE, block: null, has: { reviewers: false, reviewer_web: false } };
+  const none: ProjectFile = { file: CONFIG_FILE, block: null, has: { reviewers: false, reviewer_web: false, side_by_side: false } };
   if (repoRoot === null) return none;
   for (const file of [CONFIG_FILE, LEGACY_CONFIG_FILE]) {
     let text: string | null;
@@ -40,7 +43,7 @@ export function projectFile(repoRoot: string | null): ProjectFile {
     const doc = parseDocument(text);
     if (doc.errors.length > 0 || !isMap(doc.contents)) return { ...none, file };
     const block = doc.has("review") ? "review" : doc.has("pr_review") ? "pr_review" : null;
-    return { file, block, has: { reviewers: block !== null && doc.hasIn([block, "reviewers"]), reviewer_web: block !== null && doc.hasIn([block, "reviewer_web"]) } };
+    return { file, block, has: { reviewers: block !== null && doc.hasIn([block, "reviewers"]), reviewer_web: block !== null && doc.hasIn([block, "reviewer_web"]), side_by_side: namesSet(doc as unknown as Document) } };
   }
   return none;
 }
@@ -57,7 +60,7 @@ function projectLines(v: UserConfig["values"], project: ProjectFile): string[] {
   const effort = typeof v.reviewer_effort === "string" && REVIEWER_EFFORTS.codex.includes(v.reviewer_effort) ? v.reviewer_effort : null;
   const tool = reviewer === "claude" || reviewer === "codex" ? reviewer : null;
   const lines: string[] = [];
-  if (tool !== null && !project.has.reviewers) {
+  if (tool !== null && !project.has.reviewers && !project.has.side_by_side) {
     lines.push("reviewers:", `  - tool: ${tool}`);
     if (tool === "codex" && model !== null) lines.push(`    model: ${JSON.stringify(model)}`);
     if (tool === "codex" && effort !== null) lines.push(`    effort: ${effort}`);
@@ -85,9 +88,10 @@ export function retiredReviewerWarning(config: UserConfig, project: ProjectFile 
   if (lines.length > 0) {
     if (project.block === null) out.push(`To keep this choice, add these lines to the project's ${project.file}:`, ...["review:", ...lines.map((l) => `  ${l}`)].map((l) => `  ${l}`));
     else out.push(`To keep this choice, add these lines inside the ${project.block}: block of the project's ${project.file}:`, ...lines.map((l) => `    ${l}`));
-  } else if (project.has.reviewers || project.has.reviewer_web) out.push(`The project's ${project.file} already sets its own, and a review uses that.`);
+  } else if (project.has.reviewers || project.has.reviewer_web || project.has.side_by_side) out.push(`The project's ${project.file} already sets its own, and a review uses that.`);
   if (config.values.reviewer === "auto" || (!set(config.values.reviewer) && (set(config.values.reviewer_model) || set(config.values.reviewer_effort)))) {
-    out.push(`reviewer: auto needs no line: a project with no review.reviewers keeps the auto order (${autoOrderText()}). A list is optional; \`openqodex guide config\` says how to write one with a model and effort.`);
+    if (project.has.side_by_side) out.push(`reviewer: auto needs no line: this project's review.side_by_side names its reviewers.`);
+    else out.push(`reviewer: auto needs no line: a project with no review.reviewers keeps the auto order (${autoOrderText()}). A list is optional; \`openqodex guide config\` says how to write one with a model and effort.`);
   }
   out.push(`Then delete ${present.join(", ")} from ${config.path}.`);
   if (off(config.values.reviewer_web)) out.push(`Your reviewer_web: off still keeps the reviewer's web tools off for now, unless --reviewer-web on is given; a later release stops reading it here, so move it into the project's ${project.file}.`);

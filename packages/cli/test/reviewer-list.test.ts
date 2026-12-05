@@ -48,6 +48,9 @@
 // 15. init in a terminal writes a list the developer did not see, or not
 //     the one chosen (kept, reordered, one left out, none); or asks on the
 //     agent path, or writes there anything but the planned list.
+// 16. The warning about retired reviewer keys promises the auto order, or
+//     proposes a review.reviewers list, to a project whose side by side set
+//     reviews instead.
 import { stagedFake } from "../../review/test/staged-fake.js";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -373,6 +376,14 @@ describe("the retired reviewer keys of the user config", () => {
     expect(w3).not.toContain("tool: codex");
     expect(w3).not.toContain("add these lines");
     expect(w3).toContain("reviewer: auto needs no line: a project with no review.reviewers keeps the auto order");
+    // A project whose side by side set reviews: no auto order, no list to add.
+    const paired = repo("review:\n  side_by_side:\n    - tool: claude\n    - tool: codex\n");
+    const w5 = retiredReviewerWarning(user("reviewer: auto\nreviewer_model: \"123\"\n"), projectFile(paired))!;
+    expect(w5).not.toContain("keeps the auto order");
+    expect(w5).toContain("reviewer: auto needs no line: this project's review.side_by_side names its reviewers.");
+    const w6 = retiredReviewerWarning(user("reviewer: claude\n"), projectFile(paired))!;
+    expect(w6).not.toContain("- tool: claude");
+    expect(w6).toContain("The project's .openqodex/config.yaml already sets its own, and a review uses that.");
     // A model a YAML reader would take for a number stays a string.
     const w4 = retiredReviewerWarning(user("reviewer: codex\nreviewer_model: \"123\"\n"), projectFile(null))!;
     expect(w4).toContain('model: "123"');

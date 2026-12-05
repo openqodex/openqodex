@@ -148,7 +148,7 @@ export function projectNamesReviewers(repoRoot: string): boolean {
 // its old name pr_review. An empty one means one reviewer, so it names no
 // reviewers. The block or the set may be a YAML alias, which the config's
 // parser follows, so this follows it too.
-function namesSet(doc: Document): boolean {
+export function namesSet(doc: Document): boolean {
   return ["review", "pr_review"].some((block) => {
     const set = blockKey(doc, block, "side_by_side");
     return isSeq(set) && set.items.length > 0;
