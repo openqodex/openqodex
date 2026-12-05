@@ -17,11 +17,13 @@
 //  7. A snapshot whose marker write was cut short, holding only an empty or
 //     malformed marker, stays forever.
 //  8. A git that ignores the stop signal outlives the prune deadline.
-//  9. A marker that cannot be read counts as broken, and its folder is removed.
+//  9. A file written into an unmarked leftover between the check and the
+//     removal is deleted with it.
+// 10. A marker that cannot be read counts as broken, and its folder is removed.
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
-import { CHECKOUT_MARKER, sweepCheckouts } from "../src/checkout.js";
+import { CHECKOUT_MARKER, removeUnmarkedFolder, sweepCheckouts } from "../src/checkout.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -117,6 +119,16 @@ describe("sweepCheckouts", () => {
     } finally {
       chmodSync(join(unreadable, CHECKOUT_MARKER), 0o600);
     }
+  });
+
+  it("keeps a file written into an unmarked leftover after it was checked", () => {
+    // The removal of a folder found empty, or holding only a broken marker,
+    // as it runs once something has been written there since.
+    const folder = snapshotFolder("work-");
+    writeFileSync(join(folder, CHECKOUT_MARKER), "");
+    writeFileSync(join(folder, "new.txt"), "written after the check\n");
+    removeUnmarkedFolder(folder);
+    expect(readFileSync(join(folder, "new.txt"), "utf8")).toBe("written after the check\n");
   });
 
   it("removes an old snapshot whose only entry is a marker cut short, aged by the folder", async () => {

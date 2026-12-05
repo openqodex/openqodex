@@ -10,7 +10,7 @@
 // names the repository, so a later review can tell an abandoned one of its
 // own from anything else.
 import { execFile, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { OpenQodexError, quoteAlternate, readRepoFile, safeGit, safeGitEnv } from "@openqodex/core";
@@ -173,6 +173,19 @@ function unmarkedSnapshot(name: string, folder: string): boolean {
   }
 }
 
+// Removes a folder unmarkedSnapshot found empty or holding only a broken
+// marker, never recursively: the marker file goes, then the folder only if
+// it is still empty. Anything written there since the check stays.
+export function removeUnmarkedFolder(folder: string): void {
+  // Not recursive: removes a file, and throws on a folder of that name.
+  rmSync(join(folder, CHECKOUT_MARKER), { force: true });
+  try {
+    rmdirSync(folder);
+  } catch {
+    // No longer empty: left alone.
+  }
+}
+
 // Removes every checkout older than a day, whichever repository made it: a
 // review that was never finalized, or a removal cut short. A younger one may
 // belong to a review still in progress, in any repository; an older one is
@@ -204,8 +217,12 @@ export async function sweepCheckouts(now: () => number = () => performance.now()
       const marker = markerOf(folder);
       if (marker === null && !unmarkedSnapshot(name, folder)) continue;
       if (Date.now() - (marker?.mtimeMs ?? st.mtimeMs) < ABANDONED_MS) continue;
+      if (marker === null) {
+        removeUnmarkedFolder(folder);
+        continue;
+      }
       removeFolder(folder);
-      if (marker !== null) repos.add(marker.repo);
+      repos.add(marker.repo);
     } catch {
       // Gone already, or locked: the next sweep tries again.
     }
