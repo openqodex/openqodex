@@ -21,6 +21,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { configHash, parseConfig } from "../src/config.js";
 import { checkPush, gateReceipt, reviewerPolicy } from "../src/push-gate.js";
+import { seatNames } from "../src/reviewers.js";
 import type { Report } from "../src/types.js";
 
 const refused = (f: () => unknown): string => {
@@ -91,6 +92,15 @@ describe("review.side_by_side", () => {
 
 const report = (over: Partial<Report> = {}): Report => ({ version: 1, kind: "review", change_id: "c1", base: { ref: "main", sha: "abc" }, generated_at: "2026-12-05T00:00:00.000Z", verdict: "passed", block_on_severity: "major", summary: "s", findings: [], possible: [], below_threshold: 0, outside_change: [], low_confidence: [], not_reviewed: [], dropped: [], scanners: [], impact: null, not_reviewed_paths: [], stats: { files: 1, additions: 1, deletions: 0 }, ...over });
 const seat = (name: string, status: "complete" | "failed") => ({ name, label: name, kind: "agent" as const, lead: status === "complete", status, merged: status === "complete", findings: 0, alone: 0, summary: null, duration_ms: 1, usage: { calls: 1, input_tokens: 1, output_tokens: 1, cost_usd: null } });
+
+describe("seat names", () => {
+  it("are distinct even when a model holds a colon that matches another seat's effort (review finding 35)", () => {
+    const names = seatNames([{ tool: "claude", model: "opus", effort: "high" }, { tool: "claude", model: "opus", effort: "low" }, { tool: "claude", model: "opus:high" }]);
+    expect(new Set(names).size).toBe(3);
+    expect(names).toEqual(["claude:opus:high#1", "claude:opus:low", "claude:opus:high#3"]);
+    expect(seatNames([{ tool: "claude", model: "opus" }, { tool: "codex" }])).toEqual(["claude:opus", "codex"]);
+  });
+});
 
 describe("the push hooks and a side by side review", () => {
   it("6. a receipt under another policy names review.side_by_side only when the config has it", () => {
