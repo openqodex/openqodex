@@ -307,6 +307,26 @@ function releaseLock(wave) {
 
 // ---------- reserve and settle ----------
 
+// Throws the refusal a reservation of `forecastUsd` for `id` meets in the journal `w`.
+function refuseNoRoom(w, id, forecastUsd) {
+  const { settled, open } = fold(w.lines);
+  if (open.some((r) => r.id === id)) throw new WaveRefused(`refused, nothing spent: ${id} holds a reservation in the wave ${w.id} that is not settled; ${SETTLE_HELP}`);
+  const reserved = held(open);
+  if (settled + reserved + nano(forecastUsd) > nano(w.cap)) {
+    const held = open.length > 0 ? ` and ${money(reserved / 1e9)} reserved by ${open.map((r) => r.id).join(", ")}, not settled` : "";
+    throw new WaveRefused(`refused, nothing spent: the wave ${w.id} has a cap of ${money(w.cap)}; ${money(settled / 1e9)} is settled${held}, and ${id} is forecast at ${money(forecastUsd)}. No flag passes the wave cap${open.length > 0 ? `; ${SETTLE_HELP}` : ""}`);
+  }
+}
+
+/**
+ * Throws the refusal reserve would throw now, without the lock and without
+ * writing: a path checks the room before work that precedes its reservation,
+ * such as reading truth. Only reserve holds the room.
+ */
+export function checkRoom(wave, { id, forecastUsd }) {
+  refuseNoRoom(fresh(wave), id, forecastUsd);
+}
+
 /**
  * Reserves `forecastUsd` for the run `id` on `path` before it spends, under
  * the wave's lock, which this process keeps until it settles. Throws
@@ -322,13 +342,7 @@ export function reserve(wave, { id, path, forecastUsd, metered = true }) {
   const took = takeLock(wave, { id, path });
   try {
     const w = fresh(wave);
-    const { settled, open } = fold(w.lines);
-    if (open.some((r) => r.id === id)) throw new WaveRefused(`refused, nothing spent: ${id} holds a reservation in the wave ${w.id} that is not settled; ${SETTLE_HELP}`);
-    const reserved = held(open);
-    if (settled + reserved + nano(forecastUsd) > nano(w.cap)) {
-      const held = open.length > 0 ? ` and ${money(reserved / 1e9)} reserved by ${open.map((r) => r.id).join(", ")}, not settled` : "";
-      throw new WaveRefused(`refused, nothing spent: the wave ${w.id} has a cap of ${money(w.cap)}; ${money(settled / 1e9)} is settled${held}, and ${id} is forecast at ${money(forecastUsd)}. No flag passes the wave cap${open.length > 0 ? `; ${SETTLE_HELP}` : ""}`);
-    }
+    refuseNoRoom(w, id, forecastUsd);
     const line = { kind: "reserve", id, path, forecastUsd, at: new Date().toISOString(), ...(metered ? {} : { metered: false }) };
     append(w.file, line);
     return line;

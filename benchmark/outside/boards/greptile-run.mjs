@@ -16,11 +16,11 @@ import { boardFolder } from "../../lib/board-files.mjs";
 import { greptileInput, readBoardReviews } from "../../lib/board-reviews.mjs";
 import { benchRoot } from "../../lib/cases.mjs";
 import { boardFingerprint, validateComparison, validateRunManifest } from "../../lib/comparison.mjs";
-import { calibrationUnit, diagnosticLabel, diagnosticOut, spendOnJudge, waveRunId } from "../../lib/diagnostic-judge.mjs";
+import { calibrationUnit, claimPending, diagnosticLabel, diagnosticOut, releasePending, spendOnJudge, waveRunId } from "../../lib/diagnostic-judge.mjs";
 import { repeatRange } from "../../lib/noise.mjs";
 import { value } from "../../lib/score.mjs";
 import { PURPOSES, SUITES, exposureSplitProblems, needsPurpose, readSuite } from "../../lib/suites.mjs";
-import { committedAtHead } from "../../lib/wave.mjs";
+import { checkRoom, committedAtHead, openWave } from "../../lib/wave.mjs";
 import { GREPTILE_PROMPT, GREPTILE_PROMPT_HASH, judgeGreptile } from "./greptile-judge.mjs";
 
 const read = (file) => JSON.parse(readFileSync(file, "utf8"));
@@ -125,6 +125,8 @@ export async function tuneDiagnostic(opts, { root = benchRoot } = {}) {
   const exposure = exposureSplitProblems(suite.split, suite.file.cases);
   if (exposure.length > 0) throw new Error(`${SUITES.greptile.split} fails the exposure split check, so its tune cases cannot be told from its score cases: ${exposure.join("; ")}`);
   if (manifest.splitHash !== suite.splitHash) throw new Error(`the run's split hash ${manifest.splitHash} differs from the split the suite reads now (${suite.splitHash}), so its tune cases cannot be told from its score cases`);
+  // A wave with too little room refuses the run before any truth is read; reserve checks again and holds the room.
+  if (!opts.dryRun && opts.wave && opts.maxUsd !== null) checkRoom(openWave(opts.wave, { root }), { id: `${waveRunId(manifest)}:judge-greptile-tune`, forecastUsd: opts.maxUsd });
   const run = readBoardReviews(folder, { root, heading: `${folder} is not a tune run the diagnostic can judge:` });
   const outsideTune = run.cases.filter((c) => c.split !== "dev").map((c) => c.id);
   if (run.suite.subset !== "tune" || outsideTune.length > 0) throw new Error(`a tune diagnostic reads tune cases only; it would read ${outsideTune.join(", ") || run.suite.subset}`);
@@ -132,12 +134,12 @@ export async function tuneDiagnostic(opts, { root = benchRoot } = {}) {
   const held = new Set(run.tools.filter((t) => t.held).map((t) => t.tool));
   for (const t of run.tools) if (t.held) console.log(`Held, not sent: ${t.tool}: ${run.held.filter((h) => h.tool === t.tool).map((h) => `${h.case} index ${h.index}: lacks ${h.lacking.join(", ")}`).join("; ")}`);
   const judgedCases = input.cases.filter((c) => !held.has(c.tool) && c.comments.length > 0).length;
-  const forecast = judgedCases * calibrationUnit(pin, { root });
+  // No call needs no calibration.
+  const forecast = judgedCases === 0 ? 0 : judgedCases * calibrationUnit(pin, { root });
   console.log(`A tune-side diagnostic, never published: ${run.suite.size} tune cases of the suite's ${suite.file.cases.length}. Forecast: USD ${forecast.toFixed(6)} for ${judgedCases} judged cases.`);
   if (opts.dryRun) { write(join(out, "input.json"), input); return 0; }
   const label = diagnosticLabel("tune-side diagnostic", { purpose: "tune", subset: run.suite.subset, cases: run.suite.size, build: manifest.build ?? null });
-  const pending = `${out}.pending`;
-  if (existsSync(pending)) throw new Error(`${pending} exists already; move it aside first`);
+  const pending = claimPending(out);
   await spendOnJudge({ wave: opts.wave, maxUsd: opts.maxUsd, forecast, id: `${waveRunId(run.manifest)}:judge-greptile-tune`, path: "judge-greptile", calls: judgedCases, root, model: pin.judgeModel }, async (relay) => {
     write(join(pending, "input.json"), input);
     const perTool = await judgeTools(run, input, { truthSet, relay, into: pending });
@@ -148,7 +150,7 @@ export async function tuneDiagnostic(opts, { root = benchRoot } = {}) {
       manifestSha256: run.manifestSha256, splitHash: run.manifest.splitHash, half: { purpose: "tune", subset: run.suite.subset, cases: run.suite.size },
       relay: relay ? await relay.counts() : null, perTool, range: repeatRange("greptile", perTool),
     });
-  });
+  }).catch((error) => { releasePending(pending); throw error; });
   renameSync(pending, out);
   return 0;
 }
