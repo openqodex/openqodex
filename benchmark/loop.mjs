@@ -209,8 +209,9 @@ export function runFlags(parent, o, checkout) {
   if (parent.suite !== "planted") flags.push("--suite", parent.suite, "--split", "dev");
   if (m.subset) flags.push("--subset", m.subset);
   if (m.scannersComplete === false) flags.push("--allow-missing-scanners");
-  // The parent's stated intent setting; a run made before --intent had none.
-  if (parent.path === "laptop") return [...flags, "--web", m.review?.web ?? "off", "--intent", m.review?.intent ?? "off"];
+  // The parent's stated intent setting. A run made before --intent has none,
+  // and its own run.mjs, which runs it again, refuses the flag: none is passed.
+  if (parent.path === "laptop") return [...flags, "--web", m.review?.web ?? "off", ...(m.review?.intent ? ["--intent", m.review.intent] : [])];
   const r = m.reviewers[first];
   if (r.settings?.effort) flags.push("--model-effort", r.settings.effort);
   flags.push("--max-output-tokens", String(r.settings?.maxOutputTokens), "--review-max-usd", String(m.budget?.hardCaps?.reviewMaxUsd));

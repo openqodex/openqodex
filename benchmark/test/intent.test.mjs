@@ -18,6 +18,8 @@
 //    setting, so the run is refused after it spent its reviews.
 // 8. A comparison record takes a run made with another intent setting than
 //    its reviewer pin names.
+// 9. The loop passes --intent to a parent made before the option existed,
+//    whose own run.mjs refuses a flag it does not know.
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -108,7 +110,8 @@ describe("runs with different intent settings", () => {
     const flag = (flags) => flags[flags.indexOf("--intent") + 1];
     expect(flag(runFlags(parent({ web: "off", timeoutSeconds: 900, intent: "on" }), {}, "/c"))).toBe("on");
     expect(flag(runFlags(parent({ web: "off", timeoutSeconds: 900, intent: "off" }), {}, "/c"))).toBe("off");
-    expect(flag(runFlags(parent({ web: "off", timeoutSeconds: 900 }), {}, "/c"))).toBe("off");
+    // 9. A parent with no intent setting was made by a run.mjs without --intent, which runs it again.
+    expect(runFlags(parent({ web: "off", timeoutSeconds: 900 }), {}, "/c")).not.toContain("--intent");
   });
 
   it("8. a comparison pin refuses a run made with another intent setting", () => {
