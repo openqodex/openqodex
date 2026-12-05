@@ -160,6 +160,7 @@ export function readHomeReceipt(home: string, repoRoot: string, changeId: string
     (value.kind === "complete" || value.kind === "incomplete" || value.kind === "legacy") &&
     typeof value.report === "string" &&
     (value.html === undefined || typeof value.html === "string") &&
+    (value.mode === undefined || value.mode === "one-step" || value.mode === "staged") &&
     typeof value.base?.sha === "string" &&
     typeof value.base?.ref === "string";
   return ok ? (value as GateReceipt) : null;
