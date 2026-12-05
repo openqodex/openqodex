@@ -235,6 +235,22 @@ it("P2: the OpenQodex arm's findings are sent as the Greptile board formats them
   } finally { await model.close(); }
 });
 
+it("G1 (lib/gate-recall.mjs): a review whose counted items are its shown items costs no gate call, and each verdict carries its gate verdicts", async () => {
+  const root = rootFixture();
+  const folder = savedRun({ reviewer: "claude", findings: (name) => (name === "clean-one" ? [] : [namedFinding(name)]) });
+  const out = join(tempDir("oq-planted-judge-out-"), "claude");
+  const model = await provider();
+  try {
+    const result = await cli(priced(folder, out), model, root);
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toContain("3 judge calls");
+    expect(model.seen, "a gate pass called the judge on the shown list again").toHaveLength(3);
+    const verdicts = read(join(out, "openqodex-cli-claude-r1", "verdicts.json"));
+    for (const v of verdicts) expect(v.gate).toEqual({ minor: v.label, major: v.label });
+    expect(read(join(out, "diagnostic.json")).perTool["openqodex-cli-claude-r1"]).toMatchObject({ found: 2, gateFound: { minor: 2, major: 2 } });
+  } finally { await model.close(); }
+});
+
 it("P3: a failed or unstarted review sends nothing, and its bugs are missed with the reason", async () => {
   const root = rootFixture();
   const folder = savedRun({ body: (name) => (name === "one-bug" ? "failed" : name === "two-bugs" ? "unstarted" : "Looks fine.") });
