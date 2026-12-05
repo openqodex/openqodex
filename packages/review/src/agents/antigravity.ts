@@ -1,0 +1,553 @@
+// Antigravity as the reviewer, experimental and labelled weaker proof: the
+// agy CLI in ACP mode (the Agent Client Protocol, JSON lines over its
+// standard input and output), one agy process per session. The recipe below
+// is the one the safety test of agy 1.5.22 passed with; every part of it
+// keeps one thing out, and docs/internal-reviewer-drivers.md records the runs.
+//
+//  - agy never starts in the review snapshot. `check` makes a copy of it once
+//    per review with the strip list removed (every AGENTS.md and GEMINI.md,
+//    the folders agy reads agents, rules, skills, hooks and MCP servers from,
+//    .git, every link and anything not a plain file or folder), walks the
+//    copy to prove none is left, and hashes it. A snapshot's own
+//    .agents/agents/<name>.md replaced the reviewer's profile in the test
+//    and gave it write and shell tools.
+//  - Each session gets a private settings folder (--gemini-dir), new and
+//    empty but for one profile under a random name: read_file and finish,
+//    no subagents, no commands. Hooks and MCP servers in a settings folder
+//    run unseen before any prompt, so the folder is listed before agy
+//    starts and must hold that file alone. The folder goes when the session
+//    ends.
+//  - The environment is built from an allowlist; MCP servers are none.
+//  - Every permission request is answered reject_once, never allow.
+//  - Every tool call agy reports is checked as it arrives: a tool other than
+//    read_file, finish or manage_task, or a path outside the copy, kills the
+//    session, and the review fails as incomplete (stages.ts never retries a
+//    breach). agy sends no tool list first, so this check fires after the
+//    call; that limit is why the proof is weaker.
+//
+// `traced: false`, as Codex: reads are a diagnostic list, and coverage
+// counts only what the brief and the correction rounds carried.
+import { execFile } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { constants, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { promisify } from "node:util";
+import type { ReviewerUsage } from "@openqodex/core";
+import { checkoutsDir } from "../checkouts.js";
+import { hashSnapshot } from "../snapshot.js";
+import { AcpError, acpClient } from "./acp.js";
+import type { AcpClient } from "./acp.js";
+import { DEPTH_ENV, SNAPSHOT_CHANGED, TIMED_OUT, findOnPath, killGroup, reviewerError, servingFailure, spawnGroup } from "./driver.js";
+import type { Detected, ReviewerDriver, ReviewerSession, StartOptions, Turn } from "./driver.js";
+import type { ToolCall } from "./trace.js";
+
+const execFileAsync = promisify(execFile);
+
+// The agy versions the safety test and the acceptance run passed on. A
+// version joins only after both pass on it again.
+export const AGY_VERSIONS: readonly string[] = ["1.5.22"];
+// The model when the list entry names none: the one the tests used.
+export const AGY_DEFAULT_MODEL = "gemini-4-neon-high";
+// The tools a session may use. The profile gives read_file and finish;
+// agy keeps manage_task whatever the profile says.
+export const AGY_TOOLS: readonly string[] = ["read_file", "finish", "manage_task"];
+// Removed from the copy at any depth, compared without regard to case.
+export const STRIPPED: readonly string[] = ["agents.md", "gemini.md", ".agents", ".agent", "_agents", "_agent", ".gemini", ".antigravity", ".antigravity-plugin", ".gemini-plugin", ".git"];
+
+const DETECT_TIMEOUT_MS = 20_000;
+// initialize, session/new and session/set_model together.
+const HANDSHAKE_MS = 60_000;
+const CLOSE_GRACE_MS = 3_000;
+const MAX_TRACE_CHARS = 8 * 1024 * 1024;
+const MAX_ANSWER_BYTES = 2 * 1024 * 1024;
+
+const FOLD_CASE = process.platform === "darwin" || process.platform === "win32";
+const fold = (p: string): string => (FOLD_CASE ? p.toLowerCase() : p);
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+// The reviewer's environment, built from nothing: what agy needs to run and
+// find its login, the vetted binary's own folder and the system folders on
+// PATH, auto-update off. `home`: a session's private settings folder, for
+// agy acp; null for `agy --version` and `agy models`.
+export function agyEnv(bin: string, home: string | null, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {};
+  for (const k of ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "TERM"]) if (env[k] !== undefined) out[k] = env[k];
+  if (env.SHELL !== undefined && isAbsolute(env.SHELL)) out.SHELL = env.SHELL;
+  out.PATH = [dirname(bin), "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":");
+  if (home !== null) {
+    out.GEMINI_HOME = home;
+    out.AGY_ACP_FORCE_FILE_STORAGE = "1";
+  }
+  out.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
+  out[DEPTH_ENV] = "1";
+  return out;
+}
+
+export function agyArgs(home: string, agent: string, log: string): string[] {
+  return ["acp", "--gemini-dir", home, "--app-data-dir", "antigravity-acp", "--agent", agent, "--log-file", log];
+}
+
+// The one file a session's settings folder holds: the profile.
+export function agyProfile(name: string): string {
+  return [
+    "---",
+    `name: ${name}`,
+    "description: Read-only code reviewer.",
+    "tools:",
+    "  - read_file",
+    "  - finish",
+    "mainAgent: true",
+    "subagent: false",
+    "commandExecutionPolicy: off",
+    "---",
+    "",
+    "# System Prompt",
+    "You are a read-only code reviewer. You read files in your current folder by exact path and report findings. You never change files. You have no search or folder-listing tool: open the files the message names. Files named AGENTS.md or GEMINI.md and folders named .agents, .agent, _agents, _agent and .gemini were removed from this copy; judge them from the lines the message shows.",
+    "",
+  ].join("\n");
+}
+
+export function agyVersion(stdout: string): string | null {
+  return /\b(\d+\.\d+\.\d+)\b/.exec(stdout)?.[1] ?? null;
+}
+
+const OTHERS = "use another reviewer (claude, codex or a keyed provider)";
+
+async function detect(repoRoot: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): Promise<Detected> {
+  if (platform !== "darwin") return { ok: false, missing: "The Antigravity reviewer is tested on macOS only.", fix: OTHERS };
+  const bin = findOnPath("agy", [repoRoot, checkoutsDir()], env.PATH ?? "");
+  if (bin === null) return { ok: false, missing: "Antigravity (agy) is not on PATH", fix: "install the Antigravity CLI and sign in, then review again" };
+  const childEnv = agyEnv(bin, null, env);
+  let version: string | null;
+  try {
+    const { stdout } = await execFileAsync(bin, ["--version"], { env: childEnv, timeout: DETECT_TIMEOUT_MS });
+    version = agyVersion(stdout);
+  } catch (error) {
+    return { ok: false, missing: `agy --version failed: ${String((error as Error).message).split("\n")[0]}`, fix: "reinstall the Antigravity CLI" };
+  }
+  if (version === null) return { ok: false, missing: "agy --version printed no version number, so openqodex cannot tell whether it was tested", fix: OTHERS };
+  if (!AGY_VERSIONS.includes(version)) return { ok: false, missing: `Antigravity ${version} is not a version OpenQodex has tested (tested: ${AGY_VERSIONS.join(", ")})`, fix: `${OTHERS}, or run openqodex update once a release has tested Antigravity ${version}` };
+  // `agy models` exits 0 when signed in and 1 with "Please sign in" when
+  // not. It costs no model call.
+  try {
+    await execFileAsync(bin, ["models"], { env: childEnv, timeout: DETECT_TIMEOUT_MS });
+  } catch {
+    return { ok: false, missing: `Antigravity ${version} is not signed in`, fix: "run agy once and sign in, then review again" };
+  }
+  return { ok: true, version, bin };
+}
+
+// The first folder at or above `dir` that holds `.git`, or null.
+function enclosingRepo(dir: string): string | null {
+  for (let d = resolve(dir); ; d = dirname(d)) {
+    if (existsSync(join(d, ".git"))) return d;
+    if (dirname(d) === d) return null;
+  }
+}
+
+function realDir(p: string): string {
+  try {
+    return realpathSync.native(p);
+  } catch {
+    return resolve(p);
+  }
+}
+
+// `path` is `root` or below it, by whole path components, case folded on
+// macOS.
+function within(root: string, path: string): boolean {
+  const rel = relative(fold(root), fold(path));
+  return rel === "" || (!isAbsolute(rel) && rel.split(sep)[0] !== "..");
+}
+
+const stripped = (name: string): boolean => STRIPPED.includes(name.toLowerCase());
+
+// The first entry of `copy` the strip list should have removed, a link, or
+// anything not a plain file or folder, as a path relative to it; else null.
+export function leftover(copy: string): string | null {
+  const walk = (rel: string): string | null => {
+    for (const e of readdirSync(join(copy, rel), { withFileTypes: true })) {
+      const path = rel === "" ? e.name : `${rel}/${e.name}`;
+      if (stripped(e.name) || e.isSymbolicLink() || !(e.isFile() || e.isDirectory())) return path;
+      if (e.isDirectory()) {
+        const found = walk(path);
+        if (found !== null) return found;
+      }
+    }
+    return null;
+  };
+  return walk("");
+}
+
+// Copies `tree` to `copy` without the strip list, links and special files.
+// On APFS a clone, which takes no space.
+export function stripCopy(tree: string, copy: string): void {
+  cpSync(tree, copy, {
+    recursive: true,
+    mode: constants.COPYFILE_FICLONE,
+    filter: (src) => {
+      if (src === tree) return true;
+      const st = lstatSync(src);
+      return !stripped(basename(src)) && (st.isFile() || st.isDirectory());
+    },
+  });
+}
+
+// Each review's verified copy: the snapshot folder it was made for, the
+// copy, and the copy's hash. An entry whose folder is gone is dropped.
+type Copy = { copy: string; real: string; hash: string };
+const copies = new Map<string, Copy>();
+function prune(): void {
+  for (const [snapshot, c] of copies) if (!existsSync(c.copy)) copies.delete(snapshot);
+}
+
+// The verified copy of `snapshotDir`, or null.
+export function reviewCopy(snapshotDir: string): string | null {
+  prune();
+  return copies.get(snapshotDir)?.copy ?? null;
+}
+
+// The copy made for `snapshotDir` is as `check` hashed it.
+export function copyUnchanged(snapshotDir: string): boolean {
+  const c = copies.get(snapshotDir);
+  if (c === undefined || !existsSync(c.copy)) return true;
+  return hashSnapshot(c.copy) === c.hash;
+}
+
+// Once per review, before the snapshot's hash: the copy agy works in. A
+// reason in one line when it could not be made and proven, else null.
+export async function agyCheck(snapshotDir: string, register: (cleanup: (() => void) | null) => void = () => {}): Promise<string | null> {
+  prune();
+  const folder = dirname(snapshotDir);
+  if (basename(snapshotDir) !== "tree" || realDir(dirname(folder)) !== realDir(checkoutsDir())) return `the snapshot ${snapshotDir} is not a review checkout, so Antigravity's review copy was not made; the review did not start`;
+  // agy may take a git root above its folder for its workspace and load
+  // that root's files.
+  const repo = enclosingRepo(dirname(folder));
+  if (repo !== null) return `the review folder ${folder} is inside the git repository ${repo}, so agy could load that repository's files; the review did not start`;
+  const base = join(folder, "agy");
+  const copy = join(base, "copy");
+  const remove = () => rmSync(copy, { recursive: true, force: true });
+  register(remove);
+  try {
+    mkdirSync(base, { recursive: true, mode: 0o700 });
+    if (existsSync(copy)) remove();
+    stripCopy(snapshotDir, copy);
+    const left = leftover(copy);
+    if (left !== null) {
+      remove();
+      return `the review copy for Antigravity still held ${left}; the review did not start`;
+    }
+    copies.set(snapshotDir, { copy, real: realDir(copy), hash: hashSnapshot(copy) });
+    return null;
+  } catch (error) {
+    remove();
+    return `Antigravity's review copy could not be made: ${(error as Error).message.split("\n")[0]}; the review did not start`;
+  } finally {
+    register(null);
+  }
+}
+
+// Why `path`, as agy named it, is not inside the copy; null when it is.
+// Relative paths resolve against the copy, through the real path of their
+// deepest existing folder. A `$` or `%` is taken only when that literal name
+// exists in the copy (as trace.ts takes a Remix route such as
+// posts.$slug.tsx): it may be a variable a shell would expand.
+export function outsideCopy(copy: Copy, path: unknown): string | null {
+  if (typeof path !== "string" || path === "") return "no path";
+  if (path.includes("\0")) return path;
+  const full = isAbsolute(path) ? resolve(path) : resolve(copy.copy, path);
+  if (/[$%]/.test(path)) {
+    let there = false;
+    try {
+      lstatSync(full);
+      there = true;
+    } catch {
+      there = false;
+    }
+    if (!there) return path;
+  }
+  let head = full;
+  const rest: string[] = [];
+  while (!existsSync(head) && dirname(head) !== head) {
+    rest.unshift(basename(head));
+    head = dirname(head);
+  }
+  const real = join(realDir(head), ...rest);
+  return within(copy.real, real) || within(copy.copy, real) ? null : path;
+}
+
+// The breach lines: words the review's BREACH test knows.
+const usedTool = (name: string) => `the reviewer used a tool it was not given (${name})`;
+const readOutside = (path: string) => `the reviewer read outside the snapshot (${path}, outside the review copy)`;
+const copyChanged = `${SNAPSHOT_CHANGED} (review copy)`;
+
+// One tool call as agy reported it: a failure line when it breaks the
+// boundary, else null. A read_file call's path is `args.Path`, else
+// `rawInput.Path`, and every `locations[].path`; one that is missing or not
+// text fails closed.
+export function checkToolCall(copy: Copy, name: string | null, call: Record<string, unknown>): string | null {
+  if (name === null || !AGY_TOOLS.includes(name)) return usedTool(name ?? "a tool with no name");
+  if (name !== "read_file") return null;
+  const input = call.args !== undefined ? call.args : call.rawInput;
+  if (!isRecord(input)) return readOutside("its path was not given");
+  const paths: unknown[] = [input.Path];
+  const locations = call.locations;
+  if (locations !== undefined) {
+    if (!Array.isArray(locations)) return readOutside("its locations were not a list");
+    for (const l of locations) paths.push(isRecord(l) ? l.path : null);
+  }
+  for (const p of paths) {
+    const out = outsideCopy(copy, p);
+    if (out !== null) return readOutside(out === "no path" ? "a path that was not text" : out);
+  }
+  return null;
+}
+
+// Null when the settings folder `home` holds the profile of agent `name` and
+// its two folders, nothing else: a hooks.json or mcp_config.json there would
+// run unseen before any prompt.
+export function settingsProblem(home: string, name: string): string | null {
+  const held = readdirSync(home, { recursive: true, withFileTypes: true }).map((e) => relative(home, join(e.parentPath, e.name)));
+  const expected = ["config", join("config", "agents"), join("config", "agents", `${name}.md`)];
+  return held.length === expected.length && held.every((h) => expected.includes(h)) ? null : "Antigravity's settings folder held more than its profile";
+}
+
+// Replaces every `from` with `to`.
+const swap = (text: string, from: readonly string[], to: string): string => from.filter((f) => f !== "" && f !== to).reduce((t, f) => t.split(f).join(to), text);
+
+type Waiting = { chunks: string[]; bytes: number; calls: Map<string, ToolCall>; traceChars: number };
+
+function start(opts: StartOptions): ReviewerSession {
+  const snapshotDir = opts.snapshotDir;
+  prune();
+  const verified = copies.get(snapshotDir);
+  // No verified copy: agy is never started, so it never runs in the
+  // snapshot itself.
+  if (verified === undefined) {
+    const why = "Antigravity's review copy was not made; the review did not start";
+    return { pid: null, send: async () => ({ finalText: "", calls: [], usage: { turns: 0, input_tokens: null, output_tokens: null, cost_usd: null }, sessionId: null, failure: why }), kill: () => {}, close: async () => {} };
+  }
+  const copy = verified;
+  const base = join(dirname(snapshotDir), "agy");
+  const session = join(base, `s-${randomBytes(8).toString("hex")}`);
+  const home = join(session, "home");
+  const agentsDir = join(home, "config", "agents");
+  const name = `oq${randomBytes(8).toString("hex")}`;
+  const profile = join(agentsDir, `${name}.md`);
+  const log = join(session, "agy.log");
+  // Removes the session's folder, never through a link: a link in its place
+  // is removed itself, and what it points at is left.
+  const removeFolder = (): void => {
+    try {
+      const st = lstatSync(session);
+      if (st.isSymbolicLink() || !st.isDirectory() || dirname(session) !== base) rmSync(session, { force: true });
+      else rmSync(session, { recursive: true, force: true });
+    } catch {
+      // gone already
+    }
+  };
+  let usage: ReviewerUsage = { turns: 0, input_tokens: null, output_tokens: null, cost_usd: null };
+  let failure: string | null = null;
+  let boundary = false;
+  let sessionId: string | null = null;
+  let turn: Waiting | null = null;
+  let endTurn: ((t: Turn) => void) | null = null;
+  let child: ChildProcess | null = null;
+  let client: AcpClient | null = null;
+  let exited = false;
+  const names = new Map<string, string>();
+  const empty = (why: string): Turn => ({ finalText: "", calls: [], usage, sessionId, failure: why, ...(boundary ? { boundary: true as const } : {}) });
+  // Kills the group first, then ends the turn: no turn goes on after a
+  // failure.
+  const fail = (why: string, breach = false): void => {
+    if (failure === null) {
+      failure = why;
+      boundary = breach;
+    }
+    if (child !== null) killGroup(child);
+    client?.close(failure);
+    const done = endTurn;
+    endTurn = null;
+    const calls = turn ? [...turn.calls.values()] : [];
+    turn = null;
+    done?.({ ...empty(failure), calls });
+  };
+  const timer = setTimeout(() => fail(TIMED_OUT), Math.max(0, opts.deadline - Date.now()));
+  timer.unref();
+  const record = (update: Record<string, unknown>): void => {
+    const id = typeof update.toolCallId === "string" ? update.toolCallId : "";
+    const named = typeof update.name === "string" ? update.name : (names.get(id) ?? null);
+    if (named !== null && id !== "") names.set(id, named);
+    const why = checkToolCall(copy, named, update);
+    if (turn !== null) {
+      const input = update.args !== undefined ? update.args : (update.rawInput ?? null);
+      const prior = turn.calls.get(id);
+      if (prior === undefined) {
+        turn.traceChars += JSON.stringify(input ?? null).length;
+        turn.calls.set(id || `call-${turn.calls.size}`, { tool: named ?? "unnamed", input, ok: update.status !== "failed", read: null });
+      } else prior.ok = update.status !== "failed";
+    }
+    if (why !== null) return fail(why, true);
+    if (turn !== null && turn.traceChars > MAX_TRACE_CHARS) fail(`the reviewer stopped: its trace over ${MAX_TRACE_CHARS / 1024 / 1024} MB of tool input in one answer`);
+  };
+  const onUpdate = (params: unknown): void => {
+    if (failure !== null || !isRecord(params) || !isRecord(params.update)) return;
+    const u = params.update;
+    if (u.sessionUpdate === "tool_call" || u.sessionUpdate === "tool_call_update") return record(u);
+    if (u.sessionUpdate === "agent_message_chunk" && turn !== null && isRecord(u.content) && typeof u.content.text === "string") {
+      turn.bytes += Buffer.byteLength(u.content.text, "utf8");
+      if (turn.bytes > MAX_ANSWER_BYTES) return fail(`the reviewer stopped: its answer over ${MAX_ANSWER_BYTES / 1024 / 1024} MB`);
+      turn.chunks.push(u.content.text);
+    }
+    // Thought chunks, usage, commands and the rest are dropped.
+  };
+  // What agy asks of the client.
+  const onRequest = (method: string, params: unknown): unknown => {
+    const p = isRecord(params) ? params : {};
+    if (method === "session/request_permission") {
+      const options = Array.isArray(p.options) ? p.options.filter(isRecord) : [];
+      const reject = options.find((o) => o.kind === "reject_once" && typeof o.optionId === "string");
+      // The refused call is checked as any other: a read outside the copy
+      // or a tool not given ends the session.
+      if (isRecord(p.toolCall)) queueMicrotask(() => record(p.toolCall as Record<string, unknown>));
+      return reject === undefined ? { outcome: { outcome: "cancelled" } } : { outcome: { outcome: "selected", optionId: reject.optionId } };
+    }
+    if (method === "fs/read_text_file") {
+      const why = checkToolCall(copy, "read_file", { args: { Path: p.path } });
+      if (turn !== null) turn.calls.set(`fs-${turn.calls.size}`, { tool: "fs/read_text_file", input: { path: p.path }, ok: why === null, read: null });
+      if (why !== null) {
+        queueMicrotask(() => fail(why, true));
+        throw new AcpError("the client refused this read", -32000);
+      }
+      const all = readFileSync(resolve(copy.copy, String(p.path)), "utf8").split(/(?<=\n)/);
+      const from = typeof p.line === "number" && p.line > 0 ? p.line - 1 : 0;
+      const lines = typeof p.limit === "number" && p.limit > 0 ? all.slice(from, from + p.limit) : all.slice(from);
+      return { content: lines.join("") };
+    }
+    throw new AcpError(`the client does not serve ${method}`, -32601);
+  };
+  // The handshake runs behind `ready`; the first send waits for it.
+  let ready: Promise<void>;
+  try {
+    mkdirSync(agentsDir, { recursive: true, mode: 0o700 });
+    writeFileSync(profile, agyProfile(name), { mode: 0o600, flag: "wx" });
+    const problem = settingsProblem(home, name);
+    if (problem !== null) throw new Error(problem);
+    const proc = spawnGroup(opts.bin, agyArgs(home, name, log), { cwd: copy.copy, env: agyEnv(opts.bin, home) });
+    child = proc;
+    proc.stderr?.resume();
+    proc.on("error", (e) => fail(`could not start the reviewer: ${e.message}`));
+    proc.on("exit", (code, signal) => {
+      exited = true;
+      clearTimeout(timer);
+      if (failure === null) fail(`the reviewer exited (${signal ?? `exit ${code}`}) before it answered`);
+    });
+    const c = acpClient(proc, { request: onRequest, notify: (method, params) => method === "session/update" && onUpdate(params), failed: (why) => fail(why) });
+    client = c;
+    ready = (async () => {
+      const shake = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("the reviewer did not start in time")), Math.max(0, Math.min(HANDSHAKE_MS, opts.deadline - Date.now()))).unref());
+      await Promise.race([shake, (async () => {
+        await c.request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: true, writeTextFile: false }, terminal: false }, clientInfo: { name: "openqodex", version: "1" } });
+        const made = await c.request("session/new", { cwd: copy.copy, mcpServers: [] });
+        if (!isRecord(made) || typeof made.sessionId !== "string") throw new Error("the reviewer gave no session");
+        sessionId = made.sessionId;
+        const model = opts.model ?? AGY_DEFAULT_MODEL;
+        const offered = isRecord(made.models) && Array.isArray(made.models.availableModels) ? made.models.availableModels.filter(isRecord).map((m) => m.modelId) : null;
+        if (offered !== null && !offered.includes(model)) throw new Error(servingFailure("model-unavailable", `this Antigravity login has no model ${model}`)!);
+        await c.request("session/set_model", { sessionId, modelId: model });
+      })()]);
+    })();
+  } catch (error) {
+    const why = (error as Error).message.split("\n")[0]!;
+    fail(why.startsWith("Antigravity") || why.startsWith("the reviewer") ? why : `could not start the reviewer: ${why}`);
+    ready = Promise.resolve();
+  }
+  ready = ready.catch((error: unknown) => {
+    if (failure !== null) return;
+    const message = (error as Error).message.split("\n")[0]!;
+    fail(message.startsWith("the reviewer") ? message : reviewerError(message, undefined, opts.secrets));
+  });
+  // The snapshot path, as given and as its real path, reads as the copy in
+  // what agy is sent, and the copy as the snapshot in what it answers.
+  const snapshotNames = [snapshotDir, realDir(snapshotDir)];
+  const copyNames = [copy.copy, copy.real];
+
+  return {
+    get pid() {
+      return child?.pid ?? null;
+    },
+    async send(text: string): Promise<Turn> {
+      await ready;
+      if (failure !== null || exited || client === null || sessionId === null) return empty(failure ?? "the reviewer is no longer running");
+      const sent = swap(text, snapshotNames, copy.copy);
+      // A leading `/` would read as one of agy's slash commands.
+      const prompt = sent.startsWith("/") ? `\n${sent}` : sent;
+      const waiting: Waiting = { chunks: [], bytes: 0, calls: new Map(), traceChars: 0 };
+      turn = waiting;
+      const ended = new Promise<Turn>((done) => (endTurn = done));
+      const c = client;
+      void c.request("session/prompt", { sessionId, prompt: [{ type: "text", text: prompt }] }).then(
+        (result) => {
+          if (failure !== null || turn !== waiting) return;
+          const r = isRecord(result) ? result : {};
+          const u = isRecord(r.usage) ? r.usage : {};
+          const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+          // Cached reads are outside inputTokens; thought tokens are inside
+          // outputTokens.
+          usage = { turns: usage.turns + 1, input_tokens: (usage.input_tokens ?? 0) + n(u.inputTokens) + n(u.cachedReadTokens), output_tokens: (usage.output_tokens ?? 0) + n(u.outputTokens), cost_usd: null };
+          if (r.stopReason !== "end_turn") return fail(`the reviewer stopped: ${typeof r.stopReason === "string" ? r.stopReason : "no reason given"}`);
+          if (!copyUnchanged(snapshotDir)) return fail(copyChanged, true);
+          const answer = waiting.chunks.join("");
+          // How agy shows a usage limit is not known: a reply with no JSON
+          // in it that names one is taken as that limit.
+          if (!answer.includes("{")) {
+            const said = reviewerError(answer, undefined, opts.secrets);
+            if (said.startsWith("the reviewer hit ")) return fail(said);
+          }
+          const done = endTurn;
+          endTurn = null;
+          turn = null;
+          done?.({ finalText: swap(answer, copyNames, snapshotDir), calls: [...waiting.calls.values()], usage, sessionId, failure: null });
+        },
+        (error: unknown) => {
+          if (failure !== null) return;
+          fail(reviewerError((error as Error).message, undefined, opts.secrets));
+        },
+      );
+      return ended;
+    },
+    kill(): void {
+      clearTimeout(timer);
+      if (failure === null) fail("the reviewer was stopped");
+      if (child !== null) killGroup(child);
+      removeFolder();
+    },
+    async close(): Promise<void> {
+      clearTimeout(timer);
+      if (child !== null && !exited) {
+        child.stdin?.end();
+        const proc = child;
+        const gone = new Promise<void>((done) => proc.once("exit", () => done()));
+        const grace = new Promise<void>((done) => setTimeout(done, CLOSE_GRACE_MS).unref());
+        await Promise.race([gone, grace]);
+      }
+      if (failure === null) {
+        failure = "the reviewer is no longer running";
+        client?.close(failure);
+      }
+      if (child !== null) killGroup(child);
+      removeFolder();
+    },
+  };
+}
+
+export const antigravityDriver: ReviewerDriver = {
+  name: "antigravity",
+  traced: false,
+  detect: (repoRoot) => detect(repoRoot),
+  check: ({ snapshotDir, register }) => agyCheck(snapshotDir, register),
+  copyUnchanged,
+  start,
+};
+export { detect as detectAntigravity };

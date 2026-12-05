@@ -1,0 +1,103 @@
+// Antigravity (agy) stand-in: the reviewer stand-in the repo's rules allow.
+// It speaks ACP (JSON-RPC, one message per line) from a script, never runs a
+// model, and writes down how it was started. A test copies it beside a file
+// named agy-case.json and starts it as `agy` with a `#!<node>` line; the
+// driver's environment carries no test variable, so the case file is how a
+// test speaks to it. Every key is optional:
+//
+//   version     what `agy --version` prints (1.5.22)
+//   signedIn    false: `agy models` exits 1 with "Please sign in"
+//   models      the model ids session/new offers
+//   hang        true: initialize is never answered
+//   plant       { file, line, title } a finder raises and a verifier confirms
+//   chatStub    the absolute path of tests/chat-stub.mjs, whose
+//               reviewAnswer() answers a staged brief
+//   turns       one entry per session/prompt of a process, in order; past
+//               the end, `every`, else { answer: "auto" }
+//   first       the first turn of the first process to claim it, once
+//
+// A turn: `events` (session/update payloads sent before the answer, with
+// $COPY standing for the folder agy runs in), `permission` (a toolCall it
+// asks permission for, with the options allow_once and reject_once, or
+// `options` given), `write` (a file name written into its folder), `hang`
+// (never answers), `error` (a JSON-RPC error message), `stopReason`,
+// `usage`, and `answer`: "auto" (reviewAnswer), "echo" (the prompt back) or
+// the text itself.
+//
+// It writes runs/<pid>.json (argv, folder, environment, the settings folder
+// as it found it) and wire-<pid>.jsonl (every message it got) beside itself.
+const { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } = require("node:fs");
+const { dirname, join } = require("node:path");
+const { pathToFileURL } = require("node:url");
+const folder = dirname(realpathSync(__filename));
+const kase = existsSync(join(folder, "agy-case.json")) ? JSON.parse(readFileSync(join(folder, "agy-case.json"), "utf8")) : {};
+const args = process.argv.slice(2);
+if (args[0] === "--version") { console.log(kase.version ?? "1.5.22"); process.exit(0); }
+if (args[0] === "models") {
+  if (kase.signedIn === false) { console.error("Please sign in"); process.exit(1); }
+  console.log("gemini-4-neon-high");
+  process.exit(0);
+}
+if (args[0] !== "acp") { console.error(`unknown command ${args[0]}`); process.exit(2); }
+const cwd = realpathSync(process.cwd());
+const home = args[args.indexOf("--gemini-dir") + 1];
+const listing = (dir) => readdirSync(dir, { recursive: true }).map(String).sort();
+mkdirSync(join(folder, "runs"), { recursive: true });
+writeFileSync(join(folder, "runs", `${process.pid}.json`), JSON.stringify({ argv: args, cwd, env: process.env, home: listing(home), profile: readFileSync(join(home, "config", "agents", `${args[args.indexOf("--agent") + 1]}.md`), "utf8") }));
+const wire = join(folder, `wire-${process.pid}.jsonl`);
+const send = (msg) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...msg })}\n`);
+const update = (u) => send({ method: "session/update", params: { sessionId: "s1", update: u } });
+const fill = (value) => JSON.parse(JSON.stringify(value).split("$COPY").join(cwd));
+let next = 1000;
+const waiting = new Map();
+const ask = (method, params) => new Promise((resolve) => { const id = next++; waiting.set(id, resolve); send({ id, method, params }); });
+let prompts = 0;
+const claimFirst = () => {
+  try { writeFileSync(join(folder, "first-taken"), String(process.pid), { flag: "wx" }); return true; } catch { return false; }
+};
+async function prompt(id, params) {
+  const text = params.prompt.map((p) => p.text).join("");
+  const n = prompts++;
+  const turn = (n === 0 && kase.first && claimFirst() ? kase.first : null) ?? kase.turns?.[n] ?? kase.every ?? { answer: "auto" };
+  for (const e of turn.events ?? []) update(fill(e));
+  if (turn.permission) {
+    const reply = await ask("session/request_permission", { sessionId: "s1", toolCall: fill(turn.permission), options: turn.options ?? [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] });
+    appendFileSync(wire, `${JSON.stringify({ permissionReply: reply })}\n`);
+  }
+  if (turn.write) writeFileSync(join(cwd, turn.write), "written by the stand-in\n");
+  if (turn.hang) return;
+  if (turn.error) return send({ id, error: { code: -32000, message: turn.error } });
+  let answer = turn.answer ?? "auto";
+  if (answer === "echo") answer = text;
+  else if (answer === "auto") {
+    const { reviewAnswer } = await import(pathToFileURL(kase.chatStub).href);
+    const read = (file, line) => readFileSync(join(cwd, file), "utf8").split("\n")[line - 1] ?? "";
+    answer = reviewAnswer(text.replace(/^\n/, ""), kase.plant ?? null, read);
+  }
+  for (let i = 0; i < answer.length; i += 4096) update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: answer.slice(i, i + 4096) } });
+  send({ id, result: { stopReason: turn.stopReason ?? "end_turn", usage: turn.usage ?? { inputTokens: 100, outputTokens: 20, cachedReadTokens: 5, cachedWriteTokens: 0, thoughtTokens: 10, totalTokens: 125 } } });
+}
+let buf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buf += chunk;
+  for (let nl = buf.indexOf("\n"); nl !== -1; nl = buf.indexOf("\n")) {
+    const line = buf.slice(0, nl);
+    buf = buf.slice(nl + 1);
+    if (line.trim() === "") continue;
+    appendFileSync(wire, `${line}\n`);
+    const msg = JSON.parse(line);
+    if (msg.method === undefined) {
+      const resolve = waiting.get(msg.id);
+      waiting.delete(msg.id);
+      resolve?.(msg.result ?? msg.error);
+      continue;
+    }
+    if (msg.method === "initialize") { if (!kase.hang) send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } }); }
+    else if (msg.method === "session/new") send({ id: msg.id, result: { sessionId: "s1", models: { availableModels: (kase.models ?? ["gemini-4-neon-high", "gemini-4-neon-low"]).map((modelId) => ({ modelId, name: modelId })) } } });
+    else if (msg.method === "session/set_model") send({ id: msg.id, result: {} });
+    else if (msg.method === "session/prompt") void prompt(msg.id, msg.params);
+    else send({ id: msg.id, error: { code: -32601, message: `no method ${msg.method}` } });
+  }
+});
+process.stdin.on("end", () => process.exit(0));

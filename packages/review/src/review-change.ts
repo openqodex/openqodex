@@ -68,6 +68,9 @@ import {
   REVIEWER_SPECS,
   hostReviewer,
   reviewerSpec,
+  reviewerLabel,
+  weakerProof,
+  weakerProofNote,
 } from "@openqodex/core";
 import type {
   AnyCompletionRecord,
@@ -528,6 +531,12 @@ export function keyedTakeoverProblem(provider: string, free: boolean, fallback: 
   return free || fallback ? null : `it is a keyed provider and this machine has not allowed that. To allow it, add fallback: true under providers.${provider} in ~/.openqodex/config.yaml.`;
 }
 
+// Why `tool` cannot review the whole repository, or null: it has no tool
+// to list or search files (its row's wholeRepo).
+function wholeRepoProblem(tool: string): string | null {
+  return reviewerSpec(tool)?.wholeRepo === false ? `${reviewerLabel(tool)} cannot review the whole repository: it has no tool to list or search files.` : null;
+}
+
 // The first entry of `list` from `from` on that can start here, and every
 // entry before it that cannot, each with why. A keyed provider reviews
 // without further consent only when the run starts with it (the list's
@@ -560,6 +569,11 @@ async function pickFrom(list: readonly ReviewerEntry[], from: number, drivers: r
         continue;
       }
       return { picked: { keyed: { reviewer: r.reviewer, provider: entry.provider, host: r.host, baseUrl: r.baseUrl, keyEnv: r.keyEnv }, entry, index: i }, passed };
+    }
+    const whole = keyedPick.all ? wholeRepoProblem(entry.tool) : null;
+    if (whole !== null) {
+      passed.push({ ...entryOf(entry), outcome: "skipped", reason: whole });
+      continue;
     }
     const can = await entryCanStart(entry, drivers, repoRoot, cache);
     if (can.ok) return { picked: { driver: can.driver, version: can.version, bin: can.bin, entry, index: i }, passed };
@@ -609,6 +623,11 @@ async function chooseReviewer(choice: string | readonly ReviewerEntry[], drivers
   const order = reviewerOrder(choice, drivers);
   const unavailable: string[] = [];
   for (const driver of order) {
+    const whole = keyedPick.all ? wholeRepoProblem(driver.name) : null;
+    if (whole !== null) {
+      unavailable.push(`${driver.name}: ${whole}`);
+      continue;
+    }
     const d = await driver.detect(repoRoot);
     if (d.ok) return { driver, version: d.version, bin: d.bin, entry: null, index: 0, passed: [] };
     unavailable.push(`${driver.name}: ${d.missing}; ${d.fix}`);
@@ -1005,6 +1024,8 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       // coverage is the brief and the correction rounds only. The brain's own
       // log of a model reviewer's tools is complete.
       const traced = agent ? agent.driver.traced : true;
+      // A reviewer whose isolation is weaker proof says so in the report.
+      const weaker = agent && weakerProof(agent.driver.name) ? [weakerProofNote(agent.driver.name)] : [];
       // The list entry's model and effort, for either agent; none for `auto`
       // or a reviewer named alone, which take their agent's own default.
       const tuned = { ...(agent?.entry?.model !== undefined ? { model: agent.entry.model } : {}), ...(agent?.entry?.effort !== undefined ? { effort: agent.entry.effort } : {}) };
@@ -1135,7 +1156,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         const coverage = model
           ? modelCoverage({ change, briefSent: true, obligations: stagedRun.obligations, briefCarried: stagedRun.briefCarried, digestCarried: stagedRun.digestCarried, toolLog: modelLog.map(modelToolEntry), delivered: stagedRun.delivered, lineCount })
           : readCoverage({ change, obligations: stagedRun.obligations, briefCarried: stagedRun.briefCarried, digestCarried: stagedRun.digestCarried, trace: traced ? stagedRun.trace : [], lineCount, delivered: stagedRun.delivered });
-        const notes = [...(stagedRun.report.notes ?? []), ...(ctx.runNotes ? runNotes() : [])];
+        const notes = [...(stagedRun.report.notes ?? []), ...(ctx.runNotes ? runNotes() : []), ...weaker];
         const report = redactStored({ ...stagedRun.report, impact, ...(notes.length ? { notes } : {}), timings: clock.timings() }, p.secrets);
         if (model) {
           const evidence: ModelReviewEvidence = redactStored({
@@ -1308,7 +1329,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       }), p.secrets);
       // An incomplete review keeps the findings of an answer that passed every
       // check: the report prints them as the findings so far.
-      const notes = ctx.runNotes ? runNotes() : [];
+      const notes = [...(ctx.runNotes ? runNotes() : []), ...weaker];
       const report: Report = {
         ...(talk.report ?? talk.checked?.report ?? incompleteReport(full, scan, config, deps.now())),
         impact: prep.whole ? null : impact,
@@ -1511,6 +1532,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           ...(ran[i]!.ctx.passed.length > 0 ? { passed: [...ran[i]!.ctx.passed] } : {}),
           ...(ran[i]!.ctx.sentTo.length > 0 ? { sent_to: [...ran[i]!.ctx.sentTo] } : {}),
           ...(ran[i]!.ctx.keyless.length > 0 ? { keyless: [...ran[i]!.ctx.keyless] } : {}),
+          ...(c.entry.tool !== undefined && weakerProof(c.entry.tool) ? { proof: "weaker" as const } : {}),
           ...(i !== leadAt && c.record !== null ? { completion: c.record } : {}),
         };
       });
