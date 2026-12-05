@@ -57,6 +57,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import type { Report } from "@openqodex/core";
 import { REVIEWERS_SINCE, parseConfig, reviewerLine } from "@openqodex/core";
 import { parseFlags } from "../src/flags.js";
+import { reviewerRows } from "../src/commands/doctor.js";
 import { runReview } from "../src/review-run.js";
 import { chooseReviewerList, defaultReviewerList, insertReviewerList, listReadiness } from "../src/reviewers/list.js";
 import type { PickOne } from "../src/reviewers/list.js";
@@ -407,6 +408,16 @@ describe("what doctor says of each entry", () => {
     const counted: ReviewerDriver = { ...codex, detect: (root) => (counts.detect++, codex.detect(root)), models: (bin) => (counts.models++, codex.models!(bin)) };
     const rows = await listReadiness(Array.from({ length: 40 }, (_, i) => ({ tool: "codex", model: i % 2 === 0 ? "gpt-a" : "gpt-b" })), [counted], tempDir("oq-list-ready-"));
     expect(rows).toHaveLength(40);
+    expect(counts).toEqual({ detect: 1, models: 1 });
+  });
+
+  it("13. doctor checks a tool once when the side by side set and the stand-ins both name it", async () => {
+    const counts = { detect: 0, models: 0 };
+    const codex = fake("codex", { catalog: { models: ["gpt-a"], top: "gpt-a" } });
+    const counted: ReviewerDriver = { ...codex, detect: (root) => (counts.detect++, codex.detect(root)), models: (bin) => (counts.models++, codex.models!(bin)) };
+    const r = await reviewerRows({ sideBySide: [{ tool: "codex", model: "gpt-a" }, { tool: "claude" }], reviewers: [{ tool: "codex", model: "gpt-b" }] }, [counted], tempDir("oq-list-ready-"));
+    expect(r.side_by_side?.map((e) => e.ready)).toEqual([true, false]);
+    expect(r.entries?.map((e) => e.line)).toEqual(["cannot start here: this codex login has no model gpt-b (its models: gpt-a)"]);
     expect(counts).toEqual({ detect: 1, models: 1 });
   });
 });

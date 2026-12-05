@@ -110,12 +110,13 @@ export function reviewerLines(r: Reviewers): string[] {
 export async function reviewerRows(config: Pick<Config, "reviewers" | "sideBySide" | "reviewerWeb">, drivers: readonly ReviewerDriver[], repo: string): Promise<Reviewers> {
   const listed = config.reviewers;
   const set = config.sideBySide;
-  // A seat needs no consent; a stand-in, or an entry below the first of a
-  // plain list, does.
-  const rows = listed === undefined ? null : await listReadiness(listed, drivers, repo, (i) => set === undefined && i === 0);
-  const seatRows = set === undefined ? null : await listReadiness(set, drivers, repo, () => true);
+  const seats = set?.length ?? 0;
+  // The seats, then the list, in one check, so a tool both name is checked
+  // once. A seat needs no consent; a stand-in, or an entry below the first
+  // of a plain list, does.
+  const all = await listReadiness([...(set ?? []), ...(listed ?? [])], drivers, repo, (i) => (set === undefined ? i === 0 : i < seats));
   const shown = (row: { entry: ReviewerEntry; version: string | null; line: string }): ReviewerRow => ({ ...row.entry, ready: row.version !== null, line: row.line });
-  return { web: config.reviewerWeb === false || personalWebOff(openqodexHome()) ? "off" : "on", entries: rows === null ? null : rows.map(shown), ...(seatRows === null ? {} : { side_by_side: seatRows.map(shown) }) };
+  return { web: config.reviewerWeb === false || personalWebOff(openqodexHome()) ? "off" : "on", entries: listed === undefined ? null : all.slice(seats).map(shown), ...(set === undefined ? {} : { side_by_side: all.slice(0, seats).map(shown) }) };
 }
 
 // Each key of the user config with the value in force and where it comes
