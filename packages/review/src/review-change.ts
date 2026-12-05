@@ -1421,9 +1421,14 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         const can = await entryCanStart(e, deps.drivers, repoRoot, readiness);
         if (can.ok && !drivers.has(can.driver.name)) drivers.set(can.driver.name, { driver: can.driver, bin: can.bin });
       }
+      // A check that throws fails that driver alone; the other seats go on.
       for (const [name, { driver, bin }] of drivers) {
         if (stopped) break;
-        prechecked.set(name, (await driver.check?.({ snapshotDir: prep.snapshot.tree, bin, register: (cleanup) => (checking = cleanup) })) ?? null);
+        try {
+          prechecked.set(name, (await driver.check?.({ snapshotDir: prep.snapshot.tree, bin, register: (cleanup) => (checking = cleanup) })) ?? null);
+        } catch (error) {
+          prechecked.set(name, `its boundary check failed: ${(error as Error).message.split("\n")[0]}`);
+        }
       }
       // 3. The baseline every seat is checked against.
       clock.enter("brief");

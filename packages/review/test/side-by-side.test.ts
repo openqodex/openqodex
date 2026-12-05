@@ -73,7 +73,7 @@ type Tool = ReviewerDriver & { starts: number };
 // `staged`: it answers the staged briefs, raising and confirming these
 // lines of code.txt. `crash`: every turn ends with the process exiting.
 // `hang`: no turn ever answers.
-function tool(name: string, log: Log, how: { findings?: Found[]; limit?: boolean; hold?: () => Promise<void>; write?: boolean; cannot?: boolean; probe?: boolean; breach?: boolean; staged?: Found[]; crash?: boolean; hang?: boolean } = {}): Tool {
+function tool(name: string, log: Log, how: { findings?: Found[]; limit?: boolean; hold?: () => Promise<void>; write?: boolean; cannot?: boolean; probe?: boolean; probeThrows?: boolean; breach?: boolean; staged?: Found[]; crash?: boolean; hang?: boolean } = {}): Tool {
   const driver: Tool = {
     name,
     traced: how.breach === true,
@@ -82,6 +82,7 @@ function tool(name: string, log: Log, how: { findings?: Found[]; limit?: boolean
       return how.cannot ? { ok: false as const, missing: `${name} is not logged in`, fix: `run ${name} login` } : { ok: true as const, version: "9.9.9", bin: `/fake/${name}` };
     },
     ...(how.probe ? { async check() { log.push(`check ${name}`); return null; } } : {}),
+    ...(how.probeThrows ? { async check(): Promise<string | null> { throw new Error("EPERM: operation not permitted, unlink 'probe.txt'"); } } : {}),
     start(opts): ReviewerSession {
       driver.starts++;
       log.push(`start ${name}`);
@@ -362,6 +363,14 @@ describe("reviewers side by side in the review core", () => {
     expect(b.requests.length).toBeGreaterThan(0);
     const s = r.report.seats![1]!;
     expect([s.status, s.sent_to, s.keyless]).toEqual(["complete", ["shared.example"], undefined]);
+  });
+
+  it("6e. a boundary check that throws fails its own seat; the other seat still reviews (second review finding 10)", async () => {
+    const log: Log = [];
+    const { result } = await review({ seats: [{ tool: "claude" }, { tool: "codex" }], drivers: [tool("claude", log, { findings: [] }), tool("codex", log, { probeThrows: true, findings: [] })], log });
+    const r = sideBySide(result);
+    expect(r.report.seats!.map((s) => [s.name, s.status])).toEqual([["claude", "complete"], ["codex", "unavailable"]]);
+    expect(r.report.seats![1]!.reason).toContain("its boundary check failed: EPERM");
   });
 
   it("6b. a keyed seat that sent no request names no address it sent to (review finding 38)", async () => {
