@@ -330,20 +330,21 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
   } else if (ordered.length === 0) {
     out.push("No findings on the changed lines.");
   }
-  // Side by side, each finding ends with who found it.
+  // Side by side, each finding, observation and possible issue ends with
+  // who found it.
   const by = (f: ReportFinding) => (report.seats && f.found_by?.length ? ` [${f.found_by.join(", ")}]` : "");
   ordered.forEach((f, i) => out.push(display(`${findingLabel(f, i + 1)} (${location(f)})${by(f)}`)));
   const observations = orderObservations(report);
   const omitted = observationsOmittedLine(report);
   if (observations.length > 0 || omitted) {
     out.push("Observations (do not count toward the verdict):");
-    observations.forEach((f, i) => out.push(display(`${findingLabel(f, ordered.length + i + 1)} (${location(f)})`)));
+    observations.forEach((f, i) => out.push(display(`${findingLabel(f, ordered.length + i + 1)} (${location(f)})${by(f)}`)));
     if (omitted) out.push(omitted);
   }
   const possible = orderPossible(report);
   if (possible.length > 0) {
     out.push(possibleHeading(report));
-    possible.forEach((f, i) => out.push(display(`${findingLabel(f, ordered.length + observations.length + i + 1)} (${location(f)})`)));
+    possible.forEach((f, i) => out.push(display(`${findingLabel(f, ordered.length + observations.length + i + 1)} (${location(f)})${by(f)}`)));
   }
   if (!complete && report.not_reviewed.length > 0) {
     // One line each: the developer sees what the scanners found, unchecked.

@@ -78,6 +78,15 @@ describe("a side by side review's reviewers in the outputs", () => {
     expect(md).toContain("C1: raised by claude:opus, dropped by codex (not reachable)");
   });
 
+  it("6b. side by side, observations and possible issues end with who found them, as findings do (review finding 33)", () => {
+    const r = report({ seats: two({}), observations: [finding({ severity: "minor", category: "maintainability", title: "Long function", line_number: 7, line_end: 7, found_by: ["codex"] })], possible: [finding({ title: "Maybe unchecked input", line_number: 9, line_end: 9, found_by: ["claude:opus", "codex"] })] });
+    const out = renderReceipt(r, { html: "r.html", md: "r.md" });
+    expect(out).toMatch(/Long function \(src\/search\.ts:7\) \[codex\]$/m);
+    expect(out).toMatch(/Maybe unchecked input \(src\/search\.ts:9\) \[claude:opus, codex\]$/m);
+    const alone = renderReceipt({ ...r, seats: undefined }, { html: "r.html", md: "r.md" });
+    expect(alone).toMatch(/Long function \(src\/search\.ts:7\)$/m);
+  });
+
   it("6. a report with no seats has no Reviewers block and no names after its findings", () => {
     const r = report({ findings: [finding()] });
     expect(renderReceipt(r, { html: "r.html", md: "r.md" })).not.toContain("Reviewers:");
