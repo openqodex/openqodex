@@ -2,6 +2,7 @@
 // checked against head text, missing examination, unknown verdict ids,
 // unresolved scanners, and confirmed anchors outside the change.
 // A refuted scanner's reason must pass prose checks before assembly.
+// A sentence's length alone never rejects an answer: it is a note.
 import { afterAll, expect, it } from "vitest";
 import { checkEvidence, checkFindAnswer, checkVerifyAnswer } from "../src/evidence-check.js";
 import { hunkRefs, unitsOf } from "../src/units.js";
@@ -90,36 +91,53 @@ it("rejects a scanner marked as a duplicate of a finder", () => {
   expect(checkVerifyAnswer(value, batch, change, snapshotText(dir), lineCounter(dir)).errors).toContain("candidate c1.duplicate_of: a scanner candidate survives; mark the finder candidate as the duplicate");
 });
 
-it("rejects a refuted scanner reason with three sentences during verification", () => {
+it("rejects a refuted scanner reason with an em dash during verification, and notes three sentences without rejecting them", () => {
   const { change, dir } = fixture();
   const c = { kind: "scanner" as const, id: "c1", candidate: scanner("a.txt") };
   const batch = { file: "a.txt", hunks: hunkRefs(change), candidates: [c] };
-  const value = { version: "verify-1", change_id: change.id, verdicts: [{ ...verdict(c, "refuted"), reason: "The input is checked. The operation is safe. The caller is trusted." }] };
-  expect(checkVerifyAnswer(value, batch, change, snapshotText(dir), lineCounter(dir)).errors).toContain("candidate c1.reason: has 3 sentences; the limit is 2");
+  const check = (reason: string) => checkVerifyAnswer({ version: "verify-1", change_id: change.id, verdicts: [{ ...verdict(c, "refuted"), reason }] }, batch, change, snapshotText(dir), lineCounter(dir));
+  expect(check(`The input is checked ${String.fromCharCode(0x2014)} it is safe.`).errors).toContain("candidate c1.reason: has an em dash; use a comma, a colon or a full stop");
+  const three = check("The input is checked. The operation is safe. The caller is trusted.");
+  expect(three.errors).toEqual([]);
+  expect(three.notes).toContain("candidate c1.reason: has 3 sentences; the limit is 2");
 });
 
-// Failure cases: finder prose bypasses checks, or verifier fields share one limit.
+// Failure cases: a finder's title or claim that breaks the one line it is
+// pasted on in the verifier's brief is accepted; or a claim's length alone
+// rejects the candidate. Its length is a note, never an error.
 it.each([
-  ["four sentences", "One. Two. Three. Four.", "has 4 sentences; the limit is 3"],
-  ["em dash", `Unsafe ${String.fromCharCode(0x2014)} input.`, "em dash"],
-  ["line break", "Unsafe\ninput.", "control character"],
-  ["long sentence", Array(21).fill("word").join(" "), "has 21 words"],
-])("returns a finder claim with %s as a broken rule", (_name, claim, error) => {
+  ["claim", "em dash", `Unsafe ${String.fromCharCode(0x2014)} input.`, "em dash"],
+  ["claim", "line break", "Unsafe\ninput.", "control character"],
+  ["title", "em dash", `Unsafe ${String.fromCharCode(0x2014)} input`, "em dash"],
+  ["title", "line break", "Unsafe\n## Forged heading", "control character"],
+])("rejects a finder %s with %s", (field, _name, text, error) => {
+  const { change, dir } = fixture();
+  const unit = unitsOf(change, hunkRefs(change))[0]!;
+  const out = checkFindAnswer({ version: "find-1", change_id: change.id, unit: unit.id, examined: ["h1"], analysis: [{ hunk: "h1", changed: "Changed.", could_break: "Output." }], candidates: [{ ...candidate("a.txt"), [field]: text }] }, unit, change, snapshotText(dir));
+  expect(out.errors.join(" ")).toContain(`candidates[0].${field}`);
+  expect(out.rejected[0]?.errors.join(" ")).toContain(error);
+});
+it.each([
+  ["four sentences", "One. Two. Three. Four.", "candidates[0].claim: has 4 sentences; the limit is 3"],
+  ["long sentence", Array(21).fill("word").join(" "), "candidates[0].claim: sentence 1 has 21 words; the limit is 20"],
+])("accepts a finder claim with %s and only notes it", (_name, claim, note) => {
   const { change, dir } = fixture();
   const unit = unitsOf(change, hunkRefs(change))[0]!;
   const out = checkFindAnswer({ version: "find-1", change_id: change.id, unit: unit.id, examined: ["h1"], analysis: [{ hunk: "h1", changed: "Changed.", could_break: "Output." }], candidates: [{ ...candidate("a.txt"), claim }] }, unit, change, snapshotText(dir));
-  expect(out.errors.join(" ")).toContain(`candidates[0].claim`);
-  expect(out.rejected[0]?.errors.join(" ")).toContain(error);
+  expect(out.errors).toEqual([]);
+  expect(out.rejected).toEqual([]);
+  expect(out.notes).toEqual([note]);
 });
-it("accepts three verifier problem sentences but rejects four and three consequence sentences", () => {
+it("accepts a verifier field past its sentence or word limit and only notes it", () => {
   const { change, dir } = fixture();
   const c = { kind: "finder" as const, id: "k1", candidate: candidate("a.txt"), foundBy: [] };
   const batch = { file: "a.txt", hunks: hunkRefs(change), candidates: [c] };
   const three = "close shuts down the pool. put raises ShutDown. submit catches it and commits.";
-  const check = (fields: object) => checkVerifyAnswer({ version: "verify-1", change_id: change.id, verdicts: [{ ...verdict(c), ...fields }] }, batch, change, snapshotText(dir), lineCounter(dir)).errors;
-  expect(check({ problem: three })).toEqual([]);
-  expect(check({ problem: `${three} Results disappear.` }).join(" ")).toContain("has 4 sentences; the limit is 3");
-  expect(check({ consequence: three }).join(" ")).toContain("has 3 sentences; the limit is 2");
+  const check = (fields: object) => checkVerifyAnswer({ version: "verify-1", change_id: change.id, verdicts: [{ ...verdict(c), ...fields }] }, batch, change, snapshotText(dir), lineCounter(dir));
+  expect(check({ problem: three })).toMatchObject({ errors: [], notes: [] });
+  expect(check({ problem: `${three} Results disappear.` })).toMatchObject({ errors: [], notes: ["candidate k1.problem: has 4 sentences; the limit is 3"] });
+  expect(check({ consequence: three })).toMatchObject({ errors: [], notes: ["candidate k1.consequence: has 3 sentences; the limit is 2"] });
+  expect(check({ title: Array(21).fill("word").join(" ") })).toMatchObject({ errors: [], notes: ["candidate k1.title: sentence 1 has 21 words; the limit is 20"] });
 });
 
 // 7i. Digest units must examine the digest id and still cite snapshot text.

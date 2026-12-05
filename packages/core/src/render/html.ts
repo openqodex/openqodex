@@ -20,7 +20,7 @@ import { createHash } from "node:crypto";
 import type { Candidate, ImpactEdge, ImpactSummary, Report, ReportFinding } from "../types.js";
 import { passedLines } from "../types.js";
 import type { Display, DisplayFile, DisplayHunk } from "./display.js";
-import { coverageLine, lowConfidenceReason, observationsOmittedLine, orderObservations, orderPossible, ruleLabel, verdictLine } from "./common.js";
+import { correctionRounds, coverageLine, lowConfidenceReason, observationsOmittedLine, orderObservations, orderPossible, ruleLabel, verdictLine } from "./common.js";
 import { REPORT_CSS } from "./html-style.js";
 import { fileCoverageLines, modelReviewerLine, product } from "./review.js";
 
@@ -225,7 +225,8 @@ function reviewerSentence(report: Report): string {
   if (typeof r.model === "string") parts.push(`model ${r.model}`);
   if (typeof r.effort === "string") parts.push(`effort ${r.effort}`);
   parts.push(`${fixed((r.duration_ms ?? 0) / 1000, 0)} s`, plural(usage.turns ?? 0, "turn"));
-  if ((r.rounds ?? 1) > 1) parts.push(plural(r.rounds - 1, "correction round"));
+  const corrections = correctionRounds(r);
+  if (corrections > 0) parts.push(plural(corrections, "correction round"));
   if (usage.input_tokens !== null) parts.push(`${grouped(usage.input_tokens, 0)} tokens in`);
   if (usage.output_tokens !== null) parts.push(`${grouped(usage.output_tokens, 0)} out`);
   if (usage.cost_usd !== null) parts.push(`$${fixed(usage.cost_usd, 2)}`);

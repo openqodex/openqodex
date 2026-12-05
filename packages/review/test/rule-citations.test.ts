@@ -180,7 +180,7 @@ it("asks the verifier for the citation and for a stated exception to be checked 
   const none = setup((answer) => answer, []);
   await runStagedReview(none.args);
   expect(none.briefs[0]).not.toContain("- `rule`:");
-  expect(none.briefs[0]).toContain("Set `tier` to `observation` for style, naming, docs, clarity, conventions and test coverage items. Set it to `finding` for defects.");
+  expect(none.briefs[0]).toContain("Set `tier` to `observation` for style, naming, wording, clarity, conventions and test coverage items. Set it to `finding` for defects.");
 });
 
 it("keeps a confirmed scanner candidate whose rule quote is wrong, and the finder's, both without the citation", async () => {

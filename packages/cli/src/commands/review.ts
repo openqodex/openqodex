@@ -48,6 +48,7 @@ import type { Change, ChangeScope, Config, Display, ImpactSummary, Latest, RunMa
 import { renderImpactBlock } from "@openqodex/graph";
 import { checkoutsDir, hostAgent, redactStored, ruleCoverage, wholeRepoLenses } from "@openqodex/review";
 import type { PipelineResult, ReviewerDriver } from "@openqodex/review";
+import { laptopScratch, trimGolangciCaches } from "@openqodex/scanners";
 import { announceRepoFiles } from "../agents/repo-folder.js";
 import { addTargetCheckout, checkoutOwner, inCheckouts, lfsPaths, placeSettings, removeTargetCheckout, sweepCheckouts } from "../checkout.js";
 import { EXIT_OK, EXIT_TOOL_FAILED } from "../exit-codes.js";
@@ -144,9 +145,12 @@ export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<n
   // Finalize reads the scope from the run; --all only picks the newest
   // whole-repo run when no findings path is given.
   if (finalize) return runFinalize(global, positionals[0], bools.has(ALL), args, bools.has(HANDED_OFF), values.get("--run"));
-  // Checkouts that a review of a branch or a pull request left behind.
+  // Snapshots that a review of any repository left behind, this
+  // repository's temporary refs, and old Go linter cache folders, all at
+  // once. The trim runs here too, so the cache shrinks for a developer who
+  // no longer reviews Go code. It never throws.
   const root = await findRepoRoot(global.cwd).catch(() => null);
-  if (root !== null) await Promise.all([sweepCheckouts(root), sweepTempRefs(root)]);
+  if (root !== null) await Promise.all([sweepCheckouts(), sweepTempRefs(root), trimGolangciCaches(laptopScratch())]);
   const scope = scopeFrom(bools, values);
   if (!agent) {
     return runReview({

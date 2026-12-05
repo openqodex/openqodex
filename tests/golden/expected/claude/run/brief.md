@@ -1506,15 +1506,16 @@ Fields:
 - `candidate`: the candidate id when the finding raises one; its token must equal `source`.
 - `dropped`: one entry per candidate you checked and rejected: its id, the reason, and the file and line that show why.
 
-Writing rules, checked by a script that sends back every broken rule:
+Writing rules:
 - At most 20 words per sentence.
 - At most 3 sentences in `problem`.
 - At most 2 sentences in `consequence`.
 - At most 2 sentences in `fix`.
 - At most 2 sentences in `reason`.
+- Use the active voice and name the actor. Say one fact per sentence. Use the same word for the same thing every time.
+A script checks the next two rules and sends back every break:
 - Plain text on one line: no line break, no em dash.
 - Never name a scanner or a rule id in `title`, `problem`, `consequence`, `fix`. The report shows the source separately.
-- Use the active voice and name the actor. Say one fact per sentence. Use the same word for the same thing every time.
 
 Judgement rules:
 - Raise every defect you can show from the code with confidence 0.5 or higher. Set confidence honestly. Findings under 0.7 are shown as possible issues and never counted. When you are not sure, read more code first.
