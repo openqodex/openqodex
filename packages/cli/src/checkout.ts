@@ -10,7 +10,7 @@
 // names the repository, so a later review can tell an abandoned one of its
 // own from anything else.
 import { execFile, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { OpenQodexError, quoteAlternate, readRepoFile, safeGit, safeGitEnv } from "@openqodex/core";
@@ -27,6 +27,9 @@ export const CHECKOUT_MARKER = "openqodex-checkout.json";
 
 // A checkout older than this with no finalize is abandoned.
 const ABANDONED_MS = 24 * 3600_000;
+
+// The most time a sweep spends on git forgetting removed work trees.
+const PRUNE_MS = 5_000;
 
 export type Checkout = { folder: string; tree: string };
 type Marker = { repo: string; sha: string; created: string };
@@ -146,14 +149,56 @@ export function checkoutOwner(root: string): string | null {
   return markerOf(dirname(root))?.repo ?? null;
 }
 
+// The name OpenQodex gives a snapshot folder: `work-` or a change's 12
+// character short id and a dash, then the six characters mkdtemp adds.
+const SNAPSHOT_NAME = /^(?:work|[0-9a-f]{12})-[A-Za-z0-9]{6}$/;
+
+// True when a folder with no valid marker is a snapshot OpenQodex made, as a
+// checkout that died before or while writing its marker leaves it: a
+// snapshot's name, and nothing in it, or nothing but a regular marker file
+// that was read and does not parse. A marker that cannot be read throws, so
+// its folder is kept. A folder that holds a `tree` folder is never one: a
+// removal deletes the tree before the marker (removeFolder), so a leftover
+// with a tree keeps its marker, and nothing else proves OpenQodex made it.
+function unmarkedSnapshot(name: string, folder: string): boolean {
+  if (!SNAPSHOT_NAME.test(name)) return false;
+  const entries = readdirSync(folder);
+  if (entries.length === 0) return true;
+  if (entries.length !== 1 || entries[0] !== CHECKOUT_MARKER || !lstatSync(join(folder, CHECKOUT_MARKER)).isFile()) return false;
+  const text = readFileSync(join(folder, CHECKOUT_MARKER), "utf8");
+  try {
+    return typeof (JSON.parse(text) as Partial<Marker> | null)?.repo !== "string";
+  } catch {
+    return true;
+  }
+}
+
+// Removes a folder unmarkedSnapshot found empty or holding only a broken
+// marker, never recursively: the marker file goes, then the folder only if
+// it is still empty. Anything written there since the check stays.
+export function removeUnmarkedFolder(folder: string): void {
+  // Not recursive: removes a file, and throws on a folder of that name.
+  rmSync(join(folder, CHECKOUT_MARKER), { force: true });
+  try {
+    rmdirSync(folder);
+  } catch {
+    // No longer empty: left alone.
+  }
+}
+
 // Removes every checkout older than a day, whichever repository made it: a
 // review that was never finalized, or a removal cut short. A younger one may
-// belong to a review still in progress, in any repository. A folder is aged
-// by its marker, or by the folder itself when the marker is gone. Lists only
+// belong to a review still in progress, in any repository; an older one is
+// removed even if a review still uses it. A folder is aged by its marker.
+// With no valid marker, it goes only when unmarkedSnapshot proves OpenQodex
+// made it, aged by the folder itself; anything else is left alone. Lists only
 // <home>/checkouts/, which must be a real folder, by lstat, and never follows
 // a link. A folder that cannot be removed is left for the next sweep. Then
-// git forgets the work trees that are gone, in each repository still there.
-export async function sweepCheckouts(): Promise<void> {
+// git forgets the work trees that are gone, in each repository still there,
+// for at most five seconds in all: git's own housekeeping prunes the rest.
+// `now` is the clock that deadline is read from, in milliseconds; the default
+// never jumps when the system time is changed.
+export async function sweepCheckouts(now: () => number = () => performance.now()): Promise<void> {
   const parent = checkoutsDir();
   let names: string[];
   try {
@@ -170,25 +215,38 @@ export async function sweepCheckouts(): Promise<void> {
       const st = lstatSync(folder);
       if (!st.isDirectory() || st.isSymbolicLink()) continue;
       const marker = markerOf(folder);
+      if (marker === null && !unmarkedSnapshot(name, folder)) continue;
       if (Date.now() - (marker?.mtimeMs ?? st.mtimeMs) < ABANDONED_MS) continue;
+      if (marker === null) {
+        removeUnmarkedFolder(folder);
+        continue;
+      }
       removeFolder(folder);
-      if (marker !== null) repos.add(marker.repo);
+      repos.add(marker.repo);
     } catch {
       // Gone already, or locked: the next sweep tries again.
     }
   }
-  await Promise.all([...repos].map(pruneWorktrees));
+  // One repository at a time: a sweep of many never starts many git processes at once.
+  const deadline = now() + PRUNE_MS;
+  for (const repo of repos) {
+    const left = deadline - now();
+    if (left <= 0) break;
+    // execFile takes whole milliseconds only.
+    await pruneWorktrees(repo, Math.ceil(Math.min(left, PRUNE_MS)));
+  }
 }
 
 // git forgets the work trees of `repo` whose folder is gone. The path comes
 // from an old marker, so the repository may be gone or replaced: git runs
 // only in a real folder holding .git, with no hook, no file system monitor
-// and no inherited GIT_* variable, for at most five seconds.
-async function pruneWorktrees(repo: string): Promise<void> {
+// and no inherited GIT_* variable, for at most `timeout` milliseconds. At
+// the timeout git is killed outright, so one that ignores SIGTERM stops too.
+async function pruneWorktrees(repo: string, timeout: number): Promise<void> {
   try {
     const st = lstatSync(repo);
     if (!st.isDirectory() || st.isSymbolicLink() || !existsSync(join(repo, ".git"))) return;
-    await execFileAsync("git", ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "worktree", "prune"], { cwd: repo, env: safeGitEnv(), timeout: 5_000 });
+    await execFileAsync("git", ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "worktree", "prune"], { cwd: repo, env: safeGitEnv(), timeout, killSignal: "SIGKILL" });
   } catch {
     // A repository git cannot prune keeps its records; they name no folder.
   }
