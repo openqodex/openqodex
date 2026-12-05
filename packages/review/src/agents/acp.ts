@@ -9,6 +9,10 @@ import type { ChildProcess } from "node:child_process";
 
 // One event line at most, as the other drivers bound theirs.
 export const MAX_ACP_LINE_CHARS = 16 * 1024 * 1024;
+// Answers the agent has not read yet, at most: past it the client fails,
+// so an agent that asks for file after file and never reads cannot grow
+// the queue without end.
+export const MAX_QUEUED_BYTES = 32 * 1024 * 1024;
 
 // An error answer, from the agent's reply or the client's own end.
 export class AcpError extends Error {
@@ -43,6 +47,7 @@ export function acpClient(child: ChildProcess, handlers: AcpHandlers): AcpClient
   const write = (msg: unknown): void => {
     if (ended !== null) return;
     child.stdin?.write(`${JSON.stringify(msg)}\n`);
+    if ((child.stdin?.writableLength ?? 0) > MAX_QUEUED_BYTES) fail(`the reviewer stopped: over ${MAX_QUEUED_BYTES / 1024 / 1024} MB of answers it did not read`);
   };
   const end = (why: string): void => {
     if (ended !== null) return;
@@ -74,7 +79,15 @@ export function acpClient(child: ChildProcess, handlers: AcpHandlers): AcpClient
     if (!isRecord(msg)) return;
     if (typeof msg.method === "string") {
       if (msg.id !== undefined && msg.id !== null) answer(msg.id, msg.method, msg.params);
-      else handlers.notify(msg.method, msg.params);
+      else {
+        // A handler that throws (an event nested too deep to measure) ends
+        // this client, never the process.
+        try {
+          handlers.notify(msg.method, msg.params);
+        } catch (error) {
+          fail(`the reviewer stopped: an event could not be read (${String((error as Error).message).split("\n")[0]!.slice(0, 100)})`);
+        }
+      }
       return;
     }
     if (typeof msg.id !== "number") return;
