@@ -30,7 +30,7 @@
 import { execFile } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { constants, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { constants, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { promisify } from "node:util";
@@ -62,9 +62,8 @@ const HANDSHAKE_MS = 60_000;
 const CLOSE_GRACE_MS = 3_000;
 const MAX_TRACE_CHARS = 8 * 1024 * 1024;
 const MAX_ANSWER_BYTES = 2 * 1024 * 1024;
-
-const FOLD_CASE = process.platform === "darwin" || process.platform === "win32";
-const fold = (p: string): string => (FOLD_CASE ? p.toLowerCase() : p);
+// The largest file fs/read_text_file serves.
+const MAX_READ_BYTES = 8 * 1024 * 1024;
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 // The reviewer's environment, built from nothing: what agy needs to run and
@@ -123,14 +122,15 @@ async function detect(repoRoot: string, env: NodeJS.ProcessEnv = process.env, pl
   let version: string | null;
   // It runs in a fresh empty folder, so nothing it does lands in the
   // caller's.
-  const cwd = mkdtempSync(join(tmpdir(), "oq-agy-version-"));
+  let cwd: string | null = null;
   try {
+    cwd = mkdtempSync(join(tmpdir(), "oq-agy-version-"));
     const { stdout } = await execFileAsync(bin, ["--version"], { env: childEnv, timeout: DETECT_TIMEOUT_MS, cwd });
     version = agyVersion(stdout);
   } catch (error) {
     return { ok: false, missing: `agy --version failed: ${String((error as Error).message).split("\n")[0]}`, fix: "reinstall the Antigravity CLI" };
   } finally {
-    rmSync(cwd, { recursive: true, force: true });
+    if (cwd !== null) rmSync(cwd, { recursive: true, force: true });
   }
   if (version === null) return { ok: false, missing: "agy --version printed no version number, so openqodex cannot tell whether it was tested", fix: OTHERS };
   if (!AGY_VERSIONS.includes(version)) return { ok: false, missing: `Antigravity ${version} is not a version OpenQodex has tested (tested: ${AGY_VERSIONS.join(", ")})`, fix: `${OTHERS}, or run openqodex update once a release has tested Antigravity ${version}` };
@@ -157,10 +157,11 @@ function realDir(p: string): string {
   }
 }
 
-// `path` is `root` or below it, by whole path components, case folded on
-// macOS.
+// `path` is `root` or below it, by whole path components, exactly: on a
+// case-sensitive disk another case is another folder. On a disk that folds
+// case, the real paths compared already carry the disk's own case.
 function within(root: string, path: string): boolean {
-  const rel = relative(fold(root), fold(path));
+  const rel = relative(root, path);
   return rel === "" || (!isAbsolute(rel) && rel.split(sep)[0] !== "..");
 }
 
@@ -215,11 +216,13 @@ export function reviewCopy(snapshotDir: string): string | null {
   return copies.get(snapshotDir)?.copy ?? null;
 }
 
-// The copy made for `snapshotDir` is as `check` hashed it.
+// The copy made for `snapshotDir` is as `check` hashed it. A copy that is
+// gone or was never made has changed, and so has one holding what the
+// hash cannot see: a link, a special file or a stripped name (.git too).
 export function copyUnchanged(snapshotDir: string): boolean {
   const c = copies.get(snapshotDir);
-  if (c === undefined || !existsSync(c.copy)) return true;
-  return hashSnapshot(c.copy) === c.hash;
+  if (c === undefined || !existsSync(c.copy)) return false;
+  return leftover(c.copy) === null && hashSnapshot(c.copy) === c.hash;
 }
 
 // Once per review, before the snapshot's hash: the copy agy works in. A
@@ -309,16 +312,27 @@ const copyIntact = (snapshotDir: string): boolean => {
   }
 };
 
-// How agy says it is signed out: session/new answers "Authentication
-// required" on 1.5.22 (acceptance run, signed-out probe); the rest are
-// guesses at what it prints elsewhere.
-const SIGNED_OUT = /authentication required|not (?:signed|logged) in|please (?:sign|log) in|unauthenticated/i;
+// How agy says it is signed out: a JSON-RPC error -32000 whose message is
+// exactly "Authentication required", the answer to session/new on 1.5.22
+// (signed-out probe: nothing on stderr, exit 0). Nothing else reads as
+// signed out.
+const signedOut = (error: unknown): boolean => error instanceof AcpError && error.code === -32000 && /^authentication required\.?$/i.test(error.message.trim());
 const SIGNED_OUT_LINE = servingFailure("signed-out", "Antigravity is not signed in; run agy once to sign in")!;
 // The last bytes of agy's stderr kept, in memory only: its own words (an
 // account email, a path, a token) never reach a failure line, which the
 // report and the receipt keep. Only the kinds below are read from it.
 const STDERR_TAIL = 4096;
 const STDERR_SAID = "named on Antigravity's error output";
+// An overload, on stderr, only as said of a model or a service: "overloaded"
+// alone is also a word for functions.
+const OVERLOAD_PHRASE = /\b(?:model|models|server|servers|service|backend|api|capacity)\b[^.\n]{0,30}\boverloaded\b|\boverloaded_error\b/i;
+// The kind of failure agy's error output names, read with its whitespace
+// joined, so a message wrapped across lines still reads; else null.
+function stderrKind(text: string): ReturnType<typeof servingKind> {
+  const joined = text.replace(/\s+/g, " ");
+  const kind = servingKind(joined);
+  return kind === "overloaded" && !OVERLOAD_PHRASE.test(joined) ? null : kind;
+}
 
 // One tool call as agy reported it: a failure line when it breaks the
 // boundary, else null. A read_file call's path is `args.Path`, else
@@ -396,6 +410,7 @@ function start(opts: StartOptions): ReviewerSession {
   let exited = false;
   let stderr = "";
   const names = new Map<string, string>();
+  const inputs = new Map<string, unknown>();
   const empty = (why: string): Turn => ({ finalText: "", calls: [], usage, sessionId, failure: why, ...(boundary ? { boundary: true as const } : {}) });
   // Kills the group first, then ends the turn: no turn goes on after a
   // failure. Whatever ended the turn, a changed copy is the failure.
@@ -415,11 +430,15 @@ function start(opts: StartOptions): ReviewerSession {
   };
   const timer = setTimeout(() => fail(TIMED_OUT), Math.max(0, opts.deadline - Date.now()));
   timer.unref();
-  const record = (update: Record<string, unknown>): void => {
-    const id = typeof update.toolCallId === "string" ? update.toolCallId : "";
-    const named = typeof update.name === "string" ? update.name : (names.get(id) ?? null);
+  const record = (given: Record<string, unknown>): void => {
+    const id = typeof given.toolCallId === "string" ? given.toolCallId : "";
+    const named = typeof given.name === "string" ? given.name : (names.get(id) ?? null);
     if (named !== null && id !== "") names.set(id, named);
+    // An update that gives no input (a status alone) is checked with the
+    // input already checked for its call; any paths it gives are checked.
+    const update = given.args === undefined && given.rawInput === undefined && inputs.has(id) ? { ...given, args: inputs.get(id) } : given;
     const why = checkToolCall(copy, named, update);
+    if (why === null && id !== "" && (update.args !== undefined || update.rawInput !== undefined)) inputs.set(id, update.args !== undefined ? update.args : update.rawInput);
     if (turn !== null) {
       const input = update.args !== undefined ? update.args : (update.rawInput ?? null);
       const prior = turn.calls.get(id);
@@ -463,7 +482,14 @@ function start(opts: StartOptions): ReviewerSession {
         queueMicrotask(() => fail(why, true));
         throw new AcpError("the client refused this read", -32000);
       }
-      const all = readFileSync(resolve(copy.copy, String(p.path)), "utf8").split(/(?<=\n)/);
+      // The file read is the real path, checked again, never the literal.
+      const real = realpathSync.native(resolve(copy.copy, String(p.path)));
+      if (!within(copy.real, real)) {
+        queueMicrotask(() => fail(readOutside(String(p.path)), true));
+        throw new AcpError("the client refused this read", -32000);
+      }
+      if (statSync(real).size > MAX_READ_BYTES) throw new AcpError(`the file is over ${MAX_READ_BYTES / 1024 / 1024} MB; the client does not serve it`, -32000);
+      const all = readFileSync(real, "utf8").split(/(?<=\n)/);
       const from = typeof p.line === "number" && p.line > 0 ? p.line - 1 : 0;
       const lines = typeof p.limit === "number" && p.limit > 0 ? all.slice(from, from + p.limit) : all.slice(from);
       return { content: lines.join("") };
@@ -483,12 +509,17 @@ function start(opts: StartOptions): ReviewerSession {
       stderr = (stderr + chunk.toString("utf8")).slice(-STDERR_TAIL);
     });
     proc.on("error", (e) => fail(`could not start the reviewer: ${e.message}`));
-    proc.on("exit", (code, signal) => {
+    // Its error output is read once every holder of it has closed ('close'),
+    // not at its exit: a child of agy may still be writing. The group is
+    // stopped a grace after the exit, so 'close' always comes.
+    proc.on("exit", () => {
       exited = true;
+      setTimeout(() => killGroup(proc), CLOSE_GRACE_MS).unref();
+    });
+    proc.on("close", (code, signal) => {
       clearTimeout(timer);
       if (failure !== null) return;
-      if (SIGNED_OUT.test(stderr)) return fail(SIGNED_OUT_LINE);
-      const kind = servingKind(stderr);
+      const kind = stderrKind(stderr);
       fail(kind !== null ? servingFailure(kind, STDERR_SAID)! : `the reviewer exited (${signal ?? `exit ${code}`}) before it answered`);
     });
     const c = acpClient(proc, { request: onRequest, notify: (method, params) => method === "session/update" && onUpdate(params), failed: (why) => fail(why) });
@@ -514,7 +545,7 @@ function start(opts: StartOptions): ReviewerSession {
   ready = ready.catch((error: unknown) => {
     if (failure !== null) return;
     const message = (error as Error).message.split("\n")[0]!;
-    if (SIGNED_OUT.test(message)) return fail(SIGNED_OUT_LINE);
+    if (signedOut(error)) return fail(SIGNED_OUT_LINE);
     fail(message.startsWith("the reviewer") ? message : reviewerError(message, undefined, opts.secrets));
   });
   // The snapshot path, as given and as its real path, reads as the copy in
@@ -561,7 +592,7 @@ function start(opts: StartOptions): ReviewerSession {
         },
         (error: unknown) => {
           if (failure !== null) return;
-          fail(reviewerError((error as Error).message, undefined, opts.secrets));
+          fail(signedOut(error) ? SIGNED_OUT_LINE : reviewerError((error as Error).message, undefined, opts.secrets));
         },
       );
       return ended;

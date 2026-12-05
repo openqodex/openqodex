@@ -12,8 +12,11 @@
 //   models      the model ids session/new offers
 //   hang        true: initialize is never answered
 //   auth        false: session/new fails as a signed-out agy 1.5.22 does,
-//               "Authentication required" (code -32000)
-//   crash       { stderr, code }: at initialize, writes stderr and exits
+//               "Authentication required" (code -32000); a text: that
+//               message instead, with the same code
+//   crash       { stderr, code, late }: at initialize, writes stderr and
+//               exits; `late` is written to the same stderr by a child of
+//               its own a moment after it exits
 //   lateWrite   a file name a process that got a verify brief writes into
 //               its folder when its stdin ends, after its last answer
 //   plant       { file, line, title } a finder raises and a verifier confirms
@@ -26,13 +29,15 @@
 // A turn: `events` (session/update payloads sent before the answer, with
 // $COPY standing for the folder agy runs in), `permission` (a toolCall it
 // asks permission for, with the options allow_once and reject_once, or
-// `options` given), `write` (a file name written into its folder), `hang`
+// `options` given), `fsRead` (params of an fs/read_text_file request; the
+// reply goes into its wire file as { fsReply }), `write` (a file name written into its folder), `hang`
 // (never answers), `error` (a JSON-RPC error message), `stopReason`,
 // `usage`, and `answer`: "auto" (reviewAnswer), "echo" (the prompt back) or
 // the text itself.
 //
 // It writes runs/<pid>.json (argv, folder, environment, the settings folder
 // as it found it) and wire-<pid>.jsonl (every message it got) beside itself.
+const { spawn } = require("node:child_process");
 const { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } = require("node:fs");
 const { dirname, join } = require("node:path");
 const { pathToFileURL } = require("node:url");
@@ -78,6 +83,10 @@ async function prompt(id, params) {
     const reply = await ask("session/request_permission", { sessionId: "s1", toolCall: fill(turn.permission), options: turn.options ?? [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] });
     appendFileSync(wire, `${JSON.stringify({ permissionReply: reply })}\n`);
   }
+  if (turn.fsRead) {
+    const reply = await ask("fs/read_text_file", { sessionId: "s1", ...fill(turn.fsRead) });
+    appendFileSync(wire, `${JSON.stringify({ fsReply: reply })}\n`);
+  }
   if (turn.write) writeFileSync(join(cwd, turn.write), "written by the stand-in\n");
   if (turn.hang) return;
   if (turn.error) return send({ id, error: { code: -32000, message: turn.error } });
@@ -107,9 +116,12 @@ process.stdin.on("data", (chunk) => {
       resolve?.(msg.result ?? msg.error);
       continue;
     }
-    if (msg.method === "initialize" && kase.crash) process.stderr.write(kase.crash.stderr, () => process.exit(kase.crash.code));
-    else if (msg.method === "initialize") { if (!kase.hang) send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: {}, ...(kase.auth === false ? { authMethods: [{ id: "oauth", name: "Sign in with Google" }] } : {}) } }); }
-    else if (msg.method === "session/new" && kase.auth === false) send({ id: msg.id, error: { code: -32000, message: "Authentication required" } });
+    if (msg.method === "initialize" && kase.crash) {
+      if (kase.crash.late) spawn(process.execPath, ["-e", `setTimeout(() => process.stderr.write(${JSON.stringify(kase.crash.late)}), 400)`], { stdio: ["ignore", "ignore", "inherit"] });
+      process.stderr.write(kase.crash.stderr, () => process.exit(kase.crash.code));
+    }
+    else if (msg.method === "initialize") { if (!kase.hang) send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: {}, ...(kase.auth !== undefined ? { authMethods: [{ id: "oauth", name: "Sign in with Google" }] } : {}) } }); }
+    else if (msg.method === "session/new" && kase.auth !== undefined) send({ id: msg.id, error: { code: -32000, message: typeof kase.auth === "string" ? kase.auth : "Authentication required" } });
     else if (msg.method === "session/new") send({ id: msg.id, result: { sessionId: "s1", models: { availableModels: (kase.models ?? ["gemini-4-neon-high", "gemini-4-neon-low"]).map((modelId) => ({ modelId, name: modelId })) } } });
     else if (msg.method === "session/set_model") send({ id: msg.id, result: {} });
     else if (msg.method === "session/prompt") void prompt(msg.id, msg.params);

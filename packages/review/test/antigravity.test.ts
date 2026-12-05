@@ -56,6 +56,19 @@
 //      an exit says nothing of why (solution review gap 2). Its stderr's
 //      own words (an email, a token, a path) reach the failure line, which
 //      the report and the receipt keep (security review of gap 2).
+//  T6d. A path that differs from the copy only in case counts as inside on
+//      a case-sensitive disk, and the file read is the unchecked literal
+//      path (Codex review finding 1).
+//  T15c. A copy that is gone, holds a new link or a root .git, counts as
+//      unchanged (findings 6, 7, 8, 13).
+//  T18. A status-only update of a checked call reads as a breach (finding 9).
+//  T19. A read of a huge file is loaded whole (finding 10); a read of the
+//      copy does not return the file.
+//  T31. Sign-in is read from stderr, where any line naming it moves a list
+//      on; a usage limit printed by a child after agy exits is missed; a
+//      word such as "overloaded" anywhere reads as an overload; a limit
+//      wrapped across lines is missed (reviews of the gap commits).
+//  T27d. A temporary folder detect cannot make throws out of detect.
 //  T28. close or kill during the handshake hangs, leaves agy running or the
 //      folder behind; the copy is remembered after its folder is gone.
 //  T29. review.reviewer_web: on gives agy something more.
@@ -282,6 +295,51 @@ describe("the turn (T4, T5, T6, T9, T14, T15, T16)", () => {
     });
   }
 
+  it("T6d. a path that differs from the copy only in case is outside, whatever the platform", () => {
+    const copy = { copy: "/oq-nowhere/agy/copy", real: "/oq-nowhere/agy/copy", hash: "" };
+    expect(checkToolCall(copy, "read_file", { args: { Path: "/oq-nowhere/agy/COPY/a.md" } })).toMatch(/read outside the snapshot/);
+    expect(checkToolCall(copy, "read_file", { args: { Path: "/oq-nowhere/agy/copy/a.md" } })).toBeNull();
+  });
+
+  it.skipIf(!mac)("T6d. on a disk that folds case, the copy named in another case is the copy and is read normally", async () => {
+    const s = setup();
+    await checked(s);
+    const upper = join(dirname(reviewCopy(s.tree)!), "COPY", "src/a.js");
+    writeFileSync(join(s.binDir, "agy-case.json"), JSON.stringify({ turns: [{ events: [toolCall("read_file", { Path: upper })], answer: "{}" }] }));
+    expect((await start(s).send("brief")).failure).toBeNull();
+  });
+
+  it("T18. a status-only update of a checked call is no breach; one of an unknown call, or with a path outside, is", async () => {
+    const s = setup();
+    const status = (id: string, extra: Record<string, unknown> = {}) => ({ sessionUpdate: "tool_call_update", toolCallId: id, status: "completed", ...extra });
+    writeFileSync(join(s.binDir, "agy-case.json"), JSON.stringify({ turns: [
+      { events: [{ ...toolCall("read_file", { Path: "src/a.js" }), toolCallId: "c1", status: "in_progress" }, status("c1")], answer: "{}" },
+      { events: [{ ...toolCall("read_file", { Path: "src/a.js" }), toolCallId: "c2" }, status("c2", { locations: [{ path: "/etc/hosts" }] })], answer: "{}" },
+    ] }));
+    await checked(s);
+    const session = start(s);
+    const one = await session.send("one");
+    expect(one.failure).toBeNull();
+    expect(one.calls).toHaveLength(1);
+    const two = await session.send("two");
+    expect(two.failure).toBe("the reviewer read outside the snapshot (/etc/hosts, outside the review copy)");
+    const t = setup({ turns: [{ events: [status("never-seen")], answer: "{}" }] });
+    await checked(t);
+    expect((await start(t).send("brief")).failure).toMatch(/^the reviewer used a tool it was not given|^the reviewer read outside the snapshot/);
+  });
+
+  it("T19. an fs read returns the lines asked for; a file over the bound is refused, not read, and is no breach", async () => {
+    const s = setup({}, { "src/a.js": "one\ntwo\nthree\n", "big.txt": "x".repeat(9 * 1024 * 1024) });
+    writeFileSync(join(s.binDir, "agy-case.json"), JSON.stringify({ turns: [{ fsRead: { path: "$COPY/src/a.js", line: 2, limit: 1 } }, { fsRead: { path: "$COPY/big.txt", line: 1, limit: 1 }, answer: "{}" }].map((t) => ({ answer: "{}", ...t })) }));
+    await checked(s);
+    const session = start(s);
+    expect((await session.send("one")).failure).toBeNull();
+    expect((await session.send("two")).failure).toBeNull();
+    const replies = s.wire().filter((m) => "fsReply" in m).map((m) => m.fsReply as Record<string, unknown>);
+    expect(replies[0]).toEqual({ content: "two\n" });
+    expect(String(replies[1]!.message)).toMatch(/over 8 MB/);
+  });
+
   it("T6. a location that is not text fails closed", () => {
     const copy = { copy: "/x/copy", real: "/x/copy", hash: "" };
     expect(checkToolCall(copy, "read_file", { args: { Path: "/x/copy/a" }, locations: [{ path: 3 }] })).toMatch(/read outside the snapshot/);
@@ -374,6 +432,24 @@ describe("the turn (T4, T5, T6, T9, T14, T15, T16)", () => {
       expect(turn.boundary).toBe(true);
     });
   }
+
+  it("T15c. a copy that is gone, holds a new link, or a .git at its root, has changed; an unknown snapshot has no unchanged copy", async () => {
+    const s = setup();
+    await checked(s);
+    const copy = reviewCopy(s.tree)!;
+    expect(copyUnchanged(s.tree)).toBe(true);
+    symlinkSync("/etc/hosts", join(copy, "hosts"));
+    expect(copyUnchanged(s.tree)).toBe(false);
+    const t = setup();
+    await checked(t);
+    mkdirSync(join(reviewCopy(t.tree)!, ".git"));
+    expect(copyUnchanged(t.tree)).toBe(false);
+    const u = setup();
+    await checked(u);
+    renameSync(reviewCopy(u.tree)!, join(tempDir("oq-agy-gone-"), "copy"));
+    expect(copyUnchanged(u.tree)).toBe(false);
+    expect(copyUnchanged(join(tempDir("oq-agy-none-"), "tree"))).toBe(false);
+  });
 
   it("T16. usage adds input and cached reads, and output, across turns", async () => {
     const usage = { inputTokens: 5430, outputTokens: 1641, cachedReadTokens: 805, cachedWriteTokens: 0, thoughtTokens: 1304, totalTokens: 7876 };
@@ -531,12 +607,40 @@ describe("a signed-out or failing agy (T30)", () => {
     expect(cannotServe(turn.failure)).toBe(true);
   });
 
-  it("T30. an agy that exits saying it is not signed in cannot serve, with the line to sign in", async () => {
+  it("T31. sign-in is read only from the JSON-RPC error: stderr that names it is an ordinary exit", async () => {
     const s = setup({ crash: { stderr: "Error: You are not signed in. Please sign in to continue.\n", code: 1 } });
     await checked(s);
-    const turn = await start(s).send("brief");
-    expect(turn.failure).toBe("the reviewer's model cannot serve this review: Antigravity is not signed in; run agy once to sign in");
+    expect((await start(s).send("brief")).failure).toBe("the reviewer exited (exit 1) before it answered");
   });
+
+  it("T31. a session/new error that only starts with the words is no sign-in; a prompt answered with the exact error is", async () => {
+    const s = setup({ auth: "Authentication required for the extension marketplace" });
+    await checked(s);
+    const other = await start(s).send("brief");
+    expect(other.failure).not.toContain("not signed in");
+    expect(cannotServe(other.failure)).toBe(false);
+    const t = setup({ turns: [{ error: "Authentication required" }] });
+    await checked(t);
+    expect((await start(t).send("brief")).failure).toBe("the reviewer's model cannot serve this review: Antigravity is not signed in; run agy once to sign in");
+  });
+
+  it("T31. a usage limit a child prints after agy exits is still read", async () => {
+    const s = setup({ crash: { stderr: "", code: 1, late: "Error: You've hit your usage limit.\n" } });
+    await checked(s);
+    expect((await start(s).send("brief")).failure).toBe("the reviewer hit its usage or plan limit (named on Antigravity's error output)");
+  });
+
+  for (const [what, stderr, failure] of [
+    ["an overloaded function is no overload", "note: operator+ overloaded for Vec\n", "the reviewer exited (exit 1) before it answered"],
+    ["an overloaded model is", "The model is overloaded. Try again later.\n", "the reviewer's model cannot serve this review: it is overloaded (named on Antigravity's error output)"],
+    ["a rate limit wrapped across lines is read", "Error: you hit the rate\nlimit; retry in 30s\n", "the reviewer hit a rate limit (named on Antigravity's error output)"],
+  ] as const) {
+    it(`T31. on stderr, ${what}`, async () => {
+      const s = setup({ crash: { stderr, code: 1 } });
+      await checked(s);
+      expect((await start(s).send("brief")).failure).toBe(failure);
+    });
+  }
 });
 
 describe("detect (T27)", () => {
@@ -553,6 +657,14 @@ describe("detect (T27)", () => {
     vi.stubEnv("PATH", `${s.binDir}:/usr/bin:/bin`);
     expect(await detectAntigravity(tempDir("oq-agy-repo-"))).toEqual({ ok: true, version: "1.5.22", bin: s.bin });
     expect(existsSync(join(s.binDir, "models-ran"))).toBe(false);
+  });
+
+  it.skipIf(!mac)("T27d. a temporary folder detect cannot make is a failed detect, not a throw", async () => {
+    const s = setup();
+    vi.stubEnv("PATH", `${s.binDir}:/usr/bin:/bin`);
+    const repo = tempDir("oq-agy-repo-");
+    vi.stubEnv("TMPDIR", "/oq-nowhere/tmp");
+    expect(await detectAntigravity(repo)).toMatchObject({ ok: false, missing: expect.stringMatching(/^agy --version failed: /) });
   });
 
   it.skipIf(!mac)("T27c. agy --version runs in a fresh temporary folder, never the caller's, and the folder goes after", async () => {
