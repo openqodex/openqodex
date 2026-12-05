@@ -13,7 +13,8 @@
 //  4. A Go call to a function of its own package, defined in an unread
 //     file of that package, is recorded as a missing definition.
 //  5. A Ruby call to a global method defined only in an unread file is
-//     recorded as a missing definition.
+//     recorded as a missing definition, at the top level or as a bare call
+//     inside a class, where it is first looked up as the class's own method.
 //  6. The fix hides real misses too: a call to a name a read file does not
 //     define is no longer reported.
 import { afterAll, describe, expect, it } from "vitest";
@@ -36,7 +37,7 @@ const LIB_TS = (n: number) =>
 const LIB_PY = (n: number) =>
   `from app.a import *\nfrom zapp.zz_b import *\nfrom zapp import zz_helper\n\n\ndef keep():\n    return shared() + zz_helper.helper() + ${n}\n`;
 const LIB_GO = (n: number) => `package zgo\n\nfunc Keep() int {\n\treturn Zhelper() + ${n}\n}\n`;
-const LIB_RB = (n: number) => `def keep_rb\n  zz_rb_helper(1) + ${n}\nend\n`;
+const LIB_RB = (n: number) => `def keep_rb\n  zz_rb_helper(1) + ${n}\nend\n\nclass KeepRb\n  def run\n    zz_rb_helper(${n})\n  end\nend\n`;
 
 async function cutBuild() {
   const files: Record<string, string> = {
@@ -86,7 +87,7 @@ describe("calls into files the budget left unread", async () => {
       ["lib/keep.rb", "zz_rb_helper"],
     ] as const) {
       const sites = at(file, name);
-      expect(sites.length, `${file} ${name}`).toBeGreaterThan(0);
+      expect(sites.length, `${file} ${name}`).toBeGreaterThan(file === "lib/keep.rb" ? 1 : 0);
       for (const u of sites) expect(u.cause, `${file} ${name}`).toBe("file-not-parsed");
     }
     expect(graph.misses.filter((m) => ["helper", "Zhelper", "zz_rb_helper"].includes(m.name))).toEqual([]);

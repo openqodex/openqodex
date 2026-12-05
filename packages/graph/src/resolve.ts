@@ -3196,6 +3196,8 @@ export function createWorld(input: ResolveInput): World {
           const global = rbGlobal(call.name);
           if (typeof global === "object" && "ids" in global) return global;
           if (builtin) return { ext: true };
+          // An unread file may define it: a read gap, not a missing method.
+          if (typeof global === "object" && "unknown" in global && global.unknown === "file-not-parsed") return global;
         }
         // this or self may be an instance of a subclass that overrides the
         // method; a Go value is never anything but its own type.
