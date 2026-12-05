@@ -448,7 +448,10 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
   const reader = new RepoReader(args.repoRoot);
   const only = args.only === undefined ? undefined : new Set(args.only);
   const inv = args.inventory ? listInventory(args.repoRoot, reader, { files: args.inventory, maxFileBytes, only }) : await takeInventory(args.repoRoot, reader, { maxFileBytes, only });
-  const known = new Set(inv.entries.map((e) => e.path));
+  // Every eligible file is known, read or not: an import lands on a file
+  // over the size cap or one that could not be read, and a lookup there is
+  // a gap (unread, below), never a missing definition.
+  const known = new Set([...inv.entries.map((e) => e.path), ...inv.tooBig, ...inv.unreadable]);
   for (const f of inv.all) if (f.endsWith("__init__.py") && langOf(f) !== null) known.add(f);
   for (const f of inv.tooBig) notRead.push({ file: f, reason: "size" });
   for (const f of inv.unreadable) notRead.push({ file: f, reason: "unreadable" });
