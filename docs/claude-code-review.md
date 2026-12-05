@@ -277,10 +277,11 @@ You can open the saved summary file, described below.
 
 Every unexamined range has its own entry in the report.
 The receipt names the first ten, then prints `and N more; the report names each one`.
-The receipt's `Changed ranges` line takes one of three forms:
+The receipt's `Changed ranges` line takes one of four forms:
 
 - counts per label, such as `Changed ranges: 40 in a finder's brief, 1 structural summary, 2 by page, 0 read by the reviewer, 0 not examined`;
-- `Changed ranges: N examined, M not examined; coverage labels not recorded`, for a record without labels, as from the single pass;
+- `Changed ranges: N examined, M not examined, in one pass by the one-step reviewer`, for a one-step review (`review_mode` one-step in `report.json`, set by `review.stages: false` or `--stages`), which has no coverage labels by design;
+- `Changed ranges: N examined, M not examined; coverage labels not recorded`, for a record without labels, as from a single pass that did not record its mode;
 - `Changed ranges: N examined, M not examined; range source counts not recorded`, for a record with labels but no list of ranges.
 
 The same review is in `.openqodex/reviews/<time>-<id>/` in your repository, as `report.html`, `report.md`, `report.json` and `report.sarif`.
