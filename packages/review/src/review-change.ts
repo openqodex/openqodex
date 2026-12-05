@@ -981,7 +981,19 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       const agent = seat !== null && "driver" in seat ? seat : null;
       const keyed = seat !== null && "keyed" in seat ? seat.keyed : null;
       // The model this seat reviews with: a keyed provider's, or the host's.
-      const model: NonNullable<ReviewDeps["model"]> | null = keyed ? { reviewer: keyed.reviewer } : hostModel;
+      // A keyed provider's host joins the seat's sent_to when a request to
+      // it starts, never before.
+      const model: NonNullable<ReviewDeps["model"]> | null = keyed
+        ? {
+            reviewer: {
+              ...keyed.reviewer,
+              complete: (request) => {
+                if (!ctx.sentTo.includes(keyed.host)) ctx.sentTo.push(keyed.host);
+                return keyed.reviewer.complete.call(keyed.reviewer, request);
+              },
+            },
+          }
+        : hostModel;
       // A keyed seat's calls retry their passing failures, its sessions
       // sharing one pace, so one rate limit slows the whole seat.
       const retry = keyed ? (deps.retry ?? DEFAULT_RETRY) : null;
@@ -1037,7 +1049,6 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       // warning, which --quiet does not hide.
       if (keyed && refused === null && !stopped) {
         warn(`openqodex: this review sends the change to ${keyed.provider} at ${keyed.baseUrl}. ${keyed.keyEnv !== null ? `It uses the key in ${keyed.keyEnv}.` : "It sends no key."}`);
-        if (!ctx.sentTo.includes(keyed.host)) ctx.sentTo.push(keyed.host);
       }
       // What a model reviewer's tools read: the snapshot, the change, the
       // graph, and the folder scopes when the review has any.

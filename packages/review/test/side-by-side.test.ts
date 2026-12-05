@@ -337,6 +337,15 @@ describe("reviewers side by side in the review core", () => {
     expect(r.report.seats!.map((s) => s.sent_to)).toEqual([undefined, ["stub.example"]]);
   });
 
+  it("6b. a keyed seat that sent no request names no address it sent to (review finding 38)", async () => {
+    const log: Log = [];
+    const stub = fixtureModel({ model: "stub-model" });
+    const { result } = await review({ seats: [{ tool: "claude" }, { provider: "stub", model: "stub-model" }], drivers: [tool("claude", log, { findings: [] })], keyed: { stub }, log, timeoutMs: 1 });
+    expect(log).not.toContain("request stub");
+    const seats = result.ended === "side-by-side" ? result.report.seats! : [];
+    for (const s of seats) expect(s.sent_to, s.name).toBeUndefined();
+  });
+
   it("7. the timings count each phase once, the reviewer phase included", async () => {
     const log: Log = [];
     const { result } = await review({ seats: [{ tool: "claude" }, { tool: "codex" }], drivers: [tool("claude", log), tool("codex", log)], log });
