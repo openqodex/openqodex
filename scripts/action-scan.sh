@@ -184,6 +184,10 @@ for runtime in ruby gem go uv xz; do
 done
 PATH="${links}:${BOOTSTRAP_PATH}"
 export PATH
+# Keyed providers are the developer's own: a runner's never get the code,
+# whatever its OpenQodex home defines.
+OPENQODEX_PROVIDERS=0
+export OPENQODEX_PROVIDERS
 
 # While a program's output goes to the job log, the runner reads no workflow
 # command in it: the output sits between ::stop-commands::<token> and

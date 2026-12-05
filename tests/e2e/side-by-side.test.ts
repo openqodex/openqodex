@@ -96,7 +96,7 @@ function machine(a: Stub, b: Stub): string {
 type Run = { status: number | null; stdout: string; stderr: string };
 function review(dir: string, home: string, args: string[] = []): Run {
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: tempDir("oq-sbs-user-"), OPENQODEX_HOME: home, STUB_KEY: KEY, OTHER_KEY: KEY, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", OPENQODEX_AUTO_UPDATE: "0", PATH: [dirname(process.execPath), process.env.PATH].join(delimiter) };
-  for (const k of ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CURSOR_AGENT", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "NODE_OPTIONS", "NODE_USE_ENV_PROXY", "NODE_TLS_REJECT_UNAUTHORIZED", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR"]) delete env[k];
+  for (const k of ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CURSOR_AGENT", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "NODE_OPTIONS", "NODE_USE_ENV_PROXY", "NODE_TLS_REJECT_UNAUTHORIZED", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "OPENQODEX_PROVIDERS"]) delete env[k];
   const p = spawnSync(process.execPath, [bin, "review", "--no-install", "--only", "sqllint", "--no-color", ...args], { cwd: dir, env, encoding: "utf8", timeout: 240_000 });
   return { status: p.status, stdout: p.stdout ?? "", stderr: p.stderr ?? String(p.error ?? "") };
 }

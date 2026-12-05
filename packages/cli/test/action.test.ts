@@ -136,6 +136,7 @@ function runStep(dir: string, env: Record<string, string>, before: string[] = []
       'if [ -n "$OQ_ARGS" ]; then printf "%s\\n" "$*" >> "$OQ_ARGS"; fi',
       'if [ -n "$OQ_FOLDERS" ]; then pwd -P >> "$OQ_FOLDERS"; fi',
       'if [ -n "$OQ_PATHS" ]; then printf "%s\\n" "$PATH" >> "$OQ_PATHS"; fi',
+      'if [ -n "$OQ_PROVIDERS_SEEN" ]; then echo "$1 ${OPENQODEX_PROVIDERS-unset}" >> "$OQ_PROVIDERS_SEEN"; fi',
       'if [ "$1" = "doctor" ] && [ -n "$OQ_DOCTOR_JSON_FAILS" ]; then case " $* " in *" --json "*) exit 2 ;; esac; fi',
       'if [ "$1" = "doctor" ]; then shift; set -- doctor $(for a in "$@"; do [ "$a" = "--install" ] || printf "%s\\n" "$a"; done); fi',
       'if [ "$1" = "scan" ] && [ -z "$OQ_ALL_SCANNERS" ]; then shift; set -- scan --no-install --only sqllint "$@"; fi',
@@ -569,8 +570,13 @@ describe("the review mode, without a reviewer", () => {
 
   it("R39b. a list of keyed providers alone under review: required installs no Claude Code and leaves the reviewer to the review (review finding 51)", () => {
     const args = callsFile();
-    const r = runStep(listedRepo("version: 1\nreview:\n  reviewers:\n    - provider: openrouter\n      model: deepseek/deepseek-chat\n"), { OQ_ARGS: args, OQ_ONLY_SQLLINT: "1", ...noAgents(), REVIEW: "required" });
+    const seen = callsFile();
+    const r = runStep(listedRepo("version: 1\nreview:\n  reviewers:\n    - provider: openrouter\n      model: deepseek/deepseek-chat\n"), { OQ_ARGS: args, OQ_PROVIDERS_SEEN: seen, OQ_ONLY_SQLLINT: "1", ...noAgents(), REVIEW: "required" });
     expect(r.stdout).not.toContain("Installing Claude Code");
+    // Every command runs with keyed providers off: a runner's own never get the code (review finding 19).
+    const lines = readFileSync(seen, "utf8").trim().split("\n");
+    expect(lines.some((l) => l.startsWith("review "))).toBe(true);
+    for (const line of lines) expect(line, line).toMatch(/ 0$/);
     const review = readFileSync(args, "utf8").split("\n").find((l) => l.startsWith("review "));
     expect(review).toBeDefined();
     expect(review).not.toContain("--reviewer claude");

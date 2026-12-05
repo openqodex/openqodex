@@ -124,9 +124,10 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", ()
 }
 
 type Run = { status: number | null; stdout: string; stderr: string };
-function review(dir: string, home: string, args: string[] = [], path: string[] = []): Run {
+function review(dir: string, home: string, args: string[] = [], path: string[] = [], extra: NodeJS.ProcessEnv = {}): Run {
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: tempDir("oq-keyed-user-"), OPENQODEX_HOME: home, STUB_KEY: KEY, OTHER_KEY: KEY, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", OPENQODEX_AUTO_UPDATE: "0", PATH: [...path, dirname(process.execPath), process.env.PATH].join(delimiter) };
-  for (const k of ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CURSOR_AGENT", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "NODE_OPTIONS", "NODE_USE_ENV_PROXY", "NODE_TLS_REJECT_UNAUTHORIZED", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "OPENROUTER_API_KEY", "DEEPSEEK_API_KEY"]) delete env[k];
+  for (const k of ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CURSOR_AGENT", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "NODE_OPTIONS", "NODE_USE_ENV_PROXY", "NODE_TLS_REJECT_UNAUTHORIZED", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "OPENQODEX_PROVIDERS", "OPENROUTER_API_KEY", "DEEPSEEK_API_KEY"]) delete env[k];
+  Object.assign(env, extra);
   const p = spawnSync(process.execPath, [bin, "review", "--no-install", "--only", "sqllint", "--no-color", ...args], { cwd: dir, env, encoding: "utf8", timeout: 240_000 });
   return { status: p.status, stdout: p.stdout ?? "", stderr: p.stderr ?? String(p.error ?? "") };
 }
@@ -268,6 +269,19 @@ describe("a keyed review through the command", () => {
     expect(r.status, r.stderr).toBe(2);
     expect(s.requests()).toHaveLength(0);
     expect(r.stderr).toMatch(/keyed providers are off/i);
+  });
+
+  it("10. OPENQODEX_PROVIDERS=0, as the GitHub Action sets it, turns off a provider the machine defines: nothing is sent (review finding 19)", async () => {
+    const dir = repo(listing("provider: stub\n      model: stub-model"));
+    const s = await stub(dir);
+    const home = machine(`  stub:\n    base_url: ${s.url}\n    key_env: STUB_KEY\n`);
+    for (const args of [[], ["--reviewer", "stub:stub-model"]]) {
+      const r = review(dir, home, args, [], { OPENQODEX_PROVIDERS: "0" });
+      expect(r.status, r.stderr).toBe(2);
+      expect(r.stderr).toContain("keyed providers are off for this run: OPENQODEX_PROVIDERS is 0.");
+      expect(r.stderr).not.toContain(sends(s));
+    }
+    expect(s.requests()).toHaveLength(0);
   });
 
   it("9. --reviewer stub:<model> names the machine's own problem with stub, and sends nothing", async () => {

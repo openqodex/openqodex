@@ -234,9 +234,15 @@ function definition(name: string, value: unknown): ProviderDefinition | string {
 }
 
 // The providers this machine defines, read from the trusted home only.
-export function machineProviders(homes: MachineHomes = machineHomes()): MachineProviders {
+// OPENQODEX_PROVIDERS=0 turns every one off for the run (the GitHub Action
+// sets it, so a runner's own providers never get the code).
+export function machineProviders(homes: MachineHomes = machineHomes(), env: NodeJS.ProcessEnv = process.env): MachineProviders {
   const trust = trustedProviderHome(homes);
   const out: MachineProviders = { trust, definitions: new Map(), problems: new Map(), fileProblem: null };
+  if (env.OPENQODEX_PROVIDERS === "0") {
+    out.fileProblem = "keyed providers are off for this run: OPENQODEX_PROVIDERS is 0.";
+    return out;
+  }
   if (!trust.ok) return out;
   if (lstatSync(join(trust.home, "config.yaml"), { throwIfNoEntry: false }) === undefined) return out;
   let read;
@@ -381,7 +387,7 @@ export type ResolvedProvider = {
 export function resolveProvider(name: string, model: string, ctx: { repoRoot: string; env?: NodeJS.ProcessEnv; execArgv?: readonly string[]; homes?: MachineHomes; machine?: MachineProviders }): ResolvedProvider | { ok: false; reason: string } {
   const homes = ctx.homes ?? machineHomes();
   const env = ctx.env ?? process.env;
-  const m = ctx.machine ?? machineProviders(homes);
+  const m = ctx.machine ?? machineProviders(homes, env);
   if (!m.trust.ok) return { ok: false, reason: `keyed providers are off for this run: the OpenQodex home ${m.trust.home} ${m.trust.why}` };
   if (m.fileProblem !== null) return { ok: false, reason: m.fileProblem };
   const problem = m.problems.get(name);
