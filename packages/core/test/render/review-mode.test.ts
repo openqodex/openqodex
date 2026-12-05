@@ -9,6 +9,8 @@
 //     report) gains a line.
 //  4. A one-step review's receipt says its coverage labels were "not
 //     recorded", as if a record had been lost.
+//  5. The config line names .openqodex/config.yaml, though the review may
+//     have read .openqodex.yaml, a --config file or no file at all.
 import { expect, it } from "vitest";
 import { completionRecord } from "../../src/completion.js";
 import { finalizeReview } from "../../src/finalize.js";
@@ -31,8 +33,11 @@ function report(mode?: ReviewModeRecord): Report {
 const outputs = (r: Report) => [renderReview(r, { format: "markdown" }).replace(/\\([()])/g, "$1"), renderReceipt(r, paths), renderHtml({ report: r, display: null })];
 
 it("1. names a config mode in all three outputs", () => {
-  for (const out of outputs(report({ mode: "staged", source: "config", reason: null }))) expect(out).toContain("staged, set by review.stages in .openqodex/config.yaml.");
-  expect(renderReceipt(report({ mode: "staged", source: "config", reason: null }), paths)).toContain("Review mode: staged, set by review.stages in .openqodex/config.yaml.");
+  for (const out of outputs(report({ mode: "staged", source: "config", reason: null }))) {
+    expect(out).toContain("staged, set by review.stages.");
+    expect(out).not.toContain(".openqodex/config.yaml");
+  }
+  expect(renderReceipt(report({ mode: "staged", source: "config", reason: null }), paths)).toContain("Review mode: staged, set by review.stages.");
 });
 
 it("1. names a flag mode", () => {

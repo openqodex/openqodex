@@ -32,7 +32,7 @@ export function observationsOmittedLine(report: Report): string | null {
 export function reviewModeText(report: Report): string | null {
   const m = report.review_mode;
   if (!m) return null;
-  if (m.source === "config") return `${m.mode}, set by review.stages in .openqodex/config.yaml.`;
+  if (m.source === "config") return `${m.mode}, set by review.stages.`;
   if (m.source === "flag") return `${m.mode}, set by --stages ${m.mode}.`;
   const r = m.reason;
   const measured = r === null ? [] : [
