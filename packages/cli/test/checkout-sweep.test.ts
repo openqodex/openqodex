@@ -212,7 +212,8 @@ describe("sweepCheckouts", () => {
     // A stand-in git that ignores SIGTERM and would run for ten seconds.
     const bin = join(home, "bin");
     mkdirSync(bin);
-    writeFileSync(join(bin, "git"), `#!/bin/sh\nexec /usr/bin/perl -e '$SIG{TERM} = "IGNORE"; sleep 10'\n`);
+    const log = join(home, "git.log");
+    writeFileSync(join(bin, "git"), `#!/bin/sh\necho start >> '${log}'\nexec /usr/bin/perl -e '$SIG{TERM} = "IGNORE"; sleep 10'\n`);
     chmodSync(join(bin, "git"), 0o755);
     process.env.PATH = `${bin}:${saved.path}`;
     const repo = join(home, "repo");
@@ -220,10 +221,11 @@ describe("sweepCheckouts", () => {
     const marked = snapshotFolder("work-");
     writeFileSync(join(marked, CHECKOUT_MARKER), JSON.stringify({ repo, sha: "0".repeat(40), created: old.toISOString() }));
     age(join(marked, CHECKOUT_MARKER));
-    // A clock where the deadline is a tenth of a second away when git starts.
-    const ticks = [0, 4_900];
+    // A clock where the deadline is one second away when git starts.
+    const ticks = [0, 4_000];
     const started = performance.now();
     await sweepCheckouts(() => ticks.shift() ?? 10_000);
     expect(performance.now() - started).toBeLessThan(5_000);
+    expect(readFileSync(log, "utf8")).toBe("start\n");
   }, 15_000);
 });
