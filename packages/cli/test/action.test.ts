@@ -567,6 +567,15 @@ describe("the review mode, without a reviewer", () => {
     expect(outputOf(r.outputs, "review-status")).toBe("off");
   }, 60_000);
 
+  it("R39b. a list of keyed providers alone under review: required installs no Claude Code and leaves the reviewer to the review (review finding 51)", () => {
+    const args = callsFile();
+    const r = runStep(listedRepo("version: 1\nreview:\n  reviewers:\n    - provider: openrouter\n      model: deepseek/deepseek-chat\n"), { OQ_ARGS: args, OQ_ONLY_SQLLINT: "1", ...noAgents(), REVIEW: "required" });
+    expect(r.stdout).not.toContain("Installing Claude Code");
+    const review = readFileSync(args, "utf8").split("\n").find((l) => l.startsWith("review "));
+    expect(review).toBeDefined();
+    expect(review).not.toContain("--reviewer claude");
+  }, 60_000);
+
   it("R40. a side by side set alone counts as a list: the review gets no --reviewer claude, and the log says side by side", () => {
     const codex = tempDir("oq-agent-");
     writeFileSync(join(codex, "codex"), "#!/bin/sh\necho \"codex-cli 0.160.0\"\nexit 0\n");

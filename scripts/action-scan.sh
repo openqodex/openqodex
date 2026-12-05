@@ -489,7 +489,10 @@ process.stdout.write(`${tools.join(" ")}\n${keyed}\n${set.length}\n`);
     case "$tool" in claude | codex) listed="${listed:+${listed} }${tool}" ;; esac
   done
 fi
-wants() { case " ${listed:-claude} " in *" $1 "*) return 0 ;; esac; return 1; }
+# Without a list, Claude Code; a known list of keyed providers only wants
+# no login tool, so Claude Code is never installed for it.
+if [ "$list" = "known" ] && [ -z "$listed" ] && [ "$keyed" -gt 0 ]; then unlisted=""; else unlisted=claude; fi
+wants() { case " ${listed:-$unlisted} " in *" $1 "*) return 0 ;; esac; return 1; }
 codex_bin=""
 codex_out=""
 if [ -n "$listed" ] && wants codex; then
