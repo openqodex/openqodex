@@ -14,7 +14,9 @@ afterAll(removeTempDirs);
 function review(label: string, session: string, tool: string, path: string, refused = true, stages = true) {
   const dir = demo(label);
   fixDemoSecret(dir);
-  writeConfig(dir, `review:\n  stages: ${stages}\n`);
+  // The project lists the reviewer --reviewer names, so the run writes the
+  // push record read below.
+  writeConfig(dir, `review:\n  stages: ${stages}\n  reviewers:\n    - tool: claude\n`);
   const tools = toolsHome;
   const env = stagedProviderEnv("claude", {
     OPENQODEX_STANDIN_TOOL_SESSION: session,

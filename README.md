@@ -167,9 +167,10 @@ You or your agent can also add a compatible scanner by its GitHub link in `.open
 
 ## What it does not do yet
 
-- No reviewer other than Claude Code or Codex. Cursor cannot be the reviewer. `cursor-agent` 2025.09.18 offered no way to limit it to reading.
+- No login reviewer other than Claude Code or Codex. A keyed provider reviews on a key instead. Cursor cannot be the reviewer. `cursor-agent` 2025.09.18 offered no way to limit it to reading.
 - Without a reviewer, `review` prints "Full review unavailable" and exits 2. It saves the scanner findings, unchecked, to `unchecked-candidates.json`. It also names a fallback command, `review --agent`. In that fallback, your coding agent reviews its own change.
 - Inside the Codex sandbox, a second Codex process does not start. So Codex cannot be the reviewer there. OpenQodex tested this with codex-cli 0.160.0 on macOS.
+- No key needed. A keyed provider stays off until you add one on your machine.
 - No Homebrew formula, no install script and no Docker image in this version. Install through npm.
 - No offline copy of the vulnerability databases. osv-scanner checks every lockfile through osv.dev. cargo-deny downloads the RustSec advisory database.
 - No review finds every problem. The report names each stage that did not run.
@@ -186,7 +187,8 @@ OpenQodex is free and open source under Apache 2.0. It runs on your machine, in 
 
 - Node 22 or newer, and git.
 - macOS or Linux. CI runs the gate on Node 22, on macOS and on Ubuntu Linux. No test runs on Windows or WSL.
-- For a full review: Claude Code or Codex, installed and logged in. OpenQodex needs no account or API key of its own.
+- For a full review: Claude Code or Codex, installed and logged in. OpenQodex needs no account. No key needed.
+- Or a [keyed provider](https://github.com/openqodex/openqodex/blob/main/docs/config.md#keyed-providers) set up on your machine, with its key. Select it with `--reviewer <provider>:<model>`, or in the project's reviewer list. It reviews a change. A review of the whole repository (`--all`) still needs Claude Code or Codex.
 - Some scanners need a language runtime that OpenQodex does not install. brakeman and rubocop need Ruby. golangci-lint needs Go. cargo-deny needs Cargo.
 
 ## Documentation

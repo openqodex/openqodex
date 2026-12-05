@@ -9,7 +9,7 @@
 import { platform as osPlatform, release } from "node:os";
 import { OPERATIONS } from "@openqodex/graph";
 import { OpenQodexError } from "@openqodex/core";
-import type { CompletionRecord, Report, ScannerRunSummary } from "@openqodex/core";
+import type { AnyCompletionRecord, Report, ScannerRunSummary } from "@openqodex/core";
 import { failureCode } from "../feedback.js";
 
 // ---------- the closed lists ----------
@@ -252,12 +252,14 @@ export const TABLES: Record<EventName, Record<string, Kind>> = {
     cleanupFailed: B,
     verdict: word(VERDICTS),
     exitCode: { kind: "exit" },
-    reviewer: word(["claude", "codex", "cursor", "other"]),
+    reviewer: word(["claude", "codex", "cursor", "keyed", "other"]),
     reviewerVersion: { kind: "version" },
     modelRequested: { kind: "model" },
     modelReported: { kind: "model" },
     effortRequested: word([...EFFORTS, "other", "default"]),
     reviewersPassed: N,
+    seats: N,
+    seatsComplete: N,
     staged: B,
     web: B,
     sessions: N,
@@ -539,15 +541,20 @@ export type ReviewInput = {
   exitCode: number;
   staged?: boolean;
   web?: boolean;
-  // The reviewer that started (a driver's name) and its version text.
+  // The reviewer that started (a driver's name, or `keyed` for any keyed
+  // provider, whose name never leaves the machine) and its version text.
   reviewer?: string | null;
   reviewerVersion?: string;
-  completion?: CompletionRecord | null;
+  completion?: AnyCompletionRecord | null;
   report?: Report | null;
   // The model names on each call record; null where the agent named none.
   modelsReported?: (string | null)[];
   inputTokens?: number | null;
   outputTokens?: number | null;
+  // Side by side: how many reviewers were asked, and how many finished a
+  // complete review. `reviewer` is then the lead's.
+  seats?: number;
+  seatsComplete?: number;
 };
 
 // The model the agent reported, across every call: one name, `mixed` for
@@ -570,10 +577,12 @@ export function reviewProps(o: ReviewInput): Record<string, unknown> {
   const p: Record<string, unknown> = { mode: o.mode, scope: o.scope, fromInit: o.fromInit, ended: o.ended, cleanupFailed: o.cleanupFailed, exitCode: o.exitCode };
   if (o.staged !== undefined) p.staged = o.staged;
   if (o.web !== undefined) p.web = o.web;
-  const served = o.completion?.reviewer ?? null;
+  // A keyed review's model record: its model, never its provider or host.
+  const keyed = o.completion?.contract === "openqodex-model-review-1" ? o.completion : null;
+  const served = o.completion && o.completion.contract !== "openqodex-model-review-1" ? o.completion.reviewer : null;
   const reviewer = served?.driver ?? o.reviewer ?? null;
   if (reviewer !== null) {
-    p.reviewer = ["claude", "codex", "cursor"].includes(reviewer) ? reviewer : "other";
+    p.reviewer = ["claude", "codex", "cursor", "keyed"].includes(reviewer) ? reviewer : "other";
     const version = served?.version ?? o.reviewerVersion;
     if (version !== undefined) p.reviewerVersion = version;
   }
@@ -585,7 +594,15 @@ export function reviewProps(o: ReviewInput): Record<string, unknown> {
     p.rounds = served.rounds;
     p.turns = served.usage.turns;
   }
+  if (keyed !== null) {
+    p.modelRequested = canonicalModel(keyed.reviewer.model);
+    p.reviewersPassed = keyed.passed?.length ?? 0;
+    p.sessions = keyed.sessions?.length ?? 1;
+    p.turns = keyed.reviewer.calls;
+  }
   if (o.modelsReported !== undefined && reviewer !== null) p.modelReported = reported(o.modelsReported);
+  if (o.seats !== undefined) p.seats = o.seats;
+  if (o.seatsComplete !== undefined) p.seatsComplete = o.seatsComplete;
   if (o.inputTokens !== undefined && o.inputTokens !== null) p.inputTokens = o.inputTokens;
   if (o.outputTokens !== undefined && o.outputTokens !== null) p.outputTokens = o.outputTokens;
   const r = o.report;

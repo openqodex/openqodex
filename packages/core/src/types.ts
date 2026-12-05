@@ -318,6 +318,10 @@ export type Config = {
   // then Codex). Part of the config hash, so a run briefed under another
   // list is not finalized or trusted as this one.
   reviewers?: ReviewerEntry[];
+  // review.side_by_side: two or three reviewers that each review the whole
+  // change at the same time; absent when the file lists none, so a config
+  // without it hashes as before. `reviewers` is then the pool of stand-ins.
+  sideBySide?: ReviewerEntry[];
   // review.reviewer_web: false when the file sets off; absent means on.
   reviewerWeb?: boolean;
   disabledScanners: BuiltinScanner[];
@@ -629,8 +633,9 @@ export type ReviewerUsage = { turns: number; input_tokens: number | null; output
 // An entry of a project's reviewer list that did not review: `skipped`, it
 // could not start on this machine; `failed`, its model could not serve (a
 // limit, a model it does not have) and the review started again on the next
-// entry. `reason` is one line.
-export type PassedReviewer = { tool: string; model?: string; effort?: string; outcome: "skipped" | "failed"; reason: string };
+// entry. `reason` is one line. A keyed provider's entry has `provider` in
+// place of `tool`.
+export type PassedReviewer = { tool?: string; provider?: string; model?: string; effort?: string; outcome: "skipped" | "failed"; reason: string };
 
 // The entries passed over, as the report lines print them.
 export function passedLines(passed: readonly PassedReviewer[] | undefined): string[] {
@@ -856,6 +861,10 @@ export type ModelAttempt = {
   outcome: "ok" | "failed" | "refused";
   usage: ModelCallUsage | null;
   durationMs: number;
+  // A keyed provider's retry: the first request of the call this one
+  // repeats, and why a failed request failed.
+  retryOf?: string;
+  failureKind?: string;
 };
 
 // The completion record of a review by a model reviewer: the brain built
@@ -870,7 +879,11 @@ export type ModelCompletionRecord = {
   missing: string[];
   // Outside paths and tools not given whose calls were refused.
   refused: string[];
-  reviewer: { kind: "model"; model: string; servedModels: string[]; calls: number };
+  // `provider` and `host`: a keyed provider reviewed, reached at that host
+  // (the command); left out for the library's model reviewer.
+  reviewer: { kind: "model"; model: string; provider?: string; host?: string; keyless?: true; servedModels: string[]; calls: number };
+  // A keyed review: the list's entries passed over or failed before it.
+  passed?: PassedReviewer[];
   snapshot: { change_id: string; tree: string | null; before: string; after: string | null };
   candidates: { total: number; disposed: number };
   coverage: CompletionRecord["coverage"];
@@ -891,6 +904,44 @@ export type ModelCompletionRecord = {
 // in a finding, the other dropped it. `raisedBy` and `droppedBy` name the
 // reviewers (the model's or the driver's name); `reason` is the drop's.
 export type Disagreement = { candidate: string; token: string; raisedBy: string; droppedBy: string; reason: string | null };
+
+// How one seat of a side by side review ended. "complete": it finished a
+// complete review. "incomplete": its answer passed every check, but it did
+// not cover every changed line or candidate. "timed_out": the deadline
+// stopped it. "failed": it gave no answer that passed the checks.
+// "unavailable": no reviewer could start for it. "boundary": it read outside
+// the snapshot, used a tool it was not given, or the snapshot changed.
+export type SeatStatus = "complete" | "incomplete" | "timed_out" | "failed" | "unavailable" | "boundary";
+
+// One seat of a side by side review, as report.json, the receipt and the
+// reports list it. `name`: the reviewer that served the seat (a stand-in
+// when one took over). `lead`: the seat whose record is report.completion:
+// the first complete seat; when a seat left its boundary, that seat; when
+// none is complete, the first that started. `merged`: its findings joined
+// the report. `findings`: merged findings it raised; `alone`: of those, the
+// ones no other seat raised. `passed`: entries this seat tried first, each
+// with why it did not serve. `completion`: left out for the lead.
+export type SeatRecord = {
+  name: string;
+  // The reviewer as a person reads it: "claude, model opus".
+  label: string;
+  kind: "agent" | "keyed";
+  lead: boolean;
+  status: SeatStatus;
+  reason?: string;
+  merged: boolean;
+  findings: number;
+  alone: number;
+  summary: string | null;
+  duration_ms: number;
+  usage: { calls: number; input_tokens: number | null; output_tokens: number | null; cost_usd: number | null };
+  passed?: PassedReviewer[];
+  // A keyed provider only: each address the change was sent to.
+  sent_to?: string[];
+  // The addresses in sent_to no request reached with a key.
+  keyless?: string[];
+  completion?: AnyCompletionRecord;
+};
 
 // Either record: an agent review's or a model review's.
 export type AnyCompletionRecord = CompletionRecord | ModelCompletionRecord;
@@ -915,7 +966,8 @@ export type ReportFinding = {
   problem?: string;
   consequence?: string;
   fix?: string;
-  // A model review only: the reviewers that raised it, the primary first.
+  // The reviewers that raised it, in their order: a model review with a
+  // second reviewer, and a side by side review (each seat's name).
   found_by?: string[];
   // A staged review only: the lines in other files the finding's evidence
   // rests on (a caller, a guard, a validator), as the finder cited them and
@@ -960,8 +1012,9 @@ export type Report = {
   // toward the verdict at their reviewSeverity.
   not_reviewed: Candidate[];
   // review only: candidates the agent dropped, with its reason and, from
-  // submission version 2 on, the line it cited
-  dropped: { candidate: Candidate; reason: string; cited?: { file_path: string; line_number: number } }[];
+  // submission version 2 on, the line it cited. `dropped_by`: side by side
+  // only, every seat that dropped it; the reason is the first one's.
+  dropped: { candidate: Candidate; reason: string; cited?: { file_path: string; line_number: number }; dropped_by?: string[] }[];
   scanners: ScannerRunSummary[];
   // The code graph's view of the change. Always present: status "off",
   // "skipped" or "failed" says why there is nothing in it.
@@ -980,6 +1033,11 @@ export type Report = {
   // not hold or a second reviewer's failure, one plain line each.
   second_dropped?: { candidate: Candidate; reason: string; cited?: { file_path: string; line_number: number } }[];
   notes?: string[];
+  // Side by side only: each candidate one seat raised and another dropped,
+  // one entry per seat that dropped it.
+  disagreements?: Disagreement[];
+  // Side by side only: every seat asked for, in config order.
+  seats?: SeatRecord[];
   // A staged review only: confirmed items the verifier tiered as
   // observations (style, naming, docs, clarity, conventions, test coverage,
   // and anything else that is not a defect). Shown after the findings,

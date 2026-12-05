@@ -39,6 +39,13 @@ export type CallRecord = {
   costUsd?: number | null;
   outcome: "ok" | "failed" | "refused";
   durationMs: number;
+  // A keyed provider's retry (model-loop.ts): the id of the first request of
+  // the call this one repeats, and why a failed request failed (the
+  // ProviderError's kind). Each request is still its own call, attempt 1.
+  retryOf?: string;
+  failureKind?: string;
+  // Side by side: the name of the seat that made the call.
+  seat?: string;
 };
 
 // The calls added up. `invoked`: calls handed to the transport (ok or

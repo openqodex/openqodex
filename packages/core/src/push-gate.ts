@@ -41,15 +41,22 @@ export type GateReceipt = {
   missing: string | null;
   written_at: string;
   // reviewerPolicy() of the config the review ran under; absent in receipts
-  // written before reviewer lists, which keep the gate's old rule.
+  // written before reviewer lists, which keep the gate's old rule unless the
+  // config has a side by side set.
   reviewer_policy?: string;
+  // Side by side, when not every reviewer finished: how many did, of how
+  // many asked. The push goes on, with a note.
+  seats_finished?: number;
+  seats_asked?: number;
 };
 
-// The project's reviewer policy: its review.reviewers and review.reviewer_web,
-// hashed. Neither moves the change id (they live in .openqodex/), so a
-// receipt carries it, and one reviewed under another policy does not count.
+// The project's reviewer policy: its review.reviewers, review.side_by_side
+// and review.reviewer_web, hashed. None moves the change id (they live in
+// .openqodex/), so a receipt carries it, and one reviewed under another
+// policy does not count. The set joins the hash only when it is there, so
+// every receipt written without one keeps its hash.
 export function reviewerPolicy(config: Config): string {
-  return createHash("sha256").update(canonicalJson({ reviewers: config.reviewers ?? [], web: config.reviewerWeb ?? true })).digest("hex");
+  return createHash("sha256").update(canonicalJson({ reviewers: config.reviewers ?? [], web: config.reviewerWeb ?? true, ...(config.sideBySide ? { side_by_side: config.sideBySide } : {}) })).digest("hex");
 }
 
 // The receipt of a finished run. `dir`: the run folder, relative to the
@@ -59,6 +66,8 @@ export function gateReceipt(report: Report, kind: ReceiptKind, dir: string, html
   const severities = countedSeverities(report);
   const missing = report.completion?.missing ?? [];
   const firstMissing = /^\d+ changed (?:range was|ranges were) not examined$/.test(missing[0] ?? "") ? missing.slice(0, 2).join("; ") : missing[0] ?? null;
+  const finished = report.seats?.filter((s) => s.status === "complete").length ?? 0;
+  const asked = report.seats?.length ?? 0;
   return {
     version: 1,
     change_id: report.change_id,
@@ -72,6 +81,7 @@ export function gateReceipt(report: Report, kind: ReceiptKind, dir: string, html
     missing: kind === "incomplete" ? firstMissing : null,
     written_at: new Date().toISOString(),
     ...(config !== undefined ? { reviewer_policy: reviewerPolicy(config) } : {}),
+    ...(finished < asked ? { seats_finished: finished, seats_asked: asked } : {}),
   };
 }
 
@@ -79,15 +89,20 @@ export function gateReceipt(report: Report, kind: ReceiptKind, dir: string, html
 // complete passing review is silent; a complete blocked one denies when
 // block_on_severity is set; none asks for `openqodex review` (and denies when
 // a threshold is set, so the agent reviews and retries); an incomplete record
-// never blocks. A legacy receipt counts as reviewed, with one line saying it
+// made under the current reviewer policy never blocks. A legacy receipt counts as reviewed, with one line saying it
 // was done by the coding agent in use. `receipt`: the record of this change, else
 // the newest record of the repository, else null.
 export function checkPush(args: { currentChangeId: string; receipt: GateReceipt | null; config: Config }): PushDecision {
   const { currentChangeId, receipt, config } = args;
   const threshold = config.blockOnSeverity;
   const sameId = receipt !== null && receipt.change_id === currentChangeId;
+  // A record made under another reviewer list or reviewer_web does not
+  // count, incomplete or not. One with no policy keeps the old rule, except
+  // under a side by side set: it was written before the set, or never says
+  // it ran under one.
+  const policyOff = sameId && (receipt.reviewer_policy !== undefined || config.sideBySide !== undefined) && receipt.reviewer_policy !== reviewerPolicy(config);
 
-  if (sameId && receipt.kind === "incomplete") {
+  if (sameId && receipt.kind === "incomplete" && !policyOff) {
     return {
       decision: "abstain",
       message: `OpenQodex: the last review of this change was incomplete${receipt.missing ? ` (${receipt.missing})` : ""}, so it does not block. To finish it, ${REVIEW_STEP}. Report: ${receipt.html ?? receipt.report}`,
@@ -99,12 +114,10 @@ export function checkPush(args: { currentChangeId: string; receipt: GateReceipt 
   // threshold does not move the change id: a review judged under another
   // threshold does not count once one is set.
   const otherRule = sameChange && threshold !== null && receipt.block_on_severity !== threshold;
-  // Nor does one reviewed under another reviewer list or reviewer_web.
-  const otherPolicy = sameChange && receipt.reviewer_policy !== undefined && receipt.reviewer_policy !== reviewerPolicy(config);
-  const reviewed = sameChange && !otherRule && !otherPolicy;
+  const reviewed = sameChange && !otherRule && !policyOff;
   const earlier = receipt !== null && !sameId && receipt.kind !== "incomplete";
   const notReviewed = `OpenQodex has not reviewed this change${
-    otherRule ? " under the current block_on_severity" : otherPolicy ? " under the current review.reviewers and review.reviewer_web" : earlier ? " (the last review was of an earlier version)" : ""
+    otherRule ? " under the current block_on_severity" : policyOff ? ` under the current ${config.sideBySide ? "review.reviewers, review.side_by_side" : "review.reviewers"} and review.reviewer_web` : earlier ? " (the last review was of an earlier version)" : ""
   }`;
 
   if (!reviewed || receipt === null) {
@@ -127,5 +140,8 @@ export function checkPush(args: { currentChangeId: string; receipt: GateReceipt 
   if (receipt.kind === "legacy") {
     return { decision: "abstain", message: `OpenQodex review of this change: ${receipt.counts ?? "no findings"}. Report: ${receipt.html ?? receipt.report}.${legacy}` };
   }
+  // Side by side: a review is complete once one reviewer finished, so a
+  // reviewer that did not finish is said, never blocking.
+  if (receipt.seats_asked !== undefined) return { decision: "abstain", message: `OpenQodex: ${receipt.seats_finished ?? 0} of ${receipt.seats_asked} reviewers finished this review. The push goes on.` };
   return { decision: "abstain", message: null };
 }

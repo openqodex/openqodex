@@ -58,6 +58,10 @@ export type ModelRequest = {
   messages: Message[];
   tools: ToolDefinition[];
   maxOutputTokens: number;
+  // Fires when the review stops or its deadline passes: a client that can
+  // should end the request then, so no code keeps travelling and no call
+  // keeps being billed. Optional, so a host's client may ignore it.
+  signal?: AbortSignal;
 };
 
 // What the transport returned. A reply with no tool call is the answer.

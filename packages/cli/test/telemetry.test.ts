@@ -25,7 +25,9 @@
 // 14. The work dispatch adds to a command grows without anyone seeing it.
 // 15. A private model name passes, or asked-for and reported are merged.
 // 16. A review is counted as finished before its cleanup, counted twice, or
-//     not counted; a handed-off finalize is counted by the wrong process.
+//     not counted; a handed-off finalize is counted by the wrong process; a
+//     stopped keyed review is counted as another reviewer, with its model
+//     as a version.
 // 17. The feedback question is inside the duration, or holds the event back.
 // 18. A relative OPENQODEX_HOME sends the worker to another home's config.
 // 19. A custom scanner's name reaches the scanner fields of an event.
@@ -76,6 +78,10 @@ const gitEnv = (): NodeJS.ProcessEnv => {
 const CI_MARKERS = ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "JENKINS_URL", "TF_BUILD", "TEAMCITY_VERSION", "BUILDKITE", "CODEBUILD_BUILD_ID", "BUILDER_OUTPUT"];
 const STRIP = [...CI_MARKERS, ...AGENT_ENV, "DO_NOT_TRACK", "OPENQODEX_OFFLINE", "OPENQODEX_REVIEW_DEPTH", "OPENQODEX_SKIP", "OPENQODEX_LAUNCHER", "OPENQODEX_TELEMETRY_KEY", "OPENQODEX_E2E", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", ...GIT_OVERRIDES];
 
+// The Node settings that send a keyed provider's call elsewhere, which a
+// developer's shell may set: a keyed run in a test leaves them out.
+const NO_NODE_NETWORK = { NODE_USE_ENV_PROXY: undefined, NODE_OPTIONS: undefined, NODE_TLS_REJECT_UNAUTHORIZED: undefined, NODE_EXTRA_CA_CERTS: undefined, SSL_CERT_FILE: undefined, SSL_CERT_DIR: undefined };
+
 // No run prints a line about usage data: it is never announced on the terminal.
 const ANNOUNCED = /anonymous|sends usage data/i;
 // How long a worker may live (its hard stop is 4 seconds), with a margin.
@@ -99,7 +105,7 @@ async function waitFor(check: () => boolean, ms: number, what: string): Promise<
 // ---------- the capture server ----------
 
 type Hit = { at: number; url: string; headers: IncomingHttpHeaders; body: string; closedAt?: number };
-type Mode = "ok" | "hold" | "500" | "drop";
+type Mode = "ok" | "hold" | "500" | "drop" | "402";
 type Server = { url: string; hits: Hit[]; close: () => Promise<void> };
 type Envelope = { uuid: string; event: string; distinct_id: string; timestamp: string; properties: Record<string, unknown> };
 
@@ -125,6 +131,9 @@ async function capture(mode: Mode = "ok", marker?: string): Promise<Server> {
       else if (mode === "500") {
         res.statusCode = 500;
         res.end();
+      } else if (mode === "402") {
+        res.statusCode = 402;
+        res.end('{"error":{"message":"plan limit"}}');
       } else if (mode === "drop") req.socket.destroy();
       // hold: no answer at all
     });
@@ -605,7 +614,7 @@ const PROPS = [
   "command", "sub", "exitCode", "durationMs", "threw", "interrupted", "errorKind", "errorClass", "errorCode", "errorLine", "errorColumn", "flags", "format",
   "ended", "agents", "scope", "hook", "mcp", "inRepo", "interactive", "result", "reviewerReady", "skipReason",
   "mode", "fromInit", "cleanupFailed", "verdict", "nothing", "demo", "reviewer", "reviewerVersion", "modelRequested", "modelReported", "effortRequested", "reviewersPassed", "staged", "web",
-  "sessions", "rounds", "turns", "inputTokens", "outputTokens", "totalMs", "changeMs", "scanMs", "graphMs", "briefMs", "reviewerMs", "finalizeMs", "files", "additions", "deletions",
+  "sessions", "seats", "seatsComplete", "rounds", "turns", "inputTokens", "outputTokens", "totalMs", "changeMs", "scanMs", "graphMs", "briefMs", "reviewerMs", "finalizeMs", "files", "additions", "deletions",
   "candidates", "findings", "possible", "observations", "outsideChange", "belowThreshold", "notReviewed", "dropped", "lowConfidence", "findingsBySeverity", "findingsByOrigin",
   "candidatesTotal", "candidatesDisposed", "hunks", "hunksCovered", "missingCount", "graph", "blockOn",
   "scannersRan", "scannersFailed", "scannersNotInstalled", "scannersInstalling", "scannersDisabled", "scannerMs", "scannerFailures", "customScanners", "customScannersFailed", "reportDir", "blockOnFlag",
@@ -1263,6 +1272,66 @@ describe("counting reviews (failure 16)", () => {
     expect(command[0]!.properties).toMatchObject({ exitCode: 2, threw: true });
   }, 90_000);
 
+  it("a keyed review stopped by Ctrl-C is counted as keyed, with no reviewer version", async () => {
+    const server = await capture();
+    // The keyed provider: a stand-in on loopback that takes the request and never answers.
+    const asked = join(realpathSync(tempDir("oq-tel-keyed-")), "asked");
+    const provider = await capture("hold", asked);
+    const b = box({ change: NOTES });
+    seedId(b);
+    mkdirSync(b.oqHome, { recursive: true });
+    writeFileSync(join(b.oqHome, "config.yaml"), `providers:\n  stub:\n    base_url: ${provider.url}/v1\n    key_env: STUB_KEY\n`);
+    const review = start([...REVIEW, "--reviewer", "stub:stub-model-v1.2"], { cwd: b.repo, env: onEnv(b, server.url, { STUB_KEY: "sk-stub-telemetry", ...NO_NODE_NETWORK }) });
+    let r: Ran;
+    try {
+      await waitFor(() => existsSync(asked), 60_000, "the keyed provider to be asked");
+      review.kill("SIGINT");
+      // Its own deadline, so a child that ignores SIGINT reaches the kill below.
+      r = await Promise.race([review.done, sleep(30_000).then((): never => { throw new Error("the review did not stop on SIGINT"); })]);
+    } finally {
+      // A child that never reached the provider is stopped, never left running.
+      review.kill("SIGKILL");
+      await review.done.catch(() => undefined);
+    }
+    expect(r.status, r.stderr).toBe(130);
+    await waitFor(() => named(server, "review.completed").length === 1, 10_000, "the stopped review's event");
+    const props = named(server, "review.completed")[0]!.properties;
+    expect(props).toMatchObject({ ended: "interrupted", reviewer: "keyed" });
+    expect(props).not.toHaveProperty("reviewerVersion");
+    for (const secret of ["sk-stub-telemetry", "stub-model", provider.url]) expect(JSON.stringify(events(server))).not.toContain(secret);
+  }, 90_000);
+
+  it("a keyed reviewer that started and failed, leaving no reviewer, is counted as keyed with no version", async () => {
+    const server = await capture();
+    // The keyed provider, the project's only reviewer: a stand-in on
+    // loopback that says its plan limit is reached, so the list runs out.
+    const provider = await capture("402");
+    const b = box({ change: NOTES, config: `${BASE}review:\n  reviewers:\n    - provider: stub\n      model: "4.7"\n` });
+    seedId(b);
+    mkdirSync(b.oqHome, { recursive: true });
+    writeFileSync(join(b.oqHome, "config.yaml"), `providers:\n  stub:\n    base_url: ${provider.url}/v1\n    key_env: STUB_KEY\n`);
+    const r = await runCli(REVIEW, { cwd: b.repo, env: onEnv(b, server.url, { STUB_KEY: "sk-stub-telemetry", ...NO_NODE_NETWORK }) });
+    expect(r.status, r.stderr).toBe(2);
+    expect(provider.hits.length).toBeGreaterThan(0);
+    await waitFor(() => named(server, "review.completed").length === 1, 10_000, "the review's event");
+    const props = named(server, "review.completed")[0]!.properties;
+    expect(props).toMatchObject({ ended: "unavailable", reviewer: "keyed" });
+    expect(props).not.toHaveProperty("reviewerVersion");
+    for (const secret of ["sk-stub-telemetry", provider.url]) expect(JSON.stringify(events(server))).not.toContain(secret);
+    // The model on its own, never inside a timestamp such as 11:28:14.700Z.
+    expect(JSON.stringify(events(server))).not.toMatch(/(?<![\w.])4\.7(?![\w.])/);
+  }, 90_000);
+
+  it("a side by side review with one seat finished and one that could not start counts 2 seats, 1 finished", async () => {
+    const server = await capture();
+    const b = box({ change: NOTES, config: `${BASE}review:\n  side_by_side:\n    - tool: claude\n    - tool: codex\n` });
+    // Claude Code stands in; Codex is not on PATH, so its seat cannot start.
+    const r = await runCli(REVIEW, { cwd: b.repo, env: onEnv(b, server.url, { PATH: withClaude(standIn()) }) });
+    expect(r.status, r.stderr).toBe(0);
+    await waitFor(() => named(server, "review.completed").length === 1, 10_000, "the review's event");
+    expect(named(server, "review.completed")[0]!.properties).toMatchObject({ ended: "finished", reviewer: "claude", seats: 2, seatsComplete: 1 });
+  }, 90_000);
+
   it("a review with no reviewer is counted once, as unavailable", async () => {
     const server = await capture();
     const b = box({ change: NOTES });
@@ -1383,6 +1452,13 @@ describe("values built from text (failure 4)", () => {
     expect(reviewProps({ ...base, modelsReported: ["claude-opus-5-5", "claude-haiku-4-5"] }).modelReported).toBe("mixed");
     expect(reviewProps({ ...base, modelsReported: ["acme-a", "acme-b"] }).modelReported).toBe("mixed");
     expect(reviewProps({ ...base, modelsReported: ["acme-a", "acme-a"] }).modelReported).toBe("other");
+  });
+
+  it("a side by side review's event says how many reviewers reviewed and finished, and passes the check", () => {
+    const props = reviewProps({ mode: "reviewer", scope: "change", fromInit: false, ended: "finished", cleanupFailed: false, exitCode: 0, reviewer: "claude", seats: 2, seatsComplete: 1 });
+    expect(props).toMatchObject({ seats: 2, seatsComplete: 1 });
+    expect(validate({ ...ENVELOPE, event: "review.completed", properties: props })?.properties).toMatchObject({ seats: 2, seatsComplete: 1 });
+    expect(reviewProps({ mode: "reviewer", scope: "change", fromInit: false, ended: "finished", cleanupFailed: false, exitCode: 0, reviewer: "claude" })).not.toHaveProperty("seats");
   });
 
   it("a host that ends in ? or # still gets the request at /batch/ on its path", () => {

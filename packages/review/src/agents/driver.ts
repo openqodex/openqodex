@@ -67,13 +67,41 @@ const OVERLOADED = /overloaded/i;
 export function reviewerError(message: string | null, fallback = "unknown", secrets: string[] = []): string {
   const whole = message === null ? "" : redactSecrets(message, secrets).replace(/\s+/g, " ").trim();
   const said = whole.slice(0, 200) || fallback;
-  if (RATE_LIMIT.test(whole)) return `the reviewer hit a rate limit (${said})`;
-  if (PLAN_LIMIT.test(whole)) return `the reviewer hit its usage or plan limit (${said})`;
-  if (MODEL_UNAVAILABLE.test(whole)) return `${MODEL_CANNOT_SERVE}: it does not exist or this login has no access to it (${said})`;
-  return OVERLOADED.test(whole) ? `${MODEL_CANNOT_SERVE}: it is overloaded (${said})` : `the reviewer stopped with an error (${said})`;
+  if (RATE_LIMIT.test(whole)) return servingFailure("rate-limit", said)!;
+  if (PLAN_LIMIT.test(whole)) return servingFailure("plan-limit", said)!;
+  if (MODEL_UNAVAILABLE.test(whole)) return servingFailure("model-unavailable", said)!;
+  return OVERLOADED.test(whole) ? servingFailure("overloaded", said)! : `the reviewer stopped with an error (${said})`;
 }
 
 const MODEL_CANNOT_SERVE = "the reviewer's model cannot serve this review";
+
+// The failure line of a reviewer whose model cannot serve the review, for a
+// login tool's own words (reviewerError) and a keyed provider's failure kind
+// (model-loop.ts) alike, so both read the same and cannotServe() matches
+// both. Null for a kind that says nothing about the model: the session
+// fails as any failure does, and the list does not move on.
+export function servingFailure(kind: string, said: string): string | null {
+  switch (kind) {
+    case "rate-limit":
+      return `the reviewer hit a rate limit (${said})`;
+    case "plan-limit":
+      return `the reviewer hit its usage or plan limit (${said})`;
+    case "model-unavailable":
+      return `${MODEL_CANNOT_SERVE}: it does not exist or this login has no access to it (${said})`;
+    case "overloaded":
+      return `${MODEL_CANNOT_SERVE}: it is overloaded (${said})`;
+    case "key-refused":
+      return `${MODEL_CANNOT_SERVE}: the provider refused the key (${said})`;
+    case "too-large":
+      return `${MODEL_CANNOT_SERVE}: the review is larger than its context (${said})`;
+    case "unreachable":
+      return `${MODEL_CANNOT_SERVE}: nothing answered at its address (${said})`;
+    case "network":
+      return `${MODEL_CANNOT_SERVE}: the connection kept failing (${said})`;
+    default:
+      return null;
+  }
+}
 
 // The failure names a rate, usage or plan limit (reviewerError).
 export function namesLimit(failure: string): boolean {
@@ -321,17 +349,6 @@ export function findOnPath(name: string, forbidden: string[], path = process.env
   return null;
 }
 
-// The reviewers `--reviewer` accepts, besides `auto`.
-export const REVIEWER_NAMES = ["claude", "codex", "cursor"] as const;
-
-// The agent running this command, when its environment says so. Claude Code
-// sets CLAUDECODE=1 for its commands; Codex sets CODEX_THREAD_ID (seen with
-// codex-cli 0.160.0); Cursor sets CURSOR_AGENT in its agent's shell (the
-// marker the skills CLI reads). `review` tries this agent first, and `init`
-// takes it as consent to its defaults when there is no terminal.
-export function hostAgent(env: NodeJS.ProcessEnv = process.env): (typeof REVIEWER_NAMES)[number] | null {
-  if (env.CLAUDECODE === "1") return "claude";
-  if (env.CODEX_THREAD_ID) return "codex";
-  if (env.CURSOR_AGENT) return "cursor";
-  return null;
-}
+// The reviewers `--reviewer` accepts, besides `auto`, and the agent running
+// this command: both read from the reviewer table in @openqodex/core.
+export { REVIEWER_NAMES, hostReviewer as hostAgent } from "@openqodex/core";

@@ -24,7 +24,8 @@ An unknown key prints a warning and is ignored. A name in `scanners.disable` tha
 | `review.include_fixtures` | `false` | Keep scanner findings in test fixtures, mocks and snapshots. |
 | `review.instructions_files` | `[]` | Repo-relative convention paths or globs the owners chose for the reviewer. Empty reads none. |
 | `review.stages` | `true` | Staged review, the default, splits the change into units. A unit holds a few small files, one measured part or one [structural summary](claude-code-review.md#structural-summaries). Two fresh finder sessions read each unit. A fresh verifier then checks the candidates on each changed file. `false` selects the legacy single pass, without parts, structural summaries or coverage labels. The single pass brief carries at most 200 KB of diff text. Only the single pass has that cap. Its delivery pages hold at most 4,000 rows and 512 KB, as in the staged review. Both routes cut a line over 2,000 bytes into fragments. The single pass does not require a replaced line's old text; its pages still carry pure deletions in fragments. `--agent` and `--all` always run one pass. |
-| `review.reviewers` | `[]` | The reviewers to try, top to bottom, each a `tool` (claude or codex) with an optional `model` and `effort`. One that cannot start here is passed over with its reason; one whose model hits a limit or cannot serve stops the review, which starts again on the next entry. Empty: the agent you run the review from, then Claude Code, then Codex. `openqodex guide config` lists the values each tool takes. |
+| `review.reviewers` | `[]` | The reviewers to try, top to bottom, each a `tool` (claude or codex) with an optional `model` and `effort`, or a keyed `provider` with a `model`. A provider reviews only when the developer set it up in their own ~/.openqodex/config.yaml; this file never holds its address or key. One that cannot start here is passed over with its reason; one whose model hits a limit or cannot serve stops the review, which starts again on the next entry. Empty: the agent you run the review from, then Claude Code, then Codex. `openqodex guide config` lists the values each tool takes. |
+| `review.side_by_side` | `[]` | Two or three reviewers that each review the whole change at the same time, on their own. Each entry takes the shape of a `review.reviewers` entry. Any reviewer's finding counts, and the report names who found each one. `review.reviewers` then names who takes a seat whose reviewer cannot review. Empty: one reviewer. |
 | `review.reviewer_web` | `on` | `off` removes the reviewer's web tools: Claude Code's WebSearch and WebFetch, Codex's cached web search. `--reviewer-web` wins for one run. |
 | `scanners.disable` | `[]` | Built-in scanners to switch off, by name. |
 | `scanners.custom` | `[]` | Open source scanners to add by GitHub link; each runs only after openqodex trust. |
@@ -137,7 +138,7 @@ A finding below this severity is left out of the report's findings and counted i
 One of `critical`, `major`, `minor`, `nitpick`, `info`. The default is unset.
 
 - Unset: OpenQodex warns and never blocks. No command exits 1. The push gate never denies a push.
-- Set: the verdict is `blocked` when a finding on a changed line is at or above this severity. `scan` and `review` exit 1. The push gate denies a push unless a finished review of the current change passed. One exception: a review of the current change that did not finish never blocks the push. The hook prints one line saying the review is incomplete.
+- Set: the verdict is `blocked` when a finding on a changed line is at or above this severity. `scan` and `review` exit 1. The push gate denies a push unless a finished review of the current change passed. One exception: a review of the current change that did not finish, made under the current reviewer settings, never blocks the push. The hook prints one line saying the review is incomplete.
 
 Findings outside the changed lines never count toward the verdict.
 
@@ -293,7 +294,7 @@ The brief lists a function, class or type the change deletes as removed, with ea
 
 ## Reviewers
 
-`review.reviewers` says who reviews a change, for the whole team, in the order to try them. Each entry is a `tool`, `claude` or `codex`, with an optional `model` and `effort`:
+`review.reviewers` says who reviews a change, for the whole team, in the order to try them. Each entry is a `tool`, `claude` or `codex`, with an optional `model` and `effort`, or a keyed `provider` with a `model` (see Keyed providers below):
 
 ```yaml
 review:
@@ -324,7 +325,7 @@ With no list, or `reviewers: []`, `review` picks the agent you run it from, then
 
 With no `review.reviewers` key at all, a review adds one line to its receipt and to the report's notes: the reviewer the automatic order picked, and that `openqodex init` pins the reviewers for the whole team. The line is left out with `reviewers: []`, which is the team's choice, with `--reviewer`, `--report-dir` or `--config`.
 
-On the command line, `--reviewer <tool>` or `--reviewer <tool>:<model>`, with `--reviewer-effort`, replaces the list for one run, with no fallback. `--reviewer auto` ignores the list.
+On the command line, `--reviewer <tool>` or `--reviewer <tool>:<model>`, with `--reviewer-effort`, or `--reviewer <provider>:<model>`, replaces the list for one run, with no fallback. `--reviewer auto` ignores the list.
 
 `init` writes a list when the file has none: the agent running `init` first, then the other one when it can start on this machine. Claude Code gets `model: opus` and `effort: high`. Codex gets the first model its login lists, and `effort: high`. In your own terminal, `init` shows that list and asks before writing it: keep it as shown, change it (it asks for the reviewer in each place in turn, so you can reorder it or leave reviewers out), or write no list. The models and effort stay as shown; to change one, edit the file afterwards. With `--yes`, with `--dry-run`, or from an agent with no terminal, `init` asks nothing and writes the list as shown. Running `init` again in a project whose file has no list offers the same choice. `init` keeps the rest of the file and its comments, and leaves a list the team already set, even an empty one. It also sets `min_version` to the release that reads the list (0.24.0) when the file has none, or sets it in place when it is empty, so an older openqodex stops and names the version it needs instead of ignoring the list. A `min_version` already there is never changed: a lower one is named, a higher one is kept.
 
@@ -332,11 +333,131 @@ On the command line, `--reviewer <tool>` or `--reviewer <tool>:<model>`, with `-
 
 The list and `reviewer_web` are part of the config: a review briefed under one list does not finalize under another, and a review made under one list or `reviewer_web` does not satisfy the push hooks under another. In the GitHub Action they come from the pull request's base commit, like every other key; with `config-from: head`, a pull request can choose its own reviewer.
 
+## Reviewers side by side
+
+`review.side_by_side` names two or three reviewers. Each reviews the whole change at the same time, on its own. Each entry takes the shape of a `review.reviewers` entry:
+
+```yaml
+review:
+  side_by_side:
+    - tool: claude
+      model: opus
+    - tool: codex
+  reviewers:
+    - tool: claude
+      model: sonnet
+```
+
+- Any reviewer's finding counts. You do not need two reviewers to agree.
+- When two reviewers report the same defect, the report shows it once. It names both reviewers, and the higher severity wins.
+- The receipt adds a `Reviewers:` block: who finished, who did not, and why. Each finding ends with the names of the reviewers who found it, in square brackets.
+- The report says each reviewer's time and cost. `report.html` adds who found each finding, and the candidates one reviewer raised and another dropped.
+- One reviewer that fails, times out or cannot start never stops the others. Its findings are kept when it gave an answer, and the report says why it did not finish.
+- A reviewer that reads or runs anything outside the review copy makes the review incomplete, as with one reviewer.
+- When one reviewer blocks and another passes, the review is blocked.
+- The reviewers share one time budget: `--timeout` and the 30 minute cap count for all of them together.
+- `review.reviewers` keeps its meaning: it names who takes the place of a reviewer that cannot start or hits a limit. Without `review.reviewers`, nobody takes its place.
+- Two entries of one tool, such as two Claude Code models, share one login and its limits. `openqodex doctor` says so.
+- A keyed provider works here too, under the same rules as in `review.reviewers`. Its provider line prints before its first request. Its line in the receipt names the address it sent the change to.
+- An entry cannot appear twice. Two entries of one tool need different models: an effort cannot tell them apart. One entry, or four, stops `review` with a line that names the key.
+
+Each reviewer's own files go to `seats/<n>-<name>/` in the run's folder: `reviewer.json`, `rounds.json`, `usage.json`, `submission.json`, `trace.json` and its briefs. The top-level `reviewer.json` lists every reviewer, how it ended and its folder. A folder keeps the name of the reviewer asked for, even when another took its place. `usage.json` holds every call, each with the reviewer that made it.
+
+On the command line, `--reviewer claude:opus,codex` names two or three reviewers side by side, for one run, with nobody to take a place. One `--reviewer` name turns the set off for that run. `--reviewer-effort` goes with one reviewer only: write the effort in the config for a set.
+
+The set is part of the reviewer policy. A review made without the set does not satisfy the push hooks once the set is added, and the other way around. A config without `review.side_by_side` keeps the policy it had, so earlier reviews still count. A review run with one reviewer, such as `--reviewer codex`, or with another set, does not satisfy the push hooks under the set, and neither does a review finished with `review --agent`. When only some reviewers finish, that alone does not block the push. The findings of those that finished still apply. If the push goes on, the hook says how many reviewers finished.
+
+Set `min_version` to the release that reads `review.side_by_side` in a project that sets it. An older openqodex warns that the key is unknown, ignores the set and reviews with one reviewer. With `min_version`, it stops and names the version it needs.
+
+## Keyed providers
+
+A keyed provider is a model you reach with your own key: OpenRouter, DeepSeek, a LiteLLM proxy, or any address that speaks the OpenAI chat format. It reviews only when you set it up on your own machine.
+
+A keyed provider reviews with the same steps and the same checks as Claude Code.
+It differs in these ways.
+It has no web search.
+It takes no effort setting.
+It has no spend cap. The call limit and the time limit bound a review.
+The cost is shown only when the provider reports it.
+A long review can pass a small model's context limit. The review then moves to the next reviewer. With none left, the full review is unavailable.
+Prompt caching depends on the provider. A review may cost more than on a plan login.
+It cannot review the whole repository (--all) yet.
+Your code goes to the provider you set up. Its retention rules are that provider's.
+Secrets the scanners found are removed before anything is sent.
+
+OpenQodex runs every tool call itself, so the record of what the reviewer read is complete.
+
+### Set one up on your machine
+
+Add `providers` to `~/.openqodex/config.yaml`, never to the project's file. Put the key in an environment variable. The file names the variable, never the key.
+
+```yaml
+providers:
+  openrouter:            # built in: https://openrouter.ai/api/v1, key in OPENROUTER_API_KEY
+  deepseek:              # built in: https://api.deepseek.com, key in DEEPSEEK_API_KEY
+  litellm:               # built in: http://localhost:4000, key in LITELLM_API_KEY if it needs one
+  work-llm:              # your own name and address
+    base_url: https://llm.example.com/v1
+    key_env: WORK_LLM_KEY
+    models: [gpt-4.1, "claude-*"]
+    fallback: true
+```
+
+- A built-in name alone switches it on. `false` switches it off.
+- `base_url`: the address. It must start with https. Plain http is allowed only for localhost, 127.0.0.1 and [::1]. A built-in name keeps its own address, except `litellm`, which you may move.
+- `key_env`: the variable that holds the key. `key_env: none` sends no key. Variables such as `GITHUB_TOKEN` are refused. A vendor's own variable, such as `OPENROUTER_API_KEY`, goes only to that vendor's address. One variable goes to one address.
+- `max_output_tokens`: the longest answer, from 256 to 200000. The default is 8192.
+- `models`: the models a repository may name for this provider. A name may end in `*`. Left out, any model.
+- `repos`: the repositories that may name this provider, as paths. Each path is absolute or starts with `~/`, your home folder. A path may end in `/*` or `/**`. Left out, any repository.
+- `fallback: true`: this provider may take over when an entry above it in a project's list could not start or could not serve. Without it, it reviews only when a run starts with it: the list's first entry, or `--reviewer`.
+- `allow_env_proxy: true`: use a proxy set in the environment. Without it, a run with such a proxy does not use the provider.
+
+### Name it in a project
+
+```yaml
+review:
+  reviewers:
+    - provider: openrouter
+      model: deepseek/deepseek-chat
+    - tool: claude
+      model: opus
+```
+
+An entry names a `tool` or a `provider`, not both. A provider entry needs a `model` and takes no `effort`. Or run one review with `--reviewer openrouter:deepseek/deepseek-chat`.
+
+A project's file can never set a provider's address or key. A file that does, or that holds `providers`, stops every command that reads it:
+
+```
+.openqodex/config.yaml sets review.reviewers[0].base_url.
+A repository cannot set a provider's address or key.
+Define the provider in ~/.openqodex/config.yaml on your machine.
+Then name it here with provider: <name>.
+```
+
+A list that names a provider set up on no machine is passed over there, with the reason. Set `min_version` to the release that reads provider entries, so an older openqodex stops and names the version it needs.
+
+### What a review says
+
+Before the first request, one line names the provider and its address. `--quiet` does not hide it.
+
+```
+openqodex: this review sends the change to openrouter at https://openrouter.ai/api/v1. It uses the key in OPENROUTER_API_KEY.
+```
+
+The receipt and the report name the reviewer, the provider and its host: "Reviewer: deepseek-chat through deepseek (api.deepseek.com), by key." A provider that takes no key is named without "by key". After a takeover, the receipt adds the entry it took over from, and why.
+
+A rate limit, an overload or a dropped connection is retried, up to three times a call and sixteen times a review, within the review's time limit. Each request is its own record in `usage.json`. A provider that still cannot serve hands the review to the next entry, under the rule of `fallback`.
+
+### When the home folder is not trusted
+
+Provider settings are read only from a home no repository can write. When `OPENQODEX_HOME` points inside a git repository or the review snapshots, or at a file, or the home or its `config.yaml` is a link, not yours, writable by others, or behind a folder you cannot open, keyed providers are off. A review whose list or `--reviewer` names a provider then prints four lines that say why and how to fix it. Everything else in the file works as before.
+
 ## The user config, ~/.openqodex/config.yaml
 
 One file in your home folder holds what is yours, not the team's. `OPENQODEX_HOME` moves it with the rest of `~/.openqodex/`.
 
 - `update`: `on` or `off`. The default is `on`. `off` stops the daily version check. `openqodex update --off` and `--on` write it.
+- `providers`: the keyed providers this machine may review with, each with its address and the name of its key's variable. No default: none is on. See Keyed providers above.
 - `skip_version`: a version such as `0.9.2`. No default. `openqodex update --rollback` writes it: the update never installs that release or an older one, and stays on for the next. A value that is not such a version pauses automatic updates, naming the value, until it is fixed.
 
 Up to 0.23.0 this file also held `reviewer`, `reviewer_web`, `reviewer_model` and `reviewer_effort`. The project's `review.reviewers` and `review.reviewer_web` replace them. While they are there, `review` and `doctor` print one warning that names them and the lines to add to the project's config file: the one a review reads (`.openqodex/config.yaml`, or `.openqodex.yaml` in a project that still uses it), inside its `review:` or `pr_review:` block when it has one, leaving out a key it already holds. `reviewer: auto` needs no line: a project with no `review.reviewers` keeps the auto order. `reviewer`, `reviewer_model` and `reviewer_effort` are not read. A personal `reviewer_web: off` still keeps the web tools off, for now, unless `--reviewer-web on` is given; a later release stops reading it, so move it into the project's file. They are still known keys, so they never pause automatic updates.

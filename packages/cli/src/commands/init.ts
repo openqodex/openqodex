@@ -12,7 +12,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
-import { CONFIG_MAX_BYTES, DEFAULT_CONFIG_YAML, REVIEWERS_SINCE, readRepoFile, FOLDER_CONFIG, INSTRUCTIONS_FILE, STATE_DIR, loadConfig, repoStat } from "@openqodex/core";
+import { CONFIG_MAX_BYTES, DEFAULT_CONFIG_YAML, REVIEWERS_SINCE, readRepoFile, FOLDER_CONFIG, INSTRUCTIONS_FILE, STATE_DIR, autoLabels, listedLabels, loadConfig, orList, repoStat, reviewerLabel } from "@openqodex/core";
 import type { BuiltinScanner, ReviewerEntry } from "@openqodex/core";
 import { AGENT_NAMES, AGENTS, detectAgents, type AgentId } from "../agents/detect.js";
 import { readText, sha256 } from "../agents/files.js";
@@ -26,15 +26,15 @@ import { commitLines, INSTRUCTIONS_LINE, planRepoFiles, planRepoFilesRemoval, RO
 import { clineCliData, targetsFor, teamSection, teamTargets, type Scope, type Target } from "../agents/targets.js";
 import { runningContract } from "../contract.js";
 import { EXIT_OK, EXIT_TOOL_FAILED } from "../exit-codes.js";
-import { claudeDriver, codexDriver, hostAgent } from "@openqodex/review";
-import { chooseReviewerList, defaultReviewerList, insertReviewerList, plannedLabel } from "../reviewers/list.js";
+import { DRIVERS, hostAgent } from "@openqodex/review";
+import { chooseReviewerList, defaultReviewerList, insertReviewerList, noneCanStart, plannedLabel } from "../reviewers/list.js";
 import { launcherPath, launcherRunner, launcherUsers, oldLocks, openqodexHomeDir, planRuntime, planRuntimeRemoval, pruneRuntimes, removeOldLocks, staleRuntimes } from "../launcher.js";
 import { planGitHook, planGitHookRemoval, setHookChoice } from "./hook.js";
 import { instructionCandidates, mergeInstructionChoice, writeInstructionChoice } from "../instructions.js";
 import { firstReviewLine, reviewAfterInit } from "./init-review.js";
 import type { FirstReview } from "./init-review.js";
 import { dispatch, permitId, record as recordEvent } from "../telemetry/dispatch.js";
-import { REVIEWER_LABELS, reviewerReadiness, type Readiness } from "../review-run.js";
+import { reviewerReadiness, type Readiness } from "../review-run.js";
 import { pruneHomeReceipts, staleReceipts } from "../receipts.js";
 
 type HookChoice = "pre-push" | "none";
@@ -48,7 +48,8 @@ const USAGE =
 // The one question init asks, after the whole plan.
 const WRITE_QUESTION = "Write these files?";
 
-const HOST_NAMES: Record<NonNullable<ReturnType<typeof hostAgent>>, string> = { claude: "Claude Code", codex: "Codex", cursor: "Cursor" };
+// The auto order, as init's lines name it.
+const autoTries = (): string => ["a review tries the agent it runs from", ...autoLabels().map((l) => `then ${l}`)].join(", ");
 
 function parseFlags(args: string[]): Flags | string {
   const flags: Flags = { agents: [], project: false, yes: false, uninstall: false, dryRun: false, hook: null, noRepo: false, noReview: false, mcp: null };
@@ -621,7 +622,7 @@ async function runLocked(s: Setup): Promise<Outcome> {
         return { code: EXIT_OK, ended: "cancelled" };
       }
     } else if (consent === "agent" && host !== null) {
-      out(`Running inside ${HOST_NAMES[host]} with no terminal to ask in: writing the plan above.`);
+      out(`Running inside ${reviewerLabel(host)} with no terminal to ask in: writing the plan above.`);
     } else {
       process.stderr.write(
         s.flags.uninstall
@@ -788,9 +789,9 @@ async function planReviewerList(s: Setup, actions: Action[], record: InstallReco
   if (insertReviewerList(before ?? DEFAULT_CONFIG_YAML, []) === null) return;
   const planned = actions.find((a) => a.path === path && a.apply !== undefined);
   if (before === null && planned === undefined) return;
-  const proposed = await defaultReviewerList([claudeDriver, codexDriver], repoRoot);
+  const proposed = await defaultReviewerList(DRIVERS, repoRoot);
   if (proposed.entries.length === 0) {
-    out("Reviewer list: none written, since neither Claude Code nor Codex can start here; a review tries the agent it runs from, then Claude Code, then Codex. Set review.reviewers in .openqodex/config.yaml to choose.");
+    out(`Reviewer list: none written, since ${noneCanStart()} can start here; ${autoTries()}. Set review.reviewers in .openqodex/config.yaml to choose.`);
     return;
   }
   const numbered = (entries: ReviewerEntry[], ready: boolean[]): string => entries.map((e, i) => `${i + 1}. ${plannedLabel(e, ready[i]!)}`).join("; ");
@@ -799,7 +800,7 @@ async function planReviewerList(s: Setup, actions: Action[], record: InstallReco
   if (interactive() && !s.flags.yes && !s.flags.dryRun) {
     const kept = await chooseReviewerList(proposed.entries, proposed.ready, pickOne);
     if (kept.length === 0) {
-      out(`Reviewer list: none written, as you chose; a review tries the agent it runs from, then Claude Code, then Codex. Run ${s.runner} init again, or set review.reviewers in ${shown(s, path)}, to choose.`);
+      out(`Reviewer list: none written, as you chose; ${autoTries()}. Run ${s.runner} init again, or set review.reviewers in ${shown(s, path)}, to choose.`);
       return;
     }
     entries = kept.map((i) => proposed.entries[i]!);
@@ -844,23 +845,32 @@ function undoCommand(s: Setup): string {
 
 // Runs every reviewer's detect() at once and says which one a review would
 // start, or why none can and what fixes each. True when one can start.
-async function reviewerCheck(s: Setup): Promise<boolean> {
+// `wholeRepo`: a reviewer that can start can also review the whole
+// repository (a keyed provider cannot yet).
+async function reviewerCheck(s: Setup): Promise<{ ok: boolean; wholeRepo: boolean }> {
   out();
   let found: Readiness;
   try {
     found = await reviewerReadiness(s.repoRoot ?? process.cwd());
   } catch (error) {
     process.stderr.write(`openqodex: ${message(error)}\n`);
-    return false;
+    return { ok: false, wholeRepo: false };
   }
   if (found.ready !== null) {
-    out(`Reviewer ready: ${REVIEWER_LABELS[found.ready.name] ?? found.ready.name} ${found.ready.version}, installed and logged in. Each review starts it as a separate process.`);
-    return true;
+    // Side by side, one line for each seat that can start.
+    for (const r of [found.ready, ...(found.also ?? [])]) {
+      // It may send no key, and an entry above it may serve instead.
+      if (r.keyed !== undefined) out(`Reviewer ready: ${r.name}, model ${r.version}, at ${r.keyed.host}. A review it serves sends the change there.`);
+      else out(`Reviewer ready: ${reviewerLabel(r.name)} ${r.version}, installed and logged in. Each review starts it as a separate process.`);
+    }
+    return { ok: true, wholeRepo: found.noWholeRepo !== true };
   }
-  out("No reviewer can start yet. A review needs Claude Code or Codex, installed and logged in. Fix one of these:");
+  // A keyed provider's setup may be what is wrong: no login tool is asked for.
+  if (found.providersListed) out("No reviewer can start yet. Fix one of these:");
+  else out(`No reviewer can start yet. A review needs ${orList(listedLabels())}, installed and logged in. Fix one of these:`);
   for (const line of found.reasons) out(`  - ${line}`);
   out(`Until then, the agent you are in can review the change itself: ${s.runner} review --agent`);
-  return false;
+  return { ok: false, wholeRepo: false };
 }
 
 // Names the two team files in the repo, and `also` (the files that got the
@@ -952,7 +962,8 @@ export async function run(args: string[]): Promise<number> {
     if (outcome.code === EXIT_OK && installed) {
       // Whether a reviewer can start, checked whatever comes next, so "set up"
       // never hides a review that cannot run.
-      const ready = await reviewerCheck(setup);
+      const check = await reviewerCheck(setup);
+      const ready = check.ok;
       const end: { why?: string } = {};
       let result: FirstReview;
       let skipReason: string | undefined;
@@ -968,7 +979,7 @@ export async function run(args: string[]): Promise<number> {
         firstReviewLine("unavailable");
         result = "unavailable";
       } else {
-        result = await reviewAfterInit({ repoRoot, runner: setup.runner, interactive: interactive() && !flags.yes, initFiles: setup.before, end });
+        result = await reviewAfterInit({ repoRoot, runner: setup.runner, interactive: interactive() && !flags.yes, initFiles: setup.before, end, wholeRepo: check.wholeRepo });
         if (result === "skipped") skipReason = end.why === "not now" ? "declined" : "no_change";
       }
       recordEvent("init.first_review", () => ({ result, reviewerReady: ready, ...(skipReason !== undefined ? { skipReason } : {}) }));

@@ -39,12 +39,14 @@ export function firstReviewLine(ended: FirstReview, why?: string): void {
   out(`First review: ${ended}${why !== undefined ? ` (${why})` : ""}.`);
 }
 
-async function askWhat(): Promise<Choice> {
+// `wholeRepo`: false when only a keyed provider can review, which cannot
+// review the whole repository yet, so that choice is not offered.
+async function askWhat(wholeRepo: boolean): Promise<Choice> {
   const prompts = await import("@clack/prompts");
   const what = await prompts.select({
     message: "There is no change to review here. What should OpenQodex review?",
     options: [
-      { value: "all", label: "The whole repository" },
+      ...(wholeRepo ? [{ value: "all", label: "The whole repository" }] : []),
       { value: "pr", label: "A pull request" },
       { value: "branch", label: "A branch" },
       { value: "none", label: "Not now" },
@@ -76,6 +78,8 @@ export async function reviewAfterInit(o: {
   installWaitMs?: number;
   // Filled with why the review was skipped, for the usage data.
   end?: { why?: string };
+  // False when no reviewer that can start can review the whole repository.
+  wholeRepo?: boolean;
 }): Promise<FirstReview> {
   const ended = await firstReview(o);
   firstReviewLine(ended.ended, ended.why);
@@ -107,12 +111,12 @@ async function firstReview(o: Parameters<typeof reviewAfterInit>[0]): Promise<{ 
       if (!o.interactive) {
         out();
         out("No change to review here. To review something else, run one of these:");
-        out(`  ${o.runner} review --all          the whole repository`);
+        if (o.wholeRepo !== false) out(`  ${o.runner} review --all          the whole repository`);
         out(`  ${o.runner} review '#<number>'    a pull request`);
         out(`  ${o.runner} review <branch>       a branch`);
         return { ended: "skipped", why: "no change to review" };
       }
-      const choice = await (o.ask ?? askWhat)();
+      const choice = await (o.ask ?? (() => askWhat(o.wholeRepo !== false)))();
       if (choice === null) return { ended: "skipped", why: "not now" };
       return await review(choice.kind === "all" ? { all: true, timeoutMs: ALL_TIMEOUT_SECONDS * 1000 } : { target: choice.target });
     } finally { removeDiffs(change); }

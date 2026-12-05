@@ -136,6 +136,7 @@ function runStep(dir: string, env: Record<string, string>, before: string[] = []
       'if [ -n "$OQ_ARGS" ]; then printf "%s\\n" "$*" >> "$OQ_ARGS"; fi',
       'if [ -n "$OQ_FOLDERS" ]; then pwd -P >> "$OQ_FOLDERS"; fi',
       'if [ -n "$OQ_PATHS" ]; then printf "%s\\n" "$PATH" >> "$OQ_PATHS"; fi',
+      'if [ -n "$OQ_PROVIDERS_SEEN" ]; then echo "$1 ${OPENQODEX_PROVIDERS-unset}" >> "$OQ_PROVIDERS_SEEN"; fi',
       'if [ "$1" = "doctor" ] && [ -n "$OQ_DOCTOR_JSON_FAILS" ]; then case " $* " in *" --json "*) exit 2 ;; esac; fi',
       'if [ "$1" = "doctor" ]; then shift; set -- doctor $(for a in "$@"; do [ "$a" = "--install" ] || printf "%s\\n" "$a"; done); fi',
       'if [ "$1" = "scan" ] && [ -z "$OQ_ALL_SCANNERS" ]; then shift; set -- scan --no-install --only sqllint "$@"; fi',
@@ -553,6 +554,45 @@ describe("the review mode, without a reviewer", () => {
     const out = runStep(listedRepo(CODEX_ONLY), { ...env, PATH: `${standInAgent("codex", "Not logged in")}${delimiter}${env.PATH}` });
     expect(out.stdout.split("\n")[1]).toBe("The config's reviewer list names Codex only, and this runner's codex is not logged in, so this job runs the scanners only.");
     expect(outputOf(out.outputs, "review-status")).toBe("off");
+  }, 60_000);
+
+  it("R39. a list of keyed providers alone runs the scanners only, even with the Anthropic key, and forces no Claude Code", () => {
+    const calls = callsFile();
+    const why = "The config's reviewer list names keyed providers only, and this runner defines none, so this job runs the scanners only.";
+    const r = runStep(listedRepo("version: 1\nreview:\n  reviewers:\n    - provider: openrouter\n      model: deepseek/deepseek-chat\n"), { OQ_CALLS: calls, ...noAgents(), ANTHROPIC_API_KEY: KEY });
+    expect(r.stdout.split("\n")[0]).toMatch(/^OpenQodex scanners only/);
+    expect(r.stdout.split("\n")[1]).toBe(why);
+    expect(r.summary).toContain(why);
+    expect(r.stdout).not.toContain("Installing Claude Code");
+    expect(readFileSync(calls, "utf8")).not.toContain("review");
+    expect(outputOf(r.outputs, "review-status")).toBe("off");
+  }, 60_000);
+
+  it("R39b. a list of keyed providers alone under review: required installs no Claude Code and leaves the reviewer to the review (review finding 51)", () => {
+    const args = callsFile();
+    const seen = callsFile();
+    const r = runStep(listedRepo("version: 1\nreview:\n  reviewers:\n    - provider: openrouter\n      model: deepseek/deepseek-chat\n"), { OQ_ARGS: args, OQ_PROVIDERS_SEEN: seen, OQ_ONLY_SQLLINT: "1", ...noAgents(), REVIEW: "required" });
+    expect(r.stdout).not.toContain("Installing Claude Code");
+    // Every command runs with keyed providers off: a runner's own never get the code (review finding 19).
+    const lines = readFileSync(seen, "utf8").trim().split("\n");
+    expect(lines.some((l) => l.startsWith("review "))).toBe(true);
+    for (const line of lines) expect(line, line).toMatch(/ 0$/);
+    const review = readFileSync(args, "utf8").split("\n").find((l) => l.startsWith("review "));
+    expect(review).toBeDefined();
+    expect(review).not.toContain("--reviewer claude");
+  }, 60_000);
+
+  it("R40. a side by side set alone counts as a list: the review gets no --reviewer claude, and the log says side by side", () => {
+    const codex = tempDir("oq-agent-");
+    writeFileSync(join(codex, "codex"), "#!/bin/sh\necho \"codex-cli 0.160.0\"\nexit 0\n");
+    chmodSync(join(codex, "codex"), 0o755);
+    const env = noAgents();
+    const args = callsFile();
+    const r = runStep(listedRepo("version: 1\nreview:\n  side_by_side:\n    - tool: codex\n    - tool: codex\n      model: gpt-x\n"), { ...env, OQ_ARGS: args, OQ_ONLY_SQLLINT: "1", PATH: `${codex}${delimiter}${env.PATH}` });
+    expect(r.stdout.split("\n")[0]).toMatch(/^OpenQodex review: this job runs the full review of the change, with 2 reviewers side by side from the config\./);
+    expect(r.stdout).not.toContain("Installing Claude Code");
+    const review = readFileSync(args, "utf8").split("\n").find((l) => l.startsWith("review "))!;
+    expect(review).not.toContain("--reviewer claude");
   }, 60_000);
 
   it("R36, R38. with a list the review gets no --reviewer claude and Codex from the runner; without one it gets --reviewer claude, as before; when doctor cannot say, none is forced", () => {
