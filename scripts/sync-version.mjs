@@ -64,7 +64,7 @@ for (const rel of [
   const server = JSON.parse(readFileSync(file, "utf8"));
   const before = JSON.stringify(server);
   server.version = version;
-  for (const pkg of server.packages ?? []) if (pkg.identifier === "openqodex") pkg.version = version;
+  for (const pkg of server.packages ?? []) if (pkg.registryType === "npm" && pkg.identifier === "openqodex") pkg.version = version;
   const changed = JSON.stringify(server) !== before;
   if (changed) writeFileSync(file, `${JSON.stringify(server, null, 2)}\n`);
   console.log(`${changed ? "updated" : "unchanged"}: ${rel}`);
