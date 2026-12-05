@@ -1,0 +1,27 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.openqodex/openqodex",
+  "title": "OpenQodex",
+  "description": "Code graph of your repository as MCP tools: callers, callees, impact and tests. Runs locally.",
+  "repository": {
+    "url": "https://github.com/openqodex/openqodex",
+    "source": "github"
+  },
+  "version": "0.27.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "openqodex",
+      "version": "0.27.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ]
+    }
+  ]
+}
