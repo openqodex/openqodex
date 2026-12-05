@@ -124,12 +124,17 @@ const money = (usd) => `$${usd.toFixed(4).replace(/0+$/, "").replace(/\.$/, "")}
  * per review (null when there is none), `servedBefore` the served models
  * the run's earlier samples named, per configuration ({ <config>: [models] }),
  * and `spentBefore` what the run had spent when this invocation started.
+ * `maxReviews` is the run's --max-reviews ceiling (null when unset) and
+ * `launchedBefore` the reviews the run's ledger had started before this
+ * invocation: the budget stops launches once the ledger counts `maxReviews`,
+ * so no more than `maxReviews - launchedBefore` of the `toRun` can start.
  * `after(record, { ownUsd, reservedUsd })` is asked once per finished
  * review, with its last saved sample record (lib/server-review.mjs), what
  * that review spent itself (every attempt's envelope, from the ledger) and
  * what reviews in flight hold reserved; it returns { rule, why } or null.
  */
-export function haltRules({ maxUsd, toRun, estimatePerReview = null, servedBefore = {}, spentBefore = 0 }) {
+export function haltRules({ maxUsd, toRun, estimatePerReview = null, servedBefore = {}, spentBefore = 0, maxReviews = null, launchedBefore = 0 }) {
+  const canStart = maxReviews === null ? toRun : Math.min(toRun, Math.max(0, maxReviews - launchedBefore));
   // Per configuration: each model reviewer of a run answers from its own deployment.
   const servedBy = new Map(Object.entries(servedBefore).map(([config, models]) => [config, new Set(models.filter((m) => typeof m === "string" && m !== ""))]));
   let reviews = 0;
@@ -163,7 +168,7 @@ export function haltRules({ maxUsd, toRun, estimatePerReview = null, servedBefor
       if (typeof estimatePerReview === "number" && estimatePerReview > 0 && mean > COST_OVER_ESTIMATE * estimatePerReview) {
         return halt("cost-over-estimate", `a finished review cost ${money(mean)} on average, more than ${COST_OVER_ESTIMATE} times the estimate of ${money(estimatePerReview)}`);
       }
-      const left = Math.max(0, toRun - reviews);
+      const left = Math.max(0, canStart - reviews);
       const forecast = spentBefore + finishedOwn + mean * left;
       if (forecast > maxUsd) {
         return halt("forecast-past-cap", `${reviews} finished reviews cost ${money(finishedOwn)}${spentBefore > 0 ? ` on top of ${money(spentBefore)} spent before` : ""}, and ${left} more at ${money(mean)} each would bring the run to ${money(forecast)}, past --max-usd ${money(maxUsd)}${reservedUsd > 0 ? `; ${money(reservedUsd)} is reserved by reviews in flight and is not counted` : ""}`);

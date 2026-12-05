@@ -45,6 +45,8 @@
 //    reviews finished.
 // 14. Retries let a smoke run invoke the reviewer more than five times per
 //    configuration.
+// 15. A run capped by --max-reviews halts on the forecast cost of reviews the
+//    cap never lets start (issue 214).
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -274,6 +276,25 @@ describe("a provider refusal, a served-model change, a share of incomplete revie
     expect(past).toMatchObject({ rule: "forecast-past-cap" });
     // Reservations of reviews in flight are named apart, never counted as spend.
     expect(past.why).toMatch(/\$0\.7 .*in flight/);
+  });
+
+  it("forecasts only the reviews --max-reviews lets the run start, not the whole plan", () => {
+    // 105 planned, 35 allowed: 13 more after 22 finished, so $2.64 + 13 x $0.12 fits --max-usd 11.
+    const capped = haltRules({ maxUsd: 11, toRun: 105, maxReviews: 35 });
+    for (let i = 0; i < 22; i++) expect(capped.after(complete(), own(0.12))).toBeNull();
+    // Reviews an earlier invocation started count against the ceiling too.
+    const resumed = haltRules({ maxUsd: 9, spentBefore: 3, toRun: 105, maxReviews: 60, launchedBefore: 25 });
+    for (let i = 0; i < 22; i++) expect(resumed.after(complete(), own(0.12))).toBeNull();
+    // A tight ceiling still halts when what it allows passes --max-usd.
+    const tight = haltRules({ maxUsd: 4, toRun: 105, maxReviews: 35 });
+    for (let i = 0; i < 9; i++) expect(tight.after(complete(), own(0.12))).toBeNull();
+    const past = tight.after(complete(), own(0.12));
+    expect(past).toMatchObject({ rule: "forecast-past-cap" });
+    expect(past.why).toMatch(/25 more at/);
+    // Without --max-reviews the whole plan is forecast, as before.
+    const open = haltRules({ maxUsd: 11, toRun: 105 });
+    for (let i = 0; i < 9; i++) expect(open.after(complete(), own(0.12))).toBeNull();
+    expect(open.after(complete(), own(0.12))).toMatchObject({ rule: "forecast-past-cap" });
   });
 
   it("takes the mean cost over the finished reviews' own spend, never over the spend of reviews still running", () => {
