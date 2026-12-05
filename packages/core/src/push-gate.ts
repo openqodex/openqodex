@@ -10,6 +10,7 @@
 import { createHash } from "node:crypto";
 import { canonicalJson } from "./config.js";
 import { countedSeverities, severityBreakdown } from "./render/common.js";
+import { REVIEWER_SPECS, entryName, weakerProof } from "./reviewers.js";
 import type { Config, PushDecision, Report, Severity, Verdict } from "./types.js";
 
 const REVIEW_STEP = "run openqodex review";
@@ -48,6 +49,10 @@ export type GateReceipt = {
   // many asked. The push goes on, with a note.
   seats_finished?: number;
   seats_asked?: number;
+  // A reviewer whose isolation is weaker proof (Antigravity) served the
+  // review; the push hooks then say so in one line. Absent otherwise, and in
+  // receipts written before it.
+  proof?: "weaker";
 };
 
 // The project's reviewer policy: its review.reviewers, review.side_by_side
@@ -57,6 +62,36 @@ export type GateReceipt = {
 // every receipt written without one keeps its hash.
 export function reviewerPolicy(config: Config): string {
   return createHash("sha256").update(canonicalJson({ reviewers: config.reviewers ?? [], web: config.reviewerWeb ?? true, ...(config.sideBySide ? { side_by_side: config.sideBySide } : {}) })).digest("hex");
+}
+
+// The reviewers that served `report`: each side by side seat that
+// reviewed, by its tool or provider, else the one its completion record
+// names. Empty when no reviewer served.
+export function servedReviewers(report: Report): string[] {
+  if (report.seats) return [...new Set(report.seats.filter((s) => s.status !== "unavailable").map((s) => s.name.split(":")[0]!))];
+  const r = report.completion?.reviewer;
+  if (r === null || r === undefined) return [];
+  return ["driver" in r ? r.driver : (r.provider ?? r.model)];
+}
+
+// The reviewers `config` names: every entry of review.reviewers and
+// review.side_by_side; with neither, every reviewer `auto` may start.
+function namedReviewers(config: Config): Set<string> {
+  const entries = [...(config.reviewers ?? []), ...(config.sideBySide ?? [])];
+  return new Set(entries.length > 0 ? entries.map(entryName) : REVIEWER_SPECS.filter((s) => s.auto).map((s) => s.name));
+}
+
+// The policy a receipt carries. A review served by a reviewer the config
+// does not name (a seat's stand-in or a fallback outside the lists) carries
+// the hash of the reviewers that served instead of the project's policy, so
+// it never counts at the push hooks: they ask for a review under the
+// project's list. The run's flags are held to the project's settings
+// before the receipt is written (review-run.ts); this holds what served.
+function receiptPolicy(report: Report, config: Config): string {
+  const served = servedReviewers(report);
+  const named = namedReviewers(config);
+  if (served.every((name) => named.has(name))) return reviewerPolicy(config);
+  return createHash("sha256").update(canonicalJson({ unlisted: served })).digest("hex");
 }
 
 // The receipt of a finished run. `dir`: the run folder, relative to the
@@ -80,10 +115,13 @@ export function gateReceipt(report: Report, kind: ReceiptKind, dir: string, html
     counts: kind === "incomplete" || severities.length === 0 ? null : severityBreakdown(severities),
     missing: kind === "incomplete" ? firstMissing : null,
     written_at: new Date().toISOString(),
-    ...(config !== undefined ? { reviewer_policy: reviewerPolicy(config) } : {}),
+    ...(config !== undefined ? { reviewer_policy: receiptPolicy(report, config) } : {}),
     ...(finished < asked ? { seats_finished: finished, seats_asked: asked } : {}),
+    ...(servedReviewers(report).some((name) => weakerProof(name)) ? { proof: "weaker" as const } : {}),
   };
 }
+
+const WEAKER = "OpenQodex: this change was reviewed by Antigravity, whose isolation is weaker proof. See the report.";
 
 // The lookup both push hooks make, for exactly the change being pushed. A
 // complete passing review is silent; a complete blocked one denies when
@@ -142,6 +180,8 @@ export function checkPush(args: { currentChangeId: string; receipt: GateReceipt 
   }
   // Side by side: a review is complete once one reviewer finished, so a
   // reviewer that did not finish is said, never blocking.
-  if (receipt.seats_asked !== undefined) return { decision: "abstain", message: `OpenQodex: ${receipt.seats_finished ?? 0} of ${receipt.seats_asked} reviewers finished this review. The push goes on.` };
-  return { decision: "abstain", message: null };
+  // A reviewer with weaker proof: one line, as the side by side note.
+  const weaker = receipt.proof === "weaker" ? WEAKER : null;
+  if (receipt.seats_asked !== undefined) return { decision: "abstain", message: [`OpenQodex: ${receipt.seats_finished ?? 0} of ${receipt.seats_asked} reviewers finished this review. The push goes on.`, ...(weaker ? [weaker] : [])].join(" ") };
+  return { decision: "abstain", message: weaker };
 }

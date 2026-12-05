@@ -249,7 +249,7 @@ describe("a list entry's model and reasoning effort", () => {
     const unused = fake([], "codex");
     await expect(runCommand(["--cwd", cwd, "--reviewer", "codex", "--reviewer-effort", "max"], [unused])).rejects.toThrow(/^--reviewer-effort must be one of low, medium, high, xhigh for codex, not max$/);
     await expect(runCommand(["--cwd", cwd, "--reviewer", "codex:-m"], [unused])).rejects.toThrow(/^--reviewer codex:-m: the model must be a Codex model id/);
-    await expect(runCommand(["--cwd", cwd, "--reviewer", "gemini:pro"], [unused])).rejects.toThrow(/^--reviewer must be auto, one of claude, codex, cursor, or <tool>:<model>/);
+    await expect(runCommand(["--cwd", cwd, "--reviewer", "gemini:pro"], [unused])).rejects.toThrow(/^--reviewer must be auto, one of claude, codex, antigravity, cursor, or <tool>:<model>/);
     expect(unused.starts).toHaveLength(0);
   });
 

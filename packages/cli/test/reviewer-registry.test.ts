@@ -19,7 +19,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { REVIEWER_NAMES, REVIEWER_SPECS, hostReviewer } from "@openqodex/core";
 import type { ReviewerSpec } from "@openqodex/core";
-import { DRIVERS, claudeDriver, codexDriver, cursorDriver, driverFor, reviewerOrder } from "@openqodex/review";
+import { DRIVERS, antigravityDriver, claudeDriver, codexDriver, cursorDriver, driverFor, reviewerOrder } from "@openqodex/review";
 import type { ReviewerDriver } from "@openqodex/review";
 import { defaultReviewerList, listReadiness, noneCanStart, reviewerChoice } from "../src/reviewers/list.js";
 import { commonProps, reviewProps, validate } from "../src/telemetry/events.js";
@@ -69,7 +69,7 @@ describe("the --reviewer flag (1)", () => {
   });
 
   it("refuses a name the real table lacks, naming the real ones", () => {
-    expect(() => reviewerChoice("tester", undefined, undefined)).toThrow("--reviewer must be auto, one of claude, codex, cursor, or <tool>:<model> such as claude:opus, not tester");
+    expect(() => reviewerChoice("tester", undefined, undefined)).toThrow("--reviewer must be auto, one of claude, codex, antigravity, cursor, or <tool>:<model> such as claude:opus, not tester");
   });
 });
 
@@ -151,7 +151,7 @@ describe("doctor's readiness rows (3)", () => {
 describe("the drivers and the table (4)", () => {
   it("hold the same names in the same order", () => {
     expect(DRIVERS.map((d) => d.name)).toEqual([...REVIEWER_NAMES]);
-    expect(DRIVERS).toEqual([claudeDriver, codexDriver, cursorDriver]);
+    expect(DRIVERS).toEqual([claudeDriver, codexDriver, antigravityDriver, cursorDriver]);
   });
 
   it("find a driver by name, and none for a name with no row", () => {

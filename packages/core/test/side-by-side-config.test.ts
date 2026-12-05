@@ -17,6 +17,10 @@
 //  7. A review where one reviewer of two finished passes silently.
 //  8. A receipt that carries no policy (written before reviewer lists, or by
 //     review --agent) passes the push once the set is on.
+//  9. A review served by a reviewer the project names nowhere (a seat
+//     whose reviewer could not start, taken by one outside both lists, or
+//     a single review by such a reviewer) carries the project's policy and
+//     counts at the push hooks (security review of the merge).
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { configHash, parseConfig } from "../src/config.js";
@@ -145,5 +149,18 @@ describe("the push hooks and a side by side review", () => {
     const receipt = gateReceipt(report({ seats: [seat("claude", "complete"), seat("codex", "complete")] }), "complete", ".openqodex/reviews/x", undefined, set);
     expect("seats_finished" in receipt).toBe(false);
     expect(checkPush({ currentChangeId: "c1", receipt, config: set })).toEqual({ decision: "abstain", message: null });
+  });
+
+  it("9. a review served by a reviewer neither list names carries another policy, so the push hooks do not count it", () => {
+    const set = parseConfig(withSet(["tool: claude", "tool: codex"])).config;
+    const unavailable = { ...seat("claude", "failed"), status: "unavailable" as const };
+    const standIn = gateReceipt(report({ seats: [seat("cursor", "complete"), seat("codex", "complete"), unavailable] }), "complete", ".openqodex/reviews/x", undefined, set);
+    expect(standIn.reviewer_policy).not.toBe(reviewerPolicy(set));
+    expect(checkPush({ currentChangeId: "c1", receipt: standIn, config: set }).message).toContain("has not reviewed this change under the current review.reviewers, review.side_by_side and review.reviewer_web");
+    const plain = parseConfig(BASE).config;
+    const single = gateReceipt(report({ completion: { reviewer: { driver: "cursor" } } as unknown as Report["completion"] }), "complete", ".openqodex/reviews/x", undefined, plain);
+    expect(single.reviewer_policy).not.toBe(reviewerPolicy(plain));
+    const named = gateReceipt(report({ seats: [seat("claude", "complete"), seat("codex", "complete")] }), "complete", ".openqodex/reviews/x", undefined, set);
+    expect(named.reviewer_policy).toBe(reviewerPolicy(set));
   });
 });

@@ -78,14 +78,14 @@ describe("a name with no row (3)", () => {
 });
 
 describe("the real table, as a person reads it today (5)", () => {
-  it("names three reviewers, two of which a list may name", () => {
-    expect([...REVIEWER_NAMES]).toEqual(["claude", "codex", "cursor"]);
-    expect([...LISTED_REVIEWERS]).toEqual(["claude", "codex"]);
-    expect(REVIEWER_EFFORTS).toEqual({ claude: ["low", "medium", "high", "xhigh", "max"], codex: ["low", "medium", "high", "xhigh"] });
+  it("names four reviewers, three of which a list may name", () => {
+    expect([...REVIEWER_NAMES]).toEqual(["claude", "codex", "antigravity", "cursor"]);
+    expect([...LISTED_REVIEWERS]).toEqual(["claude", "codex", "antigravity"]);
+    expect(REVIEWER_EFFORTS).toEqual({ claude: ["low", "medium", "high", "xhigh", "max"], codex: ["low", "medium", "high", "xhigh"], antigravity: [] });
   });
 
   it("labels each", () => {
-    expect(["claude", "codex", "cursor"].map((n) => reviewerLabel(n))).toEqual(["Claude Code", "Codex", "Cursor"]);
+    expect(["claude", "codex", "antigravity", "cursor"].map((n) => reviewerLabel(n))).toEqual(["Claude Code", "Codex", "Antigravity", "Cursor"]);
   });
 
   it("checks each model in its own words", () => {
@@ -95,6 +95,9 @@ describe("the real table, as a person reads it today (5)", () => {
     expect(reviewerModelProblem("codex", "sonnet[1m]")).toBe("must be a Codex model id such as gpt-5.5, not sonnet[1m]");
     expect(reviewerModelProblem("cursor", "x")).toBe("cursor takes no model");
     expect(reviewerEffortProblem("cursor", "high")).toBe("cursor takes no effort");
+    expect(reviewerModelProblem("antigravity", "gemini-4-neon-high")).toBeNull();
+    expect(reviewerModelProblem("antigravity", "Gemini 4")).toBe("must be an Antigravity model id such as gemini-4-neon-high, not Gemini 4");
+    expect(reviewerEffortProblem("antigravity", "high")).toBe("antigravity takes no effort");
   });
 
   it("orders auto and finds the host agent as before", () => {
@@ -114,7 +117,7 @@ describe("the real table, as a person reads it today (5)", () => {
 
   it("keeps the config help text", () => {
     expect(CONFIG_KEYS.find((k) => k.key === "review.reviewers")?.description).toBe(
-      "The reviewers to try, top to bottom, each a `tool` (claude or codex) with an optional `model` and `effort`, or a keyed `provider` with a `model`. A provider reviews only when the developer set it up in their own ~/.openqodex/config.yaml; this file never holds its address or key. One that cannot start here is passed over with its reason; one whose model hits a limit or cannot serve stops the review, which starts again on the next entry. Empty: the agent you run the review from, then Claude Code, then Codex. `openqodex guide config` lists the values each tool takes.",
+      "The reviewers to try, top to bottom, each a `tool` (claude, codex or antigravity) with an optional `model` and `effort`, or a keyed `provider` with a `model`. A provider reviews only when the developer set it up in their own ~/.openqodex/config.yaml; this file never holds its address or key. One that cannot start here is passed over with its reason; one whose model hits a limit or cannot serve stops the review, which starts again on the next entry. Empty: the agent you run the review from, then Claude Code, then Codex. `openqodex guide config` lists the values each tool takes.",
     );
   });
 });
