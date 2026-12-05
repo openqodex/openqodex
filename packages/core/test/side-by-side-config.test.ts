@@ -15,6 +15,8 @@
 //  6. The push hook's message for another policy does not name the key, or
 //     names it for a team that never set it.
 //  7. A review where one reviewer of two finished passes silently.
+//  8. A receipt that carries no policy (written before reviewer lists, or by
+//     review --agent) passes the push once the set is on.
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { configHash, parseConfig } from "../src/config.js";
@@ -98,6 +100,18 @@ describe("the push hooks and a side by side review", () => {
     expect(checkPush({ currentChangeId: "c1", receipt, config: set }).message).toContain("under the current review.reviewers, review.side_by_side and review.reviewer_web");
     const old = gateReceipt(report(), "complete", ".openqodex/reviews/x", undefined, set);
     expect(checkPush({ currentChangeId: "c1", receipt: old, config: plain }).message).toContain("under the current review.reviewers and review.reviewer_web");
+  });
+
+  it("8. a receipt with no policy never passes once the set is on; without the set the old rule holds", () => {
+    const plain = parseConfig(BASE).config;
+    const set = parseConfig(withSet(["tool: claude", "tool: codex"])).config;
+    for (const kind of ["complete", "legacy"] as const) {
+      const old = gateReceipt(report(), kind, ".openqodex/reviews/x");
+      expect("reviewer_policy" in old).toBe(false);
+      const d = checkPush({ currentChangeId: "c1", receipt: old, config: set });
+      expect(d.message, kind).toContain("under the current review.reviewers, review.side_by_side and review.reviewer_web");
+      expect(checkPush({ currentChangeId: "c1", receipt: old, config: plain }), kind).toEqual({ decision: "abstain", message: kind === "legacy" ? expect.stringContaining("reviewed by the coding agent") : null });
+    }
   });
 
   it("7. one reviewer of two finished: the push goes on with a note", () => {

@@ -41,7 +41,8 @@ export type GateReceipt = {
   missing: string | null;
   written_at: string;
   // reviewerPolicy() of the config the review ran under; absent in receipts
-  // written before reviewer lists, which keep the gate's old rule.
+  // written before reviewer lists, which keep the gate's old rule unless the
+  // config has a side by side set.
   reviewer_policy?: string;
   // Side by side, when not every reviewer finished: how many did, of how
   // many asked. The push goes on, with a note.
@@ -108,8 +109,10 @@ export function checkPush(args: { currentChangeId: string; receipt: GateReceipt 
   // threshold does not move the change id: a review judged under another
   // threshold does not count once one is set.
   const otherRule = sameChange && threshold !== null && receipt.block_on_severity !== threshold;
-  // Nor does one reviewed under another reviewer list or reviewer_web.
-  const otherPolicy = sameChange && receipt.reviewer_policy !== undefined && receipt.reviewer_policy !== reviewerPolicy(config);
+  // Nor does one reviewed under another reviewer list or reviewer_web. A
+  // receipt with no policy keeps the old rule, except under a side by side
+  // set: it was written before the set, or never says it ran under one.
+  const otherPolicy = sameChange && (receipt.reviewer_policy !== undefined || config.sideBySide !== undefined) && receipt.reviewer_policy !== reviewerPolicy(config);
   const reviewed = sameChange && !otherRule && !otherPolicy;
   const earlier = receipt !== null && !sameId && receipt.kind !== "incomplete";
   const notReviewed = `OpenQodex has not reviewed this change${
