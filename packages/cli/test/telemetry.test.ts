@@ -1286,7 +1286,8 @@ describe("counting reviews (failure 16)", () => {
     try {
       await waitFor(() => existsSync(asked), 60_000, "the keyed provider to be asked");
       review.kill("SIGINT");
-      r = await review.done;
+      // Its own deadline, so a child that ignores SIGINT reaches the kill below.
+      r = await Promise.race([review.done, sleep(30_000).then((): never => { throw new Error("the review did not stop on SIGINT"); })]);
     } finally {
       // A child that never reached the provider is stopped, never left running.
       review.kill("SIGKILL");
@@ -1316,7 +1317,9 @@ describe("counting reviews (failure 16)", () => {
     const props = named(server, "review.completed")[0]!.properties;
     expect(props).toMatchObject({ ended: "unavailable", reviewer: "keyed" });
     expect(props).not.toHaveProperty("reviewerVersion");
-    for (const secret of ["sk-stub-telemetry", "4.7", provider.url]) expect(JSON.stringify(events(server))).not.toContain(secret);
+    for (const secret of ["sk-stub-telemetry", provider.url]) expect(JSON.stringify(events(server))).not.toContain(secret);
+    // The model on its own, never inside a timestamp such as 11:28:14.700Z.
+    expect(JSON.stringify(events(server))).not.toMatch(/(?<![\w.])4\.7(?![\w.])/);
   }, 90_000);
 
   it("a side by side review with one seat finished and one that could not start counts 2 seats, 1 finished", async () => {
