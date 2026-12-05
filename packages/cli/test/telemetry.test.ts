@@ -1319,6 +1319,16 @@ describe("counting reviews (failure 16)", () => {
     for (const secret of ["sk-stub-telemetry", "4.7", provider.url]) expect(JSON.stringify(events(server))).not.toContain(secret);
   }, 90_000);
 
+  it("a side by side review with one seat finished and one that could not start counts 2 seats, 1 finished", async () => {
+    const server = await capture();
+    const b = box({ change: NOTES, config: `${BASE}review:\n  side_by_side:\n    - tool: claude\n    - tool: codex\n` });
+    // Claude Code stands in; Codex is not on PATH, so its seat cannot start.
+    const r = await runCli(REVIEW, { cwd: b.repo, env: onEnv(b, server.url, { PATH: withClaude(standIn()) }) });
+    expect(r.status, r.stderr).toBe(0);
+    await waitFor(() => named(server, "review.completed").length === 1, 10_000, "the review's event");
+    expect(named(server, "review.completed")[0]!.properties).toMatchObject({ ended: "finished", reviewer: "claude", seats: 2, seatsComplete: 1 });
+  }, 90_000);
+
   it("a review with no reviewer is counted once, as unavailable", async () => {
     const server = await capture();
     const b = box({ change: NOTES });
