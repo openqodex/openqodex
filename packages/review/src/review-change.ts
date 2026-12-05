@@ -510,13 +510,15 @@ export async function entryCanStart(entry: ReviewerEntry, drivers: readonly Revi
   if (entry.provider !== undefined) return { ok: false, reason: notSetUpLine(entry.provider) };
   const driver = drivers.find((d) => d.name === entry.tool);
   if (driver === undefined) return { ok: false, reason: "no reviewer of that name" };
-  if (!cache.detect.has(driver.name)) cache.detect.set(driver.name, driver.detect(repoRoot));
+  // A detect or model list that throws fails this entry, never the review.
+  const said = (error: unknown) => (error instanceof Error ? error.message : String(error)).split("\n")[0];
+  if (!cache.detect.has(driver.name)) cache.detect.set(driver.name, driver.detect(repoRoot).catch((error: unknown) => ({ ok: false as const, missing: `${driver.name} could not be checked: ${said(error)}`, fix: "check that it runs" })));
   const d = await cache.detect.get(driver.name)!;
   if (!d.ok) return { ok: false, reason: `${d.missing}; ${d.fix}` };
   let modelChecked = entry.model === undefined;
   if (entry.model !== undefined && driver.models) {
     const key = `${driver.name}\0${d.bin}`;
-    if (!cache.models.has(key)) cache.models.set(key, driver.models(d.bin));
+    if (!cache.models.has(key)) cache.models.set(key, driver.models(d.bin).catch(() => null));
     const catalog = await cache.models.get(key)!;
     if (catalog !== null && !catalog.models.includes(entry.model)) return { ok: false, reason: `this ${driver.name} login has no model ${entry.model} (its models: ${catalog.models.join(", ")})` };
     modelChecked = catalog !== null;
