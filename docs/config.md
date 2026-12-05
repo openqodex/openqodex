@@ -408,7 +408,7 @@ providers:
 - `key_env`: the variable that holds the key. `key_env: none` sends no key. Variables such as `GITHUB_TOKEN` are refused. A vendor's own variable, such as `OPENROUTER_API_KEY`, goes only to that vendor's address. One variable goes to one address.
 - `max_output_tokens`: the longest answer, from 256 to 200000. The default is 8192.
 - `models`: the models a repository may name for this provider. A name may end in `*`. Left out, any model.
-- `repos`: the repositories that may name this provider, as paths. A path may end in `/*` or `/**`, and `~` is your home folder. Left out, any repository.
+- `repos`: the repositories that may name this provider, as paths. Each path is absolute or starts with `~/`, your home folder. A path may end in `/*` or `/**`. Left out, any repository.
 - `fallback: true`: this provider may take over when an entry above it in a project's list could not start or could not serve. Without it, it reviews only when a run starts with it: the list's first entry, or `--reviewer`.
 - `allow_env_proxy: true`: use a proxy set in the environment. Without it, a run with such a proxy does not use the provider.
 

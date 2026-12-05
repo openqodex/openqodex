@@ -47,6 +47,8 @@
 // 17. A YAML file whose aliases expand past the parser's limit throws out
 //     of the reader, so the review stops instead of passing the provider
 //     over and trying the next reviewer.
+// 18. A relative repos pattern is read from the folder the command was
+//     started in, so the same rule allows another checkout after a cd.
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
@@ -203,6 +205,24 @@ describe("the providers block", () => {
     const m = machineProviders(homes);
     expect(m.fileProblem).toBe(`${join(homes.home, "config.yaml")} does not parse as YAML, so keyed providers are off.`);
     expect(reason(resolveProvider("openrouter", "m", { repoRoot: tempDir("oq-prov-cwd-"), env: { OPENROUTER_API_KEY: "k" }, execArgv: [], homes }))).toBe(m.fileProblem);
+  });
+
+  it("18. a repos pattern must be absolute or start with ~/, whatever folder the command starts in", () => {
+    const env = { OPENROUTER_API_KEY: "k" };
+    const work = tempDir("oq-prov-rel-");
+    mkdirSync(join(work, "app"));
+    const was = process.cwd();
+    process.chdir(work);
+    try {
+      for (const pattern of ["app", "./app", "*", "../x/*"]) {
+        expect(reason(resolve(`providers:\n  openrouter:\n    repos: ["${pattern}"]\n`, "openrouter", "m", env, join(work, "app"))), pattern).toBe(
+          "repos under providers.openrouter must be a list of paths that are absolute or start with ~/, each may end in /* or /**.",
+        );
+      }
+    } finally {
+      process.chdir(was);
+    }
+    expect(resolve(`providers:\n  openrouter:\n    repos: ["${work}/*"]\n`, "openrouter", "m", env, join(work, "app")).ok).toBe(true);
   });
 
   it("15. a machine provider named as a reviewer, or not in lower case, is refused", () => {

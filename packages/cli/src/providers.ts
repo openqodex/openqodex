@@ -18,7 +18,7 @@
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import type { Stats } from "node:fs";
 import { userInfo } from "node:os";
-import { delimiter, dirname, join, resolve, sep } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { parseDocument } from "yaml";
 import { FolderReader, NEVER_KEY_LINE, PROVIDER_MODEL, VENDOR_KEYS, neverAKey, nearestName, notSetUpLine, providerNameProblem, providerPreset, shownValue, writableByMeAlone } from "@openqodex/core";
 import { openqodexHomeDir } from "./launcher.js";
@@ -211,12 +211,13 @@ function definition(name: string, value: unknown): ProviderDefinition | string {
   const list = (key: string, ok: (s: string) => boolean): string[] | null | string => {
     if (v[key] === undefined || v[key] === null) return null;
     const items = v[key];
-    if (!Array.isArray(items) || !items.every((s) => typeof s === "string" && ok(s))) return `${key} under providers.${name} must be a list of ${key === "models" ? "model names, each may end in *" : "paths, each may end in /* or /**"}.`;
+    if (!Array.isArray(items) || !items.every((s) => typeof s === "string" && ok(s))) return `${key} under providers.${name} must be a list of ${key === "models" ? "model names, each may end in *" : "paths that are absolute or start with ~/, each may end in /* or /**"}.`;
     return items as string[];
   };
   const models = list("models", (s) => PROVIDER_MODEL.test(s.endsWith("*") ? `${s.slice(0, -1)}x` : s));
   if (typeof models === "string") return models;
-  const repos = list("repos", (s) => s.length > 0);
+  // A relative path would be read from the folder the command started in.
+  const repos = list("repos", (s) => isAbsolute(s) || s.startsWith("~/"));
   if (typeof repos === "string") return repos;
   return { name, baseUrl: baseUrl!, host: host!, keyEnv: keyEnv!, keyOptional, maxOutputTokens: max, fallback: v.fallback === true, models, repos, allowEnvProxy: v.allow_env_proxy === true };
 }
@@ -331,8 +332,8 @@ export function networkProblem(name: string, env: NodeJS.ProcessEnv, execArgv: r
   return null;
 }
 
-// A path pattern of `repos`: `~` is the account's home, `*` any name, `**`
-// any folders. Every other character is itself. Matched one part at a
+// A path pattern of `repos`, absolute or from `~/` (definition() refuses
+// any other): `~` is the account's home, `*` any name, `**` any folders. Every other character is itself. Matched one part at a
 // time over the set of path positions reached so far, so the time grows
 // with the pattern's length times the path's, never faster.
 function repoMatches(pattern: string, path: string, account: string): boolean {
