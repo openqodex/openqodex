@@ -28,6 +28,9 @@ export const CHECKOUT_MARKER = "openqodex-checkout.json";
 // A checkout older than this with no finalize is abandoned.
 const ABANDONED_MS = 24 * 3600_000;
 
+// The most time a sweep spends on git forgetting removed work trees.
+const PRUNE_MS = 5_000;
+
 export type Checkout = { folder: string; tree: string };
 type Marker = { repo: string; sha: string; created: string };
 
@@ -175,8 +178,10 @@ function unmarkedSnapshot(name: string, folder: string): boolean {
 // it, aged by the folder itself; anything else is left alone. Lists only
 // <home>/checkouts/, which must be a real folder, by lstat, and never follows
 // a link. A folder that cannot be removed is left for the next sweep. Then
-// git forgets the work trees that are gone, in each repository still there.
-export async function sweepCheckouts(): Promise<void> {
+// git forgets the work trees that are gone, in each repository still there,
+// for at most five seconds in all: the rest wait for the next sweep. `now`
+// is the clock that deadline is read from.
+export async function sweepCheckouts(now: () => number = Date.now): Promise<void> {
   const parent = checkoutsDir();
   let names: string[];
   try {
@@ -202,18 +207,23 @@ export async function sweepCheckouts(): Promise<void> {
     }
   }
   // One repository at a time: a sweep of many never starts many git processes at once.
-  for (const repo of repos) await pruneWorktrees(repo);
+  const deadline = now() + PRUNE_MS;
+  for (const repo of repos) {
+    const left = deadline - now();
+    if (left <= 0) break;
+    await pruneWorktrees(repo, Math.min(left, PRUNE_MS));
+  }
 }
 
 // git forgets the work trees of `repo` whose folder is gone. The path comes
 // from an old marker, so the repository may be gone or replaced: git runs
 // only in a real folder holding .git, with no hook, no file system monitor
-// and no inherited GIT_* variable, for at most five seconds.
-async function pruneWorktrees(repo: string): Promise<void> {
+// and no inherited GIT_* variable, for at most `timeout` milliseconds.
+async function pruneWorktrees(repo: string, timeout: number): Promise<void> {
   try {
     const st = lstatSync(repo);
     if (!st.isDirectory() || st.isSymbolicLink() || !existsSync(join(repo, ".git"))) return;
-    await execFileAsync("git", ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "worktree", "prune"], { cwd: repo, env: safeGitEnv(), timeout: 5_000 });
+    await execFileAsync("git", ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "worktree", "prune"], { cwd: repo, env: safeGitEnv(), timeout });
   } catch {
     // A repository git cannot prune keeps its records; they name no folder.
   }

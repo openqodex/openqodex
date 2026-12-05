@@ -9,7 +9,9 @@
 //  2. An old folder named like a snapshot but holding other files is removed.
 //  3. A real leftover a removal cut short (only `tree/`, or nothing) stays forever.
 //  4. The sweep starts one git process per repository all at once.
-//  5. An old folder named like a snapshot whose only entry is a `tree` folder of
+//  5. Many dead repositories hold up the start of a review: the prune loop has
+//     no deadline over all its git runs.
+//  6. An old folder named like a snapshot whose only entry is a `tree` folder of
 //     ordinary files, not a git work tree, is removed.
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -135,5 +137,27 @@ describe("sweepCheckouts", () => {
     await sweepCheckouts();
     const lines = readFileSync(log, "utf8").trim().split("\n");
     expect(lines).toEqual(Array.from({ length: 4 }, () => ["start", "end"]).flat());
+  });
+
+  it("stops pruning once the deadline over all repositories has passed", async () => {
+    const bin = join(home, "bin");
+    mkdirSync(bin);
+    const log = join(home, "git.log");
+    writeFileSync(log, "");
+    writeFileSync(join(bin, "git"), `#!/bin/sh\necho start >> '${log}'\necho end >> '${log}'\n`);
+    chmodSync(join(bin, "git"), 0o755);
+    process.env.PATH = `${bin}:${saved.path}`;
+    for (let i = 0; i < 4; i++) {
+      const repo = join(home, `repo-${i}`);
+      mkdirSync(join(repo, ".git"), { recursive: true });
+      const marked = snapshotFolder("work-");
+      writeFileSync(join(marked, CHECKOUT_MARKER), JSON.stringify({ repo, sha: "0".repeat(40), created: old.toISOString() }));
+      age(join(marked, CHECKOUT_MARKER));
+    }
+    // A clock where each git run takes three seconds: the third starts past five.
+    const now = () => 3_000 * readFileSync(log, "utf8").split("\n").filter((l) => l === "end").length;
+    await sweepCheckouts(now);
+    const lines = readFileSync(log, "utf8").trim().split("\n");
+    expect(lines).toEqual(["start", "end", "start", "end"]);
   });
 });
