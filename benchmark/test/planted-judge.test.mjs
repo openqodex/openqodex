@@ -5,7 +5,8 @@
 //
 // The model provider is the only stand-in: a local HTTP server in the chat
 // completions shape that matches a bug when its truth text holds the word
-// NAMED. The judge, the relay, the run folder readers and the wave journal
+// NAMED and the review text sent with it names the bug's own case, so a
+// judge that sends one case's review with another case's bug misses. The judge, the relay, the run folder readers and the wave journal
 // are the real ones.
 //
 // Failures guarded, written before the code:
@@ -53,7 +54,7 @@
 //     case id and hash, before any call.
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, expect, it } from "vitest";
@@ -77,6 +78,9 @@ const SPECS = {
   "clean-one": { id: "clean-one", guards: "g", language: "ts", framework: "none", clean: true, graph: {}, bugs: [] },
 };
 const NAMES = Object.keys(SPECS);
+const CASE_OF_TRUTH = Object.fromEntries(Object.values(SPECS).flatMap((spec) => spec.bugs.map((b) => [b.truth, spec.id])));
+// An OpenQodex finding whose text names its case.
+const namedFinding = (name, extra = {}) => finding({ problem: `The loop in ${name} reads past the array end.`, ...extra });
 // The cases as the repository holds them, with a case lock of their own.
 const CASES = tempDir("oq-planted-judge-cases-");
 for (const n of NAMES) {
@@ -131,7 +135,8 @@ async function provider({ usage = () => ({ prompt_tokens: 1, completion_tokens: 
         seen.push(request);
         firstJudged();
         if (hang) return;
-        match = JSON.parse(request.messages.find((m) => m.role === "user").content).golden.some((g) => g.includes("NAMED"));
+        const sent = JSON.parse(request.messages.find((m) => m.role === "user").content);
+        match = sent.golden.some((g) => g.includes("NAMED") && sent.comments.some((c) => c.includes(CASE_OF_TRUTH[g])));
       }
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ model: "gpt-5.2", choices: [{ message: { content: probe ? "yes" : JSON.stringify({ match, reasoning: "Scripted." }) }, finish_reason: "stop" }], usage: usage(request, probe) }));
@@ -180,6 +185,8 @@ function cliChild(args, model, root) {
   return { child, done };
 }
 const cli = (args, model, root) => cliChild(args, model, root).done;
+// Every file under a folder, by its path inside it, with its bytes.
+const snapshot = (folder) => Object.fromEntries(readdirSync(folder, { recursive: true }).sort().map((path) => [path, statSync(join(folder, path)).isFile() ? readFileSync(join(folder, path)).toString("base64") : "folder"]));
 const priced = (folder, out) => [folder, "--out", out, "--max-usd", "1", "--wave", "fixture-wave"];
 const sentOf = (request) => JSON.parse(request.messages.find((m) => m.role === "user").content);
 
@@ -189,6 +196,7 @@ it("P1 P2 P4 P7 P8: the control's text that names a planted bug counts it found,
   const folder = savedRun({ body });
   const out = join(tempDir("oq-planted-judge-out-"), "control");
   const model = await provider();
+  const before = snapshot(folder);
   try {
     const result = await cli(priced(folder, out), model, root);
     expect(result.code, result.stderr).toBe(0);
@@ -204,6 +212,7 @@ it("P1 P2 P4 P7 P8: the control's text that names a planted bug counts it found,
     const verdicts = read(join(out, "claude-code-control-r1", "verdicts.json"));
     expect(verdicts.map((v) => [v.case, v.bug, v.label])).toEqual([["one-bug", "only", "found"], ["two-bugs", "first", "found"], ["two-bugs", "second", "missed"]]);
     expect(existsSync(join(folder, "outside")), "the judge wrote inside the run").toBe(false);
+    expect(snapshot(folder), "the judge changed a file inside the run").toEqual(before);
     const lines = readFileSync(join(root, "index/waves/fixture-wave.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
     const reservation = lines.find((l) => l.kind === "reserve");
     expect(reservation).toMatchObject({ path: "judge-planted", forecastUsd: 1 });
@@ -213,14 +222,14 @@ it("P1 P2 P4 P7 P8: the control's text that names a planted bug counts it found,
 
 it("P2: the OpenQodex arm's findings are sent as the Greptile board formats them, through the same judge on the same bugs", async () => {
   const root = rootFixture();
-  const folder = savedRun({ reviewer: "claude", findings: (name) => (name === "clean-one" ? [] : [finding()]) });
+  const folder = savedRun({ reviewer: "claude", findings: (name) => (name === "clean-one" ? [] : [namedFinding(name)]) });
   const out = join(tempDir("oq-planted-judge-out-"), "claude");
   const model = await provider();
   try {
     const result = await cli(priced(folder, out), model, root);
     expect(result.code, result.stderr).toBe(0);
     expect(model.seen).toHaveLength(3);
-    const f = finding();
+    const f = namedFinding("one-bug");
     expect(sentOf(model.seen[0]).comments, "the finding is not formatted as the board formats it").toEqual([`${f.file_path}:${f.line_number}: ${f.title}${/[.!?]$/.test(f.title) ? "" : "."} ${f.problem} ${f.consequence} Fix: ${f.fix}`]);
     expect(read(join(out, "diagnostic.json")).perTool["openqodex-cli-claude-r1"]).toMatchObject({ found: 2, of: 3 });
   } finally { await model.close(); }
@@ -250,6 +259,7 @@ it("P5: a finding without a fix sentence holds its whole tool, with no call", as
     expect(result.code, result.stderr).toBe(0);
     expect(result.stdout).toMatch(/Held, not sent: openqodex-cli-claude-r1/);
     expect(model.seen).toHaveLength(0);
+    expect(model.calls, "the relay probed the provider for a held tool").toHaveLength(0);
     expect(read(join(out, "diagnostic.json")).perTool["openqodex-cli-claude-r1"]).toMatchObject({ found: null, of: 3, held: [{ case: "one-bug", index: 0, lacking: ["fix"] }] });
   } finally { await model.close(); }
 });
@@ -280,7 +290,7 @@ it("P6 P7 P8: a run that is not planted, an --out inside the run, a missing wave
 
 it("P9: a standard planted run, with the graph off and on, is judged with a tool name per configuration", async () => {
   const root = rootFixture();
-  const folder = savedRun({ reviewer: "claude", graph: ["off", "on"], findings: (name) => (name === "clean-one" ? [] : [finding()]) });
+  const folder = savedRun({ reviewer: "claude", graph: ["off", "on"], findings: (name) => (name === "clean-one" ? [] : [namedFinding(name)]) });
   const out = join(tempDir("oq-planted-judge-out-"), "standard");
   const model = await provider();
   try {
@@ -371,7 +381,7 @@ it("P12: a judge call that could cost more than is left of --max-usd is refused,
 
 it("P13: a later job of a case with a stale case id is refused before any call, as the first job would be", async () => {
   const root = rootFixture();
-  const folder = savedRun({ reviewer: "claude", graph: ["off", "on"], findings: (name) => (name === "clean-one" ? [] : [finding()]) });
+  const folder = savedRun({ reviewer: "claude", graph: ["off", "on"], findings: (name) => (name === "clean-one" ? [] : [namedFinding(name)]) });
   const manifest = read(join(folder, "manifest.json"));
   const later = manifest.jobs.filter((j) => j.caseId === caseIds["one-bug"]).slice(1);
   expect(later.length, "the fixture has no later job of one-bug").toBeGreaterThan(0);
