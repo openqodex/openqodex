@@ -21,6 +21,8 @@
 // G6. A native review (the plain Claude control) is cut: it has no verdict
 //     of its own, so everything it says counts and its verdict is reused.
 // G7. An unhealthy review's text reaches the judge: it counts nothing.
+// G8. An incomplete review counts: the push gate never blocks on one, so
+//     it counts nothing.
 import { boardComments } from "./board-reviews.mjs";
 import { normPath } from "./score.mjs";
 import { martianBody } from "./martian-board.mjs";
@@ -34,7 +36,7 @@ const flat = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 export function countedComments(review, level) {
   if (review.native !== null) return boardComments(review);
   const usable = review.health === null || review.health?.ok === true;
-  const report = usable ? review.first?.report ?? null : null;
+  const report = usable && review.status !== "incomplete" ? review.first?.report ?? null : null;
   if (report === null) return [];
   const findings = (report.findings ?? []).filter((f) => atOrAbove(f.severity, level)).map((f) => ({ path: normPath(f.file_path) || null, line: Number.isInteger(f.line_number) ? f.line_number : null, body: martianBody(f) }));
   const unchecked = (report.not_reviewed ?? []).filter((c) => atOrAbove(c.reviewSeverity, level)).map((c) => ({ path: normPath(c.filePath) || null, line: Number.isInteger(c.lineStart) ? c.lineStart : null, body: `Unchecked scanner candidate ${c.source} ${c.ruleId}. ${flat(c.message)}` }));

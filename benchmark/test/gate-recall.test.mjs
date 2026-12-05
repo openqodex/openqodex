@@ -1,5 +1,5 @@
 // Gate recall (lib/gate-recall.mjs): the board's judge over only the items
-// that set a review's verdict. Failure cases G1 to G7 are listed at the top
+// that set a review's verdict. Failure cases G1 to G8 are listed at the top
 // of lib/gate-recall.mjs, before the code. The judge here is a counting
 // function, the stand-in for the model provider; the board review shapes are
 // the real boardReview's.
@@ -68,5 +68,12 @@ describe("gate recall", () => {
   it("G7. an unhealthy review counts nothing", () => {
     const sick = boardReview({ case: "c", caseId: "planted/c@00000000", config: "claude-graph-on", repeat: 1, tool: "t", first: { row: { status: "failed" }, report: report({ findings: [MAJOR] }) }, health: { ok: false, reason: "crashed" } });
     expect(countedByLevel(sick)).toEqual({ minor: [], major: [] });
+  });
+
+  it("G8. an incomplete review counts nothing, as the push gate never blocks on one", () => {
+    const stopped = job(report({ findings: [MAJOR], status: "incomplete" }));
+    expect(stopped.status).toBe("incomplete");
+    expect(boardComments(stopped)).toHaveLength(1);
+    expect(countedByLevel(stopped)).toEqual({ minor: [], major: [] });
   });
 });
