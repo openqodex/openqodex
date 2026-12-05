@@ -381,6 +381,26 @@ describe("frozen comparisons", () => {
     run.saveEntry();
     expect(() => validateComparison(f.record, f.options)).toThrow(/reviewer.*manifest/);
   });
+  it("a run whose review mode (--stages) differs from its reviewer pin does not attach", () => {
+    const f = fixture("greptile"); const run = runFixture(f);
+    expect(validateComparison(f.record, f.options).accepted).toBe(false);
+    f.record.reviewers.library.stages = "staged";
+    expect(() => validateComparison(f.record, f.options)).toThrow(/review mode/);
+    run.manifest.review = { ...run.manifest.review, stages: "one-step" }; run.save();
+    expect(() => validateComparison(f.record, f.options)).toThrow(/review mode/);
+    run.manifest.review.stages = "staged"; run.save();
+    expect(validateComparison(f.record, f.options).accepted).toBe(false);
+  });
+  it("a run whose intent setting differs from its reviewer pin does not attach", () => {
+    const f = fixture("greptile"); const run = runFixture(f);
+    expect(validateComparison(f.record, f.options).accepted).toBe(false);
+    f.record.reviewers.library.intent = "on";
+    expect(() => validateComparison(f.record, f.options)).toThrow(/intent setting/);
+    run.manifest.review = { ...run.manifest.review, intent: "on" }; run.save();
+    expect(validateComparison(f.record, f.options).accepted).toBe(false);
+    delete f.record.reviewers.library.intent;
+    expect(() => validateComparison(f.record, f.options)).toThrow(/intent setting/);
+  });
   it("a verdict edited after attachment fails validation", () => {
     const f = fixture("greptile"); const run = runFixture(f);
     sign(f.record); expect(validateComparison(f.record, f.options).accepted).toBe(true);

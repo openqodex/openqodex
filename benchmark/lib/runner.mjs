@@ -68,12 +68,14 @@ import { retryOnce } from "./halts.mjs";
 // The arguments of one laptop review (Claude Code or Codex through
 // `openqodex review`), the same for planted and pull request cases.
 // `intentFile`: the case's stated intent (caseIntent), with --intent on.
-export function laptopReviewArgs({ repo, reportDir, job, web, timeout, instructionsRef, configPath, intentFile }) {
+// `stages`: the run's --stages, passed on as it is; left out, none.
+export function laptopReviewArgs({ repo, reportDir, job, web, timeout, instructionsRef, configPath, intentFile, stages }) {
   const args = ["review", "--cwd", repo, "--report-dir", reportDir, "--reviewer", job.reviewer, "--reviewer-web", web, "--timeout", String(timeout), "--no-color"];
   if (configPath !== undefined) args.push("--config", configPath);
   if (instructionsRef !== undefined) args.push("--instructions-ref", instructionsRef);
   if (!job.graph) args.push("--no-graph");
   if (intentFile !== undefined) args.push("--intent-file", intentFile);
+  if (stages !== undefined) args.push("--stages", stages);
   return args;
 }
 
@@ -609,6 +611,8 @@ export function resumeProblems(earlier, now) {
   same("reviewer web access", earlier.review?.web, now.review?.web);
   // A run made before --intent existed passed none.
   same("stated intent", earlier.review?.intent ?? "off", now.review?.intent ?? "off");
+  // A run made before --stages, or without it, passed none.
+  same("review mode (--stages)", earlier.review?.stages ?? null, now.review?.stages ?? null);
   same("review timeout in seconds", earlier.review?.timeoutSeconds, now.review?.timeoutSeconds);
   // The tools folder a model review reads its scanners from.
   same("install root", earlier.review?.installRoot, now.review?.installRoot);

@@ -444,6 +444,8 @@ export function runDifferences(a, b) {
   same("concurrency", a.concurrency, b.concurrency);
   same("reviewer web access", a.review?.web, b.review?.web);
   same("stated intent (the case's title and body given to the reviewer)", intentOf(a), intentOf(b));
+  // None: each case's review.stages decided, as before the flag.
+  same("review mode (--stages)", a.review?.stages ?? null, b.review?.stages ?? null);
   same("review timeout in seconds", a.review?.timeoutSeconds, b.review?.timeoutSeconds);
   same("cases", [...(a.cases ?? [])].sort(), [...(b.cases ?? [])].sort());
   same("repeats", a.repeat, b.repeat);

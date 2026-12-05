@@ -20,7 +20,7 @@ import { createHash } from "node:crypto";
 import type { Candidate, ImpactEdge, ImpactSummary, Report, ReportFinding } from "../types.js";
 import { passedLines } from "../types.js";
 import type { Display, DisplayFile, DisplayHunk } from "./display.js";
-import { correctionRounds, coverageLine, lowConfidenceReason, observationsOmittedLine, orderObservations, orderPossible, ruleLabel, verdictLine } from "./common.js";
+import { correctionRounds, coverageLine, lowConfidenceReason, observationsOmittedLine, orderObservations, orderPossible, reviewModeText, ruleLabel, verdictLine } from "./common.js";
 import { REPORT_CSS } from "./html-style.js";
 import { fileCoverageLines, modelReviewerLine, product } from "./review.js";
 
@@ -548,8 +548,10 @@ function coverage(report: Report): string {
   const candidates = kept === 0 ? (raw > 0 ? `none on a changed line (${raw} scanner ${raw === 1 ? "result" : "results"} found, 0 kept)` : "none") : `${kept} on changed lines: ${raised} raised, ${dropped} dropped, ${unreviewed} not reviewed`;
   const out = scanners.filter((s) => s.status !== "ran" && s.status !== "no_matching_files");
   const excluded = out.length === 0 ? "none" : out.map((s) => `${text(s.scanner)}: ${text(s.reason || s.status.replace(/_/g, " "))}`).join("; ");
+  const mode = reviewModeText(report);
 
   const items: [string, string][] = [
+    ...(mode !== null ? [["Review mode", esc(mode)] as [string, string]] : []),
     ["Changed ranges given to the reviewer", `${ranges}${completion ? fileCoverageLines(completion.coverage).map((line) => `<p>${text(line)}</p>`).join("") : ""}`],
     ["Files the reviewer opened", read],
     ...(notOpened ? [notOpened] : []),

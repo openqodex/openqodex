@@ -10,7 +10,7 @@
 import { createHash } from "node:crypto";
 import { canonicalJson } from "./config.js";
 import { countedSeverities, severityBreakdown } from "./render/common.js";
-import type { Config, PushDecision, Report, Severity, Verdict } from "./types.js";
+import type { Config, PushDecision, Report, ReviewModeName, Severity, Verdict } from "./types.js";
 
 const REVIEW_STEP = "run openqodex review";
 // The developer chooses what to fix, as the skill says.
@@ -43,6 +43,10 @@ export type GateReceipt = {
   // reviewerPolicy() of the config the review ran under; absent in receipts
   // written before reviewer lists, which keep the gate's old rule.
   reviewer_policy?: string;
+  // The mode the review ran in (report.json `review_mode`); absent in
+  // receipts written before modes and in legacy receipts, which keep the
+  // gate's old rule.
+  mode?: ReviewModeName;
 };
 
 // The project's reviewer policy: its review.reviewers and review.reviewer_web,
@@ -72,6 +76,7 @@ export function gateReceipt(report: Report, kind: ReceiptKind, dir: string, html
     missing: kind === "incomplete" ? firstMissing : null,
     written_at: new Date().toISOString(),
     ...(config !== undefined ? { reviewer_policy: reviewerPolicy(config) } : {}),
+    ...(report.review_mode !== undefined ? { mode: report.review_mode.mode } : {}),
   };
 }
 
@@ -101,10 +106,14 @@ export function checkPush(args: { currentChangeId: string; receipt: GateReceipt 
   const otherRule = sameChange && threshold !== null && receipt.block_on_severity !== threshold;
   // Nor does one reviewed under another reviewer list or reviewer_web.
   const otherPolicy = sameChange && receipt.reviewer_policy !== undefined && receipt.reviewer_policy !== reviewerPolicy(config);
-  const reviewed = sameChange && !otherRule && !otherPolicy;
+  // Nor one that ran in another mode than review.stages sets: true requires
+  // staged, false one-step, whatever --stages the review was given.
+  const required = config.stages ? "staged" : "one-step";
+  const otherMode = sameChange && receipt.mode !== undefined && receipt.mode !== required;
+  const reviewed = sameChange && !otherRule && !otherPolicy && !otherMode;
   const earlier = receipt !== null && !sameId && receipt.kind !== "incomplete";
   const notReviewed = `OpenQodex has not reviewed this change${
-    otherRule ? " under the current block_on_severity" : otherPolicy ? " under the current review.reviewers and review.reviewer_web" : earlier ? " (the last review was of an earlier version)" : ""
+    otherRule ? " under the current block_on_severity" : otherPolicy ? " under the current review.reviewers and review.reviewer_web" : otherMode ? ` under the current review.stages (the review ran ${receipt.mode}, and review.stages: ${config.stages} requires ${required})` : earlier ? " (the last review was of an earlier version)" : ""
   }`;
 
   if (!reviewed || receipt === null) {

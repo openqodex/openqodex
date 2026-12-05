@@ -558,6 +558,13 @@ const submissionV2Schema = z.object({
   dropped: z.array(z.object({ candidate: z.string().min(1), reason: z.string().min(1), file_path: z.string().min(1), line_number: z.number().int().min(1) })),
 });
 
+// The command-line tool's one-step answer may tier each finding; one left
+// untiered is a finding. Without the tier the field is dropped, as before.
+const submissionV2TieredSchema = submissionV2Schema.extend({ findings: z.array(findingV2Schema.extend({ tier: z.enum(["finding", "observation"]).optional() })) });
+
+// The most observations a report lists; the rest are counted as omitted.
+const MAX_OBSERVATIONS = 12;
+
 export const MAX_SENTENCE_WORDS = 20;
 export const FIELD_SENTENCE_LIMITS = { problem: 3, consequence: 2, fix: 2 } as const;
 const EM_DASH = String.fromCharCode(0x2014);
@@ -672,6 +679,12 @@ export function checkSubmission(args: {
   // their lines: merging them could move a counted finding into the
   // observations.
   verified?: boolean;
+  // Set for the command-line tool's one-step review: a finding may carry
+  // `tier: "observation"`. An observation at its floor goes to
+  // `observations`, kept whatever review.severity_threshold says and never
+  // counted; one under its floor goes to `low_confidence`. Left out, the
+  // answer has no tier and the report no observations.
+  tier?: boolean;
 }): SubmissionCheck {
   const { change, scan, manifest, config } = args;
   const clean = (text: string) => redactByFingerprint(text, scan.secretFingerprints);
@@ -680,7 +693,7 @@ export function checkSubmission(args: {
   const live = requiredCandidates(scan, config);
   const done = (disposed: number): SubmissionCheck => ({ ok: false, errors: errors.map((e, i) => `${i + 1}. ${clean(e)}`), notes: notes.map(clean), required: live.length, disposed });
 
-  const parsed = submissionV2Schema.safeParse(args.submission);
+  const parsed = (args.tier ? submissionV2TieredSchema : submissionV2Schema).safeParse(args.submission) as ReturnType<typeof submissionV2TieredSchema.safeParse>;
   if (!parsed.success) {
     for (const issue of parsed.error.issues) errors.push(`${formatPath(issue.path)}: ${issue.message}`);
     return done(0);
@@ -747,18 +760,11 @@ export function checkSubmission(args: {
   if (errors.length > 0) return done(disposed);
 
   const floors = new Map(manifest.lenses.map((l) => [l.name, l.confidenceFloor]));
-  const findings: ReportFinding[] = [];
-  const possible: ReportFinding[] = [];
-  const lowConfidence: Report["low_confidence"] = [];
-  for (const f of sub.findings) {
-    const source = f.source ?? null;
-    if (disabled(source, config)) continue;
+  const floorOf = (source: string | null): number => {
     const lensFloor = source?.startsWith("lens:") ? floors.get(source.slice("lens:".length)) : undefined;
-    const floor = Math.max(args.confidenceFloor ?? GLOBAL_CONFIDENCE_FLOOR, lensFloor ?? 0);
-    if (f.confidence < floor && f.confidence < POSSIBLE_CONFIDENCE_FLOOR) {
-      lowConfidence.push({ title: f.title, file_path: f.file_path, confidence: f.confidence, floor });
-      continue;
-    }
+    return Math.max(args.confidenceFloor ?? GLOBAL_CONFIDENCE_FLOOR, lensFloor ?? 0);
+  };
+  const toFinding = (f: (typeof sub.findings)[number]): ReportFinding => {
     let rule: RuleCitation | null = null;
     const problem = f.rule ? ruleProblem(f.rule, args.instructionFiles ?? []) : null;
     // A finding stands on its own evidence: a citation that does not hold is
@@ -768,7 +774,7 @@ export function checkSubmission(args: {
       const source = (args.instructionFiles ?? []).find((file) => file.path === path)?.source;
       rule = { file: path, heading: f.rule.heading ?? null, quote: unquoted(f.rule.quote).trim(), ...(source ? { source } : {}) };
     }
-    (f.confidence < floor ? possible : findings).push({
+    return {
       origin: "agent",
       severity: f.severity,
       category: f.category,
@@ -779,14 +785,39 @@ export function checkSubmission(args: {
       title: f.title,
       description: `${f.problem} ${f.consequence} ${f.fix}`,
       suggested_change: f.suggested_change ?? null,
-      source,
+      source: f.source ?? null,
       candidate: f.candidate ?? null,
       notes: [...fixedNotes(byId.get(f.candidate ?? "")), ...(problem !== null ? [`Rule citation dropped: ${problem}`] : [])],
       problem: f.problem,
       consequence: f.consequence,
       fix: f.fix,
       ...(rule ? { rule } : {}),
-    });
+    };
+  };
+  // Only a tiered answer (args.tier) holds observations.
+  const observed = sub.findings.filter((f) => f.tier === "observation");
+  const findings: ReportFinding[] = [];
+  const possible: ReportFinding[] = [];
+  const lowConfidence: Report["low_confidence"] = [];
+  for (const f of observed.length === 0 ? sub.findings : sub.findings.filter((f) => f.tier !== "observation")) {
+    const source = f.source ?? null;
+    if (disabled(source, config)) continue;
+    const floor = floorOf(source);
+    if (f.confidence < floor && f.confidence < POSSIBLE_CONFIDENCE_FLOOR) {
+      lowConfidence.push({ title: f.title, file_path: f.file_path, confidence: f.confidence, floor });
+      continue;
+    }
+    (f.confidence < floor ? possible : findings).push(toFinding(f));
+  }
+  // An observation needs a finding's floor, as in the staged review; under
+  // it, it is neither shown nor a possible issue.
+  const observations: ReportFinding[] = [];
+  for (const f of observed) {
+    if (disabled(f.source ?? null, config)) continue;
+    const floor = floorOf(f.source ?? null);
+    // wording: session
+    if (f.confidence < floor) lowConfidence.push({ title: f.title, file_path: f.file_path, confidence: f.confidence, floor, reason: "observation under the floor" });
+    else observations.push(toFinding(f));
   }
   const droppedBy = new Map(sub.dropped.map((d) => [d.candidate, d]));
   const same = args.verified ? keptApart : sameDefect;
@@ -802,6 +833,10 @@ export function checkSubmission(args: {
     lowConfidence.push({ title: f.title, file_path: f.file_path, confidence: f.confidence!, floor });
     return false;
   });
+  // An observation that is one defect with a finding or a possible issue is
+  // that item, never also an observation.
+  const ranked = uncounted(dedup(observations, same), [...deduped, ...keptPossible], same)
+    .sort((a, b) => severityRank(b.severity) - severityRank(a.severity) || (b.confidence ?? 0) - (a.confidence ?? 0));
   const report: Report = {
     version: 1,
     kind: "review",
@@ -827,6 +862,7 @@ export function checkSubmission(args: {
     scanners: scan.scanners,
     not_reviewed_paths: change.notReviewed,
     stats: change.stats,
+    ...(args.tier ? { observations: ranked.slice(0, MAX_OBSERVATIONS), observations_omitted: Math.max(0, ranked.length - MAX_OBSERVATIONS) } : {}),
   };
   const out = redactAll(report, clean);
   keptPossible.forEach((f, i) => {

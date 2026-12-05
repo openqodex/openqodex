@@ -254,6 +254,8 @@ package.json: 7 brief
 
 scripts/deploy.sh: 7 brief, 11 brief
 
+Review mode: staged, set by review.stages.
+
 Scanners: 15 scanners ran, 5 had nothing to check
 
 Reviewer: codex 0.160.0, <SECONDS> s, 13 turns, 13,000 tokens in, 6,500 out

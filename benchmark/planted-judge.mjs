@@ -10,7 +10,10 @@
 //   node benchmark/planted-judge.mjs <run> --out <folder outside the run> [--dry-run] [--max-usd <n> --wave <id>]
 //
 // Writes <out>/diagnostic.json (labelled a diagnostic, never published) and
-// <out>/<tool>/verdicts.json, one row per bug with the judge's reason.
+// <out>/<tool>/verdicts.json, one row per bug with the judge's reason and
+// its gate verdicts: the same judge over only the counted items, at minor
+// and at major (lib/gate-recall.mjs), with no call where the list is the
+// shown one or repeats.
 // Planted truth is in the repository and is not held out; a run of any
 // other suite is refused, and each saved case file must be the case.json
 // that cases.lock.json froze. Failure cases are listed in
@@ -23,6 +26,7 @@ import { benchRoot, caseHash, caseIdFromHash, readLock } from "./lib/cases.mjs";
 import { boardFingerprint } from "./lib/comparison.mjs";
 import { calibrationUnit, claimPending, diagnosticLabel, diagnosticOut, releasePending, spendOnJudge, waveRunId } from "./lib/diagnostic-judge.mjs";
 import { boardConfigOf, boardToolName } from "./lib/martian-board.mjs";
+import { countedByLevel, gateCalls, gateVerdicts } from "./lib/gate-recall.mjs";
 import { reviewPopulation } from "./lib/score.mjs";
 import { GREPTILE_PROMPT, GREPTILE_PROMPT_HASH, judgeGreptile } from "./outside/boards/greptile-judge.mjs";
 
@@ -112,26 +116,33 @@ export function plantedReviews(folder, { root = benchRoot } = {}) {
     if (was && was.config !== job.config) throw new Error(`${was.config} and ${job.config} would both go by the tool name ${tool}; judge them in separate runs`);
     if (!was) tools.set(tool, { tool, config: job.config, boardConfig, repeat: job.repeat, reviews: [] });
     const review = boardReview({ ...job, tool });
-    tools.get(tool).reviews.push({ ...review, spec: specs.get(job.case), text: boardComments(review) });
+    tools.get(tool).reviews.push({ ...review, spec: specs.get(job.case), text: boardComments(review), counted: countedByLevel(review) });
   }
   for (const t of tools.values()) t.held = t.reviews.flatMap(heldFindings).map(({ case: name, index, lacking }) => ({ case: name, index, lacking }));
   return { manifest, tools: [...tools.values()].sort((a, b) => (a.tool < b.tool ? -1 : 1)) };
 }
 
-/** Judge each bug of each review with the board's judge; a review with no comment misses by script. */
+/** The judge calls one review makes: one per bug for its shown text, and its gate calls. */
+const reviewCalls = (r) => (r.text.length > 0 ? r.spec.bugs.length : 0) + r.spec.bugs.length * gateCalls(r.text, r.counted);
+
+/** Judge each bug of each review with the board's judge; a review with no comment misses by script. Then its gate verdicts. */
 async function judgeTool(t, relay) {
   const verdicts = [];
   for (const r of t.reviews) {
     for (const bug of r.spec.bugs) {
       const row = { caseId: r.caseId, case: r.case, bug: bug.id, severity: bug.severity ?? null };
-      if (r.text.length === 0) { verdicts.push({ ...row, label: "missed", reason: ["failed", "unstarted"].includes(r.status) ? r.status : "empty" }); continue; }
-      let reason = "judge";
-      const [v] = await judgeGreptile([{ id: `${r.caseId}#${bug.id}`, truthSets: { greptile: { items: [{ text: bug.truth }] } }, comments: r.text }], { truthSet: "greptile", complete: async (request) => {
-        const answer = await relay.complete(GREPTILE_PROMPT, request);
-        if (typeof answer.reasoning === "string") reason = answer.reasoning;
-        return answer;
-      } });
-      verdicts.push({ ...row, label: v.label === "caught" ? "found" : "missed", reason });
+      const judge = async (comments) => {
+        let reason = "judge";
+        const [v] = await judgeGreptile([{ id: `${r.caseId}#${bug.id}`, truthSets: { greptile: { items: [{ text: bug.truth }] } }, comments }], { truthSet: "greptile", complete: async (request) => {
+          const answer = await relay.complete(GREPTILE_PROMPT, request);
+          if (typeof answer.reasoning === "string") reason = answer.reasoning;
+          return answer;
+        } });
+        return { label: v.label === "caught" ? "found" : "missed", reason };
+      };
+      const shown = r.text.length === 0 ? { label: "missed", reason: ["failed", "unstarted"].includes(r.status) ? r.status : "empty" } : await judge(r.text);
+      const gate = await gateVerdicts({ shown: r.text, shownLabel: shown.label, counted: r.counted, judge: async (comments) => (await judge(comments)).label });
+      verdicts.push({ ...row, ...shown, gate });
     }
   }
   return verdicts;
@@ -145,7 +156,7 @@ export async function main(argv = process.argv.slice(2), { root = benchRoot } = 
   if (GREPTILE_PROMPT_HASH !== pin.promptHash) throw new Error("Greptile prompts differ from the board pin");
   const run = plantedReviews(folder, { root });
   for (const t of run.tools) if (t.held.length > 0) console.log(`Held, not sent: ${t.tool}: ${t.held.map((h) => `${h.case} index ${h.index}: lacks ${h.lacking.join(", ")}`).join("; ")}`);
-  const calls = run.tools.filter((t) => t.held.length === 0).reduce((n, t) => n + t.reviews.filter((r) => r.text.length > 0).reduce((m, r) => m + r.spec.bugs.length, 0), 0);
+  const calls = run.tools.filter((t) => t.held.length === 0).reduce((n, t) => n + t.reviews.reduce((m, r) => m + reviewCalls(r), 0), 0);
   // No call needs no calibration.
   const forecast = calls === 0 ? 0 : calls * calibrationUnit(pin, { root });
   console.log(`A planted text diagnostic, never published: ${calls} judge calls. Forecast: USD ${forecast.toFixed(6)}.`);
@@ -158,7 +169,7 @@ export async function main(argv = process.argv.slice(2), { root = benchRoot } = 
       const counts = { config: t.config, boardConfig: t.boardConfig, cases: t.reviews.length, clean: t.reviews.filter((r) => r.spec.bugs.length === 0).length, of: bugs };
       if (t.held.length > 0) { perTool[t.tool] = { ...counts, held: t.held, found: null }; continue; }
       const verdicts = await judgeTool(t, relay);
-      perTool[t.tool] = { ...counts, found: verdicts.filter((v) => v.label === "found").length };
+      perTool[t.tool] = { ...counts, found: verdicts.filter((v) => v.label === "found").length, gateFound: Object.fromEntries(["minor", "major"].map((level) => [level, verdicts.filter((v) => v.gate[level] === "found").length])) };
       write(join(pending, t.tool, "verdicts.json"), verdicts);
     }
     write(join(pending, "diagnostic.json"), {
