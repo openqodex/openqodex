@@ -6,7 +6,7 @@ import { CONFIG_MAX_BYTES, OpenQodexError, PROVIDER_MODEL, REVIEWERS_SINCE, REVI
 import type { ReviewerEntry, ReviewerSpec } from "@openqodex/core";
 import { entryCanStart, keyedTakeoverProblem, readinessCache } from "@openqodex/review";
 import type { ReviewerDriver } from "@openqodex/review";
-import { isMap, isSeq, parseDocument } from "yaml";
+import { isAlias, isMap, isSeq, parseDocument } from "yaml";
 import type { Document, Pair } from "yaml";
 import { asMapping } from "../user-config.js";
 import { machineProviders, resolveProvider } from "../providers.js";
@@ -140,17 +140,27 @@ export function projectNamesReviewers(repoRoot: string): boolean {
   const text = path === null ? null : readRepoFile(repoRoot, path, CONFIG_MAX_BYTES);
   if (text === null) return false;
   const doc = parseDocument(text);
-  return doc.hasIn(["review", "reviewers"]) || doc.hasIn(["pr_review", "reviewers"]) || namesSet(doc);
+  const d = doc as unknown as Document;
+  return blockKey(d, "review", "reviewers") !== undefined || blockKey(d, "pr_review", "reviewers") !== undefined || namesSet(d);
 }
 
 // Whether the file names a side by side set with entries, under review or
 // its old name pr_review. An empty one means one reviewer, so it names no
-// reviewers.
-function namesSet(doc: { getIn(path: unknown[]): unknown }): boolean {
+// reviewers. The block or the set may be a YAML alias, which the config's
+// parser follows, so this follows it too.
+function namesSet(doc: Document): boolean {
   return ["review", "pr_review"].some((block) => {
-    const set = doc.getIn([block, "side_by_side"]);
+    const set = blockKey(doc, block, "side_by_side");
     return isSeq(set) && set.items.length > 0;
   });
+}
+
+// The node at <block>.<key>, following a YAML alias at either step, or
+// undefined when the file has no such key.
+function blockKey(doc: Document, block: string, key: string): unknown {
+  const follow = (node: unknown): unknown => (isAlias(node) ? node.resolve(doc) : node);
+  const at = follow(doc.get(block, true));
+  return isMap(at) && at.has(key) ? (follow(at.get(key, true)) ?? null) : undefined;
 }
 
 // One question with a list of answers; null when the person cancels. init
@@ -212,7 +222,7 @@ export function insertReviewerList(before: string, entries: readonly ReviewerEnt
   if (parsed.errors.length > 0) return null;
   const doc = parsed as unknown as Document;
   const block = doc.has("pr_review") && !doc.has("review") ? "pr_review" : "review";
-  if (doc.hasIn([block, "reviewers"]) || namesSet(doc)) return null;
+  if (blockKey(doc, block, "reviewers") !== undefined || namesSet(doc)) return null;
   // A file of comments only keeps them.
   asMapping(doc);
   if (!isMap(doc.contents)) return null;

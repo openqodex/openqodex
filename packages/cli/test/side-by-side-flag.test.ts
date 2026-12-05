@@ -20,6 +20,9 @@
 //     review.side_by_side.
 // 10. doctor shows a stand-in that is one of the seats as ready to take
 //     over, though the review never takes it.
+// 11. A set written through a YAML alias, or a review block that is an
+//     alias, reads as no set: init writes review.reviewers, and stand-ins
+//     the team never chose may take a seat.
 //  9. A known provider this machine has not set up, in a comma list, stops
 //     the whole run, so a ready reviewer beside it never reviews.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -95,6 +98,21 @@ describe("a project that sets only review.side_by_side", () => {
     // An empty set means one reviewer: it names none.
     writeFileSync(join(repo, ".openqodex", "config.yaml"), "version: 1\nreview:\n  side_by_side: []\n");
     expect(projectNamesReviewers(repo)).toBe(false);
+  });
+
+  it("11. a set or a review block written through an alias still names the reviewers", () => {
+    const viaSet = "version: 1\nshared: &pair\n  - tool: claude\n  - tool: codex\nreview:\n  side_by_side: *pair\n";
+    const viaBlock = "version: 1\nbase: &block\n  side_by_side:\n    - tool: claude\n    - tool: codex\nreview: *block\n";
+    const empty = "version: 1\nnone: &none []\nreview:\n  side_by_side: *none\n";
+    // A list in a review block written through an alias is a list too.
+    const listed = "version: 1\nbase: &block\n  reviewers:\n    - tool: codex\nreview: *block\n";
+    for (const text of [viaSet, viaBlock, listed]) expect(insertReviewerList(text, [{ tool: "claude" }]), text).toBeNull();
+    const repo = tempDir("oq-sbs-alias-");
+    mkdirSync(join(repo, ".openqodex"));
+    for (const [text, names] of [[viaSet, true], [viaBlock, true], [listed, true], [empty, false]] as const) {
+      writeFileSync(join(repo, ".openqodex", "config.yaml"), text);
+      expect(projectNamesReviewers(repo), text).toBe(names);
+    }
   });
 
   it("7. doctor shows each seat, who takes over, and a shared login", () => {
