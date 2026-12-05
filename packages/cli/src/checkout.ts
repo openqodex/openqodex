@@ -176,8 +176,9 @@ function unmarkedSnapshot(name: string, folder: string): boolean {
 // a link. A folder that cannot be removed is left for the next sweep. Then
 // git forgets the work trees that are gone, in each repository still there,
 // for at most five seconds in all: git's own housekeeping prunes the rest.
-// `now` is the clock that deadline is read from.
-export async function sweepCheckouts(now: () => number = Date.now): Promise<void> {
+// `now` is the clock that deadline is read from, in milliseconds; the default
+// never jumps when the system time is changed.
+export async function sweepCheckouts(now: () => number = () => performance.now()): Promise<void> {
   const parent = checkoutsDir();
   let names: string[];
   try {
@@ -207,7 +208,8 @@ export async function sweepCheckouts(now: () => number = Date.now): Promise<void
   for (const repo of repos) {
     const left = deadline - now();
     if (left <= 0) break;
-    await pruneWorktrees(repo, Math.min(left, PRUNE_MS));
+    // execFile takes whole milliseconds only.
+    await pruneWorktrees(repo, Math.ceil(Math.min(left, PRUNE_MS)));
   }
 }
 
