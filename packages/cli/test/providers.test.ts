@@ -66,10 +66,15 @@ afterAll(removeTempDirs);
 // The settings networkProblem reads, which a developer's shell may set:
 // cleared for each test that resolves through process.env.
 const NETWORK = ["NODE_USE_ENV_PROXY", "NODE_OPTIONS", "NODE_TLS_REJECT_UNAUTHORIZED", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR"] as const;
+// The worker's own --use-env-proxy flag, which a test that resolves through
+// process.execArgv takes out for its run.
+const withoutProxyFlag = (argv: readonly string[]): string[] => argv.filter((a) => a.split("=")[0]!.replace(/_/g, "-") !== "--use-env-proxy");
 
 function gitRepo(): string {
   const dir = tempDir("oq-prov-repo-");
-  const result = spawnSync("git", ["init", "-q"], { cwd: dir, encoding: "utf8" });
+  // A git hook's GIT_DIR and its kin would point git init at another repository.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"].includes(k)));
+  const result = spawnSync("git", ["init", "-q"], { cwd: dir, encoding: "utf8", env });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`git init failed (${result.status ?? result.signal}): ${result.stderr}`);
   return dir;
@@ -200,7 +205,9 @@ describe("the providers block", () => {
     mkdirSync(deep, { recursive: true });
     const started = performance.now();
     expect(reason(resolve(`providers:\n  openrouter:\n    repos: ["${work}/**/**/**/**/**/**/zz"]\n`, "openrouter", "m", env, deep))).toBe("openrouter is limited to some repositories on this machine. This repository is not one of them.");
-    expect(performance.now() - started).toBeLessThan(1000);
+    // A wall-clock bound only on the real-programs tier, where the speed
+    // tests run (AGENTS.md, Traps): a loaded runner must not fail the gate.
+    if (process.env.OPENQODEX_GROWTH_TESTS === "1") expect(performance.now() - started).toBeLessThan(1000);
   });
 
   it("17. aliases past the parser's limit turn keyed providers off with one line, never a throw", () => {
@@ -470,6 +477,8 @@ describe("doctor's and init's rows", () => {
     const keys = ["OPENQODEX_HOME", "OPENROUTER_API_KEY", ...NETWORK] as const;
     const saved = keys.map((k) => process.env[k]);
     for (const k of NETWORK) delete process.env[k];
+    const argv = process.execArgv;
+    process.execArgv = withoutProxyFlag(argv);
     process.env.OPENQODEX_HOME = home;
     process.env.OPENROUTER_API_KEY = "sk-or-secret-value";
     try {
@@ -480,6 +489,7 @@ describe("doctor's and init's rows", () => {
       ]);
       expect(JSON.stringify(rows)).not.toContain("sk-or-secret-value");
     } finally {
+      process.execArgv = argv;
       keys.forEach((k, i) => {
         if (saved[i] === undefined) delete process.env[k];
         else process.env[k] = saved[i];
@@ -502,9 +512,12 @@ describe("doctor's and init's rows", () => {
     process.env.OPENQODEX_HOME = home;
     process.env.OPENROUTER_API_KEY = "sk-or-test";
     process.env.DEEPSEEK_API_KEY = "sk-ds-test";
+    const argv = process.execArgv;
+    process.execArgv = withoutProxyFlag(argv);
     try {
       await body();
     } finally {
+      process.execArgv = argv;
       keys.forEach((k, i) => {
         if (saved[i] === undefined) delete process.env[k];
         else process.env[k] = saved[i];
