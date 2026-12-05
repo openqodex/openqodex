@@ -44,6 +44,9 @@
 // 16. A repos pattern reads a character as a wildcard that is not one
 //     (`.`, `(`, `+`), lets `*` cross a folder, or takes seconds to check
 //     a deep repository against a pattern of many `**`.
+// 17. A YAML file whose aliases expand past the parser's limit throws out
+//     of the reader, so the review stops instead of passing the provider
+//     over and trying the next reviewer.
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
@@ -190,6 +193,16 @@ describe("the providers block", () => {
     const started = performance.now();
     expect(at(`${work}/**/**/**/**/**/**/zz`, deep)).toBe(false);
     expect(performance.now() - started).toBeLessThan(1000);
+  });
+
+  it("17. aliases past the parser's limit turn keyed providers off with one line, never a throw", () => {
+    const levels = ["a: &a [x, x, x, x, x, x, x, x, x, x]"];
+    for (let i = 1; i < 9; i++) levels.push(`l${i}: &l${i} [${Array.from({ length: 10 }, () => (i === 1 ? "*a" : `*l${i - 1}`)).join(", ")}]`);
+    const yaml = `${levels.join("\n")}\nproviders:\n  openrouter:\n`;
+    const homes = machine(yaml);
+    const m = machineProviders(homes);
+    expect(m.fileProblem).toBe(`${join(homes.home, "config.yaml")} does not parse as YAML, so keyed providers are off.`);
+    expect(reason(resolveProvider("openrouter", "m", { repoRoot: tempDir("oq-prov-cwd-"), env: { OPENROUTER_API_KEY: "k" }, execArgv: [], homes }))).toBe(m.fileProblem);
   });
 
   it("15. a machine provider named as a reviewer, or not in lower case, is refused", () => {

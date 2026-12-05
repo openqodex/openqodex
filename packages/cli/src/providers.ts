@@ -238,11 +238,19 @@ export function machineProviders(homes: MachineHomes = machineHomes()): MachineP
     return out;
   }
   const doc = parseDocument(read.data.toString("utf8"));
+  const unparsed = `${join(trust.home, "config.yaml")} does not parse as YAML, so keyed providers are off.`;
   if (doc.errors.length > 0) {
-    out.fileProblem = `${join(trust.home, "config.yaml")} does not parse as YAML, so keyed providers are off.`;
+    out.fileProblem = unparsed;
     return out;
   }
-  const data: unknown = doc.toJS();
+  // toJS throws when aliases expand past the parser's limit.
+  let data: unknown;
+  try {
+    data = doc.toJS();
+  } catch {
+    out.fileProblem = unparsed;
+    return out;
+  }
   if (!isRecord(data) || data.providers === undefined || data.providers === null) return out;
   if (!isRecord(data.providers)) {
     out.fileProblem = Array.isArray(data.providers)
