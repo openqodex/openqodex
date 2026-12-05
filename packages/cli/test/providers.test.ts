@@ -63,6 +63,10 @@ import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 afterAll(removeTempDirs);
 (globalThis as Record<string, unknown>).__OPENQODEX_VERSION__ = "0.0.0-test";
 
+// The settings networkProblem reads, which a developer's shell may set:
+// cleared for each test that resolves through process.env.
+const NETWORK = ["NODE_USE_ENV_PROXY", "NODE_OPTIONS", "NODE_TLS_REJECT_UNAUTHORIZED", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR"] as const;
+
 function gitRepo(): string {
   const dir = tempDir("oq-prov-repo-");
   spawnSync("git", ["init", "-q"], { cwd: dir });
@@ -428,7 +432,9 @@ describe("doctor's and init's rows", () => {
     const home = join(tempDir("oq-prov-doctor-"), "home");
     mkdirSync(home, { mode: 0o700 });
     writeFileSync(join(home, "config.yaml"), "providers:\n  openrouter:\n", { mode: 0o600 });
-    const saved = { home: process.env.OPENQODEX_HOME, key: process.env.OPENROUTER_API_KEY };
+    const keys = ["OPENQODEX_HOME", "OPENROUTER_API_KEY", ...NETWORK] as const;
+    const saved = keys.map((k) => process.env[k]);
+    for (const k of NETWORK) delete process.env[k];
     process.env.OPENQODEX_HOME = home;
     process.env.OPENROUTER_API_KEY = "sk-or-secret-value";
     try {
@@ -439,10 +445,10 @@ describe("doctor's and init's rows", () => {
       ]);
       expect(JSON.stringify(rows)).not.toContain("sk-or-secret-value");
     } finally {
-      for (const [k, v] of [["OPENQODEX_HOME", saved.home], ["OPENROUTER_API_KEY", saved.key]] as const) {
-        if (v === undefined) delete process.env[k];
-        else process.env[k] = v;
-      }
+      keys.forEach((k, i) => {
+        if (saved[i] === undefined) delete process.env[k];
+        else process.env[k] = saved[i];
+      });
     }
   });
 
@@ -455,8 +461,9 @@ describe("doctor's and init's rows", () => {
     const home = join(tempDir("oq-prov-take-"), "home");
     mkdirSync(home, { mode: 0o700 });
     writeFileSync(join(home, "config.yaml"), "providers:\n  openrouter:\n  deepseek:\n    fallback: true\n", { mode: 0o600 });
-    const keys = ["OPENQODEX_HOME", "OPENROUTER_API_KEY", "DEEPSEEK_API_KEY"] as const;
+    const keys = ["OPENQODEX_HOME", "OPENROUTER_API_KEY", "DEEPSEEK_API_KEY", ...NETWORK] as const;
     const saved = keys.map((k) => process.env[k]);
+    for (const k of NETWORK) delete process.env[k];
     process.env.OPENQODEX_HOME = home;
     process.env.OPENROUTER_API_KEY = "sk-or-test";
     process.env.DEEPSEEK_API_KEY = "sk-ds-test";
