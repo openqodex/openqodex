@@ -342,13 +342,25 @@ export function networkProblem(name: string, env: NodeJS.ProcessEnv, execArgv: r
   // SSL_CERT_DIR under --use-openssl-ca, under --use-system-ca off macOS and
   // Windows, and with no flag in a build that uses OpenSSL's store
   // (Homebrew's Node is one). So all three are checked whatever the flags.
+  // A folder on the way that cannot be opened leaves the setting unchecked,
+  // which stops the provider, never the review.
+  const unchecked = (key: string) => `${name} was not used. ${key} could not be checked: a folder on its way cannot be opened. ${repoCanSet}`;
   for (const key of ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE"] as const) {
     const ca = env[key];
-    // The folder the file sits in as written, and the one a link at it leads to.
-    if (ca !== undefined && ca !== "" && [resolve(ca), realOr(ca)].some((path) => inGitWorkTree(dirname(path)))) return `${name} was not used. ${key} names a file inside a git repository. ${repoCanSet}`;
+    if (ca === undefined || ca === "") continue;
+    try {
+      // The folder the file sits in as written, and the one a link at it leads to.
+      if ([resolve(ca), realOr(ca)].some((path) => inGitWorkTree(dirname(path)))) return `${name} was not used. ${key} names a file inside a git repository. ${repoCanSet}`;
+    } catch {
+      return unchecked(key);
+    }
   }
   // OpenSSL reads SSL_CERT_DIR as a list of folders.
-  if ((env.SSL_CERT_DIR ?? "").split(delimiter).some((dir) => dir !== "" && inGitWorkTree(dir))) return `${name} was not used. SSL_CERT_DIR names a folder inside a git repository. ${repoCanSet}`;
+  try {
+    if ((env.SSL_CERT_DIR ?? "").split(delimiter).some((dir) => dir !== "" && inGitWorkTree(dir))) return `${name} was not used. SSL_CERT_DIR names a folder inside a git repository. ${repoCanSet}`;
+  } catch {
+    return unchecked("SSL_CERT_DIR");
+  }
   return null;
 }
 

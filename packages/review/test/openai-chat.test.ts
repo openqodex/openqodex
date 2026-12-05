@@ -188,6 +188,26 @@ describe("the chat client", () => {
     expect(e.message).toBe("stub is overloaded (stub answered with more than 8 MB, so the answer was not read.)");
   });
 
+  it("7. a failure status whose body stalls is still classified by its status; a redirect is never read (third review finding 12)", async () => {
+    const quick = (url: string) => openaiChatReviewer({ name: "stub", baseUrl: `${url}/v1/`, keyEnv: "STUB_KEY", key: KEY, model: "m-1", maxOutputTokens: 8192, callTimeoutMs: 300 });
+    stub = await startChatStub(() => ({ stall: true, status: 429, headers: { "retry-after": "2" } }));
+    const e = await thrown(quick(stub!.url).complete(request()));
+    expect(e.kind).toBe("rate-limit");
+    expect(e.message).toBe("stub hit a rate limit (stub answered 429 and the rest of its answer did not arrive.)");
+    const moved: Stub = await track(startChatStub(() => ({ stall: true, status: 307, headers: { location: "https://elsewhere.example/v1" } })));
+    expect((await thrown(quick(moved.url).complete(request()))).kind).toBe("redirect");
+    await moved.close();
+  });
+
+  it("7. a status no rule classifies, whose connection drops mid-body, is a network failure, which is retried (fourth review finding 2)", async () => {
+    stub = await startChatStub(() => ({ cut: true, status: 500 }));
+    const e = await thrown(client(stub!.url).complete(request()));
+    expect(e.kind).toBe("network");
+    const limited: Stub = await track(startChatStub(() => ({ cut: true, status: 429 })));
+    expect((await thrown(client(limited.url).complete(request()))).kind).toBe("rate-limit");
+    await limited.close();
+  });
+
   it("7. a reply of another shape is the provider's failure, never a crash (review finding 41)", async () => {
     for (const body of ["null", { choices: [{ message: null }] }, { choices: { 0: { message: { content: "x" } } } }, { choices: [{ message: { content: "x", tool_calls: {} } }] }, { choices: [{ message: { content: "x", tool_calls: [null] } }] }]) {
       const s: Stub = await track(startChatStub(() => ({ body })));

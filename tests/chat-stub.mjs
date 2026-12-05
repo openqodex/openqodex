@@ -7,6 +7,8 @@
 // number from 1, and returns what to answer:
 //   { status, headers, body }   body: an object (sent as JSON) or text
 //   { hang: true }              never answers
+//   { stall: true, status }     sends the status and part of a body, never the rest
+//   { cut: true, status }       sends the status and part of a body, then drops the connection
 //   { drop: true }              closes the connection without an answer
 // Every request is kept in `requests`, in order.
 //
@@ -47,6 +49,12 @@ export function startChatStub(reply) {
         .then(() => reply(request, requests.length))
         .then((out) => {
           if (out.hang) return;
+          if (out.stall || out.cut) {
+            res.writeHead(out.status ?? 200, { "content-type": "application/json", ...out.headers });
+            res.write("{");
+            if (out.cut) setTimeout(() => req.socket.destroy(), 20);
+            return;
+          }
           if (out.drop) {
             req.socket.destroy();
             return;

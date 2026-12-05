@@ -18,10 +18,10 @@
 // The developer's files are never written. A tool failure, an incomplete
 // review and a missing reviewer all exit 2.
 import { join, relative, resolve, sep } from "node:path";
-import { OpenQodexError, STATE_DIR, buildDisplay, gateReceipt, openReportDir, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, writeLatest, writeReportFiles } from "@openqodex/core";
+import { OpenQodexError, STATE_DIR, buildDisplay, gateReceipt, openReportDir, reviewerPolicy, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, writeLatest, writeReportFiles } from "@openqodex/core";
 import type { ChangeScope, Config, Display, Latest, ModelCompletionRecord, Report, ReviewerEntry, ReviewerSessionRecord, RunTarget, Severity } from "@openqodex/core";
-import { DEPTH_ENV, TIMED_OUT, closeModelReview, openaiChatReviewer, redactStored, reviewerOrder, runReviewCore } from "@openqodex/review";
-import { REVIEWER_NAMES, entryName, loadConfig, passedLines, reviewerLabel, reviewerSpec, seatNames } from "@openqodex/core";
+import { DEPTH_ENV, DRIVERS, TIMED_OUT, closeModelReview, openaiChatReviewer, redactStored, reviewerOrder, runReviewCore } from "@openqodex/review";
+import { REVIEWER_NAMES, entryName, loadConfig, passedLines, reviewerLabel, seatNames } from "@openqodex/core";
 import { machineProviders, resolveProvider, untrustedHomeLines } from "./providers.js";
 import type { CorrectionRound, ReviewCoreResult, ReviewDeps, ReviewerDriver } from "@openqodex/review";
 import { createToolResolver } from "@openqodex/scanners";
@@ -35,7 +35,6 @@ import { keepRunStateOutOfRepo, noteScan } from "./feedback.js";
 import { directRunner, launcherPath, launcherRunner, launcherStarted, openqodexHomeDir, shQuote } from "./launcher.js";
 import { writeHomeLastReview, writeHomeReceipt } from "./receipts.js";
 import { listReadiness, projectNamesReviewers, sideBySideChoice } from "./reviewers/list.js";
-import { SWITCHED, machineDrivers } from "./reviewers/allowed.js";
 import { personalWebOff, userConfigNotes } from "./reviewers/settings.js";
 import { conventionHint } from "./instructions.js";
 import { dropTempRef, resolveTarget } from "./target.js";
@@ -124,7 +123,7 @@ export type Readiness = { ready: ReadyReviewer | null; also?: ReadyReviewer[]; n
 // as `review`: the project's list when it has one, each entry checked as a
 // review checks it, else `auto` with every driver's detect() run at once;
 // or, when none can start, each one's reason and fix. Nothing is started.
-export async function reviewerReadiness(repoRoot: string, drivers: readonly ReviewerDriver[] = machineDrivers()): Promise<Readiness> {
+export async function reviewerReadiness(repoRoot: string, drivers: readonly ReviewerDriver[] = DRIVERS): Promise<Readiness> {
   const loaded = loadConfig(repoRoot, undefined, { runtimeVersion: __OPENQODEX_VERSION__ }).config;
   // Side by side: the seats first, then the list that stands in for them.
   const listed = loaded.sideBySide !== undefined ? [...loaded.sideBySide, ...(loaded.reviewers ?? [])] : loaded.reviewers;
@@ -147,9 +146,7 @@ export async function reviewerReadiness(repoRoot: string, drivers: readonly Revi
       return {
         ready: one(seatsReady[0] ?? usable[0]!),
         ...(seatsReady.length > 1 ? { also: seatsReady.slice(1).map(one) } : {}),
-        // A keyed provider cannot review the whole repository yet, nor can
-        // a reviewer with no tool to list or search files.
-        ...(usable.every((r) => r.entry.provider !== undefined || reviewerSpec(r.entry.tool)?.wholeRepo === false) ? { noWholeRepo: true as const } : {}),
+        ...(usable.every((r) => r.entry.provider !== undefined) ? { noWholeRepo: true as const } : {}),
         reasons: [],
       };
     }
@@ -180,7 +177,7 @@ export type ReviewEnd = { ended: "finished" | "incomplete" | "unavailable" | "no
 // the checkout's file). The lines and the signal stop are the caller's.
 export function laptopParts(o: ReviewOptions, repoRoot: string, config: Config): Omit<ReviewDeps, "onEvent" | "onStop"> {
   return {
-    drivers: o.drivers ?? machineDrivers(),
+    drivers: o.drivers ?? DRIVERS,
     snapshots: laptopSnapshots(o.reportDir === undefined),
     diffTempRoot: join(openqodexHomeDir(), "tmp"),
     resolveTool: createToolResolver({ allowInstall: !o.flags.noInstall, installBudgetMs: o.installBudgetMs ?? INSTALL_BUDGET_MS, onProgress: progress(o.flags) }),
@@ -287,14 +284,9 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   // A list or a set naming a keyed provider, on a machine whose home no
   // repository must be able to write: the four lines, once, before the
   // review.
-  // The same when it names a reviewer the machine must switch on, so the
-  // developer learns why allow_reviewers was not read.
-  const named = [...(typeof choice === "string" ? [] : choice), ...(picked.seats ?? [])];
-  const keyedNamed = named.some((e) => e.provider !== undefined);
-  const switchNamed = named.some((e) => e.tool !== undefined && SWITCHED.includes(e.tool)) || (typeof choice === "string" && SWITCHED.includes(choice));
-  if (keyedNamed || switchNamed) {
+  if ([...(typeof choice === "string" ? [] : choice), ...(picked.seats ?? [])].some((e) => e.provider !== undefined)) {
     const trust = (machine ?? machineProviders()).trust;
-    if (!trust.ok) for (const line of untrustedHomeLines(trust, { keyed: keyedNamed, switched: switchNamed })) warn(line);
+    if (!trust.ok) for (const line of untrustedHomeLines(trust)) warn(line);
   }
   if (o.reportDir === undefined) announceRepoFiles(repoRoot);
   else keepRunStateOutOfRepo();
@@ -335,6 +327,20 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   // folder from its first event on, so two seats never share a path:
   // seats/<n>-<name>/ with reviewer.json, rounds.json and briefs/.
   const seatSet = picked.seats;
+  // The push hooks count only a run under the checkout's own reviewers, set
+  // and web setting, which they read whatever settings this run read. A
+  // --reviewer, --reviewer-web or --config that differs writes no record,
+  // so it never replaces one the checkout's settings earned.
+  let checkout: Config | null = config;
+  if (o.flags.config !== undefined || o.reportDir !== undefined) {
+    try {
+      checkout = loadConfig(repoRoot, undefined, { runtimeVersion: __OPENQODEX_VERSION__ }).config;
+    } catch {
+      checkout = null;
+    }
+  }
+  const ran = typeof choice === "string" ? (choice === "auto" ? [] : [{ tool: choice }]) : [...choice];
+  const underPolicy = checkout !== null && reviewerPolicy({ ...checkout, reviewers: ran, reviewerWeb: o.web ?? config.reviewerWeb, sideBySide: seatSet ?? undefined }) === reviewerPolicy(checkout);
   const seatFolderNames = seatSet ? seatNames(seatSet).map((n, i) => `${i + 1}-${n.replace(/[^A-Za-z0-9._-]+/g, "-")}`) : [];
   type SeatLive = { sessions: ReviewerSessionRecord[]; rounds: CorrectionRound[]; reviewer: { driver: string; version: string; kind?: "keyed" } | null; under: string };
   const seatLive = new Map<number, SeatLive>();
@@ -424,14 +430,14 @@ export async function runReview(o: ReviewOptions): Promise<number> {
         }
       }
       // The record the push hooks trust, in the developer's home: a branch
-      // cannot plant it the way it can carry files under .openqodex/. Its
-      // policy names the set that ran, not the project's: a run with one
-      // --reviewer, or another set, never counts under the project's set,
-      // and neither does a review by a reviewer the project does not name.
-      try {
-        writeHomeReceipt(openqodexHomeDir(), repoRoot, gateReceipt(out.report, status, shown, out.paths.html, { ...config, sideBySide: seatSet ?? undefined }));
-      } catch (error) {
-        warn(`openqodex: could not record this review for the push hooks: ${(error as Error).message.split("\n")[0]}`);
+      // cannot plant it the way it can carry files under .openqodex/.
+      if (!underPolicy) warn("openqodex: this review is not recorded for the push hooks: it ran with other reviewer settings than the project's; run openqodex review without --reviewer or --reviewer-web for one that is");
+      else {
+        try {
+          writeHomeReceipt(openqodexHomeDir(), repoRoot, gateReceipt(out.report, status, shown, out.paths.html, checkout!));
+        } catch (error) {
+          warn(`openqodex: could not record this review for the push hooks: ${(error as Error).message.split("\n")[0]}`);
+        }
       }
     }
     // The review `openqodex findings` reads, whatever kind it was, with the

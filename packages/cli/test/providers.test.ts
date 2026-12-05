@@ -393,6 +393,18 @@ describe("the environment between the tool and the provider", () => {
     expect(networkProblem("p", { NODE_EXTRA_CA_CERTS: join(outside, "ca.pem") }, [], false)).toBeNull();
   });
 
+  it("12b. a certificate setting under a folder that cannot be opened stops the provider instead of throwing (third review finding 4)", () => {
+    const shut = tempDir("oq-prov-ca-shut-");
+    mkdirSync(join(shut, "certs"));
+    chmodSync(shut, 0o000);
+    try {
+      for (const key of ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE"]) expect(networkProblem("p", { [key]: join(shut, "certs", "ca.pem") }, [], false), key).toBe(`p was not used. ${key} could not be checked: a folder on its way cannot be opened. A repository can set that.`);
+      expect(networkProblem("p", { SSL_CERT_DIR: join(shut, "certs") }, [], false)).toBe("p was not used. SSL_CERT_DIR could not be checked: a folder on its way cannot be opened. A repository can set that.");
+    } finally {
+      chmodSync(shut, 0o700);
+    }
+  });
+
   it("13. every spelling Node takes for the proxy flag stops the provider, in NODE_OPTIONS and on the command line", () => {
     // Node reads _ as -, takes =value, and in NODE_OPTIONS drops double
     // quotes anywhere in a word and reads \x inside them as x.

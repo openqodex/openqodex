@@ -35,6 +35,9 @@ export const CALL_TIMEOUT_MS = 300_000;
 // small enough that a gateway's runaway body never fills the memory.
 export const MAX_REPLY_BYTES = 8 * 1024 * 1024;
 
+// The failure statuses classified by status alone, read body or not.
+const BY_STATUS = new Set([401, 402, 403, 404, 413, 429, 502, 503, 504, 529]);
+
 // The body as text, or null once it passes `max` bytes, when the rest is
 // not read.
 async function readCapped(response: Response, max: number): Promise<string | null> {
@@ -109,10 +112,26 @@ export function openaiChatReviewer(o: ChatOptions): ModelReviewer {
       const timeout = AbortSignal.timeout(limitMs);
       const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout;
       let response: Response;
-      let text: string | null;
+      let text: string | null = null;
+      // Why a failure status's body was not read: its status still says
+      // what failed (a 429 whose body stalls is still a rate limit).
+      let unread: string | null = null;
       try {
         response = await fetch(url, { method: "POST", headers, body, redirect: "manual", signal });
-        text = await readCapped(response, MAX_REPLY_BYTES);
+        const failed = response.status !== 200;
+        if (response.status >= 300 && response.status < 400) await response.body?.cancel().catch(() => undefined);
+        else if (!failed) text = await readCapped(response, MAX_REPLY_BYTES);
+        else {
+          try {
+            text = await readCapped(response, MAX_REPLY_BYTES);
+          } catch (error) {
+            // A status the rules below classify without its body keeps that
+            // meaning; any other is the network failure it was.
+            if (!BY_STATUS.has(response.status)) throw error;
+            if (request.signal?.aborted) return fail("stopped", "the call was stopped");
+            unread = `${o.name} answered ${response.status} and the rest of its answer did not arrive.`;
+          }
+        }
       } catch (error) {
         if (request.signal?.aborted) return fail("stopped", "the call was stopped");
         if (timeout.aborted) return fail("other", `${o.name} did not answer within ${limitMs / 1000} seconds.`);
@@ -135,7 +154,7 @@ export function openaiChatReviewer(o: ChatOptions): ModelReviewer {
       const tooLong = `${o.name} answered with more than ${MAX_REPLY_BYTES / 1024 / 1024} MB, so the answer was not read.`;
       if (status !== 200) {
         // A status says what failed even when its body was too long to read.
-        let said = text ?? tooLong;
+        let said = text ?? unread ?? tooLong;
         try {
           const parsed = JSON.parse(said) as { error?: { message?: unknown } | string; message?: unknown };
           const m = typeof parsed.error === "string" ? parsed.error : (parsed.error?.message ?? parsed.message);

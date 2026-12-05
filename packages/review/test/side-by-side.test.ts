@@ -80,13 +80,14 @@ type Tool = ReviewerDriver & { starts: number };
 // lines of code.txt. `crash`: every turn ends with the process exiting.
 // `hang`: no turn ever answers. `script`: called with the driver's send
 // count (from 0) before anything else; a turn it gives is the answer.
-function tool(name: string, log: Log, how: { findings?: Found[]; limit?: boolean; hold?: () => Promise<void>; write?: boolean; cannot?: boolean; probe?: boolean; probeThrows?: boolean; breach?: boolean; staged?: Found[]; crash?: boolean; hang?: boolean; script?: (n: number) => Turn | null | Promise<Turn | null> } = {}): Tool {
+function tool(name: string, log: Log, how: { findings?: Found[]; limit?: boolean; hold?: () => Promise<void>; write?: boolean; cannot?: boolean; probe?: boolean; probeThrows?: boolean; detectThrows?: boolean; breach?: boolean; staged?: Found[]; crash?: boolean; hang?: boolean; script?: (n: number) => Turn | null | Promise<Turn | null> } = {}): Tool {
   let sends = 0;
   const driver: Tool = {
     name,
     traced: how.breach === true,
     starts: 0,
     async detect() {
+      if (how.detectThrows) throw new Error(`${name} --version could not run`);
       return how.cannot ? { ok: false as const, missing: `${name} is not logged in`, fix: `run ${name} login` } : { ok: true as const, version: "9.9.9", bin: `/fake/${name}` };
     },
     ...(how.probe ? { async check() { log.push(`check ${name}`); return null; } } : {}),
@@ -381,6 +382,13 @@ describe("reviewers side by side in the review core", () => {
     const r = sideBySide(result);
     expect(r.report.seats!.map((s) => [s.name, s.status])).toEqual([["claude", "complete"], ["codex", "unavailable"]]);
     expect(r.report.seats![1]!.reason).toContain("its boundary check failed: EPERM");
+  });
+
+  it("6f. a stand-in whose check throws is passed over; both seats still review (third review finding 13)", async () => {
+    const log: Log = [];
+    const { result } = await review({ seats: [{ tool: "claude" }, { tool: "codex" }], standIns: [{ tool: "cursor" }], drivers: [tool("claude", log, { findings: [] }), tool("codex", log, { findings: [] }), tool("cursor", log, { detectThrows: true })], log });
+    const r = sideBySide(result);
+    expect(r.report.seats!.map((s) => [s.name, s.status])).toEqual([["claude", "complete"], ["codex", "complete"]]);
   });
 
   it("6b. a keyed seat that sent no request names no address it sent to (review finding 38)", async () => {
