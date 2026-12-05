@@ -163,6 +163,36 @@ describe("retries in the model loop", () => {
     }
   });
 
+  it("11. no slot left before the deadline says the provider's failure, so the list can move on (review finding 9)", async () => {
+    const start = Date.now();
+    const shared: SeatPace = { notBefore: start + 100, left: 16 };
+    const model = scripted([err("rate-limit", 20), ok]);
+    const out = await callModel({ reviewer: model, role: "primary", now: Date.now, deadline: start + 200, retry: policy({ staggerMs: 150 }), pace: shared }).call("brief", messages, () => {});
+    expect(model.sent).toHaveLength(1);
+    expect("failure" in out && out.failure).toMatch(/rate limit/);
+    expect("failure" in out && cannotServe(out.failure)).toBe(true);
+  });
+
+  it("12. a session waiting for its slot holds again when another limit extends the hold (review finding 10)", async () => {
+    const shared = pace();
+    const a = scripted([err("rate-limit", 100), err("rate-limit", 300), ok]);
+    const b = scripted([ok]);
+    const start = Date.now();
+    const one = callModel({ reviewer: a, role: "finder:u1:local", now: Date.now, retry: policy({ staggerMs: 10 }), pace: shared }).call("find", messages, () => {});
+    await new Promise((r) => setTimeout(r, 30));
+    const two = callModel({ reviewer: b, role: "finder:u2:local", now: Date.now, retry: policy({ staggerMs: 10 }), pace: shared }).call("find", messages, () => {});
+    await Promise.all([one, two]);
+    // a's second limit, at about 100 ms, holds the seat until about 400 ms.
+    expect(b.sent[0]!.at - start).toBeGreaterThanOrEqual(350);
+  });
+
+  it("13. a provider's Retry-After is waited as given, without the local spread (review finding 36)", async () => {
+    const model = scripted([err("rate-limit", 100), ok]);
+    const out = await callModel({ reviewer: model, role: "primary", now: Date.now, deadline: Date.now() + 180, retry: policy({ jitter: () => 1 }), pace: pace() }).call("brief", messages, () => {});
+    expect(model.sent).toHaveLength(2);
+    expect("response" in out).toBe(true);
+  });
+
   it("10. a stop aborts the request in flight", async () => {
     const model = scripted(["hang"]);
     const caller = callModel({ reviewer: model, role: "primary", now: Date.now });

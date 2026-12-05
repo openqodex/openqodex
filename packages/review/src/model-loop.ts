@@ -60,8 +60,9 @@ export const RETRIES_PER_REVIEW = 16;
 export const DEFAULT_RETRY: RetryPolicy = { delaysMs: [2_000, 6_000, 15_000], perSeat: RETRIES_PER_REVIEW, maxRetryAfterMs: 60_000, staggerMs: 500, jitter: () => Math.random() * 0.25 };
 
 // One reviewer's shared pace: no session of it sends before `notBefore`
-// (set by a rate limit), and `left` retries remain for all of them.
-export type SeatPace = { notBefore: number; left: number };
+// (set by a rate limit, then each session's slot), `hold` is when the
+// latest rate limit ends, and `left` retries remain for all of them.
+export type SeatPace = { notBefore: number; left: number; hold?: number };
 export const seatPace = (policy: RetryPolicy = DEFAULT_RETRY): SeatPace => ({ notBefore: 0, left: policy.perSeat });
 
 const RETRIED = new Set(["rate-limit", "overloaded", "network"]);
@@ -190,27 +191,36 @@ export function callModel(args: { reviewer: ModelReviewer; role: ReviewerRole; b
     },
     async call(purpose, messages, onInvoke) {
       let retryOf: string | null = null;
+      // The provider's failure this call is retrying, said again when no
+      // slot is left before the deadline, so the list can still move on.
+      let last: { failure: string } | null = null;
       for (let retries = 0; ; retries++) {
         // A rate limit holds every session of the seat; after the hold they
-        // go one at a time.
+        // go one at a time. A session that wakes in a hold another limit
+        // extended past its slot takes a new slot.
         const pace = args.pace;
-        if (pace !== undefined && now() < pace.notBefore) {
+        while (pace !== undefined && now() < pace.notBefore) {
           const slot = pace.notBefore;
           pace.notBefore = slot + (args.retry?.staggerMs ?? 0);
-          if (args.deadline !== undefined && slot >= args.deadline) return { failure: DEADLINE_PASSED };
+          if (args.deadline !== undefined && slot >= args.deadline) return last ?? { failure: DEADLINE_PASSED };
           if (!(await sleep(slot - now()))) return { failure: stopped ?? "the review stopped" };
+          if ((pace.hold ?? 0) <= slot) break;
         }
         const out = await once(purpose, messages, onInvoke, retryOf);
         if (!("error" in out)) return out;
         const failed = { failure: out.failure };
+        last = failed;
         const policy = args.retry;
         const e = out.error;
         if (policy === undefined || pace === undefined || stopped !== null || !(e instanceof ProviderError) || !RETRIED.has(e.kind) || retries >= policy.delaysMs.length || pace.left <= 0) return failed;
         if (e.retryAfterMs !== null && e.retryAfterMs > policy.maxRetryAfterMs) return failed;
-        const wait = (e.retryAfterMs ?? policy.delaysMs[retries]!) * (1 + policy.jitter());
+        // The provider's own delay is kept as given; only the local backoff
+        // is spread.
+        const wait = e.retryAfterMs ?? policy.delaysMs[retries]! * (1 + policy.jitter());
         if (args.deadline !== undefined && now() + wait >= args.deadline) return failed;
         pace.left--;
         pace.notBefore = Math.max(pace.notBefore, now() + wait);
+        pace.hold = Math.max(pace.hold ?? 0, now() + wait);
         retryOf ??= out.callId;
       }
     },
