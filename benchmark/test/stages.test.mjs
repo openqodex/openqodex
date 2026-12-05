@@ -10,10 +10,12 @@
 // 4. A value other than one-step, staged or auto is taken, or the flag is
 //    asked for where it means nothing (the control, a model reviewer).
 // 5. The loop starts a parent's next run in another mode than the parent's.
+// 6. A comparison pin lets a run made in another mode be judged against it.
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { repoRoot } from "../lib/cases.mjs";
+import { validateRunManifest } from "../lib/comparison.mjs";
 import { laptopInvocation, laptopReviewArgs, resumeProblems } from "../lib/runner.mjs";
 import { runDifferences } from "../lib/score.mjs";
 import { runFlags } from "../loop.mjs";
@@ -59,5 +61,17 @@ describe("the run's review mode", () => {
     const parent = (stages) => ({ runId: "p", path: "laptop", suite: "planted", reviewers: ["claude"], configs: ["claude-graph-on"], manifest: { review: { web: "off", timeoutSeconds: 900, ...(stages ? { stages } : {}) }, cases: ["a"], concurrency: 1 } });
     expect(runFlags(parent("one-step"), {}, "/c").slice(-2)).toEqual(["--stages", "one-step"]);
     expect(runFlags(parent(null), {}, "/c")).not.toContain("--stages");
+  });
+
+  it("6. a comparison pin refuses a run made in another mode, and a pin without one takes only a run without one", () => {
+    const build = { commit: "a".repeat(40), tree: "b".repeat(40), bundleHash: "c".repeat(64), version: "0.14.0" };
+    const pin = { path: "laptop", reviewer: "claude", model: "m", graph: "on", web: "off", effort: null, maxOutputTokens: null };
+    const manifest = (stages) => ({ path: "laptop", web: "off", configs: ["claude-graph-on"], build, reviewers: { claude: { model: "m" } }, review: { web: "off", ...(stages ? { stages } : {}) } });
+    const check = (stages, pinned) => () => validateRunManifest(manifest(stages), { reviewers: { laptop: { ...pin, ...(pinned ? { stages: pinned } : {}) } }, build });
+    expect(check(null, null)).not.toThrow();
+    expect(check("one-step", null)).toThrow(/stages/);
+    expect(check("one-step", "one-step")).not.toThrow();
+    expect(check("staged", "one-step")).toThrow(/stages/);
+    expect(check(null, "one-step")).toThrow(/stages/);
   });
 });
