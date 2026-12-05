@@ -8,6 +8,8 @@
 //     review that called it, on the laptop or on a server.
 //  2. The failed removal is swallowed and nobody hears a copy of the text
 //     was left on disk.
+//  3. Gitleaks stages no file (the copy is a link, which it never follows)
+//     and scans nothing, and the text passes as if it held no secret.
 import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
@@ -15,7 +17,7 @@ import type { ResolveTool } from "@openqodex/core";
 import { guardIntent, textSecrets } from "../src/context.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
-const fail = vi.hoisted(() => ({ rm: false }));
+const fail = vi.hoisted(() => ({ rm: false, link: false }));
 vi.mock("node:fs/promises", async (original) => {
   const real = await original<typeof import("node:fs/promises")>();
   // Removes the folder for real, so nothing is left, then fails as a locked folder would.
@@ -23,12 +25,20 @@ vi.mock("node:fs/promises", async (original) => {
     await real.rm(...args);
     if (fail.rm) throw Object.assign(new Error(`EACCES: permission denied, rmdir '${String(args[0])}'`), { code: "EACCES" });
   };
-  return { ...real, rm, default: { ...real, rm } };
+  // Writes the copy beside its folder and leaves a link in its place, so gitleaks stages nothing.
+  const writeFile = async (...args: Parameters<typeof real.writeFile>) => {
+    if (!fail.link) return real.writeFile(...args);
+    const at = String(args[0]);
+    await real.writeFile(`${at}.real`, args[1], args[2]);
+    await real.symlink(`${at}.real`, at);
+  };
+  return { ...real, rm, writeFile, default: { ...real, rm, writeFile } };
 });
 
 afterAll(removeTempDirs);
 afterEach(() => {
   fail.rm = false;
+  fail.link = false;
 });
 
 // A stand-in gitleaks that writes no report: the adapter reads that as no secret found.
@@ -63,5 +73,15 @@ describe("a stated intent's temporary copy that cannot be removed", () => {
     const notes: string[] = [];
     expect(await textSecrets("Fix the count", { resolveTool, scratchRoot: tempDir("oq-intent-scratch-"), notes })).toEqual([]);
     expect(notes).toEqual([]);
+  });
+});
+
+describe("a stated intent gitleaks staged no file of", () => {
+  it("is unchecked, never clean: the scan answers null and a host's item is left out", async () => {
+    fail.link = true;
+    expect(await textSecrets("token ghp_0123456789abcdefghijklmnopqrstuvwxyzAB", { resolveTool, scratchRoot: tempDir("oq-intent-scratch-") })).toBeNull();
+    const out = await guardIntent([{ kind: "intent", text: "Fix the count", source: "Pull request title and body" }], { resolveTool, scratchRoot: tempDir("oq-intent-scratch-") });
+    expect(out.items).toEqual([]);
+    expect(out.notes).toContain("Stated intent was left out. The secret scanner could not check it.");
   });
 });
