@@ -987,16 +987,50 @@ export type Report = {
   // not hold or a second reviewer's failure, one plain line each.
   second_dropped?: { candidate: Candidate; reason: string; cited?: { file_path: string; line_number: number } }[];
   notes?: string[];
-  // A staged review only: confirmed items the verifier tiered as
-  // observations (style, naming, wording, clarity, conventions, test coverage,
-  // and anything else that is not a defect). Shown after the findings,
-  // ranked by severity then confidence, never counted toward the verdict.
+  // A staged review, or a one-step review the command-line tool ran:
+  // confirmed items tiered as observations (style, naming, wording, clarity,
+  // conventions, test coverage, and anything else that is not a defect), at
+  // the same confidence floors as findings. Shown after the findings, ranked
+  // by severity then confidence, never counted toward the verdict.
   // `observations_omitted`: how many were cut by the cap of 12.
   observations?: ReportFinding[];
   observations_omitted?: number;
   // How long each phase of the run took. Absent in a review from the
   // two-step protocol and in a report written before the field existed.
   timings?: RunTimings;
+  // A change review the command-line tool ran: the mode it ran in and what
+  // set it. Absent in a whole-repository review, a review from the two-step
+  // protocol, a review through the library, and a report written before the
+  // field existed.
+  review_mode?: ReviewModeRecord;
+};
+
+// The two ways a change is reviewed: one reviewer session reads the whole
+// change and answers once (`one-step`), or the change is cut into units
+// that finders read and verifiers check (`staged`).
+export type ReviewModeName = "one-step" | "staged";
+
+// report.json `review_mode`. `source`: review.stages in the config, the
+// --stages flag, or the rule `--stages auto` applies; `reason`: what that
+// rule measured against its limits, null for the other two. A staged review
+// with nothing to cut into units still runs as one pass, and stays `staged`.
+export type ReviewModeRecord = {
+  mode: ReviewModeName;
+  source: "config" | "flag" | "auto";
+  reason: AutoModeReason | null;
+};
+
+// `--stages auto` picks one-step when every measure is within its limit:
+// the changed lines (added plus deleted, after review.paths.exclude), the
+// diff text the one-step brief carries, and the scanner candidates the
+// review must answer.
+export type AutoModeReason = {
+  lines: number;
+  lines_limit: number;
+  diff_fits: boolean;
+  diff_bytes_limit: number;
+  candidates: number;
+  candidates_limit: number;
 };
 
 // How long each phase of a run took, in milliseconds on the run's clock.

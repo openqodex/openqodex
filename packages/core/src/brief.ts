@@ -739,7 +739,9 @@ function deliveryDiff(diff: string, secrets: string[], byteLines?: ByteLines): s
 
 // The diff, file by file, as many whole files as fit in the brief. Returns
 // the files whose diff it carries: the reviewer must read the others.
-function diffBlockV2(change: Change, secrets: string[], byteLines?: ByteLines): { text: string; files: Set<string> } {
+// `bytes`: the diff text it carries; `fits`: no file's diff was left out
+// for the brief's budget.
+function diffBlockV2(change: Change, secrets: string[], byteLines?: ByteLines): { text: string; files: Set<string>; bytes: number; fits: boolean } {
   // A Change built without its per-file split carries one block for every file in it.
   const all = change.files.filter((f) => !change.notReviewed.includes(f.path)).map((f) => f.path);
   const parts: { paths: string[]; path?: string; text?: string }[] = change.diffs?.map((d) => ({ paths: [d.path], path: d.path })) ?? (change.diff.trim() === "" ? [] : [{ paths: all, text: change.diff }]);
@@ -786,7 +788,7 @@ function diffBlockV2(change: Change, secrets: string[], byteLines?: ByteLines): 
   } else if (shown.length > 0) {
     lines.push("", "Every changed file is in the diff above: its changed lines are already in front of you, so do not open a file only to account for them.");
   }
-  return { text: lines.join("\n"), files };
+  return { text: lines.join("\n"), files, bytes, fits: left.length === 0 };
 }
 
 export const SEVERITY_RULES = [
@@ -814,17 +816,23 @@ export function writingRules(fields: string[], namedFields = ["title", ...fields
 }
 
 // A changed doc line the code contradicts, in the staged verifier's words
-// (brief-staged.ts). The one-step answer has no tier, so the tier sentence
-// is left out and a history item is "not a defect".
-const DOC_RULE = [
-  "- A doc that states something the code in this snapshot contradicts is a defect.",
-  "  It can be a wrong command, flag, default or path, a behaviour the code lacks, or an example that cannot work.",
-  "  Its severity is `minor` or higher, by the scale above.",
-  "  Cite the changed doc line. When only the code changed, cite the changed code line and name the doc.",
-  "  A changelog, release note, plan or work log records history: an item on one is not a defect.",
-];
+// (brief-staged.ts). A one-step answer without the tier (the library's, and
+// the second reviewer's) leaves the tier sentence out, and a history item is
+// "not a defect". With the tier (the command-line tool's one-step review) it
+// keeps the verifier's tier sentence, and a history item is an observation.
+function docRule(tier: boolean): string[] {
+  return [
+    "- A doc that states something the code in this snapshot contradicts is a defect.",
+    "  It can be a wrong command, flag, default or path, a behaviour the code lacks, or an example that cannot work.",
+    tier ? "  Its tier is `finding`. Its severity is `minor` or higher, by the scale above." : "  Its severity is `minor` or higher, by the scale above.",
+    "  Cite the changed doc line. When only the code changed, cite the changed code line and name the doc.",
+    `  A changelog, release note, plan or work log records history: an item on one is ${tier ? "an observation" : "not a defect"}.`,
+  ];
+}
 
-function answerBlock(change: Change, whole: boolean, floor: number = GLOBAL_CONFIDENCE_FLOOR, rules = false): string {
+// `tier`: the answer may tier an item as an observation, shown apart and
+// never counted (the command-line tool's one-step review only).
+function answerBlock(change: Change, whole: boolean, floor: number = GLOBAL_CONFIDENCE_FLOOR, rules = false, tier = false): string {
   const example = {
     version: 2,
     change_id: change.shortId,
@@ -844,6 +852,7 @@ function answerBlock(change: Change, whole: boolean, floor: number = GLOBAL_CONF
         suggested_change: 'cur.execute("SELECT * FROM items WHERE name = %s", (q,))',
         source: "semgrep:python.lang.security.audit.formatted-sql-query",
         candidate: "c2",
+        ...(tier ? { tier: "finding" } : {}),
       },
     ],
     dropped: [{ candidate: "c5", reason: "The key is a placeholder in a test fixture.", file_path: "tests/fixtures/keys.py", line_number: 3 }],
@@ -863,10 +872,10 @@ function answerBlock(change: Change, whole: boolean, floor: number = GLOBAL_CONF
       : `- \`change_id\`: \`${change.shortId}\`, the change this brief is for.`,
     "- `summary`: one or two short sentences on what the code does.",
     ...SEVERITY_RULES,
-    ...(whole ? [] : DOC_RULE),
+    ...(whole ? [] : docRule(tier)),
     "- `category`: one of `bug`, `security`, `performance`, `maintainability`, `style`.",
     // wording: session
-    `- \`confidence\`: 0 to 1, set honestly. Findings at ${floor} or higher, and at a cited lens's floor, count toward the verdict.${floor > POSSIBLE_CONFIDENCE_FLOOR ? ` Findings from ${POSSIBLE_CONFIDENCE_FLOOR} up to the floor are shown as possible issues and never counted. Findings under ${POSSIBLE_CONFIDENCE_FLOOR} are dropped.` : ` Findings under ${floor} are dropped. A finding under its cited lens's floor is a possible issue at ${POSSIBLE_CONFIDENCE_FLOOR} or higher, and dropped under ${POSSIBLE_CONFIDENCE_FLOOR}.`}`,
+    `- \`confidence\`: 0 to 1, set honestly. Findings at ${floor} or higher, and at a cited lens's floor, count toward the verdict.${floor > POSSIBLE_CONFIDENCE_FLOOR ? ` Findings from ${POSSIBLE_CONFIDENCE_FLOOR} up to the floor are shown as possible issues and never counted. Findings under ${POSSIBLE_CONFIDENCE_FLOOR} are dropped.` : ` Findings under ${floor} are dropped. A finding under its cited lens's floor is a possible issue at ${POSSIBLE_CONFIDENCE_FLOOR} or higher, and dropped under ${POSSIBLE_CONFIDENCE_FLOOR}.`}${tier ? " An observation needs the same confidence. It is shown apart and never counted." : ""}`,
     whole
       ? "- `file_path` and `line_number` point at the exact line of code with the problem; the line must exist in the file."
       : "- `file_path` and `line_number` point at the exact line of code with the problem, on a line this change added or modified or next to a deletion. `line_end` (optional) closes a range.",
@@ -875,6 +884,11 @@ function answerBlock(change: Change, whole: boolean, floor: number = GLOBAL_CONF
     "- `suggested_change`: the literal replacement for the cited lines when the fix fits in them, else null.",
     "- `source`: null for your own finding, the candidate's token when raising a candidate, or `lens:<name>`.",
     "- `candidate`: the candidate id when the finding raises one; its token must equal `source`.",
+    ...(tier
+      ? [rules
+        ? "- `tier`: `finding` for defects and broken written rules, `observation` for style, naming, wording, clarity, test coverage and conventions of taste. A doc the code contradicts is a defect."
+        : "- `tier`: `finding` for defects, `observation` for style, naming, wording, clarity, conventions and test coverage. A doc the code contradicts is a defect."]
+      : []),
     ...(rules ? [RULE_FIELD] : []),
     "- `dropped`: one entry per candidate you checked and rejected: its id, the reason, and the file and line that show why.",
     "",
@@ -882,7 +896,7 @@ function answerBlock(change: Change, whole: boolean, floor: number = GLOBAL_CONF
     "",
     "Judgement rules:",
     // wording: session
-    `- Raise every defect you can show from the code with confidence ${Math.min(floor, POSSIBLE_CONFIDENCE_FLOOR)} or higher. Set confidence honestly.${floor > POSSIBLE_CONFIDENCE_FLOOR ? ` Findings under ${floor} are shown as possible issues and never counted.` : " A finding under its cited lens's floor is shown as a possible issue and never counted."} When you are not sure, read more code first.`,
+    `- Raise every defect you can show from the code with confidence ${Math.min(floor, POSSIBLE_CONFIDENCE_FLOOR)} or higher. Set confidence honestly.${floor > POSSIBLE_CONFIDENCE_FLOOR ? ` Findings under ${floor} are shown as possible issues and never counted.` : " A finding under its cited lens's floor is shown as a possible issue and never counted."}${tier ? " Raise a style, naming, wording, clarity, convention or test coverage item with `tier` `observation`." : ""} When you are not sure, read more code first.`,
     "- When the change adds several parallel pieces (similar queries, sibling branches, a set of guards), compare them: the one that differs from its siblings without a reason is often the bug.",
     "- One finding per problem.",
   ].join("\n");
@@ -932,7 +946,10 @@ export function buildReviewerBrief(args: {
   // New-side lines' bytes from the snapshot, for cutting long rows. Left
   // out, long rows are cut from the diff's decoded text.
   byteLines?: ByteLines;
-}): { text: string; diffFiles: Set<string> } {
+  // The command-line tool's one-step review: the answer may tier an item
+  // as an observation (answerBlock). Never for a whole-repository review.
+  tier?: boolean;
+}): { text: string; diffFiles: Set<string>; diffBytes: number; diffFits: boolean } {
   const { change, scan, config } = args;
   const instructions = [instructionsBlock(args.instructions ?? "", args.instructionsFrom), conventionsBlock(args.instructionFiles ?? []), contextBlocks(args.context ?? [])].filter((b) => b !== "").join("\n\n");
   if (args.whole) {
@@ -949,7 +966,7 @@ export function buildReviewerBrief(args: {
       fileListBlock(change),
       answerBlock(change, true, args.confidenceFloor, (args.instructionFiles ?? []).length > 0),
     ];
-    return { text: redactSecrets(`${blocks.filter((b) => b !== "").join("\n\n")}\n`, args.secrets), diffFiles: new Set() };
+    return { text: redactSecrets(`${blocks.filter((b) => b !== "").join("\n\n")}\n`, args.secrets), diffFiles: new Set(), diffBytes: 0, diffFits: true };
   }
   const diff = diffBlockV2(change, args.secrets, args.byteLines);
   const blocks = [
@@ -965,7 +982,7 @@ export function buildReviewerBrief(args: {
     changedFilesBlock(change),
     deletionsBlock(change, "problem"),
     diff.text,
-    answerBlock(change, false, args.confidenceFloor, (args.instructionFiles ?? []).length > 0),
+    answerBlock(change, false, args.confidenceFloor, (args.instructionFiles ?? []).length > 0, args.tier === true),
   ];
-  return { text: redactSecrets(`${blocks.filter((b) => b !== "").join("\n\n")}\n`, args.secrets), diffFiles: diff.files };
+  return { text: redactSecrets(`${blocks.filter((b) => b !== "").join("\n\n")}\n`, args.secrets), diffFiles: diff.files, diffBytes: diff.bytes, diffFits: diff.fits };
 }
