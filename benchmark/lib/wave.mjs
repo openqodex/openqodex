@@ -300,7 +300,8 @@ function takeLock(wave, who) {
   });
 }
 
-function releaseLock(wave) {
+/** Gives back this process's lock without a settlement: its reservation stands and keeps holding its room. */
+export function releaseLock(wave) {
   const h = lockHolder(wave);
   if (h && h.pid === process.pid) unlinkSync(wave.lockFile);
 }

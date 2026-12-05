@@ -9,7 +9,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { PROBE_MAX_OUTPUT_TOKENS, probeBody } from "./aacr-relay.mjs";
 import { JUDGE_MAX_OUTPUT_TOKENS, judgeBody, relayClient } from "./calibration-relay.mjs";
 import { costOfUsage } from "./calibration.mjs";
-import { openWave, reserve, settle } from "./wave.mjs";
+import { openWave, releaseLock, reserve, settle } from "./wave.mjs";
 
 /** The label every diagnostic result carries, so nobody reads it as a board or comparison number. */
 export const diagnosticLabel = (kind, extra = {}) => ({ kind, ...extra, publishable: false, why: "judged with no signed comparison record: a diagnostic, never published, never attached to a comparison" });
@@ -89,9 +89,11 @@ export const callCeilingUsd = (body, maxOutputTokens, price) => (Buffer.byteLeng
  * reservation is the cap, never the forecast, and each paid request, the
  * connection probe included, is refused when what it could cost passes
  * what is left of the cap. A pass with no call settles at 0 and starts no
- * relay; so does one whose relay failed before it sent anything.
+ * relay; so does one whose relay failed before it sent anything. Each
+ * judge call has `callMs` (the relay's limit by default), and a pass whose
+ * spend is unknown leaves its reservation standing and gives back the lock.
  */
-export async function spendOnJudge({ wave: waveId, maxUsd, forecast, id, path, calls, root, model }, work) {
+export async function spendOnJudge({ wave: waveId, maxUsd, forecast, id, path, calls, root, model, callMs }, work) {
   if (maxUsd === null || maxUsd === undefined) throw new Error("--max-usd is required for a priced run");
   if (forecast > maxUsd) throw new Error(`forecast USD ${forecast.toFixed(6)} exceeds --max-usd ${maxUsd}`);
   if (!waveId) throw new Error("--wave <id> is required for a priced run: its forecast is reserved in the wave's journal before any judge call");
@@ -106,7 +108,7 @@ export async function spendOnJudge({ wave: waveId, maxUsd, forecast, id, path, c
   let sent = calls > 0;
   try {
     if (calls > 0) {
-      try { relay = await relayClient({}); } catch (error) { sent = error.probed !== false; throw error; }
+      try { relay = await relayClient(callMs === undefined ? {} : { callMs }); } catch (error) { sent = error.probed !== false; throw error; }
       if (relay.model !== model) throw new Error(`the judge relay model ${relay.model} differs from the board pin ${model}; nothing was judged`);
     }
     return await work(relay && guarded(relay, maxUsd));
@@ -120,7 +122,9 @@ export async function spendOnJudge({ wave: waveId, maxUsd, forecast, id, path, c
         try { spent = costOfUsage(usage, relay.model); } catch { spent = null; }
         if (spent !== null) settle(wave, id, spent);
       }
-    } finally { await relay?.close(); }
+    } finally {
+      try { await relay?.close(); } finally { releaseLock(wave); }
+    }
   }
 }
 

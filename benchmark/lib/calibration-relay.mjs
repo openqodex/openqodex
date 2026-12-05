@@ -81,7 +81,10 @@ export const judgeBody = (model, prompt, request) => JSON.stringify({ model, mes
 // provider (`probed`), so a spender settles at 0 only when nothing was sent.
 const startFailure = (message, probed) => Object.assign(new Error(message), { probed });
 
-export async function relayClient({ cacheDir } = {}) {
+/** The longest one judge call may take, its answer's body included. */
+export const JUDGE_CALL_MS = 300_000;
+
+export async function relayClient({ cacheDir, callMs = JUDGE_CALL_MS } = {}) {
   const child = spawn("/bin/sh", ["-c", 'ulimit -c 0 && exec "$0" "$@"', process.execPath, fileURLToPath(import.meta.url), "--serve", ...(cacheDir ? [cacheDir] : [])], { stdio: ["ignore", "ignore", "ignore", "ipc"], env: process.env });
   const controller = new AbortController();
   let next = 0;
@@ -111,9 +114,17 @@ export async function relayClient({ cacheDir } = {}) {
     model: ready.model, settings: { baseUrl: ready.baseUrl, apiKey: ready.apiKey, authHeader: "authorization" }, signal: controller.signal,
     async complete(prompt, request) {
       controller.signal.throwIfAborted();
-      const response = await fetch(`${ready.baseUrl}/chat/completions`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${ready.apiKey}` }, body: judgeBody(ready.model, prompt, request), signal: controller.signal });
-      if (!response.ok) throw new Error(`judge relay: upstream returned ${response.status}; stopped`);
-      const answer = await response.json();
+      // Each call within callMs: a provider that never answers cannot hold the caller.
+      const limit = AbortSignal.timeout(callMs);
+      let answer;
+      try {
+        const response = await fetch(`${ready.baseUrl}/chat/completions`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${ready.apiKey}` }, body: judgeBody(ready.model, prompt, request), signal: AbortSignal.any([controller.signal, limit]) });
+        if (!response.ok) throw new Error(`judge relay: upstream returned ${response.status}; stopped`);
+        answer = await response.json();
+      } catch (error) {
+        if (limit.aborted) throw new Error(`judge relay: no answer within ${callMs} ms; stopped`);
+        throw error;
+      }
       try { return JSON.parse(answer.choices[0].message.content); } catch { throw new Error("malformed judge verdict"); }
     },
     pid: child.pid,

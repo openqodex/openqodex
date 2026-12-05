@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "n
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterAll, expect, it } from "vitest";
-import { startRelay } from "../lib/aacr-relay.mjs";
+import { checkRelay, startRelay } from "../lib/aacr-relay.mjs";
 import { relayClient } from "../lib/calibration-relay.mjs";
 
 // These tests start HTTP servers only, and close them before removing files.
@@ -101,6 +101,17 @@ it("does not retry HTTP failures or cache truncated responses", async () => {
     expect(readdirSync(cacheDir)).toHaveLength(1);
     expect(relay.counts().usage.responses).toBe(1);
   } finally { await relay.close(); await upstream.close(); }
+});
+
+// A connection probe the provider never answers held the relay's start,
+// and with it a priced pass's wave lock, for as long as the provider liked.
+it("stops a connection probe the provider never answers at its time limit", async () => {
+  const upstream = await provider((req) => { req.resume(); });
+  try {
+    const probe = checkRelay({ baseUrl: `${upstream.settings.baseUrl}`, apiKey: "k" }, "judge", 300);
+    const ended = await Promise.race([probe.then(() => "answered", (error) => error.name), new Promise((resolve) => setTimeout(resolve, 5000, "hung"))]);
+    expect(ended).toBe("TimeoutError");
+  } finally { await upstream.close(); }
 });
 
 // A response the provider broke off may still be billed, and holds no
