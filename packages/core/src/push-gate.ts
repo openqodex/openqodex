@@ -10,7 +10,7 @@
 import { createHash } from "node:crypto";
 import { canonicalJson } from "./config.js";
 import { countedSeverities, severityBreakdown } from "./render/common.js";
-import { weakerProof } from "./reviewers.js";
+import { REVIEWER_SPECS, entryName, weakerProof } from "./reviewers.js";
 import type { Config, PushDecision, Report, Severity, Verdict } from "./types.js";
 
 const REVIEW_STEP = "run openqodex review";
@@ -74,6 +74,26 @@ export function servedReviewers(report: Report): string[] {
   return ["driver" in r ? r.driver : (r.provider ?? r.model)];
 }
 
+// The reviewers `config` names: every entry of review.reviewers and
+// review.side_by_side; with neither, every reviewer `auto` may start.
+function namedReviewers(config: Config): Set<string> {
+  const entries = [...(config.reviewers ?? []), ...(config.sideBySide ?? [])];
+  return new Set(entries.length > 0 ? entries.map(entryName) : REVIEWER_SPECS.filter((s) => s.auto).map((s) => s.name));
+}
+
+// The policy a receipt carries. A review served by a reviewer the config
+// does not name (a seat's stand-in or a fallback outside the lists) carries
+// the hash of the reviewers that served instead of the project's policy, so
+// it never counts at the push hooks: they ask for a review under the
+// project's list. The run's flags are held to the project's settings
+// before the receipt is written (review-run.ts); this holds what served.
+function receiptPolicy(report: Report, config: Config): string {
+  const served = servedReviewers(report);
+  const named = namedReviewers(config);
+  if (served.every((name) => named.has(name))) return reviewerPolicy(config);
+  return createHash("sha256").update(canonicalJson({ unlisted: served })).digest("hex");
+}
+
 // The receipt of a finished run. `dir`: the run folder, relative to the
 // repository. `html`: the absolute path of its report.html. `config`: the
 // config the review ran under, for its reviewer policy.
@@ -95,7 +115,7 @@ export function gateReceipt(report: Report, kind: ReceiptKind, dir: string, html
     counts: kind === "incomplete" || severities.length === 0 ? null : severityBreakdown(severities),
     missing: kind === "incomplete" ? firstMissing : null,
     written_at: new Date().toISOString(),
-    ...(config !== undefined ? { reviewer_policy: reviewerPolicy(config) } : {}),
+    ...(config !== undefined ? { reviewer_policy: receiptPolicy(report, config) } : {}),
     ...(finished < asked ? { seats_finished: finished, seats_asked: asked } : {}),
     ...(servedReviewers(report).some((name) => weakerProof(name)) ? { proof: "weaker" as const } : {}),
   };
