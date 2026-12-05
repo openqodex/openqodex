@@ -111,8 +111,9 @@ export type ReviewOptions = {
 };
 
 // `keyed`: the first entry that can start is a keyed provider, reached at
-// that host.
-export type Readiness = { ready: { name: string; version: string; keyed?: { host: string } } | null; reasons: string[] };
+// that host. `providersListed`: the project's list or set names a keyed
+// provider, so a reason may be its setup, not a missing login tool.
+export type Readiness = { ready: { name: string; version: string; keyed?: { host: string } } | null; reasons: string[]; providersListed?: true };
 
 // The reviewer a review started now would use, by the same choice and order
 // as `review`: the project's list when it has one, each entry checked as a
@@ -127,7 +128,7 @@ export async function reviewerReadiness(repoRoot: string, drivers: readonly Revi
     const rows = await listReadiness(listed, drivers, repoRoot, (i) => (seats === undefined ? i === 0 : i < seats));
     const first = rows.find((r) => r.version !== null);
     if (first !== undefined) return { ready: { name: entryName(first.entry), version: first.version!, ...(first.host !== undefined ? { keyed: { host: first.host } } : {}) }, reasons: [] };
-    return { ready: null, reasons: rows.map((r) => `${r.label}: ${r.line}`) };
+    return { ready: null, reasons: rows.map((r) => `${r.label}: ${r.line}`), ...(listed.some((e) => e.provider !== undefined) ? { providersListed: true as const } : {}) };
   }
   const choice = "auto";
   const order = reviewerOrder(choice, drivers);

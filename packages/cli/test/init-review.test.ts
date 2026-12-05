@@ -37,8 +37,9 @@
 //     or a review that ran but could not write report.html is called skipped,
 //     with "nothing to review".
 // 15. init says a keyed provider is reached by key when it sends no key,
-//     or says every review sends the change there when an entry above it
-//     may serve.
+//     says every review sends the change there when an entry above it may
+//     serve, or asks for Claude Code or Codex when only a provider's setup
+//     is wrong.
 import { stagedFake, stagedAnswer } from "../../review/test/staged-fake.js";
 import { appendFileSync, chmodSync, mkdirSync, readdirSync, readFileSync, realpathSync, utimesSync, writeFileSync, existsSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
@@ -277,6 +278,14 @@ describe("init as a subprocess", () => {
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain("Reviewer ready: work-llm, model m-1, at localhost:4999. A review it serves sends the change there.");
     expect(r.stdout).not.toContain("by key");
+  });
+
+  it("15. a provider whose setup is wrong is named, without asking for a login tool", () => {
+    const r = withProviders("update: on\n", "    - provider: openrouter\n      model: m-1\n");
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain("No reviewer can start yet. Fix one of these:");
+    expect(r.stdout).toContain("openrouter is not set up on this machine");
+    expect(r.stdout).not.toContain("installed and logged in");
   });
 
   it("11. with --no-review and no reviewer, still names what is missing, and says the review was skipped", () => {

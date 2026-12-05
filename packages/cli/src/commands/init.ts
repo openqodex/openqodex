@@ -863,7 +863,9 @@ async function reviewerCheck(s: Setup): Promise<boolean> {
     out(`Reviewer ready: ${reviewerLabel(found.ready.name)} ${found.ready.version}, installed and logged in. Each review starts it as a separate process.`);
     return true;
   }
-  out(`No reviewer can start yet. A review needs ${orList(listedLabels())}, installed and logged in. Fix one of these:`);
+  // A keyed provider's setup may be what is wrong: no login tool is asked for.
+  if (found.providersListed) out("No reviewer can start yet. Fix one of these:");
+  else out(`No reviewer can start yet. A review needs ${orList(listedLabels())}, installed and logged in. Fix one of these:`);
   for (const line of found.reasons) out(`  - ${line}`);
   out(`Until then, the agent you are in can review the change itself: ${s.runner} review --agent`);
   return false;
