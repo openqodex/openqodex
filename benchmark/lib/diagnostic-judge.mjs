@@ -4,9 +4,10 @@
 // judge, with no comparison record, so neither result is ever a board
 // number. Failure cases are listed in test/greptile-run.test.mjs (T1 to T5)
 // and test/planted-judge.test.mjs (P1 to P8) before this code.
-import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
-import { relayClient } from "./calibration-relay.mjs";
+import { PROBE_MAX_OUTPUT_TOKENS, probeBody } from "./aacr-relay.mjs";
+import { JUDGE_MAX_OUTPUT_TOKENS, judgeBody, relayClient } from "./calibration-relay.mjs";
 import { costOfUsage } from "./calibration.mjs";
 import { openWave, reserve, settle } from "./wave.mjs";
 
@@ -30,6 +31,28 @@ export function diagnosticOut(out, folder) {
 }
 
 /**
+ * Claims `<out>.pending`, the folder a priced pass stages its result in,
+ * by making it in one step before any spend: a second pass with the same
+ * --out, on any wave, is refused while this one runs.
+ */
+export function claimPending(out) {
+  const pending = `${out}.pending`;
+  mkdirSync(dirname(pending), { recursive: true });
+  try {
+    mkdirSync(pending);
+  } catch (error) {
+    if (error.code === "EEXIST") throw new Error(`${pending} exists already; move it aside first`);
+    throw error;
+  }
+  return pending;
+}
+
+/** Gives back a claimed staging folder that holds nothing; one that holds a partial result stays. */
+export function releasePending(pending) {
+  if (existsSync(pending) && readdirSync(pending).length === 0) rmdirSync(pending);
+}
+
+/**
  * The newest Greptile calibration whose board pin matches `pin`: its cost
  * per judged case is the forecast's unit. A form or failed calibration is
  * never used in a comparison, so it never sets the unit either. Refused
@@ -50,31 +73,68 @@ export function waveRunId(manifest) {
   return manifest.runId;
 }
 
+const prices = () => JSON.parse(readFileSync(new URL("../outside/prices.json", import.meta.url), "utf8")).models;
+
+/**
+ * The most one request can cost: each byte of its body counted as an input
+ * token (a token covers at least one byte, and the body's JSON holds more
+ * bytes than the chat format adds), and every output token it may use.
+ */
+export const callCeilingUsd = (body, maxOutputTokens, price) => (Buffer.byteLength(body) * price.input + maxOutputTokens * price.output) / 1_000_000;
+
 /**
  * Checks a priced pass's cap against its forecast, reserves the cap in the
  * wave before any call, runs `work(relay)` and settles with the relay's
- * measured spend. The relay has no per-call stop, so the reservation is the
- * cap, never the forecast. A pass with no call settles at 0 and starts no relay.
+ * measured spend. The relay has no per-call stop of its own, so the
+ * reservation is the cap, never the forecast, and each paid request, the
+ * connection probe included, is refused when what it could cost passes
+ * what is left of the cap. A pass with no call settles at 0 and starts no
+ * relay; so does one whose relay failed before it sent anything.
  */
-export async function spendOnJudge({ wave: waveId, maxUsd, forecast, id, path, calls, root }, work) {
+export async function spendOnJudge({ wave: waveId, maxUsd, forecast, id, path, calls, root, model }, work) {
   if (maxUsd === null || maxUsd === undefined) throw new Error("--max-usd is required for a priced run");
   if (forecast > maxUsd) throw new Error(`forecast USD ${forecast.toFixed(6)} exceeds --max-usd ${maxUsd}`);
   if (!waveId) throw new Error("--wave <id> is required for a priced run: its forecast is reserved in the wave's journal before any judge call");
+  if (calls > 0) {
+    // The relay picks its model only once it starts, so the probe is bounded at the highest price on file.
+    const probe = Math.max(...Object.values(prices()).map((price) => callCeilingUsd(probeBody(model), PROBE_MAX_OUTPUT_TOKENS, price)));
+    if (probe > maxUsd) throw new Error(`refused, nothing spent: the relay's connection probe could cost up to USD ${probe.toFixed(6)}, above --max-usd ${maxUsd}`);
+  }
   const wave = openWave(waveId, { root });
   reserve(wave, { id, path, forecastUsd: maxUsd });
   let relay;
+  let sent = calls > 0;
   try {
-    if (calls > 0) relay = await relayClient({});
-    return await work(relay);
+    if (calls > 0) {
+      try { relay = await relayClient({}); } catch (error) { sent = error.probed !== false; throw error; }
+      if (relay.model !== model) throw new Error(`the judge relay model ${relay.model} differs from the board pin ${model}; nothing was judged`);
+    }
+    return await work(relay && guarded(relay, maxUsd));
   } finally {
     // Settled with the relay's usage; left standing when the relay cannot say.
-    if (!relay) settle(wave, id, 0);
-    else {
-      const usage = await relay.counts().then((c) => c.usage, () => null);
-      let spent = null;
-      try { spent = costOfUsage(usage, relay.model); } catch { spent = null; }
-      if (spent !== null) settle(wave, id, spent);
-      await relay.close();
-    }
+    try {
+      if (!relay) { if (!sent) settle(wave, id, 0); }
+      else {
+        const usage = await relay.counts().then((c) => c.usage, () => null);
+        let spent = null;
+        try { spent = costOfUsage(usage, relay.model); } catch { spent = null; }
+        if (spent !== null) settle(wave, id, spent);
+      }
+    } finally { await relay?.close(); }
   }
+}
+
+/** The relay with each judge call refused when what it could cost passes what is left of `maxUsd` after the measured spend. */
+function guarded(relay, maxUsd) {
+  const price = prices()[relay.model];
+  if (!price) throw new Error(`no price for ${relay.model}, so no judge call can be bounded`);
+  return {
+    ...relay,
+    async complete(prompt, request) {
+      const spent = costOfUsage((await relay.counts()).usage, relay.model);
+      const ceiling = callCeilingUsd(judgeBody(relay.model, prompt, request), JUDGE_MAX_OUTPUT_TOKENS, price);
+      if (spent + ceiling > maxUsd) throw new Error(`refused: the next judge call could cost up to USD ${ceiling.toFixed(6)}, and USD ${Math.max(0, maxUsd - spent).toFixed(6)} is left of --max-usd ${maxUsd}`);
+      return relay.complete(prompt, request);
+    },
+  };
 }

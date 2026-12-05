@@ -85,6 +85,17 @@ export function caseIntent(spec) {
   return [spec?.title ?? "", spec?.body ?? ""].map((t) => String(t).trim()).filter((t) => t !== "").join("\n\n");
 }
 
+// The intent file of one attempt with --intent on: the case's stated intent
+// (caseIntent) in caseDir/intent.md, beside the repository and outside it.
+// Undefined, and no file, when intent is off or the case has no text.
+export function attemptIntentFile({ intent, spec, caseDir }) {
+  const text = intent === "on" ? caseIntent(spec) : "";
+  if (text === "") return undefined;
+  const file = join(caseDir, "intent.md");
+  writeFileSync(file, `${text}\n`);
+  return file;
+}
+
 export function laptopInvocation(options) {
   if (options.job.reviewer === "control") return { command: "claude", args: controlArgs(options), input: controlInput(options.caseData) };
   return { command: process.execPath, args: [options.cli, ...laptopReviewArgs(options)], input: "" };

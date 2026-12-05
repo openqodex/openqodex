@@ -273,12 +273,17 @@ export async function startRelay(settings, { trackUsage = false, onFailure, cach
   };
 }
 
+/** The most output tokens the connection probe may use. */
+export const PROBE_MAX_OUTPUT_TOKENS = 40000;
+/** The connection probe's request body, which a spender bounds before the relay starts. */
+export const probeBody = (model) => JSON.stringify({ model, messages: [{ role: "user", content: "Reply yes." }], temperature: 0.7, max_tokens: PROBE_MAX_OUTPUT_TOKENS, top_p: 0.95, chat_template_kwargs: { enable_thinking: false } });
+
 /** Check the judge through the same route before starting any evaluation. */
 export async function checkRelay(relay, model) {
   const response = await fetch(`${relay.baseUrl}/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${relay.apiKey}` },
-    body: JSON.stringify({ model, messages: [{ role: "user", content: "Reply yes." }], temperature: 0.7, max_tokens: 40000, top_p: 0.95, chat_template_kwargs: { enable_thinking: false } }),
+    body: probeBody(model),
   });
   const body = await response.text();
   if (!response.ok) {

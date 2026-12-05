@@ -1,10 +1,11 @@
 // Failure cases 15 to 19 in calibration-failures.md, written before implementation.
 import { createServer } from "node:http";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterAll, expect, it } from "vitest";
 import { startRelay } from "../lib/aacr-relay.mjs";
+import { relayClient } from "../lib/calibration-relay.mjs";
 
 // These tests start HTTP servers only, and close them before removing files.
 const folders = [];
@@ -100,4 +101,36 @@ it("does not retry HTTP failures or cache truncated responses", async () => {
     expect(readdirSync(cacheDir)).toHaveLength(1);
     expect(relay.counts().usage.responses).toBe(1);
   } finally { await relay.close(); await upstream.close(); }
+});
+
+// Finding 13 of the 2026-12-05 review: a usage request sent after the relay
+// child is gone never settles, so the spender never settles its wave
+// reservation and never shuts the relay down. Each request on a closed
+// channel is refused at once, and close returns for a child a signal ended.
+it("refuses a usage request once the relay child is gone, and closes a child a signal ended", async () => {
+  const upstream = await provider((req, res) => { req.resume(); req.on("end", () => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ choices: [{ message: { content: "yes" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1 } }))); });
+  const envFile = join(tempDir("oq-relay-client-"), "model.env");
+  writeFileSync(envFile, `AZURE_OPENAI_BASE_URL=${upstream.settings.baseUrl}/v1\nAZURE_OPENAI_KEY=scripted-provider-key\n`);
+  const before = process.env.OPENQODEX_BENCH_MODEL_ENV;
+  process.env.OPENQODEX_BENCH_MODEL_ENV = envFile;
+  // A request that hangs fails this test at the bound, never at a machine's speed.
+  const settled = (promise) => Promise.race([promise.then(() => "resolved", () => "rejected"), new Promise((resolve) => setTimeout(resolve, 5000, "hung"))]);
+  const relays = [];
+  try {
+    const closed = await relayClient({});
+    relays.push(closed);
+    expect((await closed.counts()).usage.responses, "the probe was not counted").toBe(1);
+    await closed.close();
+    expect(await settled(closed.counts()), "a usage request after the child exited").toBe("rejected");
+    expect(await settled(closed.setItems({})), "an items request after the child exited").toBe("rejected");
+    const killed = await relayClient({});
+    relays.push(killed);
+    process.kill(killed.pid, "SIGKILL");
+    expect(await settled(killed.counts()), "a usage request to a killed child").toBe("rejected");
+    expect(await settled(killed.close()), "close of a killed child").toBe("resolved");
+  } finally {
+    for (const relay of relays) { try { process.kill(relay.pid, "SIGKILL"); } catch { /* already gone */ } }
+    if (before === undefined) delete process.env.OPENQODEX_BENCH_MODEL_ENV; else process.env.OPENQODEX_BENCH_MODEL_ENV = before;
+    await upstream.close();
+  }
 });

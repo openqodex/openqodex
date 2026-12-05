@@ -129,6 +129,14 @@ describe("two runs that differ only in their stated intent setting", () => {
     expect("intent" in off).toBe(false);
     expect(groupKeys(off)).toEqual(groupKeys(before));
     expect(scoreHash(off)).toBe(scoreHash(before));
+    // A fixed entry's key and hash as benchmark/lib/index.mjs gave them before
+    // the intent setting existed (13179efd^): a change to either moves every
+    // run made before it to a new trend group and a new accepted pointer.
+    const fixed = { runId: "2026-10-10-fixed", suite: "planted", split: "dev", splitHash: null, mode: "review", path: "laptop", configs: ["claude-graph-on"], reviewers: { claude: { name: "claude", version: "2.1.300", model: "claude-opus-5-5" } }, rulesVersion: "14", rulesHash: "c".repeat(64), decisionsHash: "d".repeat(64), caseSetHash: "e".repeat(64), caseIds: ["planted/one@12345678"], build: { commit: "a".repeat(40), short: "aaaaaaa", dirty: false, cliVersion: "0.14.0", bundleHash: "b".repeat(64) }, scores: { found: { hit: 1, of: 1 } }, perCase: null, perBug: null, intervals: null };
+    for (const entry of [fixed, { ...fixed, intent: "off" }]) {
+      expect(groupKeys(entry).map((g) => g.key)).toEqual(["planted|dev|none|review|laptop|claude|claude-opus-5-5|claude-graph-on|14"]);
+      expect(scoreHash(entry)).toBe("017e10ddf221339b33774c3ea3e090100a11a143437cfe5a9371d5be4243c723");
+    }
     expect(on.intent).toBe("on");
     expect(groupKeys(on)[0].key).not.toBe(groupKeys(off)[0].key);
     expect(scoreHash(on)).not.toBe(scoreHash(off));
