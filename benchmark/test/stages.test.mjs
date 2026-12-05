@@ -9,12 +9,14 @@
 // 3. Two runs made with different --stages are compared without a word.
 // 4. A value other than one-step, staged or auto is taken, or the flag is
 //    asked for where it means nothing (the control, a model reviewer).
+// 5. The loop starts a parent's next run in another mode than the parent's.
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { repoRoot } from "../lib/cases.mjs";
 import { laptopInvocation, laptopReviewArgs, resumeProblems } from "../lib/runner.mjs";
 import { runDifferences } from "../lib/score.mjs";
+import { runFlags } from "../loop.mjs";
 
 const RUN = join(repoRoot, "benchmark/run.mjs");
 const base = { repo: "/r", reportDir: "/report", job: { reviewer: "claude", graph: true }, web: "off", timeout: 1800 };
@@ -51,5 +53,11 @@ describe("the run's review mode", () => {
     expect(refused(["--stages", "one-step", "--reviewers", "control", "--graph", "off", "--max-usd", "1", "--max-minutes", "1", "--dry-run"])).toContain("--stages is for OpenQodex reviews");
     expect(refused(["--stages", "one-step", "--reviewers", "model:scripted", "--max-usd", "1", "--max-minutes", "1", "--review-max-usd", "1", "--dry-run"])).toContain("--stages is for OpenQodex reviews");
     expect(refused(["--stages", "one-step", "--mode", "scan", "--dry-run"])).toContain("--stages");
+  });
+
+  it("5. the loop starts the parent's next run with the parent's mode, and none when it named none", () => {
+    const parent = (stages) => ({ runId: "p", path: "laptop", suite: "planted", reviewers: ["claude"], configs: ["claude-graph-on"], manifest: { review: { web: "off", timeoutSeconds: 900, ...(stages ? { stages } : {}) }, cases: ["a"], concurrency: 1 } });
+    expect(runFlags(parent("one-step"), {}, "/c").slice(-2)).toEqual(["--stages", "one-step"]);
+    expect(runFlags(parent(null), {}, "/c")).not.toContain("--stages");
   });
 });
