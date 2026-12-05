@@ -34,13 +34,12 @@ import { constants, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readd
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { promisify } from "node:util";
-import { redactSecrets } from "@openqodex/core";
 import type { ReviewerUsage } from "@openqodex/core";
 import { checkoutsDir } from "../checkouts.js";
 import { hashSnapshot } from "../snapshot.js";
 import { AcpError, acpClient } from "./acp.js";
 import type { AcpClient } from "./acp.js";
-import { DEPTH_ENV, SNAPSHOT_CHANGED, TIMED_OUT, findOnPath, killGroup, reviewerError, servingFailure, spawnGroup } from "./driver.js";
+import { DEPTH_ENV, SNAPSHOT_CHANGED, TIMED_OUT, findOnPath, killGroup, reviewerError, servingFailure, servingKind, spawnGroup } from "./driver.js";
 import type { Detected, ReviewerDriver, ReviewerSession, StartOptions, Turn } from "./driver.js";
 import type { ToolCall } from "./trace.js";
 
@@ -315,8 +314,11 @@ const copyIntact = (snapshotDir: string): boolean => {
 // guesses at what it prints elsewhere.
 const SIGNED_OUT = /authentication required|not (?:signed|logged) in|please (?:sign|log) in|unauthenticated/i;
 const SIGNED_OUT_LINE = servingFailure("signed-out", "Antigravity is not signed in; run agy once to sign in")!;
-// The last bytes of agy's stderr kept.
+// The last bytes of agy's stderr kept, in memory only: its own words (an
+// account email, a path, a token) never reach a failure line, which the
+// report and the receipt keep. Only the kinds below are read from it.
 const STDERR_TAIL = 4096;
+const STDERR_SAID = "named on Antigravity's error output";
 
 // One tool call as agy reported it: a failure line when it breaks the
 // boundary, else null. A read_file call's path is `args.Path`, else
@@ -486,8 +488,8 @@ function start(opts: StartOptions): ReviewerSession {
       clearTimeout(timer);
       if (failure !== null) return;
       if (SIGNED_OUT.test(stderr)) return fail(SIGNED_OUT_LINE);
-      const said = redactSecrets(stderr, opts.secrets ?? []).replace(/\s+/g, " ").trim().slice(-200);
-      fail(`the reviewer exited (${signal ?? `exit ${code}`}) before it answered${said ? `: ${said}` : ""}`);
+      const kind = servingKind(stderr);
+      fail(kind !== null ? servingFailure(kind, STDERR_SAID)! : `the reviewer exited (${signal ?? `exit ${code}`}) before it answered`);
     });
     const c = acpClient(proc, { request: onRequest, notify: (method, params) => method === "session/update" && onUpdate(params), failed: (why) => fail(why) });
     client = c;

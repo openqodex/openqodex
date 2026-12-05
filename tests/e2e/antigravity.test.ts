@@ -13,6 +13,8 @@
 //  3. A stand-in that changes its copy after its last answer, as it closes,
 //     leaves a complete review: no turn is left to see the change
 //     (solution review gap 3).
+//  4. What agy prints on its error output (an account email, a token)
+//     reaches the report or a receipt.
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
@@ -124,5 +126,22 @@ describe.skipIf(process.platform !== "darwin")("an Antigravity review through th
     expect(report.completion.status).toBe("incomplete");
     expect(report.completion.missing).toContain("the snapshot changed while the reviewer read it");
     expect(receipts(oqHome).filter((x) => x.kind === "complete")).toEqual([]);
+  });
+
+  it("4. an email and a token on agy's error output reach neither the report nor a receipt", () => {
+    const dir = repo();
+    const oqHome = home();
+    const r = review(dir, oqHome, agy({ crash: { stderr: "fatal: dev@example.com token ya29.A0ARrdaM-secret-token\n", code: 3 } }));
+    expect(r.status, r.stderr).not.toBe(0);
+    const run = runDir(dir);
+    expect(readFileSync(join(run, "report.json"), "utf8")).toContain("the reviewer exited (exit 3) before it answered");
+    const kept = [...readdirSync(run, { recursive: true }).map(String).map((f) => join(run, f)), ...readdirSync(oqHome, { recursive: true }).map(String).map((f) => join(oqHome, f))].filter((f) => statSync(f).isFile());
+    expect(kept.some((f) => f.includes("receipts"))).toBe(true);
+    for (const f of kept) {
+      const text = readFileSync(f, "utf8");
+      expect(text, f).not.toContain("dev@example.com");
+      expect(text, f).not.toContain("ya29.A0ARrdaM-secret-token");
+    }
+    expect(r.stdout + r.stderr).not.toContain("dev@example.com");
   });
 });

@@ -53,7 +53,9 @@
 //  T17. A permission request whose toolCall is not an object passes.
 //  T30. A signed-out agy is not a "cannot serve" failure with the line to
 //      sign in, so a list does not move on; agy's stderr is thrown away, so
-//      an exit says nothing of why (solution review gap 2).
+//      an exit says nothing of why (solution review gap 2). Its stderr's
+//      own words (an email, a token, a path) reach the failure line, which
+//      the report and the receipt keep (security review of gap 2).
 //  T28. close or kill during the handshake hangs, leaves agy running or the
 //      folder behind; the copy is remembered after its folder is gone.
 //  T29. review.reviewer_web: on gives agy something more.
@@ -513,15 +515,20 @@ describe("a signed-out or failing agy (T30)", () => {
     expect(turn.boundary).toBeUndefined();
   });
 
-  it("T30. an agy that exits says the end of what it printed, bounded, with the scanners' secrets removed", async () => {
-    const s = setup({ crash: { stderr: `${"noise ".repeat(20_000)}\nfatal: the token store sk-live-123456 is locked\n`, code: 3 } });
+  it("T30. an agy that exits says only its exit code, never what it printed", async () => {
+    const s = setup({ crash: { stderr: `${"noise ".repeat(20_000)}\nfatal: dev@example.com token ya29.A0ARrdaM-secret-token is locked in /Users/dev/private\n`, code: 3 } });
     await checked(s);
-    const session = antigravityDriver.start({ snapshotDir: s.tree, deadline: Date.now() + 30_000, bin: s.bin, web: false, model: null, secrets: ["sk-live-123456"] });
-    open.push(session);
-    const turn = await session.send("brief");
-    expect(turn.failure).toMatch(/^the reviewer exited \(exit 3\) before it answered: .*fatal: the token store \[redacted\] is locked$/);
-    expect(turn.failure!.length).toBeLessThan(400);
+    const turn = await start(s).send("brief");
+    expect(turn.failure).toBe("the reviewer exited (exit 3) before it answered");
     expect(cannotServe(turn.failure)).toBe(false);
+  });
+
+  it("T30. an agy that exits naming a usage limit cannot serve, with a fixed line and none of its words", async () => {
+    const s = setup({ crash: { stderr: "dev@example.com: You've hit your usage limit (token ya29.A0ARrdaM-secret-token)\n", code: 1 } });
+    await checked(s);
+    const turn = await start(s).send("brief");
+    expect(turn.failure).toBe("the reviewer hit its usage or plan limit (named on Antigravity's error output)");
+    expect(cannotServe(turn.failure)).toBe(true);
   });
 
   it("T30. an agy that exits saying it is not signed in cannot serve, with the line to sign in", async () => {

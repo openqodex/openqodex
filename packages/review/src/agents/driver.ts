@@ -67,10 +67,16 @@ const OVERLOADED = /overloaded/i;
 export function reviewerError(message: string | null, fallback = "unknown", secrets: string[] = []): string {
   const whole = message === null ? "" : redactSecrets(message, secrets).replace(/\s+/g, " ").trim();
   const said = whole.slice(0, 200) || fallback;
-  if (RATE_LIMIT.test(whole)) return servingFailure("rate-limit", said)!;
-  if (PLAN_LIMIT.test(whole)) return servingFailure("plan-limit", said)!;
-  if (MODEL_UNAVAILABLE.test(whole)) return servingFailure("model-unavailable", said)!;
-  return OVERLOADED.test(whole) ? servingFailure("overloaded", said)! : `the reviewer stopped with an error (${said})`;
+  const kind = servingKind(whole);
+  return kind !== null ? servingFailure(kind, said)! : `the reviewer stopped with an error (${said})`;
+}
+
+// The serving failure a reviewer's own words name, or null.
+export function servingKind(text: string): "rate-limit" | "plan-limit" | "model-unavailable" | "overloaded" | null {
+  if (RATE_LIMIT.test(text)) return "rate-limit";
+  if (PLAN_LIMIT.test(text)) return "plan-limit";
+  if (MODEL_UNAVAILABLE.test(text)) return "model-unavailable";
+  return OVERLOADED.test(text) ? "overloaded" : null;
 }
 
 const MODEL_CANNOT_SERVE = "the reviewer's model cannot serve this review";
