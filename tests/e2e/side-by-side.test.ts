@@ -142,8 +142,8 @@ describe("two reviewers side by side, through the command", () => {
       expect(s.usage.calls, s.name).toBeGreaterThan(0);
     }
     expect(json<{ seats: unknown }>(join(run, "reviewer.json")).seats).toEqual([
-      { name: "alpha:alpha-model", status: "complete" },
-      { name: "beta:beta-model", status: "complete" },
+      { name: "alpha:alpha-model", status: "complete", folder: "seats/1-alpha-alpha-model" },
+      { name: "beta:beta-model", status: "complete", folder: "seats/2-beta-beta-model" },
     ]);
     expect(readdirSync(join(run, "seats")).sort()).toEqual(["1-alpha-alpha-model", "2-beta-beta-model"]);
     const calls = json<{ calls: { seat?: string }[] }>(join(run, "usage.json")).calls;
