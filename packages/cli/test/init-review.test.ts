@@ -198,6 +198,14 @@ describe("the review init ends with", () => {
     expect(out).toContain("First review: skipped");
   });
 
+  it("3b. with no change and only keyed providers ready, does not offer the whole repository (review finding 21)", async () => {
+    const driver = fake();
+    await reviewAfterInit({ repoRoot: repo(false), runner: "openqodex", interactive: false, drivers: [driver], wholeRepo: false });
+    expect(out).not.toContain("openqodex review --all");
+    expect(out).toContain("openqodex review '#<number>'");
+    expect(out).toContain("openqodex review <branch>");
+  });
+
   it("with no change and the answer not now, reviews nothing", async () => {
     const driver = fake();
     await reviewAfterInit({ repoRoot: repo(false), runner: "openqodex", interactive: true, drivers: [driver], ask: async () => null });

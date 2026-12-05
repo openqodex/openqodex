@@ -111,9 +111,13 @@ export type ReviewOptions = {
 };
 
 // `keyed`: the first entry that can start is a keyed provider, reached at
-// that host. `providersListed`: the project's list or set names a keyed
-// provider, so a reason may be its setup, not a missing login tool.
-export type Readiness = { ready: { name: string; version: string; keyed?: { host: string } } | null; reasons: string[]; providersListed?: true };
+// that host. `also`: with a side by side set, every other seat that can
+// start, in order. `noWholeRepo`: only keyed providers can start, and none
+// can review the whole repository yet. `providersListed`: the project's
+// list or set names a keyed provider, so a reason may be its setup, not a
+// missing login tool.
+export type ReadyReviewer = { name: string; version: string; keyed?: { host: string } };
+export type Readiness = { ready: ReadyReviewer | null; also?: ReadyReviewer[]; noWholeRepo?: true; reasons: string[]; providersListed?: true };
 
 // The reviewer a review started now would use, by the same choice and order
 // as `review`: the project's list when it has one, each entry checked as a
@@ -126,8 +130,17 @@ export async function reviewerReadiness(repoRoot: string, drivers: readonly Revi
   if (listed !== undefined) {
     const seats = loaded.sideBySide?.length;
     const rows = await listReadiness(listed, drivers, repoRoot, (i) => (seats === undefined ? i === 0 : i < seats));
-    const first = rows.find((r) => r.version !== null);
-    if (first !== undefined) return { ready: { name: entryName(first.entry), version: first.version!, ...(first.host !== undefined ? { keyed: { host: first.host } } : {}) }, reasons: [] };
+    const usable = rows.filter((r) => r.version !== null);
+    if (usable.length > 0) {
+      const one = (r: (typeof rows)[number]): ReadyReviewer => ({ name: entryName(r.entry), version: r.version!, ...(r.host !== undefined ? { keyed: { host: r.host } } : {}) });
+      const seatsReady = seats === undefined ? [] : rows.slice(0, seats).filter((r) => r.version !== null);
+      return {
+        ready: one(usable[0]!),
+        ...(seatsReady.length > 1 ? { also: seatsReady.slice(1).map(one) } : {}),
+        ...(usable.every((r) => r.entry.provider !== undefined) ? { noWholeRepo: true as const } : {}),
+        reasons: [],
+      };
+    }
     return { ready: null, reasons: rows.map((r) => `${r.label}: ${r.line}`), ...(listed.some((e) => e.provider !== undefined) ? { providersListed: true as const } : {}) };
   }
   const choice = "auto";

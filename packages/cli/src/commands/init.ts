@@ -845,30 +845,32 @@ function undoCommand(s: Setup): string {
 
 // Runs every reviewer's detect() at once and says which one a review would
 // start, or why none can and what fixes each. True when one can start.
-async function reviewerCheck(s: Setup): Promise<boolean> {
+// `wholeRepo`: a reviewer that can start can also review the whole
+// repository (a keyed provider cannot yet).
+async function reviewerCheck(s: Setup): Promise<{ ok: boolean; wholeRepo: boolean }> {
   out();
   let found: Readiness;
   try {
     found = await reviewerReadiness(s.repoRoot ?? process.cwd());
   } catch (error) {
     process.stderr.write(`openqodex: ${message(error)}\n`);
-    return false;
-  }
-  if (found.ready?.keyed !== undefined) {
-    // It may send no key, and an entry above it may serve instead.
-    out(`Reviewer ready: ${found.ready.name}, model ${found.ready.version}, at ${found.ready.keyed.host}. A review it serves sends the change there.`);
-    return true;
+    return { ok: false, wholeRepo: false };
   }
   if (found.ready !== null) {
-    out(`Reviewer ready: ${reviewerLabel(found.ready.name)} ${found.ready.version}, installed and logged in. Each review starts it as a separate process.`);
-    return true;
+    // Side by side, one line for each seat that can start.
+    for (const r of [found.ready, ...(found.also ?? [])]) {
+      // It may send no key, and an entry above it may serve instead.
+      if (r.keyed !== undefined) out(`Reviewer ready: ${r.name}, model ${r.version}, at ${r.keyed.host}. A review it serves sends the change there.`);
+      else out(`Reviewer ready: ${reviewerLabel(r.name)} ${r.version}, installed and logged in. Each review starts it as a separate process.`);
+    }
+    return { ok: true, wholeRepo: found.noWholeRepo !== true };
   }
   // A keyed provider's setup may be what is wrong: no login tool is asked for.
   if (found.providersListed) out("No reviewer can start yet. Fix one of these:");
   else out(`No reviewer can start yet. A review needs ${orList(listedLabels())}, installed and logged in. Fix one of these:`);
   for (const line of found.reasons) out(`  - ${line}`);
   out(`Until then, the agent you are in can review the change itself: ${s.runner} review --agent`);
-  return false;
+  return { ok: false, wholeRepo: false };
 }
 
 // Names the two team files in the repo, and `also` (the files that got the
@@ -960,7 +962,8 @@ export async function run(args: string[]): Promise<number> {
     if (outcome.code === EXIT_OK && installed) {
       // Whether a reviewer can start, checked whatever comes next, so "set up"
       // never hides a review that cannot run.
-      const ready = await reviewerCheck(setup);
+      const check = await reviewerCheck(setup);
+      const ready = check.ok;
       const end: { why?: string } = {};
       let result: FirstReview;
       let skipReason: string | undefined;
@@ -976,7 +979,7 @@ export async function run(args: string[]): Promise<number> {
         firstReviewLine("unavailable");
         result = "unavailable";
       } else {
-        result = await reviewAfterInit({ repoRoot, runner: setup.runner, interactive: interactive() && !flags.yes, initFiles: setup.before, end });
+        result = await reviewAfterInit({ repoRoot, runner: setup.runner, interactive: interactive() && !flags.yes, initFiles: setup.before, end, wholeRepo: check.wholeRepo });
         if (result === "skipped") skipReason = end.why === "not now" ? "declined" : "no_change";
       }
       recordEvent("init.first_review", () => ({ result, reviewerReady: ready, ...(skipReason !== undefined ? { skipReason } : {}) }));

@@ -58,6 +58,7 @@ import type { MachineHomes } from "../src/providers.js";
 import { listReadiness, reviewerChoice } from "../src/reviewers/list.js";
 import { reviewerLines, reviewerRows } from "../src/commands/doctor.js";
 import { reviewerReadiness } from "../src/review-run.js";
+import type { ReviewerDriver } from "@openqodex/review";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -569,6 +570,23 @@ describe("doctor's and init's rows", () => {
       // A stand-in of a side by side set needs the same consent.
       writeFileSync(join(repo, ".openqodex", "config.yaml"), "version: 1\nreview:\n  side_by_side:\n    - tool: claude\n    - tool: codex\n  reviewers:\n    - provider: openrouter\n      model: m-1\n");
       expect((await reviewerReadiness(repo, [])).ready).toBeNull();
+    });
+  });
+
+  it("init's readiness names every seat that can start, and says only keyed providers cannot review the whole repository (review findings 20, 21)", async () => {
+    await withMachine(async () => {
+      const repo = gitRepo();
+      mkdirSync(join(repo, ".openqodex"));
+      writeFileSync(join(repo, ".openqodex", "config.yaml"), "version: 1\nreview:\n  side_by_side:\n    - provider: openrouter\n      model: m-1\n    - provider: deepseek\n      model: deepseek-chat\n");
+      const both = await reviewerReadiness(repo, []);
+      expect([both.ready, ...(both.also ?? [])].map((r) => [r!.name, r!.keyed?.host])).toEqual([["openrouter", "openrouter.ai"], ["deepseek", "api.deepseek.com"]]);
+      expect(both.noWholeRepo).toBe(true);
+      const tester: ReviewerDriver = { name: "claude", traced: true, detect: async () => ({ ok: true as const, version: "9.9.9", bin: "/fake/claude" }), start: () => { throw new Error("not started"); } };
+      writeFileSync(join(repo, ".openqodex", "config.yaml"), "version: 1\nreview:\n  reviewers:\n    - provider: openrouter\n      model: m-1\n    - tool: claude\n");
+      const mixed = await reviewerReadiness(repo, [tester]);
+      expect(mixed.ready?.name).toBe("openrouter");
+      expect(mixed.also).toBeUndefined();
+      expect(mixed.noWholeRepo).toBeUndefined();
     });
   });
 });
