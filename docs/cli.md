@@ -174,7 +174,7 @@ Pages still carry pure deletions in fragments.
 
 The brief quotes what the author says the change is for, under "What the author says this change does". It takes the first of these that has text:
 
-1. The file given with `--intent-file <file>`. A file that is empty, or holds only spaces, line breaks and hidden characters, counts as no file. The next source is used then.
+1. The file given with `--intent-file <file>`. A file that is empty, or holds only spaces, line breaks and hidden characters, counts as no file. The next source is used then. A file over 1 MB, or one that is not a regular file, stops the run before anything runs.
 2. A pull request's title and body, when the review is of a pull request and `gh` read them.
 3. The commit messages of the change, oldest first. For a branch or a pull request, these are the commits from the merge base to the head. For your own work, these are the commits from the base to `HEAD`.
 

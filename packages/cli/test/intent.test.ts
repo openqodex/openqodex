@@ -33,6 +33,8 @@
 //     left and it reaches the brief.
 // 12. A pull request's address with a query or a login in it, or on an
 //     unexpected scheme, is shown as the source.
+// 13. An --intent-file that is huge is read whole into memory, or one that
+//     is a named pipe hangs the run before it starts.
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -41,7 +43,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { createToolResolver } from "@openqodex/scanners";
 import type { ResolveTool } from "@openqodex/core";
 import type { IntentQuery } from "@openqodex/review";
-import { INTENT_LEFT_OUT, INTENT_MAX_BYTES, statedIntent } from "../src/intent.js";
+import { INTENT_FILE_MAX_BYTES, INTENT_LEFT_OUT, INTENT_MAX_BYTES, readIntentFile, statedIntent } from "../src/intent.js";
 import { parsePullRequestView } from "../src/target.js";
 import { cacheFolder, removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
@@ -248,5 +250,25 @@ describe("gh's answer for a pull request", () => {
     expect(parsePullRequestView(stdout)).toEqual({ base: "main", repo: "o/r", pullRequest: { title: "Fix the count", body: "First paragraph.\n\nSecond paragraph.\n- a list", url: "https://github.com/o/r/pull/7" } });
     expect(parsePullRequestView("not json")).toBeNull();
     expect(parsePullRequestView(JSON.stringify({ baseRefName: "", url: "", title: "", body: "" }))).toBeNull();
+  });
+});
+
+describe("reading --intent-file", () => {
+  it("13. reads a file up to the cap, and refuses a bigger one without reading it whole", () => {
+    const dir = tempDir("oq-intent-file-");
+    const fits = join(dir, "fits.md");
+    writeFileSync(fits, "x".repeat(INTENT_FILE_MAX_BYTES));
+    expect(readIntentFile(fits)).toEqual({ text: "x".repeat(INTENT_FILE_MAX_BYTES), path: fits });
+    const big = join(dir, "big.md");
+    writeFileSync(big, "x".repeat(INTENT_FILE_MAX_BYTES + 1));
+    expect(() => readIntentFile(big)).toThrow(`--intent-file: ${big} is over 1 MB`);
+  });
+
+  it.skipIf(process.platform === "win32")("13. refuses a named pipe or a folder at once", () => {
+    const dir = tempDir("oq-intent-file-");
+    const pipe = join(dir, "pipe");
+    expect(spawnSync("mkfifo", [pipe]).status).toBe(0);
+    expect(() => readIntentFile(pipe)).toThrow(`--intent-file: ${pipe} is not a regular file`);
+    expect(() => readIntentFile(dir)).toThrow(`--intent-file: ${dir} is not a regular file`);
   });
 });
