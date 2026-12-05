@@ -1,5 +1,23 @@
 # openqodex
 
+## 0.27.1
+
+### Patch Changes
+
+- [#513](https://github.com/openqodex/openqodex/pull/513) [`bf47744`](https://github.com/openqodex/openqodex/commit/bf47744f4716d606b9286923f3813f9be4995f80) Thanks [@thinking-bot-01](https://github.com/thinking-bot-01)! - The GitHub Action's description and the privacy page now say the review also runs with Codex logged in on a self-hosted runner.
+
+- [#500](https://github.com/openqodex/openqodex/pull/500) [`7f3e15a`](https://github.com/openqodex/openqodex/commit/7f3e15a38a31c8b974c636feccfce93d455c2fd5) Thanks [@thinking-bot-01](https://github.com/thinking-bot-01)! - `doctor --require-all` and `preinstallScanners` now pass the TFLint check with a long or read-only install root. The check now runs in a short temporary folder.
+
+- [#500](https://github.com/openqodex/openqodex/pull/500) [`854ed55`](https://github.com/openqodex/openqodex/commit/854ed550c044730ec3e4c659c4aa490a3ec3c0b6) Thanks [@thinking-bot-01](https://github.com/thinking-bot-01)! - `init` now finds Cursor by its folder in your home, `~/.cursor`, and no longer by the app in `/Applications`. To add Cursor when it is not found, run `init --agent cursor`.
+
+- [#513](https://github.com/openqodex/openqodex/pull/513) [`5d811f2`](https://github.com/openqodex/openqodex/commit/5d811f2b633da51c551dd025d8cb3dcab2a88a78) Thanks [@thinking-bot-01](https://github.com/thinking-bot-01)! - The README, the docs and the npm page now say that OpenQodex is open source AI code review. They say it reviews pull requests in your own CI through the GitHub Action. `openqodex review '[#42](https://github.com/openqodex/openqodex/issues/42)'` reviews one from your laptop. The package and plugin homepages now point at openqodex.com. `docs/llms.txt` now gives the first sentence of each page that opens with a prose paragraph.
+
+- [#518](https://github.com/openqodex/openqodex/pull/518) [`3186ec1`](https://github.com/openqodex/openqodex/commit/3186ec12fba3000414b0e93fc289b11c00c6727a) Thanks [@thinking-bot-01](https://github.com/thinking-bot-01)! - The package now names its MCP Registry entry, `io.github.openqodex/openqodex`, in the `mcpName` field. The registry reads it to confirm the code graph's MCP server comes from this package.
+
+- [#500](https://github.com/openqodex/openqodex/pull/500) [`2d7c627`](https://github.com/openqodex/openqodex/commit/2d7c627ab9b0533635160ae8bc6aad4fbad7e592) Thanks [@thinking-bot-01](https://github.com/thinking-bot-01)! - `init --uninstall --agent <name>` now keeps the setup another agent still uses. While one agent stays set up, the repository's `.openqodex/` team files, the git pre-push hook and its choice stay. That holds in either scope. An agent in the other scope counts only when this machine's install record holds it. A user-scope agent counts for a repository only after a user-scope `init` ran there. While one stays in user scope, the team sections and the `--no-repo` and `--no-mcp` choices stay too. The plan lists each one as kept and names the agents that use it. Removing the last agent removes them all. An agent counts as set up only while its files are as OpenQodex wrote them. A foreign file, an edited one or a folder at its path does not count. A user-scope uninstall no longer removes the project-scope Cursor rule, and a project-scope uninstall no longer removes the user-scope one. A Cursor rule that 0.2.1 or earlier wrote goes with either uninstall. A project-scope uninstall no longer removes the team section.
+
+- [#500](https://github.com/openqodex/openqodex/pull/500) [`5c2e836`](https://github.com/openqodex/openqodex/commit/5c2e8361e6fe319460f72ee44957a6fff41486aa) Thanks [@thinking-bot-01](https://github.com/thinking-bot-01)! - On Windows, a path the reviewer cites can no longer reach files outside the review copy or its .git folder. Files the reviewer reads in subfolders now count as read. The reviewer's settings folder is now found from USERPROFILE, and from CLAUDE_CONFIG_DIR in any case.
+
 ## 0.27.0
 
 ### Minor Changes
