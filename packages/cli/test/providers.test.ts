@@ -199,7 +199,7 @@ describe("the providers block", () => {
     const deep = join(work, ...Array.from({ length: 100 }, () => "a"));
     mkdirSync(deep, { recursive: true });
     const started = performance.now();
-    expect(at(`${work}/**/**/**/**/**/**/zz`, deep)).toBe(false);
+    expect(reason(resolve(`providers:\n  openrouter:\n    repos: ["${work}/**/**/**/**/**/**/zz"]\n`, "openrouter", "m", env, deep))).toBe("openrouter is limited to some repositories on this machine. This repository is not one of them.");
     expect(performance.now() - started).toBeLessThan(1000);
   });
 
