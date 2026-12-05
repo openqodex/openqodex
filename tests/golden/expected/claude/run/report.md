@@ -254,6 +254,8 @@ package.json: 7 brief
 
 scripts/deploy.sh: 7 brief, 11 brief
 
+Review mode: staged, set by review.stages in .openqodex/config.yaml.
+
 Scanners: 15 scanners ran, 5 had nothing to check
 
 Reviewer: claude 2.1.289, <SECONDS> s, 13 turns, $0.13
