@@ -207,7 +207,7 @@ agy loads a repository's `AGENTS.md`, `GEMINI.md`, `.agents/` rules and skills, 
 
 ### The boundary and the alarm
 
-The boundary is how the copy and the settings folder are built: agy itself has no read-only mode. The alarm is the trace check on every `tool_call` and `tool_call_update` event, and on every permission request. A tool other than `read_file`, `finish` and `manage_task`, a read of a path outside the copy, or a change to the copy (its hash after each turn) ends the turn as a boundary breach and kills agy. A breach fails the review as incomplete; it is never retried and never moves a list on.
+The boundary is how the copy and the settings folder are built: agy itself has no read-only mode. The alarm is the trace check on every `tool_call` and `tool_call_update` event, and on every permission request. A tool other than `read_file`, `finish` and `manage_task`, a read of a path outside the copy, a permission request that names no tool call, or a change to the copy ends the turn as a boundary breach and kills agy. The copy is hashed whenever a turn ends, however it ends (an answer, an error, another stop reason, the deadline, an exit), and once more when the review finishes. A path with a whitespace, control or format character at either end fails closed; inside a path, any of them but a plain space is taken only when that exact name exists in the copy. A breach fails the review as incomplete; it is never retried and never moves a list on.
 
 ### What it fails of the isolation standard
 
@@ -222,7 +222,7 @@ The report carries a note that says so, the receipt line and the HTML say "weake
 
 ### Detecting it
 
-macOS only. `agy --version` must print a version on the tested list, exactly 1.5.22; any other is refused with the line to use another reviewer. Sign-in is not checked before the review: `agy models`, the check that costs no model call, takes no settings-folder option and ignores `GEMINI_HOME`, so on 1.5.22 it writes into `~/.gemini/antigravity-cli` and starts the developer's own MCP servers. A signed-out agy fails at its first session. A version joins the list only after the real-agy test and an acceptance run pass on it.
+macOS only. `agy --version` must print a version on the tested list, exactly 1.5.22; any other is refused with the line to use another reviewer. Sign-in is not checked before the review: `agy models`, the check that costs no model call, takes no settings-folder option and ignores `GEMINI_HOME`, so on 1.5.22 it writes into `~/.gemini/antigravity-cli` and starts the developer's own MCP servers. A signed-out agy fails at its first session: on 1.5.22, `session/new` answers "Authentication required". That reads as "the reviewer's model cannot serve this review: Antigravity is not signed in; run agy once to sign in", so a list moves on. An agy that exits early has the end of its error output (the last 4 KB kept, secrets removed, cut to 200 characters) in its failure line. `agy --version` runs in a new empty temporary folder, removed after. A version joins the list only after the real-agy test and an acceptance run pass on it.
 
 ### Cleanup
 

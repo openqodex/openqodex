@@ -1043,8 +1043,17 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       // copy) as it was. Else it ends the review, as any run does.
       // A keyed seat's tools are the brain's own, logged whole: the model
       // record's rule (outcome.ts) says whether one served call left them.
+      // The driver's own review copy as it was made; a check that throws
+      // counts as a change.
+      const copyIntact = (): boolean => {
+        try {
+          return agent?.driver.copyUnchanged?.(prep.snapshot.tree) !== false;
+        } catch {
+          return false;
+        }
+      };
       const keptBoundary = (trace: readonly TraceEntry[], log: readonly ToolLogEntry[]): boolean =>
-        !breached && (keyed ? !log.some((t) => t.ok && (!(TOOL_NAMES as readonly string[]).includes(t.tool) || t.inside !== true || t.inScope === false)) : !(traced && crossedBoundary(trace, tools))) && hashSnapshot(prep.snapshot.tree) === before && agent?.driver.copyUnchanged?.(prep.snapshot.tree) !== false;
+        !breached && (keyed ? !log.some((t) => t.ok && (!(TOOL_NAMES as readonly string[]).includes(t.tool) || t.inside !== true || t.inScope === false)) : !(traced && crossedBoundary(trace, tools))) && hashSnapshot(prep.snapshot.tree) === before && copyIntact();
       const watch = async (sent: Promise<Turn>): Promise<Turn> => {
         const turn = await sent;
         if (boundaryTurn(turn)) breached = true;
@@ -1150,7 +1159,8 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         });
         if (unserved !== null && keptBoundary(stagedRun.trace, modelSessions.flatMap((s) => s.log))) return { restart: "failed", reason: unserved, calls: stagedRun.usage.calls };
         clock.enter("finalize");
-        const after = hashSnapshot(prep.snapshot.tree);
+        // A changed review copy reads as a changed snapshot (null).
+        const after = copyIntact() ? hashSnapshot(prep.snapshot.tree) : null;
         const sessionOrder = new Map(stagedRun.sessions.map((s, i) => [s.role, i]));
         const modelLog = modelSessions.flatMap((s) => s.log).sort((a, b) => (sessionOrder.get(a.session ?? "") ?? 0) - (sessionOrder.get(b.session ?? "") ?? 0));
         const coverage = model
@@ -1177,7 +1187,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
                 deliver: (unread, earlier) => deliverRanges({ snapshotDir: prep.snapshot.tree, unread, earlier, secrets: p.secrets, change }),
                 onRound: (round) => { const kept = redactStored({ ...round, by: "second" as const }, p.secrets); stagedRun.rounds.push(kept); ctx.emit({ type: "round", round: kept }); },
               }),
-              evidence: (s, t, startedAt) => modelEvidence({ role: "second", model: secondModel.model, session: s, talk: t, change, snapshot: { tree: prep.tree, before: after, after: hashSnapshot(prep.snapshot.tree) }, diffFiles: brief.diffFiles, lineCount, secrets: p.secrets, startedAt }),
+              evidence: (s, t, startedAt) => modelEvidence({ role: "second", model: secondModel.model, session: s, talk: t, change, snapshot: { tree: prep.tree, before: after ?? before, after: hashSnapshot(prep.snapshot.tree) }, diffFiles: brief.diffFiles, lineCount, secrets: p.secrets, startedAt }),
             });
             clock.enter("finalize");
           }
@@ -1283,7 +1293,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       if (ctx.canRestart && seat !== null && cannotServe(talk.failure) && keptBoundary(talk.trace, modelTalk?.log ?? [])) return { restart: "failed", reason: talk.failure!, calls: metered?.calls() ?? modelTalk?.attempts ?? [] };
       clock.enter("finalize");
       if (talk.failure !== null) warn(`openqodex: ${talk.failure}`);
-      const after = hashSnapshot(prep.snapshot.tree);
+      const after = copyIntact() ? hashSnapshot(prep.snapshot.tree) : null;
 
       if (model) {
         const evidence = modelEvidence({ role: "primary", model: model.reviewer.model, session: modelTalk, talk, change, snapshot: { tree: prep.tree, before, after }, diffFiles: brief.diffFiles, lineCount, secrets: p.secrets, startedAt: startedIso });

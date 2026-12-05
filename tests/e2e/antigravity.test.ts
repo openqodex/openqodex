@@ -10,6 +10,9 @@
 //     weaker-proof note, the receipt line or the HTML sentence.
 //  2. A stand-in that uses a tool it was not given in its first turn leaves
 //     a complete review or a passing push receipt behind.
+//  3. A stand-in that changes its copy after its last answer, as it closes,
+//     leaves a complete review: no turn is left to see the change
+//     (solution review gap 3).
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
@@ -109,6 +112,17 @@ describe.skipIf(process.platform !== "darwin")("an Antigravity review through th
     const report = json<{ completion: Completion }>(join(runDir(dir), "report.json"));
     expect(report.completion.status).toBe("incomplete");
     expect(report.completion.missing[0]).toBe("the reviewer used a tool it was not given (search_web)");
+    expect(receipts(oqHome).filter((x) => x.kind === "complete")).toEqual([]);
+  });
+
+  it("3. a verifier that changes its copy as it closes ends the review incomplete", () => {
+    const dir = repo();
+    const oqHome = home();
+    const r = review(dir, oqHome, agy({ lateWrite: "late.txt" }));
+    expect(r.status, r.stderr).not.toBe(0);
+    const report = json<{ completion: Completion }>(join(runDir(dir), "report.json"));
+    expect(report.completion.status).toBe("incomplete");
+    expect(report.completion.missing).toContain("the snapshot changed while the reviewer read it");
     expect(receipts(oqHome).filter((x) => x.kind === "complete")).toEqual([]);
   });
 });
