@@ -132,7 +132,7 @@ Before anything is spent, the run asks the CLI's own `doctor` which scanners eac
 
 Each Claude Code review records the model that served it in `sample.json` (`model`, `models`, `modelStatus`). The model comes from the `modelUsage` keys of Claude Code's result events. The CLI saves them per round in `report/usage.json`. Reviewer text and the requested model never set it. A review with several models keeps them all and is `mixed`. A round Claude Code answered without naming a model makes the review `unknown`. A review Claude Code never answered names no model (`none`) and is left out. The manifest records the one model the reviews named. Two models, no model, or a model other than `--model` mark the run stopped, with the reason. A run a halt or its budget stopped keeps that reason, and the manifest names the model problem in `modelRefusal`. `trend.mjs --accept` refuses such a run, and a run whose samples have no usage record. The score then prints `Claude Code model: unknown`.
 
-Other flags of `run.mjs`: `--cases a,b`, `--graph off|on|off,on`, `--repeat N` (1 to 6; more than three needs `--allow-more`), `--add-repeats N` with `--out <folder>` (adds repeats to a finished run, keeping every review it planned), `--reviewers claude,codex`, `--model <id>` (Claude Code only: it reaches the reviewer through `ANTHROPIC_MODEL`, and the run stops when Claude Code answers with another model; the Codex reviewer runs with `--ignore-user-config` and takes no model setting, so `--model` with Codex is refused), `--web off|on` (off by default: every case and its discussion is public), `--intent off|on` (off by default; on gives the OpenQodex reviewer the case's title and body through `--intent-file`, the text the plain-Claude control always gets; the manifest records it under `review.intent`, and a resume with the other setting is refused; `score.mjs --against` names a difference in it, the loop runs a parent's next run with the parent's setting, an index entry of a run with it on records `intent: "on"` and sits in a trend group of its own, and a comparison record's reviewer pin can name `intent`, which is off when left out except for the control), `--change <RC-id>` (the reviewer-loop change the run measures), `--concurrency N` (default 1; parallel reviews slow each other), `--resume` (finish a stopped run). Within each repeat the case order is rotated by the repeat number and the configuration order alternates, so drift lands on no one case or configuration.
+Other flags of `run.mjs`: `--cases a,b`, `--graph off|on|off,on`, `--repeat N` (1 to 6; more than three needs `--allow-more`), `--add-repeats N` with `--out <folder>` (adds repeats to a finished run, keeping every review it planned), `--reviewers claude,codex`, `--model <id>` (Claude Code only: it reaches the reviewer through `ANTHROPIC_MODEL`, and the run stops when Claude Code answers with another model; the Codex reviewer runs with `--ignore-user-config` and takes no model setting, so `--model` with Codex is refused), `--web off|on` (off by default: every case and its discussion is public), `--intent off|on` (off by default; on gives the OpenQodex reviewer the case's title and body through `--intent-file`, the text the plain-Claude control always gets; on is for OpenQodex reviews on the laptop only, and a run with the control or a model reviewer refuses it at start; the manifest records it under `review.intent`, and a resume with the other setting is refused; `score.mjs --against` names a difference in it, the loop runs a parent's next run with the parent's setting, an index entry of a run with it on records `intent: "on"` and sits in a trend group of its own, and a comparison record's reviewer pin can name `intent`, which is off when left out except for the control), `--change <RC-id>` (the reviewer-loop change the run measures), `--concurrency N` (default 1; parallel reviews slow each other), `--resume` (finish a stopped run). Within each repeat the case order is rotated by the repeat number and the configuration order alternates, so drift lands on no one case or configuration.
 
 Claude Code and Codex also review AACR-Bench's development pull requests, with the flags of the model reviewers below (`--suite`, `--subset`, `--cases`):
 
@@ -225,12 +225,12 @@ Every path that pays a model names its wave with `--wave <wave>` and refuses to 
 | `run.mjs` review run | any reviewer but `model:scripted` | its ceiling, the room its `--max-usd` leaves, never its estimate; refused, the dry run too, when that is above the wave's room | what its `budget.jsonl` says it spent; the larger of that and the forecast, marked estimated, when a reviewer reported no cost |
 | `loop.mjs step` | a parent reviewed by anything but the scripted model | each `run.mjs` it starts, as above | as above |
 | `release-check.mjs --reviewers` | any reviewer but `model:scripted` | each `run.mjs` it starts, as above | as above |
-| `greptile-run.mjs`, priced | always | its `--max-usd` (the relay has no per-call stop); refused first when its forecast, the calibration's cost per case times the cases judged, is above that | the relay's reported usage at the pinned prices |
+| `greptile-run.mjs`, priced | always | its `--max-usd`; refused first when its forecast, the calibration's cost per case times the cases judged, is above that; each judge call, and the relay's probe, is refused when what it could cost passes what is left | the relay's reported usage at the pinned prices; left standing when the relay cannot report it, or failed after its probe was sent |
 | `martian.sh`, `martian-judge.mjs` | always | the newest complete Martian calibration's cost per review, times the reviews sent | the forecast, marked estimated: their pipeline reports no cost |
 | `aacr.sh`, `aacr-judge.mjs` | always but a dry run | the newest calibration of any board's cost per review (a tie of dates takes the dearer board: Martian on 2026-10-27, $1.838 for 50 reviews), times the reviews and the rounds, estimated (never the run's `--max-usd`, which is its review budget) | the relay's reported usage at the pinned prices; the forecast, marked estimated, when the relay could not count every answer |
 | `judge.mjs` (the wording pass) | always | the smaller of every planned call's worst case and the room the run's `--max-usd` leaves | what the run's `budget.jsonl` says the pass spent |
-| `greptile-run.mjs --tune-diagnostic`, priced | always | its `--max-usd` (the relay has no per-call stop); refused first when its forecast is above that | the relay's reported usage at the pinned prices |
-| `planted-judge.mjs`, priced | always | its `--max-usd`; refused first when its forecast is above that | the relay's reported usage at the pinned prices |
+| `greptile-run.mjs --tune-diagnostic`, priced | always | its `--max-usd`; refused first when its forecast is above that; each call bounded as `greptile-run.mjs` above | as `greptile-run.mjs` above |
+| `planted-judge.mjs`, priced | always | its `--max-usd`; refused first when its forecast is above that; each call bounded as `greptile-run.mjs` above | as `greptile-run.mjs` above |
 | `calibrate.mjs` | always | the cost of the newest earlier calibration of the same board and form | the relay's reported usage at the pinned prices |
 | `calibrate.mjs --judge-twice`, each of its two passes | always | the calibration's cost per review, times the 10 reviews of the sample | the relay's reported usage at the pinned prices |
 
@@ -538,6 +538,18 @@ The unit cost is the pinned Greptile calibration's cost divided by its number of
 The forecast is that unit cost times the number of judged cases.
 A forecast above `--max-usd` refuses to start.
 `--max-usd` above the record's `capUsd` refuses before any judge call.
+The wave reserves `--max-usd`, since the relay has no stop of its own.
+So each paid request is bounded before it is sent.
+A request's bound counts each byte of its body as an input token, plus every output token it may use.
+It is priced at `benchmark/outside/prices.json`.
+A request whose bound passes what is left of `--max-usd` after the measured spend is refused.
+The relay's connection probe may use 40,000 output tokens, so it can cost about USD 0.56 at current prices.
+So `--max-usd` below that bound refuses before the relay starts.
+A relay serving another model than the board pins is refused before any judge call.
+The run then settles with the relay's measured usage.
+The reservation stays standing when the relay cannot report its usage.
+It also stays when the relay failed after its probe was sent, since that probe's cost is unknown.
+A relay that failed before sending anything settles at 0.
 A case with no comment is missed by script with its reason.
 Cases the run never planned have reason `not-run` and truth from the pinned bench cache.
 Structured comments include the finding's path, line when present and paragraph.
@@ -576,8 +588,16 @@ It refuses a run of another suite: every Martian case is held out.
 It refuses a run made on another split hash, whose sides may have moved.
 The score and test cases stay refused without a signed record, as before.
 The forecast unit is the newest matching Greptile calibration that is neither a form nor a failed one.
+A run with no judge call to make has a forecast of 0 and needs no calibration.
 A priced run needs a manifest that names its `runId`, which names the wave reservation.
+A wave with too little room refuses a priced run before any truth is read.
+Its spend is bounded and settled as a release run's is, above.
 It writes only to `--out`, outside the run: `diagnostic.json`, `input.json` and `<tool>/verdicts.json`.
+A priced run first makes `<out>.pending` beside `--out`, before it spends.
+It stages its output there and renames it to `--out` on success.
+A second run with the same `--out`, on any wave, is refused while that folder exists.
+A run that fails before writing anything removes its empty pending folder.
+A run that fails after writing keeps it: move it aside before retrying with the same `--out`.
 `diagnostic.json` carries `diagnostic.publishable: false`.
 The board reads only `eval.json`, and refuses an `eval.json` that carries a diagnostic label.
 So a diagnostic copied into a run's `outside/greptile` gives `score.mjs` and `publish-run.mjs` no board number.
@@ -602,12 +622,16 @@ The control's text has no such sentences, so the control is never held.
 It writes no range across repeats.
 It reads planted runs only, whose truth is in the repository.
 Each saved case file must be the `case.json` that `benchmark/cases.lock.json` froze, under the run's case id and hash.
+Every job's case id is checked, not only the first job's of each case.
 A graph-on or control configuration keeps its board tool name.
 A graph-off review, which the board does not score, goes by `openqodex-<reviewer>-graph-off-r<repeat>`.
+A tool name is a folder under `--out`, so one that is not a single safe folder name is refused.
 Two configurations that would share one tool name are refused, never pooled.
-The forecast unit and the `runId` rule are the tune-side diagnostic's.
+The forecast unit, the zero forecast and the `runId` rule are the tune-side diagnostic's.
+So are the spend bound and the `<out>.pending` folder.
 It writes `<out>/diagnostic.json`, labelled a diagnostic that is never published.
-It also writes `<out>/<tool>/verdicts.json`, one row per bug with the judge's reason.
+For each tool it does not hold, it writes `<out>/<tool>/verdicts.json`, one row per bug with the judge's reason.
+`diagnostic.json` lists each held tool, and the judge writes no verdict file for it.
 No board reads `diagnostic.json`.
 
 ### Tune and score
