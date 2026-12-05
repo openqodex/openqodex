@@ -156,14 +156,21 @@ const SNAPSHOT_NAME = /^(?:work|[0-9a-f]{12})-[A-Za-z0-9]{6}$/;
 // True when a folder with no valid marker is a snapshot OpenQodex made, as a
 // checkout that died before or while writing its marker leaves it: a
 // snapshot's name, and nothing in it, or nothing but a regular marker file
-// that does not parse. A folder that holds a `tree` folder is never one: a
+// that was read and does not parse. A marker that cannot be read throws, so
+// its folder is kept. A folder that holds a `tree` folder is never one: a
 // removal deletes the tree before the marker (removeFolder), so a leftover
 // with a tree keeps its marker, and nothing else proves OpenQodex made it.
 function unmarkedSnapshot(name: string, folder: string): boolean {
   if (!SNAPSHOT_NAME.test(name)) return false;
   const entries = readdirSync(folder);
   if (entries.length === 0) return true;
-  return entries.length === 1 && entries[0] === CHECKOUT_MARKER && lstatSync(join(folder, CHECKOUT_MARKER)).isFile();
+  if (entries.length !== 1 || entries[0] !== CHECKOUT_MARKER || !lstatSync(join(folder, CHECKOUT_MARKER)).isFile()) return false;
+  const text = readFileSync(join(folder, CHECKOUT_MARKER), "utf8");
+  try {
+    return typeof (JSON.parse(text) as Partial<Marker> | null)?.repo !== "string";
+  } catch {
+    return true;
+  }
 }
 
 // Removes every checkout older than a day, whichever repository made it: a

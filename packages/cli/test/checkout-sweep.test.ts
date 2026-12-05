@@ -17,6 +17,7 @@
 //  7. A snapshot whose marker write was cut short, holding only an empty or
 //     malformed marker, stays forever.
 //  8. A git that ignores the stop signal outlives the prune deadline.
+//  9. A marker that cannot be read counts as broken, and its folder is removed.
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -102,6 +103,20 @@ describe("sweepCheckouts", () => {
     await sweepCheckouts();
     expect(existsSync(empty)).toBe(false);
     expect(existsSync(young)).toBe(true);
+  });
+
+  it("leaves an old snapshot whose only entry is a marker it cannot read", { skip: process.getuid?.() === 0 }, async () => {
+    // Root reads any file, so the marker would not be unreadable.
+    const unreadable = snapshotFolder("work-");
+    writeFileSync(join(unreadable, CHECKOUT_MARKER), JSON.stringify({ repo: join(home, "gone"), sha: "0".repeat(40), created: old.toISOString() }));
+    chmodSync(join(unreadable, CHECKOUT_MARKER), 0o000);
+    age(unreadable);
+    try {
+      await sweepCheckouts();
+      expect(existsSync(join(unreadable, CHECKOUT_MARKER))).toBe(true);
+    } finally {
+      chmodSync(join(unreadable, CHECKOUT_MARKER), 0o600);
+    }
   });
 
   it("removes an old snapshot whose only entry is a marker cut short, aged by the folder", async () => {
