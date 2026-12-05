@@ -235,6 +235,10 @@ export function validateRunManifest(manifest, record) {
     for (const field of ["effort", "maxOutputTokens"]) need((saved.settings?.[field] ?? null) === pin[field], `reviewer ${name} ${field} differs from the comparison pin`);
     need(manifest.path === pin.path, `path differs from reviewer ${name}'s comparison pin`);
     need(manifest.web === undefined || manifest.web === pin.web, `web setting differs from reviewer ${name}'s comparison pin`);
+    // The case's title and body: the control always gets them; OpenQodex
+    // only with --intent on. A pin without intent names the default.
+    const intent = name === "control" ? "on" : (manifest.review?.intent ?? "off");
+    need(intent === (pin.intent ?? (name === "control" ? "on" : "off")), `stated intent setting differs from reviewer ${name}'s comparison pin`);
     const config = `${name.replace(/:/g, "-")}-graph-${pin.graph}`;
     need(Array.isArray(manifest.configs) && manifest.configs.length > 0 && manifest.configs.every((c) => (typeof c === "string" ? c : c?.id) === config), `configs differ from reviewer ${name}'s graph setting in the comparison pin`);
   }
@@ -254,7 +258,7 @@ export function validateComparison(record, { root = benchRoot, build } = {}) {
     need(equal(pin, suiteFingerprint(name, { root })), `comparison suite ${name} case hashes or split no longer match`);
     if (SUITES[name]?.board) need(record.boards[SUITES[name].board], `comparison suite ${name} has no board pin`);
   }
-  for (const [name, r] of Object.entries(record.reviewers)) need(object(r) && ["server", "laptop"].includes(r.path) && text(r.reviewer) && text(r.model) && ["on", "off"].includes(r.graph) && ["on", "off"].includes(r.web) && (r.effort === null || text(r.effort)) && ((r.path === "laptop" && r.maxOutputTokens === null) || (Number.isInteger(r.maxOutputTokens) && r.maxOutputTokens > 0)), `comparison reviewers.${name} must pin path, reviewer, model, graph, web, effort and maxOutputTokens`);
+  for (const [name, r] of Object.entries(record.reviewers)) need(object(r) && ["server", "laptop"].includes(r.path) && text(r.reviewer) && text(r.model) && ["on", "off"].includes(r.graph) && ["on", "off"].includes(r.web) && (r.effort === null || text(r.effort)) && ((r.path === "laptop" && r.maxOutputTokens === null) || (Number.isInteger(r.maxOutputTokens) && r.maxOutputTokens > 0)) && (r.intent === undefined || ["on", "off"].includes(r.intent)), `comparison reviewers.${name} must pin path, reviewer, model, graph, web, effort and maxOutputTokens, and intent only as on or off`);
   need(Number.isFinite(record.capUsd) && record.capUsd > 0, "comparison capUsd must be positive dollars");
   need(record.repeats === undefined || (Number.isInteger(record.repeats) && record.repeats >= 1), "comparison repeats must be a whole number of at least 1");
   need(Array.isArray(record.calibrations), "comparison calibrations must be an array");
@@ -336,6 +340,9 @@ export function validateComparison(record, { root = benchRoot, build } = {}) {
     }
     const settings = manifest.reviewers?.[reviewer.reviewer]?.settings;
     need((settings?.effort ?? null) === reviewer.effort && (settings?.maxOutputTokens ?? null) === reviewer.maxOutputTokens, `run ${r.runId} differs from its reviewer settings`);
+    // The case's title and body, by validateRunManifest's rule: the control always gets them.
+    const control = reviewer.reviewer === "control";
+    need((control ? "on" : (manifest.review?.intent ?? "off")) === (reviewer.intent ?? (control ? "on" : "off")), `run ${r.runId} stated intent setting differs from its reviewer settings`);
     validateRunBoard(e, folder, ids, r.casesNotRun, record.boards[SUITES[e.suite]?.board], { root });
     const repeats = repeatRefusal(record, e);
     const excused = (record.exceptions ?? []).some((x) => object(x) && x.runId === r.runId && x.jobId === "*" && text(x.why));

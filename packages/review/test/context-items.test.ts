@@ -12,16 +12,27 @@
 //  3. An item over 32 KB, items over 128 KB together, or a malformed item
 //     are cut or dropped and the review runs on the rest, instead of being
 //     refused with the reason before anything runs.
+//  4. A host's stated intent item (such as a pull request's title and body)
+//     reaches the model with a secret in its text or source, because only
+//     the change's own secrets are redacted from it; or, when gitleaks
+//     cannot check it, it is passed unscanned, or dropped without a note.
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import type { ContextItem } from "@openqodex/core";
+import { openqodexHome, toolsDir } from "@openqodex/scanners";
 import { reviewChange } from "../src/review-change.js";
 import type { ReviewChangeOptions } from "../src/reviewer.js";
 import { stagedAnswer } from "./staged-fake.js";
 import { fixtureModel } from "./fixture-model.js";
 import { changeRepo } from "./repos.js";
-import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
+import { cacheFolder, removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
+
+// The tools folder that holds the real gitleaks, or null when no home has it.
+const gitleaksRoot = [process.env.OPENQODEX_E2E_HOME ?? cacheFolder("openqodex-e2e-home"), openqodexHome()]
+  .map(toolsDir).find((root) => existsSync(join(root, "gitleaks"))) ?? null;
 
 const options = (): ReviewChangeOptions => ({
   profile: "server",
@@ -104,5 +115,54 @@ describe("context items through reviewChange", () => {
       await expect(reviewChange({ clonePath: repo.dir, mergeBaseSha: repo.base, headSha: repo.head, context: context as unknown as ContextItem[] }, model, options())).rejects.toThrow(error);
     }
     expect(model.requests).toEqual([]);
+  });
+
+  describe("4. a host's stated intent", () => {
+    const token = "ghp_" + "R7tK2mQ9vX4bN8cL1pZ6wY3sD5fH0jA2eG7u";
+    const context: ContextItem[] = [
+      { kind: "intent", text: `Fix the sum\n\nTested with GITHUB_TOKEN=${token} in my shell.`, source: `pull request 7, GITHUB_TOKEN=${token}` },
+      { kind: "lesson", text: "This team keeps SQL functions private.", source: "lessons ledger" },
+    ];
+    const answer = (model: ReturnType<typeof fixtureModel>) => {
+      const complete = model.complete.bind(model);
+      model.complete = async (request) => {
+        const response = await complete(request);
+        const brief = request.messages.find((m) => m.role === "user")!.text;
+        const fixed = JSON.parse(response.message.text);
+        for (const m of brief.matchAll(/^### (c\d+) \(scanner\)\n([\s\S]*?)(?=^### |^## )/gm)) {
+          const at = /^- Location: (.+):(\d+)$/m.exec(m[2]!)!;
+          fixed.dropped.push({ candidate: m[1], reason: "The function is internal and never exposed.", file_path: at[1], line_number: Number(at[2]) });
+        }
+        response.message.text = stagedAnswer(brief, JSON.stringify(fixed), () => "");
+        return response;
+      };
+      return model;
+    };
+
+    // Only with the real tool, reported as skipped without it: a stand-in
+    // cannot show what gitleaks catches.
+    it.skipIf(gitleaksRoot === null)("is scanned for secrets with the installed gitleaks, and reaches the brief redacted", async () => {
+      const repo = changeRepo();
+      const scanned = answer(fixtureModel());
+      const result = await reviewChange({ clonePath: repo.dir, mergeBaseSha: repo.base, headSha: repo.head, context }, scanned, { ...options(), installRoot: gitleaksRoot! });
+      expect(result.status, result.reason).toBe("complete");
+      const brief = scanned.requests[0]!.messages.find((m) => m.role === "user")!.text;
+      expect(brief).toContain("> Tested with GITHUB_TOKEN=[redacted] in my shell.");
+      expect(brief).toContain("> From: pull request 7, GITHUB_TOKEN=[redacted]");
+      expect(JSON.stringify(scanned.requests)).not.toContain(token);
+      expect(JSON.stringify(result)).not.toContain(token);
+    });
+
+    it("is left out with a note when gitleaks cannot run, and the rest is shown", async () => {
+      const repo = changeRepo();
+      const blind = answer(fixtureModel());
+      const left = await reviewChange({ clonePath: repo.dir, mergeBaseSha: repo.base, headSha: repo.head, context }, blind, options());
+      expect(left.status, left.reason).toBe("complete");
+      const leftBrief = blind.requests[0]!.messages.find((m) => m.role === "user")!.text;
+      expect(leftBrief).not.toContain("## What the author says this change does");
+      expect(leftBrief).toContain("> This team keeps SQL functions private.");
+      expect(JSON.stringify(blind.requests)).not.toContain(token);
+      expect(left.notes).toContain("Stated intent was left out. The secret scanner could not check it.");
+    });
   });
 });

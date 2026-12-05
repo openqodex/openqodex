@@ -36,6 +36,7 @@ import { writeHomeLastReview, writeHomeReceipt } from "./receipts.js";
 import { listReadiness, projectNamesReviewers, reviewerChoice } from "./reviewers/list.js";
 import { personalWebOff, userConfigNotes } from "./reviewers/settings.js";
 import { conventionHint } from "./instructions.js";
+import { readIntentFile, statedIntent } from "./intent.js";
 import { dropTempRef, resolveTarget } from "./target.js";
 import { dispatch, record, recordCommand } from "./telemetry/dispatch.js";
 import { reviewProps, type ReviewInput } from "./telemetry/events.js";
@@ -107,6 +108,9 @@ export type ReviewOptions = {
   installBudgetMs?: number;
   // The first review `init` runs, for the usage data.
   fromInit?: boolean;
+  // --intent-file: what the author says the change does, from this file,
+  // in place of the pull request's text or the commit messages (intent.ts).
+  intentFile?: string;
 };
 
 // The agents' names as a developer knows them.
@@ -150,11 +154,13 @@ export type ReviewEnd = { ended: "finished" | "incomplete" | "unavailable" | "no
 // owners' instructions (none with --report-dir and no --instructions, never
 // the checkout's file). The lines and the signal stop are the caller's.
 export function laptopParts(o: ReviewOptions, repoRoot: string, config: Config): Omit<ReviewDeps, "onEvent" | "onStop"> {
+  const resolveTool = createToolResolver({ allowInstall: !o.flags.noInstall, installBudgetMs: o.installBudgetMs ?? INSTALL_BUDGET_MS, onProgress: progress(o.flags) });
   return {
     drivers: o.drivers ?? DRIVERS,
     snapshots: laptopSnapshots(o.reportDir === undefined),
     diffTempRoot: join(openqodexHomeDir(), "tmp"),
-    resolveTool: createToolResolver({ allowInstall: !o.flags.noInstall, installBudgetMs: o.installBudgetMs ?? INSTALL_BUDGET_MS, onProgress: progress(o.flags) }),
+    resolveTool,
+    intent: statedIntent({ resolveTool, ...(o.intentFile !== undefined ? { intentFile: readIntentFile(o.intentFile) } : {}) }),
     resolveTarget: async (spec) => {
       const t = await resolveTarget({ repoRoot, spec, offline: o.flags.offline, base: o.base, defaultBase: config.defaultBase });
       return {
@@ -334,6 +340,16 @@ export async function runReview(o: ReviewOptions): Promise<number> {
     if (result.ended === "model-reviewed") throw new OpenQodexError("the review core ended with a model reviewer, which the command never gives it");
     const { completion, change } = result;
     if (result.rounds) writeRounds(result.rounds);
+    // verdicts.json: each candidate a staged review's verifiers were given,
+    // with its verdict, reason and what the review did with it. A record of
+    // the review like rounds.json: a write that fails warns and goes on.
+    if (result.verdicts) {
+      try {
+        write({ "verdicts.json": `${JSON.stringify(result.verdicts, null, 2)}\n` });
+      } catch (error) {
+        warn(`openqodex: could not write verdicts.json, so this run's verifier verdicts are not saved: ${redact((error as Error).message.split("\n")[0] ?? "")}`);
+      }
+    }
     const served = completion.reviewer;
     const picked = unlisted && served !== null ? (REVIEWER_LABELS[served.driver] ?? served.driver) : null;
     const report = picked === null ? result.report : { ...result.report, notes: [...(result.report.notes ?? []), `Reviewer list: none set for this project, so the automatic order picked ${picked}. Run \`openqodex init\` to pin the reviewers for the whole team.`] };

@@ -199,7 +199,7 @@ const expandHome = (p) => (typeof p === "string" && p.startsWith("~") ? join(hom
 // The flags that make a run of the parent's population with the parent's
 // settings. Refuses when a model script or scanner folder cannot be found as
 // the parent recorded it.
-function runFlags(parent, o, checkout) {
+export function runFlags(parent, o, checkout) {
   const m = parent.manifest;
   const first = parent.reviewers[0];
   const prefix = `${first.replace(/:/g, "-")}-graph-`;
@@ -209,7 +209,9 @@ function runFlags(parent, o, checkout) {
   if (parent.suite !== "planted") flags.push("--suite", parent.suite, "--split", "dev");
   if (m.subset) flags.push("--subset", m.subset);
   if (m.scannersComplete === false) flags.push("--allow-missing-scanners");
-  if (parent.path === "laptop") return [...flags, "--web", m.review?.web ?? "off"];
+  // The parent's stated intent setting. A run made before --intent has none,
+  // and its own run.mjs, which runs it again, refuses the flag: none is passed.
+  if (parent.path === "laptop") return [...flags, "--web", m.review?.web ?? "off", ...(m.review?.intent ? ["--intent", m.review.intent] : [])];
   const r = m.reviewers[first];
   if (r.settings?.effort) flags.push("--model-effort", r.settings.effort);
   flags.push("--max-output-tokens", String(r.settings?.maxOutputTokens), "--review-max-usd", String(m.budget?.hardCaps?.reviewMaxUsd));

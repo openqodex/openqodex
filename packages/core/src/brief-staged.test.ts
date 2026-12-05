@@ -19,6 +19,13 @@
 // 15. A binary deletion has no readable lines and is never counted as covered.
 // 17. Replacement parts repeat removed rows or lose their owner.
 // 16. Reviewer briefs leave masked values unexplained or permit placeholder claims.
+// 22. Reviewers ignore the graph block and its answer files because the work
+//     steps never name them, or the steps name a graph that did not run.
+// 23. The verifier never sees the context items given with the review, so it
+//     judges a candidate without what the author says the change does.
+// 21. The finder's answer example repeats one entry per hunk, so a large unit
+//     buries real bugs in notes, or the finder is not told how to group,
+//     raise or rule out a change, or to check the siblings of a fixed piece.
 import { describe, expect, it } from "vitest";
 import { buildFindBrief, buildVerifyBrief, FINDER_CONFIDENCE_FLOOR, hunkRows } from "./brief-staged.js";
 import type { StagedBriefArgs, VerifyBatch } from "./brief-staged.js";
@@ -161,9 +168,9 @@ describe("find brief", () => {
   it("trims a shared unified hunk to the unit's assigned range", () => {
     const diff = "diff --git a/app/search.py b/app/search.py\n--- a/app/search.py\n+++ b/app/search.py\n@@ -14,3 +14,3 @@\n-old_first()\n+new_first()\n context()\n-old_second()\n+new_second()\n";
     const { text } = buildFindBrief(args({ change: makeChange({ diffs: [{ path: "app/search.py", text: diff }] }) }), { ...unit, hunks: [{ ...unit.hunks[0]!, end: 14 }] }, "local");
-    expect(text).toContain("-old_first()\n+new_first()");
+    // The unchanged row after the range is shown for reading; the next edit is not.
+    expect(text).toContain("-old_first()\n+new_first()\n context()");
     expect(text).not.toContain("second()");
-    expect(text).not.toContain(" context()");
   });
 
   it.each(["find", "verify"] as const)("numbers separate ranges correctly after omitted context in the %s brief", (kind) => {
@@ -180,10 +187,10 @@ describe("find brief", () => {
     const { text } = kind === "find"
       ? buildFindBrief(input, { ...unit, hunks }, "local")
       : buildVerifyBrief(input, { ...batch, hunks });
-    expect(text).toContain("@@ -13,0 +14,1 @@\n+inserted()");
-    expect(text).toContain("@@ -16,1 +17,1 @@\n-old_second()\n+new_second()");
+    // Each range shows up to three unchanged rows a side, stopping at the other edit.
+    expect(text).toContain("@@ -11,5 +11,6 @@\n context_11()\n context_12()\n context_13()\n+inserted()\n context_14()\n context_15()\n");
+    expect(text).toContain("@@ -14,3 +15,3 @@\n context_14()\n context_15()\n-old_second()\n+new_second()");
     expect(text).not.toContain("@@ -11,6 +11,7 @@");
-    expect(text).not.toContain("context_11()");
   });
 
   it("gives separated shown runs their own header and counts", () => {
@@ -412,6 +419,25 @@ it("asks the finder to follow changed operations through the whole flow across h
   expect(Object.keys(shape)).toEqual(["version", "change_id", "unit", "examined", "analysis", "candidates"]);
 });
 
+// Failure cases: the verifier is told to file a wrong doc with style notes, so
+// it never counts; a wrong doc confirmed at nitpick is hidden by the default
+// threshold; the finder that checks contracts never compares a doc with code.
+it("tells the verifier a doc the code contradicts is a finding at minor or higher, and wording an observation", () => {
+  for (const over of [{}, { instructionFiles: [{ path: "STYLE.md", text: "Use clear names." }] }]) {
+    const text = buildVerifyBrief(args(over), batch).text;
+    expect(text).not.toContain("naming, docs");
+    expect(text).toContain("`observation` for style, naming, wording, clarity");
+    expect(text).toContain("A doc that states something the code in this snapshot contradicts is a defect.");
+    expect(text).toContain("Its tier is `finding`. Its severity is `minor` or higher, by the scale below.");
+    expect(text).toContain("Cite the changed doc line. When only the code changed, cite the changed code line and name the doc.");
+    expect(text).toContain("A changelog, release note, plan or work log records history: an item on one is an observation.");
+    expect(text).toMatch(/^- `tier`: .* A doc the code contradicts is a defect\.$/m);
+  }
+  const contracts = buildFindBrief(args(), unit, "contracts").text;
+  expect(contracts).toContain("- Conventions: check repo rules, naming, wording, clarity and tests.");
+  expect(contracts).toContain("- Docs: check each changed doc line against the code it describes.");
+});
+
 // Failure case: the verifier calibrates to findings disappearing under the floor.
 it("tells the verifier that possible issues are shown and never counted", () => {
   expect(buildVerifyBrief(args(), batch).text).toContain("Findings at 0.7 or higher, and at a cited lens's floor, count toward the verdict. Findings from 0.5 up to the floor are shown as possible issues and never counted. Findings under 0.5 are dropped.");
@@ -503,4 +529,105 @@ it("names a cut part once and retains old lines on an unsplit deletion", () => {
   expect(text).not.toContain("(part 2 of 5) (part 2");
   const deletion = { ...cut, deletion: { id: "d", oldStart: 8, oldEnd: 9 }, part: { n: 1, of: 1, whole: "d" } };
   expect(buildFindBrief(args(), { ...unit, hunks: [deletion] }, "local").text).toContain("(old lines 8-9)");
+});
+
+describe("grouped finder answer", () => {
+  const many: ReviewUnit = { ...unit, hunks: Array.from({ length: 81 }, (_, i) => ({ id: `h${i + 1}`, path: "app/search.py", start: 14, end: 15, deletion: false })) };
+  const example = (text: string) => JSON.parse(/```json\n([\s\S]*?)\n```/.exec(text)![1]!);
+
+  it("shows one analysis entry in the example of an 81 hunk unit, and leaves the examined list for the finder to write", () => {
+    const text = buildFindBrief(args(), many, "local").text;
+    const shape = example(text);
+    expect(shape.version).toBe("find-2");
+    expect(shape.analysis).toHaveLength(1);
+    expect(Object.keys(shape.analysis[0])).toEqual(["hunks", "changed", "could_break", "outcome"]);
+    expect(shape.examined).toEqual(["h1"]);
+    expect(text).toContain("- `examined`: every hunk id of this unit, exactly once. Listing a hunk states that you read it.");
+    expect(text.match(/The query now includes request input directly\./g)).toHaveLength(1);
+  });
+
+  it("tells the finder to group changes, decide each one and check the siblings of a fixed piece", () => {
+    const text = buildFindBrief(args(), unit, "local").text;
+    expect(text).toContain("For each change that alters behaviour, write what changed and what it could break. Then decide: raise it or rule it out.");
+    expect(text).not.toContain("For each hunk, write what changed");
+    expect(text).toContain("When the change fixes one of several similar pieces, check the others. Raise the gap on the changed line and cite the unchanged sibling as evidence.");
+    expect(text).toContain('- `version`: always "find-2".');
+    expect(text).toContain("- `analysis`: one entry per change that alters behaviour, before candidates. A hunk that changes only comments, blank lines, imports or formatting needs no entry.");
+    expect(text).toContain("- `outcome`: `candidate` when a candidate below raises it, or `ruled_out` when the code shows it is safe.");
+    expect(text).toContain("- `why`: for `ruled_out` only, one sentence naming the code that rules it out.");
+  });
+});
+
+describe("graph work steps", () => {
+  const READ = 'Read "What this change reaches" first. It lists the call sites of the changed code, what that code calls, and what implements or overrides it.';
+  const OPEN = "Before calling a changed function or contract safe, open its callers and callees there that matter for your change.";
+  const CUT = "When a list there is cut short, read the answer file it names. `.openqodex-review/graph/index.md` lists every answer file.";
+  const CALLERS = 'Then read "Callers of the changed declarations". It quotes the code at each caller: check that each still fits the change.';
+  const graph = { hasGraph: true, impactBlock: "## What this change reaches" };
+  const work = (text: string) => text.slice(text.indexOf("## How to work"), text.indexOf("## Answer"));
+
+  it("opens the finder's work steps with the graph block, its callers and callees, and its answer files", () => {
+    const find = buildFindBrief(args(graph), unit, "local").text;
+    expect(work(find).startsWith(`## How to work\n\n${READ}\n${OPEN}\n${CUT}\nFor each change that alters behaviour,`)).toBe(true);
+    expect(find).toContain('When the change fixes one of several similar pieces, check the others. Raise the gap on the changed line and cite the unchanged sibling as evidence.\nThen use "Code around the change", then your tools.');
+    expect(find).not.toContain(CALLERS);
+  });
+
+  it("names the callers block in the interfaces finder's steps only when that block is in the brief", () => {
+    const callers = "## Callers of the changed declarations\n\nEach declaration this change adds.";
+    const with_ = buildFindBrief(args({ ...graph, neighbourhoodBlock: callers }), unit, "contracts").text;
+    expect(work(with_)).toContain(`${CUT}\n${CALLERS}\nFor each change that alters behaviour,`);
+    expect(work(buildFindBrief(args(graph), unit, "contracts").text)).not.toContain(CALLERS);
+    expect(work(buildFindBrief(args({ ...graph, neighbourhoodBlock: callers }), unit, "local").text)).not.toContain(CALLERS);
+  });
+
+  it("points the verifier at callers, callees and overrides in the graph block", () => {
+    const verify = buildVerifyBrief(args(graph), batch).text;
+    expect(verify).toContain(`For a claim about callers, callees or overrides, ${READ.charAt(0).toLowerCase()}${READ.slice(1)}\nOpen the callers and callees there that matter for the claim before you confirm or refute it.\n${CUT}\nThen use "Code around the change", then your tools.`);
+  });
+
+  it("leaves the steps as they were when the graph did not answer", () => {
+    const before = [
+      "## How to work",
+      "",
+      "For each change that alters behaviour, write what changed and what it could break. Then decide: raise it or rule it out.",
+      "Then follow each changed condition, mutation, async completion and cleanup through the whole flow it belongs to.",
+      "Look across the other hunks of this unit and the code around the change.",
+      "Rows that start with a space are unchanged code. They are there for reading.",
+      "Before judging a changed call, contract, default or fallback, read the other side in the other file.",
+      "When the change fixes one of several similar pieces, check the others. Raise the gap on the changed line and cite the unchanged sibling as evidence.",
+      'Use "Code around the change" first, then your tools. Name the question you are answering before each read.',
+    ].join("\n");
+    const callers = "## Callers of the changed declarations\n\nEach declaration this change adds.";
+    for (const over of [{}, { hasGraph: false, impactBlock: "## What this change reaches\n\nThe code graph is off: disabled.", neighbourhoodBlock: callers }]) {
+      for (const pass of ["local", "contracts"] as const) expect(work(buildFindBrief(args(over), unit, pass).text).startsWith(before)).toBe(true);
+      for (const text of [buildFindBrief(args(over), unit, "contracts").text, buildVerifyBrief(args(over), batch).text]) {
+        expect(text).not.toContain("What this change reaches\" first");
+        expect(text).not.toContain(".openqodex-review/graph/index.md");
+        expect(text).not.toContain(CALLERS);
+        expect(text).toContain('Use "Code around the change" first, then your tools.');
+      }
+    }
+  });
+});
+
+it("confirms a candidate on an unchanged line only when a changed line causes it", () => {
+  const text = buildVerifyBrief(args(), batch).text;
+  expect(text).toContain([
+    "That line must be one this change added or modified, or an anchor of a deletion. The finding starts there.",
+    "A candidate on an unchanged line is about this change only when a changed line causes it.",
+    "So is one the change fixed in a similar piece but not here. Cite that changed line.",
+    "Refute any other candidate on an unchanged line: its defect was there before this change.",
+  ].join("\n"));
+  expect(text).not.toContain("leaves it unfixed");
+});
+
+it("shows the verifier the context items given with the review, after the conventions", () => {
+  const context = [{ kind: "note" as const, source: "host", text: "The search now matches partial names." }];
+  const text = buildVerifyBrief(args({ instructionFiles: [{ path: "STYLE.md", text: "Use clear names." }], context }), batch).text;
+  expect(text).toContain("## Notes given with this review");
+  expect(text).toContain("> The search now matches partial names.");
+  expect(text.indexOf("STYLE.md")).toBeLessThan(text.indexOf("## Notes given with this review"));
+  expect(text.indexOf("## Notes given with this review")).toBeLessThan(text.indexOf("## The file"));
+  expect(buildVerifyBrief(args(), batch).text).not.toContain("given with this review\n");
 });

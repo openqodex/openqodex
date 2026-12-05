@@ -48,6 +48,7 @@ import type { Change, ChangeScope, Config, Display, ImpactSummary, Latest, RunMa
 import { renderImpactBlock } from "@openqodex/graph";
 import { checkoutsDir, hostAgent, redactStored, ruleCoverage, wholeRepoLenses } from "@openqodex/review";
 import type { PipelineResult, ReviewerDriver } from "@openqodex/review";
+import { laptopScratch, trimGolangciCaches } from "@openqodex/scanners";
 import { announceRepoFiles } from "../agents/repo-folder.js";
 import { addTargetCheckout, checkoutOwner, inCheckouts, lfsPaths, placeSettings, removeTargetCheckout, sweepCheckouts } from "../checkout.js";
 import { EXIT_OK, EXIT_TOOL_FAILED } from "../exit-codes.js";
@@ -101,7 +102,7 @@ type RunFile = { version: 1; scope: ChangeScope | "all" | "target" };
 // four of them: a gate the change's own config cannot weaken, the base
 // branch's instructions, a folder of its own for this run's report, and the
 // reviewer's web tools off whatever the config says.
-const OWN_REVIEW_FLAGS = ["--reviewer", "--timeout", "--block-on-severity", "--instructions", "--instructions-ref", "--report-dir", "--reviewer-web", "--reviewer-model", "--reviewer-effort"];
+const OWN_REVIEW_FLAGS = ["--reviewer", "--timeout", "--block-on-severity", "--instructions", "--instructions-ref", "--report-dir", "--reviewer-web", "--reviewer-model", "--reviewer-effort", "--intent-file"];
 
 // `drivers`: the reviewers to choose from; tests pass a model provider stand-in.
 export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<number> {
@@ -137,6 +138,9 @@ export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<n
   if (target !== undefined && bools.has("--uncommitted")) {
     throw new OpenQodexError("--uncommitted is about your own work and cannot be used with a branch or pull request");
   }
+  if (bools.has(ALL) && values.has("--intent-file")) {
+    throw new OpenQodexError("--intent-file says what a change is for, and --all reviews the whole repository, not a change");
+  }
   if (bools.has(ALL) && (values.has("--base") || bools.has("--uncommitted"))) {
     throw new OpenQodexError("--all reviews the whole repository and cannot be used with --base or --uncommitted");
   }
@@ -144,9 +148,12 @@ export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<n
   // Finalize reads the scope from the run; --all only picks the newest
   // whole-repo run when no findings path is given.
   if (finalize) return runFinalize(global, positionals[0], bools.has(ALL), args, bools.has(HANDED_OFF), values.get("--run"));
-  // Checkouts that a review of a branch or a pull request left behind.
+  // Snapshots that a review of any repository left behind, this
+  // repository's temporary refs, and old Go linter cache folders, all at
+  // once. The trim runs here too, so the cache shrinks for a developer who
+  // no longer reviews Go code. It never throws.
   const root = await findRepoRoot(global.cwd).catch(() => null);
-  if (root !== null) await Promise.all([sweepCheckouts(root), sweepTempRefs(root)]);
+  if (root !== null) await Promise.all([sweepCheckouts(), sweepTempRefs(root), trimGolangciCaches(laptopScratch())]);
   const scope = scopeFrom(bools, values);
   if (!agent) {
     return runReview({
@@ -166,6 +173,7 @@ export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<n
       reportDir: values.get("--report-dir"),
       web: web === undefined ? undefined : web === "on",
       reviewerEffort,
+      intentFile: values.get("--intent-file"),
       drivers,
     });
   }

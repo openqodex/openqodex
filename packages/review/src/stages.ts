@@ -58,6 +58,8 @@ export type StagedResult = {
   trace: TraceEntry[];
   usage: { calls: CallRecord[]; totals: ReturnType<typeof usageTotals> };
   rounds: CorrectionRound[];
+  // One row per candidate that reached the verifiers (verdicts.json).
+  verdicts: VerdictRecord[];
   missing: string[];
   // Why each line of `missing` is there, as a code, with its unit when a
   // finder unit is to blame (outcome.ts).
@@ -74,6 +76,16 @@ export type StagedResult = {
   // cite a file outside the change (fileProgress).
   finishedUnits: string[];
   unverifiedFiles: string[];
+};
+// A candidate the verifiers were given, its verdict with the reason, and
+// what the review then did with it. `by`, `verdict` and the fields after it
+// are null when no verifier answered for it (`not_verified`). `folded_into`
+// names the shown candidate a duplicate was folded into, when there was one.
+export type VerdictOutcome = "finding" | "possible" | "low_confidence" | "observation" | "observation_omitted" | "below_threshold" | "rule_disabled" | "refuted" | "duplicate" | "unresolved" | "not_verified";
+export type VerdictRecord = {
+  id: string; kind: VerifyCandidate["kind"]; raised_by: string[]; title: string; file_path: string; line_number: number;
+  by: string | null; verdict: VerifyVerdict["verdict"] | null; reason: string | null; duplicate_of: string | null; folded_into: string | null;
+  severity: VerifyVerdict["severity"] | null; confidence: number | null; tier: VerifyVerdict["tier"] | null; outcome: VerdictOutcome;
 };
 export type StagedSessionRecord = ReviewerSessionRecord & { dropped?: { title: string; file_path: string; line_number: number; reason: string; confidence: number }[] };
 type Run = { order: number; name: string; dropped?: StagedSessionRecord["dropped"]; role: ReviewerRole; unit?: string; session: StagedSession; talk: Conversation; briefCarried: HunkRef[]; digestCarried: HunkRef[]; examined?: string[] };
@@ -250,7 +262,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
               run!.examined = result.answer.examined;
               const unread: Hunk[] = result.parsed && pass === "local" && !unit.digest ? unit.hunks.filter((h) => !result.answer.examined.includes(h.id)) : [];
               if (result.parsed && pass === "local") for (const h of undelivered(unit, brief.carried, trace, delivered)) if (!unread.some((u) => u.path === h.path && u.start === h.start && u.end === h.end && JSON.stringify(u.deletion) === JSON.stringify(h.deletion))) unread.push(h);
-              return { report: null, errors: result.errors, unread, required: 0, disposed: 0 };
+              return { report: null, errors: result.errors, notes: result.notes, unread, required: 0, disposed: 0 };
             },
             deliver: (unread, earlier) => deliverRanges({ snapshotDir: args.snapshotDir, unread: unread.filter((h) => unit.hunks.some((u) => u.id === h.id)), earlier, secrets: args.secrets, change }),
           });
@@ -374,7 +386,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     const verifyCheck = (batch: VerifyBatch, accept: (answer: VerifyAnswer | null) => void): Parameters<typeof converse>[0]["check"] => (value) => {
       const result = checkVerifyAnswer(value, batch, citationChange, read, lineCount, scan);
       accept(result.answer);
-      return { report: null, errors: result.errors, unread: [], required: batch.candidates.length, disposed: result.errors.length === 0 ? batch.candidates.length : 0 };
+      return { report: null, errors: result.errors, notes: result.notes, unread: [], required: batch.candidates.length, disposed: result.errors.length === 0 ? batch.candidates.length : 0 };
     };
     // Only item errors can be isolated. A malformed or incomplete batch is retried.
     const isolate = (batch: VerifyBatch, answer: VerifyAnswer | null, errors: string[]): answer is VerifyAnswer => {
@@ -686,6 +698,40 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       const entry = { title: c.candidate.title, file_path: c.candidate.file_path, confidence: c.candidate.confidence, floor: Math.max(args.confidenceFloor ?? 0.7, FINDER_CONFIDENCE_FLOOR, args.manifest.lenses.find((l) => l.name === c.candidate.lens)?.confidenceFloor ?? 0), reason: unverified.has(c.id) ? "not verified" : "unresolved by the verifier" };
       report.low_confidence.push(entry);
     }
+    // Each candidate's verdict, read after the report is final, so its
+    // outcome is what the developer was shown, or why not.
+    const answered = new Map(verified.flatMap((o) => o.answer.verdicts.map((v) => [v.id, { v, by: o.run.role }] as const)));
+    const keysOf = (list: readonly ReportFinding[] | undefined) => new Set((list ?? []).map(findingKey));
+    const [findingKeys, possibleKeys, observationShown] = [keysOf(report.findings), keysOf(report.possible), keysOf(report.observations)];
+    const outcomeOf = (c: VerifyCandidate, v: VerifyVerdict | undefined): [VerdictOutcome, string | null] => {
+      if (!v || unverified.has(c.id)) return ["not_verified", null];
+      if (v.verdict !== "confirmed") return [v.verdict, null];
+      const item = byId.get(c.id);
+      if (!item) return ["not_verified", null];
+      const key = keyOf(item);
+      if (duplicateKeys.has(key)) return ["duplicate", foldedInto.get(key)?.c.id ?? null];
+      if (findingKeys.has(key)) return ["finding", null];
+      if (observationShown.has(key)) return ["observation", null];
+      if (possibleKeys.has(key)) return ["possible", null];
+      const f = item.finding;
+      if (report.low_confidence.some((low) => low.title === f.title && low.file_path === f.file_path && low.confidence === f.confidence)) return ["low_confidence", null];
+      if (f.source && config.disabledRules.some((glob) => matchesGlob(f.source!, glob))) return ["rule_disabled", null];
+      if (observationKeys.has(key)) return [supersededKeys.has(key) ? "duplicate" : "observation_omitted", null];
+      if (!listed(f.severity)) return ["below_threshold", null];
+      // A shown finding with the same key, or one defect beside it, took its place.
+      return ["duplicate", null];
+    };
+    const verdicts = allCandidates.map((c): VerdictRecord => {
+      const got = answered.get(c.id);
+      const v = got?.v;
+      const [outcome, folded] = outcomeOf(c, v);
+      return {
+        id: c.id, kind: c.kind, raised_by: c.kind === "finder" ? c.foundBy : [c.candidate.token],
+        title: c.kind === "finder" ? c.candidate.title : c.candidate.message, file_path: candidateFile(c), line_number: candidateLine(c),
+        by: got?.by ?? null, verdict: v?.verdict ?? null, reason: v?.reason ?? null, duplicate_of: v?.duplicate_of ?? null, folded_into: folded,
+        severity: v?.severity ?? null, confidence: v?.confidence ?? null, tier: v?.tier ?? null, outcome,
+      };
+    });
     for (const run of runs) for (const dropped of run.dropped ?? []) {
       const entry = { title: dropped.title, file_path: dropped.file_path, confidence: dropped.confidence, floor: args.confidenceFloor ?? 0.7, reason: dropped.reason };
       report.low_confidence.push(entry);
@@ -714,7 +760,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     for (const unit of units) if (unit.digest && digested.has(unit.id)) {
       (report.notes ??= []).push(`structural summary coverage (${unit.digest.kind}): ${unit.hunks.filter((h) => unit.digest!.processed.includes(h.id)).map((h) => `${h.path}:${h.start}-${h.end}`).join(", ")}`);
     }
-    return { report, submission, sessions, trace, usage: { calls, totals: usageTotals(calls) }, rounds, missing: [...new Set(missing)], causes, required: requiredCandidates(scan, config).length, disposed: requiredCandidates(scan, config).filter((c) => !unverified.has(c.id)).length, obligations: hunks, briefCarried: sent.flatMap((r) => r.briefCarried), digestCarried: sent.flatMap((r) => r.digestCarried), delivered: runs.flatMap((r) => r.talk.carried.slice(0, Math.max(0, (r.session.sentRounds ?? r.talk.rounds) - 1)).flat()),
+    return { report, submission, sessions, trace, usage: { calls, totals: usageTotals(calls) }, rounds, verdicts, missing: [...new Set(missing)], causes, required: requiredCandidates(scan, config).length, disposed: requiredCandidates(scan, config).filter((c) => !unverified.has(c.id)).length, obligations: hunks, briefCarried: sent.flatMap((r) => r.briefCarried), digestCarried: sent.flatMap((r) => r.digestCarried), delivered: runs.flatMap((r) => r.talk.carried.slice(0, Math.max(0, (r.session.sentRounds ?? r.talk.rounds) - 1)).flat()),
       finishedUnits: units.filter((u) => (["local", "contracts"] as const).every((pass) => findings.some((f) => f.passRole === `finder:${u.id}:${pass}`))).map((u) => u.id),
       unverifiedFiles: [...new Set(allCandidates.filter((c) => unverified.has(c.id)).flatMap((c) => [candidateFile(c), ...(c.kind === "finder" ? units.filter((u) => c.foundBy.some((role) => role.startsWith(`finder:${u.id}:`))).flatMap((u) => [...u.files, ...u.hunks.map((h) => h.path)]) : [])]))] };
   } finally {

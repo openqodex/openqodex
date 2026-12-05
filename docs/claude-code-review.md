@@ -17,7 +17,8 @@ A unit is a few small files, one part of a big file, or one structural summary.
 A fresh verifier process checks every candidate the finders raise.
 Only confirmed defects become findings.
 So does a confirmed break of a written rule in a chosen convention file, with the rule cited.
-Style, naming, docs and test items appear as observations.
+Style, naming, wording and test items appear as observations.
+A changed doc line that the code contradicts is a finding.
 Observations do not affect the verdict.
 Every scanner finding is checked too.
 Scripts check each answer before OpenQodex prints the report.
@@ -38,7 +39,9 @@ OpenQodex cuts a large changed range into measured parts.
 Each part holds at most 4,000 rendered rows (`DELIVER_LINES`).
 Each part holds at most 120 KB of rendered diff (`MAX_UNIT_DIFF_BYTES`).
 KB means 1,024 bytes here.
-Headers and context lines count towards both limits.
+Headers count towards both limits.
+A finder or verifier brief also shows up to three unchanged lines on each side of a changed range.
+Those lines are for reading: they count towards neither limit, and they never count as reviewed.
 A unit is the work one pair of finder sessions receives.
 A unit holds a few small files, one part or one structural summary.
 Small files share a unit until their diff reaches 30 KB.

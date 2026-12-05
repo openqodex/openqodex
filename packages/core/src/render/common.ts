@@ -53,6 +53,15 @@ export function escapeMarkdown(text: string): string {
   return text.replace(/[\\`*_[\]()!<>#|~]/g, (c) => `\\${c}`);
 }
 
+// The correction rounds a reviewer made. The stored rounds counts every
+// answer asked for, summed over the sessions of a staged review. Each
+// session's first answer is not a correction, except in an assembly session:
+// it only corrects the verifier's assembled answer.
+export function correctionRounds(r: { rounds?: number; sessions?: { role: string; rounds: number }[] }): number {
+  if (!Array.isArray(r.sessions)) return Math.max(0, (r.rounds ?? 1) - 1);
+  return r.sessions.reduce((n, s) => n + Math.max(0, /:assembly\d+$/.test(s.role) ? s.rounds : s.rounds - 1), 0);
+}
+
 function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
 }

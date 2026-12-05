@@ -3,12 +3,12 @@
 // resolution together. Run by the end-to-end config, not the unit config.
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { randomBytes } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { REDACTED, parseConfig } from "@openqodex/core";
 import { runScanners } from "@openqodex/scanners";
-import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
+import { adoptTempDir, removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 import { installedOnly, plant, resolveFirst, scan, withLoggingProxy } from "./subprocess-support.js";
 import type { Case } from "./subprocess-support.js";
 
@@ -102,6 +102,31 @@ describe("builtin scanner subprocesses", () => {
     if (first.scan.scanners[0]!.status === "not_installed") { process.stdout.write(`golangci: ${first.scan.scanners[0]!.reason}\n`); return; }
     const second = await scan(spec);
     expect(second.scan.candidates).toContainEqual(expect.objectContaining({ source: "golangci", ruleId: spec.rule, filePath: spec.anchor }));
+  }, 300_000);
+
+  // A review scans a snapshot made for it alone, so the linter's cache folder
+  // for it can never be used again; kept, those folders piled up by the
+  // hundred and pushed out the warm cache of a real repository.
+  it("golangci removes a snapshot's own cache folder when its scan ends", async () => {
+    const spec = cases.find((c) => c.scanner === "golangci")!;
+    const caches = join(process.env.OPENQODEX_HOME!, "cache", "golangci");
+    const listed = () => new Set(existsSync(caches) ? readdirSync(caches) : []);
+    const added = (before: Set<string>) => [...listed()].filter((name) => !before.has(name));
+    // A scan of a folder outside the snapshots keeps its new cache folder.
+    let before = listed();
+    const kept = await scan(spec);
+    if (kept.scan.scanners[0]!.status === "not_installed") { process.stdout.write(`golangci: ${kept.scan.scanners[0]!.reason}\n`); return; }
+    expect(added(before)).toHaveLength(1);
+    // The same files in a snapshot under <home>/checkouts/.
+    const folder = join(process.env.OPENQODEX_HOME!, "checkouts", `golangci-${randomBytes(4).toString("hex")}`);
+    adoptTempDir(folder);
+    const tree = join(folder, "tree");
+    mkdirSync(tree, { recursive: true });
+    for (const [name, body] of Object.entries(spec.files)) writeFileSync(join(tree, name), body);
+    before = listed();
+    const snapshot = await scan(spec, tree);
+    expect(snapshot.scan.candidates).toContainEqual(expect.objectContaining({ source: "golangci", ruleId: spec.rule, filePath: spec.anchor }));
+    expect(added(before)).toEqual([]);
   }, 300_000);
 
   // A package golangci-lint cannot type-check is never linted. The pinned

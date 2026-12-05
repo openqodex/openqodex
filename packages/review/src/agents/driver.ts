@@ -89,6 +89,13 @@ export function cannotServe(failure: string | null): boolean {
   return failure !== null && (namesLimit(failure) || failure.startsWith(MODEL_CANNOT_SERVE));
 }
 
+// The start of the failure of a Claude Code turn whose start-up event the
+// driver could not check. Every session of that reviewer fails the same way.
+export const START_UNCHECKED = "the reviewer's start-up could not be checked";
+export function startUnchecked(failure: string | null): boolean {
+  return failure !== null && failure.startsWith(START_UNCHECKED);
+}
+
 export type Detected = { ok: true; version: string; bin: string } | { ok: false; missing: string; fix: string };
 
 // One answer of the reviewer. `usage` is the session's total so far.
