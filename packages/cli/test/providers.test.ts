@@ -393,7 +393,7 @@ describe("the environment between the tool and the provider", () => {
     expect(networkProblem("p", { NODE_EXTRA_CA_CERTS: join(outside, "ca.pem") }, [], false)).toBeNull();
   });
 
-  it("12b. a certificate setting under a folder that cannot be opened stops the provider instead of throwing (second review finding 4)", () => {
+  it("12b. a certificate setting under a folder that cannot be opened stops the provider instead of throwing (third review finding 4)", () => {
     const shut = tempDir("oq-prov-ca-shut-");
     mkdirSync(join(shut, "certs"));
     chmodSync(shut, 0o000);

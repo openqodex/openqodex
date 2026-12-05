@@ -132,7 +132,7 @@ describe("the home record", () => {
     expect(check()).not.toContain("has not reviewed this change");
   }, 60_000);
 
-  it("17b. a run whose reviewers or web setting differ by flag writes no record, so it never replaces one under the project's settings (second review findings 6, 7, 9)", async () => {
+  it("17b. a run whose reviewers or web setting differ by flag writes no record, so it never replaces one under the project's settings (third review findings 6, 7, 9)", async () => {
     published();
     writeFileSync(join(s.repo, "README.md"), "changed\n");
     commitAll();
