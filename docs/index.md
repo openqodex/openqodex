@@ -1,6 +1,6 @@
 # OpenQodex docs
 
-OpenQodex is open source AI code review for coding agents. It works in Claude Code, Codex, Cursor, Cline and Goose. It runs before you push, from your coding agent or your terminal.
+OpenQodex is open source AI code review. It reviews each change before you push, from your coding agent or your terminal. It reviews pull requests in your own CI through the GitHub Action. It works in Claude Code, Codex, Cursor, Cline and Goose.
 
 These pages ship inside the npm package. `npx openqodex guide <topic>` prints one in your terminal, offline. The topic is the file name without `.md`.
 
@@ -27,7 +27,7 @@ These pages ship inside the npm package. `npx openqodex guide <topic>` prints on
 - `graph`: the code graph: what it answers, what it cannot see, its folder, its commands and its MCP server for agents.
 - `custom-scanners`: add any scanner by its GitHub link.
 - `agents`: what `init` writes for each coding agent.
-- `github-action`: run the scan on pull requests.
+- `github-action`: review pull requests in your own CI, or run the scanners only.
 - `library`: review a change with your own model (`reviewChange`), preinstall the scanners for a server image, and import the scanners, the code graph, the lenses, the config parser and the renderers into a Node program.
 - `security`: what runs, what is sent where, and where files go.
 - `telemetry`: the anonymous usage data, every field, and how to turn it off.
