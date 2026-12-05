@@ -11,6 +11,8 @@
 //  2. gh's answer names no repository OpenQodex can match, and its text is
 //     passed anyway.
 //  3. The check drops the text of the right pull request too.
+//  4. gh names a pull request on another repository, and that pull
+//     request's base branch is taken as the base of this one.
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -30,7 +32,7 @@ function git(cwd: string, ...args: string[]): string {
   return r.stdout.trim();
 }
 
-// A bare repository with main and pull request 7, and a clone of it whose
+// A bare repository with main, release and pull request 7, and a clone of it whose
 // origin is `originUrl`: a github.com address served by the stand-in ssh
 // command, or null to keep the clone's own file path.
 function repos(originUrl: string | null): string {
@@ -45,8 +47,8 @@ function repos(originUrl: string | null): string {
   writeFileSync(join(work, "a.txt"), "two\n");
   git(work, "commit", "-qam", "Feature");
   const bare = join(top, "upstream.git");
-  git(top, "init", "-q", "--bare", bare);
-  git(work, "push", "-q", bare, "main:refs/heads/main", "feature:refs/pull/7/head");
+  git(top, "init", "-q", "--bare", "-b", "main", bare);
+  git(work, "push", "-q", bare, "main:refs/heads/main", "main:refs/heads/release", "feature:refs/pull/7/head");
   const dev = join(top, "dev");
   git(top, "clone", "-q", bare, dev);
   if (originUrl !== null) {
@@ -59,11 +61,12 @@ function repos(originUrl: string | null): string {
   return dev;
 }
 
-// A stand-in gh on PATH whose `pr view` answers for a pull request at `url`.
-function ghAnswers(url: string): void {
+// A stand-in gh on PATH whose `pr view` answers for a pull request at `url`
+// whose base branch is `base`.
+function ghAnswers(url: string, base = "main"): void {
   const bin = tempDir("oq-target-intent-gh-");
   const answer = join(bin, "answer.json");
-  writeFileSync(answer, JSON.stringify({ baseRefName: "main", url, title: "Someone's title", body: "Someone's body." }));
+  writeFileSync(answer, JSON.stringify({ baseRefName: base, url, title: "Someone's title", body: "Someone's body." }));
   writeFileSync(join(bin, "gh"), `#!/bin/sh\ncat '${answer}'\n`);
   chmodSync(join(bin, "gh"), 0o755);
   process.env.PATH = `${bin}:${savedPath}`;
@@ -93,5 +96,26 @@ describe("pull request text as stated intent", () => {
     expect((await resolve(dev, "#7")).pullRequest).toBeNull();
     ghAnswers("https://ghe.example.com/o/r/pull/7");
     expect((await resolve(dev, "#7")).pullRequest).toBeNull();
+  });
+});
+
+describe("pull request base from gh", () => {
+  const resolveNoBase = (dev: string, spec: string) => resolveTarget({ repoRoot: dev, spec, offline: false, base: undefined, defaultBase: null });
+
+  it("takes the base gh names for the pull request on the repository the head was fetched from", async () => {
+    const dev = repos("ssh://git@github.com/o/r.git");
+    ghAnswers("https://github.com/o/r/pull/7", "release");
+    const resolved = await resolveNoBase(dev, "#7");
+    expect(resolved.baseRef).toBe("origin/release");
+    expect(resolved.baseSource).toBe("the pull request");
+  });
+
+  it("ignores the base gh names for a pull request on another repository and says so", async () => {
+    const dev = repos("ssh://git@github.com/o/r.git");
+    ghAnswers("https://github.com/someone/else/pull/7", "release");
+    const resolved = await resolveNoBase(dev, "#7");
+    expect(resolved.baseRef).toBe("origin/main");
+    expect(resolved.baseSource).toBe("the remote's default branch");
+    expect(resolved.notes.join("\n")).toMatch(/cannot match to the remote origin/);
   });
 });
