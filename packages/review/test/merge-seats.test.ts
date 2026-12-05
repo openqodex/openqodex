@@ -283,6 +283,37 @@ describe("mergeSeats: the counts each seat's line gives", () => {
     expect(m.report.verdict).toBe("passed");
   });
 
+  it("review finding 16: a seat's possible issue on its own finding's lines stays", () => {
+    const m = merge(seat(1, "A", { findings: [finding({ title: "Bug" })], possible: [finding({ title: "Other worry", confidence: 0.6 })] }));
+    expect(m.report.possible.map((p) => p.title)).toEqual(["Other worry"]);
+  });
+
+  it("review finding 42: an exact match of a seat does not make its overlap with another group unique", () => {
+    const m = merge(
+      seat(1, "A", { findings: [finding({ line_number: 10, line_end: 12, title: "One" }), finding({ line_number: 14, line_end: 16, title: "Two" })] }),
+      seat(2, "B", { findings: [finding({ line_number: 10, line_end: 12, title: "One" }), finding({ line_number: 11, line_end: 15, title: "Wide" })] }),
+    );
+    expect(names(m.report.findings)).toEqual([["A", "B"], ["A"], ["B"]]);
+  });
+
+  it("review finding 43: an item of another lens on the same lines does not stop a unique join", () => {
+    const m = merge(
+      seat(1, "A", { findings: [finding({ source: "lens:security", title: "Sec" })] }),
+      seat(2, "B", { findings: [finding({ source: null, severity: "major", title: "Plain" })] }),
+      seat(3, "C", { findings: [finding({ source: "lens:security", title: "Sec 2" }), finding({ source: "lens:performance", title: "Perf" })] }),
+    );
+    expect(names(m.report.findings)).toEqual([["A", "B", "C"], ["C"]]);
+  });
+
+  it("review finding 44: a possible issue of another lens stays though the finding's group took a text with no source", () => {
+    const m = merge(
+      seat(1, "A", { findings: [finding({ source: "lens:security", title: "Sec" })] }),
+      seat(2, "B", { findings: [finding({ source: null, severity: "major", title: "Plain" })] }),
+      seat(3, "C", { possible: [finding({ source: "lens:performance", title: "Perf", confidence: 0.6 })] }),
+    );
+    expect(m.report.possible.map((p) => p.title)).toEqual(["Perf"]);
+  });
+
   it("13. a note every seat carries is listed once; a note of one seat names it", () => {
     const m = merge(seat(1, "a", { notes: ["h1 src/a.ts:1-9: cut", "only a"] }), seat(2, "b", { notes: ["h1 src/a.ts:1-9: cut"] }));
     expect(m.report.notes).toEqual(["h1 src/a.ts:1-9: cut", "a: only a"]);

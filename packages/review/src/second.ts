@@ -165,15 +165,21 @@ const near = (a: ReportFinding, b: ReportFinding): boolean => a.file_path === b.
 // outside findings) as one list, each item with the seats that raised it.
 function joinSeats(lists: { seat: number; name: string; items: readonly ReportFinding[] }[]): Group[] {
   const groups: Group[] = [];
+  // One defect, by the group's every source, not only its representative's.
+  const fits = (x: Group, f: ReportFinding) => oneDefect(x.finding, f) && (f.source === null || [...x.sources].every((src) => src === f.source));
   for (const { seat, name, items } of lists) {
     const claimed = new Set<Group>();
     const open = (g: Group) => !claimed.has(g) && !g.seats.has(seat);
+    // Overlaps count against the groups as they stood before this seat, so
+    // an earlier exact match of the seat never makes a later overlap look
+    // unique.
+    const before = groups.length;
     for (const f of items) {
       let defect = false;
       let g = groups.find((x) => open(x) && sameCandidate(x.finding, f)) ?? groups.find((x) => open(x) && findingKey(x.finding) === findingKey(f));
       if (g === undefined) {
-        const matches = groups.filter((x) => !x.seats.has(seat) && oneDefect(x.finding, f) && (f.source === null || [...x.sources].every((src) => src === f.source)));
-        if (matches.length === 1 && open(matches[0]!) && items.filter((y) => oneDefect(matches[0]!.finding, y)).length === 1) {
+        const matches = groups.slice(0, before).filter((x) => fits(x, f));
+        if (matches.length === 1 && open(matches[0]!) && items.filter((y) => fits(matches[0]!, y)).length === 1) {
           g = matches[0];
           defect = true;
         }
@@ -196,16 +202,26 @@ function joinSeats(lists: { seat: number; name: string; items: readonly ReportFi
   return groups;
 }
 
-const named = (groups: Group[]): ReportFinding[] => groups.map((g) => ({ ...g.finding, found_by: [...g.foundBy] }));
+// Every source each merged item's group joined, which its representative
+// alone may not carry.
+const groupSources = new WeakMap<ReportFinding, Set<string>>();
+const named = (groups: Group[]): ReportFinding[] =>
+  groups.map((g) => {
+    const f = { ...g.finding, found_by: [...g.foundBy] };
+    groupSources.set(f, g.sources);
+    return f;
+  });
 
 // Whether `item` of `items` is one of the merged findings: the same
 // candidate, the same key, or one defect with exactly one of them when
 // that one is one defect with no other item, so a broad finding never
-// takes two.
+// takes two. By overlap alone, only when every source of both agrees and
+// no seat raised both: a seat that kept the two apart said they differ.
 const amongFindings = (item: ReportFinding, items: readonly ReportFinding[], findings: readonly ReportFinding[]): boolean => {
   if (findings.some((f) => sameCandidate(f, item) || findingKey(f) === findingKey(item))) return true;
-  const near = findings.filter((f) => oneDefect(f, item));
-  return near.length === 1 && items.filter((i) => oneDefect(near[0]!, i)).length === 1;
+  const agree = (a: ReportFinding, b: ReportFinding) => oneDefect(a, b) && [...(groupSources.get(a) ?? []), ...(groupSources.get(b) ?? [])].every((src) => sourcesAgree(src, a.source) && sourcesAgree(src, b.source));
+  const near = findings.filter((f) => agree(f, item));
+  return near.length === 1 && items.filter((i) => agree(near[0]!, i)).length === 1 && !(near[0]!.found_by ?? []).some((n) => (item.found_by ?? []).includes(n));
 };
 
 // The notes of findings of different seats that may be one defect: the
