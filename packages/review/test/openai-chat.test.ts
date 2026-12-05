@@ -181,6 +181,13 @@ describe("the chat client", () => {
     expect(e.message).toBe("stub answered with more than 8 MB, so the answer was not read.");
   });
 
+  it("7. a failure status past the size cap is still classified by its status (second review finding 12)", async () => {
+    stub = await startChatStub(() => ({ status: 503, body: "x".repeat(MAX_REPLY_BYTES + 1) }));
+    const e = await thrown(client(stub!.url).complete(request()));
+    expect(e.kind).toBe("overloaded");
+    expect(e.message).toBe("stub is overloaded (stub answered with more than 8 MB, so the answer was not read.)");
+  });
+
   it("7. a reply of another shape is the provider's failure, never a crash (review finding 41)", async () => {
     for (const body of ["null", { choices: [{ message: null }] }, { choices: { 0: { message: { content: "x" } } } }, { choices: [{ message: { content: "x", tool_calls: {} } }] }, { choices: [{ message: { content: "x", tool_calls: [null] } }] }]) {
       const s: Stub = await track(startChatStub(() => ({ body })));

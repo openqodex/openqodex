@@ -132,9 +132,10 @@ export function openaiChatReviewer(o: ChatOptions): ModelReviewer {
         }
         return fail("redirect", `${o.name} answered with a redirect to ${host}. OpenQodex does not follow redirects, so your key and code went nowhere else. Set base_url to the final address.`);
       }
-      if (text === null) return fail("other", `${o.name} answered with more than ${MAX_REPLY_BYTES / 1024 / 1024} MB, so the answer was not read.`);
+      const tooLong = `${o.name} answered with more than ${MAX_REPLY_BYTES / 1024 / 1024} MB, so the answer was not read.`;
       if (status !== 200) {
-        let said = text;
+        // A status says what failed even when its body was too long to read.
+        let said = text ?? tooLong;
         try {
           const parsed = JSON.parse(text) as { error?: { message?: unknown } | string; message?: unknown };
           const m = typeof parsed.error === "string" ? parsed.error : (parsed.error?.message ?? parsed.message);
@@ -151,6 +152,7 @@ export function openaiChatReviewer(o: ChatOptions): ModelReviewer {
         if (status === 413 || (status === 400 && CONTEXT.test(said))) return fail("too-large", `the review is larger than ${o.model}'s context on ${o.name} (${oneLine(said)})`, said);
         return fail("other", told, said);
       }
+      if (text === null) return fail("other", tooLong);
       let parsed: { model?: unknown; choices?: { finish_reason?: unknown; message?: { content?: unknown; tool_calls?: { id?: unknown; function?: { name?: unknown; arguments?: unknown } }[] } }[]; usage?: Record<string, unknown> };
       try {
         parsed = JSON.parse(text);
