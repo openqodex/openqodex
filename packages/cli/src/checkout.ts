@@ -152,14 +152,19 @@ const SNAPSHOT_NAME = /^(?:work|[0-9a-f]{12})-[A-Za-z0-9]{6}$/;
 
 // True when a folder with no marker is a snapshot OpenQodex made, as a
 // removal cut short or a checkout that died before its marker leaves it: a
-// snapshot's name, and nothing in it but a real `tree` folder.
+// snapshot's name, and nothing in it but a real `tree` folder that git made a
+// work tree. Every snapshot here comes from addTargetCheckout, whose `git
+// worktree add` writes `tree/.git`, a regular file starting `gitdir:`.
 function unmarkedSnapshot(name: string, folder: string): boolean {
   if (!SNAPSHOT_NAME.test(name)) return false;
   const entries = readdirSync(folder);
   if (entries.length === 0) return true;
   if (entries.length !== 1 || entries[0] !== "tree") return false;
   const tree = lstatSync(join(folder, "tree"));
-  return tree.isDirectory() && !tree.isSymbolicLink();
+  if (!tree.isDirectory() || tree.isSymbolicLink()) return false;
+  const gitFile = join(folder, "tree", ".git");
+  const git = lstatSync(gitFile, { throwIfNoEntry: false });
+  return git !== undefined && git.isFile() && git.size < 4096 && readFileSync(gitFile, "utf8").startsWith("gitdir:");
 }
 
 // Removes every checkout older than a day, whichever repository made it: a
