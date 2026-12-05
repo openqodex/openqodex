@@ -98,6 +98,27 @@ for (const pluginJson of [
   if (pluginVersion !== version) errors.push(`${pluginJson}: version ${pluginVersion} but the package is ${version}`);
 }
 
+// The MCP Registry checks that server.json names the package's mcpName, and
+// refuses a description over 100 characters
+// (https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json).
+// Its versions must name the version being released.
+const server = "server.json";
+if (present(server)) {
+  const json = readJson(server);
+  if (json) {
+    const before = errors.length;
+    const mcpName = JSON.parse(readFileSync(join(root, "packages/cli/package.json"), "utf8")).mcpName;
+    if (!mcpName || json.name !== mcpName) errors.push(`${server}: name ${json.name} but packages/cli/package.json has mcpName ${mcpName}`);
+    if (typeof json.description !== "string" || !json.description.trim()) errors.push(`${server}: description is missing`);
+    else if (json.description.length > 100) errors.push(`${server}: description is ${json.description.length} characters, the limit is 100`);
+    if (json.version !== version) errors.push(`${server}: version ${json.version} but the package is ${version}`);
+    const pkg = (json.packages ?? []).find((p) => p.registryType === "npm" && p.identifier === "openqodex");
+    if (!pkg) errors.push(`${server}: no npm package openqodex`);
+    else if (pkg.version !== version) errors.push(`${server}: package version ${pkg.version} but the package is ${version}`);
+    if (errors.length === before) console.log(`ok: ${server}`);
+  }
+}
+
 // The OpenAI plugin directory rejects a Codex manifest over these limits
 // (https://developers.openai.com/plugins/deploy/submission, field tables).
 const codex = "plugins/codex/.codex-plugin/plugin.json";
