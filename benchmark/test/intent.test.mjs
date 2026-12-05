@@ -19,14 +19,18 @@
 // 8. A comparison record takes a run made with another intent setting than
 //    its reviewer pin names.
 import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { repoRoot } from "../lib/cases.mjs";
 import { controlInput } from "../lib/claude-control.mjs";
 import { validateRunManifest } from "../lib/comparison.mjs";
-import { caseIntent, laptopReviewArgs, resumeProblems } from "../lib/runner.mjs";
+import { attemptIntentFile, caseIntent, laptopInvocation, laptopReviewArgs, resumeProblems } from "../lib/runner.mjs";
 import { runDifferences } from "../lib/score.mjs";
 import { runFlags } from "../loop.mjs";
+import { removeTempDirs, tempDir } from "../../tests/temp-dirs.mjs";
+
+afterAll(removeTempDirs);
 
 const RUN = join(repoRoot, "benchmark/run.mjs");
 const base = { repo: "/r", reportDir: "/report", job: { reviewer: "claude", graph: true }, web: "off", timeout: 1800 };
@@ -35,6 +39,18 @@ describe("the case's stated intent", () => {
   it("1, 2. passes --intent-file only when the run asks for it", () => {
     expect(laptopReviewArgs(base)).not.toContain("--intent-file");
     expect(laptopReviewArgs({ ...base, intentFile: "/case/intent.md" }).slice(-2)).toEqual(["--intent-file", "/case/intent.md"]);
+  });
+
+  it("1, 2. an attempt with intent on hands the reviewer a file holding the case's text; with intent off, none", () => {
+    const spec = { title: "Fix the count", body: "The loop stops one short." };
+    const caseDir = tempDir("oq-intent-attempt-");
+    const file = attemptIntentFile({ intent: "on", spec, caseDir });
+    expect(readFileSync(file, "utf8")).toBe("Fix the count\n\nThe loop stops one short.\n");
+    expect(laptopInvocation({ ...base, cli: "/cli.js", intentFile: file }).args.slice(-2)).toEqual(["--intent-file", file]);
+    const off = tempDir("oq-intent-attempt-");
+    expect(attemptIntentFile({ intent: "off", spec, caseDir: off })).toBeUndefined();
+    expect(attemptIntentFile({ intent: "on", spec: {}, caseDir: off }), "a case with no text sent an empty file").toBeUndefined();
+    expect(existsSync(join(off, "intent.md"))).toBe(false);
   });
 
   it("5. is the title and body the control gets, title first", () => {

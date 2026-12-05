@@ -320,7 +320,7 @@ import { controlCaseData, controlEnv, controlSample, probeControl } from "./lib/
 import { materialiseOnly } from "./lib/materialise-only.mjs";
 import { npmRegistryAnswer, npmRelease, npmReleaseRecord, PACKAGE_NAME, parsePackageSpec, preparePackage, REGISTRY } from "./lib/package.mjs";
 import { laptopMetered, probeReviewer, BLOCKED } from "./lib/reviewers.mjs";
-import { attemptDir, bundleHash, caseIntent, CLAUDE_MODEL_FROM, claudeRunModels, executeRun, failureOf, jobState, laptopInvocation, planJobs, preflightRefusals, provenanceProblems, resumeProblems, runManifest, saveSampleRow, sampleRecord, savedSampleRows, scannerPreflight, scanSampleRecord } from "./lib/runner.mjs";
+import { attemptDir, attemptIntentFile, bundleHash, CLAUDE_MODEL_FROM, claudeRunModels, executeRun, failureOf, jobState, laptopInvocation, planJobs, preflightRefusals, provenanceProblems, resumeProblems, runManifest, saveSampleRow, sampleRecord, savedSampleRows, scannerPreflight, scanSampleRecord } from "./lib/runner.mjs";
 import { SCAN_CONFIG, SCAN_RULES_VERSION } from "./lib/scan-score.mjs";
 import { createModelReviewer, isModelReviewer, makeWorkRoot, recordServed, resolveModelReviewer, SCRIPTED, serverAttempt } from "./lib/server-review.mjs";
 import { DEFAULT_SCRIPT } from "./lib/scripted-model.mjs";
@@ -1585,9 +1585,7 @@ async function main() {
     mkdirSync(dir, { recursive: true });
     const caseData = o.control ? controlCaseData(repo, readJson(specFile(job.case))) : undefined;
     // --intent on: the case's title and body in a file beside the repository, outside it.
-    const intent = o.intent === "on" ? caseIntent(readJson(specFile(job.case))) : "";
-    const intentFile = intent === "" ? undefined : join(caseDir, "intent.md");
-    if (intentFile !== undefined) writeFileSync(intentFile, `${intent}\n`);
+    const intentFile = attemptIntentFile({ intent: o.intent, spec: o.intent === "on" ? readJson(specFile(job.case)) : null, caseDir });
     const invocation = laptopInvocation({ cli: o.cli, repo, reportDir, job, web: o.web, timeout: o.timeout, maxUsd: Math.max(0, o.maxUsd - budget.summary().spentUsd) / o.concurrency, caseData, instructionsRef: AUTHORED_SUITES[suite]?.conventions ? base : undefined, configPath: AUTHORED_SUITES[suite]?.conventions ? join(repo, ".openqodex/config.yaml") : undefined, intentFile });
     const startedAt = new Date().toISOString();
     let result;
