@@ -137,7 +137,7 @@ export function openaiChatReviewer(o: ChatOptions): ModelReviewer {
         // A status says what failed even when its body was too long to read.
         let said = text ?? tooLong;
         try {
-          const parsed = JSON.parse(text) as { error?: { message?: unknown } | string; message?: unknown };
+          const parsed = JSON.parse(said) as { error?: { message?: unknown } | string; message?: unknown };
           const m = typeof parsed.error === "string" ? parsed.error : (parsed.error?.message ?? parsed.message);
           if (typeof m === "string") said = m;
         } catch {
