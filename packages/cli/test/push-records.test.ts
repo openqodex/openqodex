@@ -37,6 +37,12 @@
 // 16. Under a side by side set, a review --agent record counts at the push
 //     hooks, though the set never reviewed; or without a set its record
 //     changes.
+// 18. A review by a reviewer the project's list does not name
+//     (`--reviewer codex` where the list is [claude]) stamps the project's
+//     policy and passes the push hooks (T26).
+// 19. A review by Antigravity, whose isolation is weaker proof, passes the
+//     push hooks without saying so; or a receipt of another reviewer, or one
+//     written before, starts saying it (T26).
 import { stagedFake } from "../../review/test/staged-fake.js";
 import { mkdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";

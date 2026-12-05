@@ -20,8 +20,8 @@
 import { join, relative, resolve, sep } from "node:path";
 import { OpenQodexError, STATE_DIR, buildDisplay, gateReceipt, openReportDir, reviewerPolicy, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, writeLatest, writeReportFiles } from "@openqodex/core";
 import type { ChangeScope, Config, Display, Latest, ModelCompletionRecord, Report, ReviewerEntry, ReviewerSessionRecord, RunTarget, Severity } from "@openqodex/core";
-import { DEPTH_ENV, DRIVERS, TIMED_OUT, closeModelReview, openaiChatReviewer, redactStored, reviewerOrder, runReviewCore } from "@openqodex/review";
-import { REVIEWER_NAMES, entryName, loadConfig, passedLines, reviewerLabel, seatNames } from "@openqodex/core";
+import { DEPTH_ENV, TIMED_OUT, closeModelReview, openaiChatReviewer, redactStored, reviewerOrder, runReviewCore } from "@openqodex/review";
+import { REVIEWER_NAMES, entryName, loadConfig, passedLines, reviewerLabel, reviewerSpec, seatNames } from "@openqodex/core";
 import { machineProviders, resolveProvider, untrustedHomeLines } from "./providers.js";
 import type { CorrectionRound, ReviewCoreResult, ReviewDeps, ReviewerDriver } from "@openqodex/review";
 import { createToolResolver } from "@openqodex/scanners";
@@ -35,6 +35,7 @@ import { keepRunStateOutOfRepo, noteScan } from "./feedback.js";
 import { directRunner, launcherPath, launcherRunner, launcherStarted, openqodexHomeDir, shQuote } from "./launcher.js";
 import { writeHomeLastReview, writeHomeReceipt } from "./receipts.js";
 import { listReadiness, projectNamesReviewers, sideBySideChoice } from "./reviewers/list.js";
+import { SWITCHED, machineDrivers } from "./reviewers/allowed.js";
 import { personalWebOff, userConfigNotes } from "./reviewers/settings.js";
 import { conventionHint } from "./instructions.js";
 import { dropTempRef, resolveTarget } from "./target.js";
@@ -123,7 +124,7 @@ export type Readiness = { ready: ReadyReviewer | null; also?: ReadyReviewer[]; n
 // as `review`: the project's list when it has one, each entry checked as a
 // review checks it, else `auto` with every driver's detect() run at once;
 // or, when none can start, each one's reason and fix. Nothing is started.
-export async function reviewerReadiness(repoRoot: string, drivers: readonly ReviewerDriver[] = DRIVERS): Promise<Readiness> {
+export async function reviewerReadiness(repoRoot: string, drivers: readonly ReviewerDriver[] = machineDrivers()): Promise<Readiness> {
   const loaded = loadConfig(repoRoot, undefined, { runtimeVersion: __OPENQODEX_VERSION__ }).config;
   // Side by side: the seats first, then the list that stands in for them.
   const listed = loaded.sideBySide !== undefined ? [...loaded.sideBySide, ...(loaded.reviewers ?? [])] : loaded.reviewers;
@@ -146,7 +147,9 @@ export async function reviewerReadiness(repoRoot: string, drivers: readonly Revi
       return {
         ready: one(seatsReady[0] ?? usable[0]!),
         ...(seatsReady.length > 1 ? { also: seatsReady.slice(1).map(one) } : {}),
-        ...(usable.every((r) => r.entry.provider !== undefined) ? { noWholeRepo: true as const } : {}),
+        // A keyed provider cannot review the whole repository yet, nor can
+        // a reviewer with no tool to list or search files.
+        ...(usable.every((r) => r.entry.provider !== undefined || reviewerSpec(r.entry.tool)?.wholeRepo === false) ? { noWholeRepo: true as const } : {}),
         reasons: [],
       };
     }
@@ -177,7 +180,7 @@ export type ReviewEnd = { ended: "finished" | "incomplete" | "unavailable" | "no
 // the checkout's file). The lines and the signal stop are the caller's.
 export function laptopParts(o: ReviewOptions, repoRoot: string, config: Config): Omit<ReviewDeps, "onEvent" | "onStop"> {
   return {
-    drivers: o.drivers ?? DRIVERS,
+    drivers: o.drivers ?? machineDrivers(),
     snapshots: laptopSnapshots(o.reportDir === undefined),
     diffTempRoot: join(openqodexHomeDir(), "tmp"),
     resolveTool: createToolResolver({ allowInstall: !o.flags.noInstall, installBudgetMs: o.installBudgetMs ?? INSTALL_BUDGET_MS, onProgress: progress(o.flags) }),
@@ -284,9 +287,14 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   // A list or a set naming a keyed provider, on a machine whose home no
   // repository must be able to write: the four lines, once, before the
   // review.
-  if ([...(typeof choice === "string" ? [] : choice), ...(picked.seats ?? [])].some((e) => e.provider !== undefined)) {
+  // The same when it names a reviewer the machine must switch on, so the
+  // developer learns why allow_reviewers was not read.
+  const named = [...(typeof choice === "string" ? [] : choice), ...(picked.seats ?? [])];
+  const keyedNamed = named.some((e) => e.provider !== undefined);
+  const switchNamed = named.some((e) => e.tool !== undefined && SWITCHED.includes(e.tool)) || (typeof choice === "string" && SWITCHED.includes(choice));
+  if (keyedNamed || switchNamed) {
     const trust = (machine ?? machineProviders()).trust;
-    if (!trust.ok) for (const line of untrustedHomeLines(trust)) warn(line);
+    if (!trust.ok) for (const line of untrustedHomeLines(trust, { keyed: keyedNamed, switched: switchNamed })) warn(line);
   }
   if (o.reportDir === undefined) announceRepoFiles(repoRoot);
   else keepRunStateOutOfRepo();
