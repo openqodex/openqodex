@@ -177,7 +177,18 @@ describe("the mode a review runs in", () => {
     expect(reportOf(lastRun()).review_mode?.mode).toBe("one-step");
     expect(readHomeReceipt(s.oqHome, s.repo, id)?.mode).toBe("staged");
     expect(readHomeReceipt(s.oqHome, s.repo, "latest")?.mode).toBe("staged");
-  });
+  }, 30_000);
+
+  it("4. a review under --config with review.stages false leaves the staged receipt the repository's own config requires", async () => {
+    config("review:\n  stages: false\n");
+    change(2);
+    const id = (await getChange({ repoRoot: s.repo, scope: {}, exclude: [] })).id;
+    expect(await review()).toBe(0);
+    expect(readHomeReceipt(s.oqHome, s.repo, id)?.mode).toBe("staged");
+    expect(await review(undefined, false, join(s.repo, ".openqodex-config.yaml"))).toBe(0);
+    expect(reportOf(lastRun()).review_mode).toEqual({ mode: "one-step", source: "config", reason: null });
+    expect(readHomeReceipt(s.oqHome, s.repo, id)?.mode).toBe("staged");
+  }, 30_000);
 
   it("5. a one-step nitpick observation is reported apart and does not block under block_on_severity: nitpick", async () => {
     config("review:\n  stages: false\n  block_on_severity: nitpick\n  severity_threshold: minor\n");
