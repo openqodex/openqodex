@@ -77,9 +77,13 @@ export async function relayClient({ cacheDir } = {}) {
   const controller = new AbortController();
   let next = 0;
   const pending = new Map();
+  // A request the child can no longer answer is refused, so a spender always
+  // reaches its settlement and its shutdown.
+  const refuseAll = (error) => { for (const p of pending.values()) p.reject(error); pending.clear(); };
+  child.on("disconnect", () => refuseAll(new Error("judge relay: the channel to the child closed")));
   const ready = await new Promise((resolve, reject) => {
     child.on("error", () => reject(new Error("judge relay: could not start child")));
-    child.on("exit", (code) => { const error = new Error(`judge relay: child exited ${code}`); reject(error); for (const p of pending.values()) p.reject(error); });
+    child.on("exit", (code, signal) => { const error = new Error(`judge relay: child exited ${code ?? signal}`); reject(error); refuseAll(error); });
     child.on("message", (m) => {
       if (m.error) {
         const error = new Error(m.error); controller.abort(error); reject(error);
@@ -87,6 +91,12 @@ export async function relayClient({ cacheDir } = {}) {
       } else if (m.ready) resolve(m);
       else if (pending.has(m.id)) { pending.get(m.id).resolve(m.counts); pending.delete(m.id); }
     });
+  });
+  const ask = (message) => new Promise((resolve, reject) => {
+    if (!child.connected) { reject(new Error("judge relay: the channel to the child is closed")); return; }
+    const id = ++next;
+    pending.set(id, { resolve, reject });
+    child.send({ id, ...message }, (error) => { if (error && pending.delete(id)) reject(error); });
   });
   return {
     model: ready.model, settings: { baseUrl: ready.baseUrl, apiKey: ready.apiKey, authHeader: "authorization" }, signal: controller.signal,
@@ -97,9 +107,15 @@ export async function relayClient({ cacheDir } = {}) {
       const answer = await response.json();
       try { return JSON.parse(answer.choices[0].message.content); } catch { throw new Error("malformed judge verdict"); }
     },
-    counts: () => new Promise((resolve, reject) => { const id = ++next; pending.set(id, { resolve, reject }); child.send({ id, op: "counts" }); }),
-    setItems: (items) => new Promise((resolve, reject) => { const id = ++next; pending.set(id, { resolve, reject }); child.send({ id, op: "items", items }); }),
-    close: () => new Promise((resolve) => { if (child.exitCode !== null) resolve(); else { child.once("exit", resolve); child.send({ op: "close" }); } }),
+    pid: child.pid,
+    counts: () => ask({ op: "counts" }),
+    setItems: (items) => ask({ op: "items", items }),
+    close: () => new Promise((resolve) => {
+      if (child.exitCode !== null || child.signalCode !== null) { resolve(); return; }
+      child.once("exit", () => resolve());
+      if (child.connected) child.send({ op: "close" }, (error) => { if (error) child.kill(); });
+      else child.kill();
+    }),
   };
 }
 
