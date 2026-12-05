@@ -1279,9 +1279,16 @@ describe("counting reviews (failure 16)", () => {
     mkdirSync(b.oqHome, { recursive: true });
     writeFileSync(join(b.oqHome, "config.yaml"), `providers:\n  stub:\n    base_url: ${provider.url}/v1\n    key_env: STUB_KEY\n`);
     const review = start([...REVIEW, "--reviewer", "stub:stub-model-v1.2"], { cwd: b.repo, env: onEnv(b, server.url, { STUB_KEY: "sk-stub-telemetry", ...NO_NODE_NETWORK }) });
-    await waitFor(() => existsSync(asked), 60_000, "the keyed provider to be asked");
-    review.kill("SIGINT");
-    const r = await review.done;
+    let r: Ran;
+    try {
+      await waitFor(() => existsSync(asked), 60_000, "the keyed provider to be asked");
+      review.kill("SIGINT");
+      r = await review.done;
+    } finally {
+      // A child that never reached the provider is stopped, never left running.
+      review.kill("SIGKILL");
+      await review.done.catch(() => undefined);
+    }
     expect(r.status, r.stderr).toBe(130);
     await waitFor(() => named(server, "review.completed").length === 1, 10_000, "the stopped review's event");
     const props = named(server, "review.completed")[0]!.properties;
