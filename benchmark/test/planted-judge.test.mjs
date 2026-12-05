@@ -44,7 +44,7 @@ import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, expect, it } from "vitest";
 import { attemptDir, planJobs, runManifest, sampleRecord } from "../lib/runner.mjs";
 import { newWave } from "../lib/wave.mjs";
@@ -141,17 +141,29 @@ function rootFixture() {
   return root;
 }
 
-async function cli(args, model, root) {
-  return new Promise((resolve, reject) => {
-    const module = JSON.stringify(`file://${SCRIPT}`);
-    const child = spawn(process.execPath, ["--input-type=module", "--eval", `import { main } from ${module}; main(${JSON.stringify(args)}, { root: ${JSON.stringify(root)} }).catch((e) => { console.error(e.message.replaceAll("\\n", " ")); process.exitCode = 2; });`], { env: { ...process.env, OPENQODEX_BENCH_MODEL_ENV: model ? model.envFile : join(root, "must-not-read-model.env") } });
-    let stdout = ""; let stderr = "";
-    child.stdout.on("data", (chunk) => { stdout += chunk; });
-    child.stderr.on("data", (chunk) => { stderr += chunk; });
-    child.on("error", reject);
-    child.on("close", (code) => resolve({ code, stdout, stderr }));
+// Vitest stops a test at 30 seconds (vitest.config.ts testTimeout). A judge
+// child still running at this deadline is killed and its call refused, so
+// the test's finally block closes the provider and no child outlives it.
+const DEADLINE_MS = 20_000;
+function cliChild(args, model, root) {
+  const module = JSON.stringify(pathToFileURL(SCRIPT).href);
+  const child = spawn(process.execPath, ["--input-type=module", "--eval", `import { main } from ${module}; main(${JSON.stringify(args)}, { root: ${JSON.stringify(root)} }).catch((e) => { console.error(e.message.replaceAll("\\n", " ")); process.exitCode = 2; });`], { env: { ...process.env, OPENQODEX_BENCH_MODEL_ENV: model ? model.envFile : join(root, "must-not-read-model.env") } });
+  let stdout = ""; let stderr = "";
+  child.stdout.on("data", (chunk) => { stdout += chunk; });
+  child.stderr.on("data", (chunk) => { stderr += chunk; });
+  const done = new Promise((resolve, reject) => {
+    let late = false;
+    const timer = setTimeout(() => { late = true; child.kill("SIGKILL"); }, DEADLINE_MS);
+    child.on("error", (error) => { clearTimeout(timer); reject(error); });
+    child.on("close", (code, signal) => {
+      clearTimeout(timer);
+      if (late) reject(new Error(`the judge did not end within ${DEADLINE_MS} ms and was killed; stdout: ${stdout} stderr: ${stderr}`));
+      else resolve({ code, signal, stdout, stderr });
+    });
   });
+  return { child, done };
 }
+const cli = (args, model, root) => cliChild(args, model, root).done;
 const priced = (folder, out) => [folder, "--out", out, "--max-usd", "1", "--wave", "fixture-wave"];
 const sentOf = (request) => JSON.parse(request.messages.find((m) => m.role === "user").content);
 

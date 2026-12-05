@@ -64,9 +64,12 @@ function savedRun({ planned = cases.slice(0, 2), reviewers = ["model:scripted"],
 // A scripted model provider is the only stand-in. The CLI starts its real
 // uncached relay, whose connection probe is counted apart from judge calls.
 // failAt fails that judge call (1 is the first); hang never answers a judge call.
+// `judged` settles when the first judge call arrives.
 async function provider({ fail = false, failAt = null, hang = false } = {}) {
   const seen = [];
   const calls = [];
+  let firstJudged;
+  const judged = new Promise((resolve) => { firstJudged = resolve; });
   const server = createServer((req, res) => {
     let text = "";
     req.on("data", (chunk) => { text += chunk; });
@@ -74,7 +77,7 @@ async function provider({ fail = false, failAt = null, hang = false } = {}) {
       const request = JSON.parse(text);
       calls.push(request);
       const probe = request.messages?.at(-1)?.content === "Reply yes.";
-      if (!probe) seen.push(request);
+      if (!probe) { seen.push(request); firstJudged(); }
       if (!probe && hang) return;
       if (!probe && (fail || seen.length === failAt)) { res.writeHead(400); res.end("scripted provider failure"); return; }
       res.writeHead(200, { "content-type": "application/json" });
@@ -84,7 +87,27 @@ async function provider({ fail = false, failAt = null, hang = false } = {}) {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const envFile = join(tempDir("oq-greptile-provider-"), "model.env");
   writeFileSync(envFile, `AZURE_OPENAI_BASE_URL=http://127.0.0.1:${server.address().port}/v1\nAZURE_OPENAI_KEY=scripted-provider-key\n`);
-  return { seen, calls, envFile, close: () => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }) };
+  return { seen, calls, judged, envFile, close: () => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }) };
+}
+
+// Vitest stops a test at 30 seconds (vitest.config.ts testTimeout). A judge
+// child still running at this deadline is killed and its call refused, so
+// the test's finally block closes the provider and no child outlives it.
+const DEADLINE_MS = 20_000;
+function ended(child) {
+  let stdout = ""; let stderr = "";
+  child.stdout.on("data", (chunk) => { stdout += chunk; });
+  child.stderr.on("data", (chunk) => { stderr += chunk; });
+  return new Promise((resolve, reject) => {
+    let late = false;
+    const timer = setTimeout(() => { late = true; child.kill("SIGKILL"); }, DEADLINE_MS);
+    child.on("error", (error) => { clearTimeout(timer); reject(error); });
+    child.on("close", (code, signal) => {
+      clearTimeout(timer);
+      if (late) reject(new Error(`the judge did not end within ${DEADLINE_MS} ms and was killed; stdout: ${stdout} stderr: ${stderr}`));
+      else resolve({ code, signal, stdout, stderr });
+    });
+  });
 }
 
 function recordFixture() {
@@ -118,20 +141,14 @@ function recordFixture() {
   return { root, record, calibration };
 }
 
-async function cli(folder, args = [], model = null, { root = null, record = null, release = "compare-2026-10" } = {}) {
-  return new Promise((resolve, reject) => {
-    const script = join(benchRoot, "outside/boards/greptile-run.mjs");
-    const argv = [folder, ...(release === null ? [] : ["--release", release]), ...args, ...(root && !args.includes("--dry-run") ? ["--wave", "fixture-wave"] : [])];
-    const module = JSON.stringify(pathToFileURL(script).href);
-    const call = record ? `judgeRun(${JSON.stringify({ folder, dryRun: false, force: false, maxUsd: 1, wave: "fixture-wave" })}, ${JSON.stringify(record)}, { root: ${JSON.stringify(root)} })` : `main(${JSON.stringify(argv)}, { root: ${JSON.stringify(root)} })`;
-    const invocation = record || root ? ["--input-type=module", "--eval", `import { ${record ? "judgeRun" : "main"} } from ${module}; ${call}.catch((e) => { console.error(e.message.replaceAll("\\n", " ")); process.exitCode = 2; });`] : [script, ...argv];
-    const child = spawn(process.execPath, invocation, { env: { ...process.env, ...(model ? { OPENQODEX_BENCH_MODEL_ENV: model.envFile } : { OPENQODEX_BENCH_MODEL_ENV: join(folder, "must-not-read-model.env") }) } });
-    let stdout = ""; let stderr = "";
-    child.stdout.on("data", (chunk) => { stdout += chunk; });
-    child.stderr.on("data", (chunk) => { stderr += chunk; });
-    child.on("error", reject);
-    child.on("close", (code) => resolve({ code, stdout, stderr }));
-  });
+function cli(folder, args = [], model = null, { root = null, record = null, release = "compare-2026-10" } = {}) {
+  const script = join(benchRoot, "outside/boards/greptile-run.mjs");
+  const argv = [folder, ...(release === null ? [] : ["--release", release]), ...args, ...(root && !args.includes("--dry-run") ? ["--wave", "fixture-wave"] : [])];
+  const module = JSON.stringify(pathToFileURL(script).href);
+  const call = record ? `judgeRun(${JSON.stringify({ folder, dryRun: false, force: false, maxUsd: 1, wave: "fixture-wave" })}, ${JSON.stringify(record)}, { root: ${JSON.stringify(root)} })` : `main(${JSON.stringify(argv)}, { root: ${JSON.stringify(root)} })`;
+  const invocation = record || root ? ["--input-type=module", "--eval", `import { ${record ? "judgeRun" : "main"} } from ${module}; ${call}.catch((e) => { console.error(e.message.replaceAll("\\n", " ")); process.exitCode = 2; });`] : [script, ...argv];
+  const child = spawn(process.execPath, invocation, { env: { ...process.env, ...(model ? { OPENQODEX_BENCH_MODEL_ENV: model.envFile } : { OPENQODEX_BENCH_MODEL_ENV: join(folder, "must-not-read-model.env") }) } });
+  return ended(child);
 }
 
 // A diagnostic run's denominator is the cases it planned, never the whole
@@ -593,14 +610,7 @@ function tuneFixture() {
 function tuneChild(args, model, fixture) {
   const module = JSON.stringify(pathToFileURL(join(benchRoot, "outside/boards/greptile-run.mjs")).href);
   const child = spawn(process.execPath, ["--input-type=module", "--eval", `import { main } from ${module}; main(${JSON.stringify(args)}, { root: ${JSON.stringify(fixture.root)} }).catch((e) => { console.error(e.message.replaceAll("\\n", " ")); process.exitCode = 2; });`], { env: { ...process.env, OPENQODEX_BENCH_CACHE: fixture.truth, OPENQODEX_BENCH_MODEL_ENV: model ? model.envFile : join(fixture.root, "must-not-read-model.env") } });
-  let stdout = ""; let stderr = "";
-  child.stdout.on("data", (chunk) => { stdout += chunk; });
-  child.stderr.on("data", (chunk) => { stderr += chunk; });
-  const done = new Promise((resolve, reject) => {
-    child.on("error", reject);
-    child.on("close", (code, signal) => resolve({ code, signal, stdout, stderr }));
-  });
-  return { child, done };
+  return { child, done: ended(child) };
 }
 const tuneCli = (args, model, fixture) => tuneChild(args, model, fixture).done;
 const otherBuild = (folder) => {
@@ -750,10 +760,12 @@ it("T8: a run killed mid-judge leaves its whole reservation counting against the
   const folder = tuneRun(fixture, { planned: fixture.tune.slice(0, 2) });
   const out = join(tempDir("oq-greptile-tune-kill-"), "tune");
   const model = await provider({ hang: true });
+  let run;
   try {
-    const run = tuneChild([folder, "--tune-diagnostic", "--out", out, "--max-usd", "2", "--wave", "fixture-wave"], model, fixture);
-    for (let i = 0; i < 200 && model.seen.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(model.seen.length, "the run never reached its judge call").toBeGreaterThan(0);
+    run = tuneChild([folder, "--tune-diagnostic", "--out", out, "--max-usd", "2", "--wave", "fixture-wave"], model, fixture);
+    // Waits for the judge call itself, not for a time: a run that ends first fails here.
+    const first = await Promise.race([model.judged.then(() => "judged"), run.done.then((r) => `ended: ${r.stderr}`)]);
+    expect(first, "the run never reached its judge call").toBe("judged");
     run.child.kill("SIGKILL");
     const result = await run.done;
     expect(result.signal).toBe("SIGKILL");
@@ -762,7 +774,11 @@ it("T8: a run killed mid-judge leaves its whole reservation counting against the
     expect(state.reservedUsd, "the killed run's reservation stopped counting").toBe(2);
     expect(state.roomUsd).toBe(8);
     expect(state.outstanding.map((r) => r.id)).toEqual(["greptile-board-test:judge-greptile-tune"]);
-  } finally { await model.close(); }
+  } finally {
+    if (run && run.child.exitCode === null && run.child.signalCode === null) run.child.kill("SIGKILL");
+    await run?.done.catch(() => {});
+    await model.close();
+  }
 });
 
 it("T9: a tune diagnostic copied into the run's board folder gives no board number to score, publish or the results page", async () => {
