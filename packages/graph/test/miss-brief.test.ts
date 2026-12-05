@@ -18,6 +18,9 @@
 //     "and N more" under no row at all.
 //  6. The changed files' rows come first only by the order the files were
 //     read: a caller's file read first takes the rows.
+//  7. A call to a name a module exports as a value that is no definition
+//     (`export const { run } = ...`, `export const run = wrap(...)`) is listed
+//     as a call to a definition that does not exist: the name is there.
 import { afterAll, describe, expect, it } from "vitest";
 import { getChange } from "@openqodex/core";
 import { buildGraph, detectImpact, renderImpactBlock } from "../src/index.js";
@@ -111,5 +114,25 @@ describe("calls to a definition that does not exist now, in the brief", () => {
     expect(impact.unknown.near.find((u) => u.cause === "miss")?.file).toBe("app/store.py");
     const rows = section(block).split("\n").filter((l) => /`(gone|old)_/.test(l));
     expect(rows[0]).toContain("app/store.py:");
+  }, 60_000);
+
+  it("never lists a call to a value a module exports as a missing definition (7)", async () => {
+    const root = makeRepo({
+      "src/run.ts": "const wrap = (f: () => number) => f;\nexport const { run } = { run: () => 1 };\nexport const walk = wrap(() => 2);\n",
+      "src/use.ts": 'import { run, walk } from "./run";\n\nexport function go(): number {\n  return 1;\n}\n',
+    });
+    commitAll(root);
+    writeFiles(root, { "src/use.ts": 'import { run, walk } from "./run";\n\nexport function go(): number {\n  return run() + walk();\n}\n' });
+    const change = await getChange({ repoRoot: root, scope: { uncommitted: true }, exclude: [] });
+    const graph = await buildGraph({ repoRoot: root, store: null, files: change.changedPaths, base: { sha: change.baseSha, files: change.files } });
+    const sites = graph.unknowns.filter((u) => u.file === "src/use.ts" && ["run", "walk"].includes(u.name ?? ""));
+    expect(sites.map((u) => u.name).sort()).toEqual(["run", "walk"]);
+    for (const u of sites) {
+      expect(u.cause, u.name ?? "").toBe("dynamic");
+      expect(u.candidates, u.name ?? "").toEqual(["src/run.ts"]);
+    }
+    expect(graph.misses.filter((m) => ["run", "walk"].includes(m.name))).toEqual([]);
+    const block = renderImpactBlock({ ...detectImpact(graph, change), packet: ".openqodex-review/graph/" });
+    expect(block).not.toContain("does not exist now");
   }, 60_000);
 });
