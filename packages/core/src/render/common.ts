@@ -196,19 +196,20 @@ function keyedSeat(s: SeatRecord): string {
 
 function seatOutcome(s: SeatRecord): string {
   const why = s.reason ? ` ${sentence(s.reason)}` : "";
+  const name = s.proof === "weaker" ? `${s.name} (weaker proof)` : s.name;
   switch (s.status) {
     case "complete":
-      return `${s.name} finished. ${s.findings === 0 ? "No findings." : `${plural(s.findings, "finding", "findings")}, ${s.alone} only it found.`}`;
+      return `${name} finished. ${s.findings === 0 ? "No findings." : `${plural(s.findings, "finding", "findings")}, ${s.alone} only it found.`}`;
     case "incomplete":
-      return `${s.name} did not finish.${why} Its findings are kept.`;
+      return `${name} did not finish.${why} Its findings are kept.`;
     case "timed_out":
-      return `${s.name} timed out.${why} ${s.merged ? "Its findings are kept." : "It gave no answer."}`;
+      return `${name} timed out.${why} ${s.merged ? "Its findings are kept." : "It gave no answer."}`;
     case "failed":
-      return `${s.name} did not finish.${why} It gave no answer.`;
+      return `${name} did not finish.${why} It gave no answer.`;
     case "unavailable":
-      return `${s.name} could not start.${why}`;
+      return `${name} could not start.${why}`;
     case "boundary":
-      return `${s.name} left its boundary.${why} Its findings are not used.`;
+      return `${name} left its boundary.${why} Its findings are not used.`;
   }
 }
 

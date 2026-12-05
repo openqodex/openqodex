@@ -941,6 +941,8 @@ export type SeatRecord = {
   // The addresses in sent_to no request reached with a key.
   keyless?: string[];
   completion?: AnyCompletionRecord;
+  // The seat's reviewer has weaker proof of isolation (Antigravity).
+  proof?: "weaker";
 };
 
 // Either record: an agent review's or a model review's.

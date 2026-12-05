@@ -7,7 +7,7 @@ import { deletionLabel, unreadRangeCount, deletionLabels, shortenedMissing } fro
 import { hunkFragmentLabel } from "../delivery.js";
 import type { CompletionRecord, ModelCompletionRecord, Report, ReportFinding, ReviewerRecord } from "../types.js";
 import { passedLines } from "../types.js";
-import { entryLabel, reviewerLabel } from "../reviewers.js";
+import { entryLabel, reviewerLabel, weakerProof } from "../reviewers.js";
 import type { ReviewerSpec } from "../reviewers.js";
 import { candidateLocation, coverageLine, disagreementLine, disagreementsOf, display, escapeMarkdown, findingTitle, firstLine, location, lowConfidenceReason, notOpenedLabel, observationsOmittedLine, orderFindings, orderObservations, orderPossible, ruleLabel, seatDetailLine, seatLine, seatsHeading, severityBreakdown, verdictLine } from "./common.js";
 import { impactLine } from "./terminal.js";
@@ -316,6 +316,8 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
   out.push(display(`Change ${report.change_id.slice(0, 12)} against ${report.base.ref}, ${plural(files, "file", "files")}, +${additions} -${deletions}`));
   // Side by side, each keyed reviewer's line below names its address.
   if (!report.seats) for (const line of keyedReceiptLines(record)) out.push(display(line));
+  // A reviewer with weaker proof of isolation says so beside the others.
+  if (!report.seats && record?.contract !== "openqodex-model-review-1" && record?.reviewer && weakerProof(record.reviewer.driver)) out.push(display(`Reviewer: ${reviewerLabel(record.reviewer.driver)}, weaker proof (see the report's notes).`));
   // Side by side: how many reviewers finished, and why each other did not.
   // From the report's seats, never from its notes, which the receipt
   // filters.
