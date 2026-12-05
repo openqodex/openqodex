@@ -41,6 +41,9 @@
 //     of being refused with its reason.
 // 15. A machine provider named like a reviewer (claude) or in capitals
 //     is taken, and shadows the reviewer or reads two ways.
+// 16. A repos pattern reads a character as a wildcard that is not one
+//     (`.`, `(`, `+`), lets `*` cross a folder, or takes seconds to check
+//     a deep repository against a pattern of many `**`.
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
@@ -166,6 +169,27 @@ describe("the providers block", () => {
     const repos = `providers:\n  openrouter:\n    repos: ["${work}/*"]\n`;
     expect(resolve(repos, "openrouter", "m", env, join(work, "app")).ok).toBe(true);
     expect(reason(resolve(repos, "openrouter", "m", env, tempDir("oq-prov-other-")))).toBe("openrouter is limited to some repositories on this machine. This repository is not one of them.");
+  });
+
+  it("16. a repos pattern matches by its two wildcards only, in time linear in the path", () => {
+    const env = { OPENROUTER_API_KEY: "k" };
+    const work = tempDir("oq-prov-glob-");
+    const at = (pattern: string, repo: string): boolean => resolve(`providers:\n  openrouter:\n    repos: ["${pattern}"]\n`, "openrouter", "m", env, repo).ok;
+    const odd = join(work, "a.b(c)+d");
+    mkdirSync(join(odd, "app", "x"), { recursive: true });
+    mkdirSync(join(work, "aXb(c)+d"));
+    expect(at(`${odd}/*`, join(odd, "app"))).toBe(true);
+    expect(at(`${work}/a.b(c)+d`, join(work, "aXb(c)+d"))).toBe(false);
+    expect(at(`${odd}/*`, join(odd, "app", "x"))).toBe(false);
+    expect(at(`${odd}/**`, join(odd, "app", "x"))).toBe(true);
+    expect(at(`${odd}/**/x`, join(odd, "app", "x"))).toBe(true);
+    expect(at(`${odd}/*/x`, join(odd, "app", "x"))).toBe(true);
+    expect(at(`${odd}/*/y`, join(odd, "app", "x"))).toBe(false);
+    const deep = join(work, ...Array.from({ length: 100 }, () => "a"));
+    mkdirSync(deep, { recursive: true });
+    const started = performance.now();
+    expect(at(`${work}/**/**/**/**/**/**/zz`, deep)).toBe(false);
+    expect(performance.now() - started).toBeLessThan(1000);
   });
 
   it("15. a machine provider named as a reviewer, or not in lower case, is refused", () => {
