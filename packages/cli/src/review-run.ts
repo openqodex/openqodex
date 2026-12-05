@@ -413,11 +413,12 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   // records in its folder. The top-level reviewer.json keeps its shape (the
   // lead's values) with every seat's name and status beside them, and
   // usage.json holds every seat's calls, each with its seat's name.
-  const finishSeats = (result: Extract<ReviewCoreResult, { ended: "side-by-side" }>): number => {
-    const { report } = result;
-    const status = report.completion?.status === "complete" ? "complete" : "incomplete";
+  // Each seat's final records in its folder, and the lead's note (none
+  // when no seat could review).
+  type SeatRun = Extract<ReviewCoreResult, { ended: "side-by-side" }>["seats"][number];
+  const writeSeats = (seats: readonly SeatRun[]): ReviewerNote => {
     let leadNote: ReviewerNote = { started: false };
-    for (const seat of result.seats) {
+    for (const seat of seats) {
       const under = liveOf(seat.seat).under;
       const r = seat.result;
       const seatFiles = (files: Record<string, string>) => writeIn(join(folder!.dir, under), files);
@@ -443,7 +444,14 @@ export async function runReview(o: ReviewOptions): Promise<number> {
         else if (lr.ended === "model-reviewed") write({ "submission.json": `${JSON.stringify(redactStored(lr.submission, secrets), null, 2)}\n`, "trace.json": `${JSON.stringify(redactStored(lr.evidence.toolLog, secrets), null, 2)}\n` });
       }
     }
-    noteReviewer({ ...leadNote, seats: result.seats.map((s) => ({ name: s.name, status: s.status })) });
+    return leadNote;
+  };
+  const seatList = (seats: readonly SeatRun[]) => seats.map((s) => ({ name: s.name, status: s.status }));
+  const finishSeats = (result: Extract<ReviewCoreResult, { ended: "side-by-side" }>): number => {
+    const { report } = result;
+    const status = report.completion?.status === "complete" ? "complete" : "incomplete";
+    const leadNote = writeSeats(result.seats);
+    noteReviewer({ ...leadNote, seats: seatList(result.seats) });
     const written = writeOutputs(report, result.display, status, { "usage.json": `${JSON.stringify(redactStored(result.usage, secrets), null, 2)}\n` }, result.change, result.whole, result.target);
     if (!written.ok) return EXIT_TOOL_FAILED;
     emitReview(written.out.report, o.flags, repoRoot, written.out.paths);
@@ -471,8 +479,10 @@ export async function runReview(o: ReviewOptions): Promise<number> {
         "report.html": renderUnavailableHtml({ changeId: result.change.id, reasons, candidatesPath: path, fallback, version: __OPENQODEX_VERSION__ }),
       });
       // A list whose entries all failed after one started: the record says
-      // a reviewer started, and the calls those runs made are kept.
-      noteReviewer({ started: result.started === true, reasons });
+      // a reviewer started, and the calls those runs made are kept. Side by
+      // side, each seat's folder gets its final records too.
+      if (result.seats) writeSeats(result.seats);
+      noteReviewer({ started: result.started === true, reasons, ...(result.seats ? { seats: seatList(result.seats) } : {}) });
       if (result.usage) write({ "usage.json": `${JSON.stringify(redactStored(result.usage, secrets), null, 2)}\n` });
       warn(result.started ? "Full review unavailable: every reviewer of the project's list failed or was passed over." : "Full review unavailable: openqodex could not start a reviewer.");
       for (const line of reasons) warn(`- ${line}`);

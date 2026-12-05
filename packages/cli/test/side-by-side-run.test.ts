@@ -20,6 +20,9 @@
 //  8. A whole-repository run with the set replaces the push hooks' record
 //     of the developer's change, or the checkout's record of the last
 //     change review.
+// 10. Every seat fails: each seat's folder keeps its live record ("had not
+//     ended") and no usage.json, and the top level does not say how each
+//     seat ended.
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -162,6 +165,19 @@ describe("the command with reviewers side by side", () => {
     expect(existsSync(join(repoDir, ".openqodex", "latest.json"))).toBe(false);
     expect(existsSync(join(repoDir, ".openqodex", "latest-all.json"))).toBe(true);
     expect(existsSync(join(process.env.OPENQODEX_HOME!, "receipts"))).toBe(false);
+  });
+
+  it("10. every seat fails: each seat's folder holds its final record and its calls", async () => {
+    const code = await review([fake("claude", { limit: true }), fake("codex", { limit: true })], [{ tool: "claude" }, { tool: "codex" }]);
+    expect(code).toBe(2);
+    for (const seat of ["1-claude", "2-codex"]) {
+      const note = json(`seats/${seat}/reviewer.json`) as { started: boolean; reasons?: string[]; sessions?: unknown };
+      expect(note.started, seat).toBe(true);
+      expect(note.reasons?.join(" "), seat).toMatch(/usage or plan limit/);
+      expect(JSON.stringify(note), seat).not.toContain("had not ended");
+      expect((json(`seats/${seat}/usage.json`) as { calls: unknown[] }).calls.length, seat).toBeGreaterThan(0);
+    }
+    expect(json("reviewer.json")).toMatchObject({ started: true, seats: [{ name: "claude", status: "failed" }, { name: "codex", status: "failed" }] });
   });
 
   it("9. while the seats review, the top-level reviewer.json already says a reviewer started", async () => {

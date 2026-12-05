@@ -328,8 +328,9 @@ export type ReviewCoreResult =
   // No reviewer could start, or its boundary could not be shown for this
   // run: the scan's candidates stay unchecked.
   // `started` and `usage`: a list whose every entry failed or was passed
-  // over after one had started; the calls those runs made.
-  | { ended: "unavailable"; reasons: string[]; change: Change; scan: ScanResult; secrets: string[]; started?: true; usage?: { calls: CallRecord[]; totals: UsageTotals } }
+  // over after one had started; the calls those runs made. `seats`: side by
+  // side, every seat's own result, when no seat could review.
+  | { ended: "unavailable"; reasons: string[]; change: Change; scan: ScanResult; secrets: string[]; started?: true; usage?: { calls: CallRecord[]; totals: UsageTotals }; seats?: SeatRun[] }
   // The reviewer ran. `report` carries the completion record and says
   // incomplete when the record does; `display` is the code report.html shows.
   // `usage`: one record per round, from the driver's running totals.
@@ -1439,7 +1440,8 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       const calls = ran.flatMap((r, i) => usageOf(r.result).calls.map((c) => ({ ...c, seat: closed[i]!.name })));
       if (leadAt < 0) {
         const started = ran.some((r) => r.result.ended === "unavailable" && r.result.started === true);
-        return { ended: "unavailable", reasons: closed.flatMap((c) => c.reasons.map((line) => `${c.name}: ${line}`)), change, scan, secrets: p.secrets, ...(started ? { started: true as const } : {}), ...(calls.length > 0 ? { usage: { calls, totals: usageTotals(calls) } } : {}) };
+        const seats: SeatRun[] = closed.map((c, i) => ({ seat: i + 1, name: c.name, status: c.status, lead: false, result: ran[i]!.result }));
+        return { ended: "unavailable", reasons: closed.flatMap((c) => c.reasons.map((line) => `${c.name}: ${line}`)), change, scan, secrets: p.secrets, ...(started ? { started: true as const } : {}), ...(calls.length > 0 ? { usage: { calls, totals: usageTotals(calls) } } : {}), seats };
       }
       const lead = closed[leadAt]!;
       let leadRecord = lead.record!;
