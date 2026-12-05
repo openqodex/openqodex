@@ -34,6 +34,9 @@
 //     would share one are refused, never pooled.
 // P11. A run whose manifest names no runId writes this machine's folder
 //     path into the committed wave journal: it is refused before any call.
+// P12. [finding 5 of the 2026-12-05 review] A judge call is sent though
+//     what it could cost passes what is left of --max-usd after the spend
+//     the relay measured: the forecast alone never stops a call.
 // P10. The judged truth is not the repository's: each saved case file must
 //     be the case.json that benchmark/cases.lock.json froze, under the run's
 //     case id and hash, before any call.
@@ -98,7 +101,8 @@ function savedRun({ reviewer = "control", reviewers = [reviewer], graph = [revie
   return folder;
 }
 
-async function provider() {
+// `usage(request, probe)` gives each answer's token counts.
+async function provider({ usage = () => ({ prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }) } = {}) {
   const seen = [];
   const calls = [];
   const server = createServer((req, res) => {
@@ -114,7 +118,7 @@ async function provider() {
         match = JSON.parse(request.messages.find((m) => m.role === "user").content).golden.some((g) => g.includes("NAMED"));
       }
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ model: "gpt-5.2", choices: [{ message: { content: probe ? "yes" : JSON.stringify({ match, reasoning: "Scripted." }) }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }));
+      res.end(JSON.stringify({ model: "gpt-5.2", choices: [{ message: { content: probe ? "yes" : JSON.stringify({ match, reasoning: "Scripted." }) }, finish_reason: "stop" }], usage: usage(request, probe) }));
     });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -317,5 +321,22 @@ it("P11: a priced pass on a run whose manifest names no runId is refused before 
     expect(model.calls).toHaveLength(0);
     expect(existsSync(out)).toBe(false);
     expect(readFileSync(join(root, "index/waves/fixture-wave.jsonl"), "utf8"), "the wave journal changed").toBe(before);
+  } finally { await model.close(); }
+});
+
+it("P12: a judge call that could cost more than is left of --max-usd is refused, and the measured spend is settled", async () => {
+  const root = rootFixture();
+  const folder = savedRun({ body: (name) => `Review of ${name}: the loop reads past the array end.` });
+  const out = join(tempDir("oq-planted-judge-out-"), "capped");
+  // The first judge call reports USD 0.994 at the pinned price; no later call fits in the USD 0.006 left of 1.
+  const model = await provider({ usage: (_, probe) => (probe ? { prompt_tokens: 1, completion_tokens: 1 } : { prompt_tokens: 0, completion_tokens: 71000 }) });
+  try {
+    const result = await cli(priced(folder, out), model, root);
+    expect(result.code, result.stdout).toBe(2);
+    expect(result.stderr).toMatch(/next judge call could cost up to USD .* is left of --max-usd 1/);
+    expect(model.seen, "a call past the cap reached the provider").toHaveLength(1);
+    expect(existsSync(out), "a refused run wrote a result").toBe(false);
+    const settlement = readFileSync(join(root, "index/waves/fixture-wave.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((l) => l.kind === "settle");
+    expect(settlement?.actualUsd, "the measured spend was not settled").toBeCloseTo((1 * 1.75 + 1 * 14 + 71000 * 14) / 1e6, 9);
   } finally { await model.close(); }
 });

@@ -136,7 +136,7 @@ export async function main(argv = process.argv.slice(2), { root = benchRoot } = 
   if (opts.dryRun) return 0;
   const pending = `${out}.pending`;
   if (existsSync(pending)) throw new Error(`${pending} exists already; move it aside first`);
-  await spendOnJudge({ wave: opts.wave, maxUsd: opts.maxUsd, forecast, id: `${waveRunId(run.manifest)}:judge-planted`, path: "judge-planted", calls, root }, async (relay) => {
+  await spendOnJudge({ wave: opts.wave, maxUsd: opts.maxUsd, forecast, id: `${waveRunId(run.manifest)}:judge-planted`, path: "judge-planted", calls, root, model: pin.judgeModel }, async (relay) => {
     const perTool = {};
     for (const t of run.tools) {
       const bugs = t.reviews.reduce((n, r) => n + r.spec.bugs.length, 0);

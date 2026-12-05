@@ -72,6 +72,15 @@ export function startCalibrationRelay(settings, { items = {}, ...options } = {})
   return startRelay(settings, { ...options, validateAnswer });
 }
 
+/** The most output tokens one judge call may use. */
+export const JUDGE_MAX_OUTPUT_TOKENS = 1000;
+/** The request body of one judge call, which a spender bounds before sending it. */
+export const judgeBody = (model, prompt, request) => JSON.stringify({ model, messages: [{ role: "system", content: prompt }, { role: "user", content: JSON.stringify(request) }], response_format: { type: "json_object" }, max_completion_tokens: JUDGE_MAX_OUTPUT_TOKENS });
+
+// A relay that fails to start says whether its probe may have reached the
+// provider (`probed`), so a spender settles at 0 only when nothing was sent.
+const startFailure = (message, probed) => Object.assign(new Error(message), { probed });
+
 export async function relayClient({ cacheDir } = {}) {
   const child = spawn("/bin/sh", ["-c", 'ulimit -c 0 && exec "$0" "$@"', process.execPath, fileURLToPath(import.meta.url), "--serve", ...(cacheDir ? [cacheDir] : [])], { stdio: ["ignore", "ignore", "ignore", "ipc"], env: process.env });
   const controller = new AbortController();
@@ -82,11 +91,11 @@ export async function relayClient({ cacheDir } = {}) {
   const refuseAll = (error) => { for (const p of pending.values()) p.reject(error); pending.clear(); };
   child.on("disconnect", () => refuseAll(new Error("judge relay: the channel to the child closed")));
   const ready = await new Promise((resolve, reject) => {
-    child.on("error", () => reject(new Error("judge relay: could not start child")));
-    child.on("exit", (code, signal) => { const error = new Error(`judge relay: child exited ${code ?? signal}`); reject(error); refuseAll(error); });
+    child.on("error", () => reject(startFailure("judge relay: could not start child", false)));
+    child.on("exit", (code, signal) => { const error = startFailure(`judge relay: child exited ${code ?? signal}`, true); reject(error); refuseAll(error); });
     child.on("message", (m) => {
       if (m.error) {
-        const error = new Error(m.error); controller.abort(error); reject(error);
+        const error = startFailure(m.error, m.probed !== false); controller.abort(error); reject(error);
         for (const p of pending.values()) p.reject(error);
       } else if (m.ready) resolve(m);
       else if (pending.has(m.id)) { pending.get(m.id).resolve(m.counts); pending.delete(m.id); }
@@ -102,7 +111,7 @@ export async function relayClient({ cacheDir } = {}) {
     model: ready.model, settings: { baseUrl: ready.baseUrl, apiKey: ready.apiKey, authHeader: "authorization" }, signal: controller.signal,
     async complete(prompt, request) {
       controller.signal.throwIfAborted();
-      const response = await fetch(`${ready.baseUrl}/chat/completions`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${ready.apiKey}` }, body: JSON.stringify({ model: ready.model, messages: [{ role: "system", content: prompt }, { role: "user", content: JSON.stringify(request) }], response_format: { type: "json_object" }, max_completion_tokens: 1000 }), signal: controller.signal });
+      const response = await fetch(`${ready.baseUrl}/chat/completions`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${ready.apiKey}` }, body: judgeBody(ready.model, prompt, request), signal: controller.signal });
       if (!response.ok) throw new Error(`judge relay: upstream returned ${response.status}; stopped`);
       const answer = await response.json();
       try { return JSON.parse(answer.choices[0].message.content); } catch { throw new Error("malformed judge verdict"); }
@@ -119,6 +128,8 @@ export async function relayClient({ cacheDir } = {}) {
   };
 }
 
+// Set once the connection probe may have reached the provider.
+let probed = false;
 async function serve() {
   const { loadModelEnv, probedDeployment, endpointSecrets } = await import("./model-env.mjs");
   const { redactor } = await import("./board-files.mjs");
@@ -126,7 +137,7 @@ async function serve() {
   const model = probedDeployment("gpt-5.2").id;
   const safeError = (error) => {
     let safe = ""; const filter = redactor(endpointSecrets(settings.baseUrl, settings.apiKey), (s) => { safe += s; });
-    filter.write(error.message); filter.end(); process.send({ error: safe });
+    filter.write(error.message); filter.end(); process.send({ error: safe, probed });
   };
   const cacheDir = process.argv[3];
   let items = {};
@@ -137,7 +148,8 @@ async function serve() {
     else if (m.op === "items") { items = m.items; process.send({ id: m.id }); }
     else if (m.op === "close") { await relay.close(); process.exit(); }
   });
+  probed = true;
   try { await checkRelay(relay, model); } catch (error) { safeError(error); await relay.close(); process.exit(2); }
   process.send({ ready: true, model, baseUrl: relay.baseUrl, apiKey: relay.apiKey });
 }
-if (process.argv[2] === "--serve" && process.send) serve().catch((error) => { process.send({ error: error.message }); process.exit(2); });
+if (process.argv[2] === "--serve" && process.send) serve().catch((error) => { process.send({ error: error.message, probed }); process.exit(2); });

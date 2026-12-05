@@ -2,9 +2,10 @@
 // Judge a saved run, with the frozen suite as its denominator. Empty
 // reviews miss by script. Only a scripted model provider stands in for the
 // judge in test/greptile-run.test.mjs, whose failure list precedes this code.
-// A priced run names its wave (--wave): the forecast is reserved in the
-// wave journal (lib/wave.mjs) after --max-usd passes it, and settled with
-// the relay's reported usage at the pinned prices.
+// A priced run names its wave (--wave): --max-usd is reserved in the wave
+// journal (lib/wave.mjs) after the forecast passes it, each judge call is
+// refused when what it could cost passes what is left, and the run is
+// settled with the relay's reported usage at the pinned prices.
 // --tune-diagnostic judges a saved tune run of any build with the same judge,
 // prompt and scoring, and no comparison record: a tune-side diagnostic,
 // written only to --out, never published (failures T1 to T5 in the test).
@@ -14,14 +15,12 @@ import { fileURLToPath } from "node:url";
 import { boardFolder } from "../../lib/board-files.mjs";
 import { greptileInput, readBoardReviews } from "../../lib/board-reviews.mjs";
 import { benchRoot } from "../../lib/cases.mjs";
-import { relayClient } from "../../lib/calibration-relay.mjs";
-import { costOfUsage } from "../../lib/calibration.mjs";
 import { boardFingerprint, validateComparison, validateRunManifest } from "../../lib/comparison.mjs";
 import { calibrationUnit, diagnosticLabel, diagnosticOut, spendOnJudge, waveRunId } from "../../lib/diagnostic-judge.mjs";
 import { repeatRange } from "../../lib/noise.mjs";
 import { value } from "../../lib/score.mjs";
 import { PURPOSES, SUITES, exposureSplitProblems, needsPurpose, readSuite } from "../../lib/suites.mjs";
-import { committedAtHead, openWave, reserve, settle } from "../../lib/wave.mjs";
+import { committedAtHead } from "../../lib/wave.mjs";
 import { GREPTILE_PROMPT, GREPTILE_PROMPT_HASH, judgeGreptile } from "./greptile-judge.mjs";
 
 const read = (file) => JSON.parse(readFileSync(file, "utf8"));
@@ -139,7 +138,7 @@ export async function tuneDiagnostic(opts, { root = benchRoot } = {}) {
   const label = diagnosticLabel("tune-side diagnostic", { purpose: "tune", subset: run.suite.subset, cases: run.suite.size, build: manifest.build ?? null });
   const pending = `${out}.pending`;
   if (existsSync(pending)) throw new Error(`${pending} exists already; move it aside first`);
-  await spendOnJudge({ wave: opts.wave, maxUsd: opts.maxUsd, forecast, id: `${waveRunId(run.manifest)}:judge-greptile-tune`, path: "judge-greptile", calls: judgedCases, root }, async (relay) => {
+  await spendOnJudge({ wave: opts.wave, maxUsd: opts.maxUsd, forecast, id: `${waveRunId(run.manifest)}:judge-greptile-tune`, path: "judge-greptile", calls: judgedCases, root, model: pin.judgeModel }, async (relay) => {
     write(join(pending, "input.json"), input);
     const perTool = await judgeTools(run, input, { truthSet, relay, into: pending });
     // diagnostic.json, never eval.json: the board reader reads only eval.json.
@@ -209,15 +208,8 @@ export async function judgeRun(opts, record, { root = benchRoot } = {}) {
   if (existsSync(pending) || existsSync(superseded)) throw new Error("the pending or superseded folder exists already; the old evaluation stays in place");
   write(join(pending, "input.json"), input);
 
-  // The wave cap, after --max-usd and above it. The relay has no per-call
-  // stop of its own, so the reservation is the run's ceiling, --max-usd,
-  // never the forecast; the settlement is the relay's measured spend.
-  const wave = openWave(opts.wave, { root });
-  const waveId = `${run.manifest.runId ?? folder}:judge-greptile`;
-  reserve(wave, { id: waveId, path: "judge-greptile", forecastUsd: opts.maxUsd });
-  let relay;
-  try {
-    if (judgedCases > 0) relay = await relayClient({});
+  // Reserved, bounded per call and settled as the diagnostics are (lib/diagnostic-judge.mjs spendOnJudge).
+  await spendOnJudge({ wave: opts.wave, maxUsd: opts.maxUsd, forecast, id: `${run.manifest.runId ?? folder}:judge-greptile`, path: "judge-greptile", calls: judgedCases, root, model: pin.judgeModel }, async (relay) => {
     const perTool = await judgeTools(run, input, { truthSet, relay, into: pending });
     const counts = relay ? await relay.counts() : null;
     write(join(pending, "eval.json"), {
@@ -227,17 +219,7 @@ export async function judgeRun(opts, record, { root = benchRoot } = {}) {
       // Caught across the repeats, per configuration: descriptive, not the cluster interval.
       range: repeatRange("greptile", perTool),
     });
-  } finally {
-    // Settled with the relay's usage; left standing when the relay cannot say.
-    if (!relay) settle(wave, waveId, 0);
-    else {
-      const usage = await relay.counts().then((c) => c.usage, () => null);
-      let spent = null;
-      try { spent = costOfUsage(usage, relay.model); } catch { spent = null; }
-      if (spent !== null) settle(wave, waveId, spent);
-      await relay.close();
-    }
-  }
+  });
   if (existsSync(out)) renameSync(out, superseded);
   renameSync(pending, out);
   return 0;
