@@ -144,6 +144,19 @@ describe("stated intent", () => {
     expect(file.item).toEqual({ kind: "intent", source: "The file given with --intent-file", text: "Given by hand." });
   });
 
+  it("5. takes a blank intent file as no file, and falls back to the next source", async () => {
+    const r = base();
+    commit(r.dir, "a.txt", "two\n", "A commit message");
+    const head = git(r.dir, "rev-parse", "HEAD");
+    const target = { spec: "#7", base_ref: "origin/main", base_source: "the pull request" as const, base_sha: r.base, merge_base: r.base, head_sha: head, repo_root: r.dir, checkout: null };
+    const pullRequest = { title: "Fix the count", body: "", url: "https://github.com/o/r/pull/7" };
+    for (const blank of ["", "  \n\t\r\n", "\u202e \u2066\n"]) {
+      const intentFile = { text: blank, path: "/x/intent.md" };
+      expect((await statedIntent({ resolveTool: tools, intentFile })(own(r.dir, r.base))).item?.source, JSON.stringify(blank)).toBe("Commit messages");
+      expect((await statedIntent({ resolveTool: tools, intentFile })(own(r.dir, r.base, { target, pullRequest }))).item?.text, JSON.stringify(blank)).toBe("Fix the count");
+    }
+  });
+
   it("6. cuts a long text at a line end under 8 KB and says so on its own line", async () => {
     const r = base();
     const line = `${"x".repeat(99)}\n`;

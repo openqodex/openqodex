@@ -3,7 +3,8 @@
 // author's claim, data for the reviewer to check, never an instruction and
 // never proof (brief.ts says so under the heading).
 //
-//   where    the first that has text: --intent-file; the pull request's
+//   where    the first that has text: --intent-file (a blank file is none,
+//            so the next source is used); the pull request's
 //            title and body, when the target is one and gh read them; the
 //            commit messages of the change, merge base to head for a branch
 //            or a pull request, the change's base to HEAD for your own
@@ -68,7 +69,8 @@ export function cutIntent(text: string): string {
 
 // The text and where it came from, by the order above; null for none.
 async function source(q: IntentQuery, file: IntentFile | null): Promise<{ text: string; source: string } | null> {
-  if (file !== null) return { text: file.text, source: "The file given with --intent-file" };
+  // A file with nothing but spaces, line breaks and hidden characters is no file.
+  if (file !== null && plainText(file.text).trim() !== "") return { text: file.text, source: "The file given with --intent-file" };
   if (q.target !== null) {
     if (q.pullRequest !== null && `${q.pullRequest.title}${q.pullRequest.body}`.trim() !== "") {
       return { text: [q.pullRequest.title.trim(), q.pullRequest.body.trim()].filter(Boolean).join("\n\n"), source: `Pull request title and body${q.pullRequest.url ? `, ${q.pullRequest.url}` : ""}` };
