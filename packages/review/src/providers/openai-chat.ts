@@ -31,6 +31,29 @@ export class ProviderError extends Error {
 // How long one request may take before it is given up: Node's own wait for
 // the response headers.
 export const CALL_TIMEOUT_MS = 300_000;
+// The longest reply read: far past any answer max_output_tokens allows, and
+// small enough that a gateway's runaway body never fills the memory.
+export const MAX_REPLY_BYTES = 8 * 1024 * 1024;
+
+// The body as text, or null once it passes `max` bytes, when the rest is
+// not read.
+async function readCapped(response: Response, max: number): Promise<string | null> {
+  if (response.body === null) return "";
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
 
 export type ChatOptions = {
   // The provider's name as the developer wrote it, for messages.
@@ -86,10 +109,10 @@ export function openaiChatReviewer(o: ChatOptions): ModelReviewer {
       const timeout = AbortSignal.timeout(limitMs);
       const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout;
       let response: Response;
-      let text: string;
+      let text: string | null;
       try {
         response = await fetch(url, { method: "POST", headers, body, redirect: "manual", signal });
-        text = await response.text();
+        text = await readCapped(response, MAX_REPLY_BYTES);
       } catch (error) {
         if (request.signal?.aborted) return fail("stopped", "the call was stopped");
         if (timeout.aborted) return fail("other", `${o.name} did not answer within ${limitMs / 1000} seconds.`);
@@ -109,6 +132,7 @@ export function openaiChatReviewer(o: ChatOptions): ModelReviewer {
         }
         return fail("redirect", `${o.name} answered with a redirect to ${host}. OpenQodex does not follow redirects, so your key and code went nowhere else. Set base_url to the final address.`);
       }
+      if (text === null) return fail("other", `${o.name} answered with more than ${MAX_REPLY_BYTES / 1024 / 1024} MB, so the answer was not read.`);
       if (status !== 200) {
         let said = text;
         try {
@@ -124,7 +148,7 @@ export function openaiChatReviewer(o: ChatOptions): ModelReviewer {
         if (status === 402) return fail("plan-limit", `${o.name} hit its usage or plan limit (${oneLine(said)})`, said);
         if (status === 401 || status === 403) return fail("key-refused", o.keyEnv === null ? `${o.name} refused the request without a key.` : `${o.name} refused the key in ${o.keyEnv}.`, said);
         if (status === 404 || (status === 400 && MODEL_MISSING.test(said))) return fail("model-unavailable", `${o.name} has no model ${o.model} (${oneLine(said)})`, said);
-        if ((status === 400 || status === 413) && CONTEXT.test(said)) return fail("too-large", `the review is larger than ${o.model}'s context on ${o.name} (${oneLine(said)})`, said);
+        if (status === 413 || (status === 400 && CONTEXT.test(said))) return fail("too-large", `the review is larger than ${o.model}'s context on ${o.name} (${oneLine(said)})`, said);
         return fail("other", told, said);
       }
       let parsed: { model?: unknown; choices?: { finish_reason?: unknown; message?: { content?: unknown; tool_calls?: { id?: unknown; function?: { name?: unknown; arguments?: unknown } }[] } }[]; usage?: Record<string, unknown> };
@@ -133,8 +157,10 @@ export function openaiChatReviewer(o: ChatOptions): ModelReviewer {
       } catch {
         return fail("other", `${o.name} answered with something that is not JSON`, text);
       }
-      const choice = parsed.choices?.[0];
-      if (choice?.message === undefined) return fail("other", `${o.name} answered with no message`, text);
+      // A reply of another shape is the provider's failure, never a crash.
+      const choice = Array.isArray(parsed?.choices) ? parsed.choices[0] : undefined;
+      if (typeof choice?.message !== "object" || choice.message === null) return fail("other", `${o.name} answered with no message`, text);
+      if (choice.message.tool_calls != null && (!Array.isArray(choice.message.tool_calls) || choice.message.tool_calls.some((t) => typeof t !== "object" || t === null))) return fail("other", `${o.name} answered with tool calls that cannot be read`, text);
       if (choice.finish_reason === "length") return fail("truncated", `The model's answer was cut at ${request.maxOutputTokens} output tokens. Raise max_output_tokens under providers.${o.name} in ~/.openqodex/config.yaml.`);
       const u = parsed.usage ?? {};
       const whole = (v: unknown): number => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : 0);

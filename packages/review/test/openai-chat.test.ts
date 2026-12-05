@@ -20,16 +20,24 @@
 //     tool call loses its arguments, or the key header is sent when no key
 //     is set.
 import { afterAll, afterEach, describe, expect, it } from "vitest";
-import { ProviderError, openaiChatReviewer } from "../src/providers/openai-chat.js";
+import { MAX_REPLY_BYTES, ProviderError, openaiChatReviewer } from "../src/providers/openai-chat.js";
 import type { ModelRequest } from "../src/reviewer.js";
 // @ts-expect-error a JavaScript helper shared with the end-to-end tests
 import { chatReply, startChatStub } from "../../../tests/chat-stub.mjs";
 
 type Stub = { url: string; port: number; requests: { method: string; path: string; headers: Record<string, string>; body: any }[]; close(): Promise<void> };
 let stub: Stub | null = null;
+// Every other stub a test starts, closed even when an assertion fails.
+const started: Stub[] = [];
+const track = async (s: Promise<Stub>): Promise<Stub> => {
+  const one = await s;
+  started.push(one);
+  return one;
+};
 afterEach(async () => {
   await stub?.close();
   stub = null;
+  await Promise.all(started.splice(0).map((s) => s.close()));
 });
 afterAll(async () => {
   await stub?.close();
@@ -106,11 +114,13 @@ describe("the chat client", () => {
       [404, "model-unavailable", {}, "no such model"],
       [400, "model-unavailable", {}, "The model `m-1` does not exist"],
       [400, "too-large", {}, "This model's maximum context length is 65536 tokens"],
+      // A gateway's plain size refusal, whatever its text (review finding 15).
+      [413, "too-large", {}, "Request Entity Too Large"],
       [400, "other", {}, "bad request"],
       [500, "other", {}, "oops"],
     ];
     for (const [status, kind, headers, message] of cases) {
-      const s: Stub = await startChatStub(() => ({ status, headers, body: { error: { message } } }));
+      const s: Stub = await track(startChatStub(() => ({ status, headers, body: { error: { message } } })));
       const e = await thrown(client(s.url).complete(request()));
       expect([status, e.kind], message).toEqual([status, kind]);
       expect(s.requests, `${status} was sent more than once`).toHaveLength(1);
@@ -121,7 +131,7 @@ describe("the chat client", () => {
   });
 
   it("7. nothing at the address is unreachable, named with the address", async () => {
-    const s: Stub = await startChatStub(() => ({ body: {} }));
+    const s: Stub = await track(startChatStub(() => ({ body: {} })));
     const url = s.url;
     await s.close();
     const e = await thrown(client(url).complete(request()));
@@ -136,9 +146,9 @@ describe("the chat client", () => {
 
   it("2. never follows a redirect, and names only the host it pointed at", async () => {
     for (const status of [301, 302, 307, 308]) {
-      const target: Stub = await startChatStub(() => ({ body: chatReply({ text: "x" }) }));
+      const target: Stub = await track(startChatStub(() => ({ body: chatReply({ text: "x" }) })));
       // The redirect points at a live server, so a followed one would reach it.
-      const s: Stub = await startChatStub(() => ({ status, headers: { location: `${target.url}/v1/chat/completions?token=abc` }, body: "" }));
+      const s: Stub = await track(startChatStub(() => ({ status, headers: { location: `${target.url}/v1/chat/completions?token=abc` }, body: "" })));
       const sent = client(s.url).complete(request());
       await sent.catch(() => undefined);
       expect(target.requests).toHaveLength(0);
@@ -164,10 +174,28 @@ describe("the chat client", () => {
     expect(e.message).toBe("The model's answer was cut at 8192 output tokens. Raise max_output_tokens under providers.stub in ~/.openqodex/config.yaml.");
   });
 
+  it("7. a reply past the size cap is not read whole, and fails plainly (review finding 14)", async () => {
+    stub = await startChatStub(() => ({ body: "x".repeat(MAX_REPLY_BYTES + 1) }));
+    const e = await thrown(client(stub!.url).complete(request()));
+    expect(e.kind).toBe("other");
+    expect(e.message).toBe("stub answered with more than 8 MB, so the answer was not read.");
+  });
+
+  it("7. a reply of another shape is the provider's failure, never a crash (review finding 41)", async () => {
+    for (const body of ["null", { choices: [{ message: null }] }, { choices: { 0: { message: { content: "x" } } } }, { choices: [{ message: { content: "x", tool_calls: {} } }] }, { choices: [{ message: { content: "x", tool_calls: [null] } }] }]) {
+      const s: Stub = await track(startChatStub(() => ({ body })));
+      const e = await thrown(client(s.url).complete(request()));
+      expect(e.kind, JSON.stringify(body)).toBe("other");
+      await s.close();
+    }
+  });
+
   it("5. a stopped call ends its request at once", async () => {
     stub = await startChatStub(() => ({ hang: true }));
     const stop = new AbortController();
     const call = client(stub!.url).complete(request({ signal: stop.signal }));
+    // Handled from the start: an early failure is checked below, never unhandled.
+    call.catch(() => {});
     await new Promise((r) => setTimeout(r, 100));
     const started = Date.now();
     stop.abort();
