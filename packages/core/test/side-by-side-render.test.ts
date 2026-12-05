@@ -15,6 +15,8 @@
 //     another, so a name cannot be pasted back into --reviewer.
 //  8. A keyed reviewer that is not the lead is never named with its
 //     address, or the lead's address is named twice.
+//  9. An agent that took over from a keyed reviewer reads as if a keyed
+//     reviewer took over; or a seat no reviewer served reads as taken over.
 import { describe, expect, it } from "vitest";
 import { modelCompletionRecord } from "../src/completion.js";
 import type { Report, ReportFinding, SeatRecord } from "../src/types.js";
@@ -95,5 +97,18 @@ describe("a side by side review's reviewers in the outputs", () => {
     expect(leading.split("api.deepseek.com")).toHaveLength(2);
     expect(leading).toContain("- deepseek:deepseek-chat finished. No findings. Sent by key to api.deepseek.com.");
     expect(leading).not.toMatch(/^Reviewer: /m);
+  });
+
+  it("9. the reviewer that served is the one named as taking over; a seat nobody served names no takeover", () => {
+    const limit = "the reviewer hit its usage or plan limit (limit)";
+    const failedKeyed = { provider: "deepseek", model: "deepseek-chat", outcome: "failed" as const, reason: limit };
+    const agent = seat({ name: "claude:sonnet", label: "claude, model sonnet", kind: "agent", sent_to: ["api.deepseek.com"], passed: [failedKeyed] });
+    const line = renderReceipt(report({ seats: [seat({ lead: true, name: "codex", label: "codex" }), agent] }), { html: "r.html", md: "r.md" });
+    expect(line).toContain(`- claude:sonnet finished. No findings. The change was also sent by key to api.deepseek.com. This reviewer took over from deepseek, model deepseek-chat: ${limit}.`);
+    expect(line).not.toContain("Sent by key");
+    const none = seat({ name: "deepseek:deepseek-chat", label: "deepseek, model deepseek-chat", kind: "keyed", status: "failed", merged: false, reason: limit, sent_to: ["api.deepseek.com"], passed: [failedKeyed] });
+    const nobody = renderReceipt(report({ seats: [seat({ lead: true, name: "codex", label: "codex" }), none] }), { html: "r.html", md: "r.md" });
+    expect(nobody).toContain("Sent by key to api.deepseek.com.");
+    expect(nobody).not.toContain("took over");
   });
 });

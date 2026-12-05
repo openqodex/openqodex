@@ -179,12 +179,16 @@ export function seatLine(s: SeatRecord): string {
   return `${seatOutcome(s)}${keyedSeat(s)}`;
 }
 
-// A keyed reviewer's address, and the entry it took over from, as the
-// receipt of one keyed review names them.
+// Where the seat sent the change by key, and the entry its reviewer took
+// over from. A keyed seat's line names its own address, as the receipt of
+// one keyed review does. An agent's line names the addresses apart: the
+// agent sent nothing. A seat no reviewer served took over from nobody.
 function keyedSeat(s: SeatRecord): string {
   if (s.sent_to === undefined || s.sent_to.length === 0) return "";
-  const took = [...(s.passed ?? [])].reverse().find((p) => p.outcome === "failed");
-  return ` Sent by key to ${s.sent_to.join(", ")}.${took ? ` It took over from ${entryLabel(took)}: ${took.reason.replace(/\.$/, "")}.` : ""}`;
+  const served = s.status !== "unavailable" && s.status !== "failed";
+  const took = served ? [...(s.passed ?? [])].reverse().find((p) => p.outcome === "failed") : undefined;
+  const sent = s.kind === "keyed" ? `Sent by key to ${s.sent_to.join(", ")}.` : `The change was also sent by key to ${s.sent_to.join(", ")}.`;
+  return ` ${sent}${took ? ` ${s.kind === "keyed" ? "It" : "This reviewer"} took over from ${entryLabel(took)}: ${took.reason.replace(/\.$/, "")}.` : ""}`;
 }
 
 function seatOutcome(s: SeatRecord): string {
