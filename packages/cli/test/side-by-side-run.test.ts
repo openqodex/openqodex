@@ -40,8 +40,17 @@ afterAll(removeTempDirs);
 
 (globalThis as Record<string, unknown>).__OPENQODEX_VERSION__ = "0.0.0-test";
 
+// The repository a caller's git points at (GIT_DIR and the rest), and the
+// config it passes down (git -c, GIT_CONFIG_COUNT): a fixture never takes
+// either, so a run from a git hook touches only its own repositories.
+const GIT_OVERRIDES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"];
+const INHERITED_GIT_CONFIG = /^GIT_CONFIG_(PARAMETERS|COUNT|KEY_\d+|VALUE_\d+)$/;
+const inheritedGit = () => Object.keys(process.env).filter((k) => GIT_OVERRIDES.includes(k) || INHERITED_GIT_CONFIG.test(k));
+
 function git(cwd: string, ...args: string[]): void {
-  const r = spawnSync("git", ["-c", "user.name=T", "-c", "user.email=t@openqodex.invalid", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+  for (const k of inheritedGit()) delete env[k];
+  const r = spawnSync("git", ["-c", "user.name=T", "-c", "user.email=t@openqodex.invalid", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8", env });
   if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
 }
 
@@ -92,6 +101,7 @@ beforeEach(() => {
   err = "";
   vi.stubEnv("OPENQODEX_HOME", tempDir("oq-sbs-home-"));
   vi.stubEnv(DEPTH_ENV, "");
+  for (const k of inheritedGit()) vi.stubEnv(k, undefined);
   vi.stubEnv("CLAUDECODE", "");
   vi.stubEnv("CODEX_THREAD_ID", "");
   vi.stubEnv("CODEX_SANDBOX", "");
@@ -116,6 +126,21 @@ async function review(drivers: ReviewerDriver[], sideBySide: { tool: string; mod
   return code;
 }
 const json = (path: string) => JSON.parse(readFileSync(join(runDir, path), "utf8"));
+
+describe("the fixtures", () => {
+  it("never take the caller's repository or git config (second review finding 7)", () => {
+    const decoy = tempDir("oq-sbs-decoy-");
+    spawnSync("git", ["init", "-q", decoy]);
+    vi.stubEnv("GIT_DIR", join(decoy, ".git"));
+    vi.stubEnv("GIT_CONFIG_COUNT", "1");
+    vi.stubEnv("GIT_CONFIG_KEY_0", "core.hooksPath");
+    vi.stubEnv("GIT_CONFIG_VALUE_0", join(decoy, "hooks"));
+    const dir = repo();
+    vi.unstubAllEnvs();
+    expect(spawnSync("git", ["-C", decoy, "rev-parse", "--verify", "-q", "HEAD"]).status).not.toBe(0);
+    expect(spawnSync("git", ["-C", dir, "log", "--format=%s"], { encoding: "utf8" }).stdout.trim()).toBe("Base");
+  });
+});
 
 describe("the command with reviewers side by side", () => {
   it("1, 2, 3, 4, 5. each seat has its own folder; the top level has every seat; the receipt names who found what", async () => {
