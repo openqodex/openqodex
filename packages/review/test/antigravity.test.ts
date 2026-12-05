@@ -21,7 +21,9 @@
 //      name such as posts.$slug.tsx or 100%.md in the copy fails.
 //  T6b. A path agy may expand before reading (~, ~/, ~user, leading or
 //      trailing whitespace) is placed in the copy as written, so a read of
-//      the home folder or /etc passes (security review finding 1).
+//      the home folder or /etc passes (security review finding 1). A
+//      whitespace, control or format character JavaScript's trim misses
+//      (U+0085, a zero-width space) gets past the same way (finding 3).
 //  T7. The copy keeps a file or folder of the strip list, a link or a fifo,
 //      loses a read-only file, or a survivor is not found by the walk.
 //  T7b. A name that only Unicode folding makes a stripped name (.agentſ,
@@ -242,6 +244,10 @@ describe("the turn (T4, T5, T6, T9, T14, T15, T16)", () => {
     ["a path with leading whitespace", () => ({ Path: " /etc/hosts" })],
     ["a path with trailing whitespace", () => ({ Path: "/etc/hosts\n" })],
     ["a relative path with whitespace and no such literal name", () => ({ Path: "src/a.js " })],
+    ["a path ending in U+0085", () => ({ Path: "/etc/hosts\u0085" })],
+    ["a path starting with a zero-width space", () => ({ Path: "\u200b/etc/hosts" })],
+    ["a path with a zero-width space inside and no such literal name", () => ({ Path: "src/a\u200b.js" })],
+    ["a name with a space at its start, though it exists", () => ({ Path: " spaced.md" })],
   );
   if (mac) outside.push(["the snapshot in another case", (s) => ({ Path: join(s.tree, "src/a.js").toUpperCase() })]);
   for (const [what, args] of outside) {
@@ -273,9 +279,9 @@ describe("the turn (T4, T5, T6, T9, T14, T15, T16)", () => {
     expect(turn.calls).toHaveLength(2);
   });
 
-  it("T6b. a name with a space that exists in the copy as written is read normally", async () => {
-    const s = setup({}, { " spaced.md": "x\n", "spaced.md": "y\n" });
-    writeFileSync(join(s.binDir, "agy-case.json"), JSON.stringify({ turns: [{ events: [toolCall("read_file", { Path: " spaced.md" })], answer: "{}" }] }));
+  it("T6b. a name with a space or a zero-width space inside that exists in the copy as written is read normally", async () => {
+    const s = setup({}, { "my notes.md": "x\n", "src/a\u200bb.js": "y\n" });
+    writeFileSync(join(s.binDir, "agy-case.json"), JSON.stringify({ turns: [{ events: [toolCall("read_file", { Path: "my notes.md" }), { ...toolCall("read_file", { Path: "src/a\u200bb.js" }), toolCallId: "c2" }], answer: "{}" }] }));
     await checked(s);
     expect((await start(s).send("brief")).failure).toBeNull();
   });

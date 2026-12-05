@@ -253,41 +253,41 @@ export async function agyCheck(snapshotDir: string, register: (cleanup: (() => v
   }
 }
 
+// A whitespace, control or format character (U+0085 and a zero-width space
+// among them): agy may trim or drop it, and JavaScript's trim does not
+// know them all.
+const ODD = /[\p{White_Space}\p{Cc}\p{Cf}]/u;
+const ODD_END = /^[\p{White_Space}\p{Cc}\p{Cf}]|[\p{White_Space}\p{Cc}\p{Cf}]$/u;
+
 // Why `path`, as agy named it, is not inside the copy; null when it is.
-// agy may read a path otherwise than as written, so every reading must be
-// inside: as written and trimmed, each resolved against the copy, and `~`
-// or `~/` as the home folder. `~user` cannot be placed and fails. A path
-// agy may expand (a `$`, a `%`, a leading `~`, or whitespace at either end)
-// is taken only when that literal name exists in the copy, as trace.ts
-// takes a Remix route such as posts.$slug.tsx.
+// agy may read a path otherwise than as written, so this fails closed
+// instead of predicting it: a path with an odd character (ODD) at either
+// end, or `~user`, fails; `~` and `~/` are read as the home folder; and a
+// path agy may expand (a `$`, a `%`, a leading `~`, or an odd character
+// inside) is taken only when that exact literal name exists in the copy,
+// as trace.ts takes a Remix route such as posts.$slug.tsx.
 export function outsideCopy(copy: Copy, path: unknown): string | null {
   if (typeof path !== "string" || path === "") return "no path";
-  if (path.includes("\0")) return path;
-  const readings: string[] = [];
-  for (const p of new Set([path, path.trim()])) {
-    if (p === "") return path;
-    if (p === "~" || p.startsWith("~/")) readings.push(join(homedir(), p.slice(1)));
-    else if (p.startsWith("~")) return path;
-    readings.push(isAbsolute(p) ? resolve(p) : resolve(copy.copy, p));
-  }
-  if (/[$%]/.test(path) || path.trimStart().startsWith("~") || path !== path.trim()) {
+  if (ODD_END.test(path)) return path;
+  const literal = isAbsolute(path) ? resolve(path) : resolve(copy.copy, path);
+  let full = literal;
+  if (path === "~" || path.startsWith("~/")) full = join(homedir(), path.slice(1));
+  else if (path.startsWith("~")) return path;
+  if (/[$%~]/.test(path) || ODD.test(path)) {
     try {
-      lstatSync(isAbsolute(path) ? resolve(path) : resolve(copy.copy, path));
+      lstatSync(literal);
     } catch {
       return path;
     }
   }
-  for (const full of readings) {
-    let head = full;
-    const rest: string[] = [];
-    while (!existsSync(head) && dirname(head) !== head) {
-      rest.unshift(basename(head));
-      head = dirname(head);
-    }
-    const real = join(realDir(head), ...rest);
-    if (!(within(copy.real, real) || within(copy.copy, real))) return path;
+  let head = full;
+  const rest: string[] = [];
+  while (!existsSync(head) && dirname(head) !== head) {
+    rest.unshift(basename(head));
+    head = dirname(head);
   }
-  return null;
+  const real = join(realDir(head), ...rest);
+  return within(copy.real, real) || within(copy.copy, real) ? null : path;
 }
 
 // The breach lines: words the review's BREACH test knows.
