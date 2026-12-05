@@ -1,5 +1,7 @@
 // Failure cases: a refused outside read, a refused tool and a single-pass
-// refusal discard valid answers. A served outside read must still fail.
+// refusal discard valid answers. A served outside read must still fail, and
+// stops every other session at once (the breach rule, design C11 section
+// 6A), so its review keeps no planted finding it had not yet confirmed.
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -57,15 +59,15 @@ it("one refused Bash call discards the whole staged review", () => {
   expect(r.push.kind).toBe("complete");
   planted(r);
 });
-it("a read that left the snapshot completes the review", () => {
+it("a read that left the snapshot stops the review as incomplete, breach first", () => {
   const path = join(tempDir("oq-served-outside-"), "outside.txt");
   writeFileSync(path, "outside content");
   const r = review("served-outside", "finder:u1:local", "Read", path, false);
   expect(r.result.status).toBe(2);
   expect(r.completion.status).toBe("incomplete");
+  expect(r.completion.missing[0]).toBe("the reviewer read outside the snapshot");
   expect(r.completion.missing.join(" ")).toContain(path);
   expect(r.trace).toContainEqual(expect.objectContaining({ path, inside: false, ok: true }));
-  planted(r);
   expect(r.push.kind).toBe("incomplete");
 });
 it("the single pass drops its answer after a refusal", () => {
