@@ -1,8 +1,9 @@
 // The sweep of leftover snapshots under <home>/checkouts/. It removes only a
 // folder OpenQodex made: one with a valid marker, or one whose name is the
 // one OpenQodex gives its snapshots and that holds nothing but a `tree`
-// folder that git made a work tree. Anything else under the checkouts folder is the developer's own,
-// however old, and stays.
+// folder that git made a work tree, or a marker that does not parse. Anything
+// else under the checkouts folder is the developer's own, however old, and
+// stays.
 //
 // Ways it could fail, written before the code:
 //  1. An old folder the developer put there, with no marker, is removed.
@@ -13,6 +14,8 @@
 //     no deadline over all its git runs.
 //  6. An old folder named like a snapshot whose only entry is a `tree` folder of
 //     ordinary files, not a git work tree, is removed.
+//  7. A snapshot whose marker write was cut short, holding only an empty or
+//     malformed marker, stays forever.
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -108,6 +111,32 @@ describe("sweepCheckouts", () => {
     expect(existsSync(leftover)).toBe(false);
     expect(existsSync(empty)).toBe(false);
     expect(existsSync(join(young, "tree"))).toBe(true);
+  });
+
+  it("removes an old snapshot whose only entry is a marker cut short, aged by the folder", async () => {
+    const empty = snapshotFolder("work-");
+    writeFileSync(join(empty, CHECKOUT_MARKER), "");
+    age(empty);
+    const broken = snapshotFolder("3f9a1c0b2d4e-");
+    writeFileSync(join(broken, CHECKOUT_MARKER), '{"repo":');
+    age(broken);
+    const young = snapshotFolder("work-");
+    writeFileSync(join(young, CHECKOUT_MARKER), "");
+    age(join(young, CHECKOUT_MARKER));
+    const named = join(checkouts, "photos");
+    mkdirSync(named);
+    writeFileSync(join(named, CHECKOUT_MARKER), "");
+    age(named);
+    const linked = snapshotFolder("work-");
+    writeFileSync(join(home, "marker"), "");
+    symlinkSync(join(home, "marker"), join(linked, CHECKOUT_MARKER));
+    age(linked);
+    await sweepCheckouts();
+    expect(existsSync(empty)).toBe(false);
+    expect(existsSync(broken)).toBe(false);
+    expect(existsSync(join(young, CHECKOUT_MARKER))).toBe(true);
+    expect(existsSync(join(named, CHECKOUT_MARKER))).toBe(true);
+    expect(existsSync(join(linked, CHECKOUT_MARKER))).toBe(true);
   });
 
   it("removes an old folder with a valid marker, whatever its name", async () => {

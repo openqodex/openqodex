@@ -153,15 +153,17 @@ export function checkoutOwner(root: string): string | null {
 // character short id and a dash, then the six characters mkdtemp adds.
 const SNAPSHOT_NAME = /^(?:work|[0-9a-f]{12})-[A-Za-z0-9]{6}$/;
 
-// True when a folder with no marker is a snapshot OpenQodex made, as a
-// removal cut short or a checkout that died before its marker leaves it: a
-// snapshot's name, and nothing in it but a real `tree` folder that git made a
-// work tree. Every snapshot here comes from addTargetCheckout, whose `git
-// worktree add` writes `tree/.git`, a regular file starting `gitdir:`.
+// True when a folder with no valid marker is a snapshot OpenQodex made, as a
+// removal cut short or a checkout that died before or while writing its
+// marker leaves it: a snapshot's name, and nothing in it but a regular marker
+// file that does not parse, or a real `tree` folder that git made a work
+// tree. Every snapshot here comes from addTargetCheckout, whose `git worktree
+// add` writes `tree/.git`, a regular file starting `gitdir:`.
 function unmarkedSnapshot(name: string, folder: string): boolean {
   if (!SNAPSHOT_NAME.test(name)) return false;
   const entries = readdirSync(folder);
   if (entries.length === 0) return true;
+  if (entries.length === 1 && entries[0] === CHECKOUT_MARKER) return lstatSync(join(folder, CHECKOUT_MARKER)).isFile();
   if (entries.length !== 1 || entries[0] !== "tree") return false;
   const tree = lstatSync(join(folder, "tree"));
   if (!tree.isDirectory() || tree.isSymbolicLink()) return false;
@@ -174,8 +176,8 @@ function unmarkedSnapshot(name: string, folder: string): boolean {
 // review that was never finalized, or a removal cut short. A younger one may
 // belong to a review still in progress, in any repository; an older one is
 // removed even if a review still uses it. A folder is aged by its marker.
-// With no marker, it goes only when unmarkedSnapshot proves OpenQodex made
-// it, aged by the folder itself; anything else is left alone. Lists only
+// With no valid marker, it goes only when unmarkedSnapshot proves OpenQodex
+// made it, aged by the folder itself; anything else is left alone. Lists only
 // <home>/checkouts/, which must be a real folder, by lstat, and never follows
 // a link. A folder that cannot be removed is left for the next sweep. Then
 // git forgets the work trees that are gone, in each repository still there,
