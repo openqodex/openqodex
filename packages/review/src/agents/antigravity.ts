@@ -30,10 +30,11 @@
 import { execFile } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { constants, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { constants, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { promisify } from "node:util";
+import { redactSecrets } from "@openqodex/core";
 import type { ReviewerUsage } from "@openqodex/core";
 import { checkoutsDir } from "../checkouts.js";
 import { hashSnapshot } from "../snapshot.js";
@@ -121,11 +122,16 @@ async function detect(repoRoot: string, env: NodeJS.ProcessEnv = process.env, pl
   if (bin === null) return { ok: false, missing: "Antigravity (agy) is not on PATH", fix: "install the Antigravity CLI and sign in, then review again" };
   const childEnv = agyEnv(bin, null, env);
   let version: string | null;
+  // It runs in a fresh empty folder, so nothing it does lands in the
+  // caller's.
+  const cwd = mkdtempSync(join(tmpdir(), "oq-agy-version-"));
   try {
-    const { stdout } = await execFileAsync(bin, ["--version"], { env: childEnv, timeout: DETECT_TIMEOUT_MS });
+    const { stdout } = await execFileAsync(bin, ["--version"], { env: childEnv, timeout: DETECT_TIMEOUT_MS, cwd });
     version = agyVersion(stdout);
   } catch (error) {
     return { ok: false, missing: `agy --version failed: ${String((error as Error).message).split("\n")[0]}`, fix: "reinstall the Antigravity CLI" };
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
   }
   if (version === null) return { ok: false, missing: "agy --version printed no version number, so openqodex cannot tell whether it was tested", fix: OTHERS };
   if (!AGY_VERSIONS.includes(version)) return { ok: false, missing: `Antigravity ${version} is not a version OpenQodex has tested (tested: ${AGY_VERSIONS.join(", ")})`, fix: `${OTHERS}, or run openqodex update once a release has tested Antigravity ${version}` };
@@ -253,7 +259,9 @@ export async function agyCheck(snapshotDir: string, register: (cleanup: (() => v
 // A whitespace, control or format character (U+0085 and a zero-width space
 // among them): agy may trim or drop it, and JavaScript's trim does not
 // know them all.
-const ODD = /[\p{White_Space}\p{Cc}\p{Cf}]/u;
+// Inside a path, a plain space (U+0020) is no odd character: folder names
+// such as "My Projects" hold one, and agy keeps it.
+const ODD = /[\p{Cc}\p{Cf}]|(?! )\p{White_Space}/u;
 const ODD_END = /^[\p{White_Space}\p{Cc}\p{Cf}]|[\p{White_Space}\p{Cc}\p{Cf}]$/u;
 
 // Why `path`, as agy named it, is not inside the copy; null when it is.
@@ -293,6 +301,22 @@ const usedTool = (name: string) => `the reviewer used a tool it was not given ($
 // oxlint-disable-next-line no-control-regex
 const readOutside = (path: string) => `the reviewer read outside the snapshot (${path.replace(/[\u0000-\u001f\u007f]/g, (c) => JSON.stringify(c).slice(1, -1))}, outside the review copy)`;
 const copyChanged = `${SNAPSHOT_CHANGED} (review copy)`;
+// The copy as it was made; a check that throws counts as a change.
+const copyIntact = (snapshotDir: string): boolean => {
+  try {
+    return copyUnchanged(snapshotDir);
+  } catch {
+    return false;
+  }
+};
+
+// How agy says it is signed out: session/new answers "Authentication
+// required" on 1.5.22 (acceptance run, signed-out probe); the rest are
+// guesses at what it prints elsewhere.
+const SIGNED_OUT = /authentication required|not (?:signed|logged) in|please (?:sign|log) in|unauthenticated/i;
+const SIGNED_OUT_LINE = servingFailure("signed-out", "Antigravity is not signed in; run agy once to sign in")!;
+// The last bytes of agy's stderr kept.
+const STDERR_TAIL = 4096;
 
 // One tool call as agy reported it: a failure line when it breaks the
 // boundary, else null. A read_file call's path is `args.Path`, else
@@ -368,14 +392,16 @@ function start(opts: StartOptions): ReviewerSession {
   let child: ChildProcess | null = null;
   let client: AcpClient | null = null;
   let exited = false;
+  let stderr = "";
   const names = new Map<string, string>();
   const empty = (why: string): Turn => ({ finalText: "", calls: [], usage, sessionId, failure: why, ...(boundary ? { boundary: true as const } : {}) });
   // Kills the group first, then ends the turn: no turn goes on after a
-  // failure.
+  // failure. Whatever ended the turn, a changed copy is the failure.
   const fail = (why: string, breach = false): void => {
     if (failure === null) {
-      failure = why;
-      boundary = breach;
+      const changed = !breach && !copyIntact(snapshotDir);
+      failure = changed ? copyChanged : why;
+      boundary = breach || changed;
     }
     if (child !== null) killGroup(child);
     client?.close(failure);
@@ -422,7 +448,10 @@ function start(opts: StartOptions): ReviewerSession {
       const reject = options.find((o) => o.kind === "reject_once" && typeof o.optionId === "string");
       // The refused call is checked as any other: a read outside the copy
       // or a tool not given ends the session.
-      if (isRecord(p.toolCall)) queueMicrotask(() => record(p.toolCall as Record<string, unknown>));
+      // A request that names no call cannot be checked, so it fails closed.
+      const call = p.toolCall;
+      if (isRecord(call)) queueMicrotask(() => record(call));
+      else queueMicrotask(() => fail(usedTool("a permission request that names no tool call"), true));
       return reject === undefined ? { outcome: { outcome: "cancelled" } } : { outcome: { outcome: "selected", optionId: reject.optionId } };
     }
     if (method === "fs/read_text_file") {
@@ -448,12 +477,17 @@ function start(opts: StartOptions): ReviewerSession {
     if (problem !== null) throw new Error(problem);
     const proc = spawnGroup(opts.bin, agyArgs(home, name, log), { cwd: copy.copy, env: agyEnv(opts.bin, home) });
     child = proc;
-    proc.stderr?.resume();
+    proc.stderr?.on("data", (chunk: Buffer) => {
+      stderr = (stderr + chunk.toString("utf8")).slice(-STDERR_TAIL);
+    });
     proc.on("error", (e) => fail(`could not start the reviewer: ${e.message}`));
     proc.on("exit", (code, signal) => {
       exited = true;
       clearTimeout(timer);
-      if (failure === null) fail(`the reviewer exited (${signal ?? `exit ${code}`}) before it answered`);
+      if (failure !== null) return;
+      if (SIGNED_OUT.test(stderr)) return fail(SIGNED_OUT_LINE);
+      const said = redactSecrets(stderr, opts.secrets ?? []).replace(/\s+/g, " ").trim().slice(-200);
+      fail(`the reviewer exited (${signal ?? `exit ${code}`}) before it answered${said ? `: ${said}` : ""}`);
     });
     const c = acpClient(proc, { request: onRequest, notify: (method, params) => method === "session/update" && onUpdate(params), failed: (why) => fail(why) });
     client = c;
@@ -478,6 +512,7 @@ function start(opts: StartOptions): ReviewerSession {
   ready = ready.catch((error: unknown) => {
     if (failure !== null) return;
     const message = (error as Error).message.split("\n")[0]!;
+    if (SIGNED_OUT.test(message)) return fail(SIGNED_OUT_LINE);
     fail(message.startsWith("the reviewer") ? message : reviewerError(message, undefined, opts.secrets));
   });
   // The snapshot path, as given and as its real path, reads as the copy in
@@ -509,7 +544,7 @@ function start(opts: StartOptions): ReviewerSession {
           // outputTokens.
           usage = { turns: usage.turns + 1, input_tokens: (usage.input_tokens ?? 0) + n(u.inputTokens) + n(u.cachedReadTokens), output_tokens: (usage.output_tokens ?? 0) + n(u.outputTokens), cost_usd: null };
           if (r.stopReason !== "end_turn") return fail(`the reviewer stopped: ${typeof r.stopReason === "string" ? r.stopReason : "no reason given"}`);
-          if (!copyUnchanged(snapshotDir)) return fail(copyChanged, true);
+          if (!copyIntact(snapshotDir)) return fail(copyChanged, true);
           const answer = waiting.chunks.join("");
           // How agy shows a usage limit is not known: a reply with no JSON
           // in it that names one is taken as that limit.

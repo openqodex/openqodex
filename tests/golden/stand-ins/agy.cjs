@@ -5,11 +5,17 @@
 // driver's environment carries no test variable, so the case file is how a
 // test speaks to it. Every key is optional:
 //
-//   version     what `agy --version` prints (1.5.22)
+//   version     what `agy --version` prints (1.5.22); `agy --version`
+//               leaves the folder it ran in, in a file named version-cwd
 //   signedIn    false: `agy models` exits 1 with "Please sign in"; any
 //               `agy models` leaves a file named models-ran beside it
 //   models      the model ids session/new offers
 //   hang        true: initialize is never answered
+//   auth        false: session/new fails as a signed-out agy 1.5.22 does,
+//               "Authentication required" (code -32000)
+//   crash       { stderr, code }: at initialize, writes stderr and exits
+//   lateWrite   a file name a process that got a verify brief writes into
+//               its folder when its stdin ends, after its last answer
 //   plant       { file, line, title } a finder raises and a verifier confirms
 //   chatStub    the absolute path of tests/chat-stub.mjs, whose
 //               reviewAnswer() answers a staged brief
@@ -33,7 +39,11 @@ const { pathToFileURL } = require("node:url");
 const folder = dirname(realpathSync(__filename));
 const kase = existsSync(join(folder, "agy-case.json")) ? JSON.parse(readFileSync(join(folder, "agy-case.json"), "utf8")) : {};
 const args = process.argv.slice(2);
-if (args[0] === "--version") { console.log(kase.version ?? "1.5.22"); process.exit(0); }
+if (args[0] === "--version") {
+  writeFileSync(join(folder, "version-cwd"), process.cwd());
+  console.log(kase.version ?? "1.5.22");
+  process.exit(0);
+}
 if (args[0] === "models") {
   writeFileSync(join(folder, "models-ran"), String(process.pid));
   if (kase.signedIn === false) { console.error("Please sign in"); process.exit(1); }
@@ -54,11 +64,13 @@ let next = 1000;
 const waiting = new Map();
 const ask = (method, params) => new Promise((resolve) => { const id = next++; waiting.set(id, resolve); send({ id, method, params }); });
 let prompts = 0;
+let verifier = false;
 const claimFirst = () => {
   try { writeFileSync(join(folder, "first-taken"), String(process.pid), { flag: "wx" }); return true; } catch { return false; }
 };
 async function prompt(id, params) {
   const text = params.prompt.map((p) => p.text).join("");
+  if (text.startsWith("# OpenQodex review brief: verify")) verifier = true;
   const n = prompts++;
   const turn = (n === 0 && kase.first && claimFirst() ? kase.first : null) ?? kase.turns?.[n] ?? kase.every ?? { answer: "auto" };
   for (const e of turn.events ?? []) update(fill(e));
@@ -95,11 +107,16 @@ process.stdin.on("data", (chunk) => {
       resolve?.(msg.result ?? msg.error);
       continue;
     }
-    if (msg.method === "initialize") { if (!kase.hang) send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } }); }
+    if (msg.method === "initialize" && kase.crash) process.stderr.write(kase.crash.stderr, () => process.exit(kase.crash.code));
+    else if (msg.method === "initialize") { if (!kase.hang) send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: {}, ...(kase.auth === false ? { authMethods: [{ id: "oauth", name: "Sign in with Google" }] } : {}) } }); }
+    else if (msg.method === "session/new" && kase.auth === false) send({ id: msg.id, error: { code: -32000, message: "Authentication required" } });
     else if (msg.method === "session/new") send({ id: msg.id, result: { sessionId: "s1", models: { availableModels: (kase.models ?? ["gemini-4-neon-high", "gemini-4-neon-low"]).map((modelId) => ({ modelId, name: modelId })) } } });
     else if (msg.method === "session/set_model") send({ id: msg.id, result: {} });
     else if (msg.method === "session/prompt") void prompt(msg.id, msg.params);
     else send({ id: msg.id, error: { code: -32601, message: `no method ${msg.method}` } });
   }
 });
-process.stdin.on("end", () => process.exit(0));
+process.stdin.on("end", () => {
+  if (kase.lateWrite && verifier) writeFileSync(join(cwd, kase.lateWrite), "written after the last answer\n");
+  process.exit(0);
+});

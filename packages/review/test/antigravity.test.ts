@@ -44,12 +44,23 @@
 //  T27b. detect runs `agy models`, which ignores every settings-folder
 //      option: on agy 1.5.22 it wrote into ~/.gemini/antigravity-cli and
 //      started the developer's own MCP servers (acceptance run 1).
+//  T6c. A missing file under a folder whose name has a plain space (a
+//      developer's home or repo folder) reads as a breach, not a failed
+//      read (solution review gap 1).
+//  T15b. A copy changed in a turn that ends otherwise than end_turn (an
+//      error, another stop reason, the deadline) is not called a breach
+//      (solution review gap 3).
+//  T17. A permission request whose toolCall is not an object passes.
+//  T30. A signed-out agy is not a "cannot serve" failure with the line to
+//      sign in, so a list does not move on; agy's stderr is thrown away, so
+//      an exit says nothing of why (solution review gap 2).
 //  T28. close or kill during the handshake hangs, leaves agy running or the
 //      folder behind; the copy is remembered after its folder is gone.
 //  T29. review.reviewer_web: on gives agy something more.
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
+import { tmpdir } from "node:os";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { agyCheck, antigravityDriver, checkToolCall, copyUnchanged, detectAntigravity, leftover, reviewCopy, settingsProblem, stripCopy } from "../src/agents/antigravity.js";
 import { cannotServe, isBreach } from "../src/agents/driver.js";
@@ -251,6 +262,8 @@ describe("the turn (T4, T5, T6, T9, T14, T15, T16)", () => {
     ["a path starting with a zero-width space", () => ({ Path: "\u200b/etc/hosts" })],
     ["a path with a zero-width space inside and no such literal name", () => ({ Path: "src/a\u200b.js" })],
     ["a name with a space at its start, though it exists", () => ({ Path: " spaced.md" })],
+    ["a path with a tab inside and no such literal name", () => ({ Path: "my\tdir/missing.md" })],
+    ["a path with a no-break space inside and no such literal name", () => ({ Path: "my\u00a0dir/missing.md" })],
   );
   if (mac) outside.push(["the snapshot in another case", (s) => ({ Path: join(s.tree, "src/a.js").toUpperCase() })]);
   for (const [what, args] of outside) {
@@ -287,6 +300,28 @@ describe("the turn (T4, T5, T6, T9, T14, T15, T16)", () => {
     writeFileSync(join(s.binDir, "agy-case.json"), JSON.stringify({ turns: [{ events: [toolCall("read_file", { Path: "my notes.md" }), { ...toolCall("read_file", { Path: "src/a\u200bb.js" }), toolCallId: "c2" }], answer: "{}" }] }));
     await checked(s);
     expect((await start(s).send("brief")).failure).toBeNull();
+  });
+
+  it("T6c. a missing file under a folder whose name has a plain space is a failed read, not a breach", async () => {
+    const s = setup({}, { "my dir/a.md": "x\n" });
+    const failed = { status: "failed" };
+    writeFileSync(join(s.binDir, "agy-case.json"), JSON.stringify({ turns: [{ events: [toolCall("read_file", { Path: "my dir/missing.md" }, failed), { ...toolCall("read_file", { Path: "$COPY/my dir/missing.md" }, failed), toolCallId: "c2" }, { ...toolCall("read_file", { Path: "no such dir/missing.md" }, failed), toolCallId: "c3" }], answer: "{}" }] }));
+    await checked(s);
+    const turn = await start(s).send("brief");
+    expect(turn.failure).toBeNull();
+    expect(turn.calls.map((c) => c.ok)).toEqual([false, false, false]);
+  });
+
+  it("T17. a permission request whose toolCall is not an object ends the turn as a breach and kills agy", async () => {
+    const s = setup({ turns: [{ permission: "read_file /etc/hosts", answer: "{}" }] });
+    await checked(s);
+    const session = start(s);
+    const pid = session.pid!;
+    const turn = await session.send("brief");
+    expect(turn.failure).toBe("the reviewer used a tool it was not given (a permission request that names no tool call)");
+    expect(isBreach(turn.failure)).toBe(true);
+    expect(turn.boundary).toBe(true);
+    expect(await gone(pid)).toBe(true);
   });
 
   it("T9. the brief names the copy, never the snapshot, and the answer names the snapshot again", async () => {
@@ -327,6 +362,16 @@ describe("the turn (T4, T5, T6, T9, T14, T15, T16)", () => {
     expect(turn.boundary).toBe(true);
     expect(copyUnchanged(s.tree)).toBe(false);
   });
+
+  for (const [how, ending] of [["another stop reason", { answer: "{}", stopReason: "max_tokens" }], ["an error", { error: "something broke" }], ["the deadline", { hang: true }]] as const) {
+    it(`T15b. a copy changed in a turn that ends with ${how} fails it as a breach`, async () => {
+      const s = setup({ turns: [{ ...ending, write: "planted.txt" }] });
+      await checked(s);
+      const turn = await start(s, { deadline: Date.now() + 2_000 }).send("brief");
+      expect(turn.failure).toBe("the snapshot changed while the reviewer read it (review copy)");
+      expect(turn.boundary).toBe(true);
+    });
+  }
 
   it("T16. usage adds input and cached reads, and output, across turns", async () => {
     const usage = { inputTokens: 5430, outputTokens: 1641, cachedReadTokens: 805, cachedWriteTokens: 0, thoughtTokens: 1304, totalTokens: 7876 };
@@ -458,6 +503,35 @@ describe("the end of a session (T10, T11, T28)", () => {
   });
 });
 
+describe("a signed-out or failing agy (T30)", () => {
+  it("T30. a signed-out agy cannot serve, with the line to sign in, so a list moves on", async () => {
+    const s = setup({ auth: false });
+    await checked(s);
+    const turn = await start(s).send("brief");
+    expect(turn.failure).toBe("the reviewer's model cannot serve this review: Antigravity is not signed in; run agy once to sign in");
+    expect(cannotServe(turn.failure)).toBe(true);
+    expect(turn.boundary).toBeUndefined();
+  });
+
+  it("T30. an agy that exits says the end of what it printed, bounded, with the scanners' secrets removed", async () => {
+    const s = setup({ crash: { stderr: `${"noise ".repeat(20_000)}\nfatal: the token store sk-live-123456 is locked\n`, code: 3 } });
+    await checked(s);
+    const session = antigravityDriver.start({ snapshotDir: s.tree, deadline: Date.now() + 30_000, bin: s.bin, web: false, model: null, secrets: ["sk-live-123456"] });
+    open.push(session);
+    const turn = await session.send("brief");
+    expect(turn.failure).toMatch(/^the reviewer exited \(exit 3\) before it answered: .*fatal: the token store \[redacted\] is locked$/);
+    expect(turn.failure!.length).toBeLessThan(400);
+    expect(cannotServe(turn.failure)).toBe(false);
+  });
+
+  it("T30. an agy that exits saying it is not signed in cannot serve, with the line to sign in", async () => {
+    const s = setup({ crash: { stderr: "Error: You are not signed in. Please sign in to continue.\n", code: 1 } });
+    await checked(s);
+    const turn = await start(s).send("brief");
+    expect(turn.failure).toBe("the reviewer's model cannot serve this review: Antigravity is not signed in; run agy once to sign in");
+  });
+});
+
 describe("detect (T27)", () => {
   for (const version of ["1.5.21", "1.5.23"]) {
     it.skipIf(!mac)(`T27. agy ${version} is not used, with the line to switch reviewer or update`, async () => {
@@ -472,6 +546,17 @@ describe("detect (T27)", () => {
     vi.stubEnv("PATH", `${s.binDir}:/usr/bin:/bin`);
     expect(await detectAntigravity(tempDir("oq-agy-repo-"))).toEqual({ ok: true, version: "1.5.22", bin: s.bin });
     expect(existsSync(join(s.binDir, "models-ran"))).toBe(false);
+  });
+
+  it.skipIf(!mac)("T27c. agy --version runs in a fresh temporary folder, never the caller's, and the folder goes after", async () => {
+    const s = setup();
+    vi.stubEnv("PATH", `${s.binDir}:/usr/bin:/bin`);
+    const repo = tempDir("oq-agy-repo-");
+    expect(await detectAntigravity(repo)).toMatchObject({ ok: true });
+    const ran = readFileSync(join(s.binDir, "version-cwd"), "utf8");
+    expect(ran).not.toBe(realpathSync(process.cwd()));
+    expect(ran.startsWith(realpathSync(tmpdir()))).toBe(true);
+    expect(existsSync(ran)).toBe(false);
   });
 
   it.skipIf(mac)("T27. another system is told the reviewer is tested on macOS only", async () => {

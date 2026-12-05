@@ -98,6 +98,8 @@ export function servingFailure(kind: string, said: string): string | null {
       return `${MODEL_CANNOT_SERVE}: nothing answered at its address (${said})`;
     case "network":
       return `${MODEL_CANNOT_SERVE}: the connection kept failing (${said})`;
+    case "signed-out":
+      return `${MODEL_CANNOT_SERVE}: ${said}`;
     default:
       return null;
   }
