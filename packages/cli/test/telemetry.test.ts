@@ -105,7 +105,7 @@ async function waitFor(check: () => boolean, ms: number, what: string): Promise<
 // ---------- the capture server ----------
 
 type Hit = { at: number; url: string; headers: IncomingHttpHeaders; body: string; closedAt?: number };
-type Mode = "ok" | "hold" | "500" | "drop";
+type Mode = "ok" | "hold" | "500" | "drop" | "402";
 type Server = { url: string; hits: Hit[]; close: () => Promise<void> };
 type Envelope = { uuid: string; event: string; distinct_id: string; timestamp: string; properties: Record<string, unknown> };
 
@@ -131,6 +131,9 @@ async function capture(mode: Mode = "ok", marker?: string): Promise<Server> {
       else if (mode === "500") {
         res.statusCode = 500;
         res.end();
+      } else if (mode === "402") {
+        res.statusCode = 402;
+        res.end('{"error":{"message":"plan limit"}}');
       } else if (mode === "drop") req.socket.destroy();
       // hold: no answer at all
     });
@@ -1295,6 +1298,25 @@ describe("counting reviews (failure 16)", () => {
     expect(props).toMatchObject({ ended: "interrupted", reviewer: "keyed" });
     expect(props).not.toHaveProperty("reviewerVersion");
     for (const secret of ["sk-stub-telemetry", "stub-model", provider.url]) expect(JSON.stringify(events(server))).not.toContain(secret);
+  }, 90_000);
+
+  it("a keyed reviewer that started and failed, leaving no reviewer, is counted as keyed with no version", async () => {
+    const server = await capture();
+    // The keyed provider, the project's only reviewer: a stand-in on
+    // loopback that says its plan limit is reached, so the list runs out.
+    const provider = await capture("402");
+    const b = box({ change: NOTES, config: `${BASE}review:\n  reviewers:\n    - provider: stub\n      model: "4.7"\n` });
+    seedId(b);
+    mkdirSync(b.oqHome, { recursive: true });
+    writeFileSync(join(b.oqHome, "config.yaml"), `providers:\n  stub:\n    base_url: ${provider.url}/v1\n    key_env: STUB_KEY\n`);
+    const r = await runCli(REVIEW, { cwd: b.repo, env: onEnv(b, server.url, { STUB_KEY: "sk-stub-telemetry", ...NO_NODE_NETWORK }) });
+    expect(r.status, r.stderr).toBe(2);
+    expect(provider.hits.length).toBeGreaterThan(0);
+    await waitFor(() => named(server, "review.completed").length === 1, 10_000, "the review's event");
+    const props = named(server, "review.completed")[0]!.properties;
+    expect(props).toMatchObject({ ended: "unavailable", reviewer: "keyed" });
+    expect(props).not.toHaveProperty("reviewerVersion");
+    for (const secret of ["sk-stub-telemetry", "4.7", provider.url]) expect(JSON.stringify(events(server))).not.toContain(secret);
   }, 90_000);
 
   it("a review with no reviewer is counted once, as unavailable", async () => {

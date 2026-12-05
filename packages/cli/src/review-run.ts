@@ -566,8 +566,9 @@ export async function runReview(o: ReviewOptions): Promise<number> {
         ended,
         cleanupFailed,
         exitCode,
-        reviewer: keyed ? "keyed" : (reviewer?.driver ?? null),
-        ...(reviewer && !keyed ? { reviewerVersion: reviewer.version } : {}),
+        // No completion names a keyed reviewer that started and failed: the
+        // first one to start decides, as for a stopped review.
+        ...(keyed ? { reviewer: "keyed" } : reviewerProps()),
         completion: result.ended === "reviewed" ? result.completion : merged ? leadRecord : (keyedClosed?.completion ?? null),
         report: result.ended === "reviewed" ? result.report : (merged ?? keyedClosed?.report ?? null),
         ...(merged?.seats ? { seats: merged.seats.length, seatsComplete: merged.seats.filter((x) => x.status === "complete").length } : {}),
