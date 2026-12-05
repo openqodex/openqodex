@@ -340,6 +340,9 @@ export function validateComparison(record, { root = benchRoot, build } = {}) {
     }
     const settings = manifest.reviewers?.[reviewer.reviewer]?.settings;
     need((settings?.effort ?? null) === reviewer.effort && (settings?.maxOutputTokens ?? null) === reviewer.maxOutputTokens, `run ${r.runId} differs from its reviewer settings`);
+    // The case's title and body, by validateRunManifest's rule: the control always gets them.
+    const control = reviewer.reviewer === "control";
+    need((control ? "on" : (manifest.review?.intent ?? "off")) === (reviewer.intent ?? (control ? "on" : "off")), `run ${r.runId} stated intent setting differs from its reviewer settings`);
     validateRunBoard(e, folder, ids, r.casesNotRun, record.boards[SUITES[e.suite]?.board], { root });
     const repeats = repeatRefusal(record, e);
     const excused = (record.exceptions ?? []).some((x) => object(x) && x.runId === r.runId && x.jobId === "*" && text(x.why));

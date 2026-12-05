@@ -611,6 +611,13 @@ describe("frozen comparisons", () => {
       expect(() => validateComparison(f.record, f.options)).toThrow(/reviewer settings/);
     });
   }
+  it("refuses a run whose stated intent setting differs from its reviewer's pin", () => {
+    const f = fixture(); const run = runFixture(f);
+    run.manifest.review = { intent: "off" }; run.save();
+    expect(validateComparison(f.record, f.options).accepted).toBe(false);
+    run.manifest.review = { intent: "on" }; run.save();
+    expect(() => validateComparison(f.record, f.options)).toThrow(/intent/);
+  });
   for (const list of ["asset", "private"]) it(`refuses an edited legacy manifest after verifying the ${list} list hash`, () => {
     const f = fixture(); const run = runFixture(f, false, list);
     expect(validateComparison(f.record, f.options).accepted).toBe(false);
