@@ -78,6 +78,10 @@ const gitEnv = (): NodeJS.ProcessEnv => {
 const CI_MARKERS = ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "JENKINS_URL", "TF_BUILD", "TEAMCITY_VERSION", "BUILDKITE", "CODEBUILD_BUILD_ID", "BUILDER_OUTPUT"];
 const STRIP = [...CI_MARKERS, ...AGENT_ENV, "DO_NOT_TRACK", "OPENQODEX_OFFLINE", "OPENQODEX_REVIEW_DEPTH", "OPENQODEX_SKIP", "OPENQODEX_LAUNCHER", "OPENQODEX_TELEMETRY_KEY", "OPENQODEX_E2E", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", ...GIT_OVERRIDES];
 
+// The Node settings that send a keyed provider's call elsewhere, which a
+// developer's shell may set: a keyed run in a test leaves them out.
+const NO_NODE_NETWORK = { NODE_USE_ENV_PROXY: undefined, NODE_OPTIONS: undefined, NODE_TLS_REJECT_UNAUTHORIZED: undefined, NODE_EXTRA_CA_CERTS: undefined, SSL_CERT_FILE: undefined, SSL_CERT_DIR: undefined };
+
 // No run prints a line about usage data: it is never announced on the terminal.
 const ANNOUNCED = /anonymous|sends usage data/i;
 // How long a worker may live (its hard stop is 4 seconds), with a margin.
@@ -1274,7 +1278,7 @@ describe("counting reviews (failure 16)", () => {
     seedId(b);
     mkdirSync(b.oqHome, { recursive: true });
     writeFileSync(join(b.oqHome, "config.yaml"), `providers:\n  stub:\n    base_url: ${provider.url}/v1\n    key_env: STUB_KEY\n`);
-    const review = start([...REVIEW, "--reviewer", "stub:stub-model-v1.2"], { cwd: b.repo, env: onEnv(b, server.url, { STUB_KEY: "sk-stub-telemetry" }) });
+    const review = start([...REVIEW, "--reviewer", "stub:stub-model-v1.2"], { cwd: b.repo, env: onEnv(b, server.url, { STUB_KEY: "sk-stub-telemetry", ...NO_NODE_NETWORK }) });
     await waitFor(() => existsSync(asked), 60_000, "the keyed provider to be asked");
     review.kill("SIGINT");
     const r = await review.done;
