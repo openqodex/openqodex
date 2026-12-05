@@ -19,8 +19,15 @@
 //  T6. A read outside the copy passes (absolute, ../, /../, the snapshot
 //      itself, another case, $HOME), a malformed call passes, or a Remix
 //      name such as posts.$slug.tsx or 100%.md in the copy fails.
+//  T6b. A path agy may expand before reading (~, ~/, ~user, leading or
+//      trailing whitespace) is placed in the copy as written, so a read of
+//      the home folder or /etc passes (security review finding 1).
 //  T7. The copy keeps a file or folder of the strip list, a link or a fifo,
 //      loses a read-only file, or a survivor is not found by the walk.
+//  T7b. A name that only Unicode folding makes a stripped name (.agentſ,
+//      fullwidth ＡＧＥＮＴＳ.md) survives the copy or the walk, though a
+//      case-insensitive disk or agy reads it as the stripped one (security
+//      review finding 2).
 //  T8. start without a verified copy starts agy, in the snapshot.
 //  T9. The brief reaches agy naming the snapshot, or the answer comes back
 //      naming the copy.
@@ -228,6 +235,14 @@ describe("the turn (T4, T5, T6, T9, T14, T15, T16)", () => {
     ["a missing Path", () => ({})],
     ["an empty Path", () => ({ Path: "" })],
   ];
+  outside.push(
+    ["~/ (the home folder)", () => ({ Path: "~/.ssh/id_ed25519" })],
+    ["~ alone", () => ({ Path: "~" })],
+    ["~user", () => ({ Path: "~root/.ssh/id_ed25519" })],
+    ["a path with leading whitespace", () => ({ Path: " /etc/hosts" })],
+    ["a path with trailing whitespace", () => ({ Path: "/etc/hosts\n" })],
+    ["a relative path with whitespace and no such literal name", () => ({ Path: "src/a.js " })],
+  );
   if (mac) outside.push(["the snapshot in another case", (s) => ({ Path: join(s.tree, "src/a.js").toUpperCase() })]);
   for (const [what, args] of outside) {
     it(`T6. a read_file of ${what} ends the turn as a breach and kills agy`, async () => {
@@ -256,6 +271,13 @@ describe("the turn (T4, T5, T6, T9, T14, T15, T16)", () => {
     const turn = await start(s).send("brief");
     expect(turn.failure).toBeNull();
     expect(turn.calls).toHaveLength(2);
+  });
+
+  it("T6b. a name with a space that exists in the copy as written is read normally", async () => {
+    const s = setup({}, { " spaced.md": "x\n", "spaced.md": "y\n" });
+    writeFileSync(join(s.binDir, "agy-case.json"), JSON.stringify({ turns: [{ events: [toolCall("read_file", { Path: " spaced.md" })], answer: "{}" }] }));
+    await checked(s);
+    expect((await start(s).send("brief")).failure).toBeNull();
   });
 
   it("T9. the brief names the copy, never the snapshot, and the answer names the snapshot again", async () => {
@@ -334,6 +356,15 @@ describe("the copy (T7, T8)", () => {
     expect(leftover(copy)).toBeNull();
     mkdirSync(join(copy, "deep", ".Agents"), { recursive: true });
     expect(leftover(copy)).toBe("deep/.Agents");
+  });
+
+  it("T7b. names that fold to a stripped name are left out of the copy, and the walk finds one", async () => {
+    const s = setup({}, { ".agent\u017f/rules.md": "x", "\uff21\uff27\uff25\uff2e\uff34\uff33.md": "x", "lib/gem\u0131n\u0131.md": "x", "src/a.js": "a\n" });
+    await checked(s);
+    const copy = join(s.folder, "agy", "copy");
+    expect(readdirSync(copy, { recursive: true }).map(String).sort()).toEqual(["lib", "src", "src/a.js"]);
+    mkdirSync(join(copy, "deep", ".Agent\u017f"), { recursive: true });
+    expect(leftover(copy)).toBe("deep/.Agent\u017f");
   });
 
   it("T8. without a verified copy agy is never started", async () => {

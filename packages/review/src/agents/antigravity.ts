@@ -32,6 +32,7 @@ import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { constants, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { homedir } from "node:os";
 import { promisify } from "node:util";
 import type { ReviewerUsage } from "@openqodex/core";
 import { checkoutsDir } from "../checkouts.js";
@@ -161,7 +162,11 @@ function within(root: string, path: string): boolean {
   return rel === "" || (!isAbsolute(rel) && rel.split(sep)[0] !== "..");
 }
 
-const stripped = (name: string): boolean => STRIPPED.includes(name.toLowerCase());
+// A name as a case-insensitive disk or agy may match it: compatibility
+// forms joined (fullwidth letters), then folded through upper case, so a
+// long s or a dotless i reads as its plain letter (.agentſ is .agents).
+const folded = (name: string): string => name.normalize("NFKC").toUpperCase().toLowerCase().normalize("NFKC");
+const stripped = (name: string): boolean => STRIPPED.includes(folded(name));
 
 // The first entry of `copy` the strip list should have removed, a link, or
 // anything not a plain file or folder, as a path relative to it; else null.
@@ -249,37 +254,47 @@ export async function agyCheck(snapshotDir: string, register: (cleanup: (() => v
 }
 
 // Why `path`, as agy named it, is not inside the copy; null when it is.
-// Relative paths resolve against the copy, through the real path of their
-// deepest existing folder. A `$` or `%` is taken only when that literal name
-// exists in the copy (as trace.ts takes a Remix route such as
-// posts.$slug.tsx): it may be a variable a shell would expand.
+// agy may read a path otherwise than as written, so every reading must be
+// inside: as written and trimmed, each resolved against the copy, and `~`
+// or `~/` as the home folder. `~user` cannot be placed and fails. A path
+// agy may expand (a `$`, a `%`, a leading `~`, or whitespace at either end)
+// is taken only when that literal name exists in the copy, as trace.ts
+// takes a Remix route such as posts.$slug.tsx.
 export function outsideCopy(copy: Copy, path: unknown): string | null {
   if (typeof path !== "string" || path === "") return "no path";
   if (path.includes("\0")) return path;
-  const full = isAbsolute(path) ? resolve(path) : resolve(copy.copy, path);
-  if (/[$%]/.test(path)) {
-    let there = false;
+  const readings: string[] = [];
+  for (const p of new Set([path, path.trim()])) {
+    if (p === "") return path;
+    if (p === "~" || p.startsWith("~/")) readings.push(join(homedir(), p.slice(1)));
+    else if (p.startsWith("~")) return path;
+    readings.push(isAbsolute(p) ? resolve(p) : resolve(copy.copy, p));
+  }
+  if (/[$%]/.test(path) || path.trimStart().startsWith("~") || path !== path.trim()) {
     try {
-      lstatSync(full);
-      there = true;
+      lstatSync(isAbsolute(path) ? resolve(path) : resolve(copy.copy, path));
     } catch {
-      there = false;
+      return path;
     }
-    if (!there) return path;
   }
-  let head = full;
-  const rest: string[] = [];
-  while (!existsSync(head) && dirname(head) !== head) {
-    rest.unshift(basename(head));
-    head = dirname(head);
+  for (const full of readings) {
+    let head = full;
+    const rest: string[] = [];
+    while (!existsSync(head) && dirname(head) !== head) {
+      rest.unshift(basename(head));
+      head = dirname(head);
+    }
+    const real = join(realDir(head), ...rest);
+    if (!(within(copy.real, real) || within(copy.copy, real))) return path;
   }
-  const real = join(realDir(head), ...rest);
-  return within(copy.real, real) || within(copy.copy, real) ? null : path;
+  return null;
 }
 
 // The breach lines: words the review's BREACH test knows.
 const usedTool = (name: string) => `the reviewer used a tool it was not given (${name})`;
-const readOutside = (path: string) => `the reviewer read outside the snapshot (${path}, outside the review copy)`;
+// A control character in agy's path is shown escaped, so the line stays one.
+// oxlint-disable-next-line no-control-regex
+const readOutside = (path: string) => `the reviewer read outside the snapshot (${path.replace(/[\u0000-\u001f\u007f]/g, (c) => JSON.stringify(c).slice(1, -1))}, outside the review copy)`;
 const copyChanged = `${SNAPSHOT_CHANGED} (review copy)`;
 
 // One tool call as agy reported it: a failure line when it breaks the
