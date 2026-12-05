@@ -21,6 +21,8 @@
 //  8. An unrelated unknown key in an entry stops the file, where today it
 //     is a warning.
 //  9. A YAML alias that points back at itself hangs or crashes the check.
+// 10. A custom scanner's severity_map whose scanner names a label
+//     `providers` is refused, though it is the scanner's own word.
 import { describe, expect, it } from "vitest";
 import { configHash, entryLabel, entryName, parseConfig } from "../src/index.js";
 
@@ -91,6 +93,12 @@ describe("a provider entry in the repository file", () => {
     expect(error("review:\n  providers:\n    x: {}\n")).toMatch(/^\.openqodex\/config\.yaml sets review\.providers\./);
     expect(error("graph:\n  a:\n    b:\n      Providers: {}\n")).toMatch(/^\.openqodex\/config\.yaml sets graph\.a\.b\.Providers\./);
     expect(error("scanners:\n  custom:\n    - providers: {}\n")).toMatch(/sets scanners\.custom\[0\]\.providers\./);
+  });
+
+  it("10. takes a custom scanner's severity label named providers", () => {
+    const custom = "scanners:\n  custom:\n    - source: https://github.com/example/jsontool\n      run: jsontool --json {target}\n      format: json-map\n      map:\n        items: r\n        file: f\n        line: l\n        rule: r\n        message: m\n        severity_map: { providers: low, Providers: high }\n";
+    expect(JSON.stringify(parseConfig(custom).config.custom)).toContain('"severity_map":{"providers":"low","Providers":"high"}');
+    expect(error(`${custom}providers: {}\n`)).toMatch(/^\.openqodex\/config\.yaml sets providers\./);
   });
 
   it("7. refuses an address or a key directly under the review block", () => {

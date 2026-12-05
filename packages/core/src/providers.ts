@@ -87,7 +87,8 @@ function refusal(file: string, where: string): never {
 // about there). `data` is the file as parsed, its review block already
 // under the name `review`; `where` prints a path as the developer wrote it
 // (pr_review, not review). A YAML alias may share or loop one object: each
-// is walked once.
+// is walked once. A providers key anywhere stops the file, except as a
+// label in a custom scanner's severity_map.
 export function refuseProviderKeys(data: unknown, file: string, where: (path: PropertyKey[]) => string): void {
   const seen = new Set<object>();
   const walk = (value: unknown, path: PropertyKey[]): void => {
@@ -97,8 +98,10 @@ export function refuseProviderKeys(data: unknown, file: string, where: (path: Pr
       value.forEach((v, i) => walk(v, [...path, i]));
       return;
     }
+    // A severity_map's keys are a scanner's own labels, never settings.
+    const labels = path.length > 0 && typeof path.at(-1) === "string" && squash(path.at(-1) as string) === "severitymap";
     for (const [k, v] of Object.entries(value)) {
-      if (squash(k) === "providers") refusal(file, where([...path, k]));
+      if (!labels && squash(k) === "providers") refusal(file, where([...path, k]));
       walk(v, [...path, k]);
     }
   };
