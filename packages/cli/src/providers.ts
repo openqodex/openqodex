@@ -344,7 +344,7 @@ export function networkProblem(name: string, env: NodeJS.ProcessEnv, execArgv: r
 }
 
 // A path pattern of `repos`, absolute or from `~/` (definition() refuses
-// any other): `~` is the account's home, `*` any name, `**` any folders. Every other character is itself. Matched one part at a
+// any other): `~` is the account's home, `*` any name (never across a separator, / or the platform's own), `**` any folders. Every other character is itself. Matched one part at a
 // time over the set of path positions reached so far, so the time grows
 // with the pattern's length times the path's, never faster.
 function repoMatches(pattern: string, path: string, account: string): boolean {
@@ -356,7 +356,7 @@ function repoMatches(pattern: string, path: string, account: string): boolean {
     let on = false;
     for (let j = 0; j <= n; j++) {
       if (part === "**") next[j] = on = on || reached[j]!;
-      else if (part === "*") next[j] = on = reached[j]! || (on && path[j - 1] !== "/");
+      else if (part === "*") next[j] = on = reached[j]! || (on && path[j - 1] !== "/" && path[j - 1] !== sep);
       else if (reached[j] && path.startsWith(part, j)) next[j + part.length] = true;
     }
     reached = next;
