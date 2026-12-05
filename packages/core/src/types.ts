@@ -938,7 +938,7 @@ export type SeatRecord = {
   passed?: PassedReviewer[];
   // A keyed provider only: each address the change was sent to.
   sent_to?: string[];
-  // The addresses in sent_to the change reached with no key.
+  // The addresses in sent_to no request reached with a key.
   keyless?: string[];
   completion?: AnyCompletionRecord;
 };

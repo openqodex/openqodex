@@ -50,6 +50,7 @@ import { decideIncremental } from "../src/incremental.js";
 import { reviewerError } from "../src/agents/driver.js";
 import type { ReviewerDriver, ReviewerSession, Turn } from "../src/agents/driver.js";
 import type { ModelReviewer } from "../src/reviewer.js";
+import { ProviderError } from "../src/providers/openai-chat.js";
 import { fixtureModel } from "./fixture-model.js";
 import { reviewAnswer } from "../../../tests/chat-stub.mjs";
 import { tempDir, removeTempDirs } from "../../../tests/temp-dirs.mjs";
@@ -113,7 +114,7 @@ function tool(name: string, log: Log, how: { findings?: Found[]; limit?: boolean
   return driver;
 }
 
-async function review(opts: { seats: ReviewerEntry[]; standIns?: ReviewerEntry[]; drivers: ReviewerDriver[]; keyed?: Record<string, ModelReviewer>; blockOn?: "major"; log?: Log; stages?: boolean; timeoutMs?: number; fallback?: boolean; noKey?: string[] }) {
+async function review(opts: { seats: ReviewerEntry[]; standIns?: ReviewerEntry[]; drivers: ReviewerDriver[]; keyed?: Record<string, ModelReviewer>; blockOn?: "major"; log?: Log; stages?: boolean; timeoutMs?: number; fallback?: boolean; noKey?: string[]; host?: string }) {
   const dir = tempDir("oq-sbs-repo-");
   const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@openqodex.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: dir, encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main");
@@ -135,7 +136,8 @@ async function review(opts: { seats: ReviewerEntry[]; standIns?: ReviewerEntry[]
     const k = opts.keyed?.[entry.provider];
     if (k === undefined) return { ok: false, reason: `${entry.provider} is not set up on this machine` };
     const reviewer: ModelReviewer = { ...k, complete: (request) => { log.push(`request ${entry.provider}`); return k.complete.call(k, request); } };
-    return { ok: true, reviewer, host: `${entry.provider}.example`, baseUrl: `https://${entry.provider}.example/v1`, keyEnv: opts.noKey?.includes(entry.provider) ? null : `${entry.provider.toUpperCase()}_KEY`, fallback: opts.fallback ?? false };
+    const host = opts.host ?? `${entry.provider}.example`;
+    return { ok: true, reviewer, host, baseUrl: `https://${host}/v1`, keyEnv: opts.noKey?.includes(entry.provider) ? null : `${entry.provider.toUpperCase()}_KEY`, fallback: opts.fallback ?? false };
   };
   const result: ReviewCoreResult = await runReviewCore(
     { repoRoot: dir, config: makeConfig({ stages: opts.stages ?? false, ...(opts.blockOn ? { blockOnSeverity: opts.blockOn } : {}) }), scope: {}, target: head, only: ["osv-scanner"], noGraph: true, reviewer: opts.standIns ?? "auto", sideBySide: opts.seats, web: false, timeoutMs: opts.timeoutMs ?? 30_000, runtimeVersion: "0.0.0-test" },
@@ -350,6 +352,16 @@ describe("reviewers side by side in the review core", () => {
     const keyless = (c: unknown) => (c as { reviewer: { keyless?: true } }).reviewer.keyless;
     expect([lead.name, keyless(r.report.completion)]).toEqual(["stub:stub-model", undefined]);
     expect(keyless(other.completion)).toBe(true);
+  });
+
+  it("6d. an address one provider reached with a key is never called keyless when another reaches it with none (second review findings 24, 30)", async () => {
+    const a: ModelReviewer = { kind: "model", model: "a-model", async complete() { throw new ProviderError("plan-limit", "a hit its usage or plan limit (no credits)", "no credits"); } };
+    const b = fixtureModel({ model: "b-model" });
+    const { result } = await review({ seats: [{ tool: "claude" }, { provider: "a", model: "a-model" }], standIns: [{ provider: "b", model: "b-model" }], drivers: [tool("claude", [], { findings: [] })], keyed: { a, b }, noKey: ["b"], host: "shared.example", fallback: true });
+    const r = sideBySide(result);
+    expect(b.requests.length).toBeGreaterThan(0);
+    const s = r.report.seats![1]!;
+    expect([s.status, s.sent_to, s.keyless]).toEqual(["complete", ["shared.example"], undefined]);
   });
 
   it("6b. a keyed seat that sent no request names no address it sent to (review finding 38)", async () => {

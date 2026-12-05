@@ -473,7 +473,7 @@ type SeatState = {
   runNotes: boolean;
   // Each address a keyed reviewer of this seat sent the change to.
   sentTo: string[];
-  // The addresses in sentTo reached with no key.
+  // The addresses in sentTo no request reached with a key.
   keyless: string[];
   say: (line: string) => void;
   warn: (line: string) => void;
@@ -990,8 +990,11 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
             reviewer: {
               ...keyed.reviewer,
               complete: (request) => {
-                if (!ctx.sentTo.includes(keyed.host)) ctx.sentTo.push(keyed.host);
-                if (keyed.keyEnv === null && !ctx.keyless.includes(keyed.host)) ctx.keyless.push(keyed.host);
+                // An address is keyless only while no request to it took a key.
+                const first = !ctx.sentTo.includes(keyed.host);
+                if (first) ctx.sentTo.push(keyed.host);
+                if (keyed.keyEnv !== null) ctx.keyless = ctx.keyless.filter((h) => h !== keyed.host);
+                else if (first) ctx.keyless.push(keyed.host);
                 return keyed.reviewer.complete.call(keyed.reviewer, request);
               },
             },
