@@ -418,13 +418,22 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       // cannot plant it the way it can carry files under .openqodex/. A review
       // run in another mode than the repository's review.stages requires
       // (--stages, or a --config file that sets another) writes none, so it
-      // never replaces the receipt the push gate counts.
-      const stages = o.flags.config === undefined ? config.stages : loadConfig(repoRoot, undefined, { runtimeVersion: __OPENQODEX_VERSION__ }).config.stages;
+      // never replaces the receipt the push gate counts. A repository config
+      // that cannot load writes none either: the push hooks cannot read it.
+      let stages: boolean | null = config.stages;
+      if (o.flags.config !== undefined) {
+        try {
+          stages = loadConfig(repoRoot, undefined, { runtimeVersion: __OPENQODEX_VERSION__ }).config.stages;
+        } catch (error) {
+          stages = null;
+          warn(`openqodex: could not read the repository's config, so this review is not recorded for the push hooks: ${(error as Error).message.split("\n")[0]}`);
+        }
+      }
       const required = stages ? "staged" : "one-step";
       const ran = out.report.review_mode?.mode;
-      if (ran !== undefined && ran !== required) {
+      if (stages !== null && ran !== undefined && ran !== required) {
         warn(`openqodex: this review ran ${ran}, and review.stages: ${stages} needs a ${required} review before a push, so it is not recorded for the push hooks.`);
-      } else {
+      } else if (stages !== null) {
         try {
           writeHomeReceipt(openqodexHomeDir(), repoRoot, gateReceipt(out.report, completion.status, shown, out.paths.html, config));
         } catch (error) {

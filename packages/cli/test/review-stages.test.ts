@@ -12,11 +12,12 @@
 //  4. `--stages one-step` in a staged repo writes a receipt the push gate
 //     counts, so the flag gets past the repo's gate; or writes one the gate
 //     refuses over the passing staged receipt of the same change, so a push
-//     the repo allowed is denied.
+//     the repo allowed is denied; or, under --config, a repository config
+//     that cannot load stops the review or lets a receipt through.
 //  5. A one-step review's nitpick observation blocks a push under
 //     block_on_severity: nitpick, or is not in the report.
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getChange } from "@openqodex/core";
@@ -189,6 +190,19 @@ describe("the mode a review runs in", () => {
     expect(reportOf(lastRun()).review_mode).toEqual({ mode: "one-step", source: "config", reason: null });
     expect(readHomeReceipt(s.oqHome, s.repo, id)?.mode).toBe("staged");
   }, 30_000);
+
+  it("4. under --config, a repository config that cannot load writes no receipt and says why", async () => {
+    config("review:\n  stages: true\n");
+    change(2);
+    const id = (await getChange({ repoRoot: s.repo, scope: {}, exclude: [] })).id;
+    mkdirSync(join(s.repo, ".openqodex"), { recursive: true });
+    writeFileSync(join(s.repo, ".openqodex", "config.yaml"), "review:\n  stages: [\n");
+    expect(await review(undefined, false, join(s.repo, ".openqodex-config.yaml"))).toBe(0);
+    expect(existsSync(join(lastRun(), "report.json"))).toBe(true);
+    expect(readHomeReceipt(s.oqHome, s.repo, id)).toBeNull();
+    const said = vi.mocked(process.stderr.write).mock.calls.map((c) => String(c[0])).join("");
+    expect(said).toContain("could not read the repository's config");
+  });
 
   it("5. a one-step nitpick observation is reported apart and does not block under block_on_severity: nitpick", async () => {
     config("review:\n  stages: false\n  block_on_severity: nitpick\n  severity_threshold: minor\n");
