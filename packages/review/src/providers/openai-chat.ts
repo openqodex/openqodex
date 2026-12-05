@@ -35,6 +35,9 @@ export const CALL_TIMEOUT_MS = 300_000;
 // small enough that a gateway's runaway body never fills the memory.
 export const MAX_REPLY_BYTES = 8 * 1024 * 1024;
 
+// The failure statuses classified by status alone, read body or not.
+const BY_STATUS = new Set([401, 402, 403, 404, 413, 429, 502, 503, 504, 529]);
+
 // The body as text, or null once it passes `max` bytes, when the rest is
 // not read.
 async function readCapped(response: Response, max: number): Promise<string | null> {
@@ -121,7 +124,10 @@ export function openaiChatReviewer(o: ChatOptions): ModelReviewer {
         else {
           try {
             text = await readCapped(response, MAX_REPLY_BYTES);
-          } catch {
+          } catch (error) {
+            // A status the rules below classify without its body keeps that
+            // meaning; any other is the network failure it was.
+            if (!BY_STATUS.has(response.status)) throw error;
             if (request.signal?.aborted) return fail("stopped", "the call was stopped");
             unread = `${o.name} answered ${response.status} and the rest of its answer did not arrive.`;
           }

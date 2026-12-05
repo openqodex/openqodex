@@ -199,6 +199,15 @@ describe("the chat client", () => {
     await moved.close();
   });
 
+  it("7. a status no rule classifies, whose connection drops mid-body, is a network failure, which is retried (fourth review finding 2)", async () => {
+    stub = await startChatStub(() => ({ cut: true, status: 500 }));
+    const e = await thrown(client(stub!.url).complete(request()));
+    expect(e.kind).toBe("network");
+    const limited: Stub = await track(startChatStub(() => ({ cut: true, status: 429 })));
+    expect((await thrown(client(limited.url).complete(request()))).kind).toBe("rate-limit");
+    await limited.close();
+  });
+
   it("7. a reply of another shape is the provider's failure, never a crash (review finding 41)", async () => {
     for (const body of ["null", { choices: [{ message: null }] }, { choices: { 0: { message: { content: "x" } } } }, { choices: [{ message: { content: "x", tool_calls: {} } }] }, { choices: [{ message: { content: "x", tool_calls: [null] } }] }]) {
       const s: Stub = await track(startChatStub(() => ({ body })));
