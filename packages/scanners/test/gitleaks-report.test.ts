@@ -1,55 +1,64 @@
-// What gitleaks's adapter makes of a report it cannot look at. A missing
-// report is a clean scan (an older gitleaks writes none when it finds
-// nothing); any other failure to read it is an error, never a clean scan,
-// since a stated intent read as clean reaches the reviewer unredacted.
+// What gitleaks's adapter answers when it scanned nothing, or cannot look at
+// its report. A stated intent counts as scanned and clean only when the
+// answer carries a secret list (review's textSecrets), so only a real scan
+// may carry one. The tool is the adapter's own `tool` argument: a script
+// that writes no report, or one whose folder it then locks.
 //
 // Ways it could fail, written before the code:
-//  1. A report the adapter may not read (EACCES) passes as a scan that found
-//     no secret.
-//  2. The fix also turns a missing report, which an older gitleaks leaves
-//     when it finds nothing, into an error.
-import { chmodSync, writeFileSync } from "node:fs";
+//  1. A report folder the adapter may not enter (EACCES) passes as a scan
+//     that found no secret.
+//  2. A missing report, which an older gitleaks leaves when it finds
+//     nothing, is taken as an error, or as a scan with no secret list.
+//  3. A run that staged no file (every changed path a link) answers with a
+//     secret list, as if it had scanned.
+import { chmodSync, existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { runGitleaks } from "../src/adapters/gitleaks.js";
 import { scratchAt } from "../src/scratch.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
-const fail = vi.hoisted(() => ({ stat: false }));
-vi.mock("node:fs/promises", async (original) => {
-  const real = await original<typeof import("node:fs/promises")>();
-  // The report's stat fails as a folder this process may not enter would.
-  const stat = (async (...args: Parameters<typeof real.stat>) => {
-    if (fail.stat && String(args[0]).endsWith("report.json")) throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
-    return real.stat(...args);
-  }) as typeof real.stat;
-  return { ...real, stat, default: { ...real, stat } };
+// Folders a script locked, opened again so they can be removed.
+const locked: string[] = [];
+afterAll(() => {
+  for (const dir of locked) if (existsSync(dir)) chmodSync(dir, 0o700);
+  return removeTempDirs();
 });
 
-afterAll(removeTempDirs);
-afterEach(() => {
-  fail.stat = false;
-});
-
-// A stand-in gitleaks that writes no report.
-function run() {
+// A gitleaks script that exits 0 after `body`, which sees the report path as $report.
+function tool(body: string) {
   const bin = join(tempDir("oq-gitleaks-report-"), "gitleaks");
-  writeFileSync(bin, "#!/bin/sh\nexit 0\n");
+  writeFileSync(bin, `#!/bin/sh\nreport=""\nwhile [ $# -gt 0 ]; do [ "$1" = "--report-path" ] && report="$2"; shift; done\n${body}\nexit 0\n`);
   chmodSync(bin, 0o755);
-  const repo = tempDir("oq-gitleaks-repo-");
-  writeFileSync(join(repo, "intent.txt"), "Fix the count\n");
-  return runGitleaks({ repoDir: repo, changedPaths: ["intent.txt"], tool: { path: bin, version: "0.0.0", env: {} }, scratch: scratchAt(tempDir("oq-gitleaks-scratch-")) });
+  return { path: bin, version: "0.0.0", env: {} };
 }
 
-describe("a gitleaks report the adapter cannot look at", () => {
-  it("is an error, never a clean scan (1)", async () => {
-    fail.stat = true;
-    const result = await run();
-    expect(result.error).toMatch(/read report: EACCES/);
+function run(t: ReturnType<typeof tool>, link = false) {
+  const repo = tempDir("oq-gitleaks-repo-");
+  // A link is never staged: gitleaks would scan whatever it points at.
+  if (link) symlinkSync(join(repo, "elsewhere.txt"), join(repo, "intent.txt"));
+  else writeFileSync(join(repo, "intent.txt"), "Fix the count\n");
+  return runGitleaks({ repoDir: repo, changedPaths: ["intent.txt"], tool: t, scratch: scratchAt(tempDir("oq-gitleaks-scratch-")) });
+}
+
+const root = typeof process.getuid === "function" && process.getuid() === 0;
+
+describe("gitleaks's answer when it scanned nothing or cannot look at its report", () => {
+  it.skipIf(root)("is an error when the report's folder cannot be entered, never a clean scan (1)", async () => {
+    const mark = join(tempDir("oq-gitleaks-mark-"), "dir");
+    // Writes an empty report, then locks its folder, as a folder this user may not enter.
+    const result = await run(tool(`printf '[]' > "$report"\nd=$(dirname "$report")\nprintf '%s' "$d" > '${mark}'\nchmod 000 "$d"`));
+    locked.push(readFileSync(mark, "utf8"));
+    expect(result.error ?? "").toMatch(/^read report: EACCES/);
     expect(result.secrets).toBeUndefined();
   });
 
-  it("is a clean scan when it is only missing (2)", async () => {
-    expect(await run()).toMatchObject({ findings: [], error: null, secrets: [] });
+  it("is a clean scan with an empty secret list when the report is only missing (2)", async () => {
+    expect(await run(tool(":"))).toEqual({ findings: [], error: null, secrets: [] });
+  });
+
+  it("carries no secret list when it staged no file (3)", async () => {
+    const result = await run(tool(":"), true);
+    expect(result).toEqual({ findings: [], error: null });
   });
 });
