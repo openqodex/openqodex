@@ -20,6 +20,8 @@
 //  8. A whole-repository run with the set replaces the push hooks' record
 //     of the developer's change, or the checkout's record of the last
 //     change review.
+// 11. A stand-in takes a seat: the top level names the stand-in but not
+//     the folder, named after the seat it took, where its files are.
 // 10. Every seat fails: each seat's folder keeps its live record ("had not
 //     ended") and no usage.json, and the top level does not say how each
 //     seat ended.
@@ -43,12 +45,12 @@ function git(cwd: string, ...args: string[]): void {
   if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
 }
 
-function repo(): string {
+function repo(review = ""): string {
   const dir = tempDir("oq-sbs-cli-");
   git(dir, "init", "-q", "-b", "main");
   writeFileSync(join(dir, "notes.txt"), Array.from({ length: 12 }, (_, i) => `old ${i + 1}`).join("\n") + "\n");
   mkdirSync(join(dir, ".openqodex"));
-  writeFileSync(join(dir, ".openqodex", "config.yaml"), "version: 1\nreview:\n  stages: false\n  block_on_severity: major\n");
+  writeFileSync(join(dir, ".openqodex", "config.yaml"), `version: 1\nreview:\n  stages: false\n  block_on_severity: major\n${review}`);
   git(dir, "add", "-A");
   git(dir, "commit", "-qm", "Base");
   writeFileSync(join(dir, "notes.txt"), Array.from({ length: 12 }, (_, i) => `new ${i + 1}`).join("\n") + "\n");
@@ -104,8 +106,8 @@ afterEach(() => {
 
 let runDir = "";
 let repoDir = "";
-async function review(drivers: ReviewerDriver[], sideBySide: { tool: string; model?: string }[] | undefined, format = "terminal", more: { all?: boolean } = {}): Promise<number> {
-  const dir = repo();
+async function review(drivers: ReviewerDriver[], sideBySide: { tool: string; model?: string }[] | undefined, format = "terminal", more: { all?: boolean } = {}, config = ""): Promise<number> {
+  const dir = repo(config);
   repoDir = dir;
   const { global } = parseFlags(["--cwd", dir, "--no-color", "--format", format], {});
   const code = await runReview({ flags: global, scope: {}, noGraph: true, only: "sqllint", timeoutMs: 60_000, drivers, ...(sideBySide ? { sideBySide } : {}), ...more });
@@ -143,7 +145,7 @@ describe("the command with reviewers side by side", () => {
     expect(out).toContain("Reviewers: 1 of 2 finished.");
     expect(out).toMatch(/- claude did not finish\. Claude failed: the reviewer hit its usage or plan limit/);
     expect(out).toMatch(/Codex found \(notes\.txt:4\) \[codex\]/);
-    expect(json("reviewer.json").seats).toEqual([{ name: "claude", status: "failed" }, { name: "codex", status: "complete" }]);
+    expect(json("reviewer.json").seats).toEqual([{ name: "claude", status: "failed", folder: "seats/1-claude" }, { name: "codex", status: "complete", folder: "seats/2-codex" }]);
   });
 
   it("6. one seat blocks and the other passes: exit 1", async () => {
@@ -165,6 +167,14 @@ describe("the command with reviewers side by side", () => {
     expect(existsSync(join(repoDir, ".openqodex", "latest.json"))).toBe(false);
     expect(existsSync(join(repoDir, ".openqodex", "latest-all.json"))).toBe(true);
     expect(existsSync(join(process.env.OPENQODEX_HOME!, "receipts"))).toBe(false);
+  });
+
+  it("11. a stand-in's seat names the folder it wrote to", async () => {
+    const code = await review([fake("codex", { limit: true }), fake("claude")], [{ tool: "codex" }, { tool: "claude", model: "opus" }], "terminal", {}, "  reviewers:\n    - tool: claude\n      model: sonnet\n");
+    expect(code).toBe(0);
+    const seats = json("reviewer.json").seats as { name: string; folder: string }[];
+    expect(seats).toEqual([{ name: "claude:sonnet", status: "complete", folder: "seats/1-codex" }, { name: "claude:opus", status: "complete", folder: "seats/2-claude-opus" }]);
+    for (const s of seats) expect(existsSync(join(runDir, s.folder, "reviewer.json")), s.folder).toBe(true);
   });
 
   it("10. every seat fails: each seat's folder holds its final record and its calls", async () => {

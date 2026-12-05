@@ -361,7 +361,7 @@ review:
 - A keyed provider works here too, under the same rules as in `review.reviewers`. Its provider line prints before its first request. Its line in the receipt names the address it sent the change to.
 - An entry cannot appear twice. Two entries of one tool need different models: an effort cannot tell them apart. One entry, or four, stops `review` with a line that names the key.
 
-Each reviewer's own files go to `seats/<n>-<name>/` in the run's folder: `reviewer.json`, `rounds.json`, `usage.json`, `submission.json`, `trace.json` and its briefs. The top-level `reviewer.json` lists every reviewer and how it ended. `usage.json` holds every call, each with the reviewer that made it.
+Each reviewer's own files go to `seats/<n>-<name>/` in the run's folder: `reviewer.json`, `rounds.json`, `usage.json`, `submission.json`, `trace.json` and its briefs. The top-level `reviewer.json` lists every reviewer, how it ended and its folder. A folder keeps the name of the reviewer asked for, even when another took its place. `usage.json` holds every call, each with the reviewer that made it.
 
 On the command line, `--reviewer claude:opus,codex` names two or three reviewers side by side, for one run, with nobody to take a place. One `--reviewer` name turns the set off for that run. `--reviewer-effort` goes with one reviewer only: write the effort in the config for a set.
 

@@ -17,7 +17,7 @@
 //
 // The developer's files are never written. A tool failure, an incomplete
 // review and a missing reviewer all exit 2.
-import { join, relative, resolve } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { OpenQodexError, STATE_DIR, buildDisplay, gateReceipt, openReportDir, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, writeLatest, writeReportFiles } from "@openqodex/core";
 import type { ChangeScope, Config, Display, Latest, ModelCompletionRecord, Report, ReviewerEntry, ReviewerSessionRecord, RunTarget, Severity } from "@openqodex/core";
 import { DEPTH_ENV, DRIVERS, TIMED_OUT, closeModelReview, openaiChatReviewer, redactStored, reviewerOrder, runReviewCore } from "@openqodex/review";
@@ -294,7 +294,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   // Every run folder records whether a reviewer started and its sessions.
   // A caller tells
   // a review that stopped from one that never began without reading stderr.
-  type ReviewerNote = { started: boolean; reasons?: string[]; driver?: string; version?: string; kind?: "keyed"; host?: string; model?: string; effort?: string; passed?: string[]; sessions?: ReviewerSessionRecord[]; seats?: { name: string; status: string }[] };
+  type ReviewerNote = { started: boolean; reasons?: string[]; driver?: string; version?: string; kind?: "keyed"; host?: string; model?: string; effort?: string; passed?: string[]; sessions?: ReviewerSessionRecord[]; seats?: { name: string; status: string; folder: string }[] };
   const noteReviewer = (record: ReviewerNote, under = ""): void => {
     const file = { "reviewer.json": `${JSON.stringify(redactStored(record, secrets))}\n` };
     if (under === "") write(file);
@@ -446,7 +446,9 @@ export async function runReview(o: ReviewOptions): Promise<number> {
     }
     return leadNote;
   };
-  const seatList = (seats: readonly SeatRun[]) => seats.map((s) => ({ name: s.name, status: s.status }));
+  // Each seat's name, how it ended, and its folder: named after the entry
+  // asked for, which a stand-in's name may not match.
+  const seatList = (seats: readonly SeatRun[]) => seats.map((s) => ({ name: s.name, status: s.status, folder: liveOf(s.seat).under.split(sep).join("/") }));
   const finishSeats = (result: Extract<ReviewCoreResult, { ended: "side-by-side" }>): number => {
     const { report } = result;
     const status = report.completion?.status === "complete" ? "complete" : "incomplete";
