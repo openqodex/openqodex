@@ -589,4 +589,14 @@ describe("doctor's and init's rows", () => {
       expect(mixed.noWholeRepo).toBeUndefined();
     });
   });
+
+  it("init's readiness names the stand-in a seat that cannot start would take (second review finding 3)", async () => {
+    await withMachine(async () => {
+      const repo = gitRepo();
+      mkdirSync(join(repo, ".openqodex"));
+      writeFileSync(join(repo, ".openqodex", "config.yaml"), "version: 1\nreview:\n  side_by_side:\n    - tool: claude\n    - provider: openrouter\n      model: m-1\n  reviewers:\n    - provider: openrouter\n      model: m-1\n    - provider: deepseek\n      model: deepseek-chat\n");
+      const r = await reviewerReadiness(repo, []);
+      expect([r.ready, ...(r.also ?? [])].map((x) => [x!.name, x!.keyed?.host])).toEqual([["deepseek", "api.deepseek.com"], ["openrouter", "openrouter.ai"]]);
+    });
+  });
 });

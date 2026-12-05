@@ -133,9 +133,18 @@ export async function reviewerReadiness(repoRoot: string, drivers: readonly Revi
     const usable = rows.filter((r) => r.version !== null);
     if (usable.length > 0) {
       const one = (r: (typeof rows)[number]): ReadyReviewer => ({ name: entryName(r.entry), version: r.version!, ...(r.host !== undefined ? { keyed: { host: r.host } } : {}) });
-      const seatsReady = seats === undefined ? [] : rows.slice(0, seats).filter((r) => r.version !== null);
+      // A seat that cannot start takes the next ready entry of the list it
+      // does not hold, as the review gives it a stand-in.
+      const held = new Set(rows.slice(0, seats ?? 0).map((r) => JSON.stringify(r.entry)));
+      const spare = rows.slice(seats ?? rows.length).filter((r) => {
+        const key = JSON.stringify(r.entry);
+        if (held.has(key)) return false;
+        held.add(key);
+        return r.version !== null;
+      });
+      const seatsReady = seats === undefined ? [] : rows.slice(0, seats).flatMap((r) => (r.version !== null ? [r] : spare.length > 0 ? [spare.shift()!] : []));
       return {
-        ready: one(usable[0]!),
+        ready: one(seatsReady[0] ?? usable[0]!),
         ...(seatsReady.length > 1 ? { also: seatsReady.slice(1).map(one) } : {}),
         ...(usable.every((r) => r.entry.provider !== undefined) ? { noWholeRepo: true as const } : {}),
         reasons: [],
