@@ -483,7 +483,8 @@ describe("doctor's and init's rows", () => {
 
   it("doctor marks a keyed stand-in this machine has not allowed to take over", async () => {
     await withMachine(async () => {
-      const r = await reviewerRows({ sideBySide: [OR, { tool: "claude" }], reviewers: [OR, DS] }, [], tempDir("oq-prov-take-repo-"));
+      // A stand-in other than the seat's own entry, which never takes over.
+      const r = await reviewerRows({ sideBySide: [OR, { tool: "claude" }], reviewers: [{ ...OR, model: "m-2" }, DS] }, [], tempDir("oq-prov-take-repo-"));
       // A keyed seat reviews from the start: it needs no consent.
       expect(r.side_by_side?.map((e) => [e.ready, e.line])).toEqual([
         [true, "can start here (openrouter at openrouter.ai, key in OPENROUTER_API_KEY)"],
@@ -495,7 +496,7 @@ describe("doctor's and init's rows", () => {
       ]);
       expect(reviewerLines(r).slice(-4)).toEqual([
         "  Takes over when a seat cannot review, tried in order:",
-        `    1. openrouter, model m-1: ${NO_TAKEOVER("openrouter")}`,
+        `    1. openrouter, model m-2: ${NO_TAKEOVER("openrouter")}`,
         "    2. deepseek, model deepseek-chat: can start here (deepseek at api.deepseek.com, key in DEEPSEEK_API_KEY)",
         `  reviewer_web: ${r.web}`,
       ]);

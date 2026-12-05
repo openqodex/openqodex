@@ -12,7 +12,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { statSync } from "node:fs";
-import { OpenQodexError, REVIEWER_SPECS, autoOrderText, entryLabel, findRepoRoot, loadConfig } from "@openqodex/core";
+import { OpenQodexError, REVIEWER_SPECS, autoOrderText, canonicalJson, entryLabel, findRepoRoot, loadConfig } from "@openqodex/core";
 import type { ToolStatus } from "@openqodex/core";
 import { checkScanners, choiceLine, downloadsFor, installTools, openqodexHome, repoInventory, selectScanners, toolchainHash, toolsDir, toolStatuses, trustState } from "@openqodex/scanners";
 import type { PreinstallResult, ScannerChoice } from "@openqodex/scanners";
@@ -116,7 +116,10 @@ export async function reviewerRows(config: Pick<Config, "reviewers" | "sideBySid
   // of a plain list, does.
   const all = await listReadiness([...(set ?? []), ...(listed ?? [])], drivers, repo, (i) => (set === undefined ? i === 0 : i < seats));
   const shown = (row: { entry: ReviewerEntry; version: string | null; line: string }): ReviewerRow => ({ ...row.entry, ready: row.version !== null, line: row.line });
-  return { web: config.reviewerWeb === false || personalWebOff(openqodexHome()) ? "off" : "on", entries: listed === undefined ? null : all.slice(seats).map(shown), ...(set === undefined ? {} : { side_by_side: all.slice(0, seats).map(shown) }) };
+  // The review never hands a seat's own entry to another seat (runSeats).
+  const taken = new Set((set ?? []).map((e) => canonicalJson(e)));
+  const standIn = (row: (typeof all)[number]): ReviewerRow => (taken.has(canonicalJson(row.entry)) ? { ...row.entry, ready: false, line: "never takes over: a seat already reviews with it" } : shown(row));
+  return { web: config.reviewerWeb === false || personalWebOff(openqodexHome()) ? "off" : "on", entries: listed === undefined ? null : all.slice(seats).map(standIn), ...(set === undefined ? {} : { side_by_side: all.slice(0, seats).map(shown) }) };
 }
 
 // Each key of the user config with the value in force and where it comes

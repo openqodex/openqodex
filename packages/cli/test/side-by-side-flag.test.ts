@@ -18,13 +18,16 @@
 //     one login.
 //  8. The Action script forces --reviewer claude on a project that sets only
 //     review.side_by_side.
+// 10. doctor shows a stand-in that is one of the seats as ready to take
+//     over, though the review never takes it.
 //  9. A known provider this machine has not set up, in a comma list, stops
 //     the whole run, so a ready reviewer beside it never reviews.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { insertReviewerList, projectNamesReviewers, sideBySideChoice } from "../src/reviewers/list.js";
-import { reviewerLines } from "../src/commands/doctor.js";
+import { reviewerLines, reviewerRows } from "../src/commands/doctor.js";
+import type { ReviewerDriver } from "@openqodex/review";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -109,6 +112,15 @@ describe("a project that sets only review.side_by_side", () => {
       "  Takes over when a seat cannot review, tried in order:",
       "    1. deepseek, model deepseek-chat: cannot start here: deepseek is not set up on this machine",
       "  reviewer_web: on",
+    ]);
+  });
+
+  it("10. doctor never offers a seat's own entry as a stand-in", async () => {
+    const ready = (name: string): ReviewerDriver => ({ name, traced: false, detect: async () => ({ ok: true as const, version: "1.0.0", bin: `/fake/${name}` }), start: () => { throw new Error("not started"); } });
+    const rows = await reviewerRows({ sideBySide: [{ tool: "claude" }, { tool: "codex" }], reviewers: [{ tool: "codex" }, { tool: "claude", model: "sonnet" }] }, [ready("claude"), ready("codex")], tempDir("oq-sbs-doctor-"));
+    expect(rows.entries?.map((e) => [e.ready, e.line])).toEqual([
+      [false, "never takes over: a seat already reviews with it"],
+      [true, "can start here (claude 1.0.0); whether model sonnet serves this login shows only when a review starts"],
     ]);
   });
 
