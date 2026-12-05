@@ -365,7 +365,7 @@ Each reviewer's own files go to `seats/<n>-<name>/` in the run's folder: `review
 
 On the command line, `--reviewer claude:opus,codex` names two or three reviewers side by side, for one run, with nobody to take a place. One `--reviewer` name turns the set off for that run. `--reviewer-effort` goes with one reviewer only: write the effort in the config for a set.
 
-The set is part of the reviewer policy. A review made without the set does not satisfy the push hooks once the set is added, and the other way around. A config without `review.side_by_side` keeps the policy it had, so earlier reviews still count. A review run with one reviewer, such as `--reviewer codex`, satisfies the push hooks under the set too: the flag is the developer's choice for that run. When only some reviewers finished, the push goes on, with one line that says how many finished.
+The set is part of the reviewer policy. A review made without the set does not satisfy the push hooks once the set is added, and the other way around. A config without `review.side_by_side` keeps the policy it had, so earlier reviews still count. A review run with one reviewer, such as `--reviewer codex`, satisfies the push hooks under the set too: the flag is the developer's choice for that run. When only some reviewers finish, that alone does not block the push. The findings of those that finished still apply. If the push goes on, the hook says how many reviewers finished.
 
 Set `min_version` to the release that reads `review.side_by_side` in a project that sets it. An older openqodex warns that the key is unknown, ignores the set and reviews with one reviewer. With `min_version`, it stops and names the version it needs.
 
