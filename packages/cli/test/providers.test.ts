@@ -69,7 +69,9 @@ const NETWORK = ["NODE_USE_ENV_PROXY", "NODE_OPTIONS", "NODE_TLS_REJECT_UNAUTHOR
 
 function gitRepo(): string {
   const dir = tempDir("oq-prov-repo-");
-  spawnSync("git", ["init", "-q"], { cwd: dir });
+  const result = spawnSync("git", ["init", "-q"], { cwd: dir, encoding: "utf8" });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`git init failed (${result.status ?? result.signal}): ${result.stderr}`);
   return dir;
 }
 
