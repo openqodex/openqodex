@@ -1,7 +1,7 @@
 import { FINDER_CONFIDENCE_FLOOR, GLOBAL_CONFIDENCE_FLOOR, hunkFragmentLabel, matchesGlob, oldPathOf, redactByFingerprint, redactSecrets, VERIFY_BATCH_SIZE, verifyPartDistance, hunksBlock, checkSubmission, findingKey, modelCoverage, leftSnapshot, readCoverage, requiredCandidates, severityRank, stagedDiffCache } from "@openqodex/core";
 import type { Change, Config, FindAnswer, FindPass, FindingV2, Hunk, HunkRef, InstructionFile, Report, ReportFinding, ReviewerSessionRecord, ReviewerUsage, ReviewUnit, RunManifest, ScanResult, SubmissionV2, TraceEntry, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
 import { MAX_CORRECTIONS, converse, deliverRanges } from "./conversation.js";
-import { TIMED_OUT } from "./agents/driver.js";
+import { TIMED_OUT, boundaryTurn, isBreach } from "./agents/driver.js";
 import type { Conversation, CorrectionRound, Speaker } from "./conversation.js";
 import { checkFindAnswer, checkVerifyAnswer } from "./evidence-check.js";
 import { fragmentSnapshotText } from "./line-fragments.js";
@@ -142,11 +142,16 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
   let findRefused = false;
   let verifyRefused = false;
   let hostFailure: unknown = null;
+  // The first boundary breach of any session (boundaryTurn, or a read
+  // outside the snapshot in a complete trace). It fails the review as
+  // incomplete: no session retries it, every live session is killed, and no
+  // later session or stage starts.
+  let breach: string | null = null;
   // A session refused while its turn still runs counts at once, read from the
   // attempts its session records, so no further session in that stage opens.
   const finderRefused = () => findRefused || runs.some((r) => r.role.startsWith("finder:") && r.session.attempts?.some((c) => c.outcome === "refused") === true);
   const verifierRefused = () => verifyRefused || runs.some((r) => !r.role.startsWith("finder:") && r.session.attempts?.some((c) => c.outcome === "refused") === true);
-  const stopped = (stage: "find" | "verify") => args.stopped?.() === true || (stage === "find" ? finderRefused() : verifierRefused()) || hostFailure !== null;
+  const stopped = (stage: "find" | "verify") => args.stopped?.() === true || (stage === "find" ? finderRefused() : verifierRefused()) || hostFailure !== null || breach !== null;
   const emit = (send: () => void) => {
     try { send(); }
     catch (error) {
@@ -173,9 +178,24 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
   // refusal, or the host's stop.
   const stoppedCause = (stage: "find" | "verify"): StagedCause["cause"] => (stage === "find" ? finderRefused() : verifierRefused()) ? "budget_refused" : "reviewer_failed";
   const recordOf = (r: Run): StagedSessionRecord => ({ role: r.role, ...(r.unit ? { unit: r.unit } : {}), rounds: r.talk.rounds, usage: r.talk.usage, failure: failed(r.talk), ...(r.examined ? { examined: r.examined } : {}), ...(r.dropped?.length ? { dropped: r.dropped } : {}) });
+  const halt = (line: string) => {
+    if (breach !== null) return;
+    breach = line;
+    for (const run of runs) if (!closedRuns.has(run)) {
+      try { run.session.kill?.(); } catch { /* Stop the remaining sessions too. */ }
+    }
+  };
   const start = (role: ReviewerRole, order: number, name: string, brief: string, unit?: string): Run => {
     emit(() => args.onBrief?.(role, brief));
     const session = args.openSession(role);
+    // A breach is seen as its turn comes back, so the other sessions stop
+    // before any of them answers again.
+    const send = session.send.bind(session);
+    session.send = async (text) => {
+      const turn = await send(text);
+      if (boundaryTurn(turn)) halt(turn.failure ?? "the reviewer left its boundary");
+      return turn;
+    };
     const talk: Conversation = { rounds: 0, trace: [], usage: emptyUsage(), report: null, checked: null, errors: [], required: 0, disposed: 0, failure: null, submission: null, delivered: [], carried: [], startedAt: args.now(), endedAt: args.now() };
     const run = { role, order, name, ...(unit ? { unit } : {}), session, talk, briefCarried: [], digestCarried: [] };
     runs.push(run);
@@ -261,6 +281,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           noteRefusal(run);
           last = failed(run.talk);
           lastCause = failedCause(run.talk);
+          if (isBreach(last)) halt(last!);
           const result = checked as ReturnType<typeof checkFindAnswer> | null;
           if (result && result.answerErrors.length === 0 && run.talk.errors.every((error) => result.errors.includes(error)) && run.talk.failure === null && (!args.traced || !run.talk.trace.some(leftSnapshot))) {
             const rejected = new Set(result.rejected.map((r) => r.candidate));
@@ -406,6 +427,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           let answer: VerifyAnswer | null = null;
           run.talk = await converse({ session: run.session, snapshotDir: args.snapshotDir, brief: brief.text, deadline: args.deadline, traced: args.traced, heartbeat: false, staged: true, sessionName: run.name, say, now: args.now, timedOut: args.timedOut, onRound: roundFor(run.role), check: verifyCheck(batch, (a) => { answer = a; }), deliver: noDelivery });
           noteRefusal(run);
+          if (isBreach(failed(run.talk))) halt(failed(run.talk)!);
           if (run.talk.failure === null && (!args.traced || !run.talk.trace.some(leftSnapshot)) && answer !== null && (failed(run.talk) === null || isolate(batch, answer, run.talk.errors))) {
             verified.push({ batch, run, answer, brief: brief.text, number: index + 1, corrections: 0 }); accepted = true; break;
           }
@@ -700,6 +722,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     report.verdict = missing.length > 0 ? "incomplete" : blocking && report.findings.some((f) => severityRank(f.severity) >= severityRank(blocking)) ? "blocked" : "passed";
     const calls = runs.flatMap((r) => [...(r.session.calls?.() ?? r.session.attempts ?? [])]);
     if (timedOut) { missing.unshift(args.timedOut ?? TIMED_OUT); causes.unshift({ cause: "deadline_timeout" }); }
+    if (breach !== null) { missing.unshift(breach); causes.unshift({ cause: "boundary_breach" }); }
     const trace = runs.flatMap((r) => r.talk.trace.map((t) => ({ ...t, session: r.role })));
     const sessions = runs.map(recordOf);
     const submission = { ...built.submission, findings: built.submission.findings.filter((_, i) => {

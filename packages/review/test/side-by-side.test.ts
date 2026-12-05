@@ -37,6 +37,12 @@
 //  15. In stages, each seat cuts the change into parts again and says so.
 //  9. A run with no side by side set changes: it makes a seat-tagged event or
 //     a side by side result.
+//  16. In stages, a seat whose first finder attempt breached (its driver
+//      killed it with a breach line) and whose retry answered well is
+//      merged, and the review reads complete (T21).
+//  17. A list whose entry breached in one session while another session of
+//      it hit a limit moves on to the next entry, which erases the breach
+//      (T20).
 import { execFileSync } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -72,8 +78,10 @@ type Tool = ReviewerDriver & { starts: number };
 // `breach`: its trace shows a shell call, a tool it was not given.
 // `staged`: it answers the staged briefs, raising and confirming these
 // lines of code.txt. `crash`: every turn ends with the process exiting.
-// `hang`: no turn ever answers.
-function tool(name: string, log: Log, how: { findings?: Found[]; limit?: boolean; hold?: () => Promise<void>; write?: boolean; cannot?: boolean; probe?: boolean; probeThrows?: boolean; breach?: boolean; staged?: Found[]; crash?: boolean; hang?: boolean } = {}): Tool {
+// `hang`: no turn ever answers. `script`: called with the driver's send
+// count (from 0) before anything else; a turn it gives is the answer.
+function tool(name: string, log: Log, how: { findings?: Found[]; limit?: boolean; hold?: () => Promise<void>; write?: boolean; cannot?: boolean; probe?: boolean; probeThrows?: boolean; breach?: boolean; staged?: Found[]; crash?: boolean; hang?: boolean; script?: (n: number) => Turn | null | Promise<Turn | null> } = {}): Tool {
+  let sends = 0;
   const driver: Tool = {
     name,
     traced: how.breach === true,
@@ -91,6 +99,8 @@ function tool(name: string, log: Log, how: { findings?: Found[]; limit?: boolean
         pid: null,
         async send(text: string): Promise<Turn> {
           const usage = { turns: 1, input_tokens: 10, output_tokens: 5, cost_usd: 0.01 };
+          const scripted = how.script ? await how.script(sends++) : null;
+          if (scripted !== null) return scripted;
           if (how.hold) await how.hold();
           if (!alive) return { finalText: "", calls: [], usage, sessionId: null, failure: "the reviewer was stopped" };
           if (how.limit) return { finalText: "", calls: [], usage, sessionId: null, failure: LIMIT };
@@ -454,6 +464,39 @@ describe("reviewers side by side in the review core", () => {
     const log: Log = [];
     const { events } = await review({ seats: [{ tool: "claude" }, { tool: "codex" }], drivers: [tool("claude", log, { staged: [] }), tool("codex", log, { staged: [] })], log, stages: true });
     expect(events.filter((e) => e.type === "staged-units")).toHaveLength(1);
+  });
+
+  it("16. in stages, a seat that breached once and then answered well is a boundary seat: none of its findings merge (T21)", async () => {
+    const log: Log = [];
+    const breach: Turn = { finalText: "", calls: [], usage: { turns: 1, input_tokens: 1, output_tokens: 1, cost_usd: null }, sessionId: null, failure: "the reviewer used a tool it was not given (search_web)", boundary: true };
+    const codex = tool("codex", log, { staged: [{ line: 5, title: "Codex found" }], script: (n) => (n === 0 ? breach : null) });
+    const claude = tool("claude", log, { staged: [{ line: 3, title: "Claude found" }] });
+    const { result } = await review({ seats: [{ tool: "codex" }, { tool: "claude" }], drivers: [codex, claude], log, stages: true });
+    const r = sideBySide(result);
+    expect(r.report.seats!.find((s) => s.name === "codex")).toMatchObject({ status: "boundary", merged: false });
+    expect(r.report.findings.map((f) => f.title)).toEqual(["Claude found"]);
+    expect(r.report.completion?.status).toBe("incomplete");
+    expect(r.report.verdict).toBe("incomplete");
+  });
+
+  it("17. a list entry that breached in one session while another hit its limit does not move on (T20)", async () => {
+    const log: Log = [];
+    let breached!: () => void;
+    const seen = new Promise<void>((resolve) => (breached = resolve));
+    const usage = { turns: 1, input_tokens: 1, output_tokens: 1, cost_usd: null };
+    // Two finders at once: the first breaches, the second hits a limit
+    // once the breach is back, whether or not it was killed meanwhile.
+    const codex = tool("codex", log, { staged: [], script: async (n) => {
+      if (n === 0) { setTimeout(breached, 10); return { finalText: "", calls: [], usage, sessionId: null, failure: "the reviewer read outside the snapshot (../outside.txt, outside the review copy)", boundary: true }; }
+      if (n === 1) { await seen; return { finalText: "", calls: [], usage, sessionId: null, failure: LIMIT }; }
+      return null;
+    } });
+    const claude = tool("claude", log, { staged: [{ line: 3, title: "Claude found" }] });
+    const { result } = await review({ seats: [{ tool: "codex" }], standIns: [{ tool: "codex" }, { tool: "claude" }], drivers: [codex, claude], log, stages: true });
+    expect(claude.starts).toBe(0);
+    if (result.ended !== "reviewed") throw new Error(`expected a review, got ${result.ended}`);
+    expect(result.completion.status).toBe("incomplete");
+    expect(result.completion.missing[0]).toBe("the reviewer read outside the snapshot (../outside.txt, outside the review copy)");
   });
 
   it("9. one entry is not side by side: the result and events are a single review's", async () => {

@@ -105,7 +105,7 @@ import { PacketCollision, PacketLeak, renderImpactBlock, writePacket } from "@op
 import type { Graph, GraphStore, Lease } from "@openqodex/graph";
 import { createToolResolver, isSettingsFilePath } from "@openqodex/scanners";
 import { meterSession } from "./agent-usage.js";
-import { TIMED_OUT, cannotServe } from "./agents/driver.js";
+import { BREACH, SNAPSHOT_CHANGED, TIMED_OUT, boundaryTurn, cannotServe, isBreach } from "./agents/driver.js";
 import type { Detected, ReviewerDriver, ReviewerSession, Turn } from "./agents/driver.js";
 import { checkContext, useContext } from "./context.js";
 import type { ContextItem } from "./context.js";
@@ -434,10 +434,6 @@ type KeyedPick = { models?: ReviewDeps["models"]; all: boolean };
 
 // A reviewer session the run can stop.
 type Live = { kill?(): void; close(): void | Promise<void> };
-
-// A seat's record says it left its boundary, or the snapshot changed.
-const SNAPSHOT_CHANGED = "the snapshot changed while the reviewer read it";
-const BREACH = new RegExp(`read outside the snapshot|used a tool it was not given|returned a tool call the brain did not define|asked for a path outside the review's scopes|${SNAPSHOT_CHANGED}`);
 
 // The calls a seat's result made.
 const usageOf = (r: Exclude<ReviewCoreResult, { ended: "nothing" | "side-by-side" }>): { calls: CallRecord[]; totals: UsageTotals } => (r.ended === "unavailable" ? (r.usage ?? { calls: [], totals: usageTotals([]) }) : r.usage);
@@ -1017,15 +1013,20 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       // serve (a list only). It stops every live session at once, and no new
       // one starts: none of their answers is used.
       let unserved: string | null = null;
+      // Set once any turn of this run ended in a boundary breach, whatever
+      // the driver's `traced` says (boundaryTurn).
+      let breached = false;
       // A failed attempt is dropped for the next entry only when it kept to
-      // its boundary: no served call outside it, no tool it was not given,
-      // the snapshot as it was. Else it ends the review, as any run does.
+      // its boundary: no turn of it breached, no served call outside it, no
+      // tool it was not given, the snapshot (and the driver's own review
+      // copy) as it was. Else it ends the review, as any run does.
       // A keyed seat's tools are the brain's own, logged whole: the model
       // record's rule (outcome.ts) says whether one served call left them.
       const keptBoundary = (trace: readonly TraceEntry[], log: readonly ToolLogEntry[]): boolean =>
-        (keyed ? !log.some((t) => t.ok && (!(TOOL_NAMES as readonly string[]).includes(t.tool) || t.inside !== true || t.inScope === false)) : !(traced && crossedBoundary(trace, tools))) && hashSnapshot(prep.snapshot.tree) === before;
+        !breached && (keyed ? !log.some((t) => t.ok && (!(TOOL_NAMES as readonly string[]).includes(t.tool) || t.inside !== true || t.inScope === false)) : !(traced && crossedBoundary(trace, tools))) && hashSnapshot(prep.snapshot.tree) === before && agent?.driver.copyUnchanged?.(prep.snapshot.tree) !== false;
       const watch = async (sent: Promise<Turn>): Promise<Turn> => {
         const turn = await sent;
+        if (boundaryTurn(turn)) breached = true;
         if (ctx.canRestart && seat !== null && unserved === null && cannotServe(turn.failure)) {
           unserved = turn.failure;
           for (const live of ctx.sessions) {
@@ -1257,6 +1258,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       }).finally(async () => {
         await session?.close();
       });
+      if (isBreach(talk.failure)) breached = true;
       if (ctx.canRestart && seat !== null && cannotServe(talk.failure) && keptBoundary(talk.trace, modelTalk?.log ?? [])) return { restart: "failed", reason: talk.failure!, calls: metered?.calls() ?? modelTalk?.attempts ?? [] };
       clock.enter("finalize");
       if (talk.failure !== null) warn(`openqodex: ${talk.failure}`);

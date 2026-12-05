@@ -4,7 +4,7 @@
 // the model attempts, the conversation's failure, the snapshot's hashes,
 // the tool log, the candidates, the answer's checks and the coverage.
 // Nothing here changes whether a review is complete; it only says why not.
-import { TIMED_OUT } from "./agents/driver.js";
+import { TIMED_OUT, isBreach } from "./agents/driver.js";
 import type { IncompleteCause, IncompleteDetail } from "./reviewer.js";
 import type { CallRecord, ModelReviewEvidence } from "./usage.js";
 
@@ -42,7 +42,7 @@ export function failureCause(line: string, timedOut?: string): IncompleteCause {
   if (/^(?:the second reviewer: )?budget refused before |^the budget refused/.test(line)) return "budget_refused";
   if (/secret the scanners found/.test(line)) return "secret_in_change";
   if (/MAX_BRIEF_BYTES/.test(line)) return "brief_too_big";
-  if (/read outside the snapshot/.test(line)) return "boundary_breach";
+  if (isBreach(line)) return "boundary_breach";
   return "reviewer_failed";
 }
 
