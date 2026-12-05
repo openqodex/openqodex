@@ -145,9 +145,9 @@ With reviewers side by side, a `Reviewers:` block follows the change line. It sa
 
 ```
 Reviewers: 1 of 2 finished.
-- claude:opus finished. 3 findings, 1 only it found.
+- claude:opus finished. 3 findings, 3 only it found.
 - codex did not finish. Codex failed: the reviewer hit its usage or plan limit. It gave no answer.
-1. Critical security: Search query built from request input (app/search.py:14) [claude:opus, codex]
+1. Critical security: Search query built from request input (app/search.py:14) [claude:opus]
 ```
 
 Each finding then ends with the names of the reviewers who found it, in square brackets. Each reviewer has one name in both places, written as `--reviewer` takes it.
