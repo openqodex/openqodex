@@ -37,6 +37,9 @@
 // 16. Under a side by side set, a review --agent record counts at the push
 //     hooks, though the set never reviewed; or without a set its record
 //     changes.
+// 18. A review by a reviewer the project's list does not name
+//     (`--reviewer codex` where the list is [claude]) stamps the project's
+//     policy and passes the push hooks (T26).
 import { stagedFake } from "../../review/test/staged-fake.js";
 import { mkdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -129,6 +132,23 @@ describe("the home record", () => {
     expect(solo).toContain('"permissionDecision":"deny"');
     expect(solo).toContain("has not reviewed this change under the current review.reviewers, review.side_by_side");
     expect(await review()).toBe(0);
+    expect(check()).not.toContain("has not reviewed this change");
+  }, 60_000);
+
+  it("18. a --reviewer run by a reviewer the project's list does not name is refused at the push hooks; one the list names is not (T26)", async () => {
+    published();
+    writeFileSync(join(s.repo, "README.md"), "changed\n");
+    commitAll();
+    mkdirSync(join(s.repo, ".openqodex"), { recursive: true });
+    const codex: ReviewerDriver = { ...driver, name: "codex", detect: async () => ({ ok: true, version: "9.9.9", bin: "/fake/codex" }) };
+    const run = () => runReview({ flags: parseFlags(["--cwd", s.repo, "--no-color", "--format", "json", "--no-install"], {}).global, scope: {}, noGraph: true, timeoutMs: 60_000, drivers: [driver, codex], reviewer: "codex" });
+    writeFileSync(join(s.repo, ".openqodex/config.yaml"), "version: 1\nreview:\n  block_on_severity: major\n  reviewers:\n    - tool: claude\n");
+    expect(await run()).toBe(0);
+    const unlisted = check();
+    expect(unlisted).toContain('"permissionDecision":"deny"');
+    expect(unlisted).toContain("has not reviewed this change under the current review.reviewers");
+    writeFileSync(join(s.repo, ".openqodex/config.yaml"), "version: 1\nreview:\n  block_on_severity: major\n  reviewers:\n    - tool: claude\n    - tool: codex\n");
+    expect(await run()).toBe(0);
     expect(check()).not.toContain("has not reviewed this change");
   }, 60_000);
 
