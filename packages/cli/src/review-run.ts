@@ -327,11 +327,20 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   // folder from its first event on, so two seats never share a path:
   // seats/<n>-<name>/ with reviewer.json, rounds.json and briefs/.
   const seatSet = picked.seats;
-  // The push hooks count only a run under the project's own reviewers, set
-  // and web setting. A --reviewer or --reviewer-web that differs writes no
-  // record, so it never replaces one the project's settings earned.
+  // The push hooks count only a run under the checkout's own reviewers, set
+  // and web setting, which they read whatever settings this run read. A
+  // --reviewer, --reviewer-web or --config that differs writes no record,
+  // so it never replaces one the checkout's settings earned.
+  let checkout: Config | null = config;
+  if (o.flags.config !== undefined || o.reportDir !== undefined) {
+    try {
+      checkout = loadConfig(repoRoot, undefined, { runtimeVersion: __OPENQODEX_VERSION__ }).config;
+    } catch {
+      checkout = null;
+    }
+  }
   const ran = typeof choice === "string" ? (choice === "auto" ? [] : [{ tool: choice }]) : [...choice];
-  const underPolicy = (o.web === undefined || o.web === (config.reviewerWeb !== false)) && reviewerPolicy({ ...config, reviewers: ran, sideBySide: seatSet ?? undefined }) === reviewerPolicy(config);
+  const underPolicy = checkout !== null && reviewerPolicy({ ...checkout, reviewers: ran, reviewerWeb: o.web ?? config.reviewerWeb, sideBySide: seatSet ?? undefined }) === reviewerPolicy(checkout);
   const seatFolderNames = seatSet ? seatNames(seatSet).map((n, i) => `${i + 1}-${n.replace(/[^A-Za-z0-9._-]+/g, "-")}`) : [];
   type SeatLive = { sessions: ReviewerSessionRecord[]; rounds: CorrectionRound[]; reviewer: { driver: string; version: string; kind?: "keyed" } | null; under: string };
   const seatLive = new Map<number, SeatLive>();
@@ -425,7 +434,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       if (!underPolicy) warn("openqodex: this review is not recorded for the push hooks: it ran with other reviewer settings than the project's; run openqodex review without --reviewer or --reviewer-web for one that is");
       else {
         try {
-          writeHomeReceipt(openqodexHomeDir(), repoRoot, gateReceipt(out.report, status, shown, out.paths.html, config));
+          writeHomeReceipt(openqodexHomeDir(), repoRoot, gateReceipt(out.report, status, shown, out.paths.html, checkout!));
         } catch (error) {
           warn(`openqodex: could not record this review for the push hooks: ${(error as Error).message.split("\n")[0]}`);
         }

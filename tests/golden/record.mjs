@@ -117,13 +117,13 @@ export async function capture(prepared, destination) {
     cpSync(join(here, "stand-ins/submission.json"), join(provider, "submission.json"));
     // The staged review's finders answer from the frozen planted locations.
     cpSync(join(here, "stand-ins/find-answers.json"), join(provider, "find-answers.json"));
-    // The reviewer comes from a settings file that lists it, not from
-    // --reviewer: a run outside the project's settings writes no push
-    // record, and the record is part of what this run pins.
-    const settings = join(work, `config-${driver}.yaml`);
-    writeFileSync(settings, `version: 1\nreview:\n  reviewers:\n    - tool: ${driver}\n`);
+    // The demo's settings list the reviewer --reviewer names: a run outside
+    // the checkout's settings writes no push record, and the record is part
+    // of what this run pins. A review leaves .openqodex/ out of the change.
+    mkdirSync(join(demo, ".openqodex"), { recursive: true });
+    writeFileSync(join(demo, ".openqodex", "config.yaml"), `version: 1\nreview:\n  reviewers:\n    - tool: ${driver}\n`);
     const started = Date.now();
-    const result = await command("env", ["-u", "CLAUDECODE", process.execPath, cliBin, "review", "--config", settings, "--skip", SKIPPED, "--format", "json", "--no-color"], demo, { ...env, PATH: [provider, dirname(process.execPath), env.PATH].join(delimiter) });
+    const result = await command("env", ["-u", "CLAUDECODE", process.execPath, cliBin, "review", "--reviewer", driver, "--skip", SKIPPED, "--format", "json", "--no-color"], demo, { ...env, PATH: [provider, dirname(process.execPath), env.PATH].join(delimiter) });
     const reviewMs = Date.now() - started;
     if (![0, 1].includes(result.code)) throw new Error(`${driver} review exited ${result.code}: ${result.stderr}`);
     const latest = JSON.parse(readFileSync(join(home, "last-review", repoId, "last-review.json"), "utf8"));
