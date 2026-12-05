@@ -16,6 +16,7 @@
 //     folder is removed, though nothing proves OpenQodex made it.
 //  7. A snapshot whose marker write was cut short, holding only an empty or
 //     malformed marker, stays forever.
+//  8. A git that ignores the stop signal outlives the prune deadline.
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -179,4 +180,23 @@ describe("sweepCheckouts", () => {
     const lines = readFileSync(log, "utf8").trim().split("\n");
     expect(lines).toEqual(["start", "end", "start", "end"]);
   });
+
+  it("stops a git that ignores the stop signal when the deadline passes", async () => {
+    // A stand-in git that ignores SIGTERM and would run for ten seconds.
+    const bin = join(home, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "git"), `#!/bin/sh\nexec /usr/bin/perl -e '$SIG{TERM} = "IGNORE"; sleep 10'\n`);
+    chmodSync(join(bin, "git"), 0o755);
+    process.env.PATH = `${bin}:${saved.path}`;
+    const repo = join(home, "repo");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    const marked = snapshotFolder("work-");
+    writeFileSync(join(marked, CHECKOUT_MARKER), JSON.stringify({ repo, sha: "0".repeat(40), created: old.toISOString() }));
+    age(join(marked, CHECKOUT_MARKER));
+    // A clock where the deadline is a tenth of a second away when git starts.
+    const ticks = [0, 4_900];
+    const started = performance.now();
+    await sweepCheckouts(() => ticks.shift() ?? 10_000);
+    expect(performance.now() - started).toBeLessThan(5_000);
+  }, 15_000);
 });

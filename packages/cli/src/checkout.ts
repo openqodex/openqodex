@@ -216,12 +216,13 @@ export async function sweepCheckouts(now: () => number = () => performance.now()
 // git forgets the work trees of `repo` whose folder is gone. The path comes
 // from an old marker, so the repository may be gone or replaced: git runs
 // only in a real folder holding .git, with no hook, no file system monitor
-// and no inherited GIT_* variable, for at most `timeout` milliseconds.
+// and no inherited GIT_* variable, for at most `timeout` milliseconds. At
+// the timeout git is killed outright, so one that ignores SIGTERM stops too.
 async function pruneWorktrees(repo: string, timeout: number): Promise<void> {
   try {
     const st = lstatSync(repo);
     if (!st.isDirectory() || st.isSymbolicLink() || !existsSync(join(repo, ".git"))) return;
-    await execFileAsync("git", ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "worktree", "prune"], { cwd: repo, env: safeGitEnv(), timeout });
+    await execFileAsync("git", ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "worktree", "prune"], { cwd: repo, env: safeGitEnv(), timeout, killSignal: "SIGKILL" });
   } catch {
     // A repository git cannot prune keeps its records; they name no folder.
   }
