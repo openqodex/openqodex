@@ -397,11 +397,11 @@ describe("review <target>: checkouts live only in the developer's openqodex home
   //   marker         age           expected
   //   another repo   under a day   kept
   //   another repo   over a day    removed, and that repo's git forgets it
+  //   gone repo      over a day    one that cannot be removed: the others go, the review runs
   //   none           under a day   kept
-  //   none           over a day    removed
-  //   none           over a day    one that cannot be removed: the others go, the review runs
+  //   none           over a day    kept while it holds `tree/`: nothing proves OpenQodex made it
+  //   none           over a day    removed when the folder named as a snapshot is empty
   //   none, not ours over a day    kept: not named as a snapshot, or holding more than `tree/`
-  //   none, not ours over a day    kept: `tree/` is not a git work tree (no `tree/.git` file)
   // Another repository's review leaves its checkout, made once for both rows
   // that use it, so either row also runs alone.
   let elsewhere: { s: Repos; agent: Agent } | null = null;
@@ -412,14 +412,22 @@ describe("review <target>: checkouts live only in the developer's openqodex home
     }
     return elsewhere;
   };
-  // A leftover whose marker is gone, as a removal cut short leaves it: only
-  // `tree/`, the work tree git added, in a folder named as OpenQodex names a snapshot.
+  // A folder named as OpenQodex names a snapshot, with no marker and only
+  // `tree/`: it may be the developer's own, so the sweep never removes it.
   const markerless = (age: Date | null) => {
     mkdirSync(join(home, "checkouts"), { recursive: true });
     const folder = mkdtempSync(join(home, "checkouts", "work-"));
-    write(folder, "tree/.git", `gitdir: ${join(home, "gone", ".git", "worktrees", "tree")}\n`);
     write(folder, "tree/keep.txt", "left behind\n");
     if (age !== null) utimesSync(folder, age, age);
+    return folder;
+  };
+  // A leftover over a day old whose marker names a repository that is gone.
+  const marked = () => {
+    mkdirSync(join(home, "checkouts"), { recursive: true });
+    const folder = mkdtempSync(join(home, "checkouts", "work-"));
+    write(folder, "tree/keep.txt", "left behind\n");
+    write(folder, MARKER, JSON.stringify({ repo: join(home, "gone"), sha: "0".repeat(40), created: old.toISOString() }));
+    utimesSync(join(folder, MARKER), old, old);
     return folder;
   };
   it("keeps a checkout under a day old that a review of another repository left", () => {
@@ -439,9 +447,16 @@ describe("review <target>: checkouts live only in the developer's openqodex home
     expect(review("target-sweep-bare-young").status).toBe(0);
     expect(existsSync(join(folder, "tree", "keep.txt"))).toBe(true);
   });
-  it("removes a leftover over a day old whose marker is gone", () => {
+  it("keeps a leftover over a day old whose marker is gone and whose tree remains", () => {
     const folder = markerless(old);
     expect(review("target-sweep-bare-old").status).toBe(0);
+    expect(existsSync(join(folder, "tree", "keep.txt"))).toBe(true);
+  });
+  it("removes an empty folder over a day old named as a snapshot", () => {
+    mkdirSync(join(home, "checkouts"), { recursive: true });
+    const folder = mkdtempSync(join(home, "checkouts", "work-"));
+    utimesSync(folder, old, old);
+    expect(review("target-sweep-empty-old").status).toBe(0);
     expect(existsSync(folder)).toBe(false);
   });
   it("keeps a folder over a day old that OpenQodex did not make", () => {
@@ -455,21 +470,12 @@ describe("review <target>: checkouts live only in the developer's openqodex home
     expect(existsSync(join(named, "keep.txt"))).toBe(true);
     expect(existsSync(join(lookalike, "keep.txt"))).toBe(true);
   });
-  it("keeps a folder over a day old named as a snapshot whose tree is not a git work tree", () => {
-    mkdirSync(join(home, "checkouts"), { recursive: true });
-    const lookalike = mkdtempSync(join(home, "checkouts", "work-"));
-    write(lookalike, "tree/keep.txt", "not openqodex's to delete\n");
-    utimesSync(lookalike, old, old);
-    expect(review("target-sweep-not-work-tree").status).toBe(0);
-    expect(existsSync(join(lookalike, "tree", "keep.txt"))).toBe(true);
-  });
   it("removes the other old leftovers when one cannot be removed, and the review still runs", () => {
-    const stuck = markerless(null);
+    const stuck = marked();
     const locked = join(stuck, "tree", "locked");
     write(locked, "entry", "left behind\n");
     chmodSync(locked, 0o500);
-    utimesSync(stuck, old, old);
-    const others = [markerless(old), markerless(old), markerless(old)];
+    const others = [marked(), marked(), marked()];
     try {
       expect(review("target-sweep-stuck").status).toBe(0);
       for (const folder of others) expect(existsSync(folder), folder).toBe(false);

@@ -154,22 +154,16 @@ export function checkoutOwner(root: string): string | null {
 const SNAPSHOT_NAME = /^(?:work|[0-9a-f]{12})-[A-Za-z0-9]{6}$/;
 
 // True when a folder with no valid marker is a snapshot OpenQodex made, as a
-// removal cut short or a checkout that died before or while writing its
-// marker leaves it: a snapshot's name, and nothing in it but a regular marker
-// file that does not parse, or a real `tree` folder that git made a work
-// tree. Every snapshot here comes from addTargetCheckout, whose `git worktree
-// add` writes `tree/.git`, a regular file starting `gitdir:`.
+// checkout that died before or while writing its marker leaves it: a
+// snapshot's name, and nothing in it, or nothing but a regular marker file
+// that does not parse. A folder that holds a `tree` folder is never one: a
+// removal deletes the tree before the marker (removeFolder), so a leftover
+// with a tree keeps its marker, and nothing else proves OpenQodex made it.
 function unmarkedSnapshot(name: string, folder: string): boolean {
   if (!SNAPSHOT_NAME.test(name)) return false;
   const entries = readdirSync(folder);
   if (entries.length === 0) return true;
-  if (entries.length === 1 && entries[0] === CHECKOUT_MARKER) return lstatSync(join(folder, CHECKOUT_MARKER)).isFile();
-  if (entries.length !== 1 || entries[0] !== "tree") return false;
-  const tree = lstatSync(join(folder, "tree"));
-  if (!tree.isDirectory() || tree.isSymbolicLink()) return false;
-  const gitFile = join(folder, "tree", ".git");
-  const git = lstatSync(gitFile, { throwIfNoEntry: false });
-  return git !== undefined && git.isFile() && git.size < 4096 && readFileSync(gitFile, "utf8").startsWith("gitdir:");
+  return entries.length === 1 && entries[0] === CHECKOUT_MARKER && lstatSync(join(folder, CHECKOUT_MARKER)).isFile();
 }
 
 // Removes every checkout older than a day, whichever repository made it: a
@@ -181,8 +175,8 @@ function unmarkedSnapshot(name: string, folder: string): boolean {
 // <home>/checkouts/, which must be a real folder, by lstat, and never follows
 // a link. A folder that cannot be removed is left for the next sweep. Then
 // git forgets the work trees that are gone, in each repository still there,
-// for at most five seconds in all: the rest wait for the next sweep. `now`
-// is the clock that deadline is read from.
+// for at most five seconds in all: git's own housekeeping prunes the rest.
+// `now` is the clock that deadline is read from.
 export async function sweepCheckouts(now: () => number = Date.now): Promise<void> {
   const parent = checkoutsDir();
   let names: string[];

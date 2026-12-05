@@ -1,19 +1,19 @@
 // The sweep of leftover snapshots under <home>/checkouts/. It removes only a
 // folder OpenQodex made: one with a valid marker, or one whose name is the
-// one OpenQodex gives its snapshots and that holds nothing but a `tree`
-// folder that git made a work tree, or a marker that does not parse. Anything
-// else under the checkouts folder is the developer's own, however old, and
-// stays.
+// one OpenQodex gives its snapshots and that is empty or holds nothing but a
+// marker that does not parse. Anything else under the checkouts folder,
+// including a snapshot-named folder with no marker that holds a `tree`
+// folder, may be the developer's own, however old, and stays.
 //
 // Ways it could fail, written before the code:
 //  1. An old folder the developer put there, with no marker, is removed.
 //  2. An old folder named like a snapshot but holding other files is removed.
-//  3. A real leftover a removal cut short (only `tree/`, or nothing) stays forever.
+//  3. A real leftover with nothing in it stays forever.
 //  4. The sweep starts one git process per repository all at once.
 //  5. Many dead repositories hold up the start of a review: the prune loop has
 //     no deadline over all its git runs.
-//  6. An old folder named like a snapshot whose only entry is a `tree` folder of
-//     ordinary files, not a git work tree, is removed.
+//  6. An old folder named like a snapshot with no marker that holds a `tree`
+//     folder is removed, though nothing proves OpenQodex made it.
 //  7. A snapshot whose marker write was cut short, holding only an empty or
 //     malformed marker, stays forever.
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
@@ -65,52 +65,42 @@ describe("sweepCheckouts", () => {
   });
 
   it("leaves an old folder whose name only nearly matches a snapshot's", async () => {
-    for (const name of ["work-abc", "work-abcdefg", "WORK-abcdef", "0123456789ab-abc.ef", "0123456789AB-abcdef"]) {
+    // Each holds what a real leftover would: nothing but a marker cut short.
+    const names = ["work-abc", "work-abcdefg", "WORK-abcdef", "0123456789ab-abc.ef", "0123456789AB-abcdef"];
+    for (const name of names) {
       const folder = join(checkouts, name);
-      mkdirSync(join(folder, "tree"), { recursive: true });
-      writeFileSync(join(folder, "tree", "keep.txt"), "the developer's own\n");
+      mkdirSync(folder);
+      writeFileSync(join(folder, CHECKOUT_MARKER), "");
       age(folder);
     }
     await sweepCheckouts();
-    for (const name of ["work-abc", "work-abcdefg", "WORK-abcdef", "0123456789ab-abc.ef", "0123456789AB-abcdef"]) {
-      expect(existsSync(join(checkouts, name, "tree", "keep.txt")), name).toBe(true);
-    }
+    for (const name of names) expect(existsSync(join(checkouts, name, CHECKOUT_MARKER)), name).toBe(true);
   });
 
-  it("leaves an old folder named like a snapshot whose tree is not a git work tree", async () => {
-    const lookalike = snapshotFolder("work-");
-    mkdirSync(join(lookalike, "tree"));
-    writeFileSync(join(lookalike, "tree", "keep.txt"), "the developer's own\n");
-    age(lookalike);
-    const linked = snapshotFolder("work-");
-    mkdirSync(join(linked, "tree"));
-    writeFileSync(join(home, "gitfile"), "gitdir: /nowhere\n");
-    symlinkSync(join(home, "gitfile"), join(linked, "tree", ".git"));
-    age(linked);
-    const unmarked = snapshotFolder("work-");
-    mkdirSync(join(unmarked, "tree"));
-    writeFileSync(join(unmarked, "tree", ".git"), "the developer's own\n");
-    age(unmarked);
+  it("leaves an old folder named like a snapshot with no marker that holds a tree", async () => {
+    // Whatever the tree holds, even the file git writes in a work tree: with no
+    // marker, nothing proves OpenQodex made it.
+    const plain = snapshotFolder("work-");
+    mkdirSync(join(plain, "tree"));
+    writeFileSync(join(plain, "tree", "keep.txt"), "the developer's own\n");
+    age(plain);
+    const worktree = snapshotFolder("3f9a1c0b2d4e-");
+    mkdirSync(join(worktree, "tree"));
+    writeFileSync(join(worktree, "tree", ".git"), `gitdir: ${join(home, "repo", ".git", "worktrees", "tree")}\n`);
+    writeFileSync(join(worktree, "tree", "keep.txt"), "the developer's own\n");
+    age(worktree);
     await sweepCheckouts();
-    expect(existsSync(join(lookalike, "tree", "keep.txt"))).toBe(true);
-    expect(existsSync(join(linked, "tree", ".git"))).toBe(true);
-    expect(existsSync(join(unmarked, "tree", ".git"))).toBe(true);
+    expect(existsSync(join(plain, "tree", "keep.txt"))).toBe(true);
+    expect(existsSync(join(worktree, "tree", "keep.txt"))).toBe(true);
   });
 
-  it("removes an old snapshot whose marker is gone, and keeps a young one", async () => {
-    const leftover = snapshotFolder("work-");
-    mkdirSync(join(leftover, "tree"));
-    writeFileSync(join(leftover, "tree", ".git"), `gitdir: ${join(home, "repo", ".git", "worktrees", "tree")}\n`);
-    writeFileSync(join(leftover, "tree", "keep.txt"), "left behind\n");
-    age(leftover);
+  it("removes an old empty folder named like a snapshot, and keeps a young one", async () => {
     const empty = snapshotFolder("3f9a1c0b2d4e-");
     age(empty);
     const young = snapshotFolder("work-");
-    mkdirSync(join(young, "tree"));
     await sweepCheckouts();
-    expect(existsSync(leftover)).toBe(false);
     expect(existsSync(empty)).toBe(false);
-    expect(existsSync(join(young, "tree"))).toBe(true);
+    expect(existsSync(young)).toBe(true);
   });
 
   it("removes an old snapshot whose only entry is a marker cut short, aged by the folder", async () => {
