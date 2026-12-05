@@ -215,11 +215,12 @@ const named = (groups: Group[]): ReportFinding[] =>
 // Whether `item` of `items` is one of the merged findings: the same
 // candidate, the same key, or one defect with exactly one of them when
 // that one is one defect with no other item, so a broad finding never
-// takes two. By overlap alone, only when every source of both agrees and
-// no seat raised both: a seat that kept the two apart said they differ.
+// takes two. By overlap alone, only when both groups hold at most one
+// source between them and no seat raised both: a seat that kept the two
+// apart said they differ.
 const amongFindings = (item: ReportFinding, items: readonly ReportFinding[], findings: readonly ReportFinding[]): boolean => {
   if (findings.some((f) => sameCandidate(f, item) || findingKey(f) === findingKey(item))) return true;
-  const agree = (a: ReportFinding, b: ReportFinding) => oneDefect(a, b) && [...(groupSources.get(a) ?? []), ...(groupSources.get(b) ?? [])].every((src) => sourcesAgree(src, a.source) && sourcesAgree(src, b.source));
+  const agree = (a: ReportFinding, b: ReportFinding) => oneDefect(a, b) && new Set([...(groupSources.get(a) ?? []), ...(groupSources.get(b) ?? [])]).size <= 1;
   const near = findings.filter((f) => agree(f, item));
   return near.length === 1 && items.filter((i) => agree(near[0]!, i)).length === 1 && !(near[0]!.found_by ?? []).some((n) => (item.found_by ?? []).includes(n));
 };
@@ -231,7 +232,12 @@ function noteNeighbours(findings: ReportFinding[]): ReportFinding[] {
     const notes = findings.slice(0, j)
       .filter((e) => near(e, f) && !(e.found_by ?? []).some((n) => (f.found_by ?? []).includes(n)))
       .map((e) => `May be the same defect as "${e.title}" at ${e.file_path}:${e.line_number}, found by ${(e.found_by ?? []).join(", ")}.`);
-    return notes.length === 0 ? f : { ...f, notes: [...f.notes, ...notes] };
+    if (notes.length === 0) return f;
+    // The copy keeps the sources its group joined.
+    const noted = { ...f, notes: [...f.notes, ...notes] };
+    const sources = groupSources.get(f);
+    if (sources) groupSources.set(noted, sources);
+    return noted;
   });
 }
 

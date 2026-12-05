@@ -314,6 +314,26 @@ describe("mergeSeats: the counts each seat's line gives", () => {
     expect(m.report.possible.map((p) => p.title)).toEqual(["Perf"]);
   });
 
+  it("review finding 14 (second review): a finding that takes a neighbour note keeps its group's sources", () => {
+    const m = merge(
+      seat(1, "A", { findings: [finding({ category: "security", line_number: 12, line_end: 12, title: "Other" })], possible: [finding({ source: "lens:performance", title: "Perf", confidence: 0.6 })] }),
+      seat(2, "B", { findings: [finding({ source: "lens:security", title: "Sec" })] }),
+      seat(3, "C", { findings: [finding({ source: null, severity: "major", title: "Plain" })] }),
+    );
+    expect(m.report.findings.map((f) => [f.title, f.found_by, f.notes.length > 0])).toEqual([["Other", ["A"], false], ["Plain", ["B", "C"], true]]);
+    expect(m.report.possible.map((p) => p.title)).toEqual(["Perf"]);
+  });
+
+  it("review finding 13 (second review): two groups whose texts carry no source but whose sources differ are not one defect", () => {
+    const m = merge(
+      seat(1, "A", { findings: [finding({ source: "lens:security", title: "Sec" })] }),
+      seat(2, "B", { findings: [finding({ source: null, severity: "major", title: "Plain" })] }),
+      seat(3, "C", { possible: [finding({ source: "lens:performance", title: "Perf", confidence: 0.6 })] }),
+      seat(4, "D", { possible: [finding({ source: null, severity: "major", title: "Plain perf", confidence: 0.6 })] }),
+    );
+    expect(m.report.possible.map((p) => p.title)).toEqual(["Plain perf"]);
+  });
+
   it("13. a note every seat carries is listed once; a note of one seat names it", () => {
     const m = merge(seat(1, "a", { notes: ["h1 src/a.ts:1-9: cut", "only a"] }), seat(2, "b", { notes: ["h1 src/a.ts:1-9: cut"] }));
     expect(m.report.notes).toEqual(["h1 src/a.ts:1-9: cut", "a: only a"]);
