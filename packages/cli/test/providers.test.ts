@@ -284,8 +284,19 @@ describe("the folder provider settings are read from", () => {
 
   it("10. HOME moved into a repository is not trusted", () => {
     const repo = gitRepo();
-    // What the tool computes from HOME when OPENQODEX_HOME is unset.
-    expect(trustedProviderHome({ home: withConfig(join(repo, ".openqodex")), account: account() }).ok).toBe(false);
+    withConfig(join(repo, ".openqodex"));
+    // The home the tool finds from HOME when OPENQODEX_HOME is unset.
+    const saved = { HOME: process.env.HOME, OPENQODEX_HOME: process.env.OPENQODEX_HOME };
+    process.env.HOME = repo;
+    delete process.env.OPENQODEX_HOME;
+    try {
+      expect(trustedProviderHome()).toEqual({ ok: false, home: join(repo, ".openqodex"), why: "is inside a git repository" });
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
   });
 
   it("10. a home that is a link, or writable by others, is not trusted", () => {
