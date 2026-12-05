@@ -343,6 +343,7 @@ export function validateComparison(record, { root = benchRoot, build } = {}) {
     }
     const settings = manifest.reviewers?.[reviewer.reviewer]?.settings;
     need((settings?.effort ?? null) === reviewer.effort && (settings?.maxOutputTokens ?? null) === reviewer.maxOutputTokens, `run ${r.runId} differs from its reviewer settings`);
+    need((manifest.review?.stages ?? null) === (reviewer.stages ?? null), `run ${r.runId} review mode (--stages) differs from its reviewer pin`);
     validateRunBoard(e, folder, ids, r.casesNotRun, record.boards[SUITES[e.suite]?.board], { root });
     const repeats = repeatRefusal(record, e);
     const excused = (record.exceptions ?? []).some((x) => object(x) && x.runId === r.runId && x.jobId === "*" && text(x.why));
