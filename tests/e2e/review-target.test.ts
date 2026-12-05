@@ -401,6 +401,7 @@ describe("review <target>: checkouts live only in the developer's openqodex home
   //   none           over a day    removed
   //   none           over a day    one that cannot be removed: the others go, the review runs
   //   none, not ours over a day    kept: not named as a snapshot, or holding more than `tree/`
+  //   none, not ours over a day    kept: `tree/` is not a git work tree (no `tree/.git` file)
   // Another repository's review leaves its checkout, made once for both rows
   // that use it, so either row also runs alone.
   let elsewhere: { s: Repos; agent: Agent } | null = null;
@@ -412,10 +413,11 @@ describe("review <target>: checkouts live only in the developer's openqodex home
     return elsewhere;
   };
   // A leftover whose marker is gone, as a removal cut short leaves it: only
-  // `tree/`, in a folder named as OpenQodex names a snapshot.
+  // `tree/`, the work tree git added, in a folder named as OpenQodex names a snapshot.
   const markerless = (age: Date | null) => {
     mkdirSync(join(home, "checkouts"), { recursive: true });
     const folder = mkdtempSync(join(home, "checkouts", "work-"));
+    write(folder, "tree/.git", `gitdir: ${join(home, "gone", ".git", "worktrees", "tree")}\n`);
     write(folder, "tree/keep.txt", "left behind\n");
     if (age !== null) utimesSync(folder, age, age);
     return folder;
@@ -452,6 +454,14 @@ describe("review <target>: checkouts live only in the developer's openqodex home
     expect(review("target-sweep-foreign").status).toBe(0);
     expect(existsSync(join(named, "keep.txt"))).toBe(true);
     expect(existsSync(join(lookalike, "keep.txt"))).toBe(true);
+  });
+  it("keeps a folder over a day old named as a snapshot whose tree is not a git work tree", () => {
+    mkdirSync(join(home, "checkouts"), { recursive: true });
+    const lookalike = mkdtempSync(join(home, "checkouts", "work-"));
+    write(lookalike, "tree/keep.txt", "not openqodex's to delete\n");
+    utimesSync(lookalike, old, old);
+    expect(review("target-sweep-not-work-tree").status).toBe(0);
+    expect(existsSync(join(lookalike, "tree", "keep.txt"))).toBe(true);
   });
   it("removes the other old leftovers when one cannot be removed, and the review still runs", () => {
     const stuck = markerless(null);
