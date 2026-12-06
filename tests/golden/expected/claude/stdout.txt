@@ -1088,6 +1088,11 @@
     "finalize_ms": "<DURATION_MS>",
     "total_ms": "<DURATION_MS>"
   },
+  "review_mode": {
+    "mode": "staged",
+    "source": "config",
+    "reason": null
+  },
   "completion": {
     "version": 1,
     "contract": "openqodex-review-2",

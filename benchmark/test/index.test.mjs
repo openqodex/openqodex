@@ -145,6 +145,22 @@ describe("two runs that differ only in their stated intent setting", () => {
   });
 });
 
+describe("two runs that differ only in their review mode (run.mjs --stages)", () => {
+  it("puts them in two trend groups, and keeps the key and hash of a run made without the flag", () => {
+    const before = scoredRun();
+    const oneStep = scoredRun({ review: { web: "off", stages: "one-step" } });
+    const staged = scoredRun({ review: { web: "off", stages: "staged" } });
+    expect("stages" in before).toBe(false);
+    expect(oneStep.stages).toBe("one-step");
+    expect(groupKeys(oneStep)[0].key).not.toBe(groupKeys(before)[0].key);
+    expect(groupKeys(oneStep)[0].key).not.toBe(groupKeys(staged)[0].key);
+    expect(scoreHash(oneStep)).not.toBe(scoreHash(before));
+    expect(scoreHash(oneStep)).not.toBe(scoreHash(staged));
+    expect(entryProblems(oneStep)).toEqual([]);
+    expect(entryProblems({ ...before, stages: "two-step" }).join("\n")).toMatch(/stages/);
+  });
+});
+
 describe("two runs that differ only in their subset share a trend group and an accepted pointer", () => {
   const real = { suite: "aacr", split: "dev", splitHash: "ab".repeat(32) };
 

@@ -350,6 +350,8 @@ export function buildEntry({ runId, manifest, resumes, score, asset, privateList
     // Only when the OpenQodex reviewer got the case's title and body
     // (--intent on), so an entry without it keeps its group and hash.
     ...(manifest.review?.intent === "on" ? { intent: "on" } : {}),
+    // Only when the run named a review mode (--stages), likewise.
+    ...(manifest.review?.stages ? { stages: manifest.review.stages } : {}),
     caseSetHash: v3 ? score.caseSetHash : (manifest.caseSetHash ?? null),
     caseIds,
     rulesVersion: v3 ? score.rules.version : (manifest.rulesVersion ?? null),
@@ -470,6 +472,7 @@ export function entryProblems(e) {
   need(Array.isArray(e.configs) && e.configs.length > 0 && e.configs.every((c) => typeof c === "string"), "configs must list the run's configurations");
   need(isInt(e.repeat, 1), "repeat must be a whole number of at least 1");
   need(e.intent === undefined || e.intent === "on", "intent must be \"on\" or left out (off)");
+  need(e.stages === undefined || ["one-step", "staged", "auto"].includes(e.stages), "stages must be one-step, staged, auto or left out");
   need(e.caseIds === null || (Array.isArray(e.caseIds) && e.caseIds.every((id) => /^[a-z]+\/[^@]+@[0-9a-f]{8}$/.test(id))), "caseIds must be <suite>/<name>@<hash8> ids, or null when the run did not record its case hashes");
   need(e.ended && "how" in e.ended && "why" in e.ended, "ended must say how the run ended");
   need(e.scores && typeof e.scores === "object" && Object.keys(e.scores).length > 0, "scores must hold each configuration's headline numbers");
@@ -557,14 +560,15 @@ const reviewerOf = (config) => config.replace(/-graph-(on|off)$/, "");
 // "none" for a missing split hash and for the reviewer and model of a scan
 // entry, and "legacy" for the rules of a run its own scorer scored. A run
 // whose OpenQodex reviewer got the case's title and body ends its key with
-// "intent-on", so it is never compared with a run that did not.
+// "intent-on", so it is never compared with a run that did not. A run made
+// with --stages ends it with "stages-<mode>" in the same way.
 export function groupKeys(e) {
   return e.configs.map((config) => {
     const scan = e.mode === "scan";
     const reviewer = scan ? "none" : reviewerOf(config);
     const model = scan ? "none" : (e.reviewers?.[reviewer]?.model ?? "unknown");
     // A subset ends the key only when the run named one (failure 11).
-    const key = [e.suite, e.split, e.splitHash ?? "none", e.mode, e.path, reviewer, model, config, e.rulesVersion ?? "legacy", ...(e.subset ? [e.subset] : []), ...(e.purpose ? [e.purpose] : []), ...(e.intent === "on" ? ["intent-on"] : [])].join("|");
+    const key = [e.suite, e.split, e.splitHash ?? "none", e.mode, e.path, reviewer, model, config, e.rulesVersion ?? "legacy", ...(e.subset ? [e.subset] : []), ...(e.purpose ? [e.purpose] : []), ...(e.intent === "on" ? ["intent-on"] : []), ...(e.stages ? [`stages-${e.stages}`] : [])].join("|");
     return { key, config, reviewer, model };
   });
 }
@@ -575,7 +579,7 @@ export function groupKeys(e) {
 // Marking the entry accepted does not change it.
 export function scoreHash(e) {
   const pick = (k) => e[k] ?? null;
-  const base = { runId: pick("runId"), commit: e.build?.commit ?? null, rulesVersion: pick("rulesVersion"), rulesHash: pick("rulesHash"), decisionsHash: pick("decisionsHash"), caseSetHash: pick("caseSetHash"), caseIds: pick("caseIds"), scores: pick("scores"), perCase: pick("perCase"), perBug: pick("perBug"), intervals: pick("intervals"), ...(e.intent === "on" ? { intent: "on" } : {}) };
+  const base = { runId: pick("runId"), commit: e.build?.commit ?? null, rulesVersion: pick("rulesVersion"), rulesHash: pick("rulesHash"), decisionsHash: pick("decisionsHash"), caseSetHash: pick("caseSetHash"), caseIds: pick("caseIds"), scores: pick("scores"), perCase: pick("perCase"), perBug: pick("perBug"), intervals: pick("intervals"), ...(e.intent === "on" ? { intent: "on" } : {}), ...(e.stages ? { stages: e.stages } : {}) };
   if (isPackageBuild(e.build)) {
     return sha256(canonical({
       ...base,

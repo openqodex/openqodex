@@ -9,12 +9,15 @@
 // --tune-diagnostic judges a saved tune run of any build with the same judge,
 // prompt and scoring, and no comparison record: a tune-side diagnostic,
 // written only to --out, never published (failures T1 to T5 in the test).
+// It also gives each case its gate verdicts: the same judge over only the
+// counted items, at minor and at major (lib/gate-recall.mjs).
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { boardFolder } from "../../lib/board-files.mjs";
 import { greptileInput, readBoardReviews } from "../../lib/board-reviews.mjs";
 import { benchRoot } from "../../lib/cases.mjs";
+import { countedByLevel, gateCalls, gateVerdicts } from "../../lib/gate-recall.mjs";
 import { boardFingerprint, validateComparison, validateRunManifest } from "../../lib/comparison.mjs";
 import { calibrationUnit, claimPending, diagnosticLabel, diagnosticOut, releasePending, spendOnJudge, waveRunId } from "../../lib/diagnostic-judge.mjs";
 import { repeatRange } from "../../lib/noise.mjs";
@@ -69,12 +72,25 @@ export async function main(argv = process.argv.slice(2), { root = benchRoot } = 
   return judgeRun(opts, record, { root });
 }
 
+/** The gate's counted comments of each case of each tool, by "<tool> <case id>". */
+const countedOf = (run) => new Map(run.reviews.map((r) => [`${r.tool} ${r.caseId}`, countedByLevel(r)]));
+
+/** The gate calls a tune diagnostic makes beyond the board's own: none for a held tool. */
+const gateCallCount = (run, input, held) => {
+  const counted = countedOf(run);
+  return input.cases.filter((c) => !held.has(c.tool)).reduce((n, c) => n + gateCalls(c.comments, counted.get(`${c.tool} ${c.id}`)), 0);
+};
+
 /**
  * The board's scoring of every tool of a converted run: each case with a
  * comment goes to the board's judge, a case with none is missed by script,
- * and a held tool is not sent. Writes <into>/<tool>/verdicts.json.
+ * and a held tool is not sent. Writes <into>/<tool>/verdicts.json. With
+ * `gate` (the tune diagnostic only), each verdict also carries its gate
+ * verdicts, and `gate` gets each tool's gate catches by level, apart from
+ * the board's summary.
  */
-async function judgeTools(run, input, { truthSet, relay, into }) {
+async function judgeTools(run, input, { truthSet, relay, into, gate = null }) {
+  const counted = gate ? countedOf(run) : null;
   const perTool = {};
   for (const t of run.tools) {
     // Keep suite order in the file, including misses which use no model.
@@ -93,7 +109,11 @@ async function judgeTools(run, input, { truthSet, relay, into }) {
     } });
     const labels = new Map(judged.map((v, i) => [v.id, { ...v, reason: reasons[i] }]));
     const verdicts = mine.map((c) => labels.get(c.id) ?? { id: c.id, label: "missed", reason: ["not-run", "failed", "unstarted"].includes(c.status) ? c.status : "empty" });
+    if (counted) for (const [i, c] of mine.entries()) {
+      verdicts[i].gate = await gateVerdicts({ shown: c.comments, shownLabel: verdicts[i].label, counted: counted.get(`${t.tool} ${c.id}`), judge: async (comments) => (await judgeGreptile([{ ...c, comments }], { truthSet, complete: (request) => relay.complete(GREPTILE_PROMPT, request) }))[0].label });
+    }
     const caught = verdicts.filter((v) => v.label === "caught").length;
+    if (gate) gate[t.tool] = { of, ...Object.fromEntries(["minor", "major"].map((level) => [level, verdicts.filter((v) => v.gate[level] === "caught").length])) };
     perTool[t.tool] = { config: t.config, boardConfig: t.boardConfig, caught, missed: of - caught, of, planned: of - notRun, notRun, rate: value({ hit: caught, of }) };
     write(join(into, t.tool, "verdicts.json"), verdicts);
   }
@@ -134,21 +154,26 @@ export async function tuneDiagnostic(opts, { root = benchRoot } = {}) {
   const held = new Set(run.tools.filter((t) => t.held).map((t) => t.tool));
   for (const t of run.tools) if (t.held) console.log(`Held, not sent: ${t.tool}: ${run.held.filter((h) => h.tool === t.tool).map((h) => `${h.case} index ${h.index}: lacks ${h.lacking.join(", ")}`).join("; ")}`);
   const judgedCases = input.cases.filter((c) => !held.has(c.tool) && c.comments.length > 0).length;
+  const gateJudged = gateCallCount(run, input, held);
+  const calls = judgedCases + gateJudged;
   // No call needs no calibration.
-  const forecast = judgedCases === 0 ? 0 : judgedCases * calibrationUnit(pin, { root });
-  console.log(`A tune-side diagnostic, never published: ${run.suite.size} tune cases of the suite's ${suite.file.cases.length}. Forecast: USD ${forecast.toFixed(6)} for ${judgedCases} judged cases.`);
+  const forecast = calls === 0 ? 0 : calls * calibrationUnit(pin, { root });
+  console.log(`A tune-side diagnostic, never published: ${run.suite.size} tune cases of the suite's ${suite.file.cases.length}. Forecast: USD ${forecast.toFixed(6)} for ${judgedCases} judged cases and ${gateJudged} gate calls.`);
   if (opts.dryRun) { write(join(out, "input.json"), input); return 0; }
   const label = diagnosticLabel("tune-side diagnostic", { purpose: "tune", subset: run.suite.subset, cases: run.suite.size, build: manifest.build ?? null });
   const pending = claimPending(out);
-  await spendOnJudge({ wave: opts.wave, maxUsd: opts.maxUsd, forecast, id: `${waveRunId(run.manifest)}:judge-greptile-tune`, path: "judge-greptile", calls: judgedCases, root, model: pin.judgeModel }, async (relay) => {
+  await spendOnJudge({ wave: opts.wave, maxUsd: opts.maxUsd, forecast, id: `${waveRunId(run.manifest)}:judge-greptile-tune`, path: "judge-greptile", calls, root, model: pin.judgeModel }, async (relay) => {
     write(join(pending, "input.json"), input);
-    const perTool = await judgeTools(run, input, { truthSet, relay, into: pending });
+    const gate = {};
+    const perTool = await judgeTools(run, input, { truthSet, relay, into: pending, gate });
     // diagnostic.json, never eval.json: the board reader reads only eval.json.
     write(join(pending, "diagnostic.json"), {
       version: 1, diagnostic: label, board: { name: pin.name, repository: pin.repository, commit: pin.commit, judgeModel: pin.judgeModel, promptHash: pin.promptHash },
       truthSet, judgeModel: relay?.model ?? null, promptHash: GREPTILE_PROMPT_HASH,
       manifestSha256: run.manifestSha256, splitHash: run.manifest.splitHash, half: { purpose: "tune", subset: run.suite.subset, cases: run.suite.size },
       relay: relay ? await relay.counts() : null, perTool, range: repeatRange("greptile", perTool),
+      // Caught by the counted items alone, at minor and at major and above.
+      gate,
     });
   }).catch((error) => { releasePending(pending); throw error; });
   renameSync(pending, out);

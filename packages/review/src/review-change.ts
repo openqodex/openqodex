@@ -67,6 +67,8 @@ import type {
   BaseSource,
   Change,
   PassedReviewer,
+  ReviewModeName,
+  ReviewModeRecord,
   ReviewerEntry,
   ChangeScope,
   CompletionRecord,
@@ -228,7 +230,36 @@ export type ReviewInputs = {
   // A host's context items (context.ts), quoted in the brief as data and
   // hashed into the manifest; the laptop passes none.
   context?: ContextItem[];
+  // The command-line tool's review mode for this run; only the tool sets
+  // it. `one-step` or `staged` as --stages or review.stages gave it, or
+  // `auto` with its rule's limits (resolveMode). It is decided once, before
+  // the staged inventory is built, and recorded in report.json
+  // (`review_mode`); a one-step primary review's answer may then tier
+  // observations. Left out, config.stages decides, as for the library, and
+  // the brief, the answer and the report keep their shape.
+  mode?: ReviewModeInput;
 };
+
+// The limits `--stages auto` holds a change to before it picks one-step:
+// changed lines (added plus deleted), the bytes of diff text the one-step
+// brief carries, and the scanner candidates the review must answer.
+export type AutoLimits = { lines: number; diffBytes: number; candidates: number };
+export type ReviewModeInput = { pick: ReviewModeName; source: "config" | "flag" } | { pick: "auto"; limits: AutoLimits };
+
+// The mode of one run: staged or not, its record for the report, and whether
+// the one-step answer may tier observations. A whole-repository review is
+// always one pass and records no mode; a model reviewer (the library's) keeps
+// its untiered brief, which its second reviewer shares.
+export function resolveMode(input: ReviewModeInput | undefined, args: { stages: boolean; whole: boolean; model: boolean; lines: number; diffBytes: number; diffFits: boolean; candidates: number }): { staged: boolean; record: ReviewModeRecord | null; tier: boolean } {
+  if (input === undefined) return { staged: args.stages && !args.whole, record: null, tier: false };
+  if (args.whole) return { staged: false, record: null, tier: false };
+  if (input.pick !== "auto") return { staged: input.pick === "staged", record: { mode: input.pick, source: input.source, reason: null }, tier: input.pick === "one-step" && !args.model };
+  const { limits } = input;
+  const diffFits = args.diffFits && args.diffBytes <= limits.diffBytes;
+  const oneStep = args.lines <= limits.lines && diffFits && args.candidates <= limits.candidates;
+  const reason = { lines: args.lines, lines_limit: limits.lines, diff_fits: diffFits, diff_bytes_limit: limits.diffBytes, candidates: args.candidates, candidates_limit: limits.candidates };
+  return { staged: !oneStep, record: { mode: oneStep ? "one-step" : "staged", source: "auto", reason }, tier: oneStep && !args.model };
+}
 
 // Every line and stage of a run, in the order they happen. The host acts on
 // each at once (`onEvent` is called synchronously); one that throws stops
@@ -719,9 +750,11 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     const context = items ? useContext(items, change, p.secrets, deps.scoped?.admit) : null;
     let lenses: SelectedLens[];
     let impact: ImpactSummary;
-    let brief: { text: string; diffFiles: Set<string> };
+    let brief: { text: string; diffFiles: Set<string>; diffBytes: number; diffFits: boolean };
     // The graph a model reviewer's find_callers asks, and why there is none.
     let graph: Graph | null = null;
+    // The run's mode (resolveMode), decided once the brief is built.
+    let mode: ReturnType<typeof resolveMode>;
     let neighbourhood: Neighbourhood = { symbols: [], packetPath: null, partial: null, durationMs: 0 };
     const neighbourhoodBlock = (files?: readonly string[], maxBytes?: number, shown?: ReadonlySet<string>) => {
       try { return renderNeighbourhoodBlock(neighbourhood, files, maxBytes, shown); }
@@ -743,6 +776,8 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       impact = hot.impact;
       lenses = wholeRepoLenses(prep.whole, ruleCoverage(p));
       brief = buildReviewerBrief({ change, scan, lenses, config, secrets: p.secrets, instructions: instructions.text, instructionFiles: instructions.files, ...(instructions.from ? { instructionsFrom: instructions.from } : {}), whole: { hot: hot.hot, graphNote: hot.note, inventory: buildInventory(prep.whole, scan) }, confidenceFloor: inputs.confidenceFloor, context: context?.shown });
+      // A whole-repository review is one pass, with no mode on record.
+      mode = resolveMode(inputs.mode, { stages: config.stages, whole: true, model: "model" in chosen, lines: 0, diffBytes: 0, diffFits: true, candidates: 0 });
     } else {
       clock.enter("graph");
       const run = await buildGraphRun(p, graphHost, inputs.noGraph);
@@ -774,7 +809,12 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       // before the code around the change, which leaves out its sites.
       let callers: { text: string; shown: Set<string> } = { text: "", shown: new Set() };
       try { callers = contractsBlock(neighbourhood, change.changedPaths); } catch { /* The brief keeps the code around the change. */ }
-      brief = buildReviewerBrief({ change, scan, lenses, config, secrets: p.secrets, impactBlock: [renderImpactBlock(impact), callers.text, neighbourhoodBlock(undefined, undefined, callers.shown)].filter(Boolean).join("\n\n"), hasGraph: impact.status === "ok" || impact.status === "partial", instructions: instructions.text, instructionFiles: instructions.files, ...(instructions.from ? { instructionsFrom: instructions.from } : {}), target: prep.target, confidenceFloor: inputs.confidenceFloor, context: context?.shown, byteLines: (path, from, to) => snapshotByteLines(prep.snapshot.tree, path, from, to) });
+      const oneStepBrief = (tier: boolean) => buildReviewerBrief({ change, scan, lenses, config, secrets: p.secrets, impactBlock: [renderImpactBlock(impact), callers.text, neighbourhoodBlock(undefined, undefined, callers.shown)].filter(Boolean).join("\n\n"), hasGraph: impact.status === "ok" || impact.status === "partial", instructions: instructions.text, instructionFiles: instructions.files, ...(instructions.from ? { instructionsFrom: instructions.from } : {}), target: prep.target, confidenceFloor: inputs.confidenceFloor, context: context?.shown, byteLines: (path, from, to) => snapshotByteLines(prep.snapshot.tree, path, from, to), ...(tier ? { tier } : {}) });
+      brief = oneStepBrief(false);
+      // The mode, decided here once: --stages auto reads the diff fit from
+      // the brief just built. A one-step pick that tiers rebuilds the brief.
+      mode = resolveMode(inputs.mode, { stages: config.stages, whole: false, model: "model" in chosen, lines: change.stats.additions + change.stats.deletions, diffBytes: brief.diffBytes, diffFits: brief.diffFits, candidates: requiredCandidates(scan, config).length });
+      if (mode.tier) brief = oneStepBrief(true);
     }
     const manifest: RunManifest = {
       version: MANIFEST_VERSION,
@@ -871,7 +911,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       // Each part is cut small enough to fit a brief beside the blocks every
       // finder brief holds (the instructions, the context items, the graph)
       // and the most its own unit's code around the change can add.
-      const stageable = config.stages && !prep.whole && refused === null;
+      const stageable = mode.staged && !prep.whole && refused === null;
       const partBytes = stageable ? partBudget(Buffer.byteLength(longestBrief({ id: "u1", files: [], hunks: [], diffBytes: 0 }, findBrief, true), "utf8") + NEIGHBOURHOOD_BLOCK_BYTES) : undefined;
       const inventory = stageable ? obligations(change, fragmentSnapshotText(prep.snapshot.tree), stagedDiffCache(change, p.secrets), partBytes) : [];
       // The single pass builds no inventory, but its pages still cut removed
@@ -879,7 +919,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       if (inventory.length === 0) setFragmentSource(change, (path, from, to) => snapshotByteLines(prep.snapshot.tree, path, from, to), p.secrets);
       const units = unitsOf(change, inventory, (unit, both) => longestBrief(unit, findBrief, both));
       const unitCount = units.length;
-      const staged = config.stages && !prep.whole && refused === null && inventory.length > 0;
+      const staged = mode.staged && !prep.whole && refused === null && inventory.length > 0;
       if (staged) {
         const startedIso = new Date(deps.now()).toISOString();
         const started = deps.now();
@@ -929,7 +969,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           ? modelCoverage({ change, briefSent: true, obligations: stagedRun.obligations, briefCarried: stagedRun.briefCarried, digestCarried: stagedRun.digestCarried, toolLog: modelLog.map(modelToolEntry), delivered: stagedRun.delivered, lineCount })
           : readCoverage({ change, obligations: stagedRun.obligations, briefCarried: stagedRun.briefCarried, digestCarried: stagedRun.digestCarried, trace: traced ? stagedRun.trace : [], lineCount, delivered: stagedRun.delivered });
         const notes = [...(stagedRun.report.notes ?? []), ...runNotes, ...(neighbourhood.partial ? [`Code around the change is partial: ${neighbourhood.partial}`] : [])];
-        const report = redactStored({ ...stagedRun.report, impact, ...(notes.length ? { notes } : {}), timings: clock.timings() }, p.secrets);
+        const report = redactStored({ ...stagedRun.report, impact, ...(notes.length ? { notes } : {}), timings: clock.timings(), ...(mode.record ? { review_mode: mode.record } : {}) }, p.secrets);
         if (model) {
           const evidence: ModelReviewEvidence = redactStored({
             reviewer: "primary", model: model.reviewer.model, changeId: change.id, snapshot: { tree: prep.tree, before, after }, candidates: { total: stagedRun.required, disposed: stagedRun.disposed }, coverage, briefSent: modelSessions.some((s) => s.sentRounds > 0), toolLog: modelLog, attempts: stagedRun.usage.calls, rounds: stagedRun.sessions.reduce((n, s) => n + s.rounds, 0), submissionErrors: [], failure: null, tools: [...TOOL_NAMES], startedAt: startedIso, endedAt: new Date(deps.now()).toISOString(), durationMs: deps.now() - started, sessions: stagedRun.sessions, missing: stagedRun.missing,
@@ -994,7 +1034,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       // The checks every answer passes, and the changed ranges a correction
       // round carries: the same for the primary and the second reviewer.
       const check: Parameters<typeof converse>[0]["check"] = (submission, trace, delivered) => {
-        const r = checkSubmission({ change: full, scan, manifest, config, submission, lineCount, wholeRepo: prep.whole ? { lines: prep.whole.lines } : undefined, confidenceFloor: inputs.confidenceFloor, instructionFiles: instructions.files });
+        const r = checkSubmission({ change: full, scan, manifest, config, submission, lineCount, wholeRepo: prep.whole ? { lines: prep.whole.lines } : undefined, confidenceFloor: inputs.confidenceFloor, instructionFiles: instructions.files, ...(mode.tier ? { tier: true } : {}) });
         // A model reviewer's reads count once a request carrying them was sent.
         const unread = prep.whole
           ? []
@@ -1102,6 +1142,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         impact: prep.whole ? null : impact,
         completion,
         ...((runNotes.length || neighbourhood.partial) ? { notes: [...runNotes, ...(neighbourhood.partial ? [`Code around the change is partial: ${neighbourhood.partial}`] : [])] } : {}),
+        ...(mode.record ? { review_mode: mode.record } : {}),
       };
       if (completion.status !== "complete") report.verdict = "incomplete";
 

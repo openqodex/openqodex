@@ -7,7 +7,7 @@ import { deletionLabel, unreadRangeCount, deletionLabels, shortenedMissing } fro
 import { hunkFragmentLabel } from "../delivery.js";
 import type { CompletionRecord, ModelCompletionRecord, Report, ReportFinding, ReviewerRecord } from "../types.js";
 import { passedLines } from "../types.js";
-import { candidateLocation, correctionRounds, coverageLine, display, escapeMarkdown, findingTitle, firstLine, location, lowConfidenceReason, notOpenedLabel, observationsOmittedLine, orderFindings, orderObservations, orderPossible, ruleLabel, severityBreakdown, verdictLine } from "./common.js";
+import { candidateLocation, correctionRounds, coverageLine, display, escapeMarkdown, findingTitle, firstLine, location, lowConfidenceReason, notOpenedLabel, observationsOmittedLine, orderFindings, orderObservations, orderPossible, reviewModeText, ruleLabel, severityBreakdown, verdictLine } from "./common.js";
 import { impactLine } from "./terminal.js";
 
 type Line =
@@ -213,6 +213,8 @@ function lines(report: Report): Line[] {
     for (const text of fileLines) out.push({ kind: "text", text });
   }
   if (report.base.ref === "all" && report.not_reviewed_paths.length > 0) out.push({ kind: "field", label: `Not reviewed: ${report.not_reviewed_paths.length} ${report.not_reviewed_paths.length === 1 ? "file" : "files"}, over 5 MB, links or unreadable`, text: report.not_reviewed_paths.join(", ") });
+  const mode = reviewModeText(report);
+  if (mode !== null) out.push({ kind: "text", text: `Review mode: ${mode}` });
   out.push({ kind: "text", text: `Scanners: ${coverageLine(report.scanners)}` });
   out.push({ kind: "text", text: c?.contract === "openqodex-model-review-1" ? modelReviewerLine(c) : reviewerLine(c?.reviewer ?? null) });
   out.push({ kind: "text", text: CLOSING });
@@ -263,9 +265,12 @@ export function fileCoverageLines(coverage: CompletionRecord["coverage"]): strin
   });
 }
 
-function receiptCoverage(record: Report["completion"]): string {
+// `mode`: the mode report.json records, if any. A one-step review has no
+// coverage labels by design, and says so in its own words.
+function receiptCoverage(record: Report["completion"], mode?: string): string {
   if (!record) return "Changed ranges: not recorded in this report";
   const coverage = record.coverage;
+  if (coverage.given === undefined && mode === "one-step") return `Changed ranges: ${coverage.covered} examined, ${unreadRangeCount(coverage)} not examined, in one pass by the one-step reviewer`;
   if (coverage.given === undefined) return `Changed ranges: ${coverage.covered} examined, ${unreadRangeCount(coverage)} not examined; coverage labels not recorded`;
   const counts = { brief: 0, digest: 0, page: 0, read: 0 };
   if (coverage.inventory === undefined) return `Changed ranges: ${coverage.covered} examined, ${unreadRangeCount(coverage)} not examined; range source counts not recorded`;
@@ -327,7 +332,9 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
   } else if (report.not_reviewed.length > 0) {
     out.push(`${plural(report.not_reviewed.length, "scanner candidate was", "scanner candidates were")} not checked by the reviewer and count toward the verdict; the report lists them.`);
   }
-  out.push(receiptCoverage(record));
+  const mode = reviewModeText(report);
+  if (mode !== null) out.push(`Review mode: ${mode}`);
+  out.push(receiptCoverage(record, report.review_mode?.mode));
   if (record?.refused?.length) out.push(display(`These requests were refused and were not served: ${record.refused.join(", ")}`));
   for (const note of report.notes ?? []) if (/^(?:Convention(?:s supplied| omitted| transformed)|Reviewer list):/.test(note)) out.push(display(note));
   out.push(`Report: ${opts.html}`, `Markdown: ${opts.md}`);
