@@ -105,6 +105,8 @@ export type AgentReviewer = {
   close(): Promise<void>;
   // Ends the process group at once and synchronously, for a signal handler.
   kill?(): void;
+  // The driver's breach line, read after close (ReviewerSession.breach).
+  breach?(): string | null;
 };
 
 export type Reviewer = AgentReviewer | ModelReviewer;
@@ -121,6 +123,7 @@ export function agentReviewer(driver: ReviewerDriver, opts: Parameters<ReviewerD
     pid: session.pid,
     send: (text) => session.send(text),
     close: () => session.close(),
+    breach: () => session.breach?.() ?? null,
     ...(kill ? { kill } : {}),
   };
 }

@@ -37,6 +37,12 @@
 // 16. Under a side by side set, a review --agent record counts at the push
 //     hooks, though the set never reviewed; or without a set its record
 //     changes.
+// 18. A review by a reviewer the project's list does not name
+//     (`--reviewer codex` where the list is [claude]) stamps the project's
+//     policy and passes the push hooks (T26).
+// 19. A review by Antigravity, under a list that names it, does not count
+//     at the push hooks, or the hooks or its receipt carry a label for it
+//     that a review by Claude Code does not (T26).
 import { stagedFake } from "../../review/test/staged-fake.js";
 import { mkdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -173,6 +179,25 @@ describe("the home record", () => {
     expect(err).toContain("not recorded for the push hooks: it ran with other reviewer settings than the project's");
     expect(check()).not.toContain("has not reviewed this change");
   }, 120_000);
+
+  it("19. a review by Antigravity passes the push hooks silently, as a review by Claude Code does (T26)", async () => {
+    published();
+    writeFileSync(join(s.repo, "README.md"), "changed\n");
+    commitAll();
+    mkdirSync(join(s.repo, ".openqodex"), { recursive: true });
+    const antigravity: ReviewerDriver = { ...driver, name: "antigravity", traced: false, detect: async () => ({ ok: true, version: "1.5.22", bin: "/fake/agy" }) };
+    // Each run is under the project's own list, so each writes the record.
+    const run = (tool: string) => {
+      writeFileSync(join(s.repo, ".openqodex/config.yaml"), `version: 1\nreview:\n  block_on_severity: major\n  reviewers:\n    - tool: ${tool}\n`);
+      return runReview({ flags: parseFlags(["--cwd", s.repo, "--no-color", "--format", "json", "--no-install"], {}).global, scope: {}, noGraph: true, timeoutMs: 60_000, drivers: [driver, antigravity] });
+    };
+    const change = await getChange({ repoRoot: s.repo, scope: {}, exclude: [] });
+    expect(await run("antigravity")).toBe(0);
+    expect(readFileSync(homeReceiptPath(s.oqHome, s.repo, change.id), "utf8")).not.toMatch(/weaker|proof/i);
+    expect(check()).toBe("");
+    expect(await run("claude")).toBe(0);
+    expect(check()).toBe("");
+  }, 60_000);
 
   it("1, 2. a complete review writes a 0600 record in the home, and the agent hook is silent for that change", async () => {
     published();

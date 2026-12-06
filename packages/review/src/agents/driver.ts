@@ -67,10 +67,16 @@ const OVERLOADED = /overloaded/i;
 export function reviewerError(message: string | null, fallback = "unknown", secrets: string[] = []): string {
   const whole = message === null ? "" : redactSecrets(message, secrets).replace(/\s+/g, " ").trim();
   const said = whole.slice(0, 200) || fallback;
-  if (RATE_LIMIT.test(whole)) return servingFailure("rate-limit", said)!;
-  if (PLAN_LIMIT.test(whole)) return servingFailure("plan-limit", said)!;
-  if (MODEL_UNAVAILABLE.test(whole)) return servingFailure("model-unavailable", said)!;
-  return OVERLOADED.test(whole) ? servingFailure("overloaded", said)! : `the reviewer stopped with an error (${said})`;
+  const kind = servingKind(whole);
+  return kind !== null ? servingFailure(kind, said)! : `the reviewer stopped with an error (${said})`;
+}
+
+// The serving failure a reviewer's own words name, or null.
+export function servingKind(text: string): "rate-limit" | "plan-limit" | "model-unavailable" | "overloaded" | null {
+  if (RATE_LIMIT.test(text)) return "rate-limit";
+  if (PLAN_LIMIT.test(text)) return "plan-limit";
+  if (MODEL_UNAVAILABLE.test(text)) return "model-unavailable";
+  return OVERLOADED.test(text) ? "overloaded" : null;
 }
 
 const MODEL_CANNOT_SERVE = "the reviewer's model cannot serve this review";
@@ -98,6 +104,8 @@ export function servingFailure(kind: string, said: string): string | null {
       return `${MODEL_CANNOT_SERVE}: nothing answered at its address (${said})`;
     case "network":
       return `${MODEL_CANNOT_SERVE}: the connection kept failing (${said})`;
+    case "signed-out":
+      return `${MODEL_CANNOT_SERVE}: ${said}`;
     default:
       return null;
   }
@@ -115,6 +123,29 @@ export function namesLimit(failure: string): boolean {
 // model, so it never does.
 export function cannotServe(failure: string | null): boolean {
   return failure !== null && (namesLimit(failure) || failure.startsWith(MODEL_CANNOT_SERVE));
+}
+
+// The words of a failure that says the reviewer left its boundary: it read
+// outside the snapshot, used a tool it was not given, asked for a path
+// outside the review's scopes, or the snapshot changed while it read. A
+// driver that kills its own session for a breach says so in these words.
+// A driver that could not read the reviewer's output to its end could not
+// check it either, and says so as a breach (UNREAD_OUTPUT).
+export const SNAPSHOT_CHANGED = "the snapshot changed while the reviewer read it";
+export const UNREAD_OUTPUT = "the reviewer's output was not read to its end";
+export const BREACH = new RegExp(`read outside the snapshot|used a tool it was not given|returned a tool call the brain did not define|asked for a path outside the review's scopes|${SNAPSHOT_CHANGED}|${UNREAD_OUTPUT}`);
+
+// The failure line names a boundary breach (BREACH).
+export function isBreach(failure: string | null): boolean {
+  return failure !== null && BREACH.test(failure);
+}
+
+// The turn ended in a boundary breach: its driver flagged it, or its
+// failure says so. Such a turn fails the whole review as incomplete, for
+// every reviewer, whatever `traced` says: it is never retried, and a list
+// never moves past it.
+export function boundaryTurn(turn: Pick<Turn, "failure" | "boundary">): boolean {
+  return turn.boundary === true || isBreach(turn.failure);
 }
 
 // The start of the failure of a Claude Code turn whose start-up event the
@@ -136,6 +167,10 @@ export type Detected = { ok: true; version: string; bin: string } | { ok: false;
 // `own`: where the agent saves its own output for this session, so a call on
 // it is not taken for a read of the repository; left out when the driver
 // knows of no such place.
+// `boundary`: set when the driver itself saw the reviewer leave its
+// boundary and killed the session (a tool it was not given, a read outside
+// its review copy, the copy changed); `failure` then says so in BREACH's
+// words.
 // `brain`: set only on a model reviewer's turn (model-loop.ts), where the
 // brain ran every tool itself: `trace` is its own log of this turn's tool
 // calls, already checked, taken in place of `calls`; `attempts` are this
@@ -149,6 +184,7 @@ export type Turn = {
   failure: string | null;
   models?: string[];
   own?: OwnFiles | null;
+  boundary?: true;
   brain?: { trace: ToolLogEntry[]; attempts: CallRecord[]; sent: boolean };
 };
 
@@ -163,6 +199,12 @@ export interface ReviewerSession {
   // The same at once and synchronously, for a signal handler that exits
   // right after it: the whole process group is killed.
   kill?(): void;
+  // Read after `close`: the breach line (BREACH's words) when the driver
+  // saw the reviewer leave its boundary at any time, also after its last
+  // answer, when no turn is left to carry it (agy can report a tool call
+  // after its result). Null when it saw none. Left out by a driver that
+  // reports every breach in a turn.
+  breach?(): string | null;
 }
 
 export type StartOptions = { snapshotDir: string; deadline: number; bin: string; web: boolean; model?: string | null; effort?: string | null; secrets?: string[] };
@@ -185,6 +227,10 @@ export interface ReviewerDriver {
   // `register` receives a synchronous cleanup while the check runs (and null
   // after), which the run's signal handler calls before it exits.
   check?(opts: { snapshotDir: string; bin: string; register: (cleanup: (() => void) | null) => void }): Promise<string | null>;
+  // False when the copy of the snapshot this driver's reviewer works in
+  // (made by `check`) changed since `check` hashed it. Left out when the
+  // reviewer works in the snapshot itself, whose hash the run checks.
+  copyUnchanged?(snapshotDir: string): boolean;
   // The models this login can use (Codex's `codex debug models`), so a
   // listed model the login does not have is passed over before the review
   // starts. Null when the list could not be read: the entry is then tried.

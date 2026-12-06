@@ -24,7 +24,7 @@ An unknown key prints a warning and is ignored. A name in `scanners.disable` tha
 | `review.include_fixtures` | `false` | Keep scanner findings in test fixtures, mocks and snapshots. |
 | `review.instructions_files` | `[]` | Repo-relative convention paths or globs the owners chose for the reviewer. Empty reads none. |
 | `review.stages` | `true` | Staged review, the default, splits the change into units. A unit holds a few small files, one measured part or one [structural summary](claude-code-review.md#structural-summaries). Two fresh finder sessions read each unit. A fresh verifier then checks the candidates on each changed file. `false` selects the legacy single pass, without parts, structural summaries or coverage labels. The single pass brief carries at most 200 KB of diff text. Only the single pass has that cap. Its delivery pages hold at most 4,000 rows and 512 KB, as in the staged review. Both routes cut a line over 2,000 bytes into fragments. The single pass does not require a replaced line's old text; its pages still carry pure deletions in fragments. `--agent` and `--all` always run one pass. |
-| `review.reviewers` | `[]` | The reviewers to try, top to bottom, each a `tool` (claude or codex) with an optional `model` and `effort`, or a keyed `provider` with a `model`. A provider reviews only when the developer set it up in their own ~/.openqodex/config.yaml; this file never holds its address or key. One that cannot start here is passed over with its reason; one whose model hits a limit or cannot serve stops the review, which starts again on the next entry. Empty: the agent you run the review from, then Claude Code, then Codex. `openqodex guide config` lists the values each tool takes. |
+| `review.reviewers` | `[]` | The reviewers to try, top to bottom, each a `tool` (claude, codex or antigravity) with an optional `model` and `effort`, or a keyed `provider` with a `model`. A provider reviews only when the developer set it up in their own ~/.openqodex/config.yaml; this file never holds its address or key. One that cannot start here is passed over with its reason; one whose model hits a limit or cannot serve stops the review, which starts again on the next entry. Empty: the agent you run the review from, then Claude Code, then Codex. `openqodex guide config` lists the values each tool takes. |
 | `review.side_by_side` | `[]` | Two or three reviewers that each review the whole change at the same time, on their own. Each entry takes the shape of a `review.reviewers` entry. Any reviewer's finding counts, and the report names who found each one. `review.reviewers` then names who takes a seat whose reviewer cannot review. Empty: one reviewer. |
 | `review.reviewer_web` | `on` | `off` removes the reviewer's web tools: Claude Code's WebSearch and WebFetch, Codex's cached web search. `--reviewer-web` wins for one run. |
 | `scanners.disable` | `[]` | Built-in scanners to switch off, by name. |
@@ -294,7 +294,7 @@ The brief lists a function, class or type the change deletes as removed, with ea
 
 ## Reviewers
 
-`review.reviewers` says who reviews a change, for the whole team, in the order to try them. Each entry is a `tool`, `claude` or `codex`, with an optional `model` and `effort`, or a keyed `provider` with a `model` (see Keyed providers below):
+`review.reviewers` says who reviews a change, for the whole team, in the order to try them. Each entry is a `tool`, `claude`, `codex` or `antigravity`, with an optional `model` and `effort`, or a keyed `provider` with a `model` (see Keyed providers below):
 
 ```yaml
 review:
@@ -310,6 +310,7 @@ review:
 
 - `tool: claude` is Claude Code. `model` is an alias (`fable`, `opus`, `sonnet`, `haiku`, also with a suffix such as `sonnet[1m]`) or a full model id. `effort` is `low`, `medium`, `high`, `xhigh` or `max`. Claude Code gets them as `--model` and `--effort`, so a model set here wins over `ANTHROPIC_MODEL`. Without a model, Claude Code takes `ANTHROPIC_MODEL`, else its own default.
 - `tool: codex` is Codex. `model` is a Codex model id. `effort` is `low`, `medium`, `high` or `xhigh`; `minimal` is refused, because OpenAI refuses web search at that effort. Codex gets them as `-m` and `-c model_reasoning_effort`. Without them, Codex uses its own defaults: the reviewer runs without your Codex `config.toml`.
+- `tool: antigravity` is Antigravity (`agy`), off until a developer turns it on for their own machine with `allow_reviewers: [antigravity]` in `~/.openqodex/config.yaml`. Where it is off, the entry is passed over with a line saying so. `model` is an Antigravity model id; without one it uses `gemini-4-neon-high`. It takes no `effort`. It reads by exact path only, so `--all` passes it over. `security` says how it is kept apart. Auto never picks it, and `init` never proposes it.
 
 A value a tool cannot take, or one that starts like a flag, stops `review` with one line that names the file and the key, such as `review.reviewers[0].effort`.
 
@@ -450,7 +451,7 @@ A rate limit, an overload or a dropped connection is retried, up to three times 
 
 ### When the home folder is not trusted
 
-Provider settings are read only from a home no repository can write. When `OPENQODEX_HOME` points inside a git repository or the review snapshots, or at a file, or the home or its `config.yaml` is a link, not yours, writable by others, or behind a folder you cannot open, keyed providers are off. A review whose list or `--reviewer` names a provider then prints four lines that say why and how to fix it. Everything else in the file works as before.
+Provider settings are read only from a home no repository can write. When `OPENQODEX_HOME` points inside a git repository or the review snapshots, or at a file, or the home or its `config.yaml` is a link, not yours, writable by others, or behind a folder you cannot open, keyed providers are off. `allow_reviewers` is off too. A review whose list or `--reviewer` names a provider, or antigravity, then prints four lines that say why and how to fix it. Everything else in the file works as before.
 
 ## The user config, ~/.openqodex/config.yaml
 
@@ -458,6 +459,7 @@ One file in your home folder holds what is yours, not the team's. `OPENQODEX_HOM
 
 - `update`: `on` or `off`. The default is `on`. `off` stops the daily version check. `openqodex update --off` and `--on` write it.
 - `providers`: the keyed providers this machine may review with, each with its address and the name of its key's variable. No default: none is on. See Keyed providers above.
+- `allow_reviewers`: the reviewers that stay off until this machine turns them on, as a list. Today the one name is `antigravity`. No default: none is on. It is read only from a home no repository can write, as `providers` is, and a project's config file that carries it stops every command that reads it.
 - `skip_version`: a version such as `0.9.2`. No default. `openqodex update --rollback` writes it: the update never installs that release or an older one, and stays on for the next. A value that is not such a version pauses automatic updates, naming the value, until it is fixed.
 
 Up to 0.23.0 this file also held `reviewer`, `reviewer_web`, `reviewer_model` and `reviewer_effort`. The project's `review.reviewers` and `review.reviewer_web` replace them. While they are there, `review` and `doctor` print one warning that names them and the lines to add to the project's config file: the one a review reads (`.openqodex/config.yaml`, or `.openqodex.yaml` in a project that still uses it), inside its `review:` or `pr_review:` block when it has one, leaving out a key it already holds. `reviewer: auto` needs no line: a project with no `review.reviewers` keeps the auto order. `reviewer`, `reviewer_model` and `reviewer_effort` are not read. A personal `reviewer_web: off` still keeps the web tools off, for now, unless `--reviewer-web on` is given; a later release stops reading it, so move it into the project's file. They are still known keys, so they never pause automatic updates.

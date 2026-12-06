@@ -22,6 +22,11 @@
 //  4b2. A change to the snapshot after one seat finished blames only the seat
 //     that saw it: the seat that finished first keeps its findings, though
 //     nobody can say what it read.
+//  4b4. A change to one seat's own review copy (Antigravity's) fails every
+//      seat and drops every seat's findings, though the shared snapshot
+//      never changed (judge item 7, bug B).
+//  4b5. A seat whose driver saw a breach only after the last answer (agy's
+//      late tool call) is merged as complete (judge item 7, bug A).
 //  4c. The text of a seat that left its boundary reaches the report: its
 //     summary as the review's, or as its own seat's.
 //  10. In stages, the seats' finders and verifiers mix, or a seat's findings
@@ -35,11 +40,17 @@
 //  14. After a stand-in takes a seat, its lines still carry the name of the
 //     reviewer it replaced.
 //  15. In stages, each seat cuts the change into parts again and says so.
-//  16. The mode a side by side review ran in (--stages) is missing from its
-//     merged report, so the push receipt never says it and a review in
-//     another mode than review.stages counts for a push.
 //  9. A run with no side by side set changes: it makes a seat-tagged event or
 //     a side by side result.
+//  16. In stages, a seat whose first finder attempt breached (its driver
+//      killed it with a breach line) and whose retry answered well is
+//      merged, and the review reads complete (T21).
+//  17. A list whose entry breached in one session while another session of
+//      it hit a limit moves on to the next entry, which erases the breach
+//      (T20).
+//  18. The mode a side by side review ran in (--stages) is missing from its
+//      merged report, so the push receipt never says it and a review in
+//      another mode than review.stages counts for a push.
 import { execFileSync } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -75,8 +86,10 @@ type Tool = ReviewerDriver & { starts: number };
 // `breach`: its trace shows a shell call, a tool it was not given.
 // `staged`: it answers the staged briefs, raising and confirming these
 // lines of code.txt. `crash`: every turn ends with the process exiting.
-// `hang`: no turn ever answers.
-function tool(name: string, log: Log, how: { findings?: Found[]; limit?: boolean; hold?: () => Promise<void>; write?: boolean; cannot?: boolean; probe?: boolean; probeThrows?: boolean; detectThrows?: boolean; breach?: boolean; staged?: Found[]; crash?: boolean; hang?: boolean } = {}): Tool {
+// `hang`: no turn ever answers. `script`: called with the driver's send
+// count (from 0) before anything else; a turn it gives is the answer.
+function tool(name: string, log: Log, how: { findings?: Found[]; limit?: boolean; hold?: () => Promise<void>; write?: boolean; cannot?: boolean; probe?: boolean; probeThrows?: boolean; detectThrows?: boolean; breach?: boolean; staged?: Found[]; crash?: boolean; hang?: boolean; script?: (n: number) => Turn | null | Promise<Turn | null> } = {}): Tool {
+  let sends = 0;
   const driver: Tool = {
     name,
     traced: how.breach === true,
@@ -95,6 +108,8 @@ function tool(name: string, log: Log, how: { findings?: Found[]; limit?: boolean
         pid: null,
         async send(text: string): Promise<Turn> {
           const usage = { turns: 1, input_tokens: 10, output_tokens: 5, cost_usd: 0.01 };
+          const scripted = how.script ? await how.script(sends++) : null;
+          if (scripted !== null) return scripted;
           if (how.hold) await how.hold();
           if (!alive) return { finalText: "", calls: [], usage, sessionId: null, failure: "the reviewer was stopped" };
           if (how.limit) return { finalText: "", calls: [], usage, sessionId: null, failure: LIMIT };
@@ -290,6 +305,33 @@ describe("reviewers side by side in the review core", () => {
     expect(claudeSeat.completion?.missing).toContain("the snapshot changed while the reviewer read it");
   });
 
+  it("4b4. one seat's own review copy changed: that seat alone is out, the other's findings stand, and the review is incomplete", async () => {
+    const log: Log = [];
+    const claude = tool("claude", log, { findings: [{ line: 4, title: "Clean find" }] });
+    const codex = tool("codex", log, { findings: [{ line: 9, title: "Copy find" }] });
+    codex.copyUnchanged = () => false;
+    const { result } = await review({ seats: [{ tool: "claude" }, { tool: "codex" }], drivers: [claude, codex], log });
+    const r = sideBySide(result);
+    expect(r.report.verdict).toBe("incomplete");
+    expect(r.report.completion?.missing).toContain("the snapshot changed while the reviewer read it");
+    expect(r.report.findings.map((f) => f.title)).toEqual(["Clean find"]);
+    expect(r.report.seats!.map((s) => [s.name, s.status, s.merged])).toEqual([["claude", "complete", true], ["codex", "boundary", false]]);
+  });
+
+  it("4b5. a seat whose driver saw a breach after its last answer is out; the other's findings stand, and the review is incomplete", async () => {
+    const log: Log = [];
+    const claude = tool("claude", log, { findings: [{ line: 4, title: "Clean find" }] });
+    const codex = tool("codex", log, { findings: [{ line: 9, title: "Late find" }] });
+    const startCodex = codex.start.bind(codex);
+    codex.start = (opts) => ({ ...startCodex(opts), breach: () => "the reviewer used a tool it was not given (run_command)" });
+    const { result } = await review({ seats: [{ tool: "claude" }, { tool: "codex" }], drivers: [claude, codex], log });
+    const r = sideBySide(result);
+    expect(r.report.verdict).toBe("incomplete");
+    expect(r.report.completion?.missing).toContain("the reviewer used a tool it was not given (run_command)");
+    expect(r.report.findings.map((f) => f.title)).toEqual(["Clean find"]);
+    expect(r.report.seats!.map((s) => [s.name, s.status, s.merged])).toEqual([["claude", "complete", true], ["codex", "boundary", false]]);
+  });
+
   it("2b. a seat that throws fails alone: the other seat's findings stand (review finding 11)", async () => {
     const log: Log = [];
     const claude = tool("claude", log, { findings: [{ line: 4, title: "Claude found" }] });
@@ -467,7 +509,40 @@ describe("reviewers side by side in the review core", () => {
     expect(events.filter((e) => e.type === "staged-units")).toHaveLength(1);
   });
 
-  it("16. the merged report records the mode the seats ran in", async () => {
+  it("16. in stages, a seat that breached once and then answered well is a boundary seat: none of its findings merge (T21)", async () => {
+    const log: Log = [];
+    const breach: Turn = { finalText: "", calls: [], usage: { turns: 1, input_tokens: 1, output_tokens: 1, cost_usd: null }, sessionId: null, failure: "the reviewer used a tool it was not given (search_web)", boundary: true };
+    const codex = tool("codex", log, { staged: [{ line: 5, title: "Codex found" }], script: (n) => (n === 0 ? breach : null) });
+    const claude = tool("claude", log, { staged: [{ line: 3, title: "Claude found" }] });
+    const { result } = await review({ seats: [{ tool: "codex" }, { tool: "claude" }], drivers: [codex, claude], log, stages: true });
+    const r = sideBySide(result);
+    expect(r.report.seats!.find((s) => s.name === "codex")).toMatchObject({ status: "boundary", merged: false });
+    expect(r.report.findings.map((f) => f.title)).toEqual(["Claude found"]);
+    expect(r.report.completion?.status).toBe("incomplete");
+    expect(r.report.verdict).toBe("incomplete");
+  });
+
+  it("17. a list entry that breached in one session while another hit its limit does not move on (T20)", async () => {
+    const log: Log = [];
+    let breached!: () => void;
+    const seen = new Promise<void>((resolve) => (breached = resolve));
+    const usage = { turns: 1, input_tokens: 1, output_tokens: 1, cost_usd: null };
+    // Two finders at once: the first breaches, the second hits a limit
+    // once the breach is back, whether or not it was killed meanwhile.
+    const codex = tool("codex", log, { staged: [], script: async (n) => {
+      if (n === 0) { setTimeout(breached, 10); return { finalText: "", calls: [], usage, sessionId: null, failure: "the reviewer read outside the snapshot (../outside.txt, outside the review copy)", boundary: true }; }
+      if (n === 1) { await seen; return { finalText: "", calls: [], usage, sessionId: null, failure: LIMIT }; }
+      return null;
+    } });
+    const claude = tool("claude", log, { staged: [{ line: 3, title: "Claude found" }] });
+    const { result } = await review({ seats: [{ tool: "codex" }], standIns: [{ tool: "codex" }, { tool: "claude" }], drivers: [codex, claude], log, stages: true });
+    expect(claude.starts).toBe(0);
+    if (result.ended !== "reviewed") throw new Error(`expected a review, got ${result.ended}`);
+    expect(result.completion.status).toBe("incomplete");
+    expect(result.completion.missing[0]).toBe("the reviewer read outside the snapshot (../outside.txt, outside the review copy)");
+  });
+
+  it("18. the merged report records the mode the seats ran in", async () => {
     const log: Log = [];
     const { result } = await review({ seats: [{ tool: "claude" }, { tool: "codex" }], drivers: [tool("claude", log, { findings: [] }), tool("codex", log, { findings: [] })], log, stages: true, mode: { pick: "one-step", source: "flag" } });
     const r = sideBySide(result);

@@ -15,6 +15,11 @@
 //           web search at that effort.
 //   cursor  not enabled (packages/review/src/agents/cursor.ts); no list may
 //           name it.
+//   antigravity  off unless the developer's machine file says
+//           allow_reviewers: [antigravity]; never started
+//           by auto, never proposed by init, never reviews the whole
+//           repository. model: an Antigravity model id such as
+//           gemini-4-neon-high (the effort is part of the id); no effort.
 //
 // No value may start with `-`, so none can read as a flag on the agent's
 // command line.
@@ -49,6 +54,12 @@ export type ReviewerSpec = {
   // lists, when this row's own model rule accepts it, else `model`. Null:
   // init never proposes it.
   initEntry: { model?: string; effort?: string; firstModel?: true } | null;
+  // Whether it runs only on a machine that turns it on with
+  // `allow_reviewers: [<name>]` in ~/.openqodex/config.yaml.
+  switched: boolean;
+  // Whether it can review the whole repository (`review --all`), which
+  // needs a tool to list and search files.
+  wholeRepo: boolean;
 };
 
 export const REVIEWER_SPECS: readonly ReviewerSpec[] = [
@@ -65,6 +76,8 @@ export const REVIEWER_SPECS: readonly ReviewerSpec[] = [
     // with an optional bracketed suffix such as `[1m]`.
     model: { pattern: /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}(\[[A-Za-z0-9]{1,16}\])?$/, hint: "a Claude model such as opus, sonnet[1m] or claude-sonnet-5-5" },
     initEntry: { model: "opus", effort: "high" },
+    switched: false,
+    wholeRepo: true,
   },
   {
     name: "codex",
@@ -78,6 +91,22 @@ export const REVIEWER_SPECS: readonly ReviewerSpec[] = [
     model: { pattern: /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/, hint: "a Codex model id such as gpt-5.5" },
     // A slug the config would refuse is left out: Codex's own default then.
     initEntry: { firstModel: true, effort: "high" },
+    switched: false,
+    wholeRepo: true,
+  },
+  {
+    name: "antigravity",
+    label: "Antigravity",
+    listed: true,
+    auto: false,
+    // agy sets ANTIGRAVITY_* variables for its commands, but a host rule
+    // would start Antigravity inside Antigravity: none.
+    hostEnv: null,
+    efforts: [],
+    model: { pattern: /^[a-z0-9][a-z0-9.-]{0,63}$/, hint: "an Antigravity model id such as gemini-4-neon-high" },
+    initEntry: null,
+    switched: true,
+    wholeRepo: false,
   },
   {
     name: "cursor",
@@ -90,6 +119,8 @@ export const REVIEWER_SPECS: readonly ReviewerSpec[] = [
     efforts: [],
     model: null,
     initEntry: null,
+    switched: false,
+    wholeRepo: true,
   },
 ];
 
@@ -185,6 +216,12 @@ export function autoOrderText(specs: readonly ReviewerSpec[] = REVIEWER_SPECS): 
 // The labels of the names a list may name, in the table's order.
 export function listedLabels(specs: readonly ReviewerSpec[] = REVIEWER_SPECS): string[] {
   return specs.filter((s) => s.listed).map((s) => s.label);
+}
+
+// The labels of the reviewers init proposes, in the table's order: the
+// ones a review needs one of installed.
+export function proposedLabels(specs: readonly ReviewerSpec[] = REVIEWER_SPECS): string[] {
+  return specs.filter((s) => s.initEntry !== null).map((s) => s.label);
 }
 
 // Words as a sentence lists them: "a", "a or b", "a, b or c".

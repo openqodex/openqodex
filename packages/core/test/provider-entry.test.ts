@@ -23,6 +23,9 @@
 //  9. A YAML alias that points back at itself hangs or crashes the check.
 // 10. A custom scanner's severity_map whose scanner names a label
 //     `providers` is refused, though it is the scanner's own word.
+// 11. A repository switches on a reviewer that stays off with
+//     allow_reviewers, at the top, under review, in an entry or under
+//     side_by_side, in any spelling (T23).
 import { describe, expect, it } from "vitest";
 import { configHash, entryLabel, entryName, parseConfig } from "../src/index.js";
 
@@ -57,7 +60,7 @@ describe("a provider entry in the repository file", () => {
     expect(error(list("provider: deepseek"))).toMatch(/review\.reviewers\[0\]\.model: deepseek needs a model, such as provider: deepseek with model: <name>/);
     expect(error(list("tool: claude\nprovider: deepseek\nmodel: x"))).toMatch(/review\.reviewers\[0\]: an entry names a tool or a provider, not both/);
     expect(error(list("provider: deepseek\nmodel: deepseek-chat\neffort: high"))).toMatch(/review\.reviewers\[0\]\.effort: a provider takes no effort/);
-    expect(error(list("model: opus"))).toMatch(/review\.reviewers\[0\]: an entry needs a tool \(claude or codex\) or a provider/);
+    expect(error(list("model: opus"))).toMatch(/review\.reviewers\[0\]: an entry needs a tool \(claude, codex or antigravity\) or a provider/);
     expect(error(list("provider: deepseek\nmodel: '-x'"))).toMatch(/review\.reviewers\[0\]\.model: /);
     expect(error(list("provider: deepseek\nmodel: 'a b'"))).toMatch(/review\.reviewers\[0\]\.model: /);
   });
@@ -93,6 +96,16 @@ describe("a provider entry in the repository file", () => {
     expect(error("review:\n  providers:\n    x: {}\n")).toMatch(/^\.openqodex\/config\.yaml sets review\.providers\./);
     expect(error("graph:\n  a:\n    b:\n      Providers: {}\n")).toMatch(/^\.openqodex\/config\.yaml sets graph\.a\.b\.Providers\./);
     expect(error("scanners:\n  custom:\n    - providers: {}\n")).toMatch(/sets scanners\.custom\[0\]\.providers\./);
+  });
+
+  it("11. refuses allow_reviewers anywhere in a repository file, with its own message (T23)", () => {
+    const lines = (where: string) => [`.openqodex/config.yaml sets ${where}.`, "A repository cannot switch on a reviewer.", "Only your machine can, in ~/.openqodex/config.yaml."].join("\n");
+    expect(error("allow_reviewers: [antigravity]\n")).toBe(lines("allow_reviewers"));
+    expect(error("review:\n  allow_reviewers: [antigravity]\n")).toBe(lines("review.allow_reviewers"));
+    expect(error(list("tool: claude\nallow_reviewers: [antigravity]"))).toBe(lines("review.reviewers[0].allow_reviewers"));
+    expect(error("review:\n  side_by_side:\n    allow_reviewers: [antigravity]\n")).toBe(lines("review.side_by_side.allow_reviewers"));
+    expect(error("review:\n  side_by_side:\n    - tool: claude\n      allowReviewers: [antigravity]\n")).toBe(lines("review.side_by_side[0].allowReviewers"));
+    expect(error("pr_review:\n  Allow-Reviewers: [antigravity]\n")).toBe(lines("pr_review.Allow-Reviewers"));
   });
 
   it("10. takes a custom scanner's severity label named providers", () => {

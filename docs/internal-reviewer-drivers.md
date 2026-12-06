@@ -183,6 +183,56 @@ Each `turn.completed` event carries `usage`. The driver adds `input_tokens` and 
 
 A switch that leaves out `$CODEX_HOME/AGENTS.md` without moving the login, and an event for every command the code tool runs. Re-run the checks above on each new Codex version before raising the tested version.
 
+## Antigravity
+
+Off by default. A developer turns it on for their own machine with `allow_reviewers: [antigravity]` in `~/.openqodex/config.yaml`; a project's file can never carry that key. Tested with agy 1.5.22 on macOS, 2026-12-04, signed in with a Google AI plan, model gemini-4-neon-high, in 16 real runs on throwaway folders with canaries. The driver is `packages/review/src/agents/antigravity.ts`; the protocol client is `packages/review/src/agents/acp.ts`.
+
+### The command line
+
+```
+agy acp --gemini-dir <folder>/agy/s-<random>/home --app-data-dir antigravity-acp
+        --agent oq<random> --log-file <folder>/agy/s-<random>/agy.log
+```
+
+It runs in the review copy (below), with only `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG`, `TERM`, an absolute `SHELL`, a `PATH` of agy's own folder and the system folders, `GEMINI_HOME` set to the settings folder, `AGY_ACP_FORCE_FILE_STORAGE=1` and `AGY_CLI_DISABLE_AUTO_UPDATE=true`. It speaks the Agent Client Protocol (ACP): JSON-RPC messages, one per line, on its standard input and output.
+
+- `initialize` offers file reads, no file writes and no terminal. `session/new` gets the copy as its folder and no MCP server. `session/set_model` gets the entry's `model`, else gemini-4-neon-high. A model the login does not offer is a model-unavailable failure, so a list moves on.
+- The settings folder is new and empty for each session and holds one file, `config/agents/<name>.md`: a profile with the tools `read_file` and `finish`, `mainAgent: true`, `subagent: false` and `commandExecutionPolicy: off`. Its name is random and is passed as `--agent`. A folder that holds anything else when the session starts stops it.
+- Every `session/request_permission` is answered `reject_once`, or cancelled when no reject is offered. Never allow.
+- `fs/read_text_file` is served only for a path inside the copy, compared by real path in the disk's own case, and only for a file of 8 MB or less. The file read is that real path.
+- A `tool_call_update` that gives only a status is checked with the input already checked for its call.
+
+### The review copy
+
+agy loads a repository's `AGENTS.md`, `GEMINI.md`, `.agents/` rules and skills, and a same-named agent file from `.agents/` that replaces the profile, with no switch to turn them off. Run 02 of the test showed a snapshot's `.agents/` replacing the profile and running its own hooks and MCP server. So agy never runs in the snapshot. Once per review, `check()` copies the snapshot to `<folder>/agy/copy`, leaving out every link, special file, `.git`, and every file or folder named (in any case) `AGENTS.md`, `GEMINI.md`, `.agents`, `.agent`, `_agents`, `_agent`, `.gemini`, `.antigravity`, `.antigravity-plugin` or `.gemini-plugin`. It then walks the copy for any of them and hashes it. A copy that fails the walk, or a snapshot outside the review checkouts, means no session starts.
+
+### The boundary and the alarm
+
+The boundary is how the copy and the settings folder are built: agy itself has no read-only mode. The alarm is the trace check on every `tool_call` and `tool_call_update` event, and on every permission request. A tool other than `read_file`, `finish` and `manage_task`, a read of a path outside the copy, a permission request that names no tool call, or a change to the copy (a changed file, or a new link, special file or stripped name, which the hash cannot see; a copy that is gone counts as changed) ends the turn as a boundary breach and kills agy. The copy is hashed whenever a turn ends, however it ends (an answer, an error, another stop reason, the deadline, an exit), and once more when the review finishes. A path with a whitespace, control or format character at either end fails closed; inside a path, any of them but a plain space is taken only when that exact name exists in the copy. A breach fails the review as incomplete; it is never retried and never moves a list on.
+
+### What it fails of the isolation standard
+
+1. No event lists its tools when it starts, so a tool beyond the read set is found only when it is used.
+2. No list or search tool: it reads by exact path only, so it cannot review the whole repository. `--all` passes it over in a list and stops with it from `--reviewer`.
+3. Hooks and MCP servers in its settings folder run before any prompt and never show in the event stream. They are kept out only by the empty settings folder and the copy.
+4. Repository instruction files have no off switch. They are kept out only by the copy.
+5. It writes conversation history into its settings folder, which is removed after each session.
+6. Its reads of the copy are its own disk reads, not served by OpenQodex.
+
+The trace is never complete (`trace_complete: false`).
+
+### Detecting it
+
+macOS only. `agy --version` must print a version on the tested list, exactly 1.5.22; any other is refused with the line to use another reviewer. Sign-in is not checked before the review: `agy models`, the check that costs no model call, takes no settings-folder option and ignores `GEMINI_HOME`, so on 1.5.22 it writes into `~/.gemini/antigravity-cli` and starts the developer's own MCP servers. A signed-out agy fails at its first session: on 1.5.22, `session/new` answers with the JSON-RPC error -32000 "Authentication required", prints nothing on its error output and exits 0. Only that error, with exactly that message, reads as "the reviewer's model cannot serve this review: Antigravity is not signed in; run agy once to sign in", so a list moves on. agy's error output is never written anywhere: OpenQodex keeps its last 4,096 characters in memory, reads them once agy and every child holding them have closed, with line breaks joined, and asks only whether they name a rate or usage limit, a model the login lacks, or a model or service overloaded. Each gives a fixed line; an agy that exits early otherwise gets "the reviewer exited (exit N) before it answered", with no word of its own. `agy --version` runs in a new empty temporary folder, removed after. A version joins the list only after the real-agy test and an acceptance run pass on it.
+
+### Cleanup
+
+Each session's folder is removed when the session closes or is killed, the settings folder with it; a link put in its place is removed itself, never followed. agy runs as one process group, which is killed at the end. The copy goes with the review's checkout.
+
+### Tests
+
+`packages/review/test/antigravity.test.ts` runs the driver against an ACP stand-in (`tests/golden/stand-ins/agy.cjs`). `tests/e2e/antigravity.test.ts` runs the built command with it. `packages/cli/test/antigravity-real.test.ts` runs the real agy, only with `OPENQODEX_REAL_AGY=1`.
+
 ## Cursor
 
 Not enabled. `cursor-agent` 2025.09.18-7ae6800 was on this Mac and not logged in. Its help shows `-p` ("Has access to all tools, including write and bash"), `--output-format stream-json`, `--model`, `--force` and `--resume`: no option to limit its tools, no read-only sandbox, no switch to skip the repository's rules or the developer's settings. None of the checks above can pass with those options, so no invocation was built. Cursor users get the full review through Claude Code or Codex when one is installed.

@@ -11,6 +11,10 @@
 //   providers: <name>: ...        the keyed providers this machine allows,
 //                                 read by providers.ts from a trusted home
 //                                 only
+//   allow_reviewers: [<name>]     the reviewers that stay off until this
+//                                 machine switches them on (antigravity), read
+//                                 by reviewers/allowed.ts from a trusted
+//                                 home only
 //
 // reviewer, reviewer_web, reviewer_model and reviewer_effort were read up to
 // 0.23.0; each project's .openqodex/config.yaml chooses its reviewer now.
@@ -27,7 +31,7 @@ import { isScalar, parseDocument, type Document } from "yaml";
 import { nearestName } from "@openqodex/core";
 import { readText } from "./agents/files.js";
 
-export const USER_KEYS = ["update", "reviewer", "reviewer_web", "reviewer_model", "reviewer_effort", "skip_version", "openqodex_telemetry", "providers"] as const;
+export const USER_KEYS = ["update", "reviewer", "reviewer_web", "reviewer_model", "reviewer_effort", "skip_version", "openqodex_telemetry", "providers", "allow_reviewers"] as const;
 export type UserKey = (typeof USER_KEYS)[number];
 
 export type UserConfig = {

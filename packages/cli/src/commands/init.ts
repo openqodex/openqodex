@@ -12,7 +12,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
-import { CONFIG_MAX_BYTES, DEFAULT_CONFIG_YAML, REVIEWERS_SINCE, readRepoFile, FOLDER_CONFIG, INSTRUCTIONS_FILE, STATE_DIR, autoLabels, listedLabels, loadConfig, orList, repoStat, reviewerLabel } from "@openqodex/core";
+import { CONFIG_MAX_BYTES, DEFAULT_CONFIG_YAML, REVIEWERS_SINCE, readRepoFile, FOLDER_CONFIG, INSTRUCTIONS_FILE, STATE_DIR, autoLabels, loadConfig, orList, proposedLabels, repoStat, reviewerLabel } from "@openqodex/core";
 import type { BuiltinScanner, ReviewerEntry } from "@openqodex/core";
 import { AGENT_NAMES, AGENTS, detectAgents, type AgentId } from "../agents/detect.js";
 import { readText, sha256 } from "../agents/files.js";
@@ -26,7 +26,8 @@ import { commitLines, INSTRUCTIONS_LINE, planRepoFiles, planRepoFilesRemoval, RO
 import { clineCliData, targetsFor, teamSection, teamTargets, type Scope, type Target } from "../agents/targets.js";
 import { runningContract } from "../contract.js";
 import { EXIT_OK, EXIT_TOOL_FAILED } from "../exit-codes.js";
-import { DRIVERS, hostAgent } from "@openqodex/review";
+import { hostAgent } from "@openqodex/review";
+import { machineDrivers } from "../reviewers/allowed.js";
 import { chooseReviewerList, defaultReviewerList, insertReviewerList, noneCanStart, plannedLabel } from "../reviewers/list.js";
 import { launcherPath, launcherRunner, launcherUsers, oldLocks, openqodexHomeDir, planRuntime, planRuntimeRemoval, pruneRuntimes, removeOldLocks, staleRuntimes } from "../launcher.js";
 import { planGitHook, planGitHookRemoval, setHookChoice } from "./hook.js";
@@ -789,7 +790,7 @@ async function planReviewerList(s: Setup, actions: Action[], record: InstallReco
   if (insertReviewerList(before ?? DEFAULT_CONFIG_YAML, []) === null) return;
   const planned = actions.find((a) => a.path === path && a.apply !== undefined);
   if (before === null && planned === undefined) return;
-  const proposed = await defaultReviewerList(DRIVERS, repoRoot);
+  const proposed = await defaultReviewerList(machineDrivers(), repoRoot);
   if (proposed.entries.length === 0) {
     out(`Reviewer list: none written, since ${noneCanStart()} can start here; ${autoTries()}. Set review.reviewers in .openqodex/config.yaml to choose.`);
     return;
@@ -867,7 +868,7 @@ async function reviewerCheck(s: Setup): Promise<{ ok: boolean; wholeRepo: boolea
   }
   // A keyed provider's setup may be what is wrong: no login tool is asked for.
   if (found.providersListed) out("No reviewer can start yet. Fix one of these:");
-  else out(`No reviewer can start yet. A review needs ${orList(listedLabels())}, installed and logged in. Fix one of these:`);
+  else out(`No reviewer can start yet. A review needs ${orList(proposedLabels())}, installed and logged in. Fix one of these:`);
   for (const line of found.reasons) out(`  - ${line}`);
   out(`Until then, the agent you are in can review the change itself: ${s.runner} review --agent`);
   return { ok: false, wholeRepo: false };

@@ -16,6 +16,7 @@ export type { Detected, ReviewerDriver, ReviewerSession, StartOptions, Turn } fr
 export { claudeArgs, claudeDriver, reviewerEnv } from "./agents/claude.js";
 export { CODEX_TESTED, PROBE_REFUSED, codexArgs, codexCatalog, codexDriver, codexEnv, codexVersion, detectCodex, olderThanTested, probeSandbox, probeVerdict } from "./agents/codex.js";
 export { CURSOR_NOT_ENABLED, cursorDriver } from "./agents/cursor.js";
+export { AGY_VERSIONS, antigravityDriver, detectAntigravity } from "./agents/antigravity.js";
 export { DRIVERS, driverFor } from "./agents/registry.js";
 export { classify } from "./agents/trace.js";
 export type { OwnFiles, ToolCall } from "./agents/trace.js";

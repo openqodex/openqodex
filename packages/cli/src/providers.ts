@@ -143,7 +143,9 @@ function homeTrust(homes: MachineHomes): HomeTrust {
 
 // The four lines a run prints once when the home is not trusted and the
 // project names a provider.
-export function untrustedHomeLines(trust: Extract<HomeTrust, { ok: false }>): string[] {
+// `named`: what the project or the flag names, keyed providers (the
+// default) or a reviewer the machine must switch on (allow_reviewers).
+export function untrustedHomeLines(trust: Extract<HomeTrust, { ok: false }>, named: { keyed: boolean; switched: boolean } = { keyed: true, switched: false }): string[] {
   const fix: Record<string, string> = {
     "is inside a git repository": "Unset OPENQODEX_HOME, or move that folder out of the repository.",
     "is inside the review snapshots folder": "Unset OPENQODEX_HOME, or point it outside the review snapshots.",
@@ -153,10 +155,11 @@ export function untrustedHomeLines(trust: Extract<HomeTrust, { ok: false }>): st
     "is not a folder": "Point OPENQODEX_HOME at a folder, not a file.",
     "could not be checked": "Make sure you can open that folder and every folder above it.",
   };
+  const off = [...(named.keyed ? ["keyed providers"] : []), ...(named.switched ? ["allow_reviewers"] : [])].join(" and ");
   return [
-    "openqodex: keyed providers are off for this run.",
+    `openqodex: ${off} ${named.keyed ? "are" : "is"} off for this run.`,
     `The OpenQodex home is ${trust.home}, which ${trust.why}.`,
-    "Provider settings are read only from a folder no repository can write.",
+    `${named.keyed ? "Provider settings are" : "allow_reviewers is"} read only from a folder no repository can write.`,
     fix[trust.why] ?? "Point OPENQODEX_HOME at a folder you own.",
   ];
 }

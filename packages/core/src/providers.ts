@@ -76,6 +76,12 @@ const REFUSED = new Set(
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
+// The machine's switch that turns on a reviewer such as Antigravity. Only
+// the developer's own machine file may carry it.
+function switchRefusal(file: string, where: string): never {
+  throw new OpenQodexError([`${file} sets ${where}.`, "A repository cannot switch on a reviewer.", "Only your machine can, in ~/.openqodex/config.yaml."].join("\n"));
+}
+
 function refusal(file: string, where: string): never {
   throw new OpenQodexError(
     [`${file} sets ${where}.`, "A repository cannot set a provider's address or key.", "Define the provider in ~/.openqodex/config.yaml on your machine.", "Then name it here with provider: <name>."].join("\n"),
@@ -90,7 +96,9 @@ function refusal(file: string, where: string): never {
 // is walked once as a severity_map and once as anything else, so the place
 // it is first met never hides the other. A providers key anywhere stops the
 // file, except as a label in a custom scanner's severity_map, or inside the
-// hosted review's top-level probes block, which this tool never reads.
+// hosted review's top-level probes block, which this tool never reads. So
+// does allow_reviewers, the machine's switch for a reviewer such as
+// Antigravity, with its own message.
 export function refuseProviderKeys(data: unknown, file: string, where: (path: PropertyKey[]) => string): void {
   const seen = { labels: new Set<object>(), plain: new Set<object>() };
   const walk = (value: unknown, path: PropertyKey[]): void => {
@@ -107,6 +115,7 @@ export function refuseProviderKeys(data: unknown, file: string, where: (path: Pr
     for (const [k, v] of Object.entries(value)) {
       if (path.length === 0 && k === "probes") continue;
       if (!labels && squash(k) === "providers") refusal(file, where([...path, k]));
+      if (!labels && squash(k) === "allowreviewers") switchRefusal(file, where([...path, k]));
       walk(v, [...path, k]);
     }
   };
