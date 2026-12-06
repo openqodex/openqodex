@@ -14,3 +14,7 @@ results/**/report/report.sarif
 results/**/report/impact.json
 # The wording judge's raw model answers; judge.json keeps every verdict.
 results/**/judge-raw/
+# A wave's lock names a process on this machine (lib/wave.mjs), so it never
+# leaves it; the journal beside it is committed.
+index/waves/*.lock
+index/waves/*.lock.*

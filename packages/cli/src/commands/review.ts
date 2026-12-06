@@ -102,7 +102,7 @@ type RunFile = { version: 1; scope: ChangeScope | "all" | "target" };
 // four of them: a gate the change's own config cannot weaken, the base
 // branch's instructions, a folder of its own for this run's report, and the
 // reviewer's web tools off whatever the config says.
-const OWN_REVIEW_FLAGS = ["--reviewer", "--timeout", "--block-on-severity", "--instructions", "--instructions-ref", "--report-dir", "--reviewer-web", "--reviewer-model", "--reviewer-effort"];
+const OWN_REVIEW_FLAGS = ["--reviewer", "--timeout", "--block-on-severity", "--instructions", "--instructions-ref", "--report-dir", "--reviewer-web", "--reviewer-model", "--reviewer-effort", "--intent-file"];
 
 // `drivers`: the reviewers to choose from; tests pass a model provider stand-in.
 export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<number> {
@@ -138,6 +138,9 @@ export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<n
   if (target !== undefined && bools.has("--uncommitted")) {
     throw new OpenQodexError("--uncommitted is about your own work and cannot be used with a branch or pull request");
   }
+  if (bools.has(ALL) && values.has("--intent-file")) {
+    throw new OpenQodexError("--intent-file says what a change is for, and --all reviews the whole repository, not a change");
+  }
   if (bools.has(ALL) && (values.has("--base") || bools.has("--uncommitted"))) {
     throw new OpenQodexError("--all reviews the whole repository and cannot be used with --base or --uncommitted");
   }
@@ -170,6 +173,7 @@ export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<n
       reportDir: values.get("--report-dir"),
       web: web === undefined ? undefined : web === "on",
       reviewerEffort,
+      intentFile: values.get("--intent-file"),
       drivers,
     });
   }

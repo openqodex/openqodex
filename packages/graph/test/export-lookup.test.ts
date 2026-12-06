@@ -142,7 +142,7 @@ describe("looking up an exported name", () => {
         "use.js": 'import { x } from "./barrel.js";\nimport { x as y } from "./own.js";\nexport function run() {\n  return x() + y();\n}\n',
       });
       expect(tiers(g, symbol(g, "b.js", "x"))).toEqual([]);
-      expect(g.unknowns.filter((u) => u.file === "use.js" && u.line === 4).map((u) => `${u.name} ${u.cause}`).sort()).toEqual(["x ambiguous", "y miss"]);
+      expect(g.unknowns.filter((u) => u.file === "use.js" && u.line === 4).map((u) => `${u.name} ${u.cause}`).sort()).toEqual(["x ambiguous", "y dynamic"]);
     });
   }
 

@@ -19,6 +19,7 @@
 // would pass the wave's cap. At its end the path settles with what it
 // spent. A path that dies leaves its reservation standing, so it keeps
 // counting until a person settles it with --settle.
+// The planted text judge (planted-judge.mjs) is a paid path too.
 //
 // The cap counts money billed. A run that bills nothing per call (Claude
 // Code on a subscription, Codex on a ChatGPT login) still reports a dollar
@@ -55,7 +56,7 @@ import { comparisonHash } from "./comparison.mjs";
 import { isPersonName, readPeople } from "./rulings.mjs";
 
 export const WAVE_CAP_USD = 10;
-export const WAVE_PATHS = ["run", "loop", "judge-greptile", "judge-martian", "judge-aacr", "judge-wording", "calibrate"];
+export const WAVE_PATHS = ["run", "loop", "judge-greptile", "judge-martian", "judge-aacr", "judge-wording", "judge-planted", "calibrate"];
 const ID = /^[a-z0-9][a-z0-9.-]*$/;
 
 /** A refusal of the wave journal: nothing was spent. */
@@ -82,7 +83,7 @@ function append(file, line) {
 // person in review-queue/people.json signed (its acceptance hash matches),
 // committed at HEAD as it stands, whose capUsd allows the cap. A record
 // written locally with a made-up person authorises nothing.
-function committedAtHead(root, path) {
+export function committedAtHead(root, path) {
   try {
     const top = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     const rel = relative(realpathSync(top), realpathSync(path)).split(sep).join("/");
@@ -299,12 +300,33 @@ function takeLock(wave, who) {
   });
 }
 
-function releaseLock(wave) {
+/** Gives back this process's lock without a settlement: its reservation stands and keeps holding its room. */
+export function releaseLock(wave) {
   const h = lockHolder(wave);
   if (h && h.pid === process.pid) unlinkSync(wave.lockFile);
 }
 
 // ---------- reserve and settle ----------
+
+// Throws the refusal a reservation of `forecastUsd` for `id` meets in the journal `w`.
+function refuseNoRoom(w, id, forecastUsd) {
+  const { settled, open } = fold(w.lines);
+  if (open.some((r) => r.id === id)) throw new WaveRefused(`refused, nothing spent: ${id} holds a reservation in the wave ${w.id} that is not settled; ${SETTLE_HELP}`);
+  const reserved = held(open);
+  if (settled + reserved + nano(forecastUsd) > nano(w.cap)) {
+    const held = open.length > 0 ? ` and ${money(reserved / 1e9)} reserved by ${open.map((r) => r.id).join(", ")}, not settled` : "";
+    throw new WaveRefused(`refused, nothing spent: the wave ${w.id} has a cap of ${money(w.cap)}; ${money(settled / 1e9)} is settled${held}, and ${id} is forecast at ${money(forecastUsd)}. No flag passes the wave cap${open.length > 0 ? `; ${SETTLE_HELP}` : ""}`);
+  }
+}
+
+/**
+ * Throws the refusal reserve would throw now, without the lock and without
+ * writing: a path checks the room before work that precedes its reservation,
+ * such as reading truth. Only reserve holds the room.
+ */
+export function checkRoom(wave, { id, forecastUsd }) {
+  refuseNoRoom(fresh(wave), id, forecastUsd);
+}
 
 /**
  * Reserves `forecastUsd` for the run `id` on `path` before it spends, under
@@ -321,13 +343,7 @@ export function reserve(wave, { id, path, forecastUsd, metered = true }) {
   const took = takeLock(wave, { id, path });
   try {
     const w = fresh(wave);
-    const { settled, open } = fold(w.lines);
-    if (open.some((r) => r.id === id)) throw new WaveRefused(`refused, nothing spent: ${id} holds a reservation in the wave ${w.id} that is not settled; ${SETTLE_HELP}`);
-    const reserved = held(open);
-    if (settled + reserved + nano(forecastUsd) > nano(w.cap)) {
-      const held = open.length > 0 ? ` and ${money(reserved / 1e9)} reserved by ${open.map((r) => r.id).join(", ")}, not settled` : "";
-      throw new WaveRefused(`refused, nothing spent: the wave ${w.id} has a cap of ${money(w.cap)}; ${money(settled / 1e9)} is settled${held}, and ${id} is forecast at ${money(forecastUsd)}. No flag passes the wave cap${open.length > 0 ? `; ${SETTLE_HELP}` : ""}`);
-    }
+    refuseNoRoom(w, id, forecastUsd);
     const line = { kind: "reserve", id, path, forecastUsd, at: new Date().toISOString(), ...(metered ? {} : { metered: false }) };
     append(w.file, line);
     return line;

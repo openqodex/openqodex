@@ -726,14 +726,19 @@ export type FindCandidate = {
   lens?: string | null;
 };
 
-// A finder's answer: what it examined (every hunk id of its unit), its
-// reasoning per hunk before any verdict, and its candidates.
+// One change that alters behaviour, as a finder read it: the hunks that make
+// it, what it could break, and whether a candidate raises it or the code
+// rules it out (`why`, one sentence).
+export type FindAnalysis = { hunks: string[]; changed: string; could_break: string; outcome: "candidate" | "ruled_out"; why?: string | null };
+
+// A finder's answer: what it examined (every hunk id of its unit, once), its
+// reasoning per change that alters behaviour, and its candidates.
 export type FindAnswer = {
-  version: "find-1";
+  version: "find-2";
   change_id: string;
   unit: string;
   examined: string[];
-  analysis: { hunk: string; changed: string; could_break: string }[];
+  analysis: FindAnalysis[];
   candidates: FindCandidate[];
 };
 
@@ -1030,7 +1035,7 @@ export type RunTimings = {
 // tool and never changes a rule. `source`: where it came from, as the host
 // names it. `scopes`: the folders it is about; an item whose folders hold no
 // file of the change is left out of the brief, and the result says so.
-export type ContextKind = "lesson" | "comment" | "summary" | "note" | "prior_finding";
+export type ContextKind = "lesson" | "comment" | "summary" | "note" | "prior_finding" | "intent";
 export type ContextItem = { kind: ContextKind; text: string; source: string; scopes?: string[] };
 
 // A convention quoted in the brief, chosen explicitly in the repository config.

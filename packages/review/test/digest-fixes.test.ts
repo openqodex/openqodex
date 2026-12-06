@@ -62,7 +62,7 @@ it("paginates 3000 records with every scalar once and credits only sent pages", 
     verifyBrief: () => { throw new Error("No candidate needs verification."); },
     openSession: () => ({ close() {}, async send(text) {
       const unit = briefs.get(text)!;
-      return { finalText: JSON.stringify({ version: "find-1", change_id: f.change.id, unit: unit.id, examined: ["d1"], analysis: [{ hunk: "d1", changed: "Records changed.", could_break: "Values can be invalid." }], candidates: [] }), calls: [], failure: null, sessionId: null, usage: { turns: 1, input_tokens: 1, output_tokens: 1, cost_usd: 0 } };
+      return { finalText: JSON.stringify({ version: "find-2", change_id: f.change.id, unit: unit.id, examined: ["d1"], analysis: [{ hunks: ["d1"], changed: "Records changed.", could_break: "Values can be invalid.", outcome: "ruled_out" as const, why: "No defect here." }], candidates: [] }), calls: [], failure: null, sessionId: null, usage: { turns: 1, input_tokens: 1, output_tokens: 1, cost_usd: 0 } };
     } }),
   });
   expect(result.missing).toEqual([]);
@@ -156,7 +156,7 @@ it("verifies a store finding near the page bound using only its cited file entri
     openSession: () => ({ close() {}, async send(text) {
       const b = mapped.get(text)!;
       if (b.unit) {
-        const answer: FindAnswer = { version: "find-1", change_id: f.change.id, unit: b.unit.id, examined: ["d1"], analysis: [{ hunk: "d1", changed: "Store changed.", could_break: "Unsafe inputs." }], candidates: b.unit.files.includes(paths[0]!) ? [{ ...candidate(paths[0]!), evidence: [candidate(paths[0]!).evidence[0]!, { file_path: paths[1]!, line_number: 1, quote: "unsafe operation" }] }] : [] };
+        const answer: FindAnswer = { version: "find-2", change_id: f.change.id, unit: b.unit.id, examined: ["d1"], analysis: [{ hunks: ["d1"], changed: "Store changed.", could_break: "Unsafe inputs.", outcome: "ruled_out" as const, why: "No defect here." }], candidates: b.unit.files.includes(paths[0]!) ? [{ ...candidate(paths[0]!), evidence: [candidate(paths[0]!).evidence[0]!, { file_path: paths[1]!, line_number: 1, quote: "unsafe operation" }] }] : [] };
         return { finalText: JSON.stringify(answer), calls: [], failure: null, sessionId: null, usage: { turns: 1, input_tokens: 1, output_tokens: 1, cost_usd: 0 } };
       }
       verified.push(text);

@@ -112,6 +112,9 @@ export function readBoardReviews(folder, { root = benchRoot, heading = `${folder
   return { manifest, manifestSha256: createHash("sha256").update(manifestBytes).digest("hex"), suite: { name: manifest.suite, ...named, cases: cases.map((c) => c.id) }, cases, reviews, tools: toolRows.map((t) => ({ ...t, held: held.some((h) => h.tool === t.tool) })), held };
 }
 
+/** A review's comments as the Greptile judge reads them: a native body whole, a finding after its place. */
+export const boardComments = (r) => r.comments.map((c) => r.native !== null || c.path === null ? c.body : `${c.path}${c.line === null ? "" : `:${c.line}`}: ${c.body}`);
+
 /** Shared rebuild: the judge reads not-run truth; readback supplies saved truth. */
 export function greptileInput(folder, truthSet, { root = benchRoot, cache = cacheRoot(), truth = (c) => truthOf(c, { cache }).sets } = {}) {
   const run = readBoardReviews(folder, { root });
@@ -149,7 +152,7 @@ export function greptileInput(folder, truthSet, { root = benchRoot, cache = cach
     cases: run.reviews.map((r) => ({
       id: r.caseId, caseId: r.caseId, tool: r.tool, config: r.config,
       boardConfig: run.tools.find((t) => t.tool === r.tool).boardConfig,
-      comments: r.comments.map((c) => r.native !== null || c.path === null ? c.body : `${c.path}${c.line === null ? "" : `:${c.line}`}: ${c.body}`),
+      comments: boardComments(r),
       status: r.status, truthSets: truthSets(r),
     })),
   };
