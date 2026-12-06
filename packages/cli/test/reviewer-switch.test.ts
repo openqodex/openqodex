@@ -1,4 +1,4 @@
-// The machine's switch for a reviewer with weaker proof (Antigravity):
+// The machine's switch for a reviewer that stays off (Antigravity):
 // `allow_reviewers: [antigravity]` in the developer's own
 // ~/.openqodex/config.yaml, off by default, and what a review, --all and
 // init do with it. Real temp folders and real git; the reviewer model is the
@@ -30,7 +30,7 @@ import type { Report } from "@openqodex/core";
 import { orList, proposedLabels } from "@openqodex/core";
 import { parseFlags } from "../src/flags.js";
 import { reviewerReadiness, runReview } from "../src/review-run.js";
-import { allowedReviewers, machineDrivers, offLine } from "../src/reviewers/allowed.js";
+import { allowedReviewers, machineDrivers } from "../src/reviewers/allowed.js";
 import { defaultReviewerList } from "../src/reviewers/list.js";
 import { DEPTH_ENV } from "@openqodex/review";
 import type { ReviewerDriver, ReviewerSession, Turn } from "@openqodex/review";
@@ -107,7 +107,7 @@ afterEach(() => {
 });
 
 const switchOn = (folder: string = home): void => writeFileSync(join(folder, "config.yaml"), "allow_reviewers: [antigravity]\n", { mode: 0o600 });
-const OFF = `${offLine("antigravity").missing}; ${offLine("antigravity").fix}`;
+const OFF = "antigravity is off on this machine; turn it on with allow_reviewers: [antigravity] in ~/.openqodex/config.yaml";
 const WHOLE = "Antigravity cannot review the whole repository: it has no tool to list or search files.";
 const listing = (...tools: string[]) => `version: 1\nreview:\n  reviewers:\n${tools.map((t) => `    - tool: ${t}\n`).join("")}`;
 

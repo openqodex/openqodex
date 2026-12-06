@@ -23,7 +23,7 @@
 //  9. A YAML alias that points back at itself hangs or crashes the check.
 // 10. A custom scanner's severity_map whose scanner names a label
 //     `providers` is refused, though it is the scanner's own word.
-// 11. A repository switches on a reviewer of weaker proof with
+// 11. A repository switches on a reviewer that stays off with
 //     allow_reviewers, at the top, under review, in an entry or under
 //     side_by_side, in any spelling (T23).
 import { describe, expect, it } from "vitest";

@@ -185,7 +185,7 @@ A switch that leaves out `$CODEX_HOME/AGENTS.md` without moving the login, and a
 
 ## Antigravity
 
-Off by default, with weaker proof than Claude Code or Codex. A developer turns it on for their own machine with `allow_reviewers: [antigravity]` in `~/.openqodex/config.yaml`; a project's file can never carry that key. Tested with agy 1.5.22 on macOS, 2026-12-04, signed in with a Google AI plan, model gemini-4-neon-high, in 16 real runs on throwaway folders with canaries. The driver is `packages/review/src/agents/antigravity.ts`; the protocol client is `packages/review/src/agents/acp.ts`.
+Off by default. A developer turns it on for their own machine with `allow_reviewers: [antigravity]` in `~/.openqodex/config.yaml`; a project's file can never carry that key. Tested with agy 1.5.22 on macOS, 2026-12-04, signed in with a Google AI plan, model gemini-4-neon-high, in 16 real runs on throwaway folders with canaries. The driver is `packages/review/src/agents/antigravity.ts`; the protocol client is `packages/review/src/agents/acp.ts`.
 
 ### The command line
 
@@ -219,7 +219,7 @@ The boundary is how the copy and the settings folder are built: agy itself has n
 5. It writes conversation history into its settings folder, which is removed after each session.
 6. Its reads of the copy are its own disk reads, not served by OpenQodex.
 
-The report carries a note that says so, the receipt line and the HTML say "weaker proof", and the push hooks print one line for a change it reviewed. The trace is never complete (`trace_complete: false`).
+The trace is never complete (`trace_complete: false`).
 
 ### Detecting it
 

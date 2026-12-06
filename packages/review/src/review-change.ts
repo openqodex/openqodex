@@ -69,8 +69,6 @@ import {
   hostReviewer,
   reviewerSpec,
   reviewerLabel,
-  weakerProof,
-  weakerProofNote,
 } from "@openqodex/core";
 import type {
   AnyCompletionRecord,
@@ -1026,8 +1024,6 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       // coverage is the brief and the correction rounds only. The brain's own
       // log of a model reviewer's tools is complete.
       const traced = agent ? agent.driver.traced : true;
-      // A reviewer whose isolation is weaker proof says so in the report.
-      const weaker = agent && weakerProof(agent.driver.name) ? [weakerProofNote(agent.driver.name)] : [];
       // The list entry's model and effort, for either agent; none for `auto`
       // or a reviewer named alone, which take their agent's own default.
       const tuned = { ...(agent?.entry?.model !== undefined ? { model: agent.entry.model } : {}), ...(agent?.entry?.effort !== undefined ? { effort: agent.entry.effort } : {}) };
@@ -1168,7 +1164,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         const coverage = model
           ? modelCoverage({ change, briefSent: true, obligations: stagedRun.obligations, briefCarried: stagedRun.briefCarried, digestCarried: stagedRun.digestCarried, toolLog: modelLog.map(modelToolEntry), delivered: stagedRun.delivered, lineCount })
           : readCoverage({ change, obligations: stagedRun.obligations, briefCarried: stagedRun.briefCarried, digestCarried: stagedRun.digestCarried, trace: traced ? stagedRun.trace : [], lineCount, delivered: stagedRun.delivered });
-        const notes = [...(stagedRun.report.notes ?? []), ...(ctx.runNotes ? runNotes() : []), ...weaker];
+        const notes = [...(stagedRun.report.notes ?? []), ...(ctx.runNotes ? runNotes() : [])];
         const report = redactStored({ ...stagedRun.report, impact, ...(notes.length ? { notes } : {}), timings: clock.timings() }, p.secrets);
         if (model) {
           const evidence: ModelReviewEvidence = redactStored({
@@ -1346,7 +1342,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       }), p.secrets);
       // An incomplete review keeps the findings of an answer that passed every
       // check: the report prints them as the findings so far.
-      const notes = [...(ctx.runNotes ? runNotes() : []), ...weaker];
+      const notes = [...(ctx.runNotes ? runNotes() : [])];
       const report: Report = {
         ...(talk.report ?? talk.checked?.report ?? incompleteReport(full, scan, config, deps.now())),
         impact: prep.whole ? null : impact,
@@ -1549,7 +1545,6 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           ...(ran[i]!.ctx.passed.length > 0 ? { passed: [...ran[i]!.ctx.passed] } : {}),
           ...(ran[i]!.ctx.sentTo.length > 0 ? { sent_to: [...ran[i]!.ctx.sentTo] } : {}),
           ...(ran[i]!.ctx.keyless.length > 0 ? { keyless: [...ran[i]!.ctx.keyless] } : {}),
-          ...(c.entry.tool !== undefined && weakerProof(c.entry.tool) ? { proof: "weaker" as const } : {}),
           ...(i !== leadAt && c.record !== null ? { completion: c.record } : {}),
         };
       });

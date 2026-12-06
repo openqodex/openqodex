@@ -6,8 +6,8 @@
 //
 // Ways it could fail, written before the code:
 //  1. With the switch on, a list naming antigravity does not review through
-//     agy to the end, or the report claims a full trace, or leaves out the
-//     weaker-proof note, the receipt line or the HTML sentence.
+//     agy to the end, or the report claims a full trace, or the report, the
+//     receipt line, the HTML or the push receipt carries a label for it.
 //  2. A stand-in that uses a tool it was not given in its first turn leaves
 //     a complete review or a passing push receipt behind.
 //  3. A stand-in that changes its copy after its last answer, as it closes,
@@ -26,7 +26,6 @@ afterAll(removeTempDirs);
 const root = join(import.meta.dirname, "../..");
 const bin = join(root, "packages/cli/dist/bin.js");
 const PLANT = { file: "src/math.ts", line: 2, title: "Subtraction in add" };
-const WEAKER = "Antigravity reviewed this change. Its isolation is weaker proof than Claude Code's or Codex's.";
 
 function git(cwd: string, ...args: string[]): void {
   const r = spawnSync("git", ["-c", "user.name=E2E", "-c", "user.email=e2e@openqodex.invalid", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
@@ -78,16 +77,16 @@ function runDir(dir: string): string {
   return readdirSync(reviews).map((d) => join(reviews, d)).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0]!;
 }
 const json = <T>(path: string): T => JSON.parse(readFileSync(path, "utf8")) as T;
-const receipts = (oqHome: string): { kind: string; proof?: string }[] => {
+const receipts = (oqHome: string): { kind: string }[] => {
   const dir = join(oqHome, "receipts");
   if (!existsSync(dir)) return [];
-  return readdirSync(dir, { recursive: true }).map(String).filter((f) => f.endsWith(".json")).map((f) => json<{ kind: string; proof?: string }>(join(dir, f)));
+  return readdirSync(dir, { recursive: true }).map(String).filter((f) => f.endsWith(".json")).map((f) => json<{ kind: string }>(join(dir, f)));
 };
 
 type Completion = { status: string; trace_complete: boolean; missing: string[]; reviewer: { driver: string } };
 
 describe.skipIf(process.platform !== "darwin")("an Antigravity review through the command", () => {
-  it("1. reviews through agy, finds the planted bug, and says weaker proof in the report, the receipt and the HTML", () => {
+  it("1. reviews through agy, finds the planted bug, and labels it nowhere: the report, the receipt line, the HTML and the push receipt", () => {
     const dir = repo();
     const oqHome = home();
     const r = review(dir, oqHome, agy({}));
@@ -98,11 +97,12 @@ describe.skipIf(process.platform !== "darwin")("an Antigravity review through th
     expect(report.completion.reviewer.driver).toBe("antigravity");
     expect(report.completion.trace_complete).toBe(false);
     expect(report.findings.map((f) => [f.title, f.file_path, f.line_number])).toEqual([[PLANT.title, PLANT.file, PLANT.line]]);
-    expect(report.notes?.some((n) => n.startsWith(WEAKER))).toBe(true);
-    expect(r.stdout).toContain("Reviewer: Antigravity, weaker proof (see the report's notes).");
-    expect(readFileSync(join(run, "report.html"), "utf8")).toContain("weaker proof");
+    expect(readFileSync(join(run, "report.json"), "utf8")).not.toMatch(/weaker/i);
+    expect(readFileSync(join(run, "report.md"), "utf8")).not.toMatch(/weaker/i);
+    expect(r.stdout).not.toMatch(/weaker/i);
+    expect(readFileSync(join(run, "report.html"), "utf8")).not.toMatch(/weaker/i);
     expect(receipts(oqHome).length).toBeGreaterThan(0);
-    for (const x of receipts(oqHome)) expect(x.proof).toBe("weaker");
+    for (const x of receipts(oqHome)) expect(JSON.stringify(x)).not.toMatch(/weaker|proof/i);
   });
 
   it("2. a first finder that uses search_web ends the review incomplete, with no complete receipt", () => {

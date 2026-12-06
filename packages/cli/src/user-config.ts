@@ -11,8 +11,8 @@
 //   providers: <name>: ...        the keyed providers this machine allows,
 //                                 read by providers.ts from a trusted home
 //                                 only
-//   allow_reviewers: [<name>]     the reviewers with weaker proof this
-//                                 machine switches on (antigravity), read
+//   allow_reviewers: [<name>]     the reviewers that stay off until this
+//                                 machine switches them on (antigravity), read
 //                                 by reviewers/allowed.ts from a trusted
 //                                 home only
 //

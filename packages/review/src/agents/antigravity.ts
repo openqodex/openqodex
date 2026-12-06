@@ -1,4 +1,4 @@
-// Antigravity as the reviewer, experimental and labelled weaker proof: the
+// Antigravity as the reviewer: the
 // agy CLI in ACP mode (the Agent Client Protocol, JSON lines over its
 // standard input and output), one agy process per session. The recipe below
 // is the one the safety test of agy 1.5.22 passed with; every part of it
@@ -23,7 +23,7 @@
 //    read_file, finish or manage_task, or a path outside the copy, kills the
 //    session, and the review fails as incomplete (stages.ts never retries a
 //    breach). agy sends no tool list first, so this check fires after the
-//    call; that limit is why the proof is weaker.
+//    call.
 //
 // `traced: false`, as Codex: reads are a diagnostic list, and coverage
 // counts only what the brief and the correction rounds carried.

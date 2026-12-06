@@ -2,7 +2,7 @@
 // as the commands use it: the one-run override from the command line, the
 // list `init` writes when the file has none, and whether each entry can
 // start on this machine (doctor, init).
-import { CONFIG_MAX_BYTES, OpenQodexError, PROVIDER_MODEL, REVIEWERS_SINCE, REVIEWER_SPECS, entryLabel, hostReviewer, loadConfig, nearestName, notSetUpLine, orList, providerNameProblem, providerPreset, readRepoFile, reviewerEffortProblem, reviewerModelProblem, shownValue, weakerProof } from "@openqodex/core";
+import { CONFIG_MAX_BYTES, OpenQodexError, PROVIDER_MODEL, REVIEWERS_SINCE, REVIEWER_SPECS, entryLabel, hostReviewer, loadConfig, nearestName, notSetUpLine, orList, providerNameProblem, providerPreset, readRepoFile, reviewerEffortProblem, reviewerModelProblem, shownValue } from "@openqodex/core";
 import type { ReviewerEntry, ReviewerSpec } from "@openqodex/core";
 import { entryCanStart, keyedTakeoverProblem, readinessCache } from "@openqodex/review";
 import type { ReviewerDriver } from "@openqodex/review";
@@ -272,6 +272,6 @@ export async function listReadiness(entries: readonly ReviewerEntry[], drivers: 
       return { entry, label: entryLabel(entry), version: entry.model, host: r.host, line: `can start here (${r.name} at ${r.host}, ${r.keyEnv === null ? "no key" : `key in ${r.keyEnv}`})` };
     }
     const f = found[i]!;
-    return { entry, label: entryLabel(entry), version: f.ok ? f.version : null, line: f.ok ? `can start here (${f.driver.name} ${f.version})${weakerProof(f.driver.name) ? ", weaker proof" : ""}${f.modelChecked ? "" : `; whether model ${entry.model} serves this login shows only when a review starts`}` : `cannot start here: ${f.reason}` };
+    return { entry, label: entryLabel(entry), version: f.ok ? f.version : null, line: f.ok ? `can start here (${f.driver.name} ${f.version})${f.modelChecked ? "" : `; whether model ${entry.model} serves this login shows only when a review starts`}` : `cannot start here: ${f.reason}` };
   });
 }

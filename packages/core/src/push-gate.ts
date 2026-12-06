@@ -10,7 +10,7 @@
 import { createHash } from "node:crypto";
 import { canonicalJson } from "./config.js";
 import { countedSeverities, severityBreakdown } from "./render/common.js";
-import { REVIEWER_SPECS, entryName, weakerProof } from "./reviewers.js";
+import { REVIEWER_SPECS, entryName } from "./reviewers.js";
 import type { Config, PushDecision, Report, Severity, Verdict } from "./types.js";
 
 const REVIEW_STEP = "run openqodex review";
@@ -49,10 +49,6 @@ export type GateReceipt = {
   // many asked. The push goes on, with a note.
   seats_finished?: number;
   seats_asked?: number;
-  // A reviewer whose isolation is weaker proof (Antigravity) served the
-  // review; the push hooks then say so in one line. Absent otherwise, and in
-  // receipts written before it.
-  proof?: "weaker";
 };
 
 // The project's reviewer policy: its review.reviewers, review.side_by_side
@@ -117,11 +113,8 @@ export function gateReceipt(report: Report, kind: ReceiptKind, dir: string, html
     written_at: new Date().toISOString(),
     ...(config !== undefined ? { reviewer_policy: receiptPolicy(report, config) } : {}),
     ...(finished < asked ? { seats_finished: finished, seats_asked: asked } : {}),
-    ...(servedReviewers(report).some((name) => weakerProof(name)) ? { proof: "weaker" as const } : {}),
   };
 }
-
-const WEAKER = "OpenQodex: this change was reviewed by Antigravity, whose isolation is weaker proof. See the report.";
 
 // The lookup both push hooks make, for exactly the change being pushed. A
 // complete passing review is silent; a complete blocked one denies when
@@ -180,8 +173,6 @@ export function checkPush(args: { currentChangeId: string; receipt: GateReceipt 
   }
   // Side by side: a review is complete once one reviewer finished, so a
   // reviewer that did not finish is said, never blocking.
-  // A reviewer with weaker proof: one line, as the side by side note.
-  const weaker = receipt.proof === "weaker" ? WEAKER : null;
-  if (receipt.seats_asked !== undefined) return { decision: "abstain", message: [`OpenQodex: ${receipt.seats_finished ?? 0} of ${receipt.seats_asked} reviewers finished this review. The push goes on.`, ...(weaker ? [weaker] : [])].join(" ") };
-  return { decision: "abstain", message: weaker };
+  if (receipt.seats_asked !== undefined) return { decision: "abstain", message: `OpenQodex: ${receipt.seats_finished ?? 0} of ${receipt.seats_asked} reviewers finished this review. The push goes on.` };
+  return { decision: "abstain", message: null };
 }

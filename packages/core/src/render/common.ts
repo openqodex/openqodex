@@ -196,7 +196,7 @@ function keyedSeat(s: SeatRecord): string {
 
 function seatOutcome(s: SeatRecord): string {
   const why = s.reason ? ` ${sentence(s.reason)}` : "";
-  const name = s.proof === "weaker" ? `${s.name} (weaker proof)` : s.name;
+  const name = s.name;
   switch (s.status) {
     case "complete":
       return `${name} finished. ${s.findings === 0 ? "No findings." : `${plural(s.findings, "finding", "findings")}, ${s.alone} only it found.`}`;

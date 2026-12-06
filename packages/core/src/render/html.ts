@@ -23,7 +23,7 @@ import type { Display, DisplayFile, DisplayHunk } from "./display.js";
 import { coverageLine, disagreementLine, disagreementsOf, lowConfidenceReason, observationsOmittedLine, orderObservations, orderPossible, ruleLabel, seatDetailLine, seatsHeading, verdictLine } from "./common.js";
 import { REPORT_CSS } from "./html-style.js";
 import { fileCoverageLines, modelReviewerLine } from "./review.js";
-import { reviewerLabel, weakerProof } from "../reviewers.js";
+import { reviewerLabel } from "../reviewers.js";
 import type { ReviewerSpec } from "../reviewers.js";
 
 export type HtmlInput = {
@@ -228,7 +228,6 @@ function reviewerSentence(report: Report): string {
   const parts = [`${r.driver} ${r.version}`];
   if (typeof r.model === "string") parts.push(`model ${r.model}`);
   if (typeof r.effort === "string") parts.push(`effort ${r.effort}`);
-  if (weakerProof(r.driver)) parts.push("weaker proof");
   parts.push(`${fixed((r.duration_ms ?? 0) / 1000, 0)} s`, plural(usage.turns ?? 0, "turn"));
   if ((r.rounds ?? 1) > 1) parts.push(plural(r.rounds - 1, "correction round"));
   if (usage.input_tokens !== null) parts.push(`${grouped(usage.input_tokens, 0)} tokens in`);

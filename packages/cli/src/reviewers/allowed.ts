@@ -1,4 +1,4 @@
-// The machine's switch for a reviewer with weaker proof (Antigravity), off
+// The machine's switch for a reviewer that stays off (Antigravity), off
 // by default: `allow_reviewers: [antigravity]` in the developer's own
 // ~/.openqodex/config.yaml. It is read only from a home no repository can
 // write (trustedProviderHome), and through FolderReader, so no link can be
@@ -19,12 +19,12 @@ import type { HomeTrust, MachineHomes } from "../providers.js";
 const CONFIG_MAX_BYTES = 256 * 1024;
 
 // The reviewers that run only when the machine switches them on.
-export const SWITCHED: readonly string[] = REVIEWER_SPECS.filter((s) => s.proof === "weaker").map((s) => s.name);
+export const SWITCHED: readonly string[] = REVIEWER_SPECS.filter((s) => s.switched).map((s) => s.name);
 
 // The line a switched-off reviewer is passed over with, as detect()'s
 // missing and fix.
 export function offLine(name: string): { missing: string; fix: string } {
-  return { missing: `${name} is off on this machine. It is an experimental reviewer with weaker proof`, fix: `turn it on with allow_reviewers: [${name}] in ~/.openqodex/config.yaml` };
+  return { missing: `${name} is off on this machine`, fix: `turn it on with allow_reviewers: [${name}] in ~/.openqodex/config.yaml` };
 }
 
 // The names `allow_reviewers` switches on, read from the trusted home only.

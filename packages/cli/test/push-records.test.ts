@@ -40,9 +40,9 @@
 // 18. A review by a reviewer the project's list does not name
 //     (`--reviewer codex` where the list is [claude]) stamps the project's
 //     policy and passes the push hooks (T26).
-// 19. A review by Antigravity, whose isolation is weaker proof, passes the
-//     push hooks without saying so; or a receipt of another reviewer, or one
-//     written before, starts saying it (T26).
+// 19. A review by Antigravity, under a list that names it, does not count
+//     at the push hooks, or the hooks or its receipt carry a label for it
+//     that a review by Claude Code does not (T26).
 import { stagedFake } from "../../review/test/staged-fake.js";
 import { mkdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -180,7 +180,7 @@ describe("the home record", () => {
     expect(check()).not.toContain("has not reviewed this change");
   }, 120_000);
 
-  it("19. a review by Antigravity passes the push hooks with the weaker-proof line; a review by Claude Code stays silent (T26)", async () => {
+  it("19. a review by Antigravity passes the push hooks silently, as a review by Claude Code does (T26)", async () => {
     published();
     writeFileSync(join(s.repo, "README.md"), "changed\n");
     commitAll();
@@ -193,12 +193,9 @@ describe("the home record", () => {
     };
     const change = await getChange({ repoRoot: s.repo, scope: {}, exclude: [] });
     expect(await run("antigravity")).toBe(0);
-    expect(readHomeReceipt(s.oqHome, s.repo, change.id)?.proof).toBe("weaker");
-    const weaker = check();
-    expect(weaker).not.toContain('"permissionDecision":"deny"');
-    expect(weaker).toContain("OpenQodex: this change was reviewed by Antigravity, whose isolation is weaker proof. See the report.");
+    expect(readFileSync(homeReceiptPath(s.oqHome, s.repo, change.id), "utf8")).not.toMatch(/weaker|proof/i);
+    expect(check()).toBe("");
     expect(await run("claude")).toBe(0);
-    expect(readHomeReceipt(s.oqHome, s.repo, change.id)).not.toHaveProperty("proof");
     expect(check()).toBe("");
   }, 60_000);
 
