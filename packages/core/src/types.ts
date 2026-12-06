@@ -661,7 +661,9 @@ export type ReviewerRecord = {
 // or `verifier:<n>`); `unit` names the find unit for a finder; `examined`
 // the distinct hunk or part ids the finder's answer listed, without path
 // or range labels; `failure` one plain
-// line when the session did not complete, else null.
+// line when the session did not complete, else null. A correction of the
+// assembled report runs in a session of its own, `verifier:<n>:assembly<k>`:
+// every answer of it is a correction, and the reports count it so.
 export type ReviewerSessionRecord = {
   role: string;
   unit?: string;
@@ -981,7 +983,7 @@ export type Report = {
   second_dropped?: { candidate: Candidate; reason: string; cited?: { file_path: string; line_number: number } }[];
   notes?: string[];
   // A staged review only: confirmed items the verifier tiered as
-  // observations (style, naming, docs, clarity, conventions, test coverage,
+  // observations (style, naming, wording, clarity, conventions, test coverage,
   // and anything else that is not a defect). Shown after the findings,
   // ranked by severity then confidence, never counted toward the verdict.
   // `observations_omitted`: how many were cut by the cap of 12.

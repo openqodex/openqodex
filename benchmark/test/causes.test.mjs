@@ -308,6 +308,22 @@ describe("absent data is read as evidence", () => {
     expect(causeOf(s, "loop")).toBe("unresolved");
   });
 
+  // A staged review's stored rounds sums every answer over its sessions: a
+  // session's first answer is not a correction, except in an assembly session.
+  it("reads a staged review of one answer per session as no correction rounds, so a miss can still be judged wrong", async () => {
+    const r = review({ submitted: [SQLI, APT, ADMIN] });
+    const sessions = ["finder:u1:local", "finder:u2:local", "verifier:1"].map((role) => ({ role, rounds: 1, usage: null, failure: null }));
+    Object.assign(r.report.completion.reviewer, { rounds: 3, sessions });
+    expect(causeOf(scored(await savedRun([r])), "loop")).toBe("judged-wrong");
+  });
+
+  it("labels a miss unresolved when a staged review took a correction round and saved no rounds.json", async () => {
+    const r = review({ submitted: [SQLI, APT, ADMIN] });
+    const sessions = [{ role: "verifier:1", rounds: 1 }, { role: "verifier:1:assembly1", rounds: 1 }].map((s) => ({ ...s, usage: null, failure: null }));
+    Object.assign(r.report.completion.reviewer, { rounds: 2, sessions });
+    expect(causeOf(scored(await savedRun([r])), "loop")).toBe("unresolved");
+  });
+
   it("labels a miss unresolved, not finalize-rejected or judged-wrong, when the submission was not saved", async () => {
     const r = review({ submitted: [APT, ADMIN] });
     r.submission = null;

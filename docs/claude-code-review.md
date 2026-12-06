@@ -17,7 +17,8 @@ A unit is a few small files, one part of a big file, or one structural summary.
 A fresh verifier process checks every candidate the finders raise.
 Only confirmed defects become findings.
 So does a confirmed break of a written rule in a chosen convention file, with the rule cited.
-Style, naming, docs and test items appear as observations.
+Style, naming, wording and test items appear as observations.
+A changed doc line that the code contradicts is a finding.
 Observations do not affect the verdict.
 Every scanner finding is checked too.
 Scripts check each answer before OpenQodex prints the report.

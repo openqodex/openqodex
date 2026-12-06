@@ -250,7 +250,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
               run!.examined = result.answer.examined;
               const unread: Hunk[] = result.parsed && pass === "local" && !unit.digest ? unit.hunks.filter((h) => !result.answer.examined.includes(h.id)) : [];
               if (result.parsed && pass === "local") for (const h of undelivered(unit, brief.carried, trace, delivered)) if (!unread.some((u) => u.path === h.path && u.start === h.start && u.end === h.end && JSON.stringify(u.deletion) === JSON.stringify(h.deletion))) unread.push(h);
-              return { report: null, errors: result.errors, unread, required: 0, disposed: 0 };
+              return { report: null, errors: result.errors, notes: result.notes, unread, required: 0, disposed: 0 };
             },
             deliver: (unread, earlier) => deliverRanges({ snapshotDir: args.snapshotDir, unread: unread.filter((h) => unit.hunks.some((u) => u.id === h.id)), earlier, secrets: args.secrets, change }),
           });
@@ -374,7 +374,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     const verifyCheck = (batch: VerifyBatch, accept: (answer: VerifyAnswer | null) => void): Parameters<typeof converse>[0]["check"] => (value) => {
       const result = checkVerifyAnswer(value, batch, citationChange, read, lineCount, scan);
       accept(result.answer);
-      return { report: null, errors: result.errors, unread: [], required: batch.candidates.length, disposed: result.errors.length === 0 ? batch.candidates.length : 0 };
+      return { report: null, errors: result.errors, notes: result.notes, unread: [], required: batch.candidates.length, disposed: result.errors.length === 0 ? batch.candidates.length : 0 };
     };
     // Only item errors can be isolated. A malformed or incomplete batch is retried.
     const isolate = (batch: VerifyBatch, answer: VerifyAnswer | null, errors: string[]): answer is VerifyAnswer => {

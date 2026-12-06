@@ -7,6 +7,8 @@ export * from "./toolchain/index.js";
 export * from "./toolchain/check-cases.js";
 export * from "./toolchain/preinstall.js";
 export type { Scratch } from "./scratch.js";
+export { laptopScratch } from "./scratch.js";
+export { trimGolangciCaches } from "./adapters/golangci.js";
 export * from "./formats/sarif.js";
 export * from "./formats/json-map.js";
 export * from "./custom/index.js";

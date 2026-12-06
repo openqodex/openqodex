@@ -1435,7 +1435,8 @@ with bind parameters is the fix.
 Pass: contracts
 
 - Interfaces: check callers and callees, compatibility, removed or changed behaviour, schema, config and API surface.
-- Conventions: check repo rules, naming, docs, clarity and tests.
+- Conventions: check repo rules, naming, wording, clarity and tests.
+- Docs: check each changed doc line against the code it describes.
 
 ## How to work
 
@@ -1617,13 +1618,14 @@ Fields:
 - `quote`: the line's text, copied exactly without the diff marker. Set `removed: true` when the change removed it.
 - `lens`: the listed pattern's name when it led to the candidate. Otherwise omit it or set null.
 
-Writing rules, checked by a script that sends back every broken rule:
+Writing rules:
 - At most 20 words per sentence.
 - At most 2 sentences in `changed`.
 - At most 2 sentences in `could_break`.
 - At most 3 sentences in `claim`.
+- Use the active voice and name the actor. Say one fact per sentence. Use the same word for the same thing every time.
+A script checks the next two rules and sends back every break:
 - Plain text on one line: no line break, no em dash.
 - Never name a scanner or a rule id in `title`, `claim`. The report shows the source separately.
-- Use the active voice and name the actor. Say one fact per sentence. Use the same word for the same thing every time.
 
 Your final message is one JSON object in exactly this shape and nothing else

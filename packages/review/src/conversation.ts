@@ -576,7 +576,9 @@ export async function converse(args: {
   // The driver's trace shows every tool call: a read outside the snapshot
   // in it ends the conversation. Without that, the trace is diagnostic only.
   traced: boolean;
-  check: (submission: unknown, trace: TraceEntry[], delivered: Hunk[]) => { report: Report | null; errors: string[]; unread: Hunk[]; required: number; disposed: number };
+  // `notes`: length notes (lengthNotes) that ride along on a round the
+  // errors force. They never send a round and never reach the saved round.
+  check: (submission: unknown, trace: TraceEntry[], delivered: Hunk[]) => { report: Report | null; errors: string[]; notes?: string[]; unread: Hunk[]; required: number; disposed: number };
   deliver: (unread: Hunk[], earlier: Hunk[]) => { text: string; delivered: Hunk[]; left: Hunk[]; later: number; leak: boolean };
   say: (line: string) => void;
   // The run's clock, epoch milliseconds; `deadline` is on it.
@@ -630,7 +632,7 @@ export async function converse(args: {
       // A served read outside the snapshot ends the review. Refusals do not.
       if (args.traced && c.trace.some(leftSnapshot)) break;
       const parsed = parseAnswer(turn.finalText);
-      const result = "error" in parsed ? { report: null, errors: [`1. ${parsed.error}`], unread: [] as Hunk[], required: c.required, disposed: 0 } : args.check(parsed.value, c.trace, c.delivered);
+      const result = "error" in parsed ? { report: null, errors: [`1. ${parsed.error}`], notes: [] as string[], unread: [] as Hunk[], required: c.required, disposed: 0 } : args.check(parsed.value, c.trace, c.delivered);
       if ("value" in parsed) c.submission = parsed.value;
       c.report = result.report;
       if (result.report !== null && "value" in parsed) c.checked = { report: result.report, submission: parsed.value };
@@ -651,6 +653,7 @@ export async function converse(args: {
       args.onRound?.({ round: c.rounds, errors: result.errors.map((e) => e.replace(/^\d+\.\s+/, "")), delivered: given.delivered, later: given.later, answer: "value" in parsed ? parsed.value : null });
       text = [
         ...(problems.length > 0 ? ["Your answer failed these checks. Fix every one.", "", ...problems, ""] : []),
+        ...(problems.length > 0 && result.notes?.length ? ["These sentences run longer than the brief asks. Shorten them too, though length alone fails no check.", "", ...result.notes.map((note) => `- ${note}`), ""] : []),
         ...(given.text !== "" ? ["These changed lines were not in front of you yet. Check them now, as part of the change.", "", given.text, ""] : []),
         ...(given.later > 0 ? [`${given.later} more changed ${given.later === 1 ? "range follows" : "ranges follow"} in the next round, if one is left.`, ""] : []),
         "Then answer again with the whole JSON object and nothing else.",

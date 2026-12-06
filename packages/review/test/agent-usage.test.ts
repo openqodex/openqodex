@@ -48,6 +48,8 @@ let n = 0;
 require("node:readline").createInterface({ input: process.stdin }).on("line", () => {
   const t = totals[n++];
   const modelUsage = t.model === null ? {} : { [t.model]: { inputTokens: t.input, outputTokens: t.output, cacheReadInputTokens: t.cacheRead, cacheCreationInputTokens: t.cacheWrite, costUSD: t.cost } };
+  // Claude Code sends its start-up event first on each turn.
+  console.log(JSON.stringify({ type: "system", subtype: "init", tools: ["Glob", "Grep", "Read"], mcp_servers: [] }));
   console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "{}", num_turns: 2, total_cost_usd: t.cost, modelUsage }));
 });
 setInterval(() => {}, 1000);`,

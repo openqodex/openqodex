@@ -91,7 +91,7 @@ import { bugRuling, matchRuling, specHashOf } from "./rulings.mjs";
 import { classify, locatedBy, names, normPath, normText, scannerPlaces, shownFindings } from "./score.mjs";
 
 // Bump on any change to a rule below: a score records it beside the causes.
-export const CAUSES_VERSION = 1;
+export const CAUSES_VERSION = 2;
 export const MISS_CAUSES = Object.freeze(["incomplete", "spec-disputed", "not-in-brief", "not-read", "finalize-floor", "finalize-threshold", "finalize-rejected", "line-off", "wrong-kind", "unresolved", "candidate-dropped", "judged-wrong"]);
 export const NON_HIT_CAUSES = Object.freeze(["real-unlisted", "line-off", "wrong-kind", "false", "unresolved"]);
 // One line each, for the tables.
@@ -163,13 +163,24 @@ export function briefRanges(brief) {
 // and the final answer (submission.json). What is not recorded is unknown,
 // never empty.
 function recorded(a) {
-  const taken = a?.report?.completion?.reviewer?.rounds;
+  const taken = correctionRounds(a?.report?.completion?.reviewer);
   return {
     reads: Array.isArray(a?.trace) && a?.report?.completion?.trace_complete !== false,
-    rounds: Array.isArray(a?.rounds) || (typeof taken === "number" && taken <= 1),
-    taken: typeof taken === "number" ? taken - 1 : null,
+    rounds: Array.isArray(a?.rounds) || taken === 0,
+    taken,
     submission: Array.isArray(a?.submission?.findings),
   };
+}
+
+// The correction rounds a reviewer record shows, or null when it shows none,
+// by the rule of correctionRounds in packages/core/src/render/common.ts. The
+// stored rounds counts every answer asked for, summed over the sessions of a
+// staged review. Each session's first answer is not a correction, except in
+// an assembly session: it only corrects the verifier's assembled answer.
+function correctionRounds(reviewer) {
+  if (Array.isArray(reviewer?.sessions)) return reviewer.sessions.reduce((n, s) => n + Math.max(0, /:assembly\d+$/.test(s?.role ?? "") ? s.rounds : s.rounds - 1), 0);
+  const taken = reviewer?.rounds;
+  return typeof taken === "number" ? Math.max(0, taken - 1) : null;
 }
 
 // Whether a place was in front of the reviewer: true when the brief's diff,

@@ -412,6 +412,25 @@ it("asks the finder to follow changed operations through the whole flow across h
   expect(Object.keys(shape)).toEqual(["version", "change_id", "unit", "examined", "analysis", "candidates"]);
 });
 
+// Failure cases: the verifier is told to file a wrong doc with style notes, so
+// it never counts; a wrong doc confirmed at nitpick is hidden by the default
+// threshold; the finder that checks contracts never compares a doc with code.
+it("tells the verifier a doc the code contradicts is a finding at minor or higher, and wording an observation", () => {
+  for (const over of [{}, { instructionFiles: [{ path: "STYLE.md", text: "Use clear names." }] }]) {
+    const text = buildVerifyBrief(args(over), batch).text;
+    expect(text).not.toContain("naming, docs");
+    expect(text).toContain("`observation` for style, naming, wording, clarity");
+    expect(text).toContain("A doc that states something the code in this snapshot contradicts is a defect.");
+    expect(text).toContain("Its tier is `finding`. Its severity is `minor` or higher, by the scale below.");
+    expect(text).toContain("Cite the changed doc line. When only the code changed, cite the changed code line and name the doc.");
+    expect(text).toContain("A changelog, release note, plan or work log records history: an item on one is an observation.");
+    expect(text).toMatch(/^- `tier`: .* A doc the code contradicts is a defect\.$/m);
+  }
+  const contracts = buildFindBrief(args(), unit, "contracts").text;
+  expect(contracts).toContain("- Conventions: check repo rules, naming, wording, clarity and tests.");
+  expect(contracts).toContain("- Docs: check each changed doc line against the code it describes.");
+});
+
 // Failure case: the verifier calibrates to findings disappearing under the floor.
 it("tells the verifier that possible issues are shown and never counted", () => {
   expect(buildVerifyBrief(args(), batch).text).toContain("Findings at 0.7 or higher, and at a cited lens's floor, count toward the verdict. Findings from 0.5 up to the floor are shown as possible issues and never counted. Findings under 0.5 are dropped.");
