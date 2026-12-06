@@ -2,7 +2,7 @@
 // declarations and uses. The snapshot is plain files, not a git database.
 import { lstatSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { changedHunks, diffHunks, display, escapeMarkdown, redactSecrets, secretTexts } from "@openqodex/core";
+import { changedHunks, diffHunks, display, escapeMarkdown, isTestFile, redactSecrets, secretTexts } from "@openqodex/core";
 import type { Change, ImpactSummary, VerifyCandidate } from "@openqodex/core";
 import { PACKET_DIR, PACKET_ROOT } from "@openqodex/graph";
 import { redactStored } from "./redact.js";
@@ -43,8 +43,9 @@ export type Neighbourhood = {
 // that declare it. `declared`: the declaration's first lines, null when only
 // a removed line declared it; `declared.context` is empty when its file was
 // not read (an ignored folder, or the time cap). `callers`: at most CONTRACT_CALLERS sites in
-// other files, graph sites first. `sites` and `files` count every site and
-// file seen, so a brief can say how many were cut.
+// other files, chosen and ordered by callerRank: production code before
+// test files, then files the change touched, then graph sites. `sites` and
+// `files` count every site and file seen, so a brief can say how many were cut.
 export type ContractSite = { path: string; line: number; context: string; from: "graph" | "text" };
 export type Contract = { name: string; declaredIn: string[]; declared: ContractSite | null; callers: ContractSite[]; sites: number; files: number };
 
@@ -291,6 +292,13 @@ function writePacket(snapshotDir: string, impact: ImpactSummary | null, text: st
 // path. Creating PACKET_ROOT here first would make writePacket throw
 // PacketCollision when it tries to reserve that directory.
 // Never throws: a failure is a packet with `partial` set and no symbols.
+// How a caller site of a changed declaration ranks, lower first: code
+// before test files, then a file the change touched before one it did not,
+// then a graph site before a text match.
+function callerRank(path: string, from: "graph" | "text", touchedFiles: ReadonlySet<string>): number {
+  return (isTestFile(path) ? 4 : 0) + (touchedFiles.has(path) ? 0 : 2) + (from === "graph" ? 0 : 1);
+}
+
 export function buildNeighbourhood(args: { change: Change; snapshotDir: string; impact: ImpactSummary | null; secrets: string[]; now?: () => number; maxFilesPerSymbol?: number }): Neighbourhood {
   const now = args.now ?? Date.now;
   let started = 0;
@@ -361,7 +369,10 @@ export function buildNeighbourhood(args: { change: Change; snapshotDir: string; 
     // CONTRACT_SYMBOLS, with where each is declared (none for a removed one).
     // Two changed files that declare the same name are two declarations,
     // each with its own callers.
-    type Seed = { key: string; name: string; declaredIn: Set<string>; at: { path: string; line: number; end: number } | null; declared: ContractSite | null; graph: ContractSite[]; text: ContractSite[]; sites: number; files: number; last: string | null };
+    // `kept`: the best CONTRACT_CALLERS sites so far, by rank, then by the
+    // order they were found.
+    type Kept = { site: ContractSite; rank: number; order: number };
+    type Seed = { key: string; name: string; declaredIn: Set<string>; at: { path: string; line: number; end: number } | null; declared: ContractSite | null; kept: Kept[]; sites: number; files: number; last: string | null };
     const contracts = new Map<string, Seed>();
     const contractsByName = new Map<string, Seed[]>();
     const leftOut = new Map<string, string>();
@@ -371,7 +382,7 @@ export function buildNeighbourhood(args: { change: Change; snapshotDir: string; 
       let c = contracts.get(key);
       if (!c) {
         if (contracts.size >= CONTRACT_SYMBOLS) { leftOut.set(key, path); return; }
-        contracts.set(key, (c = { key, name, declaredIn: new Set(), at: null, declared: null, graph: [], text: [], sites: 0, files: 0, last: null }));
+        contracts.set(key, (c = { key, name, declaredIn: new Set(), at: null, declared: null, kept: [], sites: 0, files: 0, last: null }));
         contractsByName.set(name, [...(contractsByName.get(name) ?? []), c]);
       }
       c.declaredIn.add(path);
@@ -440,6 +451,7 @@ export function buildNeighbourhood(args: { change: Change; snapshotDir: string; 
         if (timedOut) break;
       }
     }
+    const touchedFiles = new Set(args.change.files.map((f) => f.path));
     const graphDeclarations: GraphSites = new Map();
     const graph = graphSites(args.impact, names, graphDeclarations);
     const maxFiles = args.maxFilesPerSymbol ?? NEIGHBOURHOOD_MAX_FILES_PER_SYMBOL;
@@ -484,7 +496,14 @@ export function buildNeighbourhood(args: { change: Change; snapshotDir: string; 
           if (from === "text" && contractsByName.get(c.name)!.some((other) => certain?.has(other.key) || other.declaredIn.has(path))) continue;
           c.sites++;
           if (c.last !== path) { c.last = path; c.files++; }
-          if (c[from].length < CONTRACT_CALLERS) c[from].push({ path, line: i + 1, from, context: contextAt(lines, i, args.secrets, CONTRACT_CONTEXT, CONTRACT_CONTEXT) });
+          const rank = callerRank(path, from, touchedFiles);
+          const order = c.sites;
+          // A worse site leaves when the cap is full and a better one comes.
+          const worst = c.kept.length < CONTRACT_CALLERS ? -1 : c.kept.reduce((w, k, at) => (k.rank > c.kept[w]!.rank || (k.rank === c.kept[w]!.rank && k.order > c.kept[w]!.order) ? at : w), 0);
+          if (worst >= 0 && c.kept[worst]!.rank <= rank) continue;
+          const kept: Kept = { site: { path, line: i + 1, from, context: contextAt(lines, i, args.secrets, CONTRACT_CONTEXT, CONTRACT_CONTEXT) }, rank, order };
+          if (worst >= 0) c.kept[worst] = kept;
+          else c.kept.push(kept);
         }
         if (changed?.has(i + 1)) continue;
         let context: string | undefined;
@@ -537,7 +556,7 @@ export function buildNeighbourhood(args: { change: Change; snapshotDir: string; 
     // A declaration on a current line whose file was never read keeps its
     // place with no lines, so it is not mistaken for a removed one.
     const declaredAt = (c: Seed): ContractSite | null => c.declared ?? (c.at ? { path: c.at.path, line: c.at.line, from: "text", context: "" } : null);
-    const found: Contract[] = redactStored([...contracts.values()].filter((c) => c.sites > 0).map((c) => ({ name: c.name, declaredIn: [...c.declaredIn], declared: declaredAt(c), callers: [...c.graph, ...c.text].slice(0, CONTRACT_CALLERS), sites: c.sites, files: c.files })), args.secrets);
+    const found: Contract[] = redactStored([...contracts.values()].filter((c) => c.sites > 0).map((c) => ({ name: c.name, declaredIn: [...c.declaredIn], declared: declaredAt(c), callers: [...c.kept].sort((a, b) => a.rank - b.rank || a.order - b.order).map((k) => k.site), sites: c.sites, files: c.files })), args.secrets);
     const timeReason = [timedOut ? `Time cap reached after ${filesRead} of ${totalFiles} files; file counts and sites are partial.` : null, skippedPages ? `Skipped ${skippedPages} diff pages over the 512 KB byte budget.` : null].filter(Boolean).join(" ") || null;
     const causeOf = (cut: boolean) => timedOut ? "time" as const : skippedPages || cut ? "bytes" as const : null;
     if (symbols.length === 0) return { symbols, packetPath: null, partial: timeReason, cause: causeOf(false), droppedLinked: 0, droppedOther: 0, durationMs: elapsed, contracts: found, ...contractsLeftOut };
@@ -570,9 +589,14 @@ export function buildNeighbourhood(args: { change: Change; snapshotDir: string; 
 // symbols were changed in `forFiles` (every changed file when left out), at
 // most `maxBytes`, and the packet's path for the rest. Empty string when the
 // packet has nothing.
-export function renderNeighbourhoodBlock(packet: Neighbourhood, forFiles?: readonly string[], maxBytes = NEIGHBOURHOOD_BLOCK_BYTES): string {
+// `shown`: sites ("path:line") another block of the brief already shows,
+// left out here; a symbol left with no site is left out.
+export function renderNeighbourhoodBlock(packet: Neighbourhood, forFiles?: readonly string[], maxBytes = NEIGHBOURHOOD_BLOCK_BYTES, shown?: ReadonlySet<string>): string {
   const files = forFiles ? new Set(forFiles) : undefined;
-  const symbols = packet.symbols.filter((s) => !files || s.changedIn.some((file) => files.has(file)));
+  const symbols = packet.symbols
+    .filter((s) => !files || s.changedIn.some((file) => files.has(file)))
+    .map((s) => (shown ? { ...s, sites: s.sites.filter((site) => !shown.has(`${site.path}:${site.line}`)) } : s))
+    .filter((s) => !shown || s.sites.length > 0);
   if (symbols.length === 0) return "";
   return capped(symbols, maxBytes, ({ length: kept }) => {
     const notes = packet.partial ? [packet.partial] : [];
@@ -587,16 +611,27 @@ export function renderNeighbourhoodBlock(packet: Neighbourhood, forFiles?: reado
 // cut is said, with the count of what remains. Empty string when no changed
 // declaration has a caller in another file and none was left out at the cap.
 export function renderContractsBlock(packet: Neighbourhood, forFiles: readonly string[], maxBytes = CONTRACTS_BLOCK_BYTES): string {
+  return contractsBlock(packet, forFiles, maxBytes).text;
+}
+
+// The callers block and the sites it shows ("path:line": each declaration
+// shown with its lines, each caller kept), so another block can leave them out.
+export function contractsBlock(packet: Neighbourhood, forFiles: readonly string[], maxBytes = CONTRACTS_BLOCK_BYTES): { text: string; shown: Set<string> } {
+  const shown = new Set<string>();
   const files = new Set(forFiles);
   const contracts = (packet.contracts ?? []).filter((c) => c.declaredIn.some((file) => files.has(file)));
   const unsearched = (packet.contractsLeftOut ?? []).reduce((n, e) => n + (files.has(e.path) ? e.count : 0), 0);
-  if (contracts.length === 0 && unsearched === 0) return "";
+  if (contracts.length === 0 && unsearched === 0) return { text: "", shown };
   const out = [CONTRACTS_HEADER];
   const leftOutNote = (n: number) => `${n} more changed ${n === 1 ? "declaration was" : "declarations were"} left out at this brief's size budget: search for ${n === 1 ? "its" : "their"} callers with your tools.`;
   const capNote = unsearched > 0 ? `${unsearched} more changed ${unsearched === 1 ? "declaration was" : "declarations were"} left out because the change has more than ${CONTRACT_SYMBOLS}: search for ${unsearched === 1 ? "its" : "their"} callers with your tools.` : null;
   // The longest notes are reserved, so they always fit.
   let bytes = Buffer.byteLength(CONTRACTS_HEADER) + Buffer.byteLength(leftOutNote(contracts.length)) + 4 + (capNote ? Buffer.byteLength(capNote) + 2 : 0);
   let left = 0;
+  // Every declaration's heading and count line first, in order; then its
+  // callers one round at a time, so each declaration shows a caller before
+  // any shows a second, and the first declaration cannot use the budget.
+  const plans: { c: Contract; head: string; callers: string[]; kept: string[]; count: (shown: number, why: string | null) => string }[] = [];
   for (const c of contracts) {
     const where = c.declared
       ? `declared at ${escapeMarkdown(display(c.declared.path))}:${c.declared.line}${c.declared.context ? `\n\n${fenced(c.declared.context)}` : " (its lines were not read for this brief: read them with your tools)"}`
@@ -606,22 +641,34 @@ export function renderContractsBlock(packet: Neighbourhood, forFiles: readonly s
     const count = (shown: number, why: string | null) => `The name appears at ${c.sites} ${c.sites === 1 ? "site" : "sites"} in ${c.files} other ${c.files === 1 ? "file" : "files"}.${shown < c.sites ? ` ${shown} shown; ${c.sites - shown} cut ${why}: search for the rest with your tools.` : ""}`;
     // The longest count line is reserved before any caller is kept.
     const reserve = Math.max(...["at this brief's size budget", `at the cap of ${CONTRACT_CALLERS} per declaration`].map((why) => Buffer.byteLength(count(0, why)))) + 2;
-    let size = Buffer.byteLength(head) + 2 + reserve;
+    const size = Buffer.byteLength(head) + 2 + reserve;
     if (bytes + size > maxBytes) { left++; continue; }
-    const kept: string[] = [];
-    for (const caller of callers) {
-      const extra = Buffer.byteLength(caller) + 2;
-      if (bytes + size + extra > maxBytes) break;
-      size += extra;
-      kept.push(caller);
-    }
-    const why = kept.length < callers.length ? "at this brief's size budget" : `at the cap of ${CONTRACT_CALLERS} per declaration`;
-    out.push(head, count(kept.length, why), ...kept);
     bytes += size;
+    plans.push({ c, head, callers, kept: [], count });
+    if (c.declared?.context) shown.add(`${c.declared.path}:${c.declared.line}`);
+  }
+  // A declaration whose next caller does not fit stops there, so its
+  // callers keep their order.
+  const full = new Set<number>();
+  for (let round = 0; round < CONTRACT_CALLERS; round++) {
+    plans.forEach((p, at) => {
+      const caller = p.callers[round];
+      if (caller === undefined || full.has(at)) return;
+      const extra = Buffer.byteLength(caller) + 2;
+      if (bytes + extra > maxBytes) { full.add(at); return; }
+      bytes += extra;
+      p.kept.push(caller);
+      const site = p.c.callers[round]!;
+      shown.add(`${site.path}:${site.line}`);
+    });
+  }
+  for (const p of plans) {
+    const why = p.kept.length < p.callers.length ? "at this brief's size budget" : `at the cap of ${CONTRACT_CALLERS} per declaration`;
+    out.push(p.head, p.count(p.kept.length, why), ...p.kept);
   }
   if (left > 0) out.push(leftOutNote(left));
   if (capNote) out.push(capNote);
-  return out.join("\n\n") + "\n";
+  return { text: out.join("\n\n") + "\n", shown };
 }
 
 export const CITED_BLOCK_BYTES = 12 * 1024;

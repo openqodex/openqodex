@@ -9,8 +9,8 @@ export type { GraphHost, GraphRun, PipelineResult, ScanHost } from "./pipeline.j
 export { redactStored, redactWith } from "./redact.js";
 export { lfsPaths } from "./snapshot.js";
 export { closeModelReview, entryCanStart, keyedTakeoverProblem, readinessCache, reviewChange, reviewerOrder, runReviewCore } from "./review-change.js";
-export type { ReadinessCache } from "./review-change.js";
-export type { KeyedResolution, KeyedWhere, ResolvedTarget, ReviewCoreResult, ReviewDeps, ReviewEvent, ReviewInputs, Snapshot, SnapshotMaker } from "./review-change.js";
+export type { AutoLimits, ReadinessCache, ReviewModeInput } from "./review-change.js";
+export type { IntentAnswer, IntentQuery, KeyedResolution, KeyedWhere, PullRequestText, ResolvedTarget, ReviewCoreResult, ReviewDeps, ReviewEvent, ReviewInputs, Snapshot, SnapshotMaker } from "./review-change.js";
 export { DEPTH_ENV, REVIEWER_NAMES, TIMED_OUT, cannotServe, findOnPath, hostAgent, killGroup, launch, reviewerError, spawnGroup, taskkillFailure, windowsStop } from "./agents/driver.js";
 export type { Detected, ReviewerDriver, ReviewerSession, StartOptions, Turn } from "./agents/driver.js";
 export { claudeArgs, claudeDriver, reviewerEnv } from "./agents/claude.js";
@@ -49,3 +49,4 @@ export { GROUP_DIFF_BYTES, MAX_UNIT_DIFF_BYTES, MAX_BRIEF_BYTES, obligations, hu
 export { checkEvidence, checkFindAnswer, checkVerifyAnswer } from "./evidence-check.js";
 export { FINDERS_CONCURRENCY, VERIFIERS_CONCURRENCY, runStagedReview } from "./stages.js";
 export type { StagedArgs, StagedResult, StagedSession, StagedSessionRecord } from "./stages.js";
+export { INTENT_LEFT_OUT, textSecrets } from "./context.js";

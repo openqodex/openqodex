@@ -35,6 +35,9 @@
 //  14. After a stand-in takes a seat, its lines still carry the name of the
 //     reviewer it replaced.
 //  15. In stages, each seat cuts the change into parts again and says so.
+//  16. The mode a side by side review ran in (--stages) is missing from its
+//     merged report, so the push receipt never says it and a review in
+//     another mode than review.stages counts for a push.
 //  9. A run with no side by side set changes: it makes a seat-tagged event or
 //     a side by side result.
 import { execFileSync } from "node:child_process";
@@ -44,7 +47,7 @@ import { afterAll, describe, expect, it, onTestFinished } from "vitest";
 import type { ReviewerEntry } from "@openqodex/core";
 import { makeConfig } from "../../core/src/test-fixtures.js";
 import { runReviewCore } from "../src/review-change.js";
-import type { ReviewCoreResult, ReviewDeps, ReviewEvent } from "../src/review-change.js";
+import type { ReviewCoreResult, ReviewDeps, ReviewEvent, ReviewModeInput } from "../src/review-change.js";
 import { serverScope } from "../src/scoped.js";
 import { decideIncremental } from "../src/incremental.js";
 import { reviewerError } from "../src/agents/driver.js";
@@ -116,7 +119,7 @@ function tool(name: string, log: Log, how: { findings?: Found[]; limit?: boolean
   return driver;
 }
 
-async function review(opts: { seats: ReviewerEntry[]; standIns?: ReviewerEntry[]; drivers: ReviewerDriver[]; keyed?: Record<string, ModelReviewer>; blockOn?: "major"; log?: Log; stages?: boolean; timeoutMs?: number; fallback?: boolean; noKey?: string[]; host?: string }) {
+async function review(opts: { seats: ReviewerEntry[]; standIns?: ReviewerEntry[]; drivers: ReviewerDriver[]; keyed?: Record<string, ModelReviewer>; blockOn?: "major"; log?: Log; stages?: boolean; timeoutMs?: number; fallback?: boolean; noKey?: string[]; host?: string; mode?: ReviewModeInput }) {
   const dir = tempDir("oq-sbs-repo-");
   const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@openqodex.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: dir, encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main");
@@ -142,7 +145,7 @@ async function review(opts: { seats: ReviewerEntry[]; standIns?: ReviewerEntry[]
     return { ok: true, reviewer, host, baseUrl: `https://${host}/v1`, keyEnv: opts.noKey?.includes(entry.provider) ? null : `${entry.provider.toUpperCase()}_KEY`, fallback: opts.fallback ?? false };
   };
   const result: ReviewCoreResult = await runReviewCore(
-    { repoRoot: dir, config: makeConfig({ stages: opts.stages ?? false, ...(opts.blockOn ? { blockOnSeverity: opts.blockOn } : {}) }), scope: {}, target: head, only: ["osv-scanner"], noGraph: true, reviewer: opts.standIns ?? "auto", sideBySide: opts.seats, web: false, timeoutMs: opts.timeoutMs ?? 30_000, runtimeVersion: "0.0.0-test" },
+    { repoRoot: dir, config: makeConfig({ stages: opts.stages ?? false, ...(opts.blockOn ? { blockOnSeverity: opts.blockOn } : {}) }), scope: {}, target: head, only: ["osv-scanner"], noGraph: true, reviewer: opts.standIns ?? "auto", sideBySide: opts.seats, web: false, timeoutMs: opts.timeoutMs ?? 30_000, runtimeVersion: "0.0.0-test", ...(opts.mode ? { mode: opts.mode } : {}) },
     {
       drivers: opts.drivers,
       snapshots: server.snapshots,
@@ -462,6 +465,14 @@ describe("reviewers side by side in the review core", () => {
     const log: Log = [];
     const { events } = await review({ seats: [{ tool: "claude" }, { tool: "codex" }], drivers: [tool("claude", log, { staged: [] }), tool("codex", log, { staged: [] })], log, stages: true });
     expect(events.filter((e) => e.type === "staged-units")).toHaveLength(1);
+  });
+
+  it("16. the merged report records the mode the seats ran in", async () => {
+    const log: Log = [];
+    const { result } = await review({ seats: [{ tool: "claude" }, { tool: "codex" }], drivers: [tool("claude", log, { findings: [] }), tool("codex", log, { findings: [] })], log, stages: true, mode: { pick: "one-step", source: "flag" } });
+    const r = sideBySide(result);
+    expect(r.report.seats!.map((s) => [s.name, s.status])).toEqual([["claude", "complete"], ["codex", "complete"]]);
+    expect(r.report.review_mode).toEqual({ mode: "one-step", source: "flag", reason: null });
   });
 
   it("9. one entry is not side by side: the result and events are a single review's", async () => {

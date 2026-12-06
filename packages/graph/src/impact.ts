@@ -14,7 +14,7 @@
 // at 200 symbols, a public name keeps its first 200 consumers), and every
 // seed says whether its caller list is a floor: a call of the same name the
 // graph could not bind, a call through a value in its project, a file of its
-// project not read, or a cut at it. The review's packet reads the uncut
+// project or of its language elsewhere not read, or a cut at it. The review's packet reads the uncut
 // lists from the graph, never from this summary.
 import { dirname } from "node:path";
 import type { Change, ImpactCut, ImpactEdge, ImpactKind, ImpactPath, ImpactSummary, ImpactSymbol, ImpactUnknown } from "@openqodex/core";
@@ -361,7 +361,8 @@ const calls = (n: number) => `${n} ${n === 1 ? "call" : "calls"}`;
 // A gap of a region the parser could not read, and one of a call that
 // finds a method by a name given at run time (reflection): the reasons
 // say what they are, not only that a call could not be bound.
-const isUnread = (u: UnknownSite) => u.cause === "file-not-parsed";
+// A call into a file the build did not read is a gap of that cause too, though no region of it was unreadable.
+const isUnread = (u: UnknownSite) => u.cause === "file-not-parsed" && u.next === NEXT.unread;
 const isByName = (u: UnknownSite) => u.next === NEXT.byName;
 
 // One reason per kind of same-name gap, each with its gaps.
@@ -532,6 +533,11 @@ export function floorOf(graph: Graph, seed: { id: string; name: string; file: st
   // A file not read, or whose calls were not resolved, may pass the function to any code too.
   for (const n of unread) sayAt("file-not-parsed", { file: n.file, line: 0 }, NEXT.notRead);
   if (notRead > 0) why(`${notRead} ${notRead === 1 ? "file" : "files"} of its project ${notRead === 1 ? "was" : "were"} not read`, null);
+  // A file of its language in another project may import it (a workspace
+  // package, a relative path): what a file not read imports is not known.
+  const elsewhere = graph.status.notRead.filter((n) => graph.projectOf(n.file) !== project && (family === null || familyAt(graph, n.file) === family));
+  for (const n of elsewhere) sayAt("file-not-parsed", { file: n.file, line: 0 }, NEXT.notRead);
+  if (elsewhere.length > 0) why(`${elsewhere.length} ${elsewhere.length === 1 ? "file" : "files"} of its language in another project ${elsewhere.length === 1 ? "was" : "were"} not read`, null);
   const unresolvedFiles = unresolvedFilesOf(graph);
   const importers = graph.importers.get(seed.file) ?? [];
   const unresolvedBudget = importers.filter((e) => unresolvedFiles.get(e.from) === "budget");
@@ -873,6 +879,12 @@ export function detectImpact(graph: Graph, change: Pick<Change, "files" | "cover
   });
   const nearFiles = new Set<string>([...change.files.map((f) => f.path), ...[...callers, ...possible].flatMap((p) => p.edges.flatMap((e) => e.sites.map((x) => x.file)))]);
   const near = graph.unknowns.filter((u) => nearFiles.has(u.file));
+  // The summary keeps NEAR_SHOWN of them: the calls to a definition that
+  // does not exist now first, the changed files' before the callers',
+  // so the cut never hides a row the brief lists. The sort is stable.
+  const changedPaths = new Set(change.files.map((f) => f.path));
+  const missRank = (u: UnknownSite) => (u.cause !== "miss" ? 2 : changedPaths.has(u.file) ? 0 : 1);
+  const nearKept = [...near].sort((a, b) => missRank(a) - missRank(b)).slice(0, NEAR_SHOWN);
   const causes: Record<string, number | null> = {};
   for (const u of near) causes[u.cause] = (causes[u.cause] ?? 0) + 1;
   // The graph keeps every consumer of a changed public name; the summary
@@ -920,7 +932,7 @@ export function detectImpact(graph: Graph, change: Pick<Change, "files" | "cover
       floor: seeds.some((x) => x.floor) || s.status === "partial",
       seeds,
       causes,
-      near: near.slice(0, NEAR_SHOWN).map(toImpactUnknown),
+      near: nearKept.map(toImpactUnknown),
       nearTotal: near.length,
       notRead: s.notRead.slice(0, NEAR_SHOWN),
       notReadTotal: s.notRead.length,

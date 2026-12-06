@@ -112,11 +112,11 @@ export function reviewAnswer(brief, plant, read) {
     const hunks = [...brief.matchAll(/^### (h\d+) (.+) (\d+)-(\d+)(?: \([^\n]*\))*$/gm)].map((m) => ({ id: m[1], file: m[2], start: Number(m[3]), end: Number(m[4]) }));
     const raised = plants.filter((p) => hunks.some((h) => h.file === p.file && p.line >= h.start && p.line <= h.end));
     return JSON.stringify({
-      version: "find-1",
+      version: "find-2",
       change_id: changeId,
       unit: /^Unit: (u\d+)$/m.exec(brief)?.[1],
       examined: hunks.map((h) => h.id),
-      analysis: hunks.map((h) => ({ hunk: h.id, changed: "The operation changed.", could_break: "The changed behavior can fail." })),
+      analysis: hunks.length ? [{ hunks: hunks.map((h) => h.id), changed: "The operation changed.", could_break: "The changed behavior can fail.", outcome: "ruled_out", why: "No defect here." }] : [],
       candidates: raised.map((p) => ({ file_path: p.file, line_number: p.line, title: p.title, severity: "major", category: "bug", confidence: 0.9, problem: "The planted operation accepts an invalid value.", consequence: "A caller gets incorrect output.", fix: "Validate the value before using it.", suggested_change: null, source: null, claim: "The planted operation accepts an invalid value.", lens: null, evidence: [{ file_path: p.file, line_number: p.line, quote: read(p.file, p.line) }] })),
     });
   }

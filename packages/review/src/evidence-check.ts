@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { lineFragments, FIELD_SENTENCE_LIMITS, FINDER_CONFIDENCE_FLOOR, diffEntry, diffHunks, proseErrors, scannerTerms } from "@openqodex/core";
-import type { Change, EvidenceCitation, FindAnswer, FindCandidate, ReviewUnit, ScanResult, VerifyAnswer, VerifyBatch } from "@openqodex/core";
+import { lineFragments, FIELD_SENTENCE_LIMITS, FINDER_CONFIDENCE_FLOOR, HUNK_CONTEXT_ROWS, diffEntry, diffHunks, lengthNotes, plainTextErrors, proseErrors, scannerTerms } from "@openqodex/core";
+import type { Change, EvidenceCitation, FindAnswer, FindCandidate, HunkRef, ReviewUnit, ScanResult, VerifyAnswer, VerifyBatch } from "@openqodex/core";
 
 import type { FragmentRead as SnapshotText } from "./line-fragments.js";
 
@@ -34,7 +34,7 @@ const severity = z.enum(["critical", "major", "minor", "nitpick", "info"]);
 const category = z.enum(["bug", "security", "performance", "maintainability", "style"]);
 const citation = z.object({ file_path: z.string().min(1), line_number: line, quote: z.string().min(1), removed: z.literal(true).optional() });
 const candidate = z.object({ severity, category, confidence: z.number().min(FINDER_CONFIDENCE_FLOOR).max(1), file_path: z.string().min(1), line_number: line, line_end: line.optional(), title: z.string().min(1), claim: z.string().min(1), evidence: z.array(citation).min(1).max(3), lens: z.string().nullable().optional() });
-const findSchema = z.object({ version: z.literal("find-1"), change_id: z.string(), unit: z.string(), examined: z.array(z.string()), analysis: z.array(z.object({ hunk: z.string(), changed: z.string().min(1), could_break: z.string().min(1) })), candidates: z.array(candidate) });
+const findSchema = z.object({ version: z.literal("find-2"), change_id: z.string(), unit: z.string(), examined: z.array(z.string()), analysis: z.array(z.object({ hunks: z.array(z.string()).min(1), changed: z.string().min(1), could_break: z.string().min(1), outcome: z.enum(["candidate", "ruled_out"]), why: z.string().nullable().optional() })), candidates: z.array(candidate) });
 const verdict = z.object({ id: z.string().min(1), verdict: z.enum(["confirmed", "refuted", "unresolved"]), reason: z.string().min(1), duplicate_of: z.string().nullable().optional(), severity, category, confidence: z.number().min(0).max(1), file_path: z.string().min(1), line_number: line, line_end: line.optional(), title: z.string(), problem: z.string(), consequence: z.string(), fix: z.string(), suggested_change: z.string().nullable().optional(), tier: z.enum(["finding", "observation"]), rule: z.object({ file: z.string().min(1), heading: z.string().min(1).nullable().default(null), quote: z.string().min(1) }).nullable().optional(), relied_on: z.array(z.object({ file_path: z.string().min(1), line_number: line })).nullable().optional() });
 const verifySchema = z.object({ version: z.literal("verify-1"), change_id: z.string(), verdicts: z.array(verdict) });
 const sameChange = (id: string, change: Change) => id === change.id || id === change.shortId;
@@ -220,25 +220,52 @@ export function evidenceCacheBytes(read: SnapshotText): number {
   return shortRows.get(read)?.bytes ?? 0;
 }
 
+// Whether a candidate sits in or beside a hunk (on a context row the brief
+// shows), or cites one: a removed line inside a deletion's old range, or any
+// file of a digest unit.
+function namesHunk(c: FindCandidate, id: string, unit: ReviewUnit, change: Change): boolean {
+  if (unit.digest?.id === id) return unit.files.includes(c.file_path) || c.evidence.some((e) => unit.files.includes(e.file_path));
+  const h: HunkRef | undefined = unit.hunks.find((h) => h.id === id);
+  if (!h) return false;
+  const oldPath = change.files.find((f) => f.path === h.path)?.oldPath;
+  const near = (from: number, to: number) => from <= h.end + HUNK_CONTEXT_ROWS && to >= h.start - HUNK_CONTEXT_ROWS;
+  const old = h.old ?? (typeof h.deletion === "object" ? [h.deletion.oldStart, h.deletion.oldEnd] : null);
+  if (c.file_path === h.path && near(c.line_number, c.line_end ?? c.line_number)) return true;
+  return c.evidence.some((e) => e.removed
+    // A deletion with no old range accepts any removed line of its file.
+    ? (e.file_path === h.path || e.file_path === oldPath) && (old ? e.line_number >= old[0] && e.line_number <= old[1] : Boolean(h.deletion))
+    : e.file_path === h.path && near(e.line_number, e.line_number));
+}
+
 export type RejectedEvidence = { candidate: FindCandidate; errors: string[] };
-export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change, snapshotText: SnapshotText, lenses: readonly string[] = []): { answer: FindAnswer; errors: string[]; answerErrors: string[]; rejected: RejectedEvidence[]; parsed: boolean } {
+// `notes`: the claims' length notes (lengthNotes), never a reason to reject.
+export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change, snapshotText: SnapshotText, lenses: readonly string[] = []): { answer: FindAnswer; errors: string[]; notes: string[]; answerErrors: string[]; rejected: RejectedEvidence[]; parsed: boolean } {
   const parsed = findSchema.safeParse(value);
-  if (!parsed.success) return { answer: { version: "find-1", change_id: change.id, unit: unit.id, examined: [], analysis: [], candidates: [] }, errors: shapeErrors(parsed.error), answerErrors: shapeErrors(parsed.error), rejected: [], parsed: false };
+  if (!parsed.success) return { answer: { version: "find-2", change_id: change.id, unit: unit.id, examined: [], analysis: [], candidates: [] }, errors: shapeErrors(parsed.error), notes: [], answerErrors: shapeErrors(parsed.error), rejected: [], parsed: false };
   const answer = parsed.data;
   const errors: string[] = [];
+  const notes: string[] = [];
   if (!sameChange(answer.change_id, change)) errors.push(`change_id: use ${change.shortId}`);
   if (answer.unit !== unit.id) errors.push(`unit: use ${unit.id}`);
   const required = unit.digest ? [{ id: unit.digest.id, path: unit.files[0], start: 0, end: 0 }] : unit.hunks;
-  for (const h of required) {
-    if (!answer.examined.includes(h.id)) errors.push(`hunk ${h.id} of ${h.path}:${h.start}-${h.end} was not examined`);
-    if (!answer.analysis.some((a) => a.hunk === h.id)) errors.push(`analysis: hunk ${h.id} of ${h.path}:${h.start}-${h.end} needs its analysis`);
+  // `examined` is the finder's account of every hunk; the delivery check
+  // proves each one reached it. Only changes that alter behaviour need an entry.
+  for (const h of required) if (!answer.examined.includes(h.id)) errors.push(`hunk ${h.id} of ${h.path}:${h.start}-${h.end} was not examined`);
+  for (const id of new Set(answer.examined.filter((id, i) => answer.examined.indexOf(id) !== i))) errors.push(`examined: hunk ${id} is listed more than once`);
+  for (const id of [...answer.examined, ...answer.analysis.flatMap((a) => a.hunks)]) if (!required.some((h) => h.id === id)) errors.push(`hunk ${id} is not in unit ${unit.id}`);
+  for (const a of answer.analysis) {
+    const ids = a.hunks.join(", ");
+    if (a.outcome === "ruled_out" && !a.why?.trim()) errors.push(`analysis for ${ids} is ruled_out and needs \`why\`, one sentence`);
+    // A bug written in the analysis must also be raised as a candidate.
+    if (a.outcome === "candidate" && !answer.candidates.some((c) => a.hunks.some((id) => namesHunk(c, id, unit, change)))) errors.push(`analysis for ${ids} says candidate, and no candidate names those hunks`);
   }
-  for (const id of [...answer.examined, ...answer.analysis.map((a) => a.hunk)]) if (!required.some((h) => h.id === id)) errors.push(`hunk ${id} is not in unit ${unit.id}`);
   const rejected: RejectedEvidence[] = [];
   expectCitations(snapshotText, answer.candidates.flatMap((c) => c.evidence));
   answer.candidates.forEach((c, i) => {
     if (c.lens && !lenses.includes(c.lens)) c.lens = null;
-    const candidateErrors = proseErrors(`candidates[${i}].claim`, c.claim, null, FIELD_SENTENCE_LIMITS.problem);
+    // The verifier's brief pastes the title and the claim on one line each.
+    const candidateErrors = [...plainTextErrors(`candidates[${i}].title`, c.title), ...plainTextErrors(`candidates[${i}].claim`, c.claim)];
+    notes.push(...lengthNotes(`candidates[${i}].claim`, c.claim, FIELD_SENTENCE_LIMITS.problem));
     if (!change.files.some((f) => f.path === c.file_path && f.status === "deleted")) {
       const error = citedLineError(snapshotText, c.file_path, c.line_number);
       if (error) candidateErrors.push(`candidates[${i}].file_path: ${c.file_path}: ${error}`);
@@ -250,7 +277,7 @@ export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change
     }
     if (candidateErrors.length) rejected.push({ candidate: c, errors: candidateErrors });
   });
-  return { answer, errors: [...errors, ...rejected.flatMap((r) => r.errors)], answerErrors: errors, rejected, parsed: true };
+  return { answer, errors: [...errors, ...rejected.flatMap((r) => r.errors)], notes, answerErrors: errors, rejected, parsed: true };
 }
 
 // This repeats finalize.ts's private citesChange rule, including its
@@ -265,11 +292,13 @@ function citesChange(path: string, start: number, end: number, change: Change, l
   return null;
 }
 
-export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Change, snapshotText: SnapshotText, lineCount: (path: string) => number | null, scan?: ScanResult): { answer: VerifyAnswer; errors: string[] } {
+// `notes`: the length notes (lengthNotes), never a reason to reject.
+export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Change, snapshotText: SnapshotText, lineCount: (path: string) => number | null, scan?: ScanResult): { answer: VerifyAnswer; errors: string[]; notes: string[] } {
   const parsed = verifySchema.safeParse(value);
-  if (!parsed.success) return { answer: { version: "verify-1", change_id: change.id, verdicts: [] }, errors: shapeErrors(parsed.error) };
+  if (!parsed.success) return { answer: { version: "verify-1", change_id: change.id, verdicts: [] }, errors: shapeErrors(parsed.error), notes: [] };
   const answer = parsed.data;
   const errors: string[] = [];
+  const notes: string[] = [];
   if (!sameChange(answer.change_id, change)) errors.push(`change_id: use ${change.shortId}`);
   const ids = new Set(batch.candidates.map((c) => c.id));
   const banned = scannerTerms(scan ?? { candidates: batch.candidates.flatMap((c) => c.kind === "scanner" ? [c.candidate] : []), scanners: [] } as unknown as ScanResult);
@@ -284,7 +313,10 @@ export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Ch
     if (v.duplicate_of && (!ids.has(v.duplicate_of) || v.duplicate_of === v.id)) errors.push(`${at}.duplicate_of: name another id in this batch`);
     const c = batch.candidates.find((c) => c.id === v.id);
     if (c?.kind === "scanner" && v.verdict === "unresolved") errors.push(`${at}: a scanner candidate is confirmed or refuted`);
-    if (c?.kind === "scanner" && v.verdict === "refuted") errors.push(...proseErrors(`${at}.reason`, v.reason, null, 2));
+    if (c?.kind === "scanner" && v.verdict === "refuted") {
+      errors.push(...proseErrors(`${at}.reason`, v.reason, null));
+      notes.push(...lengthNotes(`${at}.reason`, v.reason, 2));
+    }
     if (v.line_end !== undefined && v.line_end < v.line_number) errors.push(`${at}.line_end: it is before line_number`);
     if (v.duplicate_of) {
       const target = answer.verdicts.find((item) => item.id === v.duplicate_of);
@@ -294,7 +326,8 @@ export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Ch
     if (v.verdict === "confirmed") {
       for (const field of ["title", "problem", "consequence", "fix"] as const) {
         if (v[field].trim() === "") errors.push(`${at}.${field}: must not be empty`);
-        errors.push(...proseErrors(`${at}.${field}`, v[field], banned, field === "title" ? null : FIELD_SENTENCE_LIMITS[field]));
+        errors.push(...proseErrors(`${at}.${field}`, v[field], banned));
+        notes.push(...lengthNotes(`${at}.${field}`, v[field], field === "title" ? null : FIELD_SENTENCE_LIMITS[field]));
       }
       if (!change.files.some((f) => f.path === v.file_path && f.status === "deleted")) {
         const error = citedLineError(snapshotText, v.file_path, v.line_number);
@@ -319,5 +352,5 @@ export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Ch
       next = links.get(next);
     }
   }
-  return { answer, errors };
+  return { answer, errors, notes };
 }

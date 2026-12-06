@@ -459,8 +459,9 @@ describe("the scripted model", () => {
     const brief = ["# OpenQodex review brief: find pass", "- `change_id`: `0123456789ab`.", "Unit: u2", "### h4 files/app.py 16-17", "```diff", "--- a/files/app.py", "+++ b/files/app.py", "@@ -16,1 +16,2 @@", "-    path = old_path", "+    name = request.args.get('name', '')", "+    path = os.path.join(UPLOAD_DIR, name)", "```", "### h5 files/app.py 24-24", "```diff", "@@ -23,0 +24,1 @@", "+    app.run(debug=True)", "```", "## Answer", "# OpenQodex review brief: verify pass"].join("\n");
     const answer = await reviewer.complete({ messages: [{ role: "user", text: brief }, { role: "user", text: "Fix the previous answer." }], maxOutputTokens: 1000 });
     const value = JSON.parse(answer.message.text);
-    expect(value).toMatchObject({ version: "find-1", change_id: "0123456789ab", unit: "u2", examined: ["h4", "h5"], candidates: [{ file_path: pathFinding.file_path, line_number: 17, claim: pathFinding.problem, evidence: [{ file_path: pathFinding.file_path, line_number: 17, quote: "    path = os.path.join(UPLOAD_DIR, name)" }] }] });
-    expect(value.analysis.map((a) => a.hunk)).toEqual(["h4", "h5"]);
+    expect(value).toMatchObject({ version: "find-2", change_id: "0123456789ab", unit: "u2", examined: ["h4", "h5"], candidates: [{ file_path: pathFinding.file_path, line_number: 17, claim: pathFinding.problem, evidence: [{ file_path: pathFinding.file_path, line_number: 17, quote: "    path = os.path.join(UPLOAD_DIR, name)" }] }] });
+    expect(value.analysis.map((a) => a.hunks)).toEqual([["h4", "h5"]]);
+    expect(value.analysis[0].outcome).toBe("candidate");
     for (const entry of value.analysis) {
       expect(entry.changed.length).toBeGreaterThan(0);
       expect(entry.could_break.length).toBeGreaterThan(0);

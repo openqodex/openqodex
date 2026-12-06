@@ -97,6 +97,19 @@ describe("the caps of a build", () => {
     expect(g.status.reasons).toContain("removed symbols were not checked in 1 changed file");
   });
 
+  it("calls a lookup in a file over the size cap a file not read, never a missing definition (4)", async () => {
+    const root = repo({
+      "src/lib.ts": 'import { bigHelper } from "./big";\nexport function keep(): number {\n  return bigHelper();\n}\n',
+      "src/big.ts": `export function bigHelper(): number {\n  return 1;\n}\n${"// pad\n".repeat(200)}`,
+    });
+    commitAll(root);
+    const g = await buildGraph({ repoRoot: root, store: null, maxFileBytes: 400 });
+    expect(g.status.notRead).toEqual([{ file: "src/big.ts", reason: "size" }]);
+    const at = g.unknowns.filter((u) => u.file === "src/lib.ts" && u.name === "bigHelper");
+    expect(at.map((u) => u.cause)).toEqual(["file-not-parsed"]);
+    expect(at[0]?.note).toContain("src/big.ts was not read");
+  });
+
   it("writes no facts past the graph folder's bound during a build, and records what it did not save (5)", async () => {
     const root = repo(many(400));
     const opened = await openStore(root, { home, maxCacheMb: 0.05 });
@@ -154,14 +167,15 @@ describe("the caps of a build", () => {
     writeFiles(root, { "a.ts": "export function a() {\n  return 2;\n}\nexport function c() {\n  return 3;\n}\n" });
     const change = await getChange({ repoRoot: root, scope: { uncommitted: true }, exclude: [] });
     // The heap is under the bound while the files and the base version are
-    // read, and over it from then on.
+    // read, and over it from then on. The base version is read after the
+    // files named first and before the rest, so both files are named.
     let over = false;
     const read = async (path: string, maxBytes: number) => {
       const bytes = await showBlob(root, change.baseSha, path, maxBytes);
       over = true;
       return bytes;
     };
-    const g = await buildGraph({ repoRoot: root, store: null, maxHeapMb: 1, heapUsed: () => (over ? 2 * 1024 * 1024 : 0), files: change.changedPaths, base: { sha: change.baseSha, files: change.files, read } });
+    const g = await buildGraph({ repoRoot: root, store: null, maxHeapMb: 1, heapUsed: () => (over ? 2 * 1024 * 1024 : 0), files: [...change.changedPaths, "b.ts"], base: { sha: change.baseSha, files: change.files, read } });
     expect(g.status.filesParsed).toBe(2);
     expect(g.status.status).toBe("partial");
     expect(g.unknowns.filter((u) => u.cause === "memory").map((u) => u.file).sort()).toEqual(["a.ts", "b.ts"]);

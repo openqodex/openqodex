@@ -32,6 +32,12 @@
 //     fixture claude-stream-bad-model.jsonl is the assistant and result
 //     events of a real `claude -p --model bogus-model-xyz` run (Claude Code
 //     2.1.331, 2026-11-24), its init event left out.
+// 11. The start-up event never arrives, or lists its tools or MCP servers
+//     in a shape the driver cannot read, so no tool, MCP or memory check
+//     runs, and the review still counts. A real run of Claude Code 2.1.336
+//     with the driver's flags (2026-12-04) sent the start-up event first on
+//     each turn, its MCP servers as a list, as the recordings of 2.1.289 and
+//     2.1.296 do.
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -151,6 +157,47 @@ describe("the Claude Code stream reader, on a recorded run", () => {
     expect(cannotServe(other.failure)).toBe(false);
   });
 
+  // The recorded run with its first line, the start-up event, taken out.
+  const [INIT, ...REST] = RECORDED.split("\n");
+  const NO_INIT = REST.join("\n");
+
+  it("11. an answer with no start-up event ends the turn as a failure", async () => {
+    const answerOnly = REST.filter((l) => l.includes('"type":"result"')).join("\n") + "\n";
+    expect(answerOnly).toContain('"is_error":false');
+    const { turn, pids } = await runOnce(standIn(`${JSON.stringify(answerOnly)}.split('__SNAPSHOT__').join(snapshot)`));
+    expect(turn.failure).toMatch(/^the reviewer's start-up could not be checked/);
+    expect(turn.finalText).toBe("");
+    expect(pids.filter(alive)).toEqual([]);
+  });
+
+  it("11. a tool call before any start-up event ends the turn at that call", async () => {
+    const { turn, pids } = await runOnce(standIn(`${JSON.stringify(NO_INIT)}.split('__SNAPSHOT__').join(snapshot)`));
+    expect(turn.failure).toMatch(/^the reviewer's start-up could not be checked/);
+    expect(turn.calls).toEqual([]);
+    expect(turn.finalText).toBe("");
+    expect(pids.filter(alive)).toEqual([]);
+  });
+
+  it("11. a start-up event whose tool list is not a list ends the turn as a failure", async () => {
+    const init = JSON.parse(INIT!) as Record<string, unknown>;
+    const odd = [JSON.stringify({ ...init, tools: "Glob,Grep,Read" }), NO_INIT].join("\n");
+    const { turn, pids } = await runOnce(standIn(`${JSON.stringify(odd)}.split('__SNAPSHOT__').join(snapshot)`));
+    expect(turn.failure).toMatch(/^the reviewer's start-up could not be checked/);
+    expect(turn.finalText).toBe("");
+    expect(pids.filter(alive)).toEqual([]);
+  });
+
+  it("11. a start-up event with no MCP server list ends the turn as a failure that says what to do", async () => {
+    const { mcp_servers: _gone, ...init } = JSON.parse(INIT!) as Record<string, unknown>;
+    const odd = [JSON.stringify(init), NO_INIT].join("\n");
+    const { turn, pids } = await runOnce(standIn(`${JSON.stringify(odd)}.split('__SNAPSHOT__').join(snapshot)`));
+    expect(turn.failure).toMatch(/^the reviewer's start-up could not be checked/);
+    expect(turn.failure).toContain("Update OpenQodex with openqodex update, and check your Claude Code version with claude --version.");
+    expect(turn.calls).toEqual([]);
+    expect(turn.finalText).toBe("");
+    expect(pids.filter(alive)).toEqual([]);
+  });
+
   it("4, 6. an event line past the limit ends the turn as a failure and kills the group", async () => {
     const bin = standIn(`'{"type":"assistant","message":{"content":[{"type":"text","text":"' + 'a'.repeat(40 * 1024 * 1024)`);
     const { turn, pids } = await runOnce(bin);
@@ -167,7 +214,8 @@ describe("the Claude Code stream reader, on a recorded run", () => {
   }, 60_000);
 
   it("5, 6. a trace that keeps growing past the limit ends the turn as a failure and kills the group", async () => {
-    const bin = standIn("Array.from({ length: 200 }, (_, i) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't' + i, name: 'Grep', input: { pattern: 'x'.repeat(64 * 1024) } }] } })).join('\\n') + '\\n'");
+    // The recorded start-up event first, so the tool calls get past its check.
+    const bin = standIn(`${JSON.stringify(`${INIT}\n`)}.split('__SNAPSHOT__').join(snapshot) + ` + "Array.from({ length: 200 }, (_, i) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't' + i, name: 'Grep', input: { pattern: 'x'.repeat(64 * 1024) } }] } })).join('\\n') + '\\n'");
     const { turn, pids } = await runOnce(bin);
     expect(turn.failure).toMatch(/trace over/);
     expect(pids.filter(alive)).toEqual([]);

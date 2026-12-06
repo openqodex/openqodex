@@ -86,7 +86,7 @@ it("verifies a candidate on a 100 KB cited line with 60 KB of fixed instructions
       let answer: unknown;
       if (b.unit) {
         const ids = b.unit.digest ? ["d1"] : b.unit.hunks.map((h) => h.id);
-        answer = { version: "find-1", change_id: f.change.id, unit: b.unit.id, examined: ids, analysis: ids.map((hunk) => ({ hunk, changed: "Values changed.", could_break: "Unsafe inputs." })), candidates: [candidate(path)] } satisfies FindAnswer;
+        answer = { version: "find-2", change_id: f.change.id, unit: b.unit.id, examined: ids, analysis: (ids.length ? [{ hunks: ids, changed: "Values changed.", could_break: "Unsafe inputs.", outcome: "ruled_out" as const, why: "No defect here." }] : []), candidates: [candidate(path)] } satisfies FindAnswer;
       } else {
         verified.push(brief);
         answer = { version: "verify-1", change_id: f.change.id, verdicts: b.batch!.candidates.map((c) => verdict(c)) };

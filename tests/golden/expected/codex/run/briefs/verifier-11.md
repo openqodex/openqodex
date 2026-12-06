@@ -20,24 +20,38 @@ diff --git a/app/server.py b/app/server.py
 index 1afabc9..91d6b02 100644
 --- a/app/server.py
 +++ b/app/server.py
-@@ -4,0 +5,2 @@
+@@ -2,4 +2,6 @@
+ 
+ from flask import Flask, jsonify, request
+ 
 +from app.search import search
 +
+ app = Flask(__name__)
 ```
 
 ### h9 app/server.py 8-8
 
 ```diff
-@@ -5,0 +8,1 @@
+@@ -5,4 +7,5 @@
+ app = Flask(__name__)
 +app.register_blueprint(search)
+ 
+ DATABASE = "items.db"
+ PAGE_SIZE = 20
 ```
 
 ### h10 app/server.py 23-23
 
 ```diff
-@@ -20,1 +23,1 @@
+@@ -17,7 +20,7 @@
+ @app.get("/items")
+ def list_items():
+     page = max(int(request.args.get("page", "1")), 1)
 -    offset = (page - 1) * PAGE_SIZE
 +    offset = page * PAGE_SIZE
+     with get_db() as conn:
+         rows = conn.execute(
+             "SELECT id, name, price FROM items ORDER BY id LIMIT ? OFFSET ?",
 ```
 
 ## What this change reaches
@@ -61,13 +75,7 @@ Files that import a changed file:
 - app/server.py:5 imports app/search.py
 
 What the graph could not see:
-- In the changed files and their callers' files, 6 call sites could not be bound to one definition (6 no-receiver-type):
-  - app/search.py:14 `execute`: no-receiver-type, the type conn.cursor is not found in the graph
-  - app/search.py:15 `fetchall`: no-receiver-type, the type conn.cursor is not found in the graph
-  - app/server.py:28 `fetchall`: no-receiver-type, the type conn.execute is not found in the graph
-  - app/server.py:25 `execute`: no-receiver-type
-  - app/server.py:37 `fetchone`: no-receiver-type, the type conn.execute is not found in the graph
-  - app/server.py:35 `execute`: no-receiver-type
+- In the changed files and their callers' files, 6 call sites could not be bound to one definition (6 no-receiver-type), listed in `.openqodex-review/graph/unknowns.json`.
 
 ## Code around the change
 
@@ -272,9 +280,15 @@ app/server.py:23
 ## How to verify
 
 For each candidate, read the cited lines and the code they depend on. Judge that claim alone.
-Use "Code around the change" first, then your tools. Name the question you are answering before each read.
+For a claim about callers, callees or overrides, read "What this change reaches" first. It lists the call sites of the changed code, what that code calls, and what implements or overrides it.
+Open the callers and callees there that matter for the claim before you confirm or refute it.
+When a list there is cut short, read the answer file it names. `.openqodex-review/graph/index.md` lists every answer file.
+Then use "Code around the change", then your tools. Name the question you are answering before each read.
 Confirm when the code shows the claim is true. Cite the line where the defect manifests.
 That line must be one this change added or modified, or an anchor of a deletion. The finding starts there.
+A candidate on an unchanged line is about this change only when a changed line causes it.
+So is one the change fixed in a similar piece but not here. Cite that changed line.
+Refute any other candidate on an unchanged line: its defect was there before this change.
 When you confirm, keep the candidate's cause and consequence as its claim and evidence show them.
 Name each step by its code: the call, the exception, the keyword, the field.
 Correct a detail only when you cite the line that refutes it, and say so in `reason`.
@@ -290,7 +304,12 @@ Candidates whose ranges overlap or touch and that name one defect are the same p
 Every duplicate carries verdict `confirmed` and `duplicate_of` the surviving id.
 When a scanner candidate is among duplicates, keep the scanner candidate as the survivor.
 Mark the finder candidate `duplicate_of` the scanner candidate.
-Set `tier` to `observation` for style, naming, docs, clarity, conventions and test coverage items. Set it to `finding` for defects.
+Set `tier` to `observation` for style, naming, wording, clarity, conventions and test coverage items. Set it to `finding` for defects.
+A doc that states something the code in this snapshot contradicts is a defect.
+It can be a wrong command, flag, default or path, a behaviour the code lacks, or an example that cannot work.
+Its tier is `finding`. Its severity is `minor` or higher, by the scale below.
+Cite the changed doc line. When only the code changed, cite the changed code line and name the doc.
+A changelog, release note, plan or work log records history: an item on one is an observation.
 Set severity by the scale below and confidence honestly.
 - `severity` reflects impact on users or the system, not your confidence:
   - `critical`: data loss, a security breach, a crash on a common path, broken auth.
@@ -352,17 +371,18 @@ Fields:
   Name each step by its code: the call, the exception, the keyword, the field.
   Correct a detail only when you cite the line that refutes it, and say so in `reason`.
 - `suggested_change`: the literal replacement for the cited lines when the fix fits in them, else null.
-- `tier`: `finding` for defects, `observation` for style, naming, docs, clarity, conventions and test coverage.
+- `tier`: `finding` for defects, `observation` for style, naming, wording, clarity, conventions and test coverage. A doc the code contradicts is a defect.
 - Supply every required field for every verdict. For refuted or unresolved items, use empty problem, consequence and fix strings.
 
-Writing rules, checked by a script that sends back every broken rule:
+Writing rules:
 - At most 20 words per sentence.
 - At most 3 sentences in `problem`.
 - At most 2 sentences in `consequence`.
 - At most 2 sentences in `fix`.
 - At most 2 sentences in `reason`.
+- Use the active voice and name the actor. Say one fact per sentence. Use the same word for the same thing every time.
+A script checks the next two rules and sends back every break:
 - Plain text on one line: no line break, no em dash.
 - Never name a scanner or a rule id in `title`, `problem`, `consequence`, `fix`, `reason`. The report shows the source separately.
-- Use the active voice and name the actor. Say one fact per sentence. Use the same word for the same thing every time.
 
 Your final message is one JSON object in exactly this shape and nothing else

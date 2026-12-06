@@ -7,6 +7,9 @@
 //                      then write the brief for the host agent and print it
 //   --finalize [path]  hidden, its second step: check the agent's findings
 //                      without a model and write the report (a legacy review)
+//   --stages <mode>    one-step, staged or auto for this run, over
+//                      review.stages; --agent and --finalize take it and
+//                      always run one pass
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
@@ -48,6 +51,7 @@ import type { Change, ChangeScope, Config, Display, ImpactSummary, Latest, RunMa
 import { renderImpactBlock } from "@openqodex/graph";
 import { checkoutsDir, hostAgent, redactStored, ruleCoverage, wholeRepoLenses } from "@openqodex/review";
 import type { PipelineResult, ReviewerDriver } from "@openqodex/review";
+import { laptopScratch, trimGolangciCaches } from "@openqodex/scanners";
 import { announceRepoFiles } from "../agents/repo-folder.js";
 import { addTargetCheckout, checkoutOwner, inCheckouts, lfsPaths, placeSettings, removeTargetCheckout, sweepCheckouts } from "../checkout.js";
 import { EXIT_OK, EXIT_TOOL_FAILED } from "../exit-codes.js";
@@ -58,6 +62,7 @@ import { readHomeRun, writeHomeLastReview, writeHomeReceipt, writeHomeRun } from
 import type { RunRecord } from "../receipts.js";
 import { ALL, NO_GRAPH, parseFlags, scannerList } from "../flags.js";
 import { ALL_TIMEOUT_SECONDS, CHANGE_TIMEOUT_SECONDS, runReview } from "../review-run.js";
+import type { ReviewOptions } from "../review-run.js";
 import type { GlobalFlags } from "../flags.js";
 import {
   buildHotSpots,
@@ -101,13 +106,19 @@ type RunFile = { version: 1; scope: ChangeScope | "all" | "target" };
 // four of them: a gate the change's own config cannot weaken, the base
 // branch's instructions, a folder of its own for this run's report, and the
 // reviewer's web tools off whatever the config says.
-const OWN_REVIEW_FLAGS = ["--reviewer", "--timeout", "--block-on-severity", "--instructions", "--instructions-ref", "--report-dir", "--reviewer-web", "--reviewer-model", "--reviewer-effort"];
+const OWN_REVIEW_FLAGS = ["--reviewer", "--timeout", "--block-on-severity", "--instructions", "--instructions-ref", "--report-dir", "--reviewer-web", "--reviewer-model", "--reviewer-effort", "--intent-file"];
+
+// --stages: a per-run flag every form of review takes. The two-step protocol
+// (--agent, then --finalize) always runs one pass, and its receipt records
+// no mode, as before.
+const STAGES = "--stages";
+const STAGE_MODES = ["one-step", "staged", "auto"] as const;
 
 // `drivers`: the reviewers to choose from; tests pass a model provider stand-in.
 export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<number> {
   const { global, bools, values, positionals } = parseFlags(args, {
     bools: [...SCOPE_BOOLS, "--agent", "--finalize", ALL, NO_GRAPH, HANDED_OFF],
-    values: [...SCOPE_VALUES, "--only", "--skip", "--run", ...OWN_REVIEW_FLAGS],
+    values: [...SCOPE_VALUES, "--only", "--skip", "--run", STAGES, ...OWN_REVIEW_FLAGS],
     positionals: 1,
   });
   const agent = bools.has("--agent");
@@ -123,6 +134,8 @@ export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<n
   if (blockOn !== undefined && !(SEVERITIES as readonly string[]).includes(blockOn)) {
     throw new OpenQodexError(`--block-on-severity must be one of ${SEVERITIES.join(", ")}, not ${blockOn}`);
   }
+  const stages = values.get(STAGES);
+  if (stages !== undefined && !(STAGE_MODES as readonly string[]).includes(stages)) throw new OpenQodexError(`--stages must be one of ${STAGE_MODES.join(", ")}, not ${stages}`);
   const web = values.get("--reviewer-web");
   if (web !== undefined && web !== "on" && web !== "off") throw new OpenQodexError(`--reviewer-web must be on or off, not ${web}`);
   // Retired in 0.24.0: a model alone does not say which tool it is for.
@@ -137,16 +150,25 @@ export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<n
   if (target !== undefined && bools.has("--uncommitted")) {
     throw new OpenQodexError("--uncommitted is about your own work and cannot be used with a branch or pull request");
   }
+  if (bools.has(ALL) && values.has("--intent-file")) {
+    throw new OpenQodexError("--intent-file says what a change is for, and --all reviews the whole repository, not a change");
+  }
   if (bools.has(ALL) && (values.has("--base") || bools.has("--uncommitted"))) {
     throw new OpenQodexError("--all reviews the whole repository and cannot be used with --base or --uncommitted");
+  }
+  if (bools.has(ALL) && stages === "staged") {
+    throw new OpenQodexError("--all always reviews the whole repository in one pass, so it cannot be used with --stages staged");
   }
 
   // Finalize reads the scope from the run; --all only picks the newest
   // whole-repo run when no findings path is given.
   if (finalize) return runFinalize(global, positionals[0], bools.has(ALL), args, bools.has(HANDED_OFF), values.get("--run"));
-  // Checkouts that a review of a branch or a pull request left behind.
+  // Snapshots that a review of any repository left behind, this
+  // repository's temporary refs, and old Go linter cache folders, all at
+  // once. The trim runs here too, so the cache shrinks for a developer who
+  // no longer reviews Go code. It never throws.
   const root = await findRepoRoot(global.cwd).catch(() => null);
-  if (root !== null) await Promise.all([sweepCheckouts(root), sweepTempRefs(root)]);
+  if (root !== null) await Promise.all([sweepCheckouts(), sweepTempRefs(root), trimGolangciCaches(laptopScratch())]);
   const scope = scopeFrom(bools, values);
   if (!agent) {
     return runReview({
@@ -166,6 +188,8 @@ export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<n
       reportDir: values.get("--report-dir"),
       web: web === undefined ? undefined : web === "on",
       reviewerEffort,
+      intentFile: values.get("--intent-file"),
+      stages: stages as ReviewOptions["stages"],
       drivers,
     });
   }
@@ -582,7 +606,9 @@ function finalizeOnVersion(version: unknown, args: string[], path: string | unde
   const given = dash !== -1 ? args.slice(0, dash) : path === undefined ? args : args.filter((a, i) => i !== args.indexOf(path));
   // --run chose the run here; the child gets that run's findings path instead,
   // and a version from before --run would not know the flag.
-  const flags = given.filter((a, i) => a !== "--run" && given[i - 1] !== "--run" && !a.startsWith("--run="));
+  // --stages changes nothing in a finalize, and a version from before it
+  // would not know the flag either.
+  const flags = given.filter((a, i) => a !== "--run" && given[i - 1] !== "--run" && !a.startsWith("--run=") && a !== STAGES && given[i - 1] !== STAGES && !a.startsWith(`${STAGES}=`));
   // The launcher would have named the runtime it starts; the child is told
   // the same, so it counts as the installed runtime it is.
   const env = launcherStarted() ? { ...process.env, OPENQODEX_LAUNCHER: bin } : process.env;

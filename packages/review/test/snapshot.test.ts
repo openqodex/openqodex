@@ -147,7 +147,7 @@ it("accepts oversized finder and verifier anchors and their fragment quotes", ()
   writeFileSync(join(dir, "a.txt"), `${"x".repeat(250 * 1024)}\nsafe operation\n`);
   const c = { ...candidate("a.txt"), evidence: [{ file_path: "a.txt", line_number: 2, quote: "safe operation" }] };
   const unit = { id: "u1", files: ["a.txt"], diffBytes: 0, hunks: [{ id: "h1", path: "a.txt", start: 1, end: 1, deletion: false }] };
-  const found = checkFindAnswer({ version: "find-1", change_id: change.id, unit: "u1", examined: ["h1"], analysis: [{ hunk: "h1", changed: "Changed.", could_break: "Output." }], candidates: [c] }, unit, change, snapshotText(dir));
+  const found = checkFindAnswer({ version: "find-2", change_id: change.id, unit: "u1", examined: ["h1"], analysis: [{ hunks: ["h1"], changed: "Changed.", could_break: "Output.", outcome: "ruled_out" as const, why: "No defect here." }], candidates: [c] }, unit, change, snapshotText(dir));
   const item = { id: "k1", kind: "finder" as const, candidate: c, foundBy: [] };
   const verified = checkVerifyAnswer({ version: "verify-1", change_id: change.id, verdicts: [verdict(item)] }, { file: "a.txt", hunks: unit.hunks, candidates: [item] }, change, snapshotText(dir), lineCounter(dir));
   expect(found.errors).toEqual([]);

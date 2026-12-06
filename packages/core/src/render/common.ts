@@ -28,6 +28,22 @@ export function observationsOmittedLine(report: Report): string | null {
   return omitted > 0 ? `${plural(omitted, "more observation was", "more observations were")} left out.` : null;
 }
 
+// What report.json `review_mode` says, after "Review mode: ", or null for a
+// report without one. The same words in report.md, the receipt and the page.
+export function reviewModeText(report: Report): string | null {
+  const m = report.review_mode;
+  if (!m) return null;
+  if (m.source === "config") return `${m.mode}, set by review.stages.`;
+  if (m.source === "flag") return `${m.mode}, set by --stages ${m.mode}.`;
+  const r = m.reason;
+  const measured = r === null ? [] : [
+    `${plural(r.lines, "changed line", "changed lines")} (limit ${r.lines_limit})`,
+    ...(r.diff_fits ? [] : [`diff text past the one-step brief's ${Math.round(r.diff_bytes_limit / 1024)} KB`]),
+    `${plural(r.candidates, "scanner candidate", "scanner candidates")} (limit ${r.candidates_limit})`,
+  ];
+  return `${m.mode}, chosen by --stages auto${measured.length > 0 ? `: ${measured.join(", ")}` : ""}.`;
+}
+
 export function lowConfidenceReason(entry: Report["low_confidence"][number]): string {
   return entry.reason ? ` (${entry.reason})` : "";
 }
@@ -52,6 +68,15 @@ export function display(text: string): string {
 // sees the same words.
 export function escapeMarkdown(text: string): string {
   return text.replace(/[\\`*_[\]()!<>#|~]/g, (c) => `\\${c}`);
+}
+
+// The correction rounds a reviewer made. The stored rounds counts every
+// answer asked for, summed over the sessions of a staged review. Each
+// session's first answer is not a correction, except in an assembly session:
+// it only corrects the verifier's assembled answer.
+export function correctionRounds(r: { rounds?: number; sessions?: { role: string; rounds: number }[] }): number {
+  if (!Array.isArray(r.sessions)) return Math.max(0, (r.rounds ?? 1) - 1);
+  return r.sessions.reduce((n, s) => n + Math.max(0, /:assembly\d+$/.test(s.role) ? s.rounds : s.rounds - 1), 0);
 }
 
 function plural(n: number, one: string, many: string): string {

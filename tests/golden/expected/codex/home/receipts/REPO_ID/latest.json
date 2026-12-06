@@ -13,5 +13,6 @@
   "counts": "14 major, 13 minor",
   "missing": null,
   "written_at": "<TIMESTAMP>",
-  "reviewer_policy": "5a90ac68693560f7367472c67b540ce547e039c3e83890b05bd0df740208c60b"
+  "reviewer_policy": "5a90ac68693560f7367472c67b540ce547e039c3e83890b05bd0df740208c60b",
+  "mode": "staged"
 }

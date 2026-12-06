@@ -21,6 +21,8 @@ export function readGreptileOutside(folder, jobs, _specs, options = {}) {
   const manifestBytes = readFileSync(join(folder, "manifest.json"));
   const manifest = JSON.parse(manifestBytes.toString("utf8"));
   const need = (ok, why) => { if (!ok) throw new Error(`Greptile ${why}`); };
+  // A diagnostic judged with no signed record (greptile-run.mjs --tune-diagnostic) is never a board number.
+  need(evaluation.diagnostic === undefined, "eval.json is a diagnostic, never a board result");
   need(evaluation.manifestSha256 === sha256(manifestBytes) && input.manifestSha256 === evaluation.manifestSha256, "manifest sha256 differs from this run's manifest hash");
   const pin = PINS.boards.greptile;
   const model = PINS.deployments[pin.judge.deployment].id;

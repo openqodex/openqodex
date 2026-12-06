@@ -666,7 +666,9 @@ export type ReviewerRecord = {
 // or `verifier:<n>`); `unit` names the find unit for a finder; `examined`
 // the distinct hunk or part ids the finder's answer listed, without path
 // or range labels; `failure` one plain
-// line when the session did not complete, else null.
+// line when the session did not complete, else null. A correction of the
+// assembled report runs in a session of its own, `verifier:<n>:assembly<k>`:
+// every answer of it is a correction, and the reports count it so.
 export type ReviewerSessionRecord = {
   role: string;
   unit?: string;
@@ -729,14 +731,19 @@ export type FindCandidate = {
   lens?: string | null;
 };
 
-// A finder's answer: what it examined (every hunk id of its unit), its
-// reasoning per hunk before any verdict, and its candidates.
+// One change that alters behaviour, as a finder read it: the hunks that make
+// it, what it could break, and whether a candidate raises it or the code
+// rules it out (`why`, one sentence).
+export type FindAnalysis = { hunks: string[]; changed: string; could_break: string; outcome: "candidate" | "ruled_out"; why?: string | null };
+
+// A finder's answer: what it examined (every hunk id of its unit, once), its
+// reasoning per change that alters behaviour, and its candidates.
 export type FindAnswer = {
-  version: "find-1";
+  version: "find-2";
   change_id: string;
   unit: string;
   examined: string[];
-  analysis: { hunk: string; changed: string; could_break: string }[];
+  analysis: FindAnalysis[];
   candidates: FindCandidate[];
 };
 
@@ -1038,16 +1045,50 @@ export type Report = {
   disagreements?: Disagreement[];
   // Side by side only: every seat asked for, in config order.
   seats?: SeatRecord[];
-  // A staged review only: confirmed items the verifier tiered as
-  // observations (style, naming, docs, clarity, conventions, test coverage,
-  // and anything else that is not a defect). Shown after the findings,
-  // ranked by severity then confidence, never counted toward the verdict.
+  // A staged review, or a one-step review the command-line tool ran:
+  // confirmed items tiered as observations (style, naming, wording, clarity,
+  // conventions, test coverage, and anything else that is not a defect), at
+  // the same confidence floors as findings. Shown after the findings, ranked
+  // by severity then confidence, never counted toward the verdict.
   // `observations_omitted`: how many were cut by the cap of 12.
   observations?: ReportFinding[];
   observations_omitted?: number;
   // How long each phase of the run took. Absent in a review from the
   // two-step protocol and in a report written before the field existed.
   timings?: RunTimings;
+  // A change review the command-line tool ran: the mode it ran in and what
+  // set it. Absent in a whole-repository review, a review from the two-step
+  // protocol, a review through the library, and a report written before the
+  // field existed.
+  review_mode?: ReviewModeRecord;
+};
+
+// The two ways a change is reviewed: one reviewer session reads the whole
+// change and answers once (`one-step`), or the change is cut into units
+// that finders read and verifiers check (`staged`).
+export type ReviewModeName = "one-step" | "staged";
+
+// report.json `review_mode`. `source`: review.stages in the config, the
+// --stages flag, or the rule `--stages auto` applies; `reason`: what that
+// rule measured against its limits, null for the other two. A staged review
+// with nothing to cut into units still runs as one pass, and stays `staged`.
+export type ReviewModeRecord = {
+  mode: ReviewModeName;
+  source: "config" | "flag" | "auto";
+  reason: AutoModeReason | null;
+};
+
+// `--stages auto` picks one-step when every measure is within its limit:
+// the changed lines (added plus deleted, after review.paths.exclude), the
+// diff text the one-step brief carries, and the scanner candidates the
+// review must answer.
+export type AutoModeReason = {
+  lines: number;
+  lines_limit: number;
+  diff_fits: boolean;
+  diff_bytes_limit: number;
+  candidates: number;
+  candidates_limit: number;
 };
 
 // How long each phase of a run took, in milliseconds on the run's clock.
@@ -1086,7 +1127,7 @@ export type RunTimings = {
 // tool and never changes a rule. `source`: where it came from, as the host
 // names it. `scopes`: the folders it is about; an item whose folders hold no
 // file of the change is left out of the brief, and the result says so.
-export type ContextKind = "lesson" | "comment" | "summary" | "note" | "prior_finding";
+export type ContextKind = "lesson" | "comment" | "summary" | "note" | "prior_finding" | "intent";
 export type ContextItem = { kind: ContextKind; text: string; source: string; scopes?: string[] };
 
 // A convention quoted in the brief, chosen explicitly in the repository config.
