@@ -76,6 +76,9 @@ export type StagedResult = {
   // cite a file outside the change (fileProgress).
   finishedUnits: string[];
   unverifiedFiles: string[];
+  // Whether any finder or verifier session gave an answer that passed its
+  // checks. The summary is written either way.
+  answered: boolean;
 };
 // A candidate the verifiers were given, its verdict with the reason, and
 // what the review then did with it. `by`, `verdict` and the fields after it
@@ -761,6 +764,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       (report.notes ??= []).push(`structural summary coverage (${unit.digest.kind}): ${unit.hunks.filter((h) => unit.digest!.processed.includes(h.id)).map((h) => `${h.path}:${h.start}-${h.end}`).join(", ")}`);
     }
     return { report, submission, sessions, trace, usage: { calls, totals: usageTotals(calls) }, rounds, verdicts, missing: [...new Set(missing)], causes, required: requiredCandidates(scan, config).length, disposed: requiredCandidates(scan, config).filter((c) => !unverified.has(c.id)).length, obligations: hunks, briefCarried: sent.flatMap((r) => r.briefCarried), digestCarried: sent.flatMap((r) => r.digestCarried), delivered: runs.flatMap((r) => r.talk.carried.slice(0, Math.max(0, (r.session.sentRounds ?? r.talk.rounds) - 1)).flat()),
+      answered: findings.length > 0 || verified.length > 0,
       finishedUnits: units.filter((u) => (["local", "contracts"] as const).every((pass) => findings.some((f) => f.passRole === `finder:${u.id}:${pass}`))).map((u) => u.id),
       unverifiedFiles: [...new Set(allCandidates.filter((c) => unverified.has(c.id)).flatMap((c) => [candidateFile(c), ...(c.kind === "finder" ? units.filter((u) => c.foundBy.some((role) => role.startsWith(`finder:${u.id}:`))).flatMap((u) => [...u.files, ...u.hunks.map((h) => h.path)]) : [])]))] };
   } finally {

@@ -1,5 +1,9 @@
-// The reviewers a project lists in .openqodex/config.yaml, under
-// review.reviewers, tried top to bottom, and the values each tool takes.
+// The reviewers, one row each: the one place a reviewer's name, label and
+// rules live. The config schema, the --reviewer flag, doctor, init and the
+// report read them from this table, in its order. The programs that run
+// each reviewer are the drivers, one per row, in
+// packages/review/src/agents/registry.ts.
+//
 // The same checks serve the file and the --reviewer and --reviewer-effort
 // flags, so a value is refused the same way wherever it was written.
 //
@@ -9,21 +13,106 @@
 //   codex   model: a Codex model id (gpt-5.5, o3), as -m takes it; effort:
 //           low, medium, high, xhigh. `minimal` is left out: OpenAI refuses
 //           web search at that effort.
+//   cursor  not enabled (packages/review/src/agents/cursor.ts); no list may
+//           name it.
 //
 // No value may start with `-`, so none can read as a flag on the agent's
 // command line.
+//
+// Outside the packages, these files still name reviewers by hand and are
+// not built from this table: scripts/action-scan.sh (the GitHub Action, in
+// bash), scripts/benchmark-results.mjs, scripts/gate-model.sh and the
+// benchmark (benchmark/run.mjs, benchmark/lib/reviewers.mjs and others).
+// The usage data allowlists in packages/cli/src/telemetry/events.ts are
+// kept by hand on purpose: a privacy list never grows by accident.
 
-// The tools a list may name.
-export const LISTED_REVIEWERS = ["claude", "codex"] as const;
-export type ListedReviewer = (typeof LISTED_REVIEWERS)[number];
-
-// One entry of the list. `model` and `effort` left out: the tool's own default.
-export type ReviewerEntry = { tool: string; model?: string; effort?: string };
-
-export const REVIEWER_EFFORTS: Record<ListedReviewer, readonly string[]> = {
-  claude: ["low", "medium", "high", "xhigh", "max"],
-  codex: ["low", "medium", "high", "xhigh"],
+export type ReviewerSpec = {
+  // The word in the config file, the flag and saved reports.
+  name: string;
+  // What a person reads: "Claude Code".
+  label: string;
+  // Whether review.reviewers may name it.
+  listed: boolean;
+  // Whether `auto` may start it when the review runs from another agent.
+  // False: only --reviewer or a list starts it, and auto still names why it
+  // cannot start.
+  auto: boolean;
+  // The variable that says the review was started from inside this agent:
+  // equal to `value` when given, else set and not empty.
+  hostEnv: { name: string; value?: string } | null;
+  // The efforts it takes; empty: none.
+  efforts: readonly string[];
+  // The models it takes; `hint` is the "such as" text of the error. Null:
+  // it takes no model.
+  model: { pattern: RegExp; hint: string } | null;
+  // The entry init proposes. `firstModel`: the first model the login
+  // lists, when this row's own model rule accepts it, else `model`. Null:
+  // init never proposes it.
+  initEntry: { model?: string; effort?: string; firstModel?: true } | null;
 };
+
+export const REVIEWER_SPECS: readonly ReviewerSpec[] = [
+  {
+    name: "claude",
+    label: "Claude Code",
+    listed: true,
+    auto: true,
+    // Claude Code sets CLAUDECODE=1 for its commands.
+    hostEnv: { name: "CLAUDECODE", value: "1" },
+    efforts: ["low", "medium", "high", "xhigh", "max"],
+    // An alias or a full id, also a Bedrock or Vertex one
+    // (`us.anthropic.claude-sonnet-4-5-20250929-v1:0`, `claude-sonnet-4-5@20250929`),
+    // with an optional bracketed suffix such as `[1m]`.
+    model: { pattern: /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}(\[[A-Za-z0-9]{1,16}\])?$/, hint: "a Claude model such as opus, sonnet[1m] or claude-sonnet-5-5" },
+    initEntry: { model: "opus", effort: "high" },
+  },
+  {
+    name: "codex",
+    label: "Codex",
+    listed: true,
+    auto: true,
+    // Codex sets CODEX_THREAD_ID (seen with codex-cli 0.160.0).
+    hostEnv: { name: "CODEX_THREAD_ID" },
+    efforts: ["low", "medium", "high", "xhigh"],
+    // Letters, digits and `.`, `-`, `_`, `:`, `/`, never starting with `-`.
+    model: { pattern: /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/, hint: "a Codex model id such as gpt-5.5" },
+    // A slug the config would refuse is left out: Codex's own default then.
+    initEntry: { firstModel: true, effort: "high" },
+  },
+  {
+    name: "cursor",
+    label: "Cursor",
+    listed: false,
+    auto: false,
+    // Cursor sets CURSOR_AGENT in its agent's shell (the marker the skills
+    // CLI reads).
+    hostEnv: { name: "CURSOR_AGENT" },
+    efforts: [],
+    model: null,
+    initEntry: null,
+  },
+];
+
+// Every name, in the table's order: what `--reviewer` accepts besides `auto`.
+export const REVIEWER_NAMES: readonly string[] = REVIEWER_SPECS.map((s) => s.name);
+
+// The names a list may name.
+export const LISTED_REVIEWERS = REVIEWER_SPECS.filter((s) => s.listed).map((s) => s.name) as [string, ...string[]];
+export type ListedReviewer = string;
+
+// One entry of the list: a login tool, its `model` and `effort` left out for
+// the tool's own default; or a keyed provider and its model. A provider's
+// address and key are never in an entry: the developer's machine holds them
+// (providers.ts).
+export type ReviewerEntry = { tool: string; model?: string; effort?: string; provider?: never } | { provider: string; model: string; tool?: never; effort?: never };
+
+// The tool or the provider an entry names.
+export function entryName(entry: { tool?: string; provider?: string }): string {
+  return entry.tool ?? entry.provider ?? "";
+}
+
+// The efforts of each name a list may name.
+export const REVIEWER_EFFORTS: Readonly<Record<string, readonly string[]>> = Object.fromEntries(REVIEWER_SPECS.filter((s) => s.listed).map((s) => [s.name, s.efforts]));
 
 // The first release that reads review.reviewers. `init` writes it as
 // min_version, so an older openqodex stops and names it instead of
@@ -31,14 +120,6 @@ export const REVIEWER_EFFORTS: Record<ListedReviewer, readonly string[]> = {
 // version; scripts/sync-version.mjs writes the version changesets chose in
 // place of a value marked `release: next`.
 export const REVIEWERS_SINCE = "0.24.0";
-
-// A Codex model id: letters, digits and `.`, `-`, `_`, `:`, `/`, never
-// starting with `-`.
-const CODEX_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
-// A Claude model: an alias or a full id, also a Bedrock or Vertex one
-// (`us.anthropic.claude-sonnet-4-5-20250929-v1:0`, `claude-sonnet-4-5@20250929`),
-// with an optional bracketed suffix such as `[1m]`.
-const CLAUDE_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}(\[[A-Za-z0-9]{1,16}\])?$/;
 
 // A value safe to print on one line: a line break or other control
 // character is escaped, and a value that is not a string, number or boolean
@@ -50,24 +131,81 @@ export function shownValue(value: unknown): string {
   return Array.isArray(value) ? "a list" : typeof value === "object" ? "a mapping" : typeof value;
 }
 
-const listed = (tool: string): tool is ListedReviewer => (LISTED_REVIEWERS as readonly string[]).includes(tool);
+// The row of `name`, if any. Every function below takes the table last, so
+// a test can pass its own; no command passes one.
+export function reviewerSpec(name: string, specs: readonly ReviewerSpec[] = REVIEWER_SPECS): ReviewerSpec | undefined {
+  return specs.find((s) => s.name === name);
+}
+
+// The name as a developer knows it: its label, or the name itself when no
+// row has it.
+export function reviewerLabel(name: string, specs: readonly ReviewerSpec[] = REVIEWER_SPECS): string {
+  return reviewerSpec(name, specs)?.label ?? name;
+}
 
 // Null when `value` is a model `tool` can be given, else why not.
-export function reviewerModelProblem(tool: string, value: unknown): string | null {
-  if (!listed(tool)) return `${tool} takes no model`;
-  const ok = typeof value === "string" && (tool === "claude" ? CLAUDE_MODEL : CODEX_MODEL).test(value);
-  if (ok) return null;
-  return tool === "claude" ? `must be a Claude model such as opus, sonnet[1m] or claude-sonnet-5-5, not ${shownValue(value)}` : `must be a Codex model id such as gpt-5.5, not ${shownValue(value)}`;
+export function reviewerModelProblem(tool: string, value: unknown, specs: readonly ReviewerSpec[] = REVIEWER_SPECS): string | null {
+  const spec = reviewerSpec(tool, specs);
+  if (spec === undefined) return "no reviewer of that name";
+  if (!spec.listed || spec.model === null) return `${tool} takes no model`;
+  return typeof value === "string" && spec.model.pattern.test(value) ? null : `must be ${spec.model.hint}, not ${shownValue(value)}`;
 }
 
 // Null when `value` is a reasoning effort `tool` can be given, else why not.
-export function reviewerEffortProblem(tool: string, value: unknown): string | null {
-  if (!listed(tool)) return `${tool} takes no effort`;
-  const efforts = REVIEWER_EFFORTS[tool];
-  return typeof value === "string" && efforts.includes(value) ? null : `must be one of ${efforts.join(", ")} for ${tool}, not ${shownValue(value)}`;
+export function reviewerEffortProblem(tool: string, value: unknown, specs: readonly ReviewerSpec[] = REVIEWER_SPECS): string | null {
+  const spec = reviewerSpec(tool, specs);
+  if (spec === undefined) return "no reviewer of that name";
+  if (!spec.listed || spec.efforts.length === 0) return `${tool} takes no effort`;
+  return typeof value === "string" && spec.efforts.includes(value) ? null : `must be one of ${spec.efforts.join(", ")} for ${tool}, not ${shownValue(value)}`;
 }
 
-// One entry as a person reads it: `claude, model opus, effort high`.
-export function entryLabel(entry: ReviewerEntry): string {
-  return [entry.tool, ...(entry.model !== undefined ? [`model ${entry.model}`] : []), ...(entry.effort !== undefined ? [`effort ${entry.effort}`] : [])].join(", ");
+// The agent running this command, when its environment says so: the first
+// row whose variable matches. `review` tries this agent first, and `init`
+// takes it as consent to its defaults when there is no terminal.
+export function hostReviewer(env: NodeJS.ProcessEnv = process.env, specs: readonly ReviewerSpec[] = REVIEWER_SPECS): string | null {
+  for (const s of specs) {
+    if (s.hostEnv === null) continue;
+    const v = env[s.hostEnv.name];
+    if (s.hostEnv.value !== undefined ? v === s.hostEnv.value : v !== undefined && v !== "") return s.name;
+  }
+  return null;
+}
+
+// The labels of the names the auto order tries, after the agent the
+// review runs from, in their order.
+export function autoLabels(specs: readonly ReviewerSpec[] = REVIEWER_SPECS): string[] {
+  return specs.filter((s) => s.auto).map((s) => s.label);
+}
+
+// The order a review with no list tries, as a person reads it.
+export function autoOrderText(specs: readonly ReviewerSpec[] = REVIEWER_SPECS): string {
+  return ["the agent you run the review from", ...autoLabels(specs).map((l) => `then ${l}`)].join(", ");
+}
+
+// The labels of the names a list may name, in the table's order.
+export function listedLabels(specs: readonly ReviewerSpec[] = REVIEWER_SPECS): string[] {
+  return specs.filter((s) => s.listed).map((s) => s.label);
+}
+
+// Words as a sentence lists them: "a", "a or b", "a, b or c".
+export function orList(words: readonly string[]): string {
+  return words.length <= 1 ? (words[0] ?? "") : `${words.slice(0, -1).join(", ")} or ${words[words.length - 1]}`;
+}
+
+// One entry as a person reads it: `claude, model opus, effort high`, or
+// `deepseek, model deepseek-chat`.
+export function entryLabel(entry: { tool?: string; provider?: string; model?: string; effort?: string }): string {
+  return [entryName(entry), ...(entry.model !== undefined ? [`model ${entry.model}`] : []), ...(entry.effort !== undefined ? [`effort ${entry.effort}`] : [])].join(", ");
+}
+
+// A seat's short name in a side by side review, as `found_by` and the
+// receipt name it: `claude`, `claude:opus`, `deepseek:deepseek-chat`. Two
+// entries of one name and model also show their effort, so every name in a
+// set is distinct: `claude:opus:high`. A name that still matches another
+// (a model that holds a colon, such as opus:high) takes its seat's number:
+// `claude:opus:high#3`.
+export function seatNames(entries: readonly { tool?: string; provider?: string; model?: string; effort?: string }[]): string[] {
+  const short = entries.map((e) => [entryName(e), ...(e.model !== undefined ? [e.model] : [])].join(":"));
+  const names = entries.map((e, i) => (short.filter((s) => s === short[i]).length > 1 ? `${short[i]}:${e.effort ?? "default"}` : short[i]!));
+  return names.map((n, i) => (names.filter((m) => m === n).length > 1 ? `${n}#${i + 1}` : n));
 }

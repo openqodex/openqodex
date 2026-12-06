@@ -20,6 +20,7 @@ export {
 export * from "./config.js";
 export * from "./config-migrate.js";
 export * from "./reviewers.js";
+export * from "./providers.js";
 export { nearestName } from "./names.js";
 export * from "./lenses.js";
 export * from "./missing-tests.js";

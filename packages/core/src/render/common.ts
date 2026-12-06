@@ -1,8 +1,9 @@
 // Wording shared by the renderers and the brief, so the terminal, the
 // markdown report and the brief say the same thing the same way.
 import { DISABLED_REASON } from "../config.js";
+import { entryLabel } from "../reviewers.js";
 import { SEVERITIES, atOrAbove } from "../severity.js";
-import type { Candidate, Report, ReportFinding, ScannerRunSummary, Severity } from "../types.js";
+import type { Candidate, Disagreement, Report, ReportFinding, ScannerRunSummary, SeatRecord, Severity } from "../types.js";
 
 // Highest first, the order findings are shown in.
 export const SEVERITIES_DESC: readonly Severity[] = [...SEVERITIES].reverse();
@@ -182,3 +183,80 @@ export function firstLine(text: string): string {
   const line = text.split("\n").find((l) => l.trim().length > 0) ?? "";
   return line.trim();
 }
+
+// ---------- side by side: one line per reviewer ----------
+
+const sentence = (text: string): string => {
+  const t = text.trim().replace(/\.$/, "");
+  return `${t.charAt(0).toUpperCase()}${t.slice(1)}.`;
+};
+
+// "4m 10s", "12s".
+export function seatDuration(ms: number): string {
+  const s = Math.round(ms / 1000);
+  return s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
+}
+
+// One reviewer of a side by side review, as the receipt prints it, by the
+// name the brackets after each finding use, which --reviewer takes back:
+// "claude:opus finished. 3 findings, 1 only it found."
+export function seatLine(s: SeatRecord): string {
+  return `${seatOutcome(s)}${keyedSeat(s)}`;
+}
+
+// Where the seat sent the change, by key or with none, and the entry its reviewer took
+// over from. A keyed seat's line names its own address, as the receipt of
+// one keyed review does. An agent's line names the addresses apart: the
+// agent sent nothing. A seat no reviewer served took over from nobody.
+function keyedSeat(s: SeatRecord): string {
+  if (s.sent_to === undefined || s.sent_to.length === 0) return "";
+  const served = s.status !== "unavailable" && s.status !== "failed";
+  const took = served ? [...(s.passed ?? [])].reverse().find((p) => p.outcome === "failed") : undefined;
+  const keyed = s.sent_to.filter((h) => !s.keyless?.includes(h));
+  const bare = s.sent_to.filter((h) => s.keyless?.includes(h));
+  const to = [...(keyed.length > 0 ? [`by key to ${keyed.join(", ")}`] : []), ...(bare.length > 0 ? [`with no key to ${bare.join(", ")}`] : [])].join(" and ");
+  const sent = s.kind === "keyed" ? `Sent ${to}.` : `The change was also sent ${to}.`;
+  return ` ${sent}${took ? ` ${s.kind === "keyed" ? "It" : "This reviewer"} took over from ${entryLabel(took)}: ${took.reason.replace(/\.$/, "")}.` : ""}`;
+}
+
+function seatOutcome(s: SeatRecord): string {
+  const why = s.reason ? ` ${sentence(s.reason)}` : "";
+  switch (s.status) {
+    case "complete":
+      return `${s.name} finished. ${s.findings === 0 ? "No findings." : `${plural(s.findings, "finding", "findings")}, ${s.alone} only it found.`}`;
+    case "incomplete":
+      return `${s.name} did not finish.${why} Its findings are kept.`;
+    case "timed_out":
+      return `${s.name} timed out.${why} ${s.merged ? "Its findings are kept." : "It gave no answer."}`;
+    case "failed":
+      return `${s.name} did not finish.${why} It gave no answer.`;
+    case "unavailable":
+      return `${s.name} could not start.${why}`;
+    case "boundary":
+      return `${s.name} left its boundary.${why} Its findings are not used.`;
+  }
+}
+
+// The same line with the reviewer's time and cost, for the text and HTML
+// reports: "... 1 only it found. 4m 10s, 0.42 USD", then a keyed
+// reviewer's address.
+export function seatDetailLine(s: SeatRecord): string {
+  const line = `${seatOutcome(s)} ${seatDuration(s.duration_ms)}, ${s.usage.cost_usd === null ? "cost not reported" : `${s.usage.cost_usd.toFixed(2)} USD`}`;
+  const keyed = keyedSeat(s);
+  return keyed ? `${line}.${keyed}` : line;
+}
+
+// "Reviewers: 1 of 2 finished."
+export function seatsHeading(seats: readonly SeatRecord[]): string {
+  return `Reviewers: ${seats.filter((s) => s.status === "complete").length} of ${seats.length} finished.`;
+}
+
+// The candidates the reviewers disagreed on: a side by side review's, or a
+// model review's second reviewer's (in its record).
+export function disagreementsOf(report: Report): Disagreement[] {
+  if (report.disagreements !== undefined) return report.disagreements;
+  const c = report.completion;
+  return c?.contract === "openqodex-model-review-1" ? (c.disagreements ?? []) : [];
+}
+
+export const disagreementLine = (d: Disagreement): string => `${d.candidate}: raised by ${d.raisedBy}, dropped by ${d.droppedBy}${d.reason ? ` (${d.reason})` : ""}`;

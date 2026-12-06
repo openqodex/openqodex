@@ -20,9 +20,11 @@ import { createHash } from "node:crypto";
 import type { Candidate, ImpactEdge, ImpactSummary, Report, ReportFinding } from "../types.js";
 import { passedLines } from "../types.js";
 import type { Display, DisplayFile, DisplayHunk } from "./display.js";
-import { correctionRounds, coverageLine, lowConfidenceReason, observationsOmittedLine, orderObservations, orderPossible, reviewModeText, ruleLabel, verdictLine } from "./common.js";
+import { correctionRounds, coverageLine, disagreementLine, disagreementsOf, lowConfidenceReason, observationsOmittedLine, orderObservations, orderPossible, reviewModeText, ruleLabel, seatDetailLine, seatsHeading, verdictLine } from "./common.js";
 import { REPORT_CSS } from "./html-style.js";
-import { fileCoverageLines, modelReviewerLine, product } from "./review.js";
+import { fileCoverageLines, modelReviewerLine } from "./review.js";
+import { reviewerLabel } from "../reviewers.js";
+import type { ReviewerSpec } from "../reviewers.js";
 
 export type HtmlInput = {
   report: Report;
@@ -33,6 +35,8 @@ export type HtmlInput = {
   version?: string;
   // The report.md path the footer tells the developer to name to the agent.
   reportMd?: string;
+  // The reviewer table the labels come from; tests pass their own.
+  specs?: readonly ReviewerSpec[];
 };
 
 // ---------- vocabulary (mirrors common.ts) ----------
@@ -276,7 +280,8 @@ function entryOf(f: DisplayFile, excerpt: boolean): Entry {
 
 const severityBadge = (severity: unknown): string => `<span class="severity ${sevClass(severity)}">${text(severity)}</span>`;
 
-function findingCard(f: ReportFinding, n: number | string, section: "observations" | "possible" | null = null): string {
+// `named`: who found it is shown on a main finding too (side by side).
+function findingCard(f: ReportFinding, n: number | string, section: "observations" | "possible" | null = null, named = false): string {
   const sev = sevClass(f.severity);
   const source = f.source || (f.origin === "agent" ? "the reviewer" : "scanner");
   const rows: string[] = [];
@@ -308,7 +313,7 @@ ${suggested}
 <footer class="finding-foot">
 <span class="finding-source">Source: ${text(source)}</span>
 ${conf}
-${candidate}${section && f.found_by?.length ? `\n<span>Found by: ${text(f.found_by.join(", "))}</span>` : ""}
+${candidate}${(section || named) && f.found_by?.length ? `\n<span>Found by: ${text(f.found_by.join(", "))}</span>` : ""}
 <a class="finding-back" href="#${back}">Back to ${backLabel}</a>
 </footer>
 </article>`;
@@ -386,7 +391,7 @@ function flagger(lines: number[]): { flagged: Map<number, string>; range: (from:
   return { flagged, range };
 }
 
-function fileSection(entry: Entry, index: number, findings: Numbered[], dropped: Dropped[], byCandidate: Map<string, number>): string {
+function fileSection(entry: Entry, index: number, findings: Numbered[], dropped: Dropped[], byCandidate: Map<string, number>, named = false): string {
   const path = entry.path;
   const hunks = entry.hunks;
   const [adds, dels] = fileCounts(hunks);
@@ -402,10 +407,10 @@ function fileSection(entry: Entry, index: number, findings: Numbered[], dropped:
   for (const [n, f] of findings) {
     const anchor = f.line_end || f.line_number;
     if (shown.has(anchor)) {
-      cardsByLine.set(anchor, [...(cardsByLine.get(anchor) ?? []), findingCard(f, n)]);
+      cardsByLine.set(anchor, [...(cardsByLine.get(anchor) ?? []), findingCard(f, n, null, named)]);
       flag.range(f.line_number || anchor, anchor, sevClass(f.severity));
     } else {
-      unanchored.push(findingCard(f, n));
+      unanchored.push(findingCard(f, n, null, named));
     }
   }
   const flagged = flag.flagged;
@@ -512,7 +517,7 @@ function summary(report: Report): string {
   return `<section class="summary" id="summary"><h2>Summary</h2><div class="prose">${body}</div></section>`;
 }
 
-function coverage(report: Report): string {
+function coverage(report: Report, specs?: readonly ReviewerSpec[]): string {
   const completion = report.completion;
   const scanners = report.scanners ?? [];
   const findings = report.findings ?? [];
@@ -532,7 +537,7 @@ function coverage(report: Report): string {
     const cov = completion.coverage;
     ranges = `${num(cov.covered)} of ${num(cov.hunks)}`;
     if (completion.trace_complete === false) {
-      read = `not recorded by ${text(completion.reviewer ? product(completion.reviewer.driver) : "the reviewer")}`;
+      read = `not recorded by ${text(completion.reviewer ? reviewerLabel(completion.reviewer.driver, specs) : "the reviewer")}`;
     } else {
       read = cov.files_read.length > 0 ? cov.files_read.map((p) => text(p)).join(", ") : "none";
       if (cov.files_not_read.length > 0) {
@@ -633,7 +638,7 @@ function accounting(report: Report): string {
   ];
   const outside =
     outsideChange.length > 0
-      ? `<h3>Outside the changed lines</h3><p class="muted">Shown for information; these never count toward the verdict.</p>${outsideChange.map((f, i) => findingCard(f, `o${i + 1}`)).join("")}`
+      ? `<h3>Outside the changed lines</h3><p class="muted">Shown for information; these never count toward the verdict.</p>${outsideChange.map((f, i) => findingCard(f, `o${i + 1}`, null, report.seats !== undefined)).join("")}`
       : "";
   return `<section class="accounting" id="accounting"><h2>Review accounting</h2>${table(["What", "Count", "Detail"], rows, new Set([1]), "table-keyed")}${outside}</section>`;
 }
@@ -831,15 +836,15 @@ export function renderHtml(input: HtmlInput): string {
   // A review of the whole repository lists only the files it cites.
   const filesTotal = excerpt ? entries.length + (input.display?.omitted_files ?? 0) : Math.max(report.stats?.files ?? 0, entries.length);
 
-  const sections = entries.map((e, i) => fileSection(e, i + 1, findingsByPath.get(e.path) ?? [], droppedByPath.get(e.path) ?? [], byCandidate)).join("\n");
+  const sections = entries.map((e, i) => fileSection(e, i + 1, findingsByPath.get(e.path) ?? [], droppedByPath.get(e.path) ?? [], byCandidate, report.seats !== undefined)).join("\n");
   const body = `<div class="page">
 ${masthead(report, complete, impactSentence(report))}
 </div>
 ${verdictBar(report, complete, findings, filesTotal)}
 <main class="page">
-${summary(report)}${report.notes?.length ? `
+${summary(report)}${reviewersSection(report)}${report.notes?.length ? `
 <section class="coverage" aria-label="Review notes"><h2>Review notes</h2><ul>${report.notes.map((note) => `<li>${text(note)}</li>`).join("")}</ul></section>` : ""}
-${coverage(report)}
+${coverage(report, input.specs)}
 <div class="review-body">
 ${filesNav(entries, findingsByPath, filesTotal)}
 <div class="review-main">
@@ -847,7 +852,7 @@ ${findingsIndex(findings, complete)}
 ${sections}${observationsSection(report)}${possibleSection(report)}
 </div>
 </div>
-${accounting(report)}
+${accounting(report)}${disagreementsSection(report)}
 ${scannersSection(report)}
 ${blastRadius(report)}
 </main>
@@ -855,6 +860,19 @@ ${blastRadius(report)}
 ${footer(report, input, findings)}
 </div>`;
   return page(`OpenQodex review: ${verdictShort(report)}`, body);
+}
+
+// Side by side: each reviewer, with its time and cost.
+function reviewersSection(report: Report): string {
+  if (!report.seats) return "";
+  return `\n<section class="coverage" id="reviewers"><h2>Reviewers</h2><p>${text(seatsHeading(report.seats))}</p><ul>${report.seats.map((s) => `<li>${text(seatDetailLine(s))}</li>`).join("")}</ul></section>`;
+}
+
+// The candidates one reviewer raised and another dropped.
+function disagreementsSection(report: Report): string {
+  const all = disagreementsOf(report);
+  if (all.length === 0) return "";
+  return `\n<section class="coverage" id="disagreements"><h2>Disagreements <span class="count">(${all.length})</span></h2><ul>${all.map((d) => `<li>${text(disagreementLine(d))}</li>`).join("")}</ul></section>`;
 }
 
 // The page of a review that never started: no reviewer could. It is not a

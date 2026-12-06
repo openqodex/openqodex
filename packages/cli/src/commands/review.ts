@@ -734,6 +734,8 @@ async function runFinalize(flags: GlobalFlags, path: string | undefined, all: bo
       writeLatest(repoRoot, receipt);
       // A legacy record in the developer's home, so the push hooks accept this
       // review as before; only for a run this machine scanned (recordRun).
+      // It carries no policy: the agent reviewed, not the project's side by
+      // side set, so under a set the push hooks do not count it.
       try {
         if (verified) writeHomeReceipt(openqodexHomeDir(), repoRoot, gateReceipt(out.report, "legacy", relative(repoRoot, dir), paths.html));
         else warn("openqodex: this review is not recorded for the push hooks: its scan was not run by review --agent on this machine, or its files changed since; run openqodex review");

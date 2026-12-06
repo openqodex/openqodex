@@ -7,7 +7,9 @@ import { deletionLabel, unreadRangeCount, deletionLabels, shortenedMissing } fro
 import { hunkFragmentLabel } from "../delivery.js";
 import type { CompletionRecord, ModelCompletionRecord, Report, ReportFinding, ReviewerRecord } from "../types.js";
 import { passedLines } from "../types.js";
-import { candidateLocation, correctionRounds, coverageLine, display, escapeMarkdown, findingTitle, firstLine, location, lowConfidenceReason, notOpenedLabel, observationsOmittedLine, orderFindings, orderObservations, orderPossible, reviewModeText, ruleLabel, severityBreakdown, verdictLine } from "./common.js";
+import { entryLabel, reviewerLabel } from "../reviewers.js";
+import type { ReviewerSpec } from "../reviewers.js";
+import { candidateLocation, correctionRounds, coverageLine, disagreementLine, disagreementsOf, display, escapeMarkdown, findingTitle, firstLine, location, lowConfidenceReason, notOpenedLabel, observationsOmittedLine, orderFindings, orderObservations, orderPossible, reviewModeText, ruleLabel, seatDetailLine, seatLine, seatsHeading, severityBreakdown, verdictLine } from "./common.js";
 import { impactLine } from "./terminal.js";
 
 type Line =
@@ -26,9 +28,6 @@ const UNCHECKED = "Unchecked scanner candidates, not a review";
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-// The product name of a driver, for the report.
-const PRODUCT: Record<string, string> = { claude: "Claude Code", codex: "Codex", cursor: "Cursor" };
-export const product = (driver: string) => PRODUCT[driver] ?? driver;
 
 export function reviewerLine(r: ReviewerRecord | null): string {
   if (r === null) return "Reviewer: none started";
@@ -59,7 +58,21 @@ export function modelReviewerLine(record: ModelCompletionRecord): string {
   const cost = sum(answered.map((a) => a.usage?.costUsd));
   const served = r.servedModels.length > 0 && (r.servedModels.length !== 1 || r.servedModels[0] !== r.model) ? ` (served by ${r.servedModels.join(", ")})` : "";
   const shown = (n: number | null) => (n === null ? "not reported" : n.toLocaleString("en-US"));
-  return `Reviewed by a model reviewer, ${r.model}${served}, ${plural(r.calls, "call", "calls")}, tokens in ${shown(input)}, out ${shown(output)}, cost ${cost === null ? "not reported" : `$${cost.toFixed(2)}`}`;
+  const usage = `${plural(r.calls, "call", "calls")}, tokens in ${shown(input)}, out ${shown(output)}, cost ${cost === null ? "not reported" : `$${cost.toFixed(2)}`}`;
+  if (r.provider !== undefined) {
+    const passed = passedLines(record.passed);
+    return `Reviewer: ${r.model}${served} through ${r.provider} (${r.host}),${r.keyless ? "" : " by key,"} ${usage}${passed.length > 0 ? `; tried first: ${passed.join("; ")}` : ""}`;
+  }
+  return `Reviewed by a model reviewer, ${r.model}${served}, ${usage}`;
+}
+
+// The receipt's lines for a keyed review: who reviewed and where the change
+// went, and the entry it took over from, when one failed before it. None
+// for any other review, whose receipt is unchanged.
+function keyedReceiptLines(record: Report["completion"]): string[] {
+  if (record?.contract !== "openqodex-model-review-1" || record.reviewer.provider === undefined) return [];
+  const took = [...(record.passed ?? [])].reverse().find((p) => p.outcome === "failed");
+  return [modelReviewerLine(record), ...(took ? [`It took over from ${entryLabel(took)}: ${took.reason.replace(/\.$/, "")}.`] : [])];
 }
 
 // "1. Critical security: Search query built from request input"
@@ -133,14 +146,16 @@ function uncheckedLines(c: Report["not_reviewed"][number]): Line[] {
   ];
 }
 
-function lines(report: Report): Line[] {
+function lines(report: Report, specs?: readonly ReviewerSpec[]): Line[] {
   const c = report.completion;
   const out: Line[] = [];
   const { files, additions, deletions } = report.stats;
   const changeLine = { kind: "text" as const, text: `Change ${report.change_id.slice(0, 12)} against ${report.base.ref}, ${plural(files, "file", "files")}, +${additions} -${deletions}` };
   const complete = c?.status === "complete";
   const ordered = orderFindings(report.findings);
-  const summary: Line[] = hasSummary(report) ? [{ kind: "text", text: `Summary: ${report.summary}` }] : [];
+  // Side by side: each reviewer, with its time and cost, after the summary.
+  const reviewers: Line[] = report.seats ? [{ kind: "heading", text: "Reviewers" }, { kind: "text", text: seatsHeading(report.seats) }, ...report.seats.map((s): Line => ({ kind: "item", text: seatDetailLine(s) }))] : [];
+  const summary: Line[] = [...(hasSummary(report) ? [{ kind: "text" as const, text: `Summary: ${report.summary}` }] : []), ...reviewers];
   if (!complete) {
     // What is missing comes first; the findings that passed every check
     // follow under a heading that says the change was not fully reviewed.
@@ -182,10 +197,10 @@ function lines(report: Report): Line[] {
     out.push({ kind: "heading", text: `Dropped by the second reviewer (${report.second_dropped.length})` });
     for (const d of report.second_dropped) out.push(...droppedLines(d));
   }
-  const disagreements = c?.contract === "openqodex-model-review-1" ? (c.disagreements ?? []) : [];
+  const disagreements = disagreementsOf(report);
   if (disagreements.length > 0) {
     out.push({ kind: "heading", text: `Disagreements (${disagreements.length})` });
-    for (const d of disagreements) out.push({ kind: "item", text: `${d.candidate}: raised by ${d.raisedBy}, dropped by ${d.droppedBy}${d.reason ? ` (${d.reason})` : ""}` });
+    for (const d of disagreements) out.push({ kind: "item", text: disagreementLine(d) });
   }
   if (report.notes && report.notes.length > 0) {
     out.push({ kind: "heading", text: "Notes" });
@@ -200,7 +215,7 @@ function lines(report: Report): Line[] {
     if (c.refused?.length) out.push({ kind: "text", text: `These requests were refused and were not served: ${c.refused.join(", ")}` });
     if (c.trace_complete === false) {
       // Reads were not measured: say so, never "Files not read".
-      const by = `not recorded by ${c.reviewer ? product(c.reviewer.driver) : "the reviewer"}`;
+      const by = `not recorded by ${c.reviewer ? reviewerLabel(c.reviewer.driver, specs) : "the reviewer"}`;
       out.push({ kind: "field", label: "Files the reviewer opened", text: by });
       out.push({ kind: "field", label: "Reads outside the snapshot", text: by });
     } else {
@@ -305,6 +320,15 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
   const out: string[] = [report.verdict === "blocked" || !complete ? c.red(c.bold(verdict)) : c.green(c.bold(verdict))];
   if (report.reviewed_by && record === undefined) out.push(display(report.reviewed_by));
   out.push(display(`Change ${report.change_id.slice(0, 12)} against ${report.base.ref}, ${plural(files, "file", "files")}, +${additions} -${deletions}`));
+  // Side by side, each keyed reviewer's line below names its address.
+  if (!report.seats) for (const line of keyedReceiptLines(record)) out.push(display(line));
+  // Side by side: how many reviewers finished, and why each other did not.
+  // From the report's seats, never from its notes, which the receipt
+  // filters.
+  if (report.seats) {
+    out.push(display(seatsHeading(report.seats)));
+    for (const s of report.seats) out.push(display(`- ${seatLine(s)}`));
+  }
   if (hasSummary(report)) out.push(display(`Summary: ${report.summary}`));
   if (!complete) {
     out.push(display(`Missing: ${shortenedMissing(record?.missing ?? ["no completion record"]).join("; ")}`));
@@ -312,18 +336,21 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
   } else if (ordered.length === 0) {
     out.push("No findings on the changed lines.");
   }
-  ordered.forEach((f, i) => out.push(display(`${findingLabel(f, i + 1)} (${location(f)})`)));
+  // Side by side, each finding, observation and possible issue ends with
+  // who found it.
+  const by = (f: ReportFinding) => (report.seats && f.found_by?.length ? ` [${f.found_by.join(", ")}]` : "");
+  ordered.forEach((f, i) => out.push(display(`${findingLabel(f, i + 1)} (${location(f)})${by(f)}`)));
   const observations = orderObservations(report);
   const omitted = observationsOmittedLine(report);
   if (observations.length > 0 || omitted) {
     out.push("Observations (do not count toward the verdict):");
-    observations.forEach((f, i) => out.push(display(`${findingLabel(f, ordered.length + i + 1)} (${location(f)})`)));
+    observations.forEach((f, i) => out.push(display(`${findingLabel(f, ordered.length + i + 1)} (${location(f)})${by(f)}`)));
     if (omitted) out.push(omitted);
   }
   const possible = orderPossible(report);
   if (possible.length > 0) {
     out.push(possibleHeading(report));
-    possible.forEach((f, i) => out.push(display(`${findingLabel(f, ordered.length + observations.length + i + 1)} (${location(f)})`)));
+    possible.forEach((f, i) => out.push(display(`${findingLabel(f, ordered.length + observations.length + i + 1)} (${location(f)})${by(f)}`)));
   }
   if (!complete && report.not_reviewed.length > 0) {
     // One line each: the developer sees what the scanners found, unchecked.
@@ -428,6 +455,7 @@ export function renderObservations(report: Report): string {
   return renderLines(lines, { format: "markdown" });
 }
 
-export function renderReview(report: Report, opts: { format: "terminal" | "markdown"; color?: boolean }): string {
-  return renderLines(lines(report), opts);
+// `specs`: the reviewer table the labels come from; tests pass their own.
+export function renderReview(report: Report, opts: { format: "terminal" | "markdown"; color?: boolean; specs?: readonly ReviewerSpec[] }): string {
+  return renderLines(lines(report, opts.specs), opts);
 }

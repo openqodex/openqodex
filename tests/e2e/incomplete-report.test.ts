@@ -70,7 +70,9 @@ describe("a review stopped at the time cap", () => {
   beforeAll(() => {
     dir = demo("incomplete-report");
     // The unchecked candidates meet the block severity: they must still not block.
-    writeConfig(dir, "review:\n  block_on_severity: major\n");
+    // The project lists the reviewer --reviewer names, so the run writes
+    // the push record the gate reads.
+    writeConfig(dir, "review:\n  block_on_severity: major\n  reviewers:\n    - tool: claude\n");
     mkdirSync(join(dir, "db"), { recursive: true });
     writeFileSync(join(dir, "db/admin.sql"), SQL);
     const path = [silentReviewer(), dirname(process.execPath), process.env.PATH].join(delimiter);

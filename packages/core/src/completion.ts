@@ -8,7 +8,7 @@
 // whose trace is not complete (Codex) reports no reads, so for it only the
 // brief and the correction rounds count.
 import { hunkFragmentLabel } from "./delivery.js";
-import type { Change, CompletionRecord, HunkRef, ModelAttempt, ModelCompletionRecord, ModelToolEntry, ReviewerRecord, ReviewerSessionRecord } from "./types.js";
+import type { Change, CompletionRecord, HunkRef, ModelAttempt, ModelCompletionRecord, ModelToolEntry, PassedReviewer, ReviewerRecord, ReviewerSessionRecord } from "./types.js";
 
 // One tool call of the reviewer. `path` is relative to the snapshot when
 // `inside`, else as the agent named it. `range` is the first and last line a
@@ -566,6 +566,10 @@ export function modelCompletionRecord(args: {
   // The change's deletion points, so an unread deletion is named by its id
   // the way the agent record names it.
   deletionPoints?: Change["deletionPoints"];
+  // A keyed provider reviewed: its name and host, whether it was sent no
+  // key, and the list's entries passed over or failed before it.
+  keyed?: { provider: string; host: string; keyless?: boolean };
+  passed?: PassedReviewer[];
 }): ModelCompletionRecord {
   const missing: string[] = [...(args.missing ?? [])];
   const add = (line: string) => {
@@ -608,7 +612,8 @@ export function modelCompletionRecord(args: {
     status: missing.length === 0 ? "complete" : "incomplete",
     missing,
     refused,
-    reviewer: { kind: "model", model: args.model, servedModels, calls: args.attempts.filter((a) => a.outcome !== "refused").length },
+    reviewer: { kind: "model", model: args.model, ...(args.keyed ? { provider: args.keyed.provider, host: args.keyed.host, ...(args.keyed.keyless ? { keyless: true as const } : {}) } : {}), servedModels, calls: args.attempts.filter((a) => a.outcome !== "refused").length },
+    ...(args.passed?.length ? { passed: args.passed } : {}),
     snapshot: { change_id: args.changeId, ...args.snapshot },
     candidates: args.candidates,
     coverage: args.coverage,
