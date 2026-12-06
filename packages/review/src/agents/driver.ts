@@ -129,8 +129,11 @@ export function cannotServe(failure: string | null): boolean {
 // outside the snapshot, used a tool it was not given, asked for a path
 // outside the review's scopes, or the snapshot changed while it read. A
 // driver that kills its own session for a breach says so in these words.
+// A driver that could not read the reviewer's output to its end could not
+// check it either, and says so as a breach (UNREAD_OUTPUT).
 export const SNAPSHOT_CHANGED = "the snapshot changed while the reviewer read it";
-export const BREACH = new RegExp(`read outside the snapshot|used a tool it was not given|returned a tool call the brain did not define|asked for a path outside the review's scopes|${SNAPSHOT_CHANGED}`);
+export const UNREAD_OUTPUT = "the reviewer's output was not read to its end";
+export const BREACH = new RegExp(`read outside the snapshot|used a tool it was not given|returned a tool call the brain did not define|asked for a path outside the review's scopes|${SNAPSHOT_CHANGED}|${UNREAD_OUTPUT}`);
 
 // The failure line names a boundary breach (BREACH).
 export function isBreach(failure: string | null): boolean {

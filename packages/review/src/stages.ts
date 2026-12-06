@@ -232,6 +232,11 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
         if (late !== null) {
           if (!isBreach(run.talk.failure)) run.talk.failure = late;
           halt(late);
+          // Its answer, taken before the close, does not count either.
+          for (const taken of [findings, verified] as { run: Run }[][]) {
+            const at = taken.findIndex((t) => t.run === run);
+            if (at >= 0) taken.splice(at, 1);
+          }
         }
       } finally { live--; done++; emit(() => args.onEnded?.(recordOf(run))); }
     });
@@ -525,6 +530,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
         }
         owner.corrections++;
         const run = start(`verifier:${owner.number}:assembly${owner.corrections}`, owner.run.order + owner.corrections / 10, owner.run.name, owner.brief);
+        const prior = owner.answer;
         try {
           let answer: VerifyAnswer | null = null;
           const saved = { ...run.talk, rounds: 1, submission: owner.answer };
@@ -541,7 +547,12 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
               verified.splice(verified.indexOf(owner), 1);
             }
           }
-        } finally { await close(run); }
+        } finally {
+          await close(run);
+          // A correction whose session breached after its answer is not
+          // taken: the answer before it stands, as after a breach in a turn.
+          if (isBreach(run.talk.failure)) owner.answer = prior;
+        }
       });
       built = assemble();
     }

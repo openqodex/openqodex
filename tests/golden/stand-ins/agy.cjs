@@ -19,6 +19,9 @@
 //               its own a moment after it exits
 //   lateWrite   a file name a process that got a verify brief writes into
 //               its folder when its stdin ends, after its last answer
+//   holdOutput  milliseconds: when its stdin ends, it starts a process in
+//               a group of its own that keeps its output open that long,
+//               and writes that process's pid to holder-pid beside itself
 //   plant       { file, line, title } a finder raises and a verifier confirms
 //   chatStub    the absolute path of tests/chat-stub.mjs, whose
 //               reviewAnswer() answers a staged brief
@@ -146,5 +149,10 @@ process.stdin.on("data", (chunk) => {
 process.stdin.on("end", () => {
   if (kase.lateWrite && verifier) writeFileSync(join(cwd, kase.lateWrite), "written after the last answer\n");
   for (const e of after) update(fill(e));
+  if (kase.holdOutput) {
+    const holder = spawn(process.execPath, ["-e", `setTimeout(() => {}, ${kase.holdOutput})`], { stdio: ["ignore", "inherit", "ignore"], detached: true });
+    writeFileSync(join(folder, "holder-pid"), String(holder.pid));
+    holder.unref();
+  }
   process.stdout.write("", () => process.exit(0));
 });

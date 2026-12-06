@@ -39,7 +39,7 @@ import { checkoutsDir } from "../checkouts.js";
 import { hashSnapshot } from "../snapshot.js";
 import { AcpError, acpClient } from "./acp.js";
 import type { AcpClient } from "./acp.js";
-import { DEPTH_ENV, SNAPSHOT_CHANGED, TIMED_OUT, findOnPath, killGroup, reviewerError, servingFailure, servingKind, spawnGroup } from "./driver.js";
+import { DEPTH_ENV, SNAPSHOT_CHANGED, TIMED_OUT, UNREAD_OUTPUT, findOnPath, killGroup, reviewerError, servingFailure, servingKind, spawnGroup } from "./driver.js";
 import type { Detected, ReviewerDriver, ReviewerSession, StartOptions, Turn } from "./driver.js";
 import type { ToolCall } from "./trace.js";
 
@@ -651,10 +651,19 @@ function start(opts: StartOptions): ReviewerSession {
         if (!exited) child.stdin?.end();
         const proc = child;
         // Its output is read to its end, not only until it exits, so a tool
-        // call it reports as it closes is checked (breach).
-        const gone = new Promise<void>((done) => proc.once("close", () => done()));
-        const grace = new Promise<void>((done) => setTimeout(done, CLOSE_GRACE_MS).unref());
-        await Promise.race([gone, grace]);
+        // call it reports as it closes is checked (breach). It gets a grace
+        // to end; then its group is killed and its output still read, for a
+        // grace more. Output still open after that was never checked, so
+        // the session fails closed, as a breach.
+        const gone = new Promise<boolean>((done) => proc.once("close", () => done(true)));
+        const grace = () => new Promise<boolean>((done) => setTimeout(() => done(false), CLOSE_GRACE_MS).unref());
+        if (!(await Promise.race([gone, grace()]))) {
+          killGroup(proc);
+          if (!(await Promise.race([gone, grace()])) && proc.pid !== undefined && !boundary) {
+            failure = UNREAD_OUTPUT;
+            boundary = true;
+          }
+        }
       }
       if (failure === null) {
         failure = "the reviewer is no longer running";

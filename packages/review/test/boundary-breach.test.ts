@@ -23,6 +23,10 @@
 //  8. An assembly correction reads outside the snapshot: only its answer
 //     is dropped, the review goes on and its verdict was set before the
 //     breach was counted (solution review gap 3, Codex findings 15, 31).
+//  9. A verifier whose driver reports a breach only after its last answer
+//     (agy's late tool call) halts the review, but its verdicts still
+//     confirm findings in the report (review of the late breach fix,
+//     finding 2).
 import { afterAll, expect, it } from "vitest";
 import type { FindAnswer, ReviewUnit, VerifyAnswer, VerifyBatch } from "@openqodex/core";
 import { runStagedReview } from "../src/stages.js";
@@ -40,8 +44,9 @@ type Brief = { unit?: ReviewUnit; batch?: VerifyBatch; pass?: string };
 // `first`: what a session's first turn does, by role; undefined answers well.
 // A session that waits (`hold`) answers once released or killed.
 // `edit` changes a verifier's good answer, by role; `extra` adds tool calls
-// to a session's answer, by role.
-function harness(first: (role: string) => Turn | "hold" | undefined, opts: { traced?: boolean; files?: string[]; edit?: (role: string, answer: VerifyAnswer) => void; extra?: (role: string) => Turn["calls"] } = {}) {
+// to a session's answer, by role. `late`: the breach a session's driver
+// reports after its last answer, by role.
+function harness(first: (role: string) => Turn | "hold" | undefined, opts: { traced?: boolean; files?: string[]; edit?: (role: string, answer: VerifyAnswer) => void; extra?: (role: string) => Turn["calls"]; late?: (role: string) => string | null } = {}) {
   const f = fixture(opts.files);
   const started: string[] = [];
   const killed: string[] = [];
@@ -77,6 +82,7 @@ function harness(first: (role: string) => Turn | "hold" | undefined, opts: { tra
         },
         kill() { alive = false; killed.push(role); release(); },
         async close() { release(); },
+        breach: () => opts.late?.(role) ?? null,
       };
     },
   };
@@ -163,4 +169,17 @@ it("8. an assembly correction that reads outside stops the review, and the verdi
   expect(r.missing[0]).toBe("the reviewer read outside the snapshot");
   expect(r.causes[0]).toEqual({ cause: "boundary_breach" });
   expect(r.report.verdict).toBe("incomplete");
+});
+
+it("9. a verifier that breaches after its last answer halts the review, and none of its verdicts counts", async () => {
+  const late = "the reviewer used a tool it was not given (run_command)";
+  const h = harness(() => undefined, { files: ["a.txt"], late: (role) => (role === "verifier:1" ? late : null) });
+  const r = await runStagedReview(h.args);
+  expect(h.started).not.toContain("verifier:1:retry1");
+  expect(r.missing[0]).toBe(late);
+  expect(r.causes[0]).toEqual({ cause: "boundary_breach" });
+  expect(r.report.verdict).toBe("incomplete");
+  expect(r.report.findings).toEqual([]);
+  expect(r.submission.findings).toEqual([]);
+  expect(r.verdicts.every((v) => v.verdict === null)).toBe(true);
 });

@@ -80,6 +80,9 @@
 //  T32. A tool call agy reports after its last answer, as the session
 //      closes, ends no turn and is lost: the review counts the answer and
 //      passes (judge item 7).
+//  T33. Output agy's group leaves open past close's graces is never read,
+//      yet the session reports no breach and the answer counts (review of
+//      the T32 fix, finding 1).
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
@@ -620,6 +623,20 @@ describe("the end of a session (T10, T11, T28)", () => {
     await session.close();
     expect(session.breach?.()).toBeNull();
   });
+
+  it("T33. output still open after close's graces is an unchecked breach", async () => {
+    const s = setup({ every: { answer: "{}" }, holdOutput: 15_000 });
+    await checked(s);
+    const session = start(s);
+    expect((await session.send("brief")).failure).toBeNull();
+    try {
+      await session.close();
+      expect(session.breach?.()).toBe("the reviewer's output was not read to its end");
+      expect(isBreach(session.breach?.() ?? null)).toBe(true);
+    } finally {
+      process.kill(Number(readFileSync(join(s.binDir, "holder-pid"), "utf8")), "SIGKILL");
+    }
+  }, 20_000);
 
   it("T28. close and kill during the handshake end at once, agy stopped and the folder gone", async () => {
     const s = setup({ hang: true });
