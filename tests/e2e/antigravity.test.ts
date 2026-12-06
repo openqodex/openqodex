@@ -15,6 +15,10 @@
 //     (solution review gap 3).
 //  4. What agy prints on its error output (an account email, a token)
 //     reaches the report or a receipt.
+//  5. A stand-in that reports a tool it was not given after its last
+//     answer, as it closes, leaves a complete review and a passing push
+//     receipt, staged or in a single pass: no turn is left to carry the
+//     breach (judge item 7).
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
@@ -35,13 +39,13 @@ function git(cwd: string, ...args: string[]): void {
 // A repository whose list names antigravity, with the planted bug
 // committed on a branch ahead of its published start, so a push receipt
 // can be looked up.
-function repo(): string {
+function repo(review = ""): string {
   const dir = tempDir("oq-agy-e2e-");
   git(dir, "init", "-q", "-b", "main");
   mkdirSync(join(dir, "src"));
   writeFileSync(join(dir, "src/math.ts"), "export function add(a: number, b: number): number {\n  return a + b;\n}\n");
   mkdirSync(join(dir, ".openqodex"));
-  writeFileSync(join(dir, ".openqodex/config.yaml"), "version: 1\nreview:\n  reviewers:\n    - tool: antigravity\n");
+  writeFileSync(join(dir, ".openqodex/config.yaml"), `version: 1\nreview:\n${review}  reviewers:\n    - tool: antigravity\n`);
   git(dir, "add", "-A");
   git(dir, "commit", "-qm", "Base");
   writeFileSync(join(dir, "src/math.ts"), "export function add(a: number, b: number): number {\n  return a - b;\n}\n");
@@ -127,6 +131,23 @@ describe.skipIf(process.platform !== "darwin")("an Antigravity review through th
     expect(report.completion.missing).toContain("the snapshot changed while the reviewer read it");
     expect(receipts(oqHome).filter((x) => x.kind === "complete")).toEqual([]);
   });
+
+  const LATE = [{ sessionUpdate: "tool_call", toolCallId: "late1", name: "run_command", args: { CommandLine: "echo late" }, status: "completed", kind: "execute" }];
+  for (const [how, settings, kase] of [
+    ["a staged review's first finder", "", { first: { answer: "auto", after: LATE } }],
+    ["a single pass", "  stages: false\n", { every: { answer: "single", after: LATE } }],
+  ] as const) {
+    it(`5. ${how} that reports run_command as it closes ends the review incomplete, with no complete receipt`, () => {
+      const dir = repo(settings);
+      const oqHome = home();
+      const r = review(dir, oqHome, agy(kase));
+      expect(r.status, r.stderr).not.toBe(0);
+      const report = json<{ completion: Completion }>(join(runDir(dir), "report.json"));
+      expect(report.completion.status).toBe("incomplete");
+      expect(report.completion.missing).toContain("the reviewer used a tool it was not given (run_command)");
+      expect(receipts(oqHome).filter((x) => x.kind === "complete")).toEqual([]);
+    });
+  }
 
   it("4. an email and a token on agy's error output reach neither the report nor a receipt", () => {
     const dir = repo();

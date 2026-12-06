@@ -414,6 +414,8 @@ function start(opts: StartOptions): ReviewerSession {
   let child: ChildProcess | null = null;
   let client: AcpClient | null = null;
   let exited = false;
+  // Its output and error output closed ('close'): nothing more comes.
+  let drained = false;
   let stderr = "";
   const names = new Map<string, string>();
   const inputs = new Map<string, unknown>();
@@ -552,6 +554,7 @@ function start(opts: StartOptions): ReviewerSession {
       setTimeout(() => killGroup(proc), CLOSE_GRACE_MS).unref();
     });
     proc.on("close", (code, signal) => {
+      drained = true;
       clearTimeout(timer);
       if (failure !== null) return;
       const kind = stderrKind(stderr);
@@ -639,12 +642,17 @@ function start(opts: StartOptions): ReviewerSession {
       if (child !== null) killGroup(child);
       removeFolder();
     },
+    // A tool call agy reports after its last answer fails no turn: it is
+    // read here, once the session is closed.
+    breach: () => (boundary ? failure : null),
     async close(): Promise<void> {
       clearTimeout(timer);
-      if (child !== null && !exited) {
-        child.stdin?.end();
+      if (child !== null && !drained) {
+        if (!exited) child.stdin?.end();
         const proc = child;
-        const gone = new Promise<void>((done) => proc.once("exit", () => done()));
+        // Its output is read to its end, not only until it exits, so a tool
+        // call it reports as it closes is checked (breach).
+        const gone = new Promise<void>((done) => proc.once("close", () => done()));
         const grace = new Promise<void>((done) => setTimeout(done, CLOSE_GRACE_MS).unref());
         await Promise.race([gone, grace]);
       }

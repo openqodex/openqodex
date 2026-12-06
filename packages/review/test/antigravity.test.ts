@@ -77,6 +77,9 @@
 //  T28. close or kill during the handshake hangs, leaves agy running or the
 //      folder behind; the copy is remembered after its folder is gone.
 //  T29. review.reviewer_web: on gives agy something more.
+//  T32. A tool call agy reports after its last answer, as the session
+//      closes, ends no turn and is lost: the review counts the answer and
+//      passes (judge item 7).
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
@@ -597,6 +600,25 @@ describe("the end of a session (T10, T11, T28)", () => {
     await session.close();
     expect(existsSync(join(victim, "keep.txt"))).toBe(true);
     expect(sessionFolders(s)).toEqual([]);
+  });
+
+  it("T32. a tool call agy reports after its last answer, as it closes, is the session's breach", async () => {
+    const s = setup({ turns: [{ answer: "{}", after: [toolCall("run_command", { CommandLine: "echo late" }, { kind: "execute" })] }] });
+    await checked(s);
+    const session = start(s);
+    const turn = await session.send("brief");
+    expect(turn.failure).toBeNull();
+    await session.close();
+    expect(session.breach?.()).toBe("the reviewer used a tool it was not given (run_command)");
+  });
+
+  it("T32. a session whose agy reports nothing after its last answer has no breach", async () => {
+    const s = setup({ every: { answer: "{}" } });
+    await checked(s);
+    const session = start(s);
+    expect((await session.send("brief")).failure).toBeNull();
+    await session.close();
+    expect(session.breach?.()).toBeNull();
   });
 
   it("T28. close and kill during the handshake end at once, agy stopped and the folder gone", async () => {

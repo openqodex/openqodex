@@ -196,6 +196,12 @@ export interface ReviewerSession {
   // The same at once and synchronously, for a signal handler that exits
   // right after it: the whole process group is killed.
   kill?(): void;
+  // Read after `close`: the breach line (BREACH's words) when the driver
+  // saw the reviewer leave its boundary at any time, also after its last
+  // answer, when no turn is left to carry it (agy can report a tool call
+  // after its result). Null when it saw none. Left out by a driver that
+  // reports every breach in a turn.
+  breach?(): string | null;
 }
 
 export type StartOptions = { snapshotDir: string; deadline: number; bin: string; web: boolean; model?: string | null; effort?: string | null; secrets?: string[] };

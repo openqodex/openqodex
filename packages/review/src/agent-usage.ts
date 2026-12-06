@@ -53,6 +53,7 @@ export function meterSession(session: ReviewerSession, opts: { driver: string; r
       return turn;
     },
     close: () => session.close(),
+    breach: () => session.breach?.() ?? null,
     ...(session.kill ? { kill: () => session.kill?.() } : {}),
   };
   return { session: metered, calls: () => [...calls] };

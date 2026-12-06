@@ -15,7 +15,7 @@ import type { CallRecord, ReviewerRole, ToolLogEntry } from "./usage.js";
 
 export const FINDERS_CONCURRENCY = 4;
 export const VERIFIERS_CONCURRENCY = 3;
-export type StagedSession = Speaker & { close(): void | Promise<void>; kill?(): void; pid?: number | null; calls?: () => CallRecord[]; attempts?: readonly CallRecord[]; sentRounds?: number };
+export type StagedSession = Speaker & { close(): void | Promise<void>; kill?(): void; breach?(): string | null; pid?: number | null; calls?: () => CallRecord[]; attempts?: readonly CallRecord[]; sentRounds?: number };
 export type StagedArgs = {
   inventory?: HunkRef[];
   units?: ReviewUnit[];
@@ -226,6 +226,13 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       try {
         if (run.talk.failure === TIMED_OUT || (args.timedOut !== undefined && run.talk.failure === args.timedOut)) { timedOut = true; run.session.kill?.(); }
         await run.session.close();
+        // A breach its driver saw after the last answer, when no turn was
+        // left to carry it, stops the review as one in a turn does.
+        const late = run.session.breach?.() ?? null;
+        if (late !== null) {
+          if (!isBreach(run.talk.failure)) run.talk.failure = late;
+          halt(late);
+        }
       } finally { live--; done++; emit(() => args.onEnded?.(recordOf(run))); }
     });
     closedRuns.set(run, pending);

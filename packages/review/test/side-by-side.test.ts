@@ -22,6 +22,11 @@
 //  4b2. A change to the snapshot after one seat finished blames only the seat
 //     that saw it: the seat that finished first keeps its findings, though
 //     nobody can say what it read.
+//  4b4. A change to one seat's own review copy (Antigravity's) fails every
+//      seat and drops every seat's findings, though the shared snapshot
+//      never changed (judge item 7, bug B).
+//  4b5. A seat whose driver saw a breach only after the last answer (agy's
+//      late tool call) is merged as complete (judge item 7, bug A).
 //  4c. The text of a seat that left its boundary reaches the report: its
 //     summary as the review's, or as its own seat's.
 //  10. In stages, the seats' finders and verifiers mix, or a seat's findings
@@ -298,6 +303,33 @@ describe("reviewers side by side in the review core", () => {
     expect(claudeSeat.lead).toBe(false);
     expect(claudeSeat.completion?.status).toBe("incomplete");
     expect(claudeSeat.completion?.missing).toContain("the snapshot changed while the reviewer read it");
+  });
+
+  it("4b4. one seat's own review copy changed: that seat alone is out, the other's findings stand, and the review is incomplete", async () => {
+    const log: Log = [];
+    const claude = tool("claude", log, { findings: [{ line: 4, title: "Clean find" }] });
+    const codex = tool("codex", log, { findings: [{ line: 9, title: "Copy find" }] });
+    codex.copyUnchanged = () => false;
+    const { result } = await review({ seats: [{ tool: "claude" }, { tool: "codex" }], drivers: [claude, codex], log });
+    const r = sideBySide(result);
+    expect(r.report.verdict).toBe("incomplete");
+    expect(r.report.completion?.missing).toContain("the snapshot changed while the reviewer read it");
+    expect(r.report.findings.map((f) => f.title)).toEqual(["Clean find"]);
+    expect(r.report.seats!.map((s) => [s.name, s.status, s.merged])).toEqual([["claude", "complete", true], ["codex", "boundary", false]]);
+  });
+
+  it("4b5. a seat whose driver saw a breach after its last answer is out; the other's findings stand, and the review is incomplete", async () => {
+    const log: Log = [];
+    const claude = tool("claude", log, { findings: [{ line: 4, title: "Clean find" }] });
+    const codex = tool("codex", log, { findings: [{ line: 9, title: "Late find" }] });
+    const startCodex = codex.start.bind(codex);
+    codex.start = (opts) => ({ ...startCodex(opts), breach: () => "the reviewer used a tool it was not given (run_command)" });
+    const { result } = await review({ seats: [{ tool: "claude" }, { tool: "codex" }], drivers: [claude, codex], log });
+    const r = sideBySide(result);
+    expect(r.report.verdict).toBe("incomplete");
+    expect(r.report.completion?.missing).toContain("the reviewer used a tool it was not given (run_command)");
+    expect(r.report.findings.map((f) => f.title)).toEqual(["Clean find"]);
+    expect(r.report.seats!.map((s) => [s.name, s.status, s.merged])).toEqual([["claude", "complete", true], ["codex", "boundary", false]]);
   });
 
   it("2b. a seat that throws fails alone: the other seat's findings stand (review finding 11)", async () => {

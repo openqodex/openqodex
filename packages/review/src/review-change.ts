@@ -533,6 +533,9 @@ type SeatState = {
   sentTo: string[];
   // The addresses in sentTo no request reached with a key.
   keyless: string[];
+  // The shared snapshot's hash differed from the baseline when the seat
+  // finished. A change to a driver's own review copy is not counted here.
+  moved: boolean;
   say: (line: string) => void;
   warn: (line: string) => void;
   emit: (event: SeatEvent) => void;
@@ -1063,7 +1066,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       const prefix = () => (seat === null ? "" : `[${state.name}] `);
       const state: SeatState = {
         seat, name, sessions: new Set(), passed, earlierCalls: [], anyStarted: false, baseline: null, clock: clockOf,
-        canRestart: list !== null || seat !== null, prechecked: null, runNotes: seat === null, sentTo: [], keyless: [],
+        canRestart: list !== null || seat !== null, prechecked: null, runNotes: seat === null, sentTo: [], keyless: [], moved: false,
         say: (line) => say(`${prefix()}${line}`),
         warn: (line) => warn(`${prefix()}${line}`),
         emit: (event) => {
@@ -1240,7 +1243,11 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
               attempts: modelSessionForRole?.attempts,
               get sentRounds() { return modelSessionForRole?.sentRounds; },
               ...(metered ? { calls: () => metered.calls() } : {}),
-              close: () => opened.close(),
+              close: async () => {
+                await opened.close();
+                if (metered?.session.breach?.() != null) breached = true;
+              },
+              breach: () => metered?.session.breach?.() ?? null,
               kill: () => opened.kill?.(),
             };
           },
@@ -1253,8 +1260,11 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         });
         if (unserved !== null && keptBoundary(stagedRun.trace, modelSessions.flatMap((s) => s.log))) return { restart: "failed", reason: unserved, calls: stagedRun.usage.calls };
         clock.enter("finalize");
-        // A changed review copy reads as a changed snapshot (null).
-        const after = copyIntact() ? hashSnapshot(prep.snapshot.tree) : null;
+        // A changed review copy reads as a changed snapshot (null). The
+        // shared snapshot's own hash is kept apart for side by side.
+        const common = hashSnapshot(prep.snapshot.tree);
+        ctx.moved = common !== before;
+        const after = copyIntact() ? common : null;
         const sessionOrder = new Map(stagedRun.sessions.map((s, i) => [s.role, i]));
         const modelLog = modelSessions.flatMap((s) => s.log).sort((a, b) => (sessionOrder.get(a.session ?? "") ?? 0) - (sessionOrder.get(b.session ?? "") ?? 0));
         const coverage = model
@@ -1388,11 +1398,17 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       }).finally(async () => {
         await session?.close();
       });
+      // A breach the driver saw after the last answer, when no turn was left
+      // to carry it, is the review's failure, as one in a turn is.
+      const late = metered?.session.breach?.() ?? null;
+      if (late !== null && !isBreach(talk.failure)) talk.failure = late;
       if (isBreach(talk.failure)) breached = true;
       if (ctx.canRestart && seat !== null && cannotServe(talk.failure) && keptBoundary(talk.trace, modelTalk?.log ?? [])) return { restart: "failed", reason: talk.failure!, calls: metered?.calls() ?? modelTalk?.attempts ?? [] };
       clock.enter("finalize");
       if (talk.failure !== null) warn(`openqodex: ${talk.failure}`);
-      const after = copyIntact() ? hashSnapshot(prep.snapshot.tree) : null;
+      const common = hashSnapshot(prep.snapshot.tree);
+      ctx.moved = common !== before;
+      const after = copyIntact() ? common : null;
 
       if (model) {
         const evidence = modelEvidence({ role: "primary", model: model.reviewer.model, session: modelTalk, talk, change, snapshot: { tree: prep.tree, before, after }, diffFiles: brief.diffFiles, lineCount, secrets: p.secrets, startedAt: startedIso });
@@ -1605,8 +1621,9 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       // seat saw it, even one put back before the end: nobody can say which
       // seat wrote, or what the others then read. Every seat that ran is
       // out, with the reason, its record says so, and none of their findings
-      // is used.
-      if (after !== baseline || closed.some((c) => c.record?.missing.includes(SNAPSHOT_CHANGED) === true)) {
+      // is used. A change to one seat's own review copy is that seat's
+      // breach alone: its record says so, and the others stand.
+      if (after !== baseline || ran.some((r) => r.ctx.moved)) {
         const moved = (r: AnyCompletionRecord): AnyCompletionRecord => ({ ...r, status: "incomplete", missing: r.missing.includes(SNAPSHOT_CHANGED) ? r.missing : [SNAPSHOT_CHANGED, ...r.missing], snapshot: { ...r.snapshot, after } }) as AnyCompletionRecord;
         for (const c of closed) {
           if (c.record === null || c.status === "boundary") continue;

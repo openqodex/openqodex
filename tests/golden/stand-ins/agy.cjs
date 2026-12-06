@@ -34,8 +34,10 @@
 // a tool_call update whose args nest that deep, written by hand), `fsRead` (params of an fs/read_text_file request; the
 // reply goes into its wire file as { fsReply }), `write` (a file name written into its folder), `hang`
 // (never answers), `error` (a JSON-RPC error message), `stopReason`,
-// `usage`, and `answer`: "auto" (reviewAnswer), "echo" (the prompt back) or
-// the text itself.
+// `usage`, `answer`: "auto" (reviewAnswer), "echo" (the prompt back),
+// "single" (an empty single pass answer for the brief's change) or the text
+// itself, and `after` (session/update payloads sent once its stdin ends,
+// after its last answer, as $COPY is in `events`).
 //
 // It writes runs/<pid>.json (argv, folder, environment, the settings folder
 // as it found it) and wire-<pid>.jsonl (every message it got) beside itself.
@@ -72,6 +74,7 @@ const waiting = new Map();
 const ask = (method, params) => new Promise((resolve) => { const id = next++; waiting.set(id, resolve); send({ id, method, params }); });
 let prompts = 0;
 let verifier = false;
+let after = [];
 const claimFirst = () => {
   try { writeFileSync(join(folder, "first-taken"), String(process.pid), { flag: "wx" }); return true; } catch { return false; }
 };
@@ -81,6 +84,7 @@ async function prompt(id, params) {
   const n = prompts++;
   const turn = (n === 0 && kase.first && claimFirst() ? kase.first : null) ?? kase.turns?.[n] ?? kase.every ?? { answer: "auto" };
   for (const e of turn.events ?? []) update(fill(e));
+  after = turn.after ?? [];
   if (turn.permission) {
     const reply = await ask("session/request_permission", { sessionId: "s1", toolCall: fill(turn.permission), options: turn.options ?? [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] });
     appendFileSync(wire, `${JSON.stringify({ permissionReply: reply })}\n`);
@@ -102,6 +106,7 @@ async function prompt(id, params) {
   if (turn.error) return send({ id, error: { code: -32000, message: turn.error } });
   let answer = turn.answer ?? "auto";
   if (answer === "echo") answer = text;
+  else if (answer === "single") answer = JSON.stringify({ version: 2, change_id: /`change_id`: `([0-9a-f]{12})`/.exec(text)?.[1] ?? "", summary: "Reviewed by the stand-in.", findings: [], dropped: [] });
   else if (answer === "auto") {
     const { reviewAnswer } = await import(pathToFileURL(kase.chatStub).href);
     const read = (file, line) => readFileSync(join(cwd, file), "utf8").split("\n")[line - 1] ?? "";
@@ -140,5 +145,6 @@ process.stdin.on("data", (chunk) => {
 });
 process.stdin.on("end", () => {
   if (kase.lateWrite && verifier) writeFileSync(join(cwd, kase.lateWrite), "written after the last answer\n");
-  process.exit(0);
+  for (const e of after) update(fill(e));
+  process.stdout.write("", () => process.exit(0));
 });
