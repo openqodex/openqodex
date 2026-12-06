@@ -13,11 +13,13 @@
 // 9. The blast radius line counts a symbol the change moved as removed.
 // 10. The blast radius line says nothing when the graph could not see every
 //     call (a floor), or leaves out the public names the change removed.
+// 11. The reviewer line counts a session of a staged review as a correction
+//     round, or misses the correction an assembly session made.
 import { describe, expect, it } from "vitest";
 import { DISABLED_REASON } from "../config.js";
 import { finalizeReview, scanReport } from "../finalize.js";
 import { SECRET, finding, makeChange, makeConfig, makeManifest, makeScan, makeSubmission } from "../test-fixtures.js";
-import type { CompletionRecord, Config, ImpactSummary, Report } from "../types.js";
+import type { CompletionRecord, Config, ImpactSummary, Report, ReviewerSessionRecord } from "../types.js";
 import { renderHtml, renderJson, renderMarkdown, renderSarif, renderTerminal } from "./index.js";
 import { renderFindingDetails, renderReceipt, renderReview } from "./review.js";
 
@@ -367,4 +369,41 @@ it("renders reports without possible exactly as reports with an empty list", () 
   for (const render of [(r: Report) => renderTerminal(r, { color: false }), renderMarkdown, renderSarif, (r: Report) => renderHtml({ report: r, display: null }), (r: Report) => renderReview(r, { format: "markdown" }), (r: Report) => renderReceipt(r, { html: "report.html", md: "report.md" })]) {
     expect(render(old as Report)).toBe(render({ ...report, possible: [] }));
   }
+});
+
+// The expected counts are written from the table in the design, never read
+// from the code: a staged review's stored rounds is the total of answers over
+// every session, and only answers after a session's first are corrections,
+// except an assembly session, whose every answer corrects the verifier.
+describe("11. the reviewer line's correction rounds", () => {
+  const usage = { turns: 4, input_tokens: null, output_tokens: null, cost_usd: 0.13 };
+  const session = (role: string, rounds: number): ReviewerSessionRecord => ({ role, rounds, usage, failure: null });
+  const lines = (rounds: number, sessions?: ReviewerSessionRecord[]) => {
+    const completion: CompletionRecord = { version: 1, contract: "openqodex-review-2", status: "complete", missing: [], refused: [], reviewer: { driver: "claude", version: "2.1.289", pid: null, started_at: "2026-12-04T00:00:00Z", ended_at: "2026-12-04T00:00:10Z", duration_ms: 10_000, rounds, usage, ...(sessions ? { sessions } : {}) }, snapshot: { change_id: "x", tree: null, before: "b", after: "b" }, candidates: { total: 0, disposed: 0 }, coverage: { hunks: 1, covered: 1, unread: [], files_read: [], files_not_read: [] }, outside_reads: [], trace_complete: true };
+    // A report the reviewer agent wrote names itself in reviewed_by instead.
+    const { reviewed_by: _same, ...report } = { ...review(), completion };
+    const markdown = renderReview(report, { format: "markdown" }).split("\n").find((l) => l.startsWith("Reviewer: claude"));
+    const html = renderHtml({ report, display: null }).split("\n").find((l) => l.startsWith("<p>Reviewer: claude"));
+    expect(markdown, "the markdown reviewer line").toBeDefined();
+    expect(html, "the html reviewer line").toBeDefined();
+    return [markdown!, html!];
+  };
+
+  it("a single pass with one answer prints no correction round", () => {
+    for (const line of lines(1)) expect(line).not.toContain("correction round");
+  });
+  it("a single pass with three answers prints 2 correction rounds", () => {
+    for (const line of lines(3)) expect(line).toContain(", 2 correction rounds,");
+  });
+  it("a staged review of three sessions with one answer each prints no correction round", () => {
+    for (const line of lines(3, [session("finder:u1:local", 1), session("finder:u2:local", 1), session("verifier:1", 1)])) expect(line).not.toContain("correction round");
+  });
+  it("a staged review with one corrected finder prints 1 correction round", () => {
+    for (const line of lines(4, [session("finder:u1:local", 2), session("finder:u2:local", 1), session("verifier:1", 1)])) expect(line).toContain(", 1 correction round,");
+  });
+  it("an assembly session's one answer is 1 correction round", () => {
+    // Three answers: the stored total less one would print 2, and every
+    // session less its first answer would print none.
+    for (const line of lines(3, [session("finder:u1:local", 1), session("verifier:1", 1), session("verifier:1:assembly1", 1)])) expect(line).toContain(", 1 correction round,");
+  });
 });

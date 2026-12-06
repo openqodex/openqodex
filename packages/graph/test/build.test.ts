@@ -158,8 +158,16 @@ describe("budget", () => {
 
   it("starts no declaration file's parse once the build's budget is spent", async () => {
     const files: [string, string][] = [["env.d.ts", "declare const V: string;\n"]];
-    expect(await declaredPlain(files, Number.POSITIVE_INFINITY)).toEqual([{ file: "env.d.ts", names: ["V"] }]);
-    expect(await declaredPlain(files, performance.now() - 1)).toEqual([]);
+    expect(await declaredPlain(files, Number.POSITIVE_INFINITY)).toEqual({ declared: [{ file: "env.d.ts", names: ["V"] }], notRead: 0 });
+    expect(await declaredPlain(files, performance.now() - 1)).toEqual({ declared: [], notRead: 1 });
+  });
+
+  it("counts a declaration file whose parse the deadline cut as not read", async () => {
+    const text = Array.from({ length: 50_000 }, (_, i) => `declare const V${i}: string;`).join("\n");
+    // Time 0 for the checks before the parse starts, then past the deadline, so the parse is cut.
+    let calls = 0;
+    const now = () => (++calls <= 3 ? 0 : 1_000_000);
+    expect(await declaredPlain([["env.d.ts", text]], 100, 50, undefined, now)).toEqual({ declared: [], notRead: 1 });
   });
 
   it("caps the number of parses and parses the changed files first", async () => {

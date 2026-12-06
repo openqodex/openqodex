@@ -77,7 +77,7 @@ function provider(fail = false, findings: Finding[] = []): ModelReviewer {
       if (digest && brief.startsWith("# OpenQodex review brief: find")) {
         const changeId = /^Change: (\S+)$/m.exec(brief)?.[1] ?? JSON.parse(recorded(brief, findings)).change_id;
         const unit = /^Unit: (u\d+)$/m.exec(brief)?.[1];
-        return { message: { text: JSON.stringify({ version: "find-1", change_id: changeId, unit, examined: [digest], analysis: [{ hunk: digest, changed: "The JSON records changed.", could_break: "Values can be invalid." }], candidates: [] }), toolCalls: [] }, usage: { model: "honesty-fixture", inputTokens: 10, outputTokens: 10 } };
+        return { message: { text: JSON.stringify({ version: "find-2", change_id: changeId, unit, examined: [digest], analysis: [{ hunks: [digest], changed: "The JSON records changed.", could_break: "Values can be invalid.", outcome: "ruled_out" as const, why: "No defect here." }], candidates: [] }), toolCalls: [] }, usage: { model: "honesty-fixture", inputTokens: 10, outputTokens: 10 } };
       }
       return { message: { text: stagedAnswer(brief, JSON.stringify(fixed), quote), toolCalls: [] }, usage: { model: "honesty-fixture", inputTokens: 10, outputTokens: 10 } };
     },

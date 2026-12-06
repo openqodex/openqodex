@@ -48,7 +48,7 @@ function harness(first: (role: string) => Turn | "hold" | undefined, opts: { tra
   const releases: (() => void)[] = [];
   const good = (brief: Brief, role: string): Turn => {
     if (brief.unit) {
-      const answer: FindAnswer = { version: "find-1", change_id: f.change.id, unit: brief.unit.id, examined: brief.unit.hunks.map((h) => h.id), analysis: brief.unit.hunks.map((h) => ({ hunk: h.id, changed: "The operation changed.", could_break: "Inputs can be unsafe." })), candidates: brief.pass === "local" ? [candidate(brief.unit.files[0]!)] : [] };
+      const answer: FindAnswer = { version: "find-2", change_id: f.change.id, unit: brief.unit.id, examined: brief.unit.hunks.map((h) => h.id), analysis: (brief.unit.hunks.length ? [{ hunks: brief.unit.hunks.map((h) => h.id), changed: "The operation changed.", could_break: "Inputs can be unsafe.", outcome: "ruled_out" as const, why: "No defect here." }] : []), candidates: brief.pass === "local" ? [candidate(brief.unit.files[0]!)] : [] };
       return answerTurn(answer);
     }
     const answer: VerifyAnswer = { version: "verify-1", change_id: f.change.id, verdicts: brief.batch!.candidates.map((c) => verdict(c)) };

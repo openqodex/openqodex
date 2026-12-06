@@ -72,7 +72,7 @@ function setup(answerer?: Answerer, files?: string[]) {
     const briefText = request.messages.find((m) => m.role === "user")!.text;
     const brief = (realBriefs.get(briefText) ?? JSON.parse(briefText.split("\nPrevious answer:")[0]!)) as { unit?: ReviewUnit; batch?: VerifyBatch; pass?: string };
     const answer: FindAnswer | VerifyAnswer = brief.unit
-      ? { version: "find-1", change_id: f.change.id, unit: brief.unit.id, examined: brief.unit.hunks.map((h) => h.id), analysis: brief.unit.hunks.map((h) => ({ hunk: h.id, changed: "The operation changed.", could_break: "Inputs can be unsafe." })), candidates: brief.pass === "local" ? [candidate(brief.unit.files[0]!)] : [] }
+      ? { version: "find-2", change_id: f.change.id, unit: brief.unit.id, examined: brief.unit.hunks.map((h) => h.id), analysis: (brief.unit.hunks.length ? [{ hunks: brief.unit.hunks.map((h) => h.id), changed: "The operation changed.", could_break: "Inputs can be unsafe.", outcome: "ruled_out" as const, why: "No defect here." }] : []), candidates: brief.pass === "local" ? [candidate(brief.unit.files[0]!)] : [] }
       : { version: "verify-1", change_id: f.change.id, verdicts: brief.batch!.candidates.map((c) => verdict(c)) };
     return reply(answerer ? await answerer(answer, request, brief) : answer);
   } };
@@ -94,10 +94,10 @@ function completion(r: Awaited<ReturnType<typeof runStagedReview>>, f: ReturnTyp
 it("credits a code deletion's brief beside an oversized store root", async () => {
   const store = ".pnpm-store/v11/files/fixture";
   const f = setup((answer, _request, brief) => {
-    if (answer.version === "find-1") {
+    if (answer.version === "find-2") {
       const ids = brief.unit!.digest ? ["d1"] : brief.unit!.hunks.map((h) => h.id);
       answer.examined = ids;
-      answer.analysis = ids.map((hunk) => ({ hunk, changed: "The operation changed.", could_break: "Inputs can be unsafe." }));
+      answer.analysis = (ids.length ? [{ hunks: ids, changed: "The operation changed.", could_break: "Inputs can be unsafe.", outcome: "ruled_out" as const, why: "No defect here." }] : []);
       answer.candidates = [];
     }
     return answer;
@@ -130,7 +130,7 @@ it("credits a code deletion's brief beside an oversized store root", async () =>
 });
 it("sends an invented quote back and never verifies the rejected candidate", async () => {
   const f = setup((answer, request) => {
-    if (answer.version === "find-1" && answer.candidates.length) {
+    if (answer.version === "find-2" && answer.candidates.length) {
       if (request.purpose === "find") answer.candidates[0]!.evidence[0]!.quote = "invented quote";
       else answer.candidates = [];
     }
@@ -192,7 +192,7 @@ it("a verifier that fails after starting loses both attempt failures in its aban
   expect(r.missing.join(" ")).toContain("the verifier session failed twice (attempt 1: the model call failed: first call failed; attempt 2: the model call failed: second call failed)");
 });
 it("delivers two distinct same-line candidates to the same verifier", async () => {
-  const f = setup((answer) => { if (answer.version === "find-1" && answer.candidates.length) answer.candidates.push(candidate(answer.candidates[0]!.file_path, "A different defect")); return answer; });
+  const f = setup((answer) => { if (answer.version === "find-2" && answer.candidates.length) answer.candidates.push(candidate(answer.candidates[0]!.file_path, "A different defect")); return answer; });
   await runStagedReview(f.args);
   const briefs = f.requests.filter((r) => r.purpose === "verify").map((r) => JSON.parse(r.messages[1]!.text).batch as VerifyBatch);
   expect(briefs[0]!.candidates.map((c) => c.id)).toEqual(["k1", "k2"]);
@@ -233,14 +233,14 @@ it("reserves verifier time when the finder share expires with units unstarted", 
   expect(r.report.findings.length).toBeGreaterThan(0);
 });
 it("corrects verifier prose before assembly and closes accepted sessions", async () => {
-  const f = setup((answer, request) => { if (answer.version === "verify-1" && request.purpose === "verify") answer.verdicts.forEach((v) => { v.problem = "word ".repeat(30); }); return answer; });
+  const f = setup((answer, request) => { if (answer.version === "verify-1" && request.purpose === "verify") answer.verdicts.forEach((v) => { v.problem = `Unsafe ${String.fromCharCode(0x2014)} input.`; }); return answer; });
   const r = await runStagedReview(f.args);
-  expect(r.rounds.some((r) => r.errors.some((e) => e.includes("limit is 20")))).toBe(true);
+  expect(r.rounds.some((r) => r.errors.some((e) => e.includes("em dash")))).toBe(true);
   expect(r.report.findings).toHaveLength(2);
   expect(r.missing).toEqual([]);
 });
 it("keeps findings from other batches when one verifier cannot fix its prose", async () => {
-  const f = setup((answer, _request, brief) => { if (answer.version === "verify-1" && brief.batch?.file === "a.txt") answer.verdicts.forEach((v) => { v.problem = "word ".repeat(30); }); return answer; });
+  const f = setup((answer, _request, brief) => { if (answer.version === "verify-1" && brief.batch?.file === "a.txt") answer.verdicts.forEach((v) => { v.problem = `Unsafe ${String.fromCharCode(0x2014)} input.`; }); return answer; });
   f.scan.candidates.push(scanner("a.txt"));
   const r = await runStagedReview(f.args);
   expect(r.report.not_reviewed.map((c) => c.id)).toEqual(["c1"]);
@@ -249,7 +249,7 @@ it("keeps findings from other batches when one verifier cannot fix its prose", a
 });
 it("keeps a duplicate finding when its confirmed survivor is only an observation", async () => {
   const f = setup((answer, _request, brief) => {
-    if (answer.version === "find-1") answer.candidates = [candidate(brief.unit!.files[0]!, brief.pass === "local" ? "First claim" : "Second claim")];
+    if (answer.version === "find-2") answer.candidates = [candidate(brief.unit!.files[0]!, brief.pass === "local" ? "First claim" : "Second claim")];
     if (answer.version === "verify-1") { answer.verdicts[0]!.tier = "observation"; answer.verdicts[1]!.duplicate_of = answer.verdicts[0]!.id; }
     return answer;
   });
@@ -262,7 +262,7 @@ it("keeps a duplicate finding when its confirmed survivor is only an observation
 });
 it("keeps a finding counted beside an observation on its lines that the verifier did not link (315)", async () => {
   const f = setup((answer, _request, brief) => {
-    if (answer.version === "find-1") answer.candidates = [candidate("a.txt", brief.pass === "local" ? "Counted" : "Style note")];
+    if (answer.version === "find-2") answer.candidates = [candidate("a.txt", brief.pass === "local" ? "Counted" : "Style note")];
     if (answer.version === "verify-1") {
       const note = answer.verdicts.find((v) => v.title === "Style note")!;
       note.tier = "observation";
@@ -279,7 +279,7 @@ it("keeps a finding counted beside an observation on its lines that the verifier
 it("keeps a finding whose key an observation below the floor shares", async () => {
   // Two lens candidates on one range share a key whatever their titles say.
   const f = setup((answer, _request, brief) => {
-    if (answer.version === "find-1") answer.candidates = [{ ...candidate(brief.unit!.files[0]!, brief.pass === "local" ? "First claim" : "Second claim"), lens: "shape" }];
+    if (answer.version === "find-2") answer.candidates = [{ ...candidate(brief.unit!.files[0]!, brief.pass === "local" ? "First claim" : "Second claim"), lens: "shape" }];
     if (answer.version === "verify-1") {
       const [survivor, duplicate] = answer.verdicts;
       survivor!.tier = "observation";
@@ -299,7 +299,7 @@ it("keeps a finding whose key an observation below the floor shares", async () =
 });
 it("folds a duplicate into the first shown link of its chain when the chain's end is below the floor", async () => {
   const f = setup((answer, _request, brief) => {
-    if (answer.version === "find-1") answer.candidates = brief.pass === "local"
+    if (answer.version === "find-2") answer.candidates = brief.pass === "local"
       ? [1, 2].map((line) => ({ ...candidate("a.txt", `Claim ${line}`), line_number: line, evidence: [{ file_path: "a.txt", line_number: line, quote: "unsafe operation" }] }))
       : [{ ...candidate("a.txt", "Claim 3"), line_number: 3, evidence: [{ file_path: "a.txt", line_number: 3, quote: "unsafe operation" }] }];
     if (answer.version === "verify-1") {
@@ -323,7 +323,7 @@ it("folds a duplicate into the first shown link of its chain when the chain's en
 });
 it("carries a folded major duplicate's severity to its minor survivor, so the review still blocks", async () => {
   const f = setup((answer, _request, brief) => {
-    if (answer.version === "find-1") answer.candidates = brief.pass === "local"
+    if (answer.version === "find-2") answer.candidates = brief.pass === "local"
       ? [{ ...candidate("a.txt", "Survivor"), line_number: 1 }]
       : [{ ...candidate("a.txt", "Major duplicate"), line_number: 2, evidence: [{ file_path: "a.txt", line_number: 2, quote: "unsafe operation" }] }];
     if (answer.version === "verify-1") {
@@ -348,7 +348,7 @@ it("carries a folded major duplicate's severity to its minor survivor, so the re
 it("keeps one finding when duplicate links fold two items sharing a key through another, so the review still blocks", async () => {
   // A1 folds into B and B into A2, and A1 and A2 share a finding key.
   const f = setup((answer, _request, brief) => {
-    if (answer.version === "find-1") answer.candidates = brief.pass === "local"
+    if (answer.version === "find-2") answer.candidates = brief.pass === "local"
       ? [1, 2].map((line) => ({ ...candidate("a.txt", `Claim ${line}`), line_number: line, evidence: [{ file_path: "a.txt", line_number: line, quote: "unsafe operation" }] }))
       : [{ ...candidate("a.txt", "Claim 3"), line_number: 3, evidence: [{ file_path: "a.txt", line_number: 3, quote: "unsafe operation" }] }];
     if (answer.version === "verify-1") {
@@ -377,7 +377,7 @@ it("keeps one finding when duplicate links fold two items sharing a key through 
 });
 it("keeps a major finding whose key an observation shares when that observation is a duplicate of another observation", async () => {
   const f = setup((answer, _request, brief) => {
-    if (answer.version === "find-1") answer.candidates = brief.pass === "local"
+    if (answer.version === "find-2") answer.candidates = brief.pass === "local"
       ? [1, 2].map((line) => ({ ...candidate("a.txt", `Claim ${line}`), line_number: line, evidence: [{ file_path: "a.txt", line_number: line, quote: "unsafe operation" }] }))
       : [{ ...candidate("a.txt", "Claim 3"), line_number: 3, evidence: [{ file_path: "a.txt", line_number: 3, quote: "unsafe operation" }] }];
     if (answer.version === "verify-1") {
@@ -407,7 +407,7 @@ it("keeps a major finding whose key an observation shares when that observation 
 // shapes it, with `id` giving the verdict id of another line.
 async function foldCase(edit: (v: VerifyVerdict, line: number, id: (line: number) => string) => void, threshold: "minor" | "major" = "minor") {
   const f = setup((answer, _request, brief) => {
-    if (answer.version === "find-1") answer.candidates = (brief.pass === "local" ? [1, 2] : [3]).map((line) => ({ ...candidate("a.txt", `Claim ${line}`), line_number: line, evidence: [{ file_path: "a.txt", line_number: line, quote: "unsafe operation" }] }));
+    if (answer.version === "find-2") answer.candidates = (brief.pass === "local" ? [1, 2] : [3]).map((line) => ({ ...candidate("a.txt", `Claim ${line}`), line_number: line, evidence: [{ file_path: "a.txt", line_number: line, quote: "unsafe operation" }] }));
     if (answer.version === "verify-1") {
       const byLine = new Map(brief.batch!.candidates.map((c) => [c.kind === "finder" ? c.candidate.line_number : 0, c.id]));
       for (const v of answer.verdicts) {
@@ -510,7 +510,7 @@ it.each([
   ["folds a duplicate finding when its survivor is visible at the same tier", "a visible finding"],
 ])("%s", async (_name, condition) => {
   const f = setup((answer, _request, brief) => {
-    if (answer.version === "find-1") answer.candidates = [candidate(brief.unit!.files[0]!, brief.pass === "local" ? "First claim" : "Second claim")];
+    if (answer.version === "find-2") answer.candidates = [candidate(brief.unit!.files[0]!, brief.pass === "local" ? "First claim" : "Second claim")];
     if (answer.version === "verify-1") {
       const [survivor, duplicate] = answer.verdicts;
       if (condition === "below confidence") survivor!.confidence = 0.6;
@@ -573,7 +573,7 @@ it("shows observations below the findings' severity threshold", async () => {
 });
 it("rejects refuted duplicates before accepting a corrected verdict", async () => {
   const f = setup((answer, _request, brief) => {
-    if (answer.version === "find-1") answer.candidates = [candidate(brief.unit!.files[0]!, brief.pass === "local" ? "First claim" : "Second claim")];
+    if (answer.version === "find-2") answer.candidates = [candidate(brief.unit!.files[0]!, brief.pass === "local" ? "First claim" : "Second claim")];
     if (answer.version === "verify-1" && _request.purpose === "verify") { answer.verdicts[1]!.verdict = "refuted"; answer.verdicts[1]!.duplicate_of = answer.verdicts[0]!.id; }
     return answer;
   });
@@ -619,7 +619,7 @@ it("opens no finder session once a finder call was refused, before the refused s
   let markRefused!: () => void;
   const refused = new Promise<void>((resolve) => { markRefused = resolve; });
   const f = setup(async (answer) => {
-    if (answer.version === "find-1") await refused;
+    if (answer.version === "find-2") await refused;
     return answer;
   }, ["a.txt", "b.txt", "c.txt"]);
   f.budgetBy((call) => {
@@ -660,7 +660,7 @@ it("still verifies other units' findings after the budget refuses a finder corre
   let markRefused!: () => void;
   const correctionRefused = new Promise<void>((resolve) => { markRefused = resolve; });
   const f = setup(async (answer, request) => {
-    if (answer.version === "find-1") {
+    if (answer.version === "find-2") {
       if (request.callId === "finder:u1:local-1") {
         answer.examined = [];
         return answer;
@@ -690,7 +690,7 @@ it("stops verification when the budget refuses a verifier call after a finder re
   let markRefused!: () => void;
   const finderRefused = new Promise<void>((resolve) => { markRefused = resolve; });
   const f = setup(async (answer) => {
-    if (answer.version === "find-1") await finderRefused;
+    if (answer.version === "find-2") await finderRefused;
     return answer;
   }, ["a.txt", "b.txt", "c.txt"]);
   f.budgetBy((call) => {
@@ -817,7 +817,7 @@ it("names the time cap first in missing when a finder session hit it, in the cal
 
 it("takes the verifier's category for a confirmed scanner finding", async () => {
   const f = setup((answer) => {
-    if (answer.version === "find-1") answer.candidates = [];
+    if (answer.version === "find-2") answer.candidates = [];
     if (answer.version === "verify-1") answer.verdicts.forEach((v) => { v.category = "performance"; });
     return answer;
   }, ["a.txt"]);
@@ -837,7 +837,7 @@ it("propagates a failed started-event writer and closes every session", async ()
 
 it("drops one unmatched evidence candidate and keeps the other with a complete review", async () => {
   const f = setup((answer) => {
-    if (answer.version === "find-1" && answer.candidates.length) answer.candidates.push({ ...candidate(answer.candidates[0]!.file_path, "Unproved defect"), evidence: [{ file_path: answer.candidates[0]!.file_path, line_number: 1, quote: "invented" }] });
+    if (answer.version === "find-2" && answer.candidates.length) answer.candidates.push({ ...candidate(answer.candidates[0]!.file_path, "Unproved defect"), evidence: [{ file_path: answer.candidates[0]!.file_path, line_number: 1, quote: "invented" }] });
     return answer;
   }, ["a.txt"]);
   const r = await runStagedReview(f.args);
@@ -848,7 +848,7 @@ it("drops one unmatched evidence candidate and keeps the other with a complete r
   expect(r.report.low_confidence).toContainEqual(expect.objectContaining({ title: "Unproved defect", reason: "evidence not found" }));
 });
 it("reviews a 130 KB hunk in two parts without an indivisible note", async () => {
-  const f = setup((answer) => { if (answer.version === "find-1") answer.candidates = []; return answer; }, ["a.txt"]);
+  const f = setup((answer) => { if (answer.version === "find-2") answer.candidates = []; return answer; }, ["a.txt"]);
   f.change.coverage.set("a.txt", makeLineSet(Array.from({ length: 2000 }, (_, i) => i + 1)));
   const text = Array.from({ length: 2000 }, (_, i) => `line_${i}_${"x".repeat(61)}`).join("\n") + "\n";
   writeFileSync(join(f.dir, "a.txt"), text);
@@ -862,7 +862,7 @@ it("reviews a 130 KB hunk in two parts without an indivisible note", async () =>
 });
 
 it("keeps a candidate with an unknown lens without failing its verifier batch", async () => {
-  const f = setup((answer) => { if (answer.version === "find-1") answer.candidates.forEach((c) => { c.lens = "unknown"; }); return answer; }, ["a.txt"]);
+  const f = setup((answer) => { if (answer.version === "find-2") answer.candidates.forEach((c) => { c.lens = "unknown"; }); return answer; }, ["a.txt"]);
   const r = await runStagedReview(f.args);
   expect(r.report.findings).toHaveLength(1);
   expect(r.submission.findings[0]!.source).toBeNull();
@@ -870,7 +870,7 @@ it("keeps a candidate with an unknown lens without failing its verifier batch", 
 });
 it("batches a scanner and finder on the same line together among more than six candidates", async () => {
   const f = setup((answer) => {
-    if (answer.version === "find-1" && answer.candidates.length) answer.candidates = Array.from({ length: 7 }, (_, i) => ({ ...candidate("a.txt", `Defect ${i}`), line_number: i + 1 }));
+    if (answer.version === "find-2" && answer.candidates.length) answer.candidates = Array.from({ length: 7 }, (_, i) => ({ ...candidate("a.txt", `Defect ${i}`), line_number: i + 1 }));
     return answer;
   }, ["a.txt"]);
   f.scan.candidates.push(scanner("a.txt"));
@@ -880,7 +880,7 @@ it("batches a scanner and finder on the same line together among more than six c
 });
 it("preserves a good item in the same batch when another item exhausts prose corrections", async () => {
   const f = setup((answer) => {
-    if (answer.version === "find-1" && answer.candidates.length) answer.candidates.push(candidate("a.txt", "Another defect"));
+    if (answer.version === "find-2" && answer.candidates.length) answer.candidates.push(candidate("a.txt", "Another defect"));
     if (answer.version === "verify-1") answer.verdicts[0]!.problem = "";
     return answer;
   }, ["a.txt"]);
@@ -943,7 +943,7 @@ it("keeps candidate ids and session records stable when finders finish in revers
 
 it.each(["a missing file", "an inverted line range"])("drops a finder candidate with %s and completes with the good candidate", async (fault) => {
   const f = setup((answer) => {
-    if (answer.version === "find-1" && answer.candidates.length) {
+    if (answer.version === "find-2" && answer.candidates.length) {
       const bad = candidate("a.txt", "Invalid candidate");
       if (fault === "a missing file") bad.file_path = "missing.txt";
       else { bad.line_number = 2; bad.line_end = 1; }
@@ -961,7 +961,7 @@ it.each(["a missing file", "an inverted line range"])("drops a finder candidate 
 
 it("keeps seven candidates in one batch when the sixth and seventh share a line, with the scanner first", async () => {
   const f = setup((answer, _request, brief) => {
-    if (answer.version === "find-1" && answer.candidates.length) answer.candidates = Array.from({ length: 6 }, (_, i) => ({ ...candidate("a.txt", `Defect ${i}`), line_number: i + 1, evidence: [{ file_path: "a.txt", line_number: i + 1, quote: "unsafe operation" }] }));
+    if (answer.version === "find-2" && answer.candidates.length) answer.candidates = Array.from({ length: 6 }, (_, i) => ({ ...candidate("a.txt", `Defect ${i}`), line_number: i + 1, evidence: [{ file_path: "a.txt", line_number: i + 1, quote: "unsafe operation" }] }));
     if (answer.version === "verify-1") for (const v of answer.verdicts) {
       const c = brief.batch!.candidates.find((c) => c.id === v.id)!;
       v.line_number = c.kind === "scanner" ? c.candidate.lineStart : c.candidate.line_number;
@@ -980,7 +980,7 @@ it("keeps seven candidates in one batch when the sixth and seventh share a line,
 
 it("splits twelve scanner candidates on one line into two batches", async () => {
   const f = setup((answer, _request, brief) => {
-    if (answer.version === "find-1") answer.candidates = [];
+    if (answer.version === "find-2") answer.candidates = [];
     if (answer.version === "verify-1") for (const v of answer.verdicts) {
       const c = brief.batch!.candidates.find((c) => c.id === v.id)!;
       v.line_number = c.kind === "scanner" ? c.candidate.lineStart : c.candidate.line_number;
@@ -996,7 +996,7 @@ it("splits twelve scanner candidates on one line into two batches", async () => 
 
 it("keeps six scanners and two finders on one line in a single batch so both can name scanner duplicates", async () => {
   const f = setup((answer) => {
-    if (answer.version === "find-1" && answer.candidates.length) answer.candidates.push(candidate("a.txt", "Second defect"));
+    if (answer.version === "find-2" && answer.candidates.length) answer.candidates.push(candidate("a.txt", "Second defect"));
     return answer;
   }, ["a.txt"]);
   for (let i = 0; i < 6; i++) f.scan.candidates.push({ ...scanner("a.txt", `c${i + 1}`), ruleId: `rule-${i + 1}` });
@@ -1005,27 +1005,62 @@ it("keeps six scanners and two finders on one line in a single batch so both can
   expect(batches.map((b) => b.candidates.map((c) => c.id))).toEqual([["c1", "c2", "c3", "c4", "c5", "c6", "k1", "k2"]]);
 });
 
-it("corrects a long scanner refutation in its existing verifier session", async () => {
+it("corrects a scanner refutation with an em dash in its existing verifier session", async () => {
   const f = setup((answer, request) => {
-    if (answer.version === "find-1") answer.candidates = [];
+    if (answer.version === "find-2") answer.candidates = [];
     else for (const v of answer.verdicts) {
       v.verdict = "refuted";
-      v.reason = request.purpose === "verify" ? "The input is checked. The operation is safe. The caller is trusted." : "The input is checked before this operation.";
+      v.reason = request.purpose === "verify" ? `The input is checked ${String.fromCharCode(0x2014)} the operation is safe.` : "The input is checked before this operation.";
     }
     return answer;
   }, ["a.txt"]);
   f.scan.candidates.push(scanner("a.txt"));
   const r = await runStagedReview(f.args);
   expect(r.sessions.filter((s) => s.role.startsWith("verifier:")).map((s) => s.role)).toEqual(["verifier:1"]);
-  expect(r.rounds[0]!.errors).toContain("candidate c1.reason: has 3 sentences; the limit is 2");
+  expect(r.rounds[0]!.errors).toContain("candidate c1.reason: has an em dash; use a comma, a colon or a full stop");
   expect(r.submission.dropped).toHaveLength(1);
+  expect(completion(r, f).status).toBe("complete");
+});
+
+// Failure cases: a sentence over the length the brief asks for sends a
+// finder or a verifier back by itself, so a verifier that runs out of rounds
+// drops a real bug; or the length rule, kept as a note, stops riding along on
+// a round another error forces.
+const LONG = "The handler reads the user id from the request and passes it straight into the query builder without any check, so a caller can read another account.";
+const correctionTexts = (f: ReturnType<typeof setup>) => f.requests.map((request) => request.messages.at(-1)!.text).filter((text) => text.includes("Your answer failed these checks"));
+it("accepts a finder claim and a verifier problem with one long sentence, with no correction round", async () => {
+  const f = setup((answer) => {
+    if (answer.version === "find-2") for (const c of answer.candidates) c.claim = LONG;
+    else for (const v of answer.verdicts) v.problem = LONG;
+    return answer;
+  }, ["a.txt"]);
+  const r = await runStagedReview(f.args);
+  expect(r.rounds).toEqual([]);
+  expect(r.sessions.map((s) => s.rounds)).toEqual(r.sessions.map(() => 1));
+  expect(f.requests.filter((request) => request.purpose === "verify").some((request) => request.messages[1]!.text.includes(LONG))).toBe(true);
+  expect(r.submission.findings.map((x) => x.problem)).toEqual([LONG]);
+  expect(completion(r, f).status).toBe("complete");
+});
+it("sends one correction round for an em dash beside a long sentence, and lists the long sentence as a note", async () => {
+  const f = setup((answer, request) => {
+    if (answer.version === "verify-1") for (const v of answer.verdicts) {
+      v.problem = LONG;
+      if (!request.messages.some((m) => m.text.includes("Your answer failed these checks"))) v.fix = `Validate the input ${String.fromCharCode(0x2014)} always.`;
+    }
+    return answer;
+  }, ["a.txt"]);
+  const r = await runStagedReview(f.args);
+  expect(r.rounds.map((round) => [round.by, round.errors])).toEqual([["verifier:1", ["candidate k1.fix: has an em dash; use a comma, a colon or a full stop"]]]);
+  expect(correctionTexts(f)).toHaveLength(1);
+  expect(correctionTexts(f)[0]).toContain("candidate k1.problem: sentence 1 has 27 words; the limit is 20");
+  expect(r.submission.findings.map((x) => x.problem)).toEqual([LONG]);
   expect(completion(r, f).status).toBe("complete");
 });
 
 // Failure cases: duplicate chains show twice, or possible observations become defects.
 it.each([false, true])("drops possible items linked to counted findings in either direction: %s", async (reverse) => {
   const f = setup((answer, _request, brief) => {
-    if (answer.version === "find-1") answer.candidates = [candidate(brief.unit!.files[0]!, brief.pass === "local" ? "Counted" : "Possible")];
+    if (answer.version === "find-2") answer.candidates = [candidate(brief.unit!.files[0]!, brief.pass === "local" ? "Counted" : "Possible")];
     if (answer.version === "verify-1") {
       const [counted, possible] = answer.verdicts;
       possible!.confidence = 0.6;
@@ -1060,7 +1095,7 @@ it("does not block on a critical possible item", async () => {
 });
 it.each([false, true])("drops a possible item linked to a shown observation in either direction: %s", async (reverse) => {
   const f = setup((answer, _request, brief) => {
-    if (answer.version === "find-1") answer.candidates = [candidate(brief.unit!.files[0]!, brief.pass === "local" ? "Observation" : "Possible")];
+    if (answer.version === "find-2") answer.candidates = [candidate(brief.unit!.files[0]!, brief.pass === "local" ? "Observation" : "Possible")];
     if (answer.version === "verify-1") {
       const [observation, possible] = answer.verdicts;
       observation!.tier = "observation";
@@ -1102,7 +1137,7 @@ it("retains a low-confidence trace when severity hides a possible defect", async
 // Duplicate ownership must cover possible components and capped observations.
 it.each([false, true])("folds linked possible items by severity then confidence, reversed: %s", async (reverse) => {
   const f = setup((answer) => {
-    if (answer.version === "find-1" && answer.candidates.length) answer.candidates = ["Minor", "Major", "Best", "Separate"].map((title) => candidate("a.txt", title));
+    if (answer.version === "find-2" && answer.candidates.length) answer.candidates = ["Minor", "Major", "Best", "Separate"].map((title) => candidate("a.txt", title));
     if (answer.version === "verify-1") {
       const [minor, major, best, separate] = answer.verdicts;
       minor!.severity = "minor"; minor!.confidence = 0.65;
@@ -1120,7 +1155,7 @@ it.each([false, true])("folds linked possible items by severity then confidence,
 });
 it("drops a possible duplicate of the thirteenth observation omitted by the cap", async () => {
   const f = setup((answer) => {
-    if (answer.version === "find-1" && answer.candidates.length) answer.candidates = [...Array.from({ length: 13 }, (_, i) => candidate("a.txt", `Observation ${i}`)), candidate("a.txt", "Possible")];
+    if (answer.version === "find-2" && answer.candidates.length) answer.candidates = [...Array.from({ length: 13 }, (_, i) => candidate("a.txt", `Observation ${i}`)), candidate("a.txt", "Possible")];
     if (answer.version === "verify-1") {
       const omitted = answer.verdicts.find((v) => v.title === "Observation 12")!;
       for (const v of answer.verdicts) {
@@ -1138,7 +1173,7 @@ it("drops a possible duplicate of the thirteenth observation omitted by the cap"
 });
 it.each([[false, 0.6], [true, 0.6], [false, 0.45], [true, 0.45]] as const)("does not list a folded under-floor observation as low confidence, reversed: %s, confidence: %s", async (reverse, confidence) => {
   const f = setup((answer, _request, brief) => {
-    if (answer.version === "find-1") answer.candidates = [candidate("a.txt", brief.pass === "local" ? "Counted" : "Low observation")];
+    if (answer.version === "find-2") answer.candidates = [candidate("a.txt", brief.pass === "local" ? "Counted" : "Low observation")];
     if (answer.version === "verify-1") {
       const [counted, observation] = answer.verdicts;
       observation!.tier = "observation"; observation!.confidence = confidence;
@@ -1156,7 +1191,7 @@ it.each([[false, 0.6], [true, 0.6], [false, 0.45], [true, 0.45]] as const)("does
 // Hidden possible traces remain only when no displayed item owns their chain.
 it.each([false, true])("removes a hidden possible trace only when folded into a counted finding, duplicate: %s", async (duplicate) => {
   const f = setup((answer, _request, brief) => {
-    if (answer.version === "find-1") answer.candidates = [candidate("a.txt", brief.pass === "local" ? "Counted" : "Hidden possible")];
+    if (answer.version === "find-2") answer.candidates = [candidate("a.txt", brief.pass === "local" ? "Counted" : "Hidden possible")];
     if (answer.version === "verify-1") {
       const [counted, possible] = answer.verdicts;
       possible!.confidence = 0.6;
@@ -1176,7 +1211,7 @@ it.each([false, true])("removes a hidden possible trace only when folded into a 
 // Trace fields omit line numbers, so matching must preserve unrelated twins.
 it.each(["finding", "observation"] as const)("keeps the twin hidden item's trace when one item folds, tier: %s", async (tier) => {
   const f = setup((answer, _request, brief) => {
-    if (answer.version === "find-1" && answer.candidates.length) answer.candidates = [1, 2, 3].map((line) => ({ ...candidate("a.txt", line === 1 ? "Counted" : "Twin"), line_number: line }));
+    if (answer.version === "find-2" && answer.candidates.length) answer.candidates = [1, 2, 3].map((line) => ({ ...candidate("a.txt", line === 1 ? "Counted" : "Twin"), line_number: line }));
     if (answer.version === "verify-1") {
       const counted = answer.verdicts.find((v) => v.title === "Counted")!;
       for (const v of answer.verdicts) {
@@ -1199,7 +1234,7 @@ it.each(["finding", "observation"] as const)("keeps the twin hidden item's trace
 });
 it.each([false, true])("a shown possible item leaves a same-looking hidden item's trace, folded: %s", async (folded) => {
   const f = setup((answer, _request, brief) => {
-    if (answer.version === "find-1" && answer.candidates.length) answer.candidates = [1, 2, 3].map((line) => ({ ...candidate("a.txt", line === 3 ? "Counted" : "Twin"), line_number: line }));
+    if (answer.version === "find-2" && answer.candidates.length) answer.candidates = [1, 2, 3].map((line) => ({ ...candidate("a.txt", line === 3 ? "Counted" : "Twin"), line_number: line }));
     if (answer.version === "verify-1") {
       const counted = answer.verdicts.find((v) => v.title === "Counted")!;
       for (const v of answer.verdicts) {
@@ -1223,7 +1258,7 @@ it.each([false, true])("a shown possible item leaves a same-looking hidden item'
 });
 
 it("clips a snapshot-only file's delivery to its own measured part", async () => {
-  const f = setup((answer) => { if (answer.version === "find-1") answer.candidates = []; return answer; }, ["a.txt"]);
+  const f = setup((answer) => { if (answer.version === "find-2") answer.candidates = []; return answer; }, ["a.txt"]);
   const text = Array.from({ length: 9000 }, (_, i) => `distinct_${i + 1}`).join("\n") + "\n";
   writeFileSync(join(f.dir, "a.txt"), text);
   f.change.coverage.set("a.txt", makeLineSet(Array.from({ length: 9000 }, (_, i) => i + 1)));
@@ -1243,7 +1278,7 @@ it("clips a snapshot-only file's delivery to its own measured part", async () =>
 });
 it("carries only nearby parts in a verifier brief for part three", async () => {
   const f = setup((answer, _request, brief) => {
-    if (answer.version === "find-1") answer.candidates = brief.unit!.hunks.some((h) => h.start <= 8500 && h.end >= 8500)
+    if (answer.version === "find-2") answer.candidates = brief.unit!.hunks.some((h) => h.start <= 8500 && h.end >= 8500)
       ? [{ ...candidate("a.txt"), line_number: 8500, evidence: [{ file_path: "a.txt", line_number: 8500, quote: "unsafe operation" }] }] : [];
     if (answer.version === "verify-1") answer.verdicts.forEach((v) => { v.line_number = 8500; });
     return answer;
@@ -1269,7 +1304,7 @@ it("carries only nearby parts in a verifier brief for part three", async () => {
 
 it("does not credit a built page when the deadline prevents sending it", async () => {
   const f = setup((answer) => {
-    if (answer.version === "find-1") { answer.candidates = []; f.advance(31_000); }
+    if (answer.version === "find-2") { answer.candidates = []; f.advance(31_000); }
     return answer;
   }, ["a.txt"]);
   f.change.diffs = [];
@@ -1285,7 +1320,7 @@ it("does not credit a built page when the deadline prevents sending it", async (
 function wideVerifier(lines: number[], instructions = "") {
   const rows = Array.from({ length: 121 }, (_, i) => `wide_${i + 1}_`.padEnd(6200, "x"));
   const f = setup((answer, _request, brief) => {
-    if (answer.version === "find-1") answer.candidates = lines.filter((line) => brief.pass === "local" && brief.unit!.hunks.some((h) => h.start <= line && h.end >= line)).map((line) => ({
+    if (answer.version === "find-2") answer.candidates = lines.filter((line) => brief.pass === "local" && brief.unit!.hunks.some((h) => h.start <= line && h.end >= line)).map((line) => ({
       ...candidate("a.txt", `Defect at ${line}`), line_number: line,
       evidence: [{ file_path: "a.txt", line_number: line, quote: rows[line - 1]! }],
     }));
@@ -1352,7 +1387,7 @@ it("bounds a candidate's own part before its two cited 120 KB removal fragments"
   const old = ["old_a", "old_b"].map((s) => s.padEnd(119 * 1024, "x"));
   const next = "unsafe operation".padEnd(119 * 1024, "y");
   const f = setup((answer, _request, brief) => {
-    if (answer.version === "find-1") answer.candidates = brief.pass === "local" && brief.unit!.hunks.some((h) => !h.deletion)
+    if (answer.version === "find-2") answer.candidates = brief.pass === "local" && brief.unit!.hunks.some((h) => !h.deletion)
       ? [{ ...candidate("a.txt"), evidence: old.map((quote, i) => ({ file_path: "a.txt", line_number: i + 1, quote: quote.slice(0, 5), removed: true as const })) }] : [];
     return answer;
   }, ["a.txt"]);
@@ -1418,7 +1453,7 @@ it("verifies one candidate among 3000 single-part hunks without abandoning its b
 });
 
 it("7n. delivers the removed rows in the last file of a 6 MB change", async () => {
-  const f = setup((answer) => { if (answer.version === "find-1") answer.candidates = []; return answer; }, ["zz-last.txt"]);
+  const f = setup((answer) => { if (answer.version === "find-2") answer.candidates = []; return answer; }, ["zz-last.txt"]);
   const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@openqodex.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: f.dir });
   git("init", "-q");
   writeFileSync(join(f.dir, "zz-last.txt"), "before\nremoved tail\nafter\n");
@@ -1448,9 +1483,9 @@ it("7n. delivers the removed rows in the last file of a 6 MB change", async () =
 // 7j. A stored or unsent digest must never credit a changed range.
 it.each([false, true])("credits digest ranges only after a brief was sent, refused: %s", async (refused) => {
   const f = setup((answer, _request, brief) => {
-    if (answer.version === "find-1") {
+    if (answer.version === "find-2") {
       answer.examined = ["d1"];
-      answer.analysis = [{ hunk: "d1", changed: "Records changed.", could_break: "Values can be invalid." }];
+      answer.analysis = [{ hunks: ["d1"], changed: "Records changed.", could_break: "Values can be invalid.", outcome: "ruled_out" as const, why: "No defect here." }];
       answer.candidates = [];
       expect(brief.unit!.digest?.kind).toBe("json");
     }
@@ -1471,7 +1506,7 @@ it.each([false, true])("credits digest ranges only after a brief was sent, refus
 
 
 it("R2.3 completes a fragmented one MB replacement in staged sessions", async () => {
-  const f = setup((answer) => { if (answer.version === "find-1") answer.candidates = []; return answer; }, ["a.txt"]);
+  const f = setup((answer) => { if (answer.version === "find-2") answer.candidates = []; return answer; }, ["a.txt"]);
   const text = "n".repeat(1024 * 1024);
   writeFileSync(join(f.dir, "a.txt"), text + "\n");
   f.change.diffs = [{ path: "a.txt", text: `@@ -1 +1 @@\n-${"o".repeat(text.length)}\n+${text}\n` }];
@@ -1486,7 +1521,7 @@ it("R2.3 completes a fragmented one MB replacement in staged sessions", async ()
 
 
 it("R2.12 credits staged pages when briefs leave a long line for delivery", async () => {
-  const f = setup((answer) => { if (answer.version === "find-1") answer.candidates = []; return answer; }, ["a.txt"]);
+  const f = setup((answer) => { if (answer.version === "find-2") answer.candidates = []; return answer; }, ["a.txt"]);
   const text = "x".repeat(600000);
   writeFileSync(join(f.dir, "a.txt"), text + "\n");
   f.change.diffs = [{ path: "a.txt", text: `@@ -0,0 +1 @@\n+${text}\n` }];
@@ -1499,7 +1534,7 @@ it("R2.12 credits staged pages when briefs leave a long line for delivery", asyn
 
 it("gives the shown scanner finding the relied-on lines of a finder duplicate folded into it", async () => {
   const f = setup((answer, _request, brief) => {
-    if (answer.version === "find-1") for (const c of answer.candidates) if (c.file_path === "a.txt") c.evidence.push({ file_path: "b.txt", line_number: 1, quote: "unsafe operation" });
+    if (answer.version === "find-2") for (const c of answer.candidates) if (c.file_path === "a.txt") c.evidence.push({ file_path: "b.txt", line_number: 1, quote: "unsafe operation" });
     if (answer.version === "verify-1") for (const v of answer.verdicts) {
       const c = brief.batch!.candidates.find((x) => x.id === v.id)!;
       if (c.kind === "finder" && c.candidate.file_path === "a.txt") { v.duplicate_of = "c1"; v.relied_on = [{ file_path: "b.txt", line_number: 1 }]; }

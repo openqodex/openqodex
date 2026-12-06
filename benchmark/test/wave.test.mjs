@@ -16,6 +16,8 @@
 //    --max-usd, so one run overspends the wave's room.
 // 9. Two spenders that both saw a dead holder's lock both clear it and
 //    both take the wave: the second one clears the first one's fresh lock.
+// 10. A wave's lock, which names a process id on this machine, is committed
+//    beside the journal, and blocks another machine whose process has that id.
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -281,4 +283,10 @@ describe("paid paths without a wave", () => {
     expect(r.status).not.toBe(0);
     expect(r.stderr).toMatch(/need --wave <id>/);
   });
+});
+
+it("10: git ignores a wave's lock, its taking folder and its half-written copy, and never the journal", () => {
+  const ignored = (path) => spawnSync("git", ["check-ignore", "--no-index", "-q", path], { cwd: repoRoot }).status === 0;
+  for (const path of ["benchmark/index/waves/w10.lock", "benchmark/index/waves/w10.lock.taking/pid", "benchmark/index/waves/w10.lock.4242.tmp"]) expect(ignored(path), `${path} could be committed`).toBe(true);
+  expect(ignored("benchmark/index/waves/w10.jsonl"), "the journal is ignored").toBe(false);
 });

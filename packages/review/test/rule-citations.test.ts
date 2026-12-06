@@ -48,7 +48,7 @@ function setup(answer: Answer, instructionFiles: InstructionFile[] = [AGENTS]) {
     const text = request.messages.find((m) => m.role === "user")!.text;
     const brief = text.startsWith("# OpenQodex review brief: verify pass") ? { batch: batches.get(text)! } : JSON.parse(text.split("\nPrevious answer:")[0]!) as { unit?: import("@openqodex/core").ReviewUnit; batch?: VerifyBatch; pass?: string };
     const first: FindAnswer | VerifyAnswer = brief.unit
-      ? { version: "find-1", change_id: f.change.id, unit: brief.unit.id, examined: brief.unit.hunks.map((h) => h.id), analysis: brief.unit.hunks.map((h) => ({ hunk: h.id, changed: "The operation changed.", could_break: "Inputs can be unsafe." })), candidates: brief.pass === "local" ? [candidate("a.txt")] : [] }
+      ? { version: "find-2", change_id: f.change.id, unit: brief.unit.id, examined: brief.unit.hunks.map((h) => h.id), analysis: (brief.unit.hunks.length ? [{ hunks: brief.unit.hunks.map((h) => h.id), changed: "The operation changed.", could_break: "Inputs can be unsafe.", outcome: "ruled_out" as const, why: "No defect here." }] : []), candidates: brief.pass === "local" ? [candidate("a.txt")] : [] }
       : { version: "verify-1", change_id: f.change.id, verdicts: brief.batch!.candidates.map((c) => verdict(c)) };
     return reply(answer(first));
   } };
@@ -146,7 +146,7 @@ it("keeps a docs or style item with no rule an observation", async () => {
 
 it("shows a rule finding beside thirteen observations, which keep their cap of 12", async () => {
   const f = setup((answer) => {
-    if (answer.version === "find-1" && answer.candidates.length) answer.candidates = [...Array.from({ length: 13 }, (_, i) => candidate("a.txt", `Observation ${i}`)), candidate("a.txt", "Ungated query")];
+    if (answer.version === "find-2" && answer.candidates.length) answer.candidates = [...Array.from({ length: 13 }, (_, i) => candidate("a.txt", `Observation ${i}`)), candidate("a.txt", "Ungated query")];
     if (answer.version === "verify-1") for (const v of answer.verdicts) {
       if (v.title === "Ungated query") v.rule = RULE;
       else { v.tier = "observation"; v.category = "style"; }
@@ -180,7 +180,7 @@ it("asks the verifier for the citation and for a stated exception to be checked 
   const none = setup((answer) => answer, []);
   await runStagedReview(none.args);
   expect(none.briefs[0]).not.toContain("- `rule`:");
-  expect(none.briefs[0]).toContain("Set `tier` to `observation` for style, naming, docs, clarity, conventions and test coverage items. Set it to `finding` for defects.");
+  expect(none.briefs[0]).toContain("Set `tier` to `observation` for style, naming, wording, clarity, conventions and test coverage items. Set it to `finding` for defects.");
 });
 
 it("keeps a confirmed scanner candidate whose rule quote is wrong, and the finder's, both without the citation", async () => {

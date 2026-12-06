@@ -20,7 +20,7 @@ import { createHash } from "node:crypto";
 import type { Candidate, ImpactEdge, ImpactSummary, Report, ReportFinding } from "../types.js";
 import { passedLines } from "../types.js";
 import type { Display, DisplayFile, DisplayHunk } from "./display.js";
-import { coverageLine, disagreementLine, disagreementsOf, lowConfidenceReason, observationsOmittedLine, orderObservations, orderPossible, ruleLabel, seatDetailLine, seatsHeading, verdictLine } from "./common.js";
+import { correctionRounds, coverageLine, disagreementLine, disagreementsOf, lowConfidenceReason, observationsOmittedLine, orderObservations, orderPossible, reviewModeText, ruleLabel, seatDetailLine, seatsHeading, verdictLine } from "./common.js";
 import { REPORT_CSS } from "./html-style.js";
 import { fileCoverageLines, modelReviewerLine } from "./review.js";
 import { reviewerLabel } from "../reviewers.js";
@@ -229,7 +229,8 @@ function reviewerSentence(report: Report): string {
   if (typeof r.model === "string") parts.push(`model ${r.model}`);
   if (typeof r.effort === "string") parts.push(`effort ${r.effort}`);
   parts.push(`${fixed((r.duration_ms ?? 0) / 1000, 0)} s`, plural(usage.turns ?? 0, "turn"));
-  if ((r.rounds ?? 1) > 1) parts.push(plural(r.rounds - 1, "correction round"));
+  const corrections = correctionRounds(r);
+  if (corrections > 0) parts.push(plural(corrections, "correction round"));
   if (usage.input_tokens !== null) parts.push(`${grouped(usage.input_tokens, 0)} tokens in`);
   if (usage.output_tokens !== null) parts.push(`${grouped(usage.output_tokens, 0)} out`);
   if (usage.cost_usd !== null) parts.push(`$${fixed(usage.cost_usd, 2)}`);
@@ -552,8 +553,10 @@ function coverage(report: Report, specs?: readonly ReviewerSpec[]): string {
   const candidates = kept === 0 ? (raw > 0 ? `none on a changed line (${raw} scanner ${raw === 1 ? "result" : "results"} found, 0 kept)` : "none") : `${kept} on changed lines: ${raised} raised, ${dropped} dropped, ${unreviewed} not reviewed`;
   const out = scanners.filter((s) => s.status !== "ran" && s.status !== "no_matching_files");
   const excluded = out.length === 0 ? "none" : out.map((s) => `${text(s.scanner)}: ${text(s.reason || s.status.replace(/_/g, " "))}`).join("; ");
+  const mode = reviewModeText(report);
 
   const items: [string, string][] = [
+    ...(mode !== null ? [["Review mode", esc(mode)] as [string, string]] : []),
     ["Changed ranges given to the reviewer", `${ranges}${completion ? fileCoverageLines(completion.coverage).map((line) => `<p>${text(line)}</p>`).join("") : ""}`],
     ["Files the reviewer opened", read],
     ...(notOpened ? [notOpened] : []),

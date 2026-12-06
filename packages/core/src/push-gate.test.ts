@@ -24,6 +24,10 @@
 // 13. A review made under another review.reviewers or review.reviewer_web
 //     passes the push (neither moves the change id), or a receipt written
 //     before reviewer lists stops passing.
+// 14. A review that ran in another mode than review.stages sets passes the
+//     push, so `review --stages one-step` gets past a staged repo's gate (or
+//     a staged review past a one-step repo's); or a receipt written before
+//     modes, or a legacy receipt, no longer gets the decision it got before.
 import { describe, expect, it } from "vitest";
 import { finalizeReview } from "./finalize.js";
 import { checkPush, gateReceipt } from "./push-gate.js";
@@ -153,6 +157,63 @@ describe("checkPush", () => {
     const d = checkPush({ currentChangeId: change.id, receipt: complete(null), config: makeConfig({ blockOnSeverity: "critical" }) });
     expect(d.decision).toBe("deny");
     expect(d.message).toContain("under the current block_on_severity");
+  });
+});
+
+describe("checkPush and the review mode", () => {
+  const ran = (mode: "one-step" | "staged", blockOn: "major" | null): Report => ({ ...judged(null), verdict: "passed", block_on_severity: blockOn, review_mode: { mode, source: "flag", reason: null } });
+  const receipt = (mode: "one-step" | "staged", blockOn: "major" | null, config = makeConfig({ blockOnSeverity: blockOn })): GateReceipt => gateReceipt(ran(mode, blockOn), "complete", DIR, HTML, config);
+
+  it("14. the receipt records the mode that ran, and a report without one gives a receipt without one", () => {
+    expect(receipt("one-step", null).mode).toBe("one-step");
+    expect(receipt("staged", null).mode).toBe("staged");
+    expect("mode" in complete(null)).toBe(false);
+    expect("mode" in legacy(null)).toBe(false);
+  });
+
+  it("14. a one-step receipt in a repo with review.stages true is denied under a threshold, and abstains with the reason without one", () => {
+    const staged = makeConfig({ blockOnSeverity: "major", stages: true });
+    const denied = checkPush({ currentChangeId: change.id, receipt: receipt("one-step", "major", staged), config: staged });
+    expect(denied.decision).toBe("deny");
+    expect(denied.message).toContain("has not reviewed this change under the current review.stages (the review ran one-step, and review.stages: true requires staged)");
+    expect(denied.message).toContain("block_on_severity: major");
+    const quiet = makeConfig({ stages: true });
+    const abstained = checkPush({ currentChangeId: change.id, receipt: receipt("one-step", null, quiet), config: quiet });
+    expect(abstained.decision).toBe("abstain");
+    expect(abstained.message).toContain("under the current review.stages");
+    expect(abstained.message).toContain("Run openqodex review before pushing.");
+  });
+
+  it("14. a staged receipt in a repo with review.stages false is refused", () => {
+    const oneStep = makeConfig({ blockOnSeverity: "major", stages: false });
+    const d = checkPush({ currentChangeId: change.id, receipt: receipt("staged", "major", oneStep), config: oneStep });
+    expect(d.decision).toBe("deny");
+    expect(d.message).toContain("(the review ran staged, and review.stages: false requires one-step)");
+  });
+
+  it("14. a receipt in the mode review.stages sets counts, in either mode", () => {
+    for (const [mode, stages] of [["staged", true], ["one-step", false]] as const) {
+      const config = makeConfig({ blockOnSeverity: "major", stages });
+      expect(checkPush({ currentChangeId: change.id, receipt: receipt(mode, "major", config), config })).toEqual({ decision: "abstain", message: null });
+    }
+  });
+
+  it("14. a receipt without a mode and a legacy receipt get the decisions they got before modes, in either mode", () => {
+    for (const stages of [true, false]) {
+      // A complete passing review, judged under the same threshold: silent.
+      const passing = { ...complete(null), verdict: "passed" as const, block_on_severity: "critical" as const };
+      expect(checkPush({ currentChangeId: change.id, receipt: passing, config: makeConfig({ blockOnSeverity: "critical", stages }) })).toEqual({ decision: "abstain", message: null });
+      // A complete blocked review: denied for its findings.
+      const blocked = checkPush({ currentChangeId: change.id, receipt: complete("critical"), config: makeConfig({ blockOnSeverity: "critical", stages }) });
+      expect(blocked.decision).toBe("deny");
+      expect(blocked.message).toContain("the review of this change found");
+      // A legacy passing review: counts, and names the coding agent.
+      const legacyPass = { ...legacy(null), verdict: "passed" as const, block_on_severity: "critical" as const };
+      const l = checkPush({ currentChangeId: change.id, receipt: legacyPass, config: makeConfig({ blockOnSeverity: "critical", stages }) });
+      expect(l.decision).toBe("abstain");
+      expect(l.message).toContain("reviewed by the coding agent you are using");
+      expect(l.message).not.toContain("review.stages");
+    }
   });
 });
 

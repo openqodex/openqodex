@@ -283,6 +283,17 @@ describe("an entry that cannot serve partway", () => {
     expect(err).not.toContain("the review starts again");
   });
 
+  it("5. in a staged run, a start-up that could not be checked opens no further session and tries no next entry", async () => {
+    const UNCHECKED = "the reviewer's start-up could not be checked: Claude Code gave no readable list of tools, MCP servers and memory.";
+    const claude = fake("claude", { fail: () => UNCHECKED });
+    const codex = fake("codex");
+    expect(await review([claude, codex], listing(["tool: claude", "tool: codex"]))).toBe(2);
+    // The unit's two finders start together; neither is tried a second time.
+    expect(claude.starts).toHaveLength(2);
+    expect(codex.starts).toHaveLength(0);
+    expect(JSON.stringify(JSON.parse(out) as Report)).toContain(UNCHECKED);
+  });
+
   it("6, 7. when every entry fails or is passed over, the run is Full review unavailable naming each, and no unlisted reviewer starts", async () => {
     const codex = fake("codex", { fail: () => LIMIT });
     const cursor = fake("cursor");

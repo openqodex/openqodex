@@ -16,6 +16,8 @@
 //     one, makes the manifest scan rescan the text: quadratic time.
 // 16. A modified JSON file whose disk-spilled patch exceeds 5 MB loses its old
 //     side and emits unknown counts with an old side unavailable omission.
+// 17. A store page planned at the bound fits its local finder brief but not
+//     its longer contracts brief, so that unit never starts.
 import { writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, expect, it } from "vitest";
@@ -23,8 +25,9 @@ import { DiffStore, buildFindBrief, buildVerifyBrief, cleanupDiffs, readCoverage
 import type { FindAnswer, HunkRef, ReviewUnit, VerifyBatch } from "@openqodex/core";
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { jsonDigest, storeSections } from "../src/digest.js";
-import { MAX_BRIEF_BYTES, citedDigest, obligations, unitsOf } from "../src/units.js";
+import { MAX_BRIEF_BYTES, citedDigest, longestBrief, obligations, unitsOf } from "../src/units.js";
 import { runStagedReview } from "../src/stages.js";
+import { fragmentSnapshotText } from "../src/line-fragments.js";
 import { expectLinearRepeated, growthTests, repeatedCpuMs } from "../../graph/src/test-timing.js";
 import { cleanupFixtures, fixture, candidate, verdict } from "./staged-fixture.js";
 afterAll(cleanupFixtures);
@@ -59,7 +62,7 @@ it("paginates 3000 records with every scalar once and credits only sent pages", 
     verifyBrief: () => { throw new Error("No candidate needs verification."); },
     openSession: () => ({ close() {}, async send(text) {
       const unit = briefs.get(text)!;
-      return { finalText: JSON.stringify({ version: "find-1", change_id: f.change.id, unit: unit.id, examined: ["d1"], analysis: [{ hunk: "d1", changed: "Records changed.", could_break: "Values can be invalid." }], candidates: [] }), calls: [], failure: null, sessionId: null, usage: { turns: 1, input_tokens: 1, output_tokens: 1, cost_usd: 0 } };
+      return { finalText: JSON.stringify({ version: "find-2", change_id: f.change.id, unit: unit.id, examined: ["d1"], analysis: [{ hunks: ["d1"], changed: "Records changed.", could_break: "Values can be invalid.", outcome: "ruled_out" as const, why: "No defect here." }], candidates: [] }), calls: [], failure: null, sessionId: null, usage: { turns: 1, input_tokens: 1, output_tokens: 1, cost_usd: 0 } };
     } }),
   });
   expect(result.missing).toEqual([]);
@@ -153,7 +156,7 @@ it("verifies a store finding near the page bound using only its cited file entri
     openSession: () => ({ close() {}, async send(text) {
       const b = mapped.get(text)!;
       if (b.unit) {
-        const answer: FindAnswer = { version: "find-1", change_id: f.change.id, unit: b.unit.id, examined: ["d1"], analysis: [{ hunk: "d1", changed: "Store changed.", could_break: "Unsafe inputs." }], candidates: b.unit.files.includes(paths[0]!) ? [{ ...candidate(paths[0]!), evidence: [candidate(paths[0]!).evidence[0]!, { file_path: paths[1]!, line_number: 1, quote: "unsafe operation" }] }] : [] };
+        const answer: FindAnswer = { version: "find-2", change_id: f.change.id, unit: b.unit.id, examined: ["d1"], analysis: [{ hunks: ["d1"], changed: "Store changed.", could_break: "Unsafe inputs.", outcome: "ruled_out" as const, why: "No defect here." }], candidates: b.unit.files.includes(paths[0]!) ? [{ ...candidate(paths[0]!), evidence: [candidate(paths[0]!).evidence[0]!, { file_path: paths[1]!, line_number: 1, quote: "unsafe operation" }] }] : [] };
         return { finalText: JSON.stringify(answer), calls: [], failure: null, sessionId: null, usage: { turns: 1, input_tokens: 1, output_tokens: 1, cost_usd: 0 } };
       }
       verified.push(text);
@@ -166,6 +169,28 @@ it("verifies a store finding near the page bound using only its cited file entri
   expect(Buffer.byteLength(verified[0]!)).toBeLessThanOrEqual(MAX_BRIEF_BYTES);
   expect(verified[0]).toContain(paths[1]! + ":1-31");
   expect(verified[0]).not.toContain(paths[100]! + ":1-31");
+});
+
+it("plans every store page so that both finder briefs fit, the longer contracts one included", () => {
+  const f = fixture(["a.txt"]);
+  const paths = Array.from({ length: 1100 }, (_, i) => `node_modules/${"directory/".repeat(8)}${i}`);
+  f.change.files = paths.map((path) => ({ path, status: "added", oldPath: null, binary: false }));
+  f.change.changedPaths = paths;
+  f.change.diffs = [];
+  f.change.coverage = new Map(paths.map((path) => [path, makeLineSet(Array.from({ length: 31 }, (_, i) => i + 1))]));
+  for (const path of paths) { mkdirSync(dirname(join(f.dir, path)), { recursive: true }); writeFileSync(join(f.dir, path), "unsafe operation\n".repeat(31)); }
+  const shared = { ...f, lenses: [], secrets: [] };
+  // As in a real review, the contracts pass carries its own callers block,
+  // so its brief is longer than the local one by more than its pass text.
+  const find = (unit: ReviewUnit, pass: "local" | "contracts") => buildFindBrief({ ...shared, neighbourhoodBlock: pass === "contracts" ? "caller of a changed declaration\n".repeat(400) : "" }, unit, pass);
+  const units = unitsOf(f.change, obligations(f.change, fragmentSnapshotText(f.dir)), (unit, both) => longestBrief(unit, find, both));
+  expect(units.length).toBeGreaterThan(1);
+  expect(units.every((u) => u.digest?.kind === "store")).toBe(true);
+  // The pages are packed to the bound, so the contracts brief decides.
+  expect(units.some((u) => Buffer.byteLength(find(u, "local").text) > MAX_BRIEF_BYTES - 16 * 1024)).toBe(true);
+  const over = units.flatMap((u) => (["local", "contracts"] as const).filter((pass) => Buffer.byteLength(find(u, pass).text) > MAX_BRIEF_BYTES).map((pass) => `${u.id} ${pass}`));
+  expect(over).toEqual([]);
+  expect(units.flatMap((u) => u.hunks).filter((h) => h.note)).toEqual([]);
 });
 
 it("redacts a 300-digit numeric value before showing its first 120 characters", () => {
