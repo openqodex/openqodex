@@ -26,6 +26,7 @@ import { isAbsolute, join } from "node:path";
 import {
   DEFAULT_CONFIG,
   MANIFEST_VERSION,
+  MAX_UNIT_LENSES_BYTES,
   OpenQodexError,
   display,
   buildDisplay,
@@ -57,6 +58,7 @@ import {
   outsideFromScan,
   safeGit,
   selectLenses,
+  selectLensesForUnit,
   verdictFor,
   resolveInstructionFiles,
   shortenedMissing,
@@ -979,12 +981,13 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       try { block = render(); } catch { /* The brief keeps the code around the change. */ }
       return [block, neighbourhoodBlock(files, NEIGHBOURHOOD_BLOCK_BYTES - Buffer.byteLength(block))].filter(Boolean).join("\n\n");
     };
+    const covered = ruleCoverage(p);
     if (prep.whole) {
       clock.enter("graph");
       const hot = await buildHotSpots(p, graphHost, inputs.noGraph);
       clock.enter("brief");
       impact = hot.impact;
-      lenses = wholeRepoLenses(prep.whole, ruleCoverage(p));
+      lenses = wholeRepoLenses(prep.whole, covered);
       brief = buildReviewerBrief({ change, scan, lenses, config, secrets: p.secrets, instructions: instructions.text, instructionFiles: instructions.files, ...(instructions.from ? { instructionsFrom: instructions.from } : {}), whole: { hot: hot.hot, graphNote: hot.note, inventory: buildInventory(prep.whole, scan) }, confidenceFloor: inputs.confidenceFloor, context: context?.shown });
       // A whole-repository review is one pass, with no mode on record.
       mode = resolveMode(inputs.mode, { stages: config.stages, whole: true, model: chosen !== null && "model" in chosen, lines: 0, diffBytes: 0, diffFits: true, candidates: 0 });
@@ -1012,7 +1015,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         neighbourhood.cause = "error";
       }
       clock.enter("brief");
-      lenses = selectLenses(change, undefined, ruleCoverage(p));
+      lenses = selectLenses(change, undefined, covered);
       // The code of the callers the graph names for the changed
       // declarations, as the staged contracts finder gets it, within that
       // block's own cap; left out when it cannot be rendered. It comes
@@ -1194,12 +1197,29 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         ...(deps.scoped?.folderScopes ? { admit: deps.scoped.admit } : {}),
       };
       const briefArgs = { change, scan, lenses, config, secrets: p.secrets, impactBlock: renderImpactBlock(impact), hasGraph: impact.status === "ok" || impact.status === "partial", instructions: instructions.text, instructionFiles: instructions.files, ...(instructions.from ? { instructionsFrom: instructions.from } : {}), target: prep.target, confidenceFloor: inputs.confidenceFloor, context: context?.shown };
-      const findBrief = (unit: ReviewUnit, pass: import("@openqodex/core").FindPass) => buildFindBrief({ ...briefArgs, neighbourhoodBlock: pass === "contracts" ? withCrossFile(() => renderContractsBlock(neighbourhood, unit.files), unit.files) : neighbourhoodBlock(unit.files) }, unit, pass);
+      const unitLensCache = new Map<string, SelectedLens[]>();
+      const lensesForUnit = (files: readonly string[]): SelectedLens[] => {
+        const key = files.join("\0");
+        let selected = unitLensCache.get(key);
+        if (!selected) {
+          selected = selectLensesForUnit(change, files, undefined, covered);
+          unitLensCache.set(key, selected);
+        }
+        return selected;
+      };
+      const findBrief = (unit: ReviewUnit, pass: import("@openqodex/core").FindPass) => {
+        const unitLenses = lensesForUnit(unit.files);
+        return {
+          ...buildFindBrief({ ...briefArgs, lenses: unitLenses, neighbourhoodBlock: pass === "contracts" ? withCrossFile(() => renderContractsBlock(neighbourhood, unit.files), unit.files) : neighbourhoodBlock(unit.files) }, unit, pass),
+          lenses: unitLenses,
+        };
+      };
       // Each part is cut small enough to fit a brief beside the blocks every
-      // finder brief holds (the instructions, the context items, the graph)
-      // and the most its own unit's code around the change can add.
+      // finder brief holds (the instructions, the context items, the graph),
+      // the most its own unit's code around the change can add, and the most
+      // its per-unit lenses can add.
       const stageable = mode.staged && !prep.whole && refused === null;
-      const partBytes = stageable ? partBudget(Buffer.byteLength(longestBrief({ id: "u1", files: [], hunks: [], diffBytes: 0 }, findBrief, true), "utf8") + NEIGHBOURHOOD_BLOCK_BYTES) : undefined;
+      const partBytes = stageable ? partBudget(Buffer.byteLength(longestBrief({ id: "u1", files: [], hunks: [], diffBytes: 0 }, findBrief, true), "utf8") + NEIGHBOURHOOD_BLOCK_BYTES + MAX_UNIT_LENSES_BYTES) : undefined;
       // Side by side, the parts depend on the change only: every seat takes
       // the first seat's.
       const parts = ctx.seat !== null && sharedParts !== null ? sharedParts : (() => {
@@ -1215,6 +1235,19 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       const unitCount = units.length;
       const staged = mode.staged && !prep.whole && refused === null && inventory.length > 0;
       if (staged) {
+        const stagedLenses: SelectedLens[] = [];
+        const seenLenses = new Set<string>();
+        for (const unit of units) {
+          for (const lens of lensesForUnit(unit.files)) {
+            if (seenLenses.has(lens.name)) continue;
+            seenLenses.add(lens.name);
+            stagedLenses.push(lens);
+          }
+        }
+        const stagedManifest: RunManifest = {
+          ...manifest,
+          lenses: stagedLenses.map((l) => ({ name: l.name, confidenceFloor: l.confidenceFloor })),
+        };
         const startedIso = new Date(deps.now()).toISOString();
         const started = deps.now();
         const shared: CallRecord[] = [];
@@ -1223,12 +1256,12 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         clock.enter("reviewer");
         say(`Reviewer: ${label}; staged review, ${unitCount} units, ${unitCount * 2} finder sessions, then verifiers; this takes several minutes`);
         const stagedRun = await runStagedReview({
-          snapshotDir: prep.snapshot.tree, change, citationChange: full, scan, config, manifest, secrets: p.secrets, deadline, now: deps.now, traced, model: model !== null, timedOut: inputs.timedOut, confidenceFloor: inputs.confidenceFloor, instructionFiles: instructions.files, say, stopped: () => stopped || unserved !== null || unchecked !== null,
+          snapshotDir: prep.snapshot.tree, change, citationChange: full, scan, config, manifest: stagedManifest, secrets: p.secrets, deadline, now: deps.now, traced, model: model !== null, timedOut: inputs.timedOut, confidenceFloor: inputs.confidenceFloor, instructionFiles: instructions.files, say, stopped: () => stopped || unserved !== null || unchecked !== null,
           inventory, units, findBrief,
           onUnits: (units) => ctx.emit({ type: "staged-units", units }),
           // The verifier also gets the code around every changed file its
           // candidates cite, and the cited lines of every other file.
-          verifyBrief: (batch) => buildVerifyBrief({ ...briefArgs, neighbourhoodBlock: withCrossFile(() => renderCitedBlock(prep.snapshot.tree, batch, p.secrets), [batch.file, ...batch.candidates.flatMap((c) => c.kind === "finder" ? c.candidate.evidence.filter((e) => !e.removed).map((e) => e.file_path) : [])]) }, batch),
+          verifyBrief: (batch) => buildVerifyBrief({ ...briefArgs, lenses: stagedLenses, neighbourhoodBlock: withCrossFile(() => renderCitedBlock(prep.snapshot.tree, batch, p.secrets), [batch.file, ...batch.candidates.flatMap((c) => c.kind === "finder" ? c.candidate.evidence.filter((e) => !e.removed).map((e) => e.file_path) : [])]) }, batch),
           openSession: (role) => {
             if (stopped) throw new Error("the review stopped");
             if (unserved !== null) throw new Error(unserved);
