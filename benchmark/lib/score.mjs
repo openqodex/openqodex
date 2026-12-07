@@ -658,6 +658,7 @@ export const originOf = (suite) => ORIGINS[suite ?? "planted"] ?? null;
 // Register authored suites separately from the frozen scoring rules.
 // Their case hashes identify the fixtures; they use the same planted rules.
 ORIGINS.conventions = "planted";
+ORIGINS["doc-drift"] = "planted";
 
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 export const jobIdOf = (caseId, config, repeat) => `${caseId}/${config}/${repeat}`;
