@@ -191,6 +191,9 @@ const TYPES = [
   "ContextItem",
   "ContextKind",
   "Disagreement",
+  "ReviewModeName",
+  "AutoModeReason",
+  "ReviewModeRecord",
 ];
 
 // What each namespace holds: the same functions as the named exports.
