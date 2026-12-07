@@ -182,38 +182,46 @@ function checkBaseUrl(raw: unknown): { url: string; host: string } | string {
 
 const KEY_ENV = /^[A-Z][A-Z0-9_]{0,63}$/;
 
-// A provider refused after its address and key variable were read: it still
+// A provider refused for anything but its address or key variable: it still
 // holds that variable, so no provider below it sends the key elsewhere.
 type Refused = Pick<ProviderDefinition, "name" | "baseUrl" | "host" | "keyEnv"> & { problem: string };
 
-// One provider of the block, or why it cannot be used.
+// One provider of the block, or why it cannot be used. Its address and key
+// variable are read before anything else is refused, so a provider refused
+// for anything else still holds its key variable (Refused).
 function definition(name: string, value: unknown): ProviderDefinition | Refused | string {
   const nameBad = providerNameProblem(name);
-  if (nameBad !== null) return `providers.${shownValue(name)}: ${nameBad}`;
-  if (value !== null && value !== true && !isRecord(value)) return `providers.${name} must be on (written alone, {} or true), off (false) or a set of keys.`;
+  const named = nameBad === null ? null : `providers.${shownValue(name)}: ${nameBad}`;
+  if (value !== null && value !== true && !isRecord(value)) return named ?? `providers.${name} must be on (written alone, {} or true), off (false) or a set of keys.`;
   const v: Record<string, unknown> = isRecord(value) ? value : {};
+  let unknown: string | null = null;
   for (const key of Object.keys(v)) {
     if (KNOWN.includes(key)) continue;
-    if (KEY_WORDS.includes(key.toLowerCase().replace(/-/g, "_"))) return KEY_IN_FILE;
-    const near = nearestName(key, KNOWN);
-    return `unknown key ${shownValue(key)} under providers.${name}${near === null ? "" : ` (did you mean ${near}?)`}`;
+    if (KEY_WORDS.includes(key.toLowerCase().replace(/-/g, "_"))) unknown = KEY_IN_FILE;
+    else {
+      const near = nearestName(key, KNOWN);
+      unknown = `unknown key ${shownValue(key)} under providers.${name}${near === null ? "" : ` (did you mean ${near}?)`}`;
+    }
+    break;
   }
+  // What is refused first, as before, once the address and key are read.
+  const first = named ?? unknown;
   const preset = providerPreset(name);
   let keyEnv: string | null | undefined;
   if (v.key_env !== undefined) {
     if (v.key_env === "none") keyEnv = null;
-    else if (typeof v.key_env !== "string" || !KEY_ENV.test(v.key_env)) return "key_env takes the name of an environment variable, such as OPENROUTER_API_KEY, never the key itself.";
-    else if (neverAKey(v.key_env)) return NEVER_KEY_LINE(v.key_env);
+    else if (typeof v.key_env !== "string" || !KEY_ENV.test(v.key_env)) return first ?? "key_env takes the name of an environment variable, such as OPENROUTER_API_KEY, never the key itself.";
+    else if (neverAKey(v.key_env)) return first ?? NEVER_KEY_LINE(v.key_env);
     else keyEnv = v.key_env;
   }
   let baseUrl: string;
   let host: string;
   let keyOptional = false;
   if (v.base_url !== undefined) {
-    if (preset !== undefined && !preset.movable) return `${name} is a built-in name. Its address is fixed. Use another name for your own address.`;
+    if (preset !== undefined && !preset.movable) return first ?? `${name} is a built-in name. Its address is fixed. Use another name for your own address.`;
     const checked = checkBaseUrl(v.base_url);
-    if (typeof checked === "string") return checked;
-    if (keyEnv === undefined) return `${name} sets base_url but no key_env. Name the variable that holds its key. Write key_env: none when the address needs no key.`;
+    if (typeof checked === "string") return first ?? checked;
+    if (keyEnv === undefined) return first ?? `${name} sets base_url but no key_env. Name the variable that holds its key. Write key_env: none when the address needs no key.`;
     ({ url: baseUrl, host } = checked);
   } else if (preset !== undefined) {
     baseUrl = preset.baseUrl;
@@ -221,9 +229,10 @@ function definition(name: string, value: unknown): ProviderDefinition | Refused 
     keyOptional = keyEnv === undefined && preset.keyOptional;
     if (keyEnv === undefined) keyEnv = preset.keyEnv;
   } else {
-    return `${name} needs base_url and key_env. Add them under providers.${name} in ~/.openqodex/config.yaml.`;
+    return first ?? `${name} needs base_url and key_env. Add them under providers.${name} in ~/.openqodex/config.yaml.`;
   }
   const refused = (problem: string): Refused => ({ name, baseUrl: baseUrl!, host: host!, keyEnv: keyEnv!, problem });
+  if (first !== null) return refused(first);
   const max = v.max_output_tokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
   if (!(typeof max === "number" && Number.isInteger(max) && max >= 256 && max <= 200000)) return refused(`max_output_tokens under providers.${name} must be a whole number from 256 to 200000, not ${shownValue(max)}.`);
   for (const key of ["fallback", "allow_env_proxy"]) if (v[key] !== undefined && typeof v[key] !== "boolean") return refused(`${key} under providers.${name} must be true or false.`);
