@@ -39,6 +39,8 @@ export { admitted } from "./scopes.js";
 export type { Admit } from "./scopes.js";
 export { NEIGHBOURHOOD_BLOCK_BYTES, NEIGHBOURHOOD_MAX_BYTES, NEIGHBOURHOOD_TIME_MS, buildNeighbourhood, renderNeighbourhoodBlock } from "./neighbourhood.js";
 export type { Neighbourhood, NeighbourhoodSite, NeighbourhoodSymbol } from "./neighbourhood.js";
+export { SURFACE_BLOCK_BYTES, extractAdjacentDocComments, extractSurfaces, renderSurfaceBlock, searchSurfaces } from "./surfaces.js";
+export type { AdjacentDocComment, Surface, SurfaceBudget, SurfaceHit, SurfaceHitKind, SurfaceKind } from "./surfaces.js";
 export { MissingObjects, materialize, materializedSnapshots, scopedBaseReader, snapshotInventory } from "./materialize.js";
 export type { Materialized, MaterializedFile, SkippedEntry } from "./materialize.js";
 export { decideIncremental, deltaChange, reviewChanges } from "./incremental.js";

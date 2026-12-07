@@ -927,6 +927,7 @@ export function buildReviewerBrief(args: {
   // work steps then name its block and its answer files.
   hasGraph?: boolean;
   neighbourhoodBlock?: string;
+  surfaceBlock?: string;
   instructions?: string;
   instructionFiles?: readonly InstructionFile[];
   target?: RunTarget;
@@ -977,6 +978,7 @@ export function buildReviewerBrief(args: {
     candidatesBlockV2(scan),
     args.impactBlock ?? "",
     args.neighbourhoodBlock ?? "",
+    args.surfaceBlock ?? "",
     lensBlock(args.lenses),
     computeMissingTestSignal(change.changedPaths) ? MISSING_TESTS : "",
     changedFilesBlock(change),
