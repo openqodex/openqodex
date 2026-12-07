@@ -56,6 +56,8 @@
 //     blank list, a bad max_output_tokens, an unknown key, a key written
 //     in the file, its name) does not hold that variable, so a provider
 //     below it sends the key to another host (Codex reviews of issue 541).
+// 21. A provider named with digits jumps ahead of an earlier provider in
+//     YAML file order and claims a shared key variable (issue 554).
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
@@ -262,14 +264,32 @@ describe("the providers block", () => {
     expect(resolve("providers:\n  openrouter:\n", "openrouter", "m", env, join(work, "app")).ok).toBe(true);
   });
 
-  it("20. a provider refused after its address and key were read still holds its key variable", () => {
+  it("20. a provider refused after its address and key were read still holds its key variable without claiming it sends the key", () => {
     for (const late of ["    repos:\n", "    max_output_tokens: 1\n", "    colour: red\n", "    api_key: k\n"]) {
       const yaml = `providers:\n  a:\n    base_url: https://a.example.com\n    key_env: SHARED\n${late}  b:\n    base_url: https://b.example.com\n    key_env: SHARED\n`;
-      expect(reason(resolve(yaml, "b", "m", { SHARED: "k" })), late).toBe("SHARED belongs to a.example.com, where a sends it. b would send it to b.example.com. Use another variable.");
+      expect(reason(resolve(yaml, "b", "m", { SHARED: "k" })), late).toBe("SHARED belongs to a.example.com, held for refused provider a. b would send it to b.example.com. Use another variable.");
     }
     // A name that is refused still holds the variable it was written with.
     const named = "providers:\n  Mine:\n    base_url: https://a.example.com\n    key_env: SHARED\n  b:\n    base_url: https://b.example.com\n    key_env: SHARED\n";
-    expect(reason(resolve(named, "b", "m", { SHARED: "k" }))).toBe("SHARED belongs to a.example.com, where Mine sends it. b would send it to b.example.com. Use another variable.");
+    expect(reason(resolve(named, "b", "m", { SHARED: "k" }))).toBe("SHARED belongs to a.example.com, held for refused provider Mine. b would send it to b.example.com. Use another variable.");
+  });
+
+  it("21. a provider named with digits keeps file order rather than claiming a key variable ahead of an earlier provider", () => {
+    const env = { SHARED: "k" };
+    // Earlier valid provider keeps SHARED even when a later refused integer-named provider shares it.
+    const laterNumeric = "providers:\n  alpha:\n    base_url: https://a.example.com\n    key_env: SHARED\n  1:\n    base_url: https://b.example.com\n    key_env: SHARED\n";
+    const resolvedAlpha = resolve(laterNumeric, "alpha", "m", env);
+    expect(resolvedAlpha.ok && resolvedAlpha.baseUrl).toBe("https://a.example.com");
+    expect(reason(resolve(laterNumeric, "1", "m", env))).toMatch(/^providers\.1: a provider's name is lower case letters/);
+
+    // Earlier valid provider also owns SHARED against a later valid named provider, including across numeric keys.
+    const mixedOrder = "providers:\n  alpha:\n    base_url: https://a.example.com\n    key_env: SHARED\n  1:\n    base_url: https://other.example.com\n    key_env: SHARED\n  beta:\n    base_url: https://b.example.com\n    key_env: SHARED\n";
+    expect(resolve(mixedOrder, "alpha", "m", env).ok).toBe(true);
+    expect(reason(resolve(mixedOrder, "beta", "m", env))).toBe("SHARED belongs to a.example.com, where alpha sends it. beta would send it to b.example.com. Use another variable.");
+
+    // When the integer-named refused provider really comes first in YAML order, it still holds the variable without claiming it sends the key.
+    const earlierNumeric = "providers:\n  1:\n    base_url: https://b.example.com\n    key_env: SHARED\n  alpha:\n    base_url: https://a.example.com\n    key_env: SHARED\n";
+    expect(reason(resolve(earlierNumeric, "alpha", "m", env))).toBe("SHARED belongs to b.example.com, held for refused provider 1. alpha would send it to a.example.com. Use another variable.");
   });
 
   it("15. a machine provider named as a reviewer, or not in lower case, is refused", () => {

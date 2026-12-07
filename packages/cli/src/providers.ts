@@ -19,7 +19,7 @@ import { existsSync, lstatSync, realpathSync } from "node:fs";
 import type { Stats } from "node:fs";
 import { userInfo } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { parseDocument } from "yaml";
+import { isMap, isNode, parseDocument } from "yaml";
 import { FolderReader, NEVER_KEY_LINE, PROVIDER_MODEL, VENDOR_KEYS, neverAKey, nearestName, notSetUpLine, providerNameProblem, providerPreset, shownValue, writableByMeAlone } from "@openqodex/core";
 import { openqodexHomeDir } from "./launcher.js";
 
@@ -250,6 +250,26 @@ function definition(name: string, value: unknown): ProviderDefinition | Refused 
   return { name, baseUrl: baseUrl!, host: host!, keyEnv: keyEnv!, keyOptional, maxOutputTokens: max, fallback: v.fallback === true, models, repos, allowEnvProxy: v.allow_env_proxy === true };
 }
 
+// Keep config.yaml's written provider order; Object.entries hoists
+// integer-like names (such as "1") before earlier named keys.
+function orderedProviderEntries(doc: ReturnType<typeof parseDocument>, providers: Record<string, unknown>): Array<[string, unknown]> {
+  const node = doc.get("providers", true);
+  if (!isMap(node)) return Object.entries(providers);
+  const seen = new Set<string>();
+  const entries: Array<[string, unknown]> = [];
+  for (const pair of node.items) {
+    const rawKey = pair.key == null ? "" : String(isNode(pair.key) ? pair.key.toJS(doc) : pair.key);
+    if (seen.has(rawKey)) continue;
+    seen.add(rawKey);
+    const desc = Object.getOwnPropertyDescriptor(providers, rawKey);
+    if (desc !== undefined) entries.push([rawKey, desc.value]);
+  }
+  for (const entry of Object.entries(providers)) {
+    if (!seen.has(entry[0])) entries.push(entry);
+  }
+  return entries;
+}
+
 // The providers this machine defines, read from the trusted home only.
 // OPENQODEX_PROVIDERS=0 turns every one off for the run (the GitHub Action
 // sets it, so a runner's own providers never get the code).
@@ -295,7 +315,7 @@ export function machineProviders(homes: MachineHomes = machineHomes(), env: Node
   }
   // A key variable belongs to the first address it was written with.
   const owners = new Map<string, ProviderDefinition | Refused>();
-  for (const [name, value] of Object.entries(data.providers)) {
+  for (const [name, value] of orderedProviderEntries(doc, data.providers)) {
     if (value === false) continue;
     const d = definition(name, value);
     if (typeof d === "string") {
@@ -311,7 +331,8 @@ export function machineProviders(homes: MachineHomes = machineHomes(), env: Node
       }
       const first = owners.get(d.keyEnv);
       if (first !== undefined && first.host !== d.host) {
-        out.problems.set(name, problem ?? `${d.keyEnv} belongs to ${first.host}, where ${first.name} sends it. ${name} would send it to ${d.host}. Use another variable.`);
+        const holder = "problem" in first ? `held for refused provider ${first.name}` : `where ${first.name} sends it`;
+        out.problems.set(name, problem ?? `${d.keyEnv} belongs to ${first.host}, ${holder}. ${name} would send it to ${d.host}. Use another variable.`);
         continue;
       }
       if (first === undefined) owners.set(d.keyEnv, d);
