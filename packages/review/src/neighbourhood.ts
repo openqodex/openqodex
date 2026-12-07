@@ -5,8 +5,13 @@ import { join } from "node:path";
 import { changedHunks, diffHunks, display, escapeMarkdown, isTestFile, redactSecrets, secretTexts } from "@openqodex/core";
 import type { Change, ImpactSummary, VerifyCandidate } from "@openqodex/core";
 import { PACKET_DIR, PACKET_ROOT } from "@openqodex/graph";
+import { FLOW_BLOCK_BYTES, FLOW_BRIDGE_MAX_BYTES, FLOW_BRIDGE_MAX_LINES, collectCrossUnitCallers, collectSplitHunkBridges, renderFlowBlock } from "./flow-context.js";
+import type { FlowBridge, FlowCaller } from "./flow-context.js";
 import { redactStored } from "./redact.js";
 import { lineIndex, readLines, snapshotText } from "./snapshot.js";
+
+export { FLOW_BLOCK_BYTES, FLOW_BRIDGE_MAX_BYTES, FLOW_BRIDGE_MAX_LINES, renderFlowBlock };
+export type { FlowBridge, FlowCaller };
 
 // One place a symbol occurs. `kind` says whether a declaration regex matched
 // the line (a label, never a selector). `context` is the lines around it,
@@ -36,6 +41,10 @@ export type Neighbourhood = {
   // Per declaring file, the changed declarations past CONTRACT_SYMBOLS that
   // were never searched for callers.
   contractsLeftOut?: { path: string; count: number }[];
+  // Unchanged lines bridging split hunks inside one declaration.
+  flowBridges?: FlowBridge[];
+  // Certain graph caller edges connecting two changed files across units.
+  flowCallers?: FlowCaller[];
 };
 
 // A declaration the change adds, alters or removes, and where other files
@@ -452,6 +461,15 @@ export function buildNeighbourhood(args: { change: Change; snapshotDir: string; 
       }
     }
     const touchedFiles = new Set(args.change.files.map((f) => f.path));
+    const readChanged = (path: string): string[] | null => {
+      if (cached.has(path)) return cached.get(path)!;
+      const lines = read(path);
+      cached.set(path, lines);
+      return lines;
+    };
+    const flowBridges = collectSplitHunkBridges({ change: args.change, impact: args.impact, readLines: readChanged, secrets: args.secrets, expired });
+    const flowCallers = collectCrossUnitCallers({ impact: args.impact, touchedFiles, readLines: readChanged, secrets: args.secrets, expired });
+    const flow = { ...(flowBridges.length ? { flowBridges } : {}), ...(flowCallers.length ? { flowCallers } : {}) };
     const graphDeclarations: GraphSites = new Map();
     const graph = graphSites(args.impact, names, graphDeclarations);
     const maxFiles = args.maxFilesPerSymbol ?? NEIGHBOURHOOD_MAX_FILES_PER_SYMBOL;
@@ -559,7 +577,7 @@ export function buildNeighbourhood(args: { change: Change; snapshotDir: string; 
     const found: Contract[] = redactStored([...contracts.values()].filter((c) => c.sites > 0).map((c) => ({ name: c.name, declaredIn: [...c.declaredIn], declared: declaredAt(c), callers: [...c.kept].sort((a, b) => a.rank - b.rank || a.order - b.order).map((k) => k.site), sites: c.sites, files: c.files })), args.secrets);
     const timeReason = [timedOut ? `Time cap reached after ${filesRead} of ${totalFiles} files; file counts and sites are partial.` : null, skippedPages ? `Skipped ${skippedPages} diff pages over the 512 KB byte budget.` : null].filter(Boolean).join(" ") || null;
     const causeOf = (cut: boolean) => timedOut ? "time" as const : skippedPages || cut ? "bytes" as const : null;
-    if (symbols.length === 0) return { symbols, packetPath: null, partial: timeReason, cause: causeOf(false), droppedLinked: 0, droppedOther: 0, durationMs: elapsed, contracts: found, ...contractsLeftOut };
+    if (symbols.length === 0) return { symbols, packetPath: null, partial: timeReason, cause: causeOf(false), droppedLinked: 0, droppedOther: 0, durationMs: elapsed, contracts: found, ...contractsLeftOut, ...flow };
     // The symbols the byte cap cut, linked and other. The note names the
     // cut only when a linked one is among them, and then counts them all.
     const dropped = (kept: readonly NeighbourhoodSymbol[]) => {
@@ -578,7 +596,7 @@ export function buildNeighbourhood(args: { change: Change; snapshotDir: string; 
     writePacket(args.snapshotDir, args.impact, text);
     duration();
     const cut = dropped(fit.symbols);
-    return { symbols: fit.symbols, packetPath: PACKET_PATH, partial: [timeReason, sizeReason(fit.symbols)].filter(Boolean).join(" ") || null, cause: causeOf(cut.linked > 0), droppedLinked: cut.linked, droppedOther: cut.other, durationMs: elapsed, contracts: found, ...contractsLeftOut };
+    return { symbols: fit.symbols, packetPath: PACKET_PATH, partial: [timeReason, sizeReason(fit.symbols)].filter(Boolean).join(" ") || null, cause: causeOf(cut.linked > 0), droppedLinked: cut.linked, droppedOther: cut.other, durationMs: elapsed, contracts: found, ...contractsLeftOut, ...flow };
   } catch (error) {
     try { duration(); } catch { /* Keep the last duration if the clock failed. */ }
     return { symbols: [], packetPath: null, partial: redactSecrets(`Could not build code around the change: ${display(error instanceof Error ? error.message : String(error))}`, args.secrets), cause: "error", droppedLinked: 0, droppedOther: 0, durationMs: elapsed };
