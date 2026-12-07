@@ -417,7 +417,7 @@ Only findings on lines 40 to 52 of `deploy.sh` are kept; `scan.trail` records th
 
 ## lenses
 
-A lens is a named bug pattern, one markdown file, that the review hands to the reviewer when a change matches it. The package ships 49. The `replaced-line-drops-behavior` lens checks adjacent removed and added lines for lost effects. It triggers on files with these extensions:
+A lens is a named bug pattern, one markdown file, that the review hands to the reviewer when a change matches it. The package ships 51. The `replaced-line-drops-behavior` lens checks adjacent removed and added lines for lost effects. It triggers on files with these extensions:
 
 - `.c`, `.cc`, `.cpp`, `.cxx`, `.C`, `.h`, `.hh`, `.hpp`, `.hxx`, `.rs`, `.cs`, `.php`
 - `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.mts`, `.cts`, `.py`, `.pyi`, `.go`, `.rb`

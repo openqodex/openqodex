@@ -14,8 +14,9 @@ const PART_SLACK_BYTES = 8 * 1024;
 
 // The most a unit's interfaces brief can hold over its local brief: the
 // code around the change and the callers of its declarations share one
-// 24 KB cap (review-change.ts), and each pass adds its own text.
-const PASS_SPREAD_BYTES = 32 * 1024;
+// 24 KB cap (review-change.ts), the contracts pass adds the 8 KB surface
+// block, and each pass adds its own text.
+const PASS_SPREAD_BYTES = 40 * 1024;
 
 // The most diff one part may carry so that a unit holding only that part
 // fits MAX_BRIEF_BYTES: `fixed` is what every finder brief of the unit holds

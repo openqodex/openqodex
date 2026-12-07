@@ -397,7 +397,7 @@ if (!actionSteps.some((s) => s.run === "pnpm golden:check" && !s.full)) {
 // built packages export them. The review page names each budget's constant
 // once; every page that states a budget states the code's value, and a
 // paragraph that names a budget holds no other KB or rendered-row number.
-const { MAX_UNIT_DIFF_BYTES, MAX_BRIEF_BYTES, DELIVER_LINES, GROUP_DIFF_BYTES } = await import(join(root, "packages/review/dist/index.js"));
+const { MAX_UNIT_DIFF_BYTES, MAX_BRIEF_BYTES, DELIVER_LINES, GROUP_DIFF_BYTES, SURFACE_BLOCK_BYTES } = await import(join(root, "packages/review/dist/index.js"));
 const { DELIVERY_ROW_BYTES, MAX_DIFF_BYTES } = await import(join(root, "packages/core/dist/index.js"));
 const fmt = (n) => n.toLocaleString("en-US");
 const kb = (bytes) => fmt(bytes / 1024);
@@ -412,7 +412,7 @@ for (const { name, text } of BUDGETS) {
   if (!read(reviewPage).includes(`${text} (\`${name}\`)`)) fail(reviewPage, `must say ${text} (\`${name}\`)`);
 }
 // The other KB values a budget paragraph may hold: each is an exported constant.
-const KB_VALUES = new Set([MAX_UNIT_DIFF_BYTES, MAX_BRIEF_BYTES, GROUP_DIFF_BYTES, MAX_DIFF_BYTES].map(kb));
+const KB_VALUES = new Set([MAX_UNIT_DIFF_BYTES, MAX_BRIEF_BYTES, GROUP_DIFF_BYTES, MAX_DIFF_BYTES, SURFACE_BLOCK_BYTES].map(kb));
 const BUDGET_NAME = /\b(?:DELIVER_LINES|MAX_UNIT_DIFF_BYTES|MAX_BRIEF_BYTES)\b|rendered rows|KB of rendered diff|brief bound/;
 for (const rel of BUDGET_PAGES) {
   const text = read(rel);

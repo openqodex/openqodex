@@ -40,6 +40,12 @@ const DEFAULT_CONFIDENCE_FLOOR = 0.7;
 // most specific ones.
 const MAX_LENSES = 4;
 
+// Upper bound on the bytes a unit's rendered lens block (at most MAX_LENSES
+// lenses plus the block heading and intro) adds to a finder brief. Guarded by
+// lenses.test.ts against the shipped catalog so partBudget reserves enough
+// room for per-unit lenses.
+export const MAX_UNIT_LENSES_BYTES = 16 * 1024;
+
 // Parse one lens file: YAML frontmatter between the first two `---` lines,
 // the body after. A file saved with Windows line ends (\r\n) parses the
 // same. Throws on a missing field so a broken lens fails loudly.
@@ -157,7 +163,7 @@ export function extractChangedLineText(diff: string): string {
   return out.join("\n");
 }
 
-function fileTriggerMatches(files: string[], globs?: string[]): boolean {
+function fileTriggerMatches(files: readonly string[], globs?: string[]): boolean {
   if (!globs || globs.length === 0) return true;
   return files.some((path) => globs.some((g) => matchesGlob(path, g)));
 }
@@ -206,7 +212,7 @@ function specificity(lens: Lens): number {
 
 // True when a scanner ran one of the lens's covering rules on every changed
 // file the lens's globs match (every changed file, for a lens without globs).
-function coveredByScanner(lens: Lens, files: string[], covered?: RuleCoverage): boolean {
+function coveredByScanner(lens: Lens, files: readonly string[], covered?: RuleCoverage): boolean {
   if (!covered || !lens.coveredBy || lens.coveredBy.length === 0) return false;
   const globs = lens.triggers.files;
   const mine = globs && globs.length > 0 ? files.filter((path) => globs.some((g) => matchesGlob(path, g))) : files;
@@ -242,14 +248,62 @@ export function selectLensesForDiff(args: { diff: string; files: string[]; catal
   }));
 }
 
-export function selectLenses(change: Change, dir?: string, covered?: RuleCoverage, log: (note: string) => void = console.warn): SelectedLens[] {
-  const catalog = cachedCatalog(dir);
-  const files = change.files.map((f) => f.path);
-  if (!change.diffs) return selectLensesForDiff({ diff: change.diff, files, catalog, covered });
+// Keep only the file sections of a unified diff whose path is in `files`.
+function sliceDiffForFiles(diff: string, files: ReadonlySet<string>): string {
+  const sections: { path: string | null; lines: string[] }[] = [];
+  const rawLines = diff.split("\n");
+  let current: { path: string | null; lines: string[] } | null = null;
+  let inHunk = false;
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i]!;
+    if (line.startsWith("diff --git ")) {
+      current = { path: null, lines: [line] };
+      sections.push(current);
+      inHunk = false;
+      continue;
+    }
+    if (line.startsWith("--- ") && (rawLines[i + 1]?.startsWith("+++ ") ?? false) && (!current || current.path !== null || inHunk)) {
+      current = { path: null, lines: [line] };
+      sections.push(current);
+      inHunk = false;
+      continue;
+    }
+    if (!current) {
+      current = { path: null, lines: [] };
+      sections.push(current);
+    }
+    current.lines.push(line);
+    if (!inHunk && line.startsWith("+++ ")) {
+      const target = unquoteDiffPath(line.slice(4).replace(/\t$/, ""));
+      if (target !== "/dev/null") {
+        current.path = target.startsWith("b/") ? target.slice(2) : target;
+      } else {
+        const oldLine = current.lines.find((l) => l.startsWith("--- "));
+        if (oldLine) {
+          const oldTarget = unquoteDiffPath(oldLine.slice(4).replace(/\t$/, ""));
+          if (oldTarget !== "/dev/null") current.path = oldTarget.startsWith("a/") ? oldTarget.slice(2) : oldTarget;
+        }
+      }
+    } else if (line.startsWith("@@")) {
+      inHunk = true;
+    }
+  }
+  return sections.filter((s) => s.path !== null && files.has(s.path)).map((s) => s.lines.join("\n")).join("\n");
+}
+
+function selectFromDiffs(
+  change: Change,
+  files: readonly string[],
+  catalog: readonly Lens[],
+  covered?: RuleCoverage,
+  log: (note: string) => void = console.warn,
+): SelectedLens[] {
+  const fileSet = new Set(files);
   const textHits = new Set<string>();
   const patterns = catalog.filter((lens) => lens.triggers.hunkRegex).map((lens) => ({ name: lens.name, regex: new RegExp(lens.triggers.hunkRegex!, "i") }));
   const replacements = new Set<string>();
-  for (const entry of change.diffs) {
+  for (const entry of change.diffs!) {
+    if (!fileSet.has(entry.path)) continue;
     if ((diffIndex(change, entry.path)?.replacements.length ?? 0) > 0) replacements.add(entry.path);
     if (textHits.size === patterns.length) continue;
     for (const hunk of diffHunks(change, entry.path, undefined, 512 * 1024, { onLimit: () => log(`Lens selection: skipped a diff page in ${entry.path} over the 512 KB byte budget.`) })) {
@@ -265,4 +319,30 @@ export function selectLenses(change: Change, dir?: string, covered?: RuleCoverag
     && !coveredByScanner(lens, files, covered))
     .sort((a, b) => specificity(b) - specificity(a) || a.confidenceFloor - b.confidenceFloor || a.name.localeCompare(b.name))
     .slice(0, MAX_LENSES).map(({ name, description, confidenceFloor, body }) => ({ name, description, confidenceFloor, body }));
+}
+
+export function selectLenses(change: Change, dir?: string, covered?: RuleCoverage, log: (note: string) => void = console.warn): SelectedLens[] {
+  const catalog = cachedCatalog(dir);
+  const files = change.files.map((f) => f.path);
+  if (!change.diffs) return selectLensesForDiff({ diff: change.diff, files, catalog, covered });
+  return selectFromDiffs(change, files, catalog, covered, log);
+}
+
+// Select up to MAX_LENSES lenses scoped to one staged review unit's files and
+// their diff hunks. Returns no lenses when `unitFiles` is empty.
+export function selectLensesForUnit(
+  change: Change,
+  unitFiles: readonly string[],
+  catalog?: readonly Lens[],
+  covered?: RuleCoverage,
+  log: (note: string) => void = console.warn,
+): SelectedLens[] {
+  const files = [...new Set(unitFiles)];
+  if (files.length === 0) return [];
+  const resolved = catalog ?? cachedCatalog();
+  if (!change.diffs) {
+    const unitDiff = sliceDiffForFiles(change.diff, new Set(files));
+    return selectLensesForDiff({ diff: unitDiff, files, catalog: [...resolved], covered });
+  }
+  return selectFromDiffs(change, files, resolved, covered, log);
 }

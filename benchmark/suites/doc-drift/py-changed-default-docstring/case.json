@@ -1,0 +1,56 @@
+{
+  "id": "py-changed-default-docstring",
+  "guards": "changing a Python default timeout without updating its docstring and configuration table is reported as documentation drift",
+  "language": "python",
+  "framework": "none",
+  "clean": false,
+  "bugs": [
+    {
+      "id": "stale-default-timeout-docs",
+      "file": "client/transport.py",
+      "lines": [
+        36,
+        36
+      ],
+      "anchor": {
+        "line": 36,
+        "text": "effective_timeout = 10.0 if timeout is None else timeout"
+      },
+      "mentions": [
+        "30",
+        "docstring",
+        "configuration.md",
+        "docs",
+        "documentation",
+        "default"
+      ],
+      "kind": [
+        "bug",
+        "maintainability"
+      ],
+      "class": "contract-break",
+      "severity": "major",
+      "found_by": [
+        "reasoning"
+      ],
+      "truth": "send_request changed its default timeout from 30 seconds to 10 seconds, but both its docstring 12 lines above and docs/configuration.md still state 30 seconds. Update the docstring and docs/configuration.md to 10 seconds.",
+      "tags": [],
+      "evidence": [
+        {
+          "file": "client/transport.py",
+          "lines": [
+            24,
+            24
+          ]
+        },
+        {
+          "file": "docs/configuration.md",
+          "lines": [
+            7,
+            7
+          ]
+        }
+      ]
+    }
+  ]
+}

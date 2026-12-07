@@ -5,8 +5,15 @@ import { join } from "node:path";
 import { changedHunks, diffHunks, display, escapeMarkdown, isTestFile, redactSecrets, secretTexts } from "@openqodex/core";
 import type { Change, ImpactSummary, VerifyCandidate } from "@openqodex/core";
 import { PACKET_DIR, PACKET_ROOT } from "@openqodex/graph";
+import { FLOW_BLOCK_BYTES, FLOW_BRIDGE_MAX_BYTES, FLOW_BRIDGE_MAX_LINES, collectCrossUnitCallers, collectSplitHunkBridges, renderFlowBlock } from "./flow-context.js";
+import type { FlowBridge, FlowCaller } from "./flow-context.js";
 import { redactStored } from "./redact.js";
 import { lineIndex, readLines, snapshotText } from "./snapshot.js";
+import { createSurfaceCollector, extractAdjacentDocComments, extractSurfaces } from "./surfaces.js";
+import type { AdjacentDocComment, Surface, SurfaceHit } from "./surfaces.js";
+
+export { FLOW_BLOCK_BYTES, FLOW_BRIDGE_MAX_BYTES, FLOW_BRIDGE_MAX_LINES, renderFlowBlock };
+export type { FlowBridge, FlowCaller };
 
 // One place a symbol occurs. `kind` says whether a declaration regex matched
 // the line (a label, never a selector). `context` is the lines around it,
@@ -36,6 +43,12 @@ export type Neighbourhood = {
   // Per declaring file, the changed declarations past CONTRACT_SYMBOLS that
   // were never searched for callers.
   contractsLeftOut?: { path: string; count: number }[];
+  // Unchanged lines bridging split hunks inside one declaration.
+  flowBridges?: FlowBridge[];
+  // Certain graph caller edges connecting two changed files across units.
+  flowCallers?: FlowCaller[];
+  surfaceHits?: SurfaceHit[];
+  adjacentDocComments?: AdjacentDocComment[];
 };
 
 // A declaration the change adds, alters or removes, and where other files
@@ -100,7 +113,7 @@ type GraphSites = Map<string, Map<number, Set<string>>>;
 
 // Files whose changed lines are prose or generated, never code: no name on
 // them is searched for.
-const PROSE = /\.(?:md|markdown|mdx|txt|text|rst|adoc|asciidoc|org)$|(?:^|\/)(?:LICEN[CS]E|COPYING|NOTICE|AUTHORS|CHANGELOG|README)(?:\.[^/]*)?$/i;
+export const PROSE = /\.(?:md|markdown|mdx|txt|text|rst|adoc|asciidoc|org)$|(?:^|\/)(?:LICEN[CS]E|COPYING|NOTICE|AUTHORS|CHANGELOG|README)(?:\.[^/]*)?$/i;
 const LOCKFILE = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|Gemfile\.lock|poetry\.lock|Pipfile\.lock|composer\.lock|go\.sum|mix\.lock|pubspec\.lock|packages\.lock\.json|flake\.lock|uv\.lock)$|\.lock$/;
 // Config files: only the key a line sets is a name. Code reads a key by its
 // name, so the code that reads a changed key is the code around it; the
@@ -108,9 +121,9 @@ const LOCKFILE = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.
 const CONFIG = /\.(?:json|jsonc|json5|ya?ml|toml|ini|cfg|conf|properties|env)$/i;
 const CONFIG_KEY = /^\s*(?:-\s+)?(?:"([^"\\]+)"|'([^'\\]+)'|([A-Za-z_][\w.-]*))\s*[:=]/;
 // Comment syntax by file kind; a file of any other kind is read whole.
-const SLASH_COMMENTS = /\.(?:[cm]?[jt]sx?|java|kts?|scala|groovy|go|rs|swift|c|cc|cpp|cxx|h|hh|hpp|cs|php|dart|mm|proto|zig|sol)$/i;
-const HASH_COMMENTS = /\.(?:py|pyi|rb|sh|bash|zsh|fish|pl|pm|r|ex|exs|nim|cr|jl|ps1|tcl|mk|cmake)$|(?:^|\/)(?:Makefile|Dockerfile|Rakefile|Gemfile)$/i;
-const DASH_COMMENTS = /\.(?:sql|lua|hs|elm)$/i;
+export const SLASH_COMMENTS = /\.(?:[cm]?[jt]sx?|java|kts?|scala|groovy|go|rs|swift|c|cc|cpp|cxx|h|hh|hpp|cs|php|dart|mm|proto|zig|sol)$/i;
+export const HASH_COMMENTS = /\.(?:py|pyi|rb|sh|bash|zsh|fish|pl|pm|r|ex|exs|nim|cr|jl|ps1|tcl|mk|cmake)$|(?:^|\/)(?:Makefile|Dockerfile|Rakefile|Gemfile)$/i;
+export const DASH_COMMENTS = /\.(?:sql|lua|hs|elm)$/i;
 
 // The part of a changed line its names are read from: the code, without its
 // comments and its string literals (a template's interpolations stay); a
@@ -408,21 +421,32 @@ export function buildNeighbourhood(args: { change: Change; snapshotDir: string; 
       if (symbol.kind !== "file" && symbol.kind !== "module") seed(symbol.name, symbol.file, symbol.snapshot === "current" ? { line: symbol.startLine, end: symbol.endLine } : null);
     }
 
+    const surfaces: Surface[] = [];
+    const adjacentDocComments: AdjacentDocComment[] = [];
     let skippedPages = 0;
     for (const diff of args.change.diffs ?? []) {
       if (expired()) break;
       let inHunk = false;
       let n = 0;
+      let newLine = 1;
       for (const hunk of diffHunks(args.change, diff.path, undefined, MAX_TEXT_BYTES, { onLimit: () => { skippedPages++; } })) {
         if (expired()) break;
         for (const line of redactSecrets(hunk, args.secrets).split("\n")) {
           if (n++ % 256 === 0 && expired()) break;
-          if (line.startsWith("@@")) inHunk = /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/.test(line);
-          else if (inHunk && line.startsWith("-")) {
-            add(diff.path, line.slice(1));
-            if (!binary.has(diff.path)) for (const name of contractNames(line.slice(1))) seed(name, diff.path, null);
-          }
-          else if (!/^[ +\\]/.test(line)) inHunk = false;
+          if (line.startsWith("@@")) {
+            const match = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+            inHunk = match !== null;
+            if (match) newLine = Math.max(1, Number(match[1]));
+          } else if (inHunk && line.startsWith("-")) {
+            const text = line.slice(1);
+            add(diff.path, text);
+            if (!binary.has(diff.path)) {
+              for (const name of contractNames(text)) seed(name, diff.path, null);
+              surfaces.push(...extractSurfaces(diff.path, text, newLine, { removed: true }));
+            }
+          } else if (inHunk && (line.startsWith("+") || line.startsWith(" "))) {
+            newLine++;
+          } else if (!/^[ +\\]/.test(line)) inHunk = false;
         }
       }
     }
@@ -437,21 +461,70 @@ export function buildNeighbourhood(args: { change: Change; snapshotDir: string; 
     // Changed files are read first to discover every candidate. Keep their
     // split lines until the single counting pass, so none is read twice.
     const cached = new Map<string, string[] | null>();
+    const touchedByFile = new Map<string, { name: string; startLine: number }[]>();
+    for (const symbol of args.impact?.symbols ?? []) {
+      if (!touched.has(symbol.id) || symbol.snapshot !== "current" || symbol.kind === "file" || symbol.kind === "module") continue;
+      let list = touchedByFile.get(symbol.file);
+      if (!list) touchedByFile.set(symbol.file, (list = []));
+      list.push({ name: symbol.name, startLine: symbol.startLine });
+    }
     for (const [path, hunks] of ranges) {
       if (expired()) break;
       const lines = read(path);
       cached.set(path, lines);
       if (!lines) continue;
+      let fenceAt: boolean[] | undefined;
+      if (PROSE.test(path)) {
+        fenceAt = [];
+        let fenceChar: string | null = null;
+        let fenceLen = 0;
+        for (let idx = 0; idx < lines.length; idx++) {
+          const line = lines[idx]!;
+          if (fenceChar === null) {
+            const openMatch = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+            if (openMatch && !(openMatch[1]![0] === "`" && openMatch[2]!.includes("`"))) {
+              fenceChar = openMatch[1]![0]!;
+              fenceLen = openMatch[1]!.length;
+            }
+            fenceAt.push(false);
+          } else {
+            const closeMatch = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
+            if (closeMatch && closeMatch[1]![0] === fenceChar && closeMatch[1]!.length >= fenceLen) {
+              fenceChar = null;
+              fenceLen = 0;
+              fenceAt.push(false);
+            } else {
+              fenceAt.push(true);
+            }
+          }
+        }
+      }
       for (const hunk of hunks) {
         for (let i = Math.max(0, hunk.start - 1); i < Math.min(lines.length, hunk.end); i++) {
           if (i % 256 === 0 && expired()) break;
           add(path, lines[i]);
           for (const name of contractNames(lines[i])) seed(name, path, { line: i + 1, end: i + 1 + CONTRACT_DECLARATION_LINES });
+          surfaces.push(...extractSurfaces(path, lines[i], i + 1, fenceAt ? { inFence: fenceAt[i] } : undefined));
         }
         if (timedOut) break;
       }
+      adjacentDocComments.push(...extractAdjacentDocComments(path, lines, hunks, touchedByFile.get(path) ?? [], args.secrets));
     }
+    const surfaceCollector = createSurfaceCollector(surfaces, {
+      changedLines: args.change.coverage,
+      secrets: args.secrets,
+      maxReverseSites: NEIGHBOURHOOD_SITES_PER_SYMBOL,
+    });
     const touchedFiles = new Set(args.change.files.map((f) => f.path));
+    const readChanged = (path: string): string[] | null => {
+      if (cached.has(path)) return cached.get(path)!;
+      const lines = read(path);
+      cached.set(path, lines);
+      return lines;
+    };
+    const flowBridges = collectSplitHunkBridges({ change: args.change, impact: args.impact, readLines: readChanged, secrets: args.secrets, expired });
+    const flowCallers = collectCrossUnitCallers({ impact: args.impact, touchedFiles, readLines: readChanged, secrets: args.secrets, expired });
+    const flow = { ...(flowBridges.length ? { flowBridges } : {}), ...(flowCallers.length ? { flowCallers } : {}) };
     const graphDeclarations: GraphSites = new Map();
     const graph = graphSites(args.impact, names, graphDeclarations);
     const maxFiles = args.maxFilesPerSymbol ?? NEIGHBOURHOOD_MAX_FILES_PER_SYMBOL;
@@ -460,6 +533,7 @@ export function buildNeighbourhood(args: { change: Change; snapshotDir: string; 
       const lines = cached.has(path) ? cached.get(path)! : read(path);
       cached.delete(path);
       if (!lines) continue;
+      if (surfaceCollector.activeCount > 0) surfaceCollector.scanFile(path, lines);
       const seen = new Set<string>();
       const changed = args.change.coverage.get(path);
       const graphLines = graph.get(path);
@@ -546,10 +620,36 @@ export function buildNeighbourhood(args: { change: Change; snapshotDir: string; 
         kept.changedIn.push(file);
       }
     }
+    const surfaceResult = surfaceCollector.finish();
+    // Seed prose-only unit neighbourhoods from reverse tokens found in code/schema.
+    const proseCounts = new Map<string, number>();
+    for (const rev of surfaceResult.reverseSeeds) {
+      if (rev.files > maxFiles || rev.sites.length === 0) continue;
+      const proseFiles = rev.fromPaths.filter((file) => (proseCounts.get(file) ?? 0) < NEIGHBOURHOOD_SYMBOLS_PER_FILE);
+      if (proseFiles.length === 0) continue;
+      let kept = selected.get(rev.token);
+      if (!kept) {
+        kept = {
+          name: rev.token,
+          files: rev.files,
+          changedIn: [],
+          sites: rev.sites.slice(0, NEIGHBOURHOOD_SITES_PER_SYMBOL).map((site) => ({ ...site, from: "text" as const })),
+        };
+        selected.set(rev.token, kept);
+      }
+      for (const file of proseFiles) {
+        if (!kept.changedIn.includes(file)) {
+          kept.changedIn.push(file);
+          proseCounts.set(file, (proseCounts.get(file) ?? 0) + 1);
+        }
+      }
+    }
     duration();
     // Linked symbols first, so the byte cap cuts the others before them.
-    const linkedNames = new Set([...selected.keys()].filter((name) => isLinked(names.get(name)!)));
+    const linkedNames = new Set([...selected.keys()].filter((name) => { const s = names.get(name); return s !== undefined && isLinked(s); }));
     const symbols = redactStored([...selected.values()].sort((a, b) => Number(!linkedNames.has(a.name)) - Number(!linkedNames.has(b.name))), args.secrets);
+    const surfaceHits = redactStored(surfaceResult.hits, args.secrets);
+    const redactedComments = redactStored(adjacentDocComments, args.secrets);
     const leftOutCounts = new Map<string, number>();
     for (const path of leftOut.values()) leftOutCounts.set(path, (leftOutCounts.get(path) ?? 0) + 1);
     const contractsLeftOut = leftOutCounts.size ? { contractsLeftOut: redactStored([...leftOutCounts].map(([path, count]) => ({ path, count })), args.secrets) } : {};
@@ -559,7 +659,7 @@ export function buildNeighbourhood(args: { change: Change; snapshotDir: string; 
     const found: Contract[] = redactStored([...contracts.values()].filter((c) => c.sites > 0).map((c) => ({ name: c.name, declaredIn: [...c.declaredIn], declared: declaredAt(c), callers: [...c.kept].sort((a, b) => a.rank - b.rank || a.order - b.order).map((k) => k.site), sites: c.sites, files: c.files })), args.secrets);
     const timeReason = [timedOut ? `Time cap reached after ${filesRead} of ${totalFiles} files; file counts and sites are partial.` : null, skippedPages ? `Skipped ${skippedPages} diff pages over the 512 KB byte budget.` : null].filter(Boolean).join(" ") || null;
     const causeOf = (cut: boolean) => timedOut ? "time" as const : skippedPages || cut ? "bytes" as const : null;
-    if (symbols.length === 0) return { symbols, packetPath: null, partial: timeReason, cause: causeOf(false), droppedLinked: 0, droppedOther: 0, durationMs: elapsed, contracts: found, ...contractsLeftOut };
+    if (symbols.length === 0) return { symbols, packetPath: null, partial: timeReason, cause: causeOf(false), droppedLinked: 0, droppedOther: 0, durationMs: elapsed, contracts: found, ...contractsLeftOut, ...flow, ...(surfaceHits.length ? { surfaceHits } : {}), ...(redactedComments.length ? { adjacentDocComments: redactedComments } : {}) };
     // The symbols the byte cap cut, linked and other. The note names the
     // cut only when a linked one is among them, and then counts them all.
     const dropped = (kept: readonly NeighbourhoodSymbol[]) => {
@@ -578,7 +678,7 @@ export function buildNeighbourhood(args: { change: Change; snapshotDir: string; 
     writePacket(args.snapshotDir, args.impact, text);
     duration();
     const cut = dropped(fit.symbols);
-    return { symbols: fit.symbols, packetPath: PACKET_PATH, partial: [timeReason, sizeReason(fit.symbols)].filter(Boolean).join(" ") || null, cause: causeOf(cut.linked > 0), droppedLinked: cut.linked, droppedOther: cut.other, durationMs: elapsed, contracts: found, ...contractsLeftOut };
+    return { symbols: fit.symbols, packetPath: PACKET_PATH, partial: [timeReason, sizeReason(fit.symbols)].filter(Boolean).join(" ") || null, cause: causeOf(cut.linked > 0), droppedLinked: cut.linked, droppedOther: cut.other, durationMs: elapsed, contracts: found, ...contractsLeftOut, ...flow, ...(surfaceHits.length ? { surfaceHits } : {}), ...(redactedComments.length ? { adjacentDocComments: redactedComments } : {}) };
   } catch (error) {
     try { duration(); } catch { /* Keep the last duration if the clock failed. */ }
     return { symbols: [], packetPath: null, partial: redactSecrets(`Could not build code around the change: ${display(error instanceof Error ? error.message : String(error))}`, args.secrets), cause: "error", droppedLinked: 0, droppedOther: 0, durationMs: elapsed };

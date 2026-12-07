@@ -1,5 +1,5 @@
 import { FINDER_CONFIDENCE_FLOOR, GLOBAL_CONFIDENCE_FLOOR, hunkFragmentLabel, matchesGlob, oldPathOf, redactByFingerprint, redactSecrets, VERIFY_BATCH_SIZE, verifyPartDistance, hunksBlock, checkSubmission, findingKey, modelCoverage, leftSnapshot, readCoverage, requiredCandidates, severityRank, stagedDiffCache } from "@openqodex/core";
-import type { Change, Config, FindAnswer, FindPass, FindingV2, Hunk, HunkRef, InstructionFile, Report, ReportFinding, ReviewerSessionRecord, ReviewerUsage, ReviewUnit, RunManifest, ScanResult, SubmissionV2, TraceEntry, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
+import type { Change, Config, FindAnswer, FindPass, FindingV2, Hunk, HunkRef, InstructionFile, Report, ReportFinding, ReviewerSessionRecord, ReviewerUsage, ReviewUnit, RunManifest, ScanResult, SelectedLens, SubmissionV2, TraceEntry, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
 import { MAX_CORRECTIONS, converse, deliverRanges } from "./conversation.js";
 import { TIMED_OUT, boundaryTurn, isBreach } from "./agents/driver.js";
 import type { Conversation, CorrectionRound, Speaker } from "./conversation.js";
@@ -21,7 +21,7 @@ export type StagedArgs = {
   units?: ReviewUnit[];
   onUnits?: (units: ReviewUnit[]) => void;
   openSession: (role: ReviewerRole) => StagedSession;
-  findBrief: (unit: ReviewUnit, pass: FindPass) => { text: string; diffFiles: Set<string>; carried: HunkRef[] };
+  findBrief: (unit: ReviewUnit, pass: FindPass) => { text: string; diffFiles: Set<string>; carried: HunkRef[]; lenses?: SelectedLens[] };
   verifyBrief: (batch: VerifyBatch) => { text: string };
   snapshotDir: string;
   change: Change;
@@ -277,6 +277,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     missing.push(`candidates ${batch.candidates.map((c) => c.id).join(", ")} were not verified: ${reason}`);
   };
   let allCandidates: VerifyCandidate[] = [];
+  const unitLenses = new Map<string, { name: string; confidenceFloor: number }>();
   try {
     const jobs = units.flatMap((unit) => (["local", "contracts"] as const).map((pass) => ({ unit, pass }))).map((job, index) => ({ ...job, index }));
     await pool(jobs, FINDERS_CONCURRENCY, async ({ unit, pass, index }) => {
@@ -289,6 +290,9 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
         let run: Run | null = null;
         try {
           const brief = args.findBrief(unit, pass);
+          for (const lens of brief.lenses ?? []) {
+            if (!unitLenses.has(lens.name)) unitLenses.set(lens.name, { name: lens.name, confidenceFloor: lens.confidenceFloor });
+          }
           if (Buffer.byteLength(brief.text, "utf8") > MAX_BRIEF_BYTES) {
             last = "its finder brief exceeds MAX_BRIEF_BYTES";
             lastCause = "brief_too_big";
@@ -300,9 +304,10 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           run.digestCarried = unit.digest ? unit.hunks.filter((h) => unit.digest!.processed.includes(h.id)) : [];
           began = true;
           let checked: ReturnType<typeof checkFindAnswer> | null = null;
+          const allowedLenses = (brief.lenses ?? args.manifest.lenses).map((lens) => lens.name);
           run.talk = await converse({ session: run.session, snapshotDir: args.snapshotDir, brief: brief.text, earlier: [...run.briefCarried, ...run.digestCarried], deadline: findDeadline, traced: args.traced, heartbeat: false, staged: true, sessionName: run.name, say, now: args.now, timedOut: args.timedOut, onRound: roundFor(run.role),
             check: (value, trace, delivered) => {
-              const result = checkFindAnswer(value, unit, citationChange, read, args.manifest.lenses.map((lens) => lens.name));
+              const result = checkFindAnswer(value, unit, citationChange, read, allowedLenses);
               checked = result;
               run!.examined = result.answer.examined;
               const unread: Hunk[] = result.parsed && pass === "local" && !unit.digest ? unit.hunks.filter((h) => !result.answer.examined.includes(h.id)) : [];
@@ -485,6 +490,15 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     };
     const analysis = findings.flatMap((f) => f.answer.analysis).map((a) => a.changed.trim().replace(/\s+/g, " ")).find(Boolean)?.split(/(?<=[.!?])\s+/)[0];
     const summary = `Reviewed ${findings.length === 0 ? "no completed finder units" : `units ${[...new Set(findings.map((f) => f.answer.unit))].join(", ")}`}.${analysis ? ` ${analysis}` : ""}`;
+    const manifestLenses = [...args.manifest.lenses];
+    const manifestLensNames = new Set(manifestLenses.map((l) => l.name));
+    for (const lens of unitLenses.values()) {
+      if (!manifestLensNames.has(lens.name)) {
+        manifestLensNames.add(lens.name);
+        manifestLenses.push(lens);
+      }
+    }
+    const effectiveManifest: RunManifest = manifestLenses.length === args.manifest.lenses.length ? args.manifest : { ...args.manifest, lenses: manifestLenses };
     const assemble = () => {
       const submission: SubmissionV2 = { version: 2, change_id: citationChange.id, summary, findings: [], dropped: [] };
       const findingOwners: Verified[] = [];
@@ -506,8 +520,8 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
         }
       }
       const filteredScan = { ...scan, candidates: scan.candidates.filter((c) => !unverified.has(c.id)) };
-      const checked = checkSubmission({ change: citationChange, scan: filteredScan, manifest: args.manifest, config, submission, lineCount, confidenceFloor: args.confidenceFloor, instructionFiles: args.instructionFiles, verified: true });
-      const visible = checked.ok ? checkSubmission({ change: citationChange, scan: filteredScan, manifest: args.manifest, config: { ...config, severityThreshold: "info" }, submission, lineCount, confidenceFloor: args.confidenceFloor, instructionFiles: args.instructionFiles, verified: true }) : null;
+      const checked = checkSubmission({ change: citationChange, scan: filteredScan, manifest: effectiveManifest, config, submission, lineCount, confidenceFloor: args.confidenceFloor, instructionFiles: args.instructionFiles, verified: true });
+      const visible = checked.ok ? checkSubmission({ change: citationChange, scan: filteredScan, manifest: effectiveManifest, config: { ...config, severityThreshold: "info" }, submission, lineCount, confidenceFloor: args.confidenceFloor, instructionFiles: args.instructionFiles, verified: true }) : null;
       return { submission, findingOwners, droppedOwners, items, checked, visible };
     };
     let built = assemble();
@@ -564,7 +578,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     const keyOf = (item: typeof built.items[number]) => findingKey({ ...item.finding, line_end: item.finding.line_end ?? item.finding.line_number, candidate: item.finding.candidate ?? null });
     const lowConfidenceOf = (f: FindingV2) => {
       if (f.source && config.disabledRules.some((glob) => matchesGlob(f.source!, glob))) return null;
-      const lens = f.source?.startsWith("lens:") ? args.manifest.lenses.find((l) => l.name === f.source!.slice("lens:".length)) : undefined;
+      const lens = f.source?.startsWith("lens:") ? effectiveManifest.lenses.find((l) => l.name === f.source!.slice("lens:".length)) : undefined;
       const floor = Math.max(args.confidenceFloor ?? GLOBAL_CONFIDENCE_FLOOR, lens?.confidenceFloor ?? 0);
       if (f.confidence >= floor) return null;
       return { title: redactByFingerprint(f.title, scan.secretFingerprints), file_path: redactByFingerprint(f.file_path, scan.secretFingerprints), confidence: f.confidence, floor };
@@ -747,7 +761,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     for (const c of allCandidates) {
       const verdict = verified.flatMap((o) => o.answer.verdicts).find((v) => v.id === c.id);
       if (c.kind !== "finder" || !unverified.has(c.id) && verdict?.verdict !== "unresolved") continue;
-      const entry = { title: c.candidate.title, file_path: c.candidate.file_path, confidence: c.candidate.confidence, floor: Math.max(args.confidenceFloor ?? 0.7, FINDER_CONFIDENCE_FLOOR, args.manifest.lenses.find((l) => l.name === c.candidate.lens)?.confidenceFloor ?? 0), reason: unverified.has(c.id) ? "not verified" : "unresolved by the verifier" };
+      const entry = { title: c.candidate.title, file_path: c.candidate.file_path, confidence: c.candidate.confidence, floor: Math.max(args.confidenceFloor ?? 0.7, FINDER_CONFIDENCE_FLOOR, effectiveManifest.lenses.find((l) => l.name === c.candidate.lens)?.confidenceFloor ?? 0), reason: unverified.has(c.id) ? "not verified" : "unresolved by the verifier" };
       report.low_confidence.push(entry);
     }
     // Each candidate's verdict, read after the report is final, so its

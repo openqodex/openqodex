@@ -10,4 +10,5 @@ review:
       - benchmark/outside/image/package-lock.json
       - packages/scanners/test/fixtures/**
       - benchmark/cases/**
+      - benchmark/suites/**
       - benchmark/results/**

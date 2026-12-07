@@ -40,8 +40,10 @@ export { TOOL_DEFINITIONS, TOOL_NAMES, TOOL_REPLY_BYTES, runTool } from "./tools
 export type { ToolBox, ToolOutcome } from "./tools/index.js";
 export { admitted } from "./scopes.js";
 export type { Admit } from "./scopes.js";
-export { NEIGHBOURHOOD_BLOCK_BYTES, NEIGHBOURHOOD_MAX_BYTES, NEIGHBOURHOOD_TIME_MS, buildNeighbourhood, renderNeighbourhoodBlock } from "./neighbourhood.js";
-export type { Neighbourhood, NeighbourhoodSite, NeighbourhoodSymbol } from "./neighbourhood.js";
+export { FLOW_BLOCK_BYTES, FLOW_BRIDGE_MAX_BYTES, FLOW_BRIDGE_MAX_LINES, NEIGHBOURHOOD_BLOCK_BYTES, NEIGHBOURHOOD_MAX_BYTES, NEIGHBOURHOOD_TIME_MS, buildNeighbourhood, renderFlowBlock, renderNeighbourhoodBlock } from "./neighbourhood.js";
+export type { FlowBridge, FlowCaller, Neighbourhood, NeighbourhoodSite, NeighbourhoodSymbol } from "./neighbourhood.js";
+export { SURFACE_BLOCK_BYTES, extractAdjacentDocComments, extractSurfaces, renderSurfaceBlock, searchSurfaces } from "./surfaces.js";
+export type { AdjacentDocComment, Surface, SurfaceBudget, SurfaceHit, SurfaceHitKind, SurfaceKind } from "./surfaces.js";
 export { MissingObjects, materialize, materializedSnapshots, scopedBaseReader, snapshotInventory } from "./materialize.js";
 export type { Materialized, MaterializedFile, SkippedEntry } from "./materialize.js";
 export { decideIncremental, deltaChange, reviewChanges } from "./incremental.js";

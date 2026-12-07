@@ -28,6 +28,7 @@ import {
   DEFAULT_CONFIG,
   MANIFEST_VERSION,
   MAX_DIFF_BYTES,
+  MAX_UNIT_LENSES_BYTES,
   OpenQodexError,
   display,
   buildDisplay,
@@ -59,6 +60,7 @@ import {
   outsideFromScan,
   safeGit,
   selectLenses,
+  selectLensesForUnit,
   verdictFor,
   resolveInstructionFiles,
   shortenedMissing,
@@ -118,8 +120,9 @@ import { converse, deliverRanges, redactSnapshot } from "./conversation.js";
 import type { Conversation, CorrectionRound, Speaker } from "./conversation.js";
 import { DEFAULT_RETRY, modelSession, modelToolEntry, seatPace } from "./model-loop.js";
 import type { ModelSession, RetryClassifier, RetryPolicy } from "./model-loop.js";
-import { NEIGHBOURHOOD_BLOCK_BYTES, buildNeighbourhood, contractsBlock, renderCitedBlock, renderContractsBlock, renderNeighbourhoodBlock } from "./neighbourhood.js";
+import { FLOW_BLOCK_BYTES, NEIGHBOURHOOD_BLOCK_BYTES, buildNeighbourhood, contractsBlock, renderCitedBlock, renderContractsBlock, renderFlowBlock, renderNeighbourhoodBlock } from "./neighbourhood.js";
 import type { Neighbourhood } from "./neighbourhood.js";
+import { SURFACE_BLOCK_BYTES, renderSurfaceBlock } from "./surfaces.js";
 import { longestBrief, obligations, partBudget, unitsOf } from "./units.js";
 import { fileProgress, runStagedReview } from "./stages.js";
 import type { VerdictRecord } from "./stages.js";
@@ -995,21 +998,38 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       try { return renderNeighbourhoodBlock(neighbourhood, files, maxBytes, shown); }
       catch (error) { neighbourhood.partial = (error instanceof Error ? error.message : String(error)).split("\n")[0]!; neighbourhood.cause = "error"; return ""; }
     };
-    // A staged brief's cross-file block (the callers of the changed
-    // declarations, or the code a candidate cites in other files) shares the
-    // neighbourhood's byte budget, so no brief grows past what units allow.
-    // A block that cannot be rendered is left out, as the neighbourhood's is.
-    const withCrossFile = (render: () => string, files: readonly string[]) => {
-      let block = "";
-      try { block = render(); } catch { /* The brief keeps the code around the change. */ }
-      return [block, neighbourhoodBlock(files, NEIGHBOURHOOD_BLOCK_BYTES - Buffer.byteLength(block))].filter(Boolean).join("\n\n");
+    const flowBlock = (files?: readonly string[], maxBytes = FLOW_BLOCK_BYTES, otherUnitFiles?: ReadonlySet<string>) => {
+      try { return renderFlowBlock(neighbourhood, files, maxBytes, otherUnitFiles); }
+      catch { return ""; }
     };
+    const surfaceBlock = (files?: readonly string[]) => {
+      try { return renderSurfaceBlock(neighbourhood.surfaceHits ?? [], files, neighbourhood.adjacentDocComments ?? [], SURFACE_BLOCK_BYTES, p.secrets); }
+      catch { return ""; }
+    };
+    // A staged brief's cross-file block (the callers of the changed
+    // declarations, or the code a candidate cites in other files) and flow
+    // context share the neighbourhood's byte budget, so no brief grows past
+    // what units allow. A block that cannot be rendered is left out.
+    const withCrossFile = (render: (() => string) | null, files: readonly string[], otherUnitFiles?: ReadonlySet<string>) => {
+      let block = "";
+      if (render) {
+        try { block = render(); } catch { /* The brief keeps the remaining blocks. */ }
+      }
+      let used = block ? Buffer.byteLength(block, "utf8") : 0;
+      const flowCap = Math.min(FLOW_BLOCK_BYTES, NEIGHBOURHOOD_BLOCK_BYTES - used - (used > 0 ? 2 : 0));
+      const flow = flowCap > 0 ? flowBlock(files, flowCap, otherUnitFiles) : "";
+      if (flow) used += (used > 0 ? 2 : 0) + Buffer.byteLength(flow, "utf8");
+      const aroundCap = NEIGHBOURHOOD_BLOCK_BYTES - used - (used > 0 ? 2 : 0);
+      const around = aroundCap > 0 ? neighbourhoodBlock(files, aroundCap) : "";
+      return [block, flow, around].filter(Boolean).join("\n\n");
+    };
+    const covered = ruleCoverage(p);
     if (prep.whole) {
       clock.enter("graph");
       const hot = await buildHotSpots(p, graphHost, inputs.noGraph);
       clock.enter("brief");
       impact = hot.impact;
-      lenses = wholeRepoLenses(prep.whole, ruleCoverage(p));
+      lenses = wholeRepoLenses(prep.whole, covered);
       brief = buildReviewerBrief({ change, scan, lenses, config, secrets: p.secrets, instructions: instructions.text, instructionFiles: instructions.files, ...(instructions.from ? { instructionsFrom: instructions.from } : {}), whole: { hot: hot.hot, graphNote: hot.note, inventory: buildInventory(prep.whole, scan) }, confidenceFloor: inputs.confidenceFloor, context: context?.shown });
       // A whole-repository review is one pass, with no mode on record.
       mode = resolveMode(inputs.mode, { stages: config.stages, whole: true, model: chosen !== null && "model" in chosen, lines: 0, diffBytes: 0, diffFits: true, candidates: 0 });
@@ -1058,14 +1078,16 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         }
       }
       clock.enter("brief");
-      lenses = selectLenses(change, undefined, ruleCoverage(p));
+      lenses = selectLenses(change, undefined, covered);
       // The code of the callers the graph names for the changed
       // declarations, as the staged contracts finder gets it, within that
       // block's own cap; left out when it cannot be rendered. It comes
       // before the code around the change, which leaves out its sites.
       let callers: { text: string; shown: Set<string> } = { text: "", shown: new Set() };
       try { callers = contractsBlock(neighbourhood, change.changedPaths); } catch { /* The brief keeps the code around the change. */ }
-      const oneStepBrief = (tier: boolean) => buildReviewerBrief({ change, scan, lenses, config, secrets: p.secrets, impactBlock: [renderImpactBlock(impact), callers.text, neighbourhoodBlock(undefined, undefined, callers.shown)].filter(Boolean).join("\n\n"), hasGraph: impact.status === "ok" || impact.status === "partial", instructions: instructions.text, instructionFiles: instructions.files, ...(instructions.from ? { instructionsFrom: instructions.from } : {}), target: prep.target, confidenceFloor: inputs.confidenceFloor, context: context?.shown, byteLines: (path, from, to) => snapshotByteLines(prep.snapshot.tree, path, from, to), ...(tier ? { tier } : {}) });
+      const oneStepFlow = flowBlock(change.changedPaths, FLOW_BLOCK_BYTES);
+      const oneStepAroundBudget = NEIGHBOURHOOD_BLOCK_BYTES - (oneStepFlow ? Buffer.byteLength(oneStepFlow, "utf8") + 2 : 0);
+      const oneStepBrief = (tier: boolean) => buildReviewerBrief({ change, scan, lenses, config, secrets: p.secrets, impactBlock: [renderImpactBlock(impact), callers.text, oneStepFlow, neighbourhoodBlock(undefined, oneStepAroundBudget, callers.shown)].filter(Boolean).join("\n\n"), surfaceBlock: surfaceBlock(), hasGraph: impact.status === "ok" || impact.status === "partial", instructions: instructions.text, instructionFiles: instructions.files, ...(instructions.from ? { instructionsFrom: instructions.from } : {}), target: prep.target, confidenceFloor: inputs.confidenceFloor, context: context?.shown, byteLines: (path, from, to) => snapshotByteLines(prep.snapshot.tree, path, from, to), ...(tier ? { tier } : {}) });
       brief = oneStepBrief(false);
       // The mode, decided here once: --stages auto reads the diff fit from
       // the brief just built. A one-step pick that tiers rebuilds the brief.
@@ -1107,6 +1129,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     // Side by side, a seat's lines carry its name, which a stand-in that
     // takes the seat changes. The change is cut into parts once for all.
     let unitsSaid = false;
+    let stagedManifestSent = false;
     let sharedParts: { inventory: ReturnType<typeof obligations>; units: ReturnType<typeof unitsOf> } | null = null;
     const seatState = (seat: number | null, name: string, passed: PassedReviewer[], clockOf: PhaseClock): SeatState => {
       const prefix = () => (seat === null ? "" : `[${state.name}] `);
@@ -1244,12 +1267,48 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         ...(deps.scoped?.folderScopes ? { admit: deps.scoped.admit } : {}),
       };
       const briefArgs = { change, scan, lenses, config, secrets: p.secrets, impactBlock: renderImpactBlock(impact), hasGraph: impact.status === "ok" || impact.status === "partial", instructions: instructions.text, instructionFiles: instructions.files, ...(instructions.from ? { instructionsFrom: instructions.from } : {}), target: prep.target, confidenceFloor: inputs.confidenceFloor, context: context?.shown };
-      const findBrief = (unit: ReviewUnit, pass: import("@openqodex/core").FindPass) => buildFindBrief({ ...briefArgs, neighbourhoodBlock: pass === "contracts" ? withCrossFile(() => renderContractsBlock(neighbourhood, unit.files), unit.files) : neighbourhoodBlock(unit.files) }, unit, pass);
+      const unitLensCache = new Map<string, SelectedLens[]>();
+      const lensesForUnit = (files: readonly string[]): SelectedLens[] => {
+        const key = files.join("\0");
+        let selected = unitLensCache.get(key);
+        if (!selected) {
+          selected = selectLensesForUnit(change, files, undefined, covered);
+          unitLensCache.set(key, selected);
+        }
+        return selected;
+      };
+      const changedFiles = new Set(change.files.map((f) => f.path));
+      const makeFindBrief = (otherFilesOf: (unit: ReviewUnit) => ReadonlySet<string> | undefined) =>
+        (unit: ReviewUnit, pass: import("@openqodex/core").FindPass) => {
+          const others = otherFilesOf(unit);
+          const unitLenses = lensesForUnit(unit.files);
+          return {
+            ...buildFindBrief({
+              ...briefArgs,
+              lenses: unitLenses,
+              neighbourhoodBlock: pass === "contracts"
+                ? withCrossFile(() => renderContractsBlock(neighbourhood, unit.files), unit.files, others)
+                : withCrossFile(null, unit.files, others),
+              ...(pass === "contracts" ? { surfaceBlock: surfaceBlock(unit.files) } : {}),
+            }, unit, pass),
+            lenses: unitLenses,
+          };
+        };
+      // During unit sizing, any changed file outside the candidate unit may
+      // land in another unit, giving an upper bound within the 24 KB budget.
+      const sizingFindBrief = makeFindBrief((unit) => {
+        if (unit.files.length === 0 || unit.files.length >= changedFiles.size) return undefined;
+        const own = new Set(unit.files);
+        const others = new Set<string>();
+        for (const file of changedFiles) if (!own.has(file)) others.add(file);
+        return others.size > 0 ? others : undefined;
+      });
       // Each part is cut small enough to fit a brief beside the blocks every
-      // finder brief holds (the instructions, the context items, the graph)
-      // and the most its own unit's code around the change can add.
+      // finder brief holds (the instructions, the context items, the graph),
+      // the most its own unit's code around the change and surface block can
+      // add, and the most its per-unit lenses can add.
       const stageable = mode.staged && !prep.whole && refused === null;
-      const partBytes = stageable ? partBudget(Buffer.byteLength(longestBrief({ id: "u1", files: [], hunks: [], diffBytes: 0 }, findBrief, true), "utf8") + NEIGHBOURHOOD_BLOCK_BYTES) : undefined;
+      const partBytes = stageable ? partBudget(Buffer.byteLength(longestBrief({ id: "u1", files: [], hunks: [], diffBytes: 0 }, sizingFindBrief, true), "utf8") + NEIGHBOURHOOD_BLOCK_BYTES + SURFACE_BLOCK_BYTES + MAX_UNIT_LENSES_BYTES) : undefined;
       // Side by side, the parts depend on the change only: every seat takes
       // the first seat's.
       const parts = ctx.seat !== null && sharedParts !== null ? sharedParts : (() => {
@@ -1257,14 +1316,44 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         // The single pass builds no inventory, but its pages still cut removed
         // lines into fragments. They need the run's one secrets list on record.
         if (inventory.length === 0) setFragmentSource(change, (path, from, to) => snapshotByteLines(prep.snapshot.tree, path, from, to), p.secrets);
-        return { inventory, units: unitsOf(change, inventory, (unit, both) => longestBrief(unit, findBrief, both)) };
+        return { inventory, units: unitsOf(change, inventory, (unit, both) => longestBrief(unit, sizingFindBrief, both)) };
       })();
       if (ctx.seat !== null) sharedParts = parts;
       // Each seat works on its own copy: a staged run notes on its parts.
       const { inventory, units } = ctx.seat !== null ? structuredClone(parts) : parts;
+      const findBrief = makeFindBrief((unit) => {
+        if (units.length <= 1) return undefined;
+        const own = new Set(unit.files);
+        const others = new Set<string>();
+        for (const other of units) {
+          if (other.id === unit.id) continue;
+          for (const file of other.files) if (!own.has(file)) others.add(file);
+        }
+        return others.size > 0 ? others : undefined;
+      });
       const unitCount = units.length;
       const staged = mode.staged && !prep.whole && refused === null && inventory.length > 0;
       if (staged) {
+        const stagedLenses: SelectedLens[] = [];
+        const seenLenses = new Set<string>();
+        for (const unit of units) {
+          for (const lens of lensesForUnit(unit.files)) {
+            if (seenLenses.has(lens.name)) continue;
+            seenLenses.add(lens.name);
+            stagedLenses.push(lens);
+          }
+        }
+        const stagedManifest: RunManifest = {
+          ...manifest,
+          lenses: stagedLenses.map((l) => ({ name: l.name, confidenceFloor: l.confidenceFloor })),
+        };
+        const sameLenses =
+          manifest.lenses.length === stagedManifest.lenses.length &&
+          manifest.lenses.every((l, i) => l.name === stagedManifest.lenses[i]!.name && l.confidenceFloor === stagedManifest.lenses[i]!.confidenceFloor);
+        if (!stagedManifestSent && !sameLenses) {
+          stagedManifestSent = true;
+          deps.onEvent({ type: "brief", manifest: stagedManifest, scan, brief: brief.text, impact });
+        }
         const startedIso = new Date(deps.now()).toISOString();
         const started = deps.now();
         const shared: CallRecord[] = [];
@@ -1273,12 +1362,16 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         clock.enter("reviewer");
         say(`Reviewer: ${label}; staged review, ${unitCount} units, ${unitCount * 2} finder sessions, then verifiers; this takes several minutes`);
         const stagedRun = await runStagedReview({
-          snapshotDir: prep.snapshot.tree, change, citationChange: full, scan, config, manifest, secrets: p.secrets, deadline, now: deps.now, traced, model: model !== null, timedOut: inputs.timedOut, confidenceFloor: inputs.confidenceFloor, instructionFiles: instructions.files, say, stopped: () => stopped || unserved !== null || unchecked !== null,
+          snapshotDir: prep.snapshot.tree, change, citationChange: full, scan, config, manifest: stagedManifest, secrets: p.secrets, deadline, now: deps.now, traced, model: model !== null, timedOut: inputs.timedOut, confidenceFloor: inputs.confidenceFloor, instructionFiles: instructions.files, say, stopped: () => stopped || unserved !== null || unchecked !== null,
           inventory, units, findBrief,
           onUnits: (units) => ctx.emit({ type: "staged-units", units }),
           // The verifier also gets the code around every changed file its
-          // candidates cite, and the cited lines of every other file.
-          verifyBrief: (batch) => buildVerifyBrief({ ...briefArgs, neighbourhoodBlock: withCrossFile(() => renderCitedBlock(prep.snapshot.tree, batch, p.secrets), [batch.file, ...batch.candidates.flatMap((c) => c.kind === "finder" ? c.candidate.evidence.filter((e) => !e.removed).map((e) => e.file_path) : [])]) }, batch),
+          // candidates cite, the cited lines of every other file, and the
+          // matching docs and surfaces block for those files.
+          verifyBrief: (batch) => {
+            const files = [batch.file, ...batch.candidates.flatMap((c) => c.kind === "finder" ? c.candidate.evidence.filter((e) => !e.removed).map((e) => e.file_path) : [])];
+            return buildVerifyBrief({ ...briefArgs, lenses: stagedLenses, neighbourhoodBlock: withCrossFile(() => renderCitedBlock(prep.snapshot.tree, batch, p.secrets), files), surfaceBlock: surfaceBlock(files) }, batch);
+          },
           openSession: (role) => {
             if (stopped) throw new Error("the review stopped");
             if (unserved !== null) throw new Error(unserved);
