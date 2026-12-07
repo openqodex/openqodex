@@ -23,6 +23,8 @@
 //     gave no way to resolve one (the library).
 //  8. The library's own model (deps.model) changes: it still reviews with
 //     one attempt per call and no line.
+//  9. A keyed seat whose first call gets limit-field moves to the next list
+//     entry instead of finishing the review on that seat.
 import { readdirSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
@@ -288,5 +290,31 @@ describe("the edges of a keyed seat", () => {
     expect(lib.sent).toBe(1);
     expect(result.ended).toBe("model-reviewed");
     expect(warnings(events).some((w) => w.includes("sends the change"))).toBe(false);
+  });
+
+  it("9. a keyed seat that gets limit-field on its first call finishes on that seat with no fallback", async () => {
+    const inner = fixtureModel({ model: "a-model" });
+    let first = true;
+    const seat: ModelReviewer = {
+      kind: "model",
+      model: "a-model",
+      maxOutputTokens: 4096,
+      async complete(req) {
+        if (first) {
+          first = false;
+          throw new ProviderError("limit-field", "a refused max_tokens for a-model; the next request sends max_completion_tokens.", "max_tokens");
+        }
+        return inner.complete(req);
+      },
+    };
+    const codex = tool("codex");
+    const { result, events } = await review([{ provider: "a", model: "a-model" }, { tool: "codex" }], [codex], { a: { reviewer: seat, fallback: false } });
+    expect(result.ended).toBe("model-reviewed");
+    if (result.ended !== "model-reviewed") return;
+    expect(codex.starts).toBe(0);
+    expect(result.passed ?? []).toEqual([]);
+    expect(events.some((e) => e.type === "reviewer-restarted")).toBe(false);
+    expect(result.usage.calls.filter((c) => c.failureKind === "limit-field")).toHaveLength(1);
+    expect(result.usage.calls.some((c) => c.outcome === "ok" && c.retryOf !== undefined)).toBe(true);
   });
 });
