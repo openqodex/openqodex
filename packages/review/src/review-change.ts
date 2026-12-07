@@ -117,7 +117,7 @@ import type { ContextItem } from "./context.js";
 import { converse, deliverRanges, redactSnapshot } from "./conversation.js";
 import type { Conversation, CorrectionRound, Speaker } from "./conversation.js";
 import { DEFAULT_RETRY, modelSession, modelToolEntry, seatPace } from "./model-loop.js";
-import type { ModelSession, RetryPolicy } from "./model-loop.js";
+import type { ModelSession, RetryClassifier, RetryPolicy } from "./model-loop.js";
 import { NEIGHBOURHOOD_BLOCK_BYTES, buildNeighbourhood, contractsBlock, renderCitedBlock, renderContractsBlock, renderNeighbourhoodBlock } from "./neighbourhood.js";
 import type { Neighbourhood } from "./neighbourhood.js";
 import { longestBrief, obligations, partBudget, unitsOf } from "./units.js";
@@ -126,7 +126,7 @@ import type { VerdictRecord } from "./stages.js";
 import { modelEvidence } from "./evidence.js";
 import { modelRecord, modelReport, reviewRender } from "./model-record.js";
 import { agentReviewer } from "./reviewer.js";
-import type { Budget, Disposition, IncompleteCause, IncompleteDetail, ModelReviewer, NeighbourhoodStatus, ResultFinding, ReviewChangeInput, ReviewChangeOptions, Reviewer, ReviewResult, ReviewStatus } from "./reviewer.js";
+import type { Budget, Disposition, HostRetryOptions, IncompleteCause, IncompleteDetail, ModelReviewer, NeighbourhoodStatus, ResultFinding, ReviewChangeInput, ReviewChangeOptions, Reviewer, ReviewResult, ReviewStatus } from "./reviewer.js";
 import { incompleteDetail, stoppedDetail } from "./outcome.js";
 import type { StagedCause } from "./outcome.js";
 import { disagreementsOf, mergeFindings, mergeSeats, possibleAfterSecond, runSecondReviewer, withSecondReviewer } from "./second.js";
@@ -359,7 +359,8 @@ export type ReviewDeps = {
   // (reviewChange's server profile): the brain runs the conversation with
   // its own five tools and asks `budget` before every model call.
   // `second`: a model that reviews the change again after it (second.ts).
-  model?: { reviewer: ModelReviewer; budget?: Budget; second?: ModelReviewer };
+  // `retry`: opt-in per-call retry policy and host error classifier.
+  model?: { reviewer: ModelReviewer; budget?: Budget; second?: ModelReviewer; retry?: { policy: RetryPolicy; classify: RetryClassifier } };
   // A list's keyed provider entry, resolved from the developer's machine
   // when the list reaches it (the command's providers.ts): its model, where
   // it sends the change, and whether this machine lets it take over from an
@@ -1151,11 +1152,14 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
             },
           }
         : hostModel;
-      // A keyed seat's calls retry their passing failures, its sessions
-      // sharing one pace, so one rate limit slows the whole seat.
-      const retry = keyed ? (deps.retry ?? DEFAULT_RETRY) : null;
+      // A keyed seat's calls retry their passing failures; a host model retries
+      // only when the host opted in with a classifier. All sessions of one seat
+      // share one pace, so one rate limit slows the whole seat.
+      const retry = keyed ? (deps.retry ?? DEFAULT_RETRY) : hostModel?.retry?.policy ?? null;
+      const classify = keyed ? undefined : hostModel?.retry?.classify;
       const pace = retry ? seatPace(retry) : null;
-      const paced = retry && pace ? { retry, pace } : {};
+      const paced = retry && pace ? { retry, pace, ...(classify ? { classify } : {}) } : {};
+      const secondPaced = hostModel?.retry ? { retry: hostModel.retry.policy, pace: seatPace(hostModel.retry.policy), classify: hostModel.retry.classify } : {};
       // A reviewer whose trace is not complete (Codex) has no read counted:
       // coverage is the brief and the correction rounds only. The brain's own
       // log of a model reviewer's tools is complete.
@@ -1327,7 +1331,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           const crossed = stagedRun.causes.some((c) => c.cause === "boundary_breach") || after !== before;
           if (secondModel && !evidence.attempts.some((a) => a.outcome === "refused") && !stopped && !crossed) {
             clock.enter("reviewer");
-            second = await runSecondReviewer({ reviewer: secondModel, budget: model.budget, box, earlier: evidence.attempts, now: deps.now, deadline,
+            second = await runSecondReviewer({ reviewer: secondModel, budget: model.budget, box, earlier: evidence.attempts, now: deps.now, deadline, ...secondPaced,
               started: (s) => { session = register(s, ctx); say(`Second reviewer: model ${secondModel.model} started`); },
               converse: (s) => converse({ session: s, snapshotDir: prep.snapshot.tree, brief: brief.text, deadline, traced: true, say, now: deps.now,
                 check: (submission, trace, delivered) => {
@@ -1418,6 +1422,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           earlier: first.attempts,
           now: deps.now,
           deadline,
+          ...secondPaced,
           started: (s) => {
             session = register(s, ctx);
             say(`Second reviewer: model ${reviewer.model} started`);
@@ -1810,6 +1815,7 @@ function refuseUnsupported(input: ReviewChangeInput, reviewer: Reviewer, options
   if (options.mode !== undefined && options.mode !== "one-step" && options.mode !== "staged" && options.mode !== "auto") {
     throw new OpenQodexError('reviewChange: mode must be "one-step", "staged" or "auto"');
   }
+  refuseRetry(options.retry);
   if (input.context !== undefined) checkContext(input.context);
   if (input.instructions !== undefined) {
     if (typeof input.instructions !== "string") throw new OpenQodexError("reviewChange: instructions must be text");
@@ -1831,6 +1837,29 @@ function refuseSecond(second: Reviewer | undefined): void {
   if (typeof second.model !== "string" || second.model === "" || !Number.isInteger(second.maxOutputTokens) || second.maxOutputTokens < 1 || typeof second.complete !== "function") {
     throw new OpenQodexError("reviewChange: the second reviewer needs a model name, a whole maxOutputTokens of 1 or more and a complete function");
   }
+}
+
+function refuseRetry(retry: HostRetryOptions | undefined): void {
+  if (retry === undefined) return;
+  if (retry === null || typeof retry !== "object" || typeof retry.classify !== "function") {
+    throw new OpenQodexError("reviewChange: retry needs a classify function");
+  }
+  if (retry.delaysMs !== undefined) {
+    if (!Array.isArray(retry.delaysMs) || !retry.delaysMs.every((d) => typeof d === "number" && Number.isFinite(d) && d >= 0)) {
+      throw new OpenQodexError("reviewChange: retry.delaysMs must be a list of numbers of 0 or more");
+    }
+  }
+  if (retry.perSeat !== undefined && !(typeof retry.perSeat === "number" && Number.isInteger(retry.perSeat) && retry.perSeat >= 0)) {
+    throw new OpenQodexError("reviewChange: retry.perSeat must be a whole number of 0 or more");
+  }
+}
+
+function hostRetryPolicy(retry: HostRetryOptions): RetryPolicy {
+  return {
+    ...DEFAULT_RETRY,
+    ...(retry.delaysMs !== undefined ? { delaysMs: [...retry.delaysMs] } : {}),
+    ...(retry.perSeat !== undefined ? { perSeat: retry.perSeat } : {}),
+  };
 }
 
 // A review that stopped before a reviewer could be given the change: no
@@ -2053,7 +2082,12 @@ async function reviewInScope(
         now: Date.now,
         clock,
         serverPrep: (args) => runServerPrepInWorker({ ...args, ...(workerUrl !== undefined ? { workerUrl } : {}), ...(prepHook !== undefined ? { hook: prepHook } : {}) }),
-        model: { reviewer: model, budget: options.budget, ...(options.secondReviewer ? { second: options.secondReviewer as ModelReviewer } : {}) },
+        model: {
+          reviewer: model,
+          budget: options.budget,
+          ...(options.secondReviewer ? { second: options.secondReviewer as ModelReviewer } : {}),
+          ...(options.retry ? { retry: { policy: hostRetryPolicy(options.retry), classify: (error) => options.retry!.classify(error) } } : {}),
+        },
       },
     );
   } catch (error) {
