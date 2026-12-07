@@ -47,7 +47,7 @@ import {
   selectLenses,
   selectLensesForDiff,
 } from "@openqodex/core";
-import { reviewChange as reviewChangeAt, reviewerContract } from "@openqodex/review";
+import { deepenForReview, finderShare, reviewChange as reviewChangeAt, reviewerContract } from "@openqodex/review";
 import type { ReviewChangeInput, ReviewChangeOptions, Reviewer, ReviewResult } from "@openqodex/review";
 
 // Reviews one change in a host's clone with the host's model reviewer, in
@@ -112,6 +112,9 @@ export {
   renderReview,
   // the reviewer contract's version
   reviewerContract,
+  // host helpers for server reviews
+  deepenForReview,
+  finderShare,
 };
 
 // The same functions grouped by what they belong to.
@@ -255,4 +258,9 @@ export type {
   ReviewerRole,
   ToolLogEntry,
   ModelReviewEvidence,
+  // host helpers
+  DeepenForReviewOptions,
+  DeepenForReviewResult,
+  FinderShareOptions,
+  IncrementalReasonKind,
 } from "@openqodex/review";

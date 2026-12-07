@@ -69,9 +69,11 @@ const VALUES = [
   "SLICE_CHECKS",
   "writeIndex",
   "createToolResolver",
+  "deepenForReview",
   "defaultLensDir",
   "detectImpact",
   "extractFacts",
+  "finderShare",
   "graph",
   "isFixturePath",
   "lenses",
@@ -196,6 +198,10 @@ const TYPES = [
   "ReviewModeName",
   "AutoModeReason",
   "ReviewModeRecord",
+  "DeepenForReviewOptions",
+  "DeepenForReviewResult",
+  "FinderShareOptions",
+  "IncrementalReasonKind",
 ];
 
 // What each namespace holds: the same functions as the named exports.

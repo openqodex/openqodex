@@ -22,9 +22,12 @@ import type { Admit } from "./scopes.js";
 // What the review covers, and why: `result.scope`.
 export type ReviewScope = { kind: "delta" | "full"; reason: string };
 
+// Machine-readable reason when a proof fails in `decideIncremental`.
+export type IncrementalReasonKind = "shallow_history" | "missing_objects" | "diverged" | "missing_commit" | "other";
+
 export type IncrementalDecision =
   // The merge base or the head failed a proof: the review is incomplete.
-  | { ok: false; reason: string }
+  | { ok: false; reason: string; reasonKind?: IncrementalReasonKind }
   | { ok: true; scope: ReviewScope; previousReviewedSha: string | null; mergeBase: { sha: string; suppliedBy: "host" } };
 
 const FULL_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -37,19 +40,29 @@ const short = (sha: string) => sha.slice(0, 12);
 // taken as unknown, which never narrows a review.
 const MAX_SHALLOW_CHECKS = 100;
 
-type Proof = { ok: true } | { ok: false; key: "not a commit" | "missing commit" | "history unknown" | "diverged" | "git failed"; detail: string };
+type Proof =
+  | { ok: true }
+  | { ok: false; key: "not a commit" | "missing commit" | "history unknown" | "diverged" | "git failed"; reasonKind: IncrementalReasonKind; detail: string };
 
-const gitFailed = (r: { code: number; stderr: string }): Proof => ({ ok: false, key: "git failed", detail: r.stderr.trim().split("\n")[0] || `exit ${r.code}` });
+const MISSING_OBJECTS_RE = /lazy fetch|promisor|missing object|could not read|unable to read/i;
+
+const gitFailed = (r: { code: number; stderr: string }): Proof => ({
+  ok: false,
+  key: "git failed",
+  reasonKind: MISSING_OBJECTS_RE.test(r.stderr) ? "missing_objects" : "other",
+  detail: r.stderr.trim().split("\n")[0] || `exit ${r.code}`,
+});
 
 // `sha` names a commit the clone holds: a full id that `<sha>^{commit}`
 // resolves to itself. A tag, a tree or a blob is not a commit.
 async function proveCommit(clonePath: string, name: string, sha: string): Promise<Proof> {
-  if (typeof sha !== "string" || !FULL_ID.test(sha)) return { ok: false, key: "not a commit", detail: `${name} ${JSON.stringify(String(sha).slice(0, 80))} is not a full commit id` };
+  if (typeof sha !== "string" || !FULL_ID.test(sha)) return { ok: false, key: "not a commit", reasonKind: "other", detail: `${name} ${JSON.stringify(String(sha).slice(0, 80))} is not a full commit id` };
   const peeled = await cloneGit(clonePath, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${sha}^{commit}`]);
   if (peeled.code === 0 && peeled.stdout.toString("utf8").trim() === sha) return { ok: true };
   const type = await cloneGit(clonePath, ["cat-file", "-t", sha]);
-  if (type.code === 0) return { ok: false, key: "not a commit", detail: `${name} ${short(sha)} is a ${type.stdout.toString("utf8").trim()}` };
-  if (/not a valid object name|could not get object info|unable to read|missing/i.test(type.stderr)) return { ok: false, key: "missing commit", detail: `${name} ${short(sha)} is not in the clone` };
+  if (type.code === 0) return { ok: false, key: "not a commit", reasonKind: "other", detail: `${name} ${short(sha)} is a ${type.stdout.toString("utf8").trim()}` };
+  if (/lazy fetch|promisor/i.test(type.stderr)) return { ok: false, key: "missing commit", reasonKind: "missing_objects", detail: `${name} ${short(sha)} is not in the clone` };
+  if (/not a valid object name|could not get object info|unable to read|missing/i.test(type.stderr)) return { ok: false, key: "missing commit", reasonKind: "missing_commit", detail: `${name} ${short(sha)} is not in the clone` };
   return gitFailed(type);
 }
 
@@ -77,7 +90,7 @@ async function proveAncestor(clonePath: string, ancestor: string, head: string):
   const r = await cloneGit(clonePath, ["merge-base", "--is-ancestor", ancestor, head]);
   if (r.code === 0) return { ok: true };
   if (r.code !== 1) return gitFailed(r);
-  const unknown: Proof = { ok: false, key: "history unknown", detail: "" };
+  const unknown: Proof = { ok: false, key: "history unknown", reasonKind: "shallow_history", detail: "" };
   const shallow = await shallowCommits(clonePath);
   if (shallow === "unreadable") return unknown;
   if (shallow !== null && !Array.isArray(shallow)) return shallow;
@@ -89,7 +102,7 @@ async function proveAncestor(clonePath: string, ancestor: string, head: string):
       if (cut.code !== 1) return gitFailed(cut);
     }
   }
-  return { ok: false, key: "diverged", detail: "" };
+  return { ok: false, key: "diverged", reasonKind: "diverged", detail: "" };
 }
 
 // The proofs and the decision, before anything is scanned. The merge base
@@ -99,13 +112,13 @@ export async function decideIncremental(args: { clonePath: string; mergeBaseSha:
   const { clonePath, mergeBaseSha, headSha } = args;
   try {
     for (const [name, sha] of [["the merge base", mergeBaseSha], ["the head", headSha]] as const) {
-      if (typeof sha !== "string" || !FULL_ID.test(sha)) return { ok: false, reason: `not a commit: ${name} ${JSON.stringify(String(sha).slice(0, 80))} is not a full commit id` };
+      if (typeof sha !== "string" || !FULL_ID.test(sha)) return { ok: false, reason: `not a commit: ${name} ${JSON.stringify(String(sha).slice(0, 80))} is not a full commit id`, reasonKind: "other" };
     }
     const repo = await cloneGit(clonePath, ["rev-parse", "--git-dir"]);
-    if (repo.code !== 0) return { ok: false, reason: `git failed: ${repo.stderr.trim().split("\n")[0] || `exit ${repo.code}`}` };
+    if (repo.code !== 0) return { ok: false, reason: `git failed: ${repo.stderr.trim().split("\n")[0] || `exit ${repo.code}`}`, reasonKind: "other" };
     for (const [name, sha] of [["the merge base", mergeBaseSha], ["the head", headSha]] as const) {
       const p = await proveCommit(clonePath, name, sha);
-      if (!p.ok) return { ok: false, reason: p.key === "missing commit" ? `missing commit: ${p.detail}; fetch it before the review (git fetch origin ${sha})` : `${p.key}: ${p.detail}` };
+      if (!p.ok) return { ok: false, reason: p.key === "missing commit" ? `missing commit: ${p.detail}; fetch it before the review (git fetch origin ${sha})` : `${p.key}: ${p.detail}`, reasonKind: p.reasonKind };
     }
     const base = await proveAncestor(clonePath, mergeBaseSha, headSha);
     if (!base.ok) {
@@ -115,7 +128,7 @@ export async function decideIncremental(args: { clonePath: string; mergeBaseSha:
           : base.key === "diverged"
             ? `diverged: the merge base ${short(mergeBaseSha)} is not an ancestor of the head ${short(headSha)}; pass the merge base of the pull request, not the target branch's tip`
             : `${base.key}: ${base.detail}`;
-      return { ok: false, reason };
+      return { ok: false, reason, reasonKind: base.reasonKind };
     }
     const mergeBase = { sha: mergeBaseSha, suppliedBy: "host" as const };
     const full = (reason: string): IncrementalDecision => ({ ok: true, scope: { kind: "full", reason }, previousReviewedSha: null, mergeBase });
@@ -140,7 +153,7 @@ export async function decideIncremental(args: { clonePath: string; mergeBaseSha:
     }
     return { ok: true, scope: { kind: "delta", reason: `delta: only what changed since the previously reviewed commit ${short(previous)} is reviewed; findings are anchored on the whole change` }, previousReviewedSha: previous, mergeBase };
   } catch (error) {
-    if (error instanceof OpenQodexError) return { ok: false, reason: `git failed: ${error.message.split("\n")[0]}` };
+    if (error instanceof OpenQodexError) return { ok: false, reason: `git failed: ${error.message.split("\n")[0]}`, reasonKind: "other" };
     throw error;
   }
 }

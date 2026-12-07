@@ -45,7 +45,9 @@ export type { Neighbourhood, NeighbourhoodSite, NeighbourhoodSymbol } from "./ne
 export { MissingObjects, materialize, materializedSnapshots, scopedBaseReader, snapshotInventory } from "./materialize.js";
 export type { Materialized, MaterializedFile, SkippedEntry } from "./materialize.js";
 export { decideIncremental, deltaChange, reviewChanges } from "./incremental.js";
-export type { IncrementalDecision, ReviewScope } from "./incremental.js";
+export type { IncrementalDecision, IncrementalReasonKind, ReviewScope } from "./incremental.js";
+export { deepenForReview, finderShare } from "./host-helpers.js";
+export type { DeepenForReviewOptions, DeepenForReviewResult, FinderShareOptions } from "./host-helpers.js";
 export { serverScope } from "./scoped.js";
 export type { ScopedParts, ServerScope } from "./scoped.js";
 
