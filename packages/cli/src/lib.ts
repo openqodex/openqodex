@@ -229,6 +229,9 @@ export type {
   // the budget
   Budget,
   AuthorizeRequest,
+  // opt-in host retry
+  HostRetryOptions,
+  RetryClassification,
   // reviewChange's input, options and result
   ReviewChangeInput,
   ReviewChangeOptions,

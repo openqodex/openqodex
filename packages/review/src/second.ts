@@ -24,7 +24,7 @@ import { findingKey, mergedParts, sameDefect, severityRank, shortenedMissing, un
 import type { Candidate, Config, Disagreement, ModelCompletionRecord, Report, ReportFinding, SeatStatus } from "@openqodex/core";
 import type { Conversation } from "./conversation.js";
 import { modelSession } from "./model-loop.js";
-import type { ModelSession } from "./model-loop.js";
+import type { ModelSession, RetryClassifier, RetryPolicy, SeatPace } from "./model-loop.js";
 import { redactStored } from "./redact.js";
 import type { Budget, Disposition, ModelReviewer } from "./reviewer.js";
 import type { ToolBox } from "./tools/index.js";
@@ -46,11 +46,23 @@ export async function runSecondReviewer(args: {
   earlier: readonly CallRecord[];
   now: () => number;
   deadline?: number;
+  retry?: RetryPolicy;
+  pace?: SeatPace;
+  classify?: RetryClassifier;
   started: (session: ModelSession) => void;
   converse: (session: ModelSession) => Promise<Conversation>;
   evidence: (session: ModelSession, talk: Conversation, startedAt: string) => ModelReviewEvidence;
 }): Promise<SecondRun> {
-  const session = modelSession({ reviewer: args.reviewer, role: "second", box: args.box, budget: args.budget, now: args.now, earlier: args.earlier, ...(args.deadline !== undefined ? { deadline: args.deadline } : {}) });
+  const session = modelSession({
+    reviewer: args.reviewer,
+    role: "second",
+    box: args.box,
+    budget: args.budget,
+    now: args.now,
+    earlier: args.earlier,
+    ...(args.deadline !== undefined ? { deadline: args.deadline } : {}),
+    ...(args.retry && args.pace ? { retry: args.retry, pace: args.pace, ...(args.classify ? { classify: args.classify } : {}) } : {}),
+  });
   args.started(session);
   const startedAt = new Date(args.now()).toISOString();
   const talk = await args.converse(session).finally(() => session.close());

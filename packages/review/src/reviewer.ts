@@ -148,8 +148,32 @@ export type AuthorizeRequest = {
   maxOutputTokens: number;
   requestChars: number;
   usageSoFar: UsageTotals;
+  // Set when `options.retry` retries a failed call: the `callId` of the
+  // first attempt of that call. Absent on the first attempt.
+  retryOf?: string;
 };
 export type Budget = { authorize(call: AuthorizeRequest): Promise<boolean>; deadlineMs: number };
+
+// How a host classifies a transient error thrown by its model client so
+// `reviewChange` can retry the call. `retryAfterMs` is the wait the provider
+// asked for in milliseconds, or null to use the local backoff schedule.
+export type RetryClassification = {
+  kind: "rate-limit" | "overloaded" | "network";
+  retryAfterMs: number | null;
+};
+
+// Opt-in per-call transient retry policy for a host's model reviewer. Left
+// out on `ReviewChangeOptions`, every call makes one attempt and fails at
+// once. Every retry asks `budget.authorize` again with `retryOf` set to the
+// first attempt's `callId` and is recorded as its own call. `delaysMs`: local
+// backoff waits when `classify` returns no `retryAfterMs` (default
+// `[2000, 6000, 15000]`). `perSeat`: most retries across all sessions of one
+// reviewer seat in one review (default 16).
+export type HostRetryOptions = {
+  classify(error: unknown): RetryClassification | null;
+  delaysMs?: readonly number[];
+  perSeat?: number;
+};
 
 // ---------- reviewChange ----------
 
@@ -193,6 +217,8 @@ export type ReviewChangeInput = {
 // lens's own higher floor still wins. `onProgress`: each progress line.
 // `secondReviewer`: a model that reviews the change again after the
 // primary, on the same brief and tools, under the same budget (second.ts).
+// `retry`: opt-in per-call retry policy for transient errors from the host's
+// model client; left out, every call makes one attempt.
 export type ReviewChangeOptions = {
   profile: "server";
   workDir: string;
@@ -202,6 +228,7 @@ export type ReviewChangeOptions = {
   tools: { web: false; shell: false };
   scanners: "preinstalled";
   secondReviewer?: Reviewer;
+  retry?: HostRetryOptions;
   onProgress?: (line: string) => void;
 };
 

@@ -170,6 +170,8 @@ const TYPES = [
   "ToolParameter",
   "Budget",
   "AuthorizeRequest",
+  "HostRetryOptions",
+  "RetryClassification",
   "ReviewChangeInput",
   "ReviewChangeOptions",
   "ReviewResult",

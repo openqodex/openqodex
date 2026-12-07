@@ -20,7 +20,7 @@ import type { ModelToolEntry, ReviewerUsage } from "@openqodex/core";
 import { TIMED_OUT, servingFailure } from "./agents/driver.js";
 import { ProviderError } from "./providers/openai-chat.js";
 import type { Turn } from "./agents/driver.js";
-import type { Budget, Message, ModelResponse, ModelReviewer, ModelUsage, ToolCallRequest, ToolDefinition } from "./reviewer.js";
+import type { Budget, HostRetryOptions, Message, ModelResponse, ModelReviewer, ModelUsage, RetryClassification, ToolCallRequest, ToolDefinition } from "./reviewer.js";
 import { TOOL_DEFINITIONS, TOOL_NAMES, runTool } from "./tools/index.js";
 import type { ToolBox, ToolOutcome } from "./tools/index.js";
 import { usageTotals } from "./usage.js";
@@ -42,19 +42,19 @@ export const MODEL_SYSTEM = [
 export const MAX_CALLS_PER_ANSWER = 40;
 export const MAX_TOOL_CALLS_PER_REPLY = 16;
 
-// ---------- retries, for a keyed provider only ----------
+// ---------- retries, for keyed providers and opt-in hosts ----------
 
-// How a keyed provider's transient failures (a rate limit, an overload, a
-// dropped connection) are retried. The library passes no policy, so a
-// host's client gets exactly one attempt per call. Each retry is a request
-// of its own, recorded as its own call (`retryOf` names the first). The
-// wait is the provider's Retry-After when it sends one, else the next of
-// `delaysMs`, each made up to a quarter longer at random; a Retry-After
-// past `maxRetryAfterMs` is not waited: the next reviewer takes over.
-// `perSeat`: the most retries all sessions of one reviewer make in one
-// review. `staggerMs`: after a hold, the seat's sessions go one at a time,
+// How transient failures (a rate limit, an overload, a dropped connection)
+// are retried. Without a policy, a host's client gets exactly one attempt per
+// call. Each retry is a request of its own, asked of the budget with `retryOf`
+// naming the first attempt and recorded as its own call. The wait is the
+// provider's Retry-After when reported, else the next of `delaysMs`, each made
+// up to a quarter longer at random; a Retry-After past `maxRetryAfterMs` is
+// not waited. `perSeat`: the most retries all sessions of one reviewer make in
+// one review. `staggerMs`: after a hold, the seat's sessions go one at a time,
 // this far apart.
 export type RetryPolicy = { delaysMs: readonly number[]; perSeat: number; maxRetryAfterMs: number; staggerMs: number; jitter: () => number };
+export type RetryClassifier = HostRetryOptions["classify"];
 export const RETRIES_PER_CALL = 3;
 export const RETRIES_PER_REVIEW = 16;
 export const DEFAULT_RETRY: RetryPolicy = { delaysMs: [2_000, 6_000, 15_000], perSeat: RETRIES_PER_REVIEW, maxRetryAfterMs: 60_000, staggerMs: 500, jitter: () => Math.random() * 0.25 };
@@ -65,7 +65,26 @@ export const DEFAULT_RETRY: RetryPolicy = { delaysMs: [2_000, 6_000, 15_000], pe
 export type SeatPace = { notBefore: number; left: number; hold?: number };
 export const seatPace = (policy: RetryPolicy = DEFAULT_RETRY): SeatPace => ({ notBefore: 0, left: policy.perSeat });
 
-const RETRIED = new Set(["rate-limit", "overloaded", "network"]);
+const RETRIED = new Set<RetryClassification["kind"]>(["rate-limit", "overloaded", "network"]);
+
+// Default classifier for a keyed provider's ProviderError.
+export function classifyProviderError(error: unknown): RetryClassification | null {
+  if (!(error instanceof ProviderError) || !RETRIED.has(error.kind as RetryClassification["kind"])) return null;
+  return { kind: error.kind as RetryClassification["kind"], retryAfterMs: error.retryAfterMs };
+}
+
+function classifyError(classify: RetryClassifier, error: unknown): RetryClassification | null {
+  let result: RetryClassification | null;
+  try {
+    result = classify(error);
+  } catch {
+    return null;
+  }
+  if (result === null || result === undefined || typeof result !== "object" || !RETRIED.has(result.kind)) return null;
+  const after = result.retryAfterMs;
+  const retryAfterMs = typeof after === "number" && !Number.isNaN(after) && after >= 0 ? after : null;
+  return { kind: result.kind, retryAfterMs };
+}
 
 // ---------- callModel: the boundary every model attempt crosses ----------
 
@@ -140,10 +159,12 @@ function readMessage(response: unknown): ModelResponse["message"] | string {
 // primary's, for the second reviewer), counted in the usage the budget sees.
 // `deadline`: on the `now` clock; no budget is asked and no transport is
 // called once it has passed, however quickly the calls before it resolved.
-// `retry` and `pace`: a keyed provider's retries (RetryPolicy); left out,
-// each call is one attempt, as the contract gives a host.
-export function callModel(args: { reviewer: ModelReviewer; role: ReviewerRole; budget?: Budget; now: () => number; tools?: ToolDefinition[]; earlier?: readonly CallRecord[]; shared?: CallRecord[]; budgetState?: ModelBudgetState; deadline?: number; retry?: RetryPolicy; pace?: SeatPace }): ModelCaller {
+// `retry`, `pace` and `classify`: per-call retries (RetryPolicy); left out,
+// each call is one attempt, as the default contract gives a host. When
+// `classify` is omitted, `ProviderError` transient failures are classified.
+export function callModel(args: { reviewer: ModelReviewer; role: ReviewerRole; budget?: Budget; now: () => number; tools?: ToolDefinition[]; earlier?: readonly CallRecord[]; shared?: CallRecord[]; budgetState?: ModelBudgetState; deadline?: number; retry?: RetryPolicy; pace?: SeatPace; classify?: RetryClassifier }): ModelCaller {
   const { reviewer, role, budget, now } = args;
+  const classify = args.classify ?? classifyProviderError;
   const budgetState = args.budgetState ?? { pending: Promise.resolve(), refused: false };
   const keep = (record: CallRecord) => { attempts.push(record); args.shared?.push(record); };
   const late = () => args.deadline !== undefined && now() >= args.deadline;
@@ -177,7 +198,7 @@ export function callModel(args: { reviewer: ModelReviewer; role: ReviewerRole; b
     }
     return `the model call failed: ${firstLine(error)}`;
   };
-  type Once = Called | { error: unknown; callId: string; failure: string };
+  type Once = Called | { error: unknown; callId: string; failure: string; record: CallRecord };
   const caller: ModelCaller = {
     attempts,
     stop(reason) {
@@ -211,12 +232,15 @@ export function callModel(args: { reviewer: ModelReviewer; role: ReviewerRole; b
         const failed = { failure: out.failure };
         last = failed;
         const policy = args.retry;
-        const e = out.error;
-        if (policy === undefined || pace === undefined || stopped !== null || !(e instanceof ProviderError) || !RETRIED.has(e.kind) || retries >= policy.delaysMs.length || pace.left <= 0) return failed;
-        if (e.retryAfterMs !== null && e.retryAfterMs > policy.maxRetryAfterMs) return failed;
+        if (policy === undefined || pace === undefined || stopped !== null) return failed;
+        const classified = classifyError(classify, out.error);
+        if (classified === null) return failed;
+        out.record.failureKind ??= classified.kind;
+        if (retries >= policy.delaysMs.length || pace.left <= 0) return failed;
+        if (classified.retryAfterMs !== null && classified.retryAfterMs > policy.maxRetryAfterMs) return failed;
         // The provider's own delay is kept as given; only the local backoff
         // is spread.
-        const wait = e.retryAfterMs ?? policy.delaysMs[retries]! * (1 + policy.jitter());
+        const wait = classified.retryAfterMs ?? policy.delaysMs[retries]! * (1 + policy.jitter());
         if (args.deadline !== undefined && now() + wait >= args.deadline) return failed;
         pace.left--;
         pace.notBefore = Math.max(pace.notBefore, now() + wait);
@@ -250,7 +274,7 @@ export function callModel(args: { reviewer: ModelReviewer; role: ReviewerRole; b
         const finder = role.startsWith("finder:");
         if (!budgetState.refused && !(finder && budgetState.findRefused === true)) try {
           const requestChars = JSON.stringify(request.messages).length + JSON.stringify(request.tools).length;
-          yes = (await Promise.race([budget.authorize({ callId, attempt: 1, reviewer: role, purpose, model: reviewer.model, maxOutputTokens: reviewer.maxOutputTokens, requestChars, usageSoFar: usageTotals(args.shared ?? [...(args.earlier ?? []), ...attempts]) }), stopReply])) === true;
+          yes = (await Promise.race([budget.authorize({ callId, attempt: 1, reviewer: role, purpose, model: reviewer.model, maxOutputTokens: reviewer.maxOutputTokens, requestChars, usageSoFar: usageTotals(args.shared ?? [...(args.earlier ?? []), ...attempts]), ...(retryOf !== null ? { retryOf } : {}) }), stopReply])) === true;
         } catch {
           yes = false;
         }
@@ -284,7 +308,7 @@ export function callModel(args: { reviewer: ModelReviewer; role: ReviewerRole; b
       running = null;
       record.durationMs = now() - started;
       if (error instanceof ProviderError) record.failureKind = error.kind;
-      return { error, callId, failure: late() ? DEADLINE_PASSED : failureOf(error) };
+      return { error, callId, failure: late() ? DEADLINE_PASSED : failureOf(error), record };
     } finally {
       if (timer !== null) clearTimeout(timer);
       if (inFlight === abort) inFlight = null;
@@ -340,8 +364,8 @@ function runningUsage(attempts: CallRecord[]): ReviewerUsage {
   return { turns: t.invoked, input_tokens: t.inputTokens, output_tokens: t.outputTokens, cost_usd: t.costUsd };
 }
 
-export function modelSession(args: { reviewer: ModelReviewer; role: ReviewerRole; box: ToolBox; budget?: Budget; now: () => number; earlier?: readonly CallRecord[]; shared?: CallRecord[]; budgetState?: ModelBudgetState; deadline?: number; retry?: RetryPolicy; pace?: SeatPace }): ModelSession {
-  const caller = callModel({ reviewer: args.reviewer, role: args.role, budget: args.budget, now: args.now, earlier: args.earlier, shared: args.shared, budgetState: args.budgetState, ...(args.deadline !== undefined ? { deadline: args.deadline } : {}), ...(args.retry && args.pace ? { retry: args.retry, pace: args.pace } : {}) });
+export function modelSession(args: { reviewer: ModelReviewer; role: ReviewerRole; box: ToolBox; budget?: Budget; now: () => number; earlier?: readonly CallRecord[]; shared?: CallRecord[]; budgetState?: ModelBudgetState; deadline?: number; retry?: RetryPolicy; pace?: SeatPace; classify?: RetryClassifier }): ModelSession {
+  const caller = callModel({ reviewer: args.reviewer, role: args.role, budget: args.budget, now: args.now, earlier: args.earlier, shared: args.shared, budgetState: args.budgetState, ...(args.deadline !== undefined ? { deadline: args.deadline } : {}), ...(args.retry && args.pace ? { retry: args.retry, pace: args.pace, ...(args.classify ? { classify: args.classify } : {}) } : {}) });
   const log: ToolLogEntry[] = [];
   const transcript: Message[] = [freeze({ role: "system", text: MODEL_SYSTEM })];
   // Results served and not yet carried by an invoked request.
