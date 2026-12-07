@@ -1056,10 +1056,10 @@ export type Report = {
   // How long each phase of the run took. Absent in a review from the
   // two-step protocol and in a report written before the field existed.
   timings?: RunTimings;
-  // A change review the command-line tool ran: the mode it ran in and what
-  // set it. Absent in a whole-repository review, a review from the two-step
-  // protocol, a review through the library, and a report written before the
-  // field existed.
+  // A change review's mode and what set it (a library one-step or staged
+  // call records source "flag"). Absent in a whole-repository review, a review
+  // from the two-step protocol, a review through the library without
+  // `options.mode`, and a report written before the field existed.
   review_mode?: ReviewModeRecord;
 };
 
