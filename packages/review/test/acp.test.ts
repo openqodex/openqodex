@@ -14,6 +14,9 @@
 //     to a waiting request, or a partial line left when the output ends,
 //     is set aside without a word (second Codex review of issue 543).
 //  5. An error on the output stream escapes, or leaves the client waiting.
+//  6. The answer to a request is taken after a later line of the same
+//     chunk is read, so that line looks like part of the turn (findings 1
+//     and 5 of the Codex reviews of issue 543).
 import type { ChildProcess } from "node:child_process";
 import { PassThrough, Writable } from "node:stream";
 import { describe, expect, it } from "vitest";
@@ -103,5 +106,15 @@ describe("the ACP client", () => {
     stdout.emit("error", new Error("EIO"));
     await expect(pending).rejects.toThrow("the reviewer stopped: its output could not be read");
     expect(failures).toEqual(["the reviewer stopped: its output could not be read"]);
+  });
+
+  it("6. a request's answer and a bad line in one chunk: the answer is marked read before the line is dropped", async () => {
+    const { child: c, stdout } = child(true);
+    const order: string[] = [];
+    const client = acpClient(c, { request: () => null, notify: () => {}, failed: () => {}, dropped: () => order.push("dropped") });
+    const pending = client.request("session/prompt", {}, () => order.push("read"));
+    stdout.write(`${line({ id: 1, result: { stopReason: "end_turn" } })}not json\n`);
+    await pending;
+    expect(order).toEqual(["read", "dropped"]);
   });
 });

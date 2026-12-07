@@ -93,7 +93,7 @@
 //  T36. The turn's response and a line after it arrive in one chunk: the
 //      line is read before the answer is taken, so it counts as during
 //      the turn and the answer stands (Codex review of issue 543,
-//      finding 1).
+//      finding 1). The one-chunk order itself is acp.test.ts 6.
 //  T37. Output that ends inside a line, or an object that is no message,
 //      after the last answer is never checked, yet the answer counts
 //      (second Codex review of issue 543).
@@ -693,13 +693,14 @@ describe("the end of a session (T10, T11, T28)", () => {
     expect(session.breach?.()).toBeNull();
   }, 20_000);
 
-  it("T36. a line that does not parse read in the same chunk as the turn's response is the session's breach", async () => {
+  it("T36. a line that does not parse right after the turn's response is the session's breach, however the output is cut", async () => {
     const s = setup({ every: { answer: "{}", trailing: "not json" } });
     await checked(s);
     const session = start(s);
-    const turn = await session.send("brief");
-    expect(turn.failure).toBe("the reviewer's output was not read to its end");
-    expect(turn.boundary).toBe(true);
+    // One chunk ends the turn with the breach; two chunks answer first.
+    await session.send("brief");
+    await session.close();
+    expect(session.breach?.()).toBe("the reviewer's output was not read to its end");
   }, 20_000);
 
   for (const [what, kase] of [
