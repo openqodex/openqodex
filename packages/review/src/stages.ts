@@ -235,6 +235,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           // Its answer, taken before the close, does not count either.
           const found = findings.findIndex((t) => t.run === run);
           if (found >= 0) findings.splice(found, 1);
+          run.dropped = undefined;
           // Its batch's candidates are left unverified, with the breach as
           // the cause, so assembly asks no one for them.
           const at = verified.findIndex((t) => t.run === run);

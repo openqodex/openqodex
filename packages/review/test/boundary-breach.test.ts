@@ -31,6 +31,8 @@
 //     candidate: the candidate is left owned by no answer, and the staged
 //     review throws instead of ending incomplete with the breach as its
 //     cause (issue 542).
+// 11. A finder whose session breaches after its last answer still leaves its
+//     rejected low-confidence entries in the report (issue 549).
 import { afterAll, expect, it } from "vitest";
 import type { FindAnswer, ReviewUnit, VerifyAnswer, VerifyBatch } from "@openqodex/core";
 import { runStagedReview } from "../src/stages.js";
@@ -198,4 +200,42 @@ it("10. a late breach on a verifier that holds a scanner candidate ends the revi
   expect(r.report.verdict).toBe("incomplete");
   expect(r.report.findings).toEqual([]);
   expect(r.report.not_reviewed.map((c) => c.id)).toEqual(["c1"]);
+});
+
+it("11. a finder dropped after a late breach adds no low-confidence entries (issue 549)", async () => {
+  const late = "the reviewer used a tool it was not given (run_command)";
+  const breachedRole = "finder:u1:local";
+  const dropped = { ...candidate("a.txt", "Dropped after late breach"), evidence: [{ file_path: "a.txt", line_number: 1, quote: "invented quote" }] };
+  const h = harness(() => undefined, { files: ["a.txt"], late: (role) => (role === breachedRole ? late : null) });
+  const baseOpen = h.args.openSession;
+  h.args = {
+    ...h.args,
+    openSession: (role) => {
+      const s = baseOpen(role);
+      if (role !== breachedRole) return s;
+      let firstBrief: Brief | null = null;
+      return {
+        ...s,
+        async send(text: string): Promise<Turn> {
+          if (firstBrief === null) firstBrief = JSON.parse(text.split("\nPrevious answer:")[0]!) as Brief;
+          if (!firstBrief.unit) return s.send(text);
+          const answer: FindAnswer = {
+            version: "find-2",
+            change_id: h.f.change.id,
+            unit: firstBrief.unit.id,
+            examined: firstBrief.unit.hunks.map((hd) => hd.id),
+            analysis: [{ hunks: firstBrief.unit.hunks.map((hd) => hd.id), changed: "The operation changed.", could_break: "Inputs can be unsafe.", outcome: "candidate", why: "Potential issue." }],
+            candidates: [dropped],
+          };
+          return answerTurn(answer);
+        },
+      };
+    },
+  };
+  const r = await runStagedReview(h.args);
+  expect(r.missing[0]).toBe(late);
+  expect(r.causes[0]).toEqual({ cause: "boundary_breach" });
+  expect(r.report.verdict).toBe("incomplete");
+  expect(r.report.low_confidence).toEqual([]);
+  expect(r.sessions.find((s) => s.role === breachedRole)?.dropped).toBeUndefined();
 });
