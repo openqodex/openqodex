@@ -7,7 +7,10 @@ export { DELIVER_LINES, deliverRanges, parseAnswer, redactSnapshot } from "./con
 export { buildGraphRun, buildHotSpots, nothingToReviewLine, ruleCoverage, scanChange, wholeRepoLenses } from "./pipeline.js";
 export type { GraphHost, GraphRun, PipelineResult, ScanHost } from "./pipeline.js";
 export { redactStored, redactWith } from "./redact.js";
-export { lfsPaths } from "./snapshot.js";
+export { hashSnapshotAsync, lfsPaths, snapshotFilesAsync } from "./snapshot.js";
+export { INTERNAL_PREP_HOOK, runServerPrepInWorker, runServerPrepInline } from "./prep-thread.js";
+export type { InternalPrepHook, PrepOutcome, ServerPrepArgs, ServerPrepRunner } from "./prep-thread.js";
+export { runGraphWorker } from "./graph-worker-main.js";
 export { closeModelReview, entryCanStart, keyedTakeoverProblem, readinessCache, reviewChange, reviewerOrder, runReviewCore } from "./review-change.js";
 export type { AutoLimits, ReadinessCache, ReviewModeInput } from "./review-change.js";
 export type { IntentAnswer, IntentQuery, KeyedResolution, KeyedWhere, PullRequestText, ResolvedTarget, ReviewCoreResult, ReviewDeps, ReviewEvent, ReviewInputs, Snapshot, SnapshotMaker } from "./review-change.js";

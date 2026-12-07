@@ -48,13 +48,13 @@ export async function runSecondReviewer(args: {
   deadline?: number;
   started: (session: ModelSession) => void;
   converse: (session: ModelSession) => Promise<Conversation>;
-  evidence: (session: ModelSession, talk: Conversation, startedAt: string) => ModelReviewEvidence;
+  evidence: (session: ModelSession, talk: Conversation, startedAt: string) => ModelReviewEvidence | Promise<ModelReviewEvidence>;
 }): Promise<SecondRun> {
   const session = modelSession({ reviewer: args.reviewer, role: "second", box: args.box, budget: args.budget, now: args.now, earlier: args.earlier, ...(args.deadline !== undefined ? { deadline: args.deadline } : {}) });
   args.started(session);
   const startedAt = new Date(args.now()).toISOString();
   const talk = await args.converse(session).finally(() => session.close());
-  return { name: args.reviewer.model, report: talk.report, submission: talk.submission, evidence: args.evidence(session, talk, startedAt) };
+  return { name: args.reviewer.model, report: talk.report, submission: talk.submission, evidence: await args.evidence(session, talk, startedAt) };
 }
 
 // The two answers' findings as one list, the primary's first, each with the

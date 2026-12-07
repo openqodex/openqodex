@@ -55,7 +55,7 @@ import type { ReviewChangeInput, ReviewChangeOptions, Reviewer, ReviewResult } f
 // lenses, brief, checked answer, completion record). The run's manifest
 // names this package's version.
 export function reviewChange(input: ReviewChangeInput, reviewer: Reviewer, options: ReviewChangeOptions): Promise<ReviewResult> {
-  return reviewChangeAt(input, reviewer, options, __OPENQODEX_VERSION__);
+  return reviewChangeAt(input, reviewer, options, __OPENQODEX_VERSION__, new URL("./graph-worker.js", import.meta.url));
 }
 
 export {

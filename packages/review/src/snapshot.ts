@@ -2,6 +2,7 @@
 // them, line counts, text and the files Git LFS holds. Nothing here writes.
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, readdirSync } from "node:fs";
+import { open, readdir } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DELIVERY_ROW_BYTES, safeGit } from "@openqodex/core";
 import type { LineCount } from "@openqodex/core";
@@ -20,6 +21,28 @@ export function snapshotFiles(dir: string): string[] {
     }
   };
   walk("");
+  return out.sort();
+}
+
+const yieldTick = (): Promise<void> => new Promise((done) => setImmediate(done));
+
+// Async counterpart of snapshotFiles: walks the snapshot tree with fs.promises
+// and periodic event-loop yields, returning the exact same sorted path list.
+export async function snapshotFilesAsync(dir: string): Promise<string[]> {
+  const out: string[] = [];
+  const dirs = [""];
+  let dirsRead = 0;
+  while (dirs.length > 0) {
+    const rel = dirs.pop()!;
+    const entries = await readdir(join(dir, rel), { withFileTypes: true });
+    for (const e of entries) {
+      const path = rel === "" ? e.name : `${rel}/${e.name}`;
+      if (path === ".git") continue;
+      if (e.isDirectory()) dirs.push(path);
+      else if (e.isFile()) out.push(path);
+    }
+    if (++dirsRead % 64 === 0) await yieldTick();
+  }
   return out.sort();
 }
 
@@ -230,6 +253,80 @@ export function hashSnapshot(dir: string): string {
       for (let n = readSync(fd, buf); n > 0; n = readSync(fd, buf)) h.update(buf.subarray(0, n));
     } finally { closeSync(fd); }
     h.update("\0");
+  }
+  return h.digest("hex");
+}
+
+const HASH_PREFETCH_FILES = 16;
+const HASH_PREFETCH_MAX_FILE = 128 * 1024;
+const HASH_YIELD_FILES = 50;
+const HASH_YIELD_BYTES = 2 * 1024 * 1024;
+
+// Reads a small regular file (without following links) into memory if it fits
+// within HASH_PREFETCH_MAX_FILE; returns null when it must be streamed in order.
+async function readSmallSnapshotFile(full: string): Promise<Buffer | null> {
+  const fh = await open(full, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for (;;) {
+      const buf = Buffer.allocUnsafe(CHUNK_BYTES);
+      const { bytesRead } = await fh.read(buf, 0, buf.length, null);
+      if (bytesRead === 0) return chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total);
+      total += bytesRead;
+      if (total > HASH_PREFETCH_MAX_FILE) return null;
+      chunks.push(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
+    }
+  } finally {
+    await fh.close();
+  }
+}
+
+// Non-blocking counterpart of hashSnapshot: produces the exact same SHA-256
+// digest over every regular file in sorted path order, yielding periodically
+// so large snapshots never stall the host event loop.
+export async function hashSnapshotAsync(dir: string): Promise<string> {
+  clearLineIndexes(dir);
+  const files = await snapshotFilesAsync(dir);
+  const h = createHash("sha256");
+  const streamBuf = Buffer.allocUnsafe(CHUNK_BYTES);
+  let filesSinceYield = 0;
+  let bytesSinceYield = 0;
+  for (let i = 0; i < files.length; i += HASH_PREFETCH_FILES) {
+    const slice = files.slice(i, i + HASH_PREFETCH_FILES);
+    const prefetched = await Promise.all(slice.map((path) => readSmallSnapshotFile(join(dir, path))));
+    for (let j = 0; j < slice.length; j++) {
+      const path = slice[j]!;
+      const data = prefetched[j]!;
+      h.update(`${path}\0`);
+      if (data !== null) {
+        h.update(data);
+        bytesSinceYield += data.length;
+      } else {
+        const fh = await open(join(dir, path), constants.O_RDONLY | constants.O_NOFOLLOW);
+        try {
+          for (;;) {
+            const { bytesRead } = await fh.read(streamBuf, 0, streamBuf.length, null);
+            if (bytesRead === 0) break;
+            h.update(streamBuf.subarray(0, bytesRead));
+            bytesSinceYield += bytesRead;
+            if (bytesSinceYield >= HASH_YIELD_BYTES) {
+              bytesSinceYield = 0;
+              await yieldTick();
+            }
+          }
+        } finally {
+          await fh.close();
+        }
+      }
+      h.update("\0");
+      filesSinceYield++;
+      if (filesSinceYield >= HASH_YIELD_FILES || bytesSinceYield >= HASH_YIELD_BYTES) {
+        filesSinceYield = 0;
+        bytesSinceYield = 0;
+        await yieldTick();
+      }
+    }
   }
   return h.digest("hex");
 }

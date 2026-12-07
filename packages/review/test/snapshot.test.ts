@@ -14,11 +14,14 @@
 // 13. A read stopped by an oversized row keeps asking for that same row.
 // 14. On Windows a path leaves the snapshot or reaches .git (#207): `..\`,
 //     another folder on the drive, the drive's root, or `.git\` in any case.
-import { closeSync, openSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+// 15. hashSnapshotAsync diverges from hashSnapshot on nested folders, empty
+//     files, large streamed files or .git entries, follows symlinks, or stalls
+//     the event loop without yielding.
+import { closeSync, mkdirSync, openSync, symlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { join, posix, win32 } from "node:path";
 import { afterAll, expect, it } from "vitest";
 import * as snapshot from "../src/snapshot.js";
-import { hashSnapshot, lineCounter, lineIndex, readLines, snapshotPath, snapshotText } from "../src/snapshot.js";
+import { hashSnapshot, hashSnapshotAsync, lineCounter, lineIndex, readLines, snapshotFiles, snapshotFilesAsync, snapshotPath, snapshotText } from "../src/snapshot.js";
 import { buildExcerptDisplay, completionRecord, readCoverage, renderHtml, scanReport } from "@openqodex/core";
 import { fragmentSnapshotText } from "../src/line-fragments.js";
 import { deliverRanges } from "../src/conversation.js";
@@ -237,4 +240,39 @@ it("14. .git in any case is refused on Linux and macOS too, as the model's tools
 it("14. a path inside the snapshot is still read, on Windows and as an absolute path elsewhere", () => {
   expect(snapshotPath("C:\\work\\snap", "src\\a.ts", win32)).toBe("C:\\work\\snap\\src\\a.ts");
   expect(snapshotPath("/work/snap", "/work/snap/src/a.ts", posix)).toBe("/work/snap/src/a.ts");
+});
+
+it("15. hashSnapshotAsync matches hashSnapshot across empty, small, large and nested files and skips .git and links", async () => {
+  const dir = tempDir("oq-hash-async-");
+  mkdirSync(join(dir, ".git"), { recursive: true });
+  writeFileSync(join(dir, ".git", "HEAD"), "ref: refs/heads/main\n");
+  mkdirSync(join(dir, "a", "b"), { recursive: true });
+  writeFileSync(join(dir, "empty.txt"), "");
+  writeFileSync(join(dir, "a", "small.ts"), "export const x = 1;\n");
+  // Larger than the 128 KB prefetch threshold so the streaming path runs too.
+  writeFileSync(join(dir, "a", "b", "large.bin"), Buffer.alloc(300 * 1024, 0x5a));
+  symlinkSync(join(dir, "a", "small.ts"), join(dir, "link.ts"));
+  for (let i = 0; i < 120; i++) {
+    writeFileSync(join(dir, "a", `f-${String(i).padStart(3, "0")}.txt`), `line ${i}\n`);
+  }
+
+  expect(await snapshotFilesAsync(dir)).toEqual(snapshotFiles(dir));
+  let ticks = 0;
+  const timer = setImmediate(function pump() {
+    ticks++;
+    if (ticks < 10) setImmediate(pump);
+  });
+  const asyncHash = await hashSnapshotAsync(dir);
+  clearImmediate(timer);
+  expect(asyncHash).toBe(hashSnapshot(dir));
+  expect(ticks).toBeGreaterThan(0);
+
+  // Equal size and mtime with changed content still changes hashSnapshotAsync.
+  const alt = tempDir("oq-hash-async-alt-");
+  writeFileSync(join(alt, "big.bin"), Buffer.alloc(256 * 1024, 0x41));
+  utimesSync(join(alt, "big.bin"), 1_000, 1_000);
+  const first = await hashSnapshotAsync(alt);
+  writeFileSync(join(alt, "big.bin"), Buffer.alloc(256 * 1024, 0x42));
+  utimesSync(join(alt, "big.bin"), 1_000, 1_000);
+  expect(await hashSnapshotAsync(alt)).not.toBe(first);
 });
