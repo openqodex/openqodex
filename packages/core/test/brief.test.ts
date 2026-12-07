@@ -7,12 +7,14 @@
 //  2. The contracts finder pass checks only changed doc lines and misses stale
 //     docs listed under "Docs and surfaces this change touches".
 //  3. The staged verifier brief and the one-step brief drift apart on the doc
-//     anchor rule or the snapshot declared-design rule.
+//     anchor rule, or the one-step brief, which has no script to check a
+//     quoted doc line, carries the declared-design rule.
 //  4. A snapshot doc sentence or code comment explicitly states a non-security
 //     behaviour that matches the code, and the brief does not tell the reviewer
-//     to classify it as tier observation (staged: reason starting `declared design:`).
+//     to classify it as tier observation (reason starting `declared design:`).
 //  5. The declared-design rule does not forbid applying `declared design:` to
-//     category `security`, or fails to keep a contradiction as tier `finding`.
+//     category `security`, lets a confirmed security candidate be tier
+//     observation, or fails to keep a contradiction as tier `finding`.
 //  6. Adding the declared-design rule weakens `intentRules` in `brief.ts`, so
 //     author PR or commit text stops saying "It never excuses a finding".
 //  7. A comment-only hunk sitting on or directly above a declaration is skipped
@@ -74,24 +76,23 @@ describe("doc anchor, declared-design and comment-hunk brief rules", () => {
     expect(contracts).toContain('Check each doc under "Docs and surfaces this change touches" against the changed code too.');
   });
 
-  it("3, 4, 5. states the snapshot declared-design rule and security exclusion in both staged and one-step briefs", () => {
+  it("3, 4, 5. states the declared-design rule and security exclusion in the staged verifier brief only", () => {
     const verify = buildVerifyBrief(stagedArgs(), batch).text;
     const oneStepTiered = buildReviewerBrief({ ...oneStepArgs(), tier: true }).text;
     const oneStepPlain = buildReviewerBrief(oneStepArgs()).text;
 
     const shared = "A doc or code comment in this snapshot may state the flagged behaviour on purpose. Check the code against it.";
-    for (const text of [verify, oneStepTiered, oneStepPlain]) expect(text).toContain(shared);
+    expect(verify).toContain(shared);
     expect(verify).toContain("When the code does what it states, confirm with `tier` `observation`. Start `reason` with `declared design:`.");
     expect(verify).toContain("In `reason`, give that line's path and line number, and quote its words exactly.");
     expect(verify).toContain("When the code contradicts it, the tier is `finding`.");
-    expect(verify).toContain("Never use `declared design:` for category `security`. A security defect stays a finding.");
-    expect(oneStepTiered).toContain("When the code does what it states, set `tier` to `observation`. Quote that line in `problem`.");
-    expect(oneStepPlain).toContain("When the code does what it states, it is not a defect. Do not raise it.");
+    expect(verify).toContain("Never use `declared design:` for category `security`. A confirmed `security` candidate never has `tier` `observation`.");
+    // One-step mode has no script to check a quoted doc line, so it carries no declared-design rule.
     for (const text of [oneStepTiered, oneStepPlain]) {
-      expect(text).toContain("When the code contradicts it, it is a defect.");
-      expect(text).toContain("A stated design never excuses a `security` defect.");
-      // One-step answers have no `reason` field, so the staged prefix never appears there.
-      expect(text).not.toContain("declared design:");
+      expect(text).not.toContain(shared);
+      expect(text).not.toContain("declared design");
+      expect(text).not.toContain("stated design");
+      expect(text).not.toContain("When the code does what it states");
     }
   });
 

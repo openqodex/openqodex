@@ -1385,22 +1385,14 @@ Read .openqodex-review/neighbourhood.md for the remaining 13 symbols.
 
 Docs, comments, schemas and code that match flags, environment variables, routes, keys, error codes or names from this change. Check whether the change makes any line here stale or contradicts it.
 
-- `allowPrivilegeEscalation` (configKey, from deploy/deployment.yaml:41):
-  - deploy/deployment.yaml:43 (schema): `allowPrivilegeEscalation: true`
+- `items.db` (configKey, from app/search.py:11):
+  - app/server.py:10 (code): `DATABASE = "items.db"`
 - `DEPLOY_DIR` (env, from scripts/deploy.sh:7):
   - scripts/deploy.sh:5 (code): `DEPLOY_DIR="${DEPLOY_DIR:-/srv/demo}"`
   - scripts/deploy.sh:8 (code): `mkdir -p "$DEPLOY_DIR"`
   - scripts/deploy.sh:9 (code): `cp -R app requirements.txt "$DEPLOY_DIR/"`
+  - scripts/deploy.sh:7 (code): `rm -rf $DEPLOY_DIR/`
   - scripts/deploy.sh:11 (code): `for file in $(ls $DEPLOY_DIR); do`
-- `name` (configKey, from .github/workflows/ci.yml:16):
-  - .github/workflows/ci.yml:1 (schema): `name: ci`
-  - deploy/deployment.yaml:4 (schema): `name: shop-api`
-  - deploy/deployment.yaml:35 (schema): `- name: api`
-  - deploy/deployment.yaml:67 (schema): `name: shop-api`
-  - package.json:2 (schema): `"name": "demo-shop",`
-  - app/server.py:26 (code): `"SELECT id, name, price FROM items ORDER BY id LIMIT ? OFFSET ?",`
-- `items.db` (configKey, from app/search.py:11):
-  - app/server.py:10 (code): `DATABASE = "items.db"`
 
 
 ## Patterns to weigh

@@ -263,8 +263,6 @@ used at app/server.py:22 (by name, unverified: the same name may be another thin
 
 Docs, comments, schemas and code that match flags, environment variables, routes, keys, error codes or names from this change. Check whether the change makes any line here stale or contradicts it.
 
-- `name` (configKey, from .github/workflows/ci.yml:16):
-  - app/server.py:26 (code): `"SELECT id, name, price FROM items ORDER BY id LIMIT ? OFFSET ?",`
 - `items.db` (configKey, from app/search.py:11):
   - app/server.py:10 (code): `DATABASE = "items.db"`
 
@@ -325,7 +323,7 @@ A doc or code comment in this snapshot may state the flagged behaviour on purpos
 When the code does what it states, confirm with `tier` `observation`. Start `reason` with `declared design:`.
 In `reason`, give that line's path and line number, and quote its words exactly.
 When the code contradicts it, the tier is `finding`.
-Never use `declared design:` for category `security`. A security defect stays a finding.
+Never use `declared design:` for category `security`. A confirmed `security` candidate never has `tier` `observation`.
 Set severity by the scale below and confidence honestly.
 - `severity` reflects impact on users or the system, not your confidence:
   - `critical`: data loss, a security breach, a crash on a common path, broken auth.

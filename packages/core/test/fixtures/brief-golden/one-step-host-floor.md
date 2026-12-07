@@ -123,10 +123,6 @@ Fields:
   Its severity is `minor` or higher, by the scale above.
   Cite the changed doc line. When only the code changed, cite the changed code line. Name the doc or comment it makes false.
   A changelog, release note, plan or work log records history: an item on one is not a defect.
-- A doc or code comment in this snapshot may state the flagged behaviour on purpose. Check the code against it.
-  When the code does what it states, it is not a defect. Do not raise it.
-  When the code contradicts it, it is a defect.
-  A stated design never excuses a `security` defect.
 - `category`: one of `bug`, `security`, `performance`, `maintainability`, `style`.
 - `confidence`: 0 to 1, set honestly. Findings at 0.5 or higher, and at a cited lens's floor, count toward the verdict. Findings under 0.5 are dropped. A finding under its cited lens's floor is a possible issue at 0.5 or higher, and dropped under 0.5.
 - `file_path` and `line_number` point at the exact line of code with the problem, on a line this change added or modified or next to a deletion. `line_end` (optional) closes a range.

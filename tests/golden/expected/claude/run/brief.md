@@ -1125,22 +1125,14 @@ Read .openqodex-review/neighbourhood.md for the remaining 13 symbols.
 
 Docs, comments, schemas and code that match flags, environment variables, routes, keys, error codes or names from this change. Check whether the change makes any line here stale or contradicts it.
 
-- `allowPrivilegeEscalation` (configKey, from deploy/deployment.yaml:41):
-  - deploy/deployment.yaml:43 (schema): `allowPrivilegeEscalation: true`
+- `items.db` (configKey, from app/search.py:11):
+  - app/server.py:10 (code): `DATABASE = "items.db"`
 - `DEPLOY_DIR` (env, from scripts/deploy.sh:7):
   - scripts/deploy.sh:5 (code): `DEPLOY_DIR="${DEPLOY_DIR:-/srv/demo}"`
   - scripts/deploy.sh:8 (code): `mkdir -p "$DEPLOY_DIR"`
   - scripts/deploy.sh:9 (code): `cp -R app requirements.txt "$DEPLOY_DIR/"`
+  - scripts/deploy.sh:7 (code): `rm -rf $DEPLOY_DIR/`
   - scripts/deploy.sh:11 (code): `for file in $(ls $DEPLOY_DIR); do`
-- `name` (configKey, from .github/workflows/ci.yml:16):
-  - .github/workflows/ci.yml:1 (schema): `name: ci`
-  - deploy/deployment.yaml:4 (schema): `name: shop-api`
-  - deploy/deployment.yaml:35 (schema): `- name: api`
-  - deploy/deployment.yaml:67 (schema): `name: shop-api`
-  - package.json:2 (schema): `"name": "demo-shop",`
-  - app/server.py:26 (code): `"SELECT id, name, price FROM items ORDER BY id LIMIT ? OFFSET ?",`
-- `items.db` (configKey, from app/search.py:11):
-  - app/server.py:10 (code): `DATABASE = "items.db"`
 
 
 ## Patterns to weigh
@@ -1544,10 +1536,6 @@ Fields:
   Its severity is `minor` or higher, by the scale above.
   Cite the changed doc line. When only the code changed, cite the changed code line. Name the doc or comment it makes false.
   A changelog, release note, plan or work log records history: an item on one is not a defect.
-- A doc or code comment in this snapshot may state the flagged behaviour on purpose. Check the code against it.
-  When the code does what it states, it is not a defect. Do not raise it.
-  When the code contradicts it, it is a defect.
-  A stated design never excuses a `security` defect.
 - `category`: one of `bug`, `security`, `performance`, `maintainability`, `style`.
 - `confidence`: 0 to 1, set honestly. Findings at 0.7 or higher, and at a cited lens's floor, count toward the verdict. Findings from 0.5 up to the floor are shown as possible issues and never counted. Findings under 0.5 are dropped.
 - `file_path` and `line_number` point at the exact line of code with the problem, on a line this change added or modified or next to a deletion. `line_end` (optional) closes a range.

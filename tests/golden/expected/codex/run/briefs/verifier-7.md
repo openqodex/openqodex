@@ -125,6 +125,7 @@ Docs, comments, schemas and code that match flags, environment variables, routes
   - scripts/deploy.sh:5 (code): `DEPLOY_DIR="${DEPLOY_DIR:-/srv/demo}"`
   - scripts/deploy.sh:8 (code): `mkdir -p "$DEPLOY_DIR"`
   - scripts/deploy.sh:9 (code): `cp -R app requirements.txt "$DEPLOY_DIR/"`
+  - scripts/deploy.sh:7 (code): `rm -rf $DEPLOY_DIR/`
   - scripts/deploy.sh:11 (code): `for file in $(ls $DEPLOY_DIR); do`
 
 
@@ -231,7 +232,7 @@ A doc or code comment in this snapshot may state the flagged behaviour on purpos
 When the code does what it states, confirm with `tier` `observation`. Start `reason` with `declared design:`.
 In `reason`, give that line's path and line number, and quote its words exactly.
 When the code contradicts it, the tier is `finding`.
-Never use `declared design:` for category `security`. A security defect stays a finding.
+Never use `declared design:` for category `security`. A confirmed `security` candidate never has `tier` `observation`.
 Set severity by the scale below and confidence honestly.
 - `severity` reflects impact on users or the system, not your confidence:
   - `critical`: data loss, a security breach, a crash on a common path, broken auth.

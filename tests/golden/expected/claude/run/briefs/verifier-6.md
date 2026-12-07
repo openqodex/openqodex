@@ -56,18 +56,6 @@ Files that import a changed file:
 What the graph could not see:
 - In the changed files and their callers' files, 6 call sites could not be bound to one definition (6 no-receiver-type), listed in `.openqodex-review/graph/unknowns.json`.
 
-## Docs and surfaces this change touches
-
-Docs, comments, schemas and code that match flags, environment variables, routes, keys, error codes or names from this change. Check whether the change makes any line here stale or contradicts it.
-
-- `allowPrivilegeEscalation` (configKey, from deploy/deployment.yaml:41):
-  - deploy/deployment.yaml:43 (schema): `allowPrivilegeEscalation: true`
-- `name` (configKey, from .github/workflows/ci.yml:16):
-  - deploy/deployment.yaml:4 (schema): `name: shop-api`
-  - deploy/deployment.yaml:35 (schema): `- name: api`
-  - deploy/deployment.yaml:67 (schema): `name: shop-api`
-
-
 ## Candidates to verify
 
 ### c5 (scanner)
@@ -171,7 +159,7 @@ A doc or code comment in this snapshot may state the flagged behaviour on purpos
 When the code does what it states, confirm with `tier` `observation`. Start `reason` with `declared design:`.
 In `reason`, give that line's path and line number, and quote its words exactly.
 When the code contradicts it, the tier is `finding`.
-Never use `declared design:` for category `security`. A security defect stays a finding.
+Never use `declared design:` for category `security`. A confirmed `security` candidate never has `tier` `observation`.
 Set severity by the scale below and confidence honestly.
 - `severity` reflects impact on users or the system, not your confidence:
   - `critical`: data loss, a security breach, a crash on a common path, broken auth.
