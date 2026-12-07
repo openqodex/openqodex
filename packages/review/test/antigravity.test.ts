@@ -228,60 +228,6 @@ async function processExitsWithin(child: ChildProcess, timeoutMs: number): Promi
   return result;
 }
 
-async function testCloseUnblocksRunnerWhenDetachedHelperHoldsPipe(): Promise<void> {
-  const fixtureRoot = realpathSync(tempDir("oq-agy-close-pipe-"));
-  const markerPath = join(fixtureRoot, "close-returned.json");
-  const errorPath = join(fixtureRoot, "runner-error.txt");
-  const child = spawn(process.execPath, ["--input-type=module", "-e", CLOSE_OUTPUT_RUNNER], {
-    cwd: root,
-    env: {
-      PATH: process.env.PATH ?? "",
-      HOME: process.env.HOME ?? "",
-      USER: process.env.USER ?? "",
-      LOGNAME: process.env.LOGNAME ?? "",
-      LANG: process.env.LANG ?? "",
-      TMPDIR: process.env.TMPDIR ?? tmpdir(),
-      OPENQODEX_CLOSURE_ROOT: fixtureRoot,
-    },
-    stdio: "ignore",
-  });
-  let helperPid: number | null = null;
-  let runnerExitedAfterClose = false;
-  let helperAliveWhenChecked = false;
-
-  try {
-    const deadline = Date.now() + 15_000;
-    while (!existsSync(markerPath) && !existsSync(errorPath) && child.exitCode === null && Date.now() < deadline) {
-      await new Promise((resolveDelay) => setTimeout(resolveDelay, 25));
-    }
-    if (existsSync(errorPath)) throw new Error(readFileSync(errorPath, "utf8"));
-    expect(existsSync(markerPath)).toBe(true);
-    const marker = JSON.parse(readFileSync(markerPath, "utf8")) as { turnFailure: string | null; breach: string | null };
-    expect(marker.turnFailure).toBeNull();
-    expect(marker.breach).toBe("the reviewer's output was not read to its end");
-
-    const helperPath = join(fixtureRoot, "bin", "holder-pid");
-    expect(existsSync(helperPath)).toBe(true);
-    helperPid = Number(readFileSync(helperPath, "utf8"));
-    helperAliveWhenChecked = processIsAlive(helperPid);
-    runnerExitedAfterClose = await processExitsWithin(child, 1_000);
-  } finally {
-    if (helperPid === null) {
-      const helperPath = join(fixtureRoot, "bin", "holder-pid");
-      if (existsSync(helperPath)) helperPid = Number(readFileSync(helperPath, "utf8"));
-    }
-    if (helperPid !== null && processIsAlive(helperPid)) process.kill(helperPid, "SIGKILL");
-    let childExited = await processExitsWithin(child, 5_000);
-    if (!childExited && processIsAlive(child.pid)) child.kill("SIGKILL");
-    childExited = await processExitsWithin(child, 5_000);
-    expect(childExited).toBe(true);
-  }
-
-  const want = { runnerExitedAfterClose: true, helperAliveWhenChecked: true };
-  const got = { runnerExitedAfterClose, helperAliveWhenChecked };
-  expect(got).toEqual(want);
-}
-
 const alive = (pid: number): boolean => {
   try {
     process.kill(pid, 0);
@@ -1008,4 +954,56 @@ describe("detect (T27)", () => {
   });
 });
 
-it("T39", testCloseUnblocksRunnerWhenDetachedHelperHoldsPipe, 30_000);
+it("T39", async () => {
+  const fixtureRoot = realpathSync(tempDir("oq-agy-close-pipe-"));
+  const markerPath = join(fixtureRoot, "close-returned.json");
+  const errorPath = join(fixtureRoot, "runner-error.txt");
+  const child = spawn(process.execPath, ["--input-type=module", "-e", CLOSE_OUTPUT_RUNNER], {
+    cwd: root,
+    env: {
+      PATH: process.env.PATH ?? "",
+      HOME: process.env.HOME ?? "",
+      USER: process.env.USER ?? "",
+      LOGNAME: process.env.LOGNAME ?? "",
+      LANG: process.env.LANG ?? "",
+      TMPDIR: process.env.TMPDIR ?? tmpdir(),
+      OPENQODEX_CLOSURE_ROOT: fixtureRoot,
+    },
+    stdio: "ignore",
+  });
+  let helperPid: number | null = null;
+  let runnerExitedAfterClose = false;
+  let helperAliveWhenChecked = false;
+
+  try {
+    const deadline = Date.now() + 15_000;
+    while (!existsSync(markerPath) && !existsSync(errorPath) && child.exitCode === null && Date.now() < deadline) {
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 25));
+    }
+    if (existsSync(errorPath)) throw new Error(readFileSync(errorPath, "utf8"));
+    expect(existsSync(markerPath)).toBe(true);
+    const marker = JSON.parse(readFileSync(markerPath, "utf8")) as { turnFailure: string | null; breach: string | null };
+    expect(marker.turnFailure).toBeNull();
+    expect(marker.breach).toBe("the reviewer's output was not read to its end");
+
+    const helperPath = join(fixtureRoot, "bin", "holder-pid");
+    expect(existsSync(helperPath)).toBe(true);
+    helperPid = Number(readFileSync(helperPath, "utf8"));
+    helperAliveWhenChecked = processIsAlive(helperPid);
+    runnerExitedAfterClose = await processExitsWithin(child, 1_000);
+  } finally {
+    if (helperPid === null) {
+      const helperPath = join(fixtureRoot, "bin", "holder-pid");
+      if (existsSync(helperPath)) helperPid = Number(readFileSync(helperPath, "utf8"));
+    }
+    if (helperPid !== null && processIsAlive(helperPid)) process.kill(helperPid, "SIGKILL");
+    let childExited = await processExitsWithin(child, 5_000);
+    if (!childExited && processIsAlive(child.pid)) child.kill("SIGKILL");
+    childExited = await processExitsWithin(child, 5_000);
+    expect(childExited).toBe(true);
+  }
+
+  const want = { runnerExitedAfterClose: true, helperAliveWhenChecked: true };
+  const got = { runnerExitedAfterClose, helperAliveWhenChecked };
+  expect(got).toEqual(want);
+}, 30_000);
