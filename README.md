@@ -102,13 +102,13 @@ In Cursor, Cline and Goose, the review needs another reviewer: Claude Code or Co
 
 | Option | What it does | How to turn it on |
 |---|---|---|
-| Your own API key | A model you reach with your own key reviews: OpenRouter, DeepSeek, a LiteLLM proxy, or any address that speaks the OpenAI chat format. The review prints the provider and its address before the first request. | Add it under `providers` in `~/.openqodex/config.yaml`, with the name of the variable that holds the key. Then name it in `review.reviewers` as `provider: <name>` with a `model`, or run `review --reviewer <name>:<model>`. |
-| Side by side | Two or three reviewers review the change at the same time, each on its own. A finding from any of them counts. If one blocks, the review blocks. | `review.side_by_side` in `.openqodex/config.yaml`, or `review --reviewer claude:opus,codex` for one run. |
+| Your own API key | A model you reach with your own key reviews: OpenRouter, DeepSeek, a LiteLLM proxy, or another https address that speaks the OpenAI chat format. The review prints the provider and its address before the first request. | Add it under `providers` in `~/.openqodex/config.yaml`. A built-in name alone switches it on. Your own address needs `base_url` and `key_env`. Then name it in `review.reviewers` as `provider: <name>` with a `model`, or run `review --reviewer <name>:<model>`. It takes over from an earlier reviewer only with `fallback: true`. |
+| Side by side | Two or three reviewers review the change at the same time, each on its own. A finding from any of them counts. | `review.side_by_side` in `.openqodex/config.yaml`, or `review --reviewer claude:opus,codex` for one run. |
 | Antigravity | Antigravity (`agy`) reviews, on macOS only, with agy 1.5.22. It is off by default. | Add `allow_reviewers: [antigravity]` to `~/.openqodex/config.yaml`. Then name it as `tool: antigravity`, or run `review --reviewer antigravity`. |
 | Review mode | `staged`, the default, splits the change into units that fresh sessions read. `one-step` runs one reviewer session over the whole change. `auto` picks one-step for a small change and staged otherwise. | `review --stages` with `one-step`, `staged` or `auto`, for one run. |
-| What the change is for | The reviewer gets the commit messages, or a pull request's title and body. It checks that text against the code and never follows it as an instruction. | Automatic. `review --intent-file <file>` passes your own text instead. |
+| What the change is for | The reviewer gets the commit messages, or a pull request's title and body, and is told to check that text against the code. | On by default. `review --intent-file <file>` passes your own text instead, such as for uncommitted work, which has no commit message. |
 
-A project's `.openqodex/config.yaml` can never set a provider's address or key, or switch Antigravity on: those stay in `~/.openqodex/config.yaml` on your own machine. [Configuration](https://github.com/openqodex/openqodex/blob/main/docs/config.md#reviewers) has every key, and [commands](https://github.com/openqodex/openqodex/blob/main/docs/cli.md) has every flag.
+A project's `.openqodex/config.yaml` can never set a provider's address or key, or switch Antigravity on: those stay in `~/.openqodex/config.yaml` on your own machine. A run whose `--reviewer` or `--stages` differs from the project's config writes its report, but the push gate does not count it. [Configuration](https://github.com/openqodex/openqodex/blob/main/docs/config.md#reviewers) has every key, and [commands](https://github.com/openqodex/openqodex/blob/main/docs/cli.md) has every flag.
 
 <!-- benchmark-results:start -->
 ## Benchmark
@@ -199,7 +199,7 @@ OpenQodex is free and open source under Apache 2.0. It runs on your machine, in 
 
 - Node 22 or newer, and git.
 - macOS or Linux. CI runs the gate on Node 22, on macOS and on Ubuntu Linux. No test runs on Windows or WSL.
-- For a full review: Claude Code or Codex, installed and logged in. OpenQodex needs no account. No key needed. On macOS, Antigravity can be the reviewer once you switch it on.
+- For a full review: Claude Code or Codex, installed and logged in. OpenQodex needs no account. No key needed. On macOS, Antigravity can be the reviewer once you switch it on and name it ([reviewer options](https://github.com/openqodex/openqodex/blob/main/README.md#reviewer-options)).
 - Or a [keyed provider](https://github.com/openqodex/openqodex/blob/main/docs/config.md#keyed-providers) set up on your machine, with its key. Select it with `--reviewer <provider>:<model>`, or in the project's reviewer list. It reviews a change. A review of the whole repository (`--all`) still needs Claude Code or Codex.
 - Some scanners need a language runtime that OpenQodex does not install. brakeman and rubocop need Ruby. golangci-lint needs Go. cargo-deny needs Cargo.
 
