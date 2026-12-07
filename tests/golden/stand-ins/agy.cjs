@@ -27,6 +27,8 @@
 //               that line when its stdin ends, after its last answer
 //   rawAfter    a line of text it writes as it is, not JSON-RPC, when its
 //               stdin ends, after its last answer
+//   partialAfter  the same, with no newline after it, so its output ends
+//               inside a line
 //   plant       { file, line, title } a finder raises and a verifier confirms
 //   chatStub    the absolute path of tests/chat-stub.mjs, whose
 //               reviewAnswer() answers a staged brief
@@ -164,6 +166,7 @@ process.stdin.on("end", () => {
   for (const e of after) update(fill(e));
   if (kase.hugeLine === "after") hugeLine();
   if (kase.rawAfter !== undefined) process.stdout.write(`${kase.rawAfter}\n`);
+  if (kase.partialAfter !== undefined) process.stdout.write(kase.partialAfter);
   if (kase.holdOutput) {
     const holder = spawn(process.execPath, ["-e", `setTimeout(() => {}, ${kase.holdOutput})`], { stdio: ["ignore", "inherit", "ignore"], detached: true });
     writeFileSync(join(folder, "holder-pid"), String(holder.pid));

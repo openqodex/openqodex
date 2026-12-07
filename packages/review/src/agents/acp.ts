@@ -3,8 +3,11 @@
 // client sends requests with ids and waits for their answers; the agent
 // sends notifications (session/update) and requests of its own
 // (session/request_permission, fs/read_text_file), which `handlers` answer.
-// Nothing an agent sends is trusted: a line that does not parse is dropped
-// and reported (`dropped`), and a line over the bound fails the client.
+// Nothing an agent sends is trusted. Every line is a request, a
+// notification or the answer to a waiting request, or it is dropped and
+// reported (`dropped`): a line that does not parse, any other object, and a
+// partial line left when the output ends. A line over the bound, or an
+// error on the output, fails the client.
 import type { ChildProcess } from "node:child_process";
 
 // One event line at most, as the other drivers bound theirs.
@@ -28,8 +31,9 @@ export type AcpHandlers = {
   // The client cannot go on (a line over the bound, the process gone); every
   // waiting request ends with `why` too.
   failed(why: string): void;
-  // A line that did not parse, or parsed to no object, was dropped; the
-  // client goes on. The driver decides whether output it never checked
+  // A line that is no message the client takes was dropped; the client
+  // goes on. Called for a partial line at the output's end too, before the
+  // process's 'close'. The driver decides whether output it never checked
   // matters at that point.
   dropped?(): void;
 };
@@ -96,10 +100,9 @@ export function acpClient(child: ChildProcess, handlers: AcpHandlers): AcpClient
       }
       return;
     }
-    if (typeof msg.id !== "number") return;
-    const w = waiting.get(msg.id);
-    if (w === undefined) return;
-    waiting.delete(msg.id);
+    const w = typeof msg.id === "number" ? waiting.get(msg.id) : undefined;
+    if (w === undefined) return handlers.dropped?.();
+    waiting.delete(msg.id as number);
     w.read?.();
     if (msg.error !== undefined) {
       const e = isRecord(msg.error) ? msg.error : {};
@@ -119,6 +122,12 @@ export function acpClient(child: ChildProcess, handlers: AcpHandlers): AcpClient
     }
     if (buf.length > MAX_ACP_LINE_CHARS) fail(`the reviewer stopped: an event line over ${MAX_ACP_LINE_CHARS / 1024 / 1024} MB`);
   });
+  // A stream's 'end' comes before its process's 'close', so the driver
+  // hears of a partial line before it counts the output as read.
+  child.stdout?.on("end", () => {
+    if (ended === null && buf.trim() !== "") handlers.dropped?.();
+  });
+  child.stdout?.on("error", () => fail("the reviewer stopped: its output could not be read"));
   child.stdin?.on("error", () => {
     // The process is gone; its exit says why.
   });

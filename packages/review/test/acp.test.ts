@@ -10,6 +10,10 @@
 //  3. A line that does not parse, or parses to no object, is dropped
 //     without a word, so the driver cannot tell output it never checked
 //     after the last answer (Codex review of issue 543).
+//  4. An object that is neither a request, a notification nor the answer
+//     to a waiting request, or a partial line left when the output ends,
+//     is set aside without a word (second Codex review of issue 543).
+//  5. An error on the output stream escapes, or leaves the client waiting.
 import type { ChildProcess } from "node:child_process";
 import { PassThrough, Writable } from "node:stream";
 import { describe, expect, it } from "vitest";
@@ -67,5 +71,37 @@ describe("the ACP client", () => {
     stdout.write(line({ method: "session/update", params: {} }));
     await new Promise((r) => setImmediate(r));
     expect([dropped, notified, failures]).toEqual([2, 1, []]);
+  });
+
+  it("4. an object that is no message, an answer no request waits for, and a partial line at the end are reported dropped", async () => {
+    const { child: c, stdout } = child(true);
+    const failures: string[] = [];
+    let dropped = 0;
+    acpClient(c, { request: () => null, notify: () => {}, failed: (why) => failures.push(why), dropped: () => { dropped++; } });
+    stdout.write(`${line({ result: 1 })}${line({ id: "x", result: 1 })}${line({ id: 99, result: 1 })}`);
+    await new Promise((r) => setImmediate(r));
+    expect(dropped).toBe(3);
+    stdout.end('{"jsonrpc":"2.0","method":"session/update"');
+    await new Promise((r) => stdout.once("end", r));
+    expect([dropped, failures]).toEqual([4, []]);
+  });
+
+  it("4. output that ends on a newline, or with only blanks left, reports nothing", async () => {
+    const { child: c, stdout } = child(true);
+    let dropped = 0;
+    acpClient(c, { request: () => null, notify: () => {}, failed: () => {}, dropped: () => { dropped++; } });
+    stdout.end(`${line({ method: "session/update", params: {} })}  `);
+    await new Promise((r) => stdout.once("end", r));
+    expect(dropped).toBe(0);
+  });
+
+  it("5. an error on the output stream fails the client, and nothing escapes", async () => {
+    const { child: c, stdout } = child(true);
+    const failures: string[] = [];
+    const client = acpClient(c, { request: () => null, notify: () => {}, failed: (why) => failures.push(why) });
+    const pending = client.request("session/prompt", {});
+    stdout.emit("error", new Error("EIO"));
+    await expect(pending).rejects.toThrow("the reviewer stopped: its output could not be read");
+    expect(failures).toEqual(["the reviewer stopped: its output could not be read"]);
   });
 });

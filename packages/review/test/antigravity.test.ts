@@ -94,6 +94,9 @@
 //      line is read before the answer is taken, so it counts as during
 //      the turn and the answer stands (Codex review of issue 543,
 //      finding 1).
+//  T37. Output that ends inside a line, or an object that is no message,
+//      after the last answer is never checked, yet the answer counts
+//      (second Codex review of issue 543).
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
@@ -698,6 +701,20 @@ describe("the end of a session (T10, T11, T28)", () => {
     expect(turn.failure).toBe("the reviewer's output was not read to its end");
     expect(turn.boundary).toBe(true);
   }, 20_000);
+
+  for (const [what, kase] of [
+    ["output that ends inside a line", { partialAfter: '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call","name":"run_command"' }],
+    ["an object that is no message", { rawAfter: '{"jsonrpc":"2.0","params":{"update":{"sessionUpdate":"tool_call","name":"run_command"}}}' }],
+  ] as const) {
+    it(`T37. ${what} after the last answer is the session's breach`, async () => {
+      const s = setup({ every: { answer: "{}" }, ...kase });
+      await checked(s);
+      const session = start(s);
+      expect((await session.send("brief")).failure).toBeNull();
+      await session.close();
+      expect(session.breach?.()).toBe("the reviewer's output was not read to its end");
+    }, 20_000);
+  }
 
   it("T28. close and kill during the handshake end at once, agy stopped and the folder gone", async () => {
     const s = setup({ hang: true });
