@@ -22,6 +22,13 @@
 //   holdOutput  milliseconds: when its stdin ends, it starts a process in
 //               a group of its own that keeps its output open that long,
 //               and writes that process's pid to holder-pid beside itself
+//   hugeLine    "turn": its first turn sends one event line over the
+//               client's 16 MB bound before it answers; "after": it sends
+//               that line when its stdin ends, after its last answer
+//   rawAfter    a line of text it writes as it is, not JSON-RPC, when its
+//               stdin ends, after its last answer
+//   partialAfter  the same, with no newline after it, so its output ends
+//               inside a line
 //   plant       { file, line, title } a finder raises and a verifier confirms
 //   chatStub    the absolute path of tests/chat-stub.mjs, whose
 //               reviewAnswer() answers a staged brief
@@ -39,7 +46,11 @@
 // (never answers), `error` (a JSON-RPC error message), `stopReason`,
 // `usage`, `answer`: "auto" (reviewAnswer), "echo" (the prompt back),
 // "single" (an empty single pass answer for the brief's change) or the text
-// itself, and `after` (session/update payloads sent once its stdin ends,
+// itself, `raw` (a line of text written as it is before the answer),
+// `trailing` (a line of text written as it is in the same write as the
+// turn's response or error, though the client can read them in separate
+// chunks), and
+// `after` (session/update payloads sent once its stdin ends,
 // after its last answer, as $COPY is in `events`).
 //
 // It writes runs/<pid>.json (argv, folder, environment, the settings folder
@@ -76,6 +87,7 @@ let next = 1000;
 const waiting = new Map();
 const ask = (method, params) => new Promise((resolve) => { const id = next++; waiting.set(id, resolve); send({ id, method, params }); });
 let prompts = 0;
+const hugeLine = () => update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "x".repeat(16 * 1024 * 1024 + 1) } });
 let verifier = false;
 let after = [];
 const claimFirst = () => {
@@ -87,6 +99,8 @@ async function prompt(id, params) {
   const n = prompts++;
   const turn = (n === 0 && kase.first && claimFirst() ? kase.first : null) ?? kase.turns?.[n] ?? kase.every ?? { answer: "auto" };
   for (const e of turn.events ?? []) update(fill(e));
+  if (kase.hugeLine === "turn" && n === 0) hugeLine();
+  if (turn.raw !== undefined) process.stdout.write(`${turn.raw}\n`);
   after = turn.after ?? [];
   if (turn.permission) {
     const reply = await ask("session/request_permission", { sessionId: "s1", toolCall: fill(turn.permission), options: turn.options ?? [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] });
@@ -106,7 +120,10 @@ async function prompt(id, params) {
   }
   if (turn.write) writeFileSync(join(cwd, turn.write), "written by the stand-in\n");
   if (turn.hang) return;
-  if (turn.error) return send({ id, error: { code: -32000, message: turn.error } });
+  if (turn.error) {
+    const reply = { jsonrpc: "2.0", id, error: { code: -32000, message: turn.error } };
+    return turn.trailing !== undefined ? process.stdout.write(`${JSON.stringify(reply)}\n${turn.trailing}\n`) : send(reply);
+  }
   let answer = turn.answer ?? "auto";
   if (answer === "echo") answer = text;
   else if (answer === "single") answer = JSON.stringify({ version: 2, change_id: /`change_id`: `([0-9a-f]{12})`/.exec(text)?.[1] ?? "", summary: "Reviewed by the stand-in.", findings: [], dropped: [] });
@@ -116,7 +133,9 @@ async function prompt(id, params) {
     answer = reviewAnswer(text.replace(/^\n/, ""), kase.plant ?? null, read);
   }
   for (let i = 0; i < answer.length; i += 4096) update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: answer.slice(i, i + 4096) } });
-  send({ id, result: { stopReason: turn.stopReason ?? "end_turn", usage: turn.usage ?? { inputTokens: 100, outputTokens: 20, cachedReadTokens: 5, cachedWriteTokens: 0, thoughtTokens: 10, totalTokens: 125 } } });
+  const result = { stopReason: turn.stopReason ?? "end_turn", usage: turn.usage ?? { inputTokens: 100, outputTokens: 20, cachedReadTokens: 5, cachedWriteTokens: 0, thoughtTokens: 10, totalTokens: 125 } };
+  if (turn.trailing !== undefined) return process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, result })}\n${turn.trailing}\n`);
+  send({ id, result });
 }
 let buf = "";
 process.stdin.setEncoding("utf8");
@@ -149,6 +168,9 @@ process.stdin.on("data", (chunk) => {
 process.stdin.on("end", () => {
   if (kase.lateWrite && verifier) writeFileSync(join(cwd, kase.lateWrite), "written after the last answer\n");
   for (const e of after) update(fill(e));
+  if (kase.hugeLine === "after") hugeLine();
+  if (kase.rawAfter !== undefined) process.stdout.write(`${kase.rawAfter}\n`);
+  if (kase.partialAfter !== undefined) process.stdout.write(kase.partialAfter);
   if (kase.holdOutput) {
     const holder = spawn(process.execPath, ["-e", `setTimeout(() => {}, ${kase.holdOutput})`], { stdio: ["ignore", "inherit", "ignore"], detached: true });
     writeFileSync(join(folder, "holder-pid"), String(holder.pid));

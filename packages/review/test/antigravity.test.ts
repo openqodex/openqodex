@@ -83,6 +83,24 @@
 //  T33. Output agy's group leaves open past close's graces is never read,
 //      yet the session reports no breach and the answer counts (review of
 //      the T32 fix, finding 1).
+//  T34. An event the client cannot read after the last answer (a line
+//      over its bound, an event that throws) ends the session as an
+//      ordinary failure, never checked, so the answer counts (issue 543).
+//      During a turn the same failure ends the turn, not as a breach.
+//  T35. A line that does not parse after the last answer is dropped, never
+//      checked, so the answer counts; during a turn such a line is
+//      dropped as before (Codex review of issue 543, finding 3).
+//  T36. The turn's response and a line after it arrive in one chunk: the
+//      line is read before the answer is taken, so it counts as during
+//      the turn and the answer stands (Codex review of issue 543,
+//      finding 1). The one-chunk order itself is acp.test.ts 6.
+//  T38. After the last answer, a session/update with no update object is
+//      set aside unchecked; text sent after the response joins the answer
+//      or not by how the output was cut; an error answer followed by a bad
+//      line hides the sign-in line (third Codex review of issue 543).
+//  T37. Output that ends inside a line, or an object that is no message,
+//      after the last answer is never checked, yet the answer counts
+//      (second Codex review of issue 543).
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
@@ -636,6 +654,101 @@ describe("the end of a session (T10, T11, T28)", () => {
     } finally {
       process.kill(Number(readFileSync(join(s.binDir, "holder-pid"), "utf8")), "SIGKILL");
     }
+  }, 20_000);
+
+  it("T34. an event the client cannot read after the last answer is the session's breach", async () => {
+    const s = setup({ every: { answer: "{}" }, hugeLine: "after" });
+    await checked(s);
+    const session = start(s);
+    expect((await session.send("brief")).failure).toBeNull();
+    await session.close();
+    expect(session.breach?.()).toBe("the reviewer's output was not read to its end");
+    expect(isBreach(session.breach?.() ?? null)).toBe(true);
+  }, 20_000);
+
+  it("T34. an event the client cannot read during a turn ends the turn, not as a breach", async () => {
+    const s = setup({ every: { answer: "{}" }, hugeLine: "turn" });
+    await checked(s);
+    const session = start(s);
+    const turn = await session.send("brief");
+    expect(turn.failure).toBe("the reviewer stopped: an event line over 16 MB");
+    expect(turn.boundary).toBeUndefined();
+    await session.close();
+    expect(session.breach?.()).toBeNull();
+  }, 20_000);
+
+  it("T35. a line that does not parse after the last answer is the session's breach", async () => {
+    const s = setup({ every: { answer: "{}" }, rawAfter: '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call","name":"run_command"' });
+    await checked(s);
+    const session = start(s);
+    expect((await session.send("brief")).failure).toBeNull();
+    await session.close();
+    expect(session.breach?.()).toBe("the reviewer's output was not read to its end");
+  }, 20_000);
+
+  it("T35. a line that does not parse during a turn is dropped, and the answer stands", async () => {
+    const s = setup({ every: { answer: "{}", raw: "agy: a log line" } });
+    await checked(s);
+    const session = start(s);
+    const turn = await session.send("brief");
+    expect(turn.failure).toBeNull();
+    expect(turn.finalText).toBe("{}");
+    await session.close();
+    expect(session.breach?.()).toBeNull();
+  }, 20_000);
+
+  it("T36. a line that does not parse right after the turn's response is the session's breach, however the output is cut", async () => {
+    const s = setup({ every: { answer: "{}", trailing: "not json" } });
+    await checked(s);
+    const session = start(s);
+    // One chunk ends the turn with the breach; two chunks answer first.
+    await session.send("brief");
+    await session.close();
+    expect(session.breach?.()).toBe("the reviewer's output was not read to its end");
+  }, 20_000);
+
+  for (const [what, kase] of [
+    ["output that ends inside a line", { partialAfter: '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call","name":"run_command"' }],
+    ["an object that is no message", { rawAfter: '{"jsonrpc":"2.0","params":{"update":{"sessionUpdate":"tool_call","name":"run_command"}}}' }],
+  ] as const) {
+    it(`T37. ${what} after the last answer is the session's breach`, async () => {
+      const s = setup({ every: { answer: "{}" }, ...kase });
+      await checked(s);
+      const session = start(s);
+      expect((await session.send("brief")).failure).toBeNull();
+      await session.close();
+      expect(session.breach?.()).toBe("the reviewer's output was not read to its end");
+    }, 20_000);
+  }
+
+  for (const update of ['"params":{"sessionId":"s1"}', '"params":{"sessionId":"s1","update":"tool_call"}']) {
+    it(`T38. a session/update with no update object after the last answer is the session's breach (${update})`, async () => {
+      const s = setup({ every: { answer: "{}" }, rawAfter: `{"jsonrpc":"2.0","method":"session/update",${update}}` });
+      await checked(s);
+      const session = start(s);
+      expect((await session.send("brief")).failure).toBeNull();
+      await session.close();
+      expect(session.breach?.()).toBe("the reviewer's output was not read to its end");
+    }, 20_000);
+  }
+
+  it("T38. answer text sent after the turn's response never joins the answer", async () => {
+    const late = JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "LATE" } } } });
+    const s = setup({ every: { answer: "{}", trailing: late } });
+    await checked(s);
+    const session = start(s);
+    const turn = await session.send("brief");
+    expect(turn.failure).toBeNull();
+    expect(turn.finalText).toBe("{}");
+    await session.close();
+    expect(session.breach?.()).toBeNull();
+  }, 20_000);
+
+  it("T38. a sign-in error answer followed by a bad line still says to sign in", async () => {
+    const s = setup({ turns: [{ error: "Authentication required", trailing: "not json" }] });
+    await checked(s);
+    const session = start(s);
+    expect((await session.send("brief")).failure).toBe("the reviewer's model cannot serve this review: Antigravity is not signed in; run agy once to sign in");
   }, 20_000);
 
   it("T28. close and kill during the handshake end at once, agy stopped and the folder gone", async () => {

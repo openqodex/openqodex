@@ -27,6 +27,10 @@
 //      never changed (judge item 7, bug B).
 //  4b5. A seat whose driver saw a breach only after the last answer (agy's
 //      late tool call) is merged as complete (judge item 7, bug A).
+//  4b6. In stages, a seat whose verifier breached after its last answer,
+//      on a batch holding a scanner candidate, throws in assembly: the
+//      seat reads as failed, and the other seat's answer becomes a
+//      complete review (issue 542).
 //  4c. The text of a seat that left its boundary reaches the report: its
 //     summary as the review's, or as its own seat's.
 //  10. In stages, the seats' finders and verifiers mix, or a seat's findings
@@ -66,6 +70,7 @@ import type { ReviewerDriver, ReviewerSession, Turn } from "../src/agents/driver
 import type { ModelReviewer } from "../src/reviewer.js";
 import { ProviderError } from "../src/providers/openai-chat.js";
 import { fixtureModel } from "./fixture-model.js";
+import { SQL } from "./scope-fixture.js";
 import { reviewAnswer } from "../../../tests/chat-stub.mjs";
 import { tempDir, removeTempDirs } from "../../../tests/temp-dirs.mjs";
 
@@ -134,7 +139,7 @@ function tool(name: string, log: Log, how: { findings?: Found[]; limit?: boolean
   return driver;
 }
 
-async function review(opts: { seats: ReviewerEntry[]; standIns?: ReviewerEntry[]; drivers: ReviewerDriver[]; keyed?: Record<string, ModelReviewer>; blockOn?: "major"; log?: Log; stages?: boolean; timeoutMs?: number; fallback?: boolean; noKey?: string[]; host?: string; mode?: ReviewModeInput }) {
+async function review(opts: { sql?: boolean; seats: ReviewerEntry[]; standIns?: ReviewerEntry[]; drivers: ReviewerDriver[]; keyed?: Record<string, ModelReviewer>; blockOn?: "major"; log?: Log; stages?: boolean; timeoutMs?: number; fallback?: boolean; noKey?: string[]; host?: string; mode?: ReviewModeInput }) {
   const dir = tempDir("oq-sbs-repo-");
   const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@openqodex.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: dir, encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main");
@@ -143,6 +148,9 @@ async function review(opts: { seats: ReviewerEntry[]; standIns?: ReviewerEntry[]
   git("commit", "-qm", "Base");
   const base = git("rev-parse", "HEAD");
   writeFileSync(join(dir, "code.txt"), Array.from({ length: 30 }, (_, i) => `new ${i + 1}`).join("\n") + "\n");
+  // `sql`: the change also adds a SQL function the in-process sqllint flags,
+  // so the scan has a candidate a verifier must decide.
+  if (opts.sql) writeFileSync(join(dir, "q.sql"), SQL);
   git("add", ".");
   git("commit", "-qm", "Edit");
   const head = git("rev-parse", "HEAD");
@@ -160,7 +168,7 @@ async function review(opts: { seats: ReviewerEntry[]; standIns?: ReviewerEntry[]
     return { ok: true, reviewer, host, baseUrl: `https://${host}/v1`, keyEnv: opts.noKey?.includes(entry.provider) ? null : `${entry.provider.toUpperCase()}_KEY`, fallback: opts.fallback ?? false };
   };
   const result: ReviewCoreResult = await runReviewCore(
-    { repoRoot: dir, config: makeConfig({ stages: opts.stages ?? false, ...(opts.blockOn ? { blockOnSeverity: opts.blockOn } : {}) }), scope: {}, target: head, only: ["osv-scanner"], noGraph: true, reviewer: opts.standIns ?? "auto", sideBySide: opts.seats, web: false, timeoutMs: opts.timeoutMs ?? 30_000, runtimeVersion: "0.0.0-test", ...(opts.mode ? { mode: opts.mode } : {}) },
+    { repoRoot: dir, config: makeConfig({ stages: opts.stages ?? false, ...(opts.blockOn ? { blockOnSeverity: opts.blockOn } : {}) }), scope: {}, target: head, only: [opts.sql ? "sqllint" : "osv-scanner"], noGraph: true, reviewer: opts.standIns ?? "auto", sideBySide: opts.seats, web: false, timeoutMs: opts.timeoutMs ?? 30_000, runtimeVersion: "0.0.0-test", ...(opts.mode ? { mode: opts.mode } : {}) },
     {
       drivers: opts.drivers,
       snapshots: server.snapshots,
@@ -329,6 +337,29 @@ describe("reviewers side by side in the review core", () => {
     expect(r.report.verdict).toBe("incomplete");
     expect(r.report.completion?.missing).toContain("the reviewer used a tool it was not given (run_command)");
     expect(r.report.findings.map((f) => f.title)).toEqual(["Clean find"]);
+    expect(r.report.seats!.map((s) => [s.name, s.status, s.merged])).toEqual([["claude", "complete", true], ["codex", "boundary", false]]);
+  });
+
+  it("4b6. in stages, a seat whose verifier breached after its last answer on a scanner candidate is a boundary failure, and the review is incomplete", async () => {
+    const log: Log = [];
+    const late = "the reviewer's output was not read to its end";
+    const claude = tool("claude", log, { staged: [] });
+    const codex = tool("codex", log, { staged: [] });
+    const startCodex = codex.start.bind(codex);
+    // Only a verifier's driver sees the breach, once its answer is in.
+    codex.start = (opts) => {
+      const session = startCodex(opts);
+      let verifier = false;
+      const send = session.send.bind(session);
+      return { ...session, send: (text: string) => { if (text.startsWith("# OpenQodex review brief: verify")) verifier = true; return send(text); }, breach: () => (verifier ? late : null) };
+    };
+    const { result, events } = await review({ seats: [{ tool: "claude" }, { tool: "codex" }], drivers: [claude, codex], log, stages: true, sql: true });
+    const scan = events.find((e): e is Extract<ReviewEvent, { type: "scan" }> => e.type === "scan")!.scan;
+    expect(scan.candidates.map((c) => c.filePath)).toEqual(["q.sql"]);
+    const r = sideBySide(result);
+    expect(r.report.verdict).toBe("incomplete");
+    expect(r.report.completion?.status).toBe("incomplete");
+    expect(r.report.completion?.missing).toContain(late);
     expect(r.report.seats!.map((s) => [s.name, s.status, s.merged])).toEqual([["claude", "complete", true], ["codex", "boundary", false]]);
   });
 
