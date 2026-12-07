@@ -11,7 +11,8 @@
 // The snapshot's tree hash (snapshot.ts) is taken before and after the
 // review as for the laptop's snapshot, and for the same admitted files it is
 // the same hash.
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { OpenQodexError, SERVER_GIT_ENV, safeGit } from "@openqodex/core";
 import { blobId, langOf, showBlob } from "@openqodex/graph";
@@ -30,10 +31,14 @@ export type Materialized = Snapshot & { files: MaterializedFile[]; skipped: Skip
 // made with a blob filter): their own reason, naming the fetch to add.
 export class MissingObjects extends OpenQodexError {}
 
-// How many bytes of file content one `git cat-file --batch` call carries
+// How many bytes and files one `git cat-file --batch` call carries
 // (a single larger file is read on its own).
-const BATCH_BYTES = 64 * 1024 * 1024;
+const BATCH_BYTES = 16 * 1024 * 1024;
+const BATCH_FILES = 2048;
+const WRITE_CONCURRENCY = 32;
 const FULL_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+const yieldTick = (): Promise<void> => new Promise((done) => setImmediate(done));
 
 // A path a checkout may write: no empty, "." or ".." part and no ".git"
 // part in any case, as git itself refuses to check out.
@@ -112,7 +117,8 @@ export async function materialize(args: { clonePath: string; headSha: string; wo
   const entries = await listTree(clonePath, headSha);
   const files: (MaterializedFile & { id: string })[] = [];
   const skipped: SkippedEntry[] = [];
-  for (const e of entries) {
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i]!;
     if (!checkoutSafe(e.path)) {
       throw new OpenQodexError(`the commit ${headSha.slice(0, 12)} holds a path no checkout may write (${JSON.stringify(e.path.slice(0, 200))}); the review stops`);
     }
@@ -120,6 +126,7 @@ export async function materialize(args: { clonePath: string; headSha: string; wo
     if (e.mode === "120000") skipped.push({ path: e.path, kind: "link" });
     else if (e.mode === "160000") skipped.push({ path: e.path, kind: "submodule" });
     else if (e.type === "blob" && (e.mode === "100644" || e.mode === "100755")) files.push({ path: e.path, mode: e.mode, blob: e.id, id: e.id });
+    if (i > 0 && i % 2000 === 0) await yieldTick();
   }
   const sized = await sizes(clonePath, files.map((f) => f.id));
   const missing = files.filter((f) => sized.get(f.id) == null).map((f) => f.path);
@@ -132,45 +139,75 @@ export async function materialize(args: { clonePath: string; headSha: string; wo
     );
   }
 
-  const folder = mkdtempSync(join(args.workDir, `snapshot-${args.prefix ?? ""}`));
+  const folder = await mkdtemp(join(args.workDir, `snapshot-${args.prefix ?? ""}`));
   const tree = join(folder, "tree");
   try {
-    mkdirSync(tree);
-    const made = new Set<string>();
-    // In batches of at most BATCH_BYTES of content, in the tree's order.
+    await mkdir(tree);
+    const made = new Set<string>([tree]);
+    // In batches of at most BATCH_BYTES of content and BATCH_FILES files, in the tree's order.
     for (let i = 0; i < files.length; ) {
       const batch: typeof files = [];
       let bytes = 0;
-      while (i < files.length && (batch.length === 0 || bytes + (sized.get(files[i]!.id) ?? 0) <= BATCH_BYTES)) {
+      while (i < files.length && (batch.length === 0 || (batch.length < BATCH_FILES && bytes + (sized.get(files[i]!.id) ?? 0) <= BATCH_BYTES))) {
         bytes += sized.get(files[i]!.id) ?? 0;
         batch.push(files[i++]!);
       }
       const read = await contents(clonePath, [...new Set(batch.map((f) => f.id))]);
+      const dirsToMake: string[] = [];
       for (const f of batch) {
-        const content = read.get(f.id);
-        if (content === undefined) throw new MissingObjects(`missing objects: ${f.path} of the head commit ${headSha.slice(0, 12)} could not be read from the clone`);
-        const full = join(tree, f.path);
-        const dir = dirname(full);
+        if (!read.has(f.id)) {
+          throw new MissingObjects(`missing objects: ${f.path} of the head commit ${headSha.slice(0, 12)} could not be read from the clone`);
+        }
+        const dir = dirname(join(tree, f.path));
         if (!made.has(dir)) {
-          mkdirSync(dir, { recursive: true });
           made.add(dir);
+          dirsToMake.push(dir);
         }
-        const mode = f.mode === "100755" ? 0o755 : 0o644;
-        try {
-          writeFileSync(full, content, { flag: "wx", mode });
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-            throw new OpenQodexError(`two paths of the head commit differ only in case (${f.path}), which the work folder's file system cannot hold apart`);
-          }
-          throw error;
-        }
-        // The mode the commit gives, whatever the process's umask.
-        chmodSync(full, mode);
       }
+      for (let d = 0; d < dirsToMake.length; d++) {
+        await mkdir(dirsToMake[d]!, { recursive: true });
+        if (d > 0 && d % 64 === 0) await yieldTick();
+      }
+      let next = 0;
+      let failed: unknown = null;
+      const writer = async (): Promise<void> => {
+        let sinceYield = 0;
+        let bytesSinceYield = 0;
+        while (failed === null) {
+          const idx = next++;
+          if (idx >= batch.length) return;
+          const f = batch[idx]!;
+          const content = read.get(f.id)!;
+          const full = join(tree, f.path);
+          const mode = f.mode === "100755" ? 0o755 : 0o644;
+          try {
+            await writeFile(full, content, { flag: "wx", mode });
+            // The mode the commit gives, whatever the process's umask.
+            await chmod(full, mode);
+          } catch (error) {
+            if (failed === null) {
+              failed = (error as NodeJS.ErrnoException).code === "EEXIST"
+                ? new OpenQodexError(`two paths of the head commit differ only in case (${f.path}), which the work folder's file system cannot hold apart`)
+                : error;
+            }
+            return;
+          }
+          sinceYield++;
+          bytesSinceYield += content.length;
+          if (sinceYield >= 32 || bytesSinceYield >= 2 * 1024 * 1024) {
+            sinceYield = 0;
+            bytesSinceYield = 0;
+            await yieldTick();
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(WRITE_CONCURRENCY, batch.length) }, () => writer()));
+      if (failed !== null) throw failed;
+      await yieldTick();
     }
     return { folder, tree, files: files.map((f) => ({ path: f.path, mode: f.mode, blob: f.blob })), skipped };
   } catch (error) {
-    rmSync(folder, { recursive: true, force: true });
+    await rm(folder, { recursive: true, force: true });
     throw error;
   }
 }
@@ -204,7 +241,7 @@ export function materializedSnapshots(workDir: string, admit: Admit): SnapshotMa
     },
     async remove(_repoRoot, snapshot) {
       made.delete(snapshot.tree);
-      rmSync(snapshot.folder, { recursive: true, force: true });
+      await rm(snapshot.folder, { recursive: true, force: true });
     },
     removeNow(_repoRoot, snapshot) {
       made.delete(snapshot.tree);

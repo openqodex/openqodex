@@ -408,6 +408,10 @@ function start(opts: StartOptions): ReviewerSession {
   let usage: ReviewerUsage = { turns: 0, input_tokens: null, output_tokens: null, cost_usd: null };
   let failure: string | null = null;
   let boundary = false;
+  // A failure after an answer that is no breach (the deadline, a kill)
+  // keeps the client reading: what agy sends after its answer is still
+  // checked until close() drains it (issue 553).
+  let late = false;
   // A turn has answered: from then until the next turn starts, a client
   // failure means output that was never checked (issue 543).
   let answered = false;
@@ -417,7 +421,7 @@ function start(opts: StartOptions): ReviewerSession {
   const afterAnswer = (): boolean => (turn === null ? answered : responded === turn);
   // Output never checked: after an answer, the session fails closed.
   const unread = (): void => {
-    if (afterAnswer()) fail(UNREAD_OUTPUT, true);
+    if (late || afterAnswer()) fail(UNREAD_OUTPUT, true);
   };
   let sessionId: string | null = null;
   let turn: Waiting | null = null;
@@ -438,9 +442,14 @@ function start(opts: StartOptions): ReviewerSession {
       const changed = !breach && !copyIntact(snapshotDir);
       failure = changed ? copyChanged : why;
       boundary = breach || changed;
+      late = !boundary && afterAnswer();
+    } else if (breach && late) {
+      failure = why;
+      boundary = true;
+      late = false;
     }
     if (child !== null) killGroup(child);
-    client?.close(failure);
+    if (!late) client?.close(failure);
     const done = endTurn;
     endTurn = null;
     const calls = turn ? [...turn.calls.values()] : [];
@@ -457,7 +466,7 @@ function start(opts: StartOptions): ReviewerSession {
     // input already checked for its call; any paths it gives are checked.
     const update = given.args === undefined && given.rawInput === undefined && inputs.has(id) ? { ...given, args: inputs.get(id) } : given;
     const why = checkToolCall(copy, named, update);
-    if (turn !== null) {
+    if (turn !== null && responded !== turn) {
       const input = update.args !== undefined ? update.args : (update.rawInput ?? null);
       const gave = given.args !== undefined || given.rawInput !== undefined;
       const prior = turn.calls.get(id);
@@ -480,10 +489,12 @@ function start(opts: StartOptions): ReviewerSession {
     if (turn !== null && turn.traceChars > MAX_TRACE_CHARS) fail(`the reviewer stopped: its trace over ${MAX_TRACE_CHARS / 1024 / 1024} MB of tool input in one answer`);
   };
   const onUpdate = (params: unknown): void => {
-    if (failure !== null) return;
+    if (failure !== null && !late) return;
     // An update that cannot be read is output never checked.
     if (!isRecord(params) || !isRecord(params.update)) return unread();
     const u = params.update;
+    // An update with no kind cannot be checked (issue 553).
+    if (typeof u.sessionUpdate !== "string") return unread();
     if (u.sessionUpdate === "tool_call" || u.sessionUpdate === "tool_call_update") return record(u);
     // Once the turn's response is read its answer is fixed: later text
     // never joins it, however the output was cut.
@@ -575,7 +586,7 @@ function start(opts: StartOptions): ReviewerSession {
       const kind = stderrKind(stderr);
       fail(kind !== null ? servingFailure(kind, STDERR_SAID)! : `the reviewer exited (${signal ?? `exit ${code}`}) before it answered`);
     });
-    const c = acpClient(proc, { request: onRequest, notify: (method, params) => method === "session/update" && onUpdate(params), failed: (why) => (afterAnswer() ? fail(UNREAD_OUTPUT, true) : fail(why)), dropped: unread });
+    const c = acpClient(proc, { request: onRequest, notify: (method, params) => method === "session/update" && onUpdate(params), failed: (why) => (late || afterAnswer() ? fail(UNREAD_OUTPUT, true) : fail(why)), dropped: unread });
     client = c;
     ready = (async () => {
       const shake = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("the reviewer did not start in time")), Math.max(0, Math.min(HANDSHAKE_MS, opts.deadline - Date.now()))).unref());
@@ -681,10 +692,9 @@ function start(opts: StartOptions): ReviewerSession {
           }
         }
       }
-      if (failure === null) {
-        failure = "the reviewer is no longer running";
-        client?.close(failure);
-      }
+      client?.close(failure ?? "the reviewer is no longer running");
+      failure ??= "the reviewer is no longer running";
+      late = false;
       if (child !== null) killGroup(child);
       removeFolder();
     },

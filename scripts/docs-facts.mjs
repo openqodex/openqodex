@@ -493,6 +493,16 @@ else {
   else if (!same(named, questions)) fail(GRAPH_PAGE, `"At a glance" groups the questions ${named.join(", ") || "nowhere"}; \`openqodex graph help\` lists ${questions.join(", ")}`);
 }
 
+// 11. The limits `auto` holds a change to, on every page that states them, as
+// the built review package exports them (AUTO_LIMITS): the command's
+// --stages auto and the library's mode option share one rule.
+const { AUTO_LIMITS } = await import(join(root, "packages/review/dist/index.js"));
+const AUTO_PAGES = ["docs/cli.md", "docs/library.md"];
+const AUTO_SENTENCE = `picks one-step when the change has at most ${fmt(AUTO_LIMITS.lines)} changed lines, its diff text fits the one-step brief's ${kb(AUTO_LIMITS.diffBytes)} KB, and the scanners raised at most ${fmt(AUTO_LIMITS.candidates)} candidates`;
+for (const rel of AUTO_PAGES) {
+  if (!read(rel).includes(AUTO_SENTENCE)) fail(rel, `must state the auto limits as the code has them: "${AUTO_SENTENCE}"`);
+}
+
 if (errors.length) {
   for (const error of errors) console.error(`docs-facts: ${error}`);
   process.exit(1);

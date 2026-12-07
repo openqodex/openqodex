@@ -21,11 +21,13 @@
 // review-run.ts). What it makes on disk it makes through the host's parts:
 // the snapshot through the snapshot maker, scanner installs through the tool
 // resolver, the graph's kept build through the graph store.
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import {
   DEFAULT_CONFIG,
   MANIFEST_VERSION,
+  MAX_DIFF_BYTES,
   MAX_UNIT_LENSES_BYTES,
   OpenQodexError,
   display,
@@ -107,7 +109,7 @@ import type {
   WholeRepo,
 } from "@openqodex/core";
 import { PacketCollision, PacketLeak, renderImpactBlock, writePacket } from "@openqodex/graph";
-import type { Graph, GraphStore, Lease } from "@openqodex/graph";
+import type { Answer, Graph, GraphStore, Lease } from "@openqodex/graph";
 import { createToolResolver, isSettingsFilePath } from "@openqodex/scanners";
 import { meterSession } from "./agent-usage.js";
 import { BREACH, SNAPSHOT_CHANGED, TIMED_OUT, boundaryTurn, cannotServe, isBreach, startUnchecked } from "./agents/driver.js";
@@ -117,7 +119,7 @@ import type { ContextItem } from "./context.js";
 import { converse, deliverRanges, redactSnapshot } from "./conversation.js";
 import type { Conversation, CorrectionRound, Speaker } from "./conversation.js";
 import { DEFAULT_RETRY, modelSession, modelToolEntry, seatPace } from "./model-loop.js";
-import type { ModelSession, RetryPolicy } from "./model-loop.js";
+import type { ModelSession, RetryClassifier, RetryPolicy } from "./model-loop.js";
 import { FLOW_BLOCK_BYTES, NEIGHBOURHOOD_BLOCK_BYTES, buildNeighbourhood, contractsBlock, renderCitedBlock, renderContractsBlock, renderFlowBlock, renderNeighbourhoodBlock } from "./neighbourhood.js";
 import type { Neighbourhood } from "./neighbourhood.js";
 import { SURFACE_BLOCK_BYTES, renderSurfaceBlock } from "./surfaces.js";
@@ -127,7 +129,7 @@ import type { VerdictRecord } from "./stages.js";
 import { modelEvidence } from "./evidence.js";
 import { modelRecord, modelReport, reviewRender } from "./model-record.js";
 import { agentReviewer } from "./reviewer.js";
-import type { Budget, Disposition, IncompleteCause, IncompleteDetail, ModelReviewer, NeighbourhoodStatus, ResultFinding, ReviewChangeInput, ReviewChangeOptions, Reviewer, ReviewResult, ReviewStatus } from "./reviewer.js";
+import type { Budget, Disposition, HostRetryOptions, IncompleteCause, IncompleteDetail, ModelReviewer, NeighbourhoodStatus, ResultFinding, ReviewChangeInput, ReviewChangeOptions, Reviewer, ReviewResult, ReviewStatus } from "./reviewer.js";
 import { incompleteDetail, stoppedDetail } from "./outcome.js";
 import type { StagedCause } from "./outcome.js";
 import { disagreementsOf, mergeFindings, mergeSeats, possibleAfterSecond, runSecondReviewer, withSecondReviewer } from "./second.js";
@@ -142,7 +144,9 @@ import { serverScope } from "./scoped.js";
 import type { ScopedParts } from "./scoped.js";
 import { admitted, withinScopes } from "./scopes.js";
 import { fragmentSnapshotText, snapshotByteLines } from "./line-fragments.js";
-import { clearLineIndexes, hashSnapshot, lineCounter, snapshotText } from "./snapshot.js";
+import { INTERNAL_PREP_HOOK, runServerPrepInWorker } from "./prep-thread.js";
+import type { InternalPrepHook, ServerPrepRunner } from "./prep-thread.js";
+import { clearLineIndexes, hashSnapshot, hashSnapshotAsync, lineCounter, snapshotText } from "./snapshot.js";
 import { TOOL_NAMES } from "./tools/index.js";
 import type { ToolBox } from "./tools/index.js";
 import { usageTotals } from "./usage.js";
@@ -253,20 +257,23 @@ export type ReviewInputs = {
   // A host's context items (context.ts), quoted in the brief as data and
   // hashed into the manifest; the laptop passes none.
   context?: ContextItem[];
-  // The command-line tool's review mode for this run; only the tool sets
-  // it. `one-step` or `staged` as --stages or review.stages gave it, or
-  // `auto` with its rule's limits (resolveMode). It is decided once, before
-  // the staged inventory is built, and recorded in report.json
-  // (`review_mode`); a one-step primary review's answer may then tier
-  // observations. Left out, config.stages decides, as for the library, and
-  // the brief, the answer and the report keep their shape.
+  // The review mode for this run: `one-step` or `staged`, or `auto` with
+  // its rule's limits (resolveMode). It is decided once, before the staged
+  // inventory is built, and recorded in report.json (`review_mode`); a
+  // one-step primary agent review's answer may then tier observations. Left
+  // out, config.stages decides, and the brief, the answer and the report
+  // keep their shape.
   mode?: ReviewModeInput;
 };
 
-// The limits `--stages auto` holds a change to before it picks one-step:
-// changed lines (added plus deleted), the bytes of diff text the one-step
-// brief carries, and the scanner candidates the review must answer.
+// The limits `auto` holds a change to before it picks one-step: changed
+// lines (added plus deleted), the bytes of diff text the one-step brief
+// carries, and the scanner candidates the review must answer.
 export type AutoLimits = { lines: number; diffBytes: number; candidates: number };
+// What `auto` holds a change to before it picks one-step: the size the
+// benchmark measured, the diff text the one-step brief carries, and the
+// most scanner candidates a one-step review answered well there.
+export const AUTO_LIMITS: AutoLimits = { lines: 30, diffBytes: MAX_DIFF_BYTES, candidates: 15 };
 export type ReviewModeInput = { pick: ReviewModeName; source: "config" | "flag" } | { pick: "auto"; limits: AutoLimits };
 
 // The mode of one run: staged or not, its record for the report, and whether
@@ -355,7 +362,8 @@ export type ReviewDeps = {
   // (reviewChange's server profile): the brain runs the conversation with
   // its own five tools and asks `budget` before every model call.
   // `second`: a model that reviews the change again after it (second.ts).
-  model?: { reviewer: ModelReviewer; budget?: Budget; second?: ModelReviewer };
+  // `retry`: opt-in per-call retry policy and host error classifier.
+  model?: { reviewer: ModelReviewer; budget?: Budget; second?: ModelReviewer; retry?: { policy: RetryPolicy; classify: RetryClassifier } };
   // A list's keyed provider entry, resolved from the developer's machine
   // when the list reaches it (the command's providers.ts): its model, where
   // it sends the change, and whether this machine lets it take over from an
@@ -380,6 +388,9 @@ export type ReviewDeps = {
   // enters each phase as it runs it, and the report it makes carries the
   // reading (`timings`).
   clock?: PhaseClock;
+  // Off-thread prep runner for the server profile (prep-thread.ts). Left out
+  // on the laptop, where graph build, packet writing and neighbourhood run inline.
+  serverPrep?: ServerPrepRunner;
 };
 
 export type ReviewCoreResult =
@@ -797,7 +808,12 @@ async function prepare(inputs: ReviewInputs, deps: ReviewDeps, scanHost: ScanHos
       if (lfs > 0) warn(`${lfs} changed ${lfs === 1 ? "file is" : "files are"} stored in Git LFS and not fetched: the review sees the pointer files`);
       const runTarget: RunTarget = { spec: inputs.target, base_ref: t.baseRef, base_source: t.baseSource, base_sha: t.baseSha, merge_base: t.mergeBase, head_sha: t.headSha, repo_root: repoRoot, checkout: snapshot.tree };
       const scopedParts = deps.scoped;
-      const readBase = scopedParts ? { readBase: scopedParts.readBase, inventory: async () => scopedParts.inventory(snapshot.tree).map((f) => f.path) } : {};
+      const readBase = scopedParts
+        ? {
+            readBase: scopedParts.readBase,
+            inventory: async () => (scopedParts.files ? scopedParts.files(snapshot.tree).map((f) => f.path) : scopedParts.inventory(snapshot.tree).map((f) => f.path)),
+          }
+        : {};
       clock.enter("scan");
       const scanned = await scanChange({ repoRoot, workDir: snapshot.tree, config, change, only, skip, host: scanHost, ...readBase });
       // A delta review scans only the delta, but the snapshot, the tools and
@@ -878,10 +894,15 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
   let snapshot: Snapshot | null = null;
   // The graph build this review read, held until the review ends.
   let graphLease: Lease | null = null;
+  // The off-thread prep worker handle (server profile), closed when the review ends.
+  let prepHandle: { close(): Promise<void>; kill(): void } | null = null;
   // A driver's boundary check that is running (Codex's sandbox probe): its
   // process group and files, ended synchronously.
   let checking: (() => void) | null = null;
   let over = false;
+  // Non-blocking snapshot hashing on the server profile; synchronous on local
+  // CLI/agent runs so side-by-side seat close checks see immediate disk state.
+  const hashTree = (dir: string): Promise<string> => (deps.serverPrep ? hashSnapshotAsync(dir) : Promise.resolve(hashSnapshot(dir)));
   let stopped = false;
   const liveSessions = new Set<Live>();
   // Every session goes in the run's set, which a stop walks, and in its
@@ -908,6 +929,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     if (over) return;
     stopped = true;
     checking?.();
+    try { prepHandle?.kill(); } catch { /* Best-effort worker stop. */ }
     for (const live of liveSessions) {
       try { live.kill?.(); } catch { /* Stop the remaining reviewers too. */ }
       void Promise.resolve().then(() => live.close()).catch(() => {});
@@ -966,6 +988,9 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     let brief: { text: string; diffFiles: Set<string>; diffBytes: number; diffFits: boolean };
     // The graph a model reviewer's find_callers asks, and why there is none.
     let graph: Graph | null = null;
+    // Off-thread find_callers RPC handle when the graph lives in the prep worker.
+    let queryCallers: ((symbol: string, file: string, limit: number) => Promise<Answer | null>) | null = null;
+    const prepNotes: string[] = [];
     // The run's mode (resolveMode), decided once the brief is built.
     let mode: ReturnType<typeof resolveMode>;
     let neighbourhood: Neighbourhood = { symbols: [], packetPath: null, partial: null, durationMs: 0 };
@@ -1010,26 +1035,47 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       mode = resolveMode(inputs.mode, { stages: config.stages, whole: true, model: chosen !== null && "model" in chosen, lines: 0, diffBytes: 0, diffFits: true, candidates: 0 });
     } else {
       clock.enter("graph");
-      const run = await buildGraphRun(p, graphHost, inputs.noGraph);
-      graphLease = run.lease;
-      impact = run.impact;
-      graph = run.graph;
-      // The graph files the brief names, written into the snapshot before it
-      // is hashed, so the reviewer reads them inside the folder it may read.
-      if (run.graph) {
-        try {
-          const packet = await writePacket({ root: prep.snapshot.tree, repoRoot, graph: run.graph, impact, baseSha: change.baseSha, secrets: p.secrets, ...(deps.scoped ? { readBase: deps.scoped.readBase } : {}) });
-          impact = { ...impact, packet: packet.dir };
-        } catch (error) {
-          if (error instanceof PacketCollision || error instanceof PacketLeak) throw new OpenQodexError(error.message);
-          throw error;
+      if (deps.serverPrep) {
+        const out = await deps.serverPrep({
+          p,
+          host: graphHost,
+          noGraph: inputs.noGraph,
+          snapshotDir: prep.snapshot.tree,
+          repoRoot,
+          secrets: p.secrets,
+          deadlineAt: deadline,
+          now: deps.now,
+          redacted: redaction.redacted > 0,
+          ...(deps.scoped?.files ? { snapshotFiles: deps.scoped.files(prep.snapshot.tree) } : {}),
+        });
+        prepHandle = out;
+        impact = out.impact;
+        graph = out.graph;
+        queryCallers = out.queryCallers ?? null;
+        neighbourhood = out.neighbourhood;
+        prepNotes.push(...out.notes);
+      } else {
+        const run = await buildGraphRun(p, graphHost, inputs.noGraph);
+        graphLease = run.lease;
+        impact = run.impact;
+        graph = run.graph;
+        // The graph files the brief names, written into the snapshot before it
+        // is hashed, so the reviewer reads them inside the folder it may read.
+        if (run.graph) {
+          try {
+            const packet = await writePacket({ root: prep.snapshot.tree, repoRoot, graph: run.graph, impact, baseSha: change.baseSha, secrets: p.secrets, ...(deps.scoped ? { readBase: deps.scoped.readBase } : {}) });
+            impact = { ...impact, packet: packet.dir };
+          } catch (error) {
+            if (error instanceof PacketCollision || error instanceof PacketLeak) throw new OpenQodexError(error.message);
+            throw error;
+          }
         }
-      }
-      try {
-        neighbourhood = buildNeighbourhood({ change, snapshotDir: prep.snapshot.tree, impact, secrets: p.secrets, now: deps.now });
-      } catch (error) {
-        neighbourhood.partial = (error instanceof Error ? error.message : String(error)).split("\n")[0]!;
-        neighbourhood.cause = "error";
+        try {
+          neighbourhood = buildNeighbourhood({ change, snapshotDir: prep.snapshot.tree, impact, secrets: p.secrets, now: deps.now });
+        } catch (error) {
+          neighbourhood.partial = (error instanceof Error ? error.message : String(error)).split("\n")[0]!;
+          neighbourhood.cause = "error";
+        }
       }
       clock.enter("brief");
       lenses = selectLenses(change, undefined, covered);
@@ -1078,7 +1124,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     // and the code around the change when it is partial.
     // Read when a report is made: rendering a brief can still mark the
     // code around the change partial.
-    const runNotes = (): string[] => [...(instructions.notes ?? []), ...intentNotes, ...(neighbourhood.partial ? [`Code around the change is partial: ${neighbourhood.partial}`] : [])];
+    const runNotes = (): string[] => [...(instructions.notes ?? []), ...intentNotes, ...prepNotes, ...(neighbourhood.partial ? [`Code around the change is partial: ${neighbourhood.partial}`] : [])];
     // A seat: its place, its name, and its own sessions, lines and records.
     // Side by side, a seat's lines carry its name, which a stand-in that
     // takes the seat changes. The change is cut into parts once for all.
@@ -1132,11 +1178,14 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
             },
           }
         : hostModel;
-      // A keyed seat's calls retry their passing failures, its sessions
-      // sharing one pace, so one rate limit slows the whole seat.
-      const retry = keyed ? (deps.retry ?? DEFAULT_RETRY) : null;
+      // A keyed seat's calls retry their passing failures; a host model retries
+      // only when the host opted in with a classifier. All sessions of one seat
+      // share one pace, so one rate limit slows the whole seat.
+      const retry = keyed ? (deps.retry ?? DEFAULT_RETRY) : hostModel?.retry?.policy ?? null;
+      const classify = keyed ? undefined : hostModel?.retry?.classify;
       const pace = retry ? seatPace(retry) : null;
-      const paced = retry && pace ? { retry, pace } : {};
+      const paced = retry && pace ? { retry, pace, ...(classify ? { classify } : {}) } : {};
+      const secondPaced = hostModel?.retry ? { retry: hostModel.retry.policy, pace: seatPace(hostModel.retry.policy), classify: hostModel.retry.classify } : {};
       // A reviewer whose trace is not complete (Codex) has no read counted:
       // coverage is the brief and the correction rounds only. The brain's own
       // log of a model reviewer's tools is complete.
@@ -1170,8 +1219,8 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           return false;
         }
       };
-      const keptBoundary = (trace: readonly TraceEntry[], log: readonly ToolLogEntry[]): boolean =>
-        !breached && (keyed ? !log.some((t) => t.ok && (!(TOOL_NAMES as readonly string[]).includes(t.tool) || t.inside !== true || t.inScope === false)) : !(traced && crossedBoundary(trace, tools))) && hashSnapshot(prep.snapshot.tree) === before && copyIntact();
+      const keptBoundary = async (trace: readonly TraceEntry[], log: readonly ToolLogEntry[]): Promise<boolean> =>
+        !breached && (keyed ? !log.some((t) => t.ok && (!(TOOL_NAMES as readonly string[]).includes(t.tool) || t.inside !== true || t.inScope === false)) : !(traced && crossedBoundary(trace, tools))) && (await hashTree(prep.snapshot.tree)) === before && copyIntact();
       const watch = async (sent: Promise<Turn>): Promise<Turn> => {
         const turn = await sent;
         if (boundaryTurn(turn)) breached = true;
@@ -1196,7 +1245,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         return { ended: "unavailable", reasons: [`${agent.driver.name}: ${unsafe}`], change, scan, secrets: p.secrets };
       }
       clock.enter("brief");
-      const before = (ctx.baseline ??= hashSnapshot(prep.snapshot.tree));
+      const before = (ctx.baseline ??= await hashTree(prep.snapshot.tree));
       const lineCount = lineCounter(prep.snapshot.tree);
       // A secret in a path would reach the reviewer through any listing: the
       // reviewer is not started and the review is incomplete.
@@ -1213,7 +1262,8 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         change,
         secrets: p.secrets,
         graph,
-        graphNote: graph === null ? `the graph is ${impact.status}${impact.reasons.length > 0 ? `: ${impact.reasons.join("; ")}` : ""}` : null,
+        graphNote: graph === null && queryCallers === null ? `the graph is ${impact.status}${impact.reasons.length > 0 ? `: ${impact.reasons.join("; ")}` : ""}` : null,
+        ...(queryCallers !== null ? { queryCallers } : {}),
         ...(deps.scoped?.folderScopes ? { admit: deps.scoped.admit } : {}),
       };
       const briefArgs = { change, scan, lenses, config, secrets: p.secrets, impactBlock: renderImpactBlock(impact), hasGraph: impact.status === "ok" || impact.status === "partial", instructions: instructions.text, instructionFiles: instructions.files, ...(instructions.from ? { instructionsFrom: instructions.from } : {}), target: prep.target, confidenceFloor: inputs.confidenceFloor, context: context?.shown };
@@ -1351,11 +1401,11 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           onBrief: (role, text) => ctx.emit({ type: "staged-brief", role, brief: redact(text) }),
           onRound: (round) => ctx.emit({ type: "round", round: redactStored(round, p.secrets) }),
         });
-        if (unserved !== null && keptBoundary(stagedRun.trace, modelSessions.flatMap((s) => s.log))) return { restart: "failed", reason: unserved, calls: stagedRun.usage.calls };
+        if (unserved !== null && (await keptBoundary(stagedRun.trace, modelSessions.flatMap((s) => s.log)))) return { restart: "failed", reason: unserved, calls: stagedRun.usage.calls };
         clock.enter("finalize");
         // A changed review copy reads as a changed snapshot (null). The
         // shared snapshot's own hash is kept apart for side by side.
-        const common = hashSnapshot(prep.snapshot.tree);
+        const common = await hashTree(prep.snapshot.tree);
         ctx.moved = common !== before;
         const after = copyIntact() ? common : null;
         const sessionOrder = new Map(stagedRun.sessions.map((s, i) => [s.role, i]));
@@ -1377,7 +1427,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           const crossed = stagedRun.causes.some((c) => c.cause === "boundary_breach") || after !== before;
           if (secondModel && !evidence.attempts.some((a) => a.outcome === "refused") && !stopped && !crossed) {
             clock.enter("reviewer");
-            second = await runSecondReviewer({ reviewer: secondModel, budget: model.budget, box, earlier: evidence.attempts, now: deps.now, deadline,
+            second = await runSecondReviewer({ reviewer: secondModel, budget: model.budget, box, earlier: evidence.attempts, now: deps.now, deadline, ...secondPaced,
               started: (s) => { session = register(s, ctx); say(`Second reviewer: model ${secondModel.model} started`); },
               converse: (s) => converse({ session: s, snapshotDir: prep.snapshot.tree, brief: brief.text, deadline, traced: true, say, now: deps.now,
                 check: (submission, trace, delivered) => {
@@ -1387,7 +1437,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
                 deliver: (unread, earlier) => deliverRanges({ snapshotDir: prep.snapshot.tree, unread, earlier, secrets: p.secrets, change }),
                 onRound: (round) => { const kept = redactStored({ ...round, by: "second" as const }, p.secrets); stagedRun.rounds.push(kept); ctx.emit({ type: "round", round: kept }); },
               }),
-              evidence: (s, t, startedAt) => modelEvidence({ role: "second", model: secondModel.model, session: s, talk: t, change, snapshot: { tree: prep.tree, before: after ?? before, after: hashSnapshot(prep.snapshot.tree) }, diffFiles: brief.diffFiles, lineCount, secrets: p.secrets, startedAt }),
+              evidence: async (s, t, startedAt) => modelEvidence({ role: "second", model: secondModel.model, session: s, talk: t, change, snapshot: { tree: prep.tree, before: after ?? before, after: await hashTree(prep.snapshot.tree) }, diffFiles: brief.diffFiles, lineCount, secrets: p.secrets, startedAt }),
             });
             clock.enter("finalize");
           }
@@ -1468,12 +1518,13 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           earlier: first.attempts,
           now: deps.now,
           deadline,
+          ...secondPaced,
           started: (s) => {
             session = register(s, ctx);
             say(`Second reviewer: model ${reviewer.model} started`);
           },
           converse: (s) => converse({ session: s, snapshotDir: prep.snapshot.tree, brief: brief.text, deadline, traced: true, say, now: deps.now, check, deliver, onRound: onRound("second"), timedOut: inputs.timedOut }),
-          evidence: (s, t, startedAt) => modelEvidence({ role: "second", model: reviewer.model, session: s, talk: t, change, snapshot: { tree: prep.tree, before: first.snapshot.after ?? first.snapshot.before, after: hashSnapshot(prep.snapshot.tree) }, diffFiles: brief.diffFiles, lineCount, secrets: p.secrets, startedAt }),
+          evidence: async (s, t, startedAt) => modelEvidence({ role: "second", model: reviewer.model, session: s, talk: t, change, snapshot: { tree: prep.tree, before: first.snapshot.after ?? first.snapshot.before, after: await hashTree(prep.snapshot.tree) }, diffFiles: brief.diffFiles, lineCount, secrets: p.secrets, startedAt }),
         });
       };
       const talk: Conversation = session === null ? { rounds: 0, trace: [], usage: { turns: 0, input_tokens: null, output_tokens: null, cost_usd: null }, report: null, checked: null, errors: [], required: 0, disposed: 0, failure: notStarted, submission: null, delivered: [], carried: [], startedAt: now, endedAt: now } : await converse({
@@ -1496,10 +1547,10 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       const late = metered?.session.breach?.() ?? null;
       if (late !== null && !isBreach(talk.failure)) talk.failure = late;
       if (isBreach(talk.failure)) breached = true;
-      if (ctx.canRestart && seat !== null && cannotServe(talk.failure) && keptBoundary(talk.trace, modelTalk?.log ?? [])) return { restart: "failed", reason: talk.failure!, calls: metered?.calls() ?? modelTalk?.attempts ?? [] };
+      if (ctx.canRestart && seat !== null && cannotServe(talk.failure) && (await keptBoundary(talk.trace, modelTalk?.log ?? []))) return { restart: "failed", reason: talk.failure!, calls: metered?.calls() ?? modelTalk?.attempts ?? [] };
       clock.enter("finalize");
       if (talk.failure !== null) warn(`openqodex: ${talk.failure}`);
-      const common = hashSnapshot(prep.snapshot.tree);
+      const common = await hashTree(prep.snapshot.tree);
       ctx.moved = common !== before;
       const after = copyIntact() ? common : null;
 
@@ -1674,7 +1725,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       }
       // 3. The baseline every seat is checked against.
       clock.enter("brief");
-      const baseline = hashSnapshot(prep.snapshot.tree);
+      const baseline = await hashTree(prep.snapshot.tree);
       for (const s of seats) {
         s.ctx.prechecked = prechecked;
         s.ctx.baseline = baseline;
@@ -1692,7 +1743,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       }));
       // 5. The hash again, then one report.
       clock.enter("finalize");
-      const after = hashSnapshot(prep.snapshot.tree);
+      const after = await hashTree(prep.snapshot.tree);
       const closed = ran.map((r, i) => closeSeat(r.ctx, r.result, entries[i]!));
       // Every seat's name from the entries that served, together, so a
       // stand-in of one tool and model with another seat shows its effort.
@@ -1811,6 +1862,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     return await finish(await seatLoop(one, only, deadline, (failed) => pickFrom(list!, failed.index + 1, deps.drivers, repoRoot, readiness, keyedPick), true));
   } finally {
     over = true;
+    try { await prepHandle?.close(); } catch { /* Other cleanup must still run. */ }
     for (const live of liveSessions) { try { await live.close(); } catch { /* Other cleanup must still run. */ } }
     // A finished review is the result; a leftover temporary patch is not.
     try { for (const change of changes) cleanupDiffs(change); }
@@ -1856,6 +1908,10 @@ function refuseUnsupported(input: ReviewChangeInput, reviewer: Reviewer, options
     throw new OpenQodexError("reviewChange: a model reviewer needs a model name, a whole maxOutputTokens of 1 or more and a complete function");
   }
   refuseSecond(options.secondReviewer);
+  if (options.mode !== undefined && options.mode !== "one-step" && options.mode !== "staged" && options.mode !== "auto") {
+    throw new OpenQodexError('reviewChange: mode must be "one-step", "staged" or "auto"');
+  }
+  refuseRetry(options.retry);
   if (input.context !== undefined) checkContext(input.context);
   if (input.instructions !== undefined) {
     if (typeof input.instructions !== "string") throw new OpenQodexError("reviewChange: instructions must be text");
@@ -1877,6 +1933,29 @@ function refuseSecond(second: Reviewer | undefined): void {
   if (typeof second.model !== "string" || second.model === "" || !Number.isInteger(second.maxOutputTokens) || second.maxOutputTokens < 1 || typeof second.complete !== "function") {
     throw new OpenQodexError("reviewChange: the second reviewer needs a model name, a whole maxOutputTokens of 1 or more and a complete function");
   }
+}
+
+function refuseRetry(retry: HostRetryOptions | undefined): void {
+  if (retry === undefined) return;
+  if (retry === null || typeof retry !== "object" || typeof retry.classify !== "function") {
+    throw new OpenQodexError("reviewChange: retry needs a classify function");
+  }
+  if (retry.delaysMs !== undefined) {
+    if (!Array.isArray(retry.delaysMs) || !retry.delaysMs.every((d) => typeof d === "number" && Number.isFinite(d) && d >= 0)) {
+      throw new OpenQodexError("reviewChange: retry.delaysMs must be a list of numbers of 0 or more");
+    }
+  }
+  if (retry.perSeat !== undefined && !(typeof retry.perSeat === "number" && Number.isInteger(retry.perSeat) && retry.perSeat >= 0)) {
+    throw new OpenQodexError("reviewChange: retry.perSeat must be a whole number of 0 or more");
+  }
+}
+
+function hostRetryPolicy(retry: HostRetryOptions): RetryPolicy {
+  return {
+    ...DEFAULT_RETRY,
+    ...(retry.delaysMs !== undefined ? { delaysMs: [...retry.delaysMs] } : {}),
+    ...(retry.perSeat !== undefined ? { perSeat: retry.perSeat } : {}),
+  };
 }
 
 // A review that stopped before a reviewer could be given the change: no
@@ -1975,7 +2054,7 @@ function dispositionsOf(report: Report, submission: unknown, scan: ScanResult, b
 // review needs, ends as incomplete with the reason, never as a throw; a
 // call this version cannot serve throws at once. `runtimeVersion`: the
 // version the manifest names (the library entry passes the package's).
-export async function reviewChange(input: ReviewChangeInput, reviewer: Reviewer, options: ReviewChangeOptions, runtimeVersion = "unknown"): Promise<ReviewResult> {
+export async function reviewChange(input: ReviewChangeInput, reviewer: Reviewer, options: ReviewChangeOptions, runtimeVersion = "unknown", workerUrl?: URL): Promise<ReviewResult> {
   refuseUnsupported(input, reviewer, options);
   // One deadline for the whole review, fixed before any work.
   const deadlineAt = Date.now() + options.budget.deadlineMs;
@@ -2002,9 +2081,9 @@ export async function reviewChange(input: ReviewChangeInput, reviewer: Reviewer,
   mkdirSync(join(scratch, "tmp"), { recursive: true, mode: 0o700 });
   let done: Reviewed;
   try {
-    done = await reviewInScope(input, model, options, runtimeVersion, decision, config, scratch, say, deadlineAt, clock);
+    done = await reviewInScope(input, model, options, runtimeVersion, decision, config, scratch, say, deadlineAt, clock, workerUrl);
   } finally {
-    rmSync(scratch, { recursive: true, force: true });
+    await rm(scratch, { recursive: true, force: true });
   }
   return timed(done, clock);
 }
@@ -2040,7 +2119,9 @@ async function reviewInScope(
   say: (line: string) => void,
   deadlineAt: number,
   clock: PhaseClock,
+  workerUrl?: URL,
 ): Promise<Reviewed> {
+  const prepHook = (options as unknown as Record<symbol, unknown>)[INTERNAL_PREP_HOOK] as InternalPrepHook | undefined;
   const scope = serverScope({
     clonePath: input.clonePath,
     workDir: options.workDir,
@@ -2076,6 +2157,7 @@ async function reviewInScope(
         runtimeVersion,
         ...(options.confidenceFloor !== undefined ? { confidenceFloor: options.confidenceFloor } : {}),
         ...(intent !== null ? { context: intent.items } : {}),
+        ...(options.mode !== undefined ? { mode: serverMode(options.mode) } : {}),
       },
       {
         drivers: [],
@@ -2095,7 +2177,13 @@ async function reviewInScope(
         },
         now: Date.now,
         clock,
-        model: { reviewer: model, budget: options.budget, ...(options.secondReviewer ? { second: options.secondReviewer as ModelReviewer } : {}) },
+        serverPrep: (args) => runServerPrepInWorker({ ...args, ...(workerUrl !== undefined ? { workerUrl } : {}), ...(prepHook !== undefined ? { hook: prepHook } : {}) }),
+        model: {
+          reviewer: model,
+          budget: options.budget,
+          ...(options.secondReviewer ? { second: options.secondReviewer as ModelReviewer } : {}),
+          ...(options.retry ? { retry: { policy: hostRetryPolicy(options.retry), classify: (error) => options.retry!.classify(error) } } : {}),
+        },
       },
     );
   } catch (error) {
@@ -2158,9 +2246,18 @@ async function reviewInScope(
     disagreements: completion.disagreements ?? [],
     context: r.context ?? [],
     scan,
+    ...(report.review_mode !== undefined ? { reviewMode: report.review_mode } : {}),
     render: reviewRender(report),
   };
   return { result, report };
+}
+
+// Opt-in review mode for reviewChange: auto uses the shared AUTO_LIMITS;
+// one-step and staged override config.stages. Omitted mode passes nothing,
+// keeping the config default and omitting reviewMode from the result.
+function serverMode(mode: NonNullable<ReviewChangeOptions["mode"]>): ReviewModeInput {
+  if (mode === "auto") return { pick: "auto", limits: AUTO_LIMITS };
+  return { pick: mode, source: "flag" };
 }
 
 // The closing steps of a model review, for the library and the command

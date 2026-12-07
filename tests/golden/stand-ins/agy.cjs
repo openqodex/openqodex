@@ -22,6 +22,9 @@
 //   holdOutput  milliseconds: when its stdin ends, it starts a process in
 //               a group of its own that keeps its output open that long,
 //               and writes that process's pid to holder-pid beside itself
+//   lateLine    { ms, line }: when it sends its first answer, it starts a
+//               process in a group of its own that inherits its output,
+//               writes `line` after `ms`, and exits
 //   hugeLine    "turn": its first turn sends one event line over the
 //               client's 16 MB bound before it answers; "after": it sends
 //               that line when its stdin ends, after its last answer
@@ -134,6 +137,11 @@ async function prompt(id, params) {
   }
   for (let i = 0; i < answer.length; i += 4096) update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: answer.slice(i, i + 4096) } });
   const result = { stopReason: turn.stopReason ?? "end_turn", usage: turn.usage ?? { inputTokens: 100, outputTokens: 20, cachedReadTokens: 5, cachedWriteTokens: 0, thoughtTokens: 10, totalTokens: 125 } };
+  if (n === 0 && kase.lateLine) {
+    const line = `${kase.lateLine.line}\n`;
+    const late = spawn(process.execPath, ["-e", `setTimeout(() => process.stdout.write(${JSON.stringify(line)}, () => process.exit(0)), ${Number(kase.lateLine.ms)})`], { stdio: ["ignore", "inherit", "ignore"], detached: true });
+    late.unref();
+  }
   if (turn.trailing !== undefined) return process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, result })}\n${turn.trailing}\n`);
   send({ id, result });
 }

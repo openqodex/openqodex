@@ -11,7 +11,7 @@
 //          of every response.
 // Nothing a reviewer says about itself is proof: what was read, what was
 // shown and what was used come from the brain's own records.
-import type { Category, Config, ContextItem, Coverage, Disagreement, ModelCompletionRecord, RuleCitation, RunManifest, RunTimings, ScanResult, Severity } from "@openqodex/core";
+import type { Category, Config, ContextItem, Coverage, Disagreement, ModelCompletionRecord, ReviewModeRecord, RuleCitation, RunManifest, RunTimings, ScanResult, Severity } from "@openqodex/core";
 import type { ReviewerDriver, Turn } from "./agents/driver.js";
 import type { CorrectionRound } from "./conversation.js";
 import type { ReviewScope } from "./incremental.js";
@@ -148,8 +148,33 @@ export type AuthorizeRequest = {
   maxOutputTokens: number;
   requestChars: number;
   usageSoFar: UsageTotals;
+  // Set when `options.retry` retries a failed call: the `callId` of the
+  // first attempt of that call. Absent on the first attempt.
+  retryOf?: string;
 };
 export type Budget = { authorize(call: AuthorizeRequest): Promise<boolean>; deadlineMs: number };
+
+// How a host classifies a transient error thrown by its model client so
+// `reviewChange` can retry the call. `retryAfterMs` is the wait the provider
+// asked for in milliseconds, or null to use the local backoff schedule.
+export type RetryClassification = {
+  kind: "rate-limit" | "overloaded" | "network";
+  retryAfterMs: number | null;
+};
+
+// Opt-in per-call transient retry policy for a host's model reviewer. Left
+// out on `ReviewChangeOptions`, every call makes one attempt and fails at
+// once. Every retry asks `budget.authorize` again with `retryOf` set to the
+// first attempt's `callId` and is recorded as its own call. `delaysMs`: local
+// backoff waits when `classify` returns no `retryAfterMs`, and its length is
+// the most retries of one call either way (default `[2000, 6000, 15000]`).
+// A `retryAfterMs` over 60000 fails the call without a retry. `perSeat`: most
+// retries across all sessions of one reviewer seat in one review (default 16).
+export type HostRetryOptions = {
+  classify(error: unknown): RetryClassification | null;
+  delaysMs?: readonly number[];
+  perSeat?: number;
+};
 
 // ---------- reviewChange ----------
 
@@ -193,6 +218,11 @@ export type ReviewChangeInput = {
 // lens's own higher floor still wins. `onProgress`: each progress line.
 // `secondReviewer`: a model that reviews the change again after the
 // primary, on the same brief and tools, under the same budget (second.ts).
+// `mode`: opt-in review mode override ("one-step", "staged" or "auto" using
+// the shared AUTO_LIMITS); left out, config.stages decides and no reviewMode
+// record is added.
+// `retry`: opt-in per-call retry policy for transient errors from the host's
+// model client; left out, every call makes one attempt.
 export type ReviewChangeOptions = {
   profile: "server";
   workDir: string;
@@ -202,6 +232,8 @@ export type ReviewChangeOptions = {
   tools: { web: false; shell: false };
   scanners: "preinstalled";
   secondReviewer?: Reviewer;
+  mode?: "one-step" | "staged" | "auto";
+  retry?: HostRetryOptions;
   onProgress?: (line: string) => void;
 };
 
@@ -351,7 +383,10 @@ export type Disposition = {
 // fingerprints, which only the command's own files need; null when the
 // review stopped before the scanners ran. `timings`: how long each phase
 // took, from the call to the result (RunTimings); the JSON report of a
-// review a reviewer was given holds the same object.
+// review a reviewer was given holds the same object. `reviewMode`: the
+// recorded mode when `options.mode` was passed (the same record report.json
+// carries as `review_mode`); absent when `options.mode` was left out or the
+// review stopped before a reviewer ran.
 export type ReviewResult = {
   status: ReviewStatus;
   reason?: string;
@@ -378,6 +413,7 @@ export type ReviewResult = {
   disagreements: Disagreement[];
   context: NonNullable<RunManifest["context"]>;
   scan: Omit<ScanResult, "secretFingerprints"> | null;
+  reviewMode?: ReviewModeRecord;
   timings: RunTimings;
   render: { markdown(): string; sarif(): string; json(): string };
 };
