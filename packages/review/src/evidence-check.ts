@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { lineFragments, FIELD_SENTENCE_LIMITS, FINDER_CONFIDENCE_FLOOR, HUNK_CONTEXT_ROWS, diffEntry, diffHunks, lengthNotes, plainTextErrors, proseErrors, scannerTerms } from "@openqodex/core";
-import type { Change, EvidenceCitation, FindAnswer, FindCandidate, HunkRef, ReviewUnit, ScanResult, VerifyAnswer, VerifyBatch } from "@openqodex/core";
+import { lineFragments, FIELD_SENTENCE_LIMITS, FINDER_CONFIDENCE_FLOOR, HUNK_CONTEXT_ROWS, diffEntry, diffHunks, lengthNotes, plainTextErrors, proseErrors, scannerCategory, scannerTerms } from "@openqodex/core";
+import type { Change, EvidenceCitation, FindAnswer, FindCandidate, HunkRef, ReviewUnit, ScanResult, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
 
 import type { FragmentRead as SnapshotText } from "./line-fragments.js";
 
@@ -280,6 +280,380 @@ export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change
   return { answer, errors: [...errors, ...rejected.flatMap((r) => r.errors)], notes, answerErrors: errors, rejected, parsed: true };
 }
 
+// Prose files and comment syntax by file kind, matching neighbourhood.ts.
+const PROSE = /\.(?:md|markdown|mdx|txt|text|rst|adoc|asciidoc|org)$|(?:^|\/)(?:LICEN[CS]E|COPYING|NOTICE|AUTHORS|CHANGELOG|README)(?:\.[^/]*)?$/i;
+const SLASH_COMMENTS = /\.(?:[cm]?[jt]sx?|java|kts?|scala|groovy|go|rs|swift|c|cc|cpp|cxx|h|hh|hpp|cs|php|dart|mm|proto|zig|sol)$/i;
+const HASH_COMMENTS = /\.(?:py|pyi|rb|sh|bash|zsh|fish|pl|pm|r|ex|exs|nim|cr|jl|ps1|tcl|mk|cmake|ya?ml|toml|ini|cfg|conf|properties|env)$|(?:^|\/)(?:Makefile|Dockerfile|Rakefile|Gemfile|\.env(?:\.[^/]*)?)$/i;
+const DASH_COMMENTS = /\.(?:sql|lua|hs|elm)$/i;
+const HTML_COMMENTS = /\.(?:html?|xml|svg|vue|svelte)$/i;
+const PYTHON_FILE = /\.pyi?$/i;
+const JS_TS_FILE = /\.[cm]?[jt]sx?$/i;
+const GO_FILE = /\.go$/i;
+const TRIPLE_DOUBLE = /\.(?:py|pyi|java|kts?|scala|groovy|swift|cs|dart)$/i;
+const TRIPLE_SINGLE = /\.(?:py|pyi|groovy|dart)$/i;
+const PY_DOCSTRING_OPEN = /^\s*(?:[rRuUfFbB]{0,2})("""|''')/;
+const PY_CONT_END = /(?:[=([{,+\\]|\b(?:return|yield|raise|assert))\s*$/;
+const DECLARED_DESIGN_START = /^\s*(?:[-*+>#]\s*)*(?:\*\*|__|[*_`([])*\s*declared\s+design\s*(?:\*\*|__|[*_`)\]])*\s*:/i;
+const DECLARED_DESIGN_ANY = /\bdeclared\s+design\s*(?:\*\*|__|[*_`)\]])*\s*:/i;
+const REASON_REF = /(?<![A-Za-z0-9_./\\-])([A-Za-z0-9_./\\-]*[A-Za-z0-9_][A-Za-z0-9_./\\-]*):(\d+)\b/g;
+const REASON_QUOTES = /"([^"\r\n]+)"|`([^`\r\n]+)`|(?<![A-Za-z0-9_])'([^'\r\n]+)'(?![A-Za-z0-9_])/g;
+const COMMENT_LOOKBACK = 50;
+
+function findTripleClose(row: string, start: number, delim: '"""' | "'''"): number {
+  let i = start;
+  while (i < row.length) {
+    if (row[i] === "\\") { i += 2; continue; }
+    if (row.startsWith(delim, i)) return i;
+    i++;
+  }
+  return -1;
+}
+
+// Extracts only the comment portions of lines in `rows`. Tracks multi-line
+// block comments, multi-line strings (template literals and triple-quoted
+// strings) and standalone Python docstrings from `rows[0]` so a line inside a
+// comment is recognized and a line inside a multi-line string is not.
+function commentRowsOf(path: string, rows: (string | null)[], scanFrom: number): (string | null)[] {
+  const slash = SLASH_COMMENTS.test(path);
+  const hash = HASH_COMMENTS.test(path);
+  const dash = DASH_COMMENTS.test(path);
+  const html = HTML_COMMENTS.test(path);
+  if (!slash && !hash && !dash && !html) return [];
+  const python = PYTHON_FILE.test(path);
+  const jsTs = JS_TS_FILE.test(path);
+  const go = GO_FILE.test(path);
+  const tripleDouble = TRIPLE_DOUBLE.test(path);
+  const tripleSingle = TRIPLE_SINGLE.test(path);
+  // A Rust apostrophe opens a lifetime more often than a character.
+  const apostrophe = !/\.rs$/i.test(path);
+  let inBlock = false;
+  let inHtml = false;
+  let inDocstring: '"""' | "'''" | null = null;
+  let inTripleQuote: '"""' | "'''" | null = null;
+  let inTemplate = false;
+  const templateDepths: number[] = [];
+  let inLineString: '"' | "'" | null = null;
+  let pyPrevCont = false;
+  let leadingStars = slash && scanFrom > 1;
+  const out: (string | null)[] = [];
+
+  for (let idx = 0; idx < rows.length; idx++) {
+    const row = rows[idx];
+    if (row === null) {
+      inBlock = false;
+      inHtml = false;
+      inDocstring = null;
+      inTripleQuote = null;
+      inTemplate = false;
+      templateDepths.length = 0;
+      inLineString = null;
+      pyPrevCont = false;
+      leadingStars = false;
+      out.push(null);
+      continue;
+    }
+    const parts: string[] = [];
+    let codeOnRow = "";
+    let lineStringEscapedEol = false;
+    let i = 0;
+    if (python && inTripleQuote === null && inLineString === null) {
+      if (inDocstring !== null) {
+        const end = findTripleClose(row, 0, inDocstring);
+        if (end < 0) {
+          parts.push(row);
+          i = row.length;
+        } else {
+          parts.push(row.slice(0, end + 3));
+          inDocstring = null;
+          i = end + 3;
+        }
+      } else if (!pyPrevCont) {
+        const open = PY_DOCSTRING_OPEN.exec(row);
+        if (open) {
+          const delim = open[1] as '"""' | "'''";
+          const close = findTripleClose(row, open[0].length, delim);
+          if (close < 0) {
+            parts.push(row);
+            inDocstring = delim;
+            i = row.length;
+          } else {
+            const after = row.slice(close + 3).trim();
+            if (after === "" || after.startsWith("#") || after.startsWith(";")) {
+              parts.push(row.slice(0, close + 3));
+              i = close + 3;
+            }
+          }
+        }
+      }
+    }
+    if (leadingStars) {
+      if (/^\s*\*(?:\s|\/|$)/.test(row)) {
+        const end = row.indexOf("*/");
+        if (end < 0) {
+          parts.push(row);
+          i = row.length;
+        } else {
+          parts.push(row.slice(0, end + 2));
+          leadingStars = false;
+          i = end + 2;
+        }
+      } else {
+        leadingStars = false;
+      }
+    }
+    while (i < row.length) {
+      if (inBlock) {
+        const end = row.indexOf("*/", i);
+        if (end < 0) { parts.push(row.slice(i)); break; }
+        parts.push(row.slice(i, end + 2));
+        inBlock = false;
+        i = end + 2;
+        continue;
+      }
+      if (inHtml) {
+        const end = row.indexOf("-->", i);
+        if (end < 0) { parts.push(row.slice(i)); break; }
+        parts.push(row.slice(i, end + 3));
+        inHtml = false;
+        i = end + 3;
+        continue;
+      }
+      if (inTripleQuote !== null) {
+        const end = findTripleClose(row, i, inTripleQuote);
+        if (end < 0) break;
+        inTripleQuote = null;
+        codeOnRow += "_";
+        i = end + 3;
+        continue;
+      }
+      if (inTemplate) {
+        const ch = row[i]!;
+        if (jsTs && ch === "\\") { i += 2; continue; }
+        if (jsTs && ch === "$" && row[i + 1] === "{") {
+          templateDepths.push(1);
+          inTemplate = false;
+          i += 2;
+          continue;
+        }
+        if (ch === "`") { inTemplate = false; codeOnRow += "_"; i++; continue; }
+        i++;
+        continue;
+      }
+      if (inLineString !== null) {
+        const ch = row[i]!;
+        if (ch === "\\") {
+          if (i + 1 >= row.length) { lineStringEscapedEol = true; i++; break; }
+          i += 2;
+          continue;
+        }
+        if (ch === inLineString) { inLineString = null; codeOnRow += "_"; i++; continue; }
+        i++;
+        continue;
+      }
+      const ch = row[i]!;
+      if (slash && ch === "/" && row[i + 1] === "/") { parts.push(row.slice(i)); break; }
+      if (slash && ch === "/" && row[i + 1] === "*") {
+        const end = row.indexOf("*/", i + 2);
+        if (end < 0) { parts.push(row.slice(i)); inBlock = true; break; }
+        parts.push(row.slice(i, end + 2));
+        i = end + 2;
+        continue;
+      }
+      if (hash && ch === "#") { parts.push(row.slice(i)); break; }
+      if (dash && ch === "-" && row[i + 1] === "-") { parts.push(row.slice(i)); break; }
+      if (html && row.startsWith("<!--", i)) {
+        const end = row.indexOf("-->", i + 4);
+        if (end < 0) { parts.push(row.slice(i)); inHtml = true; break; }
+        parts.push(row.slice(i, end + 3));
+        i = end + 3;
+        continue;
+      }
+      if (templateDepths.length > 0) {
+        if (ch === "{") { templateDepths[templateDepths.length - 1]!++; codeOnRow += ch; i++; continue; }
+        if (ch === "}") {
+          templateDepths[templateDepths.length - 1]!--;
+          if (templateDepths[templateDepths.length - 1] === 0) {
+            templateDepths.pop();
+            inTemplate = true;
+          }
+          codeOnRow += ch;
+          i++;
+          continue;
+        }
+      }
+      if (tripleDouble && ch === '"' && row.startsWith('"""', i)) {
+        inTripleQuote = '"""';
+        codeOnRow += "_";
+        i += 3;
+        continue;
+      }
+      if (tripleSingle && ch === "'" && row.startsWith("'''", i)) {
+        inTripleQuote = "'''";
+        codeOnRow += "_";
+        i += 3;
+        continue;
+      }
+      if ((jsTs || go) && ch === "`") {
+        inTemplate = true;
+        codeOnRow += "_";
+        i++;
+        continue;
+      }
+      if (!html && (ch === '"' || (slash && ch === "`") || (ch === "'" && apostrophe))) {
+        let j = i + 1;
+        let closed = false;
+        let escapedEol = false;
+        while (j < row.length) {
+          if (row[j] === "\\") {
+            if (j + 1 >= row.length) { escapedEol = true; j++; break; }
+            j += 2;
+            continue;
+          }
+          if (row[j] === ch) { closed = true; j++; break; }
+          j++;
+        }
+        if (!closed && escapedEol && (ch === '"' || ch === "'")) {
+          inLineString = ch;
+          lineStringEscapedEol = true;
+        }
+        codeOnRow += "_";
+        i = j;
+        continue;
+      }
+      codeOnRow += ch;
+      i++;
+    }
+    if (inLineString !== null && !lineStringEscapedEol) inLineString = null;
+    if (python && inTripleQuote === null && inDocstring === null) {
+      const trimmedCode = codeOnRow.trim();
+      if (trimmedCode !== "") pyPrevCont = PY_CONT_END.test(trimmedCode);
+    }
+    out.push(parts.join(" "));
+  }
+  return out;
+}
+
+const stripCommentMarker = (text: string): string =>
+  text.replace(/^\s*(?:\/\/\/?|\/\*+|\*+\/?|#|--|<!--|(?:[rRuUfFbB]{0,2})(?:"""|'''))\s*/, "").replace(/\s*(?:\*\/|-->|"""|''')\s*$/, "");
+
+const nonWsLen = (text: string): number => text.replace(/\s+/g, "").length;
+const wordCount = (text: string): number => (text.match(/[\p{L}\p{N}]+(?:['-][\p{L}\p{N}]+)*/gu) ?? []).length;
+const isSubstantiveQuote = (text: string): boolean => wordCount(text) >= 1 && (wordCount(text) >= 3 || nonWsLen(text) >= 16);
+
+// True when `c.quote` lies in a prose file or inside comment text on the
+// snapshot lines around `c.line_number`, or matches a snapshot line carrying an
+// inline comment. Callers verify `checkEvidence` first.
+function isProseOrCommentQuote(c: EvidenceCitation, snapshotText: SnapshotText): boolean {
+  const quote = normal(c.quote);
+  if (quote === "" || wordCount(quote) === 0) return false;
+  const from = Math.max(1, c.line_number - 2);
+  const to = c.line_number + 2;
+  if (PROSE.test(c.file_path)) {
+    if (isSubstantiveQuote(quote)) return true;
+    const window = quoteLines(snapshotText, c.file_path, from, to);
+    if (window.error) return false;
+    return window.rows.some((row) => row !== null && normal(row) === quote);
+  }
+  const scanFrom = Math.max(1, from - COMMENT_LOOKBACK);
+  const window = quoteLines(snapshotText, c.file_path, scanFrom, to);
+  if (window.error || c.line_number - scanFrom >= window.rows.length) return false;
+  const targetStart = from - scanFrom;
+  const allComments = commentRowsOf(c.file_path, window.rows, scanFrom);
+  if (allComments.length === 0) return false;
+  const targetRows = window.rows.slice(targetStart);
+  const comments = allComments.slice(targetStart);
+
+  // Accept a whole-line quote (or code plus full inline comment) when the line carries an inline comment.
+  for (let k = 0; k < targetRows.length; k++) {
+    const line = targetRows[k];
+    const comment = comments[k];
+    if (line === null || comment === null || comment.trim() === "") continue;
+    const normLine = normal(line);
+    const normComment = normal(comment);
+    const strippedComment = normal(stripCommentMarker(comment));
+    if (wordCount(strippedComment) === 0) continue;
+    if (normLine !== normComment) {
+      if (quote === normLine || (normLine.includes(quote) && quote.includes(normComment))) return true;
+    }
+  }
+
+  const rawGroups = [""];
+  const strippedGroups = [""];
+  for (const row of comments) {
+    if (row === null) { rawGroups.push(""); strippedGroups.push(""); }
+    else {
+      rawGroups[rawGroups.length - 1] += ` ${row}`;
+      strippedGroups[strippedGroups.length - 1] += ` ${stripCommentMarker(row)}`;
+    }
+  }
+  const matchesComment = rawGroups.some((g) => normal(g).includes(quote)) || strippedGroups.some((g) => normal(g).includes(quote));
+  if (!matchesComment) return false;
+
+  const meaningful = normal(stripCommentMarker(quote));
+  if (isSubstantiveQuote(meaningful)) return true;
+
+  // Shorter quotes are accepted only when they match the full text of a short comment (< 3 words).
+  const fullComments: string[] = [];
+  let blockStripped = "";
+  let blockOverlapsTarget = false;
+  const flushBlock = () => {
+    if (blockOverlapsTarget && blockStripped !== "") fullComments.push(normal(blockStripped));
+    blockStripped = "";
+    blockOverlapsTarget = false;
+  };
+  for (let idx = 0; idx < allComments.length; idx++) {
+    const row = window.rows[idx];
+    const comment = allComments[idx];
+    if (row === null || comment === null || comment.trim() === "") {
+      flushBlock();
+      continue;
+    }
+    const normRow = normal(row);
+    const normComment = normal(comment);
+    if (normRow !== normComment) {
+      flushBlock();
+      if (idx >= targetStart) fullComments.push(normal(stripCommentMarker(comment)));
+    } else {
+      blockStripped += ` ${stripCommentMarker(comment)}`;
+      if (idx >= targetStart) blockOverlapsTarget = true;
+    }
+  }
+  flushBlock();
+
+  return fullComments.some((fc) => wordCount(fc) > 0 && wordCount(fc) < 3 && meaningful === fc);
+}
+
+function hasDeclaredDesignQuote(v: VerifyVerdict, c: VerifyCandidate | undefined, snapshotText: SnapshotText, change: Change): boolean {
+  const quotes: string[] = [];
+  for (const match of v.reason.matchAll(REASON_QUOTES)) {
+    const q = (match[1] ?? match[2] ?? match[3] ?? "").trim();
+    if (normal(q).length >= 3 && /[\p{L}\p{N}]/u.test(q)) quotes.push(q);
+  }
+  if (quotes.length === 0) return false;
+  const refs: { file_path: string; line_number: number }[] = [];
+  for (const match of v.reason.matchAll(REASON_REF)) {
+    const filePath = match[1]!.replace(/^\.\//, "");
+    const lineNum = Number(match[2]);
+    if (lineNum >= 1) refs.push({ file_path: filePath, line_number: lineNum });
+  }
+  // The verdict's own line and the candidate's evidence lines are always tried
+  // too: a quote holding text like "retries:3" must not hide them. Only the
+  // location is taken from them; the quote still comes from the reason.
+  refs.push({ file_path: v.file_path, line_number: v.line_number });
+  if (c?.kind === "finder") {
+    for (const e of c.candidate.evidence) {
+      if (!e.removed) refs.push({ file_path: e.file_path, line_number: e.line_number });
+    }
+  }
+  for (const ref of refs) {
+    for (const q of quotes) {
+      const cite: EvidenceCitation = { file_path: ref.file_path, line_number: ref.line_number, quote: q };
+      if (checkEvidence(cite, snapshotText, change) === null && isProseOrCommentQuote(cite, snapshotText)) return true;
+    }
+  }
+  return false;
+}
+
 // This repeats finalize.ts's private citesChange rule, including its
 // 200-line bound. Finalize remains the judge of the assembled submission.
 function citesChange(path: string, start: number, end: number, change: Change, lineCount: (path: string) => number | null): string | null {
@@ -322,6 +696,18 @@ export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Ch
       const target = answer.verdicts.find((item) => item.id === v.duplicate_of);
       if (v.verdict !== "confirmed" || target?.verdict !== "confirmed") errors.push(`${at}.duplicate_of: both candidates must be confirmed`);
       if (c?.kind === "scanner" && batch.candidates.find((item) => item.id === v.duplicate_of)?.kind === "finder") errors.push(`${at}.duplicate_of: a scanner candidate survives; mark the finder candidate as the duplicate`);
+    }
+    const candidateCategory = c?.kind === "finder" ? c.candidate.category : c?.kind === "scanner" ? scannerCategory(c.candidate.source) : null;
+    const isSecurity = v.category === "security" || candidateCategory === "security";
+    const isDeclaredDesign = DECLARED_DESIGN_START.test(v.reason) || (v.verdict === "confirmed" && v.tier === "observation" && DECLARED_DESIGN_ANY.test(v.reason));
+    if (v.verdict === "confirmed" && v.tier === "observation" && isSecurity && !isDeclaredDesign) {
+      errors.push(`${at}.tier: category security cannot be downgraded to observation`);
+    }
+    if (isDeclaredDesign) {
+      if (v.verdict !== "confirmed") errors.push(`${at}.reason: declared design must be confirmed with tier observation, not ${v.verdict}`);
+      else if (v.tier !== "observation") errors.push(`${at}.tier: declared design must have tier observation`);
+      if (isSecurity) errors.push(`${at}.reason: declared design never applies to category security`);
+      if (!hasDeclaredDesignQuote(v, c, snapshotText, change)) errors.push(`${at}.reason: declared design must cite a verified quote from a doc file or comment line in the snapshot`);
     }
     if (v.verdict === "confirmed") {
       for (const field of ["title", "problem", "consequence", "fix"] as const) {

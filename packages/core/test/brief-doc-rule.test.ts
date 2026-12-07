@@ -16,7 +16,7 @@ const RULE = [
   "A doc that states something the code in this snapshot contradicts is a defect.",
   "It can be a wrong command, flag, default or path, a behaviour the code lacks, or an example that cannot work.",
   "Its severity is `minor` or higher, by the scale above.",
-  "Cite the changed doc line. When only the code changed, cite the changed code line and name the doc.",
+  "Cite the changed doc line. When only the code changed, cite the changed code line. Name the doc or comment it makes false.",
 ];
 
 const args = () => ({ change: makeChange(), scan: makeScan(), lenses: [], config: makeConfig(), secrets: [] });
