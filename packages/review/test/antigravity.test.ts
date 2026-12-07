@@ -94,8 +94,10 @@
 //      line is read before the answer is taken, so it counts as during
 //      the turn and the answer stands (Codex review of issue 543,
 //      finding 1). The one-chunk order itself is acp.test.ts 6.
-//  T38. An error answer followed by a bad line hides the sign-in line
-//      (third Codex review of issue 543).
+//  T38. After the last answer, a session/update with no update object is
+//      set aside unchecked; text sent after the response joins the answer
+//      or not by how the output was cut; an error answer followed by a bad
+//      line hides the sign-in line (third Codex review of issue 543).
 //  T37. Output that ends inside a line, or an object that is no message,
 //      after the last answer is never checked, yet the answer counts
 //      (second Codex review of issue 543).
@@ -718,6 +720,29 @@ describe("the end of a session (T10, T11, T28)", () => {
       expect(session.breach?.()).toBe("the reviewer's output was not read to its end");
     }, 20_000);
   }
+
+  for (const update of ['"params":{"sessionId":"s1"}', '"params":{"sessionId":"s1","update":"tool_call"}']) {
+    it(`T38. a session/update with no update object after the last answer is the session's breach (${update})`, async () => {
+      const s = setup({ every: { answer: "{}" }, rawAfter: `{"jsonrpc":"2.0","method":"session/update",${update}}` });
+      await checked(s);
+      const session = start(s);
+      expect((await session.send("brief")).failure).toBeNull();
+      await session.close();
+      expect(session.breach?.()).toBe("the reviewer's output was not read to its end");
+    }, 20_000);
+  }
+
+  it("T38. answer text sent after the turn's response never joins the answer", async () => {
+    const late = JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "LATE" } } } });
+    const s = setup({ every: { answer: "{}", trailing: late } });
+    await checked(s);
+    const session = start(s);
+    const turn = await session.send("brief");
+    expect(turn.failure).toBeNull();
+    expect(turn.finalText).toBe("{}");
+    await session.close();
+    expect(session.breach?.()).toBeNull();
+  }, 20_000);
 
   it("T38. a sign-in error answer followed by a bad line still says to sign in", async () => {
     const s = setup({ turns: [{ error: "Authentication required", trailing: "not json" }] });

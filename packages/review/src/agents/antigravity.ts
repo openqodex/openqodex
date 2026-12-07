@@ -415,6 +415,10 @@ function start(opts: StartOptions): ReviewerSession {
   // after its answer, though the answer is taken a moment later.
   let responded: Waiting | null = null;
   const afterAnswer = (): boolean => (turn === null ? answered : responded === turn);
+  // Output never checked: after an answer, the session fails closed.
+  const unread = (): void => {
+    if (afterAnswer()) fail(UNREAD_OUTPUT, true);
+  };
   let sessionId: string | null = null;
   let turn: Waiting | null = null;
   let endTurn: ((t: Turn) => void) | null = null;
@@ -476,10 +480,14 @@ function start(opts: StartOptions): ReviewerSession {
     if (turn !== null && turn.traceChars > MAX_TRACE_CHARS) fail(`the reviewer stopped: its trace over ${MAX_TRACE_CHARS / 1024 / 1024} MB of tool input in one answer`);
   };
   const onUpdate = (params: unknown): void => {
-    if (failure !== null || !isRecord(params) || !isRecord(params.update)) return;
+    if (failure !== null) return;
+    // An update that cannot be read is output never checked.
+    if (!isRecord(params) || !isRecord(params.update)) return unread();
     const u = params.update;
     if (u.sessionUpdate === "tool_call" || u.sessionUpdate === "tool_call_update") return record(u);
-    if (u.sessionUpdate === "agent_message_chunk" && turn !== null && isRecord(u.content) && typeof u.content.text === "string") {
+    // Once the turn's response is read its answer is fixed: later text
+    // never joins it, however the output was cut.
+    if (u.sessionUpdate === "agent_message_chunk" && turn !== null && responded !== turn && isRecord(u.content) && typeof u.content.text === "string") {
       turn.bytes += Buffer.byteLength(u.content.text, "utf8");
       if (turn.bytes > MAX_ANSWER_BYTES) return fail(`the reviewer stopped: its answer over ${MAX_ANSWER_BYTES / 1024 / 1024} MB`);
       turn.chunks.push(u.content.text);
@@ -567,7 +575,7 @@ function start(opts: StartOptions): ReviewerSession {
       const kind = stderrKind(stderr);
       fail(kind !== null ? servingFailure(kind, STDERR_SAID)! : `the reviewer exited (${signal ?? `exit ${code}`}) before it answered`);
     });
-    const c = acpClient(proc, { request: onRequest, notify: (method, params) => method === "session/update" && onUpdate(params), failed: (why) => (afterAnswer() ? fail(UNREAD_OUTPUT, true) : fail(why)), dropped: () => { if (afterAnswer()) fail(UNREAD_OUTPUT, true); } });
+    const c = acpClient(proc, { request: onRequest, notify: (method, params) => method === "session/update" && onUpdate(params), failed: (why) => (afterAnswer() ? fail(UNREAD_OUTPUT, true) : fail(why)), dropped: unread });
     client = c;
     ready = (async () => {
       const shake = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("the reviewer did not start in time")), Math.max(0, Math.min(HANDSHAKE_MS, opts.deadline - Date.now()))).unref());
