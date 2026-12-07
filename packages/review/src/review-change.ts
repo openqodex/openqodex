@@ -118,6 +118,7 @@ import { DEFAULT_RETRY, modelSession, modelToolEntry, seatPace } from "./model-l
 import type { ModelSession, RetryPolicy } from "./model-loop.js";
 import { FLOW_BLOCK_BYTES, NEIGHBOURHOOD_BLOCK_BYTES, buildNeighbourhood, contractsBlock, renderCitedBlock, renderContractsBlock, renderFlowBlock, renderNeighbourhoodBlock } from "./neighbourhood.js";
 import type { Neighbourhood } from "./neighbourhood.js";
+import { SURFACE_BLOCK_BYTES, renderSurfaceBlock } from "./surfaces.js";
 import { longestBrief, obligations, partBudget, unitsOf } from "./units.js";
 import { fileProgress, runStagedReview } from "./stages.js";
 import type { VerdictRecord } from "./stages.js";
@@ -974,6 +975,10 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       try { return renderFlowBlock(neighbourhood, files, maxBytes, otherUnitFiles); }
       catch { return ""; }
     };
+    const surfaceBlock = (files?: readonly string[]) => {
+      try { return renderSurfaceBlock(neighbourhood.surfaceHits ?? [], files, neighbourhood.adjacentDocComments ?? [], SURFACE_BLOCK_BYTES, p.secrets); }
+      catch { return ""; }
+    };
     // A staged brief's cross-file block (the callers of the changed
     // declarations, or the code a candidate cites in other files) and flow
     // context share the neighbourhood's byte budget, so no brief grows past
@@ -1033,7 +1038,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       try { callers = contractsBlock(neighbourhood, change.changedPaths); } catch { /* The brief keeps the code around the change. */ }
       const oneStepFlow = flowBlock(change.changedPaths, FLOW_BLOCK_BYTES);
       const oneStepAroundBudget = NEIGHBOURHOOD_BLOCK_BYTES - (oneStepFlow ? Buffer.byteLength(oneStepFlow, "utf8") + 2 : 0);
-      const oneStepBrief = (tier: boolean) => buildReviewerBrief({ change, scan, lenses, config, secrets: p.secrets, impactBlock: [renderImpactBlock(impact), callers.text, oneStepFlow, neighbourhoodBlock(undefined, oneStepAroundBudget, callers.shown)].filter(Boolean).join("\n\n"), hasGraph: impact.status === "ok" || impact.status === "partial", instructions: instructions.text, instructionFiles: instructions.files, ...(instructions.from ? { instructionsFrom: instructions.from } : {}), target: prep.target, confidenceFloor: inputs.confidenceFloor, context: context?.shown, byteLines: (path, from, to) => snapshotByteLines(prep.snapshot.tree, path, from, to), ...(tier ? { tier } : {}) });
+      const oneStepBrief = (tier: boolean) => buildReviewerBrief({ change, scan, lenses, config, secrets: p.secrets, impactBlock: [renderImpactBlock(impact), callers.text, oneStepFlow, neighbourhoodBlock(undefined, oneStepAroundBudget, callers.shown)].filter(Boolean).join("\n\n"), surfaceBlock: surfaceBlock(), hasGraph: impact.status === "ok" || impact.status === "partial", instructions: instructions.text, instructionFiles: instructions.files, ...(instructions.from ? { instructionsFrom: instructions.from } : {}), target: prep.target, confidenceFloor: inputs.confidenceFloor, context: context?.shown, byteLines: (path, from, to) => snapshotByteLines(prep.snapshot.tree, path, from, to), ...(tier ? { tier } : {}) });
       brief = oneStepBrief(false);
       // The mode, decided here once: --stages auto reads the diff fit from
       // the brief just built. A one-step pick that tiers rebuilds the brief.
@@ -1217,6 +1222,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
             neighbourhoodBlock: pass === "contracts"
               ? withCrossFile(() => renderContractsBlock(neighbourhood, unit.files), unit.files, others)
               : withCrossFile(null, unit.files, others),
+            ...(pass === "contracts" ? { surfaceBlock: surfaceBlock(unit.files) } : {}),
           }, unit, pass);
         };
       // During unit sizing, any changed file outside the candidate unit may
@@ -1230,9 +1236,10 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       });
       // Each part is cut small enough to fit a brief beside the blocks every
       // finder brief holds (the instructions, the context items, the graph)
-      // and the most its own unit's code around the change can add.
+      // and the most its own unit's code around the change and surface block
+      // can add.
       const stageable = mode.staged && !prep.whole && refused === null;
-      const partBytes = stageable ? partBudget(Buffer.byteLength(longestBrief({ id: "u1", files: [], hunks: [], diffBytes: 0 }, sizingFindBrief, true), "utf8") + NEIGHBOURHOOD_BLOCK_BYTES) : undefined;
+      const partBytes = stageable ? partBudget(Buffer.byteLength(longestBrief({ id: "u1", files: [], hunks: [], diffBytes: 0 }, sizingFindBrief, true), "utf8") + NEIGHBOURHOOD_BLOCK_BYTES + SURFACE_BLOCK_BYTES) : undefined;
       // Side by side, the parts depend on the change only: every seat takes
       // the first seat's.
       const parts = ctx.seat !== null && sharedParts !== null ? sharedParts : (() => {
@@ -1270,8 +1277,12 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           inventory, units, findBrief,
           onUnits: (units) => ctx.emit({ type: "staged-units", units }),
           // The verifier also gets the code around every changed file its
-          // candidates cite, and the cited lines of every other file.
-          verifyBrief: (batch) => buildVerifyBrief({ ...briefArgs, neighbourhoodBlock: withCrossFile(() => renderCitedBlock(prep.snapshot.tree, batch, p.secrets), [batch.file, ...batch.candidates.flatMap((c) => c.kind === "finder" ? c.candidate.evidence.filter((e) => !e.removed).map((e) => e.file_path) : [])]) }, batch),
+          // candidates cite, the cited lines of every other file, and the
+          // matching docs and surfaces block for those files.
+          verifyBrief: (batch) => {
+            const files = [batch.file, ...batch.candidates.flatMap((c) => c.kind === "finder" ? c.candidate.evidence.filter((e) => !e.removed).map((e) => e.file_path) : [])];
+            return buildVerifyBrief({ ...briefArgs, neighbourhoodBlock: withCrossFile(() => renderCitedBlock(prep.snapshot.tree, batch, p.secrets), files), surfaceBlock: surfaceBlock(files) }, batch);
+          },
           openSession: (role) => {
             if (stopped) throw new Error("the review stopped");
             if (unserved !== null) throw new Error(unserved);

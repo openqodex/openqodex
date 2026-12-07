@@ -24,6 +24,7 @@ export type StagedBriefArgs = {
   // block is rendered even when the graph did not run.
   hasGraph?: boolean;
   neighbourhoodBlock?: string;
+  surfaceBlock?: string;
   instructions?: string;
   instructionFiles?: readonly InstructionFile[];
   target?: RunTarget;
@@ -64,6 +65,7 @@ export function buildFindBrief(args: StagedBriefArgs, unit: ReviewUnit, pass: Fi
     hunks.text,
     args.impactBlock ?? "",
     args.neighbourhoodBlock ?? "",
+    args.surfaceBlock ?? "",
     lensBlock(args.lenses, false, true),
     passBlock(pass),
     findWork(args.hasGraph === true, pass === "contracts" && (args.neighbourhoodBlock ?? "").startsWith(CALLERS_HEADING)),
@@ -96,6 +98,7 @@ export function buildVerifyBrief(args: StagedBriefArgs, batch: VerifyBatch): { t
     batch.digest ? batch.citedText ?? "Read the cited lines with your tools." : omittedHeadings(omitted, args.change),
     args.impactBlock ?? "",
     args.neighbourhoodBlock ?? "",
+    args.surfaceBlock ?? "",
     verifyCandidatesBlock(batch, args.lenses),
     verifyWork(rules, args.hasGraph === true),
     verifyAnswerBlock(args.change, batch, args.confidenceFloor, rules),
