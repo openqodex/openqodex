@@ -336,7 +336,7 @@ The server then passes `installRoot: "/opt/openqodex/tools"`. Install the runtim
 
 ## The consumer's steps
 
-1. Clone two commits. Fetch the head and the merge base with the history between them, so the ancestry can be proved. A shallow clone of the head alone ends as `history unknown`. `deepenForReview` deepens a shallow clone only as far as the proof needs.
+1. Clone two commits. Fetch the head and the merge base with the history between them, so the ancestry can be proved. A shallow clone of the head alone ends as `history unknown`. `deepenForReview` deepens a shallow clone in fixed steps (200 commits per fetch by default) until the merge base is proven or the fetch budget stops.
 2. Pass the merge base the host's comparison gives (GitHub's `merge_base_commit`, GitLab's `diff_refs.base_sha`), not the target branch's sha.
 3. Map the config. Parse the repository's settings with `parseConfig`, or build a `Config` from your own settings key by key (`config` documents each key). A setting with no counterpart is left out, never guessed.
 4. Turn the model client's retries off for review calls, and give `authorize` the product's dollar limits. To retry rate limits and dropped connections, pass `retry`; then do not also retry the whole review job on the same failures.

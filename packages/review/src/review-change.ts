@@ -143,7 +143,7 @@ import { admitted, withinScopes } from "./scopes.js";
 import { fragmentSnapshotText, snapshotByteLines } from "./line-fragments.js";
 import { INTERNAL_PREP_HOOK, runServerPrepInWorker } from "./prep-thread.js";
 import type { InternalPrepHook, ServerPrepRunner } from "./prep-thread.js";
-import { clearLineIndexes, hashSnapshotAsync, lineCounter, snapshotText } from "./snapshot.js";
+import { clearLineIndexes, hashSnapshot, hashSnapshotAsync, lineCounter, snapshotText } from "./snapshot.js";
 import { TOOL_NAMES } from "./tools/index.js";
 import type { ToolBox } from "./tools/index.js";
 import { usageTotals } from "./usage.js";
@@ -897,6 +897,9 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
   // process group and files, ended synchronously.
   let checking: (() => void) | null = null;
   let over = false;
+  // Non-blocking snapshot hashing on the server profile; synchronous on local
+  // CLI/agent runs so side-by-side seat close checks see immediate disk state.
+  const hashTree = (dir: string): Promise<string> => (deps.serverPrep ? hashSnapshotAsync(dir) : Promise.resolve(hashSnapshot(dir)));
   let stopped = false;
   const liveSessions = new Set<Live>();
   // Every session goes in the run's set, which a stop walks, and in its
@@ -1194,7 +1197,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         }
       };
       const keptBoundary = async (trace: readonly TraceEntry[], log: readonly ToolLogEntry[]): Promise<boolean> =>
-        !breached && (keyed ? !log.some((t) => t.ok && (!(TOOL_NAMES as readonly string[]).includes(t.tool) || t.inside !== true || t.inScope === false)) : !(traced && crossedBoundary(trace, tools))) && (await hashSnapshotAsync(prep.snapshot.tree)) === before && copyIntact();
+        !breached && (keyed ? !log.some((t) => t.ok && (!(TOOL_NAMES as readonly string[]).includes(t.tool) || t.inside !== true || t.inScope === false)) : !(traced && crossedBoundary(trace, tools))) && (await hashTree(prep.snapshot.tree)) === before && copyIntact();
       const watch = async (sent: Promise<Turn>): Promise<Turn> => {
         const turn = await sent;
         if (boundaryTurn(turn)) breached = true;
@@ -1219,7 +1222,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         return { ended: "unavailable", reasons: [`${agent.driver.name}: ${unsafe}`], change, scan, secrets: p.secrets };
       }
       clock.enter("brief");
-      const before = (ctx.baseline ??= await hashSnapshotAsync(prep.snapshot.tree));
+      const before = (ctx.baseline ??= await hashTree(prep.snapshot.tree));
       const lineCount = lineCounter(prep.snapshot.tree);
       // A secret in a path would reach the reviewer through any listing: the
       // reviewer is not started and the review is incomplete.
@@ -1309,7 +1312,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         clock.enter("finalize");
         // A changed review copy reads as a changed snapshot (null). The
         // shared snapshot's own hash is kept apart for side by side.
-        const common = await hashSnapshotAsync(prep.snapshot.tree);
+        const common = await hashTree(prep.snapshot.tree);
         ctx.moved = common !== before;
         const after = copyIntact() ? common : null;
         const sessionOrder = new Map(stagedRun.sessions.map((s, i) => [s.role, i]));
@@ -1341,7 +1344,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
                 deliver: (unread, earlier) => deliverRanges({ snapshotDir: prep.snapshot.tree, unread, earlier, secrets: p.secrets, change }),
                 onRound: (round) => { const kept = redactStored({ ...round, by: "second" as const }, p.secrets); stagedRun.rounds.push(kept); ctx.emit({ type: "round", round: kept }); },
               }),
-              evidence: async (s, t, startedAt) => modelEvidence({ role: "second", model: secondModel.model, session: s, talk: t, change, snapshot: { tree: prep.tree, before: after ?? before, after: await hashSnapshotAsync(prep.snapshot.tree) }, diffFiles: brief.diffFiles, lineCount, secrets: p.secrets, startedAt }),
+              evidence: async (s, t, startedAt) => modelEvidence({ role: "second", model: secondModel.model, session: s, talk: t, change, snapshot: { tree: prep.tree, before: after ?? before, after: await hashTree(prep.snapshot.tree) }, diffFiles: brief.diffFiles, lineCount, secrets: p.secrets, startedAt }),
             });
             clock.enter("finalize");
           }
@@ -1428,7 +1431,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
             say(`Second reviewer: model ${reviewer.model} started`);
           },
           converse: (s) => converse({ session: s, snapshotDir: prep.snapshot.tree, brief: brief.text, deadline, traced: true, say, now: deps.now, check, deliver, onRound: onRound("second"), timedOut: inputs.timedOut }),
-          evidence: async (s, t, startedAt) => modelEvidence({ role: "second", model: reviewer.model, session: s, talk: t, change, snapshot: { tree: prep.tree, before: first.snapshot.after ?? first.snapshot.before, after: await hashSnapshotAsync(prep.snapshot.tree) }, diffFiles: brief.diffFiles, lineCount, secrets: p.secrets, startedAt }),
+          evidence: async (s, t, startedAt) => modelEvidence({ role: "second", model: reviewer.model, session: s, talk: t, change, snapshot: { tree: prep.tree, before: first.snapshot.after ?? first.snapshot.before, after: await hashTree(prep.snapshot.tree) }, diffFiles: brief.diffFiles, lineCount, secrets: p.secrets, startedAt }),
         });
       };
       const talk: Conversation = session === null ? { rounds: 0, trace: [], usage: { turns: 0, input_tokens: null, output_tokens: null, cost_usd: null }, report: null, checked: null, errors: [], required: 0, disposed: 0, failure: notStarted, submission: null, delivered: [], carried: [], startedAt: now, endedAt: now } : await converse({
@@ -1454,7 +1457,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       if (ctx.canRestart && seat !== null && cannotServe(talk.failure) && (await keptBoundary(talk.trace, modelTalk?.log ?? []))) return { restart: "failed", reason: talk.failure!, calls: metered?.calls() ?? modelTalk?.attempts ?? [] };
       clock.enter("finalize");
       if (talk.failure !== null) warn(`openqodex: ${talk.failure}`);
-      const common = await hashSnapshotAsync(prep.snapshot.tree);
+      const common = await hashTree(prep.snapshot.tree);
       ctx.moved = common !== before;
       const after = copyIntact() ? common : null;
 
@@ -1629,7 +1632,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       }
       // 3. The baseline every seat is checked against.
       clock.enter("brief");
-      const baseline = await hashSnapshotAsync(prep.snapshot.tree);
+      const baseline = await hashTree(prep.snapshot.tree);
       for (const s of seats) {
         s.ctx.prechecked = prechecked;
         s.ctx.baseline = baseline;
@@ -1647,7 +1650,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       }));
       // 5. The hash again, then one report.
       clock.enter("finalize");
-      const after = await hashSnapshotAsync(prep.snapshot.tree);
+      const after = await hashTree(prep.snapshot.tree);
       const closed = ran.map((r, i) => closeSeat(r.ctx, r.result, entries[i]!));
       // Every seat's name from the entries that served, together, so a
       // stand-in of one tool and model with another seat shows its effort.

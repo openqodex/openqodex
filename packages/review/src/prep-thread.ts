@@ -208,7 +208,6 @@ export async function runServerPrepInWorker(args: ServerPrepArgs): Promise<PrepO
     return runServerPrepInline(args, `The code graph ran on the main thread because the worker could not start: ${firstLine(error)}`);
   }
 
-  let started = false;
   let prepSettled = false;
   let closed = false;
   let timedOut = false;
@@ -283,13 +282,11 @@ export async function runServerPrepInWorker(args: ServerPrepArgs): Promise<PrepO
 
   const prepResult = await new Promise<
     | { ok: true; outcome: PrepOutcome }
-    | { ok: false; kind: "startup-failed"; reason: string }
     | { ok: false; kind: "fatal"; error: Error }
   >((resolve) => {
     const finish = (
       res:
         | { ok: true; outcome: PrepOutcome }
-        | { ok: false; kind: "startup-failed"; reason: string }
         | { ok: false; kind: "fatal"; error: Error },
     ) => {
       if (prepSettled) return;
@@ -299,7 +296,6 @@ export async function runServerPrepInWorker(args: ServerPrepArgs): Promise<PrepO
 
     worker.on("message", (msg: WorkerToHost) => {
       if (msg.type === "ready") {
-        started = true;
         post({ type: "prep", payload });
         return;
       }
@@ -388,10 +384,6 @@ export async function runServerPrepInWorker(args: ServerPrepArgs): Promise<PrepO
       if (!prepSettled) {
         stopTimer();
         closed = true;
-        if (!started && !timedOut) {
-          finish({ ok: false, kind: "startup-failed", reason: firstLine(workerError) });
-          return;
-        }
         const reason = timedOut ? "the code graph worker timed out at the review deadline" : firstLine(workerError);
         args.host.warn(`openqodex: the code graph could not be built: ${reason}`);
         finish({
@@ -416,11 +408,6 @@ export async function runServerPrepInWorker(args: ServerPrepArgs): Promise<PrepO
       stopTimer();
       clearPendingQueries();
       if (!prepSettled) {
-        if (!started && !timedOut) {
-          const reason = workerError ? firstLine(workerError) : `worker exited during startup (code ${code})`;
-          finish({ ok: false, kind: "startup-failed", reason });
-          return;
-        }
         const reason = timedOut
           ? "the code graph worker timed out at the review deadline"
           : workerError
@@ -443,6 +430,5 @@ export async function runServerPrepInWorker(args: ServerPrepArgs): Promise<PrepO
   });
 
   if (prepResult.ok) return prepResult.outcome;
-  if (prepResult.kind === "fatal") throw prepResult.error;
-  return runServerPrepInline(args, `The code graph ran on the main thread because the worker could not start: ${prepResult.reason}`);
+  throw prepResult.error;
 }

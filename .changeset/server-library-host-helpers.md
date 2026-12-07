@@ -6,6 +6,6 @@ The library's `reviewChange` keeps a server's event loop free. The code graph no
 
 `reviewChange` takes two new options, both off unless passed. `mode` picks `one-step`, `staged` or `auto`, and the result then carries `reviewMode`. `auto` uses the same limits as `review --stages auto`; check its findings on your own small pull requests before you make it a default. `retry` retries rate limits, overloads and dropped connections that your `classify` function names. Each retry asks `authorize` again with the new `retryOf` field, and is recorded as its own call. Use it or a retry of the whole review job, never both.
 
-Two host helpers are new. `deepenForReview` deepens a shallow clone only as far as the merge base proof needs, with prompts and hooks off, and takes a `headRef` for pull requests from forks. `finderShare` wraps a budget so the finders stop at a share of the cap and the verifiers keep the rest.
+Two host helpers are new. `deepenForReview` deepens a shallow clone in fixed steps (200 commits per fetch by default) until the merge base is proven, with prompts and hooks off, and takes a `headRef` for pull requests from forks. `finderShare` wraps a budget so the finders stop at a share of the cap and the verifiers keep the rest.
 
 The library docs add a scan-only recipe with `runScanners` and `LineSet`.
