@@ -1,9 +1,12 @@
 {
   "version": 1,
-  "runId": "2026-11-17-f024e7b-planted-scan-ci",
-  "commit": "f024e7bf4bcee81622e1ad9b1b161577d7cf4061",
-  "scoreHash": "5797c101e80de02178aa092f94e7df7cd5247483fbd76ca505572a13127af4a7",
-  "acceptedAt": "2026-11-17T02:13:27.062Z",
+  "runId": "2026-11-28-v0.26.0",
+  "package": "npm openqodex@0.26.0",
+  "integrity": "sha512-814FJjd0J26wRLLIqmAFMT/llohRejkWsZMTFZ8Wq+IPTxRvnitDpM+WSYH+6FC5SenaWfz4SsUH4EbbfLb2zw==",
+  "harness": "7685c86a9fee80d0466926bc63807b292e991dc3",
+  "scoreHash": "2f66193ceeb1795afac0da3bf4099a47a3bce6c29e4959d812c1deb4ce63f6de",
+  "boardHash": "f560dde369311535d2bda06dc16a763a64695cde23ae49dcd7dbc912606504bc",
+  "acceptedAt": "2026-12-07T12:32:11.415Z",
   "acceptedBy": "Sid",
   "groups": {
     "aacr|dev|edf0f4863eb81a3004d9319cb4fa8cea7085466c5774b6ad51567aff642585f4|review|laptop|claude|claude-opus-5-5|claude-graph-on|11|dev-laptop": {
@@ -63,6 +66,16 @@
       "scoreHash": "0ffa7477e0596f61c48e746baf218f6ae366019a403e8634ad9969769825015c",
       "boardHash": "bdd4ffbe26037e4cb7b0d2f94ffa04d407510fec712f87682152b463218aeef2",
       "acceptedAt": "2026-11-01T07:08:45.102Z",
+      "acceptedBy": "Sid"
+    },
+    "martian|test|3a118ac9ed341393b23ae38ff762b0c9f354e4e21aa91d2626dd49909e2d3c15|review|laptop|claude|claude-opus-5-5|claude-graph-on|13|score": {
+      "runId": "2026-11-28-v0.26.0",
+      "package": "npm openqodex@0.26.0",
+      "integrity": "sha512-814FJjd0J26wRLLIqmAFMT/llohRejkWsZMTFZ8Wq+IPTxRvnitDpM+WSYH+6FC5SenaWfz4SsUH4EbbfLb2zw==",
+      "harness": "7685c86a9fee80d0466926bc63807b292e991dc3",
+      "scoreHash": "2f66193ceeb1795afac0da3bf4099a47a3bce6c29e4959d812c1deb4ce63f6de",
+      "boardHash": "f560dde369311535d2bda06dc16a763a64695cde23ae49dcd7dbc912606504bc",
+      "acceptedAt": "2026-12-07T12:32:11.415Z",
       "acceptedBy": "Sid"
     },
     "martian|test|3e75f963b36f268fc0c412edb24283d3f4a79aee2b4988397944fb524046bb5f|review|laptop|control|claude-opus-5-5|control-graph-off|12": {
