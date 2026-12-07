@@ -83,6 +83,10 @@
 //  T33. Output agy's group leaves open past close's graces is never read,
 //      yet the session reports no breach and the answer counts (review of
 //      the T32 fix, finding 1).
+//  T34. An event the client cannot read after the last answer (a line
+//      over its bound, an event that throws) ends the session as an
+//      ordinary failure, never checked, so the answer counts (issue 543).
+//      During a turn the same failure ends the turn, not as a breach.
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
@@ -636,6 +640,27 @@ describe("the end of a session (T10, T11, T28)", () => {
     } finally {
       process.kill(Number(readFileSync(join(s.binDir, "holder-pid"), "utf8")), "SIGKILL");
     }
+  }, 20_000);
+
+  it("T34. an event the client cannot read after the last answer is the session's breach", async () => {
+    const s = setup({ every: { answer: "{}" }, hugeLine: "after" });
+    await checked(s);
+    const session = start(s);
+    expect((await session.send("brief")).failure).toBeNull();
+    await session.close();
+    expect(session.breach?.()).toBe("the reviewer's output was not read to its end");
+    expect(isBreach(session.breach?.() ?? null)).toBe(true);
+  }, 20_000);
+
+  it("T34. an event the client cannot read during a turn ends the turn, not as a breach", async () => {
+    const s = setup({ every: { answer: "{}" }, hugeLine: "turn" });
+    await checked(s);
+    const session = start(s);
+    const turn = await session.send("brief");
+    expect(turn.failure).toBe("the reviewer stopped: an event line over 16 MB");
+    expect(turn.boundary).toBeUndefined();
+    await session.close();
+    expect(session.breach?.()).toBeNull();
   }, 20_000);
 
   it("T28. close and kill during the handshake end at once, agy stopped and the folder gone", async () => {

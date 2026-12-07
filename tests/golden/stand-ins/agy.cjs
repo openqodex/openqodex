@@ -22,6 +22,9 @@
 //   holdOutput  milliseconds: when its stdin ends, it starts a process in
 //               a group of its own that keeps its output open that long,
 //               and writes that process's pid to holder-pid beside itself
+//   hugeLine    "turn": its first turn sends one event line over the
+//               client's 16 MB bound before it answers; "after": it sends
+//               that line when its stdin ends, after its last answer
 //   plant       { file, line, title } a finder raises and a verifier confirms
 //   chatStub    the absolute path of tests/chat-stub.mjs, whose
 //               reviewAnswer() answers a staged brief
@@ -76,6 +79,7 @@ let next = 1000;
 const waiting = new Map();
 const ask = (method, params) => new Promise((resolve) => { const id = next++; waiting.set(id, resolve); send({ id, method, params }); });
 let prompts = 0;
+const hugeLine = () => update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "x".repeat(16 * 1024 * 1024 + 1) } });
 let verifier = false;
 let after = [];
 const claimFirst = () => {
@@ -87,6 +91,7 @@ async function prompt(id, params) {
   const n = prompts++;
   const turn = (n === 0 && kase.first && claimFirst() ? kase.first : null) ?? kase.turns?.[n] ?? kase.every ?? { answer: "auto" };
   for (const e of turn.events ?? []) update(fill(e));
+  if (kase.hugeLine === "turn" && n === 0) hugeLine();
   after = turn.after ?? [];
   if (turn.permission) {
     const reply = await ask("session/request_permission", { sessionId: "s1", toolCall: fill(turn.permission), options: turn.options ?? [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] });
@@ -149,6 +154,7 @@ process.stdin.on("data", (chunk) => {
 process.stdin.on("end", () => {
   if (kase.lateWrite && verifier) writeFileSync(join(cwd, kase.lateWrite), "written after the last answer\n");
   for (const e of after) update(fill(e));
+  if (kase.hugeLine === "after") hugeLine();
   if (kase.holdOutput) {
     const holder = spawn(process.execPath, ["-e", `setTimeout(() => {}, ${kase.holdOutput})`], { stdio: ["ignore", "inherit", "ignore"], detached: true });
     writeFileSync(join(folder, "holder-pid"), String(holder.pid));
