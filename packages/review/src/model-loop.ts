@@ -191,10 +191,12 @@ export function callModel(args: { reviewer: ModelReviewer; role: ReviewerRole; b
     },
     async call(purpose, messages, onInvoke) {
       let retryOf: string | null = null;
+      let resent = false;
       // The provider's failure this call is retrying, said again when no
       // slot is left before the deadline, so the list can still move on.
       let last: { failure: string } | null = null;
-      for (let retries = 0; ; retries++) {
+      let retries = 0;
+      for (;;) {
         // A rate limit holds every session of the seat; after the hold they
         // go one at a time. A session that wakes in a hold another limit
         // extended past its slot takes a new slot.
@@ -212,12 +214,18 @@ export function callModel(args: { reviewer: ModelReviewer; role: ReviewerRole; b
         last = failed;
         const policy = args.retry;
         const e = out.error;
+        if (e instanceof ProviderError && e.kind === "limit-field" && !resent && stopped === null) {
+          resent = true;
+          retryOf ??= out.callId;
+          continue;
+        }
         if (policy === undefined || pace === undefined || stopped !== null || !(e instanceof ProviderError) || !RETRIED.has(e.kind) || retries >= policy.delaysMs.length || pace.left <= 0) return failed;
         if (e.retryAfterMs !== null && e.retryAfterMs > policy.maxRetryAfterMs) return failed;
         // The provider's own delay is kept as given; only the local backoff
         // is spread.
         const wait = e.retryAfterMs ?? policy.delaysMs[retries]! * (1 + policy.jitter());
         if (args.deadline !== undefined && now() + wait >= args.deadline) return failed;
+        retries++;
         pace.left--;
         pace.notBefore = Math.max(pace.notBefore, now() + wait);
         pace.hold = Math.max(pace.hold ?? 0, now() + wait);
