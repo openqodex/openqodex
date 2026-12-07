@@ -26,6 +26,7 @@ import { isAbsolute, join } from "node:path";
 import {
   DEFAULT_CONFIG,
   MANIFEST_VERSION,
+  MAX_DIFF_BYTES,
   OpenQodexError,
   display,
   buildDisplay,
@@ -250,20 +251,23 @@ export type ReviewInputs = {
   // A host's context items (context.ts), quoted in the brief as data and
   // hashed into the manifest; the laptop passes none.
   context?: ContextItem[];
-  // The command-line tool's review mode for this run; only the tool sets
-  // it. `one-step` or `staged` as --stages or review.stages gave it, or
-  // `auto` with its rule's limits (resolveMode). It is decided once, before
-  // the staged inventory is built, and recorded in report.json
-  // (`review_mode`); a one-step primary review's answer may then tier
-  // observations. Left out, config.stages decides, as for the library, and
-  // the brief, the answer and the report keep their shape.
+  // The review mode for this run: `one-step` or `staged`, or `auto` with
+  // its rule's limits (resolveMode). It is decided once, before the staged
+  // inventory is built, and recorded in report.json (`review_mode`); a
+  // one-step primary agent review's answer may then tier observations. Left
+  // out, config.stages decides, and the brief, the answer and the report
+  // keep their shape.
   mode?: ReviewModeInput;
 };
 
-// The limits `--stages auto` holds a change to before it picks one-step:
-// changed lines (added plus deleted), the bytes of diff text the one-step
-// brief carries, and the scanner candidates the review must answer.
+// The limits `auto` holds a change to before it picks one-step: changed
+// lines (added plus deleted), the bytes of diff text the one-step brief
+// carries, and the scanner candidates the review must answer.
 export type AutoLimits = { lines: number; diffBytes: number; candidates: number };
+// What `auto` holds a change to before it picks one-step: the size the
+// benchmark measured, the diff text the one-step brief carries, and the
+// most scanner candidates a one-step review answered well there.
+export const AUTO_LIMITS: AutoLimits = { lines: 30, diffBytes: MAX_DIFF_BYTES, candidates: 15 };
 export type ReviewModeInput = { pick: ReviewModeName; source: "config" | "flag" } | { pick: "auto"; limits: AutoLimits };
 
 // The mode of one run: staged or not, its record for the report, and whether
@@ -1763,6 +1767,9 @@ function refuseUnsupported(input: ReviewChangeInput, reviewer: Reviewer, options
     throw new OpenQodexError("reviewChange: a model reviewer needs a model name, a whole maxOutputTokens of 1 or more and a complete function");
   }
   refuseSecond(options.secondReviewer);
+  if (options.mode !== undefined && options.mode !== "one-step" && options.mode !== "staged" && options.mode !== "auto") {
+    throw new OpenQodexError('reviewChange: mode must be "one-step", "staged" or "auto"');
+  }
   if (input.context !== undefined) checkContext(input.context);
   if (input.instructions !== undefined) {
     if (typeof input.instructions !== "string") throw new OpenQodexError("reviewChange: instructions must be text");
@@ -1983,6 +1990,7 @@ async function reviewInScope(
         runtimeVersion,
         ...(options.confidenceFloor !== undefined ? { confidenceFloor: options.confidenceFloor } : {}),
         ...(intent !== null ? { context: intent.items } : {}),
+        ...(options.mode !== undefined ? { mode: serverMode(options.mode) } : {}),
       },
       {
         drivers: [],
@@ -2065,9 +2073,18 @@ async function reviewInScope(
     disagreements: completion.disagreements ?? [],
     context: r.context ?? [],
     scan,
+    ...(report.review_mode !== undefined ? { reviewMode: report.review_mode } : {}),
     render: reviewRender(report),
   };
   return { result, report };
+}
+
+// Opt-in review mode for reviewChange: auto uses the shared AUTO_LIMITS;
+// one-step and staged override config.stages. Omitted mode passes nothing,
+// keeping the config default and omitting reviewMode from the result.
+function serverMode(mode: NonNullable<ReviewChangeOptions["mode"]>): ReviewModeInput {
+  if (mode === "auto") return { pick: "auto", limits: AUTO_LIMITS };
+  return { pick: mode, source: "flag" };
 }
 
 // The closing steps of a model review, for the library and the command

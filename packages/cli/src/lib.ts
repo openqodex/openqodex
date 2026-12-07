@@ -185,6 +185,9 @@ export type {
   ContextItem,
   ContextKind,
   Disagreement,
+  ReviewModeName,
+  AutoModeReason,
+  ReviewModeRecord,
 } from "@openqodex/core";
 export type { RunScannersResult, Recipe, Toolchain, PreinstallOptions, PreinstallResult, PreinstallTool } from "@openqodex/scanners";
 export type {
