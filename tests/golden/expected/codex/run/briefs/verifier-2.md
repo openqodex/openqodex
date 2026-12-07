@@ -206,6 +206,19 @@ used at package.json:2 (by name, unverified: the same name may be another thing)
 ```
 
 
+## Docs and surfaces this change touches
+
+Docs, comments, schemas and code that match flags, environment variables, routes, keys, error codes or names from this change. Check whether the change makes any line here stale or contradicts it.
+
+- `name` (configKey, from .github/workflows/ci.yml:16):
+  - .github/workflows/ci.yml:1 (schema): `name: ci`
+  - deploy/deployment.yaml:4 (schema): `name: shop-api`
+  - deploy/deployment.yaml:35 (schema): `- name: api`
+  - deploy/deployment.yaml:67 (schema): `name: shop-api`
+  - package.json:2 (schema): `"name": "demo-shop",`
+  - app/server.py:26 (code): `"SELECT id, name, price FROM items ORDER BY id LIMIT ? OFFSET ?",`
+
+
 ## Candidates to verify
 
 ### c2 (scanner)
@@ -243,6 +256,7 @@ Confirm when the code shows the claim is true. Cite the line where the defect ma
 That line must be one this change added or modified, or an anchor of a deletion. The finding starts there.
 A candidate on an unchanged line is about this change only when a changed line causes it.
 So is one the change fixed in a similar piece but not here. Cite that changed line.
+So is an unchanged doc or comment that a changed code line makes false. Confirm it on that changed code line.
 Refute any other candidate on an unchanged line: its defect was there before this change.
 When you confirm, keep the candidate's cause and consequence as its claim and evidence show them.
 Name each step by its code: the call, the exception, the keyword, the field.
@@ -263,8 +277,13 @@ Set `tier` to `observation` for style, naming, wording, clarity, conventions and
 A doc that states something the code in this snapshot contradicts is a defect.
 It can be a wrong command, flag, default or path, a behaviour the code lacks, or an example that cannot work.
 Its tier is `finding`. Its severity is `minor` or higher, by the scale below.
-Cite the changed doc line. When only the code changed, cite the changed code line and name the doc.
+Cite the changed doc line. When only the code changed, cite the changed code line. Quote the doc or comment line it makes false in `reason`.
 A changelog, release note, plan or work log records history: an item on one is an observation.
+A doc or code comment in this snapshot may state the flagged behaviour on purpose. Check the code against it.
+When the code does what it states, confirm with `tier` `observation`. Start `reason` with `declared design:`.
+In `reason`, give that line's path and line number, and quote its words exactly.
+When the code contradicts it, the tier is `finding`.
+Never use `declared design:` for category `security`. A security defect stays a finding.
 Set severity by the scale below and confidence honestly.
 - `severity` reflects impact on users or the system, not your confidence:
   - `critical`: data loss, a security breach, a crash on a common path, broken auth.

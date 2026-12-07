@@ -24,21 +24,25 @@ triggers:
 confidence_floor: 0.7
 ---
 
-A configuration file, environment template or schema change can drift from the code that reads it or the docs that describe it. When a key is renamed, a default changes or a required field moves on only one side, deployments fail or fall back silently to the wrong value.
+A config file, environment template or schema can drift from the code that reads it.
+It can also drift from the docs that describe it.
+When a key, default or required field changes on one side only, a deploy fails or silently uses the wrong value.
 
-Check every changed key, default, type and required field against the code and docs in this snapshot:
+Check each changed key, default, type and required field against the code and docs in this snapshot:
 
-- Renamed or removed keys in YAML, JSON, TOML, `.env.example` or schema files match what code parsers and env readers look up.
-- Default values in config templates, schemas or OpenAPI specs match the fallback values in code.
-- Required fields, enum values and value types match the validation and handler code.
-- Changed config keys or defaults match any documentation tables or examples that name them.
+- Each renamed or removed key in YAML, JSON, TOML, `.env.example` or a schema matches the key the parser or env reader looks up.
+- Each default in a config template, schema or OpenAPI spec matches the fallback value in the code.
+- Each required field, enum value and type matches the validation and handler code.
+- Each changed key or default matches the doc tables and examples that name it.
 
-Flag when a changed config or schema line contradicts the code that consumes it or a doc line in this snapshot. Cite the changed line and quote the conflicting code or doc line.
+Flag when a changed config or schema line contradicts the code that reads it or a doc line in this snapshot.
+Cite the changed line.
+Quote the code or doc line that conflicts.
 
 Suppress when:
 
-- The file is a lockfile, generated fixture or test data intentionally testing invalid input.
-- Code readers and docs are updated to the same key and default in this change.
-- An extra field is a standard metadata key ignored by the parser.
+- the file is a lockfile, generated output, or test data that tests invalid input on purpose,
+- the change updates the code readers and the docs to the same key and default,
+- the extra field is a standard metadata key that the parser ignores.
 
-Severity: `major` when a mismatched key, type or required field breaks parsing or changes runtime behavior; `minor` when only an example template or doc default drifts.
+Severity: `major` when a mismatched key, type or required field breaks parsing or changes runtime behavior; `minor` when only a template example or a doc default drifts.

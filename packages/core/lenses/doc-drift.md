@@ -16,22 +16,30 @@ triggers:
 confidence_floor: 0.7
 ---
 
-A documentation change can state a command, flag, default value, file path, example or API signature that does not match the code in this snapshot. Developers copy these values directly, so a wrong statement breaks setup or usage.
+A documentation line can name a command, flag, default, path, example or signature that the code does not have.
+Readers copy these values as written.
+A wrong value breaks setup or use, and no test fails.
 
-Check every concrete claim in the changed documentation against the code in this snapshot:
+Check each concrete claim in the changed docs against the code in this snapshot:
 
-- CLI flags, subcommands, environment variables and config keys exist with the exact spelling shown.
-- Documented default values, limits and exit codes match the constants in code.
-- File paths, module imports and URL routes point to files or routes that exist.
-- Code examples use real function names, parameter lists and return shapes.
-- Behavior claims match what the implementation actually does.
+- Each CLI flag, subcommand, environment variable and config key exists with the same spelling.
+- Each documented default, limit and exit code matches the constant in the code.
+- Each file path, import and URL route names a file or route that exists.
+- Each code example uses real function names, parameters and return shapes.
+- Each behavior claim matches what the code does.
 
-Flag when a changed doc line states a concrete fact that the snapshot code contradicts. Cite the changed doc line and quote the code line that proves the mismatch.
+Also read the "Docs and surfaces this change touches" block when the brief has one.
+It lists doc lines that name a symbol, flag or key the change edits.
+A code change can leave such a line stale without touching the doc file.
+
+Flag when a doc line states a concrete fact that the snapshot code contradicts.
+Cite the doc line.
+Quote the code line that proves the mismatch.
 
 Suppress when:
 
-- The file is a changelog, release note, plan or work log that records history.
-- The text is a placeholder example clearly marked as sample data, such as `<your-key>` or `example.com`.
-- The difference is only phrasing, formatting or style with no factual contradiction.
+- the file is a changelog, release note, plan or work log that records history,
+- the value is a marked placeholder, such as `<your-key>` or `example.com`,
+- the difference is phrasing, formatting or style, with no contradicted fact.
 
-Severity: `major` when a wrong command, flag, default or example fails at run time; `minor` for a wrong path, limit or signature that misleads a reader.
+Severity: `major` when a documented command, flag, default or example fails when run; `minor` when a path, limit or signature misleads a reader.

@@ -1121,6 +1121,28 @@ used at app/server.py:16 (by name, unverified: the same name may be another thin
 Read .openqodex-review/neighbourhood.md for the remaining 13 symbols.
 
 
+## Docs and surfaces this change touches
+
+Docs, comments, schemas and code that match flags, environment variables, routes, keys, error codes or names from this change. Check whether the change makes any line here stale or contradicts it.
+
+- `allowPrivilegeEscalation` (configKey, from deploy/deployment.yaml:41):
+  - deploy/deployment.yaml:43 (schema): `allowPrivilegeEscalation: true`
+- `DEPLOY_DIR` (env, from scripts/deploy.sh:7):
+  - scripts/deploy.sh:5 (code): `DEPLOY_DIR="${DEPLOY_DIR:-/srv/demo}"`
+  - scripts/deploy.sh:8 (code): `mkdir -p "$DEPLOY_DIR"`
+  - scripts/deploy.sh:9 (code): `cp -R app requirements.txt "$DEPLOY_DIR/"`
+  - scripts/deploy.sh:11 (code): `for file in $(ls $DEPLOY_DIR); do`
+- `name` (configKey, from .github/workflows/ci.yml:16):
+  - .github/workflows/ci.yml:1 (schema): `name: ci`
+  - deploy/deployment.yaml:4 (schema): `name: shop-api`
+  - deploy/deployment.yaml:35 (schema): `- name: api`
+  - deploy/deployment.yaml:67 (schema): `name: shop-api`
+  - package.json:2 (schema): `"name": "demo-shop",`
+  - app/server.py:26 (code): `"SELECT id, name, price FROM items ORDER BY id LIMIT ? OFFSET ?",`
+- `items.db` (configKey, from app/search.py:11):
+  - app/server.py:10 (code): `DATABASE = "items.db"`
+
+
 ## Patterns to weigh
 
 Each lens is a known bug pattern selected because this change matched its triggers. Look for the failure mode it describes in every changed line it applies to. A lens is not a finding: when the code already guards against the pattern, raise nothing. When a lens leads to a finding, set `source` to `lens:<name>`; such a finding needs at least the lens's confidence floor.
@@ -1231,6 +1253,33 @@ In Java and Kotlin the idiom is `createStatement()` plus
 `executeQuery("... " + value)`, or a JPA `createQuery` /
 `createNativeQuery` string glued together, where `prepareStatement`
 with bind parameters is the fix.
+
+### config-default-drift
+
+A config or schema file defines a key, default or required field that contradicts code readers or docs (confidence floor 0.7)
+
+A config file, environment template or schema can drift from the code that reads it.
+It can also drift from the docs that describe it.
+When a key, default or required field changes on one side only, a deploy fails or silently uses the wrong value.
+
+Check each changed key, default, type and required field against the code and docs in this snapshot:
+
+- Each renamed or removed key in YAML, JSON, TOML, `.env.example` or a schema matches the key the parser or env reader looks up.
+- Each default in a config template, schema or OpenAPI spec matches the fallback value in the code.
+- Each required field, enum value and type matches the validation and handler code.
+- Each changed key or default matches the doc tables and examples that name it.
+
+Flag when a changed config or schema line contradicts the code that reads it or a doc line in this snapshot.
+Cite the changed line.
+Quote the code or doc line that conflicts.
+
+Suppress when:
+
+- the file is a lockfile, generated output, or test data that tests invalid input on purpose,
+- the change updates the code readers and the docs to the same key and default,
+- the extra field is a standard metadata key that the parser ignores.
+
+Severity: `major` when a mismatched key, type or required field breaks parsing or changes runtime behavior; `minor` when only a template example or a doc default drifts.
 
 ## Missing tests
 
@@ -1493,8 +1542,12 @@ Fields:
 - A doc that states something the code in this snapshot contradicts is a defect.
   It can be a wrong command, flag, default or path, a behaviour the code lacks, or an example that cannot work.
   Its severity is `minor` or higher, by the scale above.
-  Cite the changed doc line. When only the code changed, cite the changed code line and name the doc.
+  Cite the changed doc line. When only the code changed, cite the changed code line. Name the doc or comment it makes false.
   A changelog, release note, plan or work log records history: an item on one is not a defect.
+- A doc or code comment in this snapshot may state the flagged behaviour on purpose. Check the code against it.
+  When the code does what it states, it is not a defect. Do not raise it.
+  When the code contradicts it, it is a defect.
+  A stated design never excuses a `security` defect.
 - `category`: one of `bug`, `security`, `performance`, `maintainability`, `style`.
 - `confidence`: 0 to 1, set honestly. Findings at 0.7 or higher, and at a cited lens's floor, count toward the verdict. Findings from 0.5 up to the floor are shown as possible issues and never counted. Findings under 0.5 are dropped.
 - `file_path` and `line_number` point at the exact line of code with the problem, on a line this change added or modified or next to a deletion. `line_end` (optional) closes a range.
