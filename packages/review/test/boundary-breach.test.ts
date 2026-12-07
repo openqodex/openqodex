@@ -27,6 +27,10 @@
 //     (agy's late tool call) halts the review, but its verdicts still
 //     confirm findings in the report (review of the late breach fix,
 //     finding 2).
+// 10. The same late breach, on a verifier whose batch holds a scanner
+//     candidate: the candidate is left owned by no answer, and the staged
+//     review throws instead of ending incomplete with the breach as its
+//     cause (issue 542).
 import { afterAll, expect, it } from "vitest";
 import type { FindAnswer, ReviewUnit, VerifyAnswer, VerifyBatch } from "@openqodex/core";
 import { runStagedReview } from "../src/stages.js";
@@ -182,4 +186,16 @@ it("9. a verifier that breaches after its last answer halts the review, and none
   expect(r.report.findings).toEqual([]);
   expect(r.submission.findings).toEqual([]);
   expect(r.verdicts.every((v) => v.verdict === null)).toBe(true);
+});
+
+it("10. a late breach on a verifier that holds a scanner candidate ends the review incomplete, never a throw", async () => {
+  const late = "the reviewer's output was not read to its end";
+  const h = harness(() => undefined, { files: ["a.txt"], late: (role) => (role === "verifier:1" ? late : null) });
+  h.f.scan.candidates.push(scanner("a.txt"));
+  const r = await runStagedReview(h.args);
+  expect(r.missing[0]).toBe(late);
+  expect(r.causes[0]).toEqual({ cause: "boundary_breach" });
+  expect(r.report.verdict).toBe("incomplete");
+  expect(r.report.findings).toEqual([]);
+  expect(r.report.not_reviewed.map((c) => c.id)).toEqual(["c1"]);
 });

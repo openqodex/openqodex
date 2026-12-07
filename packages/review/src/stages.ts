@@ -233,10 +233,12 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           if (!isBreach(run.talk.failure)) run.talk.failure = late;
           halt(late);
           // Its answer, taken before the close, does not count either.
-          for (const taken of [findings, verified] as { run: Run }[][]) {
-            const at = taken.findIndex((t) => t.run === run);
-            if (at >= 0) taken.splice(at, 1);
-          }
+          const found = findings.findIndex((t) => t.run === run);
+          if (found >= 0) findings.splice(found, 1);
+          // Its batch's candidates are left unverified, with the breach as
+          // the cause, so assembly asks no one for them.
+          const at = verified.findIndex((t) => t.run === run);
+          if (at >= 0) abandon(verified.splice(at, 1)[0]!.batch, late, "boundary_breach");
         }
       } finally { live--; done++; emit(() => args.onEnded?.(recordOf(run))); }
     });
@@ -269,6 +271,11 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
   const findings: { run: Run; answer: FindAnswer; passRole: string }[] = [];
   const verified: Verified[] = [];
   const unverified = new Set<string>();
+  const abandon = (batch: VerifyBatch, reason: string, cause: StagedCause["cause"]) => {
+    causes.push({ cause });
+    batch.candidates.forEach((c) => unverified.add(c.id));
+    missing.push(`candidates ${batch.candidates.map((c) => c.id).join(", ")} were not verified: ${reason}`);
+  };
   let allCandidates: VerifyCandidate[] = [];
   try {
     const jobs = units.flatMap((unit) => (["local", "contracts"] as const).map((pass) => ({ unit, pass }))).map((job, index) => ({ ...job, index }));
@@ -352,11 +359,6 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     allCandidates = candidates;
     const files = new Map<string, VerifyCandidate[]>();
     for (const c of candidates) files.set(candidateFile(c), [...(files.get(candidateFile(c)) ?? []), c]);
-    const abandon = (batch: VerifyBatch, reason: string, cause: StagedCause["cause"]) => {
-      causes.push({ cause });
-      batch.candidates.forEach((c) => unverified.add(c.id));
-      missing.push(`candidates ${batch.candidates.map((c) => c.id).join(", ")} were not verified: ${reason}`);
-    };
     const briefs = new Map<VerifyBatch, string>();
     const batches: VerifyBatch[] = [];
     for (const [file, list] of files) {
