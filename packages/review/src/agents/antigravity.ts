@@ -563,7 +563,7 @@ function start(opts: StartOptions): ReviewerSession {
       const kind = stderrKind(stderr);
       fail(kind !== null ? servingFailure(kind, STDERR_SAID)! : `the reviewer exited (${signal ?? `exit ${code}`}) before it answered`);
     });
-    const c = acpClient(proc, { request: onRequest, notify: (method, params) => method === "session/update" && onUpdate(params), failed: (why) => (answered && turn === null ? fail(UNREAD_OUTPUT, true) : fail(why)) });
+    const c = acpClient(proc, { request: onRequest, notify: (method, params) => method === "session/update" && onUpdate(params), failed: (why) => (answered && turn === null ? fail(UNREAD_OUTPUT, true) : fail(why)), dropped: () => { if (answered && turn === null) fail(UNREAD_OUTPUT, true); } });
     client = c;
     ready = (async () => {
       const shake = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("the reviewer did not start in time")), Math.max(0, Math.min(HANDSHAKE_MS, opts.deadline - Date.now()))).unref());

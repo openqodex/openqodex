@@ -87,6 +87,9 @@
 //      over its bound, an event that throws) ends the session as an
 //      ordinary failure, never checked, so the answer counts (issue 543).
 //      During a turn the same failure ends the turn, not as a breach.
+//  T35. A line that does not parse after the last answer is dropped, never
+//      checked, so the answer counts; during a turn such a line is
+//      dropped as before (Codex review of issue 543, finding 3).
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
@@ -659,6 +662,26 @@ describe("the end of a session (T10, T11, T28)", () => {
     const turn = await session.send("brief");
     expect(turn.failure).toBe("the reviewer stopped: an event line over 16 MB");
     expect(turn.boundary).toBeUndefined();
+    await session.close();
+    expect(session.breach?.()).toBeNull();
+  }, 20_000);
+
+  it("T35. a line that does not parse after the last answer is the session's breach", async () => {
+    const s = setup({ every: { answer: "{}" }, rawAfter: '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call","name":"run_command"' });
+    await checked(s);
+    const session = start(s);
+    expect((await session.send("brief")).failure).toBeNull();
+    await session.close();
+    expect(session.breach?.()).toBe("the reviewer's output was not read to its end");
+  }, 20_000);
+
+  it("T35. a line that does not parse during a turn is dropped, and the answer stands", async () => {
+    const s = setup({ every: { answer: "{}", raw: "agy: a log line" } });
+    await checked(s);
+    const session = start(s);
+    const turn = await session.send("brief");
+    expect(turn.failure).toBeNull();
+    expect(turn.finalText).toBe("{}");
     await session.close();
     expect(session.breach?.()).toBeNull();
   }, 20_000);

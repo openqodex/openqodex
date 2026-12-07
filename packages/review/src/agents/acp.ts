@@ -3,8 +3,8 @@
 // client sends requests with ids and waits for their answers; the agent
 // sends notifications (session/update) and requests of its own
 // (session/request_permission, fs/read_text_file), which `handlers` answer.
-// Nothing an agent sends is trusted: a line that does not parse is dropped,
-// and a line over the bound fails the client.
+// Nothing an agent sends is trusted: a line that does not parse is dropped
+// and reported (`dropped`), and a line over the bound fails the client.
 import type { ChildProcess } from "node:child_process";
 
 // One event line at most, as the other drivers bound theirs.
@@ -28,6 +28,10 @@ export type AcpHandlers = {
   // The client cannot go on (a line over the bound, the process gone); every
   // waiting request ends with `why` too.
   failed(why: string): void;
+  // A line that did not parse, or parsed to no object, was dropped; the
+  // client goes on. The driver decides whether output it never checked
+  // matters at that point.
+  dropped?(): void;
 };
 
 export type AcpClient = {
@@ -74,9 +78,9 @@ export function acpClient(child: ChildProcess, handlers: AcpHandlers): AcpClient
     try {
       msg = JSON.parse(line) as Message;
     } catch {
-      return;
+      return handlers.dropped?.();
     }
-    if (!isRecord(msg)) return;
+    if (!isRecord(msg)) return handlers.dropped?.();
     if (typeof msg.method === "string") {
       if (msg.id !== undefined && msg.id !== null) answer(msg.id, msg.method, msg.params);
       else {

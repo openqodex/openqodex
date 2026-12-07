@@ -7,6 +7,9 @@
 //     finding 4).
 //  2. A notification handler that throws escapes the output callback and
 //     ends the whole process, not the one session (finding 5).
+//  3. A line that does not parse, or parses to no object, is dropped
+//     without a word, so the driver cannot tell output it never checked
+//     after the last answer (Codex review of issue 543).
 import type { ChildProcess } from "node:child_process";
 import { PassThrough, Writable } from "node:stream";
 import { describe, expect, it } from "vitest";
@@ -52,5 +55,17 @@ describe("the ACP client", () => {
     stdout.write(line({ method: "session/update", params: {} }));
     await new Promise((r) => setImmediate(r));
     expect(failures).toEqual(["the reviewer stopped: an event could not be read (Maximum call stack size exceeded)"]);
+  });
+
+  it("3. a line that does not parse, or is no object, is reported dropped, and the client goes on", async () => {
+    const { child: c, stdout } = child(true);
+    const failures: string[] = [];
+    let dropped = 0;
+    let notified = 0;
+    acpClient(c, { request: () => null, notify: () => { notified++; }, failed: (why) => failures.push(why), dropped: () => { dropped++; } });
+    stdout.write("not json\n[1]\n");
+    stdout.write(line({ method: "session/update", params: {} }));
+    await new Promise((r) => setImmediate(r));
+    expect([dropped, notified, failures]).toEqual([2, 1, []]);
   });
 });

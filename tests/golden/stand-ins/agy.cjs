@@ -25,6 +25,8 @@
 //   hugeLine    "turn": its first turn sends one event line over the
 //               client's 16 MB bound before it answers; "after": it sends
 //               that line when its stdin ends, after its last answer
+//   rawAfter    a line of text it writes as it is, not JSON-RPC, when its
+//               stdin ends, after its last answer
 //   plant       { file, line, title } a finder raises and a verifier confirms
 //   chatStub    the absolute path of tests/chat-stub.mjs, whose
 //               reviewAnswer() answers a staged brief
@@ -42,7 +44,8 @@
 // (never answers), `error` (a JSON-RPC error message), `stopReason`,
 // `usage`, `answer`: "auto" (reviewAnswer), "echo" (the prompt back),
 // "single" (an empty single pass answer for the brief's change) or the text
-// itself, and `after` (session/update payloads sent once its stdin ends,
+// itself, `raw` (a line of text written as it is before the answer), and
+// `after` (session/update payloads sent once its stdin ends,
 // after its last answer, as $COPY is in `events`).
 //
 // It writes runs/<pid>.json (argv, folder, environment, the settings folder
@@ -92,6 +95,7 @@ async function prompt(id, params) {
   const turn = (n === 0 && kase.first && claimFirst() ? kase.first : null) ?? kase.turns?.[n] ?? kase.every ?? { answer: "auto" };
   for (const e of turn.events ?? []) update(fill(e));
   if (kase.hugeLine === "turn" && n === 0) hugeLine();
+  if (turn.raw !== undefined) process.stdout.write(`${turn.raw}\n`);
   after = turn.after ?? [];
   if (turn.permission) {
     const reply = await ask("session/request_permission", { sessionId: "s1", toolCall: fill(turn.permission), options: turn.options ?? [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] });
@@ -155,6 +159,7 @@ process.stdin.on("end", () => {
   if (kase.lateWrite && verifier) writeFileSync(join(cwd, kase.lateWrite), "written after the last answer\n");
   for (const e of after) update(fill(e));
   if (kase.hugeLine === "after") hugeLine();
+  if (kase.rawAfter !== undefined) process.stdout.write(`${kase.rawAfter}\n`);
   if (kase.holdOutput) {
     const holder = spawn(process.execPath, ["-e", `setTimeout(() => {}, ${kase.holdOutput})`], { stdio: ["ignore", "inherit", "ignore"], detached: true });
     writeFileSync(join(folder, "holder-pid"), String(holder.pid));
