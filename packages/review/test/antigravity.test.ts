@@ -101,8 +101,11 @@
 //  T37. Output that ends inside a line, or an object that is no message,
 //      after the last answer is never checked, yet the answer counts
 //      (second Codex review of issue 543).
+//  T39. close() returns after the second grace but the runner stays alive
+//      while a detached helper holds agy's stdout (issue 545).
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
@@ -152,6 +155,131 @@ function start(s: ReturnType<typeof setup>, extra: { model?: string | null; web?
   const session = antigravityDriver.start({ snapshotDir: s.tree, deadline: extra.deadline ?? Date.now() + 30_000, bin: s.bin, web: extra.web ?? false, model: extra.model ?? null });
   open.push(session);
   return session;
+}
+
+const CLOSE_OUTPUT_RUNNER = `
+import { createViteServer } from "vitest/node";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+
+const root = process.cwd();
+const fixtureRoot = process.env.OPENQODEX_CLOSURE_ROOT;
+const home = join(fixtureRoot, "home");
+const folder = join(home, "checkouts", "c1");
+const tree = join(folder, "tree");
+const binDir = join(fixtureRoot, "bin");
+const bin = join(binDir, "agy");
+const markerPath = join(fixtureRoot, "close-returned.json");
+process.env.OPENQODEX_HOME = home;
+mkdirSync(join(tree, "src"), { recursive: true });
+mkdirSync(binDir, { recursive: true });
+writeFileSync(join(tree, "src", "a.js"), "const a = 1;\\n");
+writeFileSync(bin, "#!" + process.execPath + "\\n" + readFileSync(join(root, "tests/golden/stand-ins/agy.cjs"), "utf8"));
+chmodSync(bin, 0o755);
+writeFileSync(join(binDir, "agy-case.json"), JSON.stringify({ chatStub: join(root, "tests/chat-stub.mjs"), holdOutput: 30_000 }));
+let server;
+let session;
+try {
+  server = await createViteServer({
+    root,
+    configFile: false,
+    logLevel: "error",
+    appType: "custom",
+    server: { middlewareMode: true },
+    resolve: { alias: [
+      { find: "@openqodex/core", replacement: resolve(root, "packages/core/src/redact.ts") },
+      { find: "@openqodex/scanners", replacement: resolve(root, "packages/scanners/src/toolchain/table.ts") },
+    ] },
+  });
+  const { agyCheck, antigravityDriver } = await server.ssrLoadModule("/packages/review/src/agents/antigravity.ts");
+  const check = await agyCheck(tree);
+  if (check !== null) throw new Error("agyCheck: " + check);
+  session = antigravityDriver.start({ snapshotDir: tree, deadline: Date.now() + 60_000, bin, web: false, model: null });
+  const turn = await session.send("brief");
+  await session.close();
+  await server.close();
+  server = null;
+  writeFileSync(markerPath, JSON.stringify({ turnFailure: turn.failure, breach: session.breach?.() ?? null }));
+} catch (error) {
+  if (session) await session.close().catch(() => undefined);
+  if (server) await server.close().catch(() => undefined);
+  writeFileSync(join(fixtureRoot, "runner-error.txt"), String(error?.stack ?? error));
+}
+`;
+
+function processIsAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function processExitsWithin(child: ChildProcess, timeoutMs: number): Promise<boolean> {
+  if (child.exitCode !== null || child.signalCode !== null) return true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<boolean>((resolveTimeout) => {
+    timer = setTimeout(() => resolveTimeout(false), timeoutMs);
+  });
+  const exited = once(child, "exit").then(() => true);
+  const result = await Promise.race([exited, timeout]);
+  if (timer) clearTimeout(timer);
+  return result;
+}
+
+async function testCloseUnblocksRunnerWhenDetachedHelperHoldsPipe(): Promise<void> {
+  const fixtureRoot = realpathSync(tempDir("oq-agy-close-pipe-"));
+  const markerPath = join(fixtureRoot, "close-returned.json");
+  const errorPath = join(fixtureRoot, "runner-error.txt");
+  const child = spawn(process.execPath, ["--input-type=module", "-e", CLOSE_OUTPUT_RUNNER], {
+    cwd: root,
+    env: {
+      PATH: process.env.PATH ?? "",
+      HOME: process.env.HOME ?? "",
+      USER: process.env.USER ?? "",
+      LOGNAME: process.env.LOGNAME ?? "",
+      LANG: process.env.LANG ?? "",
+      TMPDIR: process.env.TMPDIR ?? tmpdir(),
+      OPENQODEX_CLOSURE_ROOT: fixtureRoot,
+    },
+    stdio: "ignore",
+  });
+  let helperPid: number | null = null;
+  let runnerExitedAfterClose = false;
+  let helperAliveWhenChecked = false;
+
+  try {
+    const deadline = Date.now() + 15_000;
+    while (!existsSync(markerPath) && !existsSync(errorPath) && child.exitCode === null && Date.now() < deadline) {
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 25));
+    }
+    if (existsSync(errorPath)) throw new Error(readFileSync(errorPath, "utf8"));
+    expect(existsSync(markerPath)).toBe(true);
+    const marker = JSON.parse(readFileSync(markerPath, "utf8")) as { turnFailure: string | null; breach: string | null };
+    expect(marker.turnFailure).toBeNull();
+    expect(marker.breach).toBe("the reviewer's output was not read to its end");
+
+    const helperPath = join(fixtureRoot, "bin", "holder-pid");
+    expect(existsSync(helperPath)).toBe(true);
+    helperPid = Number(readFileSync(helperPath, "utf8"));
+    helperAliveWhenChecked = processIsAlive(helperPid);
+    runnerExitedAfterClose = await processExitsWithin(child, 1_000);
+  } finally {
+    if (helperPid === null) {
+      const helperPath = join(fixtureRoot, "bin", "holder-pid");
+      if (existsSync(helperPath)) helperPid = Number(readFileSync(helperPath, "utf8"));
+    }
+    if (helperPid !== null && processIsAlive(helperPid)) process.kill(helperPid, "SIGKILL");
+    let childExited = await processExitsWithin(child, 5_000);
+    if (!childExited && processIsAlive(child.pid)) child.kill("SIGKILL");
+    childExited = await processExitsWithin(child, 5_000);
+    expect(childExited).toBe(true);
+  }
+
+  const want = { runnerExitedAfterClose: true, helperAliveWhenChecked: true };
+  const got = { runnerExitedAfterClose, helperAliveWhenChecked };
+  expect(got).toEqual(want);
 }
 
 const alive = (pid: number): boolean => {
@@ -879,3 +1007,5 @@ describe("detect (T27)", () => {
     expect(await detectAntigravity(tempDir("oq-agy-repo-"))).toMatchObject({ ok: false, missing: "The Antigravity reviewer is tested on macOS only." });
   });
 });
+
+it("T39", testCloseUnblocksRunnerWhenDetachedHelperHoldsPipe, 30_000);
