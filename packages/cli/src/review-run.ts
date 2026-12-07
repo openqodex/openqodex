@@ -367,7 +367,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
     }
   }
   const ran = typeof choice === "string" ? (choice === "auto" ? [] : [{ tool: choice }]) : [...choice];
-  const underPolicy = checkout !== null && reviewerPolicy({ ...checkout, reviewers: ran, reviewerWeb: o.web ?? config.reviewerWeb, sideBySide: seatSet ?? undefined }) === reviewerPolicy(checkout);
+  const underPolicy = checkout !== null && reviewerPolicy({ ...checkout, reviewers: ran, reviewerWeb: web, sideBySide: seatSet ?? undefined }) === reviewerPolicy(checkout);
   const seatFolderNames = seatSet ? seatNames(seatSet).map((n, i) => `${i + 1}-${n.replace(/[^A-Za-z0-9._-]+/g, "-")}`) : [];
   type SeatLive = { sessions: ReviewerSessionRecord[]; rounds: CorrectionRound[]; reviewer: { driver: string; version: string; kind?: "keyed" } | null; under: string };
   const seatLive = new Map<number, SeatLive>();
