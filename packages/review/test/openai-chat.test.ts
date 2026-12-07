@@ -6,8 +6,8 @@
 //     the brain records one.
 //  2. A followed redirect: the key and the code go to an address the
 //     developer never wrote.
-//  3. The key in an error message, which reaches the terminal and the run
-//     folder.
+//  3. The key in an error message or reply (content, tool call fields, or
+//     served model), which reaches the terminal and the run folder.
 //  4. An answer cut at the output limit is parsed as an answer.
 //  5. A request that outlives its signal keeps the code travelling and the
 //     call billed after the review stopped.
@@ -165,6 +165,24 @@ describe("the chat client", () => {
     expect(e.message).not.toContain(KEY);
     expect(e.said).not.toContain(KEY);
     expect(JSON.stringify(e)).not.toContain(KEY);
+  });
+
+  it("3b. removes the key from successful reply text, tool call fields, and servedModel", async () => {
+    stub = await startChatStub(() => ({ body: { ...chatReply({ text: `note with ${KEY}` }), model: `model-${KEY}` } }));
+    const textOut = await client(stub!.url).complete(request());
+    expect(textOut.message.text).toBe("note with [key removed]");
+    expect(textOut.usage.servedModel).toBe("model-[key removed]");
+    expect(JSON.stringify(textOut)).not.toContain(KEY);
+
+    const callStub = await track(startChatStub(() => ({ body: chatReply({ toolCall: { id: `call_${KEY}`, name: `tool_${KEY}`, arguments: JSON.stringify({ path: `dir/${KEY}.txt` }) } }) })));
+    const callOut = await client(callStub.url).complete(request());
+    expect(callOut.message.toolCalls).toEqual([{ id: "call_[key removed]", name: "tool_[key removed]", args: '{"path":"dir/[key removed].txt"}' }]);
+    expect(JSON.stringify(callOut)).not.toContain(KEY);
+
+    const objStub = await track(startChatStub(() => ({ body: chatReply({ toolCall: { id: "call_o", name: "read_file", arguments: { nested: [`x-${KEY}`] } } }) })));
+    const objOut = await client(objStub.url).complete(request());
+    expect(objOut.message.toolCalls).toEqual([{ id: "call_o", name: "read_file", args: { nested: ["x-[key removed]"] } }]);
+    expect(JSON.stringify(objOut)).not.toContain(KEY);
   });
 
   it("4. an answer cut at the output limit is a failure with the plain line, never an answer", async () => {

@@ -85,6 +85,14 @@ export function openaiChatReviewer(o: ChatOptions): ModelReviewer {
   const url = `${o.baseUrl.replace(/\/+$/, "")}/chat/completions`;
   const shownBase = o.baseUrl.replace(/\/+$/, "");
   const clean = (text: string): string => (o.key !== null && o.key !== "" ? text.split(o.key).join("[key removed]") : text);
+  const cleanArgs = (value: unknown): unknown => {
+    if (typeof value === "string") return clean(value);
+    if (Array.isArray(value)) return value.map(cleanArgs);
+    if (typeof value === "object" && value !== null) {
+      return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, cleanArgs(v)]));
+    }
+    return value;
+  };
   const oneLine = (text: string): string => clean(text).replace(/\s+/g, " ").trim().slice(0, 200);
   const fail = (kind: ProviderErrorKind, message: string, said = "", wait: number | null = null): never => {
     throw new ProviderError(kind, clean(message), oneLine(said), wait);
@@ -188,12 +196,16 @@ export function openaiChatReviewer(o: ChatOptions): ModelReviewer {
       const cached = (u.prompt_tokens_details as { cached_tokens?: unknown } | undefined)?.cached_tokens;
       return {
         message: {
-          text: typeof choice.message.content === "string" ? choice.message.content : "",
-          toolCalls: (choice.message.tool_calls ?? []).map((t, i) => ({ id: typeof t.id === "string" && t.id !== "" ? t.id : `call_${i + 1}`, name: String(t.function?.name ?? ""), args: t.function?.arguments ?? "" })),
+          text: typeof choice.message.content === "string" ? clean(choice.message.content) : "",
+          toolCalls: (choice.message.tool_calls ?? []).map((t, i) => ({
+            id: typeof t.id === "string" && t.id !== "" ? clean(t.id) : `call_${i + 1}`,
+            name: clean(String(t.function?.name ?? "")),
+            args: cleanArgs(t.function?.arguments ?? ""),
+          })),
         },
         usage: {
           model: o.model,
-          ...(typeof parsed.model === "string" && parsed.model !== "" ? { servedModel: parsed.model } : {}),
+          ...(typeof parsed.model === "string" && parsed.model !== "" ? { servedModel: clean(parsed.model) } : {}),
           inputTokens: whole(u.prompt_tokens),
           outputTokens: whole(u.completion_tokens),
           ...(typeof cached === "number" && Number.isInteger(cached) && cached >= 0 ? { cacheReadTokens: cached } : {}),
