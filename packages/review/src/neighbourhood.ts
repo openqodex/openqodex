@@ -442,7 +442,7 @@ export function buildNeighbourhood(args: { change: Change; snapshotDir: string; 
             add(diff.path, text);
             if (!binary.has(diff.path)) {
               for (const name of contractNames(text)) seed(name, diff.path, null);
-              surfaces.push(...extractSurfaces(diff.path, text, newLine));
+              surfaces.push(...extractSurfaces(diff.path, text, newLine, { removed: true }));
             }
           } else if (inHunk && (line.startsWith("+") || line.startsWith(" "))) {
             newLine++;
@@ -476,15 +476,26 @@ export function buildNeighbourhood(args: { change: Change; snapshotDir: string; 
       let fenceAt: boolean[] | undefined;
       if (PROSE.test(path)) {
         fenceAt = [];
-        let fence: string | null = null;
+        let fenceChar: string | null = null;
+        let fenceLen = 0;
         for (let idx = 0; idx < lines.length; idx++) {
-          const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(lines[idx]!);
-          if (fenceMatch) {
-            if (fence === null) fence = fenceMatch[1]![0]!;
-            else if (fenceMatch[1]![0]! === fence) fence = null;
+          const line = lines[idx]!;
+          if (fenceChar === null) {
+            const openMatch = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+            if (openMatch && !(openMatch[1]![0] === "`" && openMatch[2]!.includes("`"))) {
+              fenceChar = openMatch[1]![0]!;
+              fenceLen = openMatch[1]!.length;
+            }
             fenceAt.push(false);
           } else {
-            fenceAt.push(fence !== null);
+            const closeMatch = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
+            if (closeMatch && closeMatch[1]![0] === fenceChar && closeMatch[1]!.length >= fenceLen) {
+              fenceChar = null;
+              fenceLen = 0;
+              fenceAt.push(false);
+            } else {
+              fenceAt.push(true);
+            }
           }
         }
       }

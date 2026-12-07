@@ -11,7 +11,7 @@ export type SurfaceKind = "flag" | "env" | "route" | "configKey" | "errorCode" |
 export type Surface = {
   kind: SurfaceKind;
   token: string;
-  from: { path: string; line: number };
+  from: { path: string; line: number; removed?: boolean };
 };
 
 export type SurfaceHitKind = "doc" | "comment" | "schema" | "code";
@@ -90,6 +90,19 @@ const STOP_WORDS = new Set([
   "trait", "func", "fun", "sub", "procedure", "export", "default", "async", "await", "try", "catch", "throw", "throws",
   "extends", "implements", "final", "switch", "case", "break", "continue", "with", "pass", "and", "not", "print",
   "type", "get", "set", "use", "run", "test", "main", "init", "constructor",
+]);
+const SCHEMA_GENERIC_KEYS = new Set([
+  "name", "type", "id", "version", "value", "values", "data", "status", "description", "title", "kind",
+  "path", "paths", "url", "key", "keys", "text", "label", "default", "enabled", "items", "rules", "files",
+  "args", "env", "run", "uses", "with", "steps", "jobs", "needs", "from", "to", "src", "dest", "spec",
+  "metadata", "labels", "match", "include", "exclude", "options", "config", "settings", "format", "mode",
+  "level", "target", "source", "output", "input", "order", "index", "count", "limit", "state", "result",
+  "error", "message", "code", "info", "meta", "body", "head", "ref", "refs", "sha", "tag", "tags",
+  "branch", "branches", "commit", "commits", "event", "events", "action", "actions", "script", "scripts",
+  "test", "tests", "build", "lint", "check", "start", "stop", "open", "close", "read", "write", "list",
+  "get", "set", "add", "put", "post", "delete", "patch", "port", "host", "user", "group", "role", "roles",
+  "scope", "scopes", "token", "secret", "secrets", "image", "command", "shell", "working-directory",
+  "continue-on-error", "timeout-minutes",
 ]);
 const SHARED_METHOD = /^(?:constructor|__[A-Za-z0-9_]+__)$/;
 
@@ -180,16 +193,17 @@ function classifySingleToken(raw: string): { kind: SurfaceKind; token: string } 
   return null;
 }
 
-export function extractSurfaces(path: string, line: string, lineNumber = 1, options?: { inFence?: boolean }): Surface[] {
+export function extractSurfaces(path: string, line: string, lineNumber = 1, options?: { inFence?: boolean; removed?: boolean }): Surface[] {
   if (LOCKFILE.test(path)) return [];
   const out: Surface[] = [];
   const seen = new Set<string>();
+  const from = options?.removed ? { path, line: lineNumber, removed: true } : { path, line: lineNumber };
   const push = (kind: SurfaceKind, token: string): void => {
     if (!token || token.length > MAX_TOKEN_CHARS) return;
     const key = `${kind}\0${token}`;
     if (seen.has(key)) return;
     seen.add(key);
-    out.push({ kind, token, from: { path, line: lineNumber } });
+    out.push({ kind, token, from });
   };
 
   if (PROSE.test(path)) {
@@ -264,7 +278,7 @@ export function extractSurfaces(path: string, line: string, lineNumber = 1, opti
         push("errorCode", rawKey);
       } else if (/^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/.test(rawKey) && rawKey.length >= 4) {
         push("env", rawKey);
-      } else if (!STOP_WORDS.has(rawKey)) {
+      } else if (!STOP_WORDS.has(rawKey) && !SCHEMA_GENERIC_KEYS.has(rawKey.toLowerCase())) {
         push("configKey", rawKey);
       }
     }
@@ -401,9 +415,50 @@ function kindPriority(fromProse: boolean, hitKind: SurfaceHitKind): number {
   return hitKind === "doc" ? 0 : hitKind === "schema" ? 1 : hitKind === "comment" ? 2 : 3;
 }
 
+type KindLists = Record<SurfaceHitKind, SurfaceHit[]>;
+const emptyKindLists = (): KindLists => ({ doc: [], schema: [], comment: [], code: [] });
+
+function findPyTripleClose(line: string, start: number, delim: '"""' | "'''"): number {
+  let i = start;
+  while (i < line.length) {
+    if (line[i] === "\\") { i += 2; continue; }
+    if (line.startsWith(delim, i)) return i;
+    i++;
+  }
+  return -1;
+}
+
+// Scans Python code starting at `start` (outside docstrings and open strings)
+// and returns the triple-quote delimiter left open at line end, or null.
+function scanPyTripleOpen(line: string, start: number): '"""' | "'''" | null {
+  let i = start;
+  while (i < line.length) {
+    const ch = line[i]!;
+    if (ch === "#") break;
+    if ((ch === '"' || ch === "'") && line[i + 1] === ch && line[i + 2] === ch) {
+      const delim = (ch + ch + ch) as '"""' | "'''";
+      const close = findPyTripleClose(line, i + 3, delim);
+      if (close < 0) return delim;
+      i = close + 3;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      let j = i + 1;
+      while (j < line.length && line[j] !== ch) {
+        if (line[j] === "\\") j++;
+        j++;
+      }
+      i = j + 1;
+      continue;
+    }
+    i++;
+  }
+  return null;
+}
+
 type TokenBucket = {
   token: string;
-  surfaces: { surface: Surface; fromProse: boolean; unchanged: SurfaceHit[]; changed: SurfaceHit[] }[];
+  surfaces: { surface: Surface; fromProse: boolean; unchanged: KindLists; changed: KindLists }[];
   hasForward: boolean;
   hasReverse: boolean;
   proseLines: number;
@@ -435,9 +490,13 @@ export function createSurfaceCollector(
   const changedLines = options.changedLines;
 
   // Deduplicate by (from.path, kind, token) and cap total surfaces.
+  // Non-removed surfaces win over removed ones on the same token so an in-place
+  // edit that keeps a token does not match its own line.
   const deduped: Surface[] = [];
   const seen = new Set<string>();
-  const ordered = [...surfaces].sort((a, b) => Number(a.kind === "name") - Number(b.kind === "name"));
+  const ordered = [...surfaces].sort(
+    (a, b) => Number(a.kind === "name") - Number(b.kind === "name") || Number(Boolean(a.from.removed)) - Number(Boolean(b.from.removed)),
+  );
   for (const s of ordered) {
     if (deduped.length >= MAX_SURFACES_PER_CHANGE) break;
     const key = `${s.from.path}\0${s.kind}\0${s.token}`;
@@ -465,7 +524,7 @@ export function createSurfaceCollector(
     const fromProse = PROSE.test(surface.from.path);
     if (fromProse) bucket.hasReverse = true;
     else bucket.hasForward = true;
-    bucket.surfaces.push({ surface, fromProse, unchanged: [], changed: [] });
+    bucket.surfaces.push({ surface, fromProse, unchanged: emptyKindLists(), changed: emptyKindLists() });
   }
 
   const allBuckets = [...buckets.values()];
@@ -499,6 +558,8 @@ export function createSurfaceCollector(
     const changed = changedLines?.get(path);
     let inBlockComment = false;
     let pyDocDelim: '"""' | "'''" | null = null;
+    let pyStrDelim: '"""' | "'''" | null = null;
+    const PY_DOC_OPEN = /^\s*(?:[rRuUfFbB]{0,2})("""|''')/;
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]!;
@@ -506,6 +567,7 @@ export function createSurfaceCollector(
       const trimmed = line.trim();
 
       let wholeLineComment = false;
+      let inPyStr = false;
       if (isSlash) {
         if (inBlockComment) {
           wholeLineComment = true;
@@ -517,15 +579,40 @@ export function createSurfaceCollector(
           wholeLineComment = true;
         }
       } else if (isPy) {
-        if (pyDocDelim) {
+        if (pyDocDelim !== null) {
           wholeLineComment = true;
-          if (trimmed.includes(pyDocDelim)) pyDocDelim = null;
-        } else if (trimmed.startsWith('"""') || trimmed.startsWith("'''")) {
-          const delim = trimmed.startsWith('"""') ? '"""' : "'''";
-          wholeLineComment = true;
-          if (!trimmed.slice(3).includes(delim)) pyDocDelim = delim;
+          const close = findPyTripleClose(line, 0, pyDocDelim);
+          if (close >= 0) {
+            pyDocDelim = null;
+            pyStrDelim = scanPyTripleOpen(line, close + 3);
+          }
+        } else if (pyStrDelim !== null) {
+          inPyStr = true;
+          const close = findPyTripleClose(line, 0, pyStrDelim);
+          if (close >= 0) {
+            pyStrDelim = scanPyTripleOpen(line, close + 3);
+          }
         } else if (trimmed.startsWith("#")) {
           wholeLineComment = true;
+        } else {
+          const docOpen = PY_DOC_OPEN.exec(line);
+          if (docOpen) {
+            const delim = docOpen[1] as '"""' | "'''";
+            const close = findPyTripleClose(line, docOpen[0].length, delim);
+            if (close < 0) {
+              wholeLineComment = true;
+              pyDocDelim = delim;
+            } else {
+              const after = line.slice(close + 3).trim();
+              if (after === "" || after.startsWith("#") || after.startsWith(";")) {
+                wholeLineComment = true;
+              } else {
+                pyStrDelim = scanPyTripleOpen(line, close + 3);
+              }
+            }
+          } else {
+            pyStrDelim = scanPyTripleOpen(line, 0);
+          }
         }
       } else if (!isProse && !isSchema) {
         if (HASH_COMMENTS.test(path) && trimmed.startsWith("#")) wholeLineComment = true;
@@ -560,6 +647,7 @@ export function createSurfaceCollector(
         if (isProse) hitKind = "doc";
         else if (isSchema) hitKind = "schema";
         else if (wholeLineComment) hitKind = "comment";
+        else if (inPyStr) hitKind = "code";
         else {
           if (commentCol === -2) commentCol = commentStartOnLine(path, line);
           hitKind = commentCol !== -1 && matchedPos > commentCol ? "comment" : "code";
@@ -581,7 +669,7 @@ export function createSurfaceCollector(
 
         for (const entry of bucket.surfaces) {
           const s = entry.surface;
-          if (path === s.from.path && lineNum === s.from.line) continue;
+          if (!s.from.removed && path === s.from.path && lineNum === s.from.line) continue;
           if (findExactToken(line, bucket.token, s.kind) === -1) continue;
           if (entry.fromProse) {
             // Reverse tokens from prose are kept only when found in a code or schema file.
@@ -590,10 +678,9 @@ export function createSurfaceCollector(
             // Forward name surfaces skip code-to-code sites (neighbourhood already owns them).
             if (s.kind === "name" && hitKind === "code") continue;
           }
-          const list = isChanged ? entry.changed : entry.unchanged;
-          // Keep enough candidates per priority bucket so doc/schema hits never lose to earlier code hits.
-          const cap = maxHitsPerSurface * 4;
-          if (list.length < cap) {
+          // Cap each hit kind separately so earlier code hits never crowd out doc or schema hits.
+          const list = (isChanged ? entry.changed : entry.unchanged)[hitKind];
+          if (list.length < maxHitsPerSurface) {
             list.push({
               surface: s,
               path,
@@ -617,9 +704,9 @@ export function createSurfaceCollector(
           kindPriority(entry.fromProse, a.kind) - kindPriority(entry.fromProse, b.kind)
           || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
           || a.line - b.line;
-        entry.unchanged.sort(rank);
-        entry.changed.sort(rank);
-        const kept = [...entry.unchanged, ...entry.changed].slice(0, maxHitsPerSurface);
+        const unchanged = [...entry.unchanged.doc, ...entry.unchanged.schema, ...entry.unchanged.comment, ...entry.unchanged.code].sort(rank);
+        const changed = [...entry.changed.doc, ...entry.changed.schema, ...entry.changed.comment, ...entry.changed.code].sort(rank);
+        const kept = [...unchanged, ...changed].slice(0, maxHitsPerSurface);
         hits.push(...kept);
       }
       if (bucket.hasReverse && bucket.reverseSites.length > 0) {
@@ -762,10 +849,11 @@ export function extractAdjacentDocComments(
         if (!trimmed) continue;
         if (slash && indentOf(row) === 0 && trimmed === "}") break;
         const name = declarationNameOnLine(path, row);
-        if (name && (indentOf(row) < firstIndent || indentOf(row) === 0)) {
+        if (name && indentOf(row) < firstIndent) {
           decls.set(lineNum, name);
           break;
         }
+        if (isPy && indentOf(row) === 0) break;
       }
     }
   }
@@ -836,8 +924,9 @@ export function extractAdjacentDocComments(
     // Python docstring immediately inside a changed def/class.
     if (isPy) {
       let sigIdx = declLine - 1;
-      while (sigIdx < Math.min(lines.length, declLine + 10) && !lines[sigIdx]!.trimEnd().endsWith(":")) sigIdx++;
-      let bodyIdx = sigIdx + 1;
+      const sigLimit = Math.min(lines.length, declLine + 10);
+      while (sigIdx < sigLimit && !codeOf(path, lines[sigIdx]!).trimEnd().endsWith(":")) sigIdx++;
+      let bodyIdx = sigIdx < sigLimit ? sigIdx + 1 : lines.length;
       while (bodyIdx < lines.length && lines[bodyIdx]!.trim() === "") bodyIdx++;
       if (bodyIdx < lines.length) {
         const trimmed = lines[bodyIdx]!.trim();

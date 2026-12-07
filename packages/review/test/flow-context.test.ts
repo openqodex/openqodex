@@ -283,26 +283,58 @@ describe("flow context: split-hunk bridges and cross-unit callers", () => {
     expect(renderFlowBlock(packet, ["src/small.ts"])).toBe("");
   });
 
-  it("7. caps huge split-hunk gaps per bridge and keeps combined blocks strictly within 24 KB", () => {
+  it("7. caps huge split-hunk gaps per bridge and many cross-unit callers strictly within 24 KB", () => {
     const fn = splitFunctionTs(400, (i) => `  const step${i} = "${"x".repeat(120)}_${i}";`);
+    const otherLines = Array.from({ length: 20 }, (_, i) => `export const use${i} = chargeOrder({ total: ${i}, active: true }); // ${"y".repeat(200)}`);
     const dir = snapshot({
       "src/huge.ts": fn.text,
-      "src/other.ts": Array.from({ length: 20 }, (_, i) => `export const use${i} = chargeOrder({ total: ${i}, active: true }); // ${"y".repeat(200)}`).join("\n") + "\n",
+      "src/other.ts": otherLines.join("\n") + "\n",
+    });
+    const impact = makeImpact({
+      symbols: [
+        { id: "sym:chargeOrder", file: "src/huge.ts", name: "chargeOrder", kind: "function", startLine: 1, endLine: fn.endLine, snapshot: "current" },
+        ...otherLines.map((_, i) => ({
+          id: `sym:use${i}`,
+          file: "src/other.ts",
+          name: `use${i}`,
+          kind: "function" as const,
+          startLine: i + 1,
+          endLine: i + 1,
+          snapshot: "current" as const,
+        })),
+      ],
+      touched: ["sym:chargeOrder", ...otherLines.map((_, i) => `sym:use${i}`)],
+      callers: otherLines.map((_, i) => ({
+        seed: "sym:chargeOrder",
+        edges: [{
+          from: `sym:use${i}`,
+          to: "sym:chargeOrder",
+          kind: "calls" as const,
+          sites: [{ file: "src/other.ts", line: i + 1, column: 24, tier: "certain" as const, evidence: "import", via: null, note: null, rule: "import" }],
+        }],
+      })),
     });
     const packet = buildNeighbourhood({
       snapshotDir: dir,
-      change: change(dir, { "src/huge.ts": [fn.guardLine, fn.useLine] }),
-      impact: null,
+      change: change(dir, {
+        "src/huge.ts": [fn.guardLine, fn.useLine],
+        "src/other.ts": otherLines.map((_, i) => i + 1),
+      }),
+      impact,
       secrets: [],
     });
     expect(packet.flowBridges).toHaveLength(1);
     expect(packet.flowBridges![0]!.omittedLines).toBeGreaterThan(0);
     expect(Buffer.byteLength(packet.flowBridges![0]!.context, "utf8")).toBeLessThanOrEqual(FLOW_BRIDGE_MAX_BYTES);
+    expect(packet.flowCallers).toHaveLength(20);
 
+    const otherUnits = new Set(["src/other.ts"]);
     const contracts = renderContractsBlock(packet, ["src/huge.ts"]);
     const flowCap = Math.min(FLOW_BLOCK_BYTES, NEIGHBOURHOOD_BLOCK_BYTES - (contracts ? Buffer.byteLength(contracts, "utf8") + 2 : 0));
-    const flow = renderFlowBlock(packet, ["src/huge.ts"], flowCap);
+    const flow = renderFlowBlock(packet, ["src/huge.ts"], flowCap, otherUnits);
     expect(flow).toContain("unchanged lines omitted");
+    expect(flow).toContain("src/other.ts:");
+    expect(flow).toContain("more flow context entries were left out at this brief's size budget");
     expect(Buffer.byteLength(flow, "utf8")).toBeLessThanOrEqual(flowCap);
 
     const used = [contracts, flow].filter(Boolean).join("\n\n");
@@ -311,9 +343,9 @@ describe("flow context: split-hunk bridges and cross-unit callers", () => {
     const combined = [contracts, flow, around].filter(Boolean).join("\n\n");
     expect(Buffer.byteLength(combined, "utf8")).toBeLessThanOrEqual(NEIGHBOURHOOD_BLOCK_BYTES);
 
-    // Stress: tiny maxBytes never overflows its budget.
+    // Stress: tiny maxBytes never overflows its budget even with 20 cross-unit callers.
     for (const limit of [50, 200, 600, 1500, 4096, FLOW_BLOCK_BYTES]) {
-      const rendered = renderFlowBlock(packet, ["src/huge.ts"], limit);
+      const rendered = renderFlowBlock(packet, ["src/huge.ts"], limit, otherUnits);
       expect(Buffer.byteLength(rendered, "utf8")).toBeLessThanOrEqual(limit);
     }
   });
@@ -508,5 +540,139 @@ describe("flow context: split-hunk bridges and cross-unit callers", () => {
       "};",
     ]);
     expect(r2).toEqual([{ name: "handler", startLine: 1, endLine: 6, from: "text" }]);
+  });
+
+  it("12. keeps one Ruby or Elixir method span across rescue, ensure, else and after clauses", () => {
+    const rbLines = [
+      "class Billing",
+      "  def charge(order)",
+      "    validate(order)",
+      ...Array.from({ length: 10 }, (_, i) => `    step_${i} = order.total + ${i}`),
+      "  rescue StandardError => err",
+      "    log_error(err)",
+      "  ensure",
+      "    release_lock(order)",
+      "  end",
+      "end",
+    ];
+    expect(scanDeclarations("lib/billing.rb", rbLines)).toEqual([
+      { name: "charge", startLine: 2, endLine: rbLines.length - 1, from: "text" },
+    ]);
+
+    const exLines = [
+      "defmodule Billing do",
+      "  def charge(order) do",
+      "    validate(order)",
+      "  rescue",
+      "    e -> handle(e)",
+      "  catch",
+      "    :exit, reason -> reason",
+      "  after",
+      "    cleanup(order)",
+      "  end",
+      "end",
+    ];
+    expect(scanDeclarations("lib/billing.ex", exLines)).toEqual([
+      { name: "charge", startLine: 2, endLine: 10, from: "text" },
+    ]);
+
+    const dir = snapshot({ "lib/billing.rb": rbLines.join("\n") + "\n" });
+    const packet = buildNeighbourhood({
+      snapshotDir: dir,
+      change: change(dir, { "lib/billing.rb": [3, rbLines.length - 4] }),
+      impact: null,
+      secrets: [],
+    });
+    const flow = renderFlowBlock(packet, ["lib/billing.rb"]);
+    expect(flow).toContain("charge");
+    expect(flow).toContain("step_5 = order.total + 5");
+  });
+
+  it("13. clears stale pending call headers on closing braces and semicolon-free line ends", () => {
+    const goLines = [
+      "func first(x int) {",
+      "  cleanup(x)",
+      "  if x > 0 {",
+      "    notify(x)",
+      "  }",
+      "}",
+      "func second(y int) {",
+      "  return",
+      "}",
+    ];
+    expect(scanDeclarations("pkg/work.go", goLines)).toEqual([
+      { name: "first", startLine: 1, endLine: 6, from: "text" },
+      { name: "second", startLine: 7, endLine: 9, from: "text" },
+    ]);
+
+    // Semicolon-free call immediately before closing brace must not capture the next function.
+    const jsLines = [
+      "function a(x) {",
+      "  cleanup(x)",
+      "}",
+      "function b(y) {",
+      "  return y + 1",
+      "}",
+    ];
+    expect(scanDeclarations("src/work.js", jsLines)).toEqual([
+      { name: "a", startLine: 1, endLine: 3, from: "text" },
+      { name: "b", startLine: 4, endLine: 6, from: "text" },
+    ]);
+
+    // Allman-style next-line brace header still scans properly.
+    const cLines = [
+      "int compute(int x)",
+      "{",
+      "  return x + 1;",
+      "}",
+    ];
+    expect(scanDeclarations("src/calc.c", cLines)).toEqual([
+      { name: "compute", startLine: 1, endLine: 4, from: "text" },
+    ]);
+  });
+
+  it("14. ignores inherits and implements edges in cross-unit flow callers", () => {
+    const dir = snapshot({
+      "src/base.ts": "export class BaseService {\n  run(): number { return 1; }\n}\n",
+      "src/sub.ts": 'import { BaseService } from "./base";\nexport class SubService extends BaseService {}\n',
+      "src/impl.ts": 'import { BaseService } from "./base";\nexport class ImplService implements BaseService {\n  run(): number { return 2; }\n}\n',
+      "src/caller.ts": 'import { BaseService } from "./base";\nexport function invoke(s: BaseService) { return s.run(); }\n',
+    });
+    const impact = makeImpact({
+      symbols: [
+        { id: "sym:base", file: "src/base.ts", name: "BaseService", kind: "class", startLine: 1, endLine: 3, snapshot: "current" },
+        { id: "sym:run", file: "src/base.ts", name: "run", kind: "method", startLine: 2, endLine: 2, snapshot: "current" },
+        { id: "sym:sub", file: "src/sub.ts", name: "SubService", kind: "class", startLine: 2, endLine: 2, snapshot: "current" },
+        { id: "sym:impl", file: "src/impl.ts", name: "ImplService", kind: "class", startLine: 2, endLine: 4, snapshot: "current" },
+        { id: "sym:invoke", file: "src/caller.ts", name: "invoke", kind: "function", startLine: 2, endLine: 2, snapshot: "current" },
+      ],
+      touched: ["sym:base", "sym:run", "sym:sub", "sym:impl", "sym:invoke"],
+      callers: [
+        {
+          seed: "sym:base",
+          edges: [{ from: "sym:sub", to: "sym:base", kind: "inherits", sites: [{ file: "src/sub.ts", line: 2, column: 33, tier: "certain", evidence: "import", via: null, note: null, rule: "extends" }] }],
+        },
+        {
+          seed: "sym:base",
+          edges: [{ from: "sym:impl", to: "sym:base", kind: "implements", sites: [{ file: "src/impl.ts", line: 2, column: 37, tier: "certain", evidence: "import", via: null, note: null, rule: "implements" }] }],
+        },
+        {
+          seed: "sym:run",
+          edges: [{ from: "sym:invoke", to: "sym:run", kind: "calls", sites: [{ file: "src/caller.ts", line: 2, column: 51, tier: "certain", evidence: "import", via: null, note: null, rule: "call" }] }],
+        },
+      ],
+    });
+    const packet = buildNeighbourhood({
+      snapshotDir: dir,
+      change: change(dir, { "src/base.ts": [1, 2], "src/sub.ts": [2], "src/impl.ts": [2], "src/caller.ts": [2] }),
+      impact,
+      secrets: [],
+    });
+    expect(packet.flowCallers).toHaveLength(1);
+    expect(packet.flowCallers![0]).toMatchObject({ targetName: "run", callerFile: "src/caller.ts", callerLine: 2 });
+    const flow = renderFlowBlock(packet, ["src/base.ts"], FLOW_BLOCK_BYTES, new Set(["src/sub.ts", "src/impl.ts", "src/caller.ts"]));
+    expect(flow).toContain("src/caller.ts:2");
+    expect(flow).not.toContain("src/sub.ts");
+    expect(flow).not.toContain("src/impl.ts");
   });
 });

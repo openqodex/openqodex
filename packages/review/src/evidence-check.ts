@@ -284,6 +284,7 @@ export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change
 const PROSE = /\.(?:md|markdown|mdx|txt|text|rst|adoc|asciidoc|org)$|(?:^|\/)(?:LICEN[CS]E|COPYING|NOTICE|AUTHORS|CHANGELOG|README)(?:\.[^/]*)?$/i;
 const SLASH_COMMENTS = /\.(?:[cm]?[jt]sx?|java|kts?|scala|groovy|go|rs|swift|c|cc|cpp|cxx|h|hh|hpp|cs|php|dart|mm|proto|zig|sol)$/i;
 const HASH_COMMENTS = /\.(?:py|pyi|rb|sh|bash|zsh|fish|pl|pm|r|ex|exs|nim|cr|jl|ps1|tcl|mk|cmake|ya?ml|toml|ini|cfg|conf|properties|env)$|(?:^|\/)(?:Makefile|Dockerfile|Rakefile|Gemfile|\.env(?:\.[^/]*)?)$/i;
+const UNQUOTED_VALUE_CONFIG = /\.(?:ya?ml|ini|cfg|conf|properties|env)$|(?:^|\/)\.env(?:\.[^/]*)?$/i;
 const DASH_COMMENTS = /\.(?:sql|lua|hs|elm)$/i;
 const HTML_COMMENTS = /\.(?:html?|xml|svg|vue|svelte)$/i;
 const PYTHON_FILE = /\.pyi?$/i;
@@ -326,6 +327,7 @@ function commentRowsOf(path: string, rows: (string | null)[], scanFrom: number):
   const tripleSingle = TRIPLE_SINGLE.test(path);
   // A Rust apostrophe opens a lifetime more often than a character.
   const apostrophe = !/\.rs$/i.test(path);
+  const unquotedConfig = UNQUOTED_VALUE_CONFIG.test(path);
   let inBlock = false;
   let inHtml = false;
   let inDocstring: '"""' | "'''" | null = null;
@@ -459,7 +461,7 @@ function commentRowsOf(path: string, rows: (string | null)[], scanFrom: number):
         i = end + 2;
         continue;
       }
-      if (hash && ch === "#") { parts.push(row.slice(i)); break; }
+      if (hash && ch === "#" && (i === 0 || /\s/.test(row[i - 1]!))) { parts.push(row.slice(i)); break; }
       if (dash && ch === "-" && row[i + 1] === "-") { parts.push(row.slice(i)); break; }
       if (html && row.startsWith("<!--", i)) {
         const end = row.indexOf("-->", i + 4);
@@ -499,13 +501,18 @@ function commentRowsOf(path: string, rows: (string | null)[], scanFrom: number):
         i++;
         continue;
       }
-      if (!html && (ch === '"' || (slash && ch === "`") || (ch === "'" && apostrophe))) {
+      const opensSingleQuote = ch === "'" && apostrophe && !(unquotedConfig && i > 0 && /[\p{L}\p{N}_]/u.test(row[i - 1]!));
+      if (!html && (ch === '"' || (slash && ch === "`") || opensSingleQuote)) {
         let j = i + 1;
         let closed = false;
         let escapedEol = false;
         while (j < row.length) {
           if (row[j] === "\\") {
             if (j + 1 >= row.length) { escapedEol = true; j++; break; }
+            j += 2;
+            continue;
+          }
+          if (unquotedConfig && ch === "'" && row[j] === "'" && row[j + 1] === "'") {
             j += 2;
             continue;
           }

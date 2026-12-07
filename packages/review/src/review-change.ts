@@ -1083,6 +1083,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     // Side by side, a seat's lines carry its name, which a stand-in that
     // takes the seat changes. The change is cut into parts once for all.
     let unitsSaid = false;
+    let stagedManifestSent = false;
     let sharedParts: { inventory: ReturnType<typeof obligations>; units: ReturnType<typeof unitsOf> } | null = null;
     const seatState = (seat: number | null, name: string, passed: PassedReviewer[], clockOf: PhaseClock): SeatState => {
       const prefix = () => (seat === null ? "" : `[${state.name}] `);
@@ -1296,6 +1297,13 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           ...manifest,
           lenses: stagedLenses.map((l) => ({ name: l.name, confidenceFloor: l.confidenceFloor })),
         };
+        const sameLenses =
+          manifest.lenses.length === stagedManifest.lenses.length &&
+          manifest.lenses.every((l, i) => l.name === stagedManifest.lenses[i]!.name && l.confidenceFloor === stagedManifest.lenses[i]!.confidenceFloor);
+        if (!stagedManifestSent && !sameLenses) {
+          stagedManifestSent = true;
+          deps.onEvent({ type: "brief", manifest: stagedManifest, scan, brief: brief.text, impact });
+        }
         const startedIso = new Date(deps.now()).toISOString();
         const started = deps.now();
         const shared: CallRecord[] = [];

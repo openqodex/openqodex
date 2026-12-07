@@ -14,7 +14,12 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "@openqodex/core";
-import { reviewChange } from "../src/review-change.js";
+import type { RunManifest } from "@openqodex/core";
+import { decideIncremental } from "../src/incremental.js";
+import { reviewChange, runReviewCore } from "../src/review-change.js";
+import type { ReviewEvent } from "../src/review-change.js";
+import { serverScope } from "../src/scoped.js";
+import { MAX_BRIEF_BYTES } from "../src/units.js";
 import type { ModelRequest, ModelReviewer, ReviewChangeOptions } from "../src/reviewer.js";
 import { git } from "./repos.js";
 import { stagedAnswer } from "./staged-fake.js";
@@ -195,19 +200,47 @@ describe("staged per-unit lenses", () => {
     const baseLines = Array.from({ length: 1400 }, (_, i) => `export const line${i} = "${"a".repeat(70)}";`).join("\n");
     write(dir, "src/heavy.ts", `${baseLines}\n`);
     write(dir, "schema.yaml", "timeout: 30\n");
+    write(
+      dir,
+      "src/callers.ts",
+      [
+        'import { handleHeavyRoute, heavyLineHelper } from "./heavy";',
+        ...Array.from({ length: 12 }, (_, i) => `export function invokeHeavy${i}(a: any, b: any, c: any) { return [handleHeavyRoute(a, b, c), heavyLineHelper(${i})]; }`),
+        "",
+      ].join("\n"),
+    );
+    write(
+      dir,
+      "docs/heavy.md",
+      [
+        "# Heavy service",
+        "",
+        "Pass `--heavy-sync-flag` and set `HEAVY_SYNC_ENDPOINT` when running `handleHeavyRoute()`.",
+        ...Array.from({ length: 6 }, (_, i) => `Note ${i + 1}: --heavy-sync-flag and HEAVY_SYNC_ENDPOINT control batch ${i + 1}.`),
+        "",
+      ].join("\n"),
+    );
     git(dir, "add", "-A");
     git(dir, "commit", "-qm", "Base");
     const base = git(dir, "rev-parse", "HEAD");
     git(dir, "checkout", "-q", "-b", "feature");
 
-    // Large replacement diff in src/heavy.ts triggering replaced-line-drops-behavior plus
-    // three other heavy code lenses, paired with ~110 KB of instructions so partBudget must
-    // reserve MAX_UNIT_LENSES_BYTES to keep each finder brief under MAX_BRIEF_BYTES.
+    // Large replacement diff in src/heavy.ts triggering four heavy code lenses,
+    // paired with sibling callers/docs filling neighbourhood and surface blocks
+    // plus ~110 KB of instructions so only the MAX_UNIT_LENSES_BYTES reservation
+    // keeps each finder brief under MAX_BRIEF_BYTES.
     const changedLines = Array.from(
       { length: 1400 },
       (_, i) =>
         i === 0
-          ? 'export function handle(app: any, req: any, res: any) { app.post("/x", async () => { await fetch("https://example.com/" + req.params.id); res.json({ ok: true }); }); }'
+          ? [
+              "/**",
+              " * Handles the heavy sync route with retries.",
+              ...Array.from({ length: 10 }, (_, j) => ` * Contract line ${j + 1}: validates input before dispatch.`),
+              " */",
+              'export function handleHeavyRoute(app: any, req: any, res: any) { app.post("/admin/heavy", async () => { const token = Math.random().toString(36); const body = JSON.parse(req.body); eval(body.expr); await fetch("https://example.com/" + req.params.id); const flag = "--heavy-sync-flag"; const ep = process.env["HEAVY_SYNC_ENDPOINT"]; res.json({ ok: true, token, flag, ep }); }); }',
+              "export function heavyLineHelper(n: number) { return n + 1; }",
+            ].join("\n")
           : `export const line${i} = "${"b".repeat(70)}";`,
     ).join("\n");
     write(dir, "src/heavy.ts", `${changedLines}\n`);
@@ -228,13 +261,104 @@ describe("staged per-unit lenses", () => {
     expect(result.causes?.some((c) => c.cause === "brief_too_big")).toBeFalsy();
 
     const findBriefs = model.briefs.filter((b) => b.startsWith("# OpenQodex review brief: find pass"));
-    const schemaBriefs = findBriefs.filter((b) => {
+    const unitFilesOf = (b: string) => {
       const section = /## Your unit\n\nUnit: u\d+\n\n([\s\S]*?)(?:\n\n### |\n\n## )/.exec(b)?.[1] ?? "";
-      return section.split("\n").includes("- schema.yaml");
-    });
+      return section.split("\n").filter((l) => l.startsWith("- ")).map((l) => l.slice(2));
+    };
+    const heavyBriefs = findBriefs.filter((b) => unitFilesOf(b).includes("src/heavy.ts"));
+    expect(heavyBriefs.length).toBeGreaterThan(0);
+    for (const brief of heavyBriefs) {
+      expect(Buffer.byteLength(brief, "utf8")).toBeLessThanOrEqual(MAX_BRIEF_BYTES);
+      const lensSectionStart = brief.indexOf("\n## Patterns to weigh\n");
+      expect(lensSectionStart).toBeGreaterThan(-1);
+      const rest = brief.slice(lensSectionStart + 1);
+      const nextSection = rest.search(/\n## (?!#)/);
+      const lensBlock = nextSection === -1 ? rest : rest.slice(0, nextSection);
+      const lensHeadings = [...lensBlock.matchAll(/^### ([a-z0-9-]+)$/gm)].map((m) => m[1]!);
+      expect(lensHeadings).toHaveLength(4);
+    }
+    const heavyContracts = heavyBriefs.filter((b) => /^Pass: contracts$/m.test(b));
+    expect(heavyContracts.length).toBeGreaterThan(0);
+    expect(heavyContracts.some((b) => b.includes("## Callers of the changed declarations") || b.includes("## Code around the change"))).toBe(true);
+    expect(heavyContracts.some((b) => b.includes("## Docs and surfaces this change touches"))).toBe(true);
+
+    const schemaBriefs = findBriefs.filter((b) => unitFilesOf(b).includes("schema.yaml"));
     expect(schemaBriefs.length).toBeGreaterThan(0);
     for (const brief of schemaBriefs) {
       expect(brief).toContain("### config-default-drift");
     }
+  });
+
+  it("emits an updated brief manifest with the union of per-unit lenses for manifest.json", async () => {
+    const dir = tempDir("oq-ul-manifest-");
+    git(dir, "init", "-q", "-b", "main");
+    write(dir, "README.md", "# Service\n\nDefault port is 3000.\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-qm", "Base");
+    const base = git(dir, "rev-parse", "HEAD");
+    git(dir, "checkout", "-q", "-b", "feature");
+
+    const filler = Array.from({ length: 420 }, (_, i) => `export const entry${i} = "${"x".repeat(70)}";`).join("\n");
+    write(
+      dir,
+      "src/auth.ts",
+      [
+        "export function register(app: any) {",
+        '  app.post("/admin/delete", (req: any) => {',
+        "    const token = Math.random().toString(36);",
+        "    const payload = JSON.parse(req.body);",
+        "    eval(payload.expr);",
+        "    return token;",
+        "  });",
+        "  return app;",
+        "}",
+        filler,
+        "",
+      ].join("\n"),
+    );
+    write(dir, "README.md", "# Service\n\nRun with `--timeout 999` to start.\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-qm", "Change auth and docs");
+    const head = git(dir, "rev-parse", "HEAD");
+
+    const model = makeStagedModel(dir, []);
+    const decision = await decideIncremental({ clonePath: dir, mergeBaseSha: base, headSha: head });
+    if (!decision.ok) throw new Error(decision.reason);
+    const work = tempDir("oq-ul-manifest-work-");
+    const scope = serverScope({ clonePath: dir, workDir: work, exclude: [], decision });
+    const manifests: RunManifest[] = [];
+    const result = await runReviewCore(
+      {
+        repoRoot: dir,
+        config: { ...DEFAULT_CONFIG, stages: true },
+        scope: {},
+        target: head,
+        noGraph: true,
+        reviewer: "auto",
+        web: false,
+        timeoutMs: 120_000,
+        runtimeVersion: "0.0.0-test",
+      },
+      {
+        drivers: [],
+        snapshots: scope.snapshots,
+        scoped: scope.scoped,
+        resolveTool: async () => { throw new Error("no matching scanner"); },
+        resolveTarget: async () => ({ headSha: head, baseRef: "main", baseSource: "the host", baseSha: base, mergeBase: base, notes: [], release: async () => {} }),
+        instructions: () => ({ text: "", hash: null }),
+        onEvent: (e: ReviewEvent) => {
+          if (e.type === "brief") manifests.push(e.manifest);
+        },
+        now: Date.now,
+        model: { reviewer: model, budget: { deadlineMs: 120_000, authorize: async () => true } },
+      },
+    );
+
+    expect(result.ended).toBe("model-reviewed");
+    expect(manifests.length).toBe(2);
+    expect(manifests[0]!.lenses.map((l) => l.name)).not.toContain("doc-drift");
+    const recorded = manifests[manifests.length - 1]!.lenses.map((l) => l.name);
+    expect(recorded).toContain("auth-missing-on-state-change-route");
+    expect(recorded).toContain("doc-drift");
   });
 });

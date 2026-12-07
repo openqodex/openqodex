@@ -719,6 +719,114 @@ describe("declared design verdict validation", () => {
     }
   });
 
+  it("rejects declared design citing a deleted comment line carried as removed evidence", () => {
+    const f = codeFixture({
+      "src/removed.ts": "export const retries = 0;\n",
+    }, { "src/removed.ts": [1] });
+    f.change.diffs = [{
+      path: "src/removed.ts",
+      text: "diff --git a/src/removed.ts b/src/removed.ts\n--- a/src/removed.ts\n+++ b/src/removed.ts\n@@ -1,2 +1 @@\n-// Intentional: skip retries by design.\n-export const retries = 3;\n+export const retries = 0;\n",
+    }];
+    const c = {
+      id: "k1",
+      kind: "finder" as const,
+      candidate: {
+        ...candidate("src/removed.ts", "Retries set to zero"),
+        line_number: 1,
+        evidence: [
+          { file_path: "src/removed.ts", line_number: 1, quote: "export const retries = 0;" },
+          { file_path: "src/removed.ts", line_number: 1, quote: "// Intentional: skip retries by design.", removed: true as const },
+        ],
+      },
+      foundBy: ["finder:u1:local"],
+    };
+    const out = checkVerifyAnswer(
+      { version: "verify-1", change_id: f.change.id, verdicts: [{ ...verdict(c), line_number: 1, tier: "observation", reason: 'declared design: "Intentional: skip retries by design."' }] },
+      { file: "src/removed.ts", hunks: hunkRefs(f.change), candidates: [c] },
+      f.change,
+      snapshotText(f.dir),
+      lineCounter(f.dir),
+    );
+    expect(out.errors).toEqual([
+      "candidate k1.reason: declared design must cite a verified quote from a doc file or comment line in the snapshot",
+    ]);
+  });
+
+  it("requires whitespace before # comments in shell and YAML and handles apostrophes in unquoted config values", () => {
+    const f = codeFixture({
+      "scripts/run.sh": [
+        'count=${#items[@]}',
+        'echo "done" # intentional fallback for empty list',
+      ].join("\n") + "\n",
+      "config/service.yaml": [
+        "url: https://example.com/docs#section-one",
+        "note: don't retry failed jobs # intentional by design for idempotency",
+        "quoted: 'don''t # inside string' # real inline design note",
+      ].join("\n") + "\n",
+      "config/.env": "MSG=we don't retry # intentional env fallback\n",
+    }, { "scripts/run.sh": [1, 2], "config/service.yaml": [1, 2, 3], "config/.env": [1] });
+
+    const shCand = {
+      id: "k1",
+      kind: "finder" as const,
+      candidate: { ...candidate("scripts/run.sh", "Empty list"), line_number: 1, evidence: [{ file_path: "scripts/run.sh", line_number: 1, quote: "count=${#items[@]}" }] },
+      foundBy: ["finder:u1:local"],
+    };
+    const shMidHash = checkVerifyAnswer(
+      { version: "verify-1", change_id: f.change.id, verdicts: [{ ...verdict(shCand), line_number: 1, tier: "observation", reason: 'declared design: scripts/run.sh:1 states "count=${#items[@]}"' }] },
+      { file: "scripts/run.sh", hunks: hunkRefs(f.change), candidates: [shCand] },
+      f.change, snapshotText(f.dir), lineCounter(f.dir),
+    );
+    expect(shMidHash.errors.join(" ")).toContain("verified quote from a doc file or comment line");
+
+    const yamlCand = {
+      id: "k2",
+      kind: "finder" as const,
+      candidate: { ...candidate("config/service.yaml", "No retries"), line_number: 1, evidence: [{ file_path: "config/service.yaml", line_number: 1, quote: "url: https://example.com/docs#section-one" }] },
+      foundBy: ["finder:u1:local"],
+    };
+    const yamlBatch = { file: "config/service.yaml", hunks: hunkRefs(f.change), candidates: [yamlCand] };
+    // URL fragment #section-one is not a comment.
+    const urlFrag = checkVerifyAnswer(
+      { version: "verify-1", change_id: f.change.id, verdicts: [{ ...verdict(yamlCand), line_number: 1, tier: "observation", reason: 'declared design: config/service.yaml:1 states "url: https://example.com/docs#section-one"' }] },
+      yamlBatch, f.change, snapshotText(f.dir), lineCounter(f.dir),
+    );
+    expect(urlFrag.errors.join(" ")).toContain("verified quote from a doc file or comment line");
+
+    // Apostrophe in unquoted YAML value must not swallow the inline comment.
+    const yamlApostrophe = checkVerifyAnswer(
+      { version: "verify-1", change_id: f.change.id, verdicts: [{ ...verdict(yamlCand), line_number: 2, tier: "observation", reason: 'declared design: config/service.yaml:2 states "intentional by design for idempotency"' }] },
+      yamlBatch, f.change, snapshotText(f.dir), lineCounter(f.dir),
+    );
+    expect(yamlApostrophe.errors).toEqual([]);
+
+    // Escaped '' inside single-quoted YAML value does not expose inner # while keeping real trailing #.
+    const yamlQuotedInner = checkVerifyAnswer(
+      { version: "verify-1", change_id: f.change.id, verdicts: [{ ...verdict(yamlCand), line_number: 3, tier: "observation", reason: 'declared design: config/service.yaml:3 states "inside string"' }] },
+      yamlBatch, f.change, snapshotText(f.dir), lineCounter(f.dir),
+    );
+    expect(yamlQuotedInner.errors.join(" ")).toContain("verified quote from a doc file or comment line");
+    const yamlQuotedOuter = checkVerifyAnswer(
+      { version: "verify-1", change_id: f.change.id, verdicts: [{ ...verdict(yamlCand), line_number: 3, tier: "observation", reason: 'declared design: config/service.yaml:3 states "real inline design note"' }] },
+      yamlBatch, f.change, snapshotText(f.dir), lineCounter(f.dir),
+    );
+    expect(yamlQuotedOuter.errors).toEqual([]);
+
+    // Apostrophe in .env value must not swallow the inline comment.
+    const envCand = {
+      id: "k3",
+      kind: "finder" as const,
+      candidate: { ...candidate("config/.env", "No retries"), line_number: 1, evidence: [{ file_path: "config/.env", line_number: 1, quote: "MSG=we don't retry # intentional env fallback" }] },
+      foundBy: ["finder:u1:local"],
+    };
+    const envApostrophe = checkVerifyAnswer(
+      { version: "verify-1", change_id: f.change.id, verdicts: [{ ...verdict(envCand), line_number: 1, tier: "observation", reason: 'declared design: config/.env:1 states "intentional env fallback"' }] },
+      { file: "config/.env", hunks: hunkRefs(f.change), candidates: [envCand] },
+      f.change, snapshotText(f.dir), lineCounter(f.dir),
+    );
+    expect(envApostrophe.errors).toEqual([]);
+  });
+
   it("reproduces Issue #303: code plus diff comment and doc declaring behaviour passes as an observation with 0 findings", async () => {
     const f = codeFixture({
       "lib/comparison.mjs": [
@@ -829,5 +937,111 @@ describe("declared design verdict validation", () => {
     expect(result.report.observations![0]).toMatchObject({ file_path: "lib/comparison.mjs", line_number: 4 });
     expect(result.report.verdict).toBe("passed");
     expect(verifierBriefs.join("\n")).toContain("declared design:");
+  });
+
+  it("reproduces Issue #303 with an in-file doc comment: staged verifier declared design passes cleanly as an observation", async () => {
+    const f = codeFixture({
+      "src/attach.ts": [
+        "/**",
+        " * Attaching a new run refuses fewer than minRepeats with no legacy exception.",
+        " */",
+        "export function attachRun(repeats: number, minRepeats: number): boolean {",
+        "  if (repeats < minRepeats) throw new Error('low repeats');",
+        "  return true;",
+        "}",
+      ].join("\n") + "\n",
+    }, { "src/attach.ts": [1, 2, 3, 4, 5] });
+
+    const batches = new Map<string, VerifyBatch>();
+    const model: ModelReviewer = {
+      kind: "model",
+      model: "fixture",
+      maxOutputTokens: 4096,
+      async complete(request) {
+        const text = request.messages.find((m) => m.role === "user")!.text;
+        if (text.startsWith("# OpenQodex review brief: verify pass")) {
+          const batch = batches.get(text)!;
+          const answer: VerifyAnswer = {
+            version: "verify-1",
+            change_id: f.change.id,
+            verdicts: batch.candidates.map((c) => ({
+              ...verdict(c),
+              line_number: 5,
+              tier: "observation",
+              severity: "minor",
+              title: "Attach refuses low repeats without legacy exception",
+              problem: "attachRun refuses any run below minRepeats without allowing the legacy exception.",
+              consequence: "New attachments must meet minRepeats.",
+              fix: "Keep the refusal if the doc comment defines the intended contract.",
+              reason: 'declared design: src/attach.ts:2 states "Attaching a new run refuses fewer than minRepeats with no legacy exception."',
+            })),
+          };
+          return reply(answer);
+        }
+        const parsed = JSON.parse(text.split("\nPrevious answer:")[0]!) as { unit: import("@openqodex/core").ReviewUnit; pass: string };
+        const isLocal = parsed.pass === "local";
+        const answer: FindAnswer = {
+          version: "find-2",
+          change_id: f.change.id,
+          unit: parsed.unit.id,
+          examined: parsed.unit.hunks.map((h) => h.id),
+          analysis: [{ hunks: parsed.unit.hunks.map((h) => h.id), changed: "attachRun rejects low repeats.", could_break: "Callers expecting the legacy exception fail.", outcome: isLocal ? "candidate" : "ruled_out", why: isLocal ? null : "Covered in local pass." }],
+          candidates: isLocal ? [{
+            severity: "major",
+            category: "bug",
+            confidence: 0.85,
+            file_path: "src/attach.ts",
+            line_number: 5,
+            title: "Attach skips legacy exception for low repeats",
+            claim: "attachRun throws whenever repeats is below minRepeats.",
+            evidence: [
+              { file_path: "src/attach.ts", line_number: 5, quote: "if (repeats < minRepeats) throw new Error('low repeats');" },
+              { file_path: "src/attach.ts", line_number: 2, quote: "* Attaching a new run refuses fewer than minRepeats with no legacy exception." },
+            ],
+          }] : [],
+        };
+        return reply(answer);
+      },
+    };
+    const shared: import("../src/usage.js").CallRecord[] = [];
+    const budgetState = { pending: Promise.resolve(), refused: false };
+    const result = await runStagedReview({
+      snapshotDir: f.dir,
+      change: f.change,
+      scan: f.scan,
+      config: f.config,
+      manifest: f.manifest,
+      secrets: [],
+      deadline: Date.now() + 60_000,
+      now: () => Date.now(),
+      traced: true,
+      model: true,
+      say: () => {},
+      findBrief: (unit, pass) => ({ text: JSON.stringify({ unit, pass }), diffFiles: new Set(unit.files), carried: unit.hunks }),
+      verifyBrief: (batch) => {
+        const brief = buildVerifyBrief({ change: f.change, scan: f.scan, lenses: [], config: f.config, secrets: [] }, batch);
+        batches.set(brief.text, batch);
+        return brief;
+      },
+      openSession: (role) => {
+        const session = modelSession({
+          reviewer: model,
+          role,
+          shared,
+          budgetState,
+          box: { snapshotDir: f.dir, change: f.change, secrets: [], graph: null, graphNote: null },
+          now: () => Date.now(),
+          budget: { deadlineMs: 60_000, authorize: async () => true },
+        });
+        return { send: (text) => session.send(text), attempts: session.attempts, get sentRounds() { return session.sentRounds; }, kill: () => session.kill(), close: () => session.close() };
+      },
+    });
+
+    expect(result.missing).toEqual([]);
+    expect(result.rounds.filter((r) => r.errors.length > 0)).toEqual([]);
+    expect(result.report.findings).toEqual([]);
+    expect(result.report.observations).toHaveLength(1);
+    expect(result.report.observations![0]).toMatchObject({ file_path: "src/attach.ts", line_number: 5 });
+    expect(result.report.verdict).toBe("passed");
   });
 });

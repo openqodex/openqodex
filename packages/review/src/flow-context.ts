@@ -211,6 +211,7 @@ function scanEndBlockDeclarations(path: string, lines: readonly string[], expire
   let lastNonBlank = 0;
   const HEADER = /^\s*(?:(?:private|protected|public|local)\s+)?(?:defp?|function)\s+(?:[A-Za-z_][A-Za-z0-9_]*[.:])?([A-Za-z_][A-Za-z0-9_?!]*)/;
   const END_LINE = /^end(?:\b|$)/;
+  const MID_BLOCK = /^(?:rescue|ensure|else|elsif|when|catch|after)(?:\b|$)/;
 
   for (let i = 0; i < lines.length; i++) {
     if (i % 256 === 0 && expired()) break;
@@ -226,6 +227,15 @@ function scanEndBlockDeclarations(path: string, lines: readonly string[], expire
       if (stack.length > 0 && indent <= stack[stack.length - 1]!.indent) {
         const top = stack.pop()!;
         if (lineNum > top.startLine) decls.push({ name: top.name, startLine: top.startLine, endLine: lineNum, from: "text" });
+      }
+      lastNonBlank = lineNum;
+      continue;
+    }
+
+    if (MID_BLOCK.test(trimmed)) {
+      while (stack.length > 0 && indent < stack[stack.length - 1]!.indent) {
+        const top = stack.pop()!;
+        if (lastNonBlank > top.startLine) decls.push({ name: top.name, startLine: top.startLine, endLine: lastNonBlank, from: "text" });
       }
       lastNonBlank = lineNum;
       continue;
@@ -454,6 +464,21 @@ function detectBraceDeclHeader(code: string): { name: string; scanFrom: number; 
   return { name, scanFrom: lead + parenRel };
 }
 
+const HEADER_LINE_END_CONT = /(?:=>|->|[,:|&]|\b(?:throws|where|const|override|final|noexcept))\s*$/;
+const HEADER_NEXT_LINE_CONT = /^(?:\{|=>|->|:(?!:)|(?:where|throws)\b)/;
+
+function headerContinuesAfterLine(code: string, lines: readonly string[], index: number, st: BraceLexState): boolean {
+  if (HEADER_LINE_END_CONT.test(code)) return true;
+  const limit = Math.min(lines.length, index + 4);
+  for (let j = index + 1; j < limit; j++) {
+    const t = lines[j]!.trim();
+    if (t.length === 0) continue;
+    if ((st.slash && t.startsWith("//")) || (st.hash && t.startsWith("#")) || (st.dash && t.startsWith("--"))) continue;
+    return HEADER_NEXT_LINE_CONT.test(t);
+  }
+  return false;
+}
+
 function scanBraceDeclarations(path: string, lines: readonly string[], expired: () => boolean): DeclarationSpan[] {
   const decls: DeclarationSpan[] = [];
   const stack: { name: string; startLine: number; openDepth: number }[] = [];
@@ -475,6 +500,7 @@ function scanBraceDeclarations(path: string, lines: readonly string[], expired: 
     startLine: number;
     parenDepth: number;
     angleDepth: number;
+    inlineBraceDepth: number;
     seenParenOrArrow: boolean;
     needsArrow: boolean;
     age: number;
@@ -498,6 +524,7 @@ function scanBraceDeclarations(path: string, lines: readonly string[], expired: 
           startLine: lineNum,
           parenDepth: 0,
           angleDepth: 0,
+          inlineBraceDepth: 0,
           seenParenOrArrow: detected.isArrow === true,
           needsArrow: detected.needsArrow === true,
           age: 0,
@@ -541,6 +568,7 @@ function scanBraceDeclarations(path: string, lines: readonly string[], expired: 
           stack.push({ name: pending!.name, startLine: pending!.startLine, openDepth: braceDepth });
           pending = null;
         } else if (active) {
+          pending!.inlineBraceDepth++;
           pending!.lastNonSpace = c;
         }
         braceDepth++;
@@ -550,10 +578,25 @@ function scanBraceDeclarations(path: string, lines: readonly string[], expired: 
           const top = stack.pop()!;
           if (lineNum > top.startLine) decls.push({ name: top.name, startLine: top.startLine, endLine: lineNum, from: "text" });
         }
-        if (active) pending!.lastNonSpace = c;
+        if (active && pending!.inlineBraceDepth > 0) {
+          pending!.inlineBraceDepth--;
+          pending!.lastNonSpace = c;
+        } else if (pending !== null) {
+          pending = null;
+        }
       } else if (active && c !== " " && c !== "\t") {
         pending!.lastNonSpace = c;
       }
+    }
+    if (
+      pending !== null &&
+      pending.parenDepth === 0 &&
+      pending.angleDepth === 0 &&
+      pending.inlineBraceDepth === 0 &&
+      pending.seenParenOrArrow &&
+      !headerContinuesAfterLine(code, lines, i, st)
+    ) {
+      pending = null;
     }
   }
   return decls;
@@ -727,7 +770,7 @@ export function collectCrossUnitCallers(args: {
     if (target.kind === "file" || target.kind === "module") continue;
     if (!args.touchedFiles.has(target.file)) continue;
     const edge = path.edges[0];
-    if (!edge || edge.to !== target.id) continue;
+    if (!edge || edge.to !== target.id || edge.kind !== "calls") continue;
     const callerSym = symbols.get(edge.from);
     const callerName = callerSym && callerSym.kind !== "file" && callerSym.kind !== "module" ? callerSym.name : null;
 

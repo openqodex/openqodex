@@ -43,6 +43,7 @@ import {
   renderSurfaceBlock,
   searchSurfaces,
   SURFACE_BLOCK_BYTES,
+  SURFACE_MAX_ADJACENT_COMMENT_LINES,
 } from "../src/surfaces.js";
 import type { Surface } from "../src/surfaces.js";
 import { reviewChange } from "../src/review-change.js";
@@ -136,6 +137,31 @@ describe("surface extraction", () => {
       ["flag", "--output-format"],
       ["route", "/v2/health"],
     ]));
+
+    const inFencePlain = extractSurfaces("README.md", "mytool --output-format json /v2/health", 13, { inFence: true });
+    expect(inFencePlain.map((s) => [s.kind, s.token])).toEqual(expect.arrayContaining([
+      ["flag", "--output-format"],
+      ["route", "/v2/health"],
+    ]));
+  });
+
+  it("skips generic structural YAML keys while keeping real domain config keys", () => {
+    for (const generic of ["name: ci", "steps:", "jobs:", "uses: actions/checkout@v4", "working-directory: ./app", "timeout-minutes: 15", "version: 2"]) {
+      expect(extractSurfaces(".github/workflows/ci.yml", generic, 1), generic).toEqual([]);
+    }
+    const domain = [
+      ["total_cents: 100", "total_cents"],
+      ["allowPrivilegeEscalation: false", "allowPrivilegeEscalation"],
+      ["default_timeout: 30", "default_timeout"],
+      ["max_retries: 5", "max_retries"],
+    ] as const;
+    for (const [line, token] of domain) {
+      expect(extractSurfaces("config/service.yaml", line, 1)).toContainEqual({
+        kind: "configKey",
+        token,
+        from: { path: "config/service.yaml", line: 1 },
+      });
+    }
   });
 });
 
@@ -144,8 +170,8 @@ describe("surface search and rendering", () => {
     const dir = makeSnapshot({
       "README.md": "Use --format and API_TOKEN or `ghostSymbol`.\n",
       "docs/other.md": "Mention `ghostSymbol` and --format-json and api_token and MY_API_TOKEN.\n",
-      "src/cli.ts": 'const f = "--format";\nconst f2 = "--format-json";\n',
-      ".env.example": "API_TOKEN=replace-me\nMY_API_TOKEN=other\n",
+      "src/cli.ts": 'const f = "--format";\nconst f2 = "--format-json";\nconst f3 = "--FORMAT";\nconst low = "api_token";\n',
+      ".env.example": "API_TOKEN=replace-me\nMY_API_TOKEN=other\napi_token=wrong-case\n",
     });
 
     const surfaces: Surface[] = [
@@ -276,6 +302,145 @@ describe("surface search and rendering", () => {
     expect(rendered).toContain("## Docs and surfaces this change touches");
     expect(rendered).toContain("Default base delay is 100 ms.");
     expect(rendered).not.toMatch(/^### /m);
+
+    // A doc comment longer than 20 lines is trimmed to SURFACE_MAX_ADJACENT_COMMENT_LINES.
+    const oversizedDoc = [
+      "/**",
+      ...Array.from({ length: 26 }, (_, i) => ` * Detail line ${i + 1}.`),
+      " */",
+      "export function oversizedHelper(x: number): number {",
+      "  return x + 1;",
+      "}",
+    ];
+    const trimmedComments = extractAdjacentDocComments("src/bigdoc.ts", oversizedDoc, [{ start: 29, end: 29 }], [], []);
+    expect(trimmedComments).toHaveLength(1);
+    expect(trimmedComments[0]!.endLine - trimmedComments[0]!.startLine + 1).toBe(SURFACE_MAX_ADJACENT_COMMENT_LINES);
+    expect(trimmedComments[0]!.text.split("\n")).toHaveLength(SURFACE_MAX_ADJACENT_COMMENT_LINES);
+  });
+
+  it("tracks nested markdown fences by character and length so inner fences do not flip state", () => {
+    const readme = [
+      "````markdown",
+      "```js",
+      "curl https://api.test /v2/nested-endpoint",
+      "```",
+      "````",
+      "Plain prose line with /v2/after-fence and plainCall() outside fence.",
+    ].join("\n") + "\n";
+    const dir = makeSnapshot({
+      "README.md": readme,
+      "src/routes.ts": [
+        'app.get("/v2/nested-endpoint", nestedHandler);',
+        'app.get("/v2/after-fence", afterHandler);',
+        "export function plainCall() { return 1; }",
+      ].join("\n") + "\n",
+    });
+    const packet = buildNeighbourhood({
+      snapshotDir: dir,
+      change: makeTestChange(dir, { "README.md": [1, 2, 3, 4, 5, 6] }),
+      impact: null,
+      secrets: [],
+    });
+    expect(packet.surfaceHits?.some((h) => h.surface.token === "/v2/nested-endpoint" && h.path === "src/routes.ts")).toBe(true);
+    expect(packet.surfaceHits?.some((h) => h.surface.token === "/v2/after-fence")).toBe(false);
+    expect(packet.surfaceHits?.some((h) => h.surface.token === "plainCall")).toBe(false);
+  });
+
+  it("does not enter a false Python docstring state at the closing triple quote of a value string", () => {
+    const dir = makeSnapshot({
+      "README.md": "Use --query-mode with `runQuery()`.\n",
+      "app/query.py": [
+        'QUERY = """',
+        "SELECT * FROM items",
+        '"""',
+        'FLAG = "--query-mode"',
+        "def runQuery():",
+        '    """Real docstring mentioning runQuery."""',
+        "    return runQuery",
+      ].join("\n") + "\n",
+      "src/other.ts": "export function runQuery() { return 1; }\n",
+    });
+    const revSurfaces = extractSurfaces("README.md", "Use --query-mode with `runQuery()`.", 1);
+    const revHits = searchSurfaces(dir, revSurfaces);
+    expect(revHits.some((h) => h.surface.token === "--query-mode" && h.path === "app/query.py" && h.line === 4 && h.kind === "code")).toBe(true);
+
+    const fwdSurfaces = extractSurfaces("src/other.ts", "export function runQuery() { return 1; }", 1);
+    const fwdHits = searchSurfaces(dir, fwdSurfaces);
+    expect(fwdHits.some((h) => h.path === "app/query.py" && h.line === 6 && h.kind === "comment")).toBe(true);
+    expect(fwdHits.some((h) => h.path === "app/query.py" && (h.line === 5 || h.line === 7))).toBe(false);
+  });
+
+  it("prevents earlier code hits from crowding out later doc and schema hits", () => {
+    const dir = makeSnapshot({
+      "a-code.ts": Array.from({ length: 30 }, (_, i) => `const v${i} = process.env["CUSTOM_SURFACE_ENV"];`).join("\n") + "\n",
+      "src/env.ts": 'export const env = process.env["CUSTOM_SURFACE_ENV"];\n',
+      "z-config.yaml": "CUSTOM_SURFACE_ENV: production\n",
+      "z-docs.md": "Set CUSTOM_SURFACE_ENV before starting the worker.\n",
+    });
+    const surfaces = extractSurfaces("src/env.ts", 'export const env = process.env["CUSTOM_SURFACE_ENV"];', 1);
+    const hits = searchSurfaces(dir, surfaces);
+    expect(hits.some((h) => h.path === "z-docs.md" && h.kind === "doc")).toBe(true);
+    expect(hits.some((h) => h.path === "z-config.yaml" && h.kind === "schema")).toBe(true);
+  });
+
+  it("does not adopt an earlier declaration for a top-level hunk and strips Python trailing comments on def signatures", () => {
+    const pyLines = [
+      "def prev_fn():",
+      '    """Previous function docstring."""',
+      "    return 1",
+      "",
+      "MAX_RETRIES = 5",
+      "",
+      "CONFIG = {",
+      '    "retries": 5,',
+      "}",
+      "",
+      "def compute(x: int) -> int:  # returns doubled value",
+      '    """Computes twice x.',
+      "    Line 2.",
+      "    Line 3.",
+      "    Line 4.",
+      '    """',
+      "    return x * 2",
+    ];
+    // Hunks on top-level constant and top-level dict entry must not adopt prev_fn.
+    expect(extractAdjacentDocComments("app/mod.py", pyLines, [{ start: 5, end: 5 }], [], [])).toEqual([]);
+    expect(extractAdjacentDocComments("app/mod.py", pyLines, [{ start: 8, end: 8 }], [], [])).toEqual([]);
+
+    // Changed def line with trailing comment still finds its docstring.
+    const comments = extractAdjacentDocComments("app/mod.py", pyLines, [{ start: 11, end: 11 }], [], []);
+    expect(comments).toHaveLength(1);
+    expect(comments[0]).toMatchObject({ declaration: "compute", declarationLine: 11, startLine: 12, endLine: 16 });
+    expect(comments[0]!.text).toContain("Computes twice x.");
+  });
+
+  it("keeps removed-line surface hits on the replacement line or next unchanged line after a deletion", () => {
+    const dir = makeSnapshot({
+      "src/cli.ts": [
+        "export function run(argv: string[]) {",
+        "  // legacy note still mentions --removed-flag",
+        "  return argv;",
+        "}",
+      ].join("\n") + "\n",
+    });
+    const diff = [
+      "diff --git a/src/cli.ts b/src/cli.ts",
+      "--- a/src/cli.ts",
+      "+++ b/src/cli.ts",
+      "@@ -1,4 +1,4 @@",
+      " export function run(argv: string[]) {",
+      '-  if (argv.includes("--removed-flag")) return [];',
+      "+  // legacy note still mentions --removed-flag",
+      "   return argv;",
+      " }",
+    ].join("\n") + "\n";
+    const packet = buildNeighbourhood({
+      snapshotDir: dir,
+      change: makeTestChange(dir, { "src/cli.ts": [2] }, [{ path: "src/cli.ts", text: diff }]),
+      impact: null,
+      secrets: [],
+    });
+    expect(packet.surfaceHits?.some((h) => h.surface.token === "--removed-flag" && h.path === "src/cli.ts" && h.line === 2)).toBe(true);
   });
 
   it("9. seeds a prose-only unit neighbourhood from reverse tokens found in code", () => {
