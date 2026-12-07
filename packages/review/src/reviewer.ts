@@ -166,9 +166,10 @@ export type RetryClassification = {
 // out on `ReviewChangeOptions`, every call makes one attempt and fails at
 // once. Every retry asks `budget.authorize` again with `retryOf` set to the
 // first attempt's `callId` and is recorded as its own call. `delaysMs`: local
-// backoff waits when `classify` returns no `retryAfterMs` (default
-// `[2000, 6000, 15000]`). `perSeat`: most retries across all sessions of one
-// reviewer seat in one review (default 16).
+// backoff waits when `classify` returns no `retryAfterMs`, and its length is
+// the most retries of one call either way (default `[2000, 6000, 15000]`).
+// A `retryAfterMs` over 60000 fails the call without a retry. `perSeat`: most
+// retries across all sessions of one reviewer seat in one review (default 16).
 export type HostRetryOptions = {
   classify(error: unknown): RetryClassification | null;
   delaysMs?: readonly number[];

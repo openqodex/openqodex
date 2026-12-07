@@ -497,7 +497,15 @@ async function findCallers(box: ToolBox, args: Args): Promise<Result> {
   let answer: Answer;
   if (box.queryCallers) {
     const remote = await box.queryCallers(symbol as string, rel, MAX_CALLERS);
-    if (remote === null) return refusal(`no code graph for this review${box.graphNote ? `: ${box.graphNote}` : ""}`, true, rel);
+    if (remote === null) {
+      return refusal(
+        box.graphNote
+          ? `the code graph worker stopped during this review: ${box.graphNote}`
+          : "the code graph worker stopped during this review; use read_file or search_code instead",
+        true,
+        rel,
+      );
+    }
     answer = remote;
   } else {
     if (box.graph === null) return refusal(`no code graph for this review${box.graphNote ? `: ${box.graphNote}` : ""}`, true, rel);

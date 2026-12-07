@@ -267,6 +267,8 @@ const HASH_YIELD_BYTES = 2 * 1024 * 1024;
 async function readSmallSnapshotFile(full: string): Promise<Buffer | null> {
   const fh = await open(full, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
+    const st = await fh.stat();
+    if (st.size > HASH_PREFETCH_MAX_FILE) return null;
     const chunks: Buffer[] = [];
     let total = 0;
     for (;;) {

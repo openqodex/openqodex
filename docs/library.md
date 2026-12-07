@@ -219,7 +219,7 @@ When the worker passes its ceiling or exits, the review goes on without the code
 
 ### When the worker file is missing
 
-The library looks for `dist/graph-worker.js` beside `dist/lib.js`. Keep `openqodex` external when you bundle the host (see "Bundling"), so Node resolves the file from the installed package. When the file is missing, or its worker cannot start, the code graph runs on the host's main thread instead. The review still completes, and `result.notes` holds one line that says so, such as "The code graph ran on the main thread because dist/graph-worker.js was not found." Treat that note as a deployment fault: the host's event loop is blocked while the graph builds.
+The library looks for `dist/graph-worker.js` beside `dist/lib.js`. Keep `openqodex` external when you bundle the host (see "Bundling"), so Node resolves the file from the installed package. When the file is missing, or constructing the worker throws, the code graph runs on the host's main thread instead. The review still completes, and `result.notes` holds one line that says so, such as "The code graph ran on the main thread because dist/graph-worker.js was not found." Treat that note as a deployment fault: the host's event loop is blocked while the graph builds. If the worker exits or fails after it starts, the review skips the code graph instead of running it on the main thread (see "Memory").
 
 ## Host helpers
 

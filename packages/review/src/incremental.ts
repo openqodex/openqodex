@@ -61,7 +61,11 @@ async function proveCommit(clonePath: string, name: string, sha: string): Promis
   if (peeled.code === 0 && peeled.stdout.toString("utf8").trim() === sha) return { ok: true };
   const type = await cloneGit(clonePath, ["cat-file", "-t", sha]);
   if (type.code === 0) return { ok: false, key: "not a commit", reasonKind: "other", detail: `${name} ${short(sha)} is a ${type.stdout.toString("utf8").trim()}` };
-  if (/lazy fetch|promisor/i.test(type.stderr)) return { ok: false, key: "missing commit", reasonKind: "missing_objects", detail: `${name} ${short(sha)} is not in the clone` };
+  if (/lazy fetch|promisor/i.test(type.stderr)) {
+    const shallow = await cloneGit(clonePath, ["rev-parse", "--is-shallow-repository"]);
+    const isShallow = shallow.code === 0 && shallow.stdout.toString("utf8").trim() === "true";
+    return { ok: false, key: "missing commit", reasonKind: isShallow ? "missing_commit" : "missing_objects", detail: `${name} ${short(sha)} is not in the clone` };
+  }
   if (/not a valid object name|could not get object info|unable to read|missing/i.test(type.stderr)) return { ok: false, key: "missing commit", reasonKind: "missing_commit", detail: `${name} ${short(sha)} is not in the clone` };
   return gitFailed(type);
 }
