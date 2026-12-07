@@ -182,8 +182,12 @@ function checkBaseUrl(raw: unknown): { url: string; host: string } | string {
 
 const KEY_ENV = /^[A-Z][A-Z0-9_]{0,63}$/;
 
+// A provider refused after its address and key variable were read: it still
+// holds that variable, so no provider below it sends the key elsewhere.
+type Refused = Pick<ProviderDefinition, "name" | "baseUrl" | "host" | "keyEnv"> & { problem: string };
+
 // One provider of the block, or why it cannot be used.
-function definition(name: string, value: unknown): ProviderDefinition | string {
+function definition(name: string, value: unknown): ProviderDefinition | Refused | string {
   const nameBad = providerNameProblem(name);
   if (nameBad !== null) return `providers.${shownValue(name)}: ${nameBad}`;
   if (value !== null && value !== true && !isRecord(value)) return `providers.${name} must be on (written alone, {} or true), off (false) or a set of keys.`;
@@ -219,9 +223,10 @@ function definition(name: string, value: unknown): ProviderDefinition | string {
   } else {
     return `${name} needs base_url and key_env. Add them under providers.${name} in ~/.openqodex/config.yaml.`;
   }
+  const refused = (problem: string): Refused => ({ name, baseUrl: baseUrl!, host: host!, keyEnv: keyEnv!, problem });
   const max = v.max_output_tokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
-  if (!(typeof max === "number" && Number.isInteger(max) && max >= 256 && max <= 200000)) return `max_output_tokens under providers.${name} must be a whole number from 256 to 200000, not ${shownValue(max)}.`;
-  for (const key of ["fallback", "allow_env_proxy"]) if (v[key] !== undefined && typeof v[key] !== "boolean") return `${key} under providers.${name} must be true or false.`;
+  if (!(typeof max === "number" && Number.isInteger(max) && max >= 256 && max <= 200000)) return refused(`max_output_tokens under providers.${name} must be a whole number from 256 to 200000, not ${shownValue(max)}.`);
+  for (const key of ["fallback", "allow_env_proxy"]) if (v[key] !== undefined && typeof v[key] !== "boolean") return refused(`${key} under providers.${name} must be true or false.`);
   const list = (key: string, ok: (s: string) => boolean): string[] | null | string => {
     if (v[key] === undefined) return null;
     const items = v[key];
@@ -229,10 +234,10 @@ function definition(name: string, value: unknown): ProviderDefinition | string {
     return items as string[];
   };
   const models = list("models", (s) => PROVIDER_MODEL.test(s.endsWith("*") ? `${s.slice(0, -1)}x` : s));
-  if (typeof models === "string") return models;
+  if (typeof models === "string") return refused(models);
   // A relative path would be read from the folder the command started in.
   const repos = list("repos", (s) => isAbsolute(s) || s.startsWith("~/"));
-  if (typeof repos === "string") return repos;
+  if (typeof repos === "string") return refused(repos);
   return { name, baseUrl: baseUrl!, host: host!, keyEnv: keyEnv!, keyOptional, maxOutputTokens: max, fallback: v.fallback === true, models, repos, allowEnvProxy: v.allow_env_proxy === true };
 }
 
@@ -280,7 +285,7 @@ export function machineProviders(homes: MachineHomes = machineHomes(), env: Node
     return out;
   }
   // A key variable belongs to the first address it was written with.
-  const owners = new Map<string, ProviderDefinition>();
+  const owners = new Map<string, ProviderDefinition | Refused>();
   for (const [name, value] of Object.entries(data.providers)) {
     if (value === false) continue;
     const d = definition(name, value);
@@ -288,18 +293,23 @@ export function machineProviders(homes: MachineHomes = machineHomes(), env: Node
       out.problems.set(name, d);
       continue;
     }
+    const problem = "problem" in d ? d.problem : null;
     if (d.keyEnv !== null) {
       const vendor = VENDOR_KEYS[d.keyEnv];
       if (vendor !== undefined && !(d.baseUrl.startsWith("https://") && d.host === vendor)) {
-        out.problems.set(name, `${d.keyEnv} belongs to ${vendor}. ${name} would send it to ${d.host}. Use another variable.`);
+        out.problems.set(name, problem ?? `${d.keyEnv} belongs to ${vendor}. ${name} would send it to ${d.host}. Use another variable.`);
         continue;
       }
       const first = owners.get(d.keyEnv);
       if (first !== undefined && first.host !== d.host) {
-        out.problems.set(name, `${d.keyEnv} belongs to ${first.host}, where ${first.name} sends it. ${name} would send it to ${d.host}. Use another variable.`);
+        out.problems.set(name, problem ?? `${d.keyEnv} belongs to ${first.host}, where ${first.name} sends it. ${name} would send it to ${d.host}. Use another variable.`);
         continue;
       }
       if (first === undefined) owners.set(d.keyEnv, d);
+    }
+    if ("problem" in d) {
+      out.problems.set(name, d.problem);
+      continue;
     }
     out.definitions.set(name, d);
   }

@@ -52,6 +52,10 @@
 // 19. A blank repos or models list (a YAML null, also when its only entry
 //     is commented out) reads as no limit, so the provider opens to every
 //     repository or every model.
+// 20. A provider refused for a later key (a blank list, a bad
+//     max_output_tokens) after its address and key variable were read
+//     does not hold that variable, so a provider below it sends the key
+//     to another host (Codex review of issue 541).
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
@@ -256,6 +260,13 @@ describe("the providers block", () => {
       }
     }
     expect(resolve("providers:\n  openrouter:\n", "openrouter", "m", env, join(work, "app")).ok).toBe(true);
+  });
+
+  it("20. a provider refused after its address and key were read still holds its key variable", () => {
+    for (const late of ["    repos:\n", "    max_output_tokens: 1\n"]) {
+      const yaml = `providers:\n  a:\n    base_url: https://a.example.com\n    key_env: SHARED\n${late}  b:\n    base_url: https://b.example.com\n    key_env: SHARED\n`;
+      expect(reason(resolve(yaml, "b", "m", { SHARED: "k" })), late).toBe("SHARED belongs to a.example.com, where a sends it. b would send it to b.example.com. Use another variable.");
+    }
   });
 
   it("15. a machine provider named as a reviewer, or not in lower case, is refused", () => {
