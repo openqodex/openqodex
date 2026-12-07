@@ -39,8 +39,9 @@ export type AcpHandlers = {
 };
 
 export type AcpClient = {
-  // `read` runs as the answer's line is read, before any later line of the
-  // same chunk; the promise settles only after them.
+  // `read` runs as a result's line is read, before any later line of the
+  // same chunk; the promise settles only after them. An error answer does
+  // not call it.
   request(method: string, params: unknown, read?: () => void): Promise<unknown>;
   // Ends every waiting request with `why`; later requests end at once.
   close(why: string): void;
@@ -100,14 +101,18 @@ export function acpClient(child: ChildProcess, handlers: AcpHandlers): AcpClient
       }
       return;
     }
+    // An answer holds exactly one of result and error; anything else leaves
+    // its request waiting.
     const w = typeof msg.id === "number" ? waiting.get(msg.id) : undefined;
-    if (w === undefined) return handlers.dropped?.();
+    if (w === undefined || ("result" in msg) === ("error" in msg)) return handlers.dropped?.();
     waiting.delete(msg.id as number);
-    w.read?.();
-    if (msg.error !== undefined) {
+    if ("error" in msg) {
       const e = isRecord(msg.error) ? msg.error : {};
       w.reject(new AcpError(typeof e.message === "string" ? e.message : "the agent answered with an error", typeof e.code === "number" ? e.code : null));
-    } else w.resolve(msg.result);
+    } else {
+      w.read?.();
+      w.resolve(msg.result);
+    }
   };
   let buf = "";
   child.stdout?.setEncoding("utf8");

@@ -48,7 +48,8 @@
 // "single" (an empty single pass answer for the brief's change) or the text
 // itself, `raw` (a line of text written as it is before the answer),
 // `trailing` (a line of text written as it is in the same write as the
-// turn's response, so the client reads both from one chunk), and
+// turn's response or error, though the client can read them in separate
+// chunks), and
 // `after` (session/update payloads sent once its stdin ends,
 // after its last answer, as $COPY is in `events`).
 //
@@ -119,7 +120,10 @@ async function prompt(id, params) {
   }
   if (turn.write) writeFileSync(join(cwd, turn.write), "written by the stand-in\n");
   if (turn.hang) return;
-  if (turn.error) return send({ id, error: { code: -32000, message: turn.error } });
+  if (turn.error) {
+    const reply = { jsonrpc: "2.0", id, error: { code: -32000, message: turn.error } };
+    return turn.trailing !== undefined ? process.stdout.write(`${JSON.stringify(reply)}\n${turn.trailing}\n`) : send(reply);
+  }
   let answer = turn.answer ?? "auto";
   if (answer === "echo") answer = text;
   else if (answer === "single") answer = JSON.stringify({ version: 2, change_id: /`change_id`: `([0-9a-f]{12})`/.exec(text)?.[1] ?? "", summary: "Reviewed by the stand-in.", findings: [], dropped: [] });

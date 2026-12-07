@@ -17,6 +17,10 @@
 //  6. The answer to a request is taken after a later line of the same
 //     chunk is read, so that line looks like part of the turn (findings 1
 //     and 5 of the Codex reviews of issue 543).
+//  7. An error answer marks its request read, so a bad line after it
+//     reads as after an answer and hides the error (a sign-in line).
+//  8. A record with a waiting request's id but neither result nor error,
+//     or both, settles the request (third Codex review of issue 543).
 import type { ChildProcess } from "node:child_process";
 import { PassThrough, Writable } from "node:stream";
 import { describe, expect, it } from "vitest";
@@ -116,5 +120,28 @@ describe("the ACP client", () => {
     stdout.write(`${line({ id: 1, result: { stopReason: "end_turn" } })}not json\n`);
     await pending;
     expect(order).toEqual(["read", "dropped"]);
+  });
+
+  it("7. an error answer settles its request without marking it read", async () => {
+    const { child: c, stdout } = child(true);
+    const order: string[] = [];
+    const client = acpClient(c, { request: () => null, notify: () => {}, failed: () => {}, dropped: () => order.push("dropped") });
+    const pending = client.request("session/prompt", {}, () => order.push("read"));
+    stdout.write(`${line({ id: 1, error: { code: -32000, message: "Authentication required" } })}not json\n`);
+    await expect(pending).rejects.toThrow("Authentication required");
+    expect(order).toEqual(["dropped"]);
+  });
+
+  it("8. a record with a waiting id but neither result nor error, or both, is dropped and the request still waits", async () => {
+    const { child: c, stdout } = child(true);
+    let dropped = 0;
+    const client = acpClient(c, { request: () => null, notify: () => {}, failed: () => {}, dropped: () => { dropped++; } });
+    let settled = false;
+    const pending = client.request("session/prompt", {}).then((r) => { settled = true; return r; });
+    stdout.write(`${line({ id: 1 })}${line({ id: 1, result: {}, error: { message: "x" } })}`);
+    await new Promise((r) => setImmediate(r));
+    expect([dropped, settled]).toEqual([2, false]);
+    stdout.write(line({ id: 1, result: { stopReason: "end_turn" } }));
+    expect(await pending).toEqual({ stopReason: "end_turn" });
   });
 });
