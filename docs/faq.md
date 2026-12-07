@@ -2,7 +2,7 @@
 
 ## Do I need an API key or an account?
 
-No key needed, and no account. By default the reviewer is Claude Code or Codex, on your own login and plan. You can add a provider reached by key. OpenQodex then calls that provider's model with your key. Without Claude Code, Codex or a keyed provider, there is no full review. The GitHub Action is the exception. Its review needs an Anthropic API key, or a self-hosted runner with Claude Code or Codex logged in. The Action tries the config's reviewer list in order, and the first reviewer that can start reviews. Keyed providers are off in the Action. Codex needs the list to name it. `github-action` says when each reviewer can start.
+No key needed, and no account. By default the reviewer is Claude Code or Codex, on your own login and plan. You can add a provider reached by key. OpenQodex then calls that provider's model with your key. On macOS, Antigravity can review too, once you switch it on in `~/.openqodex/config.yaml`. Without Claude Code, Codex, Antigravity or a keyed provider, there is no full review. The GitHub Action is the exception. Its review needs an Anthropic API key, a self-hosted runner with Codex logged in, or one with Claude Code logged in under `review: required`. The Action tries the config's reviewer list in order, and the first reviewer that can start reviews. Keyed providers are off in the Action. Codex needs the list to name it. `github-action` says when each reviewer can start.
 
 ## Can OpenQodex review pull requests?
 
@@ -18,7 +18,7 @@ No. Qodex makes OpenQodex. Codex is OpenAI's coding agent, and OpenQodex can use
 
 ## Does OpenQodex send my code anywhere?
 
-Not through the built-in scanners. Their network use is listed in `security`: scanner downloads, Semgrep rule packs, dependency names and versions sent to osv.dev, Kubernetes schemas and the RustSec advisory database. The reviewer sends the brief and the files it reads to the model of your Claude Code or Codex login. The brief includes any [convention files](config.md#convention-files) you chose. A custom scanner you approved does whatever its own command does. OpenQodex itself sends anonymous usage data, never code; `telemetry` lists every field.
+Not through the built-in scanners. Their network use is listed in `security`: scanner downloads, Semgrep rule packs, dependency names and versions sent to osv.dev, Kubernetes schemas and the RustSec advisory database. The reviewer sends the brief and the files it reads to the model of its login: Claude Code, Codex or Antigravity. A keyed provider sends them to the address you set up on your machine. The brief includes any [convention files](config.md#convention-files) you chose. A custom scanner you approved does whatever its own command does. OpenQodex's own usage data is anonymous and never holds code; `telemetry` lists every field.
 
 ## Will it block my push?
 
@@ -73,7 +73,7 @@ Yes, in Claude Code, Cursor and Codex CLI, and in the Cline CLI in user scope. `
 
 ## Does it work in Goose?
 
-Goose can start a review. Claude Code or Codex must be installed too, to be the reviewer. `init` writes a skill and a section in `.goosehints` for Goose, and no hook. The hints ask Goose to review before a push. The git pre-push hook still checks each push from a repository where `init` added it. This setup was built from Goose's documentation and has not been run against Goose.
+Goose can start a review. Another reviewer must be set up too, such as Claude Code or Codex. `init` writes a skill and a section in `.goosehints` for Goose, and no hook. The hints ask Goose to review before a push. The git pre-push hook still checks each push from a repository where `init` added it. This setup was built from Goose's documentation and has not been run against Goose.
 
 ## How do I remove it?
 

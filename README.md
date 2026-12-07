@@ -44,7 +44,7 @@ Looking for a hosted version? [Get the pricing here](https://openqodex.com/prici
 - `openqodex review` reviews your change in one command. Your change is the commits you have not pushed plus everything uncommitted.
 - It runs the scanners that fit the files you changed, and keeps their findings on the lines you changed. A scanner is a program that checks code without a model, such as gitleaks or semgrep.
 - Every supported lockfile in the repository is checked against osv.dev at every review and scan of a change. Advisories outside the changed lines are shown, never counted.
-- Fresh reviewers check the change: separate Claude Code or Codex processes on your own login, with no memory of your session.
+- Fresh reviewers check the change: separate Claude Code or Codex processes on your own login, with no memory of your session. A model on your own API key, or Antigravity on macOS, can review too ([reviewer options](https://github.com/openqodex/openqodex/blob/main/README.md#reviewer-options)).
 - A script checks every line a reviewer quotes as evidence against the code. Verifiers confirm or refute every candidate and every scanner finding.
 - At the end, it prints a receipt: the verdict, one line per finding and the path of `report.html`. It also writes `report.md`, `report.json` and `report.sarif`. Here is an [example report](https://github.com/openqodex/openqodex/blob/main/tests/golden/expected/claude/run/report.md).
 - You choose what gets fixed. Your agent asks "Fix all, or tell me which?" and fixes only the findings you name.
@@ -96,7 +96,19 @@ A picture drawn from real `openqodex graph` output on this repository, on 2026-1
 | Cline | yes | no | no, a rule asks Cline to review |
 | Goose | yes | no | no, the hints ask Goose to review |
 
-In Cursor, Cline and Goose, the review needs Claude Code or Codex installed as the reviewer. Each project picks its reviewers, in order, with a model for each, in `.openqodex/config.yaml`: when one hits a usage limit, the review starts again with the next ([configuration](https://github.com/openqodex/openqodex/blob/main/docs/config.md#reviewers)). A push gate is a hook that looks for a review before your agent runs `git push`. [What init writes for each agent](https://github.com/openqodex/openqodex/blob/main/docs/agents.md) says how each gate works.
+In Cursor, Cline and Goose, the review needs another reviewer: Claude Code or Codex installed, or one of the [reviewer options](https://github.com/openqodex/openqodex/blob/main/README.md#reviewer-options) below. Each project picks its reviewers, in order, with a model for each, in `.openqodex/config.yaml`: when one hits a usage limit, the review starts again with the next ([configuration](https://github.com/openqodex/openqodex/blob/main/docs/config.md#reviewers)). A push gate is a hook that looks for a review before your agent runs `git push`. [What init writes for each agent](https://github.com/openqodex/openqodex/blob/main/docs/agents.md) says how each gate works.
+
+## Reviewer options
+
+| Option | What it does | How to turn it on |
+|---|---|---|
+| Your own API key | A model you reach with your own key reviews: OpenRouter, DeepSeek, a LiteLLM proxy, or another https address that speaks the OpenAI chat format. The review prints the provider and its address before the first request. | Add it under `providers` in `~/.openqodex/config.yaml`. A built-in name alone switches it on. Your own address needs `base_url` and `key_env`. Then name it in `review.reviewers` as `provider: <name>` with a `model`, or run `review --reviewer <name>:<model>`. It takes over from an earlier reviewer only with `fallback: true`. |
+| Side by side | Two or three reviewers review the change at the same time, each on its own. A finding from any of them counts. | `review.side_by_side` in `.openqodex/config.yaml`, or `review --reviewer claude:opus,codex` for one run. |
+| Antigravity | Antigravity (`agy`) reviews, on macOS only, with agy 1.5.22. It is off by default. | Add `allow_reviewers: [antigravity]` to `~/.openqodex/config.yaml`. Then name it as `tool: antigravity`, or run `review --reviewer antigravity`. |
+| Review mode | `staged`, the default, splits the change into units that fresh sessions read. `one-step` runs one reviewer session over the whole change. `auto` picks one-step for a small change and staged otherwise. | `review --stages` with `one-step`, `staged` or `auto`, for one run. |
+| What the change is for | The reviewer gets the commit messages, or a pull request's title and body, and is told to check that text against the code. | On by default. `review --intent-file <file>` passes your own text instead, such as for uncommitted work, which has no commit message. |
+
+A project's `.openqodex/config.yaml` can never set a provider's address or key, or switch Antigravity on: those stay in `~/.openqodex/config.yaml` on your own machine. A run whose `--reviewer` or `--stages` differs from the project's config writes its report, but the push gate does not count it. [Configuration](https://github.com/openqodex/openqodex/blob/main/docs/config.md#reviewers) has every key, and [commands](https://github.com/openqodex/openqodex/blob/main/docs/cli.md) has every flag.
 
 <!-- benchmark-results:start -->
 ## Benchmark
@@ -141,7 +153,7 @@ AACR-Bench is a set of real pull requests. Its own evaluator gives the board num
 
 ## Privacy
 
-The built-in scanners, as OpenQodex runs them, send no code. OpenQodex starts semgrep with its metrics switched off. The reviewer sends your change to the model service of your Claude Code or Codex login.
+The built-in scanners, as OpenQodex runs them, send no code. OpenQodex starts semgrep with its metrics switched off. The reviewer sends your change to the model service of its login: Claude Code, Codex or Antigravity. A keyed provider sends it to the address you set up on your machine, and the review prints that address first.
 
 `--offline` skips semgrep, osv-scanner, kubeconform and cargo-deny, the built-in scanners that use the network. It also stops scanner downloads. The reviewer still sends your change to its model service. An approved custom scanner still runs its own command. The [privacy page](https://github.com/openqodex/openqodex/blob/main/docs/privacy.md) lists each network use of this version. The [telemetry page](https://github.com/openqodex/openqodex/blob/main/docs/telemetry.md) says more.
 
@@ -167,7 +179,7 @@ You or your agent can also add a compatible scanner by its GitHub link in `.open
 
 ## What it does not do yet
 
-- No login reviewer other than Claude Code or Codex. A keyed provider reviews on a key instead. Cursor cannot be the reviewer. `cursor-agent` 2025.09.18 offered no way to limit it to reading.
+- No login reviewer other than Claude Code, Codex or Antigravity. Antigravity runs on macOS only. A keyed provider reviews on a key instead. Cursor cannot be the reviewer. `cursor-agent` 2025.09.18 offered no way to limit it to reading.
 - Without a reviewer, `review` prints "Full review unavailable" and exits 2. It saves the scanner findings, unchecked, to `unchecked-candidates.json`. It also names a fallback command, `review --agent`. In that fallback, your coding agent reviews its own change.
 - Inside the Codex sandbox, a second Codex process does not start. So Codex cannot be the reviewer there. OpenQodex tested this with codex-cli 0.160.0 on macOS.
 - No key needed. A keyed provider stays off until you add one on your machine.
@@ -187,7 +199,7 @@ OpenQodex is free and open source under Apache 2.0. It runs on your machine, in 
 
 - Node 22 or newer, and git.
 - macOS or Linux. CI runs the gate on Node 22, on macOS and on Ubuntu Linux. No test runs on Windows or WSL.
-- For a full review: Claude Code or Codex, installed and logged in. OpenQodex needs no account. No key needed.
+- For a full review: Claude Code or Codex, installed and logged in. OpenQodex needs no account. No key needed. On macOS, Antigravity can be the reviewer once you switch it on and name it ([reviewer options](https://github.com/openqodex/openqodex/blob/main/README.md#reviewer-options)).
 - Or a [keyed provider](https://github.com/openqodex/openqodex/blob/main/docs/config.md#keyed-providers) set up on your machine, with its key. Select it with `--reviewer <provider>:<model>`, or in the project's reviewer list. It reviews a change. A review of the whole repository (`--all`) still needs Claude Code or Codex.
 - Some scanners need a language runtime that OpenQodex does not install. brakeman and rubocop need Ruby. golangci-lint needs Go. cargo-deny needs Cargo.
 
