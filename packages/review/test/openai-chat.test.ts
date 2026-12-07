@@ -19,6 +19,8 @@
 //  8. The transcript is mapped wrongly: a tool result loses its call id, a
 //     tool call loses its arguments, or the key header is sent when no key
 //     is set.
+//  9. A refusal of max_tokens is not learned: every request of a GPT-5 class
+//     model fails.
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { MAX_REPLY_BYTES, ProviderError, openaiChatReviewer } from "../src/providers/openai-chat.js";
 import type { ModelRequest } from "../src/reviewer.js";
@@ -116,6 +118,8 @@ describe("the chat client", () => {
       [400, "too-large", {}, "This model's maximum context length is 65536 tokens"],
       // A gateway's plain size refusal, whatever its text (review finding 15).
       [413, "too-large", {}, "Request Entity Too Large"],
+      [400, "other", {}, "max_tokens is too large: 100000. This model supports at most 16384 completion tokens"],
+      [400, "other", {}, "max_completion_tokens is not supported"],
       [400, "other", {}, "bad request"],
       [500, "other", {}, "oops"],
     ];
@@ -237,5 +241,61 @@ describe("the chat client", () => {
     const e = await thrown(c.complete(request()));
     expect(e.kind).toBe("other");
     expect(e.message).toBe("stub did not answer within 0.2 seconds.");
+  });
+
+  it("9. a 400 that refuses max_tokens is its own kind, and the next request sends max_completion_tokens", async () => {
+    const refusal = { error: { message: "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.", type: "invalid_request_error", param: "max_tokens", code: "unsupported_parameter" } };
+    stub = await startChatStub((_req, n) => (n === 1 ? { status: 400, body: refusal } : { body: chatReply({ text: '{"ok":true}' }) }));
+    const c = client(stub!.url);
+    const e = await thrown(c.complete(request()));
+    expect(e.kind).toBe("limit-field");
+    expect(stub!.requests).toHaveLength(1);
+    expect(stub!.requests[0]!.body.max_tokens).toBe(8192);
+    expect("max_completion_tokens" in stub!.requests[0]!.body).toBe(false);
+    await c.complete(request());
+    await c.complete(request());
+    expect(stub!.requests).toHaveLength(3);
+    for (const r of stub!.requests.slice(1)) {
+      expect(r.body.max_completion_tokens).toBe(8192);
+      expect("max_tokens" in r.body).toBe(false);
+    }
+  });
+
+  it("9. after switching to max_completion_tokens, a 400 naming both fields is other and never flips back", async () => {
+    const refusal = { error: { message: "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead." } };
+    stub = await startChatStub((_req, n) => (n <= 2 ? { status: 400, body: refusal } : { body: chatReply({ text: '{"ok":true}' }) }));
+    const c = client(stub!.url);
+    expect((await thrown(c.complete(request()))).kind).toBe("limit-field");
+    expect((await thrown(c.complete(request()))).kind).toBe("other");
+    await c.complete(request());
+    expect(stub!.requests).toHaveLength(3);
+    expect(stub!.requests[1]!.body.max_completion_tokens).toBe(8192);
+    expect("max_tokens" in stub!.requests[1]!.body).toBe(false);
+    expect(stub!.requests[2]!.body.max_completion_tokens).toBe(8192);
+    expect("max_tokens" in stub!.requests[2]!.body).toBe(false);
+  });
+
+  it("9. two concurrent calls that both sent max_tokens both learn limit-field", async () => {
+    const refusal = { error: { message: "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead." } };
+    let release!: () => void;
+    const bothArrived = new Promise<void>((r) => { release = r; });
+    stub = await startChatStub(async (_req, n) => {
+      if (n === 1) {
+        await bothArrived;
+        return { status: 400, body: refusal };
+      }
+      if (n === 2) {
+        release();
+        return { status: 400, body: refusal };
+      }
+      return { body: chatReply({ text: '{"ok":true}' }) };
+    });
+    const c = client(stub!.url);
+    const [e1, e2] = await Promise.all([thrown(c.complete(request())), thrown(c.complete(request()))]);
+    expect(e1.kind).toBe("limit-field");
+    expect(e2.kind).toBe("limit-field");
+    await c.complete(request());
+    expect(stub!.requests[2]!.body.max_completion_tokens).toBe(8192);
+    expect("max_tokens" in stub!.requests[2]!.body).toBe(false);
   });
 });

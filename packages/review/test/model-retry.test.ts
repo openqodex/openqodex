@@ -20,13 +20,16 @@
 //     so the next reviewer never takes over; a cut answer does, so it is
 //     thrown away for another reviewer to repeat.
 // 10. A stopped call keeps its request travelling.
+// 14. A limit-field refusal is not resent at once, spends the seat's retry
+//     cap, waits on the clock, or resends more than once.
 import { describe, expect, it, vi } from "vitest";
 import { cannotServe } from "../src/agents/driver.js";
 import { callModel } from "../src/model-loop.js";
 import type { RetryPolicy, SeatPace } from "../src/model-loop.js";
 import { ProviderError } from "../src/providers/openai-chat.js";
 import type { ProviderErrorKind } from "../src/providers/openai-chat.js";
-import type { Message, ModelRequest, ModelResponse, ModelReviewer } from "../src/reviewer.js";
+import type { Budget, Message, ModelRequest, ModelResponse, ModelReviewer } from "../src/reviewer.js";
+import { usageTotals } from "../src/usage.js";
 
 const ok: ModelResponse = { message: { text: "{}", toolCalls: [] }, usage: { model: "m", inputTokens: 1, outputTokens: 1 } };
 const err = (kind: ProviderErrorKind, retryAfterMs: number | null = null) => new ProviderError(kind, `stub: ${kind}`, kind, retryAfterMs);
@@ -209,5 +212,75 @@ describe("retries in the model loop", () => {
     caller.stop("the review stopped");
     await call;
     expect(model.sent[0]!.request.signal?.aborted).toBe(true);
+  });
+
+  it("14. a limit-field refusal resends once at once, spends no retry cap, asks the budget again and counts only the second call's usage", async () => {
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      const shared = pace();
+      let authorized = 0;
+      const budget: Budget = {
+        async authorize() {
+          authorized++;
+          return true;
+        },
+      };
+      const second: ModelResponse = { message: { text: "{}", toolCalls: [] }, usage: { model: "m", inputTokens: 12, outputTokens: 7, costUsd: 0.01 } };
+      const model = scripted([err("limit-field"), second]);
+      const caller = callModel({ reviewer: model, role: "primary", budget, now: Date.now, retry: policy(), pace: shared });
+      const out = await caller.call("brief", messages, () => {});
+      expect("response" in out).toBe(true);
+      expect(Date.now()).toBe(start);
+      expect(shared.left).toBe(16);
+      expect(authorized).toBe(2);
+      expect(caller.attempts.map((a) => [a.callId, a.outcome, a.retryOf ?? null, a.failureKind ?? null])).toEqual([
+        ["primary-1", "failed", null, "limit-field"],
+        ["primary-2", "ok", "primary-1", null],
+      ]);
+      expect(usageTotals(caller.attempts)).toEqual({
+        attempts: 2,
+        invoked: 2,
+        failed: 1,
+        refused: 0,
+        inputTokens: 12,
+        outputTokens: 7,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        costUsd: 0.01,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("14. a limit-field refusal twice in one call resends only once, then fails with the model call line", async () => {
+    const shared = pace();
+    const model = scripted([err("limit-field"), err("limit-field"), ok]);
+    const caller = callModel({ reviewer: model, role: "primary", now: Date.now, retry: policy(), pace: shared });
+    const out = await caller.call("brief", messages, () => {});
+    expect(model.sent).toHaveLength(2);
+    expect(shared.left).toBe(16);
+    expect("failure" in out && out.failure).toBe("the model call failed: stub: limit-field");
+    expect("failure" in out && cannotServe(out.failure)).toBe(false);
+  });
+
+  it("14. a stop before the limit-field resend sends no second request", async () => {
+    let calls = 0;
+    let caller!: ReturnType<typeof callModel>;
+    const model: ModelReviewer = {
+      kind: "model",
+      model: "m",
+      maxOutputTokens: 1000,
+      async complete() {
+        calls++;
+        caller.stop("the review stopped");
+        throw err("limit-field");
+      },
+    };
+    caller = callModel({ reviewer: model, role: "primary", now: Date.now, retry: policy(), pace: pace() });
+    const out = await caller.call("brief", messages, () => {});
+    expect(calls).toBe(1);
+    expect("failure" in out && out.failure).toBe("the review stopped");
   });
 });

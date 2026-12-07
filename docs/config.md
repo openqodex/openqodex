@@ -407,7 +407,7 @@ providers:
 - A built-in name alone switches it on. `false` switches it off.
 - `base_url`: the address. It must start with https. Plain http is allowed only for localhost, 127.0.0.1 and [::1]. A built-in name keeps its own address, except `litellm`, which you may move.
 - `key_env`: the variable that holds the key. `key_env: none` sends no key. Variables such as `GITHUB_TOKEN` are refused. A vendor's own variable, such as `OPENROUTER_API_KEY`, goes only to that vendor's address. One variable goes to one address.
-- `max_output_tokens`: the longest answer, from 256 to 200000. The default is 8192.
+- `max_output_tokens`: the longest answer, from 256 to 200000. The default is 8192. OpenQodex sends it as `max_tokens`. Some providers refuse `max_tokens` and ask for `max_completion_tokens`. OpenQodex then sends the refused request once more with `max_completion_tokens`. It keeps that name for the rest of the review.
 - `models`: the models a repository may name for this provider. A name may end in `*`. Left out, any model.
 - `repos`: the repositories that may name this provider, as paths. Each path is absolute or starts with `~/`, your home folder. A path may end in `/*` or `/**`. Left out, any repository.
 - `fallback: true`: this provider may take over when an entry above it in a project's list could not start or could not serve. Without it, it reviews only when a run starts with it: the list's first entry, or `--reviewer`.

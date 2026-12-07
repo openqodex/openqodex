@@ -217,3 +217,9 @@ The docs ship inside the package. `npx openqodex guide <topic>` prints one page 
 OpenQodex is on the way to 1.0. Commands, flags and the configuration file can change between minor releases. The [changelog](https://github.com/openqodex/openqodex/blob/main/packages/cli/CHANGELOG.md) lists the changes in each release.
 
 Report a vulnerability through GitHub's private vulnerability reporting, as the [security policy](https://github.com/openqodex/openqodex/blob/main/SECURITY.md) says. Never open a public issue for one. Licensed under [Apache 2.0](https://github.com/openqodex/openqodex/blob/main/LICENSE). The [NOTICE](https://github.com/openqodex/openqodex/blob/main/NOTICE) file gives the scanners' licences.
+
+## Community
+
+Contributions are welcome. Ask questions and share ideas in [GitHub Discussions](https://github.com/openqodex/openqodex/discussions). Report bugs and request features in [GitHub Issues](https://github.com/openqodex/openqodex/issues).
+
+[![openqodex/openqodex MCP server](https://glama.ai/mcp/servers/openqodex/openqodex/badges/score.svg)](https://glama.ai/mcp/servers/openqodex/openqodex) [![GitHub contributors](https://img.shields.io/github/contributors/openqodex/openqodex)](https://github.com/openqodex/openqodex/graphs/contributors)

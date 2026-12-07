@@ -101,6 +101,17 @@
 //  T37. Output that ends inside a line, or an object that is no message,
 //      after the last answer is never checked, yet the answer counts
 //      (second Codex review of issue 543).
+//  T40. After the last answer, a session/update whose update has no string
+//      sessionUpdate is dropped unchecked, so the answer counts; during a
+//      turn such an event is still dropped and the answer stands (issue 553,
+//      path 1).
+//  T41. A tool_call update arriving in the same chunk after the response
+//      line is still charged to the turn's trace bound, failing an answer
+//      whose in-turn trace was under 8 MB (issue 553, path 2).
+//  T42. A non-breach failure after an answer (the deadline, or a kill)
+//      closes the client before close() drains it, so a breach reported
+//      afterward is dropped and the session reports no breach (issue 553,
+//      path 4).
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
@@ -749,6 +760,67 @@ describe("the end of a session (T10, T11, T28)", () => {
     await checked(s);
     const session = start(s);
     expect((await session.send("brief")).failure).toBe("the reviewer's model cannot serve this review: Antigravity is not signed in; run agy once to sign in");
+  }, 20_000);
+
+  for (const update of ['{"name":"run_command"}', '{"sessionUpdate":7}']) {
+    it(`T40. a session/update with no string sessionUpdate after the last answer is the session's breach (${update})`, async () => {
+      const s = setup({ every: { answer: "{}" }, rawAfter: `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":${update}}}` });
+      await checked(s);
+      const session = start(s);
+      expect((await session.send("brief")).failure).toBeNull();
+      await session.close();
+      expect(session.breach?.()).toBe("the reviewer's output was not read to its end");
+    }, 20_000);
+  }
+
+  it("T40b. a session/update with no string sessionUpdate during a turn is dropped, and the answer stands", async () => {
+    const s = setup({ turns: [{ events: [{ name: "x" }], answer: "{}" }] });
+    await checked(s);
+    const session = start(s);
+    const turn = await session.send("brief");
+    expect(turn.failure).toBeNull();
+    expect(turn.finalText).toBe("{}");
+    await session.close();
+    expect(session.breach?.()).toBeNull();
+  }, 20_000);
+
+  it("T41. a tool_call update after the response line does not count toward the turn's trace bound", async () => {
+    const big = { ...toolCall("read_file", { Path: "$COPY/src/a.js", pad: "x".repeat(8 * 1024 * 1024 - 1024) }), toolCallId: "c1" };
+    const trailing = JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "tool_call_update", toolCallId: "c1", name: "read_file", status: "completed", args: { Path: "src/a.js", pad: "y".repeat(2048) } } } });
+    const s = setup({ turns: [{ events: [big], answer: "{}", trailing }] });
+    await checked(s);
+    const session = start(s);
+    const turn = await session.send("brief");
+    expect(turn.failure).toBeNull();
+    expect(turn.finalText).toBe("{}");
+    await session.close();
+    expect(session.breach?.()).toBeNull();
+  }, 20_000);
+
+  const lateOutside = JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: toolCall("read_file", { Path: "/etc/hosts" }) } });
+
+  it("T42. a breach reported after the deadline ends an answered session is still caught", async () => {
+    const s = setup({ every: { answer: "{}" }, lateLine: { ms: 4_500, line: lateOutside } });
+    await checked(s);
+    const session = start(s, { deadline: Date.now() + 3_000 });
+    expect((await session.send("brief")).failure).toBeNull();
+    await new Promise((r) => setTimeout(r, 5_000));
+    await session.close();
+    expect(session.breach?.()).toBe("the reviewer read outside the snapshot (/etc/hosts, outside the review copy)");
+    expect(isBreach(session.breach?.() ?? null)).toBe(true);
+  }, 20_000);
+
+  it("T42b. a breach reported after kill ends an answered session is still caught", async () => {
+    const s = setup({ every: { answer: "{}" }, lateLine: { ms: 4_500, line: lateOutside } });
+    await checked(s);
+    const session = start(s);
+    expect((await session.send("brief")).failure).toBeNull();
+    await new Promise((r) => setTimeout(r, 1_000));
+    session.kill!();
+    await new Promise((r) => setTimeout(r, 4_000));
+    await session.close();
+    expect(session.breach?.()).toBe("the reviewer read outside the snapshot (/etc/hosts, outside the review copy)");
+    expect(isBreach(session.breach?.() ?? null)).toBe(true);
   }, 20_000);
 
   it("T28. close and kill during the handshake end at once, agy stopped and the folder gone", async () => {
