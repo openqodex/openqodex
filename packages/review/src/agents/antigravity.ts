@@ -411,6 +411,10 @@ function start(opts: StartOptions): ReviewerSession {
   // A turn has answered: from then until the next turn starts, a client
   // failure means output that was never checked (issue 543).
   let answered = false;
+  // The turn whose response line was read: from that line on, output is
+  // after its answer, though the answer is taken a moment later.
+  let responded: Waiting | null = null;
+  const afterAnswer = (): boolean => (turn === null ? answered : responded === turn);
   let sessionId: string | null = null;
   let turn: Waiting | null = null;
   let endTurn: ((t: Turn) => void) | null = null;
@@ -563,7 +567,7 @@ function start(opts: StartOptions): ReviewerSession {
       const kind = stderrKind(stderr);
       fail(kind !== null ? servingFailure(kind, STDERR_SAID)! : `the reviewer exited (${signal ?? `exit ${code}`}) before it answered`);
     });
-    const c = acpClient(proc, { request: onRequest, notify: (method, params) => method === "session/update" && onUpdate(params), failed: (why) => (answered && turn === null ? fail(UNREAD_OUTPUT, true) : fail(why)), dropped: () => { if (answered && turn === null) fail(UNREAD_OUTPUT, true); } });
+    const c = acpClient(proc, { request: onRequest, notify: (method, params) => method === "session/update" && onUpdate(params), failed: (why) => (afterAnswer() ? fail(UNREAD_OUTPUT, true) : fail(why)), dropped: () => { if (afterAnswer()) fail(UNREAD_OUTPUT, true); } });
     client = c;
     ready = (async () => {
       const shake = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("the reviewer did not start in time")), Math.max(0, Math.min(HANDSHAKE_MS, opts.deadline - Date.now()))).unref());
@@ -609,7 +613,7 @@ function start(opts: StartOptions): ReviewerSession {
       inputs.clear();
       const ended = new Promise<Turn>((done) => (endTurn = done));
       const c = client;
-      void c.request("session/prompt", { sessionId, prompt: [{ type: "text", text: prompt }] }).then(
+      void c.request("session/prompt", { sessionId, prompt: [{ type: "text", text: prompt }] }, () => { responded = waiting; }).then(
         (result) => {
           if (failure !== null || turn !== waiting) return;
           const r = isRecord(result) ? result : {};

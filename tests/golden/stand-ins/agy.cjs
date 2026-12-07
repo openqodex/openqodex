@@ -44,7 +44,9 @@
 // (never answers), `error` (a JSON-RPC error message), `stopReason`,
 // `usage`, `answer`: "auto" (reviewAnswer), "echo" (the prompt back),
 // "single" (an empty single pass answer for the brief's change) or the text
-// itself, `raw` (a line of text written as it is before the answer), and
+// itself, `raw` (a line of text written as it is before the answer),
+// `trailing` (a line of text written as it is in the same write as the
+// turn's response, so the client reads both from one chunk), and
 // `after` (session/update payloads sent once its stdin ends,
 // after its last answer, as $COPY is in `events`).
 //
@@ -125,7 +127,9 @@ async function prompt(id, params) {
     answer = reviewAnswer(text.replace(/^\n/, ""), kase.plant ?? null, read);
   }
   for (let i = 0; i < answer.length; i += 4096) update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: answer.slice(i, i + 4096) } });
-  send({ id, result: { stopReason: turn.stopReason ?? "end_turn", usage: turn.usage ?? { inputTokens: 100, outputTokens: 20, cachedReadTokens: 5, cachedWriteTokens: 0, thoughtTokens: 10, totalTokens: 125 } } });
+  const result = { stopReason: turn.stopReason ?? "end_turn", usage: turn.usage ?? { inputTokens: 100, outputTokens: 20, cachedReadTokens: 5, cachedWriteTokens: 0, thoughtTokens: 10, totalTokens: 125 } };
+  if (turn.trailing !== undefined) return process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, result })}\n${turn.trailing}\n`);
+  send({ id, result });
 }
 let buf = "";
 process.stdin.setEncoding("utf8");

@@ -35,7 +35,9 @@ export type AcpHandlers = {
 };
 
 export type AcpClient = {
-  request(method: string, params: unknown): Promise<unknown>;
+  // `read` runs as the answer's line is read, before any later line of the
+  // same chunk; the promise settles only after them.
+  request(method: string, params: unknown, read?: () => void): Promise<unknown>;
   // Ends every waiting request with `why`; later requests end at once.
   close(why: string): void;
 };
@@ -47,7 +49,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 export function acpClient(child: ChildProcess, handlers: AcpHandlers): AcpClient {
   let next = 0;
   let ended: string | null = null;
-  const waiting = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  const waiting = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; read?: () => void }>();
   const write = (msg: unknown): void => {
     if (ended !== null) return;
     child.stdin?.write(`${JSON.stringify(msg)}\n`);
@@ -98,6 +100,7 @@ export function acpClient(child: ChildProcess, handlers: AcpHandlers): AcpClient
     const w = waiting.get(msg.id);
     if (w === undefined) return;
     waiting.delete(msg.id);
+    w.read?.();
     if (msg.error !== undefined) {
       const e = isRecord(msg.error) ? msg.error : {};
       w.reject(new AcpError(typeof e.message === "string" ? e.message : "the agent answered with an error", typeof e.code === "number" ? e.code : null));
@@ -120,11 +123,11 @@ export function acpClient(child: ChildProcess, handlers: AcpHandlers): AcpClient
     // The process is gone; its exit says why.
   });
   return {
-    request(method, params) {
+    request(method, params, read) {
       if (ended !== null) return Promise.reject(new AcpError(ended));
       const id = ++next;
       return new Promise((resolve, reject) => {
-        waiting.set(id, { resolve, reject });
+        waiting.set(id, { resolve, reject, read });
         write({ jsonrpc: "2.0", id, method, params });
       });
     },

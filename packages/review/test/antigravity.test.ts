@@ -90,6 +90,10 @@
 //  T35. A line that does not parse after the last answer is dropped, never
 //      checked, so the answer counts; during a turn such a line is
 //      dropped as before (Codex review of issue 543, finding 3).
+//  T36. The turn's response and a line after it arrive in one chunk: the
+//      line is read before the answer is taken, so it counts as during
+//      the turn and the answer stands (Codex review of issue 543,
+//      finding 1).
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
@@ -684,6 +688,15 @@ describe("the end of a session (T10, T11, T28)", () => {
     expect(turn.finalText).toBe("{}");
     await session.close();
     expect(session.breach?.()).toBeNull();
+  }, 20_000);
+
+  it("T36. a line that does not parse read in the same chunk as the turn's response is the session's breach", async () => {
+    const s = setup({ every: { answer: "{}", trailing: "not json" } });
+    await checked(s);
+    const session = start(s);
+    const turn = await session.send("brief");
+    expect(turn.failure).toBe("the reviewer's output was not read to its end");
+    expect(turn.boundary).toBe(true);
   }, 20_000);
 
   it("T28. close and kill during the handshake end at once, agy stopped and the folder gone", async () => {
