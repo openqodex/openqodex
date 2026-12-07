@@ -223,7 +223,7 @@ function definition(name: string, value: unknown): ProviderDefinition | string {
   if (!(typeof max === "number" && Number.isInteger(max) && max >= 256 && max <= 200000)) return `max_output_tokens under providers.${name} must be a whole number from 256 to 200000, not ${shownValue(max)}.`;
   for (const key of ["fallback", "allow_env_proxy"]) if (v[key] !== undefined && typeof v[key] !== "boolean") return `${key} under providers.${name} must be true or false.`;
   const list = (key: string, ok: (s: string) => boolean): string[] | null | string => {
-    if (v[key] === undefined || v[key] === null) return null;
+    if (v[key] === undefined) return null;
     const items = v[key];
     if (!Array.isArray(items) || !items.every((s) => typeof s === "string" && ok(s))) return `${key} under providers.${name} must be a list of ${key === "models" ? "model names, each may end in *" : "paths that are absolute or start with ~/, each may end in /* or /**"}.`;
     return items as string[];

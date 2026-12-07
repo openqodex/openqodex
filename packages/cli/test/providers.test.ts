@@ -49,6 +49,9 @@
 //     over and trying the next reviewer.
 // 18. A relative repos pattern is read from the folder the command was
 //     started in, so the same rule allows another checkout after a cd.
+// 19. A blank repos or models list (a YAML null, also when its only entry
+//     is commented out) reads as no limit, so the provider opens to every
+//     repository or every model.
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
@@ -237,6 +240,22 @@ describe("the providers block", () => {
       process.chdir(was);
     }
     expect(resolve(`providers:\n  openrouter:\n    repos: ["${work}/*"]\n`, "openrouter", "m", env, join(work, "app")).ok).toBe(true);
+  });
+
+  it("19. a blank repos or models list is refused, never read as no limit", () => {
+    const env = { OPENROUTER_API_KEY: "k" };
+    const work = tempDir("oq-prov-blank-");
+    mkdirSync(join(work, "app"));
+    for (const key of ["repos", "models"]) {
+      const line =
+        key === "models"
+          ? "models under providers.openrouter must be a list of model names, each may end in *."
+          : "repos under providers.openrouter must be a list of paths that are absolute or start with ~/, each may end in /* or /**.";
+      for (const body of [`    ${key}:\n`, `    ${key}: null\n`, `    ${key}:\n      # - ~/work/*\n`]) {
+        expect(reason(resolve(`providers:\n  openrouter:\n${body}`, "openrouter", "m", env, join(work, "app"))), body).toBe(line);
+      }
+    }
+    expect(resolve("providers:\n  openrouter:\n", "openrouter", "m", env, join(work, "app")).ok).toBe(true);
   });
 
   it("15. a machine provider named as a reviewer, or not in lower case, is refused", () => {
