@@ -1,6 +1,6 @@
 # Agents
 
-OpenQodex runs from Claude Code, Cursor, Codex CLI, Cline and Goose. `openqodex init` installs it into each one it finds. Whichever agent asks for the review, the review itself runs in a reviewer process OpenQodex starts: Claude Code or Codex, on your own login, with no other key. Cursor is not used as a reviewer (`security` says why); in Cursor, Cline and Goose the review works when Claude Code or Codex is installed too. Without either, `review` names the command with which the agent you are in reviews the change itself (see "Who reviews, by what is installed").
+OpenQodex runs from Claude Code, Cursor, Codex CLI, Cline and Goose. `openqodex init` installs it into each one it finds. Whichever agent asks for the review, the review itself runs in a reviewer OpenQodex starts: by default Claude Code or Codex, on your own login, with no other key. Antigravity, on a macOS machine that switched it on, and a keyed provider on your own key can review too (`config`, "Reviewers"). Cursor is not used as a reviewer (`security` says why); in Cursor, Cline and Goose the review works when one of these reviewers is set up too. Without any of them, `review` names the command with which the agent you are in reviews the change itself (see "Who reviews, by what is installed").
 
 ## Run init
 
@@ -166,7 +166,7 @@ Codex runs a new hook only after you trust it. Open Codex, run `/hooks`, and tru
 | Rule | `.cursor/rules/openqodex.mdc` in the repository, excluded from git | `.cursor/rules/openqodex.mdc` |
 | Code graph MCP server | merged into `~/.cursor/mcp.json` | merged into `.cursor/mcp.json` |
 
-Cursor has no rule file in the home folder, so the rule always goes in the repository. In user scope, run `init` inside each repository where you want the rule. The rule applies to every chat, carries the instruction section, and tells Cursor to run `review` before any `git push`. The review itself needs Claude Code or Codex installed: `cursor-agent` cannot be held to reading only, so it is not a reviewer.
+Cursor has no rule file in the home folder, so the rule always goes in the repository. In user scope, run `init` inside each repository where you want the rule. The rule applies to every chat, carries the instruction section, and tells Cursor to run `review` before any `git push`. The review itself needs another reviewer, such as Claude Code or Codex: `cursor-agent` cannot be held to reading only, so it is not a reviewer.
 
 OpenQodex writes no Cursor hook. The rule asks Cursor to review, but nothing stops a push from Cursor.
 
