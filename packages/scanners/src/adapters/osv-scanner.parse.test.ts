@@ -50,7 +50,7 @@
 import { makeLineSet } from "../../../../tests/line-set.mjs";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { isUnanchoredFinding, parseOsvScannerJson } from "./osv-scanner.js";
+import { copyDependencyFact, getDependencyFact, isUnanchoredFinding, parseOsvScannerJson } from "./osv-scanner.js";
 
 type Vuln = Record<string, unknown>;
 
@@ -227,6 +227,32 @@ describe("aliased advisories (15)", () => {
       );
       expect(out.map((f) => f.ruleId)).toEqual(["RUSTSEC-2021-0003"]);
     }
+  });
+
+  it("records package name, version and all alias group ids on the dependency fact side channel", () => {
+    const [finding] = parseOsvScannerJson(
+      report("Cargo.lock", [
+        pkg(
+          "smallvec",
+          "1.6.0",
+          [
+            { id: "GHSA-43w2-9j62-hq99", aliases: ["CVE-2021-25900"] },
+            { id: "RUSTSEC-2021-0003", aliases: ["CVE-2021-25900", "EXTRA-1"] },
+          ],
+          [{ ids: ["GHSA-43w2-9j62-hq99", "RUSTSEC-2021-0003"], aliases: ["CVE-2021-25900"], max_severity: "9.8" }],
+        ),
+      ]),
+      new Map(),
+    );
+    expect(finding?.ruleId).toBe("RUSTSEC-2021-0003");
+    expect(Object.keys(finding!)).not.toContain("dependencyFact");
+    const fact = getDependencyFact(finding!);
+    expect(fact?.name).toBe("smallvec");
+    expect(fact?.version).toBe("1.6.0");
+    expect(fact?.aliases?.slice().sort()).toEqual(["CVE-2021-25900", "EXTRA-1", "GHSA-43w2-9j62-hq99"]);
+    const copy = { ...finding! };
+    copyDependencyFact(finding!, copy);
+    expect(getDependencyFact(copy)).toEqual(fact);
   });
 });
 
