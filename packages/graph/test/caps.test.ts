@@ -265,7 +265,7 @@ describe("the caps of a build", () => {
     // Prime the facts cache so reading two files takes under a millisecond.
     await buildGraph({ repoRoot: root, store: opened.store });
     const budgetMs = 100;
-    const t0 = performance.now();
+    let t = 0;
     let reads = 0;
     const g = await buildGraph({
       repoRoot: root,
@@ -273,16 +273,13 @@ describe("the caps of a build", () => {
       mode: "fresh",
       budgetMs,
       maxHeapMb: 1,
+      now: () => t,
       heapUsed: () => {
         reads++;
         // Read a.ts and b.ts, then exceed the heap bound before c.ts.
         if (reads === 3) return 2 * 1024 * 1024;
-        // At the resolve boundary, wait out the time budget while heap is back under the bound.
-        if (reads === 4) {
-          while (performance.now() <= t0 + budgetMs + 5) {
-            // spin until the time budget has passed
-          }
-        }
+        // At the resolve boundary, advance the injected clock past the time budget while heap is back under the bound.
+        if (reads === 4) t = budgetMs + 5;
         return 0;
       },
     });

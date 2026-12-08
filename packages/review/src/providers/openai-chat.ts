@@ -110,6 +110,7 @@ export function openaiChatReviewer(o: ChatOptions): ModelReviewer {
           return { role: m.role, content: m.text };
         }),
         tools: request.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } })),
+        ...(request.toolChoice !== undefined ? { tool_choice: request.toolChoice } : {}),
       });
       const headers: Record<string, string> = { "content-type": "application/json" };
       if (o.key !== null) headers.authorization = `Bearer ${o.key}`;
@@ -192,8 +193,15 @@ export function openaiChatReviewer(o: ChatOptions): ModelReviewer {
       if (choice.message.tool_calls != null && (!Array.isArray(choice.message.tool_calls) || choice.message.tool_calls.some((t) => typeof t !== "object" || t === null))) return fail("other", `${o.name} answered with tool calls that cannot be read`, text);
       if (choice.finish_reason === "length") return fail("truncated", `The model's answer was cut at ${request.maxOutputTokens} output tokens. Raise max_output_tokens under providers.${o.name} in ~/.openqodex/config.yaml.`);
       const u = parsed.usage ?? {};
-      const whole = (v: unknown): number => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : 0);
-      const cached = (u.prompt_tokens_details as { cached_tokens?: unknown } | undefined)?.cached_tokens;
+      const wholeOrUndef = (v: unknown): number | undefined => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : undefined);
+      const whole = (v: unknown): number => wholeOrUndef(v) ?? 0;
+      const details = u.prompt_tokens_details !== null && typeof u.prompt_tokens_details === "object" ? (u.prompt_tokens_details as Record<string, unknown>) : undefined;
+      const promptTokens = whole(u.prompt_tokens);
+      const hasPromptDetails = wholeOrUndef(details?.cached_tokens) !== undefined || wholeOrUndef(details?.cache_write_tokens) !== undefined;
+      const cacheRead = wholeOrUndef(details?.cached_tokens) ?? wholeOrUndef(u.cache_read_input_tokens);
+      const cacheWrite = wholeOrUndef(details?.cache_write_tokens) ?? wholeOrUndef(u.cache_creation_input_tokens);
+      const hasAnthropicCacheKeys = wholeOrUndef(u.cache_read_input_tokens) !== undefined || wholeOrUndef(u.cache_creation_input_tokens) !== undefined;
+      const inputTokensIncludesCache = (hasAnthropicCacheKeys && !hasPromptDetails) || (cacheRead ?? 0) + (cacheWrite ?? 0) > promptTokens ? false : undefined;
       return {
         message: {
           text: typeof choice.message.content === "string" ? choice.message.content : "",
@@ -202,9 +210,11 @@ export function openaiChatReviewer(o: ChatOptions): ModelReviewer {
         usage: {
           model: o.model,
           ...(typeof parsed.model === "string" && parsed.model !== "" ? { servedModel: parsed.model } : {}),
-          inputTokens: whole(u.prompt_tokens),
+          inputTokens: promptTokens,
           outputTokens: whole(u.completion_tokens),
-          ...(typeof cached === "number" && Number.isInteger(cached) && cached >= 0 ? { cacheReadTokens: cached } : {}),
+          ...(cacheRead !== undefined ? { cacheReadTokens: cacheRead } : {}),
+          ...(cacheWrite !== undefined ? { cacheWriteTokens: cacheWrite } : {}),
+          ...(inputTokensIncludesCache !== undefined ? { inputTokensIncludesCache } : {}),
           ...(typeof u.cost === "number" && Number.isFinite(u.cost) && u.cost >= 0 ? { costUsd: u.cost } : {}),
         },
       };

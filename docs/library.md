@@ -168,7 +168,11 @@ Others are a read outside the snapshot or the review's scopes, or a call to an u
 - `agent`: Claude Code or Codex, started by the laptop's drivers. Not used by `reviewChange`.
 - `model`: the host's model. `{ kind: "model", model, maxOutputTokens, complete(request) }`.
 
-For a model reviewer the brain owns the loop. It builds every request, runs every tool call itself, asks the budget before every call and records the usage of every response. `complete(request)` gets `{ callId, attempt: 1, purpose, messages, tools, maxOutputTokens }` and returns `{ message: { text, toolCalls }, usage }`, where `usage` is `{ model, servedModel?, inputTokens, outputTokens, cacheReadTokens?, cacheWriteTokens?, costUsd? }` as the provider reported it for this one attempt. A reply with no tool call is the answer. The messages are in no provider's format; the host maps them to its own.
+For a model reviewer the brain owns the loop. It builds every request, runs every tool call itself, asks the budget before every call and records the usage of every response. `complete(request)` gets `{ callId, attempt: 1, purpose, messages, tools, toolChoice?, maxOutputTokens }` and returns `{ message: { text, toolCalls }, usage }`, where `usage` is `{ model, servedModel?, inputTokens, outputTokens, cacheReadTokens?, cacheWriteTokens?, inputTokensIncludesCache?, costUsd? }` as the provider reported it for this one attempt. A reply with no tool call is the answer. The messages are in no provider's format; the host maps them to its own.
+
+`toolChoice` is optional. Its value is `"auto"` or `"none"`. Most calls leave it out. The last call a turn may make (call 40) sets it to `"none"`. That call still sends the full `tools` list, because a provider refuses a transcript with earlier tool calls when no tools are listed. An OpenAI-compatible host passes `tool_choice: request.toolChoice` when the field is set. An Anthropic host maps `"none"` to `tool_choice: { type: "none" }`.
+
+`inputTokensIncludesCache` is optional. Its value is `true` or `false`. Set it to `false` when the provider's `inputTokens` leaves out `cacheReadTokens` and `cacheWriteTokens`. OpenQodex then adds both into the recorded `inputTokens`. Leave it `true` or unset when `inputTokens` already holds the cached tokens. Also leave it unset when `budget.authorize` prices `usageSoFar.inputTokens` and `usageSoFar.cacheReadTokens` apart. With `false`, cached tokens are also in `usageSoFar.inputTokens`, so that budget would count them twice.
 
 The host's adapter adds no prompt, no rule, no filter and no retry. What the reviewer says it read is never used: coverage counts only what the brain carried in a request it sent.
 
@@ -354,7 +358,7 @@ The library finds its files from where it is installed: the lenses in `lenses/`,
 - `repoDir`: the folder the scanners read.
 - `changedPaths`: the changed files, relative to `repoDir`.
 - `coverage` (optional): a `Map<string, LineSet>` from each path to its changed lines. `LineSet` stores inclusive intervals with no line-count ceiling. Build one with `new LineSet().addRange(start, end)` or `.add(line)`. With it, only findings on changed lines are kept. Without it, every finding in a changed file is kept.
-- `baseText` (optional): `(path) => Promise<string | null>`, the base version of a file. With it, a change to what a scanner reads from a shared settings file, such as `pyproject.toml`, is reported. It also tells a newly added lockfile from a modified one.
+- `baseText` (optional): `(path) => Promise<string | null>`, the base version of a file. With it, a change to what a scanner reads from a shared settings file, such as `pyproject.toml`, is reported. It also tells a newly added lockfile from a modified one, and moves advisories that were already present in the base lockfile into `scan.outside` for information instead of counting them as new candidates.
 - `config`: a `Config`, from `parseConfig` or `loadConfig`.
 - `resolveTool`: from `createToolResolver`.
 - `only` and `skip` (optional): scanner names to run, or to leave out.

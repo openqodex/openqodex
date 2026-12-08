@@ -38,7 +38,6 @@ import type {
   ScanResult,
   ScannerRunSummary,
   ScannerSelection,
-  ScannerSeverity,
   ScannerSource,
   ScannerStages,
   StaticFinding,
@@ -56,7 +55,16 @@ import type { Adapter } from "./adapters/index.js";
 import { dropFixtureFindings, overlapsCoverage } from "./filter.js";
 import { laptopScratch, scratchAt, type Scratch } from "./scratch.js";
 import { SEMGREP_MAX_TARGET_BYTES } from "./adapters/semgrep.js";
-import { copyUnanchoredFlag, isUnanchoredFinding } from "./adapters/osv-scanner.js";
+import {
+  baseAdvisoryKey,
+  copyDependencyFact,
+  copyUnanchoredFlag,
+  getBaseAdvisoryMap,
+  getDependencyFact,
+  isUnanchoredFinding,
+  severityRank,
+  type BaseAdvisoryMap,
+} from "./adapters/osv-scanner.js";
 import { findMarkers, SUPPRESSION_MARKERS } from "./suppression.js";
 
 // A custom scanner prepared by the custom module. `skipped` is set when the
@@ -91,6 +99,7 @@ type Outcome = {
   findings: StaticFinding[];
   secrets: string[];
   checked?: { token: string; files: string[] }[];
+  baseAdvisories?: BaseAdvisoryMap;
 };
 
 export async function runScanners(args: {
@@ -216,6 +225,79 @@ export async function runScanners(args: {
     if (stage !== null) dropped.set(f, stage);
     return stage === null;
   });
+  const baseAdvisories = outcomes.find((o) => o.baseAdvisories !== undefined)?.baseAdvisories;
+  const baseMatched = new Set<StaticFinding>();
+  if (baseAdvisories && baseAdvisories.size > 0) {
+    // Collect head versions per (filePath, packageName, advisoryId) across all
+    // raw lockfile findings carrying dependency facts, so an untouched
+    // pre-existing vulnerable version still counts in Vh when deciding whether
+    // another vulnerable copy was added rather than bumped in place.
+    const headVersions = new Map<string, Map<string, Set<string>>>();
+    for (const f of raw) {
+      const fact = getDependencyFact(f);
+      if (!fact) continue;
+      let byKey = headVersions.get(f.filePath);
+      if (!byKey) {
+        byKey = new Map();
+        headVersions.set(f.filePath, byKey);
+      }
+      for (const id of [f.ruleId, ...(fact.aliases ?? [])]) {
+        if (!id) continue;
+        const key = baseAdvisoryKey(fact.name, id);
+        let versions = byKey.get(key);
+        if (!versions) {
+          versions = new Set();
+          byKey.set(key, versions);
+        }
+        versions.add(fact.version);
+      }
+    }
+    for (const f of merged) {
+      if (informational.has(f)) continue;
+      const fact = getDependencyFact(f);
+      if (!fact) continue;
+      const baseByKey = baseAdvisories.get(f.filePath);
+      if (!baseByKey) continue;
+      const ids = [f.ruleId, ...(fact.aliases ?? [])];
+      const baseVersions = new Set<string>();
+      let maxBaseRank = -1;
+      for (const id of ids) {
+        if (!id) continue;
+        const entry = baseByKey.get(baseAdvisoryKey(fact.name, id));
+        if (!entry) continue;
+        for (const v of entry.versions) baseVersions.add(v);
+        if (entry.maxSeverityRank > maxBaseRank) maxBaseRank = entry.maxSeverityRank;
+      }
+      // Base severity ranks come from osv-scanner's CVSS scale, whereas
+      // cargo-deny rates every vulnerability "high" regardless of CVSS score.
+      // Only compare severity ranks for findings on the same scale.
+      const worsened = f.source === "osv-scanner" && severityRank(f.severity) > maxBaseRank;
+      if (baseVersions.size === 0 || worsened) continue;
+      if (baseVersions.has(fact.version)) {
+        informational.add(f);
+        baseMatched.add(f);
+        continue;
+      }
+      const headByKey = headVersions.get(f.filePath);
+      const vh = new Set<string>();
+      if (headByKey) {
+        for (const id of ids) {
+          if (!id) continue;
+          const versions = headByKey.get(baseAdvisoryKey(fact.name, id));
+          if (!versions) continue;
+          for (const v of versions) vh.add(v);
+        }
+      }
+      let added = 0;
+      for (const v of vh) if (!baseVersions.has(v)) added++;
+      let removed = 0;
+      for (const v of baseVersions) if (!vh.has(v)) removed++;
+      if (added <= removed) {
+        informational.add(f);
+        baseMatched.add(f);
+      }
+    }
+  }
   let own: StaticFinding[] = [];
   if (coverage) {
     // A changed settings file and an added suppression comment silence their
@@ -299,7 +381,14 @@ export async function runScanners(args: {
     const id = `o${i + 1}`;
     ids.set(f, id);
     dropped.set(f, "shown");
-    return { ...f, message: redactCut(f.message, secrets), id, token: `${f.source}:${f.ruleId}`, reviewSeverity: mapScannerSeverity(f.severity) };
+    return {
+      ...f,
+      message: redactCut(f.message, secrets),
+      id,
+      token: `${f.source}:${f.ruleId}`,
+      reviewSeverity: mapScannerSeverity(f.severity),
+      ...(baseMatched.has(f) ? { outsideReason: "base_advisory" as const } : {}),
+    };
   });
   const { trail, omitted, stages } = trailOf(raw.concat(own), { dropped, absorbed, ids, order, secrets });
 
@@ -592,6 +681,7 @@ async function runBuiltin(
     repoDir: string;
     changedPaths: string[];
     coverage?: DiffCoverage;
+    baseText?: (path: string) => Promise<string | null>;
     config: Config;
     resolveTool: ResolveTool;
     scratch: Scratch;
@@ -625,6 +715,7 @@ async function runBuiltin(
     ...(adapter.tree ? { treePaths: choice.paths.filter((p) => !args.changedPaths.includes(p)) } : {}),
     tool,
     coverage: args.coverage,
+    baseText: args.baseText,
     facts,
     scratch: args.scratch,
   });
@@ -697,6 +788,7 @@ function ranOutcome(
 ): Outcome {
   if (result.skipped) return skippedOutcome(scanner, "disabled", result.skipped, started, cost);
   const failed = result.error !== null && (result.findings.length === 0 || errorIsFailure || result.failed === true);
+  const baseAdvisories = getBaseAdvisoryMap(result);
   return {
     summary: {
       scanner,
@@ -712,6 +804,7 @@ function ranOutcome(
     findings: result.findings,
     secrets: result.secrets ?? [],
     checked: failed ? [] : result.checked,
+    ...(baseAdvisories ? { baseAdvisories } : {}),
   };
 }
 
@@ -805,6 +898,7 @@ export function toRunDirRelative(
     if (filePath === f.filePath && message === f.message) return f;
     const rebased = { ...f, filePath, message };
     copyUnanchoredFlag(f, rebased);
+    copyDependencyFact(f, rebased);
     return rebased;
   });
 }
@@ -874,18 +968,6 @@ function relativeUnder(dir: string, absolutePath: string): string | null {
   if (!rel || path.isAbsolute(rel)) return null;
   if (rel === ".." || rel.startsWith(`..${path.sep}`)) return null;
   return rel;
-}
-
-const SEVERITY_RANK: Record<ScannerSeverity, number> = {
-  critical: 4,
-  high: 3,
-  medium: 2,
-  low: 1,
-  info: 0,
-};
-
-function severityRank(s: ScannerSeverity): number {
-  return SEVERITY_RANK[s] ?? 0;
 }
 
 // Code unit order, the same on every machine (localeCompare is not).
