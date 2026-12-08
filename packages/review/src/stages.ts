@@ -270,7 +270,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
   const noteLine = (h: HunkRef, note: string) => `${h.id} ${h.fragment ? hunkFragmentLabel({ ...h, fragment: h.fragment }, oldPathOf(change, h.path)) : `${h.path}:${h.start}-${h.end}`}: ${note}`;
   const notes = hunks.flatMap((h) => h.note ? [noteLine(h, h.note)] : []);
   const exemptCount = new Set(hunks.filter((h) => h.exempt).map((h) => h.part?.whole ?? h.id)).size;
-  if (exemptCount > 0) notes.push(`Skipped ${exemptCount} trivial deletion ${exemptCount === 1 ? "range" : "ranges"} from coverage checks (blank lines or generated lockfile).`);
+  if (exemptCount > 0) notes.push(`Skipped ${exemptCount} trivial deletion ${exemptCount === 1 ? "range" : "ranges"} from the coverage check. Each one removes only blank lines or lines of a generated lockfile.`);
   const isExemptUnit = (unit: ReviewUnit) => unit.hunks.length > 0 && unit.hunks.every((h) => h.exempt);
   const rounds: CorrectionRound[] = [];
   const closedRuns = new Map<Run, Promise<void>>();
@@ -471,7 +471,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       if (answer === null) {
         causes.push({ cause: last !== null ? lastCause : !began && stopped("find") ? stoppedCause("find") : "deadline_timeout", unit: unit.id });
         missing.push(!began ? `unit ${unit.id} was not started: ${last ?? (stopped("find") ? "the review stopped" : ranOut("the finders' time ran out"))}` : `unit ${unit.id} was not examined by ${pass}: ${last ?? ranOut("the finders' time ran out")}`);
-        for (const h of unit.hunks) missing.push(`hunk ${h.id} of ${h.path}:${h.start}-${h.end} was not examined by the ${pass} pass`);
+        for (const h of unit.hunks) if (!h.exempt) missing.push(`hunk ${h.id} of ${h.path}:${h.start}-${h.end} was not examined by the ${pass} pass`);
       }
     });
 
@@ -616,7 +616,9 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     const findingOf = (v: VerifyVerdict, c: VerifyCandidate): FindingV2 => {
       return { severity: v.severity, category: v.category, confidence: v.confidence, file_path: v.file_path, line_number: v.line_number, ...(v.line_end !== undefined ? { line_end: v.line_end } : {}), title: v.title, problem: v.problem, consequence: v.consequence, fix: v.fix, suggested_change: v.suggested_change ?? null, source: sourceOf(c), candidate: c.kind === "scanner" ? c.id : null, ...(v.rule ? { rule: v.rule } : {}) };
     };
-    const summary = synthesizeSummary({ units, findings, changedFiles: change.files.map((f) => f.path) });
+    // Files with no hunk (a binary, a rename or a mode change) are left out, so
+    // they never add "It also changes 1 other file." to a one-topic review.
+    const summary = synthesizeSummary({ units, findings, changedFiles: [...new Set(units.flatMap((u) => u.hunks.map((h) => h.path)))] });
     const manifestLenses = [...args.manifest.lenses];
     const manifestLensNames = new Set(manifestLenses.map((l) => l.name));
     for (const lens of unitLenses.values()) {

@@ -10,6 +10,8 @@
 //    single-topic review's exact summary string.
 // 6. Unmentioned files omit or mis-pluralize "It also changes N other files."
 //    or exceed the ~280-character multi-entry cap.
+// 7. A changed file with no hunk (a binary) adds "It also changes 1 other file."
+//    to a one-unit, one-topic review.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -355,6 +357,25 @@ describe("Issue #573: deterministic multi-unit summary synthesis", () => {
       changedFiles: ["src/app.ts"],
     });
     expect(onePass).toBe("Reviewed units u1. The operation changed.");
+  });
+
+  it("does not count a binary file with no hunk as another changed file in a one-topic review", async () => {
+    const { dir, change } = await makeGitChange(
+      { "src/app.ts": "export const x = 1;\n", "assets/logo.bin": "\u0000\u0001base" },
+      { "src/app.ts": "export const x = 2;\n", "assets/logo.bin": "\u0000\u0001head" },
+    );
+    expect(change.files.map((f) => f.path)).toContain("assets/logo.bin");
+
+    const run = await runSummaryReview({
+      dir,
+      change,
+      analysisFor: (unit) => [
+        { hunks: unit.hunks.map((h) => h.id), changed: "The operation changed.", could_break: "None.", outcome: "ruled_out" as const, why: "Safe." },
+      ],
+    });
+
+    expect(run.plannedUnits).toHaveLength(1);
+    expect(run.result.report.summary).toBe("Reviewed units u1. The operation changed.");
   });
 
   it("weights entries by their own hunks rather than unit total size, ranks digest/lockfile/config last, and caps near 280 chars", () => {

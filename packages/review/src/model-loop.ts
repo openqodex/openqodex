@@ -49,9 +49,9 @@ function countdownLine(step: number): string | null {
   if (step < SOFT_LANDING_START || step >= MAX_CALLS_PER_ANSWER) return null;
   const remaining = MAX_CALLS_PER_ANSWER - step;
   if (remaining === 1) {
-    return "Note: 1 model call remains in this turn; your next reply must be the final JSON answer, and any tool call in it will not be run.";
+    return "Note: 1 model call remains in this turn. Your next reply must be the final JSON answer. A tool call in it will not be run.";
   }
-  return `Note: ${remaining} model calls remain in this turn; your final answer must be the JSON object.`;
+  return `Note: ${remaining} model calls remain in this turn. Your final answer must be the JSON object.`;
 }
 
 // ---------- retries, for keyed providers and opt-in hosts ----------
