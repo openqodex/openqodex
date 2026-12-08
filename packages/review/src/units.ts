@@ -1,5 +1,5 @@
-import { DELIVERY_ROW_BYTES, HUNK_CONTEXT_ROWS, registeredSecrets, fragmentSizes, fragmentSources, oldPathOf, setFragmentSource, changedHunks, diffEntry, indexedLines, reconstructOldText, fragmentLabel, textByteLine, hunkRows, partHeading, stagedDiffCache } from "@openqodex/core";
-import type { ByteLines, Change, HunkRef, ReviewUnit } from "@openqodex/core";
+import { DELIVERY_ROW_BYTES, HUNK_CONTEXT_ROWS, isGeneratedLockfilePath, registeredSecrets, fragmentSizes, fragmentSources, oldPathOf, setFragmentSource, changedHunks, diffEntry, indexedLines, reconstructOldText, fragmentLabel, textByteLine, hunkRows, partHeading, stagedDiffCache } from "@openqodex/core";
+import type { ByteLines, Change, DiffEntry, HunkRef, ReviewUnit } from "@openqodex/core";
 import { jsonSections, recognise, storeSections, storeRoot } from "./digest.js";
 import type { Digest, JsonEntry, JsonSections, StoreFile } from "./digest.js";
 import { DELIVER_LINES, pageRows } from "./conversation.js";
@@ -35,6 +35,30 @@ type DigestInput = { kind: "json" | "store"; root: string; text: string | null; 
 type DigestDetails = { fixed: string; entries: { path: string; lines: [number, number]; text: string }[] };
 const digestDetails = new WeakMap<ReviewUnit, DigestDetails>();
 const digestInputs = new WeakMap<HunkRef, DigestInput>();
+
+// True when every removed line of old range [start, end] is present in the
+// retained diff and contains only whitespace. Missing or unknown rows stay false.
+function isBlankRemovedRun(entry: DiffEntry, start: number, end: number): boolean {
+  const expected = end - start + 1;
+  if (expected <= 0) return false;
+  let seen = 0;
+  for (const { source } of indexedLines(entry, { side: "old", start, end })) {
+    seen++;
+    if (seen > expected) return false;
+    if (source.bytes === 0) continue;
+    if (source.bytes <= 64 * 1024) {
+      if (source.read(0, source.bytes).toString("utf8").trim() !== "") return false;
+      continue;
+    }
+    const decoder = new TextDecoder("utf-8");
+    for (let offset = 0; offset < source.bytes; offset += 64 * 1024) {
+      const chunk = source.read(offset, Math.min(64 * 1024, source.bytes - offset));
+      if (decoder.decode(chunk, { stream: true }).trim() !== "") return false;
+    }
+    if (decoder.decode().trim() !== "") return false;
+  }
+  return seen === expected;
+}
 
 // One inventory owns scheduling and coverage. Its parts retain the whole
 // obligation's identity, and deletions retain their distinct old intervals.
@@ -79,9 +103,23 @@ function inventoryOf(change: Change, read: Read, cache: ReturnType<typeof staged
     const point = points.get(h.path) ?? 0;
     points.set(h.path, point + 1);
     const p = change.deletionPoints.get(h.path)![point]!;
+    const entry = diffEntry(change, h.path);
     const run = cache.info(h.path)?.removed.find((r) => r.after === p.after && r.count === p.lines);
     const first = run?.oldStart ?? 1;
-    return { ...h, id: "", point, old: [first, first + p.lines - 1], deletion: { id: `${h.path}#${point}`, oldStart: first, oldEnd: first + p.lines - 1 } };
+    const last = first + p.lines - 1;
+    const file = filesByPath.get(h.path);
+    // Exempt only deletion-only hunks with known, non-empty diff rows that
+    // either sit in a generated lockfile or remove whitespace-only lines.
+    const exempt = file?.binary !== true && entry !== undefined && run !== undefined && p.lines > 0
+      && (isGeneratedLockfilePath(h.path) || isBlankRemovedRun(entry, first, last));
+    return {
+      ...h,
+      id: "",
+      point,
+      old: [first, last],
+      deletion: { id: `${h.path}#${point}`, oldStart: first, oldEnd: last },
+      ...(exempt ? { exempt: true } : {}),
+    };
   });
   for (const path of change.uncovered ?? []) {
     const snapshot = snapshotOf(path);
@@ -245,6 +283,15 @@ function inventoryOf(change: Change, read: Read, cache: ReturnType<typeof staged
       + through(starts, page.end) - through(ends, page.start - 1) > MAX_BRIEF_BYTES - 2 * MAX_UNIT_DIFF_BYTES + partBytes)) { routes.delete(path); continue; }
     input.sections = sections;
     input.pages = [...active].sort((a, b) => a.start - b.start);
+  }
+  // A large JSON lockfile routed to a digest unit is exempt only when every
+  // changed hunk in that lockfile is deletion-only; any added or modified line
+  // keeps the whole digest unit required.
+  for (const [path, input] of routes) if (input.kind === "json" && isGeneratedLockfilePath(path)) {
+    const pathHunks = wholeByPath.get(path) ?? [];
+    if (!pathHunks.every((h) => Boolean(h.deletion) && h.exempt === true)) {
+      for (const h of pathHunks) delete h.exempt;
+    }
   }
   const out: HunkRef[] = [];
   const pagedInputs = new WeakMap<HunkRef, DigestInput>();
@@ -486,7 +533,7 @@ export function unitsOf(change: Change, hunks: HunkRef[], brief?: (unit: ReviewU
     if (!unit) return;
     // Estimates avoid growing trial renders. Check the real serialization only
     // at closure, and move the last entry out if metadata was underestimated.
-    if (brief && overBrief(unit)) {
+    if (brief && !(unit.hunks.length > 0 && unit.hunks.every((h) => h.exempt)) && overBrief(unit)) {
       // One entry whose local brief fits keeps its unit: only its interfaces
       // brief is over, and the staged review notes that pass alone.
       if (unit.hunks.length === 1 && Buffer.byteLength(brief(unit), "utf8") <= MAX_BRIEF_BYTES) {
@@ -544,7 +591,7 @@ export function unitsOf(change: Change, hunks: HunkRef[], brief?: (unit: ReviewU
           const candidate = digestUnit(processed, { kind: "json", text: [input.sections!.fixed, ...page.entries.map((e) => e.text), "Changed ranges:", ...processed.map((h) => `${h.path}:${h.start}-${h.end}${h.deletion ? ` removed ${h.old?.join("-") ?? ""}` : ""}`)].join("\n"), processed, omitted });
           if (!candidate.files.length) candidate.files = [ref.path];
           digestDetails.set(candidate, { fixed: input.sections!.fixed, entries: page.entries.map((e) => ({ ...e, path: ref.path })) });
-          if (!fitsDigest(candidate)) for (const h of processed) h.note = "This JSON digest and its fixed blocks exceed MAX_BRIEF_BYTES; it remains unread.";
+          if (!processed.every((h) => h.exempt) && !fitsDigest(candidate)) for (const h of processed) h.note = "This JSON digest and its fixed blocks exceed MAX_BRIEF_BYTES; it remains unread.";
           out.push(candidate);
         }
       } else {

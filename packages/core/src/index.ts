@@ -40,3 +40,4 @@ export { indexedLines, reconstructOldText } from "./diff-index.js";
 export * from "./instruction-files.js";
 
 export { isShippedInstructionFile, stripInstructionSections } from "./instruction-sections.js";
+export { isGeneratedLockfilePath } from "./file-kinds.js";

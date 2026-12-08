@@ -247,12 +247,16 @@ export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change
   const notes: string[] = [];
   if (!sameChange(answer.change_id, change)) errors.push(`change_id: use ${change.shortId}`);
   if (answer.unit !== unit.id) errors.push(`unit: use ${unit.id}`);
-  const required = unit.digest ? [{ id: unit.digest.id, path: unit.files[0], start: 0, end: 0 }] : unit.hunks;
-  // `examined` is the finder's account of every hunk; the delivery check
-  // proves each one reached it. Only changes that alter behaviour need an entry.
+  const all = unit.digest
+    ? [{ id: unit.digest.id, path: unit.files[0], start: 0, end: 0, exempt: unit.hunks.length > 0 && unit.hunks.every((h) => h.exempt) }]
+    : unit.hunks;
+  const required = all.filter((h) => !h.exempt);
+  // `examined` is the finder's account of every required hunk; the delivery check
+  // proves each one reached it. Membership checks run against all unit hunks so
+  // a diligent finder that lists an exempt hunk passes with zero errors.
   for (const h of required) if (!answer.examined.includes(h.id)) errors.push(`hunk ${h.id} of ${h.path}:${h.start}-${h.end} was not examined`);
   for (const id of new Set(answer.examined.filter((id, i) => answer.examined.indexOf(id) !== i))) errors.push(`examined: hunk ${id} is listed more than once`);
-  for (const id of [...answer.examined, ...answer.analysis.flatMap((a) => a.hunks)]) if (!required.some((h) => h.id === id)) errors.push(`hunk ${id} is not in unit ${unit.id}`);
+  for (const id of [...answer.examined, ...answer.analysis.flatMap((a) => a.hunks)]) if (!all.some((h) => h.id === id)) errors.push(`hunk ${id} is not in unit ${unit.id}`);
   for (const a of answer.analysis) {
     const ids = a.hunks.join(", ");
     if (a.outcome === "ruled_out" && !a.why?.trim()) errors.push(`analysis for ${ids} is ruled_out and needs \`why\`, one sentence`);
