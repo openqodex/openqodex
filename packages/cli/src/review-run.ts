@@ -18,12 +18,12 @@
 // The developer's files are never written. A tool failure, an incomplete
 // review and a missing reviewer all exit 2.
 import { join, relative, resolve, sep } from "node:path";
-import { MAX_DIFF_BYTES, OpenQodexError, STATE_DIR, buildDisplay, gateReceipt, openReportDir, reviewerPolicy, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, writeLatest, writeReportFiles } from "@openqodex/core";
+import { OpenQodexError, STATE_DIR, buildDisplay, gateReceipt, openReportDir, reviewerPolicy, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, writeLatest, writeReportFiles } from "@openqodex/core";
 import type { ChangeScope, Config, Display, Latest, ModelCompletionRecord, Report, ReviewerEntry, ReviewerSessionRecord, RunTarget, Severity } from "@openqodex/core";
-import { DEPTH_ENV, TIMED_OUT, closeModelReview, openaiChatReviewer, redactStored, reviewerOrder, runReviewCore } from "@openqodex/review";
+import { AUTO_LIMITS, DEPTH_ENV, TIMED_OUT, closeModelReview, openaiChatReviewer, redactStored, reviewerOrder, runReviewCore } from "@openqodex/review";
 import { REVIEWER_NAMES, entryName, loadConfig, passedLines, reviewerLabel, reviewerSpec, seatNames } from "@openqodex/core";
 import { machineProviders, resolveProvider, untrustedHomeLines } from "./providers.js";
-import type { AutoLimits, CorrectionRound, ReviewCoreResult, ReviewDeps, ReviewerDriver, ReviewModeInput } from "@openqodex/review";
+import type { CorrectionRound, ReviewCoreResult, ReviewDeps, ReviewerDriver, ReviewModeInput } from "@openqodex/review";
 import { createToolResolver } from "@openqodex/scanners";
 import { announceRepoFiles } from "./agents/repo-folder.js";
 import { checkoutOwner, laptopSnapshots } from "./checkout.js";
@@ -56,11 +56,6 @@ function timedOutLine(timeoutMs: number): string {
   const cap = seconds % 60 === 0 ? `${seconds / 60} minute` : `${seconds} second`;
   return `${TIMED_OUT} at the ${cap} cap; pass --timeout <seconds> to allow more`;
 }
-
-// What `--stages auto` holds a change to before it picks one-step: the size
-// the benchmark measured, the diff text the one-step brief carries, and the
-// most scanner candidates a one-step review answered well there.
-export const AUTO_LIMITS: AutoLimits = { lines: 30, diffBytes: MAX_DIFF_BYTES, candidates: 15 };
 
 // --stages, or review.stages without it: the mode the core runs this review in.
 export function reviewMode(stages: ReviewOptions["stages"], config: Config): ReviewModeInput {

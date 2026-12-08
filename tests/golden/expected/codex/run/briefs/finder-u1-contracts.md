@@ -1381,6 +1381,20 @@ used at app/server.py:16 (by name, unverified: the same name may be another thin
 Read .openqodex-review/neighbourhood.md for the remaining 13 symbols.
 
 
+## Docs and surfaces this change touches
+
+Docs, comments, schemas and code that match flags, environment variables, routes, keys, error codes or names from this change. Check whether the change makes any line here stale or contradicts it.
+
+- `items.db` (configKey, from app/search.py:11):
+  - app/server.py:10 (code): `DATABASE = "items.db"`
+- `DEPLOY_DIR` (env, from scripts/deploy.sh:7):
+  - scripts/deploy.sh:5 (code): `DEPLOY_DIR="${DEPLOY_DIR:-/srv/demo}"`
+  - scripts/deploy.sh:8 (code): `mkdir -p "$DEPLOY_DIR"`
+  - scripts/deploy.sh:9 (code): `cp -R app requirements.txt "$DEPLOY_DIR/"`
+  - scripts/deploy.sh:7 (code): `rm -rf $DEPLOY_DIR/`
+  - scripts/deploy.sh:11 (code): `for file in $(ls $DEPLOY_DIR); do`
+
+
 ## Patterns to weigh
 
 Each lens is a known bug pattern selected because this change matched its triggers. Look for the failure mode it describes in every changed line it applies to. A lens is a question to check against the code. When a listed pattern leads to a candidate, set `lens` to its name. The verifier applies the lens's confidence floor.
@@ -1492,13 +1506,40 @@ In Java and Kotlin the idiom is `createStatement()` plus
 `createNativeQuery` string glued together, where `prepareStatement`
 with bind parameters is the fix.
 
+### config-default-drift
+
+A config or schema file defines a key, default or required field that contradicts code readers or docs (confidence floor 0.7)
+
+A config file, environment template or schema can drift from the code that reads it.
+It can also drift from the docs that describe it.
+When a key, default or required field changes on one side only, a deploy fails or silently uses the wrong value.
+
+Check each changed key, default, type and required field against the code and docs in this snapshot:
+
+- Each renamed or removed key in YAML, JSON, TOML, `.env.example` or a schema matches the key the parser or env reader looks up.
+- Each default in a config template, schema or OpenAPI spec matches the fallback value in the code.
+- Each required field, enum value and type matches the validation and handler code.
+- Each changed key or default matches the doc tables and examples that name it.
+
+Flag when a changed config or schema line contradicts the code that reads it or a doc line in this snapshot.
+Cite the changed line.
+Quote the code or doc line that conflicts.
+
+Suppress when:
+
+- the file is a lockfile, generated output, or test data that tests invalid input on purpose,
+- the change updates the code readers and the docs to the same key and default,
+- the extra field is a standard metadata key that the parser ignores.
+
+Severity: `major` when a mismatched key, type or required field breaks parsing or changes runtime behavior; `minor` when only a template example or a doc default drifts.
+
 ## Your pass
 
 Pass: contracts
 
 - Interfaces: check callers and callees, compatibility, removed or changed behaviour, schema, config and API surface.
 - Conventions: check repo rules, naming, wording, clarity and tests.
-- Docs: check each changed doc line against the code it describes.
+- Docs: check each changed doc line against the code it describes. Check each doc under "Docs and surfaces this change touches" against the changed code too.
 
 ## How to work
 
@@ -1566,7 +1607,7 @@ Fields:
 - `change_id`: `597352237e51`.
 - `unit`: `u1`.
 - `examined`: every hunk id of this unit, exactly once. Listing a hunk states that you read it.
-- `analysis`: one entry per change that alters behaviour, before candidates. A hunk that changes only comments, blank lines, imports or formatting needs no entry.
+- `analysis`: one entry per change that alters behaviour, before candidates. A comment-only hunk on or directly above a declaration also needs an entry: check that the comment is still true. Other comment-only hunks, blank lines, imports and formatting need no entry.
 - `hunks`: the ids of the hunks that make that change, one or more.
 - `changed`: what changed. `could_break`: what that change could break. Use one or two short sentences each.
 - `outcome`: `candidate` when a candidate below raises it, or `ruled_out` when the code shows it is safe.

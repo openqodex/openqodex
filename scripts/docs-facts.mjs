@@ -397,7 +397,7 @@ if (!actionSteps.some((s) => s.run === "pnpm golden:check" && !s.full)) {
 // built packages export them. The review page names each budget's constant
 // once; every page that states a budget states the code's value, and a
 // paragraph that names a budget holds no other KB or rendered-row number.
-const { MAX_UNIT_DIFF_BYTES, MAX_BRIEF_BYTES, DELIVER_LINES, GROUP_DIFF_BYTES } = await import(join(root, "packages/review/dist/index.js"));
+const { MAX_UNIT_DIFF_BYTES, MAX_BRIEF_BYTES, DELIVER_LINES, GROUP_DIFF_BYTES, SURFACE_BLOCK_BYTES } = await import(join(root, "packages/review/dist/index.js"));
 const { DELIVERY_ROW_BYTES, MAX_DIFF_BYTES } = await import(join(root, "packages/core/dist/index.js"));
 const fmt = (n) => n.toLocaleString("en-US");
 const kb = (bytes) => fmt(bytes / 1024);
@@ -412,7 +412,7 @@ for (const { name, text } of BUDGETS) {
   if (!read(reviewPage).includes(`${text} (\`${name}\`)`)) fail(reviewPage, `must say ${text} (\`${name}\`)`);
 }
 // The other KB values a budget paragraph may hold: each is an exported constant.
-const KB_VALUES = new Set([MAX_UNIT_DIFF_BYTES, MAX_BRIEF_BYTES, GROUP_DIFF_BYTES, MAX_DIFF_BYTES].map(kb));
+const KB_VALUES = new Set([MAX_UNIT_DIFF_BYTES, MAX_BRIEF_BYTES, GROUP_DIFF_BYTES, MAX_DIFF_BYTES, SURFACE_BLOCK_BYTES].map(kb));
 const BUDGET_NAME = /\b(?:DELIVER_LINES|MAX_UNIT_DIFF_BYTES|MAX_BRIEF_BYTES)\b|rendered rows|KB of rendered diff|brief bound/;
 for (const rel of BUDGET_PAGES) {
   const text = read(rel);
@@ -491,6 +491,16 @@ else {
   const named = groups.flatMap((l) => [...l.matchAll(/`([a-z]+)`/g)].map((m) => m[1]));
   if (questions.length === 0) fail(GRAPH_PAGE, "`openqodex graph help` lists no question; update this check");
   else if (!same(named, questions)) fail(GRAPH_PAGE, `"At a glance" groups the questions ${named.join(", ") || "nowhere"}; \`openqodex graph help\` lists ${questions.join(", ")}`);
+}
+
+// 11. The limits `auto` holds a change to, on every page that states them, as
+// the built review package exports them (AUTO_LIMITS): the command's
+// --stages auto and the library's mode option share one rule.
+const { AUTO_LIMITS } = await import(join(root, "packages/review/dist/index.js"));
+const AUTO_PAGES = ["docs/cli.md", "docs/library.md"];
+const AUTO_SENTENCE = `picks one-step when the change has at most ${fmt(AUTO_LIMITS.lines)} changed lines, its diff text fits the one-step brief's ${kb(AUTO_LIMITS.diffBytes)} KB, and the scanners raised at most ${fmt(AUTO_LIMITS.candidates)} candidates`;
+for (const rel of AUTO_PAGES) {
+  if (!read(rel).includes(AUTO_SENTENCE)) fail(rel, `must state the auto limits as the code has them: "${AUTO_SENTENCE}"`);
 }
 
 if (errors.length) {

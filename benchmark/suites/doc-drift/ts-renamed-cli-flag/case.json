@@ -1,0 +1,63 @@
+{
+  "id": "ts-renamed-cli-flag",
+  "guards": "renaming a CLI flag in TypeScript without updating the README is reported as documentation drift",
+  "language": "typescript",
+  "framework": "none",
+  "clean": false,
+  "bugs": [
+    {
+      "id": "stale-readme-cli-flag",
+      "file": "src/cli.ts",
+      "lines": [
+        43,
+        44
+      ],
+      "also": [
+        {
+          "file": "src/cli.ts",
+          "lines": [
+            16,
+            16
+          ]
+        }
+      ],
+      "anchor": {
+        "line": 43,
+        "text": "arg === \"--retry-limit\""
+      },
+      "mentions": [
+        "--max-retries",
+        "readme",
+        "documentation",
+        "docs"
+      ],
+      "kind": [
+        "bug",
+        "maintainability"
+      ],
+      "class": "contract-break",
+      "severity": "major",
+      "found_by": [
+        "reasoning"
+      ],
+      "truth": "The CLI parser renamed --max-retries to --retry-limit, but README.md still documents --max-retries. Users following the README get an unknown flag error. Update README.md to document --retry-limit.",
+      "tags": [],
+      "evidence": [
+        {
+          "file": "README.md",
+          "lines": [
+            8,
+            8
+          ]
+        },
+        {
+          "file": "README.md",
+          "lines": [
+            14,
+            14
+          ]
+        }
+      ]
+    }
+  ]
+}

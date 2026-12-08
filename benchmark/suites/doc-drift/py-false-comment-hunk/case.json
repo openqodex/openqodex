@@ -1,0 +1,53 @@
+{
+  "id": "py-false-comment-hunk",
+  "guards": "a comment-only edit above a Python function that states a false invariant contradicting the body is reported as documentation drift",
+  "language": "python",
+  "framework": "none",
+  "clean": false,
+  "bugs": [
+    {
+      "id": "false-invariant-comment",
+      "file": "limiter/window.py",
+      "lines": [
+        4,
+        4
+      ],
+      "anchor": {
+        "line": 4,
+        "text": "# Pure check: never mutates timestamps"
+      },
+      "mentions": [
+        "mutat",
+        "pure",
+        "append",
+        "in place",
+        "in-place",
+        "contradict",
+        "comment",
+        "cutoff",
+        "inclusive"
+      ],
+      "kind": [
+        "bug",
+        "maintainability",
+        "style"
+      ],
+      "class": "contract-break",
+      "severity": "minor",
+      "found_by": [
+        "reasoning"
+      ],
+      "truth": "The updated comment claims allow_request is a pure check that never mutates timestamps and excludes entries at now - window_seconds, but the unchanged body mutates timestamps in place (slice assignment and append) and retains ts >= cutoff. Correct the comment to describe the actual mutation and inclusive cutoff.",
+      "tags": [],
+      "evidence": [
+        {
+          "file": "limiter/window.py",
+          "lines": [
+            15,
+            19
+          ]
+        }
+      ]
+    }
+  ]
+}

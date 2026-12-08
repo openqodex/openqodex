@@ -1052,3 +1052,34 @@ node benchmark/run.mjs --suite conventions --reviewers model:gpt-6.1-sol --repea
 ```
 
 Score the saved run with `node benchmark/score.mjs <run-folder>`. A violation finding must name `CONTRIBUTING.md`. The exception and control must have no findings. The scorer checks those expectations from the saved case specs.
+
+## Doc-drift cases
+
+`--suite doc-drift` runs eight authored cases under `benchmark/suites/doc-drift/`, in TypeScript, Python and Go. Six cases plant one doc-drift bug each. In each, the change and the docs or comments that describe the code no longer agree:
+
+| Case | What the change does |
+|---|---|
+| `ts-renamed-cli-flag` | Renames a CLI flag in code. `README.md` still documents the old flag. |
+| `ts-renamed-env-var` | Renames an environment variable in a string literal. `.env.example` and `README.md` keep the old name. |
+| `ts-openapi-key-rename` | Renames a response field in a handler. `openapi.yaml` still requires the old field. |
+| `py-changed-default-docstring` | Changes a default timeout. The docstring 12 lines up and `docs/configuration.md` keep the old value. |
+| `py-false-comment-hunk` | Edits only a comment above a function. The new comment contradicts the unchanged body. |
+| `go-doc-claims-absent-flag` | Edits only a doc. It documents a flag the CLI does not define. |
+
+Two cases are clean controls. `clean-doc-refresh` updates code and `README.md` together. `clean-doc-typos` fixes typos and clarifies a doc so that it matches the code. Every planted bug has the class `contract-break`. Controls have no accepted extras, so any finding on them counts as false.
+
+These cases use the planted `case.json`, `base/` and `change/` format and the planted scoring rules. They have their own suite name and hashes. To select one case, use `--cases doc-drift/ts-renamed-cli-flag`, or `--suite doc-drift --cases ts-renamed-cli-flag`. They do not enter the frozen corpus or its splits. Unlike the convention cases, they pass no case config: the review uses its defaults.
+
+Build the cases without running a reviewer:
+
+```sh
+node benchmark/run.mjs --suite doc-drift --materialise-only --reviewers model:gpt-6.1-sol
+```
+
+Run one repeat with the model endpoint already configured:
+
+```sh
+node benchmark/run.mjs --suite doc-drift --reviewers model:gpt-6.1-sol --repeat 1 --max-usd 5 --review-max-usd 1 --max-minutes 15 --wave <wave>
+```
+
+Score the saved run with `node benchmark/score.mjs <run-folder>`. `benchmark/test/doc-drift.test.mjs` checks that every case builds, that every anchor sits on a changed line, and that a scripted run of the suite scores.

@@ -429,7 +429,7 @@ it("tells the verifier a doc the code contradicts is a finding at minor or highe
     expect(text).toContain("`observation` for style, naming, wording, clarity");
     expect(text).toContain("A doc that states something the code in this snapshot contradicts is a defect.");
     expect(text).toContain("Its tier is `finding`. Its severity is `minor` or higher, by the scale below.");
-    expect(text).toContain("Cite the changed doc line. When only the code changed, cite the changed code line and name the doc.");
+    expect(text).toContain("Cite the changed doc line. When only the code changed, cite the changed code line. Quote the doc or comment line it makes false in `reason`.");
     expect(text).toContain("A changelog, release note, plan or work log records history: an item on one is an observation.");
     expect(text).toMatch(/^- `tier`: .* A doc the code contradicts is a defect\.$/m);
   }
@@ -552,7 +552,7 @@ describe("grouped finder answer", () => {
     expect(text).not.toContain("For each hunk, write what changed");
     expect(text).toContain("When the change fixes one of several similar pieces, check the others. Raise the gap on the changed line and cite the unchanged sibling as evidence.");
     expect(text).toContain('- `version`: always "find-2".');
-    expect(text).toContain("- `analysis`: one entry per change that alters behaviour, before candidates. A hunk that changes only comments, blank lines, imports or formatting needs no entry.");
+    expect(text).toContain("- `analysis`: one entry per change that alters behaviour, before candidates. A comment-only hunk on or directly above a declaration also needs an entry: check that the comment is still true. Other comment-only hunks, blank lines, imports and formatting need no entry.");
     expect(text).toContain("- `outcome`: `candidate` when a candidate below raises it, or `ruled_out` when the code shows it is safe.");
     expect(text).toContain("- `why`: for `ruled_out` only, one sentence naming the code that rules it out.");
   });
@@ -617,6 +617,7 @@ it("confirms a candidate on an unchanged line only when a changed line causes it
     "That line must be one this change added or modified, or an anchor of a deletion. The finding starts there.",
     "A candidate on an unchanged line is about this change only when a changed line causes it.",
     "So is one the change fixed in a similar piece but not here. Cite that changed line.",
+    "So is an unchanged doc or comment that a changed code line makes false. Confirm it on that changed code line.",
     "Refute any other candidate on an unchanged line: its defect was there before this change.",
   ].join("\n"));
   expect(text).not.toContain("leaves it unfixed");

@@ -15,6 +15,10 @@
     {
       "name": "sql-string-concatenation",
       "confidenceFloor": 0.75
+    },
+    {
+      "name": "config-default-drift",
+      "confidenceFloor": 0.7
     }
   ],
   "instructions_hash": "76ebe99d5ac7eb3bfcf8cfce3800e7d9645de07707f045d5846c1563f7ec5ab4",

@@ -820,12 +820,14 @@ export function writingRules(fields: string[], namedFields = ["title", ...fields
 // the second reviewer's) leaves the tier sentence out, and a history item is
 // "not a defect". With the tier (the command-line tool's one-step review) it
 // keeps the verifier's tier sentence, and a history item is an observation.
+// The declared-design rule stays on the staged path only: there a script
+// checks the quoted doc line, and the one-step path has no such check.
 function docRule(tier: boolean): string[] {
   return [
     "- A doc that states something the code in this snapshot contradicts is a defect.",
     "  It can be a wrong command, flag, default or path, a behaviour the code lacks, or an example that cannot work.",
     tier ? "  Its tier is `finding`. Its severity is `minor` or higher, by the scale above." : "  Its severity is `minor` or higher, by the scale above.",
-    "  Cite the changed doc line. When only the code changed, cite the changed code line and name the doc.",
+    "  Cite the changed doc line. When only the code changed, cite the changed code line. Name the doc or comment it makes false.",
     `  A changelog, release note, plan or work log records history: an item on one is ${tier ? "an observation" : "not a defect"}.`,
   ];
 }
@@ -927,6 +929,7 @@ export function buildReviewerBrief(args: {
   // work steps then name its block and its answer files.
   hasGraph?: boolean;
   neighbourhoodBlock?: string;
+  surfaceBlock?: string;
   instructions?: string;
   instructionFiles?: readonly InstructionFile[];
   target?: RunTarget;
@@ -977,6 +980,7 @@ export function buildReviewerBrief(args: {
     candidatesBlockV2(scan),
     args.impactBlock ?? "",
     args.neighbourhoodBlock ?? "",
+    args.surfaceBlock ?? "",
     lensBlock(args.lenses),
     computeMissingTestSignal(change.changedPaths) ? MISSING_TESTS : "",
     changedFilesBlock(change),

@@ -1,5 +1,33 @@
 # openqodex
 
+## 0.29.0
+
+### Minor Changes
+
+- [#565](https://github.com/openqodex/openqodex/pull/565) [`42c8205`](https://github.com/openqodex/openqodex/commit/42c8205f9827d489b16fecee2515413b65bd2993) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - The reviewer now sees more of the code a change touches. When two hunks of a change sit in one function with unchanged lines between them, the brief shows those lines in a new "Flow context" block. In a staged review, the block also shows where a changed file in one review unit calls a changed file in another unit.
+
+  The brief now lists docs, comments, schemas and code that name what the change touches. A new "Docs and surfaces this change touches" block holds them. It covers flags, environment variables, routes, config keys, error codes and names. For example, when a change renames a CLI flag, the brief shows the README line that still documents the old flag. The block also shows an unchanged doc comment above a changed declaration, even when it sits outside the diff context. The index is built by a script on your machine, and no model picks what it holds.
+
+  In a staged review, each review unit now gets the lenses that fit its own files. A docs unit keeps its doc lens even when code units match more lenses. Two new lenses check documentation and configuration. `doc-drift` checks that a doc's flags, defaults, paths and examples match the code. `config-default-drift` checks that a config file, an environment template or a schema matches the code that reads it.
+
+  The reviewer now reports a doc or comment that the code contradicts as a finding, cited on the changed line. A comment-only hunk on or directly above a declaration now needs an analysis entry that checks the comment is still true. A staged verifier may keep a candidate as an observation when a doc or comment states that behavior on purpose. That verdict must quote the doc or comment line, and a script checks that the line exists in the snapshot. A security finding is never downgraded this way.
+
+  The review benchmark in the repository has a new `doc-drift` suite: six planted cases in TypeScript, Python and Go, and two clean controls. `docs/benchmark.md` says how to run it.
+
+- [#564](https://github.com/openqodex/openqodex/pull/564) [`ac54283`](https://github.com/openqodex/openqodex/commit/ac542831598e9667f8f9e6aa5ff70c57489229aa) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - The library's `reviewChange` keeps a server's event loop free. The code graph now runs in a worker thread, from `dist/graph-worker.js` in the package, and the full graph never enters the host's heap. The worker's heap is capped at `graph.max_heap_mb` plus 256 MB, beside the host's own. The snapshot is written and hashed without blocking. When the worker file is missing, as in a bundle that inlines `openqodex`, the graph runs on the main thread and `result.notes` says so. Keep `openqodex` external when you bundle a host.
+
+  `reviewChange` takes two new options, both off unless passed. `mode` picks `one-step`, `staged` or `auto`, and the result then carries `reviewMode`. `auto` uses the same limits as `review --stages auto`; check its findings on your own small pull requests before you make it a default. `retry` retries rate limits, overloads and dropped connections that your `classify` function names. Each retry asks `authorize` again with the new `retryOf` field, and is recorded as its own call. Use it or a retry of the whole review job, never both.
+
+  Two host helpers are new. `deepenForReview` deepens a shallow clone in fixed steps (200 commits per fetch, one fetch by default; raise `tries` for more) until the merge base is proven or the tries run out, with prompts and hooks off, and takes a `headRef` for pull requests from forks. `finderShare` wraps a budget so the finders stop at a share of the cap and the verifiers keep the rest.
+
+  The library docs add a scan-only recipe with `runScanners` and `LineSet`.
+
+### Patch Changes
+
+- [#561](https://github.com/openqodex/openqodex/pull/561) [`e7ddc99`](https://github.com/openqodex/openqodex/commit/e7ddc99d454a870248a771e12bf4bb2ba16086d1) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - A keyed provider on an OpenAI or Azure GPT-5 class model now reviews (issue 546). When a provider refuses `max_tokens`, OpenQodex sends the request once more with `max_completion_tokens` and keeps that name.
+
+- [#561](https://github.com/openqodex/openqodex/pull/561) [`d34b41a`](https://github.com/openqodex/openqodex/commit/d34b41aca64b91640934456d2c4960f12160c491) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - An Antigravity review now checks what the reviewer sends after its answer (issue 553). Output that cannot be read after the answer now fails the review. A breach found after a deadline or a stop now fails the review too.
+
 ## 0.28.0
 
 ### Minor Changes

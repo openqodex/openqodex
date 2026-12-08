@@ -15,17 +15,34 @@
 // 9. A trigger glob over the limit is accepted and silently matches nothing.
 // 10. A refusal does not name the lens file and escaped trigger glob.
 // 11. A valid trigger glob of exactly 1,024 characters is refused.
+// 12. selectLensesForUnit leaks lenses across units, selects lenses for an
+//     empty unit, or misses a unit's own lenses when another unit fills the
+//     global four-lens cap; or finalize rejects a finding citing any unit's
+//     lens when the manifest carries the union of units' lenses.
+// 13. doc-drift or config-default-drift misses its target doc/config/schema
+//     paths or fires on ordinary code files.
+// 14. MAX_UNIT_LENSES_BYTES is smaller than the four largest shipped lenses
+//     rendered in a finder brief, causing partBudget to under-reserve.
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { makeLineSet } from "../../../tests/line-set.mjs";
+import { lensBlock } from "./brief.js";
+import { buildFindBrief } from "./brief-staged.js";
+import { finalizeReview } from "./finalize.js";
 import {
+  MAX_UNIT_LENSES_BYTES,
   defaultLensDir,
   loadLensCatalog,
   parseLens,
+  selectLenses,
   selectLensesForDiff,
+  selectLensesForUnit,
   type Lens,
 } from "./lenses.js";
+import { finding, makeChange, makeConfig, makeManifest, makeScan, makeSubmission } from "./test-fixtures.js";
+import type { ReviewUnit } from "./types.js";
 
 const FILE_DIFF = [
   "diff --git a/src/api/billing.ts b/src/api/billing.ts",
@@ -175,9 +192,9 @@ describe("a lens a scanner rule covers (7)", () => {
 });
 
 describe("the shipped catalog", () => {
-  it("parses every lens, 49 of them, with unique names and usable bodies", () => {
+  it("parses every lens, 51 of them, with unique names and usable bodies", () => {
     const catalog = loadLensCatalog();
-    expect(catalog).toHaveLength(49);
+    expect(catalog).toHaveLength(51);
     const names = catalog.map((l) => l.name);
     expect(new Set(names).size).toBe(names.length);
     for (const l of catalog) {
@@ -195,4 +212,196 @@ describe("the shipped catalog", () => {
       expect(text, file).not.toMatch(/caught by|motivated this lens|qodex/i);
     }
   });
+
+  it("fits the rendered top four shipped lenses inside MAX_UNIT_LENSES_BYTES (14)", () => {
+    const catalog = loadLensCatalog();
+    const topFour = [...catalog]
+      .sort((a, b) => Buffer.byteLength(lensBlock([b], false, true), "utf8") - Buffer.byteLength(lensBlock([a], false, true), "utf8"))
+      .slice(0, 4);
+    const bytes = Buffer.byteLength(lensBlock(topFour, false, true), "utf8");
+    expect(bytes).toBeLessThanOrEqual(MAX_UNIT_LENSES_BYTES);
+  });
+});
+
+describe("doc-drift and config-default-drift triggers (13)", () => {
+  const catalog = () => loadLensCatalog();
+
+  it("triggers doc-drift on prose and doc paths and not on code files", () => {
+    const select = (file: string) =>
+      selectLensesForDiff({
+        diff: `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-old\n+new\n`,
+        files: [file],
+        catalog: catalog(),
+      }).map((l) => l.name);
+
+    for (const file of ["README.md", "packages/app/README.txt", "docs/cli.md", "site/docs/guide.txt", "notes/intro.mdx", "guide.rst"]) {
+      expect(select(file), file).toContain("doc-drift");
+    }
+    expect(select("src/auth.ts")).not.toContain("doc-drift");
+    expect(select("config.yaml")).not.toContain("doc-drift");
+  });
+
+  it("triggers config-default-drift on config and schema paths and not on code or markdown files", () => {
+    const select = (file: string) =>
+      selectLensesForDiff({
+        diff: `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-old\n+new\n`,
+        files: [file],
+        catalog: catalog(),
+      }).map((l) => l.name);
+
+    for (const file of [
+      "config.yaml",
+      "deploy/app.yml",
+      "settings.json",
+      "pyproject.toml",
+      ".env.example",
+      "apps/web/.env.example",
+      "openapi.spec",
+      "api/openapi-v3.yaml",
+      "schema.graphql",
+      "db/schema.prisma",
+    ]) {
+      expect(select(file), file).toContain("config-default-drift");
+    }
+    expect(select("src/auth.ts")).not.toContain("config-default-drift");
+    expect(select("README.md")).not.toContain("config-default-drift");
+    expect(select("package.json")).not.toContain("config-default-drift");
+    expect(select("tsconfig.json")).not.toContain("config-default-drift");
+  });
+});
+
+describe("selectLensesForUnit and union manifest in finalize (12)", () => {
+  const AUTH_DIFF = [
+    "diff --git a/src/auth.ts b/src/auth.ts",
+    "--- a/src/auth.ts",
+    "+++ b/src/auth.ts",
+    "@@ -1,2 +1,7 @@",
+    " export function register(app: any) {",
+    "+  app.post('/admin', (req: any) => {",
+    "+    const token = Math.random().toString(36);",
+    "+    const parsed = JSON.parse(req.body);",
+    "+    eval(parsed.expr);",
+    "+    return token;",
+    "+  });",
+    " }",
+  ].join("\n");
+
+  const README_DIFF = [
+    "diff --git a/README.md b/README.md",
+    "--- a/README.md",
+    "+++ b/README.md",
+    "@@ -1,2 +1,3 @@",
+    " # App",
+    "+Run with `--timeout 120` to set the default limit.",
+    " End.",
+  ].join("\n");
+
+  function authAndReadmeChange(withDiffs: boolean) {
+    const fullDiff = `${AUTH_DIFF}\n${README_DIFF}\n`;
+    return makeChange({
+      files: [
+        { path: "src/auth.ts", status: "modified", oldPath: null, binary: false },
+        { path: "README.md", status: "modified", oldPath: null, binary: false },
+      ],
+      changedPaths: ["src/auth.ts", "README.md"],
+      coverage: new Map([
+        ["src/auth.ts", makeLineSet([2, 3, 4, 5, 6, 7])],
+        ["README.md", makeLineSet([2])],
+      ]),
+      diff: fullDiff,
+      ...(withDiffs
+        ? {
+            diffs: [
+              { path: "src/auth.ts", text: `${AUTH_DIFF}\n` },
+              { path: "README.md", text: `${README_DIFF}\n` },
+            ],
+          }
+        : {}),
+    });
+  }
+
+  for (const withDiffs of [false, true]) {
+    it(`scopes auth and doc-drift lenses to their own units and accepts both in finalize (diffs=${withDiffs})`, () => {
+      const catalog = loadLensCatalog();
+      const change = authAndReadmeChange(withDiffs);
+
+      // An empty unit selects no lenses so partBudget measures fixed blocks without lenses.
+      expect(selectLensesForUnit(change, [], catalog)).toEqual([]);
+
+      // Globally, four higher-specificity code lenses fill the cap and crowd out doc-drift.
+      const globalNames = selectLenses(change).map((l) => l.name);
+      expect(globalNames).toHaveLength(4);
+      expect(globalNames).toContain("auth-missing-on-state-change-route");
+      expect(globalNames).not.toContain("doc-drift");
+
+      // Per unit, each unit gets only its own matching lenses.
+      const authLenses = selectLensesForUnit(change, ["src/auth.ts"], catalog);
+      const readmeLenses = selectLensesForUnit(change, ["README.md"], catalog);
+      expect(authLenses.map((l) => l.name)).toContain("auth-missing-on-state-change-route");
+      expect(authLenses.map((l) => l.name)).not.toContain("doc-drift");
+      expect(readmeLenses.map((l) => l.name)).toEqual(["doc-drift"]);
+
+      const authUnit: ReviewUnit = {
+        id: "u1",
+        files: ["src/auth.ts"],
+        hunks: [{ id: "h1", path: "src/auth.ts", start: 2, end: 7, deletion: false }],
+        diffBytes: 200,
+      };
+      const readmeUnit: ReviewUnit = {
+        id: "u2",
+        files: ["README.md"],
+        hunks: [{ id: "h2", path: "README.md", start: 2, end: 2, deletion: false }],
+        diffBytes: 80,
+      };
+      const scan = makeScan({ candidates: [] });
+      const config = makeConfig();
+      const authBrief = buildFindBrief({ change, scan, lenses: authLenses, config, secrets: [] }, authUnit, "local").text;
+      const readmeBrief = buildFindBrief({ change, scan, lenses: readmeLenses, config, secrets: [] }, readmeUnit, "local").text;
+
+      expect(authBrief).toContain("### auth-missing-on-state-change-route");
+      expect(authBrief).not.toContain("### doc-drift");
+      expect(readmeBrief).toContain("### doc-drift");
+      expect(readmeBrief).not.toContain("### auth-missing-on-state-change-route");
+
+      // The union of units' lenses lets finalize accept findings citing either unit's lens.
+      const union = [...authLenses, ...readmeLenses].map((l) => ({ name: l.name, confidenceFloor: l.confidenceFloor }));
+      const manifest = makeManifest(change, { lenses: union });
+      const report = finalizeReview({
+        change,
+        scan,
+        manifest,
+        config,
+        submission: makeSubmission({
+          change_id: change.id,
+          findings: [
+            finding({
+              file_path: "src/auth.ts",
+              line_number: 2,
+              category: "security",
+              severity: "major",
+              confidence: 0.9,
+              title: "Admin route lacks authentication",
+              source: "lens:auth-missing-on-state-change-route",
+              candidate: null,
+            }),
+            finding({
+              file_path: "README.md",
+              line_number: 2,
+              category: "bug",
+              severity: "minor",
+              confidence: 0.85,
+              title: "Documented timeout flag does not exist",
+              source: "lens:doc-drift",
+              candidate: null,
+            }),
+          ],
+          dropped: [],
+        }),
+      });
+      expect(report.findings.map((f) => f.source)).toEqual([
+        "lens:auth-missing-on-state-change-route",
+        "lens:doc-drift",
+      ]);
+    });
+  }
 });

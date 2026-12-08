@@ -10,9 +10,10 @@
 // brain reads a JSON object from it or refuses the call.
 import type { ModelRequest, ModelResponse, ModelReviewer } from "../reviewer.js";
 
-// What went wrong, for the retry (rate-limit, overloaded, network) and the
-// fallback (every kind but truncated, redirect, stopped and other).
-export type ProviderErrorKind = "rate-limit" | "overloaded" | "network" | "plan-limit" | "key-refused" | "model-unavailable" | "too-large" | "unreachable" | "truncated" | "redirect" | "stopped" | "other";
+// What went wrong, for the retry (rate-limit, overloaded, network), the
+// resend (limit-field), and the fallback (every kind but limit-field,
+// truncated, redirect, stopped and other).
+export type ProviderErrorKind = "rate-limit" | "overloaded" | "network" | "limit-field" | "plan-limit" | "key-refused" | "model-unavailable" | "too-large" | "unreachable" | "truncated" | "redirect" | "stopped" | "other";
 
 export class ProviderError extends Error {
   constructor(
@@ -72,6 +73,7 @@ export type ChatOptions = {
 
 const MODEL_MISSING = /model[^.]{0,80}(not found|does not exist|not exist|unknown|invalid|not available|not supported)|no such model|unknown model|invalid model|model_not_found/i;
 const CONTEXT = /context length|context window|maximum context|context_length_exceeded|too many tokens|prompt is too long|input is too long/i;
+const LIMIT_FIELD = /max_completion_tokens/i;
 
 function retryAfter(value: string | null): number | null {
   if (value === null) return null;
@@ -90,16 +92,18 @@ export function openaiChatReviewer(o: ChatOptions): ModelReviewer {
     throw new ProviderError(kind, clean(message), oneLine(said), wait);
   };
   const limitMs = o.callTimeoutMs ?? CALL_TIMEOUT_MS;
+  let limitField: "max_tokens" | "max_completion_tokens" = "max_tokens";
 
   return {
     kind: "model",
     model: o.model,
     maxOutputTokens: o.maxOutputTokens,
     async complete(request: ModelRequest): Promise<ModelResponse> {
+      const sentLimitField = limitField;
       const body = JSON.stringify({
         model: o.model,
         stream: false,
-        max_tokens: request.maxOutputTokens,
+        [sentLimitField]: request.maxOutputTokens,
         messages: request.messages.map((m) => {
           if (m.role === "assistant") return { role: "assistant", content: m.text === "" && m.toolCalls.length > 0 ? null : m.text, ...(m.toolCalls.length > 0 ? { tool_calls: m.toolCalls.map((t) => ({ id: t.id, type: "function", function: { name: t.name, arguments: typeof t.args === "string" ? t.args : JSON.stringify(t.args ?? {}) } })) } : {}) };
           if (m.role === "tool") return { role: "tool", tool_call_id: m.toolCallId, content: m.text };
@@ -167,6 +171,10 @@ export function openaiChatReviewer(o: ChatOptions): ModelReviewer {
         if ([502, 503, 504, 529].includes(status)) return fail("overloaded", `${o.name} is overloaded (${oneLine(said)})`, said, retryAfter(response.headers.get("retry-after")));
         if (status === 402) return fail("plan-limit", `${o.name} hit its usage or plan limit (${oneLine(said)})`, said);
         if (status === 401 || status === 403) return fail("key-refused", o.keyEnv === null ? `${o.name} refused the request without a key.` : `${o.name} refused the key in ${o.keyEnv}.`, said);
+        if (status === 400 && sentLimitField === "max_tokens" && /\bmax_tokens\b/.test(said) && LIMIT_FIELD.test(said)) {
+          limitField = "max_completion_tokens";
+          return fail("limit-field", `${o.name} refused max_tokens for ${o.model}; the next request sends max_completion_tokens.`, said);
+        }
         if (status === 404 || (status === 400 && MODEL_MISSING.test(said))) return fail("model-unavailable", `${o.name} has no model ${o.model} (${oneLine(said)})`, said);
         if (status === 413 || (status === 400 && CONTEXT.test(said))) return fail("too-large", `the review is larger than ${o.model}'s context on ${o.name} (${oneLine(said)})`, said);
         return fail("other", told, said);

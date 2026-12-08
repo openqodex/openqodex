@@ -121,7 +121,7 @@ Fields:
 - A doc that states something the code in this snapshot contradicts is a defect.
   It can be a wrong command, flag, default or path, a behaviour the code lacks, or an example that cannot work.
   Its severity is `minor` or higher, by the scale above.
-  Cite the changed doc line. When only the code changed, cite the changed code line and name the doc.
+  Cite the changed doc line. When only the code changed, cite the changed code line. Name the doc or comment it makes false.
   A changelog, release note, plan or work log records history: an item on one is not a defect.
 - `category`: one of `bug`, `security`, `performance`, `maintainability`, `style`.
 - `confidence`: 0 to 1, set honestly. Findings at 0.7 or higher, and at a cited lens's floor, count toward the verdict. Findings from 0.5 up to the floor are shown as possible issues and never counted. Findings under 0.5 are dropped.
