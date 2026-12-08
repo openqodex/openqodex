@@ -26,8 +26,8 @@ import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { parseConfig } from "@openqodex/core";
-import type { ResolveTool } from "@openqodex/core";
+import { outsideFromScan, parseConfig } from "@openqodex/core";
+import type { Change, ResolveTool } from "@openqodex/core";
 import { getBaseAdvisoryMap, runOsvScanner } from "../src/adapters/osv-scanner.js";
 import { runScanners } from "../src/run.js";
 import { scratchAt } from "../src/scratch.js";
@@ -205,7 +205,13 @@ describe("issue #570: base vs head lockfile advisory diffing", () => {
     });
 
     expect(scan.candidates).toEqual([]);
-    expect(scan.outside).toEqual([expect.objectContaining({ filePath: "package-lock.json", ruleId: "GHSA-foo-0001" })]);
+    expect(scan.outside).toEqual([
+      expect.objectContaining({ filePath: "package-lock.json", ruleId: "GHSA-foo-0001", outsideReason: "base_advisory" }),
+    ]);
+    const outsideReport = outsideFromScan(scan, {
+      files: [{ path: "package-lock.json", status: "modified", binary: false, additions: 1, deletions: 1, hunks: [] }],
+    } as unknown as Change);
+    expect(outsideReport[0]?.notes).toEqual(["Already in the base lockfile before this change."]);
     expect(Object.keys(scan.outside![0]!)).not.toContain("dependencyFact");
     expect(stub.calls()).toHaveLength(2);
   });

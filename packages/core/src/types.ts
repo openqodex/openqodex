@@ -64,6 +64,9 @@ export type Candidate = StaticFinding & {
   // The tokens of other scanners' findings that named the same problem on
   // the same lines and were merged into this one; absent when none were.
   alsoReportedBy?: string[];
+  // Set on informational `scan.outside` entries demoted because the advisory
+  // was already present in the base lockfile, so reports state the right note.
+  outsideReason?: "base_advisory";
 };
 
 export type ScannerStatus =
@@ -142,7 +145,8 @@ export type SecretFingerprint = { length: number; sha256: string };
 
 export type ScanResult = {
   candidates: Candidate[];
-  // Tree advisories shown for information, never review candidates.
+  // Tree advisories and pre-existing base-lockfile advisories shown for
+  // information, never review candidates.
   outside?: Candidate[];
   scanners: ScannerRunSummary[];
   fixturesDropped: number;

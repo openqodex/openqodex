@@ -226,6 +226,7 @@ export async function runScanners(args: {
     return stage === null;
   });
   const baseAdvisories = outcomes.find((o) => o.baseAdvisories !== undefined)?.baseAdvisories;
+  const baseMatched = new Set<StaticFinding>();
   if (baseAdvisories && baseAdvisories.size > 0) {
     // Collect head versions per (filePath, packageName, advisoryId) across all
     // raw lockfile findings carrying dependency facts, so an untouched
@@ -274,6 +275,7 @@ export async function runScanners(args: {
       if (baseVersions.size === 0 || worsened) continue;
       if (baseVersions.has(fact.version)) {
         informational.add(f);
+        baseMatched.add(f);
         continue;
       }
       const headByKey = headVersions.get(f.filePath);
@@ -290,7 +292,10 @@ export async function runScanners(args: {
       for (const v of vh) if (!baseVersions.has(v)) added++;
       let removed = 0;
       for (const v of baseVersions) if (!vh.has(v)) removed++;
-      if (added <= removed) informational.add(f);
+      if (added <= removed) {
+        informational.add(f);
+        baseMatched.add(f);
+      }
     }
   }
   let own: StaticFinding[] = [];
@@ -376,7 +381,14 @@ export async function runScanners(args: {
     const id = `o${i + 1}`;
     ids.set(f, id);
     dropped.set(f, "shown");
-    return { ...f, message: redactCut(f.message, secrets), id, token: `${f.source}:${f.ruleId}`, reviewSeverity: mapScannerSeverity(f.severity) };
+    return {
+      ...f,
+      message: redactCut(f.message, secrets),
+      id,
+      token: `${f.source}:${f.ruleId}`,
+      reviewSeverity: mapScannerSeverity(f.severity),
+      ...(baseMatched.has(f) ? { outsideReason: "base_advisory" as const } : {}),
+    };
   });
   const { trail, omitted, stages } = trailOf(raw.concat(own), { dropped, absorbed, ids, order, secrets });
 

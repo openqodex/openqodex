@@ -197,10 +197,11 @@ export function openaiChatReviewer(o: ChatOptions): ModelReviewer {
       const whole = (v: unknown): number => wholeOrUndef(v) ?? 0;
       const details = u.prompt_tokens_details !== null && typeof u.prompt_tokens_details === "object" ? (u.prompt_tokens_details as Record<string, unknown>) : undefined;
       const promptTokens = whole(u.prompt_tokens);
+      const hasPromptDetails = wholeOrUndef(details?.cached_tokens) !== undefined || wholeOrUndef(details?.cache_write_tokens) !== undefined;
       const cacheRead = wholeOrUndef(details?.cached_tokens) ?? wholeOrUndef(u.cache_read_input_tokens);
       const cacheWrite = wholeOrUndef(details?.cache_write_tokens) ?? wholeOrUndef(u.cache_creation_input_tokens);
       const hasAnthropicCacheKeys = wholeOrUndef(u.cache_read_input_tokens) !== undefined || wholeOrUndef(u.cache_creation_input_tokens) !== undefined;
-      const inputTokensIncludesCache = hasAnthropicCacheKeys || (cacheRead ?? 0) + (cacheWrite ?? 0) > promptTokens ? false : undefined;
+      const inputTokensIncludesCache = (hasAnthropicCacheKeys && !hasPromptDetails) || (cacheRead ?? 0) + (cacheWrite ?? 0) > promptTokens ? false : undefined;
       return {
         message: {
           text: typeof choice.message.content === "string" ? choice.message.content : "",

@@ -175,7 +175,7 @@ function makeSeededShuffle(seed: number) {
 }
 
 describe("Issue #573: deterministic multi-unit summary synthesis", () => {
-  it("leads with the 40-line auth change, then the 25-line second code file, never import sort or .md across 3 units", async () => {
+  it("leads with the 40-line auth change, then the 25-line second code file, never leading with import sort or .md across 3 units", async () => {
     const pad = "x".repeat(900);
     const authLines = Array.from({ length: 40 }, (_, i) => `export const authRule_${i} = "${pad}";`).join("\n") + "\n";
     const billingLines = Array.from({ length: 25 }, (_, i) => `export const billingRule_${i} = "${pad}";`).join("\n") + "\n";

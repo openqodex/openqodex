@@ -339,6 +339,19 @@ describe("the chat client", () => {
         expectedCacheRead: 100,
         expectedFlag: undefined,
       },
+      {
+        // Gateways such as LiteLLM return both prompt_tokens_details and top-level
+        // Anthropic cache keys while already counting cached tokens in prompt_tokens.
+        usage: {
+          prompt_tokens: 1000,
+          completion_tokens: 20,
+          prompt_tokens_details: { cached_tokens: 800 },
+          cache_read_input_tokens: 800,
+        },
+        expectedInput: 1000,
+        expectedCacheRead: 800,
+        expectedFlag: undefined,
+      },
     ];
     for (const tc of cases) {
       const s: Stub = await track(startChatStub(() => ({ body: chatReply({ text: '{"ok":true}', usage: tc.usage }) })));

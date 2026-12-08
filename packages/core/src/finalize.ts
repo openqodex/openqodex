@@ -886,13 +886,20 @@ function fixedNotes(c: Candidate | undefined): string[] {
 
 const OUTSIDE_TREE_NOTE = "In the tree before this change.";
 const OUTSIDE_LOCKFILE_NOTE = "OpenQodex matched no changed line of this lockfile to this advisory.";
+const OUTSIDE_BASE_NOTE = "Already in the base lockfile before this change.";
 
 export function outsideFromScan(scan: ScanResult, change: Change): ReportFinding[] {
   const changed = new Set(change.files.map((f) => f.path));
   return (scan.outside ?? []).map((c) => ({
     ...candidateFinding(c),
     candidate: null,
-    notes: [changed.has(c.filePath) ? OUTSIDE_LOCKFILE_NOTE : OUTSIDE_TREE_NOTE],
+    notes: [
+      c.outsideReason === "base_advisory"
+        ? OUTSIDE_BASE_NOTE
+        : changed.has(c.filePath)
+          ? OUTSIDE_LOCKFILE_NOTE
+          : OUTSIDE_TREE_NOTE,
+    ],
   }));
 }
 
