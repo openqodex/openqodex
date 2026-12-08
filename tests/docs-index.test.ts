@@ -11,6 +11,14 @@
 //     the whole paragraph.
 //  5. A full stop inside a double-backtick code span ends the sentence.
 //  6. A paragraph that opens with emphasis is read as a list and skipped.
+//  7. A line that opens with three backticks and holds more backticks later
+//     opens a fence, so the prose after it is lost.
+//  8. An indented `## ` heading does not end the page's opening section.
+//  9. A heading with a paragraph directly below it makes one block, so the
+//     paragraph is skipped.
+// 10. An ordered list written `1)` is read as prose.
+// 11. An escaped backtick opens a code span and hides a sentence end.
+// 12. Two escaped backticks are read as a code span.
 //
 // The script finds docs/ beside its own folder, so each test runs a copy of
 // it in a temporary repository with its own docs/.
@@ -59,4 +67,28 @@ it("5. a full stop inside a double-backtick span does not end the sentence", () 
 
 it("6. a paragraph that opens with emphasis is prose", () => {
   expect(lineFor("*Emphasis* opens this. More.")).toBe("- [Page](page.md): *Emphasis* opens this.");
+});
+
+it("7. a line with backticks after its opening three is not a fence", () => {
+  expect(lineFor("```x``` opens this. More.")).toBe("- [Page](page.md): ```x``` opens this.");
+});
+
+it("8. an indented `## ` heading ends the opening section", () => {
+  expect(lineFor("  ## Later\n\nAfter the heading. More.")).toBe("- [Page](page.md)");
+});
+
+it("9. a heading with a paragraph directly below it does not hide the paragraph", () => {
+  expect(lineFor("### Intro\nThe real prose. More.")).toBe("- [Page](page.md): The real prose.");
+});
+
+it("10. an ordered list written `1)` is not prose", () => {
+  expect(lineFor("1) A list item. More.\n\nThe real prose. More.")).toBe("- [Page](page.md): The real prose.");
+});
+
+it("11. an escaped backtick does not open a code span", () => {
+  expect(lineFor("Escaped \\` here. Then `code`. More.")).toBe("- [Page](page.md): Escaped \\` here.");
+});
+
+it("12. two escaped backticks are not a code span", () => {
+  expect(lineFor("Use \\`a. b\\` here.")).toBe("- [Page](page.md): Use \\`a.");
 });
