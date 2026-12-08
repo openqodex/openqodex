@@ -208,9 +208,11 @@ The text is the author's claim. The brief tells the reviewer to check it against
 `review <branch>` reviews a branch that is not your current work, and `review '#42'` or `review https://github.com/<owner>/<repo>/pull/42` a pull request. Quote `#42` in a shell, where `#` starts a comment. A bare number is a branch name. The branch may be local, `origin/<name>`, or a branch on the remote that is fetched on demand.
 
 ```
-openqodex review feature/login
-openqodex review '#42'
+~/.openqodex/bin/openqodex review feature/login
+~/.openqodex/bin/openqodex review '#42'
 ```
+
+The bare `openqodex` command needs a global install; after `npx openqodex init`, use the launcher path above.
 
 The change is what the target added since it left its base: from the merge base of the two to the target's head, read from the commits, never from a work tree. Commits that landed on the base after the split are not part of it. The base is, in this order:
 

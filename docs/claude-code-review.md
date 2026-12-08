@@ -183,7 +183,7 @@ review my change with openqodex
 
 The skill tells Claude Code to run one command, `openqodex review`, wait for it, and show you the receipt it prints: the verdict, one line per finding and the absolute path of `report.html`. Then Claude Code asks "Fix all, or tell me which?" and fixes only the findings you name. Claude Code does not review the change itself and starts no subagent. In your own terminal, run `~/.openqodex/bin/openqodex review`, the full path `init` prints.
 
-A review uses your own Claude Code plan. It can take minutes. On the 2026-10-09 benchmark run, a review of a small change took about two minutes with Claude Code. `review` prints a line every 15 seconds while the reviewer works. `openqodex review --all` reviews the whole repository instead of one change.
+A review uses your own Claude Code plan. It can take minutes. On the 2026-10-09 benchmark run, a review of a small change took about two minutes with Claude Code. `review` prints a line every 15 seconds while the reviewer works. `~/.openqodex/bin/openqodex review --all` reviews the whole repository instead of one change.
 
 ## What the reviewer can and cannot do
 
@@ -235,9 +235,11 @@ Inside a repository, `init` also adds a git pre-push hook, so every push from th
 To review a pull request or a branch that is not your current work:
 
 ```
-openqodex review '#42'
-openqodex review <branch>
+~/.openqodex/bin/openqodex review '#42'
+~/.openqodex/bin/openqodex review <branch>
 ```
+
+The bare `openqodex` name needs a global install; after `npx openqodex init`, use `~/.openqodex/bin/openqodex`.
 
 OpenQodex fetches the pull request or the branch, checks it out in a temporary folder and reviews what it added since it left its base. Your working folder is not touched. When `gh` is installed, OpenQodex asks it for the pull request's base. A review of a branch or a pull request names its target, so Claude Code asks you before each one.
 
