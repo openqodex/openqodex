@@ -20,7 +20,7 @@ import type { ModelToolEntry, ReviewerUsage } from "@openqodex/core";
 import { TIMED_OUT, servingFailure } from "./agents/driver.js";
 import { ProviderError } from "./providers/openai-chat.js";
 import type { Turn } from "./agents/driver.js";
-import type { Budget, HostRetryOptions, Message, ModelResponse, ModelReviewer, ModelUsage, RetryClassification, ToolCallRequest, ToolDefinition } from "./reviewer.js";
+import type { Budget, HostRetryOptions, Message, ModelRequest, ModelResponse, ModelReviewer, ModelUsage, RetryClassification, ToolCallRequest, ToolDefinition } from "./reviewer.js";
 import { TOOL_DEFINITIONS, TOOL_NAMES, runTool } from "./tools/index.js";
 import type { ToolBox, ToolOutcome } from "./tools/index.js";
 import { usageTotals } from "./usage.js";
@@ -41,6 +41,18 @@ export const MODEL_SYSTEM = [
 // refused and say why).
 export const MAX_CALLS_PER_ANSWER = 40;
 export const MAX_TOOL_CALLS_PER_REPLY = 16;
+const SOFT_LANDING_START = 32;
+
+// One concise notice appended to the last tool result once a turn reaches
+// call 32, counting down the remaining model calls to MAX_CALLS_PER_ANSWER.
+function countdownLine(step: number): string | null {
+  if (step < SOFT_LANDING_START || step >= MAX_CALLS_PER_ANSWER) return null;
+  const remaining = MAX_CALLS_PER_ANSWER - step;
+  if (remaining === 1) {
+    return "Note: 1 model call remains in this turn; your next reply must be the final JSON answer, and any tool call in it will not be run.";
+  }
+  return `Note: ${remaining} model calls remain in this turn; your final answer must be the JSON object.`;
+}
 
 // ---------- retries, for keyed providers and opt-in hosts ----------
 
@@ -98,7 +110,7 @@ export type ModelBudgetState = { pending: Promise<void>; refused: boolean; findR
 export type ModelCaller = {
   // One model attempt for `purpose` on the transcript so far. `onInvoke` runs
   // just before the transport is called, once the budget said yes.
-  call(purpose: ModelPurpose, messages: readonly Message[], onInvoke: () => void): Promise<Called>;
+  call(purpose: ModelPurpose, messages: readonly Message[], onInvoke: () => void, toolChoice?: ModelRequest["toolChoice"]): Promise<Called>;
   // Every attempt so far, refused and failed ones included.
   readonly attempts: CallRecord[];
   // Ends the caller: no attempt starts after it, and one still running is
@@ -121,15 +133,22 @@ function readUsage(response: unknown): ModelUsage | string {
   if (typeof u.model !== "string" || u.model === "") return "usage.model is not a model name";
   if (!count(u.inputTokens) || !count(u.outputTokens)) return "usage.inputTokens and usage.outputTokens must be whole numbers of 0 or more";
   for (const k of ["cacheReadTokens", "cacheWriteTokens"]) if (u[k] !== undefined && !count(u[k])) return `usage.${k} must be a whole number of 0 or more`;
+  if (u.inputTokensIncludesCache !== undefined && typeof u.inputTokensIncludesCache !== "boolean") return "usage.inputTokensIncludesCache must be true or false";
   if (u.servedModel !== undefined && typeof u.servedModel !== "string") return "usage.servedModel is not a model name";
   if (u.costUsd !== undefined && u.costUsd !== null && !(typeof u.costUsd === "number" && Number.isFinite(u.costUsd) && u.costUsd >= 0)) return "usage.costUsd must be a number of 0 or more, or null";
+  const cacheReadTokens = u.cacheReadTokens as number | undefined;
+  const cacheWriteTokens = u.cacheWriteTokens as number | undefined;
+  const inputTokens =
+    u.inputTokensIncludesCache === false
+      ? (u.inputTokens as number) + (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0)
+      : (u.inputTokens as number);
   return {
     model: u.model,
     ...(u.servedModel !== undefined ? { servedModel: u.servedModel as string } : {}),
-    inputTokens: u.inputTokens as number,
+    inputTokens,
     outputTokens: u.outputTokens as number,
-    ...(u.cacheReadTokens !== undefined ? { cacheReadTokens: u.cacheReadTokens as number } : {}),
-    ...(u.cacheWriteTokens !== undefined ? { cacheWriteTokens: u.cacheWriteTokens as number } : {}),
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
     ...(u.costUsd !== undefined ? { costUsd: u.costUsd as number | null } : {}),
   };
 }
@@ -210,7 +229,7 @@ export function callModel(args: { reviewer: ModelReviewer; role: ReviewerRole; b
         running = null;
       }
     },
-    async call(purpose, messages, onInvoke) {
+    async call(purpose, messages, onInvoke, toolChoice) {
       let retryOf: string | null = null;
       let resent = false;
       // The provider's failure this call is retrying, said again when no
@@ -229,7 +248,7 @@ export function callModel(args: { reviewer: ModelReviewer; role: ReviewerRole; b
           if (!(await sleep(slot - now()))) return { failure: stopped ?? "the review stopped" };
           if ((pace.hold ?? 0) <= slot) break;
         }
-        const out = await once(purpose, messages, onInvoke, retryOf);
+        const out = await once(purpose, messages, onInvoke, retryOf, toolChoice);
         if (!("error" in out)) return out;
         const failed = { failure: out.failure };
         last = failed;
@@ -259,14 +278,22 @@ export function callModel(args: { reviewer: ModelReviewer; role: ReviewerRole; b
     },
   };
   // One request: the budget asked, the transport called once.
-  async function once(purpose: ModelPurpose, messages: readonly Message[], onInvoke: () => void, retryOf: string | null): Promise<Once> {
+  async function once(purpose: ModelPurpose, messages: readonly Message[], onInvoke: () => void, retryOf: string | null, toolChoice?: ModelRequest["toolChoice"]): Promise<Once> {
     if (stopped !== null) return { failure: stopped };
     if (late()) return { failure: DEADLINE_PASSED };
     n++;
     const callId = `${role}-${n}`;
     const base = { callId, reviewer: role, purpose, attempt: 1 as const, model: reviewer.model, ...(retryOf !== null ? { retryOf } : {}) };
     // The request as it will be sent, so the budget prices what is sent.
-    const request = { callId, attempt: 1 as const, purpose, messages: [...messages], tools: structuredClone(tools), maxOutputTokens: reviewer.maxOutputTokens };
+    const request: ModelRequest = {
+      callId,
+      attempt: 1 as const,
+      purpose,
+      messages: [...messages],
+      tools: structuredClone(tools),
+      ...(toolChoice !== undefined ? { toolChoice } : {}),
+      maxOutputTokens: reviewer.maxOutputTokens,
+    };
     const record: CallRecord = { ...base, inputTokens: null, outputTokens: null, outcome: "failed", durationMs: 0 };
     const earlier = budgetState.pending;
     let release!: () => void;
@@ -414,19 +441,27 @@ export function modelSession(args: { reviewer: ModelReviewer; role: ReviewerRole
       for (let step = 1; ; step++) {
         if (closed) return turn("", "the review stopped before the model answered");
         if (step > MAX_CALLS_PER_ANSWER) return turn("", `the reviewer made ${MAX_CALLS_PER_ANSWER} model calls without answering`);
-        const called = await caller.call(purpose, transcript, () => {
-          for (const e of pending) e.delivered = true;
-          pending = [];
-          if (!sent) {
-            sent = true;
-            sentRounds++;
-          }
-        });
+        const called = await caller.call(
+          purpose,
+          transcript,
+          () => {
+            for (const e of pending) e.delivered = true;
+            pending = [];
+            if (!sent) {
+              sent = true;
+              sentRounds++;
+            }
+          },
+          step === MAX_CALLS_PER_ANSWER ? "none" : undefined,
+        );
         if ("failure" in called) return turn("", called.failure);
         const { message } = called.response;
         transcript.push(freeze({ role: "assistant", text: message.text, toolCalls: message.toolCalls }));
         if (message.toolCalls.length === 0) return turn(message.text, null);
+        // On the final allowed call, run no tool and fail with the cap line.
+        if (step >= MAX_CALLS_PER_ANSWER) return turn("", `the reviewer made ${MAX_CALLS_PER_ANSWER} model calls without answering`);
         let outside = false;
+        const countdown = countdownLine(step);
         for (const [i, request] of message.toolCalls.entries()) {
           const out: ToolOutcome =
             i < MAX_TOOL_CALLS_PER_REPLY
@@ -452,7 +487,9 @@ export function modelSession(args: { reviewer: ModelReviewer; role: ReviewerRole
           };
           log.push(entry);
           pending.push(entry);
-          transcript.push(freeze({ role: "tool", toolCallId: request.id, name: request.name, text: out.text, ok: out.ok }));
+          const suffix = countdown !== null && i === message.toolCalls.length - 1 ? countdown : null;
+          const resultText = suffix === null ? out.text : out.text === "" ? suffix : out.text.endsWith("\n") ? `${out.text}${suffix}` : `${out.text}\n${suffix}`;
+          transcript.push(freeze({ role: "tool", toolCallId: request.id, name: request.name, text: resultText, ok: out.ok }));
           if (out.ok && out.inside !== true) outside = true;
         }
         // A served outside read ends the conversation. Refusals stay in the

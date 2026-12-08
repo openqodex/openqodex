@@ -51,12 +51,15 @@ export type ToolDefinition = {
 // exactly one transport attempt per `complete` and never retries (a retry
 // the host hid would be billed and logged as one call). `messages` is the
 // whole transcript so far; `tools` the tools the model may call.
+// `toolChoice`: optional hint to the provider; set to `"none"` on the final
+// allowed call of a turn while keeping `tools` non-empty.
 export type ModelRequest = {
   callId: string;
   attempt: 1;
   purpose: ModelPurpose;
   messages: Message[];
   tools: ToolDefinition[];
+  toolChoice?: "auto" | "none";
   maxOutputTokens: number;
   // Fires when the review stops or its deadline passes: a client that can
   // should end the request then, so no code keeps travelling and no call
@@ -68,6 +71,9 @@ export type ModelRequest = {
 // `usage` is what the provider reported for this one attempt: `model` the
 // model asked for, `servedModel` the one that answered when the provider
 // names it, `costUsd` when the host knows it (null or left out when not).
+// `inputTokensIncludesCache`: set to `false` when `inputTokens` excludes
+// `cacheReadTokens` and `cacheWriteTokens`, so the loop adds them into the
+// recorded `inputTokens`; leave `true` or unset otherwise.
 export type ModelUsage = {
   model: string;
   servedModel?: string;
@@ -75,6 +81,7 @@ export type ModelUsage = {
   outputTokens: number;
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
+  inputTokensIncludesCache?: boolean;
   costUsd?: number | null;
 };
 export type ModelResponse = { message: { text: string; toolCalls: ToolCallRequest[] }; usage: ModelUsage };

@@ -22,6 +22,7 @@
 //  9. A refusal of max_tokens is not learned: every request of a GPT-5 class
 //     model fails.
 import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { callModel } from "../src/model-loop.js";
 import { MAX_REPLY_BYTES, ProviderError, openaiChatReviewer } from "../src/providers/openai-chat.js";
 import type { ModelRequest } from "../src/reviewer.js";
 // @ts-expect-error a JavaScript helper shared with the end-to-end tests
@@ -297,5 +298,60 @@ describe("the chat client", () => {
     await c.complete(request());
     expect(stub!.requests[2]!.body.max_completion_tokens).toBe(8192);
     expect("max_tokens" in stub!.requests[2]!.body).toBe(false);
+  });
+
+  it("8. sends tool_choice only when request.toolChoice is set, keeping tools non-empty", async () => {
+    stub = await startChatStub(() => ({ body: chatReply({ text: '{"ok":true}' }) }));
+    const c = client(stub!.url);
+    await c.complete(request());
+    await c.complete(request({ toolChoice: "none" }));
+    expect(stub!.requests).toHaveLength(2);
+    expect("tool_choice" in stub!.requests[0]!.body).toBe(false);
+    expect(stub!.requests[1]!.body.tool_choice).toBe("none");
+    expect(stub!.requests[1]!.body.tools).toHaveLength(1);
+  });
+
+  it("8. marks uncached Anthropic-style and overflowing cache usage as inputTokensIncludesCache false while leaving OpenAI cached counts untouched", async () => {
+    const cases: { usage: Record<string, unknown>; expectedInput: number; expectedCacheRead?: number; expectedCacheWrite?: number; expectedFlag: boolean | undefined }[] = [
+      {
+        usage: { prompt_tokens: 1000, completion_tokens: 20, cache_read_input_tokens: 90000, cache_creation_input_tokens: 5000 },
+        expectedInput: 96000,
+        expectedCacheRead: 90000,
+        expectedCacheWrite: 5000,
+        expectedFlag: false,
+      },
+      {
+        usage: { prompt_tokens: 5000, completion_tokens: 20, cache_read_input_tokens: 3000 },
+        expectedInput: 8000,
+        expectedCacheRead: 3000,
+        expectedFlag: false,
+      },
+      {
+        usage: { prompt_tokens: 1000, completion_tokens: 20, prompt_tokens_details: { cached_tokens: 90000, cache_write_tokens: 5000 } },
+        expectedInput: 96000,
+        expectedCacheRead: 90000,
+        expectedCacheWrite: 5000,
+        expectedFlag: false,
+      },
+      {
+        usage: { prompt_tokens: 120, completion_tokens: 30, prompt_tokens_details: { cached_tokens: 100 } },
+        expectedInput: 120,
+        expectedCacheRead: 100,
+        expectedFlag: undefined,
+      },
+    ];
+    for (const tc of cases) {
+      const s: Stub = await track(startChatStub(() => ({ body: chatReply({ text: '{"ok":true}', usage: tc.usage }) })));
+      const reviewer = client(s.url);
+      const raw = await reviewer.complete(request());
+      expect(raw.usage.inputTokensIncludesCache).toBe(tc.expectedFlag);
+      const caller = callModel({ reviewer, role: "primary", now: Date.now });
+      const out = await caller.call("brief", [{ role: "user", text: "hi" }], () => {});
+      expect("response" in out).toBe(true);
+      expect(caller.attempts[0]!.inputTokens).toBe(tc.expectedInput);
+      expect(caller.attempts[0]!.cacheReadTokens).toBe(tc.expectedCacheRead);
+      expect(caller.attempts[0]!.cacheWriteTokens).toBe(tc.expectedCacheWrite);
+      await s.close();
+    }
   });
 });
