@@ -134,7 +134,10 @@ export function readCoverage(args: CoverageArgs): Coverage {
     reads.set(t.path, [...(reads.get(t.path) ?? []), t.range]);
   }
   const whole = (args.change.uncovered ?? []).map((path) => ({ path, start: 1, end: args.lineCount?.(path) ?? 0, deletion: false }));
-  const entries: Hunk[] = args.obligations ?? [...changedHunks(args.change), ...whole];
+  const allEntries: Hunk[] = args.obligations ?? [...changedHunks(args.change), ...whole];
+  const exemptEntries = allEntries.filter((h) => h.exempt === true);
+  const exemptCount = new Set(exemptEntries.map((h) => h.part?.whole ?? h.id ?? `${h.path}:${h.start}:${h.end}`)).size;
+  const entries: Hunk[] = exemptEntries.length ? allEntries.filter((h) => h.exempt !== true) : allEntries;
   // The final record joins the parts of one line; it keeps every part's id,
   // so a fragment is matched to the hunk that owns it, never by line alone.
   const seen = new Map<string, Set<string>>();
@@ -330,6 +333,7 @@ export function readCoverage(args: CoverageArgs): Coverage {
   return {
     hunks: hunks.length,
     covered: inventory.filter((h) => h.by !== undefined).length,
+    ...(exemptCount > 0 ? { exempt: exemptCount } : {}),
     unread,
     given,
     inventory,
@@ -584,7 +588,7 @@ export function modelCompletionRecord(args: {
     if (a.outcome === "refused") add(`the second reviewer: ${budgetRefusedLine(a.purpose, i + 1)}`);
   });
   if (args.failure) add(args.failure);
-  if (args.attempts.length === 0) add("no model call was made");
+  if (args.attempts.length === 0 && !(args.coverage.exempt && args.coverage.hunks === 0 && args.candidates.total === 0)) add("no model call was made");
   if (args.snapshot.after === null || args.snapshot.after !== args.snapshot.before) add("the snapshot changed while the reviewer read it");
   const defined = (t: ModelToolEntry) => args.tools.includes(t.tool);
   // Only successful calls fail the review. Refusal text is still served to the model.

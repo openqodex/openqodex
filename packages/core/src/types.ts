@@ -64,6 +64,9 @@ export type Candidate = StaticFinding & {
   // The tokens of other scanners' findings that named the same problem on
   // the same lines and were merged into this one; absent when none were.
   alsoReportedBy?: string[];
+  // Set on informational `scan.outside` entries demoted because the advisory
+  // was already present in the base lockfile, so reports state the right note.
+  outsideReason?: "base_advisory";
 };
 
 export type ScannerStatus =
@@ -142,7 +145,8 @@ export type SecretFingerprint = { length: number; sha256: string };
 
 export type ScanResult = {
   candidates: Candidate[];
-  // Tree advisories shown for information, never review candidates.
+  // Tree advisories and pre-existing base-lockfile advisories shown for
+  // information, never review candidates.
   outside?: Candidate[];
   scanners: ScannerRunSummary[];
   fixturesDropped: number;
@@ -697,6 +701,9 @@ export type HunkRef = {
   rows?: number;
   bytes?: number;
   note?: string;
+  // True for trivial deletion-only hunks exempt from examination and coverage
+  // requirements (blank-only deletions or deletion-only generated lockfiles).
+  exempt?: boolean;
 };
 
 // A find unit: one changed file, or a group of small files whose diffs stay
@@ -806,6 +813,8 @@ export type CompletionRecord = {
   coverage: {
     hunks: number;
     covered: number;
+    // Count of trivial deletion ranges exempt from coverage requirements; absent when 0.
+    exempt?: number;
     unread: (Pick<HunkRef, "path" | "start" | "end" | "deletion"> & Partial<Omit<HunkRef, "path" | "start" | "end" | "deletion">>)[];
     // A deletion's credited old lines are in `old`. `fragment` names bytes of
     // one line only, and `lineBytes` is that line's length.

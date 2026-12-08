@@ -4,6 +4,7 @@ import { MAX_CORRECTIONS, converse, deliverRanges } from "./conversation.js";
 import { TIMED_OUT, boundaryTurn, isBreach } from "./agents/driver.js";
 import type { Conversation, CorrectionRound, Speaker } from "./conversation.js";
 import { checkFindAnswer, checkVerifyAnswer } from "./evidence-check.js";
+import { isNonCodePath } from "./flow-context.js";
 import { fragmentSnapshotText } from "./line-fragments.js";
 import { lineCounter } from "./snapshot.js";
 import { MAX_BRIEF_BYTES, longestBrief, obligations, unitsOf, citedDigest } from "./units.js";
@@ -99,6 +100,129 @@ const normalTitle = (title: string) => title.toLowerCase().replace(/[^\p{L}\p{N}
 const candidateFile = (c: VerifyCandidate) => c.kind === "finder" ? c.candidate.file_path : c.candidate.filePath;
 const candidateLine = (c: VerifyCandidate) => c.kind === "finder" ? c.candidate.line_number : c.candidate.lineStart;
 
+const SUMMARY_MAX_CHARS = 280;
+const SUMMARY_MAX_ENTRIES = 3;
+
+function hunkChangedLines(h: HunkRef): number {
+  if (h.deletion) {
+    if (typeof h.deletion === "object") return Math.max(0, h.deletion.oldEnd - h.deletion.oldStart + 1);
+    if (h.old) return Math.max(0, h.old[1] - h.old[0] + 1);
+    return Math.max(1, h.end - h.start + 1);
+  }
+  return Math.max(0, h.end - h.start + 1);
+}
+
+// Deterministic multi-unit summary synthesis (Issue #573): collects analysis
+// entries in planned unit, pass and entry order, deduplicates hunks across
+// passes, ranks code changes above prose/lockfile/config/digest entries by
+// changed-line weight of each entry's own hunks, and joins up to 3 top
+// sentences from different files near 280 characters.
+export function synthesizeSummary(args: {
+  units: readonly ReviewUnit[];
+  findings: readonly { run: { order: number }; answer: FindAnswer; passRole: string }[];
+  changedFiles: readonly string[];
+}): string {
+  const { units, findings, changedFiles } = args;
+  const unitOrder = new Map(units.map((u, i) => [u.id, i]));
+  const unitById = new Map(units.map((u) => [u.id, u]));
+  const passOrder = (role: string) => (role.endsWith(":local") ? 0 : 1);
+  const ordered = [...findings].sort(
+    (a, b) =>
+      (unitOrder.get(a.answer.unit) ?? Infinity) - (unitOrder.get(b.answer.unit) ?? Infinity) ||
+      passOrder(a.passRole) - passOrder(b.passRole) ||
+      a.run.order - b.run.order,
+  );
+  const completedUnits = [...new Set(ordered.map((f) => f.answer.unit))];
+  const prefix = `Reviewed ${completedUnits.length === 0 ? "no completed finder units" : `units ${completedUnits.join(", ")}`}.`;
+  if (ordered.length === 0) return prefix;
+
+  const hunkNum = (id: string): number => {
+    const m = /^h(\d+)$/.exec(id);
+    return m ? Number(m[1]) : Infinity;
+  };
+  type RankedEntry = {
+    sentence: string;
+    weight: number;
+    nonCode: boolean;
+    unitIdx: number;
+    lowestHunkNum: number;
+    lowestHunkId: string;
+    files: string[];
+  };
+  const seenHunks = new Set<string>();
+  const entries: RankedEntry[] = [];
+  for (const f of ordered) {
+    const unit = unitById.get(f.answer.unit);
+    const unitIdx = unitOrder.get(f.answer.unit) ?? Infinity;
+    const hunksById = new Map((unit?.hunks ?? []).map((h) => [h.id, h]));
+    for (const a of f.answer.analysis) {
+      const sentence = a.changed.trim().replace(/\s+/g, " ").split(/(?<=[.!?])\s+/)[0] ?? "";
+      if (!sentence) continue;
+      const uniqueIds = [...new Set(a.hunks)];
+      const unseenIds = uniqueIds.filter((id) => !seenHunks.has(`${f.answer.unit}\0${id}`));
+      if (unseenIds.length === 0) continue;
+      for (const id of unseenIds) seenHunks.add(`${f.answer.unit}\0${id}`);
+      const isDigest = Boolean(unit?.digest && unseenIds.includes(unit.digest.id));
+      const resolved: HunkRef[] = [];
+      if (isDigest && unit?.digest) {
+        const processed = new Set(unit.digest.processed);
+        const digestHunks = unit.hunks.filter((h) => processed.has(h.id));
+        resolved.push(...(digestHunks.length ? digestHunks : unit.hunks));
+      } else {
+        for (const id of unseenIds) {
+          const ref = hunksById.get(id);
+          if (ref) resolved.push(ref);
+        }
+      }
+      const weight = resolved.reduce((sum, h) => sum + hunkChangedLines(h), 0);
+      const nonCode = isDigest || (resolved.length > 0 && resolved.every((h) => isNonCodePath(h.path)));
+      const files = [...new Set(resolved.length > 0 ? resolved.map((h) => h.path) : (unit?.files ?? []))];
+      const sortedIds = [...unseenIds].sort((x, y) => hunkNum(x) - hunkNum(y) || x.localeCompare(y));
+      const lowestHunkId = sortedIds[0] ?? "";
+      entries.push({
+        sentence,
+        weight,
+        nonCode,
+        unitIdx,
+        lowestHunkNum: hunkNum(lowestHunkId),
+        lowestHunkId,
+        files,
+      });
+    }
+  }
+  if (entries.length === 0) return prefix;
+
+  entries.sort(
+    (a, b) =>
+      Number(a.nonCode) - Number(b.nonCode) ||
+      b.weight - a.weight ||
+      a.unitIdx - b.unitIdx ||
+      a.lowestHunkNum - b.lowestHunkNum ||
+      a.lowestHunkId.localeCompare(b.lowestHunkId),
+  );
+
+  const joinSentence = (base: string, addition: string) => `${/[.!?]$/.test(base) ? base : `${base}.`} ${addition}`;
+  const selected: RankedEntry[] = [];
+  const mentionedFiles = new Set<string>();
+  let body = prefix;
+  for (const entry of entries) {
+    if (selected.length >= SUMMARY_MAX_ENTRIES) break;
+    if (selected.length > 0 && !entry.files.some((file) => !mentionedFiles.has(file))) continue;
+    const next = joinSentence(body, entry.sentence);
+    if (selected.length > 0 && next.length > SUMMARY_MAX_CHARS) break;
+    selected.push(entry);
+    body = next;
+    for (const file of entry.files) mentionedFiles.add(file);
+  }
+  const allFiles = new Set(changedFiles);
+  let otherFiles = 0;
+  for (const file of allFiles) if (!mentionedFiles.has(file)) otherFiles++;
+  if (otherFiles > 0) {
+    body = joinSentence(body, `It also changes ${otherFiles} other ${otherFiles === 1 ? "file" : "files"}.`);
+  }
+  return body;
+}
+
 // Which changed files a staged review finished. A file is finished when
 // every unit holding one of its ranges was answered by both finder passes,
 // none of its ranges is left unread, every candidate on it got a verdict,
@@ -145,6 +269,9 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
   // A fragment entry is named by its fragment label, never by a bare line.
   const noteLine = (h: HunkRef, note: string) => `${h.id} ${h.fragment ? hunkFragmentLabel({ ...h, fragment: h.fragment }, oldPathOf(change, h.path)) : `${h.path}:${h.start}-${h.end}`}: ${note}`;
   const notes = hunks.flatMap((h) => h.note ? [noteLine(h, h.note)] : []);
+  const exemptCount = new Set(hunks.filter((h) => h.exempt).map((h) => h.part?.whole ?? h.id)).size;
+  if (exemptCount > 0) notes.push(`Skipped ${exemptCount} trivial deletion ${exemptCount === 1 ? "range" : "ranges"} from the coverage check. Each one removes only blank lines or lines of a generated lockfile.`);
+  const isExemptUnit = (unit: ReviewUnit) => unit.hunks.length > 0 && unit.hunks.every((h) => h.exempt);
   const rounds: CorrectionRound[] = [];
   const closedRuns = new Map<Run, Promise<void>>();
   let live = 0;
@@ -279,7 +406,8 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
   let allCandidates: VerifyCandidate[] = [];
   const unitLenses = new Map<string, { name: string; confidenceFloor: number }>();
   try {
-    const jobs = units.flatMap((unit) => (["local", "contracts"] as const).map((pass) => ({ unit, pass }))).map((job, index) => ({ ...job, index }));
+    const activeUnits = units.filter((unit) => !isExemptUnit(unit));
+    const jobs = activeUnits.flatMap((unit) => (["local", "contracts"] as const).map((pass) => ({ unit, pass }))).map((job, index) => ({ ...job, index }));
     await pool(jobs, FINDERS_CONCURRENCY, async ({ unit, pass, index }) => {
       let answer: FindAnswer | null = null;
       let last: string | null = null;
@@ -310,7 +438,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
               const result = checkFindAnswer(value, unit, citationChange, read, allowedLenses);
               checked = result;
               run!.examined = result.answer.examined;
-              const unread: Hunk[] = result.parsed && pass === "local" && !unit.digest ? unit.hunks.filter((h) => !result.answer.examined.includes(h.id)) : [];
+              const unread: Hunk[] = result.parsed && pass === "local" && !unit.digest ? unit.hunks.filter((h) => !h.exempt && !result.answer.examined.includes(h.id)) : [];
               if (result.parsed && pass === "local") for (const h of undelivered(unit, brief.carried, trace, delivered)) if (!unread.some((u) => u.path === h.path && u.start === h.start && u.end === h.end && JSON.stringify(u.deletion) === JSON.stringify(h.deletion))) unread.push(h);
               return { report: null, errors: result.errors, notes: result.notes, unread, required: 0, disposed: 0 };
             },
@@ -343,7 +471,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       if (answer === null) {
         causes.push({ cause: last !== null ? lastCause : !began && stopped("find") ? stoppedCause("find") : "deadline_timeout", unit: unit.id });
         missing.push(!began ? `unit ${unit.id} was not started: ${last ?? (stopped("find") ? "the review stopped" : ranOut("the finders' time ran out"))}` : `unit ${unit.id} was not examined by ${pass}: ${last ?? ranOut("the finders' time ran out")}`);
-        for (const h of unit.hunks) missing.push(`hunk ${h.id} of ${h.path}:${h.start}-${h.end} was not examined by the ${pass} pass`);
+        for (const h of unit.hunks) if (!h.exempt) missing.push(`hunk ${h.id} of ${h.path}:${h.start}-${h.end} was not examined by the ${pass} pass`);
       }
     });
 
@@ -488,8 +616,9 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     const findingOf = (v: VerifyVerdict, c: VerifyCandidate): FindingV2 => {
       return { severity: v.severity, category: v.category, confidence: v.confidence, file_path: v.file_path, line_number: v.line_number, ...(v.line_end !== undefined ? { line_end: v.line_end } : {}), title: v.title, problem: v.problem, consequence: v.consequence, fix: v.fix, suggested_change: v.suggested_change ?? null, source: sourceOf(c), candidate: c.kind === "scanner" ? c.id : null, ...(v.rule ? { rule: v.rule } : {}) };
     };
-    const analysis = findings.flatMap((f) => f.answer.analysis).map((a) => a.changed.trim().replace(/\s+/g, " ")).find(Boolean)?.split(/(?<=[.!?])\s+/)[0];
-    const summary = `Reviewed ${findings.length === 0 ? "no completed finder units" : `units ${[...new Set(findings.map((f) => f.answer.unit))].join(", ")}`}.${analysis ? ` ${analysis}` : ""}`;
+    // Files with no hunk (a binary, a rename or a mode change) are left out, so
+    // they never add "It also changes 1 other file." to a one-topic review.
+    const summary = synthesizeSummary({ units, findings, changedFiles: [...new Set(units.flatMap((u) => u.hunks.map((h) => h.path)))] });
     const manifestLenses = [...args.manifest.lenses];
     const manifestLensNames = new Set(manifestLenses.map((l) => l.name));
     for (const lens of unitLenses.values()) {
@@ -830,7 +959,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     }
     return { report, submission, sessions, trace, usage: { calls, totals: usageTotals(calls) }, rounds, verdicts, missing: [...new Set(missing)], causes, required: requiredCandidates(scan, config).length, disposed: requiredCandidates(scan, config).filter((c) => !unverified.has(c.id)).length, obligations: hunks, briefCarried: sent.flatMap((r) => r.briefCarried), digestCarried: sent.flatMap((r) => r.digestCarried), delivered: runs.flatMap((r) => r.talk.carried.slice(0, Math.max(0, (r.session.sentRounds ?? r.talk.rounds) - 1)).flat()),
       answered: findings.length > 0 || verified.length > 0,
-      finishedUnits: units.filter((u) => (["local", "contracts"] as const).every((pass) => findings.some((f) => f.passRole === `finder:${u.id}:${pass}`))).map((u) => u.id),
+      finishedUnits: units.filter((u) => isExemptUnit(u) || (["local", "contracts"] as const).every((pass) => findings.some((f) => f.passRole === `finder:${u.id}:${pass}`))).map((u) => u.id),
       unverifiedFiles: [...new Set(allCandidates.filter((c) => unverified.has(c.id)).flatMap((c) => [candidateFile(c), ...(c.kind === "finder" ? units.filter((u) => c.foundBy.some((role) => role.startsWith(`finder:${u.id}:`))).flatMap((u) => [...u.files, ...u.hunks.map((h) => h.path)]) : [])]))] };
   } finally {
     clearInterval(heartbeat);

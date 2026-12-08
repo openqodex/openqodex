@@ -32,7 +32,9 @@
 // analysis is additive context, not a gate.
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { Guard } from "@openqodex/core";
 import type {
   AdapterResult,
   DiffCoverage,
@@ -41,8 +43,10 @@ import type {
   StaticFinding,
 } from "@openqodex/core";
 import { describeFailure, execTool, isOffline, runInChunks } from "../exec.js";
+import { overlapsCoverage } from "../filter.js";
 import { safeFileArgs } from "../safe-args.js";
 import { RUSTSEC_ID } from "../same-problem.js";
+import type { Scratch } from "../scratch.js";
 import type { Adapter } from "./index.js";
 import { anchorInLockfile } from "./lockfile-anchor.js";
 import { suchAs } from "./words.js";
@@ -61,7 +65,62 @@ export function copyUnanchoredFlag(from: StaticFinding, to: StaticFinding): void
   if (unanchoredFindings.has(from)) unanchoredFindings.add(to);
 }
 
-const OSV_TIMEOUT_MS = 90_000;
+export type DependencyFact = {
+  name: string;
+  version: string;
+  aliases?: string[];
+};
+
+// Dependency package, version and advisory aliases attached to lockfile
+// findings (osv-scanner and cargo-deny) without altering StaticFinding.
+const dependencyFacts = new WeakMap<StaticFinding, DependencyFact>();
+
+export function setDependencyFact(finding: StaticFinding, fact: DependencyFact): void {
+  dependencyFacts.set(finding, fact);
+}
+
+export function getDependencyFact(finding: StaticFinding): DependencyFact | undefined {
+  return dependencyFacts.get(finding);
+}
+
+export function copyDependencyFact(from: StaticFinding, to: StaticFinding): void {
+  const fact = dependencyFacts.get(from);
+  if (fact !== undefined) dependencyFacts.set(to, fact);
+}
+
+export type BaseAdvisoryEntry = {
+  versions: Set<string>;
+  maxSeverityRank: number;
+};
+
+// Base-commit advisories per normalized lockfile path, keyed by
+// baseAdvisoryKey(packageName, advisoryId).
+export type BaseAdvisoryMap = Map<string, Map<string, BaseAdvisoryEntry>>;
+
+const baseAdvisoryMaps = new WeakMap<AdapterResult, BaseAdvisoryMap>();
+
+export function getBaseAdvisoryMap(result: AdapterResult): BaseAdvisoryMap | undefined {
+  return baseAdvisoryMaps.get(result);
+}
+
+const SEVERITY_RANK: Record<StaticFindingSeverity, number> = {
+  critical: 4,
+  high: 3,
+  medium: 2,
+  low: 1,
+  info: 0,
+};
+
+export function severityRank(s: StaticFindingSeverity): number {
+  return SEVERITY_RANK[s] ?? 0;
+}
+
+export function baseAdvisoryKey(name: string, id: string): string {
+  return `${name}\0${id}`;
+}
+
+export const OSV_TIMEOUT_MS = 90_000;
+const BASE_MIN_BUDGET_MS = 1_000;
 const OSV_OUTPUT_MAX_BYTES = 16 * 1024 * 1024;
 // A lockfile bigger than this is not read for line mapping; its advisories
 // anchor to line 1.
@@ -130,7 +189,10 @@ export type OsvScannerRunArgs = {
   treePaths?: string[];
   tool: ResolvedTool | null;
   coverage?: DiffCoverage;
+  baseText?: (path: string) => Promise<string | null>;
+  scratch?: Scratch;
   lockfileLimits?: { fileBytes?: number; treeBytes?: number };
+  timeoutMs?: number;
 };
 
 // Besides the names above, the ones osv-scanner 2.6.0 matches by pattern:
@@ -149,7 +211,16 @@ function isLockfilePath(p: string): boolean {
 const LOOKUPS_OFF = ["--no-resolve", "--experimental-disable-plugins", "directory", "--no-call-analysis", "all"];
 
 export async function runOsvScanner(args: OsvScannerRunArgs): Promise<AdapterResult> {
-  const lockfiles = args.changedPaths.filter(isLockfilePath).map((p) => path.normalize(p));
+  const origPathByNorm = new Map<string, string>();
+  const lockfiles: string[] = [];
+  for (const p of args.changedPaths) {
+    if (!isLockfilePath(p)) continue;
+    const norm = path.normalize(p);
+    if (!origPathByNorm.has(norm)) {
+      origPathByNorm.set(norm, p);
+      lockfiles.push(norm);
+    }
+  }
   const changed = new Set(lockfiles);
   const tree = (args.treePaths ?? []).filter(isLockfilePath).map((p) => path.normalize(p)).filter((p) => !changed.has(p));
   if (lockfiles.length === 0 && tree.length === 0) return { findings: [], error: null };
@@ -166,27 +237,35 @@ export async function runOsvScanner(args: OsvScannerRunArgs): Promise<AdapterRes
   // One process per chunk of lockfiles, so a whole-repo list stays under
   // the argument limit; the findings of every chunk are merged.
   const tool = args.tool;
-  const scan = (paths: string[], completed?: StaticFinding[]) =>
-    runInChunks("osv-scanner", paths, OSV_TIMEOUT_MS, async (chunk, left) => {
+  const timeoutMs = args.timeoutMs ?? OSV_TIMEOUT_MS;
+  const scanIn = (
+    cwd: string,
+    paths: string[],
+    budgetMs: number,
+    lines: Map<string, string[]>,
+    opts: { coverage?: DiffCoverage },
+    completed?: StaticFinding[],
+  ) =>
+    runInChunks("osv-scanner", paths, budgetMs, async (chunk, left) => {
       // Escape only command arguments, so repository identity never depends
       // on the spelling needed to keep a leading dash out of flag parsing.
       const cliArgs = ["scan", "source", "--format", "json", ...LOOKUPS_OFF, ...safeFileArgs(chunk).flatMap((rel) => ["--lockfile", rel])];
       const run = await execTool(tool.path, cliArgs, {
-        cwd: args.repoDir,
+        cwd,
         timeoutMs: left,
         maxBytes: OSV_OUTPUT_MAX_BYTES,
         env: tool.env,
       });
       // The only failures are the ones that leave no report to read: the
       // binary did not start, the process was killed, or it overflowed.
-      const failed = describeFailure("osv-scanner", run, OSV_TIMEOUT_MS);
+      const failed = describeFailure("osv-scanner", run, budgetMs);
       if (failed) throw new Error(failed);
 
       let found: StaticFinding[];
       try {
-        found = parseOsvScannerJson(run.stdout, lockfileLines, {
-          repoDir: args.repoDir,
-          coverage: args.coverage,
+        found = parseOsvScannerJson(run.stdout, lines, {
+          repoDir: cwd,
+          coverage: opts.coverage,
         });
       } catch (err) {
         // THE JSON IS THE RESULT, AND ONLY AN UNREADABLE ONE IS A FAILURE.
@@ -209,20 +288,163 @@ export async function runOsvScanner(args: OsvScannerRunArgs): Promise<AdapterRes
       }
       return found;
     }, completed);
+  const headStarted = Date.now();
   const completed: StaticFinding[] = [];
   const [changedResult, treeError] = await Promise.all([
-    scan(lockfiles).then(
+    scanIn(args.repoDir, lockfiles, timeoutMs, lockfileLines, { coverage: args.coverage }).then(
       (findings) => ({ findings, error: null }),
       (err: unknown): { findings: StaticFinding[]; error: string } => ({ findings: [], error: errorMessage(err) }),
     ),
-    scan(tree, completed).then(
+    scanIn(args.repoDir, tree, timeoutMs, lockfileLines, { coverage: args.coverage }, completed).then(
       () => null,
       (err: unknown) => `Repository lockfiles: ${errorMessage(err)}`,
     ),
   ]);
+  const headElapsedMs = Date.now() - headStarted;
   const findings = changedResult.findings.concat(completed);
-  if (changedResult.error) return { findings, error: [changedResult.error, treeError].filter(Boolean).join("; ") };
-  return treeError && lockfiles.length > 0 ? { findings, error: null, note: treeError } : { findings, error: treeError };
+  const result: AdapterResult = changedResult.error
+    ? { findings, error: [changedResult.error, treeError].filter(Boolean).join("; ") }
+    : treeError && lockfiles.length > 0
+      ? { findings, error: null, note: treeError }
+      : { findings, error: treeError };
+
+  // Diff qualifying changed lockfiles against their base copy so pre-existing
+  // advisories on touched blocks can be classified without failing head results.
+  if (args.coverage && args.baseText && !changedResult.error) {
+    const baseBudgetMs = Math.max(0, timeoutMs - headElapsedMs);
+    if (baseBudgetMs >= BASE_MIN_BUDGET_MS) {
+      const qualifying = new Set<string>();
+      for (const f of changedResult.findings) {
+        if (isUnanchoredFinding(f)) continue;
+        if (changed.has(f.filePath) && overlapsCoverage(f, args.coverage)) {
+          qualifying.add(f.filePath);
+        }
+      }
+      if (qualifying.size > 0) {
+        const baseMap = await runBaseScan({
+          qualifying: [...qualifying],
+          origPathByNorm,
+          baseText: args.baseText,
+          maxBytes: args.lockfileLimits?.fileBytes ?? LOCKFILE_MAX_BYTES,
+          tempRoot: args.scratch?.temp ?? os.tmpdir(),
+          deadline: headStarted + timeoutMs,
+          scan: (cwd, paths, budgetMs, lines, baseCompleted) => scanIn(cwd, paths, budgetMs, lines, {}, baseCompleted),
+        });
+        if (baseMap && baseMap.size > 0) baseAdvisoryMaps.set(result, baseMap);
+      }
+    }
+  }
+  return result;
+}
+
+async function runBaseScan(opts: {
+  qualifying: string[];
+  origPathByNorm: Map<string, string>;
+  baseText: (filePath: string) => Promise<string | null>;
+  maxBytes: number;
+  tempRoot: string;
+  deadline: number;
+  scan: (
+    cwd: string,
+    paths: string[],
+    budgetMs: number,
+    lines: Map<string, string[]>,
+    completed: StaticFinding[],
+  ) => Promise<StaticFinding[]>;
+}): Promise<BaseAdvisoryMap | null> {
+  const baseTexts = new Map<string, string>();
+  await Promise.all(
+    opts.qualifying.map(async (rel) => {
+      try {
+        const text = await opts.baseText(opts.origPathByNorm.get(rel) ?? rel);
+        if (text === null) return;
+        if (Buffer.byteLength(text, "utf8") > opts.maxBytes) return;
+        baseTexts.set(rel, text);
+      } catch {
+        // Fail toward reporting head findings when base text cannot be read.
+      }
+    }),
+  );
+  if (baseTexts.size === 0) return null;
+  if (opts.deadline - Date.now() < BASE_MIN_BUDGET_MS) return null;
+
+  let baseDir: string;
+  try {
+    baseDir = await fs.promises.mkdtemp(path.join(opts.tempRoot, "openqodex-osv-base-"));
+  } catch {
+    return null;
+  }
+
+  const baseCompleted: StaticFinding[] = [];
+  try {
+    const guard = new Guard({ repoRoot: null, gitFolders: [], roots: [baseDir], noLinks: true });
+    const written: string[] = [];
+    for (const [rel, text] of baseTexts) {
+      const normalized = path.normalize(rel);
+      if (
+        !normalized ||
+        normalized === "." ||
+        normalized === ".." ||
+        path.isAbsolute(normalized) ||
+        normalized.startsWith(`..${path.sep}`) ||
+        normalized.includes("\0")
+      ) {
+        continue;
+      }
+      const dest = path.join(baseDir, normalized);
+      const checkRel = path.relative(baseDir, dest);
+      if (!checkRel || checkRel === ".." || checkRel.startsWith(`..${path.sep}`) || path.isAbsolute(checkRel)) {
+        continue;
+      }
+      try {
+        guard.write(dest, text);
+        written.push(normalized);
+      } catch {
+        // Guard refused path or write failed: fail toward reporting this lockfile.
+      }
+    }
+    if (written.length === 0) return null;
+
+    const remainingMs = opts.deadline - Date.now();
+    if (remainingMs < BASE_MIN_BUDGET_MS) return null;
+
+    const baseLines = new Map<string, string[]>(written.map((rel) => [rel, []]));
+    await opts.scan(baseDir, written, remainingMs, baseLines, baseCompleted);
+    return buildBaseAdvisoryMap(baseCompleted);
+  } catch {
+    // Base scan failed or timed out: keep any completed chunks and fail toward
+    // reporting the rest.
+    return baseCompleted.length > 0 ? buildBaseAdvisoryMap(baseCompleted) : null;
+  } finally {
+    await fs.promises.rm(baseDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+function buildBaseAdvisoryMap(findings: StaticFinding[]): BaseAdvisoryMap {
+  const map: BaseAdvisoryMap = new Map();
+  for (const f of findings) {
+    const fact = getDependencyFact(f);
+    if (!fact) continue;
+    const filePath = path.normalize(f.filePath);
+    let byKey = map.get(filePath);
+    if (!byKey) {
+      byKey = new Map();
+      map.set(filePath, byKey);
+    }
+    const rank = severityRank(f.severity);
+    for (const id of [f.ruleId, ...(fact.aliases ?? [])]) {
+      if (!id) continue;
+      const key = baseAdvisoryKey(fact.name, id);
+      const entry = byKey.get(key);
+      if (entry) {
+        entry.versions.add(fact.version);
+        if (rank > entry.maxSeverityRank) entry.maxSeverityRank = rank;
+      } else {
+        byKey.set(key, { versions: new Set([fact.version]), maxSeverityRank: rank });
+      }
+    }
+  }
+  return map;
 }
 
 // Register identity before any reads. Failed and budget-skipped reads still
@@ -318,6 +540,7 @@ export function parseOsvScannerJson(
       const range = anchored ?? { start: 1, end: 1 };
       const maxSeverityByVulnId = groupSeverityById(pkg.groups);
       const leaderOf = groupLeaders(pkg.groups);
+      const aliasesByLeader = groupAliasesByLeader(pkg.groups, pkg.vulnerabilities, leaderOf);
       if (!Array.isArray(pkg.vulnerabilities)) continue;
       for (const vuln of pkg.vulnerabilities as OsvVulnerability[]) {
         if (!vuln || typeof vuln !== "object") continue;
@@ -343,6 +566,14 @@ export function parseOsvScannerJson(
             : `https://osv.dev/vulnerability/${id}`,
         };
         if (anchored === null) unanchoredFindings.add(finding);
+        if (pkgName) {
+          const aliases = aliasesByLeader.get(id);
+          setDependencyFact(finding, {
+            name: pkgName,
+            version: pkgVersion,
+            ...(aliases && aliases.length > 0 ? { aliases } : {}),
+          });
+        }
         out.push(finding);
       }
     }
@@ -412,11 +643,62 @@ function groupLeaders(groups: unknown): Map<string, string> {
   if (!Array.isArray(groups)) return map;
   for (const g of groups as OsvGroup[]) {
     if (!g || typeof g !== "object" || !Array.isArray(g.ids)) continue;
-    const ids = (g.ids as unknown[]).filter((x): x is string => typeof x === "string");
+    const ids = (g.ids as unknown[]).filter((x): x is string => typeof x === "string" && x.length > 0);
+    if (ids.length === 0) continue;
     const leader = ids.find((id) => RUSTSEC_ID.test(id)) ?? ids[0]!;
     for (const id of ids) map.set(id, leader);
   }
   return map;
+}
+
+// Collect every advisory id in each group (group ids, group aliases and each
+// member vulnerability's aliases), keyed by the group's leader id.
+function groupAliasesByLeader(
+  groups: unknown,
+  vulns: unknown,
+  leaderOf: Map<string, string>,
+): Map<string, string[]> {
+  const sets = new Map<string, Set<string>>();
+  const add = (leader: string, id: string) => {
+    if (!id || id === leader) return;
+    let bucket = sets.get(leader);
+    if (!bucket) {
+      bucket = new Set<string>();
+      sets.set(leader, bucket);
+    }
+    bucket.add(id);
+  };
+  if (Array.isArray(groups)) {
+    for (const g of groups as OsvGroup[]) {
+      if (!g || typeof g !== "object" || !Array.isArray(g.ids)) continue;
+      const ids = (g.ids as unknown[]).filter((x): x is string => typeof x === "string" && x.length > 0);
+      if (ids.length === 0) continue;
+      const leader = leaderOf.get(ids[0]!) ?? ids[0]!;
+      for (const id of ids) add(leader, id);
+      if (Array.isArray(g.aliases)) {
+        for (const a of g.aliases) {
+          if (typeof a === "string") add(leader, a);
+        }
+      }
+    }
+  }
+  if (Array.isArray(vulns)) {
+    for (const v of vulns as OsvVulnerability[]) {
+      if (!v || typeof v !== "object") continue;
+      const vid = typeof v.id === "string" ? v.id : "";
+      if (!vid) continue;
+      const leader = leaderOf.get(vid) ?? vid;
+      add(leader, vid);
+      if (Array.isArray(v.aliases)) {
+        for (const a of v.aliases) {
+          if (typeof a === "string") add(leader, a);
+        }
+      }
+    }
+  }
+  const out = new Map<string, string[]>();
+  for (const [leader, set] of sets) out.set(leader, [...set]);
+  return out;
 }
 
 function severityForVuln(
