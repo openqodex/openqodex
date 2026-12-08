@@ -697,6 +697,9 @@ export type HunkRef = {
   rows?: number;
   bytes?: number;
   note?: string;
+  // True for trivial deletion-only hunks exempt from examination and coverage
+  // requirements (blank-only deletions or deletion-only generated lockfiles).
+  exempt?: boolean;
 };
 
 // A find unit: one changed file, or a group of small files whose diffs stay
@@ -806,6 +809,8 @@ export type CompletionRecord = {
   coverage: {
     hunks: number;
     covered: number;
+    // Count of trivial deletion ranges exempt from coverage requirements; absent when 0.
+    exempt?: number;
     unread: (Pick<HunkRef, "path" | "start" | "end" | "deletion"> & Partial<Omit<HunkRef, "path" | "start" | "end" | "deletion">>)[];
     // A deletion's credited old lines are in `old`. `fragment` names bytes of
     // one line only, and `lineBytes` is that line's length.

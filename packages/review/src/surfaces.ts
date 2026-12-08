@@ -2,7 +2,7 @@
 // plus untouched adjacent doc comments above changed declarations.
 import { lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { display, escapeMarkdown, HUNK_CONTEXT_ROWS, redactSecrets } from "@openqodex/core";
+import { display, escapeMarkdown, HUNK_CONTEXT_ROWS, isGeneratedLockfilePath, redactSecrets } from "@openqodex/core";
 import { PACKET_ROOT } from "@openqodex/graph";
 import { codeOf, DASH_COMMENTS, HASH_COMMENTS, NEIGHBOURHOOD_TIME_MS, PROSE, SLASH_COMMENTS } from "./neighbourhood.js";
 import { snapshotText } from "./snapshot.js";
@@ -61,7 +61,6 @@ const MAX_SURFACES_PER_CHANGE = 200;
 const IGNORED = new Set([".git", "node_modules", "vendor", "dist", "build", "target", ".openqodex", PACKET_ROOT]);
 
 const SCHEMA_FILE = /\.(?:json|jsonc|json5|ya?ml|toml|ini|cfg|conf|properties|env|proto|graphql|gql|avsc|xsd)$|(?:^|\/)\.env(?:\.[^/]*)?$/i;
-const LOCKFILE = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|Gemfile\.lock|poetry\.lock|Pipfile\.lock|composer\.lock|go\.sum|mix\.lock|pubspec\.lock|packages\.lock\.json|flake\.lock|uv\.lock)$|\.lock$/;
 const SCHEMA_KEY = /^\s*(?:-\s+)?(?:"([^"\\]+)"|'([^'\\]+)'|([A-Za-z_/][\w./-]*))\s*[:=]/;
 const FILE_EXT = /\.(?:ts|tsx|js|jsx|mjs|cjs|py|pyi|go|rs|java|kt|rb|php|cs|c|cc|cpp|h|hpp|swift|sh|bash|zsh|md|mdx|txt|rst|json|yaml|yml|toml|ini|xml|html|css|scss|sql|png|jpg|jpeg|gif|svg|ico|lock|map|gz|tar|zip|pdf|wasm)$/i;
 
@@ -194,7 +193,7 @@ function classifySingleToken(raw: string): { kind: SurfaceKind; token: string } 
 }
 
 export function extractSurfaces(path: string, line: string, lineNumber = 1, options?: { inFence?: boolean; removed?: boolean }): Surface[] {
-  if (LOCKFILE.test(path)) return [];
+  if (isGeneratedLockfilePath(path)) return [];
   const out: Surface[] = [];
   const seen = new Set<string>();
   const from = options?.removed ? { path, line: lineNumber, removed: true } : { path, line: lineNumber };
@@ -539,7 +538,7 @@ export function createSurfaceCollector(
   }
 
   const scanFile = (path: string, lines: readonly string[], rawText?: string): void => {
-    if (activeCount === 0 || LOCKFILE.test(path)) return;
+    if (activeCount === 0 || isGeneratedLockfilePath(path)) return;
     const isProse = PROSE.test(path);
     const isSchema = !isProse && SCHEMA_FILE.test(path);
     const isSlash = !isProse && !isSchema && SLASH_COMMENTS.test(path);
@@ -809,7 +808,7 @@ export function extractAdjacentDocComments(
   touchedDeclarations: readonly { name: string; startLine: number }[] = [],
   secrets: readonly string[] = [],
 ): AdjacentDocComment[] {
-  if (PROSE.test(path) || LOCKFILE.test(path) || SCHEMA_FILE.test(path) || lines.length === 0) return [];
+  if (PROSE.test(path) || isGeneratedLockfilePath(path) || SCHEMA_FILE.test(path) || lines.length === 0) return [];
   const slash = SLASH_COMMENTS.test(path);
   const hash = HASH_COMMENTS.test(path);
   const dash = DASH_COMMENTS.test(path);

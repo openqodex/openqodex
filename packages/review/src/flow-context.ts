@@ -1,6 +1,6 @@
 // Flow context for split hunks inside one declaration and cross-unit caller
 // edges between changed files. All output shares the neighbourhood byte budget.
-import { HUNK_CONTEXT_ROWS, changedHunks, display, escapeMarkdown, redactSecrets } from "@openqodex/core";
+import { HUNK_CONTEXT_ROWS, changedHunks, display, escapeMarkdown, isGeneratedLockfilePath, redactSecrets } from "@openqodex/core";
 import type { Change, ImpactSummary } from "@openqodex/core";
 import { redactStored } from "./redact.js";
 
@@ -49,7 +49,6 @@ export type FlowPacket = {
 type DeclarationSpan = { name: string; startLine: number; endLine: number; from: "graph" | "text" };
 
 const PROSE = /\.(?:md|markdown|mdx|txt|text|rst|adoc|asciidoc|org)$|(?:^|\/)(?:LICEN[CS]E|COPYING|NOTICE|AUTHORS|CHANGELOG|README)(?:\.[^/]*)?$/i;
-const LOCKFILE = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|Gemfile\.lock|poetry\.lock|Pipfile\.lock|composer\.lock|go\.sum|mix\.lock|pubspec\.lock|packages\.lock\.json|flake\.lock|uv\.lock)$|\.lock$/;
 const CONFIG = /\.(?:json|jsonc|json5|ya?ml|toml|ini|cfg|conf|properties|env)$/i;
 const SLASH_COMMENTS = /\.(?:[cm]?[jt]sx?|java|kts?|scala|groovy|go|rs|swift|c|cc|cpp|cxx|h|hh|hpp|cs|php|dart|mm|proto|zig|sol)$/i;
 const HASH_COMMENTS = /\.(?:py|pyi|rb|sh|bash|zsh|fish|pl|pm|r|ex|exs|nim|cr|jl|ps1|tcl|mk|cmake)$|(?:^|\/)(?:Makefile|Dockerfile|Rakefile|Gemfile)$/i;
@@ -602,10 +601,14 @@ function scanBraceDeclarations(path: string, lines: readonly string[], expired: 
   return decls;
 }
 
+export function isNonCodePath(path: string): boolean {
+  return PROSE.test(path) || isGeneratedLockfilePath(path) || CONFIG.test(path);
+}
+
 // Deterministic fallback enclosing-declaration scan when the code graph is off
 // or does not parse the file's language.
 export function scanDeclarations(path: string, lines: readonly string[], expired: () => boolean = () => false): { name: string; startLine: number; endLine: number; from: "text" }[] {
-  if (PROSE.test(path) || LOCKFILE.test(path) || CONFIG.test(path)) return [];
+  if (isNonCodePath(path)) return [];
   if (INDENT_LANG.test(path)) return scanIndentDeclarations(lines, expired) as { name: string; startLine: number; endLine: number; from: "text" }[];
   if (END_BLOCK_LANG.test(path)) return scanEndBlockDeclarations(path, lines, expired) as { name: string; startLine: number; endLine: number; from: "text" }[];
   return scanBraceDeclarations(path, lines, expired) as { name: string; startLine: number; endLine: number; from: "text" }[];
@@ -672,7 +675,7 @@ export function collectSplitHunkBridges(args: {
   const binary = new Set(args.change.files.filter((f) => f.binary).map((f) => f.path));
   const hunksByFile = new Map<string, { start: number; end: number }[]>();
   for (const hunk of changedHunks(args.change)) {
-    if (binary.has(hunk.path) || PROSE.test(hunk.path) || LOCKFILE.test(hunk.path) || CONFIG.test(hunk.path)) continue;
+    if (binary.has(hunk.path) || isNonCodePath(hunk.path)) continue;
     const start = Math.max(1, hunk.start);
     const end = Math.max(start, hunk.end);
     let list = hunksByFile.get(hunk.path);

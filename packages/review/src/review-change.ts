@@ -1331,7 +1331,6 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         }
         return others.size > 0 ? others : undefined;
       });
-      const unitCount = units.length;
       const staged = mode.staged && !prep.whole && refused === null && inventory.length > 0;
       if (staged) {
         const stagedLenses: SelectedLens[] = [];
@@ -1360,7 +1359,8 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         const budgetState = { pending: Promise.resolve(), refused: false };
         const modelSessions: ModelSession[] = [];
         clock.enter("reviewer");
-        say(`Reviewer: ${label}; staged review, ${unitCount} units, ${unitCount * 2} finder sessions, then verifiers; this takes several minutes`);
+        const activeUnitCount = units.filter((u) => !(u.hunks.length > 0 && u.hunks.every((h) => h.exempt))).length;
+        say(`Reviewer: ${label}; staged review, ${activeUnitCount} units, ${activeUnitCount * 2} finder sessions, then verifiers; this takes several minutes`);
         const stagedRun = await runStagedReview({
           snapshotDir: prep.snapshot.tree, change, citationChange: full, scan, config, manifest: stagedManifest, secrets: p.secrets, deadline, now: deps.now, traced, model: model !== null, timedOut: inputs.timedOut, confidenceFloor: inputs.confidenceFloor, instructionFiles: instructions.files, say, stopped: () => stopped || unserved !== null || unchecked !== null,
           inventory, units, findBrief,

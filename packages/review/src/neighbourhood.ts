@@ -2,7 +2,7 @@
 // declarations and uses. The snapshot is plain files, not a git database.
 import { lstatSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { changedHunks, diffHunks, display, escapeMarkdown, isTestFile, redactSecrets, secretTexts } from "@openqodex/core";
+import { changedHunks, diffHunks, display, escapeMarkdown, isGeneratedLockfilePath, isTestFile, redactSecrets, secretTexts } from "@openqodex/core";
 import type { Change, ImpactSummary, VerifyCandidate } from "@openqodex/core";
 import { PACKET_DIR, PACKET_ROOT } from "@openqodex/graph";
 import { FLOW_BLOCK_BYTES, FLOW_BRIDGE_MAX_BYTES, FLOW_BRIDGE_MAX_LINES, collectCrossUnitCallers, collectSplitHunkBridges, renderFlowBlock } from "./flow-context.js";
@@ -114,7 +114,6 @@ type GraphSites = Map<string, Map<number, Set<string>>>;
 // Files whose changed lines are prose or generated, never code: no name on
 // them is searched for.
 export const PROSE = /\.(?:md|markdown|mdx|txt|text|rst|adoc|asciidoc|org)$|(?:^|\/)(?:LICEN[CS]E|COPYING|NOTICE|AUTHORS|CHANGELOG|README)(?:\.[^/]*)?$/i;
-const LOCKFILE = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|Gemfile\.lock|poetry\.lock|Pipfile\.lock|composer\.lock|go\.sum|mix\.lock|pubspec\.lock|packages\.lock\.json|flake\.lock|uv\.lock)$|\.lock$/;
 // Config files: only the key a line sets is a name. Code reads a key by its
 // name, so the code that reads a changed key is the code around it; the
 // value and the comments are data.
@@ -130,7 +129,7 @@ export const DASH_COMMENTS = /\.(?:sql|lua|hs|elm)$/i;
 // config line's key; nothing for a prose file or a lock file. A changed
 // line inside a block comment that its leading star marks is a comment.
 export function codeOf(path: string, line: string): string {
-  if (PROSE.test(path) || LOCKFILE.test(path)) return "";
+  if (PROSE.test(path) || isGeneratedLockfilePath(path)) return "";
   if (CONFIG.test(path)) {
     const key = CONFIG_KEY.exec(line);
     return key ? (key[1] ?? key[2] ?? key[3])! : "";
