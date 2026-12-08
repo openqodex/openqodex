@@ -602,6 +602,47 @@ describe("issue #570: base vs head lockfile advisory diffing", () => {
       "cargo-deny:RUSTSEC-2021-0003",
       "osv-scanner:RUSTSEC-2021-0003",
     ]);
+
+    // Medium-severity base advisory: cargo-deny still hardcodes "high", so both
+    // twins must still move to outside instead of leaving cargo-deny counted.
+    const osvMediumStub = makeStubOsv({
+      repoDir,
+      headRules: [
+        {
+          match: 'name = "smallvec"\nversion = "1.6.0"',
+          pkg: { name: "smallvec", version: "1.6.0", ecosystem: "crates.io" },
+          vulnerabilities: [
+            {
+              id: "RUSTSEC-2021-0003",
+              summary: "Medium advisory in SmallVec",
+              aliases: ["CVE-2021-25900"],
+              database_specific: { severity: "MODERATE" },
+            },
+          ],
+          groups: [{ ids: ["RUSTSEC-2021-0003"], aliases: ["CVE-2021-25900"], max_severity: "5.3" }],
+        },
+      ],
+    });
+    const resolveMediumTool: ResolveTool = async (scanner) => {
+      if (scanner === "osv-scanner") return { ok: true, tool: { path: osvMediumStub.toolPath, version: "2.6.0", env: {} } };
+      if (scanner === "cargo-deny") return { ok: true, tool: { path: fakeCargoDeny, version: "0.18.0", env: { CARGO: fakeCargo } } };
+      return { ok: false, status: "not_installed", reason: `${scanner} is not installed` };
+    };
+    const { scan: mediumScan } = await runScanners({
+      repoDir,
+      changedPaths: ["Cargo.lock"],
+      coverage: new Map([["Cargo.lock", makeLineSet([smallvecNameLine, smallvecNameLine + 1])]]),
+      baseText: async () => cargoLock,
+      config: CONFIG,
+      resolveTool: resolveMediumTool,
+      only: ["osv-scanner", "cargo-deny"],
+      scratchRoot: tempDir("oq-cargo-med-scratch-"),
+    });
+    expect(mediumScan.candidates).toEqual([]);
+    expect(mediumScan.outside?.map((c) => `${c.source}:${c.ruleId}`).sort()).toEqual([
+      "cargo-deny:RUSTSEC-2021-0003",
+      "osv-scanner:RUSTSEC-2021-0003",
+    ]);
   });
 
   it("starts zero base scans when no head lockfile advisory overlaps coverage or on a whole-repo scan (h)", async () => {

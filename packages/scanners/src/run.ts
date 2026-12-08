@@ -267,7 +267,11 @@ export async function runScanners(args: {
         for (const v of entry.versions) baseVersions.add(v);
         if (entry.maxSeverityRank > maxBaseRank) maxBaseRank = entry.maxSeverityRank;
       }
-      if (baseVersions.size === 0 || severityRank(f.severity) > maxBaseRank) continue;
+      // Base severity ranks come from osv-scanner's CVSS scale, whereas
+      // cargo-deny rates every vulnerability "high" regardless of CVSS score.
+      // Only compare severity ranks for findings on the same scale.
+      const worsened = f.source === "osv-scanner" && severityRank(f.severity) > maxBaseRank;
+      if (baseVersions.size === 0 || worsened) continue;
       if (baseVersions.has(fact.version)) {
         informational.add(f);
         continue;
