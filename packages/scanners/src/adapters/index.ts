@@ -59,6 +59,7 @@ export type Adapter = {
     treePaths?: string[];
     tool: ResolvedTool | null;
     coverage?: DiffCoverage;
+    baseText?: (path: string) => Promise<string | null>;
     facts: RepoFacts;
     scratch: Scratch;
   }): Promise<AdapterResult>;

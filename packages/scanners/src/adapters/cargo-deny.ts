@@ -52,6 +52,7 @@ import type { Scratch } from "../scratch.js";
 import type { Adapter } from "./index.js";
 import { withOwnedConfig } from "./owned-config.js";
 import { parse as parseToml } from "smol-toml";
+import { setDependencyFact } from "./osv-scanner.js";
 import { readRepoFile, repoFileOrReason, scannerInput } from "./read.js";
 import { suchAs } from "./words.js";
 
@@ -406,7 +407,7 @@ export function parseCargoDenyOutput(
     const message = id
       ? `${crate}: ${id}${aliases.length > 0 ? ` (${aliases.slice(0, 3).join(", ")})` : ""}. ${title.replace(/\.?$/, ".")}${solution ? ` ${solution}` : ""}`
       : `${crate}: ${title}${source ? ` (${source})` : ""}`;
-    findings.push({
+    const finding: StaticFinding = {
       source: "cargo-deny",
       ruleId: id || code,
       filePath: opts.lockPath,
@@ -415,7 +416,15 @@ export function parseCargoDenyOutput(
       severity,
       message: trimMessage(message),
       reference: id ? `https://rustsec.org/advisories/${encodeURIComponent(id)}` : `https://embarkstudios.github.io/cargo-deny/checks/sources/diags.html#${code}`,
-    });
+    };
+    if (id && name) {
+      setDependencyFact(finding, {
+        name,
+        version,
+        ...(aliases.length > 0 ? { aliases } : {}),
+      });
+    }
+    findings.push(finding);
   }
   const failure = logError(stderr) ?? (summary ? null : "cargo-deny printed no result");
   return { findings, failure };
