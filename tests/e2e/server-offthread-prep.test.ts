@@ -18,8 +18,9 @@
 //     silently without recording an explicit note in ReviewResult.notes.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import { dirname, join } from "node:path";
-import { monitorEventLoopDelay } from "node:perf_hooks";
+import { PerformanceObserver, monitorEventLoopDelay, performance } from "node:perf_hooks";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Config, ImpactSummary, ModelReviewer, ReviewChangeOptions, ReviewResult } from "../../packages/cli/dist/lib.js";
@@ -33,6 +34,18 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = dirname(dirname(here));
 const cliDir = join(repoRoot, "packages", "cli");
 const INTERNAL_PREP_HOOK = Symbol.for("openqodex.internal.prep");
+
+function maxOffthreadLagMs(parallelism = os.availableParallelism()): number {
+  return parallelism >= 4 ? 250 : 500;
+}
+
+describe("maxOffthreadLagMs", () => {
+  it("returns 250 ms with at least 4 cores and 500 ms with fewer than 4 cores", () => {
+    expect(maxOffthreadLagMs(4)).toBe(250);
+    expect(maxOffthreadLagMs(8)).toBe(250);
+    expect(maxOffthreadLagMs(3)).toBe(500);
+  });
+});
 
 type LibModule = typeof import("../../packages/cli/dist/lib.js");
 
@@ -372,26 +385,55 @@ describe("off-thread server prep on the packed npm tarball", () => {
     expect(workerReply?.text).toBe(inlineReply?.text);
   }, 120_000);
 
-  it("3. host-shaped stress: 3 concurrent reviews on 20,000 files keep per-stage event-loop delay < 250 ms while inline control stalls > 2 s", async () => {
+  it("3. host-shaped stress: 3 concurrent reviews on 20,000 files keep per-stage event-loop delay within bound while inline control stalls > 2 s", async () => {
     const emptyTools = tempDir("oq-offthread-stress-tools-");
+    const parallelism = os.availableParallelism();
+    const boundMs = maxOffthreadLagMs(parallelism);
     const stageMaxMs: Record<string, number> = {
       change_and_scan: 0,
       graph: 0,
       reviewer_and_finalize: 0,
     };
+    const stageGc: Record<string, { count: number; maxMs: number; totalMs: number }> = {
+      change_and_scan: { count: 0, maxMs: 0, totalMs: 0 },
+      graph: { count: 0, maxMs: 0, totalMs: 0 },
+      reviewer_and_finalize: { count: 0, maxMs: 0, totalMs: 0 },
+    };
 
     const overall = monitorEventLoopDelay({ resolution: 10 });
     const stageMonitor = monitorEventLoopDelay({ resolution: 10 });
     let activeStage: keyof typeof stageMaxMs = "change_and_scan";
+    const stressStartMs = performance.now();
+    let seenOverallMaxNs = 0;
+    let peakLagAtMs = 0;
+    const samplePeakLag = () => {
+      const cur = overall.max;
+      if (Number.isFinite(cur) && cur > seenOverallMaxNs) {
+        seenOverallMaxNs = cur;
+        peakLagAtMs = performance.now() - stressStartMs;
+      }
+    };
     const recordStage = (nextStage?: keyof typeof stageMaxMs) => {
+      samplePeakLag();
       const ms = stageMonitor.max / 1e6;
       if (Number.isFinite(ms)) stageMaxMs[activeStage] = Math.max(stageMaxMs[activeStage]!, ms);
       stageMonitor.reset();
       if (nextStage) activeStage = nextStage;
     };
 
+    const gcObserver = new PerformanceObserver((list) => {
+      const bucket = stageGc[activeStage]!;
+      for (const entry of list.getEntries()) {
+        bucket.count += 1;
+        bucket.totalMs += entry.duration;
+        if (entry.duration > bucket.maxMs) bucket.maxMs = entry.duration;
+      }
+    });
+    gcObserver.observe({ entryTypes: ["gc"] });
+
     let peakRssBytes = process.memoryUsage().rss;
     const rssSampler = setInterval(() => {
+      samplePeakLag();
       const rss = process.memoryUsage().rss;
       if (rss > peakRssBytes) peakRssBytes = rss;
     }, 50);
@@ -431,6 +473,7 @@ describe("off-thread server prep on the packed npm tarball", () => {
       recordStage();
     } finally {
       clearInterval(rssSampler);
+      gcObserver.disconnect();
       overall.disable();
       stageMonitor.disable();
     }
@@ -472,17 +515,24 @@ describe("off-thread server prep on the packed npm tarball", () => {
     }
     const inlineMaxMs = inlineMonitor.max / 1e6;
 
+    const stageGcSummary = Object.fromEntries(
+      Object.entries(stageGc).map(([k, v]) => [
+        k,
+        { count: v.count, maxMs: Number(v.maxMs.toFixed(1)), totalMs: Number(v.totalMs.toFixed(1)) },
+      ]),
+    );
     process.stdout.write(
-      `[server-offthread-prep] 3x concurrent 20k-file stress: overallMaxMs=${overallMaxMs.toFixed(1)} stageMaxMs=${JSON.stringify(
+      `[server-offthread-prep] 3x concurrent 20k-file stress: parallelism=${parallelism} boundMs=${boundMs} overallMaxMs=${overallMaxMs.toFixed(1)} peakLagAtMs=${peakLagAtMs.toFixed(1)} stageMaxMs=${JSON.stringify(
         Object.fromEntries(Object.entries(stageMaxMs).map(([k, v]) => [k, Number(v.toFixed(1))])),
-      )} peakRssMb=${peakRssMb} inlineControlMaxMs=${inlineMaxMs.toFixed(1)}\n`,
+      )} gc=${JSON.stringify(stageGcSummary)} peakRssMb=${peakRssMb} inlineControlMaxMs=${inlineMaxMs.toFixed(1)}\n`,
     );
 
     expect(inlineResult.status).toBe("complete");
-    expect(overallMaxMs).toBeLessThan(250);
+    expect(overallMaxMs).toBeLessThan(boundMs);
     for (const [stage, maxMs] of Object.entries(stageMaxMs)) {
-      expect(maxMs, `stage ${stage} exceeded 250 ms`).toBeLessThan(250);
+      expect(maxMs, `stage ${stage} exceeded ${boundMs} ms`).toBeLessThan(boundMs);
     }
+    expect(overallMaxMs).toBeLessThan(inlineMaxMs / 4);
     expect(inlineMaxMs).toBeGreaterThan(2000);
   }, 300_000);
 

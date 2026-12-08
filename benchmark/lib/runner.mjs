@@ -56,7 +56,7 @@
 //    starts, and records the addition in the manifest and resumes.jsonl.
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, closeSync, cpSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, cpSync, existsSync, fstatSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { REVIEWER_FAILED } from "./reviewers.mjs";
@@ -204,6 +204,21 @@ function readLock(path) {
   }
 }
 
+// Creates a lock file at `path` with this process's PID atomically.
+// Writes to a unique sibling temp file first, then hard-links it into `path`
+// with linkSync (atomic; fails with EEXIST if `path` exists). Because `path`
+// never appears before its bytes are on disk, a SIGKILL mid-acquisition
+// cannot leave a 0-byte lock file at `path`.
+export function createLockFile(path) {
+  const tmp = `${path}.${process.pid}.${randomBytes(6).toString("hex")}`;
+  try {
+    writeFileSync(tmp, `${process.pid}\n`);
+    linkSync(tmp, path);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
+
 // Replaces a lock whose holder `stalePid` has ended with this process's own,
 // and only in one process: lib/budget.mjs's ledger lock took the same race
 // (fixed in PR 125) and uses the same guard. The taker first makes the
@@ -221,7 +236,7 @@ export function takeOverStale(path, stalePid) {
   if (seen === null || seen.text !== String(stalePid) || alive(Number(seen.text))) return false;
   const guard = `${path}.takeover-${seen.dev}-${seen.ino}`;
   try {
-    writeFileSync(guard, `${process.pid}\n`, { flag: "wx" });
+    createLockFile(guard);
   } catch (error) {
     if (error.code === "EEXIST") return false;
     throw error;
@@ -251,7 +266,7 @@ export function lockRun(out, { file = LOCK_FILE, who = "another run", advice = "
   };
   for (let tries = 0; tries < 2; tries++) {
     try {
-      writeFileSync(path, `${process.pid}\n`, { flag: "wx" });
+      createLockFile(path);
       return held();
     } catch (error) {
       if (error.code !== "EEXIST") throw error;
