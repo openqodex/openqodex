@@ -56,13 +56,27 @@ describe("dependency tree", () => {
       if (existsSync(file)) expect(readFileSync(file, "utf8")).not.toContain(advisory!.title);
     }
   });
-  it("keeps a bumped vulnerable pin as a candidate and never lists it twice", () => {
-    const root = repo("package-lock.json", "4.17.14");
+  it("keeps a newly added vulnerable pin as a candidate and never lists it twice", () => {
+    const root = repo("package-lock.json", "4.17.21");
+    writeFileSync(
+      join(root, "package-lock.json"),
+      JSON.stringify({ name: "tiny", version: "1.0.0", lockfileVersion: 3, packages: { "": { name: "tiny", version: "1.0.0" } } }, null, 2) + "\n",
+    );
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@openqodex.invalid", "-c", "commit.gpgsign=false", "commit", "-aqm", "Drop lodash"], { cwd: root });
     writeFileSync(join(root, "package-lock.json"), lock("4.17.15"));
     const { report, scan: result } = scan(root);
     expect(result.candidates.some((c) => c.ruleId === "GHSA-35jh-r3h4-6jhm")).toBe(true);
     expect(report.findings.some((f) => f.title === "GHSA-35jh-r3h4-6jhm")).toBe(true);
     expect(report.outside_change).toEqual([]);
+  });
+  it("moves a pre-existing advisory on a bumped vulnerable pin to outside_change (#570)", () => {
+    const root = repo("package-lock.json", "4.17.14");
+    writeFileSync(join(root, "package-lock.json"), lock("4.17.15"));
+    const { report, scan: result } = scan(root);
+    expect(result.candidates.some((c) => c.ruleId === "GHSA-35jh-r3h4-6jhm")).toBe(false);
+    expect(report.findings.some((f) => f.title === "GHSA-35jh-r3h4-6jhm")).toBe(false);
+    const advisory = report.outside_change.find((f) => f.title === "GHSA-35jh-r3h4-6jhm");
+    expect(advisory).toMatchObject({ origin: "scanner", notes: ["Already in the base lockfile before this change."] });
   });
   it("shows an untouched lockfile under a leading-dash folder", () => {
     const file = "-deps/package-lock.json";
