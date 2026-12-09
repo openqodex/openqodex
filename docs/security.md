@@ -89,7 +89,7 @@ OpenQodex sends anonymous usage data from a separate background process. It is o
 
 ## The reviewer process
 
-`openqodex review` starts Claude Code (`claude -p`) or Codex (`codex exec`) as its reviewer, or Antigravity (`agy acp`) on a machine that switched it on. Cursor is not used as a reviewer: with the version tested, it cannot be limited to reading. `docs/internal-reviewer-drivers.md` in the repository records the tests.
+`openqodex review` starts Claude Code (`claude -p`) or Codex (`codex exec`) as its reviewer, or Antigravity (`agy acp`) on macOS when named. Cursor is not used as a reviewer: with the version tested, it cannot be limited to reading. `docs/internal-reviewer-drivers.md` in the repository records the tests.
 
 With `review.stages` on (the default), `openqodex review` starts several reviewer processes in turn, not one. Each is a fresh process of the same agent on the same login. A finder process reads one changed file, or a small group of them, and names candidate defects. A verifier process checks the candidates of one file and confirms or refutes each one. Every process has the tools, the snapshot and the boundary described for the single reviewer below, and the same checks run on every tool call. The run folder's `reviewer.json` lists every process with its role, its tokens and how it ended. Nothing more is sent anywhere: each process sends its brief and what it reads to the model your login uses, as one reviewer does.
 
@@ -123,7 +123,7 @@ The run folder of a review holds the brief, the scan, the reviewer's answer and 
 
 ### Antigravity
 
-Antigravity is off unless you turn it on for your machine, with `allow_reviewers: [antigravity]` in `~/.openqodex/config.yaml`. That file is read only from a home no repository can write, as for keyed providers, and a project's file that carries `allow_reviewers` stops every command that reads it. Antigravity sends the review brief and the files it reads to the model your Antigravity login uses. The reviewer:
+Antigravity sends the review brief and the files it reads to the model your Antigravity login uses. Auto never picks it, and `init` never proposes it; only `--reviewer antigravity` or a project's reviewer list starts it. The reviewer:
 
 - reads a copy of the redacted snapshot, never your folder and never the snapshot itself. The copy leaves out `.git`, every link, and every `AGENTS.md`, `GEMINI.md`, `.agents`, `.agent`, `_agents`, `_agent`, `.gemini`, `.antigravity`, `.antigravity-plugin` and `.gemini-plugin`, because Antigravity loads them with no way to turn them off. Repository files chosen in `review.instructions_files` are quoted as convention data in the brief.
 - starts with a new, empty settings folder that holds only a profile giving it `read_file` and `finish`, with commands and helper agents off. None of your Antigravity settings, hooks, MCP servers, skills or rules is loaded.
@@ -137,7 +137,7 @@ The limits:
 - Hooks and MCP servers in its settings folder would run before any prompt and never show in its event stream. They are kept out only by how the settings folder and the copy are built.
 - Its reads of the copy are its own disk reads, not served by OpenQodex, so the trace is never complete.
 - It writes conversation history into its settings folder. OpenQodex removes that folder after each session.
-- It is tested on macOS only, with agy 1.5.22. Any other version is refused.
+- It is supported on macOS only, with agy 1.5.22 or newer. Older versions are refused.
 
 ### A model reviewer (the library)
 

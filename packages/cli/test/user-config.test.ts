@@ -23,6 +23,8 @@
 //     project lines that replace them.
 //  9. openqodex_telemetry: 0, the usage data switch, is taken for an unknown
 //     key and pauses updates, or doctor does not say usage data is off and why.
+// 10. allow_reviewers: [antigravity], kept in an existing user config, is
+//     taken for an unknown key and pauses updates.
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -141,5 +143,15 @@ describe("one reader for the user config", () => {
     const doctor = spawnSync("sh", [join(s.oqHome, "bin/openqodex"), "doctor", "--json"], { encoding: "utf8", env: e, cwd: s.repo, timeout: 120_000 });
     expect(JSON.parse(doctor.stdout).telemetry).toEqual({ on: false, why: "openqodex_telemetry in the user config" });
     expect(existsSync(join(s.oqHome, "telemetry"))).toBe(false);
+  });
+
+  it("allow_reviewers: [antigravity] stays a known key: no warning, and updates stay on (failure 10)", () => {
+    const s = installed();
+    writeFileSync(config(s), "allow_reviewers: [antigravity]\n");
+    const status = launch(s, ["update", "--status"]);
+    expect(status.stdout).toMatch(/^updates +on$/m);
+    expect(`${status.stdout}${status.stderr}`).not.toMatch(/unknown key/);
+    const doctor = launch(s, ["doctor"]);
+    expect(`${doctor.stdout}${doctor.stderr}`).not.toMatch(/unknown key/);
   });
 });

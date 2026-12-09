@@ -1,13 +1,14 @@
 // An Antigravity review end to end: the built command, a real git
-// repository with a planted bug, the machine's switch in a real home, and
-// the agy stand-in (tests/golden/stand-ins/agy.cjs) on PATH, which speaks
+// repository with a planted bug, a clean home with no allow_reviewers entry,
+// and the agy stand-in (tests/golden/stand-ins/agy.cjs) on PATH, which speaks
 // ACP and answers each staged brief from tests/chat-stub.mjs. The stand-in
 // is the one fake: the model behind agy. macOS only, as the driver is.
 //
 // Ways it could fail, written before the code:
-//  1. With the switch on, a list naming antigravity does not review through
-//     agy to the end, or the report claims a full trace, or the report, the
-//     receipt line, the HTML or the push receipt carries a label for it.
+//  1. Without allow_reviewers in user config, a list naming antigravity does
+//     not review through agy to the end, or the report claims a full trace,
+//     or the report, the receipt line, the HTML or the push receipt carries
+//     a label for it.
 //  2. A stand-in that uses a tool it was not given in its first turn leaves
 //     a complete review or a passing push receipt behind.
 //  3. A stand-in that changes its copy after its last answer, as it closes,
@@ -19,6 +20,10 @@
 //     answer, as it closes, leaves a complete review and a passing push
 //     receipt, staged or in a single pass: no turn is left to carry the
 //     breach (judge item 7).
+//  6. A newer agy version (1.10.0) fails to review via --reviewer antigravity
+//     without allow_reviewers; or an older version (1.5.21) is not refused
+//     with the minimum-version message; or a user config still containing
+//     allow_reviewers: [antigravity] prints an unknown-key warning.
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
@@ -61,18 +66,17 @@ function agy(kase: Record<string, unknown>): string {
   return folder;
 }
 
-// The developer's own home, with the switch on.
+// A clean home with no allow_reviewers entry: Antigravity needs no switch.
 function home(): string {
   const h = tempDir("oq-agy-e2e-home-");
   chmodSync(h, 0o700);
-  writeFileSync(join(h, "config.yaml"), "allow_reviewers: [antigravity]\n", { mode: 0o600 });
   return h;
 }
 
-function review(dir: string, oqHome: string, path: string): { status: number | null; stdout: string; stderr: string } {
+function review(dir: string, oqHome: string, path: string, extraArgs: string[] = []): { status: number | null; stdout: string; stderr: string } {
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: tempDir("oq-agy-e2e-user-"), OPENQODEX_HOME: oqHome, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", OPENQODEX_AUTO_UPDATE: "0", PATH: [path, dirname(process.execPath), process.env.PATH].join(delimiter) };
   for (const k of ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CURSOR_AGENT", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "NODE_OPTIONS", "OPENQODEX_REVIEW_DEPTH"]) delete env[k];
-  const p = spawnSync(process.execPath, [bin, "review", "--no-install", "--only", "sqllint", "--no-color"], { cwd: dir, env, encoding: "utf8", timeout: 240_000 });
+  const p = spawnSync(process.execPath, [bin, "review", "--no-install", "--only", "sqllint", "--no-color", ...extraArgs], { cwd: dir, env, encoding: "utf8", timeout: 240_000 });
   return { status: p.status, stdout: p.stdout ?? "", stderr: p.stderr ?? String(p.error ?? "") };
 }
 
@@ -164,5 +168,35 @@ describe.skipIf(process.platform !== "darwin")("an Antigravity review through th
       expect(text, f).not.toContain("ya29.A0ARrdaM-secret-token");
     }
     expect(r.stdout + r.stderr).not.toContain("dev@example.com");
+  });
+
+  it("6a. agy 1.10.0 completes a review via --reviewer antigravity with no allow_reviewers in user config", () => {
+    const dir = repo();
+    const oqHome = home();
+    const r = review(dir, oqHome, agy({ version: "1.10.0" }), ["--reviewer", "antigravity"]);
+    expect([0, 1], r.stderr).toContain(r.status);
+    const report = json<{ completion: Completion & { reviewer: { version: string } } }>(join(runDir(dir), "report.json"));
+    expect(report.completion.status).toBe("complete");
+    expect(report.completion.reviewer.driver).toBe("antigravity");
+    expect(report.completion.reviewer.version).toBe("1.10.0");
+  });
+
+  it("6b. agy 1.5.21 is refused with the minimum-version message", () => {
+    const dir = repo();
+    const oqHome = home();
+    const r = review(dir, oqHome, agy({ version: "1.5.21" }), ["--reviewer", "antigravity"]);
+    expect(r.status).toBe(2);
+    expect(r.stdout + r.stderr).toContain("Antigravity 1.5.21 is older than the minimum version OpenQodex supports (1.5.22)");
+  });
+
+  it("6c. existing allow_reviewers: [antigravity] in user config completes with no unknown-key warning", () => {
+    const dir = repo();
+    const oqHome = home();
+    writeFileSync(join(oqHome, "config.yaml"), "allow_reviewers: [antigravity]\n", { mode: 0o600 });
+    const r = review(dir, oqHome, agy({ version: "1.5.23" }));
+    expect([0, 1], r.stderr).toContain(r.status);
+    expect(r.stderr).not.toMatch(/unknown key/i);
+    const report = json<{ completion: Completion }>(join(runDir(dir), "report.json"));
+    expect(report.completion.status).toBe("complete");
   });
 });

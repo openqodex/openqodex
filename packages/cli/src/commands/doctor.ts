@@ -22,7 +22,7 @@ import { progress } from "../pipeline.js";
 import type { ReviewerDriver } from "@openqodex/review";
 import type { Config, ReviewerEntry } from "@openqodex/core";
 import { listReadiness } from "../reviewers/list.js";
-import { allowedReviewers, machineDrivers } from "../reviewers/allowed.js";
+import { SWITCHED, allowedReviewers, machineDrivers } from "../reviewers/allowed.js";
 import { personalWebOff, projectFile, retiredReviewerWarning } from "../reviewers/settings.js";
 import { readUserConfig, unknownKeysWarning } from "../user-config.js";
 import { statusLines } from "./update.js";
@@ -147,14 +147,19 @@ function userSettings(home: string, env: NodeJS.ProcessEnv, repo: string | null)
   else update = { key: "update", value: onOff(v.update) ?? "off", source: onOff(v.update) === null ? `${file}: ${String(v.update)} is neither on nor off` : file };
 
   const skip = !set(v.skip_version) ? { key: "skip_version", value: "none", source: "default" } : { key: "skip_version", value: String(v.skip_version), source: file };
-  // The switch as a review reads it: from the trusted home only.
-  const allowed = allowedReviewers();
-  const allow: Setting = !allowed.trust.ok
-    ? { key: "allow_reviewers", value: "none", source: `the home ${allowed.trust.why}` }
-    : allowed.on.size > 0
-      ? { key: "allow_reviewers", value: [...allowed.on].join(", "), source: file }
-      : { key: "allow_reviewers", value: "none", source: "default" };
-  return { file: config.path, values: [update, skip, allow], warnings };
+  const values: Setting[] = [update, skip];
+  if (SWITCHED.length > 0) {
+    // The switch as a review reads it: from the trusted home only.
+    const allowed = allowedReviewers();
+    values.push(
+      !allowed.trust.ok
+        ? { key: "allow_reviewers", value: "none", source: `the home ${allowed.trust.why}` }
+        : allowed.on.size > 0
+          ? { key: "allow_reviewers", value: [...allowed.on].join(", "), source: file }
+          : { key: "allow_reviewers", value: "none", source: "default" },
+    );
+  }
+  return { file: config.path, values, warnings };
 }
 
 const STATE_WORDS: Record<ToolStatus["state"], string> = {

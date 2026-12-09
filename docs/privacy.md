@@ -12,7 +12,7 @@ By default, the review runs in a reviewer process OpenQodex starts on your machi
 
 A project's list can also name a keyed provider, which reviews only when you set it up in `~/.openqodex/config.yaml`. The change and what the model reads then go to the address in your own file, with the key in the variable that file names. Before the first request, the review prints that address. Secrets the scanners found are removed first. What the provider keeps is that provider's policy.
 
-On a macOS machine that switched Antigravity on with `allow_reviewers: [antigravity]` in `~/.openqodex/config.yaml`, a list entry or `--reviewer antigravity` can make it the reviewer. It then sends the brief and what it reads to the model service of your Antigravity login. `security` says how it is kept apart.
+On macOS, a list entry or `--reviewer antigravity` can make Antigravity (`agy` 1.5.22 or newer) the reviewer. It then sends the brief and what it reads to the model service of your Antigravity login. `security` says how it is kept apart.
 
 With `review.side_by_side`, or a comma list in `--reviewer`, two or three reviewers each get the brief and what they read. One review then sends code to the model service of each of them.
 
