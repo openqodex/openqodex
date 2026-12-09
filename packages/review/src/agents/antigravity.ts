@@ -147,8 +147,8 @@ async function detect(repoRoot: string, env: NodeJS.ProcessEnv = process.env, pl
   } finally {
     if (cwd !== null) rmSync(cwd, { recursive: true, force: true });
   }
-  if (version === null) return { ok: false, missing: "agy --version printed no version number, so openqodex cannot tell whether it was tested", fix: OTHERS };
-  if (!agyVersionSupported(version)) return { ok: false, missing: `Antigravity ${version} is older than the minimum version OpenQodex supports (${AGY_MIN_VERSION})`, fix: `upgrade the Antigravity CLI to ${AGY_MIN_VERSION} or newer, or ${OTHERS}` };
+  if (version === null) return { ok: false, missing: `agy --version printed no version number, so openqodex cannot tell whether it is ${AGY_MIN_VERSION} or newer`, fix: OTHERS };
+  if (!agyVersionSupported(version)) return { ok: false, missing: `Antigravity ${version} is older than the minimum version OpenQodex supports (${AGY_MIN_VERSION})`, fix: `update agy to ${AGY_MIN_VERSION} or newer, or ${OTHERS}` };
   // No sign-in check here: `agy models`, the one that costs no model call,
   // takes no settings-folder option and ignores GEMINI_HOME, so on 1.5.22
   // it writes into ~/.gemini/antigravity-cli and starts the developer's own

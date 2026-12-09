@@ -932,7 +932,7 @@ describe("detect (T27)", () => {
       expect(await detectAntigravity(tempDir("oq-agy-repo-"))).toEqual({
         ok: false,
         missing: `Antigravity ${version} is older than the minimum version OpenQodex supports (1.5.22)`,
-        fix: "upgrade the Antigravity CLI to 1.5.22 or newer, or use another reviewer (claude, codex or a keyed provider)",
+        fix: "update agy to 1.5.22 or newer, or use another reviewer (claude, codex or a keyed provider)",
       });
     });
   }
@@ -950,7 +950,7 @@ describe("detect (T27)", () => {
     vi.stubEnv("PATH", `${s.binDir}:/usr/bin:/bin`);
     expect(await detectAntigravity(tempDir("oq-agy-repo-"))).toEqual({
       ok: false,
-      missing: "agy --version printed no version number, so openqodex cannot tell whether it was tested",
+      missing: "agy --version printed no version number, so openqodex cannot tell whether it is 1.5.22 or newer",
       fix: "use another reviewer (claude, codex or a keyed provider)",
     });
   });

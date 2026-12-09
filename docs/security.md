@@ -89,7 +89,7 @@ OpenQodex sends anonymous usage data from a separate background process. It is o
 
 ## The reviewer process
 
-`openqodex review` starts Claude Code (`claude -p`) or Codex (`codex exec`) as its reviewer, or Antigravity (`agy acp`) on macOS when named. Cursor is not used as a reviewer: with the version tested, it cannot be limited to reading. `docs/internal-reviewer-drivers.md` in the repository records the tests.
+`openqodex review` starts Claude Code (`claude -p`) or Codex (`codex exec`) as its reviewer, or Antigravity (`agy acp`) on macOS when a list or `--reviewer` names it. Cursor is not used as a reviewer: with the version tested, it cannot be limited to reading. `docs/internal-reviewer-drivers.md` in the repository records the tests.
 
 With `review.stages` on (the default), `openqodex review` starts several reviewer processes in turn, not one. Each is a fresh process of the same agent on the same login. A finder process reads one changed file, or a small group of them, and names candidate defects. A verifier process checks the candidates of one file and confirms or refutes each one. Every process has the tools, the snapshot and the boundary described for the single reviewer below, and the same checks run on every tool call. The run folder's `reviewer.json` lists every process with its role, its tokens and how it ended. Nothing more is sent anywhere: each process sends its brief and what it reads to the model your login uses, as one reviewer does.
 
@@ -123,7 +123,7 @@ The run folder of a review holds the brief, the scan, the reviewer's answer and 
 
 ### Antigravity
 
-Antigravity sends the review brief and the files it reads to the model your Antigravity login uses. Auto never picks it, and `init` never proposes it; only `--reviewer antigravity` or a project's reviewer list starts it. The reviewer:
+Antigravity sends the review brief and the files it reads to the model your Antigravity login uses. Auto never picks it, and `init` never proposes it. Only `--reviewer antigravity` or a project's reviewer list starts it. The reviewer:
 
 - reads a copy of the redacted snapshot, never your folder and never the snapshot itself. The copy leaves out `.git`, every link, and every `AGENTS.md`, `GEMINI.md`, `.agents`, `.agent`, `_agents`, `_agent`, `.gemini`, `.antigravity`, `.antigravity-plugin` and `.gemini-plugin`, because Antigravity loads them with no way to turn them off. Repository files chosen in `review.instructions_files` are quoted as convention data in the brief.
 - starts with a new, empty settings folder that holds only a profile giving it `read_file` and `finish`, with commands and helper agents off. None of your Antigravity settings, hooks, MCP servers, skills or rules is loaded.
