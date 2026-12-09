@@ -47,3 +47,47 @@ it("refuses a mirror with the wrong bytes, names both URLs and caches nothing", 
     expect(existsSync(rawPath(cache, "greptile", pin))).toBe(false);
   } finally { await site.close(); }
 });
+
+it("retries HTTP 429 on a mirror and does not retry HTTP 404 on the primary url", async () => {
+  const bytes = "the pinned page script";
+  let goneHits = 0;
+  let mirrorHits = 0;
+  const server = createServer((req, res) => {
+    if (req.url === "/gone.js") {
+      goneHits++;
+      res.statusCode = 404;
+      res.end("gone");
+      return;
+    }
+    if (req.url === "/mirror.js") {
+      mirrorHits++;
+      if (mirrorHits < 3) {
+        res.statusCode = 429;
+        res.setHeader("Retry-After", "1");
+        res.end("slow down");
+        return;
+      }
+      res.end(bytes);
+      return;
+    }
+    res.statusCode = 404;
+    res.end();
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const cache = tempDir("oq-mirror-429-");
+    const waits = [];
+    const pin = { path: "greptile/x.js", url: `${base}/gone.js`, mirror: `${base}/mirror.js`, sha256: sha256(bytes) };
+    const got = await fetchPinned(cache, "greptile", pin, {
+      offline: false,
+      downloadOptions: { wait: async (ms) => { waits.push(ms); } },
+    });
+    expect(got.toString()).toBe(bytes);
+    expect(goneHits).toBe(1);
+    expect(mirrorHits).toBe(3);
+    expect(waits).toEqual([1000, 1000]);
+  } finally {
+    await new Promise((done) => server.close(done));
+  }
+});

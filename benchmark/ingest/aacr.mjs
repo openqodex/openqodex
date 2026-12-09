@@ -100,33 +100,49 @@ const pct = (n, of) => (of === 0 ? "0.0" : ((100 * n) / of).toFixed(1));
 
 // ---------- pinned files ----------
 
-// One pinned file's bytes from one URL; throws on a network error or non-2xx.
-async function download(url) {
-  let res;
-  try {
-    res = await fetch(url);
-  } catch (error) {
-    throw new Error(`downloading ${url} failed: ${error.message}`);
+const RETRYABLE_HTTP = new Set([429, 502, 503, 504]);
+const DOWNLOAD_ATTEMPTS = 5;
+const DOWNLOAD_USER_AGENT = "openqodex-benchmark (+https://github.com/openqodex/openqodex)";
+
+function retryAfterMs(header, attempt) {
+  const seconds = Number(header);
+  if (header !== null && Number.isFinite(seconds) && seconds > 0) return Math.min(30_000, Math.max(200, Math.ceil(seconds * 1000)));
+  return Math.min(30_000, 2_000 * 2 ** (attempt - 1));
+}
+
+// One pinned file's bytes from one URL; retries transient 429/5xx and network
+// errors, and throws immediately on non-retryable HTTP statuses such as 404.
+async function download(url, { attempts = DOWNLOAD_ATTEMPTS, wait = (ms) => new Promise((done) => setTimeout(done, ms)) } = {}) {
+  for (let attempt = 1; ; attempt++) {
+    let res;
+    try {
+      res = await fetch(url, { headers: { "User-Agent": DOWNLOAD_USER_AGENT } });
+    } catch (error) {
+      if (attempt >= attempts) throw new Error(`downloading ${url} failed: ${error.message}`);
+      await wait(retryAfterMs(null, attempt));
+      continue;
+    }
+    if (res.ok) return Buffer.from(await res.arrayBuffer());
+    if (!RETRYABLE_HTTP.has(res.status) || attempt >= attempts) throw new Error(`downloading ${url} answered HTTP ${res.status}`);
+    await wait(retryAfterMs(res.headers.get("retry-after"), attempt));
   }
-  if (!res.ok) throw new Error(`downloading ${url} answered HTTP ${res.status}`);
-  return Buffer.from(await res.arrayBuffer());
 }
 
 // A pin may name a `mirror`, tried only when its url fails. The sha256 check
 // applies to whichever copy was fetched.
-export async function fetchPinned(cache, board, pin, { offline }) {
+export async function fetchPinned(cache, board, pin, { offline, downloadOptions } = {}) {
   const path = rawPath(cache, board, pin);
   if (existsSync(path)) return checkPinned(readFileSync(path), pin, path);
   if (offline) throw new Error(`${pin.path} of board ${board} is not in the cache (${path}), and the ingest is offline`);
   let from = pin.url;
   let body;
   try {
-    body = await download(pin.url);
+    body = await download(pin.url, downloadOptions);
   } catch (error) {
     if (!pin.mirror) throw error;
     from = pin.mirror;
     try {
-      body = await download(pin.mirror);
+      body = await download(pin.mirror, downloadOptions);
     } catch (mirrorError) {
       throw new Error(`${error.message}; the mirror failed too: ${mirrorError.message}`);
     }
