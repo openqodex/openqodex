@@ -1,6 +1,6 @@
 # Agents
 
-OpenQodex runs from Claude Code, Cursor, Codex CLI, Cline and Goose. `openqodex init` installs it into each one it finds. Whichever agent asks for the review, the review itself runs in a reviewer OpenQodex starts: by default Claude Code or Codex, on your own login, with no other key. Antigravity, on a macOS machine that switched it on, and a keyed provider on your own key can review too (`config`, "Reviewers"). Cursor is not used as a reviewer (`security` says why); in Cursor, Cline and Goose the review works when one of these reviewers is set up too. Without any of them, `review` names the command with which the agent you are in reviews the change itself (see "Who reviews, by what is installed").
+OpenQodex runs from Claude Code, Cursor, Codex CLI, Cline and Goose. `openqodex init` installs it into each one it finds. Whichever agent asks for the review, the review itself runs in a reviewer OpenQodex starts: by default Claude Code or Codex, on your own login, with no other key. Antigravity on macOS and a keyed provider on your own key can review too (`config`, "Reviewers"). Cursor is not used as a reviewer (`security` says why); in Cursor, Cline and Goose the review works when one of these reviewers is set up too. Without any of them, `review` names the command with which the agent you are in reviews the change itself (see "Who reviews, by what is installed").
 
 ## Run init
 

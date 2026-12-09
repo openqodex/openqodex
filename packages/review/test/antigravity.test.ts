@@ -40,7 +40,9 @@
 //      reads as an answer.
 //  T15. A change to the copy between turns goes unseen.
 //  T16. Usage leaves out the cached reads, or does not add up across turns.
-//  T27. A version not on the tested list is used.
+//  T27. A version older than AGY_MIN_VERSION (1.5.22) or with no version
+//      printed is used, or a newer version (>= 1.5.22, including 1.10.0)
+//      is refused.
 //  T27b. detect runs `agy models`, which ignores every settings-folder
 //      option: on agy 1.5.22 it wrote into ~/.gemini/antigravity-cli and
 //      started the developer's own MCP servers (acceptance run 1).
@@ -117,7 +119,7 @@ import { execFileSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { agyCheck, antigravityDriver, checkToolCall, copyUnchanged, detectAntigravity, leftover, reviewCopy, settingsProblem, stripCopy } from "../src/agents/antigravity.js";
+import { AGY_MIN_VERSION, agyCheck, agyVersionSupported, antigravityDriver, checkToolCall, copyUnchanged, detectAntigravity, leftover, reviewCopy, settingsProblem, stripCopy } from "../src/agents/antigravity.js";
 import { cannotServe, isBreach } from "../src/agents/driver.js";
 import type { ReviewerSession, Turn } from "../src/agents/driver.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
@@ -913,13 +915,45 @@ describe("a signed-out or failing agy (T30)", () => {
 });
 
 describe("detect (T27)", () => {
-  for (const version of ["1.5.21", "1.5.23"]) {
-    it.skipIf(!mac)(`T27. agy ${version} is not used, with the line to switch reviewer or update`, async () => {
+  it("T27. agyVersionSupported compares numeric major.minor.patch against 1.5.22", () => {
+    expect(AGY_MIN_VERSION).toBe("1.5.22");
+    for (const v of ["1.5.22", "1.5.23", "1.6.0", "1.10.0", "2.0.0"]) {
+      expect(agyVersionSupported(v), v).toBe(true);
+    }
+    for (const v of ["1.5.21", "1.4.99", "0.9.9", "", "1.5", "not-a-version"]) {
+      expect(agyVersionSupported(v), v).toBe(false);
+    }
+  });
+
+  for (const version of ["1.5.21", "1.4.99", "0.9.9"]) {
+    it.skipIf(!mac)(`T27. agy ${version} is refused as older than 1.5.22`, async () => {
       const s = setup({ version });
       vi.stubEnv("PATH", `${s.binDir}:/usr/bin:/bin`);
-      expect(await detectAntigravity(tempDir("oq-agy-repo-"))).toEqual({ ok: false, missing: `Antigravity ${version} is not a version OpenQodex has tested (tested: 1.5.22)`, fix: `use another reviewer (claude, codex or a keyed provider), or run openqodex update once a release has tested Antigravity ${version}` });
+      expect(await detectAntigravity(tempDir("oq-agy-repo-"))).toEqual({
+        ok: false,
+        missing: `Antigravity ${version} is older than the minimum version OpenQodex supports (1.5.22)`,
+        fix: "update agy to 1.5.22 or newer, or use another reviewer (claude, codex or a keyed provider)",
+      });
     });
   }
+
+  for (const version of ["1.5.22", "1.5.23", "1.6.0", "1.10.0", "2.0.0"]) {
+    it.skipIf(!mac)(`T27. agy ${version} is accepted as >= 1.5.22`, async () => {
+      const s = setup({ version });
+      vi.stubEnv("PATH", `${s.binDir}:/usr/bin:/bin`);
+      expect(await detectAntigravity(tempDir("oq-agy-repo-"))).toEqual({ ok: true, version, bin: s.bin });
+    });
+  }
+
+  it.skipIf(!mac)("T27. agy --version with no version number is refused", async () => {
+    const s = setup({ version: "agy dev" });
+    vi.stubEnv("PATH", `${s.binDir}:/usr/bin:/bin`);
+    expect(await detectAntigravity(tempDir("oq-agy-repo-"))).toEqual({
+      ok: false,
+      missing: "agy --version printed no version number, so openqodex cannot tell whether it is 1.5.22 or newer",
+      fix: "use another reviewer (claude, codex or a keyed provider)",
+    });
+  });
 
   it.skipIf(!mac)("T27b. agy 1.5.22 is ready from its version alone; detect never runs agy models", async () => {
     const s = setup({ signedIn: false });

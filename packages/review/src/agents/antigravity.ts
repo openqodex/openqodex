@@ -45,9 +45,9 @@ import type { ToolCall } from "./trace.js";
 
 const execFileAsync = promisify(execFile);
 
-// The agy versions the safety test and the acceptance run passed on. A
-// version joins only after both pass on it again.
-export const AGY_VERSIONS: readonly string[] = ["1.5.22"];
+// The oldest agy version the safety test and the acceptance run passed on.
+// That version and any newer one are accepted; older ones are refused.
+export const AGY_MIN_VERSION = "1.5.22";
 // The model when the list entry names none: the one the tests used.
 export const AGY_DEFAULT_MODEL = "gemini-4-neon-high";
 // The tools a session may use. The profile gives read_file and finish;
@@ -112,6 +112,21 @@ export function agyVersion(stdout: string): string | null {
   return /\b(\d+\.\d+\.\d+)\b/.exec(stdout)?.[1] ?? null;
 }
 
+function parseSemver(version: string): [number, number, number] | null {
+  const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
+  if (m === null) return null;
+  return [Number.parseInt(m[1]!, 10), Number.parseInt(m[2]!, 10), Number.parseInt(m[3]!, 10)];
+}
+
+export function agyVersionSupported(version: string, min: string = AGY_MIN_VERSION): boolean {
+  const v = parseSemver(version);
+  const m = parseSemver(min);
+  if (v === null || m === null) return false;
+  const [major, minor, patch] = v;
+  const [minMajor, minMinor, minPatch] = m;
+  return major > minMajor || (major === minMajor && (minor > minMinor || (minor === minMinor && patch >= minPatch)));
+}
+
 const OTHERS = "use another reviewer (claude, codex or a keyed provider)";
 
 async function detect(repoRoot: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): Promise<Detected> {
@@ -132,8 +147,8 @@ async function detect(repoRoot: string, env: NodeJS.ProcessEnv = process.env, pl
   } finally {
     if (cwd !== null) rmSync(cwd, { recursive: true, force: true });
   }
-  if (version === null) return { ok: false, missing: "agy --version printed no version number, so openqodex cannot tell whether it was tested", fix: OTHERS };
-  if (!AGY_VERSIONS.includes(version)) return { ok: false, missing: `Antigravity ${version} is not a version OpenQodex has tested (tested: ${AGY_VERSIONS.join(", ")})`, fix: `${OTHERS}, or run openqodex update once a release has tested Antigravity ${version}` };
+  if (version === null) return { ok: false, missing: `agy --version printed no version number, so openqodex cannot tell whether it is ${AGY_MIN_VERSION} or newer`, fix: OTHERS };
+  if (!agyVersionSupported(version)) return { ok: false, missing: `Antigravity ${version} is older than the minimum version OpenQodex supports (${AGY_MIN_VERSION})`, fix: `update agy to ${AGY_MIN_VERSION} or newer, or ${OTHERS}` };
   // No sign-in check here: `agy models`, the one that costs no model call,
   // takes no settings-folder option and ignores GEMINI_HOME, so on 1.5.22
   // it writes into ~/.gemini/antigravity-cli and starts the developer's own

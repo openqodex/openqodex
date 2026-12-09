@@ -1,26 +1,27 @@
-// The machine's switch for a reviewer that stays off (Antigravity):
-// `allow_reviewers: [antigravity]` in the developer's own
-// ~/.openqodex/config.yaml, off by default, and what a review, --all and
-// init do with it. Real temp folders and real git; the reviewer model is the
-// one stand-in, a driver object that answers with a recorded submission.
+// The machine's switch (`allow_reviewers` in ~/.openqodex/config.yaml) and
+// Antigravity reviewer activation, --all, auto and init behaviour. Real
+// temp folders and real git; the reviewer model is the one stand-in, a
+// driver object that answers with a recorded submission.
 //
 // Ways it could fail, written before the code:
 // T12. The switch is read from a home inside a git repository, so a
-//      repository can switch it on through OPENQODEX_HOME; or it is not read
-//      from the account's own home.
+//      repository can switch a reviewer on through OPENQODEX_HOME; or it is
+//      not read from the account's own home.
 // T24. The switch is read through a config.yaml swapped for a link between
 //      the trust check and the read.
-// T13. A list [antigravity, claude] with the switch off starts antigravity,
-//      or stops instead of passing it over with its line; with the switch on
-//      it is not started. An untrusted home does not say why the switch was
-//      not read.
+// T13. Antigravity still requires allow_reviewers: [antigravity] when named
+//      in a list or --reviewer; or an existing allow_reviewers: [antigravity]
+//      entry produces an error or unknown-key warning; or an untrusted home
+//      emits a spurious allow_reviewers warning when naming antigravity; or
+//      machineDrivers stops enforcing switched reviewers passed to it.
 // T17. --all hands antigravity, which cannot list or search files, the whole
 //      repository: from a list instead of passing it over, or from the flag
 //      instead of stopping with the line.
-// T25. A command takes the drivers without the switch (a DRIVERS use in
-//      packages/cli/src other than through machineDrivers); init's readiness
-//      calls antigravity ready with the switch off, offers --all when only
-//      antigravity can start, or names it among what a review needs.
+// T25. A command takes the drivers without machineDrivers (a DRIVERS use in
+//      packages/cli/src other than through machineDrivers); auto picks
+//      antigravity; init's readiness offers --all when only antigravity can
+//      start; or init proposes antigravity or names it among what a review
+//      needs.
 import { stagedFake } from "../../review/test/staged-fake.js";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync, chmodSync, symlinkSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -30,7 +31,8 @@ import type { Report } from "@openqodex/core";
 import { orList, proposedLabels } from "@openqodex/core";
 import { parseFlags } from "../src/flags.js";
 import { reviewerReadiness, runReview } from "../src/review-run.js";
-import { allowedReviewers, machineDrivers } from "../src/reviewers/allowed.js";
+import { allowedReviewers, machineDrivers, offLine, SWITCHED } from "../src/reviewers/allowed.js";
+import { readUserConfig } from "../src/user-config.js";
 import { defaultReviewerList } from "../src/reviewers/list.js";
 import { DEPTH_ENV } from "@openqodex/review";
 import type { ReviewerDriver, ReviewerSession, Turn } from "@openqodex/review";
@@ -107,7 +109,6 @@ afterEach(() => {
 });
 
 const switchOn = (folder: string = home): void => writeFileSync(join(folder, "config.yaml"), "allow_reviewers: [antigravity]\n", { mode: 0o600 });
-const OFF = "antigravity is off on this machine; turn it on with allow_reviewers: [antigravity] in ~/.openqodex/config.yaml";
 const WHOLE = "Antigravity cannot review the whole repository: it has no tool to list or search files.";
 const listing = (...tools: string[]) => `version: 1\nreview:\n  reviewers:\n${tools.map((t) => `    - tool: ${t}\n`).join("")}`;
 
@@ -147,20 +148,20 @@ describe("where the switch is read (T12, T24)", () => {
     symlinkSync(elsewhere, join(home, "config.yaml"));
     expect(allowedReviewers(undefined, trust).on.size).toBe(0);
   });
+  it("T12. machineDrivers blocks a switched reviewer unless allowed, and lets it run when allowed", async () => {
+    expect(SWITCHED).toEqual([]);
+    const custom = fake("custom");
+    const claude = fake("claude");
+    const blocked = machineDrivers([custom, claude], new Set(), ["custom"]);
+    expect(await blocked[0]!.detect(home)).toEqual({ ok: false, ...offLine("custom") });
+    expect(await blocked[1]!.detect(home)).toMatchObject({ ok: true });
+    const allowed = machineDrivers([custom, claude], new Set(["custom"]), ["custom"]);
+    expect(await allowed[0]!.detect(home)).toMatchObject({ ok: true });
+  });
 });
 
-describe("a review with the switch (T13, T17)", () => {
-  it("T13. with the switch off, a list [antigravity, claude] passes antigravity over with its line and claude reviews", async () => {
-    const agy = fake("antigravity");
-    const claude = fake("claude");
-    expect(await review(machineDrivers([agy, claude]), listing("antigravity", "claude"))).toBe(0);
-    expect(agy.starts).toBe(0);
-    expect(claude.starts).toBeGreaterThan(0);
-    expect(reviewer()).toMatchObject({ driver: "claude", passed: [{ tool: "antigravity", outcome: "skipped", reason: OFF }] });
-  });
-
-  it("T13. with the switch on, antigravity reviews", async () => {
-    switchOn();
+describe("Antigravity activation and whole-repo rules (T13, T17)", () => {
+  it("T13. a list [antigravity, claude] runs antigravity without allow_reviewers in user config", async () => {
     const agy = fake("antigravity");
     const claude = fake("claude");
     expect(await review(machineDrivers([agy, claude]), listing("antigravity", "claude"))).toBe(0);
@@ -169,27 +170,44 @@ describe("a review with the switch (T13, T17)", () => {
     expect(reviewer()).toMatchObject({ driver: "antigravity" });
   });
 
-  it("T13. --reviewer antigravity with the switch off stops with the line", async () => {
+  it("T13. --reviewer antigravity runs without allow_reviewers in user config", async () => {
     const agy = fake("antigravity");
-    expect(await review(machineDrivers([agy, fake("claude")]), undefined, { reviewer: "antigravity" })).not.toBe(0);
-    expect(agy.starts).toBe(0);
-    expect(`${err}${out}`).toContain(`antigravity: ${OFF}`);
+    expect(await review(machineDrivers([agy, fake("claude")]), undefined, { reviewer: "antigravity" })).toBe(0);
+    expect(agy.starts).toBeGreaterThan(0);
+    expect(reviewer()).toMatchObject({ driver: "antigravity" });
   });
 
-  it("T13. a home inside a git repository says allow_reviewers is off for the run when the list names antigravity", async () => {
+  it("T13. existing allow_reviewers: [antigravity] in user config is accepted with no error or unknown-key warning", async () => {
+    switchOn();
+    const parsed = readUserConfig(home);
+    expect(parsed.error).toBeNull();
+    expect(parsed.unknown).toEqual([]);
+    const agy = fake("antigravity");
+    expect(await review(machineDrivers([agy, fake("claude")]), listing("antigravity", "claude"))).toBe(0);
+    expect(agy.starts).toBeGreaterThan(0);
+    expect(err).not.toMatch(/unknown key/i);
+    expect(reviewer()).toMatchObject({ driver: "antigravity" });
+  });
+
+  it("T13. a home inside a git repository emits no spurious allow_reviewers warning when naming antigravity", async () => {
     const inRepo = join(repo(), ".oq");
     mkdirSync(inRepo, { mode: 0o700 });
-    switchOn(inRepo);
     vi.stubEnv("OPENQODEX_HOME", inRepo);
     const agy = fake("antigravity");
     expect(await review(machineDrivers([agy, fake("claude")]), listing("antigravity", "claude"))).toBe(0);
-    expect(agy.starts).toBe(0);
-    expect(err).toContain("openqodex: allow_reviewers is off for this run.");
+    expect(agy.starts).toBeGreaterThan(0);
+    expect(err).not.toContain("allow_reviewers is off");
     expect(err).not.toContain("keyed providers");
   });
 
+  it("T13. auto never picks antigravity even when it is the only ready driver", async () => {
+    const agy = fake("antigravity");
+    const claude: Fake = { ...fake("claude"), detect: async () => ({ ok: false as const, missing: "not installed", fix: "install" }) };
+    expect(await review(machineDrivers([agy, claude]), undefined)).not.toBe(0);
+    expect(agy.starts).toBe(0);
+  });
+
   it("T17. --all with a list [antigravity, claude] passes antigravity over with the whole-repository line", async () => {
-    switchOn();
     const agy = fake("antigravity");
     const claude = fake("claude");
     expect(await review(machineDrivers([agy, claude]), listing("antigravity", "claude"), { all: true })).toBe(0);
@@ -198,7 +216,6 @@ describe("a review with the switch (T13, T17)", () => {
   });
 
   it("T17. --all --reviewer antigravity stops with the same line", async () => {
-    switchOn();
     const agy = fake("antigravity");
     expect(await review(machineDrivers([agy, fake("claude")]), undefined, { reviewer: "antigravity", all: true })).not.toBe(0);
     expect(agy.starts).toBe(0);
@@ -206,7 +223,7 @@ describe("a review with the switch (T13, T17)", () => {
   });
 });
 
-describe("every command takes the switch (T25)", () => {
+describe("every command takes machineDrivers (T25)", () => {
   it("T25. no file of packages/cli/src uses DRIVERS but through machineDrivers", () => {
     const src = join(__dirname, "../src");
     const files = readdirSync(src, { recursive: true }).map(String).filter((f) => f.endsWith(".ts"));
@@ -214,19 +231,14 @@ describe("every command takes the switch (T25)", () => {
     expect(uses.map((f) => relative(src, join(src, f)))).toEqual(["reviewers/allowed.ts"]);
   });
 
-  it("T25. init's readiness never calls antigravity ready with the switch off, and offers no --all when only it can start", async () => {
+  it("T25. init's readiness calls antigravity ready without allow_reviewers, and offers no --all when only it can start", async () => {
     const dir = repo(listing("antigravity"));
-    const off = await reviewerReadiness(dir, machineDrivers([fake("antigravity"), fake("claude")]));
-    expect(off.ready).toBeNull();
-    expect(off.reasons.join("\n")).toContain(OFF);
-    switchOn();
-    const on = await reviewerReadiness(dir, machineDrivers([fake("antigravity"), fake("claude")]));
-    expect(on.ready?.name).toBe("antigravity");
-    expect(on.noWholeRepo).toBe(true);
+    const ready = await reviewerReadiness(dir, machineDrivers([fake("antigravity"), fake("claude")]));
+    expect(ready.ready?.name).toBe("antigravity");
+    expect(ready.noWholeRepo).toBe(true);
   });
 
   it("T25. init never proposes antigravity and never names it among what a review needs", async () => {
-    switchOn();
     const proposed = await defaultReviewerList(machineDrivers([fake("claude"), fake("codex"), fake("antigravity")]), repo());
     expect(proposed.entries.map((e) => e.tool)).toEqual(["claude", "codex"]);
     expect(orList(proposedLabels())).toBe("Claude Code or Codex");

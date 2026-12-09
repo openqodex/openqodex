@@ -15,11 +15,10 @@
 //           web search at that effort.
 //   cursor  not enabled (packages/review/src/agents/cursor.ts); no list may
 //           name it.
-//   antigravity  off unless the developer's machine file says
-//           allow_reviewers: [antigravity]; never started
-//           by auto, never proposed by init, never reviews the whole
-//           repository. model: an Antigravity model id such as
-//           gemini-4-neon-high (the effort is part of the id); no effort.
+//   antigravity  never started by auto, never proposed by init, never
+//           reviews the whole repository. model: an Antigravity model id
+//           such as gemini-4-neon-high (the effort is part of the id);
+//           no effort.
 //
 // No value may start with `-`, so none can read as a flag on the agent's
 // command line.
@@ -105,7 +104,7 @@ export const REVIEWER_SPECS: readonly ReviewerSpec[] = [
     efforts: [],
     model: { pattern: /^[a-z0-9][a-z0-9.-]{0,63}$/, hint: "an Antigravity model id such as gemini-4-neon-high" },
     initEntry: null,
-    switched: true,
+    switched: false,
     wholeRepo: false,
   },
   {

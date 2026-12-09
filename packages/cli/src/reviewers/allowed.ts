@@ -1,5 +1,5 @@
-// The machine's switch for a reviewer that stays off (Antigravity), off
-// by default: `allow_reviewers: [antigravity]` in the developer's own
+// The machine's switch for any reviewer marked switched in REVIEWER_SPECS,
+// off by default: `allow_reviewers: [<name>]` in the developer's own
 // ~/.openqodex/config.yaml. It is read only from a home no repository can
 // write (trustedProviderHome), and through FolderReader, so no link can be
 // put in place between the trust check and the read. A repository's own
@@ -56,7 +56,8 @@ export function allowedReviewers(homes: MachineHomes = machineHomes(), trust: Ho
 }
 
 // `drivers` as this machine allows them: a reviewer that needs the switch
-// and does not have it is off, with its line.
-export function machineDrivers(drivers: readonly ReviewerDriver[] = DRIVERS, allowed: Set<string> = allowedReviewers().on): ReviewerDriver[] {
-  return drivers.map((d) => (!SWITCHED.includes(d.name) || allowed.has(d.name) ? d : { ...d, detect: async () => ({ ok: false as const, ...offLine(d.name) }) }));
+// and does not have it is off, with its line. `switched` defaults to
+// SWITCHED; tests pass a custom list to exercise the switch directly.
+export function machineDrivers(drivers: readonly ReviewerDriver[] = DRIVERS, allowed: Set<string> = allowedReviewers().on, switched: readonly string[] = SWITCHED): ReviewerDriver[] {
+  return drivers.map((d) => (!switched.includes(d.name) || allowed.has(d.name) ? d : { ...d, detect: async () => ({ ok: false as const, ...offLine(d.name) }) }));
 }

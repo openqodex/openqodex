@@ -12,8 +12,8 @@
 //                                 read by providers.ts from a trusted home
 //                                 only
 //   allow_reviewers: [<name>]     the reviewers that stay off until this
-//                                 machine switches them on (antigravity), read
-//                                 by reviewers/allowed.ts from a trusted
+//                                 machine switches them on, read by
+//                                 reviewers/allowed.ts from a trusted
 //                                 home only
 //
 // reviewer, reviewer_web, reviewer_model and reviewer_effort were read up to
