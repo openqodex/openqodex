@@ -185,7 +185,7 @@ A switch that leaves out `$CODEX_HOME/AGENTS.md` without moving the login, and a
 
 ## Antigravity
 
-Auto never starts it, and `init` never proposes it. Only `--reviewer antigravity` or a project's reviewer list starts it. Tested with agy 1.5.22 on macOS, 2026-12-04, signed in with a Google AI plan, model gemini-4-neon-high, in 16 real runs on throwaway folders with canaries. The driver is `packages/review/src/agents/antigravity.ts`; the protocol client is `packages/review/src/agents/acp.ts`.
+Auto never starts it, and `init` never proposes it. Only `--reviewer` (including side-by-side) or a project's `review.reviewers` or `review.side_by_side` list starts it. Tested with agy 1.5.22 on macOS, 2026-12-04, signed in with a Google AI plan, model gemini-4-neon-high, in 16 real runs on throwaway folders with canaries. The driver is `packages/review/src/agents/antigravity.ts`; the protocol client is `packages/review/src/agents/acp.ts`.
 
 ### The command line
 

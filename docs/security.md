@@ -123,7 +123,7 @@ The run folder of a review holds the brief, the scan, the reviewer's answer and 
 
 ### Antigravity
 
-Antigravity sends the review brief and the files it reads to the model your Antigravity login uses. Auto never picks it, and `init` never proposes it. Only `--reviewer antigravity` or a project's reviewer list starts it. The reviewer:
+Antigravity sends the review brief and the files it reads to the model your Antigravity login uses. Auto never picks it, and `init` never proposes it. Only `--reviewer` (including side-by-side) or a project's `review.reviewers` or `review.side_by_side` list starts it. The reviewer:
 
 - reads a copy of the redacted snapshot, never your folder and never the snapshot itself. The copy leaves out `.git`, every link, and every `AGENTS.md`, `GEMINI.md`, `.agents`, `.agent`, `_agents`, `_agent`, `.gemini`, `.antigravity`, `.antigravity-plugin` and `.gemini-plugin`, because Antigravity loads them with no way to turn them off. Repository files chosen in `review.instructions_files` are quoted as convention data in the brief.
 - starts with a new, empty settings folder that holds only a profile giving it `read_file` and `finish`, with commands and helper agents off. None of your Antigravity settings, hooks, MCP servers, skills or rules is loaded.
@@ -137,7 +137,7 @@ The limits:
 - Hooks and MCP servers in its settings folder would run before any prompt and never show in its event stream. They are kept out only by how the settings folder and the copy are built.
 - Its reads of the copy are its own disk reads, not served by OpenQodex, so the trace is never complete.
 - It writes conversation history into its settings folder. OpenQodex removes that folder after each session.
-- It is supported on macOS only, with agy 1.5.22 or newer. Older versions are refused.
+- It is supported on macOS only, with agy 1.5.22 or newer (isolation was tested on 1.5.22; older versions are refused).
 
 ### A model reviewer (the library)
 
