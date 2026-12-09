@@ -56,12 +56,6 @@ runs:
       with:
         path: ${{ runner.temp }}/openqodex-e2e-home
         key: scanners-${{ runner.os }}-${{ runner.arch }}-ruby${{ steps.ruby.outputs.key }}-${{ hashFiles('packages/scanners/toolchain.json', 'packages/scanners/locks/**') }}
-    # Pinned benchmark raw inputs (every file is checked against its pinned sha256
-    # before use) so CI runners do not hammer external mirrors on every run.
-    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ${{ runner.temp }}/openqodex-bench-cache/raw
-        key: bench-raw-${{ hashFiles('benchmark/suites/*/sources.json', 'benchmark/outside/boards.json') }}
     # The steps below mirror scripts/gate.sh one for one; the fast gate
     # skips the two steps gate.sh marks full_step.
     - name: Shipped instruction templates
@@ -99,7 +93,6 @@ runs:
       env:
         OPENQODEX_TELEMETRY: "0"
         OPENQODEX_E2E_HOME: ${{ runner.temp }}/openqodex-e2e-home
-        OPENQODEX_BENCH_CACHE: ${{ runner.temp }}/openqodex-bench-cache
         OPENQODEX_GROWTH_TESTS: ${{ inputs.full == 'true' && '1' || '' }}
         GITHUB_TOKEN: ${{ github.token }}
     - name: End-to-end tests
