@@ -1,6 +1,6 @@
 {
   "name": "openqodex",
-  "version": "0.29.1",
+  "version": "0.29.2",
   "mcpName": "io.github.openqodex/openqodex",
   "description": "Open source AI code review, Apache 2.0. Reviews each change before you push, in Claude Code, Codex, Cursor, Cline and Goose. Reviews pull requests in your own CI with the GitHub Action. No server of its own, with a code graph for your agent.",
   "type": "module",
