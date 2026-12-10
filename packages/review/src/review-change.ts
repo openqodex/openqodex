@@ -910,7 +910,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
   // CLI/agent runs so side-by-side seat close checks see immediate disk state.
   const hashTree = (dir: string): Promise<string> => (deps.serverPrep ? hashSnapshotAsync(dir) : Promise.resolve(hashSnapshot(dir)));
   let stopped = false;
-  let hostFailed = false;
+  let hostError: HostEventError | null = null;
   const liveSessions = new Set<Live>();
   const stopLive = (): void => {
     stopped = true;
@@ -920,13 +920,13 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     }
   };
   const emitEvent = (event: ReviewEvent): void => {
-    if (hostFailed) return;
+    if (hostError !== null) return;
     try {
       deps.onEvent(event);
     } catch (error) {
-      hostFailed = true;
+      hostError = new HostEventError(error);
       stopLive();
-      throw new HostEventError(error);
+      throw hostError;
     }
   };
   const say = (line: string) => emitEvent({ type: "progress", line });
@@ -968,6 +968,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
   const scanHost: ScanHost = { resolveTool: deps.resolveTool, onProgress: say, onScan: (scan) => emitEvent({ type: "scan", scan }), ...(deps.scratchRoot !== undefined ? { scratchRoot: deps.scratchRoot } : {}) };
   // The result goes to the host before the cleanup below.
   const finish = async (result: ReviewCoreResult): Promise<ReviewCoreResult> => {
+    if (hostError !== null) throw hostError;
     await deps.onResult?.(result);
     return result;
   };
@@ -975,6 +976,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
   try {
     let noLines = false;
     const prep = await prepare(inputs, coreDeps, scanHost, clock, (s) => (snapshot = s), (c) => { changes.add(c); }, () => { noLines = true; });
+    if (hostError !== null) throw hostError;
     if (prep === null) {
       if (inputs.all) warn("Nothing to review: the repository has no files");
       return await finish(noLines ? { ended: "nothing", lineless: true } : { ended: "nothing" });
@@ -1005,6 +1007,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         items = checkContext([stated.item, ...(contextItems ?? [])]);
         say(`Stated intent: ${redact(stated.item.source)}`);
       } catch (error) {
+        if (error instanceof HostEventError) throw error;
         intentNotes.push(`Stated intent was left out: ${(error as Error).message}`);
       }
     }
@@ -1054,6 +1057,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     if (prep.whole) {
       clock.enter("graph");
       const hot = await buildHotSpots(p, graphHost, inputs.noGraph);
+      if (hostError !== null) throw hostError;
       clock.enter("brief");
       impact = hot.impact;
       lenses = wholeRepoLenses(prep.whole, covered);
@@ -1076,6 +1080,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           ...(deps.scoped?.files ? { snapshotFiles: deps.scoped.files(prep.snapshot.tree) } : {}),
         });
         prepHandle = out;
+        if (hostError !== null) throw hostError;
         impact = out.impact;
         graph = out.graph;
         queryCallers = out.queryCallers ?? null;
@@ -1083,6 +1088,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         prepNotes.push(...out.notes);
       } else {
         const run = await buildGraphRun(p, graphHost, inputs.noGraph);
+        if (hostError !== null) throw hostError;
         graphLease = run.lease;
         impact = run.impact;
         graph = run.graph;

@@ -141,7 +141,7 @@ function tool(name: string, log: Log, how: { findings?: Found[]; limit?: boolean
   return driver;
 }
 
-async function review(opts: { sql?: boolean; seats: ReviewerEntry[]; standIns?: ReviewerEntry[]; drivers: ReviewerDriver[]; keyed?: Record<string, ModelReviewer>; blockOn?: "major"; log?: Log; stages?: boolean; timeoutMs?: number; fallback?: boolean; noKey?: string[]; host?: string; mode?: ReviewModeInput; onEvent?: (event: ReviewEvent) => void }) {
+async function review(opts: { sql?: boolean; seats: ReviewerEntry[]; standIns?: ReviewerEntry[]; drivers: ReviewerDriver[]; keyed?: Record<string, ModelReviewer>; blockOn?: "major"; log?: Log; stages?: boolean; timeoutMs?: number; fallback?: boolean; noKey?: string[]; host?: string; mode?: ReviewModeInput; onEvent?: (event: ReviewEvent) => void; intent?: ReviewDeps["intent"] }) {
   const dir = tempDir("oq-sbs-repo-");
   const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@openqodex.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: dir, encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main");
@@ -178,6 +178,7 @@ async function review(opts: { sql?: boolean; seats: ReviewerEntry[]; standIns?: 
       resolveTool: async () => { throw new Error("no matching scanner"); },
       resolveTarget: async () => ({ headSha: head, baseRef: "main", baseSource: "the host", baseSha: base, mergeBase: base, notes: [], release: async () => {} }),
       instructions: () => ({ text: "", hash: null }),
+      ...(opts.intent ? { intent: opts.intent } : {}),
       onEvent: (e) => {
         events.push(e);
         if (e.type === "warning") log.push(`warning ${e.line}`);
@@ -420,6 +421,24 @@ describe("reviewers side by side in the review core", () => {
     expect(log).toContain("close claude");
     expect(log).toContain("close codex");
     expect(callsAfterThrow).toBe(0);
+  });
+
+  it("2d. a host event exception inside the intent or graph catch is still rethrown instead of ending unavailable", async () => {
+    const log: Log = [];
+    const claude = tool("claude", log, { findings: [] });
+    await expect(
+      review({
+        seats: [{ tool: "claude" }],
+        drivers: [claude],
+        log,
+        intent: async () => ({ item: { kind: "intent", text: "Fix bug", source: "commit message" }, notes: [] }),
+        onEvent: (e) => {
+          if (e.type === "progress" && e.line.startsWith("Stated intent:")) {
+            throw new Error("intent listener failed");
+          }
+        },
+      }),
+    ).rejects.toThrow("intent listener failed");
   });
 
   it("4c. a seat that left its boundary supplies no summary: the review's is the clean seat's, and its own is empty", async () => {
