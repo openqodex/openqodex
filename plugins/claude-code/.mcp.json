@@ -2,7 +2,7 @@
   "mcpServers": {
     "openqodex": {
       "command": "npx",
-      "args": ["-y", "openqodex@0.29.2", "mcp"]
+      "args": ["-y", "openqodex@0.29.3", "mcp"]
     }
   }
 }
