@@ -1354,6 +1354,33 @@ describe("36. every correction round beside the report", () => {
   });
 });
 
+// A reused --report-dir is read as the latest run's folder. A staged run
+// saves verdicts.json, and a correction round saves rounds.json; a later run
+// into the same folder that has neither must not leave the earlier rows
+// behind, or a reader takes them for its own (issue 524).
+describe("a reused --report-dir", () => {
+  const runInto = (dir: string, driver: ReviewerDriver, reportDir: string, stages?: "one-step"): Promise<number> => {
+    const { global } = parseFlags(["--cwd", dir, "--no-color", "--format", "json"], {});
+    return runReview({ flags: global, scope: {}, noGraph: true, only: "sqllint", reviewer: "auto", timeoutMs: 60_000, drivers: [driver], reportDir, ...(stages ? { stages } : {}) });
+  };
+
+  it("keeps no earlier run's verdicts.json or rounds.json", async () => {
+    const dir = repo();
+    const folder = join(tempDir("oq-report-dir-"), "review");
+    // A staged review with a correction round writes both records.
+    expect(await runInto(dir, fake([noDisposition, good]), folder)).toBe(0);
+    expect((JSON.parse(readFileSync(join(folder, "verdicts.json"), "utf8")) as unknown[]).length).toBeGreaterThan(0);
+    expect((JSON.parse(readFileSync(join(folder, "rounds.json"), "utf8")) as unknown[]).length).toBeGreaterThan(0);
+    // The next review into the same folder is not staged and needs no round:
+    // each record says none, rather than keeping the earlier run's rows.
+    // --report-dir reads no settings from the checkout, so the one-step mode
+    // is asked for on the command line.
+    expect(await runInto(dir, fake([good]), folder, "one-step")).toBe(0);
+    expect(JSON.parse(readFileSync(join(folder, "verdicts.json"), "utf8"))).toEqual([]);
+    expect(JSON.parse(readFileSync(join(folder, "rounds.json"), "utf8"))).toEqual([]);
+  });
+});
+
 describe("37, 38, 39. the review's time cap", () => {
   // These regressions measure the single-pass delivery or deadline.
   beforeEach(() => { singleSession = true; });

@@ -608,7 +608,11 @@ export async function runReview(o: ReviewOptions): Promise<number> {
     } else {
       const { completion } = result;
       if (result.rounds) writeRounds(result.rounds);
-      if (result.verdicts) writeVerdicts(result.verdicts);
+      // Written on every completed review, empty when this run had no
+      // verifier verdicts (not staged): a reused --report-dir must not keep
+      // an earlier run's verdicts beside this report, where a reader would
+      // take them for its own.
+      writeVerdicts(result.verdicts ?? []);
       const served = completion.reviewer;
       const picked = unlisted && served !== null ? reviewerLabel(served.driver) : null;
       report = picked === null ? result.report : { ...result.report, notes: [...(result.report.notes ?? []), `Reviewer list: none set for this project, so the automatic order picked ${picked}. Run \`openqodex init\` to pin the reviewers for the whole team.`] };
