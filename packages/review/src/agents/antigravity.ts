@@ -696,14 +696,19 @@ function start(opts: StartOptions): ReviewerSession {
         // call it reports as it closes is checked (breach). It gets a grace
         // to end; then its group is killed and its output still read, for a
         // grace more. Output still open after that was never checked, so
-        // the session fails closed, as a breach.
+        // the session fails closed, as a breach, and the local read ends are
+        // closed so a detached descendant cannot keep this process alive.
         const gone = new Promise<boolean>((done) => proc.once("close", () => done(true)));
         const grace = () => new Promise<boolean>((done) => setTimeout(() => done(false), CLOSE_GRACE_MS).unref());
         if (!(await Promise.race([gone, grace()]))) {
           killGroup(proc);
-          if (!(await Promise.race([gone, grace()])) && proc.pid !== undefined && !boundary) {
-            failure = UNREAD_OUTPUT;
-            boundary = true;
+          if (!(await Promise.race([gone, grace()]))) {
+            if (proc.pid !== undefined && !boundary) {
+              failure = UNREAD_OUTPUT;
+              boundary = true;
+            }
+            proc.stdout?.destroy();
+            proc.stderr?.destroy();
           }
         }
       }
