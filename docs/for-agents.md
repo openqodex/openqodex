@@ -37,7 +37,7 @@ Run these commands from the developer's repository.
 | git | `git --version` | git installed |
 | A reviewer | `claude --version`, `codex --version`, `agy --version` | Claude Code or Codex installed, or Antigravity (agy 1.5.22 or newer, macOS only), or a keyed provider. These commands do not show the login. `init` checks it at the end. |
 
-Antigravity and a keyed provider review only when the project names them in `review.reviewers`, or when `--reviewer` names them for one run. A keyed provider is named as `--reviewer <name>:<model>`. Without any reviewer, OpenQodex still installs. A review then prints "Full review unavailable". Tell the developer before you install. At the end of the install, `init` prints "Reviewer ready" or what to fix.
+Antigravity and a keyed provider review only when the project names them in `review.reviewers` or `review.side_by_side`, or when `--reviewer` names them for one run. A keyed provider is named as `--reviewer <name>:<model>`. Without any reviewer, OpenQodex still installs. A review then prints "Full review unavailable". Tell the developer before you install. At the end of the install, `init` prints "Reviewer ready" or what to fix.
 
 CI tests OpenQodex on Node 22, on macOS and on Ubuntu Linux. No test runs on Windows or WSL.
 

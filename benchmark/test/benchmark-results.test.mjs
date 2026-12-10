@@ -14,6 +14,7 @@
 // 13. Two README rows of one reviewer and model read alike when their groups differ (issue #280).
 // 14. The README chart shows a number the index does not hold, or a hand-edited chart passes --check.
 // 15. The README chart shows a run tuned on its own cases because its scoring rules are newer.
+// 16. Two README rows read alike when an unknown reviewer model resolves to the same display model (issue #310).
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

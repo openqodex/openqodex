@@ -51,7 +51,7 @@ function firstParagraph(text) {
 function firstSentence(paragraph) {
   const text = paragraph.replace(/\s*\n\s*/g, " ");
   for (let i = 0; i < text.length; i++) {
-    if (text[i] === "\\" && text[i + 1] === "`") i++;
+    if (text[i] === "\\" && (text[i + 1] === "\\" || text[i + 1] === "`")) i++;
     else if (text[i] === "`") {
       const open = /^`+/.exec(text.slice(i))[0].length;
       const close = new RegExp(`(?<!\`)\`{${open}}(?!\`)`).exec(text.slice(i + open));

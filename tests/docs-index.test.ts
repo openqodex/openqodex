@@ -92,3 +92,7 @@ it("11. an escaped backtick does not open a code span", () => {
 it("12. two escaped backticks are not a code span", () => {
   expect(lineFor("Use \\`a. b\\` here.")).toBe("- [Page](page.md): Use \\`a.");
 });
+
+it("13. an escaped backslash before a backtick still opens a code span", () => {
+  expect(lineFor("Keep \\\\`a. b` together. More.")).toBe("- [Page](page.md): Keep \\\\`a. b` together.");
+});

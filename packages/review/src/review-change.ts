@@ -1764,8 +1764,9 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         s.ctx.baseline = baseline;
       }
       // 4. Every seat at once. A seat that cannot serve takes a stand-in in
-      // the time left; it gets no fresh time. A seat that throws fails on
-      // its own: the others go on, and their findings stand.
+      // the time left; it gets no fresh time. A reviewer error fails that
+      // seat on its own while the others go on; a host event handler throw
+      // (HostEventError) stops every seat and propagates out of the run.
       clock.enter("reviewer");
       const ran = await Promise.all(seats.map(async (s) => {
         const started = deps.now();

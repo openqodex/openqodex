@@ -45,14 +45,14 @@ const suiteLabel = (e) => `${suiteName(e.suite)}, ${e.split} split${e.subset ? `
 // The scoring rules a run was scored under; an entry from before the rules had versions is legacy.
 const rulesLabel = (e) => `scoring rules ${e.rulesVersion ?? "legacy"}`;
 // A README row names its scoring rules, so two runs that differ only there read apart (issue #280).
-// Rows that still read alike also name the rest of their group key: mode, path, split hash and purpose.
+// Rows that still read alike also name the rest of their group key: mode, path, unknown reviewer model, split hash and purpose.
 const casesCells = (rows) => {
   const short = ({ e }) => `${suiteLabel(e)}, ${rulesLabel(e)}`;
   const seen = (r) => [reviewer(r.g), r.g.config, modelName(r.e, r.g), short(r)].join("\n");
   const count = new Map();
   for (const r of rows) count.set(seen(r), (count.get(seen(r)) ?? 0) + 1);
   return new Map(rows.map((r) => [r, count.get(seen(r)) > 1
-    ? `${short(r)}, ${r.e.mode} mode, ${r.e.path} path${r.g.model !== modelName(r.e, r.g) ? `, reviewer model ${r.g.model}` : ""}${r.e.splitHash ? `, split hash ${r.e.splitHash.slice(0, 12)}` : ""}${r.e.purpose ? `, ${r.e.purpose} purpose` : ""}`
+    ? `${short(r)}, ${r.e.mode} mode, ${r.e.path} path${r.g.model === "unknown" && r.g.model !== modelName(r.e, r.g) ? `, reviewer model ${r.g.model}` : ""}${r.e.splitHash ? `, split hash ${r.e.splitHash.slice(0, 12)}` : ""}${r.e.purpose ? `, ${r.e.purpose} purpose` : ""}`
     : short(r)]));
 };
 const groupLabel = (e, g) => [g.config, `${e.split} split`, ...(e.subset ? [`${e.subset} subset`] : []), `${e.mode} mode`, `${e.path} path`, rulesLabel(e), ...(e.splitHash ? [`split hash ${e.splitHash.slice(0, 12)}`] : []), ...(e.purpose ? [`${e.purpose} purpose`] : [])].join(", ");
