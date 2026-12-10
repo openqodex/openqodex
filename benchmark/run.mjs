@@ -1296,7 +1296,7 @@ async function main() {
   const caps = { maxUsd: o.maxUsd, reviewMaxUsd: o.reviewMaxUsd };
   const forecast = { maxMinutes: o.maxMinutes, maxTokens: o.maxTokens, maxReviews: o.maxReviews };
   const estimate = estimateRun({ jobs: todo, suite, path: o.path, concurrency: o.concurrency });
-  const spentBefore = readLedger(out).spentUsd;
+  const { spentUsd: spentBefore, launched: launchedBefore } = readLedger(out);
   const usd = (n) => `$${n.toFixed(2)}`;
   console.log(`Estimate: ${usd(estimate.usd)} for ${estimate.reviews - estimate.unpriced} reviews${estimate.unpriced > 0 ? ` (${estimate.unpriced} more ${server ? "with no measured cost yet" : "report tokens, not dollars"})` : ""}, about ${Math.ceil(estimate.minutes)} minutes; from ${[...new Set(Object.values(estimate.perConfig).map((p) => p.from))].join(" and ")}.`);
   if (server) console.log(`Budget: --max-usd ${usd(o.maxUsd)}${spentBefore > 0 ? ` (${usd(spentBefore)} spent already)` : ""}, --review-max-usd ${usd(o.reviewMaxUsd)}, --max-minutes ${o.maxMinutes}${o.maxReviews ? `, --max-reviews ${o.maxReviews}` : ""}. These are hard caps: each model review holds --review-max-usd against --max-usd before it starts, and each call reserves its worst case before it is sent.`);
@@ -1471,7 +1471,7 @@ async function main() {
   const priced = estimate.reviews - estimate.unpriced;
   // A smoke run's cap on reviewer invocations, retries and earlier attempts included (failure 33).
   const cap = o.smoke ? smokeCap(SMOKE_MAX_REVIEWS, { rows: readRows(out) }) : null;
-  const rules = server ? haltRules({ maxUsd: o.maxUsd, toRun: todo.length, estimatePerReview: priced > 0 ? estimate.usd / priced : null, servedBefore: servedByConfig(out), spentBefore }) : null;
+  const rules = server ? haltRules({ maxUsd: o.maxUsd, toRun: todo.length, estimatePerReview: priced > 0 ? estimate.usd / priced : null, servedBefore: servedByConfig(out), spentBefore, maxReviews: o.maxReviews, launchedBefore }) : null;
 
   // Each saved file is checked for a generated secret and, for a model
   // endpoint, its key or base URL (failure 27), and on the server path,
