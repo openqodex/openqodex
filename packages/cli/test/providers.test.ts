@@ -147,6 +147,9 @@ describe("the providers block", () => {
     expect(reason(resolve("providers:\n  a:\n    base_url: https://a.example.com\n    key_env: SHARED\n  b:\n    base_url: https://b.example.com\n    key_env: SHARED\n", "b", "m", { SHARED: "k" }))).toBe(
       "SHARED belongs to a.example.com, where a sends it. b would send it to b.example.com. Use another variable.",
     );
+    expect(reason(resolve("providers:\n  a:\n    base_url: https://localhost:4443\n    key_env: SHARED\n  b:\n    base_url: http://localhost:4443\n    key_env: SHARED\n", "b", "m", { SHARED: "k" }))).toBe(
+      "SHARED belongs to https://localhost:4443, where a sends it. b would send it to http://localhost:4443. Use another variable.",
+    );
     for (const token of ["GITHUB_TOKEN", "GH_TOKEN", "NPM_TOKEN", "AWS_SECRET_ACCESS_KEY"]) {
       expect(reason(resolve(`providers:\n  mine:\n    base_url: https://llm.example.com\n    key_env: ${token}\n`, "mine", "m", { [token]: "t" })), token).toBe(`${token} is not a model key. Name the variable that holds this provider's key.`);
     }

@@ -330,10 +330,15 @@ export function machineProviders(homes: MachineHomes = machineHomes(), env: Node
         continue;
       }
       const first = owners.get(d.keyEnv);
-      if (first !== undefined && first.host !== d.host) {
-        const holder = "problem" in first ? `held for refused provider ${first.name}` : `where ${first.name} sends it`;
-        out.problems.set(name, problem ?? `${d.keyEnv} belongs to ${first.host}, ${holder}. ${name} would send it to ${d.host}. Use another variable.`);
-        continue;
+      if (first !== undefined) {
+        const firstOrigin = new URL(first.baseUrl).origin;
+        const nextOrigin = new URL(d.baseUrl).origin;
+        if (firstOrigin !== nextOrigin) {
+          const sameHost = first.host === d.host;
+          const holder = "problem" in first ? `held for refused provider ${first.name}` : `where ${first.name} sends it`;
+          out.problems.set(name, problem ?? `${d.keyEnv} belongs to ${sameHost ? firstOrigin : first.host}, ${holder}. ${name} would send it to ${sameHost ? nextOrigin : d.host}. Use another variable.`);
+          continue;
+        }
       }
       if (first === undefined) owners.set(d.keyEnv, d);
     }
