@@ -533,11 +533,13 @@ function coverage(report: Report, specs?: readonly ReviewerSpec[]): string {
   // The files the reviewer did not open, when reads were measured: their
   // changed lines were in front of it anyway when every range was given.
   let notOpened: [string, string] | null = null;
+  let outsideReads: [string, string] | null = null;
   if (completion) {
     const cov = completion.coverage;
     ranges = `${num(cov.covered)} of ${num(cov.hunks)}`;
     if (completion.trace_complete === false) {
       read = `not recorded by ${text(completion.reviewer ? reviewerLabel(completion.reviewer.driver, specs) : "the reviewer")}`;
+      outsideReads = ["Reads outside the snapshot", read];
     } else {
       read = cov.files_read.length > 0 ? cov.files_read.map((p) => text(p)).join(", ") : "none";
       if (cov.files_not_read.length > 0) {
@@ -559,6 +561,7 @@ function coverage(report: Report, specs?: readonly ReviewerSpec[]): string {
     ...(mode !== null ? [["Review mode", esc(mode)] as [string, string]] : []),
     ["Changed ranges given to the reviewer", `${ranges}${completion ? fileCoverageLines(completion.coverage).map((line) => `<p>${text(line)}</p>`).join("") : ""}`],
     ["Files the reviewer opened", read],
+    ...(outsideReads ? [outsideReads] : []),
     ...(notOpened ? [notOpened] : []),
     ["Scanner candidates", esc(candidates)],
     ["Scanners not included", excluded],
