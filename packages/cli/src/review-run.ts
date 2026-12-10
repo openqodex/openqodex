@@ -517,6 +517,11 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       if (r.ended === "unavailable") {
         note = { started: r.started === true, reasons: redactStored(r.reasons, secrets) };
         if (r.usage) seatFiles({ "usage.json": `${JSON.stringify(redactStored(r.usage, secrets), null, 2)}\n` });
+        if (o.reportDir !== undefined) {
+          for (const stale of ["verdicts.json", "rounds.json"]) {
+            try { unlinkSync(join(folder!.dir, under, stale)); } catch { /* Missing or not a file; best-effort cleanup. */ }
+          }
+        }
       } else if (r.ended === "model-reviewed") {
         note = { started: true, driver: r.keyed?.provider, version: r.evidence.model, kind: "keyed", host: r.keyed?.host, ...(r.passed?.length ? { passed: passedLines(r.passed) } : {}), sessions: r.evidence.sessions };
         writeRounds(r.rounds, under);
@@ -525,7 +530,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       } else {
         const served = r.completion.reviewer;
         note = { started: served !== null, driver: served?.driver, version: served?.version, model: served?.model, effort: served?.effort, ...(served?.passed?.length ? { passed: passedLines(served.passed) } : {}), sessions: served?.sessions };
-        if (r.rounds) writeRounds(r.rounds, under);
+        writeRounds(r.rounds ?? liveOf(seat.seat).rounds, under);
         writeVerdicts(r.verdicts ?? [], under);
         seatFiles({ "usage.json": `${JSON.stringify(redactStored(r.usage, secrets), null, 2)}\n`, "submission.json": `${JSON.stringify(redactStored(r.submission, secrets), null, 2)}\n`, "trace.json": `${JSON.stringify(redactStored(r.trace, secrets), null, 2)}\n` });
       }
@@ -625,7 +630,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       noteReviewer({ started: true, driver: result.keyed?.provider, version: result.evidence.model, kind: "keyed", host: result.keyed?.host, ...(result.passed?.length ? { passed: passedLines(result.passed) } : {}), sessions: result.evidence.sessions });
     } else {
       const { completion } = result;
-      if (result.rounds) writeRounds(result.rounds);
+      writeRounds(result.rounds ?? rounds);
       // Written on every completed review, empty when this run had no
       // verifier verdicts (not staged): a reused --report-dir must not keep
       // an earlier run's verdicts beside this report, where a reader would

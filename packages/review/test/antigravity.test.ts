@@ -855,7 +855,7 @@ describe("the end of a session (T10, T11, T28, T39)", () => {
 
   it("T39. close releases output pipes after the grace while a detached helper stays alive", async () => {
     const pipes = () => process.getActiveResourcesInfo().filter((r) => r === "PipeWrap").length;
-    const s = setup({ every: { answer: "{}" }, holdOutput: 15_000 });
+    const s = setup({ every: { answer: "{}" }, holdOutput: 30_000 });
     await checked(s);
     const before = pipes();
     const session = start(s);
