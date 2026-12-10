@@ -239,7 +239,7 @@ To review a pull request or a branch that is not your current work:
 ~/.openqodex/bin/openqodex review <branch>
 ```
 
-The bare `openqodex` name needs a global install; after `npx openqodex init`, use `~/.openqodex/bin/openqodex`.
+After an `npx` install, run commands through the launcher, `~/.openqodex/bin/openqodex`. A global install puts the bare `openqodex` on your `PATH`.
 
 OpenQodex fetches the pull request or the branch, checks it out in a temporary folder and reviews what it added since it left its base. Your working folder is not touched. When `gh` is installed, OpenQodex asks it for the pull request's base. A review of a branch or a pull request names its target, so Claude Code asks you before each one.
 

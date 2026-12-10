@@ -2,4 +2,4 @@
 "openqodex": patch
 ---
 
-Clear dropped finder candidates when a session reports a boundary breach after its last answer so tainted output never reaches low_confidence.
+A finder session can report a boundary breach after its last answer. Its dropped candidates are now cleared, so its output no longer reaches `low_confidence`.

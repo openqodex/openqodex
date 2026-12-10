@@ -480,7 +480,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       const required = checkout?.stages ? "staged" : "one-step";
       const ranMode = out.report.review_mode?.mode;
       if (checkoutProblem !== null) warn(`openqodex: could not read the repository's config, so this review is not recorded for the push hooks: ${checkoutProblem}`);
-      else if (personalWebOnly) warn("openqodex: this review is not recorded for the push hooks: personal reviewer_web: off in ~/.openqodex/config.yaml differs from the project's settings; move it into the project's config or pass --reviewer-web on");
+      else if (personalWebOnly) warn("openqodex: this review is not recorded for the push hooks: your personal reviewer_web: off in ~/.openqodex/config.yaml turned the web tools off, and the project's config leaves them on. Move that line into the project's config, or pass --reviewer-web on.");
       else if (!underPolicy) warn("openqodex: this review is not recorded for the push hooks: it ran with other reviewer settings than the project's; run openqodex review without --reviewer or --reviewer-web for one that is");
       else if (ranMode !== undefined && ranMode !== required) warn(`openqodex: this review ran ${ranMode}, and review.stages: ${checkout!.stages} needs a ${required} review before a push, so it is not recorded for the push hooks.`);
       else {

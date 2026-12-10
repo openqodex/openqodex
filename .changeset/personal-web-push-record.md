@@ -2,4 +2,4 @@
 "openqodex": patch
 ---
 
-Check the effective web setting when deciding whether a review writes a push-hook receipt so a retired personal `reviewer_web: off` does not satisfy a repository with web tools on.
+A retired personal `reviewer_web: off` no longer earns a push-hook receipt in a project that leaves web tools on. The review prints why it is not recorded and how to fix it.

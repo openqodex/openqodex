@@ -17,8 +17,9 @@ The review procedure is not on this page. The openqodex skill holds it. `init` i
 - Approve: what `openqodex trust` does for a custom scanner. OpenQodex runs a custom scanner only after the developer approves its exact entry.
 - Finding: one problem at one place in the code, with a severity.
 - Severity: one of `critical`, `major`, `minor`, `nitpick` and `info`, from highest to lowest. OpenQodex maps a scanner's own severity onto this scale: high to major, medium to minor, low to nitpick.
-- Reviewer: the separate Claude Code, Codex or Antigravity (on macOS, when enabled) process that `review` starts, or a model called through a keyed provider on the developer's own API key. With `review.side_by_side`, `review` runs two or three reviewers at the same time. Each local reviewer reads a copy of the repository with the change, made when the review starts.
-- Model service: the service of the developer's Claude Code, Codex or Antigravity login, or the https endpoint configured for a keyed provider, that runs the model.
+- Reviewer: what `review` starts to check the change. It is a separate Claude Code, Codex or Antigravity process, or a keyed provider. A Claude Code, Codex or Antigravity reviewer reads a copy of the repository with the change, made when the review starts. With `review.side_by_side`, `review` runs two or three reviewers at the same time.
+- Keyed provider: a model the developer reaches with their own API key. It is set up under `providers` in `~/.openqodex/config.yaml`.
+- Model service: the service that runs the reviewer's model. For Claude Code, Codex or Antigravity, it is the service of the developer's login. For a keyed provider, it is the address set up for that provider.
 - Receipt: what `review` prints at the end: the verdict, one line per finding and the path of `report.html`.
 - Verdict: `passed` or `blocked`.
 - Push gate: the Claude Code or Codex hook that looks for a review before `git push`.
@@ -34,9 +35,9 @@ Run these commands from the developer's repository.
 |---|---|---|
 | Node | `node --version` | 22 or newer |
 | git | `git --version` | git installed |
-| A reviewer | `claude --version`, `codex --version` | Claude Code or Codex installed (or Antigravity on macOS, or a keyed provider in `~/.openqodex/config.yaml`). CLI version checks do not show the login; `init` checks it at the end. |
+| A reviewer | `claude --version`, `codex --version`, `agy --version` | Claude Code or Codex installed, or Antigravity (agy 1.5.22 or newer, macOS only), or a keyed provider. These commands do not show the login. `init` checks it at the end. |
 
-Without any configured reviewer (Claude Code, Codex, Antigravity on macOS with `allow_reviewers: [antigravity]`, or a keyed API provider under `providers` in `~/.openqodex/config.yaml`), OpenQodex still installs, and a review then prints "Full review unavailable". Tell the developer before you install. At the end of the install, `init` prints "Reviewer ready" or what to fix.
+Antigravity and a keyed provider review only when the project names them in `review.reviewers`, or when `--reviewer` names them for one run. A keyed provider is named as `--reviewer <name>:<model>`. Without any reviewer, OpenQodex still installs. A review then prints "Full review unavailable". Tell the developer before you install. At the end of the install, `init` prints "Reviewer ready" or what to fix.
 
 CI tests OpenQodex on Node 22, on macOS and on Ubuntu Linux. No test runs on Windows or WSL.
 
@@ -175,7 +176,7 @@ In a sandbox that cannot download, a scanner that is not installed yet cannot in
 
 ## What leaves the machine
 
-- The reviewer sends the brief and the files it reads to the model service of the developer's login (Claude Code, Codex or Antigravity on macOS), or to the https endpoint configured for a keyed provider in `~/.openqodex/config.yaml`.
+- The reviewer sends the brief and the files it reads to its model service. For a keyed provider, that is the address set up in `~/.openqodex/config.yaml`.
 - By default, the reviewer can also search the web. `review.reviewer_web: off` in the project's `.openqodex/config.yaml` turns that off.
 - Of the built-in scanners, four use the network. As OpenQodex runs them, none of the four sends code. semgrep downloads its rule packs. osv-scanner sends dependency names and versions to osv.dev. kubeconform downloads Kubernetes schemas. cargo-deny downloads the RustSec advisory database.
 - `--offline` skips semgrep, osv-scanner, kubeconform and cargo-deny. It also stops scanner downloads. It also stops usage data for that run. It does not stop the reviewer's model service or an approved custom scanner.

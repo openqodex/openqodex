@@ -2,4 +2,4 @@
 "openqodex": patch
 ---
 
-Stop detached Antigravity helpers from keeping the review command alive after the session closes.
+Detached Antigravity helpers no longer keep the review command running after the session closes.

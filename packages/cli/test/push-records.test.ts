@@ -196,7 +196,7 @@ describe("the home record", () => {
     expect(await review()).toBe(0);
     const change = await getChange({ repoRoot: s.repo, scope: {}, exclude: [] });
     expect(readHomeReceipt(s.oqHome, s.repo, change.id)).toBeNull();
-    expect(err).toContain("not recorded for the push hooks: personal reviewer_web: off in ~/.openqodex/config.yaml differs from the project's settings");
+    expect(err).toContain("not recorded for the push hooks: your personal reviewer_web: off in ~/.openqodex/config.yaml turned the web tools off, and the project's config leaves them on");
     expect(err).not.toContain("without --reviewer or --reviewer-web");
     expect(checkPush({ currentChangeId: change.id, receipt: null, config: loadConfig(s.repo).config }).decision).toBe("deny");
 
