@@ -103,6 +103,8 @@
 //  T37. Output that ends inside a line, or an object that is no message,
 //      after the last answer is never checked, yet the answer counts
 //      (second Codex review of issue 543).
+//  T39. close() leaves its runner alive after the second grace when a detached
+//      helper still holds agy's output pipes open (issue 545).
 //  T40. After the last answer, a session/update whose update has no string
 //      sessionUpdate is dropped unchecked, so the answer counts; during a
 //      turn such an event is still dropped and the answer stands (issue 553,
@@ -596,7 +598,7 @@ describe("the copy (T7, T8)", () => {
   });
 });
 
-describe("the end of a session (T10, T11, T28)", () => {
+describe("the end of a session (T10, T11, T28, T39)", () => {
   it("T10. a stand-in that never answers is stopped at the deadline; the folder goes at close", async () => {
     const s = setup({ turns: [{ hang: true }] });
     await checked(s);
@@ -850,6 +852,30 @@ describe("the end of a session (T10, T11, T28)", () => {
     renameSync(s.folder, join(tempDir("oq-agy-gone-"), "c1"));
     expect(reviewCopy(s.tree)).toBeNull();
   });
+
+  it("T39. close releases output pipes after the grace while a detached helper stays alive", async () => {
+    const pipes = () => process.getActiveResourcesInfo().filter((r) => r === "PipeWrap").length;
+    const s = setup({ every: { answer: "{}" }, holdOutput: 30_000 });
+    await checked(s);
+    const before = pipes();
+    const session = start(s);
+    expect((await session.send("brief")).failure).toBeNull();
+    let helperPid: number | null = null;
+    try {
+      await session.close();
+      expect(session.breach?.()).toBe("the reviewer's output was not read to its end");
+      helperPid = Number(readFileSync(join(s.binDir, "holder-pid"), "utf8"));
+      expect(alive(helperPid)).toBe(true);
+      await new Promise((r) => setTimeout(r, 50));
+      expect(pipes()).toBeLessThanOrEqual(before);
+    } finally {
+      if (helperPid === null) {
+        const helperPath = join(s.binDir, "holder-pid");
+        if (existsSync(helperPath)) helperPid = Number(readFileSync(helperPath, "utf8"));
+      }
+      if (helperPid !== null && alive(helperPid)) process.kill(helperPid, "SIGKILL");
+    }
+  }, 20_000);
 });
 
 describe("a signed-out or failing agy (T30)", () => {

@@ -14,6 +14,7 @@
 // 13. Two README rows of one reviewer and model read alike when their groups differ (issue #280).
 // 14. The README chart shows a number the index does not hold, or a hand-edited chart passes --check.
 // 15. The README chart shows a run tuned on its own cases because its scoring rules are newer.
+// 16. Two README rows read alike when an unknown reviewer model resolves to the same display model (issue #310).
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -333,4 +334,44 @@ it("never puts a run tuned on its own cases in the README chart, even under newe
   expect(readFileSync(join(root, ".github/assets/benchmark-light.svg"), "utf8")).toBe(before);
   // The tuned run is still in the table, labelled.
   expect(readFileSync(join(root, "README.md"), "utf8")).toContain(`scoring rules ${twin.rulesVersion}`);
+});
+
+it("distinguishes README rows when an unknown reviewer model resolves to the same display model", () => {
+  const root = fixture();
+  const accepted = pointer(root);
+  const [, record] = Object.entries(accepted.groups).find(([k]) =>
+    k.startsWith("planted|") && k.includes("|review|")
+  );
+  const entry = JSON.parse(readFileSync(entryFile(root, record.runId), "utf8"));
+
+  const twin = structuredClone(entry);
+  twin.runId = `${entry.runId}-unknown-model`;
+  twin.asset.url = entry.asset.url.replace(
+    `/${entry.runId}.tar.gz`,
+    `/${twin.runId}.tar.gz`
+  );
+  twin.reviewers = { "model:claude": { version: null, model: "claude-opus-5-5" } };
+
+  writeFileSync(entryFile(root, twin.runId), JSON.stringify(twin));
+
+  const twinKey = groupKeys(twin).find((g) => g.config === "claude-graph-on").key;
+  accepted.groups[twinKey] = {
+    ...record,
+    runId: twin.runId,
+    scoreHash: scoreHash(twin),
+  };
+
+  writeFileSync(join(root, "benchmark/index/accepted.json"), JSON.stringify(accepted));
+
+  const r = run(root);
+  expect(r.status, r.stderr).toBe(0);
+
+  const rows = readFileSync(join(root, "README.md"), "utf8")
+    .split("\n")
+    .filter((l) => l.startsWith("| ") && !l.startsWith("| Reviewer") && !l.startsWith("| ---"));
+
+  const labels = rows.map((l) => l.split(" | ").slice(0, 3).join(" | "));
+
+  expect(new Set(labels).size, `duplicate README rows:\n${labels.join("\n")}`)
+    .toBe(labels.length);
 });

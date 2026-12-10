@@ -50,6 +50,8 @@ Codex only: open Codex, run `/hooks` and trust the OpenQodex hook. Codex runs a 
 
 ## 2. Ask for a review
 
+Commands on this page are written `openqodex`. After an `npx` install, run them through the launcher, `~/.openqodex/bin/openqodex`. A global install puts the bare `openqodex` on your `PATH`.
+
 Say to your agent:
 
 ```
@@ -64,7 +66,7 @@ To review the whole repository instead of one change, say:
 review my whole repo with openqodex
 ```
 
-The agent runs `openqodex review --all`. The scanners check every file, and the brief tells the reviewer where to start: the most-called functions and the files with the most scanner hits. See `docs/cli.md` for the details.
+The agent runs `~/.openqodex/bin/openqodex review --all`. The scanners check every file, and the brief tells the reviewer where to start: the most-called functions and the files with the most scanner hits. See `docs/cli.md` for the details.
 
 To review a teammate's branch or a pull request before it merges, without leaving your own work, say:
 
@@ -73,7 +75,7 @@ review the branch feature/login with openqodex
 review pull request #42 with openqodex
 ```
 
-The agent runs `openqodex review feature/login` or `openqodex review '#42'`. OpenQodex fetches the branch or the pull request, checks it out in a temporary folder and reviews what it added since it left its base. Your working folder is not touched. See "Reviewing a branch or a pull request" in `docs/cli.md`.
+The agent runs `~/.openqodex/bin/openqodex review feature/login` or `~/.openqodex/bin/openqodex review '#42'`. OpenQodex fetches the branch or the pull request, checks it out in a temporary folder and reviews what it added since it left its base. Your working folder is not touched. See "Reviewing a branch or a pull request" in `docs/cli.md`.
 
 ## 3. Read the report, then choose what to fix
 
@@ -91,7 +93,7 @@ The verdict is `passed` unless `.openqodex/config.yaml` sets `review.block_on_se
 npx openqodex demo /tmp/openqodex-demo
 ```
 
-`demo` builds a small repo with 15 planted bugs. Among them are a secret, a SQL injection, Dockerfile problems, a vulnerable lockfile, shell bugs, a workflow injection, a risky database migration, Terraform open to the internet and a privileged Kubernetes container. It scans the change and prints the scanner report. Two of the bugs need the reviewer: no scanner can see them. Then run `openqodex review` in that folder, or open it in your agent and ask for a review.
+`demo` builds a small repo with 15 planted bugs. Among them are a secret, a SQL injection, Dockerfile problems, a vulnerable lockfile, shell bugs, a workflow injection, a risky database migration, Terraform open to the internet and a privileged Kubernetes container. It scans the change and prints the scanner report. Two of the bugs need the reviewer: no scanner can see them. Then run `~/.openqodex/bin/openqodex review` in that folder, or open it in your agent and ask for a review.
 
 ## Without an agent
 

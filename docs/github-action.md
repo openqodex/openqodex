@@ -82,7 +82,7 @@ Use `required` for a check that a branch protection rule depends on. With `auto`
 
 ## What a pull request from a fork gets
 
-GitHub gives no secrets to a workflow run for a pull request from a fork, and Dependabot's pull requests get Dependabot's secrets only. Such a pull request gets the scanners only under `auto`, and a failed job under `required`, unless the config's list names a reviewer that runs on the runner's own login: a Codex logged in on a self-hosted runner, or under `required` a Claude Code logged in there, reviews it without the repository's key. A maintainer can review it on their own machine with `openqodex review '#<number>'`.
+GitHub gives no secrets to a workflow run for a pull request from a fork, and Dependabot's pull requests get Dependabot's secrets only. Such a pull request gets the scanners only under `auto`, and a failed job under `required`, unless the config's list names a reviewer that runs on the runner's own login: a Codex logged in on a self-hosted runner, or under `required` a Claude Code logged in there, reviews it without the repository's key. A maintainer can review it on their own machine with `~/.openqodex/bin/openqodex review '#<number>'`. With a global install, the bare `openqodex` works too.
 
 The review never runs on `pull_request_target`. That event hands the repository's secrets to a workflow that checks out code from forks. The Action runs the scanners only there, and says why in the job summary when a key is set or the review is required.
 

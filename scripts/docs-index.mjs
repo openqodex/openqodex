@@ -20,34 +20,39 @@ const ordered = [...FIRST.filter((name) => pages.includes(name)), ...pages.filte
 
 // The paragraphs between the title and the first `## ` heading. Fenced code,
 // with backticks or tildes, is left out whole, and a `## ` line inside it is
-// not a heading. A block that opens with a heading, a list marker, a table, a
-// quote or HTML is not prose.
+// not a heading. A line of three backticks followed by another backtick is
+// inline code, not a fence. A heading, indented by up to three spaces, ends the
+// block before it. A block that opens with a list marker, a table, a quote or
+// HTML is not prose.
 function firstParagraph(text) {
   const kept = [];
   let fence = null;
   for (const line of text.split("\n")) {
-    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    const opening = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    const marker = opening && !(opening[1][0] === "`" && opening[2].includes("`")) ? opening[1] : undefined;
     if (fence) {
       if (marker && marker[0] === fence[0] && marker.length >= fence.length && line.trim() === marker) fence = null;
       kept.push("");
     } else if (marker) {
       fence = marker;
       kept.push("");
-    } else if (line.startsWith("## ")) break;
-    else if (!line.startsWith("# ")) kept.push(line);
+    } else if (/^ {0,3}## /.test(line)) break;
+    else if (/^ {0,3}#{1,6}(\s|$)/.test(line)) kept.push("");
+    else kept.push(line);
   }
   const blocks = kept.join("\n").split(/\n\s*\n/).map((block) => block.trim()).filter(Boolean);
-  return blocks.find((block) => !/^(#|[-*+]\s|\||>|<|\d+\.\s)/.test(block) && !block.includes("by hand")) ?? "";
+  return blocks.find((block) => !/^(#|[-*+]\s|\||>|<|\d+[.)]\s)/.test(block) && !block.includes("by hand")) ?? "";
 }
 
 // The text up to the first full stop or question mark that is followed by a
 // space or the end of the paragraph, outside a code span. A code span opens
 // with a run of backticks and closes with the next run of the same length. A
-// run with no such closing run is plain text.
+// run with no such closing run is plain text, and so is an escaped backtick.
 function firstSentence(paragraph) {
   const text = paragraph.replace(/\s*\n\s*/g, " ");
   for (let i = 0; i < text.length; i++) {
-    if (text[i] === "`") {
+    if (text[i] === "\\" && (text[i + 1] === "\\" || text[i + 1] === "`")) i++;
+    else if (text[i] === "`") {
       const open = /^`+/.exec(text.slice(i))[0].length;
       const close = new RegExp(`(?<!\`)\`{${open}}(?!\`)`).exec(text.slice(i + open));
       i += open - 1 + (close ? close.index + open : 0);

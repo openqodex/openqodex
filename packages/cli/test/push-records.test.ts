@@ -43,12 +43,15 @@
 // 19. A review by Antigravity, under a list that names it, does not count
 //     at the push hooks, or the hooks or its receipt carry a label for it
 //     that a review by Claude Code does not (T26).
+// 20. A retired personal reviewer_web: off in ~/.openqodex/config.yaml turns
+//     web tools off while writing a push receipt for a project whose own
+//     config leaves reviewer_web on (issue 544).
 import { stagedFake } from "../../review/test/staged-fake.js";
 import { mkdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getChange } from "@openqodex/core";
+import { checkPush, getChange, loadConfig } from "@openqodex/core";
 import { parseFlags } from "../src/flags.js";
 import { runReview } from "../src/review-run.js";
 import { homeReceiptPath, homeRunPath, readHomeReceipt, readHomeRun } from "../src/receipts.js";
@@ -178,6 +181,34 @@ describe("the home record", () => {
     expect(readFileSync(homeReceiptPath(s.oqHome, s.repo, change.id), "utf8")).toBe(before);
     expect(err).toContain("not recorded for the push hooks: it ran with other reviewer settings than the project's");
     expect(check()).not.toContain("has not reviewed this change");
+  }, 120_000);
+
+  it("20. a retired personal reviewer_web: off leaves no push record on a web-on project, and still counts when the project also sets reviewer_web: off", async () => {
+    published();
+    writeFileSync(join(s.repo, "README.md"), "changed\n");
+    commitAll();
+    mkdirSync(join(s.repo, ".openqodex"), { recursive: true });
+    writeFileSync(join(s.repo, ".openqodex/config.yaml"), "version: 1\nreview:\n  block_on_severity: major\n");
+    mkdirSync(s.oqHome, { recursive: true });
+    writeFileSync(join(s.oqHome, "config.yaml"), "reviewer_web: off\n");
+    let err = "";
+    vi.spyOn(process.stderr, "write").mockImplementation((t) => ((err += String(t)), true));
+    expect(await review()).toBe(0);
+    const change = await getChange({ repoRoot: s.repo, scope: {}, exclude: [] });
+    expect(readHomeReceipt(s.oqHome, s.repo, change.id)).toBeNull();
+    expect(err).toContain("not recorded for the push hooks: your personal reviewer_web: off in ~/.openqodex/config.yaml turned the web tools off, and the project's config leaves them on");
+    expect(err).not.toContain("without --reviewer or --reviewer-web");
+    expect(checkPush({ currentChangeId: change.id, receipt: null, config: loadConfig(s.repo).config }).decision).toBe("deny");
+
+    // When the project itself also turns reviewer_web off, the effective setting matches.
+    writeFileSync(join(s.repo, ".openqodex/config.yaml"), "version: 1\nreview:\n  block_on_severity: major\n  reviewer_web: off\n");
+    writeFileSync(join(s.repo, "README.md"), "changed again\n");
+    commitAll();
+    const changeOff = await getChange({ repoRoot: s.repo, scope: {}, exclude: [] });
+    expect(await review()).toBe(0);
+    const receiptOff = readHomeReceipt(s.oqHome, s.repo, changeOff.id);
+    expect(receiptOff?.kind).toBe("complete");
+    expect(checkPush({ currentChangeId: changeOff.id, receipt: receiptOff, config: loadConfig(s.repo).config })).toEqual({ decision: "abstain", message: null });
   }, 120_000);
 
   it("19. a review by Antigravity passes the push hooks silently, as a review by Claude Code does (T26)", async () => {

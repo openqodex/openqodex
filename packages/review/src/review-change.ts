@@ -873,10 +873,16 @@ async function prepare(inputs: ReviewInputs, deps: ReviewDeps, scanHost: ScanHos
   return { p, snapshot: snap, tree: treeSha };
 }
 
+// Raised internally when deps.onEvent throws so runSeats propagates it instead
+// of turning a host event failure into a single-seat error.
+class HostEventError extends Error {
+  constructor(readonly thrown: unknown) {
+    super(thrown instanceof Error ? thrown.message : String(thrown), { cause: thrown });
+  }
+}
+
 export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Promise<ReviewCoreResult> {
   const { repoRoot, config } = inputs;
-  const say = (line: string) => deps.onEvent({ type: "progress", line });
-  const warn = (line: string) => deps.onEvent({ type: "warning", line });
   // Refused whole, never cut, before anything runs.
   const contextItems = inputs.context ? checkContext(inputs.context) : null;
   // Each phase timed as it runs, for the report's timings.
@@ -904,7 +910,28 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
   // CLI/agent runs so side-by-side seat close checks see immediate disk state.
   const hashTree = (dir: string): Promise<string> => (deps.serverPrep ? hashSnapshotAsync(dir) : Promise.resolve(hashSnapshot(dir)));
   let stopped = false;
+  let hostError: HostEventError | null = null;
   const liveSessions = new Set<Live>();
+  const stopLive = (): void => {
+    stopped = true;
+    checking?.();
+    for (const live of liveSessions) {
+      try { live.kill?.(); } catch { /* Stop the remaining reviewers too. */ }
+    }
+  };
+  const emitEvent = (event: ReviewEvent): void => {
+    if (hostError !== null) return;
+    try {
+      deps.onEvent(event);
+    } catch (error) {
+      hostError = new HostEventError(error);
+      stopLive();
+      throw hostError;
+    }
+  };
+  const say = (line: string) => emitEvent({ type: "progress", line });
+  const warn = (line: string) => emitEvent({ type: "warning", line });
+  const coreDeps: ReviewDeps = { ...deps, onEvent: emitEvent };
   // Every session goes in the run's set, which a stop walks, and in its
   // seat's, which that seat's "cannot serve" walks: one seat's model at its
   // limit never stops another seat.
@@ -938,16 +965,18 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     for (const change of changes) { try { cleanupDiffs(change); } catch { /* private to this user; removed with the host's temp folder */ } }
     if (snapshot !== null) deps.snapshots.removeNow(repoRoot, snapshot as Snapshot);
   });
-  const scanHost: ScanHost = { resolveTool: deps.resolveTool, onProgress: say, onScan: (scan) => deps.onEvent({ type: "scan", scan }), ...(deps.scratchRoot !== undefined ? { scratchRoot: deps.scratchRoot } : {}) };
+  const scanHost: ScanHost = { resolveTool: deps.resolveTool, onProgress: say, onScan: (scan) => emitEvent({ type: "scan", scan }), ...(deps.scratchRoot !== undefined ? { scratchRoot: deps.scratchRoot } : {}) };
   // The result goes to the host before the cleanup below.
   const finish = async (result: ReviewCoreResult): Promise<ReviewCoreResult> => {
+    if (hostError !== null) throw hostError;
     await deps.onResult?.(result);
     return result;
   };
   const graphHost: GraphHost = { store: deps.graphStore, onProgress: say, warn, ...(deps.scoped ? { inventory: deps.scoped.inventory, readBase: deps.scoped.readBase } : {}) };
   try {
     let noLines = false;
-    const prep = await prepare(inputs, deps, scanHost, clock, (s) => (snapshot = s), (c) => { changes.add(c); }, () => { noLines = true; });
+    const prep = await prepare(inputs, coreDeps, scanHost, clock, (s) => (snapshot = s), (c) => { changes.add(c); }, () => { noLines = true; });
+    if (hostError !== null) throw hostError;
     if (prep === null) {
       if (inputs.all) warn("Nothing to review: the repository has no files");
       return await finish(noLines ? { ended: "nothing", lineless: true } : { ended: "nothing" });
@@ -958,7 +987,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     const change = p.change;
     // What findings anchor on and are checked against.
     const full = prep.full ?? change;
-    deps.onEvent({ type: "prepared", change, scan, secrets: p.secrets });
+    emitEvent({ type: "prepared", change, scan, secrets: p.secrets });
     // No reviewer can start: the scanner candidates stay unchecked, never a review.
     if (chosen !== null && "unavailable" in chosen) return await finish({ ended: "unavailable", reasons: chosen.unavailable, change, scan, secrets: p.secrets });
 
@@ -978,6 +1007,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         items = checkContext([stated.item, ...(contextItems ?? [])]);
         say(`Stated intent: ${redact(stated.item.source)}`);
       } catch (error) {
+        if (error instanceof HostEventError) throw error;
         intentNotes.push(`Stated intent was left out: ${(error as Error).message}`);
       }
     }
@@ -1027,6 +1057,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     if (prep.whole) {
       clock.enter("graph");
       const hot = await buildHotSpots(p, graphHost, inputs.noGraph);
+      if (hostError !== null) throw hostError;
       clock.enter("brief");
       impact = hot.impact;
       lenses = wholeRepoLenses(prep.whole, covered);
@@ -1049,6 +1080,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           ...(deps.scoped?.files ? { snapshotFiles: deps.scoped.files(prep.snapshot.tree) } : {}),
         });
         prepHandle = out;
+        if (hostError !== null) throw hostError;
         impact = out.impact;
         graph = out.graph;
         queryCallers = out.queryCallers ?? null;
@@ -1056,6 +1088,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         prepNotes.push(...out.notes);
       } else {
         const run = await buildGraphRun(p, graphHost, inputs.noGraph);
+        if (hostError !== null) throw hostError;
         graphLease = run.lease;
         impact = run.impact;
         graph = run.graph;
@@ -1106,7 +1139,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       ...(prep.target ? { target: prep.target } : {}),
       ...(context ? { context: context.manifest } : {}),
     };
-    deps.onEvent({ type: "brief", manifest, scan, brief: brief.text, impact });
+    emitEvent({ type: "brief", manifest, scan, brief: brief.text, impact });
 
     // The host's own model reviewer (the library): it runs in the brain's
     // own loop, with the brain's tools, as a keyed seat's model does.
@@ -1139,12 +1172,12 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         say: (line) => say(`${prefix()}${line}`),
         warn: (line) => warn(`${prefix()}${line}`),
         emit: (event) => {
-          if (seat === null) return deps.onEvent(event);
+          if (seat === null) return emitEvent(event);
           if (event.type === "staged-units") {
             if (unitsSaid) return;
             unitsSaid = true;
           }
-          deps.onEvent({ ...event, seat });
+          emitEvent({ ...event, seat });
         },
       };
       return state;
@@ -1351,7 +1384,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           manifest.lenses.every((l, i) => l.name === stagedManifest.lenses[i]!.name && l.confidenceFloor === stagedManifest.lenses[i]!.confidenceFloor);
         if (!stagedManifestSent && !sameLenses) {
           stagedManifestSent = true;
-          deps.onEvent({ type: "brief", manifest: stagedManifest, scan, brief: brief.text, impact });
+          emitEvent({ type: "brief", manifest: stagedManifest, scan, brief: brief.text, impact });
         }
         const startedIso = new Date(deps.now()).toISOString();
         const started = deps.now();
@@ -1731,14 +1764,18 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         s.ctx.baseline = baseline;
       }
       // 4. Every seat at once. A seat that cannot serve takes a stand-in in
-      // the time left; it gets no fresh time. A seat that throws fails on
-      // its own: the others go on, and their findings stand.
+      // the time left; it gets no fresh time. A reviewer error fails that
+      // seat on its own while the others go on; a host event handler throw
+      // (HostEventError) stops every seat and propagates out of the run.
       clock.enter("reviewer");
       const ran = await Promise.all(seats.map(async (s) => {
         const started = deps.now();
         const result: SeatResult = s.first === null
           ? { ended: "unavailable", reasons: s.ctx.passed.map(passedReason).map(redact), change, scan, secrets: p.secrets }
-          : await seatLoop(s.ctx, s.first, deadline, () => standIn(), false).catch((error: unknown): SeatResult => ({ ended: "unavailable", reasons: [redact(`the reviewer stopped on an error: ${(error instanceof Error ? error.message : String(error)).split("\n")[0]}`)], change, scan, secrets: p.secrets, started: true }));
+          : await seatLoop(s.ctx, s.first, deadline, () => standIn(), false).catch((error: unknown): SeatResult => {
+              if (error instanceof HostEventError) throw error;
+              return { ended: "unavailable", reasons: [redact(`the reviewer stopped on an error: ${(error instanceof Error ? error.message : String(error)).split("\n")[0]}`)], change, scan, secrets: p.secrets, started: true };
+            });
         return { ...s, result, durationMs: deps.now() - started };
       }));
       // 5. The hash again, then one report.
@@ -1860,6 +1897,9 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     const only: Seat | null = chosen !== null && ("driver" in chosen || "keyed" in chosen) ? chosen : null;
     const one = seatState(null, only?.entry ? entryName(only.entry) : "", chosen !== null && "passed" in chosen ? [...chosen.passed] : [], clock);
     return await finish(await seatLoop(one, only, deadline, (failed) => pickFrom(list!, failed.index + 1, deps.drivers, repoRoot, readiness, keyedPick), true));
+  } catch (error) {
+    if (error instanceof HostEventError) throw error.thrown;
+    throw error;
   } finally {
     over = true;
     try { await prepHandle?.close(); } catch { /* Other cleanup must still run. */ }
