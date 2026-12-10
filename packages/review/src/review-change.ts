@@ -1378,7 +1378,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           manifest.lenses.every((l, i) => l.name === stagedManifest.lenses[i]!.name && l.confidenceFloor === stagedManifest.lenses[i]!.confidenceFloor);
         if (!stagedManifestSent && !sameLenses) {
           stagedManifestSent = true;
-          deps.onEvent({ type: "brief", manifest: stagedManifest, scan, brief: brief.text, impact });
+          emitEvent({ type: "brief", manifest: stagedManifest, scan, brief: brief.text, impact });
         }
         const startedIso = new Date(deps.now()).toISOString();
         const started = deps.now();

@@ -17,6 +17,7 @@
 //
 // The developer's files are never written. A tool failure, an incomplete
 // review and a missing reviewer all exit 2.
+import { unlinkSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { OpenQodexError, STATE_DIR, buildDisplay, gateReceipt, openReportDir, reviewerPolicy, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, writeLatest, writeReportFiles } from "@openqodex/core";
 import type { ChangeScope, Config, Display, Latest, ModelCompletionRecord, Report, ReviewerEntry, ReviewerSessionRecord, RunTarget, Severity } from "@openqodex/core";
@@ -317,7 +318,8 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   else keepRunStateOutOfRepo();
   for (const w of userConfigNotes(undefined, repoRoot)) warn(`openqodex: ${w}`);
   // A retired personal reviewer_web: off still holds (settings.ts).
-  const web = o.web ?? (config.reviewerWeb === false || personalWebOff() ? false : true);
+  const personalOff = personalWebOff();
+  const web = o.web ?? (config.reviewerWeb === false || personalOff ? false : true);
   const parts = laptopParts({ ...o, instructionsRef }, repoRoot, config);
   if (typeof choice === "string") reviewerOrder(choice, parts.drivers);
   const only = scannerList("--only", o.only);
@@ -368,6 +370,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   }
   const ran = typeof choice === "string" ? (choice === "auto" ? [] : [{ tool: choice }]) : [...choice];
   const underPolicy = checkout !== null && reviewerPolicy({ ...checkout, reviewers: ran, reviewerWeb: web, sideBySide: seatSet ?? undefined }) === reviewerPolicy(checkout);
+  const personalWebOnly = !underPolicy && checkout !== null && o.web === undefined && personalOff && config.reviewerWeb !== false && reviewerPolicy({ ...checkout, reviewers: ran, reviewerWeb: true, sideBySide: seatSet ?? undefined }) === reviewerPolicy(checkout);
   const seatFolderNames = seatSet ? seatNames(seatSet).map((n, i) => `${i + 1}-${n.replace(/[^A-Za-z0-9._-]+/g, "-")}`) : [];
   type SeatLive = { sessions: ReviewerSessionRecord[]; rounds: CorrectionRound[]; reviewer: { driver: string; version: string; kind?: "keyed" } | null; under: string };
   const seatLive = new Map<number, SeatLive>();
@@ -477,6 +480,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       const required = checkout?.stages ? "staged" : "one-step";
       const ranMode = out.report.review_mode?.mode;
       if (checkoutProblem !== null) warn(`openqodex: could not read the repository's config, so this review is not recorded for the push hooks: ${checkoutProblem}`);
+      else if (personalWebOnly) warn("openqodex: this review is not recorded for the push hooks: personal reviewer_web: off in ~/.openqodex/config.yaml differs from the project's settings; move it into the project's config or pass --reviewer-web on");
       else if (!underPolicy) warn("openqodex: this review is not recorded for the push hooks: it ran with other reviewer settings than the project's; run openqodex review without --reviewer or --reviewer-web for one that is");
       else if (ranMode !== undefined && ranMode !== required) warn(`openqodex: this review ran ${ranMode}, and review.stages: ${checkout!.stages} needs a ${required} review before a push, so it is not recorded for the push hooks.`);
       else {
@@ -516,12 +520,13 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       } else if (r.ended === "model-reviewed") {
         note = { started: true, driver: r.keyed?.provider, version: r.evidence.model, kind: "keyed", host: r.keyed?.host, ...(r.passed?.length ? { passed: passedLines(r.passed) } : {}), sessions: r.evidence.sessions };
         writeRounds(r.rounds, under);
+        writeVerdicts([], under);
         seatFiles({ "usage.json": `${JSON.stringify(redactStored(r.usage, secrets), null, 2)}\n`, "submission.json": `${JSON.stringify(redactStored(r.submission, secrets), null, 2)}\n`, "trace.json": `${JSON.stringify(redactStored(r.evidence.toolLog, secrets), null, 2)}\n` });
       } else {
         const served = r.completion.reviewer;
         note = { started: served !== null, driver: served?.driver, version: served?.version, model: served?.model, effort: served?.effort, ...(served?.passed?.length ? { passed: passedLines(served.passed) } : {}), sessions: served?.sessions };
         if (r.rounds) writeRounds(r.rounds, under);
-        if (r.verdicts) writeVerdicts(r.verdicts, under);
+        writeVerdicts(r.verdicts ?? [], under);
         seatFiles({ "usage.json": `${JSON.stringify(redactStored(r.usage, secrets), null, 2)}\n`, "submission.json": `${JSON.stringify(redactStored(r.submission, secrets), null, 2)}\n`, "trace.json": `${JSON.stringify(redactStored(r.trace, secrets), null, 2)}\n` });
       }
       noteReviewer(note, under);
@@ -541,6 +546,11 @@ export async function runReview(o: ReviewOptions): Promise<number> {
     const { report } = result;
     const status = report.completion?.status === "complete" ? "complete" : "incomplete";
     const leadNote = writeSeats(result.seats);
+    // Side-by-side seats write their own rounds.json and verdicts.json inside
+    // seats/<n>-<name>/; clear top-level files so a reused --report-dir does
+    // not keep an earlier single-reviewer run's records.
+    writeRounds([]);
+    writeVerdicts([]);
     noteReviewer({ ...leadNote, seats: seatList(result.seats) });
     const written = writeOutputs(report, result.display, status, { "usage.json": `${JSON.stringify(redactStored(result.usage, secrets), null, 2)}\n` }, result.change, result.whole, result.target);
     if (!written.ok) return EXIT_TOOL_FAILED;
@@ -568,6 +578,13 @@ export async function runReview(o: ReviewOptions): Promise<number> {
         "unchecked-candidates.json": `${JSON.stringify({ label: "unchecked scanner candidates, not a review: no reviewer checked them", change_id: result.change.id, candidates: result.scan.candidates }, null, 2)}\n`,
         "report.html": renderUnavailableHtml({ changeId: result.change.id, reasons, candidatesPath: path, fallback, version: __OPENQODEX_VERSION__ }),
       });
+      // A reused --report-dir must not keep an earlier review's verdicts or
+      // rounds beside an unavailable run. Leave a fresh folder untouched.
+      if (o.reportDir !== undefined) {
+        for (const stale of ["verdicts.json", "rounds.json"]) {
+          try { unlinkSync(join(dir, stale)); } catch { /* Missing or not a file; best-effort cleanup. */ }
+        }
+      }
       // A list whose entries all failed after one started: the record says
       // a reviewer started, and the calls those runs made are kept. Side by
       // side, each seat's folder gets its final records too.
@@ -604,6 +621,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       whole = false;
       target = result.target ?? null;
       writeRounds(result.rounds);
+      writeVerdicts([]);
       noteReviewer({ started: true, driver: result.keyed?.provider, version: result.evidence.model, kind: "keyed", host: result.keyed?.host, ...(result.passed?.length ? { passed: passedLines(result.passed) } : {}), sessions: result.evidence.sessions });
     } else {
       const { completion } = result;

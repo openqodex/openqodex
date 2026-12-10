@@ -109,6 +109,8 @@
 //     because the message was cut or folded onto one line before redaction.
 // 41. On Windows the reviewer loses its path (named `Path` there), its home
 //     folder or what starts a program.
+// 44. A reused --report-dir keeps an earlier review's verdicts.json or
+//     rounds.json after a one-step or unavailable run (issue 524).
 import { stagedFake, stagedAnswer } from "../../review/test/staged-fake.js";
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -1358,7 +1360,7 @@ describe("36. every correction round beside the report", () => {
 // saves verdicts.json, and a correction round saves rounds.json; a later run
 // into the same folder that has neither must not leave the earlier rows
 // behind, or a reader takes them for its own (issue 524).
-describe("a reused --report-dir", () => {
+describe("44. a reused --report-dir", () => {
   const runInto = (dir: string, driver: ReviewerDriver, reportDir: string, stages?: "one-step"): Promise<number> => {
     const { global } = parseFlags(["--cwd", dir, "--no-color", "--format", "json"], {});
     return runReview({ flags: global, scope: {}, noGraph: true, only: "sqllint", reviewer: "auto", timeoutMs: 60_000, drivers: [driver], reportDir, ...(stages ? { stages } : {}) });
@@ -1378,6 +1380,18 @@ describe("a reused --report-dir", () => {
     expect(await runInto(dir, fake([good]), folder, "one-step")).toBe(0);
     expect(JSON.parse(readFileSync(join(folder, "verdicts.json"), "utf8"))).toEqual([]);
     expect(JSON.parse(readFileSync(join(folder, "rounds.json"), "utf8"))).toEqual([]);
+  });
+
+  it("removes earlier verdicts.json and rounds.json when a later run is unavailable", async () => {
+    const dir = repo();
+    const folder = join(tempDir("oq-report-dir-"), "review");
+    expect(await runInto(dir, fake([noDisposition, good]), folder)).toBe(0);
+    expect(existsSync(join(folder, "verdicts.json"))).toBe(true);
+    expect(existsSync(join(folder, "rounds.json"))).toBe(true);
+    const unavailable: ReviewerDriver = { ...fake([]), detect: async () => ({ ok: false, missing: "claude is not installed" }) };
+    expect(await runInto(dir, unavailable, folder)).toBe(2);
+    expect(existsSync(join(folder, "verdicts.json"))).toBe(false);
+    expect(existsSync(join(folder, "rounds.json"))).toBe(false);
   });
 });
 
