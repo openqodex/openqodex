@@ -1,5 +1,31 @@
 # openqodex
 
+## 0.29.3
+
+### Patch Changes
+
+- [#589](https://github.com/openqodex/openqodex/pull/589) [`5b82329`](https://github.com/openqodex/openqodex/commit/5b8232979ec844dae8fa7a1d1fab6f22de21d5dc) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - A finder session can report a boundary breach after its last answer. Its dropped candidates are now cleared, so its output no longer reaches `low_confidence`.
+
+- [#589](https://github.com/openqodex/openqodex/pull/589) [`93b20c3`](https://github.com/openqodex/openqodex/commit/93b20c3f6b371a0f88d73ea495793ec167aad67b) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - `docs/for-agents.md` now covers every reviewer: Claude Code, Codex, Antigravity on macOS, keyed providers and side-by-side reviews. It also says that Antigravity and a keyed provider review only when the project or `--reviewer` names them.
+
+- [#589](https://github.com/openqodex/openqodex/pull/589) [`490a58c`](https://github.com/openqodex/openqodex/commit/490a58c34fa973f6f0b2f672ccdce5a9a4c966e7) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - The docs examples for reviewing a branch, a pull request or the whole repository now use the launcher, `~/.openqodex/bin/openqodex`. `docs/cli.md` and `docs/quickstart.md` now say that after an `npx` install, every command runs through the launcher.
+
+- [#589](https://github.com/openqodex/openqodex/pull/589) [`509b51f`](https://github.com/openqodex/openqodex/commit/509b51f0fdffeb6a046765d02348fe1440429110) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - A benchmark run with `--max-reviews` no longer halts on a cost forecast that counts reviews the cap would never start.
+
+- [#589](https://github.com/openqodex/openqodex/pull/589) [`ae3cc91`](https://github.com/openqodex/openqodex/commit/ae3cc916483ef8e9e81d45dd90e18d85d1ff5073) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Three fixes for keyed providers and side-by-side reviews.
+
+  - Providers at different URL origins can no longer share one key variable, even on the same host.
+  - Provider keys are now removed from a successful OpenAI chat reply, including its tool call arguments.
+  - When the host's event handler fails in a side-by-side review, every reviewer now stops at once.
+
+- [#589](https://github.com/openqodex/openqodex/pull/589) [`7398e94`](https://github.com/openqodex/openqodex/commit/7398e944891517f275b3371bb90a8aca4cbafaa6) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Providers under `providers:` in `~/.openqodex/config.yaml` now claim a `key_env` in the order the file lists them. Before, a provider named with digits came first, even when it was written below another provider. A conflict message no longer says that a refused provider sends the key.
+
+- [#589](https://github.com/openqodex/openqodex/pull/589) [`638fa7c`](https://github.com/openqodex/openqodex/commit/638fa7c3e6d5b8d634d33c54fb2aeea63bb7a7a4) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - A retired personal `reviewer_web: off` no longer earns a push-hook receipt in a project that leaves web tools on. The review prints why it is not recorded and how to fix it.
+
+- [#589](https://github.com/openqodex/openqodex/pull/589) [`aea05ea`](https://github.com/openqodex/openqodex/commit/aea05eaaf6517a473d9aeb539216f13122b53e90) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Detached Antigravity helpers no longer keep the review command running after the session closes.
+
+- [#589](https://github.com/openqodex/openqodex/pull/589) [`edca2c9`](https://github.com/openqodex/openqodex/commit/edca2c97f07a54dc8c0fe1532672c21d3886f2f4) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Every review that does not end "Full review unavailable" now writes `verdicts.json`, an empty list when the review was not staged. A review into a reused `--report-dir` now replaces the earlier run's `rounds.json` and `verdicts.json`. A review that ends "Full review unavailable" removes them.
+
 ## 0.29.2
 
 ### Patch Changes
