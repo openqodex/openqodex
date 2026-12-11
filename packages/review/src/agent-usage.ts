@@ -13,8 +13,12 @@ const NONE: ReviewerUsage = { turns: 0, input_tokens: null, output_tokens: null,
 
 // What a running total added since `before`: null when the driver reported
 // no total, and when the total went down, which a running total cannot do.
-function added(now: number | null, before: number | null): number | null {
+// A failed round that hands back the total before it unchanged reported no
+// usage for that round (a timeout, a killed process): it stays unknown, never
+// zero, so usageTotals does not count it as a round that reported.
+function added(now: number | null, before: number | null, failed: boolean): number | null {
   if (now === null) return null;
+  if (failed && now === before) return null;
   const d = now - (before ?? 0);
   return d < 0 ? null : d;
 }
@@ -22,15 +26,16 @@ function added(now: number | null, before: number | null): number | null {
 // The record of round `round` (from 1), from the total before it and the turn it ended with.
 export function agentRoundCall(args: { driver: string; round: number; before: ReviewerUsage; turn: Turn; durationMs: number; role?: ReviewerRole }): CallRecord {
   const models = args.turn.models ?? [];
+  const failed = args.turn.failure !== null;
   return {
     callId: `${args.role ?? args.driver}-${args.round}`,
     reviewer: args.role ?? "primary",
     purpose: args.round > 1 ? "correction" : args.role?.startsWith("finder:") ? "find" : args.role?.startsWith("verifier:") ? "verify" : "brief",
     attempt: 1,
     model: models.length === 0 ? null : [...models].sort().join(", "),
-    inputTokens: added(args.turn.usage.input_tokens, args.before.input_tokens),
-    outputTokens: added(args.turn.usage.output_tokens, args.before.output_tokens),
-    costUsd: added(args.turn.usage.cost_usd, args.before.cost_usd),
+    inputTokens: added(args.turn.usage.input_tokens, args.before.input_tokens, failed),
+    outputTokens: added(args.turn.usage.output_tokens, args.before.output_tokens, failed),
+    costUsd: added(args.turn.usage.cost_usd, args.before.cost_usd, failed),
     outcome: args.turn.failure === null ? "ok" : "failed",
     durationMs: args.durationMs,
   };
