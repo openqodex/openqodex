@@ -17,7 +17,7 @@
 //
 // The developer's files are never written. A tool failure, an incomplete
 // review and a missing reviewer all exit 2.
-import { unlinkSync } from "node:fs";
+import { lstatSync, rmSync, unlinkSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { OpenQodexError, STATE_DIR, buildDisplay, gateReceipt, openReportDir, reviewerPolicy, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, writeLatest, writeReportFiles } from "@openqodex/core";
 import type { ChangeScope, Config, Display, Latest, ModelCompletionRecord, Report, ReviewerEntry, ReviewerSessionRecord, RunTarget, Severity } from "@openqodex/core";
@@ -247,6 +247,49 @@ function fallbackCommand(o: ReviewOptions): string {
   return [runner, "review", "--agent", ...scope, ...kept].join(" ");
 }
 
+// Known files and subfolders a review writes into its run folder. When
+// --report-dir reuses a folder, clearing only these before writing the new
+// run keeps earlier run outputs from surviving beside the new report, while
+// leaving unrelated files, symlinks (refused by reportFolderWriter) and
+// non-regular directory traps alone.
+const KNOWN_RUN_FILES = [
+  "report.html",
+  "report.md",
+  "report.json",
+  "report.sarif",
+  "manifest.json",
+  "scan.json",
+  "brief.md",
+  "impact.json",
+  "reviewer.json",
+  "rounds.json",
+  "verdicts.json",
+  "usage.json",
+  "submission.json",
+  "trace.json",
+  "units.json",
+  "unchecked-candidates.json",
+] as const;
+
+const KNOWN_RUN_SUBDIRS = ["briefs", "digests", "seats"] as const;
+
+function clearReportDir(dir: string): void {
+  const root = lstatSync(dir, { throwIfNoEntry: false });
+  if (!root?.isDirectory()) return;
+  for (const name of KNOWN_RUN_FILES) {
+    const target = join(dir, name);
+    if (lstatSync(target, { throwIfNoEntry: false })?.isFile()) {
+      try { unlinkSync(target); } catch { /* Missing or not removable; best-effort cleanup. */ }
+    }
+  }
+  for (const name of KNOWN_RUN_SUBDIRS) {
+    const target = join(dir, name);
+    if (lstatSync(target, { throwIfNoEntry: false })?.isDirectory()) {
+      try { rmSync(target, { recursive: true, force: true }); } catch { /* Missing or not removable; best-effort cleanup. */ }
+    }
+  }
+}
+
 type RunFolder = { dir: string; shown: string; write: (files: Record<string, string>) => void };
 
 // Where a run's files go: a new folder under .openqodex/reviews/ in the
@@ -258,6 +301,7 @@ type RunFolder = { dir: string; shown: string; write: (files: Record<string, str
 function runFolder(o: ReviewOptions, repoRoot: string, shortId: string, reportWriter: ((files: Record<string, string>) => void) | null): RunFolder {
   if (o.reportDir !== undefined && reportWriter !== null) {
     const dir = resolve(o.reportDir);
+    clearReportDir(dir);
     return { dir, shown: dir, write: reportWriter };
   }
   const dir = openReportDir(repoRoot, shortId);
@@ -565,6 +609,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   };
   const finish = (result: ReviewCoreResult): number => {
     if (result.ended === "nothing") {
+      if (o.reportDir !== undefined) clearReportDir(resolve(o.reportDir));
       if (o.end) o.end.ended = "nothing";
       return EXIT_OK;
     }
