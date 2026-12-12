@@ -117,10 +117,22 @@ process.stdin.on("end", () => {
     expect(usageTotals(calls).costUsd).toBeNull();
   });
 
-  it("5. a round that failed is recorded as failed, with what its total says it added", () => {
+  it("5, 7. a round that failed and reported no new usage is recorded as unknown, never zero", () => {
     const before = { turns: 3, input_tokens: 9321, output_tokens: 127, cost_usd: 0.0117 };
     const turn: Turn = { finalText: "", calls: [], usage: before, sessionId: null, failure: "the reviewer timed out and was stopped" };
-    expect(agentRoundCall({ driver: "claude", round: 2, before, turn, durationMs: 90_000 })).toMatchObject({ callId: "claude-2", purpose: "correction", outcome: "failed", inputTokens: 0, outputTokens: 0, costUsd: 0, durationMs: 90_000 });
+    const call = agentRoundCall({ driver: "claude", round: 2, before, turn, durationMs: 90_000 });
+    expect(call).toMatchObject({ callId: "claude-2", purpose: "correction", outcome: "failed", inputTokens: null, outputTokens: null, costUsd: null, durationMs: 90_000 });
+    // The sums leave it out, and the attempt is still counted.
+    expect(usageTotals([call])).toMatchObject({ attempts: 1, invoked: 1, failed: 1, inputTokens: 0, outputTokens: 0, costUsd: 0 });
+  });
+
+  it("5, 7. a failed round that did report usage keeps what it added", () => {
+    const before = { turns: 3, input_tokens: 9321, output_tokens: 127, cost_usd: 0.0117 };
+    const turn: Turn = { finalText: "", calls: [], usage: { turns: 4, input_tokens: 9821, output_tokens: 177, cost_usd: 0.0167 }, sessionId: null, failure: "the result event was an error" };
+    const call = agentRoundCall({ driver: "claude", round: 2, before, turn, durationMs: 1 });
+    expect(call).toMatchObject({ outcome: "failed", inputTokens: 500, outputTokens: 50 });
+    expect(call.costUsd).toBeCloseTo(0.005, 10);
+    expect(usageTotals([call]).inputTokens).toBe(500);
   });
 
   it("1, 2. a total that is not reported or that went down gives null, never a made-up difference", () => {
