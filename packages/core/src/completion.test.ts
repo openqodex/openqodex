@@ -64,7 +64,7 @@ const FROZEN = {
   sarifIncomplete: "9d7b14b501dd0a2446dcf9dcd964b8a861e701df3f8d0b235b0c2c4fb9c0fb3a",
   // Change reports omit the retired size-exclusion accounting row and list per-file coverage.
   html: "5815cf09810313cced518d9a713bd7bedaccd40b0b62d515cd49ae4dfb417cf2",
-  htmlIncomplete: "0f4ca725f547dbb3db4a6bd4bca799368327320de0ac93708b985176cd31ebe3",
+  htmlIncomplete: "2e727079300baabf7e9b77b6b895933cc41d82daa89b793f8c339c68c1352a8f",
 };
 
 const reviewer: ReviewerRecord = {
