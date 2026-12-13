@@ -4,8 +4,8 @@ The OpenQodex Action is open source AI code review for pull requests, in your ow
 
 It checks a pull request's change in one of two modes:
 
-- The review, when the workflow gives the step an Anthropic API key. The Action runs the full `openqodex review` on the change: the scanners, the code graph and a separate Claude Code reviewer, with script checks of its answer. The job summary shows the report, and the findings go to GitHub code scanning as SARIF.
-- The scanners only, without a key. The Action runs `openqodex scan`. No model is involved, and the first output line says it is not a review. The findings go to code scanning as SARIF.
+- The review, when a selected reviewer can run. The Action runs `openqodex review` with scanners, the code graph and an agent or keyed provider. The job summary shows the report, and the findings go to GitHub code scanning as SARIF.
+- The scanners only, when no reviewer is available or the review is off. The Action runs `openqodex scan`. No model is involved, and the first output line says it is not a review. The findings go to code scanning as SARIF.
 
 When the review completes, the job summary shows its report. In the scanners-only mode, the job summary shows at most one line on why there is no review. When the review cannot start, the job summary says why. It adds that the job ran the scanners only, when it did. Code scanning shows the uploaded findings on the pull request's changed lines. Code scanning on a private repository needs a GitHub Code Security licence.
 
@@ -68,28 +68,52 @@ jobs:
           review: required
 ```
 
-Set the key on this step only, never on the job or the workflow, so no other step gets it. The key is not an input: it never appears in the step's list of inputs. Inside the Action, every step but the one that runs the review sets `ANTHROPIC_API_KEY` empty, so setup-node, the cache, the SARIF upload and the last step never hold the key.
+Set keys only on the OpenQodex step. Use repository secrets for the values. The Action clears the supported key variables on every other step, including setup, cache and SARIF upload.
 
-Each review spends your repository's own API credit at Anthropic's prices. A review can take minutes, and a very large change uses millions of input tokens ([issue 30](https://github.com/openqodex/openqodex/issues/30)). OpenQodex sets no budget.
+To review with OpenAI, replace the OpenQodex step above with this one. Choose a model your account can use.
+
+```yaml
+      - uses: openqodex/openqodex@v0
+        with:
+          review: required
+          reviewer: openai:gpt-4.1
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+```
+
+For your own OpenAI-compatible service, choose a provider name and give the workflow its base URL. The secret can have any name. Map it to `OPENQODEX_API_KEY` on the step.
+
+```yaml
+      - uses: openqodex/openqodex@v0
+        with:
+          reviewer: team:review-model
+          provider-base-url: https://llm.example.com/v1
+        env:
+          OPENQODEX_API_KEY: ${{ secrets.TEAM_MODEL_KEY }}
+```
+
+Reviews use your provider's API credit or your agent's plan. A review can take minutes, and a very large change uses millions of input tokens ([issue 30](https://github.com/openqodex/openqodex/issues/30)). OpenQodex sets no budget.
 
 ## The three review values
 
-- `auto` (the default): the review when a reviewer the config lists can run here, the scanners only when none can. With no list in the config, the reviewer is Claude Code, which runs when the step's environment holds `ANTHROPIC_API_KEY`. A list (`review.reviewers`, see "Choosing the reviewer") can also name Codex, which runs when the runner has a `codex` on its `PATH`, logged in.
+- `auto` (the default) reviews when the selected agent is available or a selected provider has its key. Otherwise it runs the scanners only. Without a selection the Action looks for `ANTHROPIC_API_KEY` to run Claude Code.
 - `off`: the scanners only, even with a key.
-- `required`: the Action always attempts the review, with the key, or with a Claude Code already logged in on a self-hosted runner. The job fails unless the review completes, or the change has nothing to review after the config's exclusions.
+- `required` attempts the review on eligible events even without a key. The job fails unless the review completes, or the change has nothing to review after the config's exclusions.
 
 Use `required` for a check that a branch protection rule depends on. With `auto`, a green job is not proof of a review: the job also passes when the key is missing, when no reviewer could start, or when the review did not complete. Read the `reviewed` output to tell.
 
 ## What a pull request from a fork gets
 
-GitHub gives no secrets to a workflow run for a pull request from a fork, and Dependabot's pull requests get Dependabot's secrets only. Such a pull request gets the scanners only under `auto`, and a failed job under `required`, unless the config's list names a reviewer that runs on the runner's own login: a Codex logged in on a self-hosted runner, or under `required` a Claude Code logged in there, reviews it without the repository's key. A maintainer can review it on their own machine with `~/.openqodex/bin/openqodex review '#<number>'`. With a global install, the bare `openqodex` works too.
+The Action checks the pull request's head repository. A fork gets the scanners only, even if the step has keys or the runner has a login. With `review: required` the job fails. A maintainer can review it on their own machine with `~/.openqodex/bin/openqodex review '#<number>'`. With a global install, the bare `openqodex` works too.
 
-The review never runs on `pull_request_target`. That event hands the repository's secrets to a workflow that checks out code from forks. The Action runs the scanners only there, and says why in the job summary when a key is set or the review is required.
+The Action also runs only the scanners on `pull_request_target`. Keep review workflows on `pull_request` or `push`.
 
 ## Inputs
 
 - `version`: the `openqodex` version to run, an exact SemVer release version such as `0.6.1` (a prerelease such as `0.7.0-rc.1` works too; no leading zeros, no build metadata). The default is the version the Action was released with. A path, a `file:` or git package, an alias, a tag such as `latest`, a range or a malformed prerelease such as `1.2.3-..` fails the step before npm runs, since npm would install whatever it names.
 - `review`: `auto`, `off` or `required`, as above. Any other value fails the step.
+- `reviewer` selects one agent, optionally with a model, or one `provider:model`. It overrides the config's list and side by side set for this run. Empty uses the config.
+- `provider-base-url` sets the address for an explicit custom reviewer or LiteLLM. Use HTTPS, or HTTP on loopback. Keep credentials, query strings and fragments out of the URL. Use a trusted workflow value, never pull request data.
 - `claude-code-version`: the Claude Code version the review runs. The default is the version the reviewer was tested with. When the runner's own `claude` is not that version, the Action installs it with `npm install --global --prefix <runner temp>/openqodex-claude-code @anthropic-ai/claude-code@<version>`, and never over a Claude Code the runner has. Anything but an exact release version fails the step, as for `version`.
 - `upload-sarif`: `true` or `false`. The default is `true`. Set it to `false` to skip the code scanning upload.
 - `block-on-severity`: `info`, `nitpick`, `minor`, `major` or `critical`; any other value fails the step. The job fails on a finding on a changed line at or above it, in both modes. When set, it wins over `review.block_on_severity` in the repository's config. Empty (the default) uses the config.
@@ -113,18 +137,29 @@ A custom scanner never runs on the runner, since no approval is stored there, wh
 
 The Action passes `--instructions-ref <commit>` with the exact commit used for config. Only paths in that config's `review.instructions_files` are read, from git objects. Base mode uses the pull request's base commit, and head mode uses the checked-out commit. A committed link is skipped whole and named in the notes and receipt. If the base cannot be fetched, `--instructions-ref none` supplies no convention files.
 
-A team that wants each pull request's own config and instructions sets `config-from: head`. The config then also decides the reviewer, so with `head` a pull request can choose its own reviewer and model.
+A team that wants each pull request's own config and instructions sets `config-from: head`. Unless the workflow sets `reviewer`, the config then also decides the reviewer, so with `head` a pull request can choose its own reviewer and model.
 
 ## Choosing the reviewer
 
-The Action reads the reviewer list, `review.reviewers`, from the same config as every other key: the base commit's, unless `config-from` is `head`. The step that reviews reads it itself, with `doctor --json`, from the same file the review gets. With no list, the reviewer is Claude Code, as before lists existed. With one, the review tries its entries top to bottom, and an entry that hits a usage or rate limit, or whose model cannot serve, hands the review to the next one (`config` says how). The Action starts no reviewer the list does not name. When `doctor` gives no answer, the review reads the list itself and the Action names no reviewer for it.
+Without a `reviewer` override, the Action reads the reviewer list, `review.reviewers`, from the same config as every other key: the base commit's, unless `config-from` is `head`. The step that reviews reads it itself, with `doctor --json`, from the same file the review gets. With no list, the reviewer is Claude Code, as before lists existed. With one, the review tries its entries top to bottom, and an entry that hits a usage or rate limit, or whose model cannot serve, hands the review to the next one (`config` says how). The Action starts no reviewer the list does not name. When `doctor` gives no answer, the review reads the list itself and the Action names no reviewer for it.
 
-The Action sets `OPENQODEX_PROVIDERS=0`, so a keyed provider is never used on a runner, even one whose own `~/.openqodex/config.yaml` defines it.
+| Reviewer example | Step environment | Destination |
+| --- | --- | --- |
+| `openai:gpt-4.1` | `OPENAI_API_KEY` | `https://api.openai.com/v1` |
+| `openrouter:deepseek/deepseek-chat` | `OPENROUTER_API_KEY` | OpenRouter |
+| `deepseek:deepseek-chat` | `DEEPSEEK_API_KEY` | DeepSeek |
+| `litellm:review-model` | `LITELLM_API_KEY` | `http://localhost:4000` or the workflow's base URL |
+| `team:review-model` | `OPENQODEX_API_KEY` | The workflow's base URL |
+
+The first four names also work as `provider` entries with a `model` in the config. A key alone never chooses a model. Put a keyed reviewer first in `review.reviewers` or give it a place in `review.side_by_side`. The Action grants no permission for a keyed provider to take over from another reviewer. For a custom address, set both workflow inputs as in the example above.
+
+The Action keeps providers off for all other commands. For a keyed review it writes only the selected definitions and key variable names to a temporary OpenQodex home, sharing the scanner tools directory. It never uses or changes the runner's own provider definitions.
 
 Lists need `version` 0.24.0 or newer. An older `openqodex` ignores `review.reviewers` with a warning and picks its reviewer as it did before lists; `init` writes `min_version: 0.24.0` beside the list, so such a version stops instead.
 
 - A Claude Code entry runs on the `ANTHROPIC_API_KEY` of the step, or on a Claude Code already logged in on a self-hosted runner. A step without the key reviews with Claude Code only under `review: required`, on the runner's login, as before lists existed. The Action installs Claude Code at `claude-code-version` only when the list names it, or when there is no list.
-- A Codex entry runs only on a runner whose `PATH` has a `codex` outside the checkout that `codex login status` says is logged in: the Action installs no Codex and holds no OpenAI key. On a GitHub-hosted runner, a list of Codex alone gives the scanners only, and the log and the summary say why.
+- A Codex entry runs only on a runner whose `PATH` has a `codex` outside the checkout that `codex login status` says is logged in: the Action does not install Codex. The OpenAI key is for the keyed provider only. On a GitHub-hosted runner, a list of Codex alone gives the scanners only, and the log and the summary say why.
+- An Antigravity entry needs a signed-in `agy` on the runner's `PATH` outside the checkout. The CLI checks its platform and version (see `config`) and detects a missing login when the session starts.
 
 On every event, and for both `config-from` values, the Action hands OpenQodex the config and the custom instructions as files in the run's own folder under the runner's temporary folder, never as paths in the checkout. It reads them from git objects of one commit: the pull request's base commit for `config-from: base` in a pull request, else the checked-out commit. Only a regular file in that commit counts; a link or a folder at `.openqodex`, `.openqodex/config.yaml`, `.openqodex.yaml` or `.openqodex/custom-instructions.md` counts as no file, so the built-in defaults and no instructions apply, and the link is never followed.
 
@@ -142,11 +177,11 @@ What the Action cannot control: on `pull_request` events GitHub runs the workflo
 
 1. Sets up Node 22.
 2. Restores `~/.openqodex/tools` from the Actions cache. The key is the runner, the sha256 of the pinned scanner table and its lock files, and the scanners this repository's files call for, so a release that pins nothing new reuses the cache. A step before it works that out: the same script in its plan mode does steps 3 and 4, runs `doctor --json`, prints the reason line of each scanner the repository needs, and installs nothing.
-3. Takes `ANTHROPIC_API_KEY` out of the step's environment. Only the review command gets it back (step 7). Steps 3 to 9 run as `scripts/action-scan.sh`. The script's own helpers (`od`, `tee`, `mktemp`, `sed` and the rest) come from the system folders `/usr/bin`, `/bin`, `/usr/sbin` and `/sbin` only. It takes `git`, `node`, `npx`, `npm`, `claude` and, when the config's list names Codex, `codex` from the workflow's `PATH`, relative folders and folders inside the repository left out, only when every step of the path to the file, links followed, lies outside the repository, and runs them by their resolved paths; a `git`, `node` or `npx` it cannot find there fails the step. The programs it starts get a `PATH` of a folder of links to those files, plus the scanners' runtimes (`ruby`, `gem`, `go`, `uv`, `xz`) when the workflow's `PATH` has ones that pass the same check, then the system folders, never the workflow's `PATH`. A `claude` that is a wrapper needing the workflow's `PATH` does not run there, and the Action installs the pinned Claude Code instead. Everything the programs print goes to the job log with workflow commands off (between `::stop-commands::` and a token new each run), so a file name in the pull request cannot write an annotation or a command.
+3. Removes the model keys from the environment. Only the review command gets the selected keys back (step 7). Steps 3 to 9 run as `scripts/action-scan.sh`. The script's own helpers (`od`, `tee`, `mktemp`, `sed` and the rest) come from the system folders `/usr/bin`, `/bin`, `/usr/sbin` and `/sbin` only. It takes `git`, `node`, `npx`, `npm`, `claude`, `codex` and `agy` as needed from the workflow's `PATH`, relative folders and folders inside the repository left out, only when every step of the path to the file, links followed, lies outside the repository, and runs them by their resolved paths; a `git`, `node` or `npx` it cannot find there fails the step. The programs it starts get a `PATH` of a folder of links to those files, plus the scanners' runtimes (`ruby`, `gem`, `go`, `uv`, `xz`) when the workflow's `PATH` has ones that pass the same check, then the system folders, never the workflow's `PATH`. A `claude` that is a wrapper needing the workflow's `PATH` does not run there, and the Action installs the pinned Claude Code instead. Everything the programs print goes to the job log with workflow commands off (between `::stop-commands::` and a token new each run), so a file name in the pull request cannot write an annotation or a command.
 4. Writes the config and the custom instructions to files in the run's folder, from git objects of the pull request's base commit (a pull request with `config-from: base`, fetched when the checkout lacks it) or of the checked-out commit (every other case), and passes them with `--config` and `--instructions`.
-5. Decides the mode: on a `pull_request` or `push` event, unless `review` is `off`, it reads the config's reviewer list with `doctor --json`, then picks the review when a reviewer the list names can run (Claude Code with the key set, a logged-in Codex on the runner's `PATH`; with no list, Claude Code with the key) or `review` is `required`; the scanners only otherwise. The first output line names the mode. In the scanners-only mode, the second line says why there is no review, or how to turn it on.
+5. On same-repository pull requests and pushes, unless review is off, reads the workflow selection or the config's reviewer list (`doctor --json`). The first log line names the mode. A second line explains a scanners-only run.
 6. Runs `npx -y openqodex@<version> doctor --install`, which installs the scanners this repository's files call for and waits. A failure here is handled like a scan that could not run (below), and nothing else runs.
-7. The review: installs Claude Code at `claude-code-version` when needed (npm runs from the runner's temporary folder, never from the checkout, so the pull request's `.npmrc` does not apply), and runs `npx -y openqodex@<version> review --reviewer-web off --base <base> --report-dir <folder>`, with `--config`, `--instructions`, `--instructions-ref` and `--block-on-severity` when they apply. With no reviewer list in the config, it also passes `--reviewer claude`; with a list, or when `doctor` could not read one, the config decides, and a logged-in `codex` on the runner's `PATH` is linked in only when the list names Codex. `--reviewer-web off` turns the reviewer's web tools off for this run whatever the config says, and the Action never edits a file. The report comes from the new folder under the runner's temporary folder that this run named, never from `.openqodex/` in the checkout, where a pull request could commit a report of its own.
+7. The review: installs Claude Code at `claude-code-version` when needed (npm runs from the runner's temporary folder, never from the checkout, so the pull request's `.npmrc` does not apply), and runs `npx -y openqodex@<version> review --reviewer-web off --base <base> --report-dir <folder>`, with `--config`, `--instructions`, `--instructions-ref` and `--block-on-severity` when they apply. It passes a workflow override with `--reviewer`. Otherwise it leaves the choice to the config and passes `--reviewer claude` only when the list is known to be empty. `--reviewer-web off` turns the reviewer's web tools off for this run whatever the config says, and the Action never edits a file. The report comes from the new folder under the runner's temporary folder that this run named, never from `.openqodex/` in the checkout, where a pull request could commit a report of its own.
 8. The scan: `npx -y openqodex@<version> scan --base <base> --format sarif --report-dir <folder>`, with `--config` from step 4 when there is one. It runs in the scanners-only mode, and in the review mode when the review did not complete or no reviewer could start, always without the key. The SARIF and the scan's files go to a new folder under the runner's temporary folder, never into the checkout. With `--report-dir` and the config and instructions of step 4, `doctor`, the scan and the review create, read and write nothing under `.openqodex/` in the checkout, on every event, so a commit that makes `.openqodex/reviews`, `.openqodex` or a file under it a link cannot stop them or turn a blocking finding into a tool failure. The base is the pull request's base commit; on a `push` event it is the commit the push replaced, or, for a push that creates a branch, the merge base with the repository's default branch. Any other event has no base: the first output line says so and the scan uses its default scope.
 9. Writes the outputs and the job summary.
 10. Uploads the SARIF to code scanning, when `upload-sarif` is `true` and a report was written.
@@ -167,9 +202,9 @@ The scan exits 1 only when `block-on-severity` or the config's `review.block_on_
 
 ## What the review mode sends, and the limits of the key's protection
 
-With no reviewer list, the reviewer is Claude Code. With a list, the Action tries the entries that can run here in order, and a usage limit or a model that cannot serve moves the review to the next one, so one run can send the review data to more than one model service. Claude Code sends the review brief and the files it reads to Anthropic's API under your key, as any Claude Code session does; Codex sends them to OpenAI under the runner's Codex login. The reviewer's web tools are off in the Action. Secrets the scanners found are redacted in the copy of the change the reviewer reads; a secret no scanner matched is not.
+With no override or list, the reviewer is Claude Code. With a list, the Action tries the entries that can run here in order, and a usage limit or a model that cannot serve moves the review to the next one, so one run can send the review data to more than one model service. Claude Code sends the review brief and the files it reads to Anthropic's API under your key, as any Claude Code session does; Codex sends them to OpenAI under the runner's Codex login. Antigravity uses the runner's Google login. Keyed providers receive the review data at the addresses above. The reviewer's web tools are off in the Action. Secrets the scanners found are redacted in the copy of the change the reviewer reads; a secret no scanner matched is not.
 
-The key is handed to the `review` command alone. `doctor`, the Claude Code install and a fallback `scan` run without it, the Action's other steps get it set empty, and the script never prints it or writes it to a file. Inside the review, the scanners and the reviewer each get a short list of environment variables: the scanners never get the key, and the reviewer gets it because Claude Code needs it.
+Only the `review` command gets the selected keys. The script never prints them or writes them to a file. Inside the review, scanner processes get a restricted environment without those keys.
 
 One limit remains: the `review` process itself holds the key while it runs the scanners on the pull request's files, and a list of environment variables is not a wall between processes that run as the same user. What keeps the key away from the pull request's code: the built-in scanners read the code and never run it; no custom scanner runs on a runner, since its approval lives on the machine that gave it; and the reviewer has no shell. A pull request can still quiet a scanner on its own lines, with an inline suppression comment or a scanner settings file ([issue 28](https://github.com/openqodex/openqodex/issues/28)).
 

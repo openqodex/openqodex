@@ -18,7 +18,7 @@ With `review.side_by_side`, or a comma list in `--reviewer`, two or three review
 
 When no reviewer can start, `review` names a fallback, `review --agent`. In that fallback, the coding agent you are in reviews the change itself, on the model that agent already uses. So the session that wrote the code also reviews it. The report says which agent reviewed.
 
-In the GitHub Action, the review runs on `pull_request` and `push` events only. It starts when the step has `ANTHROPIC_API_KEY` and the config's reviewer list allows Claude Code. It also starts with a listed Codex logged in on the runner, or under `review: required`. Then the Action tries the config's reviewer list in order, and the first reviewer that can start reviews. With no list, the reviewer is Claude Code. A Claude Code entry runs on the key, or on a Claude Code login on the runner. A Codex entry runs only on a Codex login on the runner. The change under review is the pull request's change. On a `push` event, `github-action` names the base it starts from. With `ANTHROPIC_API_KEY`, Claude Code sends the change under review, as the brief and the files it reads, to Anthropic's API. `ANTHROPIC_BASE_URL` set on the step can send a key review to another endpoint. Claude Code on the runner's login sends them to Anthropic, or to the cloud provider that login uses. Codex sends them to OpenAI, under the runner's Codex login. When the list names both, one review can send code to both. The reviewer's web tools are off there.
+In the GitHub Action, reviews run only on pushes and same-repository pull requests. The workflow can select a reviewer or use the config's list. Claude Code sends the brief and the files it reads to Anthropic, the endpoint in `ANTHROPIC_BASE_URL` or the cloud provider its login uses. Codex uses OpenAI and Antigravity uses Google. A keyed reviewer sends review data to the selected provider or the workflow's OpenAI-compatible address. More than one service can receive the change when the config lists several reviewers. The reviewer's web tools are off. See `github-action` for key handling and the base commit used on each event.
 
 ## Every network use
 
@@ -37,7 +37,7 @@ OpenQodex and the built-in scanners send no code anywhere. They use the network 
 
 `--offline` skips osv-scanner, semgrep, kubeconform and cargo-deny and turns scanner downloads and the version check off. It also stops usage data for that run.
 
-The plugins, the GitHub Action and the pre-commit hook fetch the `openqodex` package from npm to run it. In its review mode the Action also installs Claude Code from npm, unless the runner already has the pinned version.
+The plugins, the GitHub Action and the pre-commit hook fetch the `openqodex` package from npm to run it. When the review needs Claude Code, the Action installs it from npm unless the runner already has the pinned version.
 
 The GitHub Action uploads its findings to code scanning in your own repository on GitHub: each finding's message, file path and line numbers, as a SARIF file. Set `upload-sarif: false` in the workflow to turn that off.
 

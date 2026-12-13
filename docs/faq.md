@@ -2,11 +2,11 @@
 
 ## Do I need an API key or an account?
 
-No key needed, and no account. By default the reviewer is Claude Code or Codex, on your own login and plan. You can add a provider reached by key. OpenQodex then calls that provider's model with your key. On macOS, Antigravity (`agy` 1.5.22 or newer) can review too when you name it. Without Claude Code, Codex, Antigravity or a keyed provider, there is no full review. The GitHub Action is the exception. Its review needs an Anthropic API key, a self-hosted runner with Codex logged in, or one with Claude Code logged in under `review: required`. The Action tries the config's reviewer list in order, and the first reviewer that can start reviews. Keyed providers are off in the Action. Codex needs the list to name it. `github-action` says when each reviewer can start.
+No key needed, and no account. By default the reviewer is Claude Code or Codex, on your own login and plan. You can add a provider reached by key. OpenQodex then calls that provider's model with your key. On macOS, Antigravity (`agy` 1.5.22 or newer) can review too when you name it. Without Claude Code, Codex, Antigravity or a keyed provider, there is no full review. The GitHub Action accepts an agent or a keyed provider. Choose one with the `reviewer` input or use the config's list. The `github-action` guide covers keys and runner logins.
 
 ## Can OpenQodex review pull requests?
 
-Yes. `~/.openqodex/bin/openqodex review '#42'` reviews a GitHub pull request from your machine. A pull request link works too. The GitHub Action reviews pull requests in your own CI. GitHub gives pull requests from forks, and Dependabot's, no repository secrets. Without a reviewer on the runner's own login, they get the scanners only. Under `review: required`, their job fails, unless the config's exclusions leave nothing to review. When the review completes, the job summary shows its report. Code scanning shows the uploaded findings on the pull request's changed lines. Code scanning on a private repository needs a GitHub Code Security licence. `github-action` has the workflows.
+Yes. `~/.openqodex/bin/openqodex review '#42'` reviews a GitHub pull request from your machine. A pull request link works too. The GitHub Action reviews pull requests in your own CI. Fork pull requests run the scanners only and fail under `review: required`. When the review completes, the job summary shows its report. Code scanning shows the uploaded findings on the pull request's changed lines. Code scanning on a private repository needs a GitHub Code Security licence. `github-action` has the workflows.
 
 ## Can I self-host OpenQodex?
 
