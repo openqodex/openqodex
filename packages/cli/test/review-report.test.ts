@@ -206,7 +206,8 @@ describe("the receipt", () => {
     expect(html.endsWith("/report.html")).toBe(true);
     expect(md).toBe(html.replace(/report\.html$/, "report.md"));
     expect(existsSync(html) && existsSync(md)).toBe(true);
-    expect(lines.slice(-2)).toEqual([`Report: ${html}`, `Markdown: ${md}`]);
+    expect(lines.slice(-3, -1)).toEqual([`Report: ${html}`, `Markdown: ${md}`]);
+    expect(lines.at(-1)).toContain("OpenQodex will comment once on your pull requests");
     // Progress is gone with --quiet; the paths are results, on stdout.
     expect(err).not.toMatch(/Reviewer|Report:|Markdown:/);
   });

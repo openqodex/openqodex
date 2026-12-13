@@ -1712,6 +1712,7 @@ describe("28. writes decide by filesystem identity, through checked handles", ()
 
     // Re-install, replace prepared.json with a symlink to an outside file, and uninstall.
     expect(cli(s, ["init", "--yes", "--agent", "claude-code"]).status).toBe(0);
+    if (existsSync(prepared)) unlinkSync(prepared);
     const outside = join(s.root, "keep-prepared.json");
     writeFileSync(outside, "keep\n");
     symlinkSync(outside, prepared);

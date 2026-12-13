@@ -582,6 +582,7 @@ describe("14. Claude Code permission rules", () => {
       trust: "",
       "report --send-last": "",
       "doctor --install": "",
+      comment: "",
     };
     expect(given).toEqual(Object.keys(needs).sort());
     for (const [line, rule] of Object.entries(needs)) {
