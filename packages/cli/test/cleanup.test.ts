@@ -9,12 +9,15 @@
 //     or neither sweeps the second repository.
 //  2. A future swept_at in prepared.json (clock moved back) skips the daily
 //     sweep instead of counting as due.
-//  3. The daily sweep drops version or attempts from prepared.json, keeps
-//     notices older than 365 days, drops fresh notices, or writes prepared.json
-//     readable by other users.
+//  3. The daily sweep drops version, attempts, or unknown fields from a newer
+//     version in prepared.json, forces v back to 1, keeps notices older than
+//     365 days, drops fresh notices, or writes prepared.json readable by other
+//     users.
 //  4. Trimming deletes a month younger than 365 days after its last day,
-//     leaves a month past 365 days, deletes a git-tracked month file, or
-//     follows a symlink.
+//     leaves a month past 365 days, deletes a git-tracked month file, follows
+//     a symlink, lets one bad entry (symlinked month, folder, odd name) stop
+//     other months from being trimmed, or prints the trim warning more than
+//     once a day.
 //  5. Cleanup with --report-dir touches .openqodex/ in the checkout.
 //  6. A failure during cleanup throws, changes the review's exit code, or
 //     prints more than one warning.
@@ -220,6 +223,36 @@ describe("2 and 3. swept_at in the future and prepared.json notices retention", 
     expect(updated.swept_at).toBe(new Date(now).toISOString());
     expect(updated.notices).toEqual([{ hash: "freshhash", seen_at: new Date(now - 10 * DAY_MS).toISOString() }]);
   });
+
+  it("keeps unknown fields and future schema version in prepared.json across daily rewrites (failure 3)", async () => {
+    const repoA = makeRepo("future-fields");
+    const now = Date.UTC(2026, 11, 14, 12, 0, 0);
+    const stampPath = preparedStampPath(home);
+    writeFileSync(
+      stampPath,
+      JSON.stringify({
+        v: 2,
+        version: "0.35.0",
+        attempts: 1,
+        swept_at: new Date(now - 2 * DAY_MS).toISOString(),
+        notices: [{ hash: "freshhash", seen_at: new Date(now - 5 * DAY_MS).toISOString(), extra_notice_field: "keep" }],
+        future_flag: true,
+        future_data: { nested: [1, 2, 3] },
+      }) + "\n",
+      { mode: 0o600 },
+    );
+
+    await cleanup({ repoRoot: repoA, home, now });
+
+    const raw = JSON.parse(readFileSync(stampPath, "utf8")) as Record<string, unknown>;
+    expect(raw.v).toBe(2);
+    expect(raw.version).toBe("0.35.0");
+    expect(raw.attempts).toBe(1);
+    expect(raw.swept_at).toBe(new Date(now).toISOString());
+    expect(raw.future_flag).toBe(true);
+    expect(raw.future_data).toEqual({ nested: [1, 2, 3] });
+    expect(raw.notices).toEqual([{ hash: "freshhash", seen_at: new Date(now - 5 * DAY_MS).toISOString(), extra_notice_field: "keep" }]);
+  });
 });
 
 describe("4. history month trimming past 365 days", () => {
@@ -243,6 +276,44 @@ describe("4. history month trimming past 365 days", () => {
     expect(existsSync(join(historyDir, "2025-11.jsonl"))).toBe(false);
     expect(existsSync(join(historyDir, "2025-12.jsonl"))).toBe(true);
     expect(existsSync(join(historyDir, "2024-06.jsonl"))).toBe(true);
+  });
+
+  it("skips a symlinked month file, a folder, and an odd name, trims other old months, and warns at most once a day (failure 4)", async () => {
+    const dir = makeRepo("trim-bad");
+    const away = realpathSync(tempDir("oq-p1-trim-away-"));
+    const outsideTarget = join(away, "keep.jsonl");
+    writeFileSync(outsideTarget, "outside\n");
+
+    const historyDir = join(dir, ".openqodex", "reviews", "history");
+    mkdirSync(historyDir, { recursive: true });
+    // Bad entries: symlinked old month, folder named like an old month, and odd filename.
+    symlinkSync(outsideTarget, join(historyDir, "2023-01.jsonl"));
+    mkdirSync(join(historyDir, "2023-02.jsonl"));
+    writeFileSync(join(historyDir, "weird-entry.tmp"), "odd\n");
+    // Valid old month past 365 days: must still be trimmed!
+    writeFileSync(join(historyDir, "2025-11.jsonl"), '{"v":1}\n');
+
+    const t1 = Date.UTC(2026, 11, 14, 12, 0, 0);
+    const warnings1: string[] = [];
+    await cleanup({ repoRoot: dir, home, now: t1, warn: (m) => warnings1.push(m) });
+
+    expect(existsSync(join(historyDir, "2025-11.jsonl"))).toBe(false);
+    expect(readFileSync(outsideTarget, "utf8")).toBe("outside\n");
+    expect(existsSync(join(historyDir, "2023-02.jsonl"))).toBe(true);
+    expect(existsSync(join(historyDir, "weird-entry.tmp"))).toBe(true);
+    expect(warnings1).toHaveLength(1);
+
+    // Same day (1 hour later): plant another old month; it is trimmed, and NO warning prints.
+    writeFileSync(join(historyDir, "2025-10.jsonl"), '{"v":1}\n');
+    const warnings2: string[] = [];
+    await cleanup({ repoRoot: dir, home, now: t1 + 60 * 60 * 1000, warn: (m) => warnings2.push(m) });
+    expect(existsSync(join(historyDir, "2025-10.jsonl"))).toBe(false);
+    expect(warnings2).toEqual([]);
+
+    // Next day (25 hours later): warning prints once again.
+    const warnings3: string[] = [];
+    await cleanup({ repoRoot: dir, home, now: t1 + 25 * 60 * 60 * 1000, warn: (m) => warnings3.push(m) });
+    expect(warnings3).toHaveLength(1);
   });
 });
 

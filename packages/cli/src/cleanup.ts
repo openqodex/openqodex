@@ -4,8 +4,10 @@
 // on every run, every repository once a day via ~/.openqodex/prepared.json).
 // Order: history line, then trim, then catch-up (added in P6). A failure warns
 // once and never changes the review's exit code.
+import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { join } from "node:path";
-import { STATE_DIR, listRepoDir, removeRepoFile, safeGit } from "@openqodex/core";
+import { STATE_DIR, listRepoDir, removeRepoFile, repoStat, safeGit } from "@openqodex/core";
 import { homeGuard } from "./agents/guarded-fs.js";
 import { appendReviewHistory, type ReviewHistoryLine } from "./history.js";
 import { openqodexHomeDir } from "./launcher.js";
@@ -18,14 +20,15 @@ export const HISTORY_KEEP_MS = 365 * 24 * 60 * 60 * 1000;
 const HISTORY_REL_DIR = join(STATE_DIR, "reviews", "history");
 const MONTH_FILE = /^(\d{4})-(0[1-9]|1[0-2])\.jsonl$/;
 
-export type PreparedNotice = { hash: string; seen_at: string };
+export type PreparedNotice = { hash: string; seen_at: string; [key: string]: unknown };
 
 export type PreparedStamp = {
-  v: 1;
+  v: number;
   version: string | null;
   attempts: number;
   swept_at: string | null;
   notices: PreparedNotice[];
+  [key: string]: unknown;
 };
 
 export function emptyPreparedStamp(): PreparedStamp {
@@ -46,10 +49,11 @@ export function readPreparedStamp(home: string): PreparedStamp {
     if (buf === null) return emptyPreparedStamp();
     const parsed: unknown = JSON.parse(buf.toString("utf8"));
     if (!isRecord(parsed)) return emptyPreparedStamp();
+    const v = typeof parsed.v === "number" && Number.isInteger(parsed.v) && parsed.v >= 1 ? parsed.v : 1;
     const notices: PreparedNotice[] = Array.isArray(parsed.notices)
       ? parsed.notices.filter(isRecord).flatMap((entry) =>
           typeof entry.hash === "string" && typeof entry.seen_at === "string"
-            ? [{ hash: entry.hash, seen_at: entry.seen_at }]
+            ? [{ ...entry, hash: entry.hash, seen_at: entry.seen_at }]
             : [],
         )
       : [];
@@ -58,7 +62,8 @@ export function readPreparedStamp(home: string): PreparedStamp {
         ? parsed.attempts
         : 0;
     return {
-      v: 1,
+      ...parsed,
+      v,
       version: typeof parsed.version === "string" ? parsed.version : null,
       attempts,
       swept_at: typeof parsed.swept_at === "string" ? parsed.swept_at : null,
@@ -84,11 +89,46 @@ export function sweepDue(sweptAt: string | null, now: number): boolean {
   return age < 0 || age >= SWEEP_EVERY_MS;
 }
 
+export type TrimSkipped = { path: string; reason: "symlink" | "not-file" | "error" };
+export type TrimResult = { removed: string[]; skipped: TrimSkipped[] };
+
+function repoStampKey(repoRoot: string): string {
+  let real = repoRoot;
+  try {
+    real = realpathSync(repoRoot);
+  } catch {
+    // Use the given path when realpath is unavailable.
+  }
+  return createHash("sha256").update(real).digest("hex");
+}
+
+function readTrimWarnedAt(stamp: PreparedStamp): Record<string, string> {
+  const raw = stamp.trim_warned_at;
+  if (!isRecord(raw)) return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === "string") out[k] = v;
+  }
+  return out;
+}
+
+function trimWarningLine(skipped: readonly TrimSkipped[]): string {
+  if (skipped.length === 1) {
+    const one = skipped[0]!;
+    if (one.reason === "symlink") return `openqodex: skipped ${one.path} during history trim because it is a symbolic link.`;
+    if (one.reason === "not-file") return `openqodex: skipped ${one.path} during history trim because it is not a regular file.`;
+    return `openqodex: skipped ${one.path} during history trim.`;
+  }
+  return `openqodex: skipped ${skipped.length} invalid entries in .openqodex/reviews/history during trim.`;
+}
+
 // Deletes ignored history month files in this checkout that ended more than
-// 365 days ago. Never removes a tracked file or follows a symbolic link.
-export async function trimHistoryMonths(repoRoot: string, now = Date.now()): Promise<string[]> {
+// 365 days ago. Never removes a tracked file, folder, or symbolic link; one
+// bad entry is skipped so other months are still trimmed.
+export async function trimHistoryMonths(repoRoot: string, now = Date.now()): Promise<TrimResult> {
   const names = listRepoDir(repoRoot, HISTORY_REL_DIR);
   const removed: string[] = [];
+  const skipped: TrimSkipped[] = [];
   for (const name of names) {
     const match = MONTH_FILE.exec(name);
     if (match === null) continue;
@@ -98,12 +138,23 @@ export async function trimHistoryMonths(repoRoot: string, now = Date.now()): Pro
     const endOfMonthMs = Date.UTC(year, month, 1);
     if (now - endOfMonthMs <= HISTORY_KEEP_MS) continue;
     const relPath = join(HISTORY_REL_DIR, name);
-    const ignored = await safeGit(repoRoot, ["check-ignore", "-q", relPath]);
-    if (ignored.code !== 0) continue;
-    removeRepoFile(repoRoot, relPath);
-    removed.push(name);
+    try {
+      const ignored = await safeGit(repoRoot, ["check-ignore", "-q", "--", relPath]);
+      if (ignored.code !== 0) continue;
+      const st = repoStat(repoRoot, relPath);
+      if (st === null) continue;
+      if (!st.isFile()) {
+        skipped.push({ path: relPath, reason: "not-file" });
+        continue;
+      }
+      removeRepoFile(repoRoot, relPath);
+      removed.push(name);
+    } catch (error) {
+      const msg = firstLine(error);
+      skipped.push({ path: relPath, reason: /symbolic link/i.test(msg) ? "symlink" : "error" });
+    }
   }
-  return removed;
+  return { removed, skipped };
 }
 
 export type CleanupOptions = {
@@ -146,26 +197,53 @@ export async function cleanup(opts: CleanupOptions): Promise<void> {
   }
 
   // 2. Trim this checkout's old history months (skipped with --report-dir).
+  let trimSkipped: TrimSkipped[] = [];
   if (opts.reportDir === undefined) {
     try {
-      await trimHistoryMonths(opts.repoRoot, now);
+      const res = await trimHistoryMonths(opts.repoRoot, now);
+      trimSkipped = res.skipped;
     } catch (error) {
       warnOnce(error);
     }
   }
 
   // 3. Prune old home records: every repository once a day, otherwise this one.
+  // Also rate-limit trim bad-entry warnings to at most once a day per repo.
   try {
     const stamp = readPreparedStamp(home);
-    if (sweepDue(stamp.swept_at, now)) {
+    const due = sweepDue(stamp.swept_at, now);
+    const repoKey = repoStampKey(opts.repoRoot);
+    const prevTrimWarned = readTrimWarnedAt(stamp);
+    let nextTrimWarned: Record<string, string> | undefined;
+    let stampDirty = false;
+
+    if (trimSkipped.length > 0 && sweepDue(prevTrimWarned[repoKey] ?? null, now)) {
+      emitWarning(trimWarningLine(trimSkipped));
+      nextTrimWarned = { ...prevTrimWarned, [repoKey]: new Date(now).toISOString() };
+      stampDirty = true;
+    }
+
+    if (due) {
       pruneHomeReceipts(home, now);
       const notices = stamp.notices.filter((entry) => {
         const at = Date.parse(entry.seen_at);
         return Number.isFinite(at) && now - at <= HISTORY_KEEP_MS;
       });
-      writePreparedStamp(home, { ...stamp, swept_at: new Date(now).toISOString(), notices });
+      const sourceWarned = nextTrimWarned ?? prevTrimWarned;
+      const keptWarned: Record<string, string> = {};
+      for (const [k, v] of Object.entries(sourceWarned)) {
+        const at = Date.parse(v);
+        if (Number.isFinite(at) && now - at <= HISTORY_KEEP_MS) keptWarned[k] = v;
+      }
+      const next: PreparedStamp = { ...stamp, swept_at: new Date(now).toISOString(), notices };
+      if (Object.keys(keptWarned).length > 0) next.trim_warned_at = keptWarned;
+      else delete next.trim_warned_at;
+      writePreparedStamp(home, next);
     } else {
       pruneRepoHomeReceipts(home, opts.repoRoot, now);
+      if (stampDirty && nextTrimWarned !== undefined) {
+        writePreparedStamp(home, { ...stamp, trim_warned_at: nextTrimWarned });
+      }
     }
   } catch (error) {
     warnOnce(error);
