@@ -153,7 +153,7 @@ function userSettings(home: string, env: NodeJS.ProcessEnv, repo: string | null)
     const allowed = allowedReviewers();
     values.push(
       !allowed.trust.ok
-        ? { key: "allow_reviewers", value: "none", source: `the home ${allowed.trust.why}` }
+        ? { key: "allow_reviewers", value: "none", source: allowed.trust.parent !== undefined ? `parent folder ${allowed.trust.parent} ${allowed.trust.why}` : `the home ${allowed.trust.why}` }
         : allowed.on.size > 0
           ? { key: "allow_reviewers", value: [...allowed.on].join(", "), source: file }
           : { key: "allow_reviewers", value: "none", source: "default" },

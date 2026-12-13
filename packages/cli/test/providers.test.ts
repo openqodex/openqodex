@@ -59,11 +59,11 @@
 // 21. A provider named with digits jumps ahead of an earlier provider in
 //     YAML file order and claims a shared key variable (issue 554).
 import { spawnSync } from "node:child_process";
-import { chmodSync, lstatSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { FolderReader, writableByMeAlone } from "@openqodex/core";
-import { machineProviders, networkProblem, parentTrustProblem, resolveProvider, trustedProviderHome, untrustedHomeLines } from "../src/providers.js";
+import { machineProviders, networkProblem, resolveProvider, trustedProviderHome, untrustedHomeLines } from "../src/providers.js";
 import type { MachineHomes } from "../src/providers.js";
 import { listReadiness, reviewerChoice } from "../src/reviewers/list.js";
 import { reviewerLines, reviewerRows } from "../src/commands/doctor.js";
@@ -432,30 +432,39 @@ describe("the folder provider settings are read from", () => {
     expect(reason(r)).toBe(`keyed providers are off for this run: the OpenQodex home ${home} is inside a git repository`);
   });
 
-  it("10b. parent folder trust requires owner (or root) and refuses shared parents without a sticky bit", () => {
-    const dir = (uid: number, mode: number) => ({ uid, mode, isSymbolicLink: () => false, isDirectory: () => true });
-    const link = (uid: number) => ({ uid, mode: 0o120777, isSymbolicLink: () => true, isDirectory: () => false });
-    expect(parentTrustProblem(dir(1000, 0o700), 1000)).toBeNull();
-    expect(parentTrustProblem(dir(0, 0o755), 1000)).toBeNull();
-    expect(parentTrustProblem(dir(0, 0o1777), 1000)).toBeNull();
-    expect(parentTrustProblem(dir(1000, 0o1777), 1000)).toBeNull();
-    expect(parentTrustProblem(dir(1000, 0o777), 1000)).toBe("is writable by other users");
-    expect(parentTrustProblem(dir(0, 0o775), 1000)).toBe("is writable by other users");
-    expect(parentTrustProblem(dir(1001, 0o755), 1000)).toBe("is not owned by you");
-    expect(parentTrustProblem(dir(1001, 0o1777), 1000)).toBe("is not owned by you");
-    expect(parentTrustProblem(link(0), 1000)).toBeNull();
-    expect(parentTrustProblem(link(1001), 1000)).toBe("is not owned by you");
+  it.runIf(process.getuid !== undefined)("10b. a normal account whose home folder is group-writable still trusts its default .openqodex", () => {
+    const base = tempDir("oq-prov-acct-gw-");
+    const acct = join(base, "alice");
+    mkdirSync(acct, { mode: 0o700 });
+    const home = withConfig(join(acct, ".openqodex"));
+    chmodSync(acct, 0o775);
+    try {
+      const trust = trustedProviderHome({ home, account: acct });
+      expect(trust.ok).toBe(true);
+    } finally {
+      chmodSync(acct, 0o700);
+    }
   });
 
-  it.runIf(process.getuid !== undefined)("10c. a home under a shared folder without sticky bit is not trusted, while sticky temp dirs are", () => {
+  it.runIf(process.getuid !== undefined)("10c. a home under a shared folder without sticky bit is not trusted, names that parent in the refusal and fix, and passes once sticky", () => {
     const base = tempDir("oq-prov-parent-mode-");
     const shared = join(base, "shared");
     mkdirSync(shared, { mode: 0o700 });
     const home = withConfig(join(shared, "sub", "home"));
     chmodSync(shared, 0o777);
     try {
+      const realShared = realpathSync(shared);
       const untrusted = trustedProviderHome({ home, account: account() });
-      expect(untrusted.ok || untrusted.why).toBe("is writable by other users");
+      expect(untrusted).toEqual({ ok: false, home, why: "is writable by other users", parent: realShared });
+      if (!untrusted.ok) {
+        const lines = untrustedHomeLines(untrusted);
+        expect(lines[1]).toBe(`Parent folder ${realShared} of the OpenQodex home is writable by other users.`);
+        expect(lines[1]).not.toContain(home);
+        expect(lines[3]).toBe(`Remove write access for other users on ${realShared}, with chmod go-w.`);
+        expect(lines[3]).not.toContain(home);
+      }
+      const r = resolveProvider("litellm", "m", { repoRoot: base, env: {}, execArgv: [], homes: { home, account: account() } });
+      expect(reason(r)).toBe(`keyed providers are off for this run: parent folder ${realShared} is writable by other users`);
       chmodSync(shared, 0o1777);
       expect(trustedProviderHome({ home, account: account() }).ok).toBe(true);
     } finally {
@@ -494,8 +503,14 @@ describe("the folder provider settings are read from", () => {
     const home = join(a, "link1", "link2", "home");
     chmodSync(b, 0o777);
     try {
+      const realB = realpathSync(b);
       const untrusted = trustedProviderHome({ home, account: account() });
-      expect(untrusted.ok || untrusted.why).toBe("is writable by other users");
+      expect(untrusted).toEqual({ ok: false, home, why: "is writable by other users", parent: realB });
+      if (!untrusted.ok) {
+        const lines = untrustedHomeLines(untrusted);
+        expect(lines[1]).toBe(`Parent folder ${realB} of the OpenQodex home is writable by other users.`);
+        expect(lines[3]).toBe(`Remove write access for other users on ${realB}, with chmod go-w.`);
+      }
       chmodSync(b, 0o1777);
       expect(trustedProviderHome({ home, account: account() }).ok).toBe(true);
     } finally {

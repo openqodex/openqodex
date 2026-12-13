@@ -49,7 +49,7 @@ export type ProviderDefinition = {
   allowEnvProxy: boolean;
 };
 
-export type HomeTrust = { ok: true; home: string; rootId?: Id } | { ok: false; home: string; why: string };
+export type HomeTrust = { ok: true; home: string; rootId?: Id } | { ok: false; home: string; why: string; parent?: string };
 
 export type MachineProviders = {
   trust: HomeTrust;
@@ -110,12 +110,12 @@ export function inGitWorkTree(path: string): boolean {
 // that passes is the developer's own word.
 // A folder on the way that cannot be opened leaves the home unchecked, so
 // keyed providers are off and a login reviewer still reviews.
-export type ParentStat = { uid: number | bigint; mode: number | bigint; isSymbolicLink(): boolean; isDirectory(): boolean };
+type ParentStat = { uid: number | bigint; mode: number | bigint; isSymbolicLink(): boolean; isDirectory(): boolean };
 
-// Parent folders above `home` may be owned by root as well as this user
+// Parent folders above a moved `home` may be owned by root as well as this user
 // (e.g. /, /Users, /home, /tmp). Group- or world-writable directories like
 // /tmp require the sticky bit so other accounts cannot rename or swap `home`.
-export function parentTrustProblem(st: ParentStat, myUid: number | undefined): string | null {
+function parentTrustProblem(st: ParentStat, myUid: number | undefined): string | null {
   if (st.isSymbolicLink()) {
     if (myUid !== undefined && Number(st.uid) !== myUid && Number(st.uid) !== 0) return "is not owned by you";
     return null;
@@ -177,26 +177,26 @@ export function trustedProviderHome(homes: MachineHomes = machineHomes()): HomeT
 function homeTrust(homes: MachineHomes): HomeTrust {
   const home = resolve(homes.home);
   const own = resolve(homes.account, ".openqodex");
-  const no = (why: string): HomeTrust => ({ ok: false, home, why });
+  const no = (why: string, parent?: string): HomeTrust => ({ ok: false, home, why, ...(parent !== undefined ? { parent } : {}) });
   const at = entryAt(home);
   if (at === null || (at !== undefined && !at.isSymbolicLink() && !at.isDirectory())) return no("is not a folder");
   const accountOwn = home === own || (existsSync(home) && realOr(home) === realOr(own));
+  const myUid = process.getuid?.();
   if (!accountOwn) {
     if (inGitWorkTree(home)) return no("is inside a git repository");
     const snapshots = join(own, "checkouts");
     if (inside(home, snapshots) || inside(realOr(home), realOr(snapshots))) return no("is inside the review snapshots folder");
-  }
-  const myUid = process.getuid?.();
-  for (const dir of ancestorDirs(home)) {
-    const st = lstatSync(dir, { throwIfNoEntry: false });
-    if (st === undefined) continue;
-    const problem = parentTrustProblem(st, myUid);
-    if (problem !== null) return no(problem);
-    if (st.isSymbolicLink()) {
-      const target = statSync(dir, { throwIfNoEntry: false });
-      if (target === undefined) return no("is not a folder");
-      const targetProblem = parentTrustProblem(target, myUid);
-      if (targetProblem !== null) return no(targetProblem);
+    for (const dir of ancestorDirs(home)) {
+      const st = lstatSync(dir, { throwIfNoEntry: false });
+      if (st === undefined) continue;
+      const problem = parentTrustProblem(st, myUid);
+      if (problem !== null) return no(problem, dir);
+      if (st.isSymbolicLink()) {
+        const target = statSync(dir, { throwIfNoEntry: false });
+        if (target === undefined) return no("is not a folder", dir);
+        const targetProblem = parentTrustProblem(target, myUid);
+        if (targetProblem !== null) return no(targetProblem, dir);
+      }
     }
   }
   let rootId: Id | undefined;
@@ -228,6 +228,19 @@ export function untrustedHomeLines(trust: Extract<HomeTrust, { ok: false }>, nam
     "could not be checked": "Make sure you can open that folder and every folder above it.",
   };
   const off = [...(named.keyed ? ["keyed providers"] : []), ...(named.switched ? ["allow_reviewers"] : [])].join(" and ");
+  if (trust.parent !== undefined) {
+    const parentFix: Record<string, string> = {
+      "is writable by other users": `Remove write access for other users on ${trust.parent}, with chmod go-w.`,
+      "is not owned by you": `Point OPENQODEX_HOME outside ${trust.parent}, under a folder you own.`,
+      "is not a folder": `Point OPENQODEX_HOME outside ${trust.parent}, under a real folder.`,
+    };
+    return [
+      `openqodex: ${off} ${named.keyed ? "are" : "is"} off for this run.`,
+      `Parent folder ${trust.parent} of the OpenQodex home ${trust.why}.`,
+      `${named.keyed ? "Provider settings are" : "allow_reviewers is"} read only from a folder no repository can write.`,
+      parentFix[trust.why] ?? `Point OPENQODEX_HOME outside ${trust.parent}, under a folder you own.`,
+    ];
+  }
   return [
     `openqodex: ${off} ${named.keyed ? "are" : "is"} off for this run.`,
     `The OpenQodex home is ${trust.home}, which ${trust.why}.`,
@@ -519,7 +532,10 @@ export function resolveProvider(name: string, model: string, ctx: { repoRoot: st
   const homes = ctx.homes ?? machineHomes();
   const env = ctx.env ?? process.env;
   const m = ctx.machine ?? machineProviders(homes, env);
-  if (!m.trust.ok) return { ok: false, reason: `keyed providers are off for this run: the OpenQodex home ${m.trust.home} ${m.trust.why}` };
+  if (!m.trust.ok) {
+    const where = m.trust.parent !== undefined ? `parent folder ${m.trust.parent}` : `the OpenQodex home ${m.trust.home}`;
+    return { ok: false, reason: `keyed providers are off for this run: ${where} ${m.trust.why}` };
+  }
   if (m.fileProblem !== null) return { ok: false, reason: m.fileProblem };
   const problem = m.problems.get(name);
   if (problem !== undefined) return { ok: false, reason: problem };
