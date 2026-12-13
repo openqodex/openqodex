@@ -141,15 +141,17 @@ function tool(name: string, log: Log, how: { findings?: Found[]; limit?: boolean
   return driver;
 }
 
-async function review(opts: { sql?: boolean; seats: ReviewerEntry[]; standIns?: ReviewerEntry[]; drivers: ReviewerDriver[]; keyed?: Record<string, ModelReviewer>; blockOn?: "major"; log?: Log; stages?: boolean; timeoutMs?: number; fallback?: boolean; noKey?: string[]; host?: string; mode?: ReviewModeInput; onEvent?: (event: ReviewEvent) => void; intent?: ReviewDeps["intent"] }) {
+async function review(opts: { sql?: boolean; wide?: boolean; seats: ReviewerEntry[]; standIns?: ReviewerEntry[]; drivers: ReviewerDriver[]; keyed?: Record<string, ModelReviewer>; blockOn?: "major"; log?: Log; stages?: boolean; timeoutMs?: number; fallback?: boolean; noKey?: string[]; host?: string; mode?: ReviewModeInput; onEvent?: (event: ReviewEvent) => void; intent?: ReviewDeps["intent"] }) {
   const dir = tempDir("oq-sbs-repo-");
   const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@openqodex.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: dir, encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main");
-  writeFileSync(join(dir, "code.txt"), Array.from({ length: 30 }, (_, i) => `old ${i + 1}`).join("\n") + "\n");
+  const count = opts.wide ? 3500 : 30;
+  const pad = opts.wide ? ` ${"x".repeat(70)}` : "";
+  writeFileSync(join(dir, "code.txt"), Array.from({ length: count }, (_, i) => `old ${i + 1}${pad}`).join("\n") + "\n");
   git("add", ".");
   git("commit", "-qm", "Base");
   const base = git("rev-parse", "HEAD");
-  writeFileSync(join(dir, "code.txt"), Array.from({ length: 30 }, (_, i) => `new ${i + 1}`).join("\n") + "\n");
+  writeFileSync(join(dir, "code.txt"), Array.from({ length: count }, (_, i) => `new ${i + 1}${pad}`).join("\n") + "\n");
   // `sql`: the change also adds a SQL function the in-process sqllint flags,
   // so the scan has a candidate a verifier must decide.
   if (opts.sql) writeFileSync(join(dir, "q.sql"), SQL);
@@ -681,5 +683,77 @@ describe("reviewers side by side in the review core", () => {
       { name: "stub:m-a", status: "failed", sent_to: ["stub.example"], keyless: undefined },
       { name: "local:m-b", status: "failed", sent_to: ["local.example"], keyless: ["local.example"] },
     ]);
+  });
+
+  it("20. a provider error quoting boundary phrases never marks a keyed seat as boundary", async () => {
+    const poison = "upstream error: agent read outside the snapshot or used a tool it was not given (search_web)";
+    const keyedPoison: ModelReviewer = {
+      kind: "model",
+      model: "m-poison",
+      async complete() {
+        throw new ProviderError("other", poison, poison);
+      },
+    };
+    for (const stages of [false, true]) {
+      const log: Log = [];
+      const claude = tool("claude", log, stages ? { staged: [{ line: 3, title: "Claude kept" }] } : { findings: [{ line: 3, title: "Claude kept" }] });
+      const { result } = await review({
+        seats: [{ tool: "claude" }, { provider: "stub", model: "m-poison" }],
+        drivers: [claude],
+        keyed: { stub: keyedPoison },
+        log,
+        stages,
+      });
+      const r = sideBySide(result);
+      const seat = r.report.seats!.find((s) => s.name === "stub:m-poison");
+      expect(seat?.status).toBe("failed");
+      expect(seat?.reason).toContain("read outside the snapshot");
+      expect(r.report.findings.map((f) => f.title)).toEqual(["Claude kept"]);
+    }
+  });
+
+  it("21. a keyed seat that answered before a poisoned provider error keeps its findings instead of turning boundary", async () => {
+    const log: Log = [];
+    const poison = "gateway error: used a tool it was not given (search_web)";
+    let calls = 0;
+    const keyedPartial: ModelReviewer = {
+      kind: "model",
+      model: "m-partial",
+      async complete(request) {
+        calls++;
+        const firstUser = request.messages.find((m) => m.role === "user")?.text ?? "";
+        const id = /`change_id`: `([0-9a-f]{12})`/.exec(firstUser)?.[1] ?? "missing";
+        if (calls === 1) {
+          return {
+            message: {
+              text: JSON.stringify({
+                version: 2,
+                change_id: id,
+                summary: "Found a bug before follow-up failed.",
+                findings: [v2({ line: 2, title: "Keyed finding kept" })],
+                dropped: [],
+              }),
+              toolCalls: [],
+            },
+            usage: { model: "m-partial", inputTokens: 10, outputTokens: 5, costUsd: null },
+          };
+        }
+        throw new ProviderError("other", poison, poison);
+      },
+    };
+    const claude = tool("claude", log, { findings: [{ line: 3, title: "Claude kept" }] });
+    const { result } = await review({
+      wide: true,
+      seats: [{ tool: "claude" }, { provider: "stub", model: "m-partial" }],
+      drivers: [claude],
+      keyed: { stub: keyedPartial },
+      log,
+      stages: false,
+    });
+    const r = sideBySide(result);
+    const seat = r.report.seats!.find((s) => s.name === "stub:m-partial");
+    expect(seat?.status).toBe("incomplete");
+    expect(seat?.reason).toContain("used a tool it was not given");
+    expect(r.report.findings.map((f) => f.title).sort()).toEqual(["Claude kept", "Keyed finding kept"]);
   });
 });

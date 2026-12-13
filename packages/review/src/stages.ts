@@ -313,9 +313,9 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
   const failed = (talk: Conversation) => talk.failure ?? (args.traced && talk.trace.some(leftSnapshot) ? "the reviewer read outside the snapshot" : talk.errors.length > 0 ? talk.errors.join("; ") : null);
   // A breach in a conversation, found apart from its failure: a turn that
   // failed for another reason can still have read outside the snapshot.
-  const breached = (talk: Conversation) => isBreach(talk.failure) ? talk.failure : args.traced && talk.trace.some(leftSnapshot) ? "the reviewer read outside the snapshot" : null;
+  const breached = (talk: Conversation) => (!args.model && isBreach(talk.failure)) ? talk.failure : args.traced && talk.trace.some(leftSnapshot) ? "the reviewer read outside the snapshot" : null;
   // The cause of what `failed` says, read from the same conversation.
-  const failedCause = (talk: Conversation): StagedCause["cause"] => talk.failure !== null ? failureCause(talk.failure, args.timedOut) : args.traced && talk.trace.some(leftSnapshot) ? "boundary_breach" : talk.errors.length > 0 ? "answer_rejected" : "reviewer_failed";
+  const failedCause = (talk: Conversation): StagedCause["cause"] => talk.failure !== null ? failureCause(talk.failure, args.timedOut, !args.model) : args.traced && talk.trace.some(leftSnapshot) ? "boundary_breach" : talk.errors.length > 0 ? "answer_rejected" : "reviewer_failed";
   // A session that could not start because the review stopped: the budget's
   // refusal, or the host's stop.
   const stoppedCause = (stage: "find" | "verify"): StagedCause["cause"] => (stage === "find" ? finderRefused() : verifierRefused()) ? "budget_refused" : "reviewer_failed";
@@ -335,7 +335,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     const send = session.send.bind(session);
     session.send = async (text) => {
       const turn = await send(text);
-      if (boundaryTurn(turn)) halt(turn.failure ?? "the reviewer left its boundary");
+      if (!args.model ? boundaryTurn(turn) : turn.boundary === true) halt(turn.failure ?? "the reviewer left its boundary");
       return turn;
     };
     const talk: Conversation = { rounds: 0, trace: [], usage: emptyUsage(), report: null, checked: null, errors: [], required: 0, disposed: 0, failure: null, submission: null, delivered: [], carried: [], startedAt: args.now(), endedAt: args.now() };
