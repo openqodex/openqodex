@@ -16,7 +16,7 @@ import { EXIT_OK, EXIT_TOOL_FAILED } from "../exit-codes.js";
 import { pruneHomeReceipts } from "../receipts.js";
 import { activeVersion, launcherPath, launcherStarted, openqodexHomeDir, pruneRuntimes, readActive, runtimeBin, writeActive } from "../launcher.js";
 import { pinnedNote } from "../update/trigger.js";
-import { RETRY_SKIPPED_MS, readState, setUserKeys, setUserUpdate, skipStillHolds, skipVersion, updatesAllowed, userConfigPath, type SkippedRelease } from "../update/state.js";
+import { RETRY_SKIPPED_MS, readState, setUserKeys, setUserUpdate, skipVersion, updatesAllowed, userConfigPath, type SkippedRelease } from "../update/state.js";
 
 const USAGE = "usage: openqodex update [--now | --rollback | --off | --on | --status]";
 const FLAGS = ["--now", "--rollback", "--off", "--on", "--status"];
@@ -43,19 +43,27 @@ function ago(iso: string | null): string {
   return `${iso} (${hours < 24 ? `${hours} hours ago` : `${Math.floor(hours / 24)} days ago`})`;
 }
 
-function skippedLine(entry: SkippedRelease, runningVersion: string, now: number): string {
+function skippedLine(entry: SkippedRelease, opts: { allowed: { allowed: boolean; why: string }; skip: string | null; now: number }): string {
   const reason = entry.reason.trim().replace(/\.+$/, "");
   const head = reason ? `${entry.version}: ${reason}.` : `${entry.version} was skipped.`;
-  if (!skipStillHolds(entry, runningVersion, now)) {
-    const today = new Date(now).toISOString().slice(0, 10);
-    return `skipped      ${head} Will try again at the next check (${today}).`;
+  if (opts.skip !== null && compareVersions(entry.version, opts.skip) <= 0) {
+    return `skipped      ${head} Will not try again because skip_version covers it.`;
   }
-  const retryDate = new Date(Date.parse(entry.at) + RETRY_SKIPPED_MS).toISOString().slice(0, 10);
-  return `skipped      ${head} Will try again on ${retryDate}.`;
+  if (!opts.allowed.allowed) {
+    const state = opts.allowed.why.startsWith("paused:") ? "paused" : "off";
+    return `skipped      ${head} Will not try again while updates are ${state}.`;
+  }
+  const at = Date.parse(entry.at);
+  if (!Number.isFinite(at) || opts.now - at >= RETRY_SKIPPED_MS) {
+    return `skipped      ${head} Will try again at the next check.`;
+  }
+  const retryDate = new Date(at + RETRY_SKIPPED_MS).toISOString().slice(0, 10);
+  return `skipped      ${head} Will try again on or after ${retryDate}.`;
 }
 
 // The update lines `update --status` and `doctor` print.
-export function statusLines(home: string, now = Date.now()): string[] {
+export function statusLines(home: string): string[] {
+  const now = Date.now();
   const state = readState(home);
   const launched = launcherStarted();
   const allowed = updatesAllowed(home, process.env);
@@ -73,7 +81,7 @@ export function statusLines(home: string, now = Date.now()): string[] {
   const skip = skipVersion(home);
   if (skip !== null) lines.push(`skipped      ${skip} and every older release (skip_version in ${userConfigPath(home)})`);
   for (const s of state.skipped) {
-    if (compareVersions(s.version, __OPENQODEX_VERSION__) > 0) lines.push(skippedLine(s, __OPENQODEX_VERSION__, now));
+    if (compareVersions(s.version, __OPENQODEX_VERSION__) > 0) lines.push(skippedLine(s, { allowed, skip, now }));
   }
   // The release notices of the last update: after the previous version, up to the current one.
   const active = readActive(home);

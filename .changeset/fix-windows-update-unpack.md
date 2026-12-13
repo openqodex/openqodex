@@ -2,4 +2,4 @@
 "openqodex": patch
 ---
 
-On Windows, automatic updates and `openqodex update` now unpack new releases under Git for Windows instead of failing on drive-letter paths. `openqodex update --status` and `openqodex doctor` now list skipped releases with their reason and next retry date.
+Windows updates now pass bare archive names to `tar` so Git for Windows unpacks releases. Skipped releases now show in `openqodex update --status` and `openqodex doctor`. On Windows, versions up to 0.29.3 cannot update themselves. Run `npx openqodex@latest init` once.
