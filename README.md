@@ -51,7 +51,7 @@ Looking for a hosted version? [Get the pricing here](https://openqodex.com/prici
 - The push gate warns by default. It blocks only when `.openqodex/config.yaml` sets `review.block_on_severity`.
 - It runs only in repositories you opt in. A repository opts in with `.openqodex/config.yaml`, which `openqodex init` writes there. Elsewhere your agents do not review before a push, and the push gate says nothing.
 - `openqodex recap` summarizes your local review history offline across work trees. History is kept 365 days, trimmed at the next review in that checkout.
-- After a push, `openqodex comment` (and catch-up on the next review) can post one check note on your open GitHub pull request. Set `review.pr_comment: off` in `.openqodex/config.yaml` or `pr_comment: off` in `~/.openqodex/config.yaml` to turn it off.
+- After a push, `openqodex comment` and catch-up can post one public check comment on your `github.com` pull request. It posts under your account through `gh` and reads no token. The comment holds a short commit hash and, when clean across the whole pull request, any earlier issue count. It skips other hosts, forks, the default branch, CI, `--offline` and runs before the first-time notice. Set `review.pr_comment: off` in `.openqodex/config.yaml` or `pr_comment: off` in `~/.openqodex/config.yaml` to turn it off.
 
 ## What you get: pull request review in your own CI
 

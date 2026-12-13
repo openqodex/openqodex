@@ -297,7 +297,7 @@ Checks npm for a newer release and installs it now, in the foreground, the same 
 
 The daily check installs only a release that keeps the agent contract and the config format of the version running: each release declares both in its `package.json`, and the release's own copy must declare what the registry said. A newer release that changes either is not installed in the background: the next command says so once, `update --status` names it, and `openqodex update` installs it. An install of 0.8.1 or older runs a check that does not read the contract, so its next update installs the newest release whatever it changes; from then on the check holds.
 
-Each release is checked before anything of it runs: its sha512 must match the registry's, and its npm provenance must be signed by this repository's release workflow on `main` (see `security`). A release that fails is skipped, recorded, and not downloaded again for 7 days. An update writes no agent file and never writes inside a repository. The next review refreshes the agent files. After an update, the next review does the upgrade housekeeping. The user-scope skill and rules ask the launcher for the procedure with `guide skill`, so that part follows the active version; the files themselves, and the Claude Code permission rules, stay as `init` wrote them until `init` runs again. A foreground `update`, `--rollback`, `--off` and `--on` wait up to 60 seconds while another `init`, uninstall or update runs, then exit 2 with one line. `update`, and the background check right after it switches versions, remove runtime copies older than 7 days, except the one `init` installed, the current one and the previous one.
+Each release is checked before anything of it runs: its sha512 must match the registry's, and its npm provenance must be signed by this repository's release workflow on `main` (see `security`). A release that fails is skipped, recorded, and not downloaded again for 7 days. An update writes no agent file and never writes inside a repository. After an update, the next launcher review runs upgrade housekeeping. It refreshes unmodified user-scope hook entries. On Git 2.54.0 or newer, it enables the global Git config hook if you accepted one before. User-scope skill and rule files call `guide skill`, so the procedure follows the active version. Skill files, rule files and Claude Code permission rules stay as `init` wrote them until `init` runs again. A foreground `update`, `--rollback`, `--off` and `--on` wait up to 60 seconds while another `init`, uninstall or update runs, then exit 2 with one line. `update`, and the background check right after it switches versions, remove runtime copies older than 7 days, except the one `init` installed, the current one and the previous one.
 
 After an update the next command prints on stderr, once: `openqodex updated to X (was Y). Roll back: openqodex update --rollback`. Below it come the notices of every release after Y up to X, one line each: a release has one only when it changes what leaves your machine, what blocks a push or who reviews. Last, when files OpenQodex wrote for your agents are from an older version, it says how many and that `<launcher> init` refreshes them; init keeps every file you edited. The agent push hook does not print any of it. `update --status` and `doctor` print the notices of the last update and that count (`agent files`).
 
@@ -321,15 +321,21 @@ Prints an offline summary of local review history across every work tree of this
 openqodex comment [--remote <name>]
 ```
 
-Posts or edits one comment on the current branch's open GitHub pull request after a push lands. OpenQodex matches the pushed commit to a complete review by change identity (base commit and tree), never by commit hash. One comment per pull request is kept in place using a hidden marker.
+Posts or edits one public comment on your open `github.com` pull request under your own account.
 
 - `--remote <name>`: use this remote instead of the branch's push remote.
 
-The comment needs a push remote. A branch pushed with no upstream and no `remote.pushDefault` gets no comment unless `--remote` is given. A renamed remote URL gets none until it is updated. Comments never post to a fork parent repository, on the default branch, in CI or with `--offline`.
+This command supports `github.com` only. It matches the pushed commit to a complete review by base commit and tree. One comment per pull request is edited in place using a hidden marker.
 
-OpenQodex shows a one-time notice for each repository before it ever posts there. Every post or edit prints one line naming the pull request and how to turn comments off. Set `review.pr_comment: off` in `.openqodex/config.yaml` for a repository, or `pr_comment: off` in `~/.openqodex/config.yaml` for your machine. The machine switch needs version 0.30.0 or newer; an older version pauses updates until you remove it.
+The comment holds the short commit hash and a note that OpenQodex checked it before push. When the review covered the whole pull request with no open findings, it says so. In that case, it can also state the first review's issue count. It never says "fixed". It never states open finding counts or severities.
 
-When a reviewed push waits for a comment, the next review runs a catch-up check under a 3-second deadline.
+OpenQodex calls the GitHub CLI (`gh`) to read your login, open pull requests and comments. When the local default branch pointer is missing, it asks GitHub for the repository's default branch. OpenQodex reads no token.
+
+Comments never post to hosts other than `github.com`. They never post to fork pull requests. They never post on the default branch or on the pull request's base branch. They never post in CI or with `--offline`. They never post before the first-time notice and a review started after it. A branch with no push remote gets no comment unless `--remote` is given. A renamed remote URL gets none until you update it.
+
+OpenQodex prints a one-time notice per repository before commenting starts there. Every post or edit prints one line naming the pull request and how to turn comments off. Set `review.pr_comment: off` in `.openqodex/config.yaml` to turn comments off for a repository. Set `pr_comment: off` in `~/.openqodex/config.yaml` to turn comments off for your machine. The machine switch needs version 0.30.0 or newer. An older version pauses updates until you remove it.
+
+When a reviewed push waits for a comment, the next review runs catch-up under a 3-second deadline.
 
 ## graph
 

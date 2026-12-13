@@ -171,6 +171,8 @@ Write what a reviewer of this repository must know in `.openqodex/custom-instruc
 | a scanner `disabled` | The config or `--offline` switched it off. |
 | files from an older version, and an `init` command | Tell the developer in one line. Give them the command. Run it only if they ask. |
 | `OpenQodex had a problem. This issue report has not been sent.` | Follow the skill's rule for this message. Never choose to send the report yourself. |
+| `OpenQodex will comment ...` | Show this first-time notice to the developer word for word. |
+| `OpenQodex commented ...` | Show this line to the developer word for word. |
 
 In a sandbox that cannot download, a scanner that is not installed yet cannot install. Ask the developer to run `npx -y openqodex@0.29.3 doctor --install` in their own terminal, inside the repository.
 
@@ -182,7 +184,7 @@ In a sandbox that cannot download, a scanner that is not installed yet cannot in
 - `--offline` skips semgrep, osv-scanner, kubeconform and cargo-deny. It also stops scanner downloads. It also stops usage data for that run. It does not stop the reviewer's model service or an approved custom scanner.
 - A custom scanner does whatever its own command does.
 - OpenQodex sends anonymous usage data: version, operating system, agent and model names, timings, counts and token counts. It never sends code, paths or names. `openqodex_telemetry: 0` in `.openqodex/config.yaml` turns it off.
-- After a push, `comment` and the next review can post one comment on your open pull request through the GitHub CLI.
+- After a push, `comment` and the next review can post one public comment on your `github.com` pull request. It posts under your account through `gh`. Through `gh`, OpenQodex reads your login, open pull requests, comments and the default branch when missing locally. The comment holds a short commit hash and, when clean across the whole pull request, any earlier issue count. It skips other hosts, forks, the default branch, CI, `--offline` and runs before the notice. OpenQodex reads no token.
 
 The [privacy page](privacy.md) lists each network use of this version.
 
