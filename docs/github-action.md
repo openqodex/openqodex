@@ -119,7 +119,7 @@ A team that wants each pull request's own config and instructions sets `config-f
 
 The Action reads the reviewer list, `review.reviewers`, from the same config as every other key: the base commit's, unless `config-from` is `head`. The step that reviews reads it itself, with `doctor --json`, from the same file the review gets. With no list, the reviewer is Claude Code, as before lists existed. With one, the review tries its entries top to bottom, and an entry that hits a usage or rate limit, or whose model cannot serve, hands the review to the next one (`config` says how). The Action starts no reviewer the list does not name. When `doctor` gives no answer, the review reads the list itself and the Action names no reviewer for it.
 
-The Action sets `OPENQODEX_PROVIDERS=0`, so a keyed provider is never used on a runner, even one whose own `~/.openqodex/config.yaml` defines it.
+The Action sets `OPENQODEX_PROVIDERS=0`, so a keyed provider is never used on a runner, even one whose own `~/.openqodex/config.yaml` defines it. It also sets `OPENQODEX_ANTIGRAVITY=0` unless the workflow sets `OPENQODEX_ANTIGRAVITY` to `1`, `on` or `true`, so a self-hosted runner with `agy` on `PATH` does not start Antigravity unless the workflow asks for it.
 
 Lists need `version` 0.24.0 or newer. An older `openqodex` ignores `review.reviewers` with a warning and picks its reviewer as it did before lists; `init` writes `min_version: 0.24.0` beside the list, so such a version stops instead.
 

@@ -49,6 +49,34 @@ const execFileAsync = promisify(execFile);
 // The oldest agy version the safety test and the acceptance run passed on.
 // That version and any newer one are accepted; older ones are refused.
 export const AGY_MIN_VERSION = "1.5.22";
+// Managed policy file that agy acp always reads and applies (gateway, proxy,
+// models, auth, permission presets, remote control, MCP, plugins and browser
+// controls) with no switch to turn it off.
+export function agyAdminSettingsPath(platform: NodeJS.Platform = process.platform): string | null {
+  if (platform === "linux") return "/etc/antigravity/admin_settings.json";
+  if (platform === "darwin") return "/Library/Application Support/Antigravity/admin_settings.json";
+  return null;
+}
+
+function adminSettingsProblem(path: string | null): string | null {
+  if (path === null) return null;
+  try {
+    lstatSync(path);
+    return `Antigravity policy file found at ${path}. OpenQodex cannot seal Antigravity when that policy file applies.`;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    return `Antigravity policy file at ${path} could not be checked (${code ?? "error"}). OpenQodex cannot seal Antigravity without confirming that file is absent.`;
+  }
+}
+
+// Same convention as OPENQODEX_TELEMETRY: unset leaves Antigravity enabled;
+// when set, any value other than 1, on or true turns it off.
+export function antigravityDisabledByEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = env.OPENQODEX_ANTIGRAVITY;
+  return raw !== undefined && !["1", "on", "true"].includes(raw.trim().toLowerCase());
+}
+
 // The model when the list entry names none.
 export const AGY_DEFAULT_MODEL = ANTIGRAVITY_DEFAULT_MODEL;
 // The tools a session may use. The profile gives read_file and finish;
@@ -130,10 +158,18 @@ export function agyVersionSupported(version: string, min: string = AGY_MIN_VERSI
 
 const OTHERS = "use another reviewer (claude, codex or a keyed provider)";
 
-async function detect(repoRoot: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): Promise<Detected> {
+export type DetectAntigravityOptions = {
+  adminPath?: string | null;
+};
+
+async function detect(repoRoot: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, opts: DetectAntigravityOptions = {}): Promise<Detected> {
   if (platform !== "darwin") return { ok: false, missing: "The Antigravity reviewer is tested on macOS only.", fix: OTHERS };
-  const bin = findOnPath("agy", [repoRoot, checkoutsDir()], env.PATH ?? "");
+  if (antigravityDisabledByEnv(env)) return { ok: false, missing: "Antigravity is off for this run (OPENQODEX_ANTIGRAVITY).", fix: OTHERS };
+  const bin = findOnPath("agy", [repoRoot, checkoutsDir()], env.PATH ?? "", platform);
   if (bin === null) return { ok: false, missing: "Antigravity (agy) is not on PATH", fix: "install the Antigravity CLI and sign in, then review again" };
+  const adminPath = opts.adminPath !== undefined ? opts.adminPath : agyAdminSettingsPath(platform);
+  const adminWhy = adminSettingsProblem(adminPath);
+  if (adminWhy !== null) return { ok: false, missing: adminWhy, fix: OTHERS };
   const childEnv = agyEnv(bin, null, env);
   let version: string | null;
   // It runs in a fresh empty folder, so nothing it does lands in the
@@ -205,7 +241,8 @@ export function leftover(copy: string): string | null {
 }
 
 // Copies `tree` to `copy` without the strip list, links and special files.
-// On APFS a clone, which takes no space.
+// On APFS and reflink-capable Linux filesystems, a clone, which takes no
+// space; falls back to a regular copy otherwise.
 export function stripCopy(tree: string, copy: string): void {
   cpSync(tree, copy, {
     recursive: true,
@@ -392,7 +429,11 @@ const swap = (text: string, from: readonly string[], to: string): string => from
 
 type Waiting = { chunks: string[]; bytes: number; calls: Map<string, ToolCall>; traceChars: number };
 
-function start(opts: StartOptions): ReviewerSession {
+export type StartAntigravityOptions = {
+  adminPath?: string | null;
+};
+
+function start(opts: StartOptions, extra: StartAntigravityOptions = {}): ReviewerSession {
   const snapshotDir = opts.snapshotDir;
   prune();
   const verified = copies.get(snapshotDir);
@@ -581,6 +622,9 @@ function start(opts: StartOptions): ReviewerSession {
   // The handshake runs behind `ready`; the first send waits for it.
   let ready: Promise<void>;
   try {
+    const adminPath = extra.adminPath !== undefined ? extra.adminPath : agyAdminSettingsPath();
+    const adminWhy = adminSettingsProblem(adminPath);
+    if (adminWhy !== null) throw new Error(`${adminWhy} Use another reviewer (claude, codex or a keyed provider).`);
     mkdirSync(agentsDir, { recursive: true, mode: 0o700 });
     writeFileSync(profile, agyProfile(name), { mode: 0o600, flag: "wx" });
     const problem = settingsProblem(home, name);
@@ -770,6 +814,6 @@ export const antigravityDriver: ReviewerDriver = {
   detect: (repoRoot) => detect(repoRoot),
   check: ({ snapshotDir, register }) => agyCheck(snapshotDir, register),
   copyUnchanged,
-  start,
+  start: (opts) => start(opts),
 };
-export { detect as detectAntigravity };
+export { detect as detectAntigravity, start as startAntigravity };

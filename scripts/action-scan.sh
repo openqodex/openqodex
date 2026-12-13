@@ -188,6 +188,19 @@ export PATH
 # whatever its OpenQodex home defines.
 OPENQODEX_PROVIDERS=0
 export OPENQODEX_PROVIDERS
+# Antigravity is off in the Action unless the workflow asks for it: a
+# self-hosted runner may have agy on PATH. Same on/off rule as
+# OPENQODEX_TELEMETRY: only 1, on or true turns it on.
+if [ -z "${OPENQODEX_ANTIGRAVITY-}" ]; then
+  OPENQODEX_ANTIGRAVITY=0
+  export OPENQODEX_ANTIGRAVITY
+fi
+antigravity_on() {
+  case "$(printf '%s' "${OPENQODEX_ANTIGRAVITY-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in
+    1 | on | true) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 
 # While a program's output goes to the job log, the runner reads no workflow
 # command in it: the output sits between ::stop-commands::<token> and
@@ -480,7 +493,7 @@ try { r = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); } catch { proces
 if (!r || !r.reviewers || typeof r.reviewers !== "object") process.exit(1);
 const set = Array.isArray(r.reviewers.side_by_side) ? r.reviewers.side_by_side : [];
 const entries = [...set, ...(r.reviewers.entries || [])];
-const tools = [...new Set(entries.map((e) => e && e.tool).filter((t) => t === "claude" || t === "codex"))];
+const tools = [...new Set(entries.map((e) => e && e.tool).filter((t) => t === "claude" || t === "codex" || t === "antigravity"))];
 const keyed = entries.filter((e) => e && typeof e.provider === "string").length;
 process.stdout.write(`${tools.join(" ")}\n${keyed}\n${set.length}\n`);
 ' "${out_dir}/reviewers.json")" && list=known || read_list=""
@@ -490,7 +503,7 @@ process.stdout.write(`${tools.join(" ")}\n${keyed}\n${set.length}\n`);
   seats="$(printf '%s\n' "$read_list" | sed -n 3p)"
   case "$seats" in '' | *[!0-9]*) seats=0 ;; esac
   for tool in $tools; do
-    case "$tool" in claude | codex) listed="${listed:+${listed} }${tool}" ;; esac
+    case "$tool" in claude | codex | antigravity) listed="${listed:+${listed} }${tool}" ;; esac
   done
 fi
 # Without a list, Claude Code; a known list of keyed providers only wants
@@ -507,6 +520,18 @@ if [ -n "$listed" ] && wants codex; then
     codex_out="missing"
   fi
 fi
+agy_bin=""
+agy_out=""
+if [ -n "$listed" ] && wants antigravity; then
+  if ! antigravity_on; then
+    agy_out="off"
+  elif agy_bin="$(program agy)"; then
+    :
+  else
+    agy_bin=""
+    agy_out="missing"
+  fi
+fi
 
 # Review mode or scan mode. `note` is the one line that says, in scan mode,
 # why there is no review or how to turn it on. The review never runs on
@@ -516,6 +541,7 @@ mode=scan
 review_status=off
 note=""
 if [ "$codex_out" = "logged out" ]; then codex_why="this runner's codex is not logged in"; else codex_why="this runner has no codex on its PATH"; fi
+if [ "$agy_out" = "off" ]; then agy_why="Antigravity is off in the Action unless the workflow sets OPENQODEX_ANTIGRAVITY=1"; else agy_why="this runner has no agy on its PATH"; fi
 if [ "$REVIEW" = "off" ]; then
   note="The review is off: the workflow sets review: off."
 elif [ "$EVENT_NAME" = "pull_request_target" ]; then
@@ -524,11 +550,16 @@ elif [ "$EVENT_NAME" != "pull_request" ] && [ "$EVENT_NAME" != "push" ]; then
   note="The review runs on pull_request and push events only, so this job runs the scanners only."
 elif [ "$list" = "known" ] && [ -z "$listed" ] && [ "$keyed" -gt 0 ] && [ "$REVIEW" != "required" ]; then
   note="The config's reviewer list names keyed providers only, and this runner defines none, so this job runs the scanners only."
-elif { wants claude && [ -n "$key" ]; } || [ -n "$codex_bin" ] || [ "$REVIEW" = "required" ]; then
+elif { wants claude && [ -n "$key" ]; } || [ -n "$codex_bin" ] || [ -n "$agy_bin" ] || [ "$REVIEW" = "required" ]; then
   mode=review
 elif wants claude; then
   note="To run the full review in this job, set ANTHROPIC_API_KEY on this step from a repository secret; GitHub gives no secrets to a pull request from a fork."
   if [ -n "$listed" ] && wants codex; then note="${note} The config's list also names Codex, and ${codex_why}."; fi
+  if [ -n "$listed" ] && wants antigravity; then note="${note} The config's list also names Antigravity, and ${agy_why}."; fi
+elif wants codex && wants antigravity; then
+  note="The config's reviewer list names Codex and Antigravity, ${codex_why} and ${agy_why}, so this job runs the scanners only."
+elif wants antigravity; then
+  note="The config's reviewer list names Antigravity only, and ${agy_why}, so this job runs the scanners only."
 else
   note="The config's reviewer list names Codex only, and ${codex_why}, so this job runs the scanners only."
 fi
@@ -564,15 +595,17 @@ if [ "$code" != "0" ]; then
   fi
 elif [ "$mode" = "scan" ]; then
   run_scan=1
-elif wants claude && ! use_claude_code && [ -z "$codex_bin" ]; then
+elif wants claude && ! use_claude_code && [ -z "$codex_bin" ] && [ -z "$agy_bin" ]; then
   review_status=unavailable
   review_reason="Claude Code ${CLAUDE_CODE_VERSION} could not be installed from npm"
   run_scan=1
 else
-  # Codex from the runner's PATH, when the list names it. Claude Code that
-  # could not be installed is not on the programs' PATH, so the review
-  # passes its entry over with that reason.
+  # Codex and Antigravity from the runner's PATH, when the list names them
+  # (Antigravity only when the workflow turned OPENQODEX_ANTIGRAVITY on).
+  # Claude Code that could not be installed is not on the programs' PATH, so
+  # the review passes its entry over with that reason.
   if [ -n "$codex_bin" ]; then ln -s "$codex_bin" "${links}/codex"; fi
+  if [ -n "$agy_bin" ]; then ln -s "$agy_bin" "${links}/agy"; fi
   # The run's files go to a folder of this run's own, and review touches
   # nothing under .openqodex/ in the checkout, so a report or a link the pull
   # request committed there is never read and cannot stop the run. The

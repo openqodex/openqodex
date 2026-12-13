@@ -130,6 +130,7 @@ Antigravity sends the review brief and the files it reads to the model your Anti
 - is refused every permission it asks for. OpenQodex checks every tool call it reports: a tool other than `read_file`, `finish` and `manage_task`, a read outside the copy, or a change to the copy ends the review as incomplete.
 - has no web tool, no shell and no tool to list or search files. It reads by exact path only, so it cannot review the whole repository.
 - gets an environment built from a short allowlist: `PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG`, `TERM` and `SHELL`. Other tokens in your shell never reach it.
+- refuses to start when `/Library/Application Support/Antigravity/admin_settings.json` exists or cannot be checked, because Antigravity always loads that managed policy file with no switch to turn it off.
 
 The limits:
 
