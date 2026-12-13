@@ -20,9 +20,9 @@ import { createHash } from "node:crypto";
 import type { Candidate, ImpactEdge, ImpactSummary, Report, ReportFinding } from "../types.js";
 import { passedLines } from "../types.js";
 import type { Display, DisplayFile, DisplayHunk } from "./display.js";
-import { correctionRounds, coverageLine, disagreementLine, disagreementsOf, lowConfidenceReason, observationsOmittedLine, orderObservations, orderPossible, reviewModeText, ruleLabel, seatDetailLine, seatsHeading, sentHostsPhrase, verdictLine } from "./common.js";
+import { correctionRounds, coverageLine, disagreementLine, disagreementsOf, lowConfidenceReason, observationsOmittedLine, orderObservations, orderPossible, reviewModeText, ruleLabel, seatDetailLine, seatsHeading, sentToPhrase, verdictLine } from "./common.js";
 import { REPORT_CSS } from "./html-style.js";
-import { fileCoverageLines, modelReviewerLine } from "./review.js";
+import { extraSentAddresses, fileCoverageLines, modelReviewerLine } from "./review.js";
 import { reviewerLabel } from "../reviewers.js";
 import type { ReviewerSpec } from "../reviewers.js";
 
@@ -220,10 +220,13 @@ function impactSentence(report: Report): string | null {
 }
 
 function reviewerSentence(report: Report): string {
-  if (report.reviewed_by) return report.reviewed_by;
-  if (report.completion?.contract === "openqodex-model-review-1") return modelReviewerLine(report.completion);
-  const r = report.completion?.reviewer;
-  if (!r) return "not recorded in this report";
+  const c = report.completion;
+  const extra = !report.seats ? extraSentAddresses(report.sent_to, report.keyless, c?.contract === "openqodex-model-review-1" ? c.reviewer.host : undefined) : null;
+  const withExtra = (line: string) => (extra ? `${line} ${extra}` : line);
+  if (report.reviewed_by) return withExtra(report.reviewed_by);
+  if (c?.contract === "openqodex-model-review-1") return withExtra(modelReviewerLine(c));
+  const r = c?.reviewer;
+  if (!r) return withExtra("not recorded in this report");
   const usage = r.usage ?? { turns: 0, input_tokens: null, output_tokens: null, cost_usd: null };
   const parts = [`${r.driver} ${r.version}`];
   if (typeof r.model === "string") parts.push(`model ${r.model}`);
@@ -235,7 +238,7 @@ function reviewerSentence(report: Report): string {
   if (usage.output_tokens !== null) parts.push(`${grouped(usage.output_tokens, 0)} out`);
   if (usage.cost_usd !== null) parts.push(`$${fixed(usage.cost_usd, 2)}`);
   const passed = passedLines(r.passed);
-  return `${parts.join(", ")}${passed.length > 0 ? `; tried first: ${passed.join("; ")}` : ""}`;
+  return withExtra(`${parts.join(", ")}${passed.length > 0 ? `; tried first: ${passed.join("; ")}` : ""}`);
 }
 
 function location(f: { file_path: string; line_number: number; line_end?: number | null }): string {
@@ -883,7 +886,7 @@ export function renderUnavailableHtml(input: { changeId: string; reasons: string
   const sentLines = (input.sentTo ?? [])
     .filter((entry) => entry.hosts.length > 0)
     .map((entry) => {
-      const phrase = `Sent ${sentHostsPhrase(entry.hosts, entry.keyless)}.`;
+      const phrase = `Sent ${sentToPhrase(entry.hosts, entry.keyless)}.`;
       return entry.seat ? `${entry.seat}: ${phrase}` : phrase;
     });
   const sentBlock = sentLines.length === 0

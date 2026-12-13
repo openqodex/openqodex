@@ -319,7 +319,7 @@ export function mergeSeats(seats: readonly SeatReport[], opts: { config: Config;
   const notes = [...shared, ...joined.flatMap((s) => (s.report.notes ?? []).filter((n) => !everyone(n)).map((n) => `${s.name}: ${n}`))];
   const complete = ordered.some((s) => s.status === "complete") && !ordered.some((s) => s.status === "boundary");
   const verdict = complete ? verdictFor(opts.config.blockOnSeverity, [...findings.map((f) => f.severity), ...notReviewed.map((c) => c.reviewSeverity)]) : "incomplete";
-  const { notes: _baseNotes, observations: _o, observations_omitted: _oo, disagreements: _d, ...base } = opts.base;
+  const { notes: _baseNotes, observations: _o, observations_omitted: _oo, disagreements: _d, sent_to: _st, keyless: _kl, ...base } = opts.base;
   const report: Report = {
     ...base,
     verdict,
