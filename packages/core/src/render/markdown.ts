@@ -78,7 +78,7 @@ export function renderMarkdown(report: Report): string {
   const possible = orderPossible(report);
   if (possible.length > 0) {
     // wording: session
-    out.push("", "## Possible issues (not counted)", "", ...findingTable(possible));
+    out.push("", "## Possible issues (not counted)", "", `<details><summary>${possible.length} possible ${possible.length === 1 ? "issue" : "issues"}</summary>`, "", ...findingTable(possible), "", "</details>");
   }
 
   if (report.outside_change.length > 0) {

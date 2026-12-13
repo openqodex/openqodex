@@ -39,7 +39,7 @@ import { makeLineSet } from "../../../tests/line-set.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { buildFindBrief, buildVerifyBrief, completionRecord, getChange, readCoverage } from "@openqodex/core";
 import type { FindAnswer, ReviewUnit, VerifyAnswer, VerifyBatch, VerifyVerdict } from "@openqodex/core";
 import { deliverRanges } from "../src/conversation.js";
@@ -185,7 +185,7 @@ it("a verifier that cannot start loses both attempt failures in its abandon reas
 });
 it("a verifier that fails after starting loses both attempt failures in its abandon reason", async () => {
   const f = setup((_answer, request) => {
-    if (request.callId.startsWith("verifier:")) throw new Error(request.callId.startsWith("verifier:1:retry1-") ? "second call failed" : "first call failed");
+    if (request.callId.startsWith("verifier:")) throw new Error(request.callId.startsWith("verifier:u1:1:retry1-") ? "second call failed" : "first call failed");
     return _answer;
   }, ["a.txt"]);
   const r = await runStagedReview(f.args);
@@ -692,15 +692,15 @@ it("stops verification when the budget refuses a verifier call after a finder re
       markRefused();
       return false;
     }
-    return call.reviewer !== "verifier:2";
+    return call.reviewer !== "verifier:u2:1";
   });
   const r = await runStagedReview(f.args);
   const refused = r.usage.calls.filter((c) => c.outcome === "refused").map((c) => c.reviewer);
   expect(refused).toContain("finder:u4:all");
-  expect(refused).toContain("verifier:2");
-  expect(r.sessions.some((s) => s.role === "verifier:2:retry1")).toBe(false);
+  expect(refused).toContain("verifier:u2:1");
+  expect(r.sessions.some((s) => s.role === "verifier:u2:1:retry1")).toBe(false);
   expect(r.report.findings.map((finding) => finding.file_path)).toContain("a.txt");
-  expect(r.missing.some((line) => line.includes("candidates k2 were not verified"))).toBe(true);
+  expect(r.missing.some((line) => line.includes("candidates k1001 were not verified"))).toBe(true);
   expect(r.missing.some((line) => line.startsWith("unit u5 was not started"))).toBe(true);
   expect(r.causes.some((c) => c.cause === "budget_refused")).toBe(true);
 });
@@ -712,14 +712,15 @@ it("opens no verifier session once a verifier call was refused, before the refus
     if (answer.version === "verify-1") await refused;
     return answer;
   }, ["a.txt", "b.txt", "c.txt", "d.txt"]);
+  f.args.sessionConcurrency = 3;
   f.budgetBy((call) => {
-    if (call.reviewer !== "verifier:3") return true;
+    if (call.reviewer !== "verifier:u3:1") return true;
     markRefused();
     return false;
   });
   const open = f.args.openSession;
   const roles: string[] = [];
-  const approved = new Set(["verifier:1", "verifier:2"]);
+  const approved = new Set(["verifier:u1:1", "verifier:u2:1"]);
   let ended = 0;
   let release!: () => void;
   const held = new Promise<void>((resolve) => { release = resolve; });
@@ -729,7 +730,7 @@ it("opens no verifier session once a verifier call was refused, before the refus
     return {
       send: async (text) => {
         const turn = await session.send(text);
-        if (role === "verifier:3" && turn.failure?.startsWith("budget refused")) await held;
+        if (role === "verifier:u3:1" && turn.failure?.startsWith("budget refused")) await held;
         return turn;
       },
       attempts: session.attempts,
@@ -741,9 +742,9 @@ it("opens no verifier session once a verifier call was refused, before the refus
     };
   };
   const r = await runStagedReview(f.args);
-  expect(r.usage.calls.filter((c) => c.outcome === "refused").map((c) => c.reviewer)).toEqual(["verifier:3"]);
-  expect(roles.filter((role) => role === "verifier:4")).toEqual([]);
-  expect(r.missing.some((line) => line.includes("candidates k4 were not verified"))).toBe(true);
+  expect(r.usage.calls.filter((c) => c.outcome === "refused").map((c) => c.reviewer)).toEqual(["verifier:u3:1"]);
+  expect(roles.filter((role) => role === "verifier:u4:1")).toEqual([]);
+  expect(r.missing.some((line) => line.includes("candidates k3001 were not verified"))).toBe(true);
   expect(r.causes.filter((c) => c.cause === "budget_refused").length).toBeGreaterThanOrEqual(2);
 });
 
@@ -880,7 +881,8 @@ it("preserves a good item in the same batch when another item exhausts prose cor
   }, ["a.txt"]);
   const r = await runStagedReview(f.args);
   expect(r.report.findings.map((f) => f.title)).toEqual(["Another defect"]);
-  expect(r.report.low_confidence[0]!.reason).toBe("unresolved by the verifier");
+  // Isolated high-confidence (>= 0.6) unresolved item lands in report.possible (non-blocking).
+  expect(r.report.possible).toContainEqual(expect.objectContaining({ title: "Unsafe operation", notes: ["verifier could not disprove or confirm"] }));
 });
 
 // Failure cases: accepted sessions accumulate, assembly errors expose array
@@ -1010,7 +1012,7 @@ it("corrects a scanner refutation with an em dash in its existing verifier sessi
   }, ["a.txt"]);
   f.scan.candidates.push(scanner("a.txt"));
   const r = await runStagedReview(f.args);
-  expect(r.sessions.filter((s) => s.role.startsWith("verifier:")).map((s) => s.role)).toEqual(["verifier:1"]);
+  expect(r.sessions.filter((s) => s.role.startsWith("verifier:")).map((s) => s.role)).toEqual(["verifier:u1:1"]);
   expect(r.rounds[0]!.errors).toContain("candidate c1.reason: has an em dash; use a comma, a colon or a full stop");
   expect(r.submission.dropped).toHaveLength(1);
   expect(completion(r, f).status).toBe("complete");
@@ -1044,7 +1046,7 @@ it("sends one correction round for an em dash beside a long sentence, and lists 
     return answer;
   }, ["a.txt"]);
   const r = await runStagedReview(f.args);
-  expect(r.rounds.map((round) => [round.by, round.errors])).toEqual([["verifier:1", ["candidate k1.fix: has an em dash; use a comma, a colon or a full stop"]]]);
+  expect(r.rounds.map((round) => [round.by, round.errors])).toEqual([["verifier:u1:1", ["candidate k1.fix: has an em dash; use a comma, a colon or a full stop"]]]);
   expect(correctionTexts(f)).toHaveLength(1);
   expect(correctionTexts(f)[0]).toContain("candidate k1.problem: sentence 1 has 27 words; the limit is 20");
   expect(r.submission.findings.map((x) => x.problem)).toEqual([LONG]);
@@ -1381,7 +1383,7 @@ it("bounds a candidate's own part before its two cited 120 KB removal fragments"
   const old = ["old_a", "old_b"].map((s) => s.padEnd(119 * 1024, "x"));
   const next = "unsafe operation".padEnd(119 * 1024, "y");
   const f = setup((answer, _request, brief) => {
-    if (answer.version === "find-2") answer.candidates = (brief.pass === "all" || brief.pass === "local") && brief.unit!.hunks.some((h) => !h.deletion)
+    if (answer.version === "find-2") answer.candidates = (brief.pass === "all" || brief.pass === "local") && brief.unit!.hunks.some((h) => !h.deletion && (h.fragment?.from ?? 1) === 1)
       ? [{ ...candidate("a.txt"), evidence: old.map((quote, i) => ({ file_path: "a.txt", line_number: i + 1, quote: quote.slice(0, 5), removed: true as const })) }] : [];
     return answer;
   }, ["a.txt"]);
@@ -1429,7 +1431,10 @@ it("renders a 300-part verifier batch a constant number of times", async () => {
 });
 
 it("verifies one candidate among 3000 single-part hunks without abandoning its batch", async () => {
-  const f = setup(undefined, ["a.txt"]);
+  const f = setup((answer, _request, brief) => {
+    if (answer.version === "find-2" && brief.unit?.id !== "u1") answer.candidates = [];
+    return answer;
+  }, ["a.txt"]);
   const lines = Array.from({ length: 3000 }, (_, i) => i * 2 + 1);
   const refs = lines.map((n, i) => ({ id: `h${i + 1}`, path: "a.txt", start: n, end: n, deletion: false, old: null, part: { n: 1, of: 1, whole: `a.txt:${n}` } }));
   f.args.inventory = refs;
@@ -1552,4 +1557,220 @@ it("runs one merged finder session per unit (finder:u1:all), checks unread cover
   expect(r.finishedUnits).toEqual(["u1"]);
   expect(r.missing).toEqual([]);
   expect(r.report.findings).toHaveLength(1);
+});
+
+describe("Piece 4: shared unit pipeline, checked refutations, and unresolved -> possible", () => {
+  it("starts the first verifier before the last finder finishes", async () => {
+    let releaseU2!: () => void;
+    const holdU2 = new Promise<void>((resolve) => { releaseU2 = resolve; });
+    const events: string[] = [];
+    const f = setup(async (answer, request, brief) => {
+      if (answer.version === "find-2") {
+        events.push(`find-start:${brief.unit!.id}`);
+        if (brief.unit!.id === "u2") await holdU2;
+        events.push(`find-end:${brief.unit!.id}`);
+        return answer;
+      }
+      events.push(`verify-start:${request.callId.replace(/-\d+$/, "")}`);
+      releaseU2();
+      return answer;
+    }, ["a.txt", "b.txt"]);
+    const r = await runStagedReview(f.args);
+    expect(r.missing).toEqual([]);
+    expect(r.report.findings).toHaveLength(2);
+    const firstVerify = events.findIndex((e) => e.startsWith("verify-start:"));
+    const lastFindEnd = events.lastIndexOf("find-end:u2");
+    expect(firstVerify).toBeGreaterThan(-1);
+    expect(lastFindEnd).toBeGreaterThan(-1);
+    expect(firstVerify).toBeLessThan(lastFindEnd);
+  });
+
+  it.each([3, 4])("never exceeds live session concurrency %i across finders and verifiers", async (limit) => {
+    let live = 0;
+    let peak = 0;
+    const f = setup(async (answer) => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return answer;
+    }, ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"]);
+    f.args.sessionConcurrency = limit;
+    const baseOpen = f.args.openSession;
+    f.args.openSession = (role) => {
+      live++;
+      if (live > peak) peak = live;
+      const s = baseOpen(role);
+      return { ...s, close: async () => { try { await s.close(); } finally { live--; } } };
+    };
+    const r = await runStagedReview(f.args);
+    expect(r.missing).toEqual([]);
+    expect(r.report.findings).toHaveLength(6);
+    expect(peak).toBeLessThanOrEqual(limit);
+    expect(peak).toBe(limit);
+  });
+
+  it("produces identical saved verdicts and candidate ordering when finder finish order is shuffled (Trap T6 & T10)", async () => {
+    const runWithDelays = async (delays: Record<string, number>) => {
+      const f = setup(async (answer, _request, brief) => {
+        if (brief.unit) await new Promise((resolve) => setTimeout(resolve, delays[brief.unit.id] ?? 0));
+        return answer;
+      }, ["a.txt", "b.txt", "c.txt", "d.txt"]);
+      const r = await runStagedReview(f.args);
+      expect(r.missing).toEqual([]);
+      return {
+        verdicts: r.verdicts,
+        sessions: r.sessions.map((s) => s.role),
+        findings: r.report.findings.map((x) => [x.file_path, x.title]),
+      };
+    };
+    const forward = await runWithDelays({ u1: 1, u2: 5, u3: 10, u4: 15 });
+    const reverse = await runWithDelays({ u1: 15, u2: 10, u3: 5, u4: 1 });
+    const mixed = await runWithDelays({ u1: 12, u2: 2, u3: 18, u4: 6 });
+    expect(reverse).toEqual(forward);
+    expect(mixed).toEqual(forward);
+    expect(forward.verdicts.map((v) => v.id)).toEqual(["k1", "k1001", "k2001", "k3001"]);
+    expect(forward.sessions).toEqual(["finder:u1:all", "finder:u2:all", "finder:u3:all", "finder:u4:all", "verifier:u1:1", "verifier:u2:1", "verifier:u3:1", "verifier:u4:1"]);
+  });
+
+  it("verifies a unit's scanner candidates even when its finder fails, and verifies out-of-unit scanner candidates at time zero (Trap T8)", async () => {
+    let releaseU2!: () => void;
+    const holdU2 = new Promise<void>((resolve) => { releaseU2 = resolve; });
+    const events: string[] = [];
+    const f = setup(async (answer, request, brief) => {
+      if (request.callId.startsWith("finder:u1:all")) throw new Error("finder crashed");
+      if (brief.unit?.id === "u2") {
+        events.push("find-start:u2");
+        await holdU2;
+        events.push("find-end:u2");
+        return answer;
+      }
+      if (request.callId.startsWith("verifier:scan:1")) {
+        events.push("verify-start:scan:1");
+        releaseU2();
+      }
+      return answer;
+    }, ["a.txt", "b.txt"]);
+    // c1 sits on a.txt (owned by u1, whose finder fails); c2 sits on lock.txt (outside every active unit).
+    const baseHunks = obligations(f.change, () => "unsafe operation\nsafe operation\n");
+    f.args.inventory = baseHunks;
+    f.args.units = unitsOf(f.change, baseHunks);
+    writeFileSync(join(f.dir, "lock.txt"), "unsafe lock\n");
+    f.change.files.push({ path: "lock.txt", status: "modified", oldPath: null, binary: false });
+    f.change.changedPaths.push("lock.txt");
+    f.change.coverage.set("lock.txt", makeLineSet([1]));
+    f.scan.candidates.push(scanner("a.txt", "c1"), scanner("lock.txt", "c2"));
+    const r = await runStagedReview(f.args);
+    expect(r.disposed).toBe(2);
+    expect(r.report.not_reviewed).toEqual([]);
+    expect(r.report.findings.map((x) => x.candidate).filter(Boolean).sort()).toEqual(["c1", "c2"]);
+    expect(r.sessions.map((s) => s.role)).toContain("verifier:scan:1");
+    expect(events.indexOf("verify-start:scan:1")).toBeLessThan(events.indexOf("find-end:u2"));
+  });
+
+  it("converts uncited finder refutations to unresolved, surfaces unresolved >= 0.6 in report.possible (non-blocking), and keeps < 0.6 in low_confidence", async () => {
+    const f = setup((answer) => {
+      if (answer.version === "find-2") {
+        answer.candidates = [
+          { ...candidate("a.txt", "Validly refuted"), confidence: 0.9, severity: "critical" },
+          { ...candidate("a.txt", "Uncited refutation high"), confidence: 0.75, severity: "critical" },
+          { ...candidate("a.txt", "Unresolved low"), confidence: 0.55, severity: "major" },
+        ];
+      }
+      if (answer.version === "verify-1") {
+        for (const v of answer.verdicts) {
+          if (v.title === "Validly refuted") {
+            v.verdict = "refuted";
+            v.reason = "a.txt:2 guards the input before this call.";
+          } else if (v.title === "Uncited refutation high") {
+            v.verdict = "refuted";
+            v.reason = "This probably does not happen in practice.";
+          } else if (v.title === "Unresolved low") {
+            v.verdict = "unresolved";
+            v.reason = "Cannot confirm without caller context.";
+          }
+        }
+      }
+      return answer;
+    }, ["a.txt"]);
+    f.config.blockOnSeverity = "major";
+    const r = await runStagedReview(f.args);
+    expect(r.missing).toEqual([]);
+    expect(r.report.findings).toEqual([]);
+    // Critical possible item never blocks a push.
+    expect(r.report.verdict).toBe("passed");
+    expect(r.report.possible).toHaveLength(1);
+    expect(r.report.possible[0]).toMatchObject({
+      title: "Uncited refutation high",
+      confidence: 0.75,
+      notes: ["verifier could not disprove or confirm"],
+    });
+    expect(r.report.low_confidence).toEqual([
+      expect.objectContaining({ title: "Unresolved low", confidence: 0.55, reason: "unresolved by the verifier" }),
+    ]);
+    expect(r.verdicts.map((v) => [v.title, v.verdict, v.outcome])).toEqual([
+      ["Validly refuted", "refuted", "refuted"],
+      ["Uncited refutation high", "unresolved", "possible"],
+      ["Unresolved low", "unresolved", "unresolved"],
+    ]);
+  });
+
+  it("starts all 30 finders within findDeadline at 4 slots without starving behind verifiers (Trap T11)", async () => {
+    const files = Array.from({ length: 30 }, (_, i) => `f${String(i + 1).padStart(2, "0")}.txt`);
+    const startedAt = 1_000_000;
+    let clock = startedAt;
+    // Total deadline = 100s -> findDeadline = 50s.
+    // 30 finders add 1.25s each (37.5s total <= 50s findDeadline).
+    // 30 verifiers add 1.5s each (45s total; 37.5 + 45 = 82.5s <= 100s deadline).
+    // If verifiers ran before late finders, units 19-30 would cross findDeadline (50s) and starve.
+    const finderStartTimes: number[] = [];
+    const f = setup(async (answer) => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (answer.version === "find-2") {
+        finderStartTimes.push(clock);
+        clock += 1_250;
+      } else {
+        clock += 1_500;
+      }
+      return answer;
+    }, files);
+    f.args.now = () => clock;
+    f.args.deadline = startedAt + 100_000;
+    f.args.sessionConcurrency = 4;
+    const r = await runStagedReview(f.args);
+    expect(r.missing).toEqual([]);
+    expect(r.sessions.filter((s) => s.role.startsWith("finder:"))).toHaveLength(30);
+    expect(finderStartTimes).toHaveLength(30);
+    expect(finderStartTimes.every((t) => t < startedAt + 50_000)).toBe(true);
+    expect(r.finishedUnits).toHaveLength(30);
+    expect(r.report.findings).toHaveLength(30);
+  });
+
+  it("verifies a multi-file unit in one verifier batch showing both files and preserving same-line grouping (Trap T9)", async () => {
+    const f = setup((answer, _request, brief) => {
+      if (answer.version === "find-2") {
+        answer.candidates = [candidate("a.txt", "Bug in a"), candidate("b.txt", "Bug in b")];
+      }
+      if (answer.version === "verify-1") {
+        for (const v of answer.verdicts) {
+          const c = brief.batch!.candidates.find((x) => x.id === v.id)!;
+          if (c.kind === "finder" && c.candidate.file_path === "a.txt") v.duplicate_of = "c1";
+        }
+      }
+      return answer;
+    }, ["a.txt", "b.txt"]);
+    // Put both files in a single unit (small diffs).
+    f.change.diffs = ["a.txt", "b.txt"].map((path) => ({ path, text: `diff --git a/${path} b/${path}\n@@ -1 +1 @@\n-old operation\n+unsafe operation\n` }));
+    f.scan.candidates.push(scanner("a.txt", "c1"));
+    const shared = { change: f.change, scan: f.scan, config: f.config, lenses: [], secrets: [] };
+    f.args.verifyBrief = (batch) => {
+      const b = buildVerifyBrief(shared, batch);
+      f.realBriefs.set(b.text, { batch });
+      return b;
+    };
+    const r = await runStagedReview(f.args);
+    expect(r.missing).toEqual([]);
+    const sentVerify = f.requests.filter((req) => req.purpose === "verify").map((req) => req.messages[1]!.text);
+    expect(sentVerify).toHaveLength(1);
+    expect(sentVerify[0]).toContain("## The files\n\n- a.txt\n- b.txt");
+    expect(r.sessions.map((s) => s.role)).toEqual(["finder:u1:all", "verifier:u1:1"]);
+    expect(r.report.findings).toHaveLength(2);
+  });
 });

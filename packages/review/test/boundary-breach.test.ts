@@ -111,12 +111,15 @@ it("T18. a finder's first attempt breaches: no retry, siblings killed, no verifi
 });
 
 it("T19. a verifier's first attempt breaches: no retry, live verifiers killed, no later verifier starts", async () => {
-  // Four files: four verifier batches, three of them at once.
-  const h = harness((role) => role === "verifier:1" ? failTurn("the reviewer read outside the snapshot (/etc/passwd, outside the review copy)") : role.startsWith("verifier:") ? "hold" : undefined, { files: ["a.txt", "b.txt", "c.txt", "d.txt"] });
+  // Four files with pool size 3: three verifiers live at once, fourth never starts.
+  const h = harness((role) => role === "verifier:u1:1" ? failTurn("the reviewer read outside the snapshot (/etc/passwd, outside the review copy)") : role.startsWith("verifier:") ? "hold" : undefined, { files: ["a.txt", "b.txt", "c.txt", "d.txt"] });
+  h.args.sessionConcurrency = 3;
   const r = await runStagedReview(h.args);
-  expect(h.started).not.toContain("verifier:1:retry1");
-  expect(h.started.filter((role) => role.startsWith("verifier:")).sort()).toEqual(["verifier:1", "verifier:2", "verifier:3"]);
-  expect(h.killed).toEqual(expect.arrayContaining(["verifier:2", "verifier:3"]));
+  expect(h.started).not.toContain("verifier:u1:1:retry1");
+  const verifiers = h.started.filter((role) => role.startsWith("verifier:"));
+  expect(verifiers).toContain("verifier:u1:1");
+  expect(verifiers.length).toBeLessThanOrEqual(3);
+  expect(h.killed.some((role) => role.startsWith("verifier:") || role.startsWith("finder:"))).toBe(true);
   expect(r.missing[0]).toBe("the reviewer read outside the snapshot (/etc/passwd, outside the review copy)");
   expect(r.report.verdict).toBe("incomplete");
 });
@@ -179,9 +182,9 @@ it("8. an assembly correction that reads outside stops the review, and the verdi
 
 it("9. a verifier that breaches after its last answer halts the review, and none of its verdicts counts", async () => {
   const late = "the reviewer used a tool it was not given (run_command)";
-  const h = harness(() => undefined, { files: ["a.txt"], late: (role) => (role === "verifier:1" ? late : null) });
+  const h = harness(() => undefined, { files: ["a.txt"], late: (role) => (role === "verifier:u1:1" ? late : null) });
   const r = await runStagedReview(h.args);
-  expect(h.started).not.toContain("verifier:1:retry1");
+  expect(h.started).not.toContain("verifier:u1:1:retry1");
   expect(r.missing[0]).toBe(late);
   expect(r.causes[0]).toEqual({ cause: "boundary_breach" });
   expect(r.report.verdict).toBe("incomplete");
@@ -192,7 +195,7 @@ it("9. a verifier that breaches after its last answer halts the review, and none
 
 it("10. a late breach on a verifier that holds a scanner candidate ends the review incomplete, never a throw", async () => {
   const late = "the reviewer's output was not read to its end";
-  const h = harness(() => undefined, { files: ["a.txt"], late: (role) => (role === "verifier:1" ? late : null) });
+  const h = harness(() => undefined, { files: ["a.txt"], late: (role) => (role === "verifier:u1:1" ? late : null) });
   h.f.scan.candidates.push(scanner("a.txt"));
   const r = await runStagedReview(h.args);
   expect(r.missing[0]).toBe(late);

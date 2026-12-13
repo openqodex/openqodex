@@ -134,7 +134,8 @@ function answerForPrompt(prompt) {
   }
   if (!candidates.size) throw new Error("verify brief has no candidate ids");
   // OPENQODEX_STANDIN_FAIL_VERIFIER names a file whose verifier fails in every session.
-  if (process.env.OPENQODEX_STANDIN_FAIL_VERIFIER && /^## The file\n\n(.+)$/m.exec(brief)?.[1] === process.env.OPENQODEX_STANDIN_FAIL_VERIFIER) throw new Error("selected verifier fails in every session");
+  const verifyFiles = /^## The file\n\n(.+)$/m.exec(brief)?.[1] ? [/^## The file\n\n(.+)$/m.exec(brief)[1]] : ([...(/^## The files\n\n([\s\S]*?)(?:\n\n|$)/m.exec(brief)?.[1] ?? "").matchAll(/^- (.+)$/gm)].map((m) => m[1]));
+  if (process.env.OPENQODEX_STANDIN_FAIL_VERIFIER && verifyFiles.includes(process.env.OPENQODEX_STANDIN_FAIL_VERIFIER)) throw new Error("selected verifier fails in every session");
   const unresolved = process.env.OPENQODEX_STANDIN_UNRESOLVED_SCANNER === "1" && answerRound === 1;
   const verdicts = [...candidates].map(([id, c]) => {
     const details = c.candidate ?? c;
@@ -207,7 +208,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     }
   }
   const first = brief.split("\n")[0];
-  const selected = /verif/i.test(first) ? `verifier:${/^## The file\n\n(.+)$/m.exec(brief)?.[1]}`
+  const selected = /verif/i.test(first) ? `verifier:${/^## The file\n\n(.+)$/m.exec(brief)?.[1] ?? (/^## The files\n\n- (.+)$/m.exec(brief)?.[1] ?? "")}`
     : /find/i.test(first) ? `finder:${/^Unit: (u\d+)$/m.exec(brief)?.[1]}:${/^Pass: (all|local|contracts)$/m.exec(brief)?.[1]}` : "primary";
   if (answerRound === 1 && process.env.OPENQODEX_STANDIN_TOOL_SESSION === selected) {
     const name = process.env.OPENQODEX_STANDIN_TOOL_NAME;

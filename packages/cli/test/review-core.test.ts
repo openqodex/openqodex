@@ -27,7 +27,7 @@ import { DEFAULT_CONFIG } from "@openqodex/core";
 import { DEPTH_ENV, runReviewCore } from "@openqodex/review";
 import type { ReviewerDriver, ReviewerSession, Turn } from "@openqodex/review";
 import { parseFlags } from "../src/flags.js";
-import { laptopParts, runReview } from "../src/review-run.js";
+import { laptopParts, runReview, sessionConcurrencyForMemory } from "../src/review-run.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -167,7 +167,7 @@ it("names each staged session and prints the staged receipt once", async () => {
   const r = await runCore(dir, standIn(home, []), true);
   expect(r.lines).toContain("Reviewer: claude 9.9.9; staged review, 1 unit, 1 finder session, then verifiers; this takes several minutes");
   expect(r.lines).toContain("Finder for unit u1 started (process 1)");
-  expect(r.lines).toContain("Verifier 1 for db/x.sql started (process 1)");
+  expect(r.lines).toContain("Verifier u1:1 for db/x.sql started (process 1)");
   expect(r.lines.filter((line) => line.startsWith("Reviewer:"))).toHaveLength(1);
 });
 
@@ -239,7 +239,7 @@ it("saves ended sessions in reviewer.json before the review finishes and preserv
   expect(await runReview({ flags: global, scope: {}, noGraph: true, only: "sqllint", reviewer: "claude", timeoutMs: 60_000, drivers: [driver], reportDir: folder })).toBe(0);
   expect(journal).toMatchObject({ sessions: expect.arrayContaining([
     { role: "finder:u1:all", unit: "u1", rounds: 1, failure: null, usage: expect.any(Object), examined: expect.any(Array) },
-    { role: "verifier:1", rounds: 0, failure: "the session had not ended when this was written", usage: expect.any(Object) },
+    { role: "verifier:u1:1", rounds: 0, failure: "the session had not ended when this was written", usage: expect.any(Object) },
   ]) });
 });
 
@@ -277,4 +277,12 @@ it("writes rounds.json in session order after corrections arrive in reverse orde
   expect(arrivals).toEqual(["u2", "u1"]);
   const rounds = JSON.parse(readFileSync(join(folder, "rounds.json"), "utf8")) as { by: string }[];
   expect(rounds.map((round) => round.by)).toEqual(["finder:u1:all", "finder:u2:all"]);
+});
+
+it("scales CLI session concurrency to 3 on <= 8.5 GiB laptops and 4 above (Trap T14)", () => {
+  const GiB = 1024 * 1024 * 1024;
+  expect(sessionConcurrencyForMemory(8 * GiB)).toBe(3);
+  expect(sessionConcurrencyForMemory(8.5 * GiB)).toBe(3);
+  expect(sessionConcurrencyForMemory(16 * GiB)).toBe(4);
+  expect(sessionConcurrencyForMemory(32 * GiB)).toBe(4);
 });

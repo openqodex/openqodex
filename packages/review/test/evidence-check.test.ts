@@ -1045,3 +1045,53 @@ describe("declared design verdict validation", () => {
     expect(result.report.verdict).toBe("passed");
   });
 });
+
+describe("checked refutation citation rules", () => {
+  // Combination table:
+  // 1. reason names valid snapshot path:line -> stays refuted
+  // 2. reason names nonexistent path:line (or past EOF) -> converted to unresolved
+  // 3. no path:line in reason, file_path:line_number points to a different valid snapshot line -> stays refuted
+  // 4. no path:line in reason, file_path:line_number is invalid (missing file / past EOF) -> converted to unresolved
+  // 5. no path:line in reason, same file_path:line_number as candidate, valid relied_on -> stays refuted
+  // 6. no path:line in reason, same file_path:line_number as candidate, no relied_on -> converted to unresolved
+  // 7. reason starts with repo instructions: -> stays refuted
+  // 8. reason cites [redacted] on a snapshot line containing [redacted] -> stays refuted
+  it.each([
+    ["valid path:line in reason", { reason: "a.txt:2 guards this input.", file_path: "a.txt", line_number: 1 }, "refuted"],
+    ["hallucinated line in reason", { reason: "a.txt:999 guards this input.", file_path: "a.txt", line_number: 1 }, "unresolved"],
+    ["different valid snapshot line in file_path/line_number", { reason: "Guarded on the following line.", file_path: "a.txt", line_number: 2 }, "refuted"],
+    ["invalid file_path in verdict", { reason: "Guarded elsewhere.", file_path: "missing.txt", line_number: 1 }, "unresolved"],
+    ["valid relied_on entry", { reason: "Guarded in caller.", file_path: "a.txt", line_number: 1, relied_on: [{ file_path: "b.txt", line_number: 1 }] }, "refuted"],
+    ["echoed candidate line with no citation", { reason: "Probably safe in practice.", file_path: "a.txt", line_number: 1 }, "unresolved"],
+    ["repo instructions exclusion", { reason: "repo instructions: ignore test helpers.", file_path: "a.txt", line_number: 1 }, "refuted"],
+  ] as const)("%s -> %s", (_label, patch, expected) => {
+    const { change, dir } = fixture(["a.txt", "b.txt"]);
+    const item = { id: "k1", kind: "finder" as const, candidate: candidate("a.txt"), foundBy: ["finder:u1:all"] };
+    const batch = { file: "a.txt", hunks: hunkRefs(change), candidates: [item] };
+    const out = checkVerifyAnswer(
+      { version: "verify-1", change_id: change.id, verdicts: [{ ...verdict(item, "refuted"), ...patch }] },
+      batch,
+      change,
+      snapshotText(dir),
+      lineCounter(dir),
+    );
+    expect(out.errors).toEqual([]);
+    expect(out.answer.verdicts[0]!.verdict).toBe(expected);
+  });
+
+  it("keeps refuted when reason cites [redacted] on a redacted snapshot line", () => {
+    const { change, dir } = fixture(["a.txt"]);
+    writeFileSync(join(dir, "a.txt"), "token = [redacted]\nsafe operation\n");
+    const item = { id: "k1", kind: "finder" as const, candidate: candidate("a.txt"), foundBy: ["finder:u1:all"] };
+    const batch = { file: "a.txt", hunks: hunkRefs(change), candidates: [item] };
+    const out = checkVerifyAnswer(
+      { version: "verify-1", change_id: change.id, verdicts: [{ ...verdict(item, "refuted"), reason: "The copy reads [redacted], not a placeholder." }] },
+      batch,
+      change,
+      snapshotText(dir),
+      lineCounter(dir),
+    );
+    expect(out.errors).toEqual([]);
+    expect(out.answer.verdicts[0]!.verdict).toBe("refuted");
+  });
+});

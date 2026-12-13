@@ -609,7 +609,7 @@ function possibleSection(report: Report): string {
   const offset = report.findings.length + orderObservations(report).length;
   const cards = ordered.map((f, i) => findingCard(f, offset + i + 1, "possible")).join("\n");
   // wording: session
-  return `\n<section id="possible"><h2 class="muted">Possible issues (not counted)</h2><div class="review-main">${cards}</div></section>`;
+  return `\n<section id="possible"><h2 class="muted">Possible issues (not counted)</h2><details class="possible-details"><summary>${ordered.length} possible ${ordered.length === 1 ? "issue" : "issues"}</summary><div class="review-main">${cards}</div></details></section>`;
 }
 
 function accounting(report: Report): string {
