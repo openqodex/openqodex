@@ -135,7 +135,7 @@ import { incompleteDetail, stoppedDetail } from "./outcome.js";
 import type { StagedCause } from "./outcome.js";
 import { disagreementsOf, mergeFindings, mergeSeats, possibleAfterSecond, runSecondReviewer, withSecondReviewer } from "./second.js";
 import type { SecondRun } from "./second.js";
-import { buildGraphRun, buildHotSpots, nothingToReviewLine, ruleCoverage, scanChange, wholeRepoLenses } from "./pipeline.js";
+import { buildGraphRun, buildHotSpots, nothingToReviewLine, reviewScopeLine, ruleCoverage, scanChange, wholeRepoLenses } from "./pipeline.js";
 import type { GraphHost, PipelineResult, ScanHost } from "./pipeline.js";
 import { decideIncremental } from "./incremental.js";
 import type { IncrementalDecision, ReviewScope } from "./incremental.js";
@@ -872,9 +872,21 @@ async function prepare(inputs: ReviewInputs, deps: ReviewDeps, scanHost: ScanHos
     noLines();
     return null;
   }
-  say(`Reviewing the change against ${change.baseRef}: ${change.stats.files} ${change.stats.files === 1 ? "file" : "files"}, +${change.stats.additions} -${change.stats.deletions}`);
   clock.enter("scan");
-  const p = await scanChange({ repoRoot, workDir: snap.tree, config, change, only, skip, host: scanHost });
+  // Hold the final Scanners: summary until reviewScopeLine has printed with
+  // secrets redacted, so a secret in a file name is never printed to stderr
+  // while keeping the progress line order unchanged.
+  let stage: string | null = null;
+  const scopedHost: ScanHost = {
+    ...scanHost,
+    onProgress: (line) => {
+      if (line.startsWith("Scanners:")) stage = line;
+      else scanHost.onProgress(line);
+    },
+  };
+  const p = await scanChange({ repoRoot, workDir: snap.tree, config, change, only, skip, host: scopedHost });
+  say(reviewScopeLine(change, p.secrets));
+  if (stage !== null) say(stage);
   return { p, snapshot: snap, tree: treeSha };
 }
 

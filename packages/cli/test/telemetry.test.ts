@@ -644,7 +644,7 @@ const WORDS: Record<string, readonly string[]> = {
   scope: ["user", "project", "change", "target", "all"],
   hook: ["pre-push", "none"],
   result: ["finished", "incomplete", "skipped", "unavailable"],
-  skipReason: ["flag", "no_repo", "no_change", "declined"],
+  skipReason: ["flag", "no_repo", "no_change"],
   mode: ["reviewer", "agent"],
   verdict: ["passed", "blocked", "incomplete"],
   reviewer: ["claude", "codex", "cursor", "antigravity", "keyed", "other"],
@@ -658,7 +658,7 @@ const WORDS: Record<string, readonly string[]> = {
   reason: ["reviewed", "not_reviewed", "earlier_version", "incomplete", "other_settings", "blocked_findings", "cannot_tell", "skipped"],
 };
 const LISTS: Record<string, readonly string[]> = {
-  flags: ["--cwd", "--config", "--format", "--output", "--no-color", "--quiet", "--verbose", "--no-install", "--offline", "--uncommitted", "--base", "--only", "--skip", "--agent", "--finalize", "--all", "--no-graph", "--run", "--reviewer", "--timeout", "--block-on-severity", "--instructions", "--instructions-ref", "--report-dir", "--reviewer-web", "--reviewer-model", "--reviewer-effort", "--intent-file", "--stages", "--install", "--all-scanners", "--json", "--require-all", "--project", "--hook", "--no-repo", "--no-review", "--mcp", "--no-mcp", "--yes", "-y", "--uninstall", "--dry-run", "--now", "--rollback", "--off", "--on", "--status", "--write", "--repo", "--send-last", "--list", "--revoke", "--force", "--full", "--compact", "--exclude-tests", "--file", "--name", "--tier", "--depth", "--limit", "--cursor", "--generation", "--edges", "--level", "--text", "--tokens", "--budget-ms", "--context"],
+  flags: ["--cwd", "--config", "--format", "--output", "--no-color", "--quiet", "--verbose", "--no-install", "--offline", "--uncommitted", "--tracked-only", "--base", "--only", "--skip", "--agent", "--finalize", "--all", "--no-graph", "--run", "--reviewer", "--timeout", "--block-on-severity", "--instructions", "--instructions-ref", "--report-dir", "--reviewer-web", "--reviewer-model", "--reviewer-effort", "--intent-file", "--stages", "--install", "--all-scanners", "--json", "--require-all", "--project", "--hook", "--no-repo", "--no-review", "--mcp", "--no-mcp", "--yes", "-y", "--uninstall", "--dry-run", "--now", "--rollback", "--off", "--on", "--status", "--write", "--repo", "--send-last", "--list", "--revoke", "--force", "--full", "--compact", "--exclude-tests", "--file", "--name", "--tier", "--depth", "--limit", "--cursor", "--generation", "--edges", "--level", "--text", "--tokens", "--budget-ms", "--context"],
   agents: ["claude-code", "cursor", "codex", "cline", "goose"],
   scannersRan: SCANNERS,
   scannersFailed: SCANNERS,

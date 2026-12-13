@@ -49,7 +49,7 @@ import {
 } from "@openqodex/core";
 import type { Change, ChangeScope, Config, Display, ImpactSummary, Latest, RunManifest, RunTarget, ScanResult, Severity, WholeRepo } from "@openqodex/core";
 import { renderImpactBlock } from "@openqodex/graph";
-import { checkoutsDir, hostAgent, redactStored, ruleCoverage, wholeRepoLenses } from "@openqodex/review";
+import { checkoutsDir, hostAgent, redactStored, reviewScopeLine, ruleCoverage, wholeRepoLenses } from "@openqodex/review";
 import type { PipelineResult, ReviewerDriver } from "@openqodex/review";
 import { laptopScratch, trimGolangciCaches } from "@openqodex/scanners";
 import { announceRepoFiles } from "../agents/repo-folder.js";
@@ -112,12 +112,13 @@ const OWN_REVIEW_FLAGS = ["--reviewer", "--timeout", "--block-on-severity", "--i
 // (--agent, then --finalize) always runs one pass, and its receipt records
 // no mode, as before.
 const STAGES = "--stages";
+const TRACKED_ONLY = "--tracked-only";
 const STAGE_MODES = ["one-step", "staged", "auto"] as const;
 
 // `drivers`: the reviewers to choose from; tests pass a model provider stand-in.
 export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<number> {
   const { global, bools, values, positionals } = parseFlags(args, {
-    bools: [...SCOPE_BOOLS, "--agent", "--finalize", ALL, NO_GRAPH, HANDED_OFF],
+    bools: [...SCOPE_BOOLS, TRACKED_ONLY, "--agent", "--finalize", ALL, NO_GRAPH, HANDED_OFF],
     values: [...SCOPE_VALUES, "--only", "--skip", "--run", STAGES, ...OWN_REVIEW_FLAGS],
     positionals: 1,
   });
@@ -150,11 +151,17 @@ export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<n
   if (target !== undefined && bools.has("--uncommitted")) {
     throw new OpenQodexError("--uncommitted is about your own work and cannot be used with a branch or pull request");
   }
+  if (target !== undefined && bools.has(TRACKED_ONLY)) {
+    throw new OpenQodexError("--tracked-only is about your own work and cannot be used with a branch or pull request");
+  }
+  if (finalize && bools.has(TRACKED_ONLY)) {
+    throw new OpenQodexError("--tracked-only is set when creating the review, not with --finalize");
+  }
   if (bools.has(ALL) && values.has("--intent-file")) {
     throw new OpenQodexError("--intent-file says what a change is for, and --all reviews the whole repository, not a change");
   }
-  if (bools.has(ALL) && (values.has("--base") || bools.has("--uncommitted"))) {
-    throw new OpenQodexError("--all reviews the whole repository and cannot be used with --base or --uncommitted");
+  if (bools.has(ALL) && (values.has("--base") || bools.has("--uncommitted") || bools.has(TRACKED_ONLY))) {
+    throw new OpenQodexError("--all reviews the whole repository and cannot be used with --base, --uncommitted or --tracked-only");
   }
   if (bools.has(ALL) && stages === "staged") {
     throw new OpenQodexError("--all always reviews the whole repository in one pass, so it cannot be used with --stages staged");
@@ -170,6 +177,7 @@ export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<n
   const root = await findRepoRoot(global.cwd).catch(() => null);
   if (root !== null) await Promise.all([sweepCheckouts(), sweepTempRefs(root), trimGolangciCaches(laptopScratch())]);
   const scope = scopeFrom(bools, values);
+  if (bools.has(TRACKED_ONLY)) scope.trackedOnly = true;
   if (!agent) {
     return runReview({
       flags: global,
@@ -251,6 +259,7 @@ async function runAgent(flags: GlobalFlags, scope: ChangeScope, only: string | u
   }, async (p) => {
     announceRepoFiles(p.repoRoot);
     if (p.scan === null) { nothingToReview(p.change); return; }
+    progress(flags)(reviewScopeLine(p.change, p.secrets));
     await writeBrief(p, flags, noGraph, scope);
   });
   return EXIT_OK;

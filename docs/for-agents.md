@@ -72,17 +72,17 @@ By default, `init` writes the agent files into the developer's home folder (user
 
 | Agent | Skill | Instructions | Push gate |
 |---|---|---|---|
-| Claude Code | `~/.claude/skills/openqodex/SKILL.md` | a section in `~/.claude/CLAUDE.md` | a hook in `~/.claude/settings.json` |
-| Codex CLI | `~/.agents/skills/openqodex/SKILL.md` | a section in `~/.codex/AGENTS.md` | a hook in `~/.codex/hooks.json` |
+| Claude Code | `~/.claude/skills/openqodex/SKILL.md` | none (repository section only) | a hook in `~/.claude/settings.json` |
+| Codex CLI | `~/.agents/skills/openqodex/SKILL.md` | none (repository section only) | a hook in `~/.codex/hooks.json` |
 | Cursor | `~/.cursor/skills/openqodex/SKILL.md` | the rule `.cursor/rules/openqodex.mdc` in the repository | none |
 | Cline | `~/.cline/skills/openqodex/SKILL.md` | the rule `~/Documents/Cline/Rules/openqodex.md` | none |
-| Goose | `~/.config/goose/skills/openqodex/SKILL.md` | a section in `~/.config/goose/.goosehints` | none |
+| Goose | `~/.config/goose/skills/openqodex/SKILL.md` | none (repository section only) | none |
 
 In the repository, `init` also writes these files:
 
-- `.openqodex/config.yaml`: the repository's config. The team commits it.
+- `.openqodex/config.yaml`: the project config. The team commits it.
 - `.openqodex/custom-instructions.md`: what a reviewer of this repository must know. The team commits it.
-- A review section in `CLAUDE.md` and `AGENTS.md`, for teammates who installed nothing. `--no-repo` leaves it out.
+- A review section in the repository's existing `CLAUDE.md` or `AGENTS.md` (or only the installed agent's file when neither exists). `--no-repo` leaves it out.
 - The git pre-push hook. `--hook none` leaves it out.
 
 The [agents page](agents.md) lists the files of both scopes, with the MCP server files.

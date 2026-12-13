@@ -12,8 +12,9 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { statSync } from "node:fs";
-import { relative, resolve } from "node:path";
-import { OpenQodexError, REVIEWER_SPECS, autoOrderText, canonicalJson, entryLabel, findRepoRoot, highEffortNote, loadConfig } from "@openqodex/core";
+import { userInfo } from "node:os";
+import { join, relative, resolve } from "node:path";
+import { OpenQodexError, REVIEWER_SPECS, autoOrderText, canonicalJson, entryLabel, findRepoRoot, highEffortNote, loadConfig, telemetryValue } from "@openqodex/core";
 import type { ToolStatus } from "@openqodex/core";
 import { checkScanners, choiceLine, downloadsFor, installTools, openqodexHome, repoInventory, selectScanners, toolchainHash, toolsDir, toolStatuses, trustState } from "@openqodex/scanners";
 import type { PreinstallResult, ScannerChoice } from "@openqodex/scanners";
@@ -25,8 +26,10 @@ import type { Config, ReviewerEntry } from "@openqodex/core";
 import { listReadiness } from "../reviewers/list.js";
 import { SWITCHED, allowedReviewers, machineDrivers } from "../reviewers/allowed.js";
 import { personalWebOff, projectFile, retiredReviewerWarning } from "../reviewers/settings.js";
-import { readUserConfig, unknownKeysWarning } from "../user-config.js";
+import { projectKeysWarning, readUserConfig, unknownKeysWarning } from "../user-config.js";
 import { statusLines } from "./update.js";
+import { machineProviders } from "../providers.js";
+import { CI_MARKERS } from "../telemetry/config.js";
 import { telemetryStatus } from "../telemetry/dispatch.js";
 
 const run$ = promisify(execFile);
@@ -71,7 +74,7 @@ type Report = {
   required?: PreinstallResult;
 };
 
-type Setting = { key: string; value: string; source: string };
+export type Setting = { key: string; value: string; source: string };
 type ReviewerRow = ReviewerEntry & { ready: boolean; line: string };
 type Reviewers = { web: "on" | "off"; entries: ReviewerRow[] | null; side_by_side?: ReviewerRow[] | null };
 
@@ -128,14 +131,17 @@ export async function reviewerRows(config: Pick<Config, "reviewers" | "sideBySid
 // Each key of the user config with the value in force and where it comes
 // from: the environment, the file, or the default. The reviewer keys it held
 // up to 0.23.0 are named in a warning: the project's file holds them now.
-function userSettings(home: string, env: NodeJS.ProcessEnv, repo: string | null): Report["settings"] {
+export function userSettings(home: string, env: NodeJS.ProcessEnv, repo: string | null): Report["settings"] {
   const config = readUserConfig(home);
-  const file = "config.yaml";
+  const file = "machine config";
   const warnings: string[] = [];
   if (config.error !== null) warnings.push(`${config.error}: updates are off until it is fixed`);
   const unknown = unknownKeysWarning(config);
   if (unknown !== null) warnings.push(unknown);
-  const retired = config.error === null ? retiredReviewerWarning(config, projectFile(repo)) : null;
+  const project = projectFile(repo);
+  const misplaced = config.error === null ? projectKeysWarning(config, repo !== null ? join(repo, project.file) : project.file) : null;
+  if (misplaced !== null) warnings.push(...misplaced.split("\n"));
+  const retired = config.error === null ? retiredReviewerWarning(config, project) : null;
   if (retired !== null) warnings.push(...retired.split("\n"));
   const v = config.values;
   const set = (value: unknown): boolean => value !== undefined && value !== null;
@@ -150,7 +156,42 @@ function userSettings(home: string, env: NodeJS.ProcessEnv, repo: string | null)
   else update = { key: "update", value: onOff(v.update) ?? "off", source: onOff(v.update) === null ? `${file}: ${String(v.update)} is neither on nor off` : file };
 
   const skip = !set(v.skip_version) ? { key: "skip_version", value: "none", source: "default" } : { key: "skip_version", value: String(v.skip_version), source: file };
-  const values: Setting[] = [update, skip];
+
+  const ciMarker = CI_MARKERS.find((m) => env[m] !== undefined);
+  let telemetry: Setting;
+  if (env.OPENQODEX_TELEMETRY !== undefined) {
+    const on = ["1", "on", "true"].includes(env.OPENQODEX_TELEMETRY.trim().toLowerCase());
+    telemetry = { key: "openqodex_telemetry", value: on ? "1" : "0", source: "environment: OPENQODEX_TELEMETRY" };
+  } else if (env.DO_NOT_TRACK !== undefined && env.DO_NOT_TRACK !== "" && !["0", "false"].includes(env.DO_NOT_TRACK.trim().toLowerCase())) {
+    telemetry = { key: "openqodex_telemetry", value: "0", source: "environment: DO_NOT_TRACK" };
+  } else if (env.OPENQODEX_OFFLINE === "1") {
+    telemetry = { key: "openqodex_telemetry", value: "0", source: "environment: OPENQODEX_OFFLINE=1" };
+  } else if (ciMarker !== undefined) {
+    telemetry = { key: "openqodex_telemetry", value: "0", source: `environment: ${ciMarker}` };
+  } else if (config.error !== null) {
+    telemetry = { key: "openqodex_telemetry", value: "0", source: `${file} cannot be used` };
+  } else if (set(v.openqodex_telemetry)) {
+    telemetry = { key: "openqodex_telemetry", value: telemetryValue(v.openqodex_telemetry) === "on" ? "1" : "0", source: file };
+  } else {
+    telemetry = { key: "openqodex_telemetry", value: "1", source: "default" };
+  }
+
+  const mp = machineProviders({ home, account: userInfo().homedir }, env);
+  let providers: Setting;
+  if (env.OPENQODEX_PROVIDERS === "0") {
+    providers = { key: "providers", value: "off", source: "environment: OPENQODEX_PROVIDERS=0" };
+  } else if (!mp.trust.ok) {
+    providers = { key: "providers", value: "none", source: `the home ${mp.trust.why}` };
+  } else if (mp.fileProblem !== null) {
+    providers = { key: "providers", value: "none", source: `${file}: ${mp.fileProblem}` };
+  } else if (mp.definitions.size > 0 || mp.problems.size > 0) {
+    const names = [...mp.definitions.keys(), ...[...mp.problems.keys()].map((k) => `${k} (invalid)`)];
+    providers = { key: "providers", value: names.join(", "), source: file };
+  } else {
+    providers = { key: "providers", value: "none", source: "default" };
+  }
+
+  const values: Setting[] = [update, skip, telemetry, providers];
   if (SWITCHED.length > 0) {
     // The switch as a review reads it: from the trusted home only.
     const allowed = allowedReviewers();
@@ -202,7 +243,7 @@ function text(r: Report, configFile?: string | null): string {
   }
   if (r.reviewers !== null) lines.push(...reviewerLines(r.reviewers, configFile));
   lines.push("", `Your settings  ${r.settings.file}`);
-  for (const s of r.settings.values) lines.push(`  ${s.key.padEnd(15)}  ${s.value} (${s.source})`);
+  for (const s of r.settings.values) lines.push(`  ${s.key.padEnd(20)}  ${s.value} (${s.source})`);
   for (const w of r.settings.warnings) lines.push(`  ${w}`);
   lines.push("", "Updates", ...r.update.map((l) => `  ${l}`));
   lines.push("", `telemetry   ${r.telemetry.on ? "on" : `off (${r.telemetry.why})`}`);

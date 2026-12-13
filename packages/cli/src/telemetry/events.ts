@@ -37,7 +37,7 @@ const ERROR_CODES = ["ENOENT", "EACCES", "EPERM", "ENOSPC", "EEXIST", "ENOTDIR",
 // The CLI's own flags, by name only; a value never leaves.
 const FLAGS = [
   "--cwd", "--config", "--format", "--output", "--no-color", "--quiet", "--verbose", "--no-install", "--offline",
-  "--uncommitted", "--base", "--only", "--skip", "--agent", "--finalize", "--all", "--no-graph", "--run",
+  "--uncommitted", "--tracked-only", "--base", "--only", "--skip", "--agent", "--finalize", "--all", "--no-graph", "--run",
   "--reviewer", "--timeout", "--block-on-severity", "--instructions", "--instructions-ref", "--report-dir", "--reviewer-web", "--reviewer-model", "--reviewer-effort", "--intent-file", "--stages",
   "--install", "--all-scanners", "--json", "--require-all",
   "--project", "--hook", "--no-repo", "--no-review", "--mcp", "--no-mcp", "--yes", "-y", "--uninstall", "--dry-run",
@@ -272,7 +272,7 @@ export const TABLES: Record<EventName, Record<string, Kind>> = {
   "init.first_review": {
     result: word(["finished", "incomplete", "skipped", "unavailable"]),
     reviewerReady: B,
-    skipReason: word(["flag", "no_repo", "no_change", "declined"]),
+    skipReason: word(["flag", "no_repo", "no_change"]),
   },
   "review.completed": {
     mode: word(["reviewer", "agent"]),

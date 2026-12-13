@@ -206,9 +206,9 @@ describe("init, user scope, all agents", () => {
     }
   });
 
-  it("20. writes one line into each agent's global instruction file", () => {
-    for (const file of [join(s.home, ".claude/CLAUDE.md"), join(s.home, ".codex/AGENTS.md")]) {
-      expect(sectionOf(file)).toEqual(["Before any push in a repository that has an OpenQodex settings file (`.openqodex/config.yaml`, or `.openqodex.yaml` at its root), review the change with the openqodex skill."]);
+  it("20. writes no global instruction file on a fresh install", () => {
+    for (const file of [join(s.home, ".claude/CLAUDE.md"), join(s.home, ".codex/AGENTS.md"), join(s.home, ".config/goose/.goosehints")]) {
+      expect(existsSync(file), file).toBe(false);
     }
   });
 
@@ -841,12 +841,9 @@ describe("31. uninstalling one agent keeps the repo setup another agent still us
     const start = status(s);
     init(s, ["--agent", "claude-code", "--agent", "codex"]);
     const skill = join(s.home, ".claude/skills/openqodex/SKILL.md");
-    const md = join(s.home, ".claude/CLAUDE.md");
     writeFileSync(skill, `${readFileSync(skill, "utf8")}\nMy own step.\n`);
-    writeFileSync(md, readFileSync(md, "utf8").replace("review the change", "review the change our way"));
     init(s, ["--uninstall", "--agent", "claude-code"]);
     expect(maybe(skill), "the edited skill").toContain("My own step.");
-    expect(maybe(md), "the edited section").toContain("our way");
     init(s, ["--uninstall", "--agent", "codex"]);
     expect(status(s), "user scope").toBe(start);
     expectRepoSetupGone(s, "user scope, an edited Claude Code left");
@@ -878,7 +875,7 @@ describe("31. uninstalling one agent keeps the repo setup another agent still us
     symlinkSync(join(dotfiles, "claude-settings.json"), join(s.home, ".claude/settings.json"));
     init(s, ["--agent", "claude-code", "--agent", "codex"]);
     // Only the hook in the linked settings file is left of Claude Code.
-    for (const p of [".claude/skills/openqodex/SKILL.md", ".claude/CLAUDE.md", ".claude.json"]) unlinkSync(join(s.home, p));
+    for (const p of [".claude/skills/openqodex/SKILL.md", ".claude.json"]) unlinkSync(join(s.home, p));
     const before = { ...repoWide(s), ...sections(s) };
     init(s, ["--uninstall", "--agent", "codex"]);
     expect({ ...repoWide(s), ...sections(s) }, "Claude Code set up through the link").toEqual(before);
@@ -1042,18 +1039,14 @@ describe("init, writes nothing when it should not", () => {
     const r = cli(s, ["init", "--agent", "claude-code"]);
     expect(r.status).toBe(2);
     expect(r.stdout).toContain("install plan");
-    expect(r.stdout).toContain(join(s.home, ".claude/skills/openqodex/SKILL.md"));
+    expect(r.stdout).toContain("For you, on this machine (Claude Code):");
+    expect(r.stdout).toContain("For the team, in this repo");
     for (const flag of ["--yes", "--hook none", "--no-repo", "--project"]) expect(r.stderr).toContain(flag);
     expect(snapshot(s)).toEqual(before);
   });
 });
 
-// The section of `path` between the markers, markers left out.
 const START = "<!-- openqodex:start -->";
-function sectionOf(path: string): string[] {
-  const text = readFileSync(path, "utf8");
-  return text.slice(text.indexOf(START) + START.length, text.indexOf("<!-- openqodex:end -->")).trim().split("\n");
-}
 
 // The global section an earlier version wrote, as it recorded it.
 const OLD_SECTION = [
@@ -1067,34 +1060,112 @@ const OLD_SECTION = [
 ].join("\n");
 
 describe("20. the global section and what init says it wrote", () => {
-  it("replaces the long section an earlier version wrote and recorded", () => {
+  it("writes no global agent file on fresh install, scopes repo section to existing files or detected agents, replaces old sections, keeps existing global line, and uninstall removes it", () => {
+    // 1. Clean home, Claude-only machine, repo with neither CLAUDE.md nor AGENTS.md:
+    //    no global agent file created; only CLAUDE.md created in repo; exact closing line printed.
+    const clean = sandbox();
+    const rClean = cli(clean, ["init", "--yes", "--agent", "claude-code"]);
+    expect(rClean.status, rClean.stderr).toBe(0);
+    expect(existsSync(join(clean.home, ".claude/CLAUDE.md"))).toBe(false);
+    expect(existsSync(join(clean.home, ".codex/AGENTS.md"))).toBe(false);
+    expect(existsSync(join(clean.home, ".config/goose/.goosehints"))).toBe(false);
+    expect(existsSync(join(clean.repo, "CLAUDE.md"))).toBe(true);
+    expect(existsSync(join(clean.repo, "AGENTS.md"))).toBe(false);
+    expect(readFileSync(join(clean.repo, "CLAUDE.md"), "utf8")).toContain("use the openqodex skill when it is installed, otherwise run `npx -y openqodex review`");
+    expect(rClean.stdout).toContain(`Installed for this repository. Run '${join(clean.oqHome, "bin/openqodex")}' init in any other repository to add it there.`);
+    expect(rClean.stdout).not.toContain("Run `openqodex init`");
+
+    // 2. Repo with AGENTS.md only on a Claude-only machine: updates AGENTS.md AND creates CLAUDE.md so Claude Code is told to review.
+    const agentsOnly = sandbox({ "AGENTS.md": "# Team agents\n" });
+    const rAgents = cli(agentsOnly, ["init", "--yes", "--agent", "claude-code"]);
+    expect(rAgents.status, rAgents.stderr).toBe(0);
+    expect(existsSync(join(agentsOnly.repo, "CLAUDE.md"))).toBe(true);
+    expect(readFileSync(join(agentsOnly.repo, "CLAUDE.md"), "utf8")).toContain("use the openqodex skill when it is installed");
+    expect(readFileSync(join(agentsOnly.repo, "AGENTS.md"), "utf8")).toContain("use the openqodex skill when it is installed");
+
+    // 2b. Repo with CLAUDE.md only on a Codex-only machine: plan lists both files before the question, updates CLAUDE.md and creates AGENTS.md.
+    const claudeOnly = sandbox({ "CLAUDE.md": "# Team claude\n" });
+    const rCodex = inTerminal(claudeOnly, ["init", "--agent", "codex"], [["Write these files?", "\r"]]);
+    expect(rCodex.status, rCodex.stdout).toBe(0);
+    const beforeAsk = rCodex.stdout.slice(0, rCodex.stdout.indexOf("Write these files?"));
+    expect(beforeAsk).toContain("CLAUDE.md");
+    expect(beforeAsk).toContain("AGENTS.md");
+    expect(existsSync(join(claudeOnly.repo, "AGENTS.md"))).toBe(true);
+    expect(readFileSync(join(claudeOnly.repo, "AGENTS.md"), "utf8")).toContain("use the openqodex skill when it is installed");
+    expect(readFileSync(join(claudeOnly.repo, "CLAUDE.md"), "utf8")).toContain("use the openqodex skill when it is installed");
+
+    // 2c. Project scope closing line uses the pinned npx runner, never bare `openqodex init`.
+    const proj = sandbox();
+    const rProj = cli(proj, ["init", "--project", "--yes", "--agent", "claude-code", "--hook", "none", "--no-mcp"]);
+    expect(rProj.status, rProj.stderr).toBe(0);
+    expect(rProj.stdout).toMatch(/Installed for this repository\. Run npx -y openqodex@\S+ init in any other repository to add it there\./);
+    expect(rProj.stdout).not.toContain("Run `openqodex init`");
+
+    // 3. Old team section in CLAUDE.md is replaced, not doubled.
+    const oldTeam = [
+      START,
+      "Before any push, review the change with OpenQodex: run `npx -y openqodex review` from the repository root and show the developer what it prints. Its settings are in `.openqodex/config.yaml`. Do not push on a blocked verdict unless the developer says so after seeing the findings.",
+      "<!-- openqodex:end -->",
+    ].join("\n");
+    const upgradeRepo = sandbox({ "CLAUDE.md": `# Mine\n\n${oldTeam}\n` });
+    const rUpgrade = cli(upgradeRepo, ["init", "--yes", "--agent", "claude-code"]);
+    expect(rUpgrade.status, rUpgrade.stderr).toBe(0);
+    const updated = readFileSync(join(upgradeRepo.repo, "CLAUDE.md"), "utf8");
+    expect(updated.split(START)).toHaveLength(2);
+    expect(updated).toContain("use the openqodex skill when it is installed");
+    expect(updated.startsWith("# Mine\n")).toBe(true);
+
+    // 4. Existing home with global line keeps it byte for byte on init, and init --uninstall removes it.
+    const existing = sandbox();
+    const claudeMd = join(existing.home, ".claude/CLAUDE.md");
+    mkdirSync(join(existing.home, ".claude"), { recursive: true });
+    const globalBefore = `# Mine\n\n${START}\nBefore any push in a repository that has an OpenQodex settings file (\`.openqodex/config.yaml\`, or \`.openqodex.yaml\` at its root), review the change with the openqodex skill.\n<!-- openqodex:end -->\n`;
+    writeFileSync(claudeMd, globalBefore);
+    const rExisting = cli(existing, ["init", "--yes", "--agent", "claude-code"]);
+    expect(rExisting.status, rExisting.stderr).toBe(0);
+    expect(readFileSync(claudeMd, "utf8")).toBe(globalBefore);
+
+    const rUninstall = cli(existing, ["init", "--uninstall", "--yes", "--agent", "claude-code"]);
+    expect(rUninstall.status, rUninstall.stderr).toBe(0);
+    expect(readFileSync(claudeMd, "utf8")).toBe("# Mine\n");
+  });
+
+  it("leaves a global section an earlier version wrote byte for byte on upgrade, and uninstall removes it", () => {
     const s = sandbox();
     const claudeMd = join(s.home, ".claude/CLAUDE.md");
     mkdirSync(join(s.home, ".claude"), { recursive: true });
     mkdirSync(s.oqHome, { recursive: true });
-    writeFileSync(claudeMd, `# Mine\n\n${OLD_SECTION}\n`);
+    const before = `# Mine\n\n${OLD_SECTION}\n`;
+    writeFileSync(claudeMd, before);
     writeFileSync(join(s.oqHome, "install.json"), JSON.stringify({ version: 1, sections: [{ path: claudeMd, text: OLD_SECTION, createdFile: false }] }));
     expect(cli(s, ["init", "--yes", "--agent", "claude-code"]).status).toBe(0);
-    expect(sectionOf(claudeMd)).toHaveLength(1);
-    expect(readFileSync(claudeMd, "utf8").startsWith("# Mine\n")).toBe(true);
+    expect(readFileSync(claudeMd, "utf8")).toBe(before);
+    expect(cli(s, ["init", "--uninstall", "--yes", "--agent", "claude-code"]).status).toBe(0);
+    expect(readFileSync(claudeMd, "utf8")).toBe("# Mine\n");
   });
 
-  // The one-line note of 0.9.0 to 0.24.0 asked for a review in every
-  // repository; the current one only where a settings file opts in.
+  // The one-line note of 0.9.0 to 0.24.0: left byte for byte on upgrade,
+  // removed on uninstall when unedited, kept on uninstall when edited.
   const ONE_LINE = [START, "Before any push, review the change with the openqodex skill.", "<!-- openqodex:end -->"].join("\n");
 
-  it("replaces the one-line note of an earlier version in place, recorded or not, and keeps an edited one", () => {
+  it("leaves an older global one-line note byte for byte on init, removes it on uninstall, and keeps an edited one", () => {
     const s = sandbox();
     const claudeMd = join(s.home, ".claude/CLAUDE.md");
     const codexMd = join(s.home, ".codex/AGENTS.md");
     mkdirSync(join(s.home, ".claude"), { recursive: true });
     mkdirSync(join(s.home, ".codex"), { recursive: true });
-    writeFileSync(claudeMd, `# Mine\n\n${ONE_LINE}\n\nAfter.\n`);
+    const beforeClaude = `# Mine\n\n${ONE_LINE}\n\nAfter.\n`;
+    writeFileSync(claudeMd, beforeClaude);
     const edited = ONE_LINE.replace("openqodex skill.", "openqodex skill, always.");
     writeFileSync(codexMd, `${edited}\n`);
     const r = cli(s, ["init", "--yes", "--agent", "claude-code", "--agent", "codex"]);
     expect(r.status, r.stderr).toBe(0);
-    expect(readFileSync(claudeMd, "utf8")).toMatch(/^# Mine\n\n<!-- openqodex:start -->\nBefore any push in a repository that has an OpenQodex settings file [^\n]*\n<!-- openqodex:end -->\n\nAfter\.\n$/);
+    expect(readFileSync(claudeMd, "utf8")).toBe(beforeClaude);
+    expect(readFileSync(codexMd, "utf8")).toBe(`${edited}\n`);
+
+    const un = cli(s, ["init", "--uninstall", "--yes", "--agent", "claude-code", "--agent", "codex"]);
+    expect(un.status, un.stderr).toBe(0);
+    expect(readFileSync(claudeMd, "utf8")).toBe("# Mine\n\nAfter.\n");
     expect(readFileSync(codexMd, "utf8")).toBe(`${edited}\n`);
   });
 });
@@ -1139,6 +1210,34 @@ describe("18. init asks once", () => {
     expect(promptsAsked(r.stdout)).toEqual(["Write these files?"]);
     expect(existsSync(join(s.repo, ".git/hooks/pre-push")) || globalConfigHook(s) !== null).toBe(true);
     expect(readFileSync(join(s.repo, "CLAUDE.md"), "utf8")).toContain(SECTION_START);
+  });
+
+  it("in a terminal on a three-agent machine with a convention file, asks once, prints 12 plan lines or fewer, and writes both families at medium with the installer first", () => {
+    const s = sandbox({ "CONTRIBUTING.md": "Follow team conventions.\n" });
+    const declined = inTerminal(
+      s,
+      ["init", "--agent", "claude-code", "--agent", "codex", "--agent", "cursor"],
+      [["Write these files?", "n"]],
+      { env: { CODEX_THREAD_ID: "t1" } },
+    );
+    expect(declined.status, declined.stdout).toBe(0);
+    expect(promptsAsked(declined.stdout)).toEqual(["Write these files?"]);
+    const beforePrompt = declined.stdout.slice(0, declined.stdout.indexOf("Write these files?"));
+    const planLines = beforePrompt.split("\n").map((l) => l.trim()).filter((l) => l !== "" && !l.startsWith("◆"));
+    expect(planLines.length, beforePrompt).toBeLessThanOrEqual(12);
+
+    const accepted = inTerminal(
+      s,
+      ["init", "--agent", "claude-code", "--agent", "codex", "--agent", "cursor"],
+      [["Write these files?", "\r"]],
+      { env: { CODEX_THREAD_ID: "t1" } },
+    );
+    expect(accepted.status, accepted.stdout).toBe(0);
+    expect(promptsAsked(accepted.stdout)).toEqual(["Write these files?"]);
+    expect(accepted.stdout).toContain("CONTRIBUTING.md");
+    expect(accepted.stdout).toContain("review.instructions_files");
+    const cfg = readFileSync(join(s.repo, ".openqodex/config.yaml"), "utf8");
+    expect(cfg).toMatch(/tool: codex[\s\S]*effort: medium[\s\S]*tool: claude[\s\S]*model: opus[\s\S]*effort: medium/);
   });
 
   it("11 and 18. --dry-run for every agent writes nothing, puts every file under 'For you' or 'For the team' and names the two opt-outs", () => {
@@ -1266,16 +1365,14 @@ describe("init, the hook question and the instruction section", () => {
     expect(existsSync(join(other.repo, "CLAUDE.md"))).toBe(true);
   });
 
-  it("uninstall removes the global section and the hook, and keeps the developer's own text around the section", () => {
+  it("uninstall removes an existing global section and the hook, and keeps the developer's own text around the section", () => {
     const s = sandbox();
     const claudeMd = join(s.home, ".claude/CLAUDE.md");
     mkdirSync(join(s.home, ".claude"), { recursive: true });
-    writeFileSync(claudeMd, "# Mine\n\nKeep me.\n");
+    const preExisting = `# Mine\n\nKeep me.\n\n${START}\nBefore any push in a repository that has an OpenQodex settings file (\`.openqodex/config.yaml\`, or \`.openqodex.yaml\` at its root), review the change with the openqodex skill.\n<!-- openqodex:end -->\n\nMore of mine.\n`;
+    writeFileSync(claudeMd, preExisting);
     expect(cli(s, ["init", "--yes", "--agent", "claude-code"]).status).toBe(0);
-    const installed = readFileSync(claudeMd, "utf8");
-    expect(installed).toContain(SECTION_START);
-    expect(installed).toContain("review the change with the openqodex skill");
-    writeFileSync(claudeMd, `${installed}\nMore of mine.\n`);
+    expect(readFileSync(claudeMd, "utf8")).toBe(preExisting);
 
     const r = cli(s, ["init", "--uninstall", "--yes"]);
     expect(r.status, r.stderr).toBe(0);
@@ -1297,13 +1394,13 @@ describe("init, the hook question and the instruction section", () => {
 });
 
 describe("16. init, custom agent homes", () => {
-  it("with CLAUDE_CONFIG_DIR set, writes the Claude Code skill, instructions, hook and rules there and nothing in ~/.claude", () => {
+  it("with CLAUDE_CONFIG_DIR set, writes the Claude Code skill, hook and rules there and nothing in ~/.claude", () => {
     const s = sandbox();
     const config = join(s.root, "claude config");
     const r = cli(s, ["init", "--yes", "--agent", "claude-code"], { env: { CLAUDE_CONFIG_DIR: config } });
     expect(r.status, r.stderr).toBe(0);
     expect(existsSync(join(config, "skills/openqodex/SKILL.md"))).toBe(true);
-    expect(readFileSync(join(config, "CLAUDE.md"), "utf8")).toContain(SECTION_START);
+    expect(existsSync(join(config, "CLAUDE.md"))).toBe(false);
     expect(ourCommands(join(config, "settings.json"))).toHaveLength(1);
     expect(readJson<{ permissions: { allow: string[] } }>(join(config, "settings.json")).permissions.allow.length).toBeGreaterThan(0);
     expect(existsSync(join(s.home, ".claude"))).toBe(false);
@@ -1312,13 +1409,13 @@ describe("16. init, custom agent homes", () => {
     expect(existsSync(join(config, "skills/openqodex/SKILL.md"))).toBe(false);
   });
 
-  it("with CODEX_HOME set, puts the Codex push hook beside its AGENTS.md there, and the skill in ~/.agents/skills", () => {
+  it("with CODEX_HOME set, puts the Codex push hook there without creating AGENTS.md, and the skill in ~/.agents/skills", () => {
     const s = sandbox();
     const codexHome = join(s.root, "codex home");
     const r = cli(s, ["init", "--yes", "--agent", "codex"], { env: { CODEX_HOME: codexHome } });
     expect(r.status, r.stderr).toBe(0);
     expect(ourCommands(join(codexHome, "hooks.json"))).toHaveLength(1);
-    expect(readFileSync(join(codexHome, "AGENTS.md"), "utf8")).toContain(SECTION_START);
+    expect(existsSync(join(codexHome, "AGENTS.md"))).toBe(false);
     expect(existsSync(join(s.home, ".agents/skills/openqodex/SKILL.md"))).toBe(true);
     expect(existsSync(join(s.home, ".codex"))).toBe(false);
   });

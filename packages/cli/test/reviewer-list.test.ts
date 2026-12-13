@@ -63,8 +63,7 @@ import { parseFlags } from "../src/flags.js";
 import { reviewerRows } from "../src/commands/doctor.js";
 import { runReview } from "../src/review-run.js";
 import { CI_MARKERS } from "../src/telemetry/config.js";
-import { chooseReviewerList, defaultReviewerList, insertReviewerList, listReadiness } from "../src/reviewers/list.js";
-import type { PickOne } from "../src/reviewers/list.js";
+import { defaultReviewerList, insertReviewerList, listReadiness } from "../src/reviewers/list.js";
 import { cli, inTerminal, promptsAsked, sandbox } from "./init-helpers.js";
 import { projectFile, retiredReviewerWarning, userConfigNotes } from "../src/reviewers/settings.js";
 import { readUserConfig, unknownKeys } from "../src/user-config.js";
@@ -454,7 +453,7 @@ describe("what doctor says of each entry", () => {
 });
 
 describe("the list init writes", () => {
-  it("11. the running agent first, the other only when it can start, Claude at opus and medium, Codex preferring gpt-6.3-astra then its top model", async () => {
+  it("11. both families at medium, installer first (host, then ready login, then table order), Claude at opus and Codex preferring gpt-6.3-astra then top model", async () => {
     const root = tempDir("oq-list-init-");
     const claude = fake("claude");
     const codex = fake("codex", { catalog: { models: ["gpt-top", "gpt-old"], top: "gpt-top" } });
@@ -465,13 +464,22 @@ describe("the list init writes", () => {
     vi.stubEnv("CODEX_THREAD_ID", "t1");
     expect((await defaultReviewerList([claude, codex], root)).entries.map((e) => e.tool)).toEqual(["codex", "claude"]);
     vi.stubEnv("CODEX_THREAD_ID", "");
-    // Codex not installed and not running init: left out.
-    expect(await defaultReviewerList([claude, fake("codex", { available: false })], root)).toEqual({ entries: [{ tool: "claude", model: "opus", effort: "medium" }], ready: [true] });
-    // A model list that cannot be read: the entry has no model.
-    expect((await defaultReviewerList([fake("claude", { available: false }), fake("codex", { catalog: null })], root)).entries).toEqual([{ tool: "codex", effort: "medium" }]);
-    // Claude Code running init, though its login cannot start here: it stays first, marked.
+    // Codex not installed on a Claude-only laptop: both families are still written, Claude first.
+    expect(await defaultReviewerList([claude, fake("codex", { available: false })], root)).toEqual({
+      entries: [{ tool: "claude", model: "opus", effort: "medium" }, { tool: "codex", effort: "medium" }],
+      ready: [true, false],
+    });
+    // Codex ready on a Codex-only laptop with unreadable model list: Codex first without model, Claude second.
+    expect(await defaultReviewerList([fake("claude", { available: false }), fake("codex", { catalog: null })], root)).toEqual({
+      entries: [{ tool: "codex", effort: "medium" }, { tool: "claude", model: "opus", effort: "medium" }],
+      ready: [true, false],
+    });
+    // Claude Code running init, though neither login can start here: both families written, Claude first.
     vi.stubEnv("CLAUDECODE", "1");
-    expect(await defaultReviewerList([fake("claude", { available: false }), fake("codex", { available: false })], root)).toEqual({ entries: [{ tool: "claude", model: "opus", effort: "medium" }], ready: [false] });
+    expect(await defaultReviewerList([fake("claude", { available: false }), fake("codex", { available: false })], root)).toEqual({
+      entries: [{ tool: "claude", model: "opus", effort: "medium" }, { tool: "codex", effort: "medium" }],
+      ready: [false, false],
+    });
   });
 
   it("12. inserts the list and min_version, keeping every comment and key", () => {
@@ -550,72 +558,41 @@ describe("the note of a project with no list", () => {
 });
 
 describe("the list a terminal init writes", () => {
-  const TWO = [{ tool: "claude", model: "opus", effort: "high" }, { tool: "codex", model: "gpt-top", effort: "high" }];
-  // Answers each question in turn and keeps what was asked and offered.
-  const script = (...answers: (string | null)[]): PickOne & { asked: { message: string; offered: string[] }[] } => {
-    const asked: { message: string; offered: string[] }[] = [];
-    const pick = (async (message, options) => {
-      asked.push({ message, offered: options.map((o) => o.label) });
-      if (answers.length === 0) throw new Error(`asked more than scripted: ${message}`);
-      const answer = answers.shift()!;
-      if (answer !== null && !options.some((o) => o.value === answer)) throw new Error(`${answer} is not offered for ${message}`);
-      return answer;
-    }) as PickOne & { asked: typeof asked };
-    pick.asked = asked;
-    return pick;
-  };
-
-  it("15. keeps the list as shown, reorders it, leaves one out, or writes none", async () => {
-    const keep = script("keep");
-    expect(await chooseReviewerList(TWO, [true, false], keep)).toEqual([0, 1]);
-    expect(keep.asked.map((a) => a.message)).toEqual(["Write this reviewer list for the whole team?"]);
-
-    const reorder = script("change", "1", "0");
-    expect(await chooseReviewerList(TWO, [true, false], reorder)).toEqual([1, 0]);
-    expect(reorder.asked[1]!.offered).toEqual(["claude, model opus, effort high (can start here)", "codex, model gpt-top, effort high (cannot start here yet)", "None: write no list"]);
-    // The last place offers only what is left: the one not yet picked.
-    expect(reorder.asked[2]!.offered).toEqual(["claude, model opus, effort high (can start here)", "No more"]);
-
-    expect(await chooseReviewerList(TWO, [true, true], script("change", "1", "stop"))).toEqual([1]);
-    expect(await chooseReviewerList(TWO, [true, true], script("change", "stop"))).toEqual([]);
-    expect(await chooseReviewerList(TWO, [true, true], script("none"))).toEqual([]);
-    // A cancel at any question writes no list.
-    expect(await chooseReviewerList(TWO, [true, true], script(null))).toEqual([]);
-    expect(await chooseReviewerList(TWO, [true, true], script("change", "0", null))).toEqual([]);
-  });
-
-  // The built CLI in a repo whose settings file has no list (a project set
-  // up before lists), with Claude Code as the agent running init, so the
-  // planned list is that one entry; nothing can start on the test's PATH.
   const ARGS = ["init", "--project", "--agent", "codex", "--no-mcp", "--hook", "none"];
-  const SHOWN = "Reviewer list for .openqodex/config.yaml, tried top to bottom, shared by the whole team: 1. claude, model opus, effort medium (cannot start here yet).";
+  const SHOWN = "Reviewers for .openqodex/config.yaml: claude, model opus, effort medium; codex, effort medium.";
   const reviewersIn = (repo: string): unknown => parseYaml(readFileSync(join(repo, ".openqodex/config.yaml"), "utf8"))?.review?.reviewers;
 
-  it("15. in a terminal, shows the list, asks, and writes it when kept", () => {
-    const s = sandbox({ ".openqodex/config.yaml": "version: 1\n" });
-    const r = inTerminal(s, ARGS, [["Write this reviewer list for the whole team?", "\r"], ["Write these files?", "\r"]], { env: { CLAUDECODE: "1" } });
+  it("15. on a fresh install in a terminal, shows the list, asks only 'Write these files?', and writes both families at medium", () => {
+    const s = sandbox();
+    const r = inTerminal(s, ARGS, [["Write these files?", "\r"]], { env: { CLAUDECODE: "1" } });
     expect(r.status, r.stdout).toBe(0);
     expect(r.stdout).toContain(SHOWN);
-    expect(r.stdout.indexOf(SHOWN)).toBeLessThan(r.stdout.indexOf("Write this reviewer list for the whole team?"));
-    expect(promptsAsked(r.stdout)).toEqual(["Write this reviewer list for the whole team?", "Write these files?"]);
-    expect(reviewersIn(s.repo)).toEqual([{ tool: "claude", model: "opus", effort: "medium" }]);
+    expect(promptsAsked(r.stdout)).toEqual(["Write these files?"]);
+    expect(reviewersIn(s.repo)).toEqual([
+      { tool: "claude", model: "opus", effort: "medium" },
+      { tool: "codex", effort: "medium" },
+    ]);
   });
 
-  it("15. in a terminal, writes no list when the developer leaves every reviewer out", () => {
-    const s = sandbox({ ".openqodex/config.yaml": "version: 1\n" });
-    // Down to "Change the order", then "None: write no list" below the one entry.
-    const r = inTerminal(s, ARGS, [["Write this reviewer list for the whole team?", "\x1b[B\r"], ["Reviewer 1 of the list", "\x1b[B\r"], ["Write these files?", "\r"]], { env: { CLAUDECODE: "1" } });
-    expect(r.status, r.stdout).toBe(0);
-    expect(r.stdout).toContain("Reviewer list: none written, as you chose");
-    expect(readFileSync(join(s.repo, ".openqodex/config.yaml"), "utf8")).toBe("version: 1\n");
-  });
-
-  it("15. on the agent path, asks nothing and writes the planned list", () => {
-    const s = sandbox({ ".openqodex/config.yaml": "version: 1\n" });
+  it("15. on a fresh install on the agent path, asks nothing and writes both families at medium", () => {
+    const s = sandbox();
     const r = cli(s, ARGS, { env: { CLAUDECODE: "1" } });
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain(SHOWN);
     expect(r.stdout).not.toContain("Write this reviewer list");
-    expect(reviewersIn(s.repo)).toEqual([{ tool: "claude", model: "opus", effort: "medium" }]);
+    expect(reviewersIn(s.repo)).toEqual([
+      { tool: "claude", model: "opus", effort: "medium" },
+      { tool: "codex", effort: "medium" },
+    ]);
+  });
+
+  it("leaves an existing project config with no reviewer list untouched and prints a one-line hint", () => {
+    const before = "version: 1\n";
+    const s = sandbox({ ".openqodex/config.yaml": before });
+    const r = cli(s, [...ARGS, "--yes"], { env: { CLAUDECODE: "1" } });
+    expect(r.status, r.stderr).toBe(0);
+    expect(readFileSync(join(s.repo, ".openqodex/config.yaml"), "utf8")).toBe(before);
+    expect(r.stdout).toContain("No reviewer list in .openqodex/config.yaml. Add review.reviewers there to choose reviewers.");
+    expect(r.stdout).not.toContain("Reviewers for .openqodex/config.yaml");
   });
 });

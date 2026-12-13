@@ -27,7 +27,7 @@ const commands: Record<string, { summary: string; usage?: string; hidden?: true;
   findings: { summary: "Print the named findings of the last review in full", usage: "<numbers | all>", hidden: true, load: () => import("./commands/findings.js") },
   demo: { summary: "Build the demo repo with planted bugs", hidden: true, load: () => import("./commands/demo.js") },
   report: { summary: "Report a problem with OpenQodex as a GitHub issue", hidden: true, load: () => import("./commands/report.js") },
-  config: { summary: "Rewrite the repo config for this version", usage: "migrate [--write]", hidden: true, load: () => import("./commands/config.js") },
+  config: { summary: "Show the project and machine config, or migrate the project config", usage: "[migrate [--write]]", hidden: true, load: () => import("./commands/config.js") },
   graph: {
     summary: "Ask the code graph: who calls this, what it calls, implementers, tests, paths, what a change reaches",
     usage: "<question> [<target>] [--json]; `openqodex graph help` lists the questions",

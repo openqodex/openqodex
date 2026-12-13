@@ -653,7 +653,7 @@ describe("16 and 17. what init writes into a repository", () => {
 
   it("a team file the repo ignores is not written and not named to commit (failure 17)", () => {
     const s = sandbox({ ".gitignore": "CLAUDE.md\n" });
-    const r = cli(s, ["init", "--yes", "--hook", "none", "--agent", "claude-code"]);
+    const r = cli(s, ["init", "--yes", "--hook", "none", "--agent", "claude-code", "--agent", "codex"]);
     expect(r.status, r.stderr).toBe(0);
     expect(existsSync(join(s.repo, "CLAUDE.md"))).toBe(false);
     expect(r.stdout).toMatch(/CLAUDE\.md.*ignore/);

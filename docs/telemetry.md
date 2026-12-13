@@ -72,7 +72,7 @@ Sent once for each OpenQodex home, by the background process that creates its in
 | `exitCode` | The exit code of setup. |
 | `result` | How the first review ended: `finished`, `incomplete`, `skipped` or `unavailable`. |
 | `reviewerReady` | Whether a reviewer could start. |
-| `skipReason` | Why the first review was skipped: `flag`, `no_repo`, `no_change` or `declined`. |
+| `skipReason` | Why the first review was skipped: `flag`, `no_repo` or `no_change`. |
 
 ### `review.completed` and `scan.completed`
 

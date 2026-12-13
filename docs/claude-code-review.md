@@ -157,12 +157,12 @@ npx openqodex init
 
 Or ask Claude Code to run `npx -y openqodex@<version> init --yes --agent claude-code` (the README gives the current version): the same install, with no question.
 
-`init` finds Claude Code, Cursor, Codex CLI, Cline and Goose on your machine. It prints every file it will write and asks once. In the default user scope, it writes these for Claude Code:
+`init` finds Claude Code, Cursor, Codex CLI, Cline and Goose on your machine. It prints a compact plan and asks once. In the default user scope, it writes these for Claude Code:
 
 - the skill, in `~/.claude/skills/openqodex/SKILL.md`.
 - the push gate hook, merged into `~/.claude/settings.json`.
-- one line in `~/.claude/CLAUDE.md`: before any push in a repository that has an OpenQodex settings file, review the change with the openqodex skill.
 - permission rules in `~/.claude/settings.json`, so Claude Code runs `review` and `review --all` without asking you.
+- a short review section in the repository's `CLAUDE.md` (fresh installs write nothing into `~/.claude/CLAUDE.md`).
 
 `agents` lists every file, the project scope and the uninstall.
 

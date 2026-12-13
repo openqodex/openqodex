@@ -18,7 +18,7 @@
 npx openqodex init
 ```
 
-Then say to your agent: "review my change with openqodex". `init` finds the agents on your machine, lists the files it will write and the reviewers it plans for your team, and asks you. In your own terminal, run `~/.openqodex/bin/openqodex review`. An `npx` install puts no `openqodex` on your `PATH`.
+`init` sets up this repository and asks once to write its files. It writes the team reviewer list at medium effort and runs the first review. Run `npx openqodex init` in any other repository to add it there. In your terminal, run `~/.openqodex/bin/openqodex review`. An `npx` install puts no `openqodex` on your `PATH`.
 
 For agents, the same install with no question:
 
@@ -109,6 +109,15 @@ In Cursor, Cline and Goose, the review needs another reviewer: Claude Code or Co
 | What the change is for | The reviewer gets the commit messages, or a pull request's title and body, and is told to check that text against the code. | On by default. `review --intent-file <file>` passes your own text instead, such as for uncommitted work, which has no commit message. |
 
 A project's `.openqodex/config.yaml` can never set a provider's address or key: those stay in `~/.openqodex/config.yaml` on your own machine. A run whose `--reviewer` or `--stages` differs from the project's config writes its report, but the push gate does not count it. [Configuration](https://github.com/openqodex/openqodex/blob/main/docs/config.md#reviewers) has every key, and [commands](https://github.com/openqodex/openqodex/blob/main/docs/cli.md) has every flag.
+
+## Configuration
+
+| Name | Path | What it holds |
+|---|---|---|
+| project config | `.openqodex/config.yaml` | Team rules for one repository: reviewers, severity threshold, exclusions, disabled rules and custom scanners. |
+| machine config | `~/.openqodex/config.yaml` | Personal settings for this machine: update switch, keyed providers and telemetry switch. |
+
+Neither file overrides the other. Run `~/.openqodex/bin/openqodex config` to print both files with each value's source. The [configuration guide](https://github.com/openqodex/openqodex/blob/main/docs/config.md) lists every key.
 
 <!-- benchmark-results:start -->
 ## Benchmark

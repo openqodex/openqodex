@@ -10,7 +10,7 @@ import { expect, it } from "vitest";
 import { isShippedInstructionFile, resolveInstructionFiles, stripInstructionSections } from "@openqodex/core";
 import { instructionSection, previousInstructionSections, targetsFor, teamSection } from "../src/agents/targets.js";
 import { launcherPath, launcherRunner } from "../src/launcher.js";
-import { conventionHint, mergeInstructionChoice } from "../src/instructions.js";
+import { conventionHint } from "../src/instructions.js";
 
 it("strips every shipped section while preserving owner edits and keeping the template set current", () => {
   const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -91,13 +91,6 @@ it("31. tells a user-scope rule from a project-scope one, for every rule any ver
   }
   expect(seen.user).toBeGreaterThan(0);
   expect(seen.project).toBeGreaterThan(0);
-});
-
-it("keeps convention precedence when the picker returns candidates in another order", () => {
-  const previous = ["AGENTS.md", "docs/*.md", "CONTRIBUTING.md"];
-  const candidates = ["CONTRIBUTING.md", "AGENTS.md", "CLAUDE.md"];
-  expect(mergeInstructionChoice(previous, candidates, ["CONTRIBUTING.md", "AGENTS.md"])).toEqual(previous);
-  expect(mergeInstructionChoice(previous, candidates, ["CONTRIBUTING.md", "CLAUDE.md"])).toEqual(["docs/*.md", "CONTRIBUTING.md", "CLAUDE.md"]);
 });
 
 it("does not prompt for init-only candidates but still lists an owner rule beside a shipped section", () => {

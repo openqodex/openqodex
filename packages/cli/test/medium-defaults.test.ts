@@ -543,7 +543,7 @@ describe("7. init first review announces reviewer, model, effort, and config pat
   it("prints Reviewer: claude (opus, effort medium) from .openqodex/config.yaml before the first review starts", async () => {
     const dir = repo("version: 1\nreview:\n  reviewers:\n    - tool: claude\n      model: opus\n      effort: medium\nscanners:\n  disable: [semgrep, gitleaks]\n");
     const driver = fake("claude");
-    const ended = await reviewAfterInit({ repoRoot: dir, runner: "openqodex", interactive: false, drivers: [driver] });
+    const ended = await reviewAfterInit({ repoRoot: dir, runner: "openqodex", drivers: [driver] });
     expect(ended).toBe("finished");
     expect(out).toContain("Reviewer: claude (opus, effort medium) from .openqodex/config.yaml");
     expect(out.indexOf("Reviewer: claude (opus, effort medium) from .openqodex/config.yaml")).toBeLessThan(out.indexOf("First review: finished."));

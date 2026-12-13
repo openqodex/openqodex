@@ -1,4 +1,4 @@
-Reviewing the change against HEAD: 11 files, +45 -16
+Reviewing the change against HEAD: 11 files, +45 -16. 3 new files: app/config.py, app/search.py, db/migrations/002_index_item_names.sql. Leave new files out: --tracked-only.
 Scanners: 15 ran, 5 had nothing to check, 24 candidates to check
 Redacted secrets in 1 file of the snapshot
 Code graph: 4 files in <SECONDS> s (0 parsed, 4 from cache, fresh)

@@ -1,6 +1,17 @@
 # Configuration
 
-OpenQodex reads `.openqodex/config.yaml` in the repository. Every key is optional. With no file, the defaults apply, and OpenQodex warns but never blocks. The file is also what opts a repository in: the line `init` adds to each agent's global instructions, and the push checks inside Claude Code and Codex, act only in a repository that has it (or `.openqodex.yaml`).
+OpenQodex uses two configuration files: the project config and the machine config.
+
+| Name | Path | What it holds |
+|---|---|---|
+| project config | `.openqodex/config.yaml` | Team rules for one repository: reviewers, severity threshold, exclusions, disabled rules and custom scanners. |
+| machine config | `~/.openqodex/config.yaml` | Personal settings for this machine: update switch, keyed providers and telemetry switch. |
+
+Neither file overrides the other. Run `openqodex config` to print both files with each value's source.
+
+## Project config, .openqodex/config.yaml
+
+OpenQodex reads the project config at `.openqodex/config.yaml` in the repository. Every key is optional. With no file, the defaults apply, and OpenQodex warns without blocking. This file also opts a repository in: the push checks inside Claude Code and Codex act only when it (or `.openqodex.yaml`) exists.
 
 - `.openqodex.yaml` at the root, the 0.1.0 location, is still read when `.openqodex/config.yaml` does not exist. With both, OpenQodex reads `.openqodex/config.yaml` only and warns.
 - `--config <path>` reads another file instead of either.
@@ -73,7 +84,7 @@ review:
 
 Paths are relative to the repository. Globs use `*`, `**` and `?`. They match tracked regular files in lexical order within each entry. Untracked and ignored files need an explicit path. A source list over 4 MB or 50,000 paths is refused as a whole and noted. Files follow the configured order, with duplicates supplied once. A file is at most 32 KB, and the chosen files together are at most 64 KB. A missing path, link, folder, path outside the repository or file past either cap is skipped whole. The receipt and report notes name every omission. A glob with no match is silent.
 
-`init` lists known candidates with their sizes and asks which files the reviewer may use. With no interactive terminal, including `--yes`, it selects nothing and prints the key to set. A review with an empty list prints one hint when candidates exist. Files containing only shipped OpenQodex sections or an unchanged shipped rule file do not count as candidates. Re-running init keeps existing entries in place, drops deselected candidates and appends new choices. It keeps comments and anchors on retained entries. It writes into `pr_review` when that is the existing block. An agent must ask the developer before adding paths.
+`init` prints a one-line hint when convention candidates exist and selects nothing on its own. A review with an empty list also prints a hint when candidates exist. Files holding only shipped OpenQodex sections or an unchanged shipped rule file do not count as candidates. An agent must ask the developer before adding paths to `review.instructions_files`.
 
 The brief quotes the chosen files after `.openqodex/custom-instructions.md`. Only conventions that apply to the changed code count. Stated scopes and exceptions apply. Custom instructions win on conflict; a later file never silently overrides an earlier one.
 
@@ -328,7 +339,7 @@ With no `review.reviewers` key at all, a review adds one line to its receipt and
 
 On the command line, `--reviewer <tool>` or `--reviewer <tool>:<model>`, with `--reviewer-effort`, or `--reviewer <provider>:<model>`, replaces the list for one run, with no fallback. `--reviewer auto` ignores the list.
 
-`init` writes a list when the file has none: the agent running `init` first, then the other one when it can start on this machine. Claude Code gets `model: opus` and `effort: medium`. Codex prefers `gpt-6.3-astra` when the login lists it, else the first model its login lists, at `effort: medium`. In your own terminal, `init` shows that list and asks before writing it: keep it as shown, change it (it asks for the reviewer in each place in turn, so you can reorder it or leave reviewers out), or write no list. The models and effort stay as shown; to change one, edit the file afterwards. With `--yes`, with `--dry-run`, or from an agent with no terminal, `init` asks nothing and writes the list as shown. Running `init` again in a project whose file has no list offers the same choice. `init` keeps the rest of the file and its comments, and leaves a list the team already set, even an empty one. It also sets `min_version` to the release that reads the list (0.24.0) when the file has none, or sets it in place when it is empty, so an older openqodex stops and names the version it needs instead of ignoring the list. A `min_version` already there is never changed: a lower one is named, a higher one is kept.
+On a fresh repository install, `init` writes a reviewer list into the new project config. It includes Claude Code (`model: opus`, `effort: medium`) and Codex (`gpt-6.3-astra` or its first listed model, `effort: medium`). The installer's agent comes first, then any ready login. Edit the project config afterwards to change models, effort or order. When a project config already exists with no reviewer list, `init` leaves it untouched and prints a one-line hint. When an existing list omits `model` or `effort`, `init` fills in the defaults. It also sets `min_version` to `0.24.0` on a fresh file, so older versions stop instead of ignoring the list. An existing `min_version` is never changed.
 
 `review.reviewer_web` is `on` or `off`. The default is `on`: the reviewer gets Claude Code's WebSearch and WebFetch, or Codex's cached web search. `off` removes them. A reviewer that reads private code and untrusted text and can open web addresses can be talked into sending the code out, so set `off` if you do not accept that (`security`). `--reviewer-web` on the command line wins for one run.
 
@@ -390,7 +401,7 @@ OpenQodex runs every tool call itself, so the record of what the reviewer read i
 
 ### Set one up on your machine
 
-Add `providers` to `~/.openqodex/config.yaml`, never to the project's file. Put the key in an environment variable. The file names the variable, never the key.
+Add `providers` to the machine config at `~/.openqodex/config.yaml`, never to the project config. Put the key in an environment variable. The file names the variable, never the key.
 
 ```yaml
 providers:
@@ -453,16 +464,19 @@ A rate limit, an overload or a dropped connection is retried, up to three times 
 
 Provider settings are read only from a home no repository can write. When `OPENQODEX_HOME` points inside a git repository or the review snapshots, or at a file, or the home or its `config.yaml` is a link, not yours, writable by others, or behind a folder you cannot open, keyed providers are off. A review whose list or `--reviewer` names a provider then prints four lines that say why and how to fix it. Everything else in the file works as before.
 
-## The user config, ~/.openqodex/config.yaml
+## Machine config, ~/.openqodex/config.yaml
 
-One file in your home folder holds what is yours, not the team's. `OPENQODEX_HOME` moves it with the rest of `~/.openqodex/`.
+The machine config in your home folder holds personal settings for this machine. `OPENQODEX_HOME` moves it with the rest of `~/.openqodex/`.
 
 - `update`: `on` or `off`. The default is `on`. `off` stops the daily version check. `openqodex update --off` and `--on` write it.
-- `providers`: the keyed providers this machine may review with, each with its address and the name of its key's variable. No default: none is on. See Keyed providers above.
-- `allow_reviewers`: a list of reviewers this machine turns on. No reviewer needs it today. An old entry such as `[antigravity]` is still accepted, with no warning. It is read only from a home no repository can write, as `providers` is, and a project's config file that carries it stops every command that reads it.
-- `skip_version`: a version such as `0.9.2`. No default. `openqodex update --rollback` writes it: the update never installs that release or an older one, and stays on for the next. A value that is not such a version pauses automatic updates, naming the value, until it is fixed.
+- `openqodex_telemetry`: `1` (`true`, `on`) or `0` (`false`, `off`). The default is `1`. `0` stops anonymous usage data for every repository on this machine.
+- `providers`: the keyed providers this machine may review with, each with its address and key variable name. Default: none. See Keyed providers above.
+- `allow_reviewers`: a list of reviewers this machine turns on. No reviewer needs it today. Old entries such as `[antigravity]` are still accepted with no warning. It is read only from a trusted home folder, and a project config carrying it stops every command.
+- `skip_version`: a version such as `0.9.2`. No default. `openqodex update --rollback` writes it so updates skip that release and older ones. An invalid value pauses automatic updates until it is fixed.
 
-Up to 0.23.0 this file also held `reviewer`, `reviewer_web`, `reviewer_model` and `reviewer_effort`. The project's `review.reviewers` and `review.reviewer_web` replace them. While they are there, `review` and `doctor` print one warning that names them and the lines to add to the project's config file: the one a review reads (`.openqodex/config.yaml`, or `.openqodex.yaml` in a project that still uses it), inside its `review:` or `pr_review:` block when it has one, leaving out a key it already holds. `reviewer: auto` needs no line: a project with no `review.reviewers` keeps the auto order. `reviewer`, `reviewer_model` and `reviewer_effort` are not read. A personal `reviewer_web: off` still keeps the web tools off, for now, unless `--reviewer-web on` is given; a later release stops reading it, so move it into the project's file. They are still known keys, so they never pause automatic updates.
+Up to 0.23.0 this file also held `reviewer`, `reviewer_web`, `reviewer_model` and `reviewer_effort`. The project config's `review.reviewers` and `review.reviewer_web` replace them. While they stay there, `review` and `doctor` warn and show the lines to add to the project config. `reviewer`, `reviewer_model` and `reviewer_effort` are not read. A personal `reviewer_web: off` still turns web tools off unless `--reviewer-web on` is given. These keys never pause automatic updates.
 
-A key OpenQodex does not know is ignored and named, with the known key nearest to it (`updat` is named with `update`), by `review`, `doctor` and `update --status`. While it is there, automatic updates pause: it may be a misspelled `update: off`. A file that does not parse or is not a list of keys and values, or an `update` value that is neither `on` nor `off`, turns updates off until it is fixed. `review` names a file that does not parse or is not a list of keys and values, and goes on; `doctor` and `update --status` also name an `update` value that is neither `on` nor `off`. `openqodex doctor` prints each key with the value in force and where it comes from: the file, the default, or an environment variable that turns updates off.
+A project config key placed in the machine config, such as `review` or `scanners`, prints a warning naming the project config path. It is ignored and leaves automatic updates on.
+
+Any other unknown key is ignored and named with the nearest known key, such as `updat` with `update`. While an unknown key is present, automatic updates pause because it may be a misspelled `update: off`. A malformed file or an invalid `update` value turns updates off until fixed. Run `openqodex config` or `openqodex doctor` to print each setting with its source.
 

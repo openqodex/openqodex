@@ -15,6 +15,7 @@ export {
   getWholeRepo,
   onlyStateChanged,
   quoteAlternate,
+  resolveDefaultBase,
   type WholeRepo,
 } from "./change.js";
 export * from "./config.js";

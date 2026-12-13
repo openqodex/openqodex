@@ -12,8 +12,8 @@ import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { CONFIG_FILE, CONFIG_MAX_BYTES, DEFAULT_CONFIG_YAML, REVIEWERS_SINCE, readRepoFile, FOLDER_CONFIG, INSTRUCTIONS_FILE, STATE_DIR, autoLabels, highEffortNote, loadConfig, orList, parseConfig, proposedLabels, repoStat, reviewerLabel } from "@openqodex/core";
-import type { BuiltinScanner, Config, ReviewerEntry } from "@openqodex/core";
+import { CONFIG_FILE, CONFIG_MAX_BYTES, DEFAULT_CONFIG_YAML, REVIEWERS_SINCE, readRepoFile, FOLDER_CONFIG, INSTRUCTIONS_FILE, STATE_DIR, entryLabel, highEffortNote, loadConfig, orList, parseConfig, proposedLabels, repoStat, reviewerLabel } from "@openqodex/core";
+import type { BuiltinScanner, Config } from "@openqodex/core";
 import { AGENT_NAMES, AGENTS, detectAgents, type AgentId } from "../agents/detect.js";
 import { readText, sha256 } from "../agents/files.js";
 import { Guard } from "../agents/guarded-fs.js";
@@ -23,16 +23,16 @@ import { isTargetSetUp, planInstall, planMcpOff, planUninstall, type Action, typ
 import { withBoundary } from "../agents/lock.js";
 import { loadRecord, saveRecord, serialize, type InstallRecord } from "../agents/record.js";
 import { commitLines, INSTRUCTIONS_LINE, planRepoFiles, planRepoFilesRemoval, ROOT_CONFIG_NOTE } from "../agents/repo-folder.js";
-import { clineCliData, targetsFor, teamSection, teamTargets, type Scope, type Target } from "../agents/targets.js";
+import { clineCliData, legacyGlobalSectionTarget, targetsFor, TEAM_INSTRUCTION_FILE, teamSection, teamTargets, type Scope, type Target } from "../agents/targets.js";
 import { runningContract } from "../contract.js";
 import { clearPostUpgradeState, markPostUpgradeDone, POST_UPGRADE_ID, postUpgradeSatisfied } from "../update/post-upgrade.js";
 import { EXIT_OK, EXIT_TOOL_FAILED } from "../exit-codes.js";
 import { hostAgent } from "@openqodex/review";
 import { machineDrivers } from "../reviewers/allowed.js";
-import { chooseReviewerList, defaultReviewerList, detectCodexDefaultModel, fillReviewerDefaults, formatAutoFillNote, insertReviewerList, isCiEnvironment, needsReviewerFill, noneCanStart, plannedLabel } from "../reviewers/list.js";
+import { defaultReviewerList, detectCodexDefaultModel, fillReviewerDefaults, formatAutoFillNote, insertReviewerList, isCiEnvironment, needsReviewerFill } from "../reviewers/list.js";
 import { launcherPath, launcherRunner, launcherUsers, oldLocks, openqodexHomeDir, planRuntime, planRuntimeRemoval, pruneRuntimes, removeOldLocks, staleRuntimes } from "../launcher.js";
 import { clearHookChoice, planGitConfigHookRemoval, planGitHook, planGitHookRemovals, setHookChoice } from "./hook.js";
-import { instructionCandidates, mergeInstructionChoice, writeInstructionChoice } from "../instructions.js";
+import { conventionHint } from "../instructions.js";
 import { firstReviewLine, reviewAfterInit } from "./init-review.js";
 import type { FirstReview } from "./init-review.js";
 import { dispatch, permitId, record as recordEvent } from "../telemetry/dispatch.js";
@@ -49,9 +49,6 @@ const USAGE =
 
 // The one question init asks, after the whole plan.
 const WRITE_QUESTION = "Write these files?";
-
-// The auto order, as init's lines name it.
-const autoTries = (): string => ["a review tries the agent it runs from", ...autoLabels().map((l) => `then ${l}`)].join(", ");
 
 function parseFlags(args: string[]): Flags | string {
   const flags: Flags = { agents: [], project: false, yes: false, uninstall: false, dryRun: false, hook: null, noRepo: false, noReview: false, mcp: null };
@@ -180,7 +177,10 @@ function planTeam(s: Setup, record: InstallRecord): Action[] {
   const ctx: Ctx = { record, scope: s.scope, repoRoot: s.repoRoot, guard: s.guard };
   try {
     const actions: Action[] = [];
-    for (const t of teamTargets(s.repoRoot!, s.version)) {
+    const all = teamTargets(s.repoRoot!, s.version);
+    const needed = new Set(s.agents.map((a) => join(s.repoRoot!, TEAM_INSTRUCTION_FILE[a])));
+    const chosen = s.flags.uninstall ? all : all.filter((t) => present(t.path) || needed.has(t.path));
+    for (const t of chosen) {
       if (!s.flags.uninstall && ignoredByGit(s.repoRoot!, t.path)) {
         actions.push({ verb: "skip", path: t.path, note: `team review section not written: ${relative(s.repoRoot!, t.path)} is in this repo's git ignore rules, so it could not be committed` });
         continue;
@@ -366,6 +366,16 @@ function collectTargets(s: Setup, record: InstallRecord, mcpOn: boolean): { targ
       seen.add(key);
       targets.push(t);
     }
+    if (s.flags.uninstall && s.scope === "user") {
+      const legacy = legacyGlobalSectionTarget(agent, s.home);
+      if (legacy !== null) {
+        const key = targetKey(legacy);
+        if (!seen.has(key)) {
+          seen.add(key);
+          targets.push(legacy);
+        }
+      }
+    }
   }
   const staying = s.flags.uninstall ? stayingSetup(s, record, targets, { launcher, clineCli }) : { inScope: [], kept: new Map<string, AgentId[]>(), inOtherScope: [] };
   return { targets, notes, staying };
@@ -431,32 +441,118 @@ function printSection(actions: Action[], targets: Target[]): void {
   for (const line of sections[0].section.split("\n")) out(`    ${line}`);
 }
 
+// Short noun phrases for what `mine` will write, in one line for the compact plan.
+function summarizeMachineWork(work: Action[], runtimeActions: Set<Action>, targets: Target[], gitHook: Action | null): string[] {
+  const byPath = new Map<string, Target[]>();
+  for (const t of targets) byPath.set(t.path, [...(byPath.get(t.path) ?? []), t]);
+  const parts: string[] = [];
+  const add = (label: string): void => {
+    if (!parts.includes(label)) parts.push(label);
+  };
+  for (const a of work) {
+    if (runtimeActions.has(a)) { add("launcher"); continue; }
+    if (gitHook !== null && a === gitHook) { add("git pre-push hook"); continue; }
+    const matching = byPath.get(a.path) ?? [];
+    for (const t of matching) {
+      if (t.kind === "file" && t.skillRunner !== undefined) add("skills");
+      else if (t.kind === "file") add("agent rules");
+      else if (t.kind === "hook-json") add("push hooks");
+      else if (t.kind === "allow-rules") add("permission rules");
+      else if (t.kind === "mcp-json" || t.kind === "mcp-toml") add("MCP server");
+      else if (t.kind === "md-section") add("global instructions");
+    }
+  }
+  return parts;
+}
+
 // The install plan, every file under the one it is for: the developer, on
 // this machine (user-scope agent files, the launcher, the git hook, which
-// lives in this clone only), or the team, in the repo to commit.
-function printInstallPlan(s: Setup, mine: Action[], team: Action[], notes: string[], targets: Target[], teamActions: Action[], hookChoice: HookChoice | null, mcpOn: boolean): void {
+// lives in this clone only), or the team, in the repo to commit. Normal init
+// prints a compact summary (~10 lines); --dry-run and any failed plan keep
+// the full file-by-file list.
+function printInstallPlan(
+  s: Setup,
+  mine: Action[],
+  team: Action[],
+  notes: string[],
+  targets: Target[],
+  teamActions: Action[],
+  runtimeActions: Set<Action>,
+  gitHook: Action | null,
+  hookChoice: HookChoice | null,
+  mcpOn: boolean,
+  extraLines: string[],
+): void {
+  const full = s.flags.dryRun || mine.some((a) => a.failed) || team.some((a) => a.failed);
   out(`OpenQodex ${s.version} install plan (${s.scope} scope):`);
+  if (full) {
+    if (mine.length > 0) {
+      out("For you, on this machine:");
+      printPlan(mine, []);
+    }
+    if (team.length > 0) {
+      out("For the team, in this repo (commit these):");
+      printPlan(team, []);
+    }
+    printPlan([], notes);
+    for (const line of extraLines) out(line);
+    printSection([...mine, ...team], targets);
+    if (teamActions.some((a) => a.apply)) {
+      const files = teamActions.filter((a) => a.apply).map((a) => relative(s.repoRoot!, a.path)).join(" and ");
+      out(`The review section init writes into the repo's ${files}:`);
+      for (const line of teamSection(s.version).split("\n")) out(`    ${line}`);
+    }
+    // The opt-outs of what this plan adds by default.
+    const optOuts = [
+      ...(hookChoice === "pre-push" ? ["To leave out the git pre-push hook: --hook none."] : []),
+      ...(teamActions.length > 0 ? ["To leave out the team review section: --no-repo."] : []),
+      ...(mcpOn && targets.some(isMcp) ? ["To leave out the code graph's MCP server for your agents: --no-mcp."] : []),
+    ];
+    if (optOuts.length > 0) out(optOuts.join(" "));
+    return;
+  }
+
+  const workMine = mine.filter((a) => a.apply !== undefined);
+  const issuesMine = mine.filter((a) => a.verb === "keep" || a.verb === "refuse");
   if (mine.length > 0) {
-    out("For you, on this machine:");
-    printPlan(mine, []);
+    const agentList = s.agents.map((a) => AGENT_NAMES[a]).join(", ");
+    if (workMine.length > 0) {
+      const summary = summarizeMachineWork(workMine, runtimeActions, targets, gitHook);
+      out(`For you, on this machine (${agentList}): ${summary.length > 0 ? summary.join(", ") : `${workMine.length} files`}.`);
+    } else if (issuesMine.length === 0) {
+      out("For you, on this machine: already installed.");
+    }
+    for (const a of issuesMine) out(`  ${a.verb.padEnd(8)} ${a.path}  (${a.note})`);
   }
+  const workTeam = team.filter((a) => a.apply !== undefined);
+  const issuesTeam = team.filter(
+    (a) =>
+      a.verb === "keep" ||
+      a.verb === "refuse" ||
+      (a.verb === "skip" && !a.note.includes("already ") && !a.note.includes("none in project scope")),
+  );
   if (team.length > 0) {
-    out("For the team, in this repo (commit these):");
-    printPlan(team, []);
+    if (workTeam.length > 0) {
+      const paths = [...new Set(workTeam.map((a) => shown(s, a.path)))];
+      out(`For the team, in this repo (commit these): ${paths.join(", ")}.`);
+    } else if (issuesTeam.length === 0) {
+      out("For the team, in this repo: already set up.");
+    }
+    for (const a of issuesTeam) out(`  ${a.verb.padEnd(8)} ${a.path}  (${a.note})`);
   }
-  printPlan([], notes);
-  printSection([...mine, ...team], targets);
-  if (teamActions.some((a) => a.apply)) {
-    out("The review section init writes into the repo's CLAUDE.md and AGENTS.md:");
-    for (const line of teamSection(s.version).split("\n")) out(`    ${line}`);
+  for (const a of workTeam) {
+    const target = targets.find((t) => t.path === a.path && "hint" in t && typeof t.hint === "string" && t.hint.length > 0);
+    if (target && "hint" in target && target.hint) out(`  note     ${shown(s, a.path)}  (${target.hint})`);
   }
-  // The opt-outs of what this plan adds by default.
+  for (const note of notes) out(`  note     ${note}`);
+  for (const line of extraLines) out(line);
   const optOuts = [
-    ...(hookChoice === "pre-push" ? ["To leave out the git pre-push hook: --hook none."] : []),
-    ...(teamActions.length > 0 ? ["To leave out the team review section: --no-repo."] : []),
-    ...(mcpOn && targets.some(isMcp) ? ["To leave out the code graph's MCP server for your agents: --no-mcp."] : []),
+    ...(hookChoice === "pre-push" ? ["--hook none"] : []),
+    ...(teamActions.length > 0 ? ["--no-repo"] : []),
+    ...(mcpOn && targets.some(isMcp) ? ["--no-mcp"] : []),
   ];
-  if (optOuts.length > 0) out(optOuts.join(" "));
+  if (optOuts.length > 0) out(`Skip parts with ${optOuts.join(", ")}. Run --dry-run to see every file.`);
+  else out("Run --dry-run to see every file.");
 }
 
 // How the install step ended, beside its exit code. Only "written" and
@@ -469,9 +565,6 @@ async function runLocked(s: Setup): Promise<Outcome> {
   const recordBefore = serialize(record);
   const mcp = mcpChoiceFor(s, record);
   const { targets, notes, staying } = collectTargets(s, record, mcp.on);
-  if (!s.flags.uninstall && s.agents.includes("cursor") && s.repoRoot !== null) {
-    notes.push("Cursor has no global instruction file: its rule in this repo carries the review instructions");
-  }
   if (!s.flags.uninstall && s.agents.includes("goose")) {
     notes.push("Goose push hook: not written, because OpenQodex has not been tested with Goose's hooks. The hints ask Goose to review before a push, and the git pre-push hook checks every push where init adds it");
   }
@@ -481,6 +574,7 @@ async function runLocked(s: Setup): Promise<Outcome> {
   const mine: Action[] = [];
   const team: Action[] = [];
   const teamActions: Action[] = [];
+  const extraLines: string[] = [];
   let failed = false;
 
   s.chosen = { hook: null, mcp: mcp.on };
@@ -546,8 +640,10 @@ async function runLocked(s: Setup): Promise<Outcome> {
       const repo = planRepoFiles(s.repoRoot, record, s.guard);
       rootConfig = repo.rootConfig;
       team.push(...repo.actions);
-      await planConventionChoice(s, team);
-      await planReviewerList(s, team, record);
+      const conv = conventionNote(s);
+      if (conv !== null) extraLines.push(conv);
+      const revLine = await planReviewerList(s, team, record);
+      if (revLine !== null) extraLines.push(revLine);
       const hook = await hookChoiceFor(s, record);
       hookChoice = hook.hook;
       s.chosen.hook = hookChoice;
@@ -580,7 +676,7 @@ async function runLocked(s: Setup): Promise<Outcome> {
     }
     actions.push(...mine, ...team);
     if ([...runtimeActions].some((a) => a.failed)) {
-      printInstallPlan(s, mine, team, notes, targets, teamActions, hookChoice, mcp.on);
+      printInstallPlan(s, mine, team, notes, targets, teamActions, runtimeActions, gitHook, hookChoice, mcp.on, extraLines);
       process.stderr.write("openqodex init: nothing was written; the launcher hooks call cannot be set up (see above)\n");
       return { code: EXIT_TOOL_FAILED, ended: "stopped" };
     }
@@ -597,7 +693,7 @@ async function runLocked(s: Setup): Promise<Outcome> {
   if (s.flags.uninstall) {
     out("OpenQodex uninstall plan:");
     printPlan(actions, notes);
-  } else printInstallPlan(s, mine, team, notes, targets, teamActions, hookChoice, mcp.on);
+  } else printInstallPlan(s, mine, team, notes, targets, teamActions, runtimeActions, gitHook, hookChoice, mcp.on, extraLines);
 
   if (actions.some((a) => a.failed)) failed = true;
   const work = actions.filter((a) => a.apply !== undefined);
@@ -752,6 +848,9 @@ async function runLocked(s: Setup): Promise<Outcome> {
   if (s.repoRoot !== null && !s.flags.project) {
     out(`To put the agent files in this repo instead, for the team to commit: ${s.runner} init --project (the scanners and init's record stay in ~/.openqodex)`);
   }
+  if (s.repoRoot !== null) {
+    out(`Installed for this repository. Run ${s.runner} init in any other repository to add it there.`);
+  }
   // An agent reads its MCP servers when it starts.
   const mcpPaths = new Set(targets.filter(isMcp).map((t) => t.path));
   const mcpWritten = mcp.on ? [...new Set(agentActions.filter((a) => a.agent && mcpPaths.has(a.path) && s.written.includes(a.path)).map((a) => AGENT_NAMES[a.agent!]))] : [];
@@ -760,60 +859,26 @@ async function runLocked(s: Setup): Promise<Outcome> {
   return { code: failed ? EXIT_TOOL_FAILED : EXIT_OK, ended: "written" };
 }
 
-// Candidates are metadata only. A non-interactive install never chooses.
-async function planConventionChoice(s: Setup, actions: Action[]): Promise<void> {
-  if (s.repoRoot === null) return;
-  const candidates = instructionCandidates(s.repoRoot);
-  if (candidates.length === 0) return;
-  out("Convention files available:");
-  for (const file of candidates) out(`  ${file.path} (${file.bytes} bytes)`);
-  if (!interactive() || s.flags.yes || s.flags.dryRun) {
-    out("Ask the developer which files the reviewer may use, then set review.instructions_files in .openqodex/config.yaml. No files were selected.");
-    return;
+// One-line hint naming convention files when none are configured yet.
+function conventionNote(s: Setup): string | null {
+  if (s.repoRoot === null) return null;
+  let paths: readonly string[] = [];
+  try {
+    paths = loadConfig(s.repoRoot, undefined, { runtimeVersion: s.version }).config.instructionsFiles ?? [];
+  } catch {
+    // Broken config still prints the candidate hint.
   }
-  const loaded = loadConfig(s.repoRoot);
-  const prompts = await import("@clack/prompts");
-  const chosen = await prompts.multiselect<string>({
-    message: "Which convention files may the reviewer use?",
-    options: candidates.map((file) => ({ value: file.path, label: `${file.path} (${file.bytes} bytes)` })),
-    initialValues: (loaded.config.instructionsFiles ?? []).filter((path) => candidates.some((file) => file.path === path)),
-    required: false,
-  });
-  if (prompts.isCancel(chosen)) return;
-  // Keep explicit paths that the picker cannot list, including globs.
-  const paths = mergeInstructionChoice(loaded.config.instructionsFiles ?? [], candidates.map((file) => file.path), chosen);
-  if (JSON.stringify(paths) === JSON.stringify(loaded.config.instructionsFiles ?? [])) return;
-  const path = loaded.path ?? join(s.repoRoot, STATE_DIR, FOLDER_CONFIG);
-  const before = readRepoFile(s.repoRoot, path, CONFIG_MAX_BYTES);
-  const text = writeInstructionChoice(before ?? DEFAULT_CONFIG_YAML, paths);
-  const create = actions.find((action) => action.path === path && action.apply !== undefined);
-  if (create) {
-    const apply = create.apply!;
-    create.apply = async () => { await apply(); s.guard.write(path, text, { keepMode: true }); };
-    create.note += "; includes your chosen convention files";
-  } else {
-    actions.push({ verb: "update", path, note: "your chosen convention files", guard: { path, before }, apply: () => { s.guard.write(path, text, { keepMode: true }); } });
-  }
-}
-
-// One answer from a list for the reviewer list, or null when the developer cancels.
-async function pickOne(message: string, options: { value: string; label: string }[]): Promise<string | null> {
-  const prompts = await import("@clack/prompts");
-  const answer = await prompts.select<string>({ message, options });
-  return prompts.isCancel(answer) ? null : answer;
+  return conventionHint(s.repoRoot, paths);
 }
 
 // The project's reviewer list, when its config has none (review.reviewers
-// absent; an empty list is the team's choice and stays): the agent running
-// init first, then the other one when it can start here (defaultReviewerList).
-// In a terminal (not --yes, not --dry-run) the developer keeps it, reorders
-// it, leaves entries out or writes none; the agent and --yes path asks
-// nothing and writes it as planned. It is written
-// after whatever else the plan writes to the file, read back from disk, so a
-// convention choice and the file's own comments stay; init's record of a
-// file it created follows the new bytes, so uninstall still knows it.
-async function planReviewerList(s: Setup, actions: Action[], record: InstallRecord): Promise<void> {
-  if (s.repoRoot === null) return;
+// absent; an empty list is the team's choice and stays): both families at
+// medium effort, with the installer's agent first (defaultReviewerList).
+// Written with no second question. Read back from disk when applied so the
+// file's own comments stay, and init's record of a file it created follows
+// the new bytes so uninstall still knows it.
+async function planReviewerList(s: Setup, actions: Action[], record: InstallRecord): Promise<string | null> {
+  if (s.repoRoot === null) return null;
   const repoRoot = s.repoRoot;
   let loadedPath: string | null;
   let loadedConfig: Config;
@@ -824,13 +889,12 @@ async function planReviewerList(s: Setup, actions: Action[], record: InstallReco
   } catch {
     // A config that does not load, or needs a newer openqodex, is left as it
     // is; review names the problem.
-    return;
+    return null;
   }
   const path = loadedPath ?? join(repoRoot, STATE_DIR, FOLDER_CONFIG);
   const before = readRepoFile(repoRoot, path, CONFIG_MAX_BYTES);
   if (insertReviewerList(before ?? DEFAULT_CONFIG_YAML, []) === null) {
     const high = highEffortNote([...(loadedConfig.reviewers ?? []), ...(loadedConfig.sideBySide ?? [])], shown(s, path));
-    if (high !== null) out(high);
     if (before !== null && resolve(path) === resolve(repoRoot, CONFIG_FILE) && !isCiEnvironment()) {
       const check = needsReviewerFill(before);
       if (check.needed && !check.missingList) {
@@ -871,27 +935,21 @@ async function planReviewerList(s: Setup, actions: Action[], record: InstallReco
         }
       }
     }
-    return;
+    return high;
+  }
+  if (before !== null) {
+    return `No reviewer list in ${shown(s, path)}. Add review.reviewers there to choose reviewers.`;
   }
   const planned = actions.find((a) => a.path === path && a.apply !== undefined);
-  if (before === null && planned === undefined) return;
-  const proposed = await defaultReviewerList(machineDrivers(), repoRoot);
-  if (proposed.entries.length === 0) {
-    out(`Reviewer list: none written, since ${noneCanStart()} can start here; ${autoTries()}. Set review.reviewers in .openqodex/config.yaml to choose.`);
-    return;
-  }
-  const numbered = (entries: ReviewerEntry[], ready: boolean[]): string => entries.map((e, i) => `${i + 1}. ${plannedLabel(e, ready[i]!)}`).join("; ");
-  out(`Reviewer list for ${shown(s, path)}, tried top to bottom, shared by the whole team: ${numbered(proposed.entries, proposed.ready)}. An entry that cannot start on a teammate's machine is passed over with its reason.`);
-  let entries = proposed.entries;
-  if (interactive() && !s.flags.yes && !s.flags.dryRun) {
-    const kept = await chooseReviewerList(proposed.entries, proposed.ready, pickOne);
-    if (kept.length === 0) {
-      out(`Reviewer list: none written, as you chose; ${autoTries()}. Run ${s.runner} init again, or set review.reviewers in ${shown(s, path)}, to choose.`);
-      return;
-    }
-    entries = kept.map((i) => proposed.entries[i]!);
-    if (kept.join() !== proposed.entries.map((_, i) => i).join()) out(`Reviewer list as you chose it: ${numbered(entries, kept.map((i) => proposed.ready[i]!))}.`);
-  }
+  if (planned === undefined) return null;
+  const preferred = s.agents.includes("codex") && !s.agents.includes("claude-code")
+    ? "codex"
+    : s.agents.includes("claude-code") && !s.agents.includes("codex")
+      ? "claude"
+      : undefined;
+  const proposed = await defaultReviewerList(machineDrivers(), repoRoot, undefined, preferred);
+  if (proposed.entries.length === 0) return null;
+  const entries = proposed.entries;
   const write = (): void => {
     const now = readRepoFile(repoRoot, path, CONFIG_MAX_BYTES);
     if (now === null) return;
@@ -903,13 +961,10 @@ async function planReviewerList(s: Setup, actions: Action[], record: InstallReco
     if (owned !== undefined && owned.sha256 === sha256(now)) owned.sha256 = sha256(next.text);
     if (next.oldMin !== null) out(`${shown(s, path)} says min_version: ${next.oldMin}; openqodex older than ${REVIEWERS_SINCE} ignores the reviewer list, so raise min_version to ${REVIEWERS_SINCE} if teammates may run one.`);
   };
-  if (planned !== undefined) {
-    const apply = planned.apply!;
-    planned.apply = async () => { await apply(); write(); };
-    planned.note += "; with the reviewer list";
-  } else {
-    actions.push({ verb: "update", path, note: "the reviewer list, tried top to bottom", guard: { path, before }, apply: write });
-  }
+  const apply = planned.apply!;
+  planned.apply = async () => { await apply(); write(); };
+  planned.note += "; with the reviewer list";
+  return `Reviewers for ${shown(s, path)}: ${entries.map((e) => entryLabel(e)).join("; ")}.`;
 }
 
 // A path as the closing lines show it: inside the repo relative to it,
@@ -1045,7 +1100,7 @@ export async function run(args: string[]): Promise<number> {
       recordEvent("init.completed", () => ({ ended: outcome.ended, agents, scope: setup.scope, hook: setup.chosen?.hook ?? "none", mcp: setup.chosen?.mcp ?? false, inRepo: repoRoot !== null, interactive: interactive(), exitCode: outcome.code }));
       dispatch();
     }
-    if (outcome.code === EXIT_OK && installed) {
+    if (outcome.code === EXIT_OK && outcome.ended === "written") {
       // Whether a reviewer can start, checked whatever comes next, so "set up"
       // never hides a review that cannot run.
       const check = await reviewerCheck(setup);
@@ -1065,12 +1120,18 @@ export async function run(args: string[]): Promise<number> {
         firstReviewLine("unavailable");
         result = "unavailable";
       } else {
-        result = await reviewAfterInit({ repoRoot, runner: setup.runner, interactive: interactive() && !flags.yes, initFiles: setup.before, end, wholeRepo: check.wholeRepo });
-        if (result === "skipped") skipReason = end.why === "not now" ? "declined" : "no_change";
+        result = await reviewAfterInit({ repoRoot, runner: setup.runner, initFiles: setup.before, end, wholeRepo: check.wholeRepo });
+        if (result === "skipped") skipReason = "no_change";
       }
       recordEvent("init.first_review", () => ({ result, reviewerReady: ready, ...(skipReason !== undefined ? { skipReason } : {}) }));
       // The command to run next, by the launcher's full path: an npx install
       // puts no `openqodex` on PATH, and init never edits a shell profile.
+      // Printed only when no review finished, so an agent does not start a second one.
+      if (result !== "finished") {
+        out();
+        out(`Next: say "review my change with openqodex" to your agent, or run ${setup.runner} review`);
+      }
+    } else if (outcome.code === EXIT_OK && outcome.ended === "unchanged") {
       out();
       out(`Next: say "review my change with openqodex" to your agent, or run ${setup.runner} review`);
     } else if (outcome.ended === "unconfirmed") {
