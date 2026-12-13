@@ -102,7 +102,7 @@ Sent once for each OpenQodex home, by the background process that creates its in
 | `totalMs`, `changeMs`, `scanMs`, `graphMs`, `briefMs`, `reviewerMs`, `finalizeMs` | The time of each step, in milliseconds. |
 | `files`, `additions`, `deletions` | How many files and lines the change has. |
 | `candidates`, `findings`, `possible`, `observations`, `outsideChange`, `belowThreshold`, `notReviewed`, `dropped`, `lowConfidence` | How many entries each list of the report has. |
-| `findingsBySeverity`, `findingsByOrigin` | How many findings there were per severity, and from the reviewer and from scanners. |
+| `findingsBySeverity`, `findingsByOrigin` | Finding counts by severity and by source (reviewer or scanner). In a review, a scanner finding is one the reviewer confirmed from a scanner result. |
 | `candidatesTotal`, `candidatesDisposed` | How many scanner findings the reviewer was given and answered. |
 | `hunks`, `hunksCovered`, `missingCount` | How many changed parts there were, how many the reviewer was given, and how many gaps the review has. |
 | `graph` | The state of the code graph: `ok`, `partial`, `off`, `skipped` or `failed`. |

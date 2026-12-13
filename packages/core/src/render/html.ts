@@ -18,7 +18,7 @@
 // hash. Secrets are redacted in the display model before this runs.
 import { createHash } from "node:crypto";
 import type { Candidate, ImpactEdge, ImpactSummary, Report, ReportFinding } from "../types.js";
-import { passedLines } from "../types.js";
+import { findingSource, passedLines } from "../types.js";
 import type { Display, DisplayFile, DisplayHunk } from "./display.js";
 import { correctionRounds, coverageLine, disagreementLine, disagreementsOf, lowConfidenceReason, observationsOmittedLine, orderObservations, orderPossible, reviewModeText, ruleLabel, seatDetailLine, seatsHeading, verdictLine } from "./common.js";
 import { REPORT_CSS } from "./html-style.js";
@@ -625,8 +625,8 @@ function possibleSection(report: Report): string {
 function accounting(report: Report): string {
   const findings = report.findings ?? [];
   const scanners = report.scanners ?? [];
-  const own = findings.filter((f) => !f.candidate).length;
-  const fromScanners = findings.length - own;
+  const fromScanners = findings.filter((f) => findingSource(f) === "scanner").length;
+  const own = findings.length - fromScanners;
   const notKept = scanners.map((s) => [s.scanner, (s.rawCount || 0) - (s.keptCount || 0) - (s.stages?.shown || 0)] as const).filter(([, n]) => n > 0);
   const dropped = report.dropped ?? [];
   const notReviewed = report.not_reviewed ?? [];

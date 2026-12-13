@@ -1003,6 +1003,12 @@ export type ReportFinding = {
   rule?: RuleCitation;
 };
 
+// Where a finding came from for counting: "scanner" when a scanner raised it
+// or when the reviewer confirmed a scanner candidate, else "agent".
+export function findingSource(f: Pick<ReportFinding, "origin" | "candidate">): "agent" | "scanner" {
+  return f.origin === "scanner" || (typeof f.candidate === "string" && f.candidate.trim().length > 0) ? "scanner" : "agent";
+}
+
 // "incomplete": a review `review` ran whose completion record is incomplete.
 // It has no findings, judges nothing and is never finalized.
 export type Verdict = "passed" | "blocked" | "incomplete";
