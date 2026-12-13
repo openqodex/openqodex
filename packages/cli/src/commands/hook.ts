@@ -6,16 +6,17 @@
 // boundary: it does not know what a push sends. The git pre-push hook, which
 // git hands the exact ranges, is the authoritative check.
 import { execFile, spawn } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, rmSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { readText, sha256 } from "../agents/files.js";
-import { Guard } from "../agents/guarded-fs.js";
-import { gitCommonDir, gitDirs, gitPath, isConfigHookActive, repoRootOf } from "../agents/git.js";
+import { Guard, homeGuard } from "../agents/guarded-fs.js";
+import { gitCommonDir, gitDirs, gitPath, isConfigHookActive, repoRootOf, supportsConfigHooks } from "../agents/git.js";
 import { ownedFile, type Action } from "../agents/plan.js";
 import { pushFolders } from "../agents/push-command.js";
 import { withBoundary } from "../agents/lock.js";
-import { loadRecord, saveRecord, serialize, type InstallRecord } from "../agents/record.js";
+import { loadRecord, samePinned, saveRecord, serialize, type InstallRecord } from "../agents/record.js";
 import { EXIT_OK, EXIT_TOOL_FAILED } from "../exit-codes.js";
 import { readHomeReceipt, readHomeReceipts } from "../receipts.js";
 import type { GateReceipt, PushReason } from "@openqodex/core";
@@ -27,9 +28,10 @@ const execFileAsync = promisify(execFile);
 
 const USAGE = [
   "usage: openqodex hook check [--agent <claude-code|codex>]   (called by the agent hook, reads its JSON on stdin)",
-  "       openqodex hook install [--force]                      (adds a git pre-push hook to this repo)",
+  "       openqodex hook install [--force] [--yes]              (adds a git pre-push hook)",
   "       openqodex hook uninstall",
   "       openqodex hook pre-push                               (run by the git pre-push hook, reads git's lines on stdin)",
+  "       openqodex hook pre-push-global                        (run by the git 2.54+ global config hook)",
 ].join("\n");
 
 export const GIT_HOOK_MARKER = "# openqodex pre-push hook: openqodex hook uninstall removes it";
@@ -839,6 +841,153 @@ async function prePushGlobal(args: string[]): Promise<number> {
 
 // ---------- hook install / uninstall ----------
 
+// Shell-function wrapper for Git 2.54.0+ config hooks (Traps T2, T3, T13):
+// Git appends hook arguments at the end of `hook.openqodex.command`, so a bare
+// `... "$@" || [ $? -ne 1 ]` fails syntax. Wrapping in `f() { ... }; f`
+// passes Git's arguments safely, fails open when the launcher is missing or
+// exits non-1 (including downgrade to an older version that lacks
+// `pre-push-global`), and still stops the push on exit 1.
+export function configHookCommand(launcher: string): string {
+  const q = shQuote(launcher);
+  return `f() { [ -x ${q} ] || return 0; ${q} hook pre-push-global "$@" || [ $? -ne 1 ]; }; f`;
+}
+
+// Where `git config --global` writes on this machine.
+export function globalGitConfigPath(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.GIT_CONFIG_GLOBAL !== undefined && env.GIT_CONFIG_GLOBAL !== "") return env.GIT_CONFIG_GLOBAL;
+  const xdgBase = env.XDG_CONFIG_HOME && env.XDG_CONFIG_HOME !== "" ? env.XDG_CONFIG_HOME : join(homedir(), ".config");
+  const xdg = join(xdgBase, "git", "config");
+  if (existsSync(xdg)) return xdg;
+  return join(homedir(), ".gitconfig");
+}
+
+async function readGlobalConfigHook(): Promise<{ event: string | null; command: string | null; origin: string | null }> {
+  const get = async (key: string): Promise<{ value: string | null; origin: string | null }> => {
+    try {
+      const { stdout } = await execFileAsync("git", ["config", "--global", "--show-origin", "--get", key], { timeout: 5000 });
+      const line = stdout.replace(/\r?\n$/, "");
+      const tab = line.indexOf("\t");
+      if (tab === -1) return { value: line.trim() === "" ? null : line.trim(), origin: null };
+      const rawOrigin = line.slice(0, tab);
+      const origin = rawOrigin.startsWith("file:") ? rawOrigin.slice("file:".length) : rawOrigin;
+      const value = line.slice(tab + 1);
+      return { value: value === "" ? null : value, origin };
+    } catch {
+      return { value: null, origin: null };
+    }
+  };
+  const ev = await get("hook.openqodex.event");
+  const cmd = await get("hook.openqodex.command");
+  return { event: ev.value, command: cmd.value, origin: cmd.origin ?? ev.origin };
+}
+
+async function writeGlobalConfigHook(command: string): Promise<void> {
+  await execFileAsync("git", ["config", "--global", "hook.openqodex.event", "pre-push"], { timeout: 5000 });
+  await execFileAsync("git", ["config", "--global", "hook.openqodex.command", command], { timeout: 5000 });
+}
+
+async function removeGlobalConfigHook(createdFile?: string): Promise<void> {
+  try {
+    await execFileAsync("git", ["config", "--global", "--remove-section", "hook.openqodex"], { timeout: 5000 });
+  } catch {
+    // already absent
+  }
+  if (createdFile !== undefined && existsSync(createdFile)) {
+    const remaining = readText(createdFile);
+    if (remaining !== null && remaining.trim() === "") {
+      try {
+        rmSync(createdFile, { force: true });
+      } catch {
+        // leave if unwritable
+      }
+    }
+  }
+}
+
+export async function planGitConfigHook(record: InstallRecord, home: string): Promise<Action> {
+  const launcher = launcherPath(home);
+  const cmd = configHookCommand(launcher);
+  const current = await readGlobalConfigHook();
+  const path = current.origin ?? globalGitConfigPath();
+  const label = "git global pre-push hook";
+  if (current.event === "pre-push" && current.command === cmd) {
+    if (record.gitConfigHook === undefined) record.gitConfigHook = { path, command: cmd };
+    return { verb: "skip", path, note: `${label} already present` };
+  }
+  if (current.event !== null || current.command !== null) {
+    const ours =
+      (record.gitConfigHook !== undefined && current.command === record.gitConfigHook.command) ||
+      (current.command !== null && current.command.includes("hook pre-push-global"));
+    if (!ours) {
+      return { verb: "keep", path, note: `${label}: hook.openqodex is already set to another command; left alone` };
+    }
+    return {
+      verb: "update",
+      path,
+      note: `${label}: checks every push in repos with an OpenQodex settings file`,
+      apply: async () => {
+        await writeGlobalConfigHook(cmd);
+        const origin = (await readGlobalConfigHook()).origin ?? path;
+        record.gitConfigHook = {
+          path: origin,
+          command: cmd,
+          ...(record.gitConfigHook?.createdFile ? { createdFile: record.gitConfigHook.createdFile } : {}),
+        };
+      },
+    };
+  }
+  const existed = existsSync(path);
+  return {
+    verb: existed ? "update" : "create",
+    path,
+    note: `${label}: checks every push in repos with an OpenQodex settings file`,
+    apply: async () => {
+      await writeGlobalConfigHook(cmd);
+      const origin = (await readGlobalConfigHook()).origin ?? path;
+      record.gitConfigHook = { path: origin, command: cmd, ...(!existed ? { createdFile: origin } : {}) };
+    },
+  };
+}
+
+export async function planGitConfigHookRemoval(record: InstallRecord, home: string): Promise<Action | null> {
+  const current = await readGlobalConfigHook();
+  const launcher = launcherPath(home);
+  if (current.event === null && current.command === null) {
+    delete record.gitConfigHook;
+    return null;
+  }
+  const ours =
+    (record.gitConfigHook !== undefined && current.command === record.gitConfigHook.command) ||
+    current.command === configHookCommand(launcher) ||
+    (current.command !== null && current.command.includes("hook pre-push-global") && current.command.includes(launcher));
+  const path = record.gitConfigHook?.path ?? current.origin ?? globalGitConfigPath();
+  if (!ours) {
+    const had = record.gitConfigHook !== undefined;
+    delete record.gitConfigHook;
+    return had ? { verb: "keep", path, note: "git global pre-push hook was edited after install; left in place" } : null;
+  }
+  return {
+    verb: "remove",
+    path,
+    note: "git global pre-push hook",
+    apply: async () => {
+      await removeGlobalConfigHook(record.gitConfigHook?.createdFile);
+      delete record.gitConfigHook;
+    },
+  };
+}
+
+// Removes the global Git config hook on `update --rollback` (Trap T13) and
+// clears post-upgrade markers so a future upgrade can migrate cleanly again.
+export async function removeConfigHookForRollback(home: string): Promise<void> {
+  const record = loadRecord(home);
+  const before = serialize(record);
+  const action = await planGitConfigHookRemoval(record, home);
+  if (action?.apply !== undefined) await action.apply();
+  delete record.postUpgradeDone;
+  saveRecord(home, record, before, homeGuard(home));
+}
+
 // The pre-push hook. It hands git's lines to `hook pre-push`. Only exit 1
 // (block_on_severity is set and no passing review of what is pushed exists)
 // stops the push; a lookup or a launcher that cannot run exits 2 or 127,
@@ -864,6 +1013,38 @@ export function hookLine(command: string, args = '"$@"'): string {
   return `${command} hook pre-push ${args === "" ? "" : `${args} `}|| [ $? -ne 1 ]`;
 }
 
+// Marked block appended to `.husky/pre-push` or an existing foreign
+// `.git/hooks/pre-push` on Git older than 2.54.0 (Piece B7).
+export function hookMarkedBlock(command: string): string {
+  return [HOOK_BLOCK_START, GIT_HOOK_MARKER, hookLine(command, '"$@"'), HOOK_BLOCK_END].join("\n");
+}
+
+function hookBlockBounds(text: string): { start: number; end: number } | null {
+  const start = text.indexOf(HOOK_BLOCK_START);
+  if (start === -1) return null;
+  const endAt = text.indexOf(HOOK_BLOCK_END, start);
+  if (endAt === -1) return null;
+  return { start, end: endAt + HOOK_BLOCK_END.length };
+}
+
+function appendHookBlock(before: string | null, block: string): string {
+  if (before === null) return `#!/bin/sh\n${block}\n`;
+  if (before === "") return `${block}\n`;
+  return `${before}${before.endsWith("\n") ? "\n" : "\n\n"}${block}\n`;
+}
+
+function stripHookBlock(text: string): string | null {
+  const at = hookBlockBounds(text);
+  if (at === null) return null;
+  let before = text.slice(0, at.start);
+  let after = text.slice(at.end);
+  if (after.startsWith("\r\n")) after = after.slice(2);
+  else if (after.startsWith("\n")) after = after.slice(1);
+  // Drop one extra blank line we added before the block.
+  if (before.endsWith("\n\n")) before = before.slice(0, -1);
+  return `${before}${after}`;
+}
+
 const MANAGED_LINE = (manager: HookManager): string => hookLine(`npx -y openqodex@${__OPENQODEX_VERSION__}`, manager.args);
 
 async function hookFile(): Promise<{ repoRoot: string; path: string } | null> {
@@ -881,12 +1062,12 @@ export async function gitHookPath(repoRoot: string): Promise<string> {
 // arguments. Lefthook inserts them raw in place of {1} and {2} in its `run`
 // line, so a remote URL holding a quote and `$(...)` would run as shell code:
 // the lefthook line passes none, and the push is looked up against origin.
-type HookManager = { label: string; args: string };
+type HookManager = { kind: "husky" | "lefthook"; label: string; args: string };
 
 function hookManager(repoRoot: string): HookManager | null {
-  if (existsSync(join(repoRoot, ".husky"))) return { label: "husky (.husky/pre-push)", args: '"$@"' };
+  if (existsSync(join(repoRoot, ".husky"))) return { kind: "husky", label: "husky (.husky/pre-push)", args: '"$@"' };
   for (const name of ["lefthook.yml", "lefthook.yaml", ".lefthook.yml", ".lefthook.yaml"]) {
-    if (existsSync(join(repoRoot, name))) return { label: `lefthook (${name}, under pre-push commands)`, args: "" };
+    if (existsSync(join(repoRoot, name))) return { kind: "lefthook", label: `lefthook (${name}, under pre-push commands)`, args: "" };
   }
   return null;
 }
@@ -906,23 +1087,170 @@ async function applyAll(actions: Action[]): Promise<void> {
 
 // The answer init records for its hook question; `hook install` records
 // yes and `hook uninstall` forgets it, so a later init does not undo either.
-export function setHookChoice(record: InstallRecord, repo: string, hook: "pre-push" | "none"): void {
+export function setHookChoice(record: InstallRecord, repo: string, hook: "pre-push" | "none", commonDir?: string | null): void {
   record.hookChoices = record.hookChoices.filter((c) => c.repo !== repo);
   record.hookChoices.push({ repo, hook });
+  if (commonDir !== undefined && commonDir !== null) {
+    record.hookCommonDirs = (record.hookCommonDirs ?? []).filter((c) => c.commonDir !== commonDir);
+    record.hookCommonDirs.push({ commonDir, hook });
+  }
+}
+
+export async function clearHookChoice(record: InstallRecord, repo: string, commonDir?: string | null): Promise<void> {
+  record.hookChoices = record.hookChoices.filter((c) => c.repo !== repo);
+  const common = commonDir !== undefined ? commonDir : await gitCommonDir(repo);
+  if (common !== null && record.hookCommonDirs !== undefined) {
+    let stillUsed = false;
+    for (const c of record.hookChoices) {
+      if ((await gitCommonDir(c.repo)) === common) {
+        stillUsed = true;
+        break;
+      }
+    }
+    if (!stillUsed) {
+      record.hookCommonDirs = record.hookCommonDirs.filter((c) => c.commonDir !== common);
+      if (record.hookCommonDirs.length === 0) delete record.hookCommonDirs;
+    }
+  }
+}
+
+function planHookBlockInstall(opts: {
+  path: string;
+  block: string;
+  usesLauncher: boolean;
+  label: string;
+  record: InstallRecord;
+  guard: Guard;
+}): Action {
+  const { path, block, usesLauncher, label, record, guard } = opts;
+  const before = readText(path);
+  const blocks = record.hookBlocks ?? [];
+  const rec = blocks.find((b) => b.path === path);
+  const remember = (createdFile: boolean): void => {
+    const next = (record.hookBlocks ?? []).filter((b) => b.path !== path);
+    next.push({ path, block, createdFile, usesLauncher });
+    record.hookBlocks = next;
+  };
+  if (before === null) {
+    return {
+      verb: "create",
+      path,
+      note: `${label}: add OpenQodex pre-push block`,
+      guard: { path, before },
+      apply: () => {
+        guard.write(path, appendHookBlock(null, block), { mode: 0o755 });
+        remember(true);
+      },
+    };
+  }
+  const at = hookBlockBounds(before);
+  if (at === null) {
+    return {
+      verb: "append",
+      path,
+      note: `${label}: append OpenQodex pre-push block`,
+      guard: { path, before },
+      apply: () => {
+        guard.write(path, appendHookBlock(before, block), { mode: 0o755, keepMode: true });
+        remember(false);
+      },
+    };
+  }
+  const existing = before.slice(at.start, at.end);
+  if (existing === block) {
+    if (rec === undefined) remember(false);
+    return { verb: "skip", path, note: `${label} block already present` };
+  }
+  const ours = (rec !== undefined && existing === rec.block) || samePinned(block, existing);
+  if (ours) {
+    const replaced = before.slice(0, at.start) + block + before.slice(at.end);
+    return {
+      verb: "replace",
+      path,
+      note: `${label}: update OpenQodex pre-push block`,
+      guard: { path, before },
+      apply: () => {
+        guard.write(path, replaced, { mode: 0o755, keepMode: true });
+        remember(rec?.createdFile ?? false);
+      },
+    };
+  }
+  return { verb: "keep", path, note: `${label} block was edited; left as it is` };
+}
+
+function planHookBlockRemoval(path: string, record: InstallRecord, guard: Guard): Action | null {
+  const before = readText(path);
+  const rec = (record.hookBlocks ?? []).find((b) => b.path === path);
+  const forget = (): void => {
+    if (record.hookBlocks === undefined) return;
+    record.hookBlocks = record.hookBlocks.filter((b) => b.path !== path);
+    if (record.hookBlocks.length === 0) delete record.hookBlocks;
+  };
+  if (before === null) {
+    forget();
+    return null;
+  }
+  const at = hookBlockBounds(before);
+  if (at === null) {
+    forget();
+    return null;
+  }
+  const existing = before.slice(at.start, at.end);
+  const ours = (rec !== undefined && (existing === rec.block || samePinned(rec.block, existing))) || existing.includes(GIT_HOOK_MARKER);
+  if (!ours) {
+    forget();
+    return rec !== undefined ? { verb: "keep", path, note: "git pre-push hook block was edited after install; left in place" } : null;
+  }
+  const stripped = stripHookBlock(before);
+  if (stripped === null) {
+    forget();
+    return null;
+  }
+  const onlyShebang = stripped.trim() === "" || stripped.trim() === "#!/bin/sh";
+  const removeWhole = Boolean(rec?.createdFile) && onlyShebang;
+  return {
+    verb: removeWhole ? "remove" : "update",
+    path,
+    note: removeWhole ? "git pre-push hook" : "remove OpenQodex block from pre-push hook",
+    guard: { path, before },
+    apply: () => {
+      if (removeWhole) guard.remove(path);
+      else guard.write(path, stripped, { keepMode: true });
+      forget();
+    },
+  };
 }
 
 export type GitHookPlan = {
   path: string;
-  // Set when the repo runs its hooks through a hook manager: nothing is written.
+  // Set when the repo runs its hooks through a hook manager.
   manager: string | null;
-  // A pre-push hook that is not ours is there and --force was not given.
+  // A pre-push hook that is not ours is there and --force / --yes was not given.
   foreign: boolean;
+  // True when the plan writes a global Git 2.54.0+ config hook.
+  configHook: boolean;
+  // True when the plan writes a marked block into a tracked repo file (e.g. .husky/pre-push).
+  inRepo: boolean;
   action: Action;
 };
 
-// What installing the pre-push hook would do. The runtime and launcher it
-// calls are planned separately (planRuntime).
-export async function planGitHook(repoRoot: string, record: InstallRecord, home: string, force: boolean, guard: Guard): Promise<GitHookPlan> {
+// What installing the pre-push hook would do. On Git 2.54.0+, writes the
+// machine-wide Git config hook (Piece B5). On older Git, writes `.git/hooks/pre-push`
+// or, when `allowBlock` is true (with consent, never during background upgrade),
+// appends a marked block into `.husky/pre-push` or a foreign pre-push hook (Piece B7).
+export async function planGitHook(
+  repoRoot: string,
+  record: InstallRecord,
+  home: string,
+  force: boolean,
+  guard: Guard,
+  opts: { allowBlock?: boolean } = {},
+): Promise<GitHookPlan> {
+  if (await supportsConfigHooks(repoRoot)) {
+    const action = await planGitConfigHook(record, home);
+    return { path: action.path, manager: null, foreign: false, configHook: true, inRepo: false, action };
+  }
+
   const path = await gitHookPath(repoRoot);
   // The hooks folder git names (core.hooksPath can move it) is one init writes.
   guard.add(dirname(path));
@@ -930,10 +1258,19 @@ export async function planGitHook(repoRoot: string, record: InstallRecord, home:
   const manager = hookManager(repoRoot);
   const label = "git pre-push hook";
   if (manager !== null) {
+    if (manager.kind === "husky" && opts.allowBlock) {
+      const huskyPath = join(repoRoot, ".husky", "pre-push");
+      guard.add(dirname(huskyPath));
+      const block = hookMarkedBlock(`npx -y openqodex@${__OPENQODEX_VERSION__}`);
+      const action = planHookBlockInstall({ path: huskyPath, block, usesLauncher: false, label: "husky pre-push hook", record, guard });
+      return { path: huskyPath, manager: manager.label, foreign: false, configHook: false, inRepo: true, action };
+    }
     return {
       path,
       manager: manager.label,
       foreign: false,
+      configHook: false,
+      inRepo: false,
       action: { verb: "keep", path, note: `${label}: this repo manages its hooks with ${manager.label}; add ${MANAGED_LINE(manager)} there` },
     };
   }
@@ -949,21 +1286,30 @@ export async function planGitHook(repoRoot: string, record: InstallRecord, home:
   };
   if (current === script) {
     remember();
-    return { path, manager, foreign: false, action: { verb: "skip", path, note: `${label} already present` } };
+    return { path, manager, foreign: false, configHook: false, inRepo: false, action: { verb: "skip", path, note: `${label} already present` } };
   }
   const foreign = current !== null && !ownedFile(record, path, current);
   if (foreign && !force) {
+    if (opts.allowBlock || hookBlockBounds(current) !== null) {
+      const block = hookMarkedBlock(shQuote(launcher));
+      const action = planHookBlockInstall({ path, block, usesLauncher: true, label, record, guard });
+      return { path, manager, foreign: false, configHook: false, inRepo: false, action };
+    }
     return {
       path,
       manager,
       foreign: true,
-      action: { verb: "keep", path, note: `${label}: a hook openqodex did not write is there; add ${hookLine(shQuote(launcher))} to it, or run openqodex hook install --force` },
+      configHook: false,
+      inRepo: false,
+      action: { verb: "keep", path, note: `${label}: a hook openqodex did not write is there; add ${hookLine(shQuote(launcher))} to it, run openqodex hook install --yes to append a marked block, or run openqodex hook install --force` },
     };
   }
   return {
     path,
     manager,
     foreign: false,
+    configHook: false,
+    inRepo: false,
     action: {
       verb: current === null ? "create" : foreign ? "replace" : "update",
       path,
@@ -982,9 +1328,10 @@ export async function planGitHook(repoRoot: string, record: InstallRecord, home:
   };
 }
 
-// What removing the pre-push hook would do; null when no hook is there.
-// The newest hook --force set aside is put back.
-export async function planGitHookRemoval(repoRoot: string, record: InstallRecord, home: string, guard: Guard): Promise<Action | null> {
+// What removing the repo-level pre-push hook (whole file or marked blocks in
+// `.git/hooks/pre-push` / `.husky/pre-push`) would do.
+export async function planGitHookRemovals(repoRoot: string, record: InstallRecord, home: string, guard: Guard): Promise<Action[]> {
+  const actions: Action[] = [];
   const path = await gitHookPath(repoRoot);
   guard.add(dirname(path));
   const current = readText(path);
@@ -993,44 +1340,87 @@ export async function planGitHookRemoval(repoRoot: string, record: InstallRecord
   const forget = (): void => {
     record.files = record.files.filter((f) => f.path !== path);
   };
-  if (!ours) {
+  if (ours) {
+    const backups = record.backups.filter((b) => b.of === path);
+    const last = backups[backups.length - 1];
+    const restore = last !== undefined && readText(last.path) !== null;
+    actions.push({
+      verb: restore ? "restore" : "remove",
+      path,
+      note: restore ? "git pre-push hook removed; the previous hook is put back" : "git pre-push hook",
+      guard: { path, before: current },
+      apply: () => {
+        guard.remove(path);
+        if (restore) {
+          guard.rename(last.path, path);
+          record.backups = record.backups.filter((b) => b !== last);
+        }
+        forget();
+      },
+    });
+  } else {
     forget();
-    if (current === null) return null;
-    return recorded ? { verb: "keep", path, note: "git pre-push hook was edited after install; left in place" } : null;
+    const blockAction = planHookBlockRemoval(path, record, guard);
+    if (blockAction !== null) actions.push(blockAction);
+    else if (current !== null && recorded) {
+      actions.push({ verb: "keep", path, note: "git pre-push hook was edited after install; left in place" });
+    }
   }
-  const backups = record.backups.filter((b) => b.of === path);
-  const last = backups[backups.length - 1];
-  const restore = last !== undefined && readText(last.path) !== null;
-  return {
-    verb: restore ? "restore" : "remove",
-    path,
-    note: restore ? "git pre-push hook removed; the previous hook is put back" : "git pre-push hook",
-    guard: { path, before: current },
-    apply: () => {
-      guard.remove(path);
-      if (restore) {
-        guard.rename(last.path, path);
-        record.backups = record.backups.filter((b) => b !== last);
-      }
-      forget();
-    },
-  };
+  const huskyPath = join(repoRoot, ".husky", "pre-push");
+  if (huskyPath !== path && existsSync(huskyPath)) {
+    guard.add(dirname(huskyPath));
+    const huskyAction = planHookBlockRemoval(huskyPath, record, guard);
+    if (huskyAction !== null) actions.push(huskyAction);
+  }
+  return actions;
+}
+
+// Kept for callers expecting a single action.
+export async function planGitHookRemoval(repoRoot: string, record: InstallRecord, home: string, guard: Guard): Promise<Action | null> {
+  const actions = await planGitHookRemovals(repoRoot, record, home, guard);
+  return actions[0] ?? null;
+}
+
+async function confirmHookWrite(question: string): Promise<boolean> {
+  const prompts = await import("@clack/prompts");
+  const answer = await prompts.confirm({ message: question, initialValue: true });
+  return !prompts.isCancel(answer) && answer === true;
 }
 
 async function install(args: string[]): Promise<number> {
   const force = args.includes("--force");
-  const unknown = args.filter((a) => a !== "--force");
+  const yes = args.includes("--yes") || args.includes("-y");
+  const unknown = args.filter((a) => a !== "--force" && a !== "--yes" && a !== "-y");
   if (unknown.length > 0) return fail(`openqodex hook install: unknown argument: ${unknown[0]}\n${USAGE}`);
   const target = await hookFile();
   if (target === null) return fail("openqodex hook install: run it inside a git repository");
   const home = openqodexHomeDir();
   const launcher = launcherPath(home);
-  const manager = hookManager(target.repoRoot);
-  if (manager !== null) {
+  const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  const useConfigHook = await supportsConfigHooks(target.repoRoot);
+  const manager = useConfigHook ? null : hookManager(target.repoRoot);
+
+  if (manager !== null && manager.kind === "lefthook") {
     process.stdout.write(
       `This repo manages its git hooks with ${manager.label}. Add this line to its pre-push hook:\n  ${MANAGED_LINE(manager)}\nNothing was written.\n`,
     );
     return EXIT_OK;
+  }
+
+  let allowBlock = yes;
+  if (!useConfigHook && manager !== null && manager.kind === "husky" && !yes) {
+    if (interactive) {
+      allowBlock = await confirmHookWrite(`Add an OpenQodex pre-push block to ${join(target.repoRoot, ".husky", "pre-push")}?`);
+      if (!allowBlock) {
+        process.stdout.write("Nothing was written.\n");
+        return EXIT_OK;
+      }
+    } else {
+      process.stdout.write(
+        `This repo manages its git hooks with ${manager.label}. Add this line to its pre-push hook:\n  ${MANAGED_LINE(manager)}\nOr run openqodex hook install --yes to append an OpenQodex marked block to .husky/pre-push.\nNothing was written.\n`,
+      );
+      return EXIT_OK;
+    }
   }
 
   const guard = new Guard({ repoRoot: target.repoRoot, gitFolders: await gitDirs(target.repoRoot), roots: [home] });
@@ -1043,20 +1433,34 @@ async function install(args: string[]): Promise<number> {
       const refused = runtime.find((a) => a.failed);
       if (refused) return fail(`openqodex hook install: ${refused.path}: ${refused.note}`);
       await applyAll(runtime);
-      const plan = await planGitHook(target.repoRoot, record, home, force, guard);
+      let plan = await planGitHook(target.repoRoot, record, home, force, guard, { allowBlock });
+      if (plan.foreign && interactive && !force) {
+        const ok = await confirmHookWrite(`${target.path} already exists. Append an OpenQodex pre-push block to it?`);
+        if (!ok) {
+          process.stdout.write("Nothing was written.\n");
+          return EXIT_OK;
+        }
+        plan = await planGitHook(target.repoRoot, record, home, force, guard, { allowBlock: true });
+      }
       if (plan.foreign) {
         return fail(
-          `openqodex hook install: ${target.path} already exists and is not ours. Add this line to it:\n  ${hookLine(shQuote(launcher))}\nor run openqodex hook install --force to replace it (the old hook is kept beside it).`,
+          `openqodex hook install: ${target.path} already exists and is not ours. Add this line to it:\n  ${hookLine(shQuote(launcher))}\nor run openqodex hook install --yes to append an OpenQodex marked block, or --force to replace it (the old hook is kept beside it).`,
         );
       }
       if (plan.action.verb === "skip") {
-        process.stdout.write(`The OpenQodex pre-push hook is already installed: ${target.path}\n`);
+        process.stdout.write(`The OpenQodex pre-push hook is already installed: ${plan.path}\n`);
+        return EXIT_OK;
+      }
+      if (plan.action.apply === undefined) {
+        process.stdout.write(`${plan.action.note}\n`);
         return EXIT_OK;
       }
       await applyAll([plan.action]);
-      setHookChoice(record, target.repoRoot, "pre-push");
+      setHookChoice(record, target.repoRoot, "pre-push", await gitCommonDir(target.repoRoot));
       process.stdout.write(
-        `Installed the OpenQodex pre-push hook: ${target.path}\nBefore each push it checks for a review of what the push sends (openqodex review), and stops the push only when the config sets block_on_severity and that review is missing or blocked. Undo: openqodex hook uninstall\n`,
+        plan.configHook
+          ? `Installed the OpenQodex global pre-push hook: ${plan.path}\nBefore each push in any repository with an OpenQodex settings file, it checks for a review of what the push sends (openqodex review), and stops the push only when the config sets block_on_severity and that review is missing or blocked. Undo: openqodex hook uninstall\n`
+          : `Installed the OpenQodex pre-push hook: ${plan.path}\nBefore each push it checks for a review of what the push sends (openqodex review), and stops the push only when the config sets block_on_severity and that review is missing or blocked. Undo: openqodex hook uninstall\n`,
       );
       return EXIT_OK;
     } finally {
@@ -1068,33 +1472,50 @@ async function install(args: string[]): Promise<number> {
 async function uninstall(args: string[]): Promise<number> {
   if (args.length > 0) return fail(`openqodex hook uninstall: unknown argument: ${args[0]}\n${USAGE}`);
   const target = await hookFile();
-  if (target === null) return fail("openqodex hook uninstall: run it inside a git repository");
   const home = openqodexHomeDir();
-  const guard = new Guard({ repoRoot: target.repoRoot, gitFolders: await gitDirs(target.repoRoot), roots: [home] });
+  const guard =
+    target !== null
+      ? new Guard({ repoRoot: target.repoRoot, gitFolders: await gitDirs(target.repoRoot), roots: [home] })
+      : homeGuard(home);
   return withBoundary(home, { wait: 60_000 }, async () => {
     const record = loadRecord(home);
     const recordBefore = serialize(record);
     try {
-      const current = readText(target.path);
-      const action = await planGitHookRemoval(target.repoRoot, record, home, guard);
-      if (action === null || action.apply === undefined) {
+      const actions: Action[] = [];
+      if (target !== null) {
+        actions.push(...(await planGitHookRemovals(target.repoRoot, record, home, guard)));
+      }
+      const configAction = await planGitConfigHookRemoval(record, home);
+      if (configAction !== null) actions.push(configAction);
+      const applicable = actions.filter((a) => a.apply !== undefined);
+      if (applicable.length === 0) {
+        if (target === null) {
+          process.stdout.write("No pre-push hook is installed.\n");
+          return EXIT_OK;
+        }
+        const current = readText(target.path);
+        const kept = actions.find((a) => a.verb === "keep");
         process.stdout.write(
-          current === null
-            ? "No pre-push hook is installed.\n"
-            : action !== null
-              ? `${target.path} was edited after install; left in place.\n`
+          kept !== undefined
+            ? `${kept.path} was edited after install; left in place.\n`
+            : current === null
+              ? "No pre-push hook is installed.\n"
               : `${target.path} is not the OpenQodex hook; left in place.\n`,
         );
         return EXIT_OK;
       }
-      await applyAll([action]);
+      await applyAll(applicable);
       // A later init asks again.
-      record.hookChoices = record.hookChoices.filter((c) => c.repo !== target.repoRoot);
-      process.stdout.write(
-        action.verb === "restore"
-          ? `Removed the OpenQodex pre-push hook and put the previous hook back: ${target.path}\n`
-          : `Removed the OpenQodex pre-push hook: ${target.path}\n`,
-      );
+      if (target !== null) await clearHookChoice(record, target.repoRoot);
+      for (const action of applicable) {
+        process.stdout.write(
+          action.verb === "restore"
+            ? `Removed the OpenQodex pre-push hook and put the previous hook back: ${action.path}\n`
+            : action.verb === "update"
+              ? `Removed the OpenQodex pre-push block from ${action.path}\n`
+              : `Removed the OpenQodex pre-push hook: ${action.path}\n`,
+        );
+      }
       return EXIT_OK;
     } finally {
       saveRecord(home, record, recordBefore, guard);

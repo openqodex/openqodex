@@ -26,6 +26,14 @@ export type InstallRecord = {
   // The same choice keyed by canonical git common dir, so linked work trees of
   // a repository share `--hook none` even if the first work tree is gone.
   hookCommonDirs?: { commonDir: string; hook: "pre-push" | "none" }[];
+  // Global Git 2.54.0+ config hook (`hook.openqodex.*`), recorded when
+  // OpenQodex wrote it so uninstall and rollback remove it only while ours.
+  gitConfigHook?: { path: string; command: string; createdFile?: string };
+  // Marked blocks (# openqodex:start ... # openqodex:end) added to an existing
+  // pre-push hook or .husky/pre-push on Git older than 2.54.0.
+  hookBlocks?: { path: string; block: string; createdFile: boolean; usesLauncher: boolean }[];
+  // One-time post-upgrade migration ids already completed on this home.
+  postUpgradeDone?: string[];
   // Files we rewrote in place (the Day 0 .gitignore holding "*"): the
   // original bytes, and the sha256 of what we wrote, so uninstall restores them.
   migrations: { path: string; original: string; sha256: string }[];
@@ -102,6 +110,9 @@ export function isEmpty(record: InstallRecord): boolean {
       record.backups.length +
       record.runtimes.length +
       record.hookChoices.length +
+      (record.hookCommonDirs?.length ?? 0) +
+      (record.gitConfigHook !== undefined ? 1 : 0) +
+      (record.hookBlocks?.length ?? 0) +
       record.migrations.length +
       record.pointers.length +
       record.teamChoices.length +
