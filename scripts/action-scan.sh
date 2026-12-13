@@ -171,6 +171,9 @@ node_bin="$(program node)" || refuse node
 npx_bin="$(program npx)" || refuse npx
 npm_bin="$(program npm)" || npm_bin=""
 
+# Validate workflow reviewer inputs before any event or review-mode branch.
+"$node_bin" "$(dirname "${BASH_SOURCE[0]}")/action-reviewers.mjs" --validate
+
 out_dir="$(mktemp -d "${RUNNER_TEMP}/openqodex-XXXXXX")"
 # The PATH the programs get: a folder of links named for each program the
 # script validated, pointing at the resolved files, then the system folders.
@@ -427,11 +430,11 @@ run_review() (
     export OPENQODEX_HOME="${out_dir}/review-home" OPENQODEX_PROVIDERS=1
     for provider in $enabled; do
       case "$provider" in
-        openai) export OPENAI_API_KEY="$openai_key" ;;
-        openrouter) export OPENROUTER_API_KEY="$openrouter_key" ;;
-        deepseek) export DEEPSEEK_API_KEY="$deepseek_key" ;;
-        litellm) export LITELLM_API_KEY="$litellm_key" ;;
-        custom) export OPENQODEX_API_KEY="$custom_key" ;;
+        openai) [ -n "$openai_key" ] && export OPENAI_API_KEY="$openai_key" ;;
+        openrouter) [ -n "$openrouter_key" ] && export OPENROUTER_API_KEY="$openrouter_key" ;;
+        deepseek) [ -n "$deepseek_key" ] && export DEEPSEEK_API_KEY="$deepseek_key" ;;
+        litellm) [ -n "$litellm_key" ] && export LITELLM_API_KEY="$litellm_key" ;;
+        custom) [ -n "$custom_key" ] && export OPENQODEX_API_KEY="$custom_key" ;;
       esac
     done
   fi
@@ -536,6 +539,10 @@ elif wants claude; then
   if [ -n "$listed" ] && wants codex; then note="${note} The config's list also names Codex, and ${codex_why}."; fi
 elif wants antigravity; then
   note="No selected reviewer is available. Antigravity needs agy on the runner's PATH."
+elif [ -n "${REVIEWER-}" ]; then
+  note="The workflow reviewer ${REVIEWER} cannot run here: ${codex_why}, so this job runs the scanners only."
+elif [ "$keyed" -gt 0 ]; then
+  note="No matching provider key is set on this step, and ${codex_why}, so this job runs the scanners only."
 else
   note="The config's reviewer list names Codex only, and ${codex_why}, so this job runs the scanners only."
 fi
@@ -685,7 +692,7 @@ fi
       echo "OpenQodex review: nothing to review. The change has no file left after the config's exclusions."
       ;;
     off)
-      if [ -n "$key" ] || [ "$REVIEW" = "required" ] || [ -n "$listed" ]; then echo "$note"; fi
+      if [ -n "$key" ] || [ -n "$openai_key" ] || [ -n "$openrouter_key" ] || [ -n "$deepseek_key" ] || [ -n "$litellm_key" ] || [ -n "$custom_key" ] || [ "$REVIEW" = "required" ] || [ -n "$listed" ] || [ "$keyed" -gt 0 ] || [ -n "${REVIEWER-}" ]; then echo "$note"; fi
       ;;
   esac
   if [ "$REVIEW" = "required" ] && [ "$review_status" != "complete" ] && [ "$review_status" != "skipped" ]; then

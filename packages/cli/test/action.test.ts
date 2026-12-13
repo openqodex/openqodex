@@ -637,6 +637,73 @@ describe("the review mode, without a reviewer", () => {
     expect(realpathSync(join(links, "agy"))).toBe(realpathSync(join(agy, "agy")));
   });
 
+  it("R45. LiteLLM without LITELLM_API_KEY completes a keyless review without forwarding unrelated keys", async () => {
+    const { dir, base } = pullRequest(null, null);
+    const folder = tempDir("oq-action-litellm-");
+    const log = join(folder, "requests");
+    const config = join(folder, "config.json");
+    writeFileSync(config, JSON.stringify({ repo: dir, log }));
+    const server = spawn(process.execPath, [join(here, "../../../tests/chat-stub.mjs"), config], { stdio: ["ignore", "pipe", "inherit"] });
+    try {
+      const port = await new Promise<string>((resolve, reject) => {
+        server.once("error", reject);
+        server.once("exit", () => reject(new Error("The model server stopped")));
+        createInterface({ input: server.stdout }).once("line", (line) => resolve(line.split(" ")[1]!));
+      });
+      const calls = callsFile();
+      const r = runStep(dir, {
+        ...noAgents(), EVENT_NAME: "pull_request", BASE_SHA: base, OQ_ONLY_SQLLINT: "1", OQ_KEYS: calls,
+        REVIEWER: "litellm:local/test", PROVIDER_BASE_URL: `http://127.0.0.1:${port}/v1`,
+        OPENAI_API_KEY: workflowKeys.OPENAI_API_KEY,
+        ANTHROPIC_API_KEY: workflowKeys.ANTHROPIC_API_KEY,
+      });
+      expect(outputOf(r.outputs, "review-status"), r.stdout + r.stderr).toBe("complete");
+      expect(outputOf(r.outputs, "reviewer")).toBe("litellm local/test");
+      expect(readFileSync(calls, "utf8")).toMatch(/^(doctor \n)+review \n$/);
+      const requests = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+      expect(requests.length).toBeGreaterThan(0);
+      for (const request of requests) expect(request).toMatchObject({ authorization: null, model: "local/test", path: "/v1/chat/completions" });
+      expect(r.stdout + r.stderr + r.outputs + r.summary).not.toContain(KEY);
+    } finally {
+      server.kill();
+    }
+  });
+
+  it("R46. a bracketed Claude model suffix such as claude:sonnet[1m] is accepted and passed to review", () => {
+    const args = callsFile();
+    const r = runStep(gitRepo().dir, { ...noAgents(), REVIEWER: "claude:sonnet[1m]", REVIEW: "off", OQ_ARGS: args });
+    expect(r.status, r.stderr).toBe(0);
+    expect(outputOf(r.outputs, "review-status")).toBe("off");
+    const claude = standInAgent("claude", action.inputs["claude-code-version"]!.default!);
+    const args2 = callsFile();
+    const r2 = runStep(gitRepo().dir, { ...noAgents(), REVIEWER: "claude:sonnet[1m]", ANTHROPIC_API_KEY: KEY, OQ_ARGS: args2, OQ_ONLY_SQLLINT: "1" }, [claude]);
+    expect(r2.status, r2.stderr).toBe(0);
+    expect(readFileSync(args2, "utf8")).toContain("--reviewer claude:sonnet[1m]");
+  });
+
+  it("R47. invalid reviewer or provider-base-url fails fast even when review is off, on a fork, or on another event", () => {
+    const { dir, base } = pullRequest(null, null);
+    for (const extra of [
+      { REVIEW: "off", REVIEWER: "openai:gpt-4.1", PROVIDER_BASE_URL: "https://example.org/v1" },
+      { EVENT_NAME: "pull_request", BASE_SHA: base, FORK_PR: "true", REVIEWER: "bad reviewer" },
+      { EVENT_NAME: "workflow_dispatch", REVIEWER: "openai" },
+    ]) {
+      const r = runStep(dir, { ...noAgents(), ...extra });
+      expect(r.status, JSON.stringify(extra)).toBe(1);
+      expect(r.stderr, JSON.stringify(extra)).toContain("::error title=OpenQodex input::");
+    }
+  });
+
+  it("R48. scanners-only note does not claim config lists Codex only for a workflow override or mixed keyed list", () => {
+    const mixed = listedRepo("version: 1\nreview:\n  reviewers:\n    - provider: openai\n      model: gpt-4.1\n    - tool: codex\n");
+    const r1 = runStep(mixed, noAgents());
+    expect(r1.stdout.split("\n")[1]).not.toContain("names Codex only");
+    expect(r1.stdout.split("\n")[1]).toContain("No matching provider key");
+    const r2 = runStep(gitRepo().dir, { ...noAgents(), REVIEWER: "codex" });
+    expect(r2.stdout.split("\n")[1]).not.toContain("config's reviewer list names Codex only");
+    expect(r2.stdout.split("\n")[1]).toContain("workflow reviewer codex");
+  });
+
   it("R39. a list of keyed providers alone runs the scanners only, even with the Anthropic key, and forces no Claude Code", () => {
     const calls = callsFile();
     const why = "No matching provider key is set on this step, so this job runs the scanners only.";
