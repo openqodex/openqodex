@@ -70,6 +70,7 @@ import {
   seatNames,
   passedLines,
   REVIEWER_SPECS,
+  defaultReviewerEffort,
   hostReviewer,
   reviewerSpec,
   reviewerLabel,
@@ -1223,9 +1224,11 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       // coverage is the brief and the correction rounds only. The brain's own
       // log of a model reviewer's tools is complete.
       const traced = agent ? agent.driver.traced : true;
-      // The list entry's model and effort, for either agent; none for `auto`
-      // or a reviewer named alone, which take their agent's own default.
-      const tuned = { ...(agent?.entry?.model !== undefined ? { model: agent.entry.model } : {}), ...(agent?.entry?.effort !== undefined ? { effort: agent.entry.effort } : {}) };
+      // The list entry's model and effort, with medium as the runtime default
+      // effort for tools that take reasoning effort (Claude Code, Codex) so
+      // an entry, auto run or bare --reviewer never falls back to high.
+      const effort = agent?.entry?.effort ?? (agent ? defaultReviewerEffort(agent.driver.name) : undefined);
+      const tuned = { ...(agent?.entry?.model !== undefined ? { model: agent.entry.model } : {}), ...(effort !== undefined ? { effort } : {}) };
       const label = agent ? `${agent.driver.name} ${agent.version}${tuned.model !== undefined ? `, model ${tuned.model}` : ""}${tuned.effort !== undefined ? `, effort ${tuned.effort}` : ""}` : keyed ? `model ${keyed.reviewer.model} through ${keyed.provider}` : `model ${model?.reviewer.model}`;
       // The first failure of this run that says the entry's model cannot
       // serve (a list only). It stops every live session at once, and no new

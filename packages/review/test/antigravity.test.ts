@@ -233,7 +233,7 @@ describe("the launch (T1, T2, T3, T29)", () => {
     expect(settingsProblem(home, "oqx")).toBe("Antigravity's settings folder held more than its profile");
   });
 
-  it("T3. initialize, session/new and set_model as the recipe says; the entry's model, else gemini-4-neon-high", async () => {
+  it("T3. initialize, session/new and set_model as the recipe says; the entry's model, else gemini-4-neon-medium", async () => {
     const s = setup({ every: { answer: "{}" } });
     await checked(s);
     await start(s).send("one");
@@ -242,11 +242,11 @@ describe("the launch (T1, T2, T3, T29)", () => {
     const init = sent.find((m) => m.method === "initialize")!;
     expect((init.params as Record<string, unknown>).clientCapabilities).toEqual({ fs: { readTextFile: true, writeTextFile: false }, terminal: false });
     expect(sent.find((m) => m.method === "session/new")!.params).toEqual({ cwd: join(s.folder, "agy", "copy"), mcpServers: [] });
-    expect(sent.filter((m) => m.method === "session/set_model").map((m) => (m.params as { modelId: string }).modelId).sort()).toEqual(["gemini-4-neon-high", "gemini-4-neon-low"]);
+    expect(sent.filter((m) => m.method === "session/set_model").map((m) => (m.params as { modelId: string }).modelId).sort()).toEqual(["gemini-4-neon-low", "gemini-4-neon-medium"]);
   });
 
   it("T3. a model the login does not offer is a model-unavailable failure, so a list moves on", async () => {
-    const s = setup({ models: ["gemini-4-neon-high"] });
+    const s = setup({ models: ["gemini-4-neon-medium"] });
     await checked(s);
     const turn = await start(s, { model: "gemini-4-neon-nope" }).send("brief");
     expect(turn.failure).toContain("gemini-4-neon-nope");

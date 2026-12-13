@@ -12,8 +12,8 @@ import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
-import { CONFIG_MAX_BYTES, DEFAULT_CONFIG_YAML, REVIEWERS_SINCE, readRepoFile, FOLDER_CONFIG, INSTRUCTIONS_FILE, STATE_DIR, autoLabels, loadConfig, orList, proposedLabels, repoStat, reviewerLabel } from "@openqodex/core";
-import type { BuiltinScanner, ReviewerEntry } from "@openqodex/core";
+import { CONFIG_MAX_BYTES, DEFAULT_CONFIG_YAML, REVIEWERS_SINCE, readRepoFile, FOLDER_CONFIG, INSTRUCTIONS_FILE, STATE_DIR, autoLabels, highEffortNote, loadConfig, orList, parseConfig, proposedLabels, repoStat, reviewerLabel } from "@openqodex/core";
+import type { BuiltinScanner, Config, ReviewerEntry } from "@openqodex/core";
 import { AGENT_NAMES, AGENTS, detectAgents, type AgentId } from "../agents/detect.js";
 import { readText, sha256 } from "../agents/files.js";
 import { Guard } from "../agents/guarded-fs.js";
@@ -28,7 +28,7 @@ import { runningContract } from "../contract.js";
 import { EXIT_OK, EXIT_TOOL_FAILED } from "../exit-codes.js";
 import { hostAgent } from "@openqodex/review";
 import { machineDrivers } from "../reviewers/allowed.js";
-import { chooseReviewerList, defaultReviewerList, insertReviewerList, noneCanStart, plannedLabel } from "../reviewers/list.js";
+import { chooseReviewerList, defaultReviewerList, detectCodexDefaultModel, fillReviewerDefaults, formatAutoFillNote, insertReviewerList, isCiEnvironment, needsReviewerFill, noneCanStart, plannedLabel } from "../reviewers/list.js";
 import { launcherPath, launcherRunner, launcherUsers, oldLocks, openqodexHomeDir, planRuntime, planRuntimeRemoval, pruneRuntimes, removeOldLocks, staleRuntimes } from "../launcher.js";
 import { planGitHook, planGitHookRemoval, setHookChoice } from "./hook.js";
 import { instructionCandidates, mergeInstructionChoice, writeInstructionChoice } from "../instructions.js";
@@ -778,8 +778,11 @@ async function planReviewerList(s: Setup, actions: Action[], record: InstallReco
   if (s.repoRoot === null) return;
   const repoRoot = s.repoRoot;
   let loadedPath: string | null;
+  let loadedConfig: Config;
   try {
-    loadedPath = loadConfig(repoRoot, undefined, { runtimeVersion: s.version }).path;
+    const loaded = loadConfig(repoRoot, undefined, { runtimeVersion: s.version });
+    loadedPath = loaded.path;
+    loadedConfig = loaded.config;
   } catch {
     // A config that does not load, or needs a newer openqodex, is left as it
     // is; review names the problem.
@@ -787,7 +790,51 @@ async function planReviewerList(s: Setup, actions: Action[], record: InstallReco
   }
   const path = loadedPath ?? join(repoRoot, STATE_DIR, FOLDER_CONFIG);
   const before = readRepoFile(repoRoot, path, CONFIG_MAX_BYTES);
-  if (insertReviewerList(before ?? DEFAULT_CONFIG_YAML, []) === null) return;
+  if (insertReviewerList(before ?? DEFAULT_CONFIG_YAML, []) === null) {
+    const high = highEffortNote([...(loadedConfig.reviewers ?? []), ...(loadedConfig.sideBySide ?? [])], shown(s, path));
+    if (high !== null) out(high);
+    if (before !== null && !isCiEnvironment()) {
+      const check = needsReviewerFill(before);
+      if (check.needed && !check.missingList) {
+        const codexModel = check.needsCodexModel ? await detectCodexDefaultModel(machineDrivers(), repoRoot) : undefined;
+        const preview = fillReviewerDefaults(before, { codexModel, running: s.version });
+        if (preview !== null && preview.text !== before && Buffer.byteLength(preview.text, "utf8") <= CONFIG_MAX_BYTES) {
+          let valid = false;
+          try {
+            parseConfig(preview.text, shown(s, path), { runtimeVersion: s.version });
+            valid = true;
+          } catch {
+            valid = false;
+          }
+          if (valid) {
+            const note = formatAutoFillNote(shown(s, path), preview);
+            actions.push({
+              verb: "update",
+              path,
+              note: "fill missing default model and medium effort in review.reviewers",
+              guard: { path, before },
+              apply: () => {
+                const now = readRepoFile(repoRoot, path, CONFIG_MAX_BYTES);
+                if (now === null) return;
+                const next = fillReviewerDefaults(now, { codexModel, running: s.version });
+                if (next === null || next.text === now || Buffer.byteLength(next.text, "utf8") > CONFIG_MAX_BYTES) return;
+                try {
+                  parseConfig(next.text, shown(s, path), { runtimeVersion: s.version });
+                } catch {
+                  return;
+                }
+                s.guard.write(path, next.text, { keepMode: true });
+                const owned = record.files.find((f) => f.path === path);
+                if (owned !== undefined && owned.sha256 === sha256(now)) owned.sha256 = sha256(next.text);
+                process.stderr.write(`${note}\n`);
+              },
+            });
+          }
+        }
+      }
+    }
+    return;
+  }
   const planned = actions.find((a) => a.path === path && a.apply !== undefined);
   if (before === null && planned === undefined) return;
   const proposed = await defaultReviewerList(machineDrivers(), repoRoot);

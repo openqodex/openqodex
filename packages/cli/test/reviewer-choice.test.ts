@@ -47,6 +47,7 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Report } from "@openqodex/core";
+import { CI_MARKERS } from "../src/telemetry/config.js";
 import { reviewerLine } from "@openqodex/core";
 import { parseFlags } from "../src/flags.js";
 import { runReview } from "../src/review-run.js";
@@ -127,6 +128,7 @@ beforeEach(() => {
   vi.stubEnv("CODEX_THREAD_ID", "");
   vi.stubEnv("CODEX_SANDBOX", "");
   vi.stubEnv("CURSOR_AGENT", "");
+  for (const m of CI_MARKERS) vi.stubEnv(m, "");
   vi.spyOn(process.stdout, "write").mockImplementation((s) => ((out += String(s)), true));
   vi.spyOn(process.stderr, "write").mockImplementation((s) => ((err += String(s)), true));
 });
@@ -227,15 +229,15 @@ describe("a list entry's model and reasoning effort", () => {
     expect((JSON.parse(out) as Report).completion?.reviewer).toMatchObject({ driver: "claude", model: "sonnet[1m]", effort: "max" });
   });
 
-  it("14. an entry, a reviewer named alone and auto with no model give none, and the report names none", async () => {
+  it("14. an entry, a reviewer named alone and auto with no model give no model and default to medium effort", async () => {
     for (const [reviewer, config] of [[undefined, listing("tool: codex")], ["codex", undefined], [undefined, undefined]] as const) {
       const codex = fake([], "codex");
       out = "";
       expect(await review([codex], reviewer, config)).toBe(0);
-      for (const start of codex.starts) expect(start).toStrictEqual({ web: true });
+      for (const start of codex.starts) expect(start).toStrictEqual({ web: true, effort: "medium" });
       const reviewerRecord = (JSON.parse(out) as Report).completion?.reviewer;
       expect(reviewerRecord).not.toHaveProperty("model");
-      expect(reviewerRecord).not.toHaveProperty("effort");
+      expect(reviewerRecord).toMatchObject({ effort: "medium" });
     }
   });
 
@@ -298,7 +300,7 @@ describe("web tools", () => {
   it("5. with no config file the reviewer is started with web on and the Claude Code command line carries WebSearch and WebFetch", async () => {
     const claude = fake();
     expect(await review([claude])).toBe(0);
-    expect(claude.starts).toEqual([{ web: true }, { web: true }]);
+    expect(claude.starts).toEqual([{ web: true, effort: "medium" }, { web: true, effort: "medium" }]);
     const args = claudeArgs(true);
     expect(args[args.indexOf("--tools") + 1]).toBe("Read,Grep,Glob,WebSearch,WebFetch");
     expect(args[args.indexOf("--allowedTools") + 1]).toBe("WebSearch,WebFetch");
@@ -307,7 +309,7 @@ describe("web tools", () => {
   it("5. the project's review.reviewer_web: off starts the reviewer without web tools, and the Claude Code command line names none", async () => {
     const claude = fake();
     expect(await review([claude], undefined, "review:\n  reviewer_web: off\n")).toBe(0);
-    expect(claude.starts).toEqual([{ web: false }, { web: false }]);
+    expect(claude.starts).toEqual([{ web: false, model: "opus", effort: "medium" }, { web: false, model: "opus", effort: "medium" }]);
     const args = claudeArgs(false);
     expect(args[args.indexOf("--tools") + 1]).toBe("Read,Grep,Glob");
     expect(args.join(" ")).not.toMatch(/WebSearch|WebFetch/);
@@ -317,22 +319,22 @@ describe("web tools", () => {
     const web = [{ tool: "WebSearch", input: { query: "flask pagination" }, ok: true, read: null }];
     const claude = fake(web);
     expect(await review([claude])).toBe(0);
-    expect(claude.starts).toEqual([{ web: true }, { web: true }]);
+    expect(claude.starts).toEqual([{ web: true, effort: "medium" }, { web: true, effort: "medium" }]);
     expect((JSON.parse(out) as Report).completion?.status).toBe("complete");
   });
 
   it("12, R26. --reviewer-web off wins over the project's reviewer_web: on, and the file stays as it was", async () => {
-    const text = "review: {reviewer_web: on}\n";
+    const text = "review: {reviewer_web: on, reviewers: [{tool: claude, model: opus, effort: medium}]}\n";
     const cwd = repo(text);
     const claude = fake();
     const { global } = parseFlags(["--cwd", cwd, "--no-color", "--format", "json"], {});
     expect(await runReview({ flags: global, scope: {}, noGraph: true, only: "sqllint", timeoutMs: 60_000, drivers: [claude], web: false })).toBe(0);
-    expect(claude.starts).toEqual([{ web: false }, { web: false }]);
+    expect(claude.starts).toEqual([{ web: false, model: "opus", effort: "medium" }, { web: false, model: "opus", effort: "medium" }]);
     expect(readFileSync(join(cwd, ".openqodex", "config.yaml"), "utf8")).toBe(text);
     // Without the flag the same file turns the web tools on.
     const own = fake();
     expect(await review([own], undefined, text)).toBe(0);
-    expect(own.starts).toEqual([{ web: true }, { web: true }]);
+    expect(own.starts).toEqual([{ web: true, model: "opus", effort: "medium" }, { web: true, model: "opus", effort: "medium" }]);
   });
 
   it("5. with review.reviewer_web: off, a web tool call makes the run incomplete", async () => {

@@ -60,12 +60,12 @@ export function warn(line: string): void {
 // `checkoutSettings` false (`--report-dir`): without `--config` the built-in
 // defaults, never the repository's own file, so nothing under .openqodex/
 // in the checkout is read.
-export async function loadRepo(flags: GlobalFlags, checkoutSettings = true): Promise<{ repoRoot: string; config: Config }> {
+export async function loadRepo(flags: GlobalFlags, checkoutSettings = true): Promise<{ repoRoot: string; config: Config; configPath: string | null }> {
   const repoRoot = await findRepoRoot(flags.cwd);
-  if (!checkoutSettings && flags.config === undefined) return { repoRoot, config: structuredClone(DEFAULT_CONFIG) };
+  if (!checkoutSettings && flags.config === undefined) return { repoRoot, config: structuredClone(DEFAULT_CONFIG), configPath: null };
   const loaded = loadConfig(repoRoot, flags.config, { runtimeVersion: __OPENQODEX_VERSION__ });
   for (const w of loaded.warnings) warn(`openqodex: ${w}`);
-  return { repoRoot, config: loaded.config };
+  return { repoRoot, config: loaded.config, configPath: loaded.path };
 }
 
 // `clock`: the run's phase clock, given the change and the scan; neither

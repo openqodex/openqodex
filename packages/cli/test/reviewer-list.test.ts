@@ -62,6 +62,7 @@ import { REVIEWERS_SINCE, parseConfig, reviewerLine } from "@openqodex/core";
 import { parseFlags } from "../src/flags.js";
 import { reviewerRows } from "../src/commands/doctor.js";
 import { runReview } from "../src/review-run.js";
+import { CI_MARKERS } from "../src/telemetry/config.js";
 import { chooseReviewerList, defaultReviewerList, insertReviewerList, listReadiness } from "../src/reviewers/list.js";
 import type { PickOne } from "../src/reviewers/list.js";
 import { cli, inTerminal, promptsAsked, sandbox } from "./init-helpers.js";
@@ -167,6 +168,7 @@ beforeEach(() => {
   vi.stubEnv("CODEX_THREAD_ID", "");
   vi.stubEnv("CODEX_SANDBOX", "");
   vi.stubEnv("CURSOR_AGENT", "");
+  for (const m of CI_MARKERS) vi.stubEnv(m, "");
   vi.spyOn(process.stdout, "write").mockImplementation((s) => ((out += String(s)), true));
   vi.spyOn(process.stderr, "write").mockImplementation((s) => ((err += String(s)), true));
 });
@@ -204,8 +206,8 @@ describe("entries passed over before anything starts", () => {
     for (const s of claude.starts) expect(s).toMatchObject({ model: "haiku", effort: "low" });
     const record = reviewerOf();
     expect(record).toMatchObject({ driver: "claude", model: "haiku", effort: "low" });
-    expect(record?.passed).toEqual([{ tool: "codex", model: "gpt-x", outcome: "skipped", reason: "codex is not logged in; run codex login" }]);
-    expect(reviewerLine(record ?? null)).toMatch(/tried first: codex, model gpt-x skipped: codex is not logged in; run codex login/);
+    expect(record?.passed).toEqual([{ tool: "codex", model: "gpt-x", effort: "medium", outcome: "skipped", reason: "codex is not logged in; run codex login" }]);
+    expect(reviewerLine(record ?? null)).toMatch(/tried first: codex, model gpt-x, effort medium skipped: codex is not logged in; run codex login/);
   });
 
   it("2. a Codex model the login's list does not hold is passed over; a list that cannot be read is tried", async () => {
@@ -238,7 +240,7 @@ describe("an entry that cannot serve partway", () => {
     expect(record?.passed?.[0]).toMatchObject({ tool: "claude", model: "bogus-model-xyz", outcome: "failed" });
     expect(record?.passed?.[0]?.reason).toMatch(/^the reviewer's model cannot serve this review: it does not exist or this login has no access to it \(There's an issue with the selected model \(bogus-model-xyz\)/);
     expect((JSON.parse(out) as Report).completion?.status).toBe("complete");
-    expect(err).toMatch(/openqodex: claude, model bogus-model-xyz failed: the reviewer's model cannot serve this review: .*; the review starts again with claude, model haiku, effort low/);
+    expect(err).toMatch(/openqodex: claude, model bogus-model-xyz, effort medium failed: the reviewer's model cannot serve this review: .*; the review starts again with claude, model haiku, effort low/);
   });
 
   it("3. a usage limit hands the review from Codex to the next entry, Claude Code", async () => {
@@ -303,9 +305,9 @@ describe("an entry that cannot serve partway", () => {
     expect(cursor.starts).toHaveLength(0);
     expect(claude.starts).toHaveLength(0);
     expect(err).toContain("Full review unavailable");
-    expect(err).toMatch(/codex, model gpt-a failed: the reviewer hit its usage or plan limit/);
-    expect(err).toMatch(/codex, model gpt-b failed: the reviewer hit its usage or plan limit/);
-    expect(err).toMatch(/- claude skipped: claude is not logged in; run claude login/);
+    expect(err).toMatch(/codex, model gpt-a, effort medium failed: the reviewer hit its usage or plan limit/);
+    expect(err).toMatch(/codex, model gpt-b, effort medium failed: the reviewer hit its usage or plan limit/);
+    expect(err).toMatch(/- claude, model opus, effort medium skipped: claude is not logged in; run claude login/);
     // Reviewers did start: the record says so, and the calls they made are kept.
     expect(err).toContain("every reviewer of the project's list failed or was passed over");
     expect(JSON.parse(runFile("reviewer.json")!)).toMatchObject({ started: true });
@@ -445,21 +447,24 @@ describe("what doctor says of each entry", () => {
 });
 
 describe("the list init writes", () => {
-  it("11. the running agent first, the other only when it can start, Claude at opus and high, Codex at its top model", async () => {
+  it("11. the running agent first, the other only when it can start, Claude at opus and medium, Codex preferring gpt-6.3-astra then its top model", async () => {
     const root = tempDir("oq-list-init-");
     const claude = fake("claude");
     const codex = fake("codex", { catalog: { models: ["gpt-top", "gpt-old"], top: "gpt-top" } });
-    expect(await defaultReviewerList([claude, codex], root)).toEqual({ entries: [{ tool: "claude", model: "opus", effort: "high" }, { tool: "codex", model: "gpt-top", effort: "high" }], ready: [true, true] });
+    expect(await defaultReviewerList([claude, codex], root)).toEqual({ entries: [{ tool: "claude", model: "opus", effort: "medium" }, { tool: "codex", model: "gpt-top", effort: "medium" }], ready: [true, true] });
+    // When gpt-6.3-astra is listed by Codex, it is preferred over another top model.
+    const codexAstra = fake("codex", { catalog: { models: ["gpt-top", "gpt-6.3-astra"], top: "gpt-top" } });
+    expect(await defaultReviewerList([claude, codexAstra], root)).toEqual({ entries: [{ tool: "claude", model: "opus", effort: "medium" }, { tool: "codex", model: "gpt-6.3-astra", effort: "medium" }], ready: [true, true] });
     vi.stubEnv("CODEX_THREAD_ID", "t1");
     expect((await defaultReviewerList([claude, codex], root)).entries.map((e) => e.tool)).toEqual(["codex", "claude"]);
     vi.stubEnv("CODEX_THREAD_ID", "");
     // Codex not installed and not running init: left out.
-    expect(await defaultReviewerList([claude, fake("codex", { available: false })], root)).toEqual({ entries: [{ tool: "claude", model: "opus", effort: "high" }], ready: [true] });
+    expect(await defaultReviewerList([claude, fake("codex", { available: false })], root)).toEqual({ entries: [{ tool: "claude", model: "opus", effort: "medium" }], ready: [true] });
     // A model list that cannot be read: the entry has no model.
-    expect((await defaultReviewerList([fake("claude", { available: false }), fake("codex", { catalog: null })], root)).entries).toEqual([{ tool: "codex", effort: "high" }]);
+    expect((await defaultReviewerList([fake("claude", { available: false }), fake("codex", { catalog: null })], root)).entries).toEqual([{ tool: "codex", effort: "medium" }]);
     // Claude Code running init, though its login cannot start here: it stays first, marked.
     vi.stubEnv("CLAUDECODE", "1");
-    expect(await defaultReviewerList([fake("claude", { available: false }), fake("codex", { available: false })], root)).toEqual({ entries: [{ tool: "claude", model: "opus", effort: "high" }], ready: [false] });
+    expect(await defaultReviewerList([fake("claude", { available: false }), fake("codex", { available: false })], root)).toEqual({ entries: [{ tool: "claude", model: "opus", effort: "medium" }], ready: [false] });
   });
 
   it("12. inserts the list and min_version, keeping every comment and key", () => {
@@ -502,7 +507,8 @@ describe("the list init writes", () => {
 describe("the note of a project with no list", () => {
   const NOTE = "Reviewer list: none set for this project, so the automatic order picked Claude Code. Run `openqodex init` to pin the reviewers for the whole team.";
 
-  it("14. names the pick and init in the receipt, report.md, report.html and report.json", async () => {
+  it("14. names the pick and init in the receipt, report.md, report.html and report.json when auto-fill does not run (CI)", async () => {
+    vi.stubEnv("CI", "1");
     expect(await review([fake("claude"), fake("codex")], `version: 1\nreview:\n${SINGLE}`, { format: "terminal" })).toBe(0);
     expect(out.split("\n")).toContain(NOTE);
     expect(runFile("report.md")!.split("\n")).toContain(NOTE.replace(/`/g, "\\`"));
@@ -528,6 +534,7 @@ describe("the note of a project with no list", () => {
   });
 
   it("14. a settings file saved broken while the reviewer works does not lose the finished review", async () => {
+    vi.stubEnv("CI", "1");
     const claude = fake("claude", { answered: () => writeFileSync(join(lastRepo, ".openqodex", "config.yaml"), "review: [unclosed\n") });
     expect(await review([claude], `version: 1\nreview:\n${SINGLE}`, { format: "terminal" })).toBe(0);
     expect(out.split("\n")).toContain(NOTE);
@@ -574,7 +581,7 @@ describe("the list a terminal init writes", () => {
   // up before lists), with Claude Code as the agent running init, so the
   // planned list is that one entry; nothing can start on the test's PATH.
   const ARGS = ["init", "--project", "--agent", "codex", "--no-mcp", "--hook", "none"];
-  const SHOWN = "Reviewer list for .openqodex/config.yaml, tried top to bottom, shared by the whole team: 1. claude, model opus, effort high (cannot start here yet).";
+  const SHOWN = "Reviewer list for .openqodex/config.yaml, tried top to bottom, shared by the whole team: 1. claude, model opus, effort medium (cannot start here yet).";
   const reviewersIn = (repo: string): unknown => parseYaml(readFileSync(join(repo, ".openqodex/config.yaml"), "utf8"))?.review?.reviewers;
 
   it("15. in a terminal, shows the list, asks, and writes it when kept", () => {
@@ -584,7 +591,7 @@ describe("the list a terminal init writes", () => {
     expect(r.stdout).toContain(SHOWN);
     expect(r.stdout.indexOf(SHOWN)).toBeLessThan(r.stdout.indexOf("Write this reviewer list for the whole team?"));
     expect(promptsAsked(r.stdout)).toEqual(["Write this reviewer list for the whole team?", "Write these files?"]);
-    expect(reviewersIn(s.repo)).toEqual([{ tool: "claude", model: "opus", effort: "high" }]);
+    expect(reviewersIn(s.repo)).toEqual([{ tool: "claude", model: "opus", effort: "medium" }]);
   });
 
   it("15. in a terminal, writes no list when the developer leaves every reviewer out", () => {
@@ -602,6 +609,6 @@ describe("the list a terminal init writes", () => {
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain(SHOWN);
     expect(r.stdout).not.toContain("Write this reviewer list");
-    expect(reviewersIn(s.repo)).toEqual([{ tool: "claude", model: "opus", effort: "high" }]);
+    expect(reviewersIn(s.repo)).toEqual([{ tool: "claude", model: "opus", effort: "medium" }]);
   });
 });

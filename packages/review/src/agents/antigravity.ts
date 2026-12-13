@@ -34,6 +34,7 @@ import { closeSync, constants, cpSync, existsSync, fstatSync, lstatSync, mkdirSy
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { promisify } from "node:util";
+import { ANTIGRAVITY_DEFAULT_MODEL } from "@openqodex/core";
 import type { ReviewerUsage } from "@openqodex/core";
 import { checkoutsDir } from "../checkouts.js";
 import { hashSnapshot } from "../snapshot.js";
@@ -48,8 +49,8 @@ const execFileAsync = promisify(execFile);
 // The oldest agy version the safety test and the acceptance run passed on.
 // That version and any newer one are accepted; older ones are refused.
 export const AGY_MIN_VERSION = "1.5.22";
-// The model when the list entry names none: the one the tests used.
-export const AGY_DEFAULT_MODEL = "gemini-4-neon-high";
+// The model when the list entry names none.
+export const AGY_DEFAULT_MODEL = ANTIGRAVITY_DEFAULT_MODEL;
 // The tools a session may use. The profile gives read_file and finish;
 // agy keeps manage_task whatever the profile says.
 export const AGY_TOOLS: readonly string[] = ["read_file", "finish", "manage_task"];
