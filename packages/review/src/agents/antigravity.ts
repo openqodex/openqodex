@@ -130,8 +130,8 @@ export function agyVersionSupported(version: string, min: string = AGY_MIN_VERSI
 const OTHERS = "use another reviewer (claude, codex or a keyed provider)";
 
 async function detect(repoRoot: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): Promise<Detected> {
-  if (platform !== "darwin") return { ok: false, missing: "The Antigravity reviewer is tested on macOS only.", fix: OTHERS };
-  const bin = findOnPath("agy", [repoRoot, checkoutsDir()], env.PATH ?? "");
+  if (platform !== "darwin" && platform !== "linux") return { ok: false, missing: "The Antigravity reviewer is tested on macOS and Linux only.", fix: OTHERS };
+  const bin = findOnPath("agy", [repoRoot, checkoutsDir()], env.PATH ?? "", platform);
   if (bin === null) return { ok: false, missing: "Antigravity (agy) is not on PATH", fix: "install the Antigravity CLI and sign in, then review again" };
   const childEnv = agyEnv(bin, null, env);
   let version: string | null;
@@ -204,7 +204,8 @@ export function leftover(copy: string): string | null {
 }
 
 // Copies `tree` to `copy` without the strip list, links and special files.
-// On APFS a clone, which takes no space.
+// On APFS and reflink-capable Linux filesystems, a clone, which takes no
+// space; falls back to a regular copy otherwise.
 export function stripCopy(tree: string, copy: string): void {
   cpSync(tree, copy, {
     recursive: true,
