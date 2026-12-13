@@ -12,6 +12,7 @@ import {
   removeRepoFile,
   repoStat,
   safeGit,
+  summarizeRepoHistory,
   type Severity,
 } from "@openqodex/core";
 import { EXIT_OK } from "../exit-codes.js";
@@ -83,48 +84,28 @@ function breakdownText(counts: SeverityCounts): string {
     .join(", ");
 }
 
-function addCounts(into: SeverityCounts, add: SeverityCounts): void {
-  for (const s of SEVERITY_ORDER) into[s] += add[s];
-}
-
 function summarize(reviews: ReviewHistoryLine[], days: number, worktrees: number, skipped: string[]): RecapSummary {
-  const ordered = [...reviews].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-  const firstCounts = emptyCounts();
-  const lastCounts = emptyCounts();
-  let complete = 0;
-  const groups = new Map<string, ReviewHistoryLine[]>();
-
-  for (const r of ordered) {
-    if (r.status === "complete") complete++;
-    if (r.branch !== null) {
-      const key = `${r.branch}\0${r.base ?? ""}\0${r.scope}`;
-      const list = groups.get(key);
-      if (list === undefined) groups.set(key, [r]);
-      else list.push(r);
-    }
+  const s = summarizeRepoHistory(reviews);
+  if (s === null) {
+    return {
+      days,
+      worktrees,
+      reviews: 0,
+      complete: 0,
+      branches_cleaned: [],
+      findings_first_complete: emptyCounts(),
+      findings_last_complete: emptyCounts(),
+      skipped,
+    };
   }
-
-  const cleaned = new Set<string>();
-  for (const list of groups.values()) {
-    const completes = list.filter((r) => r.status === "complete" && r.counts !== null);
-    const first = completes[0];
-    const last = completes[completes.length - 1];
-    if (first === undefined || last === undefined || first.counts === null || last.counts === null) continue;
-    addCounts(firstCounts, first.counts);
-    addCounts(lastCounts, last.counts);
-    if (totalFindings(first.counts) > 0 && totalFindings(last.counts) === 0 && first.branch !== null) {
-      cleaned.add(first.branch);
-    }
-  }
-
   return {
     days,
     worktrees,
-    reviews: ordered.length,
-    complete,
-    branches_cleaned: [...cleaned].sort(),
-    findings_first_complete: firstCounts,
-    findings_last_complete: lastCounts,
+    reviews: s.reviews,
+    complete: s.complete,
+    branches_cleaned: s.branchesCleaned,
+    findings_first_complete: s.findingsFirst,
+    findings_last_complete: s.findingsLast,
     skipped,
   };
 }

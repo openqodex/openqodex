@@ -542,7 +542,7 @@ export function renderHtml(input: HtmlInput): string {
   const stoppedSessions = sessions.filter((s) => s.stop).length;
   const timedOutSessions = sessions.filter((s) => s.timeout).length;
   const sessionMs = usageCalls.reduce((n, x) => n + (typeof x.durationMs === "number" && Number.isFinite(x.durationMs) ? x.durationMs : 0), 0);
-  const hasSessionDurations = sessions.length > 0 && sessions.some((s) => s.ms > 0);
+  const hasSessionDurations = sessions.some((s) => s.ms > 0);
 
   const wallMs =
     completion?.contract === "openqodex-review-2" && completion.reviewer
