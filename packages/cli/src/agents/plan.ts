@@ -646,7 +646,11 @@ export function planUninstall(t: Target, ctx: Ctx): Action | null {
         return null;
       }
       const existing = before.slice(at.start, at.end);
-      const ours = rec ? existing === rec.text : scope === "project" && existing === t.section;
+      const ours = rec
+        ? existing === rec.text
+        : scope === "project"
+          ? existing === t.section
+          : !t.inRepo && (existing === t.section || (t.replaces ?? []).some((r) => sameSection(existing, r)));
       if (!ours) {
         forget();
         return rec ? { ...base, verb: "keep", note: `${t.label} section was edited; left in place` } : null;
@@ -656,7 +660,7 @@ export function planUninstall(t: Target, ctx: Ctx): Action | null {
       if (tail.startsWith("\n")) tail = tail.slice(1);
       if (tail === "" && head.endsWith("\n\n")) head = head.slice(0, -1);
       const rest = head + tail;
-      const created = rec ? rec.createdFile : true;
+      const created = rec ? rec.createdFile : scope === "project";
       if (rest.trim() === "" && created) {
         return {
           ...base,

@@ -23,7 +23,7 @@ import { isTargetSetUp, planInstall, planMcpOff, planUninstall, type Action, typ
 import { withBoundary } from "../agents/lock.js";
 import { loadRecord, saveRecord, serialize, type InstallRecord } from "../agents/record.js";
 import { commitLines, INSTRUCTIONS_LINE, planRepoFiles, planRepoFilesRemoval, ROOT_CONFIG_NOTE } from "../agents/repo-folder.js";
-import { clineCliData, targetsFor, teamSection, teamTargets, type Scope, type Target } from "../agents/targets.js";
+import { clineCliData, legacyGlobalSectionTarget, targetsFor, teamSection, teamTargets, type Scope, type Target } from "../agents/targets.js";
 import { runningContract } from "../contract.js";
 import { markPostUpgradeDone } from "../update/post-upgrade.js";
 import { EXIT_OK, EXIT_TOOL_FAILED } from "../exit-codes.js";
@@ -177,7 +177,15 @@ function planTeam(s: Setup, record: InstallRecord): Action[] {
   const ctx: Ctx = { record, scope: s.scope, repoRoot: s.repoRoot, guard: s.guard };
   try {
     const actions: Action[] = [];
-    for (const t of teamTargets(s.repoRoot!, s.version)) {
+    const all = teamTargets(s.repoRoot!, s.version);
+    const chosen = s.flags.uninstall
+      ? all
+      : (() => {
+          const existing = all.filter((t) => present(t.path));
+          if (existing.length > 0) return existing;
+          return all.filter((t) => (t.agent === "claude-code" ? s.agents.includes("claude-code") : s.agents.some((a) => a !== "claude-code")));
+        })();
+    for (const t of chosen) {
       if (!s.flags.uninstall && ignoredByGit(s.repoRoot!, t.path)) {
         actions.push({ verb: "skip", path: t.path, note: `team review section not written: ${relative(s.repoRoot!, t.path)} is in this repo's git ignore rules, so it could not be committed` });
         continue;
@@ -363,6 +371,16 @@ function collectTargets(s: Setup, record: InstallRecord, mcpOn: boolean): { targ
       seen.add(key);
       targets.push(t);
     }
+    if (s.flags.uninstall && s.scope === "user") {
+      const legacy = legacyGlobalSectionTarget(agent, s.home);
+      if (legacy !== null) {
+        const key = targetKey(legacy);
+        if (!seen.has(key)) {
+          seen.add(key);
+          targets.push(legacy);
+        }
+      }
+    }
   }
   const staying = s.flags.uninstall ? stayingSetup(s, record, targets, { launcher, clineCli }) : { inScope: [], kept: new Map<string, AgentId[]>(), inOtherScope: [] };
   return { targets, notes, staying };
@@ -485,7 +503,8 @@ function printInstallPlan(
     for (const line of extraLines) out(line);
     printSection([...mine, ...team], targets);
     if (teamActions.some((a) => a.apply)) {
-      out("The review section init writes into the repo's CLAUDE.md and AGENTS.md:");
+      const files = teamActions.filter((a) => a.apply).map((a) => relative(s.repoRoot!, a.path)).join(" and ");
+      out(`The review section init writes into the repo's ${files}:`);
       for (const line of teamSection(s.version).split("\n")) out(`    ${line}`);
     }
     // The opt-outs of what this plan adds by default.
@@ -542,9 +561,6 @@ async function runLocked(s: Setup): Promise<Outcome> {
   const recordBefore = serialize(record);
   const mcp = mcpChoiceFor(s, record);
   const { targets, notes, staying } = collectTargets(s, record, mcp.on);
-  if (!s.flags.uninstall && s.agents.includes("cursor") && s.repoRoot !== null) {
-    notes.push("Cursor has no global instruction file: its rule in this repo carries the review instructions");
-  }
   if (!s.flags.uninstall && s.agents.includes("goose")) {
     notes.push("Goose push hook: not written, because OpenQodex has not been tested with Goose's hooks. The hints ask Goose to review before a push, and the git pre-push hook checks every push where init adds it");
   }
@@ -815,6 +831,9 @@ async function runLocked(s: Setup): Promise<Outcome> {
   // launcher a git hook needs stay on this machine.
   if (s.repoRoot !== null && !s.flags.project) {
     out(`To put the agent files in this repo instead, for the team to commit: ${s.runner} init --project (the scanners and init's record stay in ~/.openqodex)`);
+  }
+  if (s.repoRoot !== null) {
+    out("Installed for this repository. Run `openqodex init` in any other repository to add it there.");
   }
   // An agent reads its MCP servers when it starts.
   const mcpPaths = new Set(targets.filter(isMcp).map((t) => t.path));

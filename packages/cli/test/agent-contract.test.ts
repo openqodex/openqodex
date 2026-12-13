@@ -21,7 +21,9 @@
 // review only in a repository with an OpenQodex settings file: an older
 // file asks in more repositories, and the review still runs there. 3.2
 // dropped statusMessage from Codex's PreToolUse hook so non-push commands
-// show no OpenQodex status text.
+// show no OpenQodex status text. 3.3 stopped writing global instruction
+// sections into ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md and ~/.config/goose/.goosehints
+// on fresh installs while leaving existing ones in place for uninstall.
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -46,6 +48,7 @@ const COPIES: Record<string, string> = {
   "3": "ed9e38f9c3f0be5bdfc1d5f3b049776a8eaf5820899e737238911889644dcb45",
   "3.1": "a5f5ad7bda82693b228e9c7de64a334c781992b550383f18896ad53c3f2f2060",
   "3.2": "9471b4ba4707015545eedd0f75774d40d4e0503cc3089ce1ff393bb2decd0913",
+  "3.3": "d8e084f33736fe15d7f19ad69ae741d41a23957dc56ba9a0ace0a2609eaffb17",
 };
 
 // The newest revision of contract `n`: its folder name.

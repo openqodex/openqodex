@@ -76,7 +76,7 @@ function previousGlobalSections(): string[] {
 // named: found as some version wrote it, init puts the current one in its
 // place, recorded or not (a teammate's checkout).
 function previousTeamSections(): string[] {
-  return ["db539cd9", "a3eb5158", "a33125e3", "c3152258", "49601e43"].map((id) => template("previous", `team-${id}.md`).trimEnd());
+  return ["db539cd9", "a3eb5158", "a33125e3", "c3152258", "49601e43", "726c0919"].map((id) => template("previous", `team-${id}.md`).trimEnd());
 }
 
 // Whether `existing` is the section `written`, where a `{{VERSION}}` in
@@ -275,6 +275,22 @@ export function clineCliData(home: string): string {
   return join(home, ".cline", "data");
 }
 
+// Legacy global instruction file target for uninstall only: fresh installs
+// never write into global agent files, and existing ones stay untouched on
+// upgrade, while `init --uninstall` still removes them.
+export function legacyGlobalSectionTarget(agent: AgentId, home: string): Target | null {
+  switch (agent) {
+    case "claude-code":
+      return sectionTarget(agent, "Claude Code global instructions", [claudeHome(home), "CLAUDE.md"].join(sep), false);
+    case "codex":
+      return sectionTarget(agent, "Codex global instructions", [codexHome(home), "AGENTS.md"].join(sep), false);
+    case "goose":
+      return sectionTarget(agent, "Goose global hints", [gooseHome(home), ".goosehints"].join(sep), false);
+    default:
+      return null;
+  }
+}
+
 export function targetsFor(args: {
   agent: AgentId;
   scope: Scope;
@@ -319,11 +335,7 @@ export function targetsFor(args: {
   switch (agent) {
     case "claude-code":
       targets.push(skillTarget("Claude Code skill", claude("skills", "openqodex", "SKILL.md")));
-      targets.push(
-        user
-          ? sectionTarget(agent, "Claude Code global instructions", claude("CLAUDE.md"), false)
-          : sectionTarget(agent, "Claude Code project instructions", at("CLAUDE.md"), true),
-      );
+      if (!user) targets.push(sectionTarget(agent, "Claude Code project instructions", at("CLAUDE.md"), true));
       targets.push({
         kind: "hook-json",
         agent,
@@ -360,11 +372,7 @@ export function targetsFor(args: {
       break;
     case "codex":
       targets.push(skillTarget("Codex skill", at(".agents", "skills", "openqodex", "SKILL.md")));
-      targets.push(
-        user
-          ? sectionTarget(agent, "Codex global instructions", codex("AGENTS.md"), false)
-          : sectionTarget(agent, "Codex instructions", at("AGENTS.md"), true),
-      );
+      if (!user) targets.push(sectionTarget(agent, "Codex instructions", at("AGENTS.md"), true));
       targets.push({
         kind: "hook-json",
         agent,
@@ -435,7 +443,7 @@ export function targetsFor(args: {
       // The config folder as Goose finds it (homes.ts), joined without folding `..`.
       const goose = (...p: string[]): string => (user ? [gooseHome(home), ...p].join(sep) : at(".goose", ...p));
       targets.push(skillTarget("Goose skill", goose("skills", "openqodex", "SKILL.md")));
-      targets.push(user ? sectionTarget(agent, "Goose global hints", goose(".goosehints"), false) : sectionTarget(agent, "Goose project hints", at(".goosehints"), true));
+      if (!user) targets.push(sectionTarget(agent, "Goose project hints", at(".goosehints"), true));
       // https://goose-docs.ai/docs/getting-started/using-extensions, "Config
       // Entry": an extension under `extensions` in ~/.config/goose/config.yaml.
       // init edits no YAML file, so the developer adds it by hand.
