@@ -25,7 +25,7 @@ import { loadRecord, saveRecord, serialize, type InstallRecord } from "../agents
 import { commitLines, INSTRUCTIONS_LINE, planRepoFiles, planRepoFilesRemoval, ROOT_CONFIG_NOTE } from "../agents/repo-folder.js";
 import { clineCliData, legacyGlobalSectionTarget, targetsFor, TEAM_INSTRUCTION_FILE, teamSection, teamTargets, type Scope, type Target } from "../agents/targets.js";
 import { runningContract } from "../contract.js";
-import { clearPostUpgradeState, markPostUpgradeDone, POST_UPGRADE_ID, postUpgradeSatisfied } from "../update/post-upgrade.js";
+import { prepareInInit } from "../prepare.js";
 import { EXIT_OK, EXIT_TOOL_FAILED } from "../exit-codes.js";
 import { hostAgent } from "@openqodex/review";
 import { machineDrivers } from "../reviewers/allowed.js";
@@ -731,9 +731,8 @@ async function runLocked(s: Setup): Promise<Outcome> {
       }
     }
     if (consent !== "none") {
-      if (!s.flags.uninstall && !failed && !record.postUpgradeDone?.includes(POST_UPGRADE_ID) && (await postUpgradeSatisfied(record, s.home, s.oqHome))) {
-        markPostUpgradeDone(record);
-        clearPostUpgradeState(s.oqHome);
+      if (!s.flags.uninstall && !failed) {
+        await prepareInInit({ record, userHome: s.home, home: s.oqHome, version: s.version, repoRoot: s.repoRoot });
       }
       saveRecord(s.oqHome, record, recordBefore, s.guard);
     }
@@ -801,10 +800,8 @@ async function runLocked(s: Setup): Promise<Outcome> {
         if (a.agent) brokenAgents.add(a.agent);
       }
     }
-    // Mark the post-upgrade migration done only when every step it owns is finished.
-    if (!s.flags.uninstall && !failed && (await postUpgradeSatisfied(record, s.home, s.oqHome))) {
-      markPostUpgradeDone(record);
-      clearPostUpgradeState(s.oqHome);
+    if (!s.flags.uninstall && !failed) {
+      await prepareInInit({ record, userHome: s.home, home: s.oqHome, version: s.version, repoRoot: s.repoRoot });
     }
   } finally {
     saveRecord(s.oqHome, record, recordBefore, s.guard);

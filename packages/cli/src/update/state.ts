@@ -38,8 +38,6 @@ export type UpdateState = {
   // The sha256 of a config.yaml that `update` created, so uninstall removes
   // it only while it is unchanged.
   userConfig: string | null;
-  // Bounded retry and single-flight tracking for the one-time post-upgrade helper.
-  postUpgrade?: { id: string; attempts: number; runningPid?: number; runningAt?: string } | null;
 };
 
 export function emptyState(): UpdateState {
@@ -71,16 +69,6 @@ export function readState(home: string): UpdateState {
     : [];
   const n = parsed.notice;
   const h = parsed.held;
-  const pu = parsed.postUpgrade;
-  const postUpgrade =
-    isObject(pu) && typeof pu.id === "string" && typeof pu.attempts === "number" && Number.isInteger(pu.attempts) && pu.attempts >= 0
-      ? {
-          id: pu.id,
-          attempts: pu.attempts,
-          ...(typeof pu.runningPid === "number" && Number.isInteger(pu.runningPid) && pu.runningPid > 0 ? { runningPid: pu.runningPid } : {}),
-          ...(typeof pu.runningAt === "string" ? { runningAt: pu.runningAt } : {}),
-        }
-      : undefined;
   return {
     checkedAt: str(parsed.checkedAt),
     latestSeen: str(parsed.latestSeen),
@@ -92,14 +80,12 @@ export function readState(home: string): UpdateState {
         : null,
     held: isObject(h) && typeof h.version === "string" && typeof h.change === "string" ? { version: h.version, change: h.change } : null,
     userConfig: str(parsed.userConfig),
-    ...(postUpgrade !== undefined ? { postUpgrade } : {}),
   };
 }
 
 // Reads, changes and writes the state. Not locked: see the top of this file.
 export function updateState(home: string, change: Partial<UpdateState>): void {
   const next: UpdateState = { ...readState(home), ...change };
-  if (next.postUpgrade === null || next.postUpgrade === undefined) delete next.postUpgrade;
   homeGuard(home).write(statePath(home), `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
 }
 

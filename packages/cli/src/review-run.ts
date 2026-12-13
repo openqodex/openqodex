@@ -38,8 +38,9 @@ import { INSTALL_BUDGET_MS, emitReview, exitFor, graphStore, isPathInside, loadR
 import type { ReportFolderWriter } from "./pipeline.js";
 import { keepRunStateOutOfRepo, noteScan } from "./feedback.js";
 import { directRunner, launcherPath, launcherRunner, launcherStarted, openqodexHomeDir, shQuote } from "./launcher.js";
+import { prepare } from "./prepare.js";
 import { writeHomeLastReview, writeHomeReceipt } from "./receipts.js";
-import { autoFillRepoConfig, isCiEnvironment, listReadiness, projectNamesReviewers, sideBySideChoice } from "./reviewers/list.js";
+import { isCiEnvironment, listReadiness, projectNamesReviewers, sideBySideChoice } from "./reviewers/list.js";
 import { SWITCHED, machineDrivers } from "./reviewers/allowed.js";
 import { personalWebOff, userConfigNotes } from "./reviewers/settings.js";
 import { conventionHint } from "./instructions.js";
@@ -47,6 +48,7 @@ import { readIntentFile, statedIntent } from "./intent.js";
 import { dropTempRef, resolveTarget } from "./target.js";
 import { dispatch, record, recordCommand } from "./telemetry/dispatch.js";
 import { reviewProps, type ReviewInput } from "./telemetry/events.js";
+import { maybeStartReviewUpdate } from "./update/trigger.js";
 
 // How long a review runs before its reviewer is stopped, when --timeout
 // does not say: a change, a branch or a pull request, and the whole
@@ -344,6 +346,12 @@ export function sessionConcurrencyForMemory(totalMemBytes: number): number {
 
 export async function runReview(o: ReviewOptions): Promise<number> {
   if (process.env[DEPTH_ENV]) throw new OpenQodexError("openqodex review cannot run inside an openqodex reviewer");
+  // Start the daily update check at the very top of a review (before config
+  // load) so a version whose review crashes can still update itself.
+  maybeStartReviewUpdate(o.flags.offline);
+  // Machine housekeeping runs first in every review; one cheap stamp check on
+  // the normal path, never throws, never stops a review.
+  await prepare({ home: openqodexHomeDir(), warn });
   // The report's timings run from here; the core times each phase on it.
   const reviewStartedAt = Date.now();
   const clock = phaseClock(Date.now);
@@ -352,16 +360,35 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   const repoRoot = loaded.repoRoot;
   const owner = checkoutOwner(repoRoot);
   if (owner !== null) throw new OpenQodexError(`this folder is the temporary checkout of a review; run review from ${owner}`);
-  // Option B: on a local review (never --report-dir, --config, --reviewer
-  // override, sideBySide override, fromInit, or CI), fill missing default
-  // medium fields in an existing repo config before policy resolution so the
-  // review and its push receipt match future push checks.
+  // Repo housekeeping: history ignore, Option B default reviewer fill-in, and
+  // first-time PR comment notice check.
   let loadedConfig = loaded.config;
-  if (o.reportDir === undefined && o.flags.config === undefined && o.reviewer === undefined && o.sideBySide === undefined && !o.fromInit && !isCiEnvironment()) {
-    const filled = await autoFillRepoConfig(repoRoot, loaded.configPath, o.drivers ?? machineDrivers());
-    if (filled.note !== null) warn(filled.note);
-    if (filled.updated) loadedConfig = loadConfig(repoRoot, undefined, { runtimeVersion: __OPENQODEX_VERSION__ }).config;
+  const shouldAutoFill = o.reportDir === undefined && o.flags.config === undefined && o.reviewer === undefined && o.sideBySide === undefined && !o.fromInit && !isCiEnvironment();
+  const preparedRepo = await prepare({
+    home: openqodexHomeDir(),
+    repoRoot,
+    skipMachine: true,
+    configPath: loaded.configPath,
+    autoFill: shouldAutoFill,
+    drivers: o.drivers ?? machineDrivers(),
+    reportDir: o.reportDir,
+    prCommentOff: loadedConfig.prComment === false,
+    warn,
+  });
+  if (preparedRepo.configUpdated) {
+    loadedConfig = loadConfig(repoRoot, undefined, { runtimeVersion: __OPENQODEX_VERSION__ }).config;
   }
+  const emitClosingLine = (line: string): void => {
+    if (o.flags.format === "terminal" && o.flags.output === undefined) process.stdout.write(`${line}\n`);
+    else warn(line);
+  };
+  let noticeShown = false;
+  const emitCommentNoticeOnce = (): void => {
+    if (noticeShown || preparedRepo.commentNotice === null) return;
+    noticeShown = true;
+    emitClosingLine(preparedRepo.commentNotice);
+    preparedRepo.markNoticeShown();
+  };
   const instructionsRef = o.instructionsRef === undefined ? undefined : await resolveInstructionRef(repoRoot, o.instructionsRef);
   const config: Config = o.blockOn === undefined ? loadedConfig : { ...loadedConfig, blockOnSeverity: o.blockOn };
   // A project with no reviewer list, reviewed without --reviewer: one note
@@ -691,6 +718,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
     const written = writeOutputs(report, result.display, status, { "usage.json": `${JSON.stringify(redactStored(result.usage, secrets), null, 2)}\n` }, result.change, result.whole, result.target);
     if (!written.ok) return EXIT_TOOL_FAILED;
     emitReview(written.out.report, o.flags, repoRoot, written.out.paths);
+    emitCommentNoticeOnce();
     if (o.end) o.end.ended = status === "complete" ? "finished" : "incomplete";
     return exitFor(report);
   };
@@ -793,6 +821,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
     if (!written.ok) return EXIT_TOOL_FAILED;
     const { out } = written;
     emitReview(out.report, o.flags, repoRoot, out.paths);
+    emitCommentNoticeOnce();
     if (o.end) o.end.ended = status === "complete" ? "finished" : "incomplete";
     return exitFor(report);
   };

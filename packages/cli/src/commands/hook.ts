@@ -1073,6 +1073,8 @@ export async function removeConfigHookForRollback(home: string): Promise<void> {
   if (action?.apply !== undefined) await action.apply();
   delete record.postUpgradeDone;
   saveRecord(home, record, before, homeGuard(home));
+  const { resetPreparedForRollback } = await import("../prepare.js");
+  resetPreparedForRollback(home);
 }
 
 // The pre-push hook. It hands git's lines to `hook pre-push`. Only exit 1
@@ -1724,8 +1726,8 @@ async function install(args: string[]): Promise<number> {
       }
       await applyAll([plan.action]);
       setHookChoice(record, target.repoRoot, "pre-push", await gitCommonDir(target.repoRoot));
-      const { markPostUpgradeDone, postUpgradeSatisfied } = await import("../update/post-upgrade.js");
-      if (await postUpgradeSatisfied(record, homedir(), home)) markPostUpgradeDone(record);
+      const { markPreparedIfSatisfied } = await import("../prepare.js");
+      await markPreparedIfSatisfied(record, homedir(), home);
       process.stdout.write(
         plan.configHook
           ? `Installed the OpenQodex global pre-push hook: ${plan.path}\nBefore each push in any repository with an OpenQodex settings file, it checks for a review of what the push sends (openqodex review), and stops the push only when the config sets block_on_severity and that review is missing or blocked. Undo for this repository: openqodex hook uninstall. Undo for every repository: openqodex init --uninstall\n`

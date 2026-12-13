@@ -11,7 +11,6 @@ import { staleLine } from "../agents/stale.js";
 import { hookExitedSilently } from "../commands/hook.js";
 import { launcherStarted } from "../launcher.js";
 import { noticesBetween } from "../notices.js";
-import { needsPostUpgrade, recordPostUpgradeStart } from "./post-upgrade.js";
 import { readState, updateState, updatesAllowed, type UpdateState } from "./state.js";
 
 // The hidden argument a finalize handoff passes to the runtime that wrote the brief.
@@ -44,15 +43,23 @@ export function pinnedNote(state: UpdateState, running: string, now = Date.now()
   return `the pinned version ${running} is behind ${state.latestSeen} (seen at the last check, ${days(ageMs(state.checkedAt, now))})`;
 }
 
+let updateStartedThisRun = false;
+
+export function resetUpdateTrigger(): void {
+  updateStartedThisRun = false;
+}
+
 // Starts the worker when a check is due, exactly as the scanner installs start
 // theirs: detached, no stdio, spawn errors swallowed, unref'd.
 export function maybeStartUpdate(home: string, state: UpdateState): void {
+  if (updateStartedThisRun) return;
   if (!updatesAllowed(home, process.env).allowed) return;
   // A check time in the future (a clock that moved back) counts as due.
   const age = ageMs(state.checkedAt, Date.now());
   if (age >= 0 && age < CHECK_EVERY_MS) return;
   const entry = process.argv[1];
   if (entry === undefined) return;
+  updateStartedThisRun = true;
   const child = spawn(process.execPath, [resolve(entry), "__update"], {
     cwd: homedir(),
     detached: true,
@@ -63,23 +70,16 @@ export function maybeStartUpdate(home: string, state: UpdateState): void {
   child.unref();
 }
 
-// Starts the one-time detached post-upgrade helper when install.json has not
-// yet recorded the current migration, no helper is running, and the retry cap
-// has not been reached. Fast no-op once done.
-export function maybeStartPostUpgrade(home: string, state?: UpdateState): void {
-  if (!needsPostUpgrade(home, state)) return;
-  const entry = process.argv[1];
-  if (entry === undefined) return;
-  const child = spawn(process.execPath, [resolve(entry), "__post-upgrade"], {
-    cwd: homedir(),
-    detached: true,
-    stdio: "ignore",
-    windowsHide: true,
-    env: { ...process.env, OPENQODEX_HOME: home },
-  });
-  recordPostUpgradeStart(home, child.pid);
-  child.once("error", () => undefined);
-  child.unref();
+// Starts the daily update check at the top of a review, before config load, so
+// a version whose review breaks can still update itself.
+export function maybeStartReviewUpdate(offline: boolean): void {
+  try {
+    if (offline || !launcherStarted()) return;
+    const home = openqodexHome();
+    maybeStartUpdate(home, readState(home));
+  } catch {
+    // Updating is never a reason for a command to fail.
+  }
 }
 
 // The pending notice, printed once by the version it is for, then cleared.
@@ -117,12 +117,25 @@ export function afterCommand(name: string, args: string[]): void {
     // (no settings file, --hook none, or config-hook step-aside) must print
     // nothing, so a notice there would leak or be marked seen unseen.
     if (!(name === "hook" && (sub === "check" || hookExitedSilently()))) notices(home, state);
-    // One-time post-upgrade migration for installs upgraded from older versions.
-    if (name !== "init" && !(name === "update" && args.includes("--rollback"))) maybeStartPostUpgrade(home, state);
     // --offline is read from the arguments too: it counts even where the
     // command's own flag parsing never reached it.
     if (args.includes("--offline")) return;
     if (name === "review" || name === "scan" || (name === "hook" && (sub === "check" || sub === "pre-push" || sub === "pre-push-global"))) maybeStartUpdate(home, state);
+  } catch {
+    // Updating is never a reason for a command to fail.
+  }
+}
+
+// Starts the daily update check when a review crashes before reaching its
+// normal exit, so a broken review can still update itself. Never starts a
+// second worker if the top of runReview already started one.
+export function afterCrash(name: string, args: string[]): void {
+  try {
+    if (name !== "review") return;
+    if (args.includes(HANDED_OFF) || args.includes("--offline")) return;
+    if (!launcherStarted()) return;
+    const home = openqodexHome();
+    maybeStartUpdate(home, readState(home));
   } catch {
     // Updating is never a reason for a command to fail.
   }

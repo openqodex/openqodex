@@ -14,7 +14,9 @@ import {
   type Severity,
   type Verdict,
 } from "@openqodex/core";
-import { CI_MARKERS } from "./telemetry/config.js";
+import { isCiEnvironment } from "./reviewers/list.js";
+
+export { isCiEnvironment };
 
 export const HISTORY_REL_DIR = `${STATE_DIR}/reviews/history`;
 export const HISTORY_IGNORE_ENTRY = "reviews/history/";
@@ -82,13 +84,6 @@ const REVIEW_STATUSES = new Set<string>(["complete", "incomplete"]);
 const REVIEW_VERDICTS = new Set<string>(["passed", "blocked", "incomplete"]);
 const REVIEW_MODES = new Set<string>(["staged", "one-step"]);
 
-export function isCiEnvironment(env: NodeJS.ProcessEnv = process.env): boolean {
-  return CI_MARKERS.some((marker) => {
-    const value = env[marker];
-    return value !== undefined && value !== "" && value !== "0" && value !== "false";
-  });
-}
-
 export function emptyCounts(): SeverityCounts {
   return { critical: 0, major: 0, minor: 0, nitpick: 0, info: 0 };
 }
@@ -150,13 +145,6 @@ async function checkHistoryWritable(repoRoot: string, relPath: string, warn: (li
   if (tracked.code === 0) {
     warn(`Skipped review history because git tracks ${relPath}.`);
     return false;
-  }
-
-  // Prepare will own this call once P2 lands.
-  const added = ensureHistoryIgnored(repoRoot, { print: warn });
-  if (added.added) {
-    const rechecked = await safeGit(repoRoot, ["check-ignore", "-q", "--", relPath]);
-    if (rechecked.code === 0) return true;
   }
 
   warn(`Skipped review history because git does not ignore ${relPath}.`);

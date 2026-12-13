@@ -8,75 +8,27 @@ import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { STATE_DIR, listRepoDir, removeRepoFile, repoStat, safeGit } from "@openqodex/core";
-import { homeGuard } from "./agents/guarded-fs.js";
 import { appendReviewHistory, type ReviewHistoryLine } from "./history.js";
 import { openqodexHomeDir } from "./launcher.js";
+import {
+  emptyPreparedStamp,
+  preparedStampPath,
+  readPreparedStamp,
+  writePreparedStamp,
+  type PreparedNotice,
+  type PreparedStamp,
+} from "./prepare.js";
 import { pruneHomeReceipts, pruneRepoHomeReceipts } from "./receipts.js";
 
-const STAMP_FILE = "prepared.json";
-const MAX_STAMP_BYTES = 256 * 1024;
+export { emptyPreparedStamp, preparedStampPath, readPreparedStamp, writePreparedStamp, type PreparedNotice, type PreparedStamp };
+
 const SWEEP_EVERY_MS = 24 * 60 * 60 * 1000;
 export const HISTORY_KEEP_MS = 365 * 24 * 60 * 60 * 1000;
 const HISTORY_REL_DIR = join(STATE_DIR, "reviews", "history");
 const MONTH_FILE = /^(\d{4})-(0[1-9]|1[0-2])\.jsonl$/;
 
-export type PreparedNotice = { hash: string; seen_at: string; [key: string]: unknown };
-
-export type PreparedStamp = {
-  v: number;
-  version: string | null;
-  attempts: number;
-  swept_at: string | null;
-  notices: PreparedNotice[];
-  [key: string]: unknown;
-};
-
-export function emptyPreparedStamp(): PreparedStamp {
-  return { v: 1, version: null, attempts: 0, swept_at: null, notices: [] };
-}
-
-export function preparedStampPath(home: string): string {
-  return join(home, STAMP_FILE);
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-export function readPreparedStamp(home: string): PreparedStamp {
-  try {
-    const buf = homeGuard(home).read(preparedStampPath(home), MAX_STAMP_BYTES);
-    if (buf === null) return emptyPreparedStamp();
-    const parsed: unknown = JSON.parse(buf.toString("utf8"));
-    if (!isRecord(parsed)) return emptyPreparedStamp();
-    const v = typeof parsed.v === "number" && Number.isInteger(parsed.v) && parsed.v >= 1 ? parsed.v : 1;
-    const notices: PreparedNotice[] = Array.isArray(parsed.notices)
-      ? parsed.notices.filter(isRecord).flatMap((entry) =>
-          typeof entry.hash === "string" && typeof entry.seen_at === "string"
-            ? [{ ...entry, hash: entry.hash, seen_at: entry.seen_at }]
-            : [],
-        )
-      : [];
-    const attempts =
-      typeof parsed.attempts === "number" && Number.isInteger(parsed.attempts) && parsed.attempts >= 0
-        ? parsed.attempts
-        : 0;
-    return {
-      ...parsed,
-      v,
-      version: typeof parsed.version === "string" ? parsed.version : null,
-      attempts,
-      swept_at: typeof parsed.swept_at === "string" ? parsed.swept_at : null,
-      notices,
-    };
-  } catch {
-    return emptyPreparedStamp();
-  }
-}
-
-export function writePreparedStamp(home: string, stamp: PreparedStamp): void {
-  const text = `${JSON.stringify(stamp, null, 2)}\n`;
-  homeGuard(home).write(preparedStampPath(home), text, { mode: 0o600, folderMode: 0o700 });
 }
 
 // True when the daily cross-repository sweep is due. A missing, invalid or

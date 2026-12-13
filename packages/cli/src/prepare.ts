@@ -1,0 +1,545 @@
+// Prepare step at the start of every review and inside init:
+//  - One machine stamp: ~/.openqodex/prepared.json (0600, home guard).
+//  - Machine upgrade housekeeping (previously the detached __post-upgrade
+//    helper): runs only when started by the launcher on runtime/current's
+//    version and the stamp names another version; takes the install lock with
+//    wait 0; retries up to 3 times on failure, then prints once and stops.
+//  - History ignore line: ensures .openqodex/.gitignore ignores reviews/history/
+//    when missing, with 0 git spawns and 0 writes on the normal path.
+//  - Reviewer config fill-in (Option B): returns early on an in-memory check.
+//  - First-time PR comment notice: keyed by git common dir in prepared.json
+//    so linked worktrees share one notice; 0 git spawns and 0 writes once seen.
+//
+// A failure in prepare warns once and never changes a review's exit code.
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
+import { STATE_DIR, readRepoFile, repoStat, safeGit } from "@openqodex/core";
+import type { ReviewerDriver } from "@openqodex/review";
+import { AGENTS } from "./agents/detect.js";
+import { readText } from "./agents/files.js";
+import { supportsConfigHooks } from "./agents/git.js";
+import { Guard, homeGuard } from "./agents/guarded-fs.js";
+import { claudeHome, codexHome, gooseHome } from "./agents/homes.js";
+import { BoundaryError, withBoundary } from "./agents/lock.js";
+import { planInstall, type Ctx } from "./agents/plan.js";
+import { loadRecord, recordPath, saveRecord, serialize, type InstallRecord } from "./agents/record.js";
+import { targetsFor } from "./agents/targets.js";
+import { planGitConfigHook } from "./commands/hook.js";
+import { ensureHistoryIgnored, historyMonthPath } from "./history.js";
+import { activeVersion, launcherPath, launcherRunner, launcherStarted, openqodexHomeDir } from "./launcher.js";
+import { machineDrivers } from "./reviewers/allowed.js";
+import { autoFillRepoConfig, isCiEnvironment } from "./reviewers/list.js";
+import { prCommentEnabled, readUserConfig } from "./user-config.js";
+
+export const PR_COMMENT_SINCE = "0.30.0";
+export const PREPARE_MAX_ATTEMPTS = 3;
+export const PREPARE_CAP_LINE = "OpenQodex could not finish the upgrade housekeeping after 3 tries. Run openqodex init to retry.";
+
+const STAMP_FILE = "prepared.json";
+const MAX_STAMP_BYTES = 256 * 1024;
+
+export type PreparedNotice = { hash: string; seen_at: string; [key: string]: unknown };
+
+export type PreparedStamp = {
+  v: number;
+  version: string | null;
+  attempts: number;
+  attempt_version?: string;
+  swept_at: string | null;
+  notices: PreparedNotice[];
+  [key: string]: unknown;
+};
+
+export function emptyPreparedStamp(): PreparedStamp {
+  return { v: 1, version: null, attempts: 0, swept_at: null, notices: [] };
+}
+
+export function preparedStampPath(home: string): string {
+  return join(home, STAMP_FILE);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function readPreparedStamp(home: string): PreparedStamp {
+  try {
+    const buf = homeGuard(home).read(preparedStampPath(home), MAX_STAMP_BYTES);
+    if (buf === null) return emptyPreparedStamp();
+    const parsed: unknown = JSON.parse(buf.toString("utf8"));
+    if (!isRecord(parsed)) return emptyPreparedStamp();
+    const v = typeof parsed.v === "number" && Number.isInteger(parsed.v) && parsed.v >= 1 ? parsed.v : 1;
+    const notices: PreparedNotice[] = Array.isArray(parsed.notices)
+      ? parsed.notices.filter(isRecord).flatMap((entry) =>
+          typeof entry.hash === "string" && typeof entry.seen_at === "string"
+            ? [{ ...entry, hash: entry.hash, seen_at: entry.seen_at }]
+            : [],
+        )
+      : [];
+    const attempts =
+      typeof parsed.attempts === "number" && Number.isInteger(parsed.attempts) && parsed.attempts >= 0
+        ? parsed.attempts
+        : 0;
+    const attemptVersion = typeof parsed.attempt_version === "string" ? parsed.attempt_version : undefined;
+    const out: PreparedStamp = {
+      ...parsed,
+      v,
+      version: typeof parsed.version === "string" ? parsed.version : null,
+      attempts,
+      swept_at: typeof parsed.swept_at === "string" ? parsed.swept_at : null,
+      notices,
+    };
+    if (attemptVersion !== undefined) out.attempt_version = attemptVersion;
+    else delete out.attempt_version;
+    return out;
+  } catch {
+    return emptyPreparedStamp();
+  }
+}
+
+export function writePreparedStamp(home: string, stamp: PreparedStamp): void {
+  const text = `${JSON.stringify(stamp, null, 2)}\n`;
+  homeGuard(home).write(preparedStampPath(home), text, { mode: 0o600, folderMode: 0o700 });
+}
+
+export function commentNoticeLine(): string {
+  return `OpenQodex will comment once on your pull requests to say a commit was checked. To stop it, set review.pr_comment: off in .openqodex/config.yaml, or pr_comment: off in ~/.openqodex/config.yaml (version ${PR_COMMENT_SINCE} or newer).`;
+}
+
+function firstLine(error: unknown): string {
+  const msg = error instanceof Error ? error.message : String(error);
+  return msg.split("\n")[0] ?? "unknown error";
+}
+
+// Resolves the repository's common git directory without spawning git on
+// regular checkouts and linked worktrees. Falls back to `git rev-parse
+// --git-common-dir` only when .git has an unusual shape.
+function resolveGitCommonDir(repoRoot: string): string {
+  try {
+    const dotGit = join(repoRoot, ".git");
+    const st = lstatSync(dotGit);
+    if (st.isDirectory()) return realpathSync(dotGit);
+    if (st.isFile()) {
+      const content = readFileSync(dotGit, "utf8");
+      const match = /^gitdir:\s*(.+)$/m.exec(content);
+      if (match !== null) {
+        const rawDir = match[1]!.trim();
+        const gitDir = isAbsolute(rawDir) ? rawDir : resolve(repoRoot, rawDir);
+        const commonFile = join(gitDir, "commondir");
+        if (existsSync(commonFile)) {
+          const commonRel = readFileSync(commonFile, "utf8").trim();
+          if (commonRel !== "") {
+            const commonPath = isAbsolute(commonRel) ? commonRel : resolve(gitDir, commonRel);
+            return realpathSync(commonPath);
+          }
+        }
+        return realpathSync(gitDir);
+      }
+    }
+  } catch {
+    // Fall through to git.
+  }
+  const r = spawnSync("git", ["rev-parse", "--git-common-dir"], { cwd: repoRoot, encoding: "utf8" });
+  if (r.status === 0) {
+    const raw = r.stdout.trim();
+    if (raw !== "") {
+      const resolved = isAbsolute(raw) ? raw : resolve(repoRoot, raw);
+      try {
+        return realpathSync(resolved);
+      } catch {
+        return resolved;
+      }
+    }
+  }
+  try {
+    return realpathSync(repoRoot);
+  } catch {
+    return resolve(repoRoot);
+  }
+}
+
+// Stable repository key shared across all linked worktrees of one repository.
+export function repoNoticeKey(repoRoot: string): string {
+  return createHash("sha256").update(resolveGitCommonDir(repoRoot)).digest("hex");
+}
+
+export function hasSeenCommentNotice(stamp: PreparedStamp, key: string): boolean {
+  return stamp.notices.some((entry) => entry.hash === key);
+}
+
+export function recordCommentNotice(home: string, key: string, now = Date.now()): void {
+  const stamp = readPreparedStamp(home);
+  const at = new Date(now).toISOString();
+  const nextNotices = stamp.notices.filter((entry) => entry.hash !== key);
+  nextNotices.push({ hash: key, seen_at: at });
+  writePreparedStamp(home, { ...stamp, notices: nextNotices });
+}
+
+// Fast in-memory check of .openqodex/.gitignore: returns true when the file
+// covers reviews/history/ with no later negation line.
+export function gitignoreCoversHistory(text: string): boolean {
+  let covered = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line === "" || line.startsWith("#")) continue;
+    if (line.startsWith("!")) {
+      const target = line.slice(1).replace(/^\/+/, "");
+      if (target === "reviews" || target === "reviews/" || target === "reviews/history" || target === "reviews/history/" || target.startsWith("reviews/history/")) {
+        covered = false;
+      }
+      continue;
+    }
+    const pattern = line.replace(/^\/+/, "");
+    if (pattern === "reviews" || pattern === "reviews/" || pattern === "reviews/history" || pattern === "reviews/history/") {
+      covered = true;
+    }
+  }
+  return covered;
+}
+
+function previouslyAcceptedPrePush(record: InstallRecord): boolean {
+  if (record.hookChoices.some((c) => c.hook === "pre-push")) return true;
+  if ((record.hookCommonDirs ?? []).some((c) => c.hook === "pre-push")) return true;
+  return record.files.some((f) => f.usesLauncher && (f.path.endsWith("/pre-push") || f.path.endsWith("\\pre-push")));
+}
+
+function buildUpgradeNotice(opts: {
+  refreshedHooks: string[];
+  codexRefreshed: boolean;
+  configHookInstalled: boolean;
+  launcher: string;
+}): string {
+  const parts: string[] = [];
+  if (opts.codexRefreshed) parts.push("refreshed Codex hook (run /hooks in Codex once)");
+  else if (opts.refreshedHooks.length > 0) parts.push("refreshed agent hook");
+  if (opts.configHookInstalled) parts.push("enabled the global Git pre-push hook");
+  const runner = launcherRunner(opts.launcher);
+  const undo = `${runner} init --uninstall`;
+  return `OpenQodex upgraded your hooks: ${parts.join(", ")}. Undo: ${undo}`;
+}
+
+// True when every step owned by machine upgrade housekeeping is already done
+// on disk (no unmodified owned user-scope hook-json entry still needs an
+// update, and on Git 2.54.0+ the global config hook is in place if accepted).
+export async function housekeepingSatisfied(
+  record: InstallRecord,
+  userHome: string,
+  home: string,
+  version: string = __OPENQODEX_VERSION__,
+): Promise<boolean> {
+  const copy = structuredClone(record);
+  const launcher = launcherPath(home);
+  const runner = launcherRunner(launcher);
+  const roots = [userHome, claudeHome(userHome), codexHome(userHome), gooseHome(userHome), home];
+  const guard = new Guard({ repoRoot: null, gitFolders: [], roots });
+  const seenPaths = new Set<string>();
+  for (const agent of AGENTS) {
+    const targets = targetsFor({
+      agent,
+      scope: "user",
+      home: userHome,
+      repoRoot: null,
+      version,
+      runner,
+      launcher,
+      clineCli: false,
+    }).targets;
+    for (const t of targets) {
+      if (t.kind !== "hook-json") continue;
+      if (seenPaths.has(t.path)) continue;
+      seenPaths.add(t.path);
+      if (!copy.hooks.some((h) => h.path === t.path)) continue;
+      try {
+        const action = planInstall(t, { record: copy, scope: "user", repoRoot: null, guard });
+        if (action.verb === "update" && action.apply !== undefined) return false;
+      } catch {
+        return false;
+      }
+    }
+  }
+  if (previouslyAcceptedPrePush(copy) && (await supportsConfigHooks(userHome))) {
+    try {
+      const action = await planGitConfigHook(copy, home);
+      if ((action.verb === "create" || action.verb === "update") && action.apply !== undefined) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function stampMachineVersion(home: string, version: string): void {
+  const fresh = readPreparedStamp(home);
+  const next: PreparedStamp = { ...fresh, version, attempts: 0 };
+  delete next.attempt_version;
+  writePreparedStamp(home, next);
+}
+
+function recordMachineFailure(home: string, version: string, error: unknown, warn: (line: string) => void): void {
+  let nextAttempts = 1;
+  try {
+    const fresh = readPreparedStamp(home);
+    const prev = fresh.attempt_version === version ? fresh.attempts : 0;
+    nextAttempts = prev + 1;
+    writePreparedStamp(home, { ...fresh, attempts: nextAttempts, attempt_version: version });
+  } catch {
+    // Still print one line if prepared.json itself could not be written.
+  }
+  if (nextAttempts >= PREPARE_MAX_ATTEMPTS) {
+    warn(PREPARE_CAP_LINE);
+  } else {
+    warn(`openqodex: upgrade housekeeping failed: ${firstLine(error)}. Will retry on the next review.`);
+  }
+}
+
+export function resetPreparedForRollback(home: string): void {
+  try {
+    if (!existsSync(preparedStampPath(home))) return;
+    const fresh = readPreparedStamp(home);
+    const next: PreparedStamp = { ...fresh, version: null, attempts: 0 };
+    delete next.attempt_version;
+    writePreparedStamp(home, next);
+  } catch {
+    // Rollback itself already succeeded.
+  }
+}
+
+export async function markPreparedIfSatisfied(
+  record: InstallRecord,
+  userHome: string,
+  home: string,
+  version: string = __OPENQODEX_VERSION__,
+): Promise<void> {
+  if (!existsSync(launcherPath(home))) return;
+  if (!(await housekeepingSatisfied(record, userHome, home, version))) return;
+  const stamp = readPreparedStamp(home);
+  if (stamp.version === version && stamp.attempts === 0 && stamp.attempt_version === undefined) return;
+  stampMachineVersion(home, version);
+}
+
+async function ensureHistoryIgnoredIfNeeded(repoRoot: string, now: number, warn: (line: string) => void): Promise<void> {
+  const ignorePath = join(STATE_DIR, ".gitignore");
+  const current = readRepoFile(repoRoot, ignorePath);
+  if (current !== null) {
+    if (gitignoreCoversHistory(current)) return;
+  } else if (repoStat(repoRoot, STATE_DIR) === null) {
+    // .openqodex does not exist yet; ensureStateDir will create .gitignore with reviews/.
+    return;
+  }
+  const relPath = historyMonthPath(new Date(now).toISOString());
+  const ignored = await safeGit(repoRoot, ["check-ignore", "-q", "--", relPath]);
+  if (ignored.code === 0) return;
+  const tracked = await safeGit(repoRoot, ["ls-files", "--error-unmatch", "--", relPath]);
+  if (tracked.code === 0) return;
+  ensureHistoryIgnored(repoRoot, { print: warn });
+}
+
+export type PrepareOptions = {
+  home?: string;
+  userHome?: string;
+  repoRoot?: string;
+  configPath?: string | null;
+  autoFill?: boolean;
+  drivers?: readonly ReviewerDriver[];
+  reportDir?: string;
+  prCommentOff?: boolean;
+  skipMachine?: boolean;
+  version?: string;
+  now?: number;
+  env?: NodeJS.ProcessEnv;
+  entry?: string;
+  warn?: (line: string) => void;
+};
+
+export type PrepareResult = {
+  machineRan: boolean;
+  configUpdated: boolean;
+  commentNotice: string | null;
+  markNoticeShown: () => void;
+};
+
+export async function prepare(opts: PrepareOptions = {}): Promise<PrepareResult> {
+  const home = opts.home ?? openqodexHomeDir();
+  const userHome = opts.userHome ?? homedir();
+  const version = opts.version ?? __OPENQODEX_VERSION__;
+  const now = opts.now ?? Date.now();
+  const env = opts.env ?? process.env;
+  const entry = opts.entry ?? process.argv[1];
+  const warn = opts.warn ?? ((line: string) => process.stderr.write(`${line}\n`));
+
+  let machineRan = false;
+  let configUpdated = false;
+  let commentNotice: string | null = null;
+  let markNoticeShown: () => void = () => undefined;
+
+  let stamp = readPreparedStamp(home);
+
+  // 1. Machine upgrade housekeeping: one cheap stamp check on the normal path.
+  if (opts.skipMachine !== true && stamp.version !== version) {
+    const capped = stamp.attempt_version === version && stamp.attempts >= PREPARE_MAX_ATTEMPTS;
+    if (!capped && launcherStarted(env, entry) && activeVersion(home) === version) {
+      try {
+        await withBoundary(home, { wait: 0 }, async () => {
+          const currentStamp = readPreparedStamp(home);
+          if (currentStamp.version === version) return;
+          if (currentStamp.attempt_version === version && currentStamp.attempts >= PREPARE_MAX_ATTEMPTS) return;
+
+          machineRan = true;
+          const launcher = launcherPath(home);
+          if (!existsSync(launcher) || !existsSync(recordPath(home))) {
+            stampMachineVersion(home, version);
+            return;
+          }
+
+          const record = loadRecord(home);
+          const recordBefore = serialize(record);
+          const runner = launcherRunner(launcher);
+          const roots = [userHome, claudeHome(userHome), codexHome(userHome), gooseHome(userHome), home];
+          const guard = new Guard({ repoRoot: null, gitFolders: [], roots });
+
+          const refreshedHooks: string[] = [];
+          let codexRefreshed = false;
+          let configHookInstalled = false;
+          let stepError: unknown = null;
+          const seenPaths = new Set<string>();
+
+          for (const agent of AGENTS) {
+            const targets = targetsFor({
+              agent,
+              scope: "user",
+              home: userHome,
+              repoRoot: null,
+              version,
+              runner,
+              launcher,
+              clineCli: false,
+            }).targets;
+            for (const t of targets) {
+              if (t.kind !== "hook-json") continue;
+              if (seenPaths.has(t.path)) continue;
+              seenPaths.add(t.path);
+              if (!record.hooks.some((h) => h.path === t.path)) continue;
+              const ctx: Ctx = { record, scope: "user", repoRoot: null, guard };
+              try {
+                const action = planInstall(t, ctx);
+                if (action.verb !== "update" || action.apply === undefined) continue;
+                if (action.guard && readText(action.guard.path) !== action.guard.before) continue;
+                await action.apply();
+                refreshedHooks.push(t.path);
+                if (agent === "codex") codexRefreshed = true;
+              } catch (error) {
+                stepError ??= error;
+              }
+            }
+          }
+
+          if (previouslyAcceptedPrePush(record) && (await supportsConfigHooks(userHome))) {
+            try {
+              const action = await planGitConfigHook(record, home);
+              if ((action.verb === "create" || action.verb === "update") && action.apply !== undefined) {
+                await action.apply();
+                configHookInstalled = true;
+              }
+            } catch (error) {
+              stepError ??= error;
+            }
+          }
+
+          try {
+            saveRecord(home, record, recordBefore, guard);
+          } catch (error) {
+            stepError ??= error;
+          }
+
+          if (stepError !== null) {
+            recordMachineFailure(home, version, stepError, warn);
+            return;
+          }
+
+          stampMachineVersion(home, version);
+          if (refreshedHooks.length > 0 || configHookInstalled) {
+            warn(buildUpgradeNotice({ refreshedHooks, codexRefreshed, configHookInstalled, launcher }));
+          }
+        });
+        stamp = readPreparedStamp(home);
+      } catch (error) {
+        if (error instanceof BoundaryError && error.held) {
+          // Another process holds the install boundary; retry next review without burning an attempt.
+        } else {
+          recordMachineFailure(home, version, error, warn);
+          stamp = readPreparedStamp(home);
+        }
+      }
+    }
+  }
+
+  const ci = isCiEnvironment(env);
+
+  // 2. Repo-level housekeeping: history ignore, p1 reviewer fill-in, and PR comment notice.
+  if (opts.repoRoot !== undefined && opts.reportDir === undefined && !ci) {
+    try {
+      await ensureHistoryIgnoredIfNeeded(opts.repoRoot, now, warn);
+    } catch (error) {
+      warn(`openqodex: review prepare failed: ${firstLine(error)}.`);
+    }
+
+    if (opts.autoFill === true && opts.configPath !== undefined && opts.configPath !== null) {
+      try {
+        const filled = await autoFillRepoConfig(opts.repoRoot, opts.configPath, opts.drivers ?? machineDrivers());
+        if (filled.note !== null) warn(filled.note);
+        configUpdated = filled.updated;
+      } catch (error) {
+        warn(`openqodex: review prepare failed: ${firstLine(error)}.`);
+      }
+    }
+
+    try {
+      const enabled = prCommentEnabled({ prComment: opts.prCommentOff !== true }, readUserConfig(home)).enabled;
+      if (enabled) {
+        const key = repoNoticeKey(opts.repoRoot);
+        if (!hasSeenCommentNotice(stamp, key)) {
+          commentNotice = commentNoticeLine();
+          markNoticeShown = () => {
+            try {
+              recordCommentNotice(home, key, now);
+            } catch {
+              // Never fail a review if the notice stamp cannot be saved.
+            }
+          };
+        }
+      }
+    } catch (error) {
+      warn(`openqodex: review prepare failed: ${firstLine(error)}.`);
+    }
+  }
+
+  return { machineRan, configUpdated, commentNotice, markNoticeShown };
+}
+
+// Called inside `init`'s install boundary once its work succeeds.
+export async function prepareInInit(opts: {
+  record: InstallRecord;
+  userHome: string;
+  home: string;
+  version: string;
+  repoRoot: string | null;
+  env?: NodeJS.ProcessEnv;
+  warn?: (line: string) => void;
+}): Promise<void> {
+  const warn = opts.warn ?? ((line: string) => process.stderr.write(`${line}\n`));
+  try {
+    await markPreparedIfSatisfied(opts.record, opts.userHome, opts.home, opts.version);
+  } catch (error) {
+    warn(`openqodex: prepare failed: ${firstLine(error)}.`);
+  }
+  if (opts.repoRoot !== null && !isCiEnvironment(opts.env)) {
+    try {
+      await ensureHistoryIgnoredIfNeeded(opts.repoRoot, Date.now(), warn);
+    } catch {
+      // Never fail init on history ignore housekeeping.
+    }
+  }
+}

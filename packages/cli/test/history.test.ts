@@ -32,6 +32,7 @@ import {
   parseHistoryLine,
   type ReviewHistoryLine,
 } from "../src/history.js";
+import { prepare } from "../src/prepare.js";
 import { runReview } from "../src/review-run.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
@@ -209,13 +210,15 @@ describe("2. torn last line", () => {
 });
 
 describe("3. team-edited .openqodex/.gitignore", () => {
-  it("adds reviews/history/ to a team-edited ignore file, prints one line, and keeps history out of git status", async () => {
+  it("adds reviews/history/ to a team-edited ignore file during prepare, prints one line, and keeps history out of git status", async () => {
     const dir = makeRepo("edited-ignore", "latest.json\ncustom-note/\n");
     const notes: string[] = [];
-    const wrote = await appendReviewHistory(dir, sampleReviewLine(), { env: {}, warn: (m) => notes.push(m) });
-    expect(wrote).toBe(true);
+    await prepare({ home, repoRoot: dir, env: {}, warn: (m) => notes.push(m) });
     expect(readFileSync(join(dir, ".openqodex", ".gitignore"), "utf8")).toBe("latest.json\ncustom-note/\nreviews/history/\n");
     expect(notes).toContain("Added reviews/history/ to .openqodex/.gitignore so review history stays out of git.");
+
+    const wrote = await appendReviewHistory(dir, sampleReviewLine(), { env: {}, warn: (m) => notes.push(m) });
+    expect(wrote).toBe(true);
 
     const status = git(dir, "status", "--porcelain", "--untracked-files=all");
     expect(status).not.toContain("reviews/history/");

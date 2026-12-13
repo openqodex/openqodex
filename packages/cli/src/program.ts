@@ -81,6 +81,8 @@ export async function main(argv: string[]): Promise<void> {
       .allowUnknownOption()
       .allowExcessArguments()
       .action(async (_options: unknown, command: Command) => {
+        const trigger = await import("./update/trigger.js");
+        trigger.resetUpdateTrigger();
         begin(name, command.args);
         let threw = false;
         let caught: unknown;
@@ -105,12 +107,11 @@ export async function main(argv: string[]): Promise<void> {
         const problem = takePending();
         if (problem !== null && !NO_OFFER.has(name)) await offer(problem, name, command.args, cwdOf(command.args));
         // Last: the update notices on stderr and, after a review, scan or
-        // hook run through the launcher, the detached daily check. Not after
-        // a command that stopped on an error, such as a flag that did not parse.
-        if (!threw) {
-          const { afterCommand } = await import("./update/trigger.js");
-          afterCommand(name, command.args);
-        }
+        // hook run through the launcher, the detached daily check. On a
+        // crashed review, still start the daily update check once so a broken
+        // version can update itself.
+        if (!threw) trigger.afterCommand(name, command.args);
+        else trigger.afterCrash(name, command.args);
       });
   }
 
@@ -139,15 +140,6 @@ export async function main(argv: string[]): Promise<void> {
     // it, this worker gives up and the next daily check tries again.
     const result = await runUpdateWorker({ anyAge: false, daily: true, wait: 0 });
     process.exit(result.outcome === "failed" ? EXIT_TOOL_FAILED : 0);
-  });
-
-  // Hidden: the one-time post-upgrade helper, started detached on the first
-  // command after an update to refresh owned hooks and enable Git 2.54+ config
-  // hooks where accepted.
-  program.command("__post-upgrade", { hidden: true }).action(async () => {
-    const { runPostUpgradeWorker } = await import("./update/post-upgrade.js");
-    await runPostUpgradeWorker({ wait: 0 });
-    process.exit(0);
   });
 
   // Hidden: the usage data worker, run as a detached process by a command
