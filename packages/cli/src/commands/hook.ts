@@ -6,11 +6,11 @@
 // boundary: it does not know what a push sends. The git pre-push hook, which
 // git hands the exact ranges, is the authoritative check.
 import { execFile, spawn } from "node:child_process";
-import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { readText, sha256 } from "../agents/files.js";
+import { errorCode, readText, sha256 } from "../agents/files.js";
 import { Guard, homeGuard } from "../agents/guarded-fs.js";
 import { gitCommonDir, gitDirs, gitPath, isConfigHookActive, isConfigHookVersion, repoRootOf, supportsConfigHooks } from "../agents/git.js";
 import { ownedFile, type Action } from "../agents/plan.js";
@@ -1105,25 +1105,116 @@ export function hookLine(command: string, args = '"$@"'): string {
 // git's ref lines from stdin, runs the OpenQodex check on them (failing open on
 // any exit code other than 1), and replays stdin to the rest of the hook so a
 // foreign hook that reads stdin (such as git lfs) still gets every line.
-export function hookMarkedBlock(command: string): string {
+// Safe under `set -e`, `set -u` and `set -o pipefail` in sh, bash, dash, ksh
+// and zsh: checks `command -v` first so a missing launcher never triggers
+// bash 3.2 `-e` turning exit 127 into exit 1, defaults `TMPDIR`, guards `$@`
+// with `${1+"$@"}`, catches `mktemp`/`cat` failures, and checks `-r` before `exec`.
+export function hookMarkedBlock(command: string, probe?: string): string {
+  const check = probe ?? command.match(/^(?:'[^']*'|\S+)/)?.[0] ?? command;
   return [
     HOOK_BLOCK_START,
     GIT_HOOK_MARKER,
-    'oq_in=$(mktemp "${TMPDIR:-/tmp}/openqodex-pre-push.XXXXXX" 2>/dev/null || true)',
-    "oq_s=0",
-    'if [ -n "$oq_in" ]; then',
-    '  cat > "$oq_in" 2>/dev/null || true',
-    `  ${command} hook pre-push "$@" < "$oq_in" || oq_s=$?`,
-    '  if [ "$oq_s" -eq 1 ]; then rm -f "$oq_in" 2>/dev/null || true; exit 1; fi',
-    '  exec < "$oq_in"',
-    '  rm -f "$oq_in" 2>/dev/null || true',
-    "else",
-    `  ${command} hook pre-push "$@" || oq_s=$?`,
-    '  if [ "$oq_s" -eq 1 ]; then exit 1; fi',
+    `if command -v ${check} >/dev/null 2>&1; then`,
+    '  oq_in=$(mktemp "${TMPDIR:-/tmp}/openqodex-pre-push.XXXXXX" 2>/dev/null || true)',
+    "  oq_s=0",
+    '  if [ -n "$oq_in" ]; then',
+    '    cat 2>/dev/null > "$oq_in" || true',
+    `    ${command} hook pre-push \${1+"$@"} < "$oq_in" || oq_s=$?`,
+    '    if [ "$oq_s" -eq 1 ]; then rm -f "$oq_in" 2>/dev/null || true; exit 1; fi',
+    '    if [ -r "$oq_in" ]; then exec < "$oq_in"; fi',
+    '    rm -f "$oq_in" 2>/dev/null || true',
+    "  else",
+    `    ${command} hook pre-push \${1+"$@"} || oq_s=$?`,
+    '    if [ "$oq_s" -eq 1 ]; then exit 1; fi',
+    "  fi",
+    "  unset oq_in oq_s",
     "fi",
-    "unset oq_in oq_s",
     HOOK_BLOCK_END,
   ].join("\n");
+}
+
+const POSIX_SHELLS = new Set(["sh", "bash", "dash", "ksh", "zsh"]);
+const ENV_VALUE_FLAGS = new Set(["-u", "-C", "-P", "-a", "--unset", "--chdir"]);
+
+function pathBasename(p: string): string {
+  const parts = p.split(/[\\/]/);
+  return parts[parts.length - 1] ?? "";
+}
+
+// True when `content` is plain UTF-8 text (no NUL byte, no UTF-8 BOM) that a
+// POSIX-compatible shell will run: no `#!` line (git runs it with sh), or a
+// `#!` line whose interpreter is sh, bash, dash, ksh or zsh, directly or
+// through `env`.
+export function isPosixShellHookContent(content: Buffer | string): boolean {
+  let text: string;
+  if (Buffer.isBuffer(content)) {
+    if (content.includes(0)) return false;
+    try {
+      text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(content);
+    } catch {
+      return false;
+    }
+  } else {
+    if (content.includes("\0")) return false;
+    text = content;
+  }
+  if (text.startsWith("\uFEFF")) return false;
+  if (!text.startsWith("#!")) return true;
+  const nl = text.indexOf("\n");
+  const firstLine = (nl === -1 ? text : text.slice(0, nl)).replace(/\r$/, "");
+  const rest = firstLine.slice(2).trim();
+  if (rest === "") return false;
+  const tokens = rest.split(/[ \t]+/);
+  let idx = 0;
+  let cmd = pathBasename(tokens[idx]!);
+  if (cmd === "env") {
+    idx++;
+    while (idx < tokens.length) {
+      const tok = tokens[idx]!;
+      if (tok === "--") {
+        idx++;
+        break;
+      }
+      if (ENV_VALUE_FLAGS.has(tok)) {
+        idx += 2;
+        continue;
+      }
+      if (tok.startsWith("-")) {
+        idx++;
+        continue;
+      }
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
+        idx++;
+        continue;
+      }
+      break;
+    }
+    if (idx >= tokens.length) return false;
+    cmd = pathBasename(tokens[idx]!);
+  }
+  return POSIX_SHELLS.has(cmd);
+}
+
+function readHookBytes(path: string): Buffer | null {
+  try {
+    return readFileSync(path);
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return null;
+    throw new Error(`cannot read ${path} (${errorCode(error) ?? (error as Error).message})`);
+  }
+}
+
+// Restricts hook writes to the hook's own directory (`.git/hooks`, the
+// configured `core.hooksPath`, or `.husky`), even when the caller's broader
+// Guard also allows `repoRoot` or the user's home directory.
+function hookDirGuard(path: string): Guard {
+  return new Guard({ repoRoot: null, gitFolders: [], roots: [dirname(path)] });
+}
+
+const NPX_HOOK_LINE = (): string => hookLine(`npx -y openqodex@${__OPENQODEX_VERSION__}`, '"$@"');
+
+function unsupportedHookMessage(path: string): string {
+  return `${path} is written in another language; run ${NPX_HOOK_LINE()} from it`;
 }
 
 function hookBlockBounds(text: string): { start: number; end: number } | null {
@@ -1237,7 +1328,11 @@ function planHookBlockInstall(opts: {
   guard: Guard;
 }): Action {
   const { path, block, usesLauncher, label, record, guard } = opts;
-  const before = readText(path);
+  const beforeBytes = readHookBytes(path);
+  if (beforeBytes !== null && !isPosixShellHookContent(beforeBytes)) {
+    return { verb: "keep", path, note: `${label}: ${unsupportedHookMessage(path)}` };
+  }
+  const before = beforeBytes === null ? null : beforeBytes.toString("utf8");
   const blocks = record.hookBlocks ?? [];
   const rec = blocks.find((b) => b.path === path);
   const remember = (createdFile: boolean): void => {
@@ -1252,6 +1347,7 @@ function planHookBlockInstall(opts: {
       note: `${label}: add OpenQodex pre-push block`,
       guard: { path, before },
       apply: () => {
+        hookDirGuard(path).check(path);
         guard.write(path, prependHookBlock(null, block), { mode: 0o755 });
         remember(true);
       },
@@ -1265,6 +1361,7 @@ function planHookBlockInstall(opts: {
       note: `${label}: add OpenQodex pre-push block`,
       guard: { path, before },
       apply: () => {
+        hookDirGuard(path).check(path);
         guard.write(path, prependHookBlock(before, block), { mode: 0o755, keepMode: true });
         remember(false);
       },
@@ -1285,6 +1382,7 @@ function planHookBlockInstall(opts: {
       note: `${label}: update OpenQodex pre-push block`,
       guard: { path, before },
       apply: () => {
+        hookDirGuard(path).check(path);
         guard.write(path, replaced, { mode: 0o755, keepMode: true });
         remember(rec?.createdFile ?? false);
       },
@@ -1330,7 +1428,10 @@ function planHookBlockRemoval(path: string, record: InstallRecord, guard: Guard)
     guard: { path, before },
     apply: () => {
       if (removeWhole) guard.remove(path);
-      else guard.write(path, stripped, { keepMode: true });
+      else {
+        hookDirGuard(path).check(path);
+        guard.write(path, stripped, { keepMode: true });
+      }
       forget();
     },
   };
@@ -1342,6 +1443,8 @@ export type GitHookPlan = {
   manager: string | null;
   // A pre-push hook that is not ours is there and --force / --yes was not given.
   foreign: boolean;
+  // True when the existing hook file is not plain-text POSIX shell.
+  unsupported: boolean;
   // True when the plan writes a global Git 2.54.0+ config hook.
   configHook: boolean;
   // True when the plan writes a marked block into a tracked repo file (e.g. .husky/pre-push).
@@ -1364,7 +1467,7 @@ export async function planGitHook(
   const useConfigHook = opts.gitVersion !== undefined ? isConfigHookVersion(opts.gitVersion) : await supportsConfigHooks(repoRoot);
   if (useConfigHook) {
     const action = await planGitConfigHook(record, home);
-    return { path: action.path, manager: null, foreign: false, configHook: true, inRepo: false, action };
+    return { path: action.path, manager: null, foreign: false, unsupported: false, configHook: true, inRepo: false, action };
   }
 
   const path = await gitHookPath(repoRoot);
@@ -1374,24 +1477,51 @@ export async function planGitHook(
   const manager = hookManager(repoRoot);
   const label = "git pre-push hook";
   if (manager !== null) {
-    if (manager.kind === "husky" && opts.allowBlock) {
+    if (manager.kind === "husky") {
       const huskyPath = join(repoRoot, ".husky", "pre-push");
-      guard.add(dirname(huskyPath));
-      const block = hookMarkedBlock(`npx -y openqodex@${__OPENQODEX_VERSION__}`);
-      const action = planHookBlockInstall({ path: huskyPath, block, usesLauncher: false, label: "husky pre-push hook", record, guard });
-      return { path: huskyPath, manager: manager.label, foreign: false, configHook: false, inRepo: true, action };
+      const huskyBytes = readHookBytes(huskyPath);
+      if (huskyBytes !== null && !isPosixShellHookContent(huskyBytes)) {
+        return {
+          path: huskyPath,
+          manager: manager.label,
+          foreign: false,
+          unsupported: true,
+          configHook: false,
+          inRepo: false,
+          action: { verb: "keep", path: huskyPath, note: `${label}: ${unsupportedHookMessage(huskyPath)}` },
+        };
+      }
+      if (opts.allowBlock) {
+        guard.add(dirname(huskyPath));
+        const block = hookMarkedBlock(`npx -y openqodex@${__OPENQODEX_VERSION__}`, "npx");
+        const action = planHookBlockInstall({ path: huskyPath, block, usesLauncher: false, label: "husky pre-push hook", record, guard });
+        return { path: huskyPath, manager: manager.label, foreign: false, unsupported: false, configHook: false, inRepo: true, action };
+      }
     }
     return {
       path,
       manager: manager.label,
       foreign: false,
+      unsupported: false,
       configHook: false,
       inRepo: false,
       action: { verb: "keep", path, note: `${label}: this repo manages its hooks with ${manager.label}; add ${MANAGED_LINE(manager)} there` },
     };
   }
   const script = gitHookScript(launcher);
-  const current = readText(path);
+  const currentBytes = readHookBytes(path);
+  if (currentBytes !== null && !isPosixShellHookContent(currentBytes) && !force) {
+    return {
+      path,
+      manager,
+      foreign: false,
+      unsupported: true,
+      configHook: false,
+      inRepo: false,
+      action: { verb: "keep", path, note: `${label}: ${unsupportedHookMessage(path)}` },
+    };
+  }
+  const current = currentBytes === null ? null : currentBytes.toString("utf8");
   // An entry already there keeps its place, so a run that changes nothing
   // leaves the record byte for byte as it was.
   const remember = (): void => {
@@ -1402,19 +1532,21 @@ export async function planGitHook(
   };
   if (current === script) {
     remember();
-    return { path, manager, foreign: false, configHook: false, inRepo: false, action: { verb: "skip", path, note: `${label} already present` } };
+    return { path, manager, foreign: false, unsupported: false, configHook: false, inRepo: false, action: { verb: "skip", path, note: `${label} already present` } };
   }
   const foreign = current !== null && !ownedFile(record, path, current);
   if (foreign && !force) {
     if (opts.allowBlock || hookBlockBounds(current) !== null) {
-      const block = hookMarkedBlock(shQuote(launcher));
+      const quotedLauncher = shQuote(launcher);
+      const block = hookMarkedBlock(quotedLauncher, quotedLauncher);
       const action = planHookBlockInstall({ path, block, usesLauncher: true, label, record, guard });
-      return { path, manager, foreign: false, configHook: false, inRepo: false, action };
+      return { path, manager, foreign: false, unsupported: false, configHook: false, inRepo: false, action };
     }
     return {
       path,
       manager,
       foreign: true,
+      unsupported: false,
       configHook: false,
       inRepo: false,
       action: { verb: "keep", path, note: `${label}: a hook openqodex did not write is there; add ${hookLine(shQuote(launcher))} to it, run openqodex hook install --yes to add a marked block, or run openqodex hook install --force` },
@@ -1424,6 +1556,7 @@ export async function planGitHook(
     path,
     manager,
     foreign: false,
+    unsupported: false,
     configHook: false,
     inRepo: false,
     action: {
@@ -1432,6 +1565,7 @@ export async function planGitHook(
       note: `${label}: a review check before every push${foreign ? ` (the old hook is saved beside it)` : ""}`,
       guard: { path, before: current },
       apply: () => {
+        hookDirGuard(path).check(path);
         if (foreign) {
           const backup = guard.backup(path, current);
           record.backups.push({ path: backup, of: path });
@@ -1523,8 +1657,11 @@ async function install(args: string[]): Promise<number> {
     return EXIT_OK;
   }
 
+  const huskyBytes = !useConfigHook && manager !== null && manager.kind === "husky" ? readHookBytes(join(target.repoRoot, ".husky", "pre-push")) : null;
+  const huskyUnsupported = huskyBytes !== null && !isPosixShellHookContent(huskyBytes);
+
   let allowBlock = yes;
-  if (!useConfigHook && manager !== null && manager.kind === "husky" && !yes) {
+  if (!useConfigHook && manager !== null && manager.kind === "husky" && !yes && !huskyUnsupported) {
     if (interactive) {
       allowBlock = await confirmHookWrite(`Add an OpenQodex pre-push block to ${join(target.repoRoot, ".husky", "pre-push")}?`);
       if (!allowBlock) {
@@ -1544,12 +1681,20 @@ async function install(args: string[]): Promise<number> {
     const record = loadRecord(home);
     const recordBefore = serialize(record);
     try {
+      let plan = await planGitHook(target.repoRoot, record, home, force, guard, { allowBlock });
+      if (plan.unsupported) {
+        const alreadyOff = await isRepoHookOptedOut(record, target.repoRoot);
+        if (!alreadyOff) {
+          setHookChoice(record, target.repoRoot, "none", await gitCommonDir(target.repoRoot));
+          process.stdout.write(`${unsupportedHookMessage(plan.path)}\n`);
+        }
+        return EXIT_OK;
+      }
       // The hook always calls the launcher, so exit 1 can only be the scan's verdict.
       const runtime = planRuntime(record, __OPENQODEX_VERSION__, home, guard);
       const refused = runtime.find((a) => a.failed);
       if (refused) return fail(`openqodex hook install: ${refused.path}: ${refused.note}`);
       await applyAll(runtime);
-      let plan = await planGitHook(target.repoRoot, record, home, force, guard, { allowBlock });
       if (plan.foreign && interactive && !force) {
         const ok = await confirmHookWrite(`${target.path} already exists. Add an OpenQodex pre-push block to it?`);
         if (!ok) {

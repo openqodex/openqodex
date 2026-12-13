@@ -76,6 +76,18 @@
 //     is misread as `git push --no-verify`.
 // 31. On any Git version, injecting a Git version below 2.54.0 selects the
 //     per-repo hook instead of the global config hook.
+// 32. Injecting a shell marked block into a foreign pre-push hook written in
+//     another language (such as Python, with or without a trailing newline,
+//     or a binary file) breaks pushes, repeats the message on later runs, or
+//     silences the agent hook.
+// 33. A foreign bash hook with `#!/bin/bash -e` and `set -euo pipefail` fails
+//     under the marked block when `mktemp` fails, `TMPDIR` is unset, or the
+//     launcher is missing.
+// 34. A pre-push hook symbolic link pointing outside `.git/hooks` (into the
+//     repository or home) is written through instead of refused by the guard.
+// 35. The interpreter check misclassifies POSIX shells (sh, bash, dash, ksh,
+//     zsh, direct or through env, with flags, space after `#!`, or CRLF) vs
+//     other interpreters, empty shebangs, UTF-8 BOM, or non-text binaries.
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -95,7 +107,7 @@ import { BIN, cli, env, git, globalConfigHook, lockTools, oldGitPath, sandbox, t
 import { gateReceipt } from "@openqodex/core";
 import { readHomeReceipt, writeHomeReceipt } from "../src/receipts.js";
 import { pushFolders } from "../src/agents/push-command.js";
-import { aliasOf, isRepoHookOptedOut, plainLine, plainPush, planGitHook } from "../src/commands/hook.js";
+import { aliasOf, isPosixShellHookContent, isRepoHookOptedOut, plainLine, plainPush, planGitHook } from "../src/commands/hook.js";
 import { emptyRecord } from "../src/agents/record.js";
 import { Guard } from "../src/agents/guarded-fs.js";
 import { gitDirs } from "../src/agents/git.js";
@@ -1289,5 +1301,187 @@ describe("Piece B7: older Git (< 2.54.0) Husky and foreign hook marked blocks", 
     rec.hookChoices.push({ repo: s.repo, hook: "none" }, { repo: wt, hook: "pre-push" });
     expect(await isRepoHookOptedOut(rec, s.repo)).toBe(true);
     expect(await isRepoHookOptedOut(rec, wt)).toBe(false);
+  });
+
+  it("32. leaves a Python pre-push hook byte-identical, prints one line naming it once, lets pushes succeed, and keeps the agent hook speaking", () => {
+    const version = (JSON.parse(readFileSync(join(BIN, "..", "..", "package.json"), "utf8")) as { version: string }).version;
+    const expectedCmd = `npx -y openqodex@${version} hook pre-push "$@" || [ $? -ne 1 ]`;
+
+    // With trailing newline, via `hook install`.
+    const s = sandbox({ "README.md": "hello\n", [BLOCK]: BLOCK_YAML });
+    const pyHook = "#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n";
+    const hookPath = join(s.repo, ".git/hooks/pre-push");
+    writeFileSync(hookPath, pyHook, { mode: 0o755 });
+    writeFileSync(join(s.repo, "README.md"), "unreviewed\n");
+    published(s);
+
+    const first = cli(s, ["hook", "install"], { env: oldEnv() });
+    expect(first.status, first.stderr).toBe(0);
+    expect(readFileSync(hookPath)).toEqual(Buffer.from(pyHook));
+    const lines = first.stdout.trim().split("\n");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain(hookPath);
+    expect(lines[0]).toContain("another language");
+    expect(lines[0]).toContain(expectedCmd);
+
+    // Second run does not print again and still leaves the file untouched.
+    const second = cli(s, ["hook", "install", "--yes"], { env: oldEnv() });
+    expect(second.status, second.stderr).toBe(0);
+    expect(second.stdout.trim()).toBe("");
+    expect(readFileSync(hookPath)).toEqual(Buffer.from(pyHook));
+
+    // Push succeeds because the Python hook was not corrupted.
+    const pushed = push(s, "origin", "main");
+    expect(pushed.status, pushed.out).toBe(0);
+
+    // Agent hook still speaks for this repository since no git hook is active.
+    writeFileSync(join(s.repo, "README.md"), "unreviewed-2\n");
+    commitAll(s.repo);
+    expect(decision(check(s, "git push", { env: oldEnv() }).stdout)).toBe("deny");
+
+    // Same for a Python hook with no trailing newline (via `hook install --yes`).
+    const noNl = sandbox({ "README.md": "hello\n", [BLOCK]: BLOCK_YAML });
+    const pyNoNl = "#!/usr/bin/env python3\nimport sys\nsys.exit(0)";
+    const noNlPath = join(noNl.repo, ".git/hooks/pre-push");
+    writeFileSync(noNlPath, pyNoNl, { mode: 0o755 });
+    writeFileSync(join(noNl.repo, "README.md"), "change\n");
+    published(noNl);
+
+    const rNoNl = cli(noNl, ["hook", "install", "--yes"], { env: oldEnv() });
+    expect(rNoNl.status, rNoNl.stderr).toBe(0);
+    expect(readFileSync(noNlPath)).toEqual(Buffer.from(pyNoNl));
+    expect(rNoNl.stdout.trim().split("\n")).toHaveLength(1);
+    expect(rNoNl.stdout).toContain(noNlPath);
+    expect(rNoNl.stdout).toContain(expectedCmd);
+    const pushedNoNl = push(noNl, "origin", "main");
+    expect(pushedNoNl.status, pushedNoNl.out).toBe(0);
+
+    // Same through `init --yes`: file stays byte-identical and second init does not repeat the note.
+    const initBox = sandbox({ "README.md": "hello\n" });
+    lockTools(initBox);
+    const initHookPath = join(initBox.repo, ".git/hooks/pre-push");
+    writeFileSync(initHookPath, pyHook, { mode: 0o755 });
+    const init1 = cli(initBox, ["init", "--yes", "--agent", "claude-code"], { env: oldEnv() });
+    expect(init1.status, init1.stderr).toBe(0);
+    expect(readFileSync(initHookPath)).toEqual(Buffer.from(pyHook));
+    expect(init1.stdout).toContain(initHookPath);
+    expect(init1.stdout).toContain(expectedCmd);
+    const init2 = cli(initBox, ["init", "--yes", "--agent", "claude-code"], { env: oldEnv() });
+    expect(init2.status, init2.stderr).toBe(0);
+    expect(init2.stdout).not.toContain("another language");
+    expect(readFileSync(initHookPath)).toEqual(Buffer.from(pyHook));
+
+    // Binary (non-text) pre-push hook is left byte-identical too.
+    const binBox = sandbox({ "README.md": "hello\n" });
+    const binBytes = Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]);
+    const binPath = join(binBox.repo, ".git/hooks/pre-push");
+    writeFileSync(binPath, binBytes, { mode: 0o755 });
+    const binRes = cli(binBox, ["hook", "install", "--yes"], { env: oldEnv() });
+    expect(binRes.status, binRes.stderr).toBe(0);
+    expect(readFileSync(binPath)).toEqual(binBytes);
+    expect(binRes.stdout.trim().split("\n")).toHaveLength(1);
+    expect(binRes.stdout).toContain(binPath);
+    expect(binRes.stdout).toContain(expectedCmd);
+  }, 60_000);
+
+  it("33. writes the marked block into a #!/bin/bash -e hook with set -euo pipefail and stays safe when TMPDIR is unset, mktemp fails, or the launcher is missing", async () => {
+    const s = sandbox({ "README.md": "hello\n", [BLOCK]: BLOCK_YAML });
+    const foreign = "#!/bin/bash -e\nset -euo pipefail\necho foreign-bash-ran >&2\n";
+    const hookPath = join(s.repo, ".git/hooks/pre-push");
+    writeFileSync(hookPath, foreign, { mode: 0o755 });
+    writeFileSync(join(s.repo, "README.md"), "change-1\n");
+    published(s);
+
+    const installed = cli(s, ["hook", "install", "--yes"], { env: oldEnv() });
+    expect(installed.status, installed.stderr).toBe(0);
+    const afterInstall = readFileSync(hookPath, "utf8");
+    expect(afterInstall.startsWith("#!/bin/bash -e\n# openqodex:start\n")).toBe(true);
+    expect(afterInstall).toContain("set -euo pipefail");
+
+    // Reviewed push succeeds and foreign hook runs, even with TMPDIR pointing to a missing dir (mktemp fails).
+    await finalizedPassingReview(s.oqHome, s.repo);
+    const pushed = spawnSync("git", ["push", "origin", "main"], {
+      cwd: s.repo,
+      env: { ...env(s), TMPDIR: join(s.root, "no-such-tmp") },
+      encoding: "utf8",
+    });
+    expect(pushed.status, `${pushed.stdout}${pushed.stderr}`).toBe(0);
+    expect(`${pushed.stdout}${pushed.stderr}`).toContain("foreign-bash-ran");
+
+    // Reviewed push succeeds with TMPDIR unset under #!/bin/bash -eu (set -u active before the block).
+    const unsetEnv = { ...env(s) };
+    delete unsetEnv.TMPDIR;
+    writeFileSync(hookPath, afterInstall.replace("#!/bin/bash -e\n", "#!/bin/bash -eu\n"), { mode: 0o755 });
+    writeFileSync(join(s.repo, "README.md"), "change-unset\n");
+    commitAll(s.repo);
+    await finalizedPassingReview(s.oqHome, s.repo);
+    const pushedUnset = spawnSync("git", ["push", "origin", "main"], { cwd: s.repo, env: unsetEnv, encoding: "utf8" });
+    expect(pushedUnset.status, `${pushedUnset.stdout}${pushedUnset.stderr}`).toBe(0);
+    expect(`${pushedUnset.stdout}${pushedUnset.stderr}`).toContain("foreign-bash-ran");
+    writeFileSync(hookPath, afterInstall, { mode: 0o755 });
+
+    // Missing launcher under #!/bin/bash -e must fail open (macOS bash 3.2 -e turns missing-path 127 into 1 without a guard).
+    rmSync(join(s.oqHome, "bin/openqodex"));
+    writeFileSync(join(s.repo, "README.md"), "change-2\n");
+    commitAll(s.repo);
+    const failOpen = push(s, "origin", "main");
+    expect(failOpen.status, failOpen.out).toBe(0);
+    expect(failOpen.out).toContain("foreign-bash-ran");
+
+    // Uninstall restores the exact original bytes.
+    expect(cli(s, ["hook", "uninstall"], { env: oldEnv() }).status).toBe(0);
+    expect(readFileSync(hookPath, "utf8")).toBe(foreign);
+  }, 60_000);
+
+  it("34. refuses to write a marked block through a pre-push symbolic link pointing outside .git/hooks", () => {
+    const s = sandbox({ "README.md": "hello\n", "scripts/pre-push": "#!/bin/sh\necho repo-script\n" });
+    const target = join(s.repo, "scripts/pre-push");
+    chmodSync(target, 0o755);
+    const hookPath = join(s.repo, ".git/hooks/pre-push");
+    symlinkSync(target, hookPath);
+
+    const r = cli(s, ["hook", "install", "--yes"], { env: oldEnv() });
+    expect(r.status).not.toBe(0);
+    expect(readFileSync(target, "utf8")).toBe("#!/bin/sh\necho repo-script\n");
+  }, 60_000);
+
+  const interpreterCases: [string, Buffer | string, boolean][] = [
+    ["empty file (no shebang)", "", true],
+    ["plain shell without shebang", "echo ok\n", true],
+    ["plain shell without shebang or trailing newline", "echo ok", true],
+    ["#!/bin/sh", "#!/bin/sh\necho ok\n", true],
+    ["#!/bin/sh without trailing newline", "#!/bin/sh", true],
+    ["#! /bin/sh with space after #!", "#! /bin/sh\necho ok\n", true],
+    ["#!/bin/sh with CRLF", "#!/bin/sh\r\necho ok\r\n", true],
+    ["#!/bin/bash -e", "#!/bin/bash -e\nset -euo pipefail\n", true],
+    ["#!/usr/bin/env bash", "#!/usr/bin/env bash\necho ok\n", true],
+    ["#!/usr/bin/env bash with CRLF", "#!/usr/bin/env bash\r\necho ok\r\n", true],
+    ["#!/usr/bin/env -S bash -eu", "#!/usr/bin/env -S bash -eu\necho ok\n", true],
+    ["#!/bin/dash", "#!/bin/dash\necho ok\n", true],
+    ["#!/usr/bin/env dash", "#!/usr/bin/env dash\necho ok\n", true],
+    ["#!/bin/ksh", "#!/bin/ksh\necho ok\n", true],
+    ["#!/usr/bin/env ksh", "#!/usr/bin/env ksh\necho ok\n", true],
+    ["#!/bin/zsh", "#!/bin/zsh\necho ok\n", true],
+    ["#!/usr/bin/env zsh", "#!/usr/bin/env zsh\necho ok\n", true],
+    ["#!/usr/bin/env python3", "#!/usr/bin/env python3\nimport sys\n", false],
+    ["#!/usr/bin/env python3 without trailing newline", "#!/usr/bin/env python3", false],
+    ["#!/usr/bin/env python3 with CRLF", "#!/usr/bin/env python3\r\nimport sys\r\n", false],
+    ["#!/usr/bin/env node", "#!/usr/bin/env node\nprocess.exit(0)\n", false],
+    ["#!/usr/bin/env ruby", "#!/usr/bin/env ruby\nexit 0\n", false],
+    ["#!/usr/bin/perl", "#!/usr/bin/perl\nexit 0;\n", false],
+    ["#!/usr/bin/env fish", "#!/usr/bin/env fish\nexit 0\n", false],
+    ["#!/opt/homebrew/bin/fish", "#!/opt/homebrew/bin/fish\nexit 0\n", false],
+    ["#!/usr/bin/env pwsh", "#!/usr/bin/env pwsh\nexit 0\n", false],
+    ["#!/usr/bin/env powershell", "#!/usr/bin/env powershell\nexit 0\n", false],
+    ["#!/usr/bin/env -S python3 -u", "#!/usr/bin/env -S python3 -u\nimport sys\n", false],
+    ["empty shebang #!", "#!\necho ok\n", false],
+    ["env with no interpreter", "#!/usr/bin/env\n", false],
+    ["ELF binary with NUL byte", Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]), false],
+    ["Mach-O binary (invalid UTF-8)", Buffer.from([0xcf, 0xfa, 0xed, 0xfe]), false],
+    ["UTF-8 BOM before shebang", Buffer.from([0xef, 0xbb, 0xbf, 0x23, 0x21, 0x2f, 0x62, 0x69, 0x6e, 0x2f, 0x73, 0x68, 0x0a]), false],
+  ];
+
+  it.each(interpreterCases)("35. interpreter check: %s", (_name, content, expected) => {
+    expect(isPosixShellHookContent(content)).toBe(expected);
   });
 });

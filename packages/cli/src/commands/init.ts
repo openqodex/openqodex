@@ -560,6 +560,11 @@ async function runLocked(s: Setup): Promise<Outcome> {
           mine.unshift(...more);
         }
         const plannedHook = await planGitHook(s.repoRoot, record, s.oqHome, false, s.guard, { allowBlock: true });
+        if (plannedHook.unsupported) {
+          hookChoice = "none";
+          s.chosen.hook = "none";
+          if (!s.flags.dryRun) setHookChoice(record, s.repoRoot, "none", hook.commonDir);
+        }
         gitHook = plannedHook.action;
         (plannedHook.inRepo ? team : mine).push(gitHook);
       } else notes.push(`git pre-push hook: left out${hook.earlier ? ", as this repo chose before" : ""}; --hook pre-push adds it`);
