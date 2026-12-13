@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import { canonicalJson } from "./config.js";
 import { countedSeverities, severityBreakdown } from "./render/common.js";
 import { REVIEWER_SPECS, entryName } from "./reviewers.js";
-import type { Config, PushDecision, Report, ReviewModeName, Severity, Verdict } from "./types.js";
+import type { Config, PushDecision, PushReason, Report, ReviewModeName, Severity, Verdict } from "./types.js";
 
 const REVIEW_STEP = "run openqodex review";
 // The developer chooses what to fix, as the skill says.
@@ -122,12 +122,13 @@ export function gateReceipt(report: Report, kind: ReceiptKind, dir: string, html
 }
 
 // The lookup both push hooks make, for exactly the change being pushed. A
-// complete passing review is silent; a complete blocked one denies when
-// block_on_severity is set; none asks for `openqodex review` (and denies when
-// a threshold is set, so the agent reviews and retries); an incomplete record
-// made under the current reviewer policy never blocks. A legacy receipt counts as reviewed, with one line saying it
-// was done by the coding agent in use. `receipt`: the record of this change, else
-// the newest record of the repository, else null.
+// complete passing review returns a crisp one-line pass message; a complete
+// blocked one denies when block_on_severity is set; none asks for `openqodex
+// review` (and denies when a threshold is set, so the agent reviews and
+// retries); an incomplete record made under the current reviewer policy
+// never blocks. A legacy receipt counts as reviewed, with one line saying it
+// was done by the coding agent in use. `receipt`: the record of this change,
+// else the newest record of the repository, else null.
 export function checkPush(args: { currentChangeId: string; receipt: GateReceipt | null; config: Config }): PushDecision {
   const { currentChangeId, receipt, config } = args;
   const threshold = config.blockOnSeverity;
@@ -141,6 +142,7 @@ export function checkPush(args: { currentChangeId: string; receipt: GateReceipt 
   if (sameId && receipt.kind === "incomplete" && !policyOff) {
     return {
       decision: "abstain",
+      reason: "incomplete",
       message: `OpenQodex: the last review of this change was incomplete${receipt.missing ? ` (${receipt.missing})` : ""}, so it does not block. To finish it, ${REVIEW_STEP}. Report: ${receipt.html ?? receipt.report}`,
     };
   }
@@ -161,9 +163,11 @@ export function checkPush(args: { currentChangeId: string; receipt: GateReceipt 
   }`;
 
   if (!reviewed || receipt === null) {
-    if (!threshold) return { decision: "abstain", message: `${notReviewed}. Run openqodex review before pushing.` };
+    const reason: PushReason = otherRule || policyOff || otherMode ? "other_settings" : earlier ? "earlier_version" : "not_reviewed";
+    if (!threshold) return { decision: "abstain", reason, message: `${notReviewed}. Run openqodex review before pushing.` };
     return {
       decision: "deny",
+      reason,
       message: `${notReviewed}, and this repo blocks a push without a passing review (block_on_severity: ${threshold}). Run openqodex review, then push again.`,
     };
   }
@@ -175,13 +179,14 @@ export function checkPush(args: { currentChangeId: string; receipt: GateReceipt 
       receipt.html === undefined
         ? `OpenQodex blocks this push: the review of this change found ${receipt.counts ?? "findings"}, at or above ${threshold} (see ${receipt.report}). Fix them, ${REVIEW_STEP} again, then push.${legacy}`
         : `OpenQodex blocks this push: the review of this change found ${receipt.counts ?? "findings"}, at or above ${threshold}. See ${receipt.html}. ${CHOOSE} Fix only the findings they name, ${REVIEW_STEP} again, show the new receipt, then push.${legacy}`;
-    return { decision: "deny", message };
+    return { decision: "deny", reason: "blocked_findings", message };
   }
   if (receipt.kind === "legacy") {
-    return { decision: "abstain", message: `OpenQodex review of this change: ${receipt.counts ?? "no findings"}. Report: ${receipt.html ?? receipt.report}.${legacy}` };
+    return { decision: "abstain", reason: "reviewed", message: `OpenQodex review of this change: ${receipt.counts ?? "no findings"}. Report: ${receipt.html ?? receipt.report}.${legacy}` };
   }
   // Side by side: a review is complete once one reviewer finished, so a
   // reviewer that did not finish is said, never blocking.
-  if (receipt.seats_asked !== undefined) return { decision: "abstain", message: `OpenQodex: ${receipt.seats_finished ?? 0} of ${receipt.seats_asked} reviewers finished this review. The push goes on.` };
-  return { decision: "abstain", message: null };
+  if (receipt.seats_asked !== undefined) return { decision: "abstain", reason: "reviewed", message: `OpenQodex: ${receipt.seats_finished ?? 0} of ${receipt.seats_asked} reviewers finished this review. The push goes on.` };
+  const summary = receipt.counts === null ? "0 findings" : receipt.counts;
+  return { decision: "abstain", reason: "reviewed", message: `OpenQodex: push checked. Reviewed, ${summary}.` };
 }

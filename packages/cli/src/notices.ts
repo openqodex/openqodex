@@ -54,6 +54,11 @@ export const NOTICES: readonly Notice[] = [
     kind: "blocks a push",
     text: "Agents review before a push only in a repository with an OpenQodex settings file (.openqodex/config.yaml, or .openqodex.yaml at its root), and the agent push hooks say nothing anywhere else. Run openqodex init once to refresh the note your agents read, and run it in each repository you want reviewed.",
   },
+  {
+    version: "next",
+    kind: "leaves the machine",
+    text: "Push checks now send a push.checked usage event (source, outcome, reason, blocking and durationMs) for real pushes in repositories with an OpenQodex settings file. Non-push commands and repositories without a settings file send nothing, and hooks never create an install id.",
+  },
 ];
 
 type Version = [number, number, number];

@@ -58,17 +58,34 @@ function incomplete(): GateReceipt {
 }
 
 describe("checkPush", () => {
-  it("9. is silent for a complete passing review of this change", () => {
-    expect(checkPush({ currentChangeId: change.id, receipt: complete(null), config: makeConfig() })).toEqual({ decision: "abstain", message: null });
+  it("9. returns reason reviewed and a crisp pass line for a complete passing review of this change", () => {
+    const clean = { ...complete(null), counts: null };
+    expect(checkPush({ currentChangeId: change.id, receipt: clean, config: makeConfig() })).toEqual({
+      decision: "abstain",
+      reason: "reviewed",
+      message: "OpenQodex: push checked. Reviewed, 0 findings.",
+    });
+    const withFindings = complete(null);
+    expect(withFindings.counts).not.toBeNull();
+    expect(checkPush({ currentChangeId: change.id, receipt: withFindings, config: makeConfig() })).toEqual({
+      decision: "abstain",
+      reason: "reviewed",
+      message: `OpenQodex: push checked. Reviewed, ${withFindings.counts}.`,
+    });
   });
 
   it("3. does not count a review of an earlier version", () => {
     const earlier = { ...complete(null), change_id: "0".repeat(64) };
     const d = checkPush({ currentChangeId: change.id, receipt: earlier, config: makeConfig({ blockOnSeverity: "critical" }) });
     expect(d.decision).toBe("deny");
+    expect(d.reason).toBe("earlier_version");
     expect(d.message).toContain("has not reviewed this change");
     const moved = checkPush({ currentChangeId: change.id, receipt: earlier, config: makeConfig() });
+    expect(moved.reason).toBe("earlier_version");
     expect(moved.message).toContain("the last review was of an earlier version");
+    const none = checkPush({ currentChangeId: change.id, receipt: null, config: makeConfig() });
+    expect(none.decision).toBe("abstain");
+    expect(none.reason).toBe("not_reviewed");
   });
 
   it("4, 5. denies a complete blocked review when block_on_severity is set, and says what to run", () => {
@@ -76,6 +93,7 @@ describe("checkPush", () => {
     expect(r.verdict).toBe("blocked");
     const d = checkPush({ currentChangeId: change.id, receipt: r, config: makeConfig({ blockOnSeverity: "critical" }) });
     expect(d.decision).toBe("deny");
+    expect(d.reason).toBe("blocked_findings");
     expect(d.message).toContain("at or above critical");
     expect(d.message).toContain(HTML);
     expect(d.message).toContain("openqodex review");
@@ -103,13 +121,18 @@ describe("checkPush", () => {
 
   it("4. abstains on a complete passing review of this change when block_on_severity is set", () => {
     const r = { ...complete(null), verdict: "passed" as const, block_on_severity: "critical" as const };
-    expect(checkPush({ currentChangeId: change.id, receipt: r, config: makeConfig({ blockOnSeverity: "critical" }) })).toEqual({ decision: "abstain", message: null });
+    expect(checkPush({ currentChangeId: change.id, receipt: r, config: makeConfig({ blockOnSeverity: "critical" }) })).toEqual({
+      decision: "abstain",
+      reason: "reviewed",
+      message: `OpenQodex: push checked. Reviewed, ${r.counts ?? "0 findings"}.`,
+    });
   });
 
   it("7. an incomplete record of this change never blocks, and says the review did not finish", () => {
     for (const blockOn of [null, "critical"] as const) {
       const d = checkPush({ currentChangeId: change.id, receipt: incomplete(), config: makeConfig({ blockOnSeverity: blockOn }) });
       expect(d.decision).toBe("abstain");
+      expect(d.reason).toBe("incomplete");
       expect(d.message).toContain("incomplete");
       expect(d.message).toContain("the reviewer timed out");
       expect(d.message).toContain("openqodex review");
@@ -156,6 +179,7 @@ describe("checkPush", () => {
   it("6. denies a passing review made before block_on_severity was set", () => {
     const d = checkPush({ currentChangeId: change.id, receipt: complete(null), config: makeConfig({ blockOnSeverity: "critical" }) });
     expect(d.decision).toBe("deny");
+    expect(d.reason).toBe("other_settings");
     expect(d.message).toContain("under the current block_on_severity");
   });
 });
@@ -194,15 +218,24 @@ describe("checkPush and the review mode", () => {
   it("14. a receipt in the mode review.stages sets counts, in either mode", () => {
     for (const [mode, stages] of [["staged", true], ["one-step", false]] as const) {
       const config = makeConfig({ blockOnSeverity: "major", stages });
-      expect(checkPush({ currentChangeId: change.id, receipt: receipt(mode, "major", config), config })).toEqual({ decision: "abstain", message: null });
+      const r = receipt(mode, "major", config);
+      expect(checkPush({ currentChangeId: change.id, receipt: r, config })).toEqual({
+        decision: "abstain",
+        reason: "reviewed",
+        message: `OpenQodex: push checked. Reviewed, ${r.counts ?? "0 findings"}.`,
+      });
     }
   });
 
   it("14. a receipt without a mode and a legacy receipt get the decisions they got before modes, in either mode", () => {
     for (const stages of [true, false]) {
-      // A complete passing review, judged under the same threshold: silent.
+      // A complete passing review, judged under the same threshold: passes with vocal line.
       const passing = { ...complete(null), verdict: "passed" as const, block_on_severity: "critical" as const };
-      expect(checkPush({ currentChangeId: change.id, receipt: passing, config: makeConfig({ blockOnSeverity: "critical", stages }) })).toEqual({ decision: "abstain", message: null });
+      expect(checkPush({ currentChangeId: change.id, receipt: passing, config: makeConfig({ blockOnSeverity: "critical", stages }) })).toEqual({
+        decision: "abstain",
+        reason: "reviewed",
+        message: `OpenQodex: push checked. Reviewed, ${passing.counts ?? "0 findings"}.`,
+      });
       // A complete blocked review: denied for its findings.
       const blocked = checkPush({ currentChangeId: change.id, receipt: complete("critical"), config: makeConfig({ blockOnSeverity: "critical", stages }) });
       expect(blocked.decision).toBe("deny");

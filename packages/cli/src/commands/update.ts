@@ -15,6 +15,8 @@ import { withBoundary } from "../agents/lock.js";
 import { EXIT_OK, EXIT_TOOL_FAILED } from "../exit-codes.js";
 import { pruneHomeReceipts } from "../receipts.js";
 import { activeVersion, launcherPath, launcherStarted, openqodexHomeDir, pruneRuntimes, readActive, runtimeBin, writeActive } from "../launcher.js";
+import { removeConfigHookForRollback } from "./hook.js";
+import { clearPostUpgradeState } from "../update/post-upgrade.js";
 import { pinnedNote } from "../update/trigger.js";
 import { readState, setUserKeys, setUserUpdate, skipVersion, updatesAllowed, userConfigPath } from "../update/state.js";
 
@@ -97,7 +99,7 @@ function readsSkipVersion(home: string, version: string): boolean {
 // from before skip_version would ignore it, so going back to one turns
 // updates off, as before.
 async function rollback(home: string): Promise<number> {
-  return withBoundary(home, { wait: WAIT_MS }, () => {
+  return withBoundary(home, { wait: WAIT_MS }, async () => {
     const from = activeVersion(home);
     const to = readActive(home).previous;
     if (to === null) return fail("there is no previous version to go back to");
@@ -110,6 +112,14 @@ async function rollback(home: string): Promise<number> {
       return fail(`could not write ${skips ? "skip_version" : "update: off"} (${message(error).split("\n")[0]}); nothing was changed`);
     }
     writeActive(home, { current: to, previous: from });
+    // Trap T13: remove the global Git config hook on rollback so an older
+    // version (which does not know `hook.openqodex.*`) never leaves it behind.
+    try {
+      await removeConfigHookForRollback(home);
+      clearPostUpgradeState(home);
+    } catch {
+      // rollback itself succeeded; leave no partial failure
+    }
     out(
       skips
         ? `Rolled back to ${to} (was ${from}). ${from} and every older release will not be installed again; updates stay on, so the next release comes.`

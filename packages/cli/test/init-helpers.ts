@@ -2,7 +2,7 @@
 // contain a space, and runs of the built CLI as a real subprocess.
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homeEnv } from "../../../tests/home-env.mjs";
@@ -67,6 +67,42 @@ export function agentFreePath(): string {
   }
   agentFree = [dir, "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(delimiter);
   return agentFree;
+}
+
+// A PATH like agentFreePath() whose `git` reports 2.49.0 for `--version` and
+// forwards every other call to the real git binary, for testing the older-Git
+// (< 2.54.0) hook-file and marked-block paths on machines with Git 2.54+.
+let oldGit: string | null = null;
+export function oldGitPath(): string {
+  if (oldGit !== null) return oldGit;
+  const dir = realpathSync(tempDir("oq-old-git-bin-"));
+  let realGit = "";
+  for (const folder of (process.env.PATH ?? "").split(delimiter)) {
+    if (folder !== "" && existsSync(join(folder, "git"))) {
+      realGit = realpathSync(join(folder, "git"));
+      break;
+    }
+  }
+  for (const folder of (process.env.PATH ?? "").split(delimiter)) {
+    if (folder !== "" && existsSync(join(folder, "node"))) {
+      symlinkSync(realpathSync(join(folder, "node")), join(dir, "node"));
+      break;
+    }
+  }
+  const shim = join(dir, "git");
+  writeFileSync(
+    shim,
+    `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "git version 2.49.0"; exit 0; fi\nexec '${realGit.replace(/'/g, "'\\''")}' "$@"\n`,
+  );
+  chmodSync(shim, 0o755);
+  oldGit = [dir, "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(delimiter);
+  return oldGit;
+}
+
+// Reads `hook.openqodex.command` from the sandbox's global git config, or null.
+export function globalConfigHook(s: Sandbox): string | null {
+  const r = spawnSync("git", ["config", "--global", "--get", "hook.openqodex.command"], { cwd: s.repo, env: env(s), encoding: "utf8" });
+  return r.status === 0 && r.stdout.trim() !== "" ? r.stdout.trim() : null;
 }
 
 export function env(s: Sandbox, extra: Record<string, string> = {}): NodeJS.ProcessEnv {

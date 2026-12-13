@@ -14,14 +14,14 @@ import { failureCode } from "../feedback.js";
 
 // ---------- the closed lists ----------
 
-export const EVENTS = ["install.first_use", "command.completed", "init.completed", "init.first_review", "review.completed", "scan.completed"] as const;
+export const EVENTS = ["install.first_use", "command.completed", "init.completed", "init.first_review", "review.completed", "scan.completed", "push.checked"] as const;
 export type EventName = (typeof EVENTS)[number];
 
 // Every command but `mcp`, which never sends.
 const COMMANDS = ["init", "review", "update", "trust", "scan", "doctor", "hook", "guide", "findings", "demo", "report", "config", "graph"] as const;
 
 const SUBS: Record<string, readonly string[]> = {
-  hook: ["install", "uninstall", "pre-push"],
+  hook: ["install", "uninstall", "pre-push", "pre-push-global"],
   review: ["agent", "finalize", "all", "target", "change"],
   update: ["rollback", "off", "on", "status", "now"],
   graph: [...OPERATIONS, "build", "help"],
@@ -59,6 +59,9 @@ const VERDICTS = ["passed", "blocked", "incomplete"] as const;
 const EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
 const GRAPH = ["ok", "partial", "off", "skipped", "failed"] as const;
 const FAILURES = ["timeout", "exit", "could_not_start", "output_limit", "killed", "no_report", "unreadable_report", "other"] as const;
+const PUSH_SOURCES = ["agent", "git_config", "git_file"] as const;
+const PUSH_OUTCOMES = ["passed", "noted", "stopped"] as const;
+const PUSH_REASONS = ["reviewed", "not_reviewed", "earlier_version", "incomplete", "other_settings", "blocked_findings", "cannot_tell", "skipped"] as const;
 
 // The built-in scanners (BUILTIN in core's config.ts). A custom scanner's
 // name never leaves; it is only counted.
@@ -338,6 +341,13 @@ export const TABLES: Record<EventName, Record<string, Kind>> = {
     reportDir: B,
     blockOnFlag: B,
   },
+  "push.checked": {
+    source: word(PUSH_SOURCES),
+    outcome: word(PUSH_OUTCOMES),
+    reason: word(PUSH_REASONS),
+    blocking: B,
+    durationMs: N,
+  },
 };
 
 // ---------- checking ----------
@@ -554,6 +564,28 @@ function reportProps(report: Report): Record<string, unknown> {
     for (const [k, v] of pairs) if (v !== undefined) p[k] = Math.round(v);
   }
   return p;
+}
+
+export type PushSource = (typeof PUSH_SOURCES)[number];
+export type PushOutcome = (typeof PUSH_OUTCOMES)[number];
+export type PushCheckedReason = (typeof PUSH_REASONS)[number];
+
+export type PushCheckedInput = {
+  source: PushSource;
+  outcome: PushOutcome;
+  reason: PushCheckedReason;
+  blocking: boolean;
+  durationMs: number;
+};
+
+export function pushCheckedProps(o: PushCheckedInput): Record<string, unknown> {
+  return {
+    source: o.source,
+    outcome: o.outcome,
+    reason: o.reason,
+    blocking: o.blocking,
+    durationMs: Math.max(0, Math.round(o.durationMs)),
+  };
 }
 
 export function scanProps(o: { report: Report | null; exitCode: number; candidates: number; demo: boolean; reportDir: boolean; blockOnFlag: boolean }): Record<string, unknown> {

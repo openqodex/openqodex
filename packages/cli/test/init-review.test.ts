@@ -49,7 +49,7 @@ import { gitDirs, gitPath, inWorkTree, repoRootOf } from "../src/agents/git.js";
 import { reviewAfterInit } from "../src/commands/init-review.js";
 import { DEPTH_ENV } from "@openqodex/review";
 import type { ReviewerDriver, ReviewerSession, Turn } from "@openqodex/review";
-import { agentFreePath, cli, inTerminal, sandbox, snapshot } from "./init-helpers.js";
+import { agentFreePath, cli, globalConfigHook, inTerminal, sandbox, snapshot } from "./init-helpers.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -309,7 +309,7 @@ describe("init as a subprocess", () => {
     writeFileSync(join(s.repo, "notes.txt"), "one line\n");
     const r = cli(s, ["init", "--yes", "--agent", "claude-code", "--agent", "cursor", "--hook", "pre-push", "--no-repo"], { env: { PATH: `${standIn()}${delimiter}${agentFreePath()}` }, review: true });
     expect(r.status, r.stderr).toBe(0);
-    expect(existsSync(join(s.repo, ".git/hooks/pre-push"))).toBe(true);
+    expect(existsSync(join(s.repo, ".git/hooks/pre-push")) || globalConfigHook(s) !== null).toBe(true);
     expect(readFileSync(join(s.repo, ".git/info/exclude"), "utf8")).toContain(".cursor");
     expect(r.stderr).not.toContain("did not run");
     expect(r.stdout).toContain("Reviewer ready: Claude Code 9.9.9");

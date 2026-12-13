@@ -618,11 +618,12 @@ const PROPS = [
   "candidates", "findings", "possible", "observations", "outsideChange", "belowThreshold", "notReviewed", "dropped", "lowConfidence", "findingsBySeverity", "findingsByOrigin",
   "candidatesTotal", "candidatesDisposed", "hunks", "hunksCovered", "missingCount", "graph", "blockOn",
   "scannersRan", "scannersFailed", "scannersNotInstalled", "scannersInstalling", "scannersDisabled", "scannerMs", "scannerFailures", "customScanners", "customScannersFailed", "reportDir", "blockOnFlag",
+  "source", "outcome", "reason", "blocking",
 ];
 
 const SCANNERS = ["semgrep", "gitleaks", "sqllint", "osv-scanner", "actionlint", "hadolint", "shellcheck", "ruff", "brakeman", "rubocop", "bandit", "oxlint", "golangci", "zizmor", "trivy", "squawk", "kube-linter", "tflint", "kubeconform", "cargo-deny", "checkov", "sqlfluff"];
 const SEVERITIES = ["critical", "major", "minor", "nitpick", "info"];
-const BOOLEANS = ["wsl", "tty", "threw", "interrupted", "mcp", "inRepo", "interactive", "reviewerReady", "fromInit", "cleanupFailed", "nothing", "demo", "staged", "web", "reportDir", "blockOnFlag"];
+const BOOLEANS = ["wsl", "tty", "threw", "interrupted", "mcp", "inRepo", "interactive", "reviewerReady", "fromInit", "cleanupFailed", "nothing", "demo", "staged", "web", "reportDir", "blockOnFlag", "blocking"];
 const WORDS: Record<string, readonly string[]> = {
   $lib: ["openqodex"],
   platform: [process.platform, "other"],
@@ -631,7 +632,7 @@ const WORDS: Record<string, readonly string[]> = {
   hostAgent: ["claude", "codex", "cursor", "antigravity", "none"],
   runner: ["launcher", "package"],
   command: ["init", "review", "update", "trust", "scan", "doctor", "hook", "guide", "findings", "demo", "report", "config", "graph"],
-  sub: ["install", "uninstall", "pre-push", "agent", "finalize", "all", "target", "change", "rollback", "off", "on", "status", "now", "build", "help", "migrate", "search", "symbol", "callers", "callees", "importers", "implementers", "references", "routes", "tests", "path", "impact", "outline", "packages", "cycles", "changes", "unknowns", "explain", "status", "capabilities"],
+  sub: ["install", "uninstall", "pre-push", "pre-push-global", "agent", "finalize", "all", "target", "change", "rollback", "off", "on", "status", "now", "build", "help", "migrate", "search", "symbol", "callers", "callees", "importers", "implementers", "references", "routes", "tests", "path", "impact", "outline", "packages", "cycles", "changes", "unknowns", "explain", "status", "capabilities"],
   errorKind: ["input", "internal"],
   errorClass: ["Error", "TypeError", "RangeError", "ReferenceError", "SyntaxError", "AggregateError", "AbortError", "ZodError", "other"],
   errorCode: ["ENOENT", "EACCES", "EPERM", "ENOSPC", "EEXIST", "ENOTDIR", "EISDIR", "EMFILE", "ETIMEDOUT", "ECONNREFUSED", "ECONNRESET", "ENOTFOUND", "EPIPE", "other"],
@@ -649,6 +650,9 @@ const WORDS: Record<string, readonly string[]> = {
   effortRequested: ["minimal", "low", "medium", "high", "xhigh", "max", "other", "default"],
   graph: ["ok", "partial", "off", "skipped", "failed"],
   blockOn: SEVERITIES,
+  source: ["agent", "git_config", "git_file"],
+  outcome: ["passed", "noted", "stopped"],
+  reason: ["reviewed", "not_reviewed", "earlier_version", "incomplete", "other_settings", "blocked_findings", "cannot_tell", "skipped"],
 };
 const LISTS: Record<string, readonly string[]> = {
   flags: ["--cwd", "--config", "--format", "--output", "--no-color", "--quiet", "--verbose", "--no-install", "--offline", "--uncommitted", "--base", "--only", "--skip", "--agent", "--finalize", "--all", "--no-graph", "--run", "--reviewer", "--timeout", "--block-on-severity", "--instructions", "--instructions-ref", "--report-dir", "--reviewer-web", "--reviewer-model", "--reviewer-effort", "--intent-file", "--stages", "--install", "--all-scanners", "--json", "--require-all", "--project", "--hook", "--no-repo", "--no-review", "--mcp", "--no-mcp", "--yes", "-y", "--uninstall", "--dry-run", "--now", "--rollback", "--off", "--on", "--status", "--write", "--repo", "--send-last", "--list", "--revoke", "--force", "--full", "--compact", "--exclude-tests", "--file", "--name", "--tier", "--depth", "--limit", "--cursor", "--generation", "--edges", "--level", "--text", "--tokens", "--budget-ms", "--context"],
@@ -706,7 +710,7 @@ function checkPayloads(server: Server, canaries: string[]): void {
     expect(Array.isArray(body.batch)).toBe(true);
     for (const e of body.batch as Envelope[]) {
       expect(Object.keys(e).sort()).toEqual(["distinct_id", "event", "properties", "timestamp", "uuid"]);
-      expect(["install.first_use", "command.completed", "init.completed", "init.first_review", "review.completed", "scan.completed"]).toContain(e.event);
+      expect(["install.first_use", "command.completed", "init.completed", "init.first_review", "review.completed", "scan.completed", "push.checked"]).toContain(e.event);
       expect(e.uuid).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
       expect(e.distinct_id).toMatch(/^[0-9a-f]{64}$/);
       expect(e.distinct_id).toBe(e.properties.installId);
@@ -1028,28 +1032,69 @@ describe("dry runs, uninstall and a declined init (failure 8)", () => {
   }, 150_000);
 });
 
-describe("the hot paths (failure 9)", () => {
-  it("hook check and mcp send nothing on a home with an id; the pre-push hook makes no id on a fresh one", async () => {
+describe("the hot paths and push.checked (failure 9, B4)", () => {
+  it("mcp, non-push hook check, and unconfigured repos send nothing; hooks never make an id on a fresh home; real pushes in configured repos send push.checked only", async () => {
     const quiet: [string, Server][] = [];
     const b = box();
     seedId(b);
-    const checkServer = await capture();
-    quiet.push(["hook check", checkServer]);
-    const check = await runCli(["hook", "check"], { cwd: b.repo, env: onEnv(b, checkServer.url), input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "git push" }, cwd: b.repo }) });
-    expect(check.status, check.stderr).toBe(0);
+
+    // Non-push shell command (`ls`) in hook check sends nothing.
+    const lsServer = await capture();
+    quiet.push(["hook check ls", lsServer]);
+    const lsCheck = await runCli(["hook", "check"], { cwd: b.repo, env: onEnv(b, lsServer.url), input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "ls" }, cwd: b.repo }) });
+    expect(lsCheck.status, lsCheck.stderr).toBe(0);
+
+    // Push in a repo without an OpenQodex settings file sends nothing.
+    const unconfigured = box();
+    rmSync(join(unconfigured.repo, ".openqodex"), { recursive: true });
+    seedId(unconfigured);
+    const unconfServer = await capture();
+    quiet.push(["hook check unconfigured", unconfServer]);
+    const unconfCheck = await runCli(["hook", "check"], { cwd: unconfigured.repo, env: onEnv(unconfigured, unconfServer.url), input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "git push" }, cwd: unconfigured.repo }) });
+    expect(unconfCheck.status, unconfCheck.stderr).toBe(0);
+
+    // mcp sends nothing.
     const mcpServer = await capture();
     quiet.push(["mcp", mcpServer]);
     const mcp = await runCli(["mcp"], { cwd: b.repo, env: onEnv(b, mcpServer.url) });
     expect(mcp.signal).toBeNull();
 
+    // Fresh home without an install id: neither hook check nor hook pre-push creates an id or sends.
     const fresh = box();
-    const pushServer = await capture();
-    quiet.push(["hook pre-push on a fresh home", pushServer]);
-    const prePush = await runCli(["hook", "pre-push"], { cwd: fresh.repo, env: onEnv(fresh, pushServer.url) });
-    expect(prePush.stderr).not.toMatch(ANNOUNCED);
+    const freshServer = await capture();
+    quiet.push(["hooks on a fresh home", freshServer]);
+    const freshCheck = await runCli(["hook", "check"], { cwd: fresh.repo, env: onEnv(fresh, freshServer.url), input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "git push" }, cwd: fresh.repo }) });
+    expect(freshCheck.status).toBe(0);
+    const head = git(fresh.repo, "rev-parse", "HEAD").trim();
+    const prePushFresh = await runCli(["hook", "pre-push", "origin"], { cwd: fresh.repo, env: onEnv(fresh, freshServer.url), input: `refs/heads/main ${head} refs/heads/main ${"0".repeat(40)}\n` });
+    expect(prePushFresh.stderr).not.toMatch(ANNOUNCED);
     expect(existsSync(join(fresh.oqHome, "telemetry"))).toBe(false);
+
+    // Real push in a configured repo with a seeded id sends push.checked (and NO command.completed for hook check or pre-push-global).
+    const pushServer = await capture();
+    const agentPush = await runCli(["hook", "check"], { cwd: b.repo, env: onEnv(b, pushServer.url), input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "git push" }, cwd: b.repo }) });
+    expect(agentPush.status, agentPush.stderr).toBe(0);
+    const bHead = git(b.repo, "rev-parse", "HEAD").trim();
+    const gitFilePush = await runCli(["hook", "pre-push", "origin"], { cwd: b.repo, env: onEnv(b, pushServer.url), input: `refs/heads/main ${bHead} refs/heads/main ${"0".repeat(40)}\n` });
+    expect(gitFilePush.status, gitFilePush.stderr).toBe(0);
+    const gitConfigPush = await runCli(["hook", "pre-push-global", "origin"], { cwd: b.repo, env: onEnv(b, pushServer.url), input: `refs/heads/main ${bHead} refs/heads/main ${"0".repeat(40)}\n` });
+    expect(gitConfigPush.status, gitConfigPush.stderr).toBe(0);
+
+    await waitFor(() => named(pushServer, "push.checked").length >= 3, 15_000, "three push.checked events");
     await sleep(SETTLE_MS);
+
     for (const [what, server] of quiet) expect(server.hits, what).toEqual([]);
+    const checked = named(pushServer, "push.checked");
+    expect(checked.map((e) => e.properties.source).sort()).toEqual(["agent", "git_config", "git_file"]);
+    for (const ev of checked) {
+      expect(["passed", "noted", "stopped"]).toContain(ev.properties.outcome);
+      expect(typeof ev.properties.blocking).toBe("boolean");
+      expect(typeof ev.properties.durationMs).toBe("number");
+    }
+    // hook check and hook pre-push-global never send command.completed.
+    const cmds = named(pushServer, "command.completed");
+    expect(cmds.every((e) => e.properties.sub === "pre-push")).toBe(true);
+    checkPayloads(pushServer, [b.root, b.repo, b.home]);
   }, 60_000);
 });
 
