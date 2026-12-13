@@ -483,3 +483,21 @@ describe("openqodex_telemetry, the usage data key", () => {
     }
   });
 });
+
+describe("review.pr_comment", () => {
+  it("parses on/off/true/false, keeps default config hash unchanged when on or omitted, and refuses invalid values", () => {
+    const before = configHash(DEFAULT_CONFIG);
+    for (const yaml of ["", "review:\n  pr_comment: on\n", "review:\n  pr_comment: true\n"]) {
+      const { config, warnings } = parseConfig(yaml);
+      expect(warnings, yaml).toEqual([]);
+      expect(config.prComment).toBeUndefined();
+      expect(configHash(config)).toBe(before);
+    }
+    for (const yaml of ["review:\n  pr_comment: off\n", "review:\n  pr_comment: false\n"]) {
+      const { config, warnings } = parseConfig(yaml);
+      expect(warnings, yaml).toEqual([]);
+      expect(config.prComment).toBe(false);
+    }
+    expect(error("review:\n  pr_comment: sometimes\n")).toMatch(/review\.pr_comment: /);
+  });
+});

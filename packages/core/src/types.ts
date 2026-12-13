@@ -328,6 +328,8 @@ export type Config = {
   sideBySide?: ReviewerEntry[];
   // review.reviewer_web: false when the file sets off; absent means on.
   reviewerWeb?: boolean;
+  // review.pr_comment: false when the file sets off; absent means on.
+  prComment?: boolean;
   disabledScanners: BuiltinScanner[];
   custom: CustomScanner[];
   // the code graph in the brief; enabled by default. maxFiles caps new parses per build.
