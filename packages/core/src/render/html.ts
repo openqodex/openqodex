@@ -222,7 +222,7 @@ function impactSentence(report: Report): string | null {
 function reviewerSentence(report: Report): string {
   const c = report.completion;
   const extra = !report.seats ? extraSentAddresses(report.sent_to, report.keyless, c?.contract === "openqodex-model-review-1" ? c.reviewer.host : undefined) : null;
-  const withExtra = (line: string) => (extra ? `${line} ${extra}` : line);
+  const withExtra = (line: string) => (extra ? `${line.replace(/\.+$/, "")}. ${extra}` : line);
   if (report.reviewed_by) return withExtra(report.reviewed_by);
   if (c?.contract === "openqodex-model-review-1") return withExtra(modelReviewerLine(c));
   const r = c?.reviewer;
@@ -771,7 +771,7 @@ function blastRadius(report: Report): string {
 }
 
 function footer(report: Report, input: HtmlInput, findings: Numbered[]): string {
-  const reviewer = text(reviewerSentence(report));
+  const reviewer = text(reviewerSentence(report).replace(/\.+$/, ""));
   const ids = findings.slice(0, 2).map(([n]) => String(n)).join(", ") || "1";
   const where = input.reportMd ? text(input.reportMd) : "report.md beside this file";
   const by = input.version ? ` by openqodex ${text(input.version)}` : "";

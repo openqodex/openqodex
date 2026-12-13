@@ -25,12 +25,13 @@
 //     one attempt per call and no line.
 //  9. A keyed seat whose first call gets limit-field moves to the next list
 //     entry instead of finishing the review on that seat.
-import { readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import type { ReviewerEntry } from "@openqodex/core";
 import { renderReceipt } from "@openqodex/core";
+import { createToolResolver, openqodexHome, toolsDir } from "@openqodex/scanners";
 import { makeConfig } from "../../core/src/test-fixtures.js";
 import { runReviewCore } from "../src/review-change.js";
 import type { ReviewCoreResult, ReviewDeps, ReviewEvent } from "../src/review-change.js";
@@ -41,7 +42,10 @@ import type { ReviewerDriver, ReviewerSession, Turn } from "../src/agents/driver
 import { ProviderError } from "../src/providers/openai-chat.js";
 import type { ModelReviewer } from "../src/reviewer.js";
 import { fixtureModel } from "./fixture-model.js";
-import { tempDir, removeTempDirs } from "../../../tests/temp-dirs.mjs";
+import { cacheFolder, tempDir, removeTempDirs } from "../../../tests/temp-dirs.mjs";
+
+const gitleaksRoot = [process.env.OPENQODEX_E2E_HOME ?? cacheFolder("openqodex-e2e-home"), openqodexHome()]
+  .map(toolsDir).find((root) => existsSync(join(root, "gitleaks"))) ?? null;
 
 afterAll(removeTempDirs);
 
@@ -243,6 +247,45 @@ describe("the fallback table", () => {
     expect(claude.starts).toBe(1);
     expect(stub.requests).toHaveLength(0);
     expect(result.completion.reviewer?.passed?.map((p) => [p.tool ?? p.provider, p.outcome])).toEqual([["codex", "failed"], ["stub", "skipped"]]);
+  });
+
+  it.skipIf(gitleaksRoot === null)("10. model single-pass report redacts sent_to and keyless before report.json is written", async () => {
+    const token = "ghp_" + "R7tK2mQ9vX4bN8cL1pZ6wY3sD5fH0jA2eG7u";
+    const dir = tempDir("oq-keyed-redact-");
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@openqodex.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: dir, encoding: "utf8" }).trim();
+    git("init", "-q", "-b", "main");
+    writeFileSync(join(dir, "readme.txt"), "before\n");
+    git("add", ".");
+    git("commit", "-qm", "Base");
+    const base = git("rev-parse", "HEAD");
+    writeFileSync(join(dir, "readme.txt"), `GITHUB_TOKEN=${token}\n`);
+    git("add", ".");
+    git("commit", "-qm", "Edit");
+    const head = git("rev-parse", "HEAD");
+    const decision = await decideIncremental({ clonePath: dir, mergeBaseSha: base, headSha: head });
+    if (!decision.ok) throw new Error(decision.reason);
+    const work = tempDir("oq-keyed-redact-work-");
+    const server = serverScope({ clonePath: dir, workDir: work, exclude: [], decision });
+    const stub = fixtureModel({ model: "stub-model" });
+    const host = `api.${token}.example`;
+    const result = await runReviewCore(
+      { repoRoot: dir, config: makeConfig({ stages: false }), scope: {}, target: head, only: ["gitleaks"], noGraph: true, reviewer: [{ provider: "stub", model: "stub-model" }], web: false, timeoutMs: 30_000, runtimeVersion: "0.0.0-test" },
+      {
+        drivers: [],
+        snapshots: server.snapshots,
+        scoped: server.scoped,
+        resolveTool: createToolResolver({ allowInstall: false, installBudgetMs: null, installRoot: gitleaksRoot! }),
+        resolveTarget: async () => ({ headSha: head, baseRef: "main", baseSource: "the host", baseSha: base, mergeBase: base, notes: [], release: async () => {} }),
+        instructions: () => ({ text: "", hash: null }),
+        onEvent: () => {},
+        now: Date.now,
+        models: () => ({ ok: true, reviewer: stub, host, baseUrl: `https://${host}/v1`, keyEnv: null, fallback: false }),
+      },
+    );
+    expect(result.ended).toBe("model-reviewed");
+    if (result.ended !== "model-reviewed") return;
+    expect(result.report.sent_to).toEqual(["api.[redacted].example"]);
+    expect(result.report.keyless).toEqual(["api.[redacted].example"]);
   });
 });
 

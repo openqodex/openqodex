@@ -1193,7 +1193,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       const { say, warn, clock, passed } = ctx;
       const singleSent = (): Pick<Report, "sent_to" | "keyless"> =>
         ctx.seat === null && ctx.sentTo.length > 0
-          ? { sent_to: [...ctx.sentTo], ...(ctx.keyless.length > 0 ? { keyless: [...ctx.keyless] } : {}) }
+          ? redactStored({ sent_to: [...ctx.sentTo], ...(ctx.keyless.length > 0 ? { keyless: [...ctx.keyless] } : {}) }, p.secrets)
           : {};
       let session: (Speaker & { close(): Promise<void>; kill?(): void }) | null = null;
       const agent = seat !== null && "driver" in seat ? seat : null;
@@ -1664,7 +1664,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         completion,
         ...(notes.length ? { notes } : {}),
         ...(mode.record ? { review_mode: mode.record } : {}),
-        ...redactStored(singleSent(), p.secrets),
+        ...singleSent(),
       };
       if (completion.status !== "complete") report.verdict = "incomplete";
 
@@ -1689,10 +1689,11 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     // A stand-in's name while it reviews, told apart from every seat's entry.
     // The seats' names are made again together once they end (runSeats).
     const liveName = (entry: ReviewerEntry): string => seatNames([...(set ?? []), entry]).at(-1)!;
-    const hostMeta = (sentTo: readonly string[], keyless: readonly string[]) => ({
-      ...(sentTo.length > 0 ? { sent_to: [...sentTo] } : {}),
-      ...(keyless.length > 0 ? { keyless: [...keyless] } : {}),
-    });
+    const hostMeta = (sentTo: readonly string[], keyless: readonly string[]) =>
+      redactStored({
+        ...(sentTo.length > 0 ? { sent_to: [...sentTo] } : {}),
+        ...(keyless.length > 0 ? { keyless: [...keyless] } : {}),
+      }, p.secrets);
     // One seat from its first entry to its result: an entry that cannot
     // serve hands over to `next`, which picks the entry that takes its place
     // (the list's next one, or side by side a stand-in). `fresh`: the entry

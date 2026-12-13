@@ -267,4 +267,76 @@ describe("the command with reviewers side by side", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it("13. single review where every keyed provider fails: sent_to and keyless reach reviewer.json and report.html", async () => {
+    for (const k of ["NODE_USE_ENV_PROXY", "NODE_OPTIONS", "NODE_TLS_REJECT_UNAUTHORIZED", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR"]) vi.stubEnv(k, "");
+    const server = createServer((_req, res) => {
+      res.writeHead(402, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "quota exceeded" } }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const { port } = server.address() as AddressInfo;
+      writeFileSync(
+        join(process.env.OPENQODEX_HOME!, "config.yaml"),
+        `providers:\n  local:\n    base_url: http://localhost:${port}/v1\n    key_env: none\n`,
+        { mode: 0o600 },
+      );
+      const code = await review([], undefined, "terminal", {}, "  reviewers:\n    - provider: local\n      model: m-b\n    - tool: codex\n");
+      expect(code).toBe(2);
+      const localHost = `localhost:${port}`;
+      const note = json("reviewer.json");
+      expect(note).toMatchObject({ started: true, sent_to: [localHost], keyless: [localHost] });
+      expect(note.seats).toBeUndefined();
+      const html = readFileSync(join(runDir, "report.html"), "utf8");
+      expect(html).toContain("Code sent to");
+      expect(html).toContain(`Sent with no key to ${localHost}.`);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("14. completed single review writes sent_to and keyless into reviewer.json", async () => {
+    for (const k of ["NODE_USE_ENV_PROXY", "NODE_OPTIONS", "NODE_TLS_REJECT_UNAUTHORIZED", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR"]) vi.stubEnv(k, "");
+    let failMode = true;
+    const server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => { body += String(chunk); });
+      req.on("end", () => {
+        if (failMode) {
+          res.writeHead(402, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: { message: "quota exceeded" } }));
+          return;
+        }
+        const id = /`change_id`: `([0-9a-f]{12})`/.exec(body)?.[1] ?? "missing";
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          model: "m-b",
+          choices: [{ finish_reason: "stop", message: { role: "assistant", content: JSON.stringify({ version: 2, change_id: id, summary: "Reviewed by local.", findings: [], dropped: [] }) } }],
+          usage: { prompt_tokens: 10, completion_tokens: 5 },
+        }));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const { port } = server.address() as AddressInfo;
+      writeFileSync(
+        join(process.env.OPENQODEX_HOME!, "config.yaml"),
+        `providers:\n  local:\n    base_url: http://localhost:${port}/v1\n    key_env: none\n`,
+        { mode: 0o600 },
+      );
+      const localHost = `localhost:${port}`;
+      // Agent takeover after failed keyed attempt.
+      const codeAgent = await review([fake("codex")], undefined, "terminal", {}, "  reviewers:\n    - provider: local\n      model: m-b\n    - tool: codex\n");
+      expect(codeAgent).toBe(0);
+      expect(json("reviewer.json")).toMatchObject({ started: true, driver: "codex", sent_to: [localHost], keyless: [localHost] });
+      // Keyed single review completing directly.
+      failMode = false;
+      const codeModel = await review([], undefined, "terminal", {}, "  reviewers:\n    - provider: local\n      model: m-b\n");
+      expect(codeModel).toBe(0);
+      expect(json("reviewer.json")).toMatchObject({ started: true, driver: "local", kind: "keyed", host: localHost, sent_to: [localHost], keyless: [localHost] });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });

@@ -651,7 +651,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       target = result.target ?? null;
       writeRounds(result.rounds);
       writeVerdicts([]);
-      noteReviewer({ started: true, driver: result.keyed?.provider, version: result.evidence.model, kind: "keyed", host: result.keyed?.host, ...(result.passed?.length ? { passed: passedLines(result.passed) } : {}), sessions: result.evidence.sessions });
+      noteReviewer({ started: true, driver: result.keyed?.provider, version: result.evidence.model, kind: "keyed", host: result.keyed?.host, ...(report.sent_to?.length ? { sent_to: report.sent_to } : {}), ...(report.keyless?.length ? { keyless: report.keyless } : {}), ...(result.passed?.length ? { passed: passedLines(result.passed) } : {}), sessions: result.evidence.sessions });
     } else {
       const { completion } = result;
       writeRounds(result.rounds ?? rounds);
@@ -663,7 +663,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       const served = completion.reviewer;
       const picked = unlisted && served !== null ? reviewerLabel(served.driver) : null;
       report = picked === null ? result.report : { ...result.report, notes: [...(result.report.notes ?? []), `Reviewer list: none set for this project, so the automatic order picked ${picked}. Run \`openqodex init\` to pin the reviewers for the whole team.`] };
-      noteReviewer({ started: served !== null, driver: served?.driver, version: served?.version, model: served?.model, effort: served?.effort, ...(served?.passed?.length ? { passed: passedLines(served.passed) } : {}), sessions: served?.sessions });
+      noteReviewer({ started: served !== null, driver: served?.driver, version: served?.version, model: served?.model, effort: served?.effort, ...(report.sent_to?.length ? { sent_to: report.sent_to } : {}), ...(report.keyless?.length ? { keyless: report.keyless } : {}), ...(served?.passed?.length ? { passed: passedLines(served.passed) } : {}), sessions: served?.sessions });
       status = completion.status;
       display = result.display;
       trace = result.trace;

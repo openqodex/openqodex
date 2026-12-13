@@ -255,7 +255,7 @@ function lines(report: Report, specs?: readonly ReviewerSpec[]): Line[] {
   out.push({ kind: "text", text: `Scanners: ${coverageLine(report.scanners)}` });
   const extraSent = !report.seats ? extraSentAddresses(report.sent_to, report.keyless, c?.contract === "openqodex-model-review-1" ? c.reviewer.host : undefined) : null;
   const revLine = c?.contract === "openqodex-model-review-1" ? modelReviewerLine(c) : reviewerLine(c?.reviewer ?? null);
-  out.push({ kind: "text", text: extraSent ? `${revLine} ${extraSent}` : revLine });
+  out.push({ kind: "text", text: extraSent ? `${revLine.replace(/\.+$/, "")}. ${extraSent}` : revLine });
   out.push({ kind: "text", text: CLOSING });
   return out;
 }

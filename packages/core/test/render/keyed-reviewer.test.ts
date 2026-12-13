@@ -87,6 +87,7 @@ describe("the receipt", () => {
     };
     const r: Report = {
       ...finalizeReview({ change, manifest: makeManifest(change), submission: makeSubmission({ findings: [], dropped: [] }), scan: makeScan({ candidates: [], scanners: [] }), config: makeConfig() }),
+      reviewed_by: undefined,
       completion: agent,
       verdict: "passed",
       sent_to: ["api.deepseek.com", "localhost:4999"],
@@ -97,8 +98,26 @@ describe("the receipt", () => {
     expect(receipt).toContain("The change was also sent by key to api.deepseek.com and with no key to localhost:4999.");
     expect(receipt).toContain("It took over from deepseek, model deepseek-chat: the reviewer hit a rate limit.");
     const md = renderReview(r, { format: "markdown" });
-    expect(md).toContain("The change was also sent by key to api.deepseek.com and with no key to localhost:4999.");
+    expect(md).toContain("Reviewer: codex 1.0.0, 5 s, 1 turn, 100 tokens in, 50 out; tried first: deepseek, model deepseek-chat failed: the reviewer hit a rate limit. The change was also sent by key to api.deepseek.com and with no key to localhost:4999.");
+    expect(md).not.toContain("..");
     const html = renderHtml({ report: r, display: null, paths: { ...paths, json: "/r/report.json" }, version: "0.0.0" });
-    expect(html).toContain("The change was also sent by key to api.deepseek.com and with no key to localhost:4999.");
+    expect(html).toContain("<dd>codex 1.0.0, 5 s, 1 turn, 100 tokens in, 50 out; tried first: deepseek, model deepseek-chat failed: the reviewer hit a rate limit. The change was also sent by key to api.deepseek.com and with no key to localhost:4999.</dd>");
+    expect(html).toContain("<p>Reviewer: codex 1.0.0, 5 s, 1 turn, 100 tokens in, 50 out; tried first: deepseek, model deepseek-chat failed: the reviewer hit a rate limit. The change was also sent by key to api.deepseek.com and with no key to localhost:4999. Generated ");
+    expect(html).not.toContain("..");
+
+    // A passed reason that already ends with a full stop still joins with one full stop.
+    const rDot: Report = {
+      ...r,
+      completion: {
+        ...agent,
+        reviewer: { ...agent.reviewer!, passed: [{ provider: "deepseek", model: "deepseek-chat", outcome: "failed", reason: "the reviewer hit a rate limit." }] },
+      },
+    };
+    const mdDot = renderReview(rDot, { format: "markdown" });
+    expect(mdDot).toContain("the reviewer hit a rate limit. The change was also sent by key to api.deepseek.com and with no key to localhost:4999.");
+    expect(mdDot).not.toContain("..");
+    const htmlDot = renderHtml({ report: rDot, display: null, paths: { ...paths, json: "/r/report.json" }, version: "0.0.0" });
+    expect(htmlDot).toContain("the reviewer hit a rate limit. The change was also sent by key to api.deepseek.com and with no key to localhost:4999. Generated ");
+    expect(htmlDot).not.toContain("..");
   });
 });
