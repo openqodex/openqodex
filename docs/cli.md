@@ -1,6 +1,6 @@
 # Commands
 
-Run every command with `npx openqodex <command>`, or `openqodex <command>` when the package is installed. `openqodex --help` lists the five commands below: `init`, `review`, `update`, `trust` and `graph`. The commands that hooks, the skill, the Action and the agents call (`scan`, `doctor`, `hook`, `guide`, `findings`, `demo`, `report`, `config`, `mcp`) still work; `plumbing` describes them.
+Run every command with `npx openqodex <command>`, or `openqodex <command>` when the package is installed. `openqodex --help` lists the seven commands below: `init`, `review`, `update`, `recap`, `comment`, `trust` and `graph`. The commands that hooks, the skill, the Action and the agents call (`scan`, `doctor`, `hook`, `guide`, `findings`, `demo`, `report`, `config`, `mcp`) still work; `plumbing` describes them.
 
 Commands on this page are written `openqodex`. After an `npx` install, run them through the launcher, `~/.openqodex/bin/openqodex`. A global install puts the bare `openqodex` on your `PATH`.
 
@@ -28,7 +28,7 @@ A repository with no commits checks every file with `scan`; `review` needs a fir
 
 ## Shared flags
 
-`scan`, `review`, `doctor`, `trust` and `guide` accept these flags. `demo` accepts only `--no-color`, `--quiet`, `--verbose`, `--no-install` and `--offline`. `graph` accepts only `--cwd`, `--config` and `--quiet`. `init`, `hook`, `update` and `mcp` accept none of them.
+`scan`, `review`, `doctor`, `trust` and `guide` accept these flags. `demo` accepts only `--no-color`, `--quiet`, `--verbose`, `--no-install` and `--offline`. `graph` accepts only `--cwd`, `--config` and `--quiet`. `recap` accepts only `--cwd`, `--no-color`, `--quiet` and `--verbose`. `comment` accepts `--cwd`, `--config`, `--offline`, `--no-color`, `--quiet` and `--verbose`. `init`, `hook`, `update` and `mcp` accept none of them.
 
 - `--cwd <dir>`: find the repository from `<dir>`. A relative `--output` path still resolves from the folder you ran the command in.
 - `--config <path>`: read this config file instead of the repo's `.openqodex/config.yaml`.
@@ -297,9 +297,39 @@ Checks npm for a newer release and installs it now, in the foreground, the same 
 
 The daily check installs only a release that keeps the agent contract and the config format of the version running: each release declares both in its `package.json`, and the release's own copy must declare what the registry said. A newer release that changes either is not installed in the background: the next command says so once, `update --status` names it, and `openqodex update` installs it. An install of 0.8.1 or older runs a check that does not read the contract, so its next update installs the newest release whatever it changes; from then on the check holds.
 
-Each release is checked before anything of it runs: its sha512 must match the registry's, and its npm provenance must be signed by this repository's release workflow on `main` (see `security`). A release that fails is skipped, recorded, and not downloaded again for 7 days. An update writes no agent file and never writes inside a repository. The user-scope skill and rules ask the launcher for the procedure with `guide skill`, so that part follows the active version; the files themselves, and the Claude Code permission rules, stay as `init` wrote them until `init` runs again. A foreground `update`, `--rollback`, `--off` and `--on` wait up to 60 seconds while another `init`, uninstall or update runs, then exit 2 with one line. `update`, and the background check right after it switches versions, remove runtime copies older than 7 days, except the one `init` installed, the current one and the previous one.
+Each release is checked before anything of it runs: its sha512 must match the registry's, and its npm provenance must be signed by this repository's release workflow on `main` (see `security`). A release that fails is skipped, recorded, and not downloaded again for 7 days. An update writes no agent file and never writes inside a repository. The next review refreshes the agent files. After an update, the next review does the upgrade housekeeping. The user-scope skill and rules ask the launcher for the procedure with `guide skill`, so that part follows the active version; the files themselves, and the Claude Code permission rules, stay as `init` wrote them until `init` runs again. A foreground `update`, `--rollback`, `--off` and `--on` wait up to 60 seconds while another `init`, uninstall or update runs, then exit 2 with one line. `update`, and the background check right after it switches versions, remove runtime copies older than 7 days, except the one `init` installed, the current one and the previous one.
 
 After an update the next command prints on stderr, once: `openqodex updated to X (was Y). Roll back: openqodex update --rollback`. Below it come the notices of every release after Y up to X, one line each: a release has one only when it changes what leaves your machine, what blocks a push or who reviews. Last, when files OpenQodex wrote for your agents are from an older version, it says how many and that `<launcher> init` refreshes them; init keeps every file you edited. The agent push hook does not print any of it. `update --status` and `doctor` print the notices of the last update and that count (`agent files`).
+
+## recap
+
+```
+openqodex recap [--days <n>] [--json] [--forget]
+```
+
+Prints an offline summary of local review history across every work tree of this repository. History lives in `.openqodex/reviews/history/<yyyy-mm>.jsonl`. It is kept 365 days, trimmed at the next review in that checkout.
+
+- `--days <n>`: window in whole days. The default is 7.
+- `--json`: print the summary as JSON.
+- `--forget`: delete every ignored history folder across this repository's work trees and print each removed path.
+
+`recap` skips any history file tracked by git and prints one line for each. It skips any line that does not parse.
+
+## comment
+
+```
+openqodex comment [--remote <name>]
+```
+
+Posts or edits one comment on the current branch's open GitHub pull request after a push lands. OpenQodex matches the pushed commit to a complete review by change identity (base commit and tree), never by commit hash. One comment per pull request is kept in place using a hidden marker.
+
+- `--remote <name>`: use this remote instead of the branch's push remote.
+
+The comment needs a push remote. A branch pushed with no upstream and no `remote.pushDefault` gets no comment unless `--remote` is given. A renamed remote URL gets none until it is updated. Comments never post to a fork parent repository, on the default branch, in CI or with `--offline`.
+
+OpenQodex shows a one-time notice for each repository before it ever posts there. Every post or edit prints one line naming the pull request and how to turn comments off. Set `review.pr_comment: off` in `.openqodex/config.yaml` for a repository, or `pr_comment: off` in `~/.openqodex/config.yaml` for your machine. The machine switch needs version 0.30.0 or newer; an older version pauses updates until you remove it.
+
+When a reviewed push waits for a comment, the next review runs a catch-up check under a 3-second deadline.
 
 ## graph
 

@@ -18,12 +18,13 @@ export const EVENTS = ["install.first_use", "command.completed", "init.completed
 export type EventName = (typeof EVENTS)[number];
 
 // Every command but `mcp`, which never sends.
-const COMMANDS = ["init", "review", "update", "trust", "scan", "doctor", "hook", "guide", "findings", "demo", "report", "config", "graph"] as const;
+const COMMANDS = ["init", "review", "update", "recap", "comment", "trust", "scan", "doctor", "hook", "guide", "findings", "demo", "report", "config", "graph"] as const;
 
 const SUBS: Record<string, readonly string[]> = {
   hook: ["install", "uninstall", "pre-push", "pre-push-global"],
   review: ["agent", "finalize", "all", "target", "change"],
   update: ["rollback", "off", "on", "status", "now"],
+  recap: ["forget"],
   graph: [...OPERATIONS, "build", "help"],
   config: ["migrate"],
 };
@@ -42,6 +43,7 @@ const FLAGS = [
   "--install", "--all-scanners", "--json", "--require-all",
   "--project", "--hook", "--no-repo", "--no-review", "--mcp", "--no-mcp", "--yes", "-y", "--uninstall", "--dry-run",
   "--now", "--rollback", "--off", "--on", "--status", "--write", "--repo",
+  "--days", "--forget", "--remote",
   "--send-last", "--list", "--revoke", "--force",
   "--full", "--compact", "--exclude-tests", "--file", "--name", "--tier", "--depth", "--limit", "--cursor", "--generation",
   "--edges", "--level", "--text", "--tokens", "--budget-ms", "--context",

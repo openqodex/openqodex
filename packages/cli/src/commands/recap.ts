@@ -17,6 +17,7 @@ import {
 import { EXIT_OK } from "../exit-codes.js";
 import { parseFlags } from "../flags.js";
 import { HISTORY_REL_DIR, emptyCounts, parseHistoryLine, type ReviewHistoryLine, type SeverityCounts } from "../history.js";
+import { noteSub } from "../telemetry/dispatch.js";
 
 const DEFAULT_DAYS = 7;
 const MAX_DAYS = 3650;
@@ -218,7 +219,10 @@ export async function run(args: string[]): Promise<number> {
   const repoRoot = await findRepoRoot(global.cwd);
   const worktrees = await listWorktrees(repoRoot);
 
-  if (bools.has("--forget")) return forgetHistory(worktrees, json);
+  if (bools.has("--forget")) {
+    noteSub("forget");
+    return forgetHistory(worktrees, json);
+  }
 
   const cutoffMs = Date.now() - days * DAY_MS;
   const reviews: ReviewHistoryLine[] = [];

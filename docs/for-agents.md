@@ -182,6 +182,7 @@ In a sandbox that cannot download, a scanner that is not installed yet cannot in
 - `--offline` skips semgrep, osv-scanner, kubeconform and cargo-deny. It also stops scanner downloads. It also stops usage data for that run. It does not stop the reviewer's model service or an approved custom scanner.
 - A custom scanner does whatever its own command does.
 - OpenQodex sends anonymous usage data: version, operating system, agent and model names, timings, counts and token counts. It never sends code, paths or names. `openqodex_telemetry: 0` in `.openqodex/config.yaml` turns it off.
+- After a push, `comment` and the next review can post one comment on your open pull request through the GitHub CLI.
 
 The [privacy page](privacy.md) lists each network use of this version.
 

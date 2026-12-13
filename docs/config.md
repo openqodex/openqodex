@@ -5,7 +5,7 @@ OpenQodex uses two configuration files: the project config and the machine confi
 | Name | Path | What it holds |
 |---|---|---|
 | project config | `.openqodex/config.yaml` | Team rules for one repository: reviewers, severity threshold, exclusions, disabled rules and custom scanners. |
-| machine config | `~/.openqodex/config.yaml` | Personal settings for this machine: update switch, keyed providers and telemetry switch. |
+| machine config | `~/.openqodex/config.yaml` | Personal settings for this machine: update switch, pull request comment switch, keyed providers and telemetry switch. |
 
 Neither file overrides the other. Run `openqodex config` to print both files with each value's source.
 
@@ -38,6 +38,7 @@ An unknown key prints a warning and is ignored. A name in `scanners.disable` tha
 | `review.reviewers` | `[]` | The reviewers to try, top to bottom, each a `tool` (claude, codex or antigravity) with an optional `model` and `effort`, or a keyed `provider` with a `model`. A provider reviews only when the developer set it up in their own ~/.openqodex/config.yaml; this file never holds its address or key. One that cannot start here is passed over with its reason; one whose model hits a limit or cannot serve stops the review, which starts again on the next entry. Empty: the agent you run the review from, then Claude Code, then Codex. `openqodex guide config` lists the values each tool takes. |
 | `review.side_by_side` | `[]` | Two or three reviewers that each review the whole change at the same time, on their own. Each entry takes the shape of a `review.reviewers` entry. Any reviewer's finding counts, and the report names who found each one. `review.reviewers` then names who takes a seat whose reviewer cannot review. Empty: one reviewer. |
 | `review.reviewer_web` | `on` | `off` removes the reviewer's web tools: Claude Code's WebSearch and WebFetch, Codex's cached web search. `--reviewer-web` wins for one run. |
+| `review.pr_comment` | `on` | `off` stops OpenQodex from commenting on any pull request in this repository. |
 | `scanners.disable` | `[]` | Built-in scanners to switch off, by name. |
 | `scanners.custom` | `[]` | Open source scanners to add by GitHub link; each runs only after openqodex trust. |
 | `graph.enabled` | `true` | Show the callers and importers of the changed code in the brief. |
@@ -469,6 +470,7 @@ Provider settings are read only from a home no repository can write. When `OPENQ
 The machine config in your home folder holds personal settings for this machine. `OPENQODEX_HOME` moves it with the rest of `~/.openqodex/`.
 
 - `update`: `on` or `off`. The default is `on`. `off` stops the daily version check. `openqodex update --off` and `--on` write it.
+- `pr_comment`: `on` or `off`. The default is `on`. `off` stops pull request comments for this machine. It needs version 0.30.0 or newer; an older version pauses updates until you remove it.
 - `openqodex_telemetry`: `1` (`true`, `on`) or `0` (`false`, `off`). The default is `1`. `0` stops anonymous usage data for every repository on this machine.
 - `providers`: the keyed providers this machine may review with, each with its address and key variable name. Default: none. See Keyed providers above.
 - `allow_reviewers`: a list of reviewers this machine turns on. No reviewer needs it today. Old entries such as `[antigravity]` are still accepted with no warning. It is read only from a trusted home folder, and a project config carrying it stops every command.
@@ -478,5 +480,5 @@ Up to 0.23.0 this file also held `reviewer`, `reviewer_web`, `reviewer_model` an
 
 A project config key placed in the machine config, such as `review` or `scanners`, prints a warning naming the project config path. It is ignored and leaves automatic updates on.
 
-Any other unknown key is ignored and named with the nearest known key, such as `updat` with `update`. While an unknown key is present, automatic updates pause because it may be a misspelled `update: off`. A malformed file or an invalid `update` value turns updates off until fixed. Run `openqodex config` or `openqodex doctor` to print each setting with its source.
+Any other unknown key is ignored and named with the nearest known key, such as `updat` with `update`. An unknown key leaves automatic updates on. A malformed file or an invalid `update` value turns updates off until fixed. Run `openqodex config` or `openqodex doctor` to print each setting with its source.
 

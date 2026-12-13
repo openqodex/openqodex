@@ -44,8 +44,8 @@ One event per command. `hook check`, `hook pre-push-global` and `mcp` send none.
 
 | Field | Value |
 |---|---|
-| `command` | The command name, such as `review` or `init`. |
-| `sub` | The sub-command, such as `finalize` or `pre-push`, from a fixed list. |
+| `command` | The command name, such as `review`, `init`, `recap` or `comment`. |
+| `sub` | The sub-command, such as `finalize`, `pre-push` or `forget`, from a fixed list. |
 | `exitCode` | 0, 1, 2, 130 or 143. Exit 1 means findings blocked a push. |
 | `durationMs` | How long the command took, in milliseconds. |
 | `threw`, `interrupted` | Whether the command stopped on an error, or was stopped by Ctrl-C. |

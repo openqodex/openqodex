@@ -50,6 +50,8 @@ Looking for a hosted version? [Get the pricing here](https://openqodex.com/prici
 - You choose what gets fixed. Your agent asks "Fix all, or tell me which?" and fixes only the findings you name.
 - The push gate warns by default. It blocks only when `.openqodex/config.yaml` sets `review.block_on_severity`.
 - It runs only in repositories you opt in. A repository opts in with `.openqodex/config.yaml`, which `openqodex init` writes there. Elsewhere your agents do not review before a push, and the push gate says nothing.
+- `openqodex recap` summarizes your local review history offline across work trees. History is kept 365 days, trimmed at the next review in that checkout.
+- After a push, `openqodex comment` (and catch-up on the next review) can post one check note on your open GitHub pull request. Set `review.pr_comment: off` in `.openqodex/config.yaml` or `pr_comment: off` in `~/.openqodex/config.yaml` to turn it off.
 
 ## What you get: pull request review in your own CI
 
@@ -115,7 +117,7 @@ A project's `.openqodex/config.yaml` can never set a provider's address or key: 
 | Name | Path | What it holds |
 |---|---|---|
 | project config | `.openqodex/config.yaml` | Team rules for one repository: reviewers, severity threshold, exclusions, disabled rules and custom scanners. |
-| machine config | `~/.openqodex/config.yaml` | Personal settings for this machine: update switch, keyed providers and telemetry switch. |
+| machine config | `~/.openqodex/config.yaml` | Personal settings for this machine: update switch, pull request comment switch, keyed providers and telemetry switch. |
 
 Neither file overrides the other. Run `~/.openqodex/bin/openqodex config` to print both files with each value's source. The [configuration guide](https://github.com/openqodex/openqodex/blob/main/docs/config.md) lists every key.
 
