@@ -222,6 +222,52 @@ describe("observations in reports", () => {
     expect(out).not.toContain("<script>");
     expect(out).not.toContain("<img src=x>");
   });
+
+  it("renders up to 3 observations open and folds the 4th onward in html and markdown without changing report.json", () => {
+    const makeObs = (n: number) => observation({ title: `Obs ${n}`, line_number: n, line_end: n });
+    const three = { ...report(), observations: [makeObs(1), makeObs(2), makeObs(3)] };
+    const htmlThree = renderHtml({ report: three, display: null });
+    const mdThree = renderReview(three, { format: "markdown" });
+    const legacyMdThree = renderMarkdown(three);
+    expect(htmlThree).not.toContain("more-observations");
+    expect(mdThree).not.toContain("more observation");
+    expect(legacyMdThree).not.toContain("more observation");
+
+    const five = { ...report(), observations: [makeObs(1), makeObs(2), makeObs(3), makeObs(4), makeObs(5)] };
+    const htmlFive = renderHtml({ report: five, display: null });
+    const mdFive = renderReview(five, { format: "markdown" });
+    const legacyMdFive = renderMarkdown(five);
+    const jsonFive = JSON.parse(renderJson(five)) as { observations: { title: string }[] };
+
+    // report.json keeps all 5 observations unchanged.
+    expect(jsonFive.observations.map((o) => o.title)).toEqual(["Obs 1", "Obs 2", "Obs 3", "Obs 4", "Obs 5"]);
+
+    // HTML keeps 1..3 open and folds 4..5 inside <details class="more-observations">.
+    const htmlSection = /<section[^>]*id="observations"[^>]*>[\s\S]*?<\/section>/.exec(htmlFive)?.[0] ?? "";
+    const htmlFolded = /<details class="more-observations">[\s\S]*<\/details>/.exec(htmlSection)?.[0] ?? "";
+    const htmlOpen = htmlSection.replace(htmlFolded, "");
+    expect(htmlFolded).toContain("<summary>2 more observations</summary>");
+    expect(htmlOpen).toContain("Obs 1");
+    expect(htmlOpen).toContain("Obs 2");
+    expect(htmlOpen).toContain("Obs 3");
+    expect(htmlOpen).not.toContain("Obs 4");
+    expect(htmlOpen).not.toContain("Obs 5");
+    expect(htmlFolded).toContain("Obs 4");
+    expect(htmlFolded).toContain("Obs 5");
+
+    // Both markdown renderers keep 1..3 open and fold 4..5 inside <details>.
+    for (const md of [mdFive, legacyMdFive]) {
+      const mdFolded = /<details><summary>2 more observations<\/summary>[\s\S]*?<\/details>/.exec(md)?.[0] ?? "";
+      const mdOpen = md.replace(mdFolded, "");
+      expect(mdFolded).toContain("### 4. Major maintainability: Obs 4");
+      expect(mdFolded).toContain("### 5. Major maintainability: Obs 5");
+      expect(mdOpen).toContain("### 1. Major maintainability: Obs 1");
+      expect(mdOpen).toContain("### 2. Major maintainability: Obs 2");
+      expect(mdOpen).toContain("### 3. Major maintainability: Obs 3");
+      expect(mdOpen).not.toContain("Obs 4");
+      expect(mdOpen).not.toContain("Obs 5");
+    }
+  });
 });
 
 function findingsCommand(number: string) {

@@ -1,5 +1,5 @@
 import { FINDER_CONFIDENCE_FLOOR, GLOBAL_CONFIDENCE_FLOOR, hunkFragmentLabel, matchesGlob, oldPathOf, redactByFingerprint, redactSecrets, VERIFY_BATCH_SIZE, verifyPartDistance, hunksBlock, checkSubmission, findingKey, modelCoverage, leftSnapshot, readCoverage, requiredCandidates, severityRank, stagedDiffCache } from "@openqodex/core";
-import type { Candidate, Change, Config, FindAnswer, FindPass, FindingV2, Hunk, HunkRef, InstructionFile, Report, ReportFinding, ReviewerSessionRecord, ReviewerUsage, ReviewUnit, RunManifest, ScanResult, SelectedLens, SubmissionV2, TraceEntry, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
+import type { Candidate, Change, Config, FindAnswer, FindCandidate, FindPass, FindingV2, Hunk, HunkRef, InstructionFile, Report, ReportFinding, ReviewerSessionRecord, ReviewerUsage, ReviewUnit, RunManifest, ScanResult, SelectedLens, SubmissionV2, TraceEntry, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
 import { MAX_CORRECTIONS, converse, deliverRanges } from "./conversation.js";
 import { TIMED_OUT, boundaryTurn, isBreach } from "./agents/driver.js";
 import type { Conversation, CorrectionRound, Speaker } from "./conversation.js";
@@ -110,6 +110,55 @@ const noDelivery = () => ({ text: "", delivered: [], left: [], later: 0, leak: f
 const normalTitle = (title: string) => title.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 const candidateFile = (c: VerifyCandidate) => c.kind === "finder" ? c.candidate.file_path : c.candidate.filePath;
 const candidateLine = (c: VerifyCandidate) => c.kind === "finder" ? c.candidate.line_number : c.candidate.lineStart;
+
+const NEAR_DUPLICATE_LINE_WINDOW = 3;
+
+// Folds near-duplicate finder candidates before verification: two candidates
+// on the same file, within 3 lines, and with the same category merge into one
+// candidate retaining the higher confidence (breaking ties by severity, then
+// earlier order) and the union of evidence citations.
+export function foldNearDuplicateCandidates(
+  candidates: readonly { candidate: FindCandidate; foundBy: readonly string[] }[],
+): { candidate: FindCandidate; foundBy: string[] }[] {
+  const folded: { candidate: FindCandidate; foundBy: string[] }[] = [];
+  const evidenceKey = (e: FindCandidate["evidence"][number]) => `${e.file_path}\0${e.line_number}\0${e.removed ? "1" : "0"}\0${e.quote}`;
+  for (const item of candidates) {
+    const c = item.candidate;
+    const match = folded.find(
+      (existing) =>
+        existing.candidate.file_path === c.file_path &&
+        existing.candidate.category === c.category &&
+        Math.abs(existing.candidate.line_number - c.line_number) <= NEAR_DUPLICATE_LINE_WINDOW,
+    );
+    if (!match) {
+      folded.push({ candidate: { ...c, evidence: [...c.evidence] }, foundBy: [...item.foundBy] });
+      continue;
+    }
+    const replaceBase =
+      c.confidence > match.candidate.confidence ||
+      (c.confidence === match.candidate.confidence && severityRank(c.severity) > severityRank(match.candidate.severity));
+    const primary = replaceBase ? c : match.candidate;
+    const secondary = replaceBase ? match.candidate : c;
+    const seenEvidence = new Set(primary.evidence.map(evidenceKey));
+    const mergedEvidence = [...primary.evidence];
+    for (const e of secondary.evidence) {
+      const k = evidenceKey(e);
+      if (!seenEvidence.has(k)) {
+        seenEvidence.add(k);
+        mergedEvidence.push(e);
+      }
+    }
+    const mergedFoundBy = [...match.foundBy];
+    for (const role of item.foundBy) if (!mergedFoundBy.includes(role)) mergedFoundBy.push(role);
+    match.candidate = {
+      ...primary,
+      confidence: Math.max(match.candidate.confidence, c.confidence),
+      evidence: mergedEvidence,
+    };
+    match.foundBy = mergedFoundBy;
+  }
+  return folded;
+}
 
 const SUMMARY_MAX_CHARS = 280;
 const SUMMARY_MAX_ENTRIES = 3;
@@ -448,22 +497,22 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     }
 
     const buildUnitFinderCandidates = (finding: { answer: FindAnswer; passRole: string }, unitIndex: number): Extract<VerifyCandidate, { kind: "finder" }>[] => {
-      const exact = new Map<string, Extract<VerifyCandidate, { kind: "finder" }>>();
-      const out: Extract<VerifyCandidate, { kind: "finder" }>[] = [];
+      const exact = new Map<string, { candidate: FindCandidate; foundBy: string[] }>();
+      const unique: { candidate: FindCandidate; foundBy: string[] }[] = [];
       for (const c of finding.answer.candidates) {
         const key = [c.file_path, c.line_number, c.line_end ?? c.line_number, c.category, normalTitle(c.title)].join("\0");
         const prior = exact.get(key);
         if (prior) { if (!prior.foundBy.includes(finding.passRole)) prior.foundBy.push(finding.passRole); continue; }
-        const entry: Extract<VerifyCandidate, { kind: "finder" }> = {
-          id: `k${unitIndex * UNIT_CANDIDATE_STRIDE + out.length + 1}`,
-          kind: "finder",
-          candidate: c,
-          foundBy: [finding.passRole],
-        };
+        const entry = { candidate: c, foundBy: [finding.passRole] };
         exact.set(key, entry);
-        out.push(entry);
+        unique.push(entry);
       }
-      return out;
+      return foldNearDuplicateCandidates(unique).map((entry, idx) => ({
+        id: `k${unitIndex * UNIT_CANDIDATE_STRIDE + idx + 1}`,
+        kind: "finder" as const,
+        candidate: entry.candidate,
+        foundBy: entry.foundBy,
+      }));
     };
 
     const buildScopeVerifyBatches = (scopeId: string, unitOrderBase: number, scopeCandidates: VerifyCandidate[], digestUnit?: ReviewUnit): QueuedVerifyBatch[] => {

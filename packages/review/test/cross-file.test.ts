@@ -80,7 +80,7 @@ function repo(callers = 0): Repo {
 
 type Citation = { file_path: string; line_number: number; quote: string };
 // `relied`: the lines in other files the verifier says its verdict rests on.
-type Raised = { pass: "local" | "contracts"; line: number; title: string; evidence: Citation[]; relied?: { file_path: string; line_number: number }[] };
+type Raised = { pass: "local" | "contracts"; line: number; title: string; category?: "bug" | "security" | "performance" | "maintainability" | "style"; evidence: Citation[]; relied?: { file_path: string; line_number: number }[] };
 
 const CROSS: Raised = {
   pass: "contracts", line: 3, title: "Caller reads a field of a missing user",
@@ -91,7 +91,7 @@ const CROSS: Raised = {
   relied: [{ file_path: "src/greet.ts", line_number: 5 }],
 };
 const LOCAL: Raised = {
-  pass: "local", line: 4, title: "Lookup no longer throws",
+  pass: "local", line: 4, title: "Lookup no longer throws", category: "maintainability",
   evidence: [{ file_path: "src/users.ts", line_number: 4, quote: "return users.get(id);" }],
 };
 
@@ -116,7 +116,7 @@ function provider(raised: Raised[]): ModelReviewer & { finds: Map<string, string
         answer = {
           version: "find-2", change_id: changeId, unit: /^Unit: (u\d+)$/m.exec(brief)![1], examined: hunks,
           analysis: (hunks.length ? [{ hunks: hunks, changed: "The lookup changed.", could_break: "A caller can get no user.", outcome: "ruled_out" as const, why: "No defect here." }] : []),
-          candidates: raised.filter((r) => pass === "all" || r.pass === pass).map((r) => ({ severity: "major", category: "bug", confidence: 0.9, file_path: "src/users.ts", line_number: r.line, title: r.title, claim: "The lookup can return no user. A caller then reads a field of nothing.", evidence: r.evidence })),
+          candidates: raised.filter((r) => pass === "all" || r.pass === pass).map((r) => ({ severity: "major", category: r.category ?? "bug", confidence: 0.9, file_path: "src/users.ts", line_number: r.line, title: r.title, claim: "The lookup can return no user. A caller then reads a field of nothing.", evidence: r.evidence })),
         };
       } else {
         verifies.push(brief);

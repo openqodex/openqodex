@@ -95,17 +95,31 @@ function findingLines(f: ReportFinding, n: number): Line[] {
   ];
 }
 
+const VISIBLE_OBSERVATIONS = 3;
+
 function observationLines(report: Report): Line[] {
   const ordered = orderObservations(report);
   const omitted = observationsOmittedLine(report);
   if (ordered.length === 0 && omitted === null) return [];
   const out: Line[] = [{ kind: "heading", text: "Observations" }, { kind: "text", text: "These do not count toward the verdict." }];
-  ordered.forEach((f, i) => {
+  const shown = ordered.slice(0, VISIBLE_OBSERVATIONS);
+  const folded = ordered.slice(VISIBLE_OBSERVATIONS);
+  shown.forEach((f, i) => {
     out.push(...findingLines(f, report.findings.length + i + 1));
     if (f.suggested_change) {
       out.push({ kind: "label", text: "Suggested change" }, { kind: "code", text: f.suggested_change });
     }
   });
+  if (folded.length > 0) {
+    out.push({ kind: "details-open", summary: `${folded.length} more ${folded.length === 1 ? "observation" : "observations"}` });
+    folded.forEach((f, i) => {
+      out.push(...findingLines(f, report.findings.length + VISIBLE_OBSERVATIONS + i + 1));
+      if (f.suggested_change) {
+        out.push({ kind: "label", text: "Suggested change" }, { kind: "code", text: f.suggested_change });
+      }
+    });
+    out.push({ kind: "details-close" });
+  }
   if (omitted) out.push({ kind: "text", text: omitted });
   return out;
 }
