@@ -1700,4 +1700,23 @@ describe("28. writes decide by filesystem identity, through checked handles", ()
     expect(promptsAsked(r.stdout)).toContain("Write these files?");
     expect(readFileSync(join(s.oqHome, "install.json"), "utf8")).toBe(record);
   });
+
+  it("init --uninstall removes prepared.json when it is a regular file and leaves a symlink at prepared.json alone", () => {
+    const s = sandbox();
+    expect(cli(s, ["init", "--yes", "--agent", "claude-code"]).status).toBe(0);
+    const prepared = join(s.oqHome, "prepared.json");
+    writeFileSync(prepared, '{"v":1,"version":null,"attempts":0,"swept_at":"2026-12-14T00:00:00Z","notices":[]}\n');
+    const r1 = cli(s, ["init", "--uninstall", "--yes", "--agent", "claude-code"]);
+    expect(r1.status, r1.stderr).toBe(0);
+    expect(existsSync(prepared)).toBe(false);
+
+    // Re-install, replace prepared.json with a symlink to an outside file, and uninstall.
+    expect(cli(s, ["init", "--yes", "--agent", "claude-code"]).status).toBe(0);
+    const outside = join(s.root, "keep-prepared.json");
+    writeFileSync(outside, "keep\n");
+    symlinkSync(outside, prepared);
+    const r2 = cli(s, ["init", "--uninstall", "--yes", "--agent", "claude-code"]);
+    expect(r2.status, r2.stderr).toBe(0);
+    expect(readFileSync(outside, "utf8")).toBe("keep\n");
+  });
 });

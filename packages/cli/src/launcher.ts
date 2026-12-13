@@ -542,6 +542,10 @@ function planUpdateFilesRemoval(home: string, guard: Guard): Action[] {
       return undefined;
     }
   };
+  const prepared = join(home, "prepared.json");
+  if (lstatOf(prepared)?.isFile() === true) {
+    actions.push({ verb: "remove", path: prepared, note: "OpenQodex's housekeeping stamp", apply: () => guard.remove(prepared) });
+  }
   if (lstatOf(telemetry)?.isDirectory() === true && lstatOf(id)?.isFile() === true) {
     const strict = homeGuard(home, true);
     actions.push({
