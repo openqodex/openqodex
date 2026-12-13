@@ -22,8 +22,6 @@
 // 10. A stopped call keeps its request travelling.
 // 14. A limit-field refusal is not resent at once, spends the seat's retry
 //     cap, waits on the clock, or resends more than once.
-// 15. Sessions waking together past their slots after an event-loop stall
-//     still space their requests after a rate limit.
 import { describe, expect, it, vi } from "vitest";
 import { cannotServe } from "../src/agents/driver.js";
 import { callModel } from "../src/model-loop.js";
@@ -214,58 +212,6 @@ describe("retries in the model loop", () => {
     caller.stop("the review stopped");
     await call;
     expect(model.sent[0]!.request.signal?.aborted).toBe(true);
-  });
-
-  it("15. sessions waking past their slots together after a stall still stagger", async () => {
-    const flush = (): Promise<void> => new Promise((resolve) => realSetTimeout(resolve, 0));
-    const realSetTimeout = globalThis.setTimeout;
-    let fakeNow = 100_000;
-    const queued: { id: number; at: number; fn: () => void }[] = [];
-    let nextId = 1;
-    vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
-    vi.stubGlobal("setTimeout", ((fn: () => void, ms = 0) => {
-      const id = nextId++;
-      queued.push({ id, at: fakeNow + Math.max(0, ms), fn });
-      return id as unknown as ReturnType<typeof setTimeout>;
-    }) as typeof setTimeout);
-    vi.stubGlobal("clearTimeout", ((id: number) => {
-      const idx = queued.findIndex((entry) => entry.id === id);
-      if (idx !== -1) queued.splice(idx, 1);
-    }) as typeof clearTimeout);
-    try {
-      const shared = pace();
-      const first = scripted([err("rate-limit", 300), ok]);
-      const call = callModel({ reviewer: first, role: "finder:u1:local", now: Date.now, retry: policy({ staggerMs: 100 }), pace: shared }).call("find", messages, () => {});
-      await flush();
-      fakeNow = 100_050;
-      const others = [1, 2, 3].map(() => scripted([ok]));
-      const all = Promise.all([
-        call,
-        ...others.map((m, i) =>
-          callModel({ reviewer: m, role: `finder:u${i + 2}:local`, now: Date.now, retry: policy({ staggerMs: 100 }), pace: shared }).call("find", messages, () => {}),
-        ),
-      ]);
-      await flush();
-      // Event loop stalls past all reserved slots (300..600ms), waking all
-      // waiting sessions together on the same tick.
-      fakeNow = 100_700;
-      for (const entry of queued.splice(0)) entry.fn();
-      await flush();
-      while (queued.length > 0) {
-        queued.sort((a, b) => a.at - b.at);
-        fakeNow = Math.max(fakeNow, queued[0]!.at);
-        const due: typeof queued = [];
-        while (queued.length > 0 && queued[0]!.at <= fakeNow) due.push(queued.shift()!);
-        for (const entry of due) entry.fn();
-        await flush();
-      }
-      await all;
-      const times = [first.sent[1]!.at, ...others.map((m) => m.sent[0]!.at)].sort((a, b) => a - b);
-      for (let i = 1; i < times.length; i++) expect(times[i]! - times[i - 1]!, String(times)).toBeGreaterThanOrEqual(100);
-    } finally {
-      vi.unstubAllGlobals();
-      vi.restoreAllMocks();
-    }
   });
 
   it("14. a limit-field refusal resends once at once, spends no retry cap, asks the budget again and counts only the second call's usage", async () => {

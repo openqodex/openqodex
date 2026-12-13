@@ -73,9 +73,8 @@ export const DEFAULT_RETRY: RetryPolicy = { delaysMs: [2_000, 6_000, 15_000], pe
 
 // One reviewer's shared pace: no session of it sends before `notBefore`
 // (set by a rate limit, then each session's slot), `hold` is when the
-// latest rate limit ends, `lastSent` records when a request started,
-// and `left` retries remain for all of them.
-export type SeatPace = { notBefore: number; left: number; hold?: number; lastSent?: number };
+// latest rate limit ends, and `left` retries remain for all of them.
+export type SeatPace = { notBefore: number; left: number; hold?: number };
 export const seatPace = (policy: RetryPolicy = DEFAULT_RETRY): SeatPace => ({ notBefore: 0, left: policy.perSeat });
 
 const RETRIED = new Set<RetryClassification["kind"]>(["rate-limit", "overloaded", "network"]);
@@ -241,32 +240,14 @@ export function callModel(args: { reviewer: ModelReviewer; role: ReviewerRole; b
         // A rate limit holds every session of the seat; after the hold they
         // go one at a time. A session that wakes in a hold another limit
         // extended past its slot takes a new slot.
-        const stagger = args.retry?.staggerMs ?? 0;
         const pace = args.pace;
         while (pace !== undefined && now() < pace.notBefore) {
           const slot = pace.notBefore;
-          pace.notBefore = slot + stagger;
+          pace.notBefore = slot + (args.retry?.staggerMs ?? 0);
           if (args.deadline !== undefined && slot >= args.deadline) return last ?? { failure: DEADLINE_PASSED };
           if (!(await sleep(slot - now()))) return { failure: stopped ?? "the review stopped" };
           if ((pace.hold ?? 0) <= slot) break;
         }
-        // If sessions slept through a stall and woke past their slots together,
-        // re-space from the last dispatched start and any active hold.
-        while (
-          pace !== undefined &&
-          (now() < (pace.hold ?? 0) ||
-            (pace.hold !== undefined && stagger > 0 && pace.lastSent !== undefined && now() < pace.lastSent + stagger))
-        ) {
-          const slot = Math.max(
-            pace.notBefore,
-            pace.hold ?? 0,
-            pace.lastSent !== undefined ? pace.lastSent + stagger : 0,
-          );
-          pace.notBefore = slot + stagger;
-          if (args.deadline !== undefined && slot >= args.deadline) return last ?? { failure: DEADLINE_PASSED };
-          if (!(await sleep(slot - now()))) return { failure: stopped ?? "the review stopped" };
-        }
-        if (pace !== undefined) pace.lastSent = now();
         const out = await once(purpose, messages, onInvoke, retryOf, toolChoice);
         if (!("error" in out)) return out;
         const failed = { failure: out.failure };
