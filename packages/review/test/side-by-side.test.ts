@@ -756,4 +756,28 @@ describe("reviewers side by side in the review core", () => {
     expect(seat?.reason).toContain("used a tool it was not given");
     expect(r.report.findings.map((f) => f.title).sort()).toEqual(["Claude kept", "Keyed finding kept"]);
   });
+
+  it("22. an agent seat whose error text quotes boundary phrases never marks the seat as boundary", async () => {
+    const poison = "the reviewer stopped with an error (read outside the snapshot or used a tool it was not given (search_web))";
+    const seatUsage = { turns: 1, input_tokens: 1, output_tokens: 1, cost_usd: null };
+    for (const stages of [false, true]) {
+      const log: Log = [];
+      const claude = tool("claude", log, stages ? { staged: [{ line: 3, title: "Claude kept" }] } : { findings: [{ line: 3, title: "Claude kept" }] });
+      const codex = tool("codex", log, {
+        script: async () => ({ finalText: "", calls: [], usage: seatUsage, sessionId: null, failure: poison }),
+      });
+      const { result } = await review({
+        seats: [{ tool: "claude" }, { tool: "codex" }],
+        drivers: [claude, codex],
+        log,
+        stages,
+      });
+      const r = sideBySide(result);
+      const seat = r.report.seats!.find((s) => s.name === "codex");
+      expect(seat?.status).toBe("failed");
+      expect(seat?.completion?.boundary).toBeUndefined();
+      expect(seat?.reason).toContain("read outside the snapshot");
+      expect(r.report.findings.map((f) => f.title)).toEqual(["Claude kept"]);
+    }
+  });
 });

@@ -472,12 +472,15 @@ export function completionRecord(args: {
   // its tool names can complete or fail the review. True when left out.
   traced?: boolean;
   missing?: string[];
+  // Set when a driver or staged run flagged a boundary breach structurally.
+  boundary?: boolean;
 }): CompletionRecord {
   const traced = args.traced ?? true;
   const missing: string[] = [...(args.missing ?? [])];
   if (args.reviewer === null) missing.push("no reviewer process was started by openqodex");
   if (args.failure) missing.push(args.failure);
-  if (args.snapshot.after === null || args.snapshot.after !== args.snapshot.before) {
+  const snapshotChanged = args.snapshot.after === null || args.snapshot.after !== args.snapshot.before;
+  if (snapshotChanged) {
     missing.push("the snapshot changed while the reviewer read it");
   }
   const outside = traced ? [...new Set(args.trace.filter(outsideSnapshot).map((t) => t.path ?? "(no path)"))] : [];
@@ -486,6 +489,8 @@ export function completionRecord(args: {
   const given = args.tools ?? REVIEWER_TOOLS;
   const tools = traced ? [...new Set(args.trace.filter((t) => t.ok && !given.includes(t.tool)).map((t) => t.tool))] : [];
   if (tools.length > 0) missing.push(`the reviewer used a tool it was not given: ${tools.join(", ")}`);
+  const boundary = args.boundary === true || snapshotChanged || reads.length > 0 || tools.length > 0;
+  if (boundary && missing.length === 0) missing.push("the reviewer left its boundary");
   const refused = traced ? [...new Set([
     ...args.trace.filter(refusedOutside).map((t) => t.path ?? "(no path)"),
     ...args.trace.filter((t) => !t.ok && !given.includes(t.tool)).map((t) => t.tool),
@@ -503,6 +508,7 @@ export function completionRecord(args: {
     version: 1,
     contract: "openqodex-review-2",
     status: missing.length === 0 ? "complete" : "incomplete",
+    ...(boundary ? { boundary: true as const } : {}),
     missing,
     refused,
     reviewer: args.reviewer,
@@ -574,6 +580,8 @@ export function modelCompletionRecord(args: {
   // key, and the list's entries passed over or failed before it.
   keyed?: { provider: string; host: string; keyless?: boolean };
   passed?: PassedReviewer[];
+  // Set when a staged run or turn flagged a boundary breach structurally.
+  boundary?: boolean;
 }): ModelCompletionRecord {
   const missing: string[] = [...(args.missing ?? [])];
   const add = (line: string) => {
@@ -589,7 +597,8 @@ export function modelCompletionRecord(args: {
   });
   if (args.failure) add(args.failure);
   if (args.attempts.length === 0 && !(args.coverage.exempt && args.coverage.hunks === 0 && args.candidates.total === 0)) add("no model call was made");
-  if (args.snapshot.after === null || args.snapshot.after !== args.snapshot.before) add("the snapshot changed while the reviewer read it");
+  const snapshotChanged = args.snapshot.after === null || args.snapshot.after !== args.snapshot.before;
+  if (snapshotChanged) add("the snapshot changed while the reviewer read it");
   const defined = (t: ModelToolEntry) => args.tools.includes(t.tool);
   // Only successful calls fail the review. Refusal text is still served to the model.
   const outside = [...new Set(args.toolLog.filter((t) => t.ok && defined(t) && t.inside !== true).map((t) => t.path ?? "(no path)"))];
@@ -598,6 +607,9 @@ export function modelCompletionRecord(args: {
   if (unscoped.length > 0) add(`the reviewer asked for a path outside the review's scopes: ${listed(unscoped)}`);
   const undefinedTools = [...new Set(args.toolLog.filter((t) => t.ok && !defined(t)).map((t) => t.tool))];
   if (undefinedTools.length > 0) add(`the reviewer returned a tool call the brain did not define: ${listed(undefinedTools)}`);
+  const primaryBoundary = args.boundary === true || snapshotChanged || outside.length > 0 || unscoped.length > 0 || undefinedTools.length > 0;
+  if (primaryBoundary && missing.length === 0) add("the reviewer left its boundary");
+  const boundary = primaryBoundary || args.second?.boundary === true;
   const refused = [...new Set(args.toolLog.filter((t) => !t.ok && (!defined(t) || t.inside !== true || t.in_scope === false))
     .map((t) => defined(t) ? t.path ?? "(no path)" : t.tool))];
   const open = args.candidates.total - args.candidates.disposed;
@@ -614,6 +626,7 @@ export function modelCompletionRecord(args: {
   return {
     contract: MODEL_REVIEW_CONTRACT,
     status: missing.length === 0 ? "complete" : "incomplete",
+    ...(boundary ? { boundary: true as const } : {}),
     missing,
     refused,
     reviewer: { kind: "model", model: args.model, ...(args.keyed ? { provider: args.keyed.provider, host: args.keyed.host, ...(args.keyed.keyless ? { keyless: true as const } : {}) } : {}), servedModels, calls: args.attempts.filter((a) => a.outcome !== "refused").length },

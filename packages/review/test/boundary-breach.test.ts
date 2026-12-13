@@ -34,12 +34,21 @@
 // 11. A finder whose session breaches after its last answer still leaves its
 //     rejected low-confidence entries in the report (issue 549).
 // 12. A single-pass reviewer answers with findings and candidate counts, then
-//     breaches after close(): the incomplete report keeps the findings and
-//     candidate counts (issue 548).
+//     breaches after close(): the incomplete report keeps the findings or
+//     loses the candidate total (issue 548).
 // 13. A single-pass reviewer modifies the snapshot while answering cleanly:
-//     the incomplete report still keeps findings and candidate counts.
+//     the incomplete report still keeps findings or loses the candidate total.
 // 14. A single-pass traced reviewer answers cleanly in round 1 and reads outside
-//     the snapshot in round 2: the incomplete report still keeps round 1's findings.
+//     the snapshot in round 2: the incomplete report still keeps round 1's findings
+//     or loses the candidate total.
+// 15. An agent reviewer whose error text quotes breach words without flagging
+//     a breach loses its round 1 findings or turns the review into a breach.
+// 16. A staged agent reviewer whose failure text quotes breach words without
+//     flagging a breach halts the review instead of retrying and keeping findings.
+// 17. A single-pass agent reviewer that flags a breach with innocent text
+//     keeps its round 1 findings or loses submission errors.
+// 18. A staged reviewer or assembly correction that flags a breach with
+//     innocent text keeps its answer or fails to record boundary_breach.
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, expect, it } from "vitest";
@@ -50,6 +59,7 @@ import { runReviewCore } from "../src/review-change.js";
 import { serverScope } from "../src/scoped.js";
 import { runStagedReview } from "../src/stages.js";
 import type { StagedArgs } from "../src/stages.js";
+import { reviewerError } from "../src/agents/driver.js";
 import type { ReviewerDriver, Turn } from "../src/agents/driver.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 import { git, SQL, write } from "./scope-fixture.js";
@@ -148,9 +158,8 @@ it("T19. a review copy that changed under a finder is not retried either", async
   expect(r.causes[0]).toEqual({ cause: "boundary_breach" });
 });
 
-it("T22. a Claude Code turn that read outside the snapshot, then a good retry: the review is still incomplete", async () => {
-  // Claude Code's driver flags nothing: its failure line alone says breach.
-  const h = harness((role) => role === "finder:u1:local" ? failTurn("the reviewer read outside the snapshot: /Users/x/.ssh/id_ed25519", false) : undefined, { traced: true, files: ["a.txt"] });
+it("T22. a flagged breach turn on a traced reviewer, then a good retry: the review is still incomplete", async () => {
+  const h = harness((role) => role === "finder:u1:local" ? failTurn("the reviewer read outside the snapshot: /Users/x/.ssh/id_ed25519", true) : undefined, { traced: true, files: ["a.txt"] });
   const r = await runStagedReview(h.args);
   expect(h.started).not.toContain("finder:u1:local:retry1");
   expect(r.missing[0]).toBe("the reviewer read outside the snapshot: /Users/x/.ssh/id_ed25519");
@@ -339,8 +348,10 @@ it("12. a single-pass reviewer whose session breaches after close discards its f
   expect(result.report.dropped).toEqual([]);
   expect(result.report.not_reviewed.map((c) => c.id)).toEqual(["c1"]);
   expect(result.completion.status).toBe("incomplete");
+  expect(result.completion.boundary).toBe(true);
   expect(result.completion.missing).toContain(late);
-  expect(result.completion.candidates).toEqual({ total: 0, disposed: 0 });
+  expect(result.completion.missing).toContain("1 scanner candidate has no disposition");
+  expect(result.completion.candidates).toEqual({ total: 1, disposed: 0 });
   expect(result.submission).toBeNull();
 });
 
@@ -421,14 +432,15 @@ it("13. a single-pass reviewer that modifies the snapshot discards its findings 
   const result = await runSinglePassBreach(driver, "claude");
   expect(result.ended).toBe("reviewed");
   if (result.ended !== "reviewed") return;
-  expect(result.boundary).toBe(true);
+  expect(result.completion.boundary).toBe(true);
   expect(result.report.verdict).toBe("incomplete");
   expect(result.report.summary).toBeNull();
   expect(result.report.findings).toEqual([]);
   expect(result.report.dropped).toEqual([]);
   expect(result.report.not_reviewed.map((c) => c.id)).toEqual(["c1"]);
   expect(result.completion.status).toBe("incomplete");
-  expect(result.completion.candidates).toEqual({ total: 0, disposed: 0 });
+  expect(result.completion.missing).toContain("1 scanner candidate has no disposition");
+  expect(result.completion.candidates).toEqual({ total: 1, disposed: 0 });
   expect(result.submission).toBeNull();
 });
 
@@ -462,13 +474,129 @@ it("14. a single-pass traced reviewer that reads outside the snapshot in round 2
   expect(round).toBe(2);
   expect(result.ended).toBe("reviewed");
   if (result.ended !== "reviewed") return;
-  expect(result.boundary).toBe(true);
+  expect(result.completion.boundary).toBe(true);
   expect(result.report.verdict).toBe("incomplete");
   expect(result.report.summary).toBeNull();
   expect(result.report.findings).toEqual([]);
   expect(result.report.dropped).toEqual([]);
   expect(result.report.not_reviewed.map((c) => c.id)).toEqual(["c1"]);
   expect(result.completion.status).toBe("incomplete");
-  expect(result.completion.candidates).toEqual({ total: 0, disposed: 0 });
+  expect(result.completion.missing).toContain("1 scanner candidate has no disposition");
+  expect(result.completion.candidates).toEqual({ total: 1, disposed: 0 });
   expect(result.submission).toBeNull();
+});
+
+it("15. an agent reviewer whose error text quotes breach words without a breach keeps its single-pass findings", async () => {
+  let round = 0;
+  const poison = reviewerError("upstream error: read outside the snapshot or used a tool it was not given (search_web)");
+  const driver: ReviewerDriver = {
+    name: "claude",
+    traced: true,
+    async detect() {
+      return { ok: true as const, version: "2.1.76", bin: "/fake/claude" };
+    },
+    start() {
+      return {
+        pid: 4245,
+        async send(text: string): Promise<Turn> {
+          round++;
+          if (round === 1) return { finalText: cleanSinglePassAnswer(text), calls: [], usage, sessionId: null, failure: null };
+          return { finalText: "", calls: [], usage, sessionId: null, failure: poison };
+        },
+        async close() {},
+      };
+    },
+  };
+  const result = await runSinglePassBreach(driver, "claude", true);
+  expect(round).toBe(2);
+  expect(result.ended).toBe("reviewed");
+  if (result.ended !== "reviewed") return;
+  expect(result.completion.boundary).toBeUndefined();
+  expect(result.completion.status).toBe("incomplete");
+  expect(result.completion.missing).toContain(poison);
+  expect(result.report.findings.map((f) => f.title)).toEqual(["Issue before boundary check"]);
+  expect(result.report.summary).toBe("Found one issue.");
+});
+
+it("16. a staged agent reviewer whose error text quotes breach words without a breach retries and keeps its findings", async () => {
+  const poison = reviewerError("upstream error: read outside the snapshot or used a tool it was not given (search_web)");
+  const h = harness((role) => role === "finder:u1:local" ? failTurn(poison, false) : undefined, { traced: true, files: ["a.txt"] });
+  const r = await runStagedReview(h.args);
+  expect(h.started).toContain("finder:u1:local:retry1");
+  expect(r.causes).toEqual([]);
+  expect(r.missing).toEqual([]);
+  expect(r.report.verdict).not.toBe("incomplete");
+  expect(r.report.findings.length).toBeGreaterThan(0);
+});
+
+it("17. a single-pass flagged breach with innocent text discards findings while keeping candidate total and submission errors", async () => {
+  let round = 0;
+  const driver: ReviewerDriver = {
+    name: "antigravity",
+    traced: false,
+    async detect() {
+      return { ok: true as const, version: "1.5.22", bin: "/fake/agy" };
+    },
+    start() {
+      return {
+        pid: 4246,
+        async send(text: string): Promise<Turn> {
+          round++;
+          if (round === 1) return { finalText: cleanSinglePassAnswer(text), calls: [], usage, sessionId: null, failure: null };
+          return { finalText: "", calls: [], usage, sessionId: null, failure: "stopped cleanly", boundary: true };
+        },
+        async close() {},
+      };
+    },
+  };
+  const result = await runSinglePassBreach(driver, "antigravity", true);
+  expect(round).toBe(2);
+  expect(result.ended).toBe("reviewed");
+  if (result.ended !== "reviewed") return;
+  expect(result.completion.boundary).toBe(true);
+  expect(result.report.verdict).toBe("incomplete");
+  expect(result.report.summary).toBeNull();
+  expect(result.report.findings).toEqual([]);
+  expect(result.report.dropped).toEqual([]);
+  expect(result.report.not_reviewed.map((c) => c.id)).toEqual(["c1"]);
+  expect(result.completion.candidates).toEqual({ total: 1, disposed: 0 });
+  expect(result.completion.missing).toContain("stopped cleanly");
+  expect(result.completion.missing).toContain("1 scanner candidate has no disposition");
+  expect(result.submission).toBeNull();
+});
+
+it("18. a staged flagged breach with innocent text discards its answer and records boundary_breach", async () => {
+  const innocent = "stopped cleanly";
+  const h = harness((role) => role === "finder:u1:local" ? failTurn(innocent, true) : undefined, { files: ["a.txt"] });
+  const r = await runStagedReview(h.args);
+  expect(h.started).not.toContain("finder:u1:local:retry1");
+  expect(r.missing[0]).toBe(innocent);
+  expect(r.causes[0]).toEqual({ cause: "boundary_breach" });
+  expect(r.report.verdict).toBe("incomplete");
+  expect(r.report.findings).toEqual([]);
+
+  // Assembly correction late breach with innocent text also reverts owner.answer.
+  const h2 = harness(() => undefined, {
+    files: ["a.txt"],
+    edit: (role, answer) => {
+      if (!role.includes(":assembly")) {
+        const v = answer.verdicts.find((x) => x.id === "c1")!;
+        v.verdict = "refuted";
+        v.file_path = "missing.txt";
+      } else {
+        const v = answer.verdicts.find((x) => x.id === "c1")!;
+        v.verdict = "confirmed";
+        v.file_path = "a.txt";
+      }
+    },
+    late: (role) => (role.includes(":assembly") ? innocent : null),
+  });
+  h2.f.scan.candidates.push(scanner("a.txt"));
+  const r2 = await runStagedReview(h2.args);
+  expect(h2.started.some((role) => role.includes(":assembly"))).toBe(true);
+  expect(r2.missing[0]).toBe(innocent);
+  expect(r2.causes[0]).toEqual({ cause: "boundary_breach" });
+  expect(r2.report.verdict).toBe("incomplete");
+  // The assembly correction's "confirmed" verdict was reverted to the prior answer.
+  expect(r2.verdicts.find((v) => v.id === "c1")?.verdict).not.toBe("confirmed");
 });

@@ -125,28 +125,11 @@ export function cannotServe(failure: string | null): boolean {
   return failure !== null && (namesLimit(failure) || failure.startsWith(MODEL_CANNOT_SERVE));
 }
 
-// The words of a failure that says the reviewer left its boundary: it read
-// outside the snapshot, used a tool it was not given, asked for a path
-// outside the review's scopes, or the snapshot changed while it read. A
-// driver that kills its own session for a breach says so in these words.
-// A driver that could not read the reviewer's output to its end could not
-// check it either, and says so as a breach (UNREAD_OUTPUT).
+// Standard failure lines for a changed snapshot or unread output.
+// Boundary decisions use structured flags (Turn.boundary, session.breach(),
+// trace/tool checks, and completion record boundary), never text matching.
 export const SNAPSHOT_CHANGED = "the snapshot changed while the reviewer read it";
 export const UNREAD_OUTPUT = "the reviewer's output was not read to its end";
-export const BREACH = new RegExp(`read outside the snapshot|used a tool it was not given|returned a tool call the brain did not define|asked for a path outside the review's scopes|${SNAPSHOT_CHANGED}|${UNREAD_OUTPUT}`);
-
-// The failure line names a boundary breach (BREACH).
-export function isBreach(failure: string | null): boolean {
-  return failure !== null && BREACH.test(failure);
-}
-
-// The turn ended in a boundary breach: its driver flagged it, or its
-// failure says so. Such a turn fails the whole review as incomplete, for
-// every reviewer, whatever `traced` says: it is never retried, and a list
-// never moves past it.
-export function boundaryTurn(turn: Pick<Turn, "failure" | "boundary">): boolean {
-  return turn.boundary === true || isBreach(turn.failure);
-}
 
 // The start of the failure of a Claude Code turn whose start-up event the
 // driver could not check. Every session of that reviewer fails the same way.
@@ -169,8 +152,7 @@ export type Detected = { ok: true; version: string; bin: string } | { ok: false;
 // knows of no such place.
 // `boundary`: set when the driver itself saw the reviewer leave its
 // boundary and killed the session (a tool it was not given, a read outside
-// its review copy, the copy changed); `failure` then says so in BREACH's
-// words.
+// its review copy, the copy changed); `failure` explains what happened.
 // `brain`: set only on a model reviewer's turn (model-loop.ts), where the
 // brain ran every tool itself: `trace` is its own log of this turn's tool
 // calls, already checked, taken in place of `calls`; `attempts` are this
@@ -199,11 +181,11 @@ export interface ReviewerSession {
   // The same at once and synchronously, for a signal handler that exits
   // right after it: the whole process group is killed.
   kill?(): void;
-  // Read after `close`: the breach line (BREACH's words) when the driver
-  // saw the reviewer leave its boundary at any time, also after its last
-  // answer, when no turn is left to carry it (agy can report a tool call
-  // after its result). Null when it saw none. Left out by a driver that
-  // reports every breach in a turn.
+  // Read after `close`: the breach line when the driver saw the reviewer
+  // leave its boundary at any time, also after its last answer, when no
+  // turn is left to carry it (agy can report a tool call after its result).
+  // Null when it saw none. Left out by a driver that reports every breach
+  // in a turn.
   breach?(): string | null;
 }
 

@@ -142,10 +142,12 @@ describe("1, 2. the agent record and its report", () => {
     const refused = { tool: "Read", path: "/dev/null", inside: false, range: null, ok: false };
     const r = completionRecord({ change, reviewer, snapshot: { tree: null, before: "same", after: "same" }, candidates: { total: 0, disposed: 0 }, coverage, trace: [refused], submissionErrors: [], wholeRepo: false });
     expect(r.status).toBe("complete");
+    expect(r.boundary).toBeUndefined();
     expect(r.refused).toEqual(["/dev/null"]);
     expect(r.outside_reads).toEqual(["/dev/null"]);
     const served = completionRecord({ change, reviewer, snapshot: { tree: null, before: "same", after: "same" }, candidates: { total: 0, disposed: 0 }, coverage, trace: [refused, { ...refused, path: "/outside", ok: true }], submissionErrors: [], wholeRepo: false });
     expect(served.status).toBe("incomplete");
+    expect(served.boundary).toBe(true);
     expect(served.missing).toEqual(["the reviewer read outside the snapshot: /outside"]);
     const mixed = { ...checkedReport(), verdict: "incomplete" as const, completion: served };
     for (const text of [renderReceipt(mixed, { html: "/r/report.html", md: "/r/report.md" }), renderReview(mixed, { format: "terminal", color: false })]) {
@@ -159,18 +161,23 @@ describe("1, 2. the agent record and its report", () => {
     const call = { tool: "Bash", path: null, inside: true, range: null, ok: true };
     const served = completionRecord({ change, reviewer, snapshot: { tree: null, before: "same", after: "same" }, candidates: { total: 0, disposed: 0 }, coverage, trace: [call], submissionErrors: [], wholeRepo: false });
     expect(served.status).toBe("incomplete");
+    expect(served.boundary).toBe(true);
     expect(served.missing).toEqual(["the reviewer used a tool it was not given: Bash"]);
     expect(served.refused).toEqual([]);
     const refused = completionRecord({ change, reviewer, snapshot: { tree: null, before: "same", after: "same" }, candidates: { total: 0, disposed: 0 }, coverage, trace: [{ ...call, ok: false }], submissionErrors: [], wholeRepo: false });
     expect(refused.status).toBe("complete");
+    expect(refused.boundary).toBeUndefined();
     expect(refused.missing).toEqual([]);
     expect(refused.refused).toEqual(["Bash"]);
   });
 
-  it("1. the agent records change only by the added refused field", () => {
+  it("1. the agent records change only by the added refused and boundary fields", () => {
     expect(JSON.stringify(traced)).toBe(FROZEN.traced);
     expect(traced.refused).toEqual([]);
-    expect(JSON.stringify(untraced)).toBe(FROZEN.untraced);
+    expect(traced.boundary).toBeUndefined();
+    expect(untraced.boundary).toBe(true);
+    const { boundary: _, ...untracedWithoutBoundary } = untraced;
+    expect(JSON.stringify(untracedWithoutBoundary)).toBe(FROZEN.untraced);
     expect(untraced.refused).toEqual([]);
   });
   it("2. the markdown, terminal text and receipt of a complete and an incomplete agent review are as recorded", () => {
@@ -184,6 +191,12 @@ describe("1, 2. the agent record and its report", () => {
       const sarif = JSON.parse(renderSarif(r));
       expect(sarif.runs[0].properties.completion.refused).toEqual([]);
       delete sarif.runs[0].properties.completion.refused;
+      if (r === incomplete) {
+        expect(sarif.runs[0].properties.completion.boundary).toBe(true);
+        delete sarif.runs[0].properties.completion.boundary;
+      } else {
+        expect(sarif.runs[0].properties.completion.boundary).toBeUndefined();
+      }
       expect(sha(`${JSON.stringify(sarif, null, 2)}\n`)).toBe(hash);
     }
     expect(sha(renderHtml({ report, display, version: "0.0.0", reportMd: "/r/report.md" }))).toBe(FROZEN.html);

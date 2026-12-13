@@ -801,6 +801,9 @@ export type CompletionRecord = {
   version: 1;
   contract: "openqodex-review-2";
   status: "complete" | "incomplete";
+  // Set when the reviewer crossed its boundary (snapshot or copy changed,
+  // served outside read or unallowed tool, or a driver-flagged breach).
+  boundary?: true;
   missing: string[];
   // Outside paths and tools not given whose calls were refused.
   refused: string[];
@@ -892,6 +895,9 @@ export type ModelAttempt = {
 export type ModelCompletionRecord = {
   contract: "openqodex-model-review-1";
   status: "complete" | "incomplete";
+  // Set when the reviewer or second reviewer crossed its boundary (snapshot
+  // changed, served outside/unscoped/undefined tool call, or a flagged breach).
+  boundary?: true;
   missing: string[];
   // Outside paths and tools not given whose calls were refused.
   refused: string[];

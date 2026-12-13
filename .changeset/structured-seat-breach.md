@@ -2,4 +2,4 @@
 "openqodex": patch
 ---
 
-Side-by-side seat status now checks a structured boundary flag from snapshot and tool checks instead of scanning failure text, so provider error messages quoting breach phrases are kept as failure text without marking the seat as boundary.
+Boundary breach checks now read structured flags on turns and completion records instead of scanning failure text. Provider or agent errors that quote breach words no longer mark a review or seat as a breach.

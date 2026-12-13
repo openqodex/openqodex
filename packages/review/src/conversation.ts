@@ -536,6 +536,8 @@ export type Conversation = {
   required: number;
   disposed: number;
   failure: string | null;
+  // Set when a turn or driver flagged a boundary breach structurally.
+  boundary?: true;
   submission: unknown;
   // Changed ranges the tool put in front of the reviewer in a correction.
   delivered: Hunk[];
@@ -625,8 +627,13 @@ export async function converse(args: {
       // A model reviewer's turn carries the brain's own log, already checked.
       c.trace.push(...(turn.brain?.trace ?? turn.calls.map((call): TraceEntry => (args.traced ? classify(args.snapshotDir, call, turn.own ?? null) : { tool: call.tool, path: null, inside: null, range: null, ok: call.ok, detail: JSON.stringify(call.input ?? null).slice(0, MAX_DETAIL_CHARS) }))));
       c.usage = turn.usage;
+      if (turn.boundary === true) c.boundary = true;
       if (turn.failure !== null) {
         c.failure = turn.failure === TIMED_OUT ? (args.timedOut ?? TIMED_OUT) : turn.failure;
+        break;
+      }
+      if (c.boundary) {
+        c.failure = "the reviewer left its boundary";
         break;
       }
       // A served read outside the snapshot ends the review. Refusals do not.

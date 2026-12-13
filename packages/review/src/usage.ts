@@ -152,5 +152,6 @@ export type ModelReviewEvidence = {
   endedAt: string;
   sessions?: ReviewerSessionRecord[];
   missing?: string[];
+  boundary?: true;
   durationMs: number;
 };

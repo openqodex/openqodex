@@ -318,7 +318,7 @@ export function outsideCopy(copy: Copy, path: unknown): string | null {
   return within(copy.real, real) || within(copy.copy, real) ? null : path;
 }
 
-// The breach lines: words the review's BREACH test knows.
+// The breach lines reported with `boundary: true` and `session.breach()`.
 const usedTool = (name: string) => `the reviewer used a tool it was not given (${name})`;
 // A control character in agy's path is shown escaped, so the line stays one.
 // oxlint-disable-next-line no-control-regex

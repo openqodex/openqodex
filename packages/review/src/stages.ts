@@ -1,7 +1,7 @@
 import { FINDER_CONFIDENCE_FLOOR, GLOBAL_CONFIDENCE_FLOOR, hunkFragmentLabel, matchesGlob, oldPathOf, redactByFingerprint, redactSecrets, VERIFY_BATCH_SIZE, verifyPartDistance, hunksBlock, checkSubmission, findingKey, modelCoverage, leftSnapshot, readCoverage, requiredCandidates, severityRank, stagedDiffCache } from "@openqodex/core";
 import type { Change, Config, FindAnswer, FindPass, FindingV2, Hunk, HunkRef, InstructionFile, Report, ReportFinding, ReviewerSessionRecord, ReviewerUsage, ReviewUnit, RunManifest, ScanResult, SelectedLens, SubmissionV2, TraceEntry, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
 import { MAX_CORRECTIONS, converse, deliverRanges } from "./conversation.js";
-import { TIMED_OUT, boundaryTurn, isBreach } from "./agents/driver.js";
+import { TIMED_OUT } from "./agents/driver.js";
 import type { Conversation, CorrectionRound, Speaker } from "./conversation.js";
 import { checkFindAnswer, checkVerifyAnswer } from "./evidence-check.js";
 import { isNonCodePath } from "./flow-context.js";
@@ -281,8 +281,8 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
   let findRefused = false;
   let verifyRefused = false;
   let hostFailure: unknown = null;
-  // The first boundary breach of any session (boundaryTurn, or a read
-  // outside the snapshot in a complete trace). It fails the review as
+  // The first boundary breach of any session (turn.boundary, session.breach(),
+  // or a read outside the snapshot in a complete trace). It fails the review as
   // incomplete: no session retries it, every live session is killed, and no
   // later session or stage starts.
   let breach: string | null = null;
@@ -311,11 +311,11 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     emit(() => args.onRound?.(round));
   };
   const failed = (talk: Conversation) => talk.failure ?? (args.traced && talk.trace.some(leftSnapshot) ? "the reviewer read outside the snapshot" : talk.errors.length > 0 ? talk.errors.join("; ") : null);
-  // A breach in a conversation, found apart from its failure: a turn that
-  // failed for another reason can still have read outside the snapshot.
-  const breached = (talk: Conversation) => (!args.model && isBreach(talk.failure)) ? talk.failure : args.traced && talk.trace.some(leftSnapshot) ? "the reviewer read outside the snapshot" : null;
+  // A breach in a conversation, found structurally apart from failure text:
+  // a turn that failed for another reason can still have read outside the snapshot.
+  const breached = (talk: Conversation) => talk.boundary === true ? (talk.failure ?? "the reviewer left its boundary") : args.traced && talk.trace.some(leftSnapshot) ? "the reviewer read outside the snapshot" : null;
   // The cause of what `failed` says, read from the same conversation.
-  const failedCause = (talk: Conversation): StagedCause["cause"] => talk.failure !== null ? failureCause(talk.failure, args.timedOut, !args.model) : args.traced && talk.trace.some(leftSnapshot) ? "boundary_breach" : talk.errors.length > 0 ? "answer_rejected" : "reviewer_failed";
+  const failedCause = (talk: Conversation): StagedCause["cause"] => breached(talk) !== null ? "boundary_breach" : talk.failure !== null ? failureCause(talk.failure, args.timedOut) : talk.errors.length > 0 ? "answer_rejected" : "reviewer_failed";
   // A session that could not start because the review stopped: the budget's
   // refusal, or the host's stop.
   const stoppedCause = (stage: "find" | "verify"): StagedCause["cause"] => (stage === "find" ? finderRefused() : verifierRefused()) ? "budget_refused" : "reviewer_failed";
@@ -335,7 +335,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     const send = session.send.bind(session);
     session.send = async (text) => {
       const turn = await send(text);
-      if (!args.model ? boundaryTurn(turn) : turn.boundary === true) halt(turn.failure ?? "the reviewer left its boundary");
+      if (turn.boundary === true) halt(turn.failure ?? "the reviewer left its boundary");
       return turn;
     };
     const talk: Conversation = { rounds: 0, trace: [], usage: emptyUsage(), report: null, checked: null, errors: [], required: 0, disposed: 0, failure: null, submission: null, delivered: [], carried: [], startedAt: args.now(), endedAt: args.now() };
@@ -357,7 +357,8 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
         // left to carry it, stops the review as one in a turn does.
         const late = run.session.breach?.() ?? null;
         if (late !== null) {
-          if (!isBreach(run.talk.failure)) run.talk.failure = late;
+          if (run.talk.boundary !== true) run.talk.failure = late;
+          run.talk.boundary = true;
           halt(late);
           // Its answer, taken before the close, does not count either.
           const found = findings.findIndex((t) => t.run === run);
@@ -697,7 +698,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           await close(run);
           // A correction whose session breached after its answer is not
           // taken: the answer before it stands, as after a breach in a turn.
-          if (isBreach(run.talk.failure)) owner.answer = prior;
+          if (breached(run.talk) !== null) owner.answer = prior;
         }
       });
       built = assemble();

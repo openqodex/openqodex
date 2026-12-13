@@ -4,7 +4,7 @@
 // the model attempts, the conversation's failure, the snapshot's hashes,
 // the tool log, the candidates, the answer's checks and the coverage.
 // Nothing here changes whether a review is complete; it only says why not.
-import { TIMED_OUT, isBreach } from "./agents/driver.js";
+import { TIMED_OUT } from "./agents/driver.js";
 import type { IncompleteCause, IncompleteDetail } from "./reviewer.js";
 import type { CallRecord, ModelReviewEvidence } from "./usage.js";
 
@@ -37,12 +37,11 @@ const RETRYABLE: ReadonlySet<IncompleteCause> = new Set(["deadline_timeout", "re
 // The cause of one failure line a conversation or a session ended with.
 // The lines are the brain's own (model-loop.ts, conversation.ts,
 // stages.ts, units.ts); `timedOut` is the line a host gave for its cap.
-export function failureCause(line: string, timedOut?: string, breachText = true): IncompleteCause {
+export function failureCause(line: string, timedOut?: string): IncompleteCause {
   if (line === TIMED_OUT || (timedOut !== undefined && line === timedOut) || /time ran out|did not finish in time/.test(line)) return "deadline_timeout";
   if (/^(?:the second reviewer: )?budget refused before |^the budget refused/.test(line)) return "budget_refused";
   if (/secret the scanners found/.test(line)) return "secret_in_change";
   if (/MAX_BRIEF_BYTES/.test(line)) return "brief_too_big";
-  if (breachText && isBreach(line)) return "boundary_breach";
   return "reviewer_failed";
 }
 
@@ -59,7 +58,8 @@ export function incompleteDetail(args: { evidence: ModelReviewEvidence; calls: r
   const { evidence: e } = args;
   const found = new Set<IncompleteCause>(args.staged.map((s) => s.cause));
   if (args.calls.some((c) => c.outcome === "refused")) found.add("budget_refused");
-  if (e.failure) found.add(failureCause(e.failure, undefined, false));
+  if (e.failure) found.add(failureCause(e.failure));
+  if (e.boundary === true) found.add("boundary_breach");
   if (e.snapshot.after === null || e.snapshot.after !== e.snapshot.before) found.add("boundary_breach");
   // The tool calls a model completion record fails a review for: a served
   // call outside the snapshot or the scopes, or to a tool never defined.

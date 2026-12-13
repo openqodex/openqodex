@@ -122,7 +122,7 @@ import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { AGY_MIN_VERSION, agyCheck, agyVersionSupported, antigravityDriver, checkToolCall, copyUnchanged, detectAntigravity, leftover, reviewCopy, settingsProblem, stripCopy } from "../src/agents/antigravity.js";
-import { cannotServe, isBreach } from "../src/agents/driver.js";
+import { cannotServe } from "../src/agents/driver.js";
 import type { ReviewerSession, Turn } from "../src/agents/driver.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
@@ -287,7 +287,6 @@ describe("the turn (T4, T5, T6, T9, T14, T15, T16)", () => {
       const turn = await session.send("brief");
       expect(turn.failure).toBe(`the reviewer used a tool it was not given (${name})`);
       expect(turn.boundary).toBe(true);
-      expect(isBreach(turn.failure)).toBe(true);
       expect(await gone(pid)).toBe(true);
     });
   }
@@ -423,7 +422,6 @@ describe("the turn (T4, T5, T6, T9, T14, T15, T16)", () => {
     const pid = session.pid!;
     const turn = await session.send("brief");
     expect(turn.failure).toBe("the reviewer used a tool it was not given (a permission request that names no tool call)");
-    expect(isBreach(turn.failure)).toBe(true);
     expect(turn.boundary).toBe(true);
     expect(await gone(pid)).toBe(true);
   });
@@ -665,7 +663,6 @@ describe("the end of a session (T10, T11, T28, T39)", () => {
     try {
       await session.close();
       expect(session.breach?.()).toBe("the reviewer's output was not read to its end");
-      expect(isBreach(session.breach?.() ?? null)).toBe(true);
     } finally {
       process.kill(Number(readFileSync(join(s.binDir, "holder-pid"), "utf8")), "SIGKILL");
     }
@@ -678,7 +675,6 @@ describe("the end of a session (T10, T11, T28, T39)", () => {
     expect((await session.send("brief")).failure).toBeNull();
     await session.close();
     expect(session.breach?.()).toBe("the reviewer's output was not read to its end");
-    expect(isBreach(session.breach?.() ?? null)).toBe(true);
   }, 20_000);
 
   it("T34. an event the client cannot read during a turn ends the turn, not as a breach", async () => {
@@ -811,7 +807,6 @@ describe("the end of a session (T10, T11, T28, T39)", () => {
     await new Promise((r) => setTimeout(r, 5_000));
     await session.close();
     expect(session.breach?.()).toBe("the reviewer read outside the snapshot (/etc/hosts, outside the review copy)");
-    expect(isBreach(session.breach?.() ?? null)).toBe(true);
   }, 20_000);
 
   it("T42b. a breach reported after kill ends an answered session is still caught", async () => {
@@ -824,7 +819,6 @@ describe("the end of a session (T10, T11, T28, T39)", () => {
     await new Promise((r) => setTimeout(r, 4_000));
     await session.close();
     expect(session.breach?.()).toBe("the reviewer read outside the snapshot (/etc/hosts, outside the review copy)");
-    expect(isBreach(session.breach?.() ?? null)).toBe(true);
   }, 20_000);
 
   it("T28. close and kill during the handshake end at once, agy stopped and the folder gone", async () => {
