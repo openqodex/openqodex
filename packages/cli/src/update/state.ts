@@ -14,13 +14,18 @@ import { parseVersion } from "./candidate.js";
 
 export { userConfigPath } from "../user-config.js";
 
+// A release skipped once is tried again after this long.
+export const RETRY_SKIPPED_MS = 7 * 24 * 60 * 60 * 1000;
+
+export type SkippedRelease = { version: string; reason: string; at: string };
+
 export type UpdateState = {
   // When a worker last started a check (ISO time); the trigger waits 24 hours after it.
   checkedAt: string | null;
   // The registry's latest version at the last check that reached it.
   latestSeen: string | null;
   // Releases that failed verification or could not be activated, with when.
-  skipped: { version: string; reason: string; at: string }[];
+  skipped: SkippedRelease[];
   lastError: string | null;
   // One line for the next command run by `version` to print, then cleared.
   // `from`: after a switch, the version it switched from, so the new one

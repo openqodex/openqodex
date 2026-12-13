@@ -210,8 +210,8 @@ export function launcherFormatStale(home: string): boolean {
 export function bakedVersion(home: string): string | null {
   const text = readText(launcherPath(home));
   if (text === null || !text.includes(LAUNCHER_MARKER)) return null;
-  const m = /^bin='(.*)'$/m.exec(text);
-  const parts = m ? m[1]!.split("/") : [];
+  const bin = bakedValue(text, "bin");
+  const parts = bin ? bin.split(/[\\/]/) : [];
   // .../runtime/<version>/dist/bin.js
   const v = parts[parts.length - 3];
   return v !== undefined && VERSION_TEXT.test(v) ? v : null;
