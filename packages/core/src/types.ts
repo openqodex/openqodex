@@ -810,6 +810,9 @@ export type CompletionRecord = {
   version: 1;
   contract: "openqodex-review-2";
   status: "complete" | "incomplete";
+  // Set when the reviewer crossed its boundary (snapshot or copy changed,
+  // served outside read or unallowed tool, or a driver-flagged breach).
+  boundary?: true;
   missing: string[];
   // Outside paths and tools not given whose calls were refused.
   refused: string[];
@@ -901,6 +904,9 @@ export type ModelAttempt = {
 export type ModelCompletionRecord = {
   contract: "openqodex-model-review-1";
   status: "complete" | "incomplete";
+  // Set when the reviewer or second reviewer crossed its boundary (snapshot
+  // changed, served outside/unscoped/undefined tool call, or a flagged breach).
+  boundary?: true;
   missing: string[];
   // Outside paths and tools not given whose calls were refused.
   refused: string[];
@@ -1069,6 +1075,11 @@ export type Report = {
   disagreements?: Disagreement[];
   // Side by side only: every seat asked for, in config order.
   seats?: SeatRecord[];
+  // Single review only when at least one keyed provider was sent the change:
+  // each address the change was sent to (side by side keeps these per seat).
+  sent_to?: string[];
+  // The addresses in sent_to no request reached with a key.
+  keyless?: string[];
   // A staged review, or a one-step review the command-line tool ran:
   // confirmed items tiered as observations (style, naming, wording, clarity,
   // conventions, test coverage, and anything else that is not a defect), at

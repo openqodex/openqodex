@@ -33,10 +33,10 @@ export function offLine(name: string): { missing: string; fix: string } {
 // read; a test passes its own to put a link in place between the two.
 export function allowedReviewers(homes: MachineHomes = machineHomes(), trust: HomeTrust = trustedProviderHome(homes)): { on: Set<string>; trust: HomeTrust } {
   const none = { on: new Set<string>(), trust };
-  if (!trust.ok) return none;
+  if (!trust.ok || trust.rootId === undefined) return none;
   let read;
   try {
-    read = new FolderReader(trust.home, (st) => writableByMeAlone(st)).read(["config.yaml"], CONFIG_MAX_BYTES);
+    read = new FolderReader(trust.home, (st) => writableByMeAlone(st), trust.rootId).read(["config.yaml"], CONFIG_MAX_BYTES);
   } catch {
     return none;
   }

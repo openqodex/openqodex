@@ -11,9 +11,10 @@
 import { describe, expect, it } from "vitest";
 import { modelCompletionRecord } from "../../src/completion.js";
 import { finalizeReview } from "../../src/finalize.js";
-import { modelReviewerLine, renderReceipt } from "../../src/render/review.js";
+import { renderHtml } from "../../src/render/html.js";
+import { modelReviewerLine, renderReceipt, renderReview } from "../../src/render/review.js";
 import { makeChange, makeConfig, makeManifest, makeScan, makeSubmission } from "../../src/test-fixtures.js";
-import type { ModelCompletionRecord, PassedReviewer, Report } from "../../src/types.js";
+import type { CompletionRecord, ModelCompletionRecord, PassedReviewer, Report } from "../../src/types.js";
 
 const change = makeChange();
 const coverage = { covered: 1, unread: [], given: 1 } as unknown as Parameters<typeof modelCompletionRecord>[0]["coverage"];
@@ -67,5 +68,56 @@ describe("the receipt", () => {
 
   it("4. the library's model review gets no reviewer line in the receipt", () => {
     expect(renderReceipt(report(record()), paths)).not.toMatch(/^Reviewer:|model reviewer/m);
+  });
+
+  it("5. a login tool review after a failed keyed attempt names the address sent to in the receipt, report, and HTML", () => {
+    const passed: PassedReviewer[] = [{ provider: "deepseek", model: "deepseek-chat", outcome: "failed", reason: "the reviewer hit a rate limit" }];
+    const agent: CompletionRecord = {
+      version: 1,
+      contract: "openqodex-review-2",
+      status: "complete",
+      missing: [],
+      refused: [],
+      reviewer: { driver: "codex", version: "1.0.0", passed, pid: null, started_at: "2026-12-05T00:00:00.000Z", ended_at: "2026-12-05T00:00:05.000Z", duration_ms: 5000, rounds: 1, usage: { turns: 1, input_tokens: 100, output_tokens: 50, cost_usd: null } },
+      snapshot: { change_id: change.id, tree: null, before: "same", after: "same" },
+      candidates: { total: 0, disposed: 0 },
+      coverage: { hunks: 1, covered: 1, files_read: [], files_not_read: [], unread: [] },
+      outside_reads: [],
+      trace_complete: false,
+    };
+    const r: Report = {
+      ...finalizeReview({ change, manifest: makeManifest(change), submission: makeSubmission({ findings: [], dropped: [] }), scan: makeScan({ candidates: [], scanners: [] }), config: makeConfig() }),
+      reviewed_by: undefined,
+      completion: agent,
+      verdict: "passed",
+      sent_to: ["api.deepseek.com", "localhost:4999"],
+      keyless: ["localhost:4999"],
+    };
+    const receipt = renderReceipt(r, paths);
+    expect(receipt).toContain("Reviewer: codex 1.0.0, 5 s, 1 turn, 100 tokens in, 50 out; tried first: deepseek, model deepseek-chat failed: the reviewer hit a rate limit");
+    expect(receipt).toContain("The change was also sent by key to api.deepseek.com and with no key to localhost:4999.");
+    expect(receipt).toContain("It took over from deepseek, model deepseek-chat: the reviewer hit a rate limit.");
+    const md = renderReview(r, { format: "markdown" });
+    expect(md).toContain("Reviewer: codex 1.0.0, 5 s, 1 turn, 100 tokens in, 50 out; tried first: deepseek, model deepseek-chat failed: the reviewer hit a rate limit. The change was also sent by key to api.deepseek.com and with no key to localhost:4999.");
+    expect(md).not.toContain("..");
+    const html = renderHtml({ report: r, display: null, paths: { ...paths, json: "/r/report.json" }, version: "0.0.0" });
+    expect(html).toContain("<dd>codex 1.0.0, 5 s, 1 turn, 100 tokens in, 50 out; tried first: deepseek, model deepseek-chat failed: the reviewer hit a rate limit. The change was also sent by key to api.deepseek.com and with no key to localhost:4999.</dd>");
+    expect(html).toContain("<p>Reviewer: codex 1.0.0, 5 s, 1 turn, 100 tokens in, 50 out; tried first: deepseek, model deepseek-chat failed: the reviewer hit a rate limit. The change was also sent by key to api.deepseek.com and with no key to localhost:4999. Generated ");
+    expect(html).not.toContain("..");
+
+    // A passed reason that already ends with a full stop still joins with one full stop.
+    const rDot: Report = {
+      ...r,
+      completion: {
+        ...agent,
+        reviewer: { ...agent.reviewer!, passed: [{ provider: "deepseek", model: "deepseek-chat", outcome: "failed", reason: "the reviewer hit a rate limit." }] },
+      },
+    };
+    const mdDot = renderReview(rDot, { format: "markdown" });
+    expect(mdDot).toContain("the reviewer hit a rate limit. The change was also sent by key to api.deepseek.com and with no key to localhost:4999.");
+    expect(mdDot).not.toContain("..");
+    const htmlDot = renderHtml({ report: rDot, display: null, paths: { ...paths, json: "/r/report.json" }, version: "0.0.0" });
+    expect(htmlDot).toContain("the reviewer hit a rate limit. The change was also sent by key to api.deepseek.com and with no key to localhost:4999. Generated ");
+    expect(htmlDot).not.toContain("..");
   });
 });

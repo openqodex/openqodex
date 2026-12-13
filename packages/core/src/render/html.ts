@@ -20,9 +20,9 @@ import { createHash } from "node:crypto";
 import type { Candidate, ImpactEdge, ImpactSummary, Report, ReportFinding } from "../types.js";
 import { findingSource, passedLines } from "../types.js";
 import type { Display, DisplayFile, DisplayHunk } from "./display.js";
-import { correctionRounds, coverageLine, disagreementLine, disagreementsOf, lowConfidenceReason, observationsOmittedLine, orderObservations, orderPossible, reviewModeText, ruleLabel, seatDetailLine, seatsHeading, verdictLine } from "./common.js";
+import { correctionRounds, coverageLine, disagreementLine, disagreementsOf, lowConfidenceReason, observationsOmittedLine, orderObservations, orderPossible, reviewModeText, ruleLabel, seatDetailLine, seatsHeading, sentToPhrase, verdictLine } from "./common.js";
 import { REPORT_CSS } from "./html-style.js";
-import { fileCoverageLines, modelReviewerLine } from "./review.js";
+import { extraSentAddresses, fileCoverageLines, modelReviewerLine } from "./review.js";
 import { reviewerLabel } from "../reviewers.js";
 import type { ReviewerSpec } from "../reviewers.js";
 
@@ -220,10 +220,13 @@ function impactSentence(report: Report): string | null {
 }
 
 function reviewerSentence(report: Report): string {
-  if (report.reviewed_by) return report.reviewed_by;
-  if (report.completion?.contract === "openqodex-model-review-1") return modelReviewerLine(report.completion);
-  const r = report.completion?.reviewer;
-  if (!r) return "not recorded in this report";
+  const c = report.completion;
+  const extra = !report.seats ? extraSentAddresses(report.sent_to, report.keyless, c?.contract === "openqodex-model-review-1" ? c.reviewer.host : undefined) : null;
+  const withExtra = (line: string) => (extra ? `${line.replace(/\.+$/, "")}. ${extra}` : line);
+  if (report.reviewed_by) return withExtra(report.reviewed_by);
+  if (c?.contract === "openqodex-model-review-1") return withExtra(modelReviewerLine(c));
+  const r = c?.reviewer;
+  if (!r) return withExtra("not recorded in this report");
   const usage = r.usage ?? { turns: 0, input_tokens: null, output_tokens: null, cost_usd: null };
   const parts = [`${r.driver} ${r.version}`];
   if (typeof r.model === "string") parts.push(`model ${r.model}`);
@@ -235,7 +238,7 @@ function reviewerSentence(report: Report): string {
   if (usage.output_tokens !== null) parts.push(`${grouped(usage.output_tokens, 0)} out`);
   if (usage.cost_usd !== null) parts.push(`$${fixed(usage.cost_usd, 2)}`);
   const passed = passedLines(r.passed);
-  return `${parts.join(", ")}${passed.length > 0 ? `; tried first: ${passed.join("; ")}` : ""}`;
+  return withExtra(`${parts.join(", ")}${passed.length > 0 ? `; tried first: ${passed.join("; ")}` : ""}`);
 }
 
 function location(f: { file_path: string; line_number: number; line_end?: number | null }): string {
@@ -778,7 +781,7 @@ function blastRadius(report: Report): string {
 }
 
 function footer(report: Report, input: HtmlInput, findings: Numbered[]): string {
-  const reviewer = text(reviewerSentence(report));
+  const reviewer = text(reviewerSentence(report).replace(/\.+$/, ""));
   const ids = findings.slice(0, 2).map(([n]) => String(n)).join(", ") || "1";
   const where = input.reportMd ? text(input.reportMd) : "report.md beside this file";
   const by = input.version ? ` by openqodex ${text(input.version)}` : "";
@@ -885,9 +888,20 @@ function disagreementsSection(report: Report): string {
   return `\n<section class="coverage" id="disagreements"><h2>Disagreements <span class="count">(${all.length})</span></h2><ul>${all.map((d) => `<li>${text(disagreementLine(d))}</li>`).join("")}</ul></section>`;
 }
 
+export type UnavailableSentTo = { seat?: string; hosts: readonly string[]; keyless?: readonly string[] };
+
 // The page of a review that never started: no reviewer could. It is not a
 // review and says so; the unchecked scanner candidates are in their own file.
-export function renderUnavailableHtml(input: { changeId: string; reasons: string[]; candidatesPath: string; fallback: string; version: string }): string {
+export function renderUnavailableHtml(input: { changeId: string; reasons: string[]; candidatesPath: string; fallback: string; version: string; sentTo?: readonly UnavailableSentTo[] }): string {
+  const sentLines = (input.sentTo ?? [])
+    .filter((entry) => entry.hosts.length > 0)
+    .map((entry) => {
+      const phrase = `Sent ${sentToPhrase(entry.hosts, entry.keyless)}.`;
+      return entry.seat ? `${entry.seat}: ${phrase}` : phrase;
+    });
+  const sentBlock = sentLines.length === 0
+    ? ""
+    : `<div class="meta-item"><dt>Code sent to</dt><dd>${sentLines.length === 1 ? text(sentLines[0]) : `<ul>${sentLines.map((l) => `<li>${text(l)}</li>`).join("")}</ul>`}</dd></div>`;
   const body = `<div class="page">
 <header class="masthead">
 <div class="masthead-row">
@@ -896,7 +910,7 @@ export function renderUnavailableHtml(input: { changeId: string; reasons: string
 </div>
 <h1 class="verdict verdict-failed">Full review unavailable: openqodex could not start a reviewer</h1>
 <div class="missing"><h2>Why</h2><ul>${input.reasons.map((r) => `<li>${text(r)}</li>`).join("")}</ul></div>
-<dl class="meta"><div class="meta-item"><dt>Change</dt><dd><code>${shortId(input.changeId)}</code></dd></div></dl>
+<dl class="meta"><div class="meta-item"><dt>Change</dt><dd><code>${shortId(input.changeId)}</code></dd></div>${sentBlock}</dl>
 </header>
 </div>
 <main class="page">

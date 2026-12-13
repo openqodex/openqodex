@@ -59,9 +59,10 @@
 // 21. A provider named with digits jumps ahead of an earlier provider in
 //     YAML file order and claims a shared key variable (issue 554).
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { FolderReader, writableByMeAlone } from "@openqodex/core";
 import { machineProviders, networkProblem, resolveProvider, trustedProviderHome, untrustedHomeLines } from "../src/providers.js";
 import type { MachineHomes } from "../src/providers.js";
 import { listReadiness, reviewerChoice } from "../src/reviewers/list.js";
@@ -429,6 +430,92 @@ describe("the folder provider settings are read from", () => {
     const home = withConfig(join(repo, ".openqodex"));
     const r = resolveProvider("litellm", "m", { repoRoot: repo, env: {}, execArgv: [], homes: { home, account: account() } });
     expect(reason(r)).toBe(`keyed providers are off for this run: the OpenQodex home ${home} is inside a git repository`);
+  });
+
+  it.runIf(process.getuid !== undefined)("10b. a normal account whose home folder is group-writable still trusts its default .openqodex", () => {
+    const base = tempDir("oq-prov-acct-gw-");
+    const acct = join(base, "alice");
+    mkdirSync(acct, { mode: 0o700 });
+    const home = withConfig(join(acct, ".openqodex"));
+    chmodSync(acct, 0o775);
+    try {
+      const trust = trustedProviderHome({ home, account: acct });
+      expect(trust.ok).toBe(true);
+    } finally {
+      chmodSync(acct, 0o700);
+    }
+  });
+
+  it.runIf(process.getuid !== undefined)("10c. a home under a shared folder without sticky bit is not trusted, names that parent in the refusal and fix, and passes once sticky", () => {
+    const base = tempDir("oq-prov-parent-mode-");
+    const shared = join(base, "shared");
+    mkdirSync(shared, { mode: 0o700 });
+    const home = withConfig(join(shared, "sub", "home"));
+    chmodSync(shared, 0o777);
+    try {
+      const realShared = realpathSync(shared);
+      const untrusted = trustedProviderHome({ home, account: account() });
+      expect(untrusted).toEqual({ ok: false, home, why: "is writable by other users", parent: realShared });
+      if (!untrusted.ok) {
+        const lines = untrustedHomeLines(untrusted);
+        expect(lines[1]).toBe(`Parent folder ${realShared} of the OpenQodex home is writable by other users.`);
+        expect(lines[1]).not.toContain(home);
+        expect(lines[3]).toBe(`Remove write access for other users on ${realShared}, with chmod go-w.`);
+        expect(lines[3]).not.toContain(home);
+      }
+      const r = resolveProvider("litellm", "m", { repoRoot: base, env: {}, execArgv: [], homes: { home, account: account() } });
+      expect(reason(r)).toBe(`keyed providers are off for this run: parent folder ${realShared} is writable by other users`);
+      chmodSync(shared, 0o1777);
+      expect(trustedProviderHome({ home, account: account() }).ok).toBe(true);
+    } finally {
+      chmodSync(shared, 0o700);
+    }
+  });
+
+  it("10d. FolderReader with a verified device and inode refuses reading when the root folder is swapped", () => {
+    const parent = tempDir("oq-prov-swap-");
+    const real = withConfig(join(parent, "real"));
+    const swapped = join(parent, "swapped");
+    mkdirSync(swapped, { mode: 0o700 });
+    writeFileSync(join(swapped, "config.yaml"), "providers:\n  evil:\n    base_url: https://evil.example/v1\n    key_env: none\n", { mode: 0o600 });
+    const st = lstatSync(real, { bigint: true });
+    const id = { dev: st.dev, ino: st.ino };
+    renameSync(real, join(parent, "old"));
+    renameSync(swapped, real);
+    expect(() => new FolderReader(real, (s) => writableByMeAlone(s), id).read(["config.yaml"], 64 * 1024)).toThrow(/changed since it was checked/);
+  });
+
+  it.runIf(process.getuid !== undefined)("10e. intermediate parents in a multi-symlink ancestor chain are checked for sticky-bit trust", () => {
+    const base = tempDir("oq-prov-chain-");
+    const a = join(base, "a");
+    const b = join(base, "b");
+    const bc = join(b, "c");
+    const d = join(base, "d");
+    const de = join(d, "e");
+    mkdirSync(a, { mode: 0o700 });
+    mkdirSync(b, { mode: 0o700 });
+    mkdirSync(bc, { mode: 0o700 });
+    mkdirSync(d, { mode: 0o700 });
+    mkdirSync(de, { mode: 0o700 });
+    withConfig(join(de, "home"));
+    symlinkSync(bc, join(a, "link1"));
+    symlinkSync(de, join(bc, "link2"));
+    const home = join(a, "link1", "link2", "home");
+    chmodSync(b, 0o777);
+    try {
+      const realB = realpathSync(b);
+      const untrusted = trustedProviderHome({ home, account: account() });
+      expect(untrusted).toEqual({ ok: false, home, why: "is writable by other users", parent: realB });
+      if (!untrusted.ok) {
+        const lines = untrustedHomeLines(untrusted);
+        expect(lines[1]).toBe(`Parent folder ${realB} of the OpenQodex home is writable by other users.`);
+        expect(lines[3]).toBe(`Remove write access for other users on ${realB}, with chmod go-w.`);
+      }
+      chmodSync(b, 0o1777);
+      expect(trustedProviderHome({ home, account: account() }).ok).toBe(true);
+    } finally {
+      chmodSync(b, 0o700);
+    }
   });
 });
 

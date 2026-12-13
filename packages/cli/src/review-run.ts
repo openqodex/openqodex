@@ -436,7 +436,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   // Every run folder records whether a reviewer started and its sessions.
   // A caller tells
   // a review that stopped from one that never began without reading stderr.
-  type ReviewerNote = { started: boolean; reasons?: string[]; driver?: string; version?: string; kind?: "keyed"; host?: string; model?: string; effort?: string; passed?: string[]; sessions?: ReviewerSessionRecord[]; seats?: { name: string; status: string; folder: string }[] };
+  type ReviewerNote = { started: boolean; reasons?: string[]; driver?: string; version?: string; kind?: "keyed"; host?: string; model?: string; effort?: string; passed?: string[]; sent_to?: string[]; keyless?: string[]; sessions?: ReviewerSessionRecord[]; seats?: { name: string; status: string; folder: string; sent_to?: string[]; keyless?: string[] }[] };
   const noteReviewer = (record: ReviewerNote, under = ""): void => {
     const file = { "reviewer.json": `${JSON.stringify(redactStored(record, secrets))}\n` };
     if (under === "") write(file);
@@ -607,7 +607,12 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       const seatFiles = (files: Record<string, string>) => writeIn(join(folder!.dir, under), files);
       let note: ReviewerNote;
       if (r.ended === "unavailable") {
-        note = { started: r.started === true, reasons: redactStored(r.reasons, secrets) };
+        note = {
+          started: r.started === true,
+          reasons: redactStored(r.reasons, secrets),
+          ...(r.sent_to?.length ? { sent_to: r.sent_to } : {}),
+          ...(r.keyless?.length ? { keyless: r.keyless } : {}),
+        };
         if (r.usage) seatFiles({ "usage.json": `${JSON.stringify(redactStored(r.usage, secrets), null, 2)}\n` });
         if (o.reportDir !== undefined) {
           const seatDir = join(folder!.dir, under);
@@ -639,7 +644,13 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   };
   // Each seat's name, how it ended, and its folder: named after the entry
   // asked for, which a stand-in's name may not match.
-  const seatList = (seats: readonly SeatRun[]) => seats.map((s) => ({ name: s.name, status: s.status, folder: liveOf(s.seat).under.split(sep).join("/") }));
+  const seatList = (seats: readonly SeatRun[]) => seats.map((s) => ({
+    name: s.name,
+    status: s.status,
+    folder: liveOf(s.seat).under.split(sep).join("/"),
+    ...(s.result.ended === "unavailable" && s.result.sent_to?.length ? { sent_to: redactStored(s.result.sent_to, secrets) } : {}),
+    ...(s.result.ended === "unavailable" && s.result.keyless?.length ? { keyless: redactStored(s.result.keyless, secrets) } : {}),
+  }));
   const finishSeats = (result: Extract<ReviewCoreResult, { ended: "side-by-side" }>): number => {
     const { report } = result;
     const status = report.completion?.status === "complete" ? "complete" : "incomplete";
@@ -673,15 +684,28 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       const reasons = redactStored(result.reasons, secrets);
       const path = redact(join(dir, "unchecked-candidates.json"));
       const fallback = redact(fallbackCommand(o));
+      const sentToEntries = result.seats
+        ? result.seats.flatMap((s) => s.result.ended === "unavailable" && s.result.sent_to?.length
+          ? [{ seat: s.name, hosts: redactStored(s.result.sent_to, secrets), ...(s.result.keyless?.length ? { keyless: redactStored(s.result.keyless, secrets) } : {}) }]
+          : [])
+        : result.sent_to?.length
+          ? [{ hosts: redactStored(result.sent_to, secrets), ...(result.keyless?.length ? { keyless: redactStored(result.keyless, secrets) } : {}) }]
+          : [];
       write({
         "unchecked-candidates.json": `${JSON.stringify({ label: "unchecked scanner candidates, not a review: no reviewer checked them", change_id: result.change.id, candidates: result.scan.candidates }, null, 2)}\n`,
-        "report.html": renderUnavailableHtml({ changeId: result.change.id, reasons, candidatesPath: path, fallback, version: __OPENQODEX_VERSION__ }),
+        "report.html": renderUnavailableHtml({ changeId: result.change.id, reasons, candidatesPath: path, fallback, version: __OPENQODEX_VERSION__, ...(sentToEntries.length > 0 ? { sentTo: sentToEntries } : {}) }),
       });
       // A list whose entries all failed after one started: the record says
       // a reviewer started, and the calls those runs made are kept. Side by
       // side, each seat's folder gets its final records too.
       if (result.seats) writeSeats(result.seats);
-      noteReviewer({ started: result.started === true, reasons, ...(result.seats ? { seats: seatList(result.seats) } : {}) });
+      noteReviewer({
+        started: result.started === true,
+        reasons,
+        ...(result.sent_to?.length ? { sent_to: result.sent_to } : {}),
+        ...(result.keyless?.length ? { keyless: result.keyless } : {}),
+        ...(result.seats ? { seats: seatList(result.seats) } : {}),
+      });
       if (result.usage) write({ "usage.json": `${JSON.stringify(redactStored(result.usage, secrets), null, 2)}\n` });
       warn(result.started ? "Full review unavailable: every reviewer of the project's list failed or was passed over." : "Full review unavailable: openqodex could not start a reviewer.");
       for (const line of reasons) warn(`- ${line}`);
@@ -714,7 +738,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       target = result.target ?? null;
       writeRounds(result.rounds);
       writeVerdicts([]);
-      noteReviewer({ started: true, driver: result.keyed?.provider, version: result.evidence.model, kind: "keyed", host: result.keyed?.host, ...(result.passed?.length ? { passed: passedLines(result.passed) } : {}), sessions: result.evidence.sessions });
+      noteReviewer({ started: true, driver: result.keyed?.provider, version: result.evidence.model, kind: "keyed", host: result.keyed?.host, ...(report.sent_to?.length ? { sent_to: report.sent_to } : {}), ...(report.keyless?.length ? { keyless: report.keyless } : {}), ...(result.passed?.length ? { passed: passedLines(result.passed) } : {}), sessions: result.evidence.sessions });
     } else {
       const { completion } = result;
       writeRounds(result.rounds ?? rounds);
@@ -726,7 +750,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       const served = completion.reviewer;
       const picked = unlisted && served !== null ? reviewerLabel(served.driver) : null;
       report = picked === null ? result.report : { ...result.report, notes: [...(result.report.notes ?? []), `Reviewer list: none set for this project, so the automatic order picked ${picked}. Run \`openqodex init\` to pin the reviewers for the whole team.`] };
-      noteReviewer({ started: served !== null, driver: served?.driver, version: served?.version, model: served?.model, effort: served?.effort, ...(served?.passed?.length ? { passed: passedLines(served.passed) } : {}), sessions: served?.sessions });
+      noteReviewer({ started: served !== null, driver: served?.driver, version: served?.version, model: served?.model, effort: served?.effort, ...(report.sent_to?.length ? { sent_to: report.sent_to } : {}), ...(report.keyless?.length ? { keyless: report.keyless } : {}), ...(served?.passed?.length ? { passed: passedLines(served.passed) } : {}), sessions: served?.sessions });
       status = completion.status;
       display = result.display;
       trace = result.trace;

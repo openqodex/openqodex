@@ -9,7 +9,7 @@ import type { CompletionRecord, ModelCompletionRecord, Report, ReportFinding, Re
 import { passedLines } from "../types.js";
 import { entryLabel, reviewerLabel } from "../reviewers.js";
 import type { ReviewerSpec } from "../reviewers.js";
-import { candidateLocation, correctionRounds, coverageLine, disagreementLine, disagreementsOf, display, escapeMarkdown, findingTitle, firstLine, location, lowConfidenceReason, notOpenedLabel, observationsOmittedLine, orderFindings, orderObservations, orderPossible, reviewModeText, ruleLabel, seatDetailLine, seatDuration, seatLine, seatsHeading, severityBreakdown, verdictLine } from "./common.js";
+import { candidateLocation, correctionRounds, coverageLine, disagreementLine, disagreementsOf, display, escapeMarkdown, findingTitle, firstLine, location, lowConfidenceReason, notOpenedLabel, observationsOmittedLine, orderFindings, orderObservations, orderPossible, reviewModeText, ruleLabel, seatDetailLine, seatDuration, seatLine, seatsHeading, sentToPhrase, severityBreakdown, verdictLine } from "./common.js";
 import { impactLine } from "./terminal.js";
 
 type Line =
@@ -69,13 +69,35 @@ export function modelReviewerLine(record: ModelCompletionRecord): string {
   return `Reviewed by a model reviewer, ${r.model}${served}, ${usage}`;
 }
 
-// The receipt's lines for a keyed review: who reviewed and where the change
-// went, and the entry it took over from, when one failed before it. None
-// for any other review, whose receipt is unchanged.
-function keyedReceiptLines(record: Report["completion"]): string[] {
-  if (record?.contract !== "openqodex-model-review-1" || record.reviewer.provider === undefined) return [];
-  const took = [...(record.passed ?? [])].reverse().find((p) => p.outcome === "failed");
-  return [modelReviewerLine(record), ...(took ? [`It took over from ${entryLabel(took)}: ${took.reason.replace(/\.$/, "")}.`] : [])];
+export function extraSentAddresses(sentTo: readonly string[] | undefined, keyless: readonly string[] | undefined, skipHost?: string): string | null {
+  const extra = (sentTo ?? []).filter((h) => h !== skipHost);
+  if (extra.length === 0) return null;
+  const phrase = sentToPhrase(extra, keyless);
+  return phrase ? `The change was also sent ${phrase}.` : null;
+}
+
+// The receipt's lines when keyed providers participated: whoever finished,
+// any addresses the change went to, and the failed entry it took over from.
+// Untouched for a pure agent or library model review.
+function keyedReceiptLines(report: Report): string[] {
+  const record = report.completion;
+  if (record?.contract === "openqodex-model-review-1" && record.reviewer.provider !== undefined) {
+    const took = [...(record.passed ?? [])].reverse().find((p) => p.outcome === "failed");
+    const extra = extraSentAddresses(report.sent_to, report.keyless, record.reviewer.host);
+    return [modelReviewerLine(record), ...(extra ? [extra] : []), ...(took ? [`It took over from ${entryLabel(took)}: ${took.reason.replace(/\.$/, "")}.`] : [])];
+  }
+  const extra = extraSentAddresses(report.sent_to, report.keyless);
+  if (!extra) return [];
+  const passed = record?.contract === "openqodex-review-2" ? record.reviewer?.passed : record?.passed;
+  const took = [...(passed ?? [])].reverse().find((p) => p.outcome === "failed");
+  if (record?.contract === "openqodex-review-2" && record.reviewer) {
+    return [reviewerLine(record.reviewer), extra, ...(took ? [`It took over from ${entryLabel(took)}: ${took.reason.replace(/\.$/, "")}.`] : [])];
+  }
+  return [
+    ...(record?.contract === "openqodex-model-review-1" ? [modelReviewerLine(record)] : []),
+    extra,
+    ...(took ? [`It took over from ${entryLabel(took)}: ${took.reason.replace(/\.$/, "")}.`] : []),
+  ];
 }
 
 // "1. Critical security: Search query built from request input"
@@ -252,7 +274,9 @@ function lines(report: Report, specs?: readonly ReviewerSpec[]): Line[] {
   const mode = reviewModeText(report);
   if (mode !== null) out.push({ kind: "text", text: `Review mode: ${mode}` });
   out.push({ kind: "text", text: `Scanners: ${coverageLine(report.scanners)}` });
-  out.push({ kind: "text", text: c?.contract === "openqodex-model-review-1" ? modelReviewerLine(c) : reviewerLine(c?.reviewer ?? null) });
+  const extraSent = !report.seats ? extraSentAddresses(report.sent_to, report.keyless, c?.contract === "openqodex-model-review-1" ? c.reviewer.host : undefined) : null;
+  const revLine = c?.contract === "openqodex-model-review-1" ? modelReviewerLine(c) : reviewerLine(c?.reviewer ?? null);
+  out.push({ kind: "text", text: extraSent ? `${revLine.replace(/\.+$/, "")}. ${extraSent}` : revLine });
   out.push({ kind: "closing", text: CLOSING });
   return out;
 }
@@ -434,8 +458,9 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
   const out: string[] = [report.verdict === "blocked" || !complete ? c.red(c.bold(verdict)) : c.green(c.bold(verdict))];
   if (report.reviewed_by && record === undefined) out.push(display(report.reviewed_by));
   out.push(display(`Change ${report.change_id.slice(0, 12)} against ${report.base.ref}, ${plural(files, "file", "files")}, +${additions} -${deletions}`));
-  // Side by side, each keyed reviewer's line below names its address.
-  if (!report.seats) for (const line of keyedReceiptLines(record)) out.push(display(line));
+  // Side by side, each keyed reviewer's line below names its address; a single
+  // review names any keyed providers that ran, whoever finished.
+  if (!report.seats) for (const line of keyedReceiptLines(report)) out.push(display(line));
   // Side by side: how many reviewers finished, and why each other did not.
   // From the report's seats, never from its notes, which the receipt
   // filters.

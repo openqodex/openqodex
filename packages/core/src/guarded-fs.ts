@@ -570,6 +570,7 @@ function plainName(name: string): boolean {
 
 export class FolderReader {
   private readonly rootId: Id;
+  private readonly pinRoot: boolean;
   // The root with no separator at its end ("" for the file system's root),
   // so a path below it is this plus a separator and each name: every name
   // is checked to be plain, and joining by hand costs less than join() on
@@ -577,16 +578,37 @@ export class FolderReader {
   private readonly base: string;
 
   // `root`, an absolute path, is known by its identity from now on. It is
-  // found with stat, which follows a link: the path to the root is the
-  // caller's own, as the Guard takes it. Throws when the root is not a
-  // folder.
+  // found with stat, which follows a link, unless `expectedId` is given:
+  // then the verified directory itself must still sit at `root` with that
+  // device and inode, without following a link at `root`. Throws when the
+  // root is not a folder or changed since the check.
   constructor(
     readonly root: string,
     private readonly accept: Accept = () => true,
+    expectedId?: Id,
   ) {
     if (!isAbsolute(root)) throw new Error(`${root} is not an absolute path`);
-    const st = statSync(root, { bigint: true });
-    if (!st.isDirectory()) throw new Error(`${root} is not a folder`);
+    let st: BigIntStats;
+    if (expectedId !== undefined) {
+      if (DIRECTORY !== 0) {
+        const fd = openSync(root, constants.O_RDONLY | DIRECTORY | NOFOLLOW);
+        try {
+          st = fstatSync(fd, { bigint: true });
+        } finally {
+          closeSync(fd);
+        }
+      } else {
+        st = lstatSync(root, { bigint: true });
+      }
+      if (!st.isDirectory() || !same(idOf(st), expectedId)) {
+        throw new Error(`${root} changed since it was checked`);
+      }
+      this.pinRoot = true;
+    } else {
+      st = statSync(root, { bigint: true });
+      if (!st.isDirectory()) throw new Error(`${root} is not a folder`);
+      this.pinRoot = false;
+    }
     this.rootId = idOf(st)!;
     this.base = join(root).replace(/[\\/]+$/, "");
   }
@@ -602,11 +624,11 @@ export class FolderReader {
   private walkIds(names: string[]): Id[] | ReadRefusal {
     let root: BigIntStats;
     try {
-      root = statSync(this.root, { bigint: true });
+      root = this.pinRoot ? lstatSync(this.root, { bigint: true }) : statSync(this.root, { bigint: true });
     } catch {
       return "refused";
     }
-    if (!same(idOf(root), this.rootId)) return "refused";
+    if (!root.isDirectory() || !same(idOf(root), this.rootId)) return "refused";
     const ids = [this.rootId];
     let at = this.base;
     for (const [depth, name] of names.entries()) {
