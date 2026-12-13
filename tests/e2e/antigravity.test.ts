@@ -2,7 +2,7 @@
 // repository with a planted bug, a clean home with no allow_reviewers entry,
 // and the agy stand-in (tests/golden/stand-ins/agy.cjs) on PATH, which speaks
 // ACP and answers each staged brief from tests/chat-stub.mjs. The stand-in
-// is the one fake: the model behind agy. macOS and Linux only, as the driver is.
+// is the one fake: the model behind agy. macOS only, as the driver is.
 //
 // Ways it could fail, written before the code:
 //  1. Without allow_reviewers in user config, a list naming antigravity does
@@ -57,24 +57,12 @@ function repo(review = ""): string {
   return dir;
 }
 
-const MIN_VERSION = process.platform === "linux" ? "1.5.30" : "1.5.22";
-const OLD_VERSION = process.platform === "linux" ? "1.5.29" : "1.5.21";
-const NEXT_VERSION = process.platform === "linux" ? "1.5.31" : "1.5.23";
-const linuxBusReady = process.platform !== "linux" || (() => {
-  try {
-    const uid = typeof process.getuid === "function" ? process.getuid() : null;
-    return uid !== null && statSync(`/run/user/${uid}/bus`).isSocket();
-  } catch {
-    return false;
-  }
-})();
-
 // The stand-in as `agy`, with its case file beside it.
 function agy(kase: Record<string, unknown>): string {
   const folder = tempDir("oq-agy-e2e-bin-");
   writeFileSync(join(folder, "agy"), `#!${process.execPath}\n${readFileSync(join(root, "tests/golden/stand-ins/agy.cjs"), "utf8")}`);
   chmodSync(join(folder, "agy"), 0o755);
-  writeFileSync(join(folder, "agy-case.json"), JSON.stringify({ version: MIN_VERSION, chatStub: join(root, "tests/chat-stub.mjs"), plant: PLANT, ...kase }));
+  writeFileSync(join(folder, "agy-case.json"), JSON.stringify({ chatStub: join(root, "tests/chat-stub.mjs"), plant: PLANT, ...kase }));
   return folder;
 }
 
@@ -105,7 +93,7 @@ const receipts = (oqHome: string): { kind: string }[] => {
 
 type Completion = { status: string; trace_complete: boolean; missing: string[]; reviewer: { driver: string } };
 
-describe.skipIf((process.platform !== "darwin" && process.platform !== "linux") || !linuxBusReady)("an Antigravity review through the command", () => {
+describe.skipIf(process.platform !== "darwin")("an Antigravity review through the command", () => {
   it("1. reviews through agy, finds the planted bug, and labels it nowhere: the report, the receipt line, the HTML and the push receipt", () => {
     const dir = repo();
     const oqHome = home();
@@ -193,32 +181,22 @@ describe.skipIf((process.platform !== "darwin" && process.platform !== "linux") 
     expect(report.completion.reviewer.version).toBe("1.10.0");
   });
 
-  it(`6b. agy ${OLD_VERSION} is refused with the minimum-version message`, () => {
+  it("6b. agy 1.5.21 is refused with the minimum-version message", () => {
     const dir = repo();
     const oqHome = home();
-    const r = review(dir, oqHome, agy({ version: OLD_VERSION }), ["--reviewer", "antigravity"]);
+    const r = review(dir, oqHome, agy({ version: "1.5.21" }), ["--reviewer", "antigravity"]);
     expect(r.status).toBe(2);
-    expect(r.stdout + r.stderr).toContain(`Antigravity ${OLD_VERSION} is older than the minimum version OpenQodex supports (${MIN_VERSION})`);
+    expect(r.stdout + r.stderr).toContain("Antigravity 1.5.21 is older than the minimum version OpenQodex supports (1.5.22)");
   });
 
   it("6c. existing allow_reviewers: [antigravity] in user config completes with no unknown-key warning", () => {
     const dir = repo();
     const oqHome = home();
     writeFileSync(join(oqHome, "config.yaml"), "allow_reviewers: [antigravity]\n", { mode: 0o600 });
-    const r = review(dir, oqHome, agy({ version: NEXT_VERSION }));
+    const r = review(dir, oqHome, agy({ version: "1.5.23" }));
     expect([0, 1], r.stderr).toContain(r.status);
     expect(r.stderr).not.toMatch(/unknown key/i);
     const report = json<{ completion: Completion }>(join(runDir(dir), "report.json"));
     expect(report.completion.status).toBe("complete");
-  });
-});
-
-describe.skipIf(process.platform !== "linux" || linuxBusReady)("Antigravity on headless Linux without a desktop keyring socket", () => {
-  it("refuses with the desktop keyring message", () => {
-    const dir = repo();
-    const oqHome = home();
-    const r = review(dir, oqHome, agy({ version: "1.5.30" }), ["--reviewer", "antigravity"]);
-    expect(r.status).toBe(2);
-    expect(r.stdout + r.stderr).toContain("No desktop keyring socket was found at");
   });
 });
