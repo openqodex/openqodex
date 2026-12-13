@@ -43,7 +43,7 @@ import type { FindAnswer, ReviewUnit, VerifyAnswer, VerifyBatch } from "@openqod
 import { agyCheck, antigravityDriver } from "../src/agents/antigravity.js";
 import { claudeDriver } from "../src/agents/claude.js";
 import { codexDriver } from "../src/agents/codex.js";
-import { SILENCE_TIMED_OUT, SILENCE_TIMEOUT_MS, TIMED_OUT, cannotServe, createSilenceWatchdog, isBreach } from "../src/agents/driver.js";
+import { SILENCE_TIMED_OUT, SILENCE_TIMEOUT_MS, TIMED_OUT, cannotServe, createSilenceWatchdog } from "../src/agents/driver.js";
 import type { ReviewerDriver, ReviewerSession, Turn } from "../src/agents/driver.js";
 import { runReviewCore } from "../src/review-change.js";
 import type { Snapshot, SnapshotMaker } from "../src/review-change.js";
@@ -242,12 +242,11 @@ function agyPromptScript(mode: "hang-prompt" | "hang-init" | "stream-stdout" | "
 }
 
 describe("silence timeout constants and classification (1)", () => {
-  it("1. SILENCE_TIMEOUT_MS is 5 minutes and SILENCE_TIMED_OUT is neither cannotServe, breach nor TIMED_OUT", () => {
+  it("1. SILENCE_TIMEOUT_MS is 5 minutes and SILENCE_TIMED_OUT is neither cannotServe nor TIMED_OUT", () => {
     expect(SILENCE_TIMEOUT_MS).toBe(300_000);
     expect(SILENCE_TIMED_OUT).not.toBe(TIMED_OUT);
     expect(SILENCE_TIMED_OUT).toMatch(/no output for 5 minutes/i);
     expect(cannotServe(SILENCE_TIMED_OUT)).toBe(false);
-    expect(isBreach(SILENCE_TIMED_OUT)).toBe(false);
   });
 });
 
@@ -261,6 +260,7 @@ describe("Claude driver silence watchdog (2, 3)", () => {
     const turn = await session.send("Review this.");
     const elapsed = Date.now() - started;
     expect(turn.failure).toBe(SILENCE_TIMED_OUT);
+    expect(turn.boundary).not.toBe(true);
     expect(turn.finalText).toBe("");
     expect(elapsed).toBeGreaterThanOrEqual(SILENCE_MS - 50);
     expect(elapsed).toBeLessThan(5_000);
@@ -294,6 +294,7 @@ describe("Codex driver silence watchdog (4, 5)", () => {
     const turn = await session.send("Review this.");
     const elapsed = Date.now() - started;
     expect(turn.failure).toBe(SILENCE_TIMED_OUT);
+    expect(turn.boundary).not.toBe(true);
     expect(turn.finalText).toBe("");
     expect(elapsed).toBeGreaterThanOrEqual(SILENCE_MS - 50);
     expect(elapsed).toBeLessThan(5_000);
