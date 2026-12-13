@@ -15,12 +15,13 @@
 //       models: ["deepseek/*"]       only these models; left out: any
 //       repos: ["~/work/*"]          only these repositories; left out: any
 //       allow_env_proxy: true        a proxy from the environment is allowed
-import { existsSync, lstatSync, realpathSync } from "node:fs";
-import type { Stats } from "node:fs";
+import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
+import type { BigIntStats, Stats } from "node:fs";
 import { userInfo } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { isMap, isNode, parseDocument } from "yaml";
 import { FolderReader, NEVER_KEY_LINE, PROVIDER_MODEL, VENDOR_KEYS, neverAKey, nearestName, notSetUpLine, providerNameProblem, providerPreset, shownValue, writableByMeAlone } from "@openqodex/core";
+import type { Id } from "@openqodex/core";
 import { openqodexHomeDir } from "./launcher.js";
 
 // The folder the tool calls its home (OPENQODEX_HOME, else $HOME/.openqodex),
@@ -109,36 +110,90 @@ export function inGitWorkTree(path: string): boolean {
 // that passes is the developer's own word.
 // A folder on the way that cannot be opened leaves the home unchecked, so
 // keyed providers are off and a login reviewer still reviews.
-export function trustedProviderHome(homes: MachineHomes = machineHomes()): HomeTrust {
+export type ParentStat = { uid: number | bigint; mode: number | bigint; isSymbolicLink(): boolean; isDirectory(): boolean };
+
+// Parent folders above `home` may be owned by root as well as this user
+// (e.g. /, /Users, /home, /tmp). Group- or world-writable directories like
+// /tmp require the sticky bit so other accounts cannot rename or swap `home`.
+export function parentTrustProblem(st: ParentStat, myUid: number | undefined): string | null {
+  if (st.isSymbolicLink()) {
+    if (myUid !== undefined && Number(st.uid) !== myUid && Number(st.uid) !== 0) return "is not owned by you";
+    return null;
+  }
+  if (!st.isDirectory()) return "is not a folder";
+  if (myUid === undefined) return null;
+  const uid = Number(st.uid);
+  if (uid !== myUid && uid !== 0) return "is not owned by you";
+  const mode = Number(st.mode);
+  if ((mode & 0o022) !== 0 && (mode & 0o1000) === 0) return "is writable by other users";
+  return null;
+}
+
+function ancestorDirs(home: string): string[] {
+  const parents = new Set<string>();
+  const addFrom = (startParent: string): void => {
+    for (let at = startParent; ; at = dirname(at)) {
+      parents.add(at);
+      if (dirname(at) === at) break;
+    }
+  };
+  addFrom(dirname(home));
+  const resolvedParent = realOr(dirname(home));
+  if (resolvedParent !== dirname(home)) addFrom(resolvedParent);
+  return [...parents];
+}
+
+type CheckedHome = { trust: HomeTrust; rootId?: Id };
+
+function checkProviderHome(homes: MachineHomes = machineHomes()): CheckedHome {
   try {
     return homeTrust(homes);
   } catch {
-    return { ok: false, home: resolve(homes.home), why: "could not be checked" };
+    return { trust: { ok: false, home: resolve(homes.home), why: "could not be checked" } };
   }
 }
 
-function homeTrust(homes: MachineHomes): HomeTrust {
+export function trustedProviderHome(homes: MachineHomes = machineHomes()): HomeTrust {
+  return checkProviderHome(homes).trust;
+}
+
+function homeTrust(homes: MachineHomes): CheckedHome {
   const home = resolve(homes.home);
   const own = resolve(homes.account, ".openqodex");
   const no = (why: string): HomeTrust => ({ ok: false, home, why });
   const at = entryAt(home);
-  if (at === null || (at !== undefined && !at.isSymbolicLink() && !at.isDirectory())) return no("is not a folder");
+  if (at === null || (at !== undefined && !at.isSymbolicLink() && !at.isDirectory())) return { trust: no("is not a folder") };
   const accountOwn = home === own || (existsSync(home) && realOr(home) === realOr(own));
   if (!accountOwn) {
-    if (inGitWorkTree(home)) return no("is inside a git repository");
+    if (inGitWorkTree(home)) return { trust: no("is inside a git repository") };
     const snapshots = join(own, "checkouts");
-    if (inside(home, snapshots) || inside(realOr(home), realOr(snapshots))) return no("is inside the review snapshots folder");
+    if (inside(home, snapshots) || inside(realOr(home), realOr(snapshots))) return { trust: no("is inside the review snapshots folder") };
   }
+  const myUid = process.getuid?.();
+  for (const dir of ancestorDirs(home)) {
+    const st = lstatSync(dir, { throwIfNoEntry: false });
+    if (st === undefined) continue;
+    const problem = parentTrustProblem(st, myUid);
+    if (problem !== null) return { trust: no(problem) };
+    if (st.isSymbolicLink()) {
+      const target = statSync(dir, { throwIfNoEntry: false });
+      if (target === undefined) return { trust: no("is not a folder") };
+      const targetProblem = parentTrustProblem(target, myUid);
+      if (targetProblem !== null) return { trust: no(targetProblem) };
+    }
+  }
+  let rootId: Id | undefined;
   for (const path of [home, join(home, "config.yaml")]) {
-    const st = lstatSync(path, { throwIfNoEntry: false });
+    const st: BigIntStats | undefined = lstatSync(path, { bigint: true, throwIfNoEntry: false });
     // No home or no file: nothing is defined, so nothing is read.
-    if (st === undefined) return { ok: true, home };
-    if (st.isSymbolicLink()) return no("is reached through a link");
-    const myUid = process.getuid?.();
-    if (myUid !== undefined && st.uid !== myUid) return no("is not owned by you");
-    if (!writableByMeAlone(st)) return no("is writable by other users");
+    if (st === undefined) return { trust: { ok: true, home }, rootId };
+    if (st.isSymbolicLink()) return { trust: no("is reached through a link") };
+    if (path === home && !st.isDirectory()) return { trust: no("is not a folder") };
+    if (myUid !== undefined && Number(st.uid) !== myUid) return { trust: no("is not owned by you") };
+    if (!writableByMeAlone(st)) return { trust: no("is writable by other users") };
+    if (path === home) rootId = { dev: st.dev, ino: st.ino };
   }
-  return { ok: true, home };
+  return { trust: { ok: true, home }, rootId };
 }
 
 // The four lines a run prints once when the home is not trusted and the
@@ -274,17 +329,16 @@ function orderedProviderEntries(doc: ReturnType<typeof parseDocument>, providers
 // OPENQODEX_PROVIDERS=0 turns every one off for the run (the GitHub Action
 // sets it, so a runner's own providers never get the code).
 export function machineProviders(homes: MachineHomes = machineHomes(), env: NodeJS.ProcessEnv = process.env): MachineProviders {
-  const trust = trustedProviderHome(homes);
+  const { trust, rootId } = checkProviderHome(homes);
   const out: MachineProviders = { trust, definitions: new Map(), problems: new Map(), fileProblem: null };
   if (env.OPENQODEX_PROVIDERS === "0") {
     out.fileProblem = "keyed providers are off for this run: OPENQODEX_PROVIDERS is 0.";
     return out;
   }
-  if (!trust.ok) return out;
-  if (lstatSync(join(trust.home, "config.yaml"), { throwIfNoEntry: false }) === undefined) return out;
+  if (!trust.ok || rootId === undefined) return out;
   let read;
   try {
-    read = new FolderReader(trust.home, (st) => writableByMeAlone(st)).read(["config.yaml"], CONFIG_MAX_BYTES);
+    read = new FolderReader(trust.home, (st) => writableByMeAlone(st), rootId).read(["config.yaml"], CONFIG_MAX_BYTES);
   } catch {
     read = { ok: false as const, why: "refused" as const };
   }
