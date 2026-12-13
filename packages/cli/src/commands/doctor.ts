@@ -24,7 +24,7 @@ import type { Config, ReviewerEntry } from "@openqodex/core";
 import { listReadiness } from "../reviewers/list.js";
 import { SWITCHED, allowedReviewers, machineDrivers } from "../reviewers/allowed.js";
 import { personalWebOff, projectFile, retiredReviewerWarning } from "../reviewers/settings.js";
-import { readUserConfig, unknownKeysWarning } from "../user-config.js";
+import { invalidPrCommentWarning, readUserConfig, unknownKeysWarning } from "../user-config.js";
 import { statusLines } from "./update.js";
 import { telemetryStatus } from "../telemetry/dispatch.js";
 
@@ -132,6 +132,8 @@ function userSettings(home: string, env: NodeJS.ProcessEnv, repo: string | null)
   if (config.error !== null) warnings.push(`${config.error}: updates are off until it is fixed`);
   const unknown = unknownKeysWarning(config);
   if (unknown !== null) warnings.push(unknown);
+  const badPrComment = invalidPrCommentWarning(config);
+  if (badPrComment !== null) warnings.push(badPrComment);
   const retired = config.error === null ? retiredReviewerWarning(config, projectFile(repo)) : null;
   if (retired !== null) warnings.push(...retired.split("\n"));
   const v = config.values;

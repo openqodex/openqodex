@@ -485,7 +485,7 @@ describe("openqodex_telemetry, the usage data key", () => {
 });
 
 describe("review.pr_comment", () => {
-  it("parses on/off/true/false, keeps default config hash unchanged when on or omitted, and refuses invalid values", () => {
+  it("parses on/off/true/false, keeps default config hash unchanged when on or omitted, and warns while failing closed on invalid values", () => {
     const before = configHash(DEFAULT_CONFIG);
     for (const yaml of ["", "review:\n  pr_comment: on\n", "review:\n  pr_comment: true\n"]) {
       const { config, warnings } = parseConfig(yaml);
@@ -498,6 +498,17 @@ describe("review.pr_comment", () => {
       expect(warnings, yaml).toEqual([]);
       expect(config.prComment).toBe(false);
     }
-    expect(error("review:\n  pr_comment: sometimes\n")).toMatch(/review\.pr_comment: /);
+    for (const bad of ["offf", "sometimes", "123"]) {
+      const { config, warnings } = parseConfig(`review:\n  pr_comment: ${bad}\n`, ".openqodex/config.yaml");
+      expect(config.prComment, bad).toBe(false);
+      expect(warnings, bad).toEqual(["review.pr_comment in .openqodex/config.yaml is neither on nor off."]);
+    }
+  });
+
+  it("help text applies to any pull request in the repository and stays within 20 words", () => {
+    const entry = CONFIG_KEYS.find((k) => k.key === "review.pr_comment");
+    expect(entry).toBeDefined();
+    expect(entry!.description.toLowerCase()).not.toContain("your pull request");
+    expect(entry!.description.trim().split(/\s+/).length).toBeLessThanOrEqual(20);
   });
 });

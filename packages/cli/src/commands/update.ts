@@ -19,7 +19,7 @@ import { removeConfigHookForRollback } from "./hook.js";
 import { clearPostUpgradeState } from "../update/post-upgrade.js";
 import { pinnedNote } from "../update/trigger.js";
 import { readState, setUserKeys, setUserUpdate, skipVersion, updatesAllowed, userConfigPath } from "../update/state.js";
-import { readUserConfig, unknownKeysWarning } from "../user-config.js";
+import { invalidPrCommentWarning, readUserConfig, unknownKeysWarning } from "../user-config.js";
 
 const USAGE = "usage: openqodex update [--now | --rollback | --off | --on | --status]";
 const FLAGS = ["--now", "--rollback", "--off", "--on", "--status"];
@@ -153,8 +153,10 @@ export async function run(args: string[]): Promise<number> {
 
   if (args.includes("--status")) {
     for (const line of statusLines(home)) out(line);
-    const warning = unknownKeysWarning(readUserConfig(home));
-    if (warning !== null) out(`warning      ${warning}`);
+    const user = readUserConfig(home);
+    for (const warning of [unknownKeysWarning(user), invalidPrCommentWarning(user)]) {
+      if (warning !== null) out(`warning      ${warning}`);
+    }
     return EXIT_OK;
   }
   if (args.includes("--off") || args.includes("--on")) {

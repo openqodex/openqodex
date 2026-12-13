@@ -11,8 +11,11 @@
 //  4. Rolling back to an older version (that does not know pr_comment) with
 //     pr_comment set fails to print the rollback pause warning, or prints it
 //     when pr_comment is unset or the target version knows pr_comment.
+//  5. An invalid value for machine pr_comment (`pr_comment: offf`) or project
+//     review.pr_comment fails to print one warning naming the key, file, and
+//     allowed values (on, off).
 import { spawnSync } from "node:child_process";
-import { cpSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { BIN, cli, env, sandbox, type Sandbox } from "./init-helpers.js";
@@ -129,5 +132,38 @@ describe("4. rollback warning when pr_comment is set and target version is older
     const rUnset = launch(s, ["update", "--rollback"]);
     expect(rUnset.status, rUnset.stderr).toBe(0);
     expect(rUnset.stdout).not.toContain("pr_comment in ~/.openqodex/config.yaml is unknown");
+  }, 120_000);
+});
+
+describe("5. invalid pr_comment value warns with key, file, and allowed values", () => {
+  it("prints one warning naming pr_comment, file, and on/off for machine pr_comment: offf across commands", () => {
+    const s = installed();
+    const userCfg = join(s.oqHome, "config.yaml");
+    writeFileSync(userCfg, "pr_comment: offf\n");
+    const expected = `pr_comment in ${userCfg} is neither on nor off.`;
+
+    const status = launch(s, ["update", "--status"]);
+    expect(status.status, status.stderr).toBe(0);
+    expect(status.stdout).toMatch(/^updates +on$/m);
+    expect(status.stdout.split("\n").filter((l) => l.includes(expected))).toHaveLength(1);
+
+    const doc = launch(s, ["doctor"]);
+    expect(doc.status, doc.stderr).toBe(0);
+    expect(doc.stdout.split("\n").filter((l) => l.includes(expected))).toHaveLength(1);
+
+    const rev = launch(s, ["review", "--no-install", "--offline"]);
+    expect(rev.status, rev.stderr).toBe(0);
+    expect(rev.stderr.split("\n").filter((l) => l.includes(expected))).toHaveLength(1);
+  }, 120_000);
+
+  it("prints one warning naming review.pr_comment, file, and on/off for project review.pr_comment: offf without stopping review", () => {
+    const s = installed();
+    mkdirSync(join(s.repo, ".openqodex"), { recursive: true });
+    writeFileSync(join(s.repo, ".openqodex", "config.yaml"), "version: 1\nreview:\n  pr_comment: offf\n");
+    const expected = "review.pr_comment in .openqodex/config.yaml is neither on nor off.";
+
+    const rev = launch(s, ["review", "--no-install", "--offline"]);
+    expect(rev.status, rev.stderr).toBe(0);
+    expect(rev.stderr.split("\n").filter((l) => l.includes(expected))).toHaveLength(1);
   }, 120_000);
 });

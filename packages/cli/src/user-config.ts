@@ -105,6 +105,13 @@ export function parsePrCommentValue(value: unknown): "on" | "off" | "unset" | "i
   return "invalid";
 }
 
+// One warning line when machine pr_comment is set to something other than on or off.
+export function invalidPrCommentWarning(config: UserConfig): string | null {
+  if (config.error !== null) return null;
+  if (parsePrCommentValue(config.values.pr_comment) !== "invalid") return null;
+  return `pr_comment in ${config.path} is neither on nor off.`;
+}
+
 // Effective pull request comment switch from the project and machine configs.
 // Off in either wins; an unreadable or invalid machine setting fails closed.
 export function prCommentEnabled(project: Pick<Config, "prComment">, user: UserConfig): { enabled: boolean; reason: string | null } {

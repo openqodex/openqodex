@@ -112,7 +112,7 @@ export const CONFIG_KEYS: readonly ConfigKey[] = [
   {
     key: "review.pr_comment",
     default: "on",
-    description: "`off` stops OpenQodex from commenting on your pull requests in this repository.",
+    description: "`off` stops OpenQodex from commenting on any pull request in this repository.",
   },
   { key: "scanners.disable", default: "[]", description: "Built-in scanners to switch off, by name." },
   {
@@ -351,7 +351,9 @@ function schemas(strict: boolean, listed: readonly string[] = LISTED_REVIEWERS) 
       reviewers: z.array(reviewer).nullish(),
       side_by_side: z.array(reviewer).nullish(),
       reviewer_web: z.union([z.enum(["on", "off"]), z.boolean()]).optional(),
-      pr_comment: z.union([z.enum(["on", "off"]), z.boolean()]).optional(),
+      // Any value is accepted: an invalid one warns and turns comments off
+      // rather than stopping the review. Not z.unknown(), so schemaKeys() keeps it.
+      pr_comment: z.any().optional(),
       ...hostedOnly(HOSTED_ONLY_REVIEW_KEYS),
     }).optional(),
     scanners: obj({
@@ -651,6 +653,13 @@ export function parseConfig(source: string, file: string = CONFIG_FILE, opts: Pa
   });
   const web = yaml.review?.reviewer_web;
   const prComment = yaml.review?.pr_comment;
+  let prCommentOff = false;
+  if (prComment === "off" || prComment === false) {
+    prCommentOff = true;
+  } else if (prComment !== undefined && prComment !== null && prComment !== "on" && prComment !== true) {
+    prCommentOff = true;
+    warnings.push(`${keyPath(shown(["review", "pr_comment"]))} in ${file} is neither on nor off.`);
+  }
 
   const graph = DEFAULT_CONFIG.graph;
   return {
@@ -668,7 +677,7 @@ export function parseConfig(source: string, file: string = CONFIG_FILE, opts: Pa
       ...(reviewers.length > 0 ? { reviewers } : {}),
       ...(sideBySide.length > 0 ? { sideBySide } : {}),
       ...(web === "off" || web === false ? { reviewerWeb: false } : {}),
-      ...(prComment === "off" || prComment === false ? { prComment: false } : {}),
+      ...(prCommentOff ? { prComment: false } : {}),
       disabledScanners: disabled,
       custom,
       graph: {
