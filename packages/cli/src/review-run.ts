@@ -576,6 +576,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       historyDraft = {
         v: 1,
         type: "review",
+        started_at: new Date(reviewStartedAt).toISOString(),
         run: basename(dir),
         change: change.id,
         base: whole ? (out.report.base.sha || null) : out.report.base.sha,
@@ -1015,6 +1016,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
           ? {
               v: 1,
               type: "review",
+              started_at: new Date(reviewStartedAt).toISOString(),
               run: folder !== null ? basename((folder as RunFolder).dir) : null,
               change: prepared?.id ?? null,
               base: prepared?.base ?? null,

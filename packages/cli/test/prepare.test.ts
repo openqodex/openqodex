@@ -28,6 +28,10 @@
 // 11. A review that crashes at config load fails to start the update worker,
 //     or starts it more than once; or the deleted __post-upgrade command still
 //     exists.
+// 12. When ~/.openqodex/prepared.json cannot be written (read-only home or
+//     symlinked stamp), prepare still runs a repair it cannot record or prints
+//     "Will retry on the next review." forever instead of skipping the repair
+//     and naming the file and fix.
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -42,6 +46,7 @@ import {
   PR_COMMENT_SINCE,
   commentNoticeLine,
   prepare,
+  preparedStampPath,
   readPreparedStamp,
   repoNoticeKey,
   writePreparedStamp,
@@ -667,5 +672,44 @@ describe("P2 prepare: update check on crash and __post-upgrade removal", () => {
     // Verify the old hidden __post-upgrade command no longer exists.
     const gone = cli(s, ["__post-upgrade"]);
     expect(gone.status).toBe(2);
+  }, 60_000);
+
+  it("12. refuses to run upgrade repair when prepared.json cannot be written, naming the file and fix (probe S7)", async () => {
+    const s = sandbox();
+    simulate029Install(s, { hookChoice: "pre-push", stampVersion: "0.28.0" });
+    stubSandboxHome(s);
+    const codexPath = join(s.home, ".codex/hooks.json");
+    const codexBefore = readFileSync(codexPath, "utf8");
+    expect(codexBefore).toContain("statusMessage");
+    const version = pkgVersion();
+    const runtimeBin = join(s.oqHome, "runtime", version, "dist", "bin.js");
+    const runEnv = { ...env(s), OPENQODEX_LAUNCHER: runtimeBin };
+
+    // Make OPENQODEX_HOME read-only so prepared.json cannot be written.
+    chmodSync(s.oqHome, 0o555);
+    try {
+      const lines: string[] = [];
+      for (let i = 0; i < 3; i++) {
+        const res = await prepare({
+          home: s.oqHome,
+          userHome: s.home,
+          version,
+          env: runEnv,
+          entry: runtimeBin,
+          warn: (l) => lines.push(l),
+        });
+        expect(res.machineRan).toBe(false);
+      }
+      // No repair ran: stale Codex hook stayed untouched.
+      expect(readFileSync(codexPath, "utf8")).toBe(codexBefore);
+      expect(lines).toHaveLength(3);
+      for (const line of lines) {
+        expect(line).toContain(preparedStampPath(s.oqHome));
+        expect(line).toContain("openqodex init");
+        expect(line).not.toContain("Will retry on the next review");
+      }
+    } finally {
+      chmodSync(s.oqHome, 0o700);
+    }
   }, 60_000);
 });

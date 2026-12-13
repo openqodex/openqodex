@@ -166,8 +166,15 @@ export function repoNoticeKey(repoRoot: string): string {
   return createHash("sha256").update(resolveGitCommonDir(repoRoot)).digest("hex");
 }
 
+export function commentNoticeSeenAt(stamp: PreparedStamp, key: string): number | null {
+  const entry = stamp.notices.find((item) => item.hash === key);
+  if (entry === undefined) return null;
+  const ms = Date.parse(entry.seen_at);
+  return Number.isFinite(ms) ? ms : null;
+}
+
 export function hasSeenCommentNotice(stamp: PreparedStamp, key: string): boolean {
-  return stamp.notices.some((entry) => entry.hash === key);
+  return commentNoticeSeenAt(stamp, key) !== null;
 }
 
 export function recordCommentNotice(home: string, key: string, now = Date.now()): void {
@@ -278,6 +285,10 @@ function stampMachineVersion(home: string, version: string): void {
   writePreparedStamp(home, next);
 }
 
+export function formatUnwritableStampLine(home: string, error: unknown): string {
+  return `openqodex: skipped upgrade housekeeping because ${preparedStampPath(home)} cannot be written (${firstLine(error)}). Fix permissions or replace that file, then run openqodex init.`;
+}
+
 function recordMachineFailure(home: string, version: string, error: unknown, warn: (line: string) => void): void {
   let nextAttempts = 1;
   try {
@@ -285,8 +296,9 @@ function recordMachineFailure(home: string, version: string, error: unknown, war
     const prev = fresh.attempt_version === version ? fresh.attempts : 0;
     nextAttempts = prev + 1;
     writePreparedStamp(home, { ...fresh, attempts: nextAttempts, attempt_version: version });
-  } catch {
-    // Still print one line if prepared.json itself could not be written.
+  } catch (stampError) {
+    warn(formatUnwritableStampLine(home, stampError));
+    return;
   }
   if (nextAttempts >= PREPARE_MAX_ATTEMPTS) {
     warn(PREPARE_CAP_LINE);
@@ -386,6 +398,15 @@ export async function prepare(opts: PrepareOptions = {}): Promise<PrepareResult>
           const currentStamp = readPreparedStamp(home);
           if (currentStamp.version === version) return;
           if (currentStamp.attempt_version === version && currentStamp.attempts >= PREPARE_MAX_ATTEMPTS) return;
+
+          // Prove the stamp file can be written before running any repair so
+          // prepare never runs a repair whose attempt count it cannot record.
+          try {
+            writePreparedStamp(home, currentStamp);
+          } catch (error) {
+            warn(formatUnwritableStampLine(home, error));
+            return;
+          }
 
           machineRan = true;
           const launcher = launcherPath(home);
@@ -504,7 +525,7 @@ export async function prepare(opts: PrepareOptions = {}): Promise<PrepareResult>
           commentNotice = commentNoticeLine();
           markNoticeShown = () => {
             try {
-              recordCommentNotice(home, key, now);
+              recordCommentNotice(home, key, opts.now ?? Date.now());
             } catch {
               // Never fail a review if the notice stamp cannot be saved.
             }

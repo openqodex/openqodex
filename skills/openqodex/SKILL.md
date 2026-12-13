@@ -42,6 +42,8 @@ When the file `~/.openqodex/bin/openqodex` exists, run it in place of `npx -y op
 
    Show the numbered Possible issues section as printed. These issues do not count toward the verdict.
 
+   Show word for word any line starting with `OpenQodex will comment` (the first-time pull request comment notice) or `OpenQodex commented` (printed whenever a pull request comment is posted or edited).
+
 4. Ask the developer: "Fix all, or tell me which?" Do not change any code before they answer. If they already told you what to fix, for example "review and fix everything", do that without asking again.
 
 5. Fix only the findings they name. This prints those findings in full (where, the problem, why it matters, the fix and the source), by their numbers in the receipt:
@@ -57,7 +59,7 @@ When the file `~/.openqodex/bin/openqodex` exists, run it in place of `npx -y op
    - 1: the review is complete and its verdict is `blocked`. Do not push. Show the developer the receipt and ask which findings to fix; push only if they say so after seeing the findings.
    - 2: there is no complete review. The output says what is missing (for example "Full review unavailable" when no reviewer could start, or "Review incomplete" with the reasons). Tell the developer exactly that. Never present the scanner output as a review.
 
-7. After a push lands or a pull request opens, run `npx -y openqodex@0.29.3 comment` and show its output.
+7. After a push lands or a pull request opens, run `npx -y openqodex@0.29.3 comment` and show its output word for word, including any line starting with `OpenQodex will comment` or `OpenQodex commented`.
 
 ## Reviewing a branch or a pull request
 

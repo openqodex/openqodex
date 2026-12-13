@@ -29,6 +29,7 @@ export type ReviewHistoryLine =
       v: 1;
       type: "review";
       at: string;
+      started_at?: string;
       run: string;
       change: string;
       base: string | null;
@@ -46,6 +47,7 @@ export type ReviewHistoryLine =
       v: 1;
       type: "review";
       at: string;
+      started_at?: string;
       run: string | null;
       change: string | null;
       base: string | null;
@@ -237,6 +239,10 @@ export function parseHistoryLine(raw: string): HistoryLine | null {
     ) {
       return null;
     }
+    const startedAt =
+      typeof parsed.started_at === "string" && Number.isFinite(Date.parse(parsed.started_at))
+        ? parsed.started_at
+        : undefined;
     if (parsed.status === "failed") {
       if (
         (parsed.run !== null && typeof parsed.run !== "string") ||
@@ -250,6 +256,7 @@ export function parseHistoryLine(raw: string): HistoryLine | null {
         v: 1,
         type: "review",
         at: parsed.at,
+        ...(startedAt !== undefined ? { started_at: startedAt } : {}),
         run: parsed.run,
         change: parsed.change,
         base: parsed.base,
@@ -278,6 +285,7 @@ export function parseHistoryLine(raw: string): HistoryLine | null {
       v: 1,
       type: "review",
       at: parsed.at,
+      ...(startedAt !== undefined ? { started_at: startedAt } : {}),
       run: parsed.run,
       change: parsed.change,
       base: parsed.base,
