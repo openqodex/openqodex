@@ -91,10 +91,11 @@ export type StagedResult = {
   // checks. The summary is written either way.
   answered: boolean;
 };
-// A candidate the verifiers were given, its verdict with the reason, and
-// what the review then did with it. `by`, `verdict` and the fields after it
-// are null when no verifier answered for it (`not_verified`). `folded_into`
-// names the shown candidate a duplicate was folded into, when there was one.
+// A candidate the verifiers were given (or a near-duplicate finder candidate
+// folded into one before verification), its verdict with the reason, and what
+// the review then did with it. `by` and `verdict` are null when no verifier
+// answered for it (`not_verified`, or a pre-verification fold). `folded_into`
+// names the candidate a duplicate was folded into, when there was one.
 export type VerdictOutcome = "finding" | "possible" | "low_confidence" | "observation" | "observation_omitted" | "below_threshold" | "rule_disabled" | "refuted" | "duplicate" | "unresolved" | "not_verified";
 export type VerdictRecord = {
   id: string; kind: VerifyCandidate["kind"]; raised_by: string[]; title: string; file_path: string; line_number: number;
@@ -102,9 +103,22 @@ export type VerdictRecord = {
   severity: VerifyVerdict["severity"] | null; confidence: number | null; tier: VerifyVerdict["tier"] | null; outcome: VerdictOutcome;
 };
 export type StagedSessionRecord = ReviewerSessionRecord & { dropped?: { title: string; file_path: string; line_number: number; reason: string; confidence: number }[] };
-type Run = { order: number; name: string; dropped?: StagedSessionRecord["dropped"]; role: ReviewerRole; unit?: string; session: StagedSession; talk: Conversation; briefCarried: HunkRef[]; digestCarried: HunkRef[]; examined?: string[] };
-type Verified = { batch: VerifyBatch; run: Run; answer: VerifyAnswer; brief: string; roleBase: string; order: number; corrections: number };
-type QueuedVerifyBatch = { batch: VerifyBatch; brief: string; roleBase: string; label: string; order: number };
+// Collision-free sort key for staged sessions and verifier batches:
+// group 0 = finders, group 1 = unit verifiers, group 2 = out-of-unit scanner verifiers.
+type RunOrder = readonly [group: number, unitIndex: number, batchIndex: number, attempt: number, assembly: number];
+const compareRunOrder = (a: RunOrder | number, b: RunOrder | number): number => {
+  if (typeof a === "number" && typeof b === "number") return a - b;
+  const ta = typeof a === "number" ? ([0, a, 0, 0, 0] as const) : a;
+  const tb = typeof b === "number" ? ([0, b, 0, 0, 0] as const) : b;
+  for (let i = 0; i < ta.length; i++) {
+    const diff = ta[i]! - tb[i]!;
+    if (diff !== 0) return diff;
+  }
+  return 0;
+};
+type Run = { order: RunOrder; name: string; dropped?: StagedSessionRecord["dropped"]; role: ReviewerRole; unit?: string; session: StagedSession; talk: Conversation; briefCarried: HunkRef[]; digestCarried: HunkRef[]; examined?: string[] };
+type Verified = { batch: VerifyBatch; run: Run; answer: VerifyAnswer; brief: string; roleBase: string; order: RunOrder; corrections: number };
+type QueuedVerifyBatch = { batch: VerifyBatch; brief: string; roleBase: string; label: string; order: RunOrder };
 const emptyUsage = (): ReviewerUsage => ({ turns: 0, input_tokens: null, output_tokens: null, cost_usd: null });
 const noDelivery = () => ({ text: "", delivered: [], left: [], later: 0, leak: false });
 const normalTitle = (title: string) => title.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
@@ -113,51 +127,83 @@ const candidateLine = (c: VerifyCandidate) => c.kind === "finder" ? c.candidate.
 
 const NEAR_DUPLICATE_LINE_WINDOW = 3;
 
+export type FoldedCandidateGroup = {
+  candidate: FindCandidate;
+  foundBy: string[];
+  folded: { candidate: FindCandidate; foundBy: string[] }[];
+};
+
+const formatMergedClaim = (base: string, folded: readonly { candidate: FindCandidate }[]): string => {
+  if (folded.length === 0) return base;
+  const trimmed = base.trim();
+  const lead = trimmed.length === 0 ? "" : /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+  const extras = folded.map(({ candidate: f }) => `Also raised at line ${f.line_number} (${f.title}): ${f.claim.trim()}`);
+  return lead ? `${lead} ${extras.join(" ")}` : extras.join(" ");
+};
+
 // Folds near-duplicate finder candidates before verification: two candidates
 // on the same file, within 3 lines, and with the same category merge into one
 // candidate retaining the higher confidence (breaking ties by severity, then
-// earlier order) and the union of evidence citations.
+// earlier order), the union of evidence citations, and each folded candidate's
+// title and claim so the verifier sees every raised defect and the run record
+// keeps an entry for every folded candidate.
 export function foldNearDuplicateCandidates(
   candidates: readonly { candidate: FindCandidate; foundBy: readonly string[] }[],
-): { candidate: FindCandidate; foundBy: string[] }[] {
-  const folded: { candidate: FindCandidate; foundBy: string[] }[] = [];
+): FoldedCandidateGroup[] {
+  type Group = {
+    primary: { candidate: FindCandidate; foundBy: string[] };
+    foundBy: string[];
+    folded: { candidate: FindCandidate; foundBy: string[] }[];
+  };
+  const groups: Group[] = [];
   const evidenceKey = (e: FindCandidate["evidence"][number]) => `${e.file_path}\0${e.line_number}\0${e.removed ? "1" : "0"}\0${e.quote}`;
   for (const item of candidates) {
-    const c = item.candidate;
-    const match = folded.find(
+    const copy = { candidate: { ...item.candidate, evidence: [...item.candidate.evidence] }, foundBy: [...item.foundBy] };
+    const c = copy.candidate;
+    const match = groups.find(
       (existing) =>
-        existing.candidate.file_path === c.file_path &&
-        existing.candidate.category === c.category &&
-        Math.abs(existing.candidate.line_number - c.line_number) <= NEAR_DUPLICATE_LINE_WINDOW,
+        existing.primary.candidate.file_path === c.file_path &&
+        existing.primary.candidate.category === c.category &&
+        Math.abs(existing.primary.candidate.line_number - c.line_number) <= NEAR_DUPLICATE_LINE_WINDOW,
     );
     if (!match) {
-      folded.push({ candidate: { ...c, evidence: [...c.evidence] }, foundBy: [...item.foundBy] });
+      groups.push({ primary: copy, foundBy: [...copy.foundBy], folded: [] });
       continue;
     }
     const replaceBase =
-      c.confidence > match.candidate.confidence ||
-      (c.confidence === match.candidate.confidence && severityRank(c.severity) > severityRank(match.candidate.severity));
-    const primary = replaceBase ? c : match.candidate;
-    const secondary = replaceBase ? match.candidate : c;
+      c.confidence > match.primary.candidate.confidence ||
+      (c.confidence === match.primary.candidate.confidence && severityRank(c.severity) > severityRank(match.primary.candidate.severity));
+    if (replaceBase) {
+      match.folded.push(match.primary);
+      match.primary = copy;
+    } else {
+      match.folded.push(copy);
+    }
+    for (const role of copy.foundBy) if (!match.foundBy.includes(role)) match.foundBy.push(role);
+  }
+  return groups.map((group) => {
+    const primary = group.primary.candidate;
     const seenEvidence = new Set(primary.evidence.map(evidenceKey));
     const mergedEvidence = [...primary.evidence];
-    for (const e of secondary.evidence) {
-      const k = evidenceKey(e);
-      if (!seenEvidence.has(k)) {
-        seenEvidence.add(k);
-        mergedEvidence.push(e);
+    for (const foldedItem of group.folded) {
+      for (const e of foldedItem.candidate.evidence) {
+        const k = evidenceKey(e);
+        if (!seenEvidence.has(k)) {
+          seenEvidence.add(k);
+          mergedEvidence.push(e);
+        }
       }
     }
-    const mergedFoundBy = [...match.foundBy];
-    for (const role of item.foundBy) if (!mergedFoundBy.includes(role)) mergedFoundBy.push(role);
-    match.candidate = {
-      ...primary,
-      confidence: Math.max(match.candidate.confidence, c.confidence),
-      evidence: mergedEvidence,
+    return {
+      candidate: {
+        ...primary,
+        claim: formatMergedClaim(primary.claim, group.folded),
+        evidence: mergedEvidence,
+      },
+      foundBy: group.foundBy,
+      folded: group.folded,
     };
-    match.foundBy = mergedFoundBy;
-  }
-  return folded;
+  });
 }
 
 const SUMMARY_MAX_CHARS = 280;
@@ -179,7 +225,7 @@ function hunkChangedLines(h: HunkRef): number {
 // sentences from different files near 280 characters.
 export function synthesizeSummary(args: {
   units: readonly ReviewUnit[];
-  findings: readonly { run: { order: number }; answer: FindAnswer; passRole: string }[];
+  findings: readonly { run: { order: number | RunOrder }; answer: FindAnswer; passRole: string }[];
   changedFiles: readonly string[];
 }): string {
   const { units, findings, changedFiles } = args;
@@ -190,7 +236,7 @@ export function synthesizeSummary(args: {
     (a, b) =>
       (unitOrder.get(a.answer.unit) ?? Infinity) - (unitOrder.get(b.answer.unit) ?? Infinity) ||
       passOrder(a.passRole) - passOrder(b.passRole) ||
-      a.run.order - b.run.order,
+      compareRunOrder(a.run.order, b.run.order),
   );
   const completedUnits = [...new Set(ordered.map((f) => f.answer.unit))];
   const prefix = `Reviewed ${completedUnits.length === 0 ? "no completed finder units" : `units ${completedUnits.join(", ")}`}.`;
@@ -387,7 +433,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       try { run.session.kill?.(); } catch { /* Stop the remaining sessions too. */ }
     }
   };
-  const start = (role: ReviewerRole, order: number, name: string, brief: string, unit?: string): Run => {
+  const start = (role: ReviewerRole, order: RunOrder, name: string, brief: string, unit?: string): Run => {
     emit(() => args.onBrief?.(role, brief));
     const session = args.openSession(role);
     // A breach is seen as its turn comes back, so the other sessions stop
@@ -496,6 +542,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       }
     }
 
+    const foldedBySurvivorId = new Map<string, { candidate: FindCandidate; foundBy: string[] }[]>();
     const buildUnitFinderCandidates = (finding: { answer: FindAnswer; passRole: string }, unitIndex: number): Extract<VerifyCandidate, { kind: "finder" }>[] => {
       const exact = new Map<string, { candidate: FindCandidate; foundBy: string[] }>();
       const unique: { candidate: FindCandidate; foundBy: string[] }[] = [];
@@ -507,15 +554,19 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
         exact.set(key, entry);
         unique.push(entry);
       }
-      return foldNearDuplicateCandidates(unique).map((entry, idx) => ({
-        id: `k${unitIndex * UNIT_CANDIDATE_STRIDE + idx + 1}`,
-        kind: "finder" as const,
-        candidate: entry.candidate,
-        foundBy: entry.foundBy,
-      }));
+      return foldNearDuplicateCandidates(unique).map((entry, idx) => {
+        const id = `k${unitIndex * UNIT_CANDIDATE_STRIDE + idx + 1}`;
+        if (entry.folded.length > 0) foldedBySurvivorId.set(id, entry.folded);
+        return {
+          id,
+          kind: "finder" as const,
+          candidate: entry.candidate,
+          foundBy: entry.foundBy,
+        };
+      });
     };
 
-    const buildScopeVerifyBatches = (scopeId: string, unitOrderBase: number, scopeCandidates: VerifyCandidate[], digestUnit?: ReviewUnit): QueuedVerifyBatch[] => {
+    const buildScopeVerifyBatches = (scopeId: string, group: number, unitIndex: number, scopeCandidates: VerifyCandidate[], digestUnit?: ReviewUnit): QueuedVerifyBatch[] => {
       if (scopeCandidates.length === 0) return [];
       const out: QueuedVerifyBatch[] = [];
       const list = [...scopeCandidates].sort(
@@ -585,7 +636,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
         const batchNum = out.length + 1;
         const roleBase = `verifier:${scopeId}:${batchNum}`;
         const fileDesc = selectedFiles.length === 1 ? primaryFile : `${primaryFile} (+${selectedFiles.length - 1} more)`;
-        out.push({ batch, brief, roleBase, label: `Verifier ${scopeId}:${batchNum} for ${fileDesc}`, order: unitOrderBase + (batchNum - 1) * 10 });
+        out.push({ batch, brief, roleBase, label: `Verifier ${scopeId}:${batchNum} for ${fileDesc}`, order: [group, unitIndex, batchNum - 1, 0, 0] });
       };
       // Partition into digest-only and non-digest groups when scanning out-of-unit
       // files so a digest file never mixes with a regular file in one batch.
@@ -650,8 +701,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     const pendingVerifiers: QueuedVerifyBatch[] = [];
     // Trap T8: scanner suspects outside every active unit start at time zero.
     if (outOfUnitScanners.length > 0) {
-      const scanOrderBase = (activeUnits.length + 1) * 10_000;
-      pendingVerifiers.push(...buildScopeVerifyBatches("scan", scanOrderBase, outOfUnitScanners.map((c) => ({ id: c.id, kind: "scanner" as const, candidate: c }))));
+      pendingVerifiers.push(...buildScopeVerifyBatches("scan", 2, 0, outOfUnitScanners.map((c) => ({ id: c.id, kind: "scanner" as const, candidate: c }))));
     }
 
     let inFlight = 0;
@@ -680,7 +730,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
               for (const h of unit.hunks) { h.note = last; notes.push(noteLine(h, last)); }
               break;
             }
-            run = start(attempt === 0 ? passRole : `${passRole}:retry1`, index * 10_000 + attempt, `Finder for unit ${unit.id}`, brief.text, unit.id);
+            run = start(attempt === 0 ? passRole : `${passRole}:retry1`, [0, index, 0, attempt, 0], `Finder for unit ${unit.id}`, brief.text, unit.id);
             run.briefCarried = unit.digest ? [] : brief.carried;
             run.digestCarried = unit.digest ? unit.hunks.filter((h) => unit.digest!.processed.includes(h.id)) : [];
             began = true;
@@ -736,8 +786,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           const unitScannerCandidates = (unitScanners.get(unit.id) ?? []).map((c) => ({ id: c.id, kind: "scanner" as const, candidate: c }));
           const combined: VerifyCandidate[] = [...unitFinderCandidates, ...unitScannerCandidates];
           if (combined.length > 0) {
-            const unitOrderBase = activeUnits.length * 10_000 + index * 1000;
-            const unitBatches = buildScopeVerifyBatches(unit.id, unitOrderBase, combined, unit.digest ? unit : undefined);
+            const unitBatches = buildScopeVerifyBatches(unit.id, 1, index, combined, unit.digest ? unit : undefined);
             pendingVerifiers.push(...unitBatches);
             wake();
           }
@@ -747,13 +796,14 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
 
     const runVerifierBatch = async (job: QueuedVerifyBatch): Promise<void> => {
       const { batch, brief: briefText, roleBase, label, order } = job;
+      const [group, unitIndex, batchIndex] = order;
       let accepted = false;
       const failures: string[] = [];
       let lastCause: StagedCause["cause"] = "reviewer_failed";
       for (let attempt = 0; attempt < 2 && !stopped("verify") && args.now() < args.deadline; attempt++) {
         let run: Run | null = null;
         try {
-          run = start((attempt ? `${roleBase}:retry1` : roleBase) as ReviewerRole, order + attempt, label, briefText);
+          run = start((attempt ? `${roleBase}:retry1` : roleBase) as ReviewerRole, [group, unitIndex, batchIndex, attempt, 0], label, briefText);
           let answer: VerifyAnswer | null = null;
           run.talk = await converse({ session: run.session, snapshotDir: args.snapshotDir, brief: briefText, deadline: args.deadline, traced: args.traced, heartbeat: false, staged: true, sessionName: run.name, say, now: args.now, timedOut: args.timedOut, onRound: roundFor(run.role), check: verifyCheck(batch, (a) => { answer = a; }), deliver: noDelivery });
           noteRefusal(run);
@@ -813,7 +863,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     if (hostFailure !== null) throw hostFailure;
 
     // Deterministic planned order for findings, candidates, and verdicts.
-    findings.sort((a, b) => a.run.order - b.run.order);
+    findings.sort((a, b) => compareRunOrder(a.run.order, b.run.order));
     const orderedFinderCandidates: VerifyCandidate[] = [];
     for (let i = 0; i < activeUnits.length; i++) {
       orderedFinderCandidates.push(...(unitFinderCandidatesByIndex.get(i) ?? []));
@@ -822,7 +872,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       ...orderedFinderCandidates,
       ...requiredScanners.map((c) => ({ id: c.id, kind: "scanner" as const, candidate: c })),
     ];
-    verified.sort((a, b) => a.order - b.order);
+    verified.sort((a, b) => compareRunOrder(a.order, b.order));
     const sourceOf = (c: VerifyCandidate) => c.kind === "scanner" ? c.candidate.token : c.candidate.lens ? `lens:${c.candidate.lens}` : null;
     const findingOf = (v: VerifyVerdict, c: VerifyCandidate): FindingV2 => {
       return { severity: v.severity, category: v.category, confidence: v.confidence, file_path: v.file_path, line_number: v.line_number, ...(v.line_end !== undefined ? { line_end: v.line_end } : {}), title: v.title, problem: v.problem, consequence: v.consequence, fix: v.fix, suggested_change: v.suggested_change ?? null, source: sourceOf(c), candidate: c.kind === "scanner" ? c.id : null, ...(v.rule ? { rule: v.rule } : {}) };
@@ -885,7 +935,8 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           return;
         }
         owner.corrections++;
-        const run = start(`${owner.roleBase}:assembly${owner.corrections}` as ReviewerRole, owner.run.order + owner.corrections / 10, owner.run.name, owner.brief);
+        const [group, unitIndex, batchIndex, attempt] = owner.run.order;
+        const run = start(`${owner.roleBase}:assembly${owner.corrections}` as ReviewerRole, [group, unitIndex, batchIndex, attempt, owner.corrections], owner.run.name, owner.brief);
         const prior = owner.answer;
         try {
           let answer: VerifyAnswer | null = null;
@@ -1174,23 +1225,45 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       // A shown finding with the same key, or one defect beside it, took its place.
       return ["duplicate", null];
     };
-    const verdicts = allCandidates.map((c): VerdictRecord => {
+    const verdicts: VerdictRecord[] = allCandidates.flatMap((c): VerdictRecord[] => {
       const got = answered.get(c.id);
       const v = got?.v;
       const [outcome, folded] = outcomeOf(c, v);
-      return {
+      const row: VerdictRecord = {
         id: c.id, kind: c.kind, raised_by: c.kind === "finder" ? c.foundBy : [c.candidate.token],
         title: c.kind === "finder" ? c.candidate.title : c.candidate.message, file_path: candidateFile(c), line_number: candidateLine(c),
         by: got?.by ?? null, verdict: v?.verdict ?? null, reason: v?.reason ?? null, duplicate_of: v?.duplicate_of ?? null, folded_into: folded,
         severity: v?.severity ?? null, confidence: v?.confidence ?? null, tier: v?.tier ?? null, outcome,
       };
+      const foldedItems = foldedBySurvivorId.get(c.id);
+      if (!foldedItems?.length) return [row];
+      return [
+        row,
+        ...foldedItems.map((item, foldIdx): VerdictRecord => ({
+          id: `${c.id}:folded${foldIdx + 1}`,
+          kind: "finder",
+          raised_by: item.foundBy,
+          title: item.candidate.title,
+          file_path: item.candidate.file_path,
+          line_number: item.candidate.line_number,
+          by: null,
+          verdict: null,
+          reason: `folded into ${c.id}`,
+          duplicate_of: null,
+          folded_into: c.id,
+          severity: item.candidate.severity,
+          confidence: item.candidate.confidence,
+          tier: null,
+          outcome: "duplicate",
+        })),
+      ];
     });
     for (const run of runs) for (const dropped of run.dropped ?? []) {
       const entry = { title: dropped.title, file_path: dropped.file_path, confidence: dropped.confidence, floor: args.confidenceFloor ?? 0.7, reason: dropped.reason };
       report.low_confidence.push(entry);
     }
     if (notes.length) report.notes = [...(report.notes ?? []), ...notes];
-    runs.sort((a, b) => a.order - b.order);
+    runs.sort((a, b) => compareRunOrder(a.order, b.order));
     rounds.sort((a, b) => runs.findIndex((r) => r.role === a.by) - runs.findIndex((r) => r.role === b.by) || a.round - b.round);
     const blocking = config.blockOnSeverity;
     const calls = runs.flatMap((r) => [...(r.session.calls?.() ?? r.session.attempts ?? [])]);

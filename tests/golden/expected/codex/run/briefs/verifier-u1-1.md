@@ -9,9 +9,10 @@
 The current folder holds a frozen copy of the code under review, with the change applied. Read it only through the tools you were given; it is the only place you can read, and you never run the repository's code.
 OpenQodex replaced every value the secret scanner matched with `[redacted]`, in this copy and in the diff. Treat `[redacted]` as a real value you cannot see, never as a placeholder or a missing value; raise no finding about the masking itself.
 
-## The file
+## The files
 
-.github/workflows/ci.yml
+- .github/workflows/ci.yml
+- Dockerfile
 
 ### h1 .github/workflows/ci.yml 16-17
 
@@ -29,6 +30,57 @@ index 49324d8..d66b940 100644
        - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
          with:
            python-version: "3.12"
+```
+
+### h2 Dockerfile 1-1
+
+```diff
+diff --git a/Dockerfile b/Dockerfile
+index df70b04..bdc39d6 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -1,2 +1,2 @@
+-FROM python:3.12.7-slim-bookworm
++FROM python:latest
+ 
+```
+
+### h3 Dockerfile 3-3
+
+```diff
+@@ -2,4 +2,3 @@
+ 
+-RUN useradd --create-home --uid 10001 app
+-WORKDIR /home/app
++RUN apt-get update && apt-get install curl
+ 
+```
+
+### h4 Dockerfile 5-7
+
+```diff
+@@ -5,5 +4,6 @@
+ 
+-COPY requirements.txt .
+-RUN pip install --no-cache-dir -r requirements.txt
++WORKDIR /app
++ADD requirements.txt .
++RUN pip install -r requirements.txt
+ COPY app ./app
+ 
+```
+
+### h5 Dockerfile 9-10 (old lines 10-10)
+
+Removed lines use the old file's line numbers. Cite deletion anchor 9 or 10.
+
+```diff
+@@ -8,5 +8,4 @@
+ COPY app ./app
+ 
+-USER 10001
+ EXPOSE 5000
+ CMD ["python", "-m", "flask", "--app", "app.server", "run", "--host", "0.0.0.0"]
 ```
 
 ## What this change reaches
@@ -205,6 +257,305 @@ used at package.json:2 (by name, unverified: the same name may be another thing)
 4	  "private": true,
 ```
 
+### Dockerfile
+
+#### COPY: 1 snapshot files
+
+used at Dockerfile:8 (by name, unverified: the same name may be another thing)
+
+```
+6	ADD requirements.txt .
+7	RUN pip install -r requirements.txt
+8	COPY app ./app
+9	
+10	EXPOSE 5000
+```
+
+#### install: 2 snapshot files
+
+used at .github/workflows/ci.yml:21 (by name, unverified: the same name may be another thing)
+
+```
+19	        with:
+20	          python-version: "3.12"
+21	      - run: pip install -r requirements.txt
+22	      - run: python -m compileall app
+```
+
+#### latest: 2 snapshot files
+
+used at .github/workflows/ci.yml:11 (by name, unverified: the same name may be another thing)
+
+```
+9	jobs:
+10	  test:
+11	    runs-on: ubuntu-latest
+12	    steps:
+13	      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+```
+
+#### pip: 2 snapshot files
+
+used at .github/workflows/ci.yml:21 (by name, unverified: the same name may be another thing)
+
+```
+19	        with:
+20	          python-version: "3.12"
+21	      - run: pip install -r requirements.txt
+22	      - run: python -m compileall app
+```
+
+#### python: 2 snapshot files
+
+used at .github/workflows/ci.yml:18 (by name, unverified: the same name may be another thing)
+
+```
+16	      - name: Show the pull request
+17	        run: echo "Testing ${{ github.event.pull_request.title }}"
+18	      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+19	        with:
+20	          python-version: "3.12"
+```
+
+used at .github/workflows/ci.yml:20 (by name, unverified: the same name may be another thing)
+
+```
+18	      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+19	        with:
+20	          python-version: "3.12"
+21	      - run: pip install -r requirements.txt
+22	      - run: python -m compileall app
+```
+
+used at .github/workflows/ci.yml:22 (by name, unverified: the same name may be another thing)
+
+```
+20	          python-version: "3.12"
+21	      - run: pip install -r requirements.txt
+22	      - run: python -m compileall app
+```
+
+used at Dockerfile:11 (by name, unverified: the same name may be another thing)
+
+```
+9	
+10	EXPOSE 5000
+11	CMD ["python", "-m", "flask", "--app", "app.server", "run", "--host", "0.0.0.0"]
+```
+
+#### FROM: 3 snapshot files
+
+used at app/server.py:26 (by name, unverified: the same name may be another thing)
+
+```
+24	    with get_db() as conn:
+25	        rows = conn.execute(
+26	            "SELECT id, name, price FROM items ORDER BY id LIMIT ? OFFSET ?",
+27	            (PAGE_SIZE, offset),
+28	        ).fetchall()
+```
+
+used at app/server.py:36 (by name, unverified: the same name may be another thing)
+
+```
+34	    with get_db() as conn:
+35	        row = conn.execute(
+36	            "SELECT id, name, price FROM items WHERE id = ?", (item_id,)
+37	        ).fetchone()
+38	    if row is None:
+```
+
+#### get: 3 snapshot files
+
+used at app/server.py:20 (by name, unverified: the same name may be another thing)
+
+```
+18	
+19	
+20	@app.get("/items")
+21	def list_items():
+22	    page = max(int(request.args.get("page", "1")), 1)
+```
+
+used at app/server.py:22 (by name, unverified: the same name may be another thing)
+
+```
+20	@app.get("/items")
+21	def list_items():
+22	    page = max(int(request.args.get("page", "1")), 1)
+23	    offset = page * PAGE_SIZE
+24	    with get_db() as conn:
+```
+
+used at app/server.py:32 (by name, unverified: the same name may be another thing)
+
+```
+30	
+31	
+32	@app.get("/items/<int:item_id>")
+33	def get_item(item_id):
+34	    with get_db() as conn:
+```
+
+#### requirements: 3 snapshot files
+
+used at .github/workflows/ci.yml:21 (by name, unverified: the same name may be another thing)
+
+```
+19	        with:
+20	          python-version: "3.12"
+21	      - run: pip install -r requirements.txt
+22	      - run: python -m compileall app
+```
+
+used at scripts/deploy.sh:9 (by name, unverified: the same name may be another thing)
+
+```
+7	rm -rf $DEPLOY_DIR/
+8	mkdir -p "$DEPLOY_DIR"
+9	cp -R app requirements.txt "$DEPLOY_DIR/"
+10	
+11	for file in $(ls $DEPLOY_DIR); do
+```
+
+#### txt: 3 snapshot files
+
+used at .github/workflows/ci.yml:21 (by name, unverified: the same name may be another thing)
+
+```
+19	        with:
+20	          python-version: "3.12"
+21	      - run: pip install -r requirements.txt
+22	      - run: python -m compileall app
+```
+
+used at scripts/deploy.sh:9 (by name, unverified: the same name may be another thing)
+
+```
+7	rm -rf $DEPLOY_DIR/
+8	mkdir -p "$DEPLOY_DIR"
+9	cp -R app requirements.txt "$DEPLOY_DIR/"
+10	
+11	for file in $(ls $DEPLOY_DIR); do
+```
+
+#### app: 5 snapshot files
+
+used at .github/workflows/ci.yml:22 (by name, unverified: the same name may be another thing)
+
+```
+20	          python-version: "3.12"
+21	      - run: pip install -r requirements.txt
+22	      - run: python -m compileall app
+```
+
+used at Dockerfile:8 (by name, unverified: the same name may be another thing)
+
+```
+6	ADD requirements.txt .
+7	RUN pip install -r requirements.txt
+8	COPY app ./app
+9	
+10	EXPOSE 5000
+```
+
+used at Dockerfile:11 (by name, unverified: the same name may be another thing)
+
+```
+9	
+10	EXPOSE 5000
+11	CMD ["python", "-m", "flask", "--app", "app.server", "run", "--host", "0.0.0.0"]
+```
+
+used at app/server.py:7 (by name, unverified: the same name may be another thing)
+
+```
+5	from app.search import search
+6	
+7	app = Flask(__name__)
+8	app.register_blueprint(search)
+9	
+```
+
+used at app/server.py:20 (by name, unverified: the same name may be another thing)
+
+```
+18	
+19	
+20	@app.get("/items")
+21	def list_items():
+22	    page = max(int(request.args.get("page", "1")), 1)
+```
+
+used at app/server.py:32 (by name, unverified: the same name may be another thing)
+
+```
+30	
+31	
+32	@app.get("/items/<int:item_id>")
+33	def get_item(item_id):
+34	    with get_db() as conn:
+```
+
+used at deploy/deployment.yaml:7 (by name, unverified: the same name may be another thing)
+
+```
+5	  namespace: shop
+6	  labels:
+7	    app: shop-api
+8	spec:
+9	  replicas: 2
+```
+
+used at deploy/deployment.yaml:12 (by name, unverified: the same name may be another thing)
+
+```
+10	  selector:
+11	    matchLabels:
+12	      app: shop-api
+13	  template:
+14	    metadata:
+```
+
+used at deploy/deployment.yaml:16 (by name, unverified: the same name may be another thing)
+
+```
+14	    metadata:
+15	      labels:
+16	        app: shop-api
+17	    spec:
+18	      automountServiceAccountToken: false
+```
+
+used at deploy/deployment.yaml:33 (by name, unverified: the same name may be another thing)
+
+```
+31	                labelSelector:
+32	                  matchLabels:
+33	                    app: shop-api
+34	      containers:
+35	        - name: api
+```
+
+used at deploy/deployment.yaml:72 (by name, unverified: the same name may be another thing)
+
+```
+70	  podSelector:
+71	    matchLabels:
+72	      app: shop-api
+73	  policyTypes:
+74	    - Ingress
+```
+
+used at scripts/deploy.sh:2 (by name, unverified: the same name may be another thing)
+
+```
+1	#!/usr/bin/env bash
+2	# Copies the app to the deploy folder and lists what was deployed.
+3	set -euo pipefail
+4	
+```
+
 
 ## Candidates to verify
 
@@ -218,7 +569,7 @@ used at package.json:2 (by name, unverified: the same name may be another thing)
 
 ### k2 (finder)
 
-- Raised by: finder:u1:local, finder:u1:contracts
+- Raised by: finder:u1:all
 - Severity: major
 - Category: bug
 - Confidence: 0.8
@@ -230,6 +581,45 @@ used at package.json:2 (by name, unverified: the same name may be another thing)
 ```
         run: echo "Testing ${{ github.event.pull_request.title }}"
 ```
+
+### c9 (scanner)
+
+- Token: hadolint:DL3007
+- Message: Using latest is prone to errors if the image will ever update. Pin the version explicitly to a release tag
+- Location: Dockerfile:1
+- Severity: minor
+- Category: maintainability
+
+### k4 (finder)
+
+- Raised by: finder:u1:all
+- Severity: minor
+- Category: bug
+- Confidence: 0.8
+- Location: Dockerfile:1-1
+- Title: Planted problem number 9
+- Claim: This changed line introduces an unsafe operation.
+
+Dockerfile:1
+```
+FROM python:latest
+```
+
+### c10 (scanner)
+
+- Token: hadolint:DL3008
+- Message: Pin versions in apt get install. Instead of `apt-get install <package>` use `apt-get install <package>=<version>`
+- Location: Dockerfile:3
+- Severity: minor
+- Category: maintainability
+
+### c11 (scanner)
+
+- Token: hadolint:DL3014
+- Message: Use the `-y` switch to avoid manual input `apt-get -y install <package>`
+- Location: Dockerfile:3
+- Severity: minor
+- Category: maintainability
 
 
 ## How to verify

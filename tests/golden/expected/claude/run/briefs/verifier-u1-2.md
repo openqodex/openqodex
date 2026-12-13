@@ -393,6 +393,22 @@ used at scripts/deploy.sh:2 (by name, unverified: the same name may be another t
 
 ## Candidates to verify
 
+### c21 (scanner)
+
+- Token: hadolint:DL3009
+- Message: Delete the apt lists (/var/lib/apt/lists) after installing something
+- Location: Dockerfile:3
+- Severity: nitpick
+- Category: maintainability
+
+### c22 (scanner)
+
+- Token: hadolint:DL3015
+- Message: Avoid additional packages by specifying `--no-install-recommends`
+- Location: Dockerfile:3
+- Severity: nitpick
+- Category: maintainability
+
 ### c3 (scanner)
 
 - Token: hadolint:DL3020
@@ -403,17 +419,27 @@ used at scripts/deploy.sh:2 (by name, unverified: the same name may be another t
 
 ### k3 (finder)
 
-- Raised by: finder:u1:local, finder:u1:contracts
+- Raised by: finder:u1:all
 - Severity: major
 - Category: bug
 - Confidence: 0.8
 - Location: Dockerfile:6-6
 - Title: Planted problem number 3
-- Claim: This changed line introduces an unsafe operation.
+- Claim: This changed line introduces an unsafe operation. Also raised at line 3 (Planted problem number 10): This changed line introduces an unsafe operation. Also raised at line 7 (Planted problem number 12): This changed line introduces an unsafe operation.
 
 Dockerfile:6
 ```
 ADD requirements.txt .
+```
+
+Dockerfile:3
+```
+RUN apt-get update && apt-get install curl
+```
+
+Dockerfile:7
+```
+RUN pip install -r requirements.txt
 ```
 
 ### c12 (scanner)
@@ -424,24 +450,9 @@ ADD requirements.txt .
 - Severity: minor
 - Category: maintainability
 
-### k6 (finder)
+### k5 (finder)
 
-- Raised by: finder:u1:local, finder:u1:contracts
-- Severity: minor
-- Category: bug
-- Confidence: 0.8
-- Location: Dockerfile:7-7
-- Title: Planted problem number 12
-- Claim: This changed line introduces an unsafe operation.
-
-Dockerfile:7
-```
-RUN pip install -r requirements.txt
-```
-
-### k7 (finder)
-
-- Raised by: finder:u1:local, finder:u1:contracts
+- Raised by: finder:u1:all
 - Severity: major
 - Category: bug
 - Confidence: 0.8
@@ -513,16 +524,16 @@ The example's code and claims are illustrations. Use the candidates and code fro
   "change_id": "597352237e51",
   "verdicts": [
     {
-      "id": "c3",
+      "id": "c21",
       "verdict": "confirmed",
-      "reason": "Dockerfile:6 builds SQL from request input without a bound parameter.",
+      "reason": "Dockerfile:3 builds SQL from request input without a bound parameter.",
       "duplicate_of": null,
       "severity": "critical",
       "category": "security",
       "confidence": 0.9,
       "file_path": "Dockerfile",
-      "line_number": 6,
-      "line_end": 6,
+      "line_number": 3,
+      "line_end": 3,
       "title": "Query built from request input",
       "problem": "The search query puts q from the request straight into the SQL text.",
       "consequence": "Anyone who can call search can read or change every row.",

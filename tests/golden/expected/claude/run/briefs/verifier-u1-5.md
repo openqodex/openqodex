@@ -9,22 +9,76 @@
 The current folder holds a frozen copy of the code under review, with the change applied. Read it only through the tools you were given; it is the only place you can read, and you never run the repository's code.
 OpenQodex replaced every value the secret scanner matched with `[redacted]`, in this copy and in the diff. Treat `[redacted]` as a real value you cannot see, never as a placeholder or a missing value; raise no finding about the masking itself.
 
-## The file
+## The files
 
-app/config.py
+- package-lock.json
+- scripts/deploy.sh
 
-### h6 app/config.py 1-3
+### h14 package-lock.json 11-11
 
 ```diff
-diff --git a/app/config.py b/app/config.py
-new file mode 100644
-index 0000000..10def54
---- /dev/null
-+++ b/app/config.py
-@@ -0,0 +1,3 @@
-+# Payment settings for the demo shop.
-+STRIPE_KEY = "[redacted]"
-+CURRENCY = "usd"
+diff --git a/package-lock.json b/package-lock.json
+index 3c85fc0..1f8bfd5 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -8,7 +8,7 @@
+       "name": "demo-shop",
+       "version": "1.0.0",
+       "dependencies": {
+-        "lodash": "4.18.1"
++        "lodash": "4.17.15"
+       }
+     },
+     "node_modules/lodash": {
+```
+
+### h15 package-lock.json 15-17
+
+```diff
+@@ -12,9 +12,9 @@
+       }
+     },
+     "node_modules/lodash": {
+-      "version": "4.18.1",
+-      "resolved": "https://registry.npmjs.org/lodash/-/lodash-4.18.1.tgz",
+-      "integrity": "sha512-dMInicTPVE8d1e5otfwmmjlxkZoUpiVLwyeTdUsi/Caj/gfzzblBcCE5sRHV/AsjuCmxWrte2TNGSYuCeCq+0Q==",
++      "version": "4.17.15",
++      "resolved": "https://registry.npmjs.org/lodash/-/lodash-4.17.15.tgz",
++      "integrity": "sha512-8xOcRHvCjnocdS5cpwXQXVzmmh5e5+saE2QGoeQmbKmRS6J3VQppPOIt0MnmE+4xlZoumy0GPG0D0MVIQbNA1A==",
+       "license": "MIT"
+     }
+   }
+```
+
+### h17 scripts/deploy.sh 7-7
+
+```diff
+diff --git a/scripts/deploy.sh b/scripts/deploy.sh
+index c4ee6c8..1baa846 100755
+--- a/scripts/deploy.sh
++++ b/scripts/deploy.sh
+@@ -4,7 +4,7 @@
+ 
+ DEPLOY_DIR="${DEPLOY_DIR:-/srv/demo}"
+ 
+-rm -rf "${DEPLOY_DIR:?}/"
++rm -rf $DEPLOY_DIR/
+ mkdir -p "$DEPLOY_DIR"
+ cp -R app requirements.txt "$DEPLOY_DIR/"
+ 
+```
+
+### h18 scripts/deploy.sh 11-11
+
+```diff
+@@ -8,6 +8,6 @@
+ mkdir -p "$DEPLOY_DIR"
+ cp -R app requirements.txt "$DEPLOY_DIR/"
+ 
+-for file in "$DEPLOY_DIR"/*; do
++for file in $(ls $DEPLOY_DIR); do
+   echo "deployed: $file"
+ done
 ```
 
 ## What this change reaches
@@ -50,29 +104,145 @@ Files that import a changed file:
 What the graph could not see:
 - In the changed files and their callers' files, 6 call sites could not be bound to one definition (6 no-receiver-type), listed in `.openqodex-review/graph/unknowns.json`.
 
+## Code around the change
+
+The identifiers on the changed lines, and where the repository declares and uses them. Graph entries are certain callers; name matches are unverified. Read the other side of every changed call here before judging it.
+
+### scripts/deploy.sh
+
+#### DEPLOY\_DIR: 1 snapshot files
+
+used at scripts/deploy.sh:5 (by name, unverified: the same name may be another thing)
+
+```
+3	set -euo pipefail
+4	
+5	DEPLOY_DIR="${DEPLOY_DIR:-/srv/demo}"
+6	
+7	rm -rf $DEPLOY_DIR/
+```
+
+used at scripts/deploy.sh:8 (by name, unverified: the same name may be another thing)
+
+```
+6	
+7	rm -rf $DEPLOY_DIR/
+8	mkdir -p "$DEPLOY_DIR"
+9	cp -R app requirements.txt "$DEPLOY_DIR/"
+10	
+```
+
+used at scripts/deploy.sh:9 (by name, unverified: the same name may be another thing)
+
+```
+7	rm -rf $DEPLOY_DIR/
+8	mkdir -p "$DEPLOY_DIR"
+9	cp -R app requirements.txt "$DEPLOY_DIR/"
+10	
+11	for file in $(ls $DEPLOY_DIR); do
+```
+
+#### file: 1 snapshot files
+
+used at scripts/deploy.sh:12 (by name, unverified: the same name may be another thing)
+
+```
+10	
+11	for file in $(ls $DEPLOY_DIR); do
+12	  echo "deployed: $file"
+13	done
+```
+
+
+## Docs and surfaces this change touches
+
+Docs, comments, schemas and code that match flags, environment variables, routes, keys, error codes or names from this change. Check whether the change makes any line here stale or contradicts it.
+
+- `DEPLOY_DIR` (env, from scripts/deploy.sh:7):
+  - scripts/deploy.sh:5 (code): `DEPLOY_DIR="${DEPLOY_DIR:-/srv/demo}"`
+  - scripts/deploy.sh:8 (code): `mkdir -p "$DEPLOY_DIR"`
+  - scripts/deploy.sh:9 (code): `cp -R app requirements.txt "$DEPLOY_DIR/"`
+  - scripts/deploy.sh:7 (code): `rm -rf $DEPLOY_DIR/`
+  - scripts/deploy.sh:11 (code): `for file in $(ls $DEPLOY_DIR); do`
+
+
 ## Candidates to verify
 
-### c1 (scanner)
+### k12 (finder)
 
-- Token: gitleaks:stripe-access-token
-- Message: Found a Stripe Access Token, posing a risk to payment processing services and sensitive financial data.
-- Location: app/config.py:2
-- Severity: major
-- Category: security
-
-### k1 (finder)
-
-- Raised by: finder:u1:local, finder:u1:contracts
+- Raised by: finder:u1:all
 - Severity: major
 - Category: bug
 - Confidence: 0.8
-- Location: app/config.py:2-2
-- Title: Planted problem number 1
+- Location: package-lock.json:11-11
+- Title: Planted vulnerable-lodash problem
 - Claim: This changed line introduces an unsafe operation.
 
-app/config.py:2
+package-lock.json:11
 ```
-STRIPE_KEY = "[redacted]"
+        "lodash": "4.17.15"
+```
+
+### c16 (scanner)
+
+- Token: shellcheck:SC2115
+- Message: Use "${var:?}" to ensure this never expands to / .
+- Location: scripts/deploy.sh:7
+- Severity: minor
+- Category: maintainability
+
+### c23 (scanner)
+
+- Token: shellcheck:SC2086
+- Message: Double quote to prevent globbing and word splitting.
+- Location: scripts/deploy.sh:7
+- Severity: nitpick
+- Category: maintainability
+
+### k9 (finder)
+
+- Raised by: finder:u1:all
+- Severity: minor
+- Category: bug
+- Confidence: 0.8
+- Location: scripts/deploy.sh:7-7
+- Title: Planted problem number 16
+- Claim: This changed line introduces an unsafe operation.
+
+scripts/deploy.sh:7
+```
+rm -rf $DEPLOY_DIR/
+```
+
+### c24 (scanner)
+
+- Token: shellcheck:SC2086
+- Message: Double quote to prevent globbing and word splitting.
+- Location: scripts/deploy.sh:11
+- Severity: nitpick
+- Category: maintainability
+
+### c7 (scanner)
+
+- Token: shellcheck:SC2045
+- Message: Iterating over ls output is fragile. Use globs.
+- Location: scripts/deploy.sh:11
+- Severity: major
+- Category: maintainability
+
+### k8 (finder)
+
+- Raised by: finder:u1:all
+- Severity: major
+- Category: bug
+- Confidence: 0.8
+- Location: scripts/deploy.sh:11-11
+- Title: Planted problem number 7
+- Claim: This changed line introduces an unsafe operation.
+
+scripts/deploy.sh:11
+```
+for file in $(ls $DEPLOY_DIR); do
 ```
 
 
@@ -134,16 +304,16 @@ The example's code and claims are illustrations. Use the candidates and code fro
   "change_id": "597352237e51",
   "verdicts": [
     {
-      "id": "c1",
+      "id": "k12",
       "verdict": "confirmed",
-      "reason": "app/config.py:2 builds SQL from request input without a bound parameter.",
+      "reason": "package-lock.json:11 builds SQL from request input without a bound parameter.",
       "duplicate_of": null,
       "severity": "critical",
       "category": "security",
       "confidence": 0.9,
-      "file_path": "app/config.py",
-      "line_number": 2,
-      "line_end": 2,
+      "file_path": "package-lock.json",
+      "line_number": 11,
+      "line_end": 11,
       "title": "Query built from request input",
       "problem": "The search query puts q from the request straight into the SQL text.",
       "consequence": "Anyone who can call search can read or change every row.",

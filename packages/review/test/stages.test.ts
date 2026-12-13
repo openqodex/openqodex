@@ -35,6 +35,11 @@
 // finding whose key an observation shares (never folds: that key does not
 // count), a key cycle (one key stays), an id cycle (rejected by the
 // verifier answer check, evidence-check.test.ts).
+// Unit pipeline defects: at 11 or more units, unit 11's verifier sort key
+// collides with out-of-unit scanner verifiers so shuffled completion order
+// changes saved verdicts and session order; folding near-duplicate finder
+// candidates drops a distinct second bug's title and claim from the verifier
+// brief and leaves no record of the folded candidate.
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -1646,6 +1651,51 @@ describe("Piece 4: shared unit pipeline, checked refutations, and unresolved -> 
     expect(forward.sessions).toEqual(["finder:u1:all", "finder:u2:all", "finder:u3:all", "finder:u4:all", "verifier:u1:1", "verifier:u2:1", "verifier:u3:1", "verifier:u4:1"]);
   });
 
+  it("keeps deterministic session and finding order at 12 units plus out-of-unit scanner suspects under shuffled completion (Trap T6)", async () => {
+    const files = Array.from({ length: 12 }, (_, i) => `f${String(i + 1).padStart(2, "0")}.txt`);
+    const runWithDelays = async (finderDelays: Record<string, number>, verifierDelays: Record<string, number>) => {
+      const f = setup(async (answer, request, brief) => {
+        if (brief.unit) {
+          await new Promise((resolve) => setTimeout(resolve, finderDelays[brief.unit!.id] ?? 0));
+        } else {
+          const role = request.callId.replace(/-\d+$/, "");
+          await new Promise((resolve) => setTimeout(resolve, verifierDelays[role] ?? 0));
+        }
+        return answer;
+      }, [...files]);
+      const baseHunks = obligations(f.change, () => "unsafe operation\nsafe operation\n");
+      f.args.inventory = baseHunks;
+      f.args.units = unitsOf(f.change, baseHunks);
+      writeFileSync(join(f.dir, "lock.txt"), "unsafe lock\n");
+      f.change.files.push({ path: "lock.txt", status: "modified", oldPath: null, binary: false });
+      f.change.changedPaths.push("lock.txt");
+      f.change.coverage.set("lock.txt", makeLineSet([1]));
+      f.scan.candidates.push(scanner("lock.txt", "c1"));
+      const r = await runStagedReview(f.args);
+      expect(r.missing).toEqual([]);
+      return {
+        verdicts: r.verdicts,
+        sessions: r.sessions.map((s) => s.role),
+        findings: r.report.findings.map((x) => [x.file_path, x.title]),
+        submissionFindings: r.submission.findings.map((x) => [x.file_path, x.title]),
+      };
+    };
+    const scanFast = await runWithDelays(
+      { u1: 1, u2: 2, u3: 3, u4: 4, u11: 20, u12: 5 },
+      { "verifier:scan:1": 0, "verifier:u11:1": 30, "verifier:u12:1": 10 },
+    );
+    const unit11Fast = await runWithDelays(
+      { u1: 15, u2: 14, u3: 13, u4: 12, u11: 0, u12: 1 },
+      { "verifier:scan:1": 40, "verifier:u11:1": 0, "verifier:u12:1": 0 },
+    );
+    expect(unit11Fast).toEqual(scanFast);
+    expect(scanFast.sessions).toEqual([
+      ...Array.from({ length: 12 }, (_, i) => `finder:u${i + 1}:all`),
+      ...Array.from({ length: 12 }, (_, i) => `verifier:u${i + 1}:1`),
+      "verifier:scan:1",
+    ]);
+  });
+
   it("verifies a unit's scanner candidates even when its finder fails, and verifies out-of-unit scanner candidates at time zero (Trap T8)", async () => {
     let releaseU2!: () => void;
     const holdU2 = new Promise<void>((resolve) => { releaseU2 = resolve; });
@@ -1883,5 +1933,86 @@ describe("Piece 6: near-duplicate finder candidate folding", () => {
     expect(sent[0]!.confidence).toBe(0.9);
     expect(sent[0]!.evidence.map((e) => e.line_number)).toEqual([4, 1]);
     expect(sent[1]!.title).toBe("Distinct bug further down");
+  });
+
+  it("carries a folded distinct bug's title and claim into the verifier brief and records it as folded into the survivor", async () => {
+    const f = setup((answer) => {
+      if (answer.version === "find-2") {
+        answer.candidates = [
+          {
+            ...candidate("a.txt", "Off-by-one loop bound"),
+            line_number: 10,
+            category: "bug",
+            confidence: 0.7,
+            claim: "Loop uses <= instead of < and reads past the array end.",
+            evidence: [{ file_path: "a.txt", line_number: 10, quote: "unsafe operation" }],
+          },
+          {
+            ...candidate("a.txt", "Missing null check"),
+            line_number: 12,
+            category: "bug",
+            confidence: 0.9,
+            claim: "User object is dereferenced without checking for null.",
+            evidence: [{ file_path: "a.txt", line_number: 12, quote: "unsafe operation" }],
+          },
+          {
+            ...candidate("a.txt", "Unclosed file handle"),
+            line_number: 20,
+            category: "bug",
+            confidence: 0.8,
+            claim: "File handle leaks when an exception is thrown.",
+            evidence: [{ file_path: "a.txt", line_number: 20, quote: "unsafe operation" }],
+          },
+        ];
+      }
+      if (answer.version === "verify-1") {
+        for (const v of answer.verdicts) {
+          if (v.id === "k1") v.line_number = 12;
+          else if (v.id === "k2") v.line_number = 20;
+          else if (v.id === "c1") v.line_number = 10;
+        }
+      }
+      return answer;
+    }, ["a.txt"]);
+    writeFileSync(join(f.dir, "a.txt"), "unsafe operation\n".repeat(22));
+    f.change.coverage.set("a.txt", makeLineSet([10, 12, 20]));
+    f.change.diffs = [{
+      path: "a.txt",
+      text: "diff --git a/a.txt b/a.txt\n@@ -1,20 +1,20 @@\n" + Array.from({ length: 20 }, () => "+unsafe operation").join("\n") + "\n",
+    }];
+    f.scan.candidates.push({ ...scanner("a.txt", "c1"), lineStart: 10, lineEnd: 10 });
+    const shared = { change: f.change, scan: f.scan, config: f.config, lenses: [], secrets: [] };
+    f.args.verifyBrief = (batch) => {
+      const b = buildVerifyBrief(shared, batch);
+      f.realBriefs.set(b.text, { batch });
+      return b;
+    };
+    const r = await runStagedReview(f.args);
+    expect(r.missing).toEqual([]);
+    const verifyBriefs = f.requests.filter((req) => req.purpose === "verify").map((req) => req.messages[1]!.text);
+    expect(verifyBriefs).toHaveLength(1);
+    const briefText = verifyBriefs[0]!;
+    // Both titles and claims reach the verifier brief under survivor k1, while k2 keeps its sequential id and c1 is never folded.
+    expect(briefText).toContain("### k1 (finder)");
+    expect(briefText).toContain("### k2 (finder)");
+    expect(briefText).toContain("### c1 (scanner)");
+    expect(briefText).toContain("Missing null check");
+    expect(briefText).toContain("Off-by-one loop bound");
+    expect(briefText).toContain("User object is dereferenced without checking for null.");
+    expect(briefText).toContain("Loop uses <= instead of < and reads past the array end.");
+    // The folded suspect is recorded in verdicts with folded_into pointing to the survivor.
+    expect(r.verdicts).toContainEqual(expect.objectContaining({
+      kind: "finder",
+      raised_by: ["finder:u1:all"],
+      title: "Off-by-one loop bound",
+      file_path: "a.txt",
+      line_number: 10,
+      by: null,
+      verdict: null,
+      folded_into: "k1",
+      outcome: "duplicate",
+    }));
+    expect(r.verdicts.find((v) => v.title === "Off-by-one loop bound")?.reason).toContain("k1");
+    expect(r.verdicts.map((v) => v.id)).toEqual(["k1", "k1:folded1", "k2", "c1"]);
   });
 });
