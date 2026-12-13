@@ -30,6 +30,7 @@ import {
   ensureHistoryIgnored,
   historyMonthPath,
   parseHistoryLine,
+  readRepoHistorySummary,
   type ReviewHistoryLine,
 } from "../src/history.js";
 import { runReview } from "../src/review-run.js";
@@ -292,5 +293,46 @@ describe("8. comment history writer", () => {
     expect(await appendCommentHistory(dir, line, { env: {} })).toBe(true);
     const text = readFileSync(join(dir, historyMonthPath(line.at)), "utf8").trim();
     expect(parseHistoryLine(text)).toEqual(line);
+  });
+});
+
+describe("9. readRepoHistorySummary guards", () => {
+  it("skips reading in CI and with --report-dir even when valid history exists", async () => {
+    const dir = makeRepo("read-ci");
+    expect(await appendReviewHistory(dir, sampleReviewLine("2026-12-10T10:00:00.000Z"), { env: {} })).toBe(true);
+    expect(await readRepoHistorySummary(dir, { env: { CI: "true" } })).toBeNull();
+    expect(await readRepoHistorySummary(dir, { env: { GITHUB_ACTIONS: "true" } })).toBeNull();
+    expect(await readRepoHistorySummary(dir, { env: {}, reportDir: join(home, "rep") })).toBeNull();
+    const ok = await readRepoHistorySummary(dir, { env: {} });
+    expect(ok?.reviews).toBe(1);
+  });
+
+  it("skips a git-tracked history file so committed data never enters the page", async () => {
+    const dir = makeRepo("read-tracked");
+    const rel = historyMonthPath("2026-11-10T10:00:00.000Z");
+    mkdirSync(join(dir, ".openqodex", "reviews", "history"), { recursive: true });
+    writeFileSync(join(dir, rel), `${JSON.stringify(sampleReviewLine("2026-11-10T10:00:00.000Z"))}\n`);
+    git(dir, "add", "-f", rel);
+    git(dir, "commit", "-qm", "Track history file");
+
+    expect(await readRepoHistorySummary(dir, { env: {} })).toBeNull();
+
+    // An ignored month file beside the tracked one is still read.
+    expect(await appendReviewHistory(dir, sampleReviewLine("2026-12-10T10:00:00.000Z"), { env: {} })).toBe(true);
+    const summary = await readRepoHistorySummary(dir, { env: {} });
+    expect(summary?.reviews).toBe(1);
+  });
+
+  it("skips corrupt JSONL lines while keeping valid review lines in the same file", async () => {
+    const dir = makeRepo("read-corrupt");
+    const rel = historyMonthPath("2026-12-12T10:00:00.000Z");
+    mkdirSync(join(dir, ".openqodex", "reviews", "history"), { recursive: true });
+    const valid1 = JSON.stringify(sampleReviewLine("2026-12-12T10:00:00.000Z"));
+    const valid2 = JSON.stringify(sampleReviewLine("2026-12-12T11:00:00.000Z"));
+    writeFileSync(join(dir, rel), `${valid1}\n{not valid json\n{"v":1,"type":"review","bad":true}\n\n${valid2}\n`);
+
+    const summary = await readRepoHistorySummary(dir, { env: {} });
+    expect(summary?.reviews).toBe(2);
+    expect(summary?.complete).toBe(2);
   });
 });
