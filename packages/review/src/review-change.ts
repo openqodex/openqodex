@@ -1594,9 +1594,16 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       if (late !== null && !isBreach(talk.failure)) talk.failure = late;
       if (late !== null || (!model && isBreach(talk.failure))) breached = true;
       if (ctx.canRestart && seat !== null && cannotServe(talk.failure) && (await keptBoundary(talk.trace, modelTalk?.log ?? []))) return { restart: "failed", reason: talk.failure!, calls: metered?.calls() ?? modelTalk?.attempts ?? [] };
-      // An answer taken before a boundary breach does not count, as in
-      // stages.ts: discard its findings and its candidate counts.
-      if (breached) {
+      clock.enter("finalize");
+      if (talk.failure !== null) warn(`openqodex: ${talk.failure}`);
+      const common = await hashTree(prep.snapshot.tree);
+      ctx.moved = common !== before;
+      const after = copyIntact() ? common : null;
+      const singlePassBoundary = breached || after === null || ctx.moved || (model ? modelToolBreached(modelTalk?.log ?? []) : traced && crossedBoundary(talk.trace, tools));
+      // An answer taken before any boundary breach (late breach, snapshot change,
+      // modified review copy, or outside/unallowed tool call) does not count,
+      // as in stages.ts: discard its findings and its candidate counts.
+      if (singlePassBoundary) {
         talk.report = null;
         talk.checked = null;
         talk.submission = null;
@@ -1604,12 +1611,6 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         talk.required = 0;
         talk.disposed = 0;
       }
-      clock.enter("finalize");
-      if (talk.failure !== null) warn(`openqodex: ${talk.failure}`);
-      const common = await hashTree(prep.snapshot.tree);
-      ctx.moved = common !== before;
-      const after = copyIntact() ? common : null;
-      const singlePassBoundary = breached || after === null || ctx.moved || (model ? modelToolBreached(modelTalk?.log ?? []) : traced && crossedBoundary(talk.trace, tools));
 
       if (model) {
         const evidence = modelEvidence({ role: "primary", model: model.reviewer.model, session: modelTalk, talk, change, snapshot: { tree: prep.tree, before, after }, diffFiles: brief.diffFiles, lineCount, secrets: p.secrets, startedAt: startedIso });

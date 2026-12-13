@@ -36,6 +36,12 @@
 // 12. A single-pass reviewer answers with findings and candidate counts, then
 //     breaches after close(): the incomplete report keeps the findings and
 //     candidate counts (issue 548).
+// 13. A single-pass reviewer modifies the snapshot while answering cleanly:
+//     the incomplete report still keeps findings and candidate counts.
+// 14. A single-pass traced reviewer answers cleanly in round 1 and reads outside
+//     the snapshot in round 2: the incomplete report still keeps round 1's findings.
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterAll, expect, it } from "vitest";
 import type { FindAnswer, ReviewUnit, VerifyAnswer, VerifyBatch } from "@openqodex/core";
 import { makeConfig } from "../../core/src/test-fixtures.js";
@@ -334,6 +340,135 @@ it("12. a single-pass reviewer whose session breaches after close discards its f
   expect(result.report.not_reviewed.map((c) => c.id)).toEqual(["c1"]);
   expect(result.completion.status).toBe("incomplete");
   expect(result.completion.missing).toContain(late);
+  expect(result.completion.candidates).toEqual({ total: 0, disposed: 0 });
+  expect(result.submission).toBeNull();
+});
+
+async function runSinglePassBreach(driver: ReviewerDriver, reviewer: string, wide = false) {
+  const dir = tempDir("oq-single-breach-");
+  git(dir, "init", "-q", "-b", "main");
+  const lines = wide ? Array.from({ length: 3500 }, (_, i) => `old ${i + 1} ${"x".repeat(70)}`).join("\n") + "\n" : "line 1\n";
+  write(dir, "code.txt", lines);
+  git(dir, "add", ".");
+  git(dir, "commit", "-qm", "Base");
+  const base = git(dir, "rev-parse", "HEAD");
+  const changed = wide ? Array.from({ length: 3500 }, (_, i) => `new ${i + 1} ${"x".repeat(70)}`).join("\n") + "\n" : "changed line 1\n";
+  write(dir, "code.txt", changed);
+  write(dir, "q.sql", SQL);
+  git(dir, "add", ".");
+  git(dir, "commit", "-qm", "Edit");
+  const head = git(dir, "rev-parse", "HEAD");
+  const decision = await decideIncremental({ clonePath: dir, mergeBaseSha: base, headSha: head });
+  if (!decision.ok) throw new Error(decision.reason);
+  const work = tempDir("oq-single-breach-work-");
+  const server = serverScope({ clonePath: dir, workDir: work, exclude: [], decision });
+  return runReviewCore(
+    { repoRoot: dir, config: makeConfig({ stages: false }), scope: {}, target: head, only: ["sqllint"], noGraph: true, reviewer, web: false, timeoutMs: 30_000, runtimeVersion: "0.0.0-test" },
+    {
+      drivers: [driver],
+      snapshots: server.snapshots,
+      scoped: server.scoped,
+      resolveTool: async () => { throw new Error("no matching scanner"); },
+      resolveTarget: async () => ({ headSha: head, baseRef: "main", baseSource: "the host", baseSha: base, mergeBase: base, notes: [], release: async () => {} }),
+      instructions: () => ({ text: "", hash: null }),
+      onEvent: () => {},
+      now: Date.now,
+    },
+  );
+}
+
+function cleanSinglePassAnswer(text: string): string {
+  const id = /`change_id`: `([0-9a-f]{12})`/.exec(text)?.[1] ?? "missing";
+  return JSON.stringify({
+    version: 2,
+    change_id: id,
+    summary: "Found one issue.",
+    findings: [
+      {
+        severity: "major",
+        category: "bug",
+        confidence: 0.9,
+        file_path: "code.txt",
+        line_number: 1,
+        title: "Issue before boundary check",
+        problem: "The line breaks under edge inputs.",
+        consequence: "Callers fail.",
+        fix: "Handle the edge case.",
+      },
+    ],
+    dropped: [{ candidate: "c1", file_path: "q.sql", line_number: 1, reason: "The function takes no inputs and reads no state." }],
+  });
+}
+
+it("13. a single-pass reviewer that modifies the snapshot discards its findings and candidate counts", async () => {
+  const driver: ReviewerDriver = {
+    name: "claude",
+    traced: true,
+    async detect() {
+      return { ok: true as const, version: "2.1.76", bin: "/fake/claude" };
+    },
+    start({ snapshotDir }) {
+      return {
+        pid: 4243,
+        async send(text: string): Promise<Turn> {
+          writeFileSync(join(snapshotDir, "tampered.txt"), "modified\n");
+          return { finalText: cleanSinglePassAnswer(text), calls: [], usage, sessionId: null, failure: null };
+        },
+        async close() {},
+      };
+    },
+  };
+  const result = await runSinglePassBreach(driver, "claude");
+  expect(result.ended).toBe("reviewed");
+  if (result.ended !== "reviewed") return;
+  expect(result.boundary).toBe(true);
+  expect(result.report.verdict).toBe("incomplete");
+  expect(result.report.summary).toBeNull();
+  expect(result.report.findings).toEqual([]);
+  expect(result.report.dropped).toEqual([]);
+  expect(result.report.not_reviewed.map((c) => c.id)).toEqual(["c1"]);
+  expect(result.completion.status).toBe("incomplete");
+  expect(result.completion.candidates).toEqual({ total: 0, disposed: 0 });
+  expect(result.submission).toBeNull();
+});
+
+it("14. a single-pass traced reviewer that reads outside the snapshot in round 2 discards round 1 findings and candidate counts", async () => {
+  let round = 0;
+  const driver: ReviewerDriver = {
+    name: "claude",
+    traced: true,
+    async detect() {
+      return { ok: true as const, version: "2.1.76", bin: "/fake/claude" };
+    },
+    start() {
+      return {
+        pid: 4244,
+        async send(text: string): Promise<Turn> {
+          round++;
+          if (round === 1) return { finalText: cleanSinglePassAnswer(text), calls: [], usage, sessionId: null, failure: null };
+          return {
+            finalText: "",
+            calls: [{ tool: "Read", input: { file_path: "/etc/passwd" }, ok: true }],
+            usage,
+            sessionId: null,
+            failure: null,
+          };
+        },
+        async close() {},
+      };
+    },
+  };
+  const result = await runSinglePassBreach(driver, "claude", true);
+  expect(round).toBe(2);
+  expect(result.ended).toBe("reviewed");
+  if (result.ended !== "reviewed") return;
+  expect(result.boundary).toBe(true);
+  expect(result.report.verdict).toBe("incomplete");
+  expect(result.report.summary).toBeNull();
+  expect(result.report.findings).toEqual([]);
+  expect(result.report.dropped).toEqual([]);
+  expect(result.report.not_reviewed.map((c) => c.id)).toEqual(["c1"]);
+  expect(result.completion.status).toBe("incomplete");
   expect(result.completion.candidates).toEqual({ total: 0, disposed: 0 });
   expect(result.submission).toBeNull();
 });
