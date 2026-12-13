@@ -41,3 +41,4 @@ export * from "./instruction-files.js";
 
 export { isShippedInstructionFile, stripInstructionSections } from "./instruction-sections.js";
 export { isGeneratedLockfilePath } from "./file-kinds.js";
+export { reviewSessionConcurrency, scannerConcurrency } from "./hardware.js";
