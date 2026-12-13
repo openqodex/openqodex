@@ -78,9 +78,9 @@ The agent runs `~/.openqodex/bin/openqodex review feature/login` or `~/.openqode
 
 ## 3. Read the report, then choose what to fix
 
-The agent shows you the receipt as OpenQodex printed it: the verdict, the reviewer's summary, one line per finding (its number, severity, category, title, file and line), and the absolute paths of `report.html` and `report.md`. Then it asks: "Fix all, or tell me which?"
+The agent shows you the receipt as OpenQodex printed it: the verdict, the deciding findings (each with its number, severity, category, title, location and why it matters), counts for any remaining items, and the absolute paths of `report.html` and `report.md`. Then it asks: "Fix all, or tell me which?"
 
-Open `report.html` in a browser. It shows each changed file as a diff with each finding under its line: the problem, why it matters, the fix and its source. Below are the coverage, the scanners and the blast radius. The page runs no script and loads nothing. Then answer the agent by number, such as "fix 1 and 3", or say "fix all". The agent fixes only the findings you name, runs the review again and shows you the new receipt.
+Open `report.html` in a browser. It shows the decision line, what OpenQodex checked, each finding with its cited code lines (the problem, why it matters, the fix and its source), and the coverage, scanners and blast radius below. The page uses one small built-in script, makes no outside request, and stays readable with scripts off. Then answer the agent by number, such as "fix 1 and 3", or say "fix all". The agent fixes only the findings you name, runs the review again and shows you the new receipt.
 
 A complete review means every stage ran, every scanner finding was checked and every changed line was put in front of the reviewer; anything not covered is named. It does not mean nothing was missed. The report is in `.openqodex/reviews/<time>-<id>/` in your repo. `.openqodex/.gitignore` keeps the reports out of git; `git status` shows only the two files above and that `.gitignore`, the first time.
 

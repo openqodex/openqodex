@@ -20,7 +20,7 @@ The review procedure is not on this page. The openqodex skill holds it. `init` i
 - Reviewer: what `review` starts to check the change. It is a separate Claude Code, Codex or Antigravity process, or a keyed provider. A Claude Code, Codex or Antigravity reviewer reads a copy of the repository with the change, made when the review starts. With `review.side_by_side`, `review` runs two or three reviewers at the same time.
 - Keyed provider: a model the developer reaches with their own API key. It is set up under `providers` in `~/.openqodex/config.yaml`.
 - Model service: the service that runs the reviewer's model. For Claude Code, Codex or Antigravity, it is the service of the developer's login. For a keyed provider, it is the address set up for that provider.
-- Receipt: what `review` prints at the end: the verdict, one line per finding and the path of `report.html`.
+- Receipt: what `review` prints at the end: the verdict, the deciding findings, counts for any remaining items, and the path of `report.html`.
 - Verdict: `passed` or `blocked`.
 - Push gate: the Claude Code or Codex hook that looks for a review before `git push`.
 - Launcher: `~/.openqodex/bin/openqodex`, the script that `init` writes. The hooks and the skill run OpenQodex through it.
