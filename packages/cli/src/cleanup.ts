@@ -1,11 +1,13 @@
-// Cleanup after every review: prunes home records past 30 days (this
-// repository on every run, every repository once a day via ~/.openqodex/prepared.json),
-// and trims this checkout's history months past 365 days. Order: history line
-// (added in P3), then trim, then catch-up (added in P6). A failure warns once
-// and never changes the review's exit code.
+// Cleanup after every review: appends the review history line (when a review
+// ran outside CI and without --report-dir), trims this checkout's history
+// months past 365 days, and prunes home records past 30 days (this repository
+// on every run, every repository once a day via ~/.openqodex/prepared.json).
+// Order: history line, then trim, then catch-up (added in P6). A failure warns
+// once and never changes the review's exit code.
 import { join } from "node:path";
 import { STATE_DIR, listRepoDir, removeRepoFile, safeGit } from "@openqodex/core";
 import { homeGuard } from "./agents/guarded-fs.js";
+import { appendReviewHistory, type ReviewHistoryLine } from "./history.js";
 import { openqodexHomeDir } from "./launcher.js";
 import { pruneHomeReceipts, pruneRepoHomeReceipts } from "./receipts.js";
 
@@ -109,6 +111,8 @@ export type CleanupOptions = {
   home?: string;
   now?: number;
   reportDir?: string;
+  env?: NodeJS.ProcessEnv;
+  history?: ReviewHistoryLine | null;
   warn?: (line: string) => void;
 };
 
@@ -128,7 +132,20 @@ export async function cleanup(opts: CleanupOptions): Promise<void> {
     emitWarning(`openqodex: review cleanup failed: ${firstLine(error)}.`);
   };
 
-  // Trim this checkout's old history months (skipped with --report-dir).
+  // 1. Append the review history line first, so a kill during later steps keeps it.
+  if (opts.history !== undefined && opts.history !== null) {
+    try {
+      await appendReviewHistory(opts.repoRoot, opts.history, {
+        env: opts.env,
+        reportDir: opts.reportDir,
+        warn: emitWarning,
+      });
+    } catch (error) {
+      warnOnce(error);
+    }
+  }
+
+  // 2. Trim this checkout's old history months (skipped with --report-dir).
   if (opts.reportDir === undefined) {
     try {
       await trimHistoryMonths(opts.repoRoot, now);
@@ -137,7 +154,7 @@ export async function cleanup(opts: CleanupOptions): Promise<void> {
     }
   }
 
-  // Prune old home records: every repository once a day, otherwise this one.
+  // 3. Prune old home records: every repository once a day, otherwise this one.
   try {
     const stamp = readPreparedStamp(home);
     if (sweepDue(stamp.swept_at, now)) {

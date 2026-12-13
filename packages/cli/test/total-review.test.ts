@@ -704,7 +704,7 @@ describe("what leaves the process", () => {
   it("15. every file of the run folder is readable by its owner only", async () => {
     const dir = repo();
     expect(await review(dir, fake([good]))).toBe(0);
-    const run = join(dir, ".openqodex/reviews", readdirSync(join(dir, ".openqodex/reviews"))[0]!);
+    const run = join(dir, ".openqodex/reviews", readdirSync(join(dir, ".openqodex/reviews")).filter((n) => n !== "history")[0]!);
     const files = readdirSync(run);
     expect(files).toEqual(expect.arrayContaining(["brief.md", "scan.json", "submission.json", "trace.json", "report.md", "usage.json"]));
     for (const name of files) {
@@ -747,7 +747,7 @@ describe("21. secrets outside file contents", () => {
     return runReview({ flags: global, scope: {}, noGraph: true, only: "sqllint,gitleaks", reviewer: "auto", timeoutMs: 60_000, drivers: [driver] });
   };
   const runFiles = (dir: string) => {
-    const run = join(dir, ".openqodex/reviews", readdirSync(join(dir, ".openqodex/reviews"))[0]!);
+    const run = join(dir, ".openqodex/reviews", readdirSync(join(dir, ".openqodex/reviews")).filter((n) => n !== "history")[0]!);
     return readdirSync(run, { recursive: true }).map(String).filter((n) => statSync(join(run, n)).isFile()).map((n) => readFileSync(join(run, n), "utf8")).join("\n");
   };
 
@@ -778,7 +778,7 @@ describe("21. secrets outside file contents", () => {
     // correction round saves an answer with it.
     const keyed: Answer = (text) => ({ finalText: JSON.stringify({ ...(JSON.parse(submission(text, { findings: [] })) as object), [key]: 0 }) });
     expect(await reviewWithGitleaks(dir, fake([keyed]))).toBe(2);
-    const run = join(dir, ".openqodex/reviews", readdirSync(join(dir, ".openqodex/reviews"))[0]!);
+    const run = join(dir, ".openqodex/reviews", readdirSync(join(dir, ".openqodex/reviews")).filter((n) => n !== "history")[0]!);
     const rounds = JSON.parse(readFileSync(join(run, "rounds.json"), "utf8")) as { answer: Record<string, unknown> }[];
     expect(rounds.length).toBeGreaterThan(0);
     for (const r of rounds) expect(Object.keys(r.answer)).toContain("[redacted]");
@@ -831,7 +831,7 @@ describe("22, 23, 24. ranges the brief could not carry", () => {
     expect(report.completion?.status).toBe("incomplete");
     expect(report.completion?.missing.join("\n")).toMatch(/big\.txt:\d+-\d+/);
     expect(report.findings.map((f) => f.title)).toEqual(["Admin function callable by anyone"]);
-    const md = readFileSync(join(dir, ".openqodex/reviews", readdirSync(join(dir, ".openqodex/reviews"))[0]!, "report.md"), "utf8");
+    const md = readFileSync(join(dir, ".openqodex/reviews", readdirSync(join(dir, ".openqodex/reviews")).filter((n) => n !== "history")[0]!, "report.md"), "utf8");
     expect(md).toContain("Admin function callable by anyone");
     // The home record of an incomplete run says incomplete and carries no
     // verdict: it never counts as a review and never blocks (the push gate's rule).
@@ -863,7 +863,7 @@ describe("28, 29. a reviewer whose trace is not complete (Codex)", () => {
     ],
   });
   const untraced = (answers: Answer[]): Fake => Object.assign(fake(answers), { name: "codex", traced: false });
-  const runDir = (dir: string) => join(dir, ".openqodex/reviews", readdirSync(join(dir, ".openqodex/reviews"))[0]!);
+  const runDir = (dir: string) => join(dir, ".openqodex/reviews", readdirSync(join(dir, ".openqodex/reviews")).filter((n) => n !== "history")[0]!);
 
   it("28. completes from the brief and both delivery rounds, keeps its commands as a diagnostic list, and says reads were not recorded", async () => {
     const driver = untraced([claims]);

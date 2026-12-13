@@ -122,7 +122,7 @@ async function review(drivers: ReviewerDriver[], sideBySide: { tool: string; mod
   const { global } = parseFlags(["--cwd", dir, "--no-color", "--format", format], {});
   const code = await runReview({ flags: global, scope: {}, noGraph: true, only: "sqllint", timeoutMs: 60_000, drivers, ...(sideBySide ? { sideBySide } : {}), ...more });
   const reviews = join(dir, ".openqodex", "reviews");
-  runDir = join(reviews, readdirSync(reviews)[0]!);
+  runDir = join(reviews, readdirSync(reviews).filter((n) => n !== "history")[0]!);
   return code;
 }
 const json = (path: string) => JSON.parse(readFileSync(join(runDir, path), "utf8"));
@@ -219,7 +219,7 @@ describe("the command with reviewers side by side", () => {
     let seen: unknown = null;
     const during = () => {
       const reviews = join(repoDir, ".openqodex", "reviews");
-      const top = join(reviews, readdirSync(reviews)[0]!, "reviewer.json");
+      const top = join(reviews, readdirSync(reviews).filter((n) => n !== "history")[0]!, "reviewer.json");
       seen = existsSync(top) ? JSON.parse(readFileSync(top, "utf8")) : "missing";
     };
     expect(await review([fake("claude", { during }), fake("codex")], [{ tool: "claude" }, { tool: "codex" }])).toBe(0);

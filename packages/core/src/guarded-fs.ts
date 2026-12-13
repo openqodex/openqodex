@@ -336,6 +336,54 @@ export class Guard {
     }
   }
 
+  // Appends one line (under 4 KB) to `path` using one open (O_RDWR | O_APPEND
+  // | O_CREAT | O_NOFOLLOW | O_NONBLOCK) after the same link and root checks.
+  // Refuses anything other than a single-link regular file (nlink === 1). If
+  // an existing non-empty file does not end with a newline, writes one first
+  // so a torn previous line never corrupts the new line.
+  append(
+    path: string,
+    data: string | Buffer,
+    opts: { mode?: number; folderMode?: number; wider?: Wider } = {},
+  ): void {
+    const w = this.check(path, false);
+    if (w.stat !== null && !w.stat.isFile()) throw new Error(`${join(w.dir, w.final)} is not a regular file`);
+    const folderMode = opts.folderMode ?? 0o700;
+    const madeFolders = w.pending.length > 1;
+    const folder = this.folderOf(w, folderMode);
+    const final = join(folder.dir, w.final);
+    const mode = opts.mode ?? 0o600;
+    let fd: number;
+    try {
+      fd = openSync(final, constants.O_RDWR | constants.O_APPEND | constants.O_CREAT | NOFOLLOW | NONBLOCK, mode);
+    } catch (error) {
+      closeSync(folder.fd);
+      throw error;
+    }
+    try {
+      const st = fstatSync(fd, { bigint: true });
+      if (!st.isFile()) throw new Error(`${final} is not a regular file`);
+      if (st.nlink !== 1n) throw new Error(`${final} has ${st.nlink} hard links; openqodex appends only to a single-link regular file`);
+      if (!same(idOf(lstatOf(final)), idOf(st)) || !same(idOf(lstatOf(folder.dir)), folder.id)) {
+        throw new Error(`${folder.dir} changed while openqodex was appending in it`);
+      }
+      if (st.size > 0n) {
+        const tail = Buffer.allocUnsafe(1);
+        const n = readSync(fd, tail, 0, 1, Number(st.size - 1n));
+        if (n === 1 && tail[0] !== 0x0a) writeSync(fd, Buffer.from("\n"), 0, 1);
+      }
+      const bytes = typeof data === "string" ? Buffer.from(data, "utf8") : data;
+      for (let off = 0; off < bytes.length; ) off += writeSync(fd, bytes, off, bytes.length - off);
+      if (opts.wider !== undefined) {
+        const dirMode = Number(fstatSync(folder.fd, { bigint: true }).mode & 0o777n);
+        if (!madeFolders && (dirMode & ~folderMode) !== 0) opts.wider(folder.dir, dirMode, "folder");
+      }
+    } finally {
+      closeSync(fd);
+      closeSync(folder.fd);
+    }
+  }
+
   // Takes from the existing folder `path` every permission `mode` does not
   // give, through a handle on the folder checked by identity; never follows
   // a link. The folder lies under a root, or is a root itself as it stood
