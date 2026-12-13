@@ -14,7 +14,7 @@ export { runGraphWorker } from "./graph-worker-main.js";
 export { AUTO_LIMITS, closeModelReview, entryCanStart, keyedTakeoverProblem, readinessCache, reviewChange, reviewerOrder, runReviewCore } from "./review-change.js";
 export type { AutoLimits, ReadinessCache, ReviewModeInput } from "./review-change.js";
 export type { IntentAnswer, IntentQuery, KeyedResolution, KeyedWhere, PullRequestText, ResolvedTarget, ReviewCoreResult, ReviewDeps, ReviewEvent, ReviewInputs, Snapshot, SnapshotMaker } from "./review-change.js";
-export { DEPTH_ENV, REVIEWER_NAMES, TIMED_OUT, cannotServe, findOnPath, hostAgent, killGroup, launch, reviewerError, spawnGroup, taskkillFailure, windowsStop } from "./agents/driver.js";
+export { DEPTH_ENV, REVIEWER_NAMES, SILENCE_TIMED_OUT, SILENCE_TIMEOUT_MS, TIMED_OUT, cannotServe, findOnPath, hostAgent, killGroup, launch, reviewerError, spawnGroup, taskkillFailure, windowsStop } from "./agents/driver.js";
 export type { Detected, ReviewerDriver, ReviewerSession, StartOptions, Turn } from "./agents/driver.js";
 export { claudeArgs, claudeDriver, reviewerEnv } from "./agents/claude.js";
 export { CODEX_TESTED, PROBE_REFUSED, codexArgs, codexCatalog, codexDriver, codexEnv, codexVersion, detectCodex, olderThanTested, probeSandbox, probeVerdict } from "./agents/codex.js";

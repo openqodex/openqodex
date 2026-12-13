@@ -27,6 +27,56 @@ export const DEPTH_ENV = "OPENQODEX_REVIEW_DEPTH";
 // conversation reports it as the host words it (ReviewInputs.timedOut).
 export const TIMED_OUT = "the reviewer timed out and was stopped";
 
+// How long an active reviewer turn may emit zero bytes on stdout and stderr
+// before the driver stops it so the review can retry once instead of hanging
+// until the total deadline. Constant, not a config key.
+export const SILENCE_TIMEOUT_MS = 300_000;
+export const SILENCE_TIMED_OUT = "the reviewer produced no output for 5 minutes and was stopped";
+
+// Per-turn silence watchdog shared by the agent drivers. Armed only while a
+// `send` call is active, reset on every non-empty stdout or stderr chunk, and
+// cleared (and unref'd) so it never keeps the Node event loop alive.
+export type SilenceWatchdog = {
+  arm(): void;
+  touch(): void;
+  disarm(): void;
+};
+
+export function createSilenceWatchdog(timeoutMs: number, onSilence: () => void): SilenceWatchdog {
+  const ms = Math.max(0, timeoutMs);
+  let timer: NodeJS.Timeout | null = null;
+  let armed = false;
+  const clear = (): void => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+  const schedule = (): void => {
+    clear();
+    timer = setTimeout(() => {
+      timer = null;
+      if (!armed) return;
+      armed = false;
+      onSilence();
+    }, ms);
+    timer.unref();
+  };
+  return {
+    arm(): void {
+      armed = true;
+      schedule();
+    },
+    touch(): void {
+      if (armed) schedule();
+    },
+    disarm(): void {
+      armed = false;
+      clear();
+    },
+  };
+}
+
 // What a program on Windows needs beside a driver's own allowlist: the home
 // folder, the app data folders, the system folder, the temporary folder,
 // and how programs are named and started.
@@ -207,7 +257,7 @@ export interface ReviewerSession {
   breach?(): string | null;
 }
 
-export type StartOptions = { snapshotDir: string; deadline: number; bin: string; web: boolean; model?: string | null; effort?: string | null; secrets?: string[] };
+export type StartOptions = { snapshotDir: string; deadline: number; bin: string; web: boolean; model?: string | null; effort?: string | null; secrets?: string[]; silenceTimeoutMs?: number };
 
 export interface ReviewerDriver {
   readonly name: string;
