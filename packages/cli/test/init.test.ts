@@ -111,7 +111,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { BIN, cli, env, git, inTerminal, lockTools, promptsAsked, sandbox, snapshot, status, tree, type Sandbox } from "./init-helpers.js";
+import { BIN, cli, env, git, globalConfigHook, inTerminal, lockTools, oldGitPath, promptsAsked, sandbox, snapshot, status, tree, type Sandbox } from "./init-helpers.js";
 import { gitDirs } from "../src/agents/git.js";
 import { Guard } from "../src/agents/guarded-fs.js";
 import { isShippedSkill, teamSection } from "../src/agents/targets.js";
@@ -189,10 +189,20 @@ describe("init, user scope, all agents", () => {
     for (const f of [join(s.home, ".claude/settings.json"), join(s.home, ".codex/hooks.json")]) {
       const [command] = ourCommands(f);
       expect(command).not.toContain("npx");
-      const input = JSON.stringify({ tool_name: "Bash", tool_input: { command: "git push" }, cwd: s.repo });
+      // When the Git pre-push hook is active, the agent hook stays silent on plain git push.
+      const silent = spawnSync("sh", ["-c", command], {
+        input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "git push" }, cwd: s.repo }),
+        encoding: "utf8",
+        env: env(s),
+        cwd: s.repo,
+      });
+      expect(silent.status, silent.stderr).toBe(0);
+      expect(silent.stdout).toBe("");
+      // --no-verify bypasses Git hooks, so the agent hook runs through sh and speaks.
+      const input = JSON.stringify({ tool_name: "Bash", tool_input: { command: "git push --no-verify" }, cwd: s.repo });
       const r = spawnSync("sh", ["-c", command], { input, encoding: "utf8", env: env(s), cwd: s.repo });
       expect(r.status, r.stderr).toBe(0);
-      expect(r.stdout).toContain("OpenQodex has not reviewed this change");
+      expect(r.stdout).toContain("could not tell what this push sends");
     }
   });
 
@@ -221,7 +231,10 @@ describe("init, user scope, all agents", () => {
   });
 
   it("13. --yes adds the pre-push hook; a second run without --yes asks nothing and changes nothing", () => {
-    expect(readFileSync(join(s.repo, ".git/hooks/pre-push"), "utf8")).toContain(join(s.oqHome, "bin/openqodex"));
+    const hookText = existsSync(join(s.repo, ".git/hooks/pre-push"))
+      ? readFileSync(join(s.repo, ".git/hooks/pre-push"), "utf8")
+      : (globalConfigHook(s) ?? "");
+    expect(hookText).toContain(join(s.oqHome, "bin/openqodex"));
     expect(first.stdout).toContain("Every push from this repo is now checked for a review");
     const before = snapshot(s);
     // No terminal and no --yes: a run that had to ask or write would exit 2.
@@ -600,9 +613,9 @@ describe("31. uninstalling one agent keeps the repo setup another agent still us
     const r = readJson<{ hookChoices: unknown[]; teamChoices: unknown[]; mcpOff: unknown[] }>(path);
     return { hookChoices: r.hookChoices, teamChoices: r.teamChoices, mcpOff: r.mcpOff };
   }
-  // The team files and the git pre-push hook: one per repo, whatever agents use them.
+  // The team files and the git pre-push hook: one per repo (or global on Git 2.54+), whatever agents use them.
   function repoWide(s: Sandbox): { folder: Record<string, string>; hook: string | null } {
-    return { folder: tree(join(s.repo, ".openqodex")), hook: maybe(join(s.repo, ".git/hooks/pre-push")) };
+    return { folder: tree(join(s.repo, ".openqodex")), hook: maybe(join(s.repo, ".git/hooks/pre-push")) ?? globalConfigHook(s) };
   }
   // The repo's two instruction files, where user scope writes the team section.
   function sections(s: Sandbox): { claude: string | null; agents: string | null } {
@@ -610,7 +623,8 @@ describe("31. uninstalling one agent keeps the repo setup another agent still us
   }
   function expectRepoSetupGone(s: Sandbox, why: string): void {
     expect(tree(join(s.repo, ".openqodex")), `${why}: the team files`).toEqual({});
-    expect(existsSync(join(s.repo, ".git/hooks/pre-push")), `${why}: the git hook`).toBe(false);
+    expect(existsSync(join(s.repo, ".git/hooks/pre-push")), `${why}: the git hook file`).toBe(false);
+    expect(globalConfigHook(s), `${why}: the global git config hook`).toBeNull();
   }
 
   it("31. user scope: removing Codex keeps the team files, git hook, team sections and choices Claude Code uses; removing Claude Code then removes them", () => {
@@ -782,12 +796,12 @@ describe("31. uninstalling one agent keeps the repo setup another agent still us
       const why = old ? "Cursor of 0.12.0" : "Cursor of this version";
       init(s, ["--project", "--uninstall", "--agent", "codex"]);
       expect(existsSync(join(s.repo, SHARED_SKILL)), `${why} still set up, the skill`).toBe(true);
-      expect(existsSync(join(s.repo, ".git/hooks/pre-push")), `${why} still set up, the git hook`).toBe(true);
+      expect(maybe(join(s.repo, ".git/hooks/pre-push")) ?? globalConfigHook(s), `${why} still set up, the git hook`).not.toBeNull();
       if (old) continue;
       // The team files are not in a record here, so they stay, as on main.
       init(s, ["--project", "--uninstall", "--agent", "cursor"]);
       expect(existsSync(join(s.repo, SHARED_SKILL)), "no agent left, the skill").toBe(false);
-      expect(existsSync(join(s.repo, ".git/hooks/pre-push")), "no agent left, the git hook").toBe(false);
+      expect(maybe(join(s.repo, ".git/hooks/pre-push")) ?? globalConfigHook(s), "no agent left, the git hook").toBeNull();
     }
   });
 
@@ -987,12 +1001,12 @@ describe("31. uninstalling one agent keeps the repo setup another agent still us
     expect(readJson<{ excludes: unknown[] }>(join(s.oqHome, "install.json")).excludes).toEqual([]);
   });
 
-  it("31. user-scope agents set up from outside this repo never keep its git hook on a user-scope uninstall", () => {
+  it("31. user-scope agents set up from outside this repo never keep its per-repo git hook on a user-scope uninstall", () => {
     const s = sandbox();
     const plain = join(s.root, "plain");
     mkdirSync(plain);
     init(s, ["--agent", "claude-code", "--agent", "codex"], plain);
-    const hook = cli(s, ["hook", "install"]);
+    const hook = cli(s, ["hook", "install"], { env: { PATH: oldGitPath() } });
     expect(hook.status, hook.stderr).toBe(0);
     expect(existsSync(join(s.repo, ".git/hooks/pre-push"))).toBe(true);
     init(s, ["--uninstall", "--agent", "codex"]);
@@ -1123,7 +1137,7 @@ describe("18. init asks once", () => {
     const r = inTerminal(s, ["init", "--agent", "claude-code"], [["Write these files?", "\r"]]);
     expect(r.status, r.stdout).toBe(0);
     expect(promptsAsked(r.stdout)).toEqual(["Write these files?"]);
-    expect(existsSync(join(s.repo, ".git/hooks/pre-push"))).toBe(true);
+    expect(existsSync(join(s.repo, ".git/hooks/pre-push")) || globalConfigHook(s) !== null).toBe(true);
     expect(readFileSync(join(s.repo, "CLAUDE.md"), "utf8")).toContain(SECTION_START);
   });
 
@@ -1140,7 +1154,9 @@ describe("18. init asks once", () => {
     const at = (path: string): number => r.stdout.indexOf(path);
     expect(at(join(s.home, ".claude/skills/openqodex/SKILL.md"))).toBeGreaterThan(mine);
     expect(at(join(s.home, ".claude/skills/openqodex/SKILL.md"))).toBeLessThan(team);
-    expect(at(join(s.repo, ".git/hooks/pre-push"))).toBeLessThan(team);
+    const hookPos = Math.max(at(join(s.repo, ".git/hooks/pre-push")), at(join(s.home, ".gitconfig")));
+    expect(hookPos).toBeGreaterThan(mine);
+    expect(hookPos).toBeLessThan(team);
     expect(at(join(s.repo, "CLAUDE.md"))).toBeGreaterThan(team);
     expect(at(join(s.repo, ".openqodex/config.yaml"))).toBeGreaterThan(team);
     expect(r.stdout).toContain("--hook none");
@@ -1208,7 +1224,16 @@ describe("init, after writing", () => {
 const SECTION_START = "<!-- openqodex:start -->";
 
 describe("init, the hook question and the instruction section", () => {
-  it("24. with a pre-push hook it did not write, or husky, does not say every push is checked, and says what to add", () => {
+  it("24. with lefthook on older Git, does not say every push is checked and says what to add; on Git 2.54+ husky and foreign hooks stay untouched and are checked via global config hook", () => {
+    // Older Git with lefthook: YAML config cannot take a shell block, so init says what to add.
+    const lefthook = sandbox({ "lefthook.yml": "pre-push:\n  commands: {}\n" });
+    const oldRes = cli(lefthook, ["init", "--yes", "--agent", "claude-code"], { env: { PATH: oldGitPath() } });
+    expect(oldRes.status, oldRes.stderr).toBe(0);
+    const oldEnd = oldRes.stdout.slice(oldRes.stdout.lastIndexOf("is installed for"));
+    expect(oldEnd).not.toContain("Every push from this repo is now checked");
+    expect(oldEnd).toMatch(/git pre-push hook is not set up: .*add .*hook pre-push/);
+
+    // On Git 2.54+, foreign hooks and husky repos stay untouched while the global config hook covers pushes.
     const foreign = sandbox();
     writeFileSync(join(foreign.repo, ".git/hooks/pre-push"), "#!/bin/sh\necho mine\n");
     chmodSync(join(foreign.repo, ".git/hooks/pre-push"), 0o755);
@@ -1216,11 +1241,10 @@ describe("init, the hook question and the instruction section", () => {
     for (const s of [foreign, husky]) {
       const r = cli(s, ["init", "--yes", "--agent", "claude-code"]);
       expect(r.status, r.stderr).toBe(0);
-      const end = r.stdout.slice(r.stdout.lastIndexOf("is installed for"));
-      expect(end).not.toContain("Every push from this repo is now checked");
-      expect(end).toMatch(/git pre-push hook is not set up: .*add .*hook pre-push/);
+      expect(globalConfigHook(s)).toContain("hook pre-push-global");
     }
     expect(readFileSync(join(foreign.repo, ".git/hooks/pre-push"), "utf8")).toBe("#!/bin/sh\necho mine\n");
+    expect(existsSync(join(husky.repo, ".husky/pre-push"))).toBe(false);
   });
 
   it("23. --yes keeps both choices this repo recorded (--no-repo, --hook none) and takes the defaults only where none was made", () => {
@@ -1229,6 +1253,7 @@ describe("init, the hook question and the instruction section", () => {
     const again = cli(s, ["init", "--yes", "--agent", "claude-code"]);
     expect(again.status, again.stderr).toBe(0);
     expect(existsSync(join(s.repo, ".git/hooks/pre-push"))).toBe(false);
+    expect(globalConfigHook(s)).toBeNull();
     expect(existsSync(join(s.repo, "CLAUDE.md"))).toBe(false);
     expect(again.stdout).toContain("git pre-push hook: left out, as this repo chose before");
     expect(again.stdout).toContain("team review section: left out, as this repo chose before");
@@ -1237,7 +1262,7 @@ describe("init, the hook question and the instruction section", () => {
     other.home = s.home;
     other.oqHome = s.oqHome;
     expect(cli(other, ["init", "--yes", "--agent", "claude-code"]).status).toBe(0);
-    expect(existsSync(join(other.repo, ".git/hooks/pre-push"))).toBe(true);
+    expect(existsSync(join(other.repo, ".git/hooks/pre-push")) || globalConfigHook(other) !== null).toBe(true);
     expect(existsSync(join(other.repo, "CLAUDE.md"))).toBe(true);
   });
 

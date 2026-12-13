@@ -6,8 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "{{LAUNCHER}} hook check",
-            "statusMessage": "OpenQodex: checking for a review before push"
+            "command": "{{LAUNCHER}} hook check"
           }
         ]
       }

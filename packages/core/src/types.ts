@@ -1194,11 +1194,24 @@ export type RunTarget = {
   checkout: string | null; // the temporary checkout the files are read from; null: read in place
 };
 
-// What the agent hook does. It never allows: allowing would skip the
-// developer's own permission prompt for the push.
+// Why the push gate made its decision, from a fixed list so callers and
+// usage data never parse English sentences.
+export type PushReason =
+  | "reviewed"
+  | "not_reviewed"
+  | "earlier_version"
+  | "incomplete"
+  | "other_settings"
+  | "blocked_findings"
+  | "cannot_tell"
+  | "skipped";
+
+// What the push hooks decide before a `git push`. They never allow: allowing
+// would skip the developer's own permission prompt for the push.
 export type PushDecision = {
   decision: "abstain" | "deny";
-  message: string | null; // shown to the agent and the developer when set
+  reason: PushReason;
+  message: string | null; // shown to the agent or the developer when set
 };
 
 // .openqodex/latest.json

@@ -18,19 +18,20 @@ import { AGENT_NAMES, AGENTS, detectAgents, type AgentId } from "../agents/detec
 import { readText, sha256 } from "../agents/files.js";
 import { Guard } from "../agents/guarded-fs.js";
 import { claudeHome, codexHome, gooseHome } from "../agents/homes.js";
-import { excludeLine, gitDirs, gitPath, inWorkTree, planExclude, planUnexclude, repoRootOf } from "../agents/git.js";
+import { excludeLine, gitCommonDir, gitDirs, gitPath, inWorkTree, planExclude, planUnexclude, repoRootOf } from "../agents/git.js";
 import { isTargetSetUp, planInstall, planMcpOff, planUninstall, type Action, type Ctx } from "../agents/plan.js";
 import { withBoundary } from "../agents/lock.js";
 import { loadRecord, saveRecord, serialize, type InstallRecord } from "../agents/record.js";
 import { commitLines, INSTRUCTIONS_LINE, planRepoFiles, planRepoFilesRemoval, ROOT_CONFIG_NOTE } from "../agents/repo-folder.js";
 import { clineCliData, targetsFor, teamSection, teamTargets, type Scope, type Target } from "../agents/targets.js";
 import { runningContract } from "../contract.js";
+import { markPostUpgradeDone } from "../update/post-upgrade.js";
 import { EXIT_OK, EXIT_TOOL_FAILED } from "../exit-codes.js";
 import { hostAgent } from "@openqodex/review";
 import { machineDrivers } from "../reviewers/allowed.js";
 import { chooseReviewerList, defaultReviewerList, detectCodexDefaultModel, fillReviewerDefaults, formatAutoFillNote, insertReviewerList, isCiEnvironment, needsReviewerFill, noneCanStart, plannedLabel } from "../reviewers/list.js";
 import { launcherPath, launcherRunner, launcherUsers, oldLocks, openqodexHomeDir, planRuntime, planRuntimeRemoval, pruneRuntimes, removeOldLocks, staleRuntimes } from "../launcher.js";
-import { planGitHook, planGitHookRemoval, setHookChoice } from "./hook.js";
+import { clearHookChoice, planGitConfigHookRemoval, planGitHook, planGitHookRemovals, setHookChoice } from "./hook.js";
 import { instructionCandidates, mergeInstructionChoice, writeInstructionChoice } from "../instructions.js";
 import { firstReviewLine, reviewAfterInit } from "./init-review.js";
 import type { FirstReview } from "./init-review.js";
@@ -110,11 +111,21 @@ async function chooseAgents(): Promise<AgentId[] | null> {
 }
 
 // Whether this repo gets the git pre-push hook: --hook, then the choice this
-// repo made before, then yes. `earlier`: the choice came from the record.
-function hookChoiceFor(s: Setup, record: InstallRecord): { hook: HookChoice; earlier: boolean } {
-  if (s.flags.hook !== null) return { hook: s.flags.hook, earlier: false };
+// repo (or another work tree sharing its git common dir) made before, then yes.
+// `earlier`: the choice came from the record.
+async function hookChoiceFor(s: Setup, record: InstallRecord): Promise<{ hook: HookChoice; earlier: boolean; commonDir: string | null }> {
+  const commonDir = s.repoRoot !== null ? await gitCommonDir(s.repoRoot) : null;
+  if (s.flags.hook !== null) return { hook: s.flags.hook, earlier: false, commonDir };
   const before = record.hookChoices.find((c) => c.repo === s.repoRoot);
-  return before ? { hook: before.hook, earlier: true } : { hook: "pre-push", earlier: false };
+  if (before) return { hook: before.hook, earlier: true, commonDir };
+  if (commonDir !== null) {
+    const byCommon = record.hookCommonDirs?.find((c) => c.commonDir === commonDir);
+    if (byCommon) return { hook: byCommon.hook, earlier: true, commonDir };
+    for (const c of record.hookChoices) {
+      if ((await gitCommonDir(c.repo)) === commonDir) return { hook: c.hook, earlier: true, commonDir };
+    }
+  }
+  return { hook: "pre-push", earlier: false, commonDir };
 }
 
 // Whether this repo gets the team review section: --no-repo, then the
@@ -331,8 +342,8 @@ function keepPlanned(actions: Action[], note: string): Action[] {
 // The repository's team files and the git pre-push hook, as a removal.
 async function planRepoRemoval(s: Setup, record: InstallRecord): Promise<Action[]> {
   const actions = await planRepoFilesRemoval(s.repoRoot!, record, s.guard);
-  const hook = await planGitHookRemoval(s.repoRoot!, record, s.oqHome, s.guard);
-  return hook ? [...actions, hook] : actions;
+  const hooks = await planGitHookRemovals(s.repoRoot!, record, s.oqHome, s.guard);
+  return [...actions, ...hooks];
 }
 
 // `mcpOn`: whether this run registers the code graph's MCP server.
@@ -502,13 +513,23 @@ async function runLocked(s: Setup): Promise<Outcome> {
         }
       } else {
         actions.push(...(await planRepoRemoval(s, record)));
-        record.hookChoices = record.hookChoices.filter((c) => c.repo !== s.repoRoot);
+        await clearHookChoice(record, s.repoRoot);
       }
       if (!s.flags.project && inScope.length > 0) actions.push(...keepPlanned(planTeam(s, structuredClone(record)), stillSetUp(inScope)));
       else if (!s.flags.project) {
         actions.push(...planTeam(s, record));
         record.teamChoices = record.teamChoices.filter((c) => c.repo !== s.repoRoot);
       }
+    }
+    // Global Git 2.54.0+ config hook: stays while any agent stays set up,
+    // removed once the last agent is uninstalled.
+    const allStaying = [...inScope, ...staying.inOtherScope.map((a) => `${AGENT_NAMES[a]} (${other})`)];
+    if (allStaying.length > 0) {
+      const cfg = await planGitConfigHookRemoval(structuredClone(record), s.oqHome);
+      if (cfg !== null) actions.push(...keepPlanned([cfg], stillSetUp(allStaying)));
+    } else {
+      const cfg = await planGitConfigHookRemoval(record, s.oqHome);
+      if (cfg !== null) actions.push(cfg);
     }
   } else {
     // Every user-scope install gets the runtime and the launcher: the skill
@@ -527,10 +548,10 @@ async function runLocked(s: Setup): Promise<Outcome> {
       team.push(...repo.actions);
       await planConventionChoice(s, team);
       await planReviewerList(s, team, record);
-      const hook = hookChoiceFor(s, record);
+      const hook = await hookChoiceFor(s, record);
       hookChoice = hook.hook;
       s.chosen.hook = hookChoice;
-      if (!s.flags.dryRun) setHookChoice(record, s.repoRoot, hookChoice);
+      if (!s.flags.dryRun) setHookChoice(record, s.repoRoot, hookChoice, hook.commonDir);
       if (hookChoice === "pre-push") {
         if (runtimeActions.size === 0) {
           const more = planRuntime(record, s.version, s.oqHome, s.guard);
@@ -538,8 +559,9 @@ async function runLocked(s: Setup): Promise<Outcome> {
           // The runtime goes first: the hook calls it.
           mine.unshift(...more);
         }
-        gitHook = (await planGitHook(s.repoRoot, record, s.oqHome, false, s.guard)).action;
-        mine.push(gitHook);
+        const plannedHook = await planGitHook(s.repoRoot, record, s.oqHome, false, s.guard, { allowBlock: true });
+        gitHook = plannedHook.action;
+        (plannedHook.inRepo ? team : mine).push(gitHook);
       } else notes.push(`git pre-push hook: left out${hook.earlier ? ", as this repo chose before" : ""}; --hook pre-push adds it`);
       // Project scope writes its own section into the same two files.
       if (!s.flags.project) {
@@ -636,8 +658,12 @@ async function runLocked(s: Setup): Promise<Outcome> {
   }
 
   const failedPaths = new Set<string>();
-  // The files below are written under this version's agent contract.
-  if (!s.flags.uninstall) record.agentContract = runningContract().agent;
+  // The files below are written under this version's agent contract, and this
+  // version's post-upgrade migrations are already satisfied by init.
+  if (!s.flags.uninstall) {
+    record.agentContract = runningContract().agent;
+    markPostUpgradeDone(record);
+  }
   // Only a file git could stage is part of the change: never one in the git
   // folder (the pre-push hook, the exclude file), wherever that folder is.
   const gitFolders = s.gitFolders;
@@ -699,7 +725,7 @@ async function runLocked(s: Setup): Promise<Outcome> {
   if (gitHook !== null) {
     const inPlace = gitHook.verb === "skip" || (gitHook.apply !== undefined && !failedPaths.has(gitHook.path));
     if (inPlace) out("Every push from this repo is now checked for a review through the git pre-push hook.");
-    else out(`The git pre-push hook is not set up: ${gitHook.note.replace(/^git pre-push hook: /, "")}.`);
+    else out(`The git pre-push hook is not set up: ${gitHook.note.replace(/^git (?:global )?pre-push hook: /, "")}.`);
   }
   const forTeam = written(team);
   if (forTeam.length > 0) {

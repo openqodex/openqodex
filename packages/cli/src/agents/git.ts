@@ -1,5 +1,6 @@
 // The few git lookups `init` and `hook` need. Never through a shell.
 import { execFile } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { Action } from "./plan.js";
@@ -41,6 +42,50 @@ export async function gitDirs(repoRoot: string): Promise<string[]> {
     if (p !== null) out.push(isAbsolute(p) ? p : resolve(repoRoot, p));
   }
   return out;
+}
+
+// The canonical path of the shared git folder (`--git-common-dir`), identical
+// across every linked work tree of the same repository.
+export async function gitCommonDir(repoRoot: string): Promise<string | null> {
+  const p = await gitLine(repoRoot, ["rev-parse", "--git-common-dir"]);
+  if (p === null) return null;
+  const abs = isAbsolute(p) ? p : resolve(repoRoot, p);
+  try {
+    return realpathSync(abs);
+  } catch {
+    return abs;
+  }
+}
+
+// The version of `git` on PATH, checked at run time so a machine with more
+// than one git binary always gets the right answer.
+export async function gitVersion(cwd?: string): Promise<[number, number, number] | null> {
+  try {
+    const { stdout } = await execFileAsync("git", ["--version"], { cwd, timeout: 5000, maxBuffer: 64 * 1024 });
+    const m = /git version (\d+)\.(\d+)(?:\.(\d+))?/.exec(stdout);
+    return m ? [Number(m[1]), Number(m[2]), Number(m[3] ?? "0")] : null;
+  } catch {
+    return null;
+  }
+}
+
+// Config hooks (`hook.<name>.event` / `hook.<name>.command`) arrived in Git 2.54.0.
+export async function supportsConfigHooks(cwd?: string): Promise<boolean> {
+  const v = await gitVersion(cwd);
+  return v !== null && (v[0] > 2 || (v[0] === 2 && v[1] >= 54));
+}
+
+// True when Git's own config hook `openqodex` is active (and not disabled) for
+// `pre-push` in `repoRoot`. Returns false on Git older than 2.54.0 or when
+// `hook.openqodex.enabled` is false (which `git hook list` prefixes with
+// `disabled\t`).
+export async function isConfigHookActive(repoRoot: string): Promise<boolean> {
+  try {
+    const { stdout } = await execFileAsync("git", ["hook", "list", "pre-push"], { cwd: repoRoot, timeout: 5000, maxBuffer: 64 * 1024 });
+    return stdout.split(/\r?\n/).some((line) => line === "openqodex");
+  } catch {
+    return false;
+  }
 }
 
 // True when `file` lies in the work tree and outside every git folder that

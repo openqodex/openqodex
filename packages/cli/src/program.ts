@@ -136,6 +136,15 @@ export async function main(argv: string[]): Promise<void> {
     process.exit(result.outcome === "failed" ? EXIT_TOOL_FAILED : 0);
   });
 
+  // Hidden: the one-time post-upgrade helper, started detached on the first
+  // command after an update to refresh owned hooks and enable Git 2.54+ config
+  // hooks where accepted.
+  program.command("__post-upgrade", { hidden: true }).action(async () => {
+    const { runPostUpgradeWorker } = await import("./update/post-upgrade.js");
+    await runPostUpgradeWorker({ wait: 0 });
+    process.exit(0);
+  });
+
   // Hidden: the usage data worker, run as a detached process by a command
   // with its events. It ends by itself; the exit is explicit so no open
   // socket keeps it.
