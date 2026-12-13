@@ -245,8 +245,9 @@ describe("retries in the model loop", () => {
         refused: 0,
         inputTokens: 12,
         outputTokens: 7,
-        cacheReadTokens: 0,
-        cacheWriteTokens: 0,
+        freshInputTokens: null,
+        cacheReadTokens: null,
+        cacheWriteTokens: null,
         costUsd: 0.01,
       });
     } finally {

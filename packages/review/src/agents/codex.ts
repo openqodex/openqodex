@@ -315,7 +315,7 @@ const num = (v: unknown): number | null => (typeof v === "number" && Number.isFi
 
 // What one `codex exec` run gave: its answer only after a `turn.completed`
 // event and exit 0; else a failure in one line.
-export type CodexRun = { finalText: string; calls: ToolCall[]; input: number | null; output: number | null; failure: string | null };
+export type CodexRun = { finalText: string; calls: ToolCall[]; input: number | null; output: number | null; freshInput: number | null; cacheRead: number | null; failure: string | null };
 
 // Reads one run's event lines, as they arrive. `line` returns a failure as
 // soon as a bound is passed, so the caller can stop the process.
@@ -328,6 +328,8 @@ export function codexStream(secrets: string[] = []): { line(text: string): strin
   let failed: string | null = null;
   let input: number | null = null;
   let output: number | null = null;
+  let freshInput: number | null = null;
+  let cacheRead: number | null = null;
   let traceChars = 0;
   const calls: ToolCall[] = [];
   const onEvent = (e: Event): string | null => {
@@ -336,6 +338,10 @@ export function codexStream(secrets: string[] = []): { line(text: string): strin
       const u = (e.usage ?? {}) as Record<string, unknown>;
       input = num(u.input_tokens);
       output = num(u.output_tokens);
+      // In Codex's turn.completed usage, input_tokens includes cached_input_tokens.
+      const cached = num(u.cached_input_tokens);
+      cacheRead = cached !== null && cached >= 0 ? cached : null;
+      freshInput = input !== null && cacheRead !== null && input >= cacheRead ? input - cacheRead : null;
       return null;
     }
     if (e.type === "turn.failed" || e.type === "error") {
@@ -379,7 +385,7 @@ export function codexStream(secrets: string[] = []): { line(text: string): strin
       return onEvent(e);
     },
     end(code: number | null, signal: string | null): CodexRun {
-      const base = { calls, input, output };
+      const base = { calls, input, output, freshInput, cacheRead };
       // A turn that completed with an answer and exit 0 is answered, though
       // an error event came before it: Codex retried and recovered.
       if (!turnFailed && completed && code === 0 && answer !== null) return { ...base, finalText: answer, failure: null };
@@ -483,10 +489,21 @@ function start(opts: StartOptions): ReviewerSession {
       if (closed) return { finalText: "", calls: [], usage, sessionId: null, failure: "the reviewer is no longer running" };
       history.push(text);
       const r = await run(replay(history));
+      const first = usage.input_tokens === null;
+      const addOpt = (prev: number | null | undefined, val: number | null): number | undefined => {
+        if (r.input === null) return prev ?? undefined;
+        if (val === null) return undefined;
+        if (first) return val;
+        return prev !== null && prev !== undefined ? prev + val : undefined;
+      };
+      const fresh = addOpt(usage.fresh_input_tokens, r.freshInput);
+      const cacheRead = addOpt(usage.cache_read_tokens, r.cacheRead);
       usage = {
         turns: usage.turns + 1,
         input_tokens: r.input === null ? usage.input_tokens : (usage.input_tokens ?? 0) + r.input,
         output_tokens: r.output === null ? usage.output_tokens : (usage.output_tokens ?? 0) + r.output,
+        ...(fresh !== undefined ? { fresh_input_tokens: fresh } : {}),
+        ...(cacheRead !== undefined ? { cache_read_tokens: cacheRead } : {}),
         cost_usd: null,
       };
       if (r.failure === null) history.push(r.finalText);

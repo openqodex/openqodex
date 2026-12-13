@@ -632,7 +632,15 @@ export type SubmissionV2 = {
 
 // What the tool records about the reviewer process it started. Nothing in it
 // comes from the model.
-export type ReviewerUsage = { turns: number; input_tokens: number | null; output_tokens: number | null; cost_usd: number | null };
+export type ReviewerUsage = {
+  turns: number;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  fresh_input_tokens?: number | null;
+  cache_read_tokens?: number | null;
+  cache_write_tokens?: number | null;
+  cost_usd: number | null;
+};
 
 // An entry of a project's reviewer list that did not review: `skipped`, it
 // could not start on this machine; `failed`, its model could not serve (a

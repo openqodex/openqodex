@@ -440,6 +440,7 @@ function start(opts: StartOptions): ReviewerSession {
     if (late || afterAnswer()) fail(UNREAD_OUTPUT, true);
   };
   let sessionId: string | null = null;
+  let activeModel: string | null = null;
   let turn: Waiting | null = null;
   let endTurn: ((t: Turn) => void) | null = null;
   let child: ChildProcess | null = null;
@@ -450,7 +451,7 @@ function start(opts: StartOptions): ReviewerSession {
   let stderr = "";
   const names = new Map<string, string>();
   const inputs = new Map<string, unknown>();
-  const empty = (why: string): Turn => ({ finalText: "", calls: [], usage, sessionId, failure: why, ...(boundary ? { boundary: true as const } : {}) });
+  const empty = (why: string): Turn => ({ finalText: "", calls: [], usage, sessionId, failure: why, ...(activeModel !== null ? { models: [activeModel] } : {}), ...(boundary ? { boundary: true as const } : {}) });
   // Kills the group first, then ends the turn: no turn goes on after a
   // failure. Whatever ended the turn, a changed copy is the failure.
   const fail = (why: string, breach = false): void => {
@@ -624,6 +625,7 @@ function start(opts: StartOptions): ReviewerSession {
           const offered = isRecord(made.models) && Array.isArray(made.models.availableModels) ? made.models.availableModels.filter(isRecord).map((m) => m.modelId) : null;
           if (offered !== null && !offered.includes(model)) throw new Error(servingFailure("model-unavailable", `this Antigravity login has no model ${model}`)!);
           await c.request("session/set_model", { sessionId, modelId: model });
+          activeModel = model;
         })()]);
       } finally {
         clearTimeout(shakeTimer);
@@ -671,10 +673,28 @@ function start(opts: StartOptions): ReviewerSession {
           if (failure !== null || turn !== waiting) return;
           const r = isRecord(result) ? result : {};
           const u = isRecord(r.usage) ? r.usage : {};
-          const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+          const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
+          const fresh = num(u.inputTokens);
+          const cacheRead = num(u.cachedReadTokens);
+          const out = num(u.outputTokens);
+          const first = usage.turns === 0;
+          const addOpt = (prev: number | null | undefined, val: number | null): number | undefined => {
+            if (val === null) return undefined;
+            if (first) return val;
+            return prev !== null && prev !== undefined ? prev + val : undefined;
+          };
+          const freshTotal = addOpt(usage.fresh_input_tokens, fresh);
+          const cacheReadTotal = addOpt(usage.cache_read_tokens, cacheRead);
           // Cached reads are outside inputTokens; thought tokens are inside
-          // outputTokens.
-          usage = { turns: usage.turns + 1, input_tokens: (usage.input_tokens ?? 0) + n(u.inputTokens) + n(u.cachedReadTokens), output_tokens: (usage.output_tokens ?? 0) + n(u.outputTokens), cost_usd: null };
+          // outputTokens. Antigravity does not report cache writes.
+          usage = {
+            turns: usage.turns + 1,
+            input_tokens: (usage.input_tokens ?? 0) + (fresh ?? 0) + (cacheRead ?? 0),
+            output_tokens: (usage.output_tokens ?? 0) + (out ?? 0),
+            ...(freshTotal !== undefined ? { fresh_input_tokens: freshTotal } : {}),
+            ...(cacheReadTotal !== undefined ? { cache_read_tokens: cacheReadTotal } : {}),
+            cost_usd: null,
+          };
           if (r.stopReason !== "end_turn") return fail(`the reviewer stopped: ${typeof r.stopReason === "string" ? r.stopReason : "no reason given"}`);
           if (!copyIntact(snapshotDir)) return fail(copyChanged, true);
           const answer = waiting.chunks.join("");
@@ -684,11 +704,12 @@ function start(opts: StartOptions): ReviewerSession {
             const said = reviewerError(answer, undefined, opts.secrets);
             if (said.startsWith("the reviewer hit ")) return fail(said);
           }
+          const reportedModel = (typeof r.modelId === "string" && r.modelId !== "" ? r.modelId : typeof r.model === "string" && r.model !== "" ? r.model : null) ?? activeModel;
           const done = endTurn;
           endTurn = null;
           turn = null;
           answered = true;
-          done?.({ finalText: swap(answer, copyNames, snapshotDir), calls: [...waiting.calls.values()], usage, sessionId, failure: null });
+          done?.({ finalText: swap(answer, copyNames, snapshotDir), calls: [...waiting.calls.values()], usage, sessionId, failure: null, ...(reportedModel !== null ? { models: [reportedModel] } : {}) });
         },
         (error: unknown) => {
           watchdog.disarm();

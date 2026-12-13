@@ -10,7 +10,7 @@ One event the first time OpenQodex runs on a machine.
 
 Two events for `init`: which agents it set up, and how the first review ended.
 
-One event after a review and after a scan: the verdict, the time of each step, which built-in scanners ran or failed, how many files and lines changed, how many findings there were by severity, which agent reviewed, its version, its model and effort, and token counts.
+One event after a review and after a scan: the verdict, the review mode, the time of each step, which built-in scanners ran or failed, how many files and lines changed, how many findings there were by severity, which agent reviewed, its version, its model and effort, token counts (fresh and cached), and cost when reported.
 
 Every event also has: the OpenQodex version, your operating system and its major version, the processor type, the Node major version, the agent you ran the command from, whether the command ran in a terminal, how OpenQodex was started, a random id for this install, and the age of that id in days.
 
@@ -32,7 +32,7 @@ Each event also carries a random event id and the time it happened, to the milli
 | `osMajor` | The major version of the operating system kernel. |
 | `nodeMajor` | The major version of Node. |
 | `wsl` | Whether the command ran in WSL. The name of the WSL system is not sent. |
-| `hostAgent` | The agent you ran the command from: `claude`, `codex`, `cursor` or `none`. |
+| `hostAgent` | The agent you ran the command from: `claude`, `codex`, `cursor`, `antigravity` or `none`. |
 | `runner` | `launcher` when the OpenQodex launcher started it, else `package`. |
 | `tty` | Whether the output went to a terminal. |
 
@@ -85,15 +85,18 @@ Sent once for each OpenQodex home, by the background process that creates its in
 | `exitCode` | The exit code. |
 | `nothing` | For a scan: whether there was no change to scan. |
 | `demo` | For a scan: whether `openqodex demo` ran it. |
-| `reviewer`, `reviewerVersion` | The reviewer (`claude`, `codex`, `cursor`, `keyed` or `other`) and its version number. A keyed provider sends no version. |
-| `modelRequested` | The model the config or the command line asked for, `default` when none, `other` when it is not a known public model. |
+| `reviewer`, `reviewerVersion` | The reviewer (`claude`, `codex`, `cursor`, `antigravity`, `keyed` or `other`) and its version number. A keyed provider sends no version. |
+| `modelRequested` | The model the config or the command line asked for, `default` when none, `other` when it is not a known public Claude, OpenAI or Gemini model. |
 | `modelReported` | The model the reviewer said it used, `unknown` when it named none, `mixed` when it named more than one. |
 | `effortRequested` | The reasoning effort asked for, or `default`. |
 | `reviewersPassed` | How many entries of `review.reviewers` were passed over. |
 | `seats`, `seatsComplete` | With reviewers side by side: how many were asked, and how many of them finished. Left out with one reviewer. Left out too when the set gave no report: `ended` is then `unavailable`, `nothing`, `interrupted` or `error`. |
 | `staged`, `web` | Whether the review ran in stages, and whether the reviewer had web tools. |
+| `reviewMode`, `reviewModeSource` | The change review mode (`staged` or `one-step`) and what picked it (`config`, `flag` or `auto`). |
 | `sessions`, `rounds`, `turns` | How many reviewer sessions, answers and turns the review took. |
-| `inputTokens`, `outputTokens` | The token counts the reviewer reported. |
+| `inputTokens`, `outputTokens` | The total input and output token counts the reviewer reported. |
+| `freshInputTokens`, `cacheReadTokens`, `cacheWriteTokens` | The fresh, cache-read and cache-write input tokens the reviewer reported. Left out when unreported. |
+| `costMicroUsd` | The cost the reviewer reported, in millionths of a US dollar. Left out when the reviewer reports no cost. |
 | `totalMs`, `changeMs`, `scanMs`, `graphMs`, `briefMs`, `reviewerMs`, `finalizeMs` | The time of each step, in milliseconds. |
 | `files`, `additions`, `deletions` | How many files and lines the change has. |
 | `candidates`, `findings`, `possible`, `observations`, `outsideChange`, `belowThreshold`, `notReviewed`, `dropped`, `lowConfidence` | How many entries each list of the report has. |

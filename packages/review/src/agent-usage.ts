@@ -16,8 +16,8 @@ const NONE: ReviewerUsage = { turns: 0, input_tokens: null, output_tokens: null,
 // When `quietFailure` is true (a failed round where none of the running
 // totals changed, as on a timeout or killed process), every field stays
 // unknown instead of zero so usageTotals does not count it as reported.
-function added(now: number | null, before: number | null, quietFailure: boolean): number | null {
-  if (now === null || quietFailure) return null;
+function added(now: number | null | undefined, before: number | null | undefined, quietFailure: boolean): number | null {
+  if (now === null || now === undefined || quietFailure) return null;
   const d = now - (before ?? 0);
   return d < 0 ? null : d;
 }
@@ -29,8 +29,14 @@ export function agentRoundCall(args: { driver: string; round: number; before: Re
   const anyChanged =
     (args.turn.usage.input_tokens !== null && args.turn.usage.input_tokens !== args.before.input_tokens) ||
     (args.turn.usage.output_tokens !== null && args.turn.usage.output_tokens !== args.before.output_tokens) ||
+    (args.turn.usage.fresh_input_tokens !== undefined && args.turn.usage.fresh_input_tokens !== null && args.turn.usage.fresh_input_tokens !== args.before.fresh_input_tokens) ||
+    (args.turn.usage.cache_read_tokens !== undefined && args.turn.usage.cache_read_tokens !== null && args.turn.usage.cache_read_tokens !== args.before.cache_read_tokens) ||
+    (args.turn.usage.cache_write_tokens !== undefined && args.turn.usage.cache_write_tokens !== null && args.turn.usage.cache_write_tokens !== args.before.cache_write_tokens) ||
     (args.turn.usage.cost_usd !== null && args.turn.usage.cost_usd !== args.before.cost_usd);
   const quietFailure = failed && !anyChanged;
+  const freshInputTokens = added(args.turn.usage.fresh_input_tokens, args.before.fresh_input_tokens, quietFailure);
+  const cacheReadTokens = added(args.turn.usage.cache_read_tokens, args.before.cache_read_tokens, quietFailure);
+  const cacheWriteTokens = added(args.turn.usage.cache_write_tokens, args.before.cache_write_tokens, quietFailure);
   return {
     callId: `${args.role ?? args.driver}-${args.round}`,
     reviewer: args.role ?? "primary",
@@ -39,6 +45,9 @@ export function agentRoundCall(args: { driver: string; round: number; before: Re
     model: models.length === 0 ? null : [...models].sort().join(", "),
     inputTokens: added(args.turn.usage.input_tokens, args.before.input_tokens, quietFailure),
     outputTokens: added(args.turn.usage.output_tokens, args.before.output_tokens, quietFailure),
+    ...(freshInputTokens !== null ? { freshInputTokens } : {}),
+    ...(cacheReadTokens !== null ? { cacheReadTokens } : {}),
+    ...(cacheWriteTokens !== null ? { cacheWriteTokens } : {}),
     costUsd: added(args.turn.usage.cost_usd, args.before.cost_usd, quietFailure),
     outcome: args.turn.failure === null ? "ok" : "failed",
     durationMs: args.durationMs,

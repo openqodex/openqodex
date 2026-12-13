@@ -1487,7 +1487,27 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           return { ended: "model-reviewed", neighbourhood: neighbourhoodStatus(neighbourhood), causes: stagedRun.causes, progress, report, evidence, submission: stagedRun.submission, change: full, scan, secrets: p.secrets, usage: { calls, totals: usageTotals(calls) }, rounds: redactStored(stagedRun.rounds, p.secrets), ...(second ? { second } : {}), ...(context ? { context: context.manifest } : {}), ...keyedResult(ctx, keyed), ...(stagedRun.answered ? {} : { unanswered: true as const }) };
         }
         const totals = stagedRun.usage.totals;
-        const reviewer: ReviewerRecord = { driver: agent!.driver.name, version: agent!.version, ...tuned, ...(passed.length > 0 ? { passed } : {}), pid: null, started_at: startedIso, ended_at: new Date(deps.now()).toISOString(), duration_ms: deps.now() - started, rounds: stagedRun.sessions.reduce((n, s) => n + s.rounds, 0), usage: { turns: stagedRun.sessions.reduce((n, s) => n + s.usage.turns, 0), input_tokens: totals.inputTokens, output_tokens: totals.outputTokens, cost_usd: totals.costUsd }, sessions: stagedRun.sessions };
+        const reviewer: ReviewerRecord = {
+          driver: agent!.driver.name,
+          version: agent!.version,
+          ...tuned,
+          ...(passed.length > 0 ? { passed } : {}),
+          pid: null,
+          started_at: startedIso,
+          ended_at: new Date(deps.now()).toISOString(),
+          duration_ms: deps.now() - started,
+          rounds: stagedRun.sessions.reduce((n, s) => n + s.rounds, 0),
+          usage: {
+            turns: stagedRun.sessions.reduce((n, s) => n + s.usage.turns, 0),
+            input_tokens: totals.inputTokens,
+            output_tokens: totals.outputTokens,
+            ...(totals.freshInputTokens !== null ? { fresh_input_tokens: totals.freshInputTokens } : {}),
+            ...(totals.cacheReadTokens !== null ? { cache_read_tokens: totals.cacheReadTokens } : {}),
+            ...(totals.cacheWriteTokens !== null ? { cache_write_tokens: totals.cacheWriteTokens } : {}),
+            cost_usd: totals.costUsd,
+          },
+          sessions: stagedRun.sessions,
+        };
         const completion = redactStored(completionRecord({ change, reviewer, snapshot: { tree: prep.tree, before, after }, candidates: { total: stagedRun.required, disposed: stagedRun.disposed }, coverage, trace: stagedRun.trace, submissionErrors: [], wholeRepo: false, missing: stagedRun.missing, traced, tools }), p.secrets);
         report.completion = completion;
         if (completion.status !== "complete") report.verdict = "incomplete";
