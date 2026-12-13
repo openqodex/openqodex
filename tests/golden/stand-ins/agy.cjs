@@ -73,7 +73,7 @@ if (args[0] === "--version") {
 if (args[0] === "models") {
   writeFileSync(join(folder, "models-ran"), String(process.pid));
   if (kase.signedIn === false) { console.error("Please sign in"); process.exit(1); }
-  console.log("gemini-4-neon-high");
+  console.log("gemini-4-neon-medium");
   process.exit(0);
 }
 if (args[0] !== "acp") { console.error(`unknown command ${args[0]}`); process.exit(2); }
@@ -167,7 +167,7 @@ process.stdin.on("data", (chunk) => {
     }
     else if (msg.method === "initialize") { if (!kase.hang) send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: {}, ...(kase.auth !== undefined ? { authMethods: [{ id: "oauth", name: "Sign in with Google" }] } : {}) } }); }
     else if (msg.method === "session/new" && kase.auth !== undefined) send({ id: msg.id, error: { code: -32000, message: typeof kase.auth === "string" ? kase.auth : "Authentication required" } });
-    else if (msg.method === "session/new") send({ id: msg.id, result: { sessionId: "s1", models: { availableModels: (kase.models ?? ["gemini-4-neon-high", "gemini-4-neon-low"]).map((modelId) => ({ modelId, name: modelId })) } } });
+    else if (msg.method === "session/new") send({ id: msg.id, result: { sessionId: "s1", models: { availableModels: (kase.models ?? ["gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-low"]).map((modelId) => ({ modelId, name: modelId })) } } });
     else if (msg.method === "session/set_model") send({ id: msg.id, result: {} });
     else if (msg.method === "session/prompt") void prompt(msg.id, msg.params);
     else send({ id: msg.id, error: { code: -32601, message: `no method ${msg.method}` } });

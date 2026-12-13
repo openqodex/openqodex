@@ -1102,6 +1102,7 @@
     "reviewer": {
       "driver": "codex",
       "version": "0.160.0",
+      "effort": "medium",
       "pid": null,
       "started_at": "<TIMESTAMP>",
       "ended_at": "<TIMESTAMP>",

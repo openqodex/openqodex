@@ -12,7 +12,8 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { statSync } from "node:fs";
-import { OpenQodexError, REVIEWER_SPECS, autoOrderText, canonicalJson, entryLabel, findRepoRoot, loadConfig } from "@openqodex/core";
+import { relative, resolve } from "node:path";
+import { OpenQodexError, REVIEWER_SPECS, autoOrderText, canonicalJson, entryLabel, findRepoRoot, highEffortNote, loadConfig } from "@openqodex/core";
 import type { ToolStatus } from "@openqodex/core";
 import { checkScanners, choiceLine, downloadsFor, installTools, openqodexHome, repoInventory, selectScanners, toolchainHash, toolsDir, toolStatuses, trustState } from "@openqodex/scanners";
 import type { PreinstallResult, ScannerChoice } from "@openqodex/scanners";
@@ -77,7 +78,7 @@ type Reviewers = { web: "on" | "off"; entries: ReviewerRow[] | null; side_by_sid
 // The Reviewers block of doctor's text. With review.side_by_side: each
 // seat, the seats that share one login, and the list that stands in for a
 // seat that cannot review. Without it: the list, as before.
-export function reviewerLines(r: Reviewers): string[] {
+export function reviewerLines(r: Reviewers, configFile?: string | null): string[] {
   const lines: string[] = [];
   const seats = r.side_by_side ?? null;
   if (seats !== null) {
@@ -102,6 +103,8 @@ export function reviewerLines(r: Reviewers): string[] {
     r.entries.forEach((e, i) => lines.push(`  ${i + 1}. ${entryLabel(e)}: ${e.line}`));
   }
   lines.push(`  reviewer_web: ${r.web}`);
+  const high = highEffortNote([...(r.side_by_side ?? []), ...(r.entries ?? [])], configFile);
+  if (high !== null) lines.push(`  ${high}`);
   return lines;
 }
 
@@ -170,7 +173,7 @@ const STATE_WORDS: Record<ToolStatus["state"], string> = {
   unsupported: "not available on this machine",
 };
 
-function text(r: Report): string {
+function text(r: Report, configFile?: string | null): string {
   const width = Math.max(...r.scanners.map((s) => s.scanner.length), 10);
   const lines = [
     `Node        ${r.node}`,
@@ -197,7 +200,7 @@ function text(r: Report): string {
     lines.push("", "Custom scanners");
     for (const c of r.custom) lines.push(`  ${c.name}  ${c.source}  ${c.trust}`);
   }
-  if (r.reviewers !== null) lines.push(...reviewerLines(r.reviewers));
+  if (r.reviewers !== null) lines.push(...reviewerLines(r.reviewers, configFile));
   lines.push("", `Your settings  ${r.settings.file}`);
   for (const s of r.settings.values) lines.push(`  ${s.key.padEnd(15)}  ${s.value} (${s.source})`);
   for (const w of r.settings.warnings) lines.push(`  ${w}`);
@@ -247,12 +250,14 @@ export async function run(args: string[]): Promise<number> {
   }
 
   let configLine = inputError ? `folder not found: ${global.cwd}` : "no repository, defaults in use";
+  let configFile: string | null = null;
   const custom: Report["custom"] = [];
   let reviewers: Report["reviewers"] = null;
   let choices: ScannerChoice[] | null = null;
   if (repo !== null) {
     try {
       const loaded = loadConfig(repo, global.config, { runtimeVersion: __OPENQODEX_VERSION__ });
+      configFile = loaded.path === null ? null : relative(resolve(repo), resolve(loaded.path));
       choices = selectScanners({ repoDir: repo, paths: await repoInventory(repo, loaded.config), config: loaded.config });
       const n = loaded.config.custom.length;
       configLine = loaded.path === null ? "no config, defaults in use" : `ok, ${n} custom scanner${n === 1 ? "" : "s"}`;
@@ -302,7 +307,7 @@ export async function run(args: string[]): Promise<number> {
     telemetry: telemetryStatus(args),
     ...(required ? { required } : {}),
   };
-  process.stdout.write(bools.has("--json") ? `${JSON.stringify(report, null, 2)}\n` : text(report));
+  process.stdout.write(bools.has("--json") ? `${JSON.stringify(report, null, 2)}\n` : text(report, configFile));
   for (const line of required?.missing ?? []) process.stderr.write(`openqodex: missing: ${line}\n`);
   return git === null || inputError || (required !== null && !required.ok) ? EXIT_TOOL_FAILED : EXIT_OK;
 }

@@ -22,7 +22,7 @@ import { join, relative, resolve, sep } from "node:path";
 import { OpenQodexError, STATE_DIR, buildDisplay, gateReceipt, openReportDir, reviewerPolicy, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, writeLatest, writeReportFiles } from "@openqodex/core";
 import type { ChangeScope, Config, Display, Latest, ModelCompletionRecord, Report, ReviewerEntry, ReviewerSessionRecord, RunTarget, Severity } from "@openqodex/core";
 import { AUTO_LIMITS, DEPTH_ENV, TIMED_OUT, closeModelReview, openaiChatReviewer, redactStored, reviewerOrder, runReviewCore } from "@openqodex/review";
-import { REVIEWER_NAMES, entryName, loadConfig, passedLines, reviewerLabel, reviewerSpec, seatNames } from "@openqodex/core";
+import { ANTIGRAVITY_DEFAULT_MODEL, REVIEWER_NAMES, defaultReviewerEffort, entryName, loadConfig, passedLines, reviewerLabel, reviewerSpec, seatNames } from "@openqodex/core";
 import { machineProviders, resolveProvider, untrustedHomeLines } from "./providers.js";
 import type { CorrectionRound, ReviewCoreResult, ReviewDeps, ReviewerDriver, ReviewModeInput } from "@openqodex/review";
 import { createToolResolver } from "@openqodex/scanners";
@@ -36,7 +36,7 @@ import type { ReportFolderWriter } from "./pipeline.js";
 import { keepRunStateOutOfRepo, noteScan } from "./feedback.js";
 import { directRunner, launcherPath, launcherRunner, launcherStarted, openqodexHomeDir, shQuote } from "./launcher.js";
 import { writeHomeLastReview, writeHomeReceipt } from "./receipts.js";
-import { listReadiness, projectNamesReviewers, sideBySideChoice } from "./reviewers/list.js";
+import { autoFillRepoConfig, isCiEnvironment, listReadiness, projectNamesReviewers, sideBySideChoice } from "./reviewers/list.js";
 import { SWITCHED, machineDrivers } from "./reviewers/allowed.js";
 import { personalWebOff, userConfigNotes } from "./reviewers/settings.js";
 import { conventionHint } from "./instructions.js";
@@ -134,7 +134,7 @@ export type ReviewOptions = {
 // can review the whole repository yet. `providersListed`: the project's
 // list or set names a keyed provider, so a reason may be its setup, not a
 // missing login tool.
-export type ReadyReviewer = { name: string; version: string; keyed?: { host: string } };
+export type ReadyReviewer = { name: string; version: string; model?: string; effort?: string; keyed?: { host: string } };
 export type Readiness = { ready: ReadyReviewer | null; also?: ReadyReviewer[]; noWholeRepo?: true; reasons: string[]; providersListed?: true };
 
 // The reviewer a review started now would use, by the same choice and order
@@ -150,7 +150,17 @@ export async function reviewerReadiness(repoRoot: string, drivers: readonly Revi
     const rows = await listReadiness(listed, drivers, repoRoot, (i) => (seats === undefined ? i === 0 : i < seats));
     const usable = rows.filter((r) => r.version !== null);
     if (usable.length > 0) {
-      const one = (r: (typeof rows)[number]): ReadyReviewer => ({ name: entryName(r.entry), version: r.version!, ...(r.host !== undefined ? { keyed: { host: r.host } } : {}) });
+      const one = (r: (typeof rows)[number]): ReadyReviewer => {
+        const model = r.entry.model ?? (r.entry.tool === "antigravity" ? ANTIGRAVITY_DEFAULT_MODEL : undefined);
+        const effort = r.entry.tool !== undefined ? (r.entry.effort ?? defaultReviewerEffort(r.entry.tool)) : undefined;
+        return {
+          name: entryName(r.entry),
+          version: r.version!,
+          ...(model !== undefined ? { model } : {}),
+          ...(effort !== undefined ? { effort } : {}),
+          ...(r.host !== undefined ? { keyed: { host: r.host } } : {}),
+        };
+      };
       // A seat that cannot start takes the next ready entry of the list it
       // does not hold, as the review gives it a stand-in.
       const held = new Set(rows.slice(0, seats ?? 0).map((r) => JSON.stringify(r.entry)));
@@ -177,7 +187,12 @@ export async function reviewerReadiness(repoRoot: string, drivers: readonly Revi
   const found = await Promise.all(order.map((d) => d.detect(repoRoot)));
   const reasons: string[] = [];
   for (const [i, d] of found.entries()) {
-    if (d.ok) return { ready: { name: order[i].name, version: d.version }, reasons: [] };
+    if (d.ok) {
+      const name = order[i].name;
+      const model = name === "antigravity" ? ANTIGRAVITY_DEFAULT_MODEL : undefined;
+      const effort = defaultReviewerEffort(name);
+      return { ready: { name, version: d.version, ...(model !== undefined ? { model } : {}), ...(effort !== undefined ? { effort } : {}) }, reasons: [] };
+    }
     reasons.push(`${order[i].name}: ${d.missing}; ${d.fix}`);
   }
   return { ready: null, reasons: reasons.length > 0 ? reasons : [`${choice}: no driver of that name`] };
@@ -324,8 +339,20 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   const say = progress(o.flags);
   const loaded = await loadRepo(o.flags, o.reportDir === undefined);
   const repoRoot = loaded.repoRoot;
+  const owner = checkoutOwner(repoRoot);
+  if (owner !== null) throw new OpenQodexError(`this folder is the temporary checkout of a review; run review from ${owner}`);
+  // Option B: on a local review (never --report-dir, --config, --reviewer
+  // override, sideBySide override, fromInit, or CI), fill missing default
+  // medium fields in an existing repo config before policy resolution so the
+  // review and its push receipt match future push checks.
+  let loadedConfig = loaded.config;
+  if (o.reportDir === undefined && o.flags.config === undefined && o.reviewer === undefined && o.sideBySide === undefined && !o.fromInit && !isCiEnvironment()) {
+    const filled = await autoFillRepoConfig(repoRoot, loaded.configPath, o.drivers ?? machineDrivers());
+    if (filled.note !== null) warn(filled.note);
+    if (filled.updated) loadedConfig = loadConfig(repoRoot, undefined, { runtimeVersion: __OPENQODEX_VERSION__ }).config;
+  }
   const instructionsRef = o.instructionsRef === undefined ? undefined : await resolveInstructionRef(repoRoot, o.instructionsRef);
-  const config: Config = o.blockOn === undefined ? loaded.config : { ...loaded.config, blockOnSeverity: o.blockOn };
+  const config: Config = o.blockOn === undefined ? loadedConfig : { ...loadedConfig, blockOnSeverity: o.blockOn };
   // A project with no reviewer list, reviewed without --reviewer: one note
   // in the receipt and the report names the pick and how to pin the list.
   // Not with --report-dir or --config, which read another settings file.
@@ -336,8 +363,6 @@ export async function runReview(o: ReviewOptions): Promise<number> {
     const hint = conventionHint(repoRoot, config.instructionsFiles);
     if (hint) warn(hint);
   }
-  const owner = checkoutOwner(repoRoot);
-  if (owner !== null) throw new OpenQodexError(`this folder is the temporary checkout of a review; run review from ${owner}`);
   // A --report-dir reached through a link stops the run here, before
   // anything is made, scanned or written.
   const reportWriter = o.reportDir === undefined ? null : reportFolderWriter(o.reportDir, repoRoot);

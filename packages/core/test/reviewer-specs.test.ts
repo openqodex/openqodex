@@ -95,8 +95,9 @@ describe("the real table, as a person reads it today (5)", () => {
     expect(reviewerModelProblem("codex", "sonnet[1m]")).toBe("must be a Codex model id such as gpt-5.5, not sonnet[1m]");
     expect(reviewerModelProblem("cursor", "x")).toBe("cursor takes no model");
     expect(reviewerEffortProblem("cursor", "high")).toBe("cursor takes no effort");
+    expect(reviewerModelProblem("antigravity", "gemini-4-neon-medium")).toBeNull();
     expect(reviewerModelProblem("antigravity", "gemini-4-neon-high")).toBeNull();
-    expect(reviewerModelProblem("antigravity", "Gemini 4")).toBe("must be an Antigravity model id such as gemini-4-neon-high, not Gemini 4");
+    expect(reviewerModelProblem("antigravity", "Gemini 4")).toBe("must be an Antigravity model id such as gemini-4-neon-medium, not Gemini 4");
     expect(reviewerEffortProblem("antigravity", "high")).toBe("antigravity takes no effort");
   });
 

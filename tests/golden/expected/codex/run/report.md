@@ -258,6 +258,6 @@ Review mode: staged, set by review.stages.
 
 Scanners: 15 scanners ran, 5 had nothing to check
 
-Reviewer: codex 0.160.0, <SECONDS> s, 13 turns, 13,000 tokens in, 6,500 out
+Reviewer: codex 0.160.0, effort medium, <SECONDS> s, 13 turns, 13,000 tokens in, 6,500 out
 
 Made by Qodex: review on every pull request at https://agents.qodex.ai/login/pr-review?utm_source=openqodex&utm_medium=local-report

@@ -13,8 +13,9 @@ import { isAbsolute, relative, resolve } from "node:path";
 import { getChange, loadConfig } from "@openqodex/core";
 import { removeDiffs } from "../pipeline.js";
 import { parseFlags } from "../flags.js";
-import { ALL_TIMEOUT_SECONDS, CHANGE_TIMEOUT_SECONDS, runReview } from "../review-run.js";
-import type { ReviewEnd, ReviewOptions } from "../review-run.js";
+import { ALL_TIMEOUT_SECONDS, CHANGE_TIMEOUT_SECONDS, reviewerReadiness, runReview } from "../review-run.js";
+import type { ReadyReviewer, ReviewEnd, ReviewOptions } from "../review-run.js";
+import { machineDrivers } from "../reviewers/allowed.js";
 import type { ReviewerDriver } from "@openqodex/review";
 
 export type Choice = { kind: "all" } | { kind: "target"; target: string } | null;
@@ -37,6 +38,15 @@ function out(line = ""): void {
 
 export function firstReviewLine(ended: FirstReview, why?: string): void {
   out(`First review: ${ended}${why !== undefined ? ` (${why})` : ""}.`);
+}
+
+function formatReviewerStart(ready: ReadyReviewer, also: readonly ReadyReviewer[] | undefined, configLabel: string): string {
+  const one = (r: ReadyReviewer): string => {
+    const details = [...(r.model !== undefined ? [r.model] : []), ...(r.effort !== undefined ? [`effort ${r.effort}`] : [])];
+    return details.length > 0 ? `${r.name} (${details.join(", ")})` : r.name;
+  };
+  const all = [ready, ...(also ?? [])];
+  return `${all.length > 1 ? "Reviewers" : "Reviewer"}: ${all.map(one).join(", ")} from ${configLabel}`;
 }
 
 // `wholeRepo`: false when only a keyed provider can review, which cannot
@@ -91,13 +101,17 @@ async function firstReview(o: Parameters<typeof reviewAfterInit>[0]): Promise<{ 
   try {
     const { global } = parseFlags(["--cwd", o.repoRoot], {});
     const installBudgetMs = o.installWaitMs ?? FIRST_REVIEW_INSTALL_WAIT_MS;
+    const loaded = loadConfig(o.repoRoot, undefined, { runtimeVersion: __OPENQODEX_VERSION__ });
+    const config = loaded.config;
+    const configLabel = loaded.path !== null ? relative(resolve(o.repoRoot), resolve(loaded.path)) : "built-in defaults";
     const review = async (extra: Partial<ReviewOptions>): Promise<{ ended: FirstReview; why?: string }> => {
+      const readiness = await reviewerReadiness(o.repoRoot, o.drivers ?? machineDrivers());
+      if (readiness.ready !== null) out(formatReviewerStart(readiness.ready, readiness.also, configLabel));
       const end: ReviewEnd = { ended: "nothing", installing: [] };
       await runReview({ flags: global, scope: {}, noGraph: false, timeoutMs: CHANGE_TIMEOUT_SECONDS * 1000, drivers: o.drivers, end, installBudgetMs, fromInit: true, ...extra });
       if (end.installing.length > 0) out(`Still downloading: ${end.installing.join(", ")}. The next review includes them once they finish.`);
       return end.ended === "nothing" ? { ended: "skipped", why: "nothing to review" } : { ended: end.ended, why: end.why };
     };
-    const { config } = loadConfig(o.repoRoot, undefined, { runtimeVersion: __OPENQODEX_VERSION__ });
     const overlay = [...(o.initFiles ?? new Map<string, string | null>())]
       .map(([path, content]) => ({ path: relative(resolve(o.repoRoot), resolve(path)), content }))
       .filter((f) => f.path !== "" && !f.path.startsWith("..") && !isAbsolute(f.path));

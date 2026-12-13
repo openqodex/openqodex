@@ -1231,7 +1231,7 @@ describe("model names (failure 15)", () => {
   it("a review with no model asked and none named sends default and unknown; two named send mixed", async () => {
     const unnamed = await capture();
     const a = box({ change: NOTES });
-    const ra = await runCli(REVIEW, { cwd: a.repo, env: onEnv(a, unnamed.url, { PATH: withClaude(standIn()) }) });
+    const ra = await runCli([...REVIEW, "--reviewer", "auto"], { cwd: a.repo, env: onEnv(a, unnamed.url, { PATH: withClaude(standIn()) }) });
     expect(ra.status, ra.stderr).toBe(0);
     await waitFor(() => unnamed.hits.length > 0, 10_000, "the review's request");
     // failure 16: a normal review is counted once, with its command.
@@ -1241,7 +1241,7 @@ describe("model names (failure 15)", () => {
 
     const two = await capture();
     const b = box({ change: NOTES });
-    const rb = await runCli(REVIEW, { cwd: b.repo, env: onEnv(b, two.url, { PATH: withClaude(standIn({ models: ["claude-opus-5-5", "claude-haiku-4-5"] })) }) });
+    const rb = await runCli([...REVIEW, "--reviewer", "auto"], { cwd: b.repo, env: onEnv(b, two.url, { PATH: withClaude(standIn({ models: ["claude-opus-5-5", "claude-haiku-4-5"] })) }) });
     expect(rb.status, rb.stderr).toBe(0);
     await waitFor(() => two.hits.length > 0, 10_000, "the review's request");
     expect(named(two, "review.completed")[0]!.properties).toMatchObject({ modelRequested: "default", modelReported: "mixed" });

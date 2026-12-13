@@ -258,6 +258,6 @@ Review mode: staged, set by review.stages.
 
 Scanners: 15 scanners ran, 5 had nothing to check
 
-Reviewer: claude 2.1.289, <SECONDS> s, 13 turns, $0.13
+Reviewer: claude 2.1.289, effort medium, <SECONDS> s, 13 turns, $0.13
 
 Made by Qodex: review on every pull request at https://agents.qodex.ai/login/pr-review?utm_source=openqodex&utm_medium=local-report

@@ -156,7 +156,7 @@ describe("the review core with the laptop's parts", () => {
     const r = await review();
     expect(written).toEqual([]);
     expect(r.lines).toContainEqual(expect.stringMatching(/^Scanners: 1 ran, \d+ had nothing to check, [1-9]\d* candidates? to check$/));
-    expect(r.lines).toContain("Reviewer: claude 9.9.9 started (process 1); this takes several minutes");
+    expect(r.lines).toContain("Reviewer: claude 9.9.9, effort medium started (process 1); this takes several minutes");
   });
 });
 
@@ -165,7 +165,7 @@ it("names each staged session and prints the staged receipt once", async () => {
   const dir = repo();
   const home = process.env.OPENQODEX_HOME!;
   const r = await runCore(dir, standIn(home, []), true);
-  expect(r.lines).toContain("Reviewer: claude 9.9.9; staged review, 1 units, 2 finder sessions, then verifiers; this takes several minutes");
+  expect(r.lines).toContain("Reviewer: claude 9.9.9, effort medium; staged review, 1 units, 2 finder sessions, then verifiers; this takes several minutes");
   expect(r.lines).toContain("Finder for unit u1 (correctness and safety) started (process 1)");
   expect(r.lines).toContain("Finder for unit u1 (interfaces and conventions) started (process 1)");
   expect(r.lines).toContain("Verifier 1 for db/x.sql started (process 1)");

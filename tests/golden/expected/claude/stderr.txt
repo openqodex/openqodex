@@ -2,7 +2,7 @@ Reviewing the change against HEAD: 11 files, +45 -16
 Scanners: 15 ran, 5 had nothing to check, 24 candidates to check
 Redacted secrets in 1 file of the snapshot
 Code graph: 4 files in <SECONDS> s (5 parsed, 0 from cache, fresh)
-Reviewer: claude 2.1.289; staged review, 1 units, 2 finder sessions, then verifiers; this takes several minutes
+Reviewer: claude 2.1.289, effort medium; staged review, 1 units, 2 finder sessions, then verifiers; this takes several minutes
 Finder for unit u1 (correctness and safety) started (process <REVIEWER_PID>)
 Finder for unit u1 (interfaces and conventions) started (process <REVIEWER_PID>)
 Verifier 1 for app/config.py started (process <REVIEWER_PID>)

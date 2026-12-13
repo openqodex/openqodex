@@ -196,7 +196,7 @@ agy acp --gemini-dir <folder>/agy/s-<random>/home --app-data-dir antigravity-acp
 
 It runs in the review copy (below), with only `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG`, `TERM`, an absolute `SHELL`, a `PATH` of agy's own folder and the system folders, `GEMINI_HOME` set to the settings folder, `AGY_ACP_FORCE_FILE_STORAGE=1` and `AGY_CLI_DISABLE_AUTO_UPDATE=true`. It speaks the Agent Client Protocol (ACP): JSON-RPC messages, one per line, on its standard input and output.
 
-- `initialize` offers file reads, no file writes and no terminal. `session/new` gets the copy as its folder and no MCP server. `session/set_model` gets the entry's `model`, else gemini-4-neon-high. A model the login does not offer is a model-unavailable failure, so a list moves on.
+- `initialize` offers file reads, no file writes and no terminal. `session/new` gets the copy as its folder and no MCP server. `session/set_model` gets the entry's `model`, else gemini-4-neon-medium. A model the login does not offer is a model-unavailable failure, so a list moves on.
 - The settings folder is new and empty for each session and holds one file, `config/agents/<name>.md`: a profile with the tools `read_file` and `finish`, `mainAgent: true`, `subagent: false` and `commandExecutionPolicy: off`. Its name is random and is passed as `--agent`. A folder that holds anything else when the session starts stops it.
 - Every `session/request_permission` is answered `reject_once`, or cancelled when no reject is offered. Never allow.
 - `fs/read_text_file` is served only for a path inside the copy, compared by real path in the disk's own case, and only for a file of 8 MB or less. The file read is that real path.
