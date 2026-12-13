@@ -7,9 +7,10 @@
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
-import { STATE_DIR, listRepoDir, removeRepoFile, repoStat, safeGit } from "@openqodex/core";
+import { STATE_DIR, listRepoDir, removeRepoFile, repoStat, safeGit, type Config } from "@openqodex/core";
 import { appendReviewHistory, type ReviewHistoryLine } from "./history.js";
 import { openqodexHomeDir } from "./launcher.js";
+import { catchUpComment } from "./pr-comment.js";
 import {
   emptyPreparedStamp,
   preparedStampPath,
@@ -114,9 +115,13 @@ export type CleanupOptions = {
   home?: string;
   now?: number;
   reportDir?: string;
+  config?: Config;
+  offline?: boolean;
+  noticeJustShown?: boolean;
   env?: NodeJS.ProcessEnv;
   history?: ReviewHistoryLine | null;
   warn?: (line: string) => void;
+  onComment?: (line: string) => void;
 };
 
 function firstLine(error: unknown): string {
@@ -199,5 +204,26 @@ export async function cleanup(opts: CleanupOptions): Promise<void> {
     }
   } catch (error) {
     warnOnce(error);
+  }
+
+  // 4. Catch up a waiting pull request comment (3s deadline, local waiting
+  // check first so a push with no waiting record costs no gh call).
+  if (opts.reportDir === undefined && opts.config !== undefined) {
+    try {
+      const postedLine = await catchUpComment({
+        repoRoot: opts.repoRoot,
+        home,
+        config: opts.config,
+        offline: opts.offline,
+        noticeJustShown: opts.noticeJustShown,
+        env: opts.env,
+        warn: emitWarning,
+      });
+      if (postedLine !== null) {
+        (opts.onComment ?? emitWarning)(postedLine);
+      }
+    } catch (error) {
+      warnOnce(error);
+    }
   }
 }

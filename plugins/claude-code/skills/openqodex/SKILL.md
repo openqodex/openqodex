@@ -57,6 +57,8 @@ When the file `~/.openqodex/bin/openqodex` exists, run it in place of `npx -y op
    - 1: the review is complete and its verdict is `blocked`. Do not push. Show the developer the receipt and ask which findings to fix; push only if they say so after seeing the findings.
    - 2: there is no complete review. The output says what is missing (for example "Full review unavailable" when no reviewer could start, or "Review incomplete" with the reasons). Tell the developer exactly that. Never present the scanner output as a review.
 
+7. After a push lands or a pull request opens, run `npx -y openqodex@0.29.3 comment` and show its output.
+
 ## Reviewing a branch or a pull request
 
 When the developer asks you to review a branch or a pull request that is not their current work, name it:

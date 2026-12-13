@@ -1028,7 +1028,17 @@ export async function runReview(o: ReviewOptions): Promise<number> {
             }
           : null);
       const history = await resolveReviewHistoryLine(repoRoot, draft, { reportDir: o.reportDir }).catch(() => null);
-      await cleanup({ repoRoot, home: openqodexHomeDir(), reportDir: o.reportDir, history, warn });
+      await cleanup({
+        repoRoot,
+        home: openqodexHomeDir(),
+        reportDir: o.reportDir,
+        config,
+        offline: o.flags.offline,
+        noticeJustShown: noticeShown,
+        history,
+        warn,
+        onComment: emitClosingLine,
+      });
     } catch {
       // cleanup() already warns once; never replace the original error or exit code.
     }

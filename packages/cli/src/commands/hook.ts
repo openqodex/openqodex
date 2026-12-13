@@ -130,7 +130,7 @@ const commitOf = (repoRoot: string, rev: string) => git(repoRoot, ["rev-parse", 
 // the change id hashes the base commit and the diff between them. So a
 // review of base B to H does not cover a push of H over a remote commit R
 // that is not B, such as a force push over work the review never saw.
-async function rangeChangeId(core: Core, repoRoot: string, config: Config, remote: string, localSha: string, remoteSha: string | null): Promise<{ id: string; base: string } | { unknown: string }> {
+export async function rangeChangeId(core: Core, repoRoot: string, config: Config, remote: string, localSha: string, remoteSha: string | null): Promise<{ id: string; base: string } | { unknown: string }> {
   let base: string | null = null;
   if (remoteSha !== null) {
     base = await commitOf(repoRoot, remoteSha);
