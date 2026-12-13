@@ -204,6 +204,14 @@ export function seatLine(s: SeatRecord): string {
   return `${seatOutcome(s)}${keyedSeat(s)}`;
 }
 
+// A "by key to <hosts> and with no key to <hosts>" phrase shared between
+// seats and single reviews that sent the change to a keyed provider.
+export function sentToPhrase(sentTo: readonly string[], keyless?: readonly string[]): string {
+  const keyed = sentTo.filter((h) => !keyless?.includes(h));
+  const bare = sentTo.filter((h) => keyless?.includes(h));
+  return [...(keyed.length > 0 ? [`by key to ${keyed.join(", ")}`] : []), ...(bare.length > 0 ? [`with no key to ${bare.join(", ")}`] : [])].join(" and ");
+}
+
 // Where the seat sent the change, by key or with none, and the entry its reviewer took
 // over from. A keyed seat's line names its own address, as the receipt of
 // one keyed review does. An agent's line names the addresses apart: the
@@ -212,9 +220,7 @@ function keyedSeat(s: SeatRecord): string {
   if (s.sent_to === undefined || s.sent_to.length === 0) return "";
   const served = s.status !== "unavailable" && s.status !== "failed";
   const took = served ? [...(s.passed ?? [])].reverse().find((p) => p.outcome === "failed") : undefined;
-  const keyed = s.sent_to.filter((h) => !s.keyless?.includes(h));
-  const bare = s.sent_to.filter((h) => s.keyless?.includes(h));
-  const to = [...(keyed.length > 0 ? [`by key to ${keyed.join(", ")}`] : []), ...(bare.length > 0 ? [`with no key to ${bare.join(", ")}`] : [])].join(" and ");
+  const to = sentToPhrase(s.sent_to, s.keyless);
   const sent = s.kind === "keyed" ? `Sent ${to}.` : `The change was also sent ${to}.`;
   return ` ${sent}${took ? ` ${s.kind === "keyed" ? "It" : "This reviewer"} took over from ${entryLabel(took)}: ${took.reason.replace(/\.$/, "")}.` : ""}`;
 }

@@ -30,6 +30,7 @@ import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import type { ReviewerEntry } from "@openqodex/core";
+import { renderReceipt } from "@openqodex/core";
 import { makeConfig } from "../../core/src/test-fixtures.js";
 import { runReviewCore } from "../src/review-change.js";
 import type { ReviewCoreResult, ReviewDeps, ReviewEvent } from "../src/review-change.js";
@@ -224,6 +225,11 @@ describe("the fallback table", () => {
     expect(codex.starts).toBe(1);
     expect(result.completion.reviewer?.driver).toBe("codex");
     expect(result.completion.reviewer?.passed?.[0]).toMatchObject({ provider: "a", model: "a-model", outcome: "failed" });
+    expect(result.report.sent_to).toEqual(["a.example"]);
+    expect(result.report.keyless).toBeUndefined();
+    const receipt = renderReceipt(result.report, { html: "r.html", md: "r.md" });
+    expect(receipt).toContain("The change was also sent by key to a.example.");
+    expect(receipt).toContain("It took over from a, model a-model:");
     // The keyed attempt's calls were made, and are counted.
     expect(result.usage.calls.filter((c) => c.failureKind === "rate-limit")).toHaveLength(4);
   });

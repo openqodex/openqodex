@@ -1190,6 +1190,10 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     // The result is not yet handed to the host: the caller does that.
     const reviewWith = async (seat: Seat | null, deadline: number, ctx: SeatState): Promise<SeatResult | { restart: PassedReviewer["outcome"]; reason: string; calls: CallRecord[] }> => {
       const { say, warn, clock, passed } = ctx;
+      const singleSent = (): Pick<Report, "sent_to" | "keyless"> =>
+        ctx.seat === null && ctx.sentTo.length > 0
+          ? { sent_to: [...ctx.sentTo], ...(ctx.keyless.length > 0 ? { keyless: [...ctx.keyless] } : {}) }
+          : {};
       let session: (Speaker & { close(): Promise<void>; kill?(): void }) | null = null;
       const agent = seat !== null && "driver" in seat ? seat : null;
       const keyed = seat !== null && "keyed" in seat ? seat.keyed : null;
@@ -1447,7 +1451,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           ? modelCoverage({ change, briefSent: true, obligations: stagedRun.obligations, briefCarried: stagedRun.briefCarried, digestCarried: stagedRun.digestCarried, toolLog: modelLog.map(modelToolEntry), delivered: stagedRun.delivered, lineCount })
           : readCoverage({ change, obligations: stagedRun.obligations, briefCarried: stagedRun.briefCarried, digestCarried: stagedRun.digestCarried, trace: traced ? stagedRun.trace : [], lineCount, delivered: stagedRun.delivered });
         const notes = [...(stagedRun.report.notes ?? []), ...(ctx.runNotes ? runNotes() : [])];
-        const report = redactStored({ ...stagedRun.report, impact, ...(notes.length ? { notes } : {}), timings: clock.timings(), ...(mode.record ? { review_mode: mode.record } : {}) }, p.secrets);
+        const report = redactStored({ ...stagedRun.report, impact, ...(notes.length ? { notes } : {}), timings: clock.timings(), ...(mode.record ? { review_mode: mode.record } : {}), ...singleSent() }, p.secrets);
         if (model) {
           const evidence: ModelReviewEvidence = redactStored({
             reviewer: "primary", model: model.reviewer.model, changeId: change.id, snapshot: { tree: prep.tree, before, after }, candidates: { total: stagedRun.required, disposed: stagedRun.disposed }, coverage, briefSent: modelSessions.some((s) => s.sentRounds > 0), toolLog: modelLog, attempts: stagedRun.usage.calls, rounds: stagedRun.sessions.reduce((n, s) => n + s.rounds, 0), submissionErrors: [], failure: null, tools: [...TOOL_NAMES], startedAt: startedIso, endedAt: new Date(deps.now()).toISOString(), durationMs: deps.now() - started, sessions: stagedRun.sessions, missing: stagedRun.missing,
@@ -1596,7 +1600,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         // where the record is built (modelReport). A host that gave the clock
         // reads it again once it has finished the report.
         const notes = ctx.runNotes ? runNotes() : [];
-        const report: Report = { ...(talk.report ?? talk.checked?.report ?? incompleteReport(full, scan, config, deps.now())), ...(notes.length ? { notes } : {}), impact, timings: clock.timings(), ...(mode.record ? { review_mode: mode.record } : {}) };
+        const report: Report = { ...(talk.report ?? talk.checked?.report ?? incompleteReport(full, scan, config, deps.now())), ...(notes.length ? { notes } : {}), impact, timings: clock.timings(), ...(mode.record ? { review_mode: mode.record } : {}), ...singleSent() };
         const calls = [...ctx.earlierCalls, ...evidence.attempts, ...(second?.evidence.attempts ?? [])];
         return { ended: "model-reviewed", neighbourhood: neighbourhoodStatus(neighbourhood), causes: [], progress: { paths: change.files.map((f) => f.path), unfinished: null }, report, evidence, submission: talk.report ? talk.submission : (talk.checked?.submission ?? talk.submission), change: full, scan, secrets: p.secrets, usage: { calls, totals: usageTotals(calls) }, rounds, ...(second ? { second } : {}), ...(context ? { context: context.manifest } : {}), ...keyedResult(ctx, keyed) };
       }
@@ -1638,6 +1642,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         completion,
         ...(notes.length ? { notes } : {}),
         ...(mode.record ? { review_mode: mode.record } : {}),
+        ...redactStored(singleSent(), p.secrets),
       };
       if (completion.status !== "complete") report.verdict = "incomplete";
 

@@ -1054,6 +1054,11 @@ export type Report = {
   disagreements?: Disagreement[];
   // Side by side only: every seat asked for, in config order.
   seats?: SeatRecord[];
+  // Single review only when at least one keyed provider was sent the change:
+  // each address the change was sent to (side by side keeps these per seat).
+  sent_to?: string[];
+  // The addresses in sent_to no request reached with a key.
+  keyless?: string[];
   // A staged review, or a one-step review the command-line tool ran:
   // confirmed items tiered as observations (style, naming, wording, clarity,
   // conventions, test coverage, and anything else that is not a defect), at
