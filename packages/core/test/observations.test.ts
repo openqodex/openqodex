@@ -84,10 +84,10 @@ describe("observations in reports", () => {
   });
 
   it("keeps the existing markdown bytes without observations", () => {
-    expect(sha(renderMarkdown(sample))).toBe("7541d742ffdd8231b406e45fccb77ad2d562748b16f2c9de7d6e1da220d4aae9");
+    expect(sha(renderMarkdown(sample))).toBe("bc7c619955fbfac6f851962c1c0a7733baf29b93c3dbc56bba1338273c0aaaeb");
   });
   it("keeps the existing html bytes without observations", () => {
-    expect(sha(outputs.html!(sample))).toBe("35655e43b9ad100fdb9195373bdf5038bc25dd1021f447149076eec0e4abbc16");
+    expect(sha(outputs.html!(sample))).toBe("c5b3c8f5b343747fa3348f3c8c51ebc3167fb9211ce6f84c495a5d94d9c51657");
   });
   it("keeps the existing sarif bytes without observations", () => {
     expect(sha(renderSarif(sample))).toBe("799e8690949407f48546da588ccd4975ea73ef9d1e5c6e67f380584778147bd9");

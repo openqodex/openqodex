@@ -15,11 +15,13 @@
 //     call (a floor), or leaves out the public names the change removed.
 // 11. The reviewer line counts a session of a staged review as a correction
 //     round, or misses the correction an assembly session made.
+// 12. The receipt omits usage/duration for a completed review, or prints null
+//     or $NaN when tokens or cost are unknown.
 import { describe, expect, it } from "vitest";
 import { DISABLED_REASON } from "../config.js";
 import { finalizeReview, scanReport } from "../finalize.js";
 import { SECRET, finding, makeChange, makeConfig, makeManifest, makeScan, makeSubmission } from "../test-fixtures.js";
-import type { CompletionRecord, Config, ImpactSummary, Report, ReviewerSessionRecord } from "../types.js";
+import type { CompletionRecord, Config, ImpactSummary, ModelCompletionRecord, Report, ReviewerSessionRecord } from "../types.js";
 import { renderHtml, renderJson, renderMarkdown, renderSarif, renderTerminal } from "./index.js";
 import { renderFindingDetails, renderReceipt, renderReview } from "./review.js";
 
@@ -152,7 +154,7 @@ describe("renderMarkdown", () => {
     expect(out).toContain("## Dropped by the agent");
     expect(out).toContain("<details><summary>Scanner details</summary>");
     expect(out.match(/Made by Qodex/g)).toHaveLength(1);
-    expect(out.trimEnd().endsWith("Made by Qodex: review on every pull request at https://qodex.ai")).toBe(true);
+    expect(out.trimEnd().endsWith("Made by Qodex: review on every pull request at https://agents.qodex.ai/login/pr-review?utm_source=openqodex&utm_medium=local-report")).toBe(true);
   });
 
   it("leaves the hosted product out of a scan report", () => {
@@ -405,5 +407,208 @@ describe("11. the reviewer line's correction rounds", () => {
     // Three answers: the stored total less one would print 2, and every
     // session less its first answer would print none.
     for (const line of lines(3, [session("finder:u1:local", 1), session("verifier:1", 1), session("verifier:1:assembly1", 1)])) expect(line).toContain(", 1 correction round,");
+  });
+});
+
+describe("12. the receipt's usage summary line", () => {
+  const paths = { html: "/r/report.html", md: "/r/report.md", color: false };
+  const baseCompletion: CompletionRecord = {
+    version: 1,
+    contract: "openqodex-review-2",
+    status: "complete",
+    missing: [],
+    refused: [],
+    reviewer: {
+      driver: "claude",
+      version: "2.1.289",
+      pid: 42,
+      started_at: "2026-12-13T10:00:00Z",
+      ended_at: "2026-12-13T10:00:42Z",
+      duration_ms: 42_000,
+      rounds: 1,
+      usage: { turns: 6, input_tokens: 18_500, output_tokens: 2_400, cost_usd: 0.19 },
+    },
+    snapshot: { change_id: "x", tree: null, before: "b", after: "b" },
+    candidates: { total: 0, disposed: 0 },
+    coverage: { hunks: 1, covered: 1, unread: [], files_read: [], files_not_read: [] },
+    outside_reads: [],
+    trace_complete: true,
+  };
+
+  it("prints compact usage for an agent single-pass review under 60s", () => {
+    const out = renderReceipt({ ...review(), completion: baseCompletion }, paths);
+    expect(out).toContain("Usage: 42s, 6 turns, 18,500 tokens in, 2,400 out, $0.19 (claude)");
+    expect(out).not.toContain("null");
+    expect(out).not.toContain("NaN");
+  });
+
+  it("prints minutes, session count, tokens, cost, model and effort for a staged multi-session review", () => {
+    const sess = (role: string): ReviewerSessionRecord => ({
+      role,
+      rounds: 1,
+      usage: { turns: 2, input_tokens: 58_857, output_tokens: 2_628, cost_usd: 0.32 },
+      failure: null,
+    });
+    const sessions = [
+      sess("finder:u1:local"),
+      sess("finder:u1:contracts"),
+      sess("finder:u2:local"),
+      sess("finder:u2:contracts"),
+      sess("verifier:1"),
+      sess("verifier:2"),
+      sess("verifier:3"),
+    ];
+    const completion: CompletionRecord = {
+      ...baseCompletion,
+      reviewer: {
+        ...baseCompletion.reviewer!,
+        model: "opus",
+        effort: "high",
+        duration_ms: 104_000,
+        rounds: 7,
+        usage: { turns: 14, input_tokens: 412_000, output_tokens: 18_400, cost_usd: 2.24 },
+        sessions,
+      },
+    };
+    const out = renderReceipt({ ...review(), completion }, paths);
+    expect(out).toContain("Usage: 1m 44s, 7 sessions, 412,000 tokens in, 18,400 out, $2.24 (claude opus, effort high)");
+  });
+
+  it("omits null cost and null tokens without printing null or $NaN (Codex)", () => {
+    const codexCostNull: CompletionRecord = {
+      ...baseCompletion,
+      reviewer: {
+        ...baseCompletion.reviewer!,
+        driver: "codex",
+        version: "0.160.0",
+        duration_ms: 35_000,
+        usage: { turns: 3, input_tokens: 12_000, output_tokens: 4_500, cost_usd: null },
+      },
+    };
+    const out = renderReceipt({ ...review(), completion: codexCostNull }, paths);
+    expect(out).toContain("Usage: 35s, 3 turns, 12,000 tokens in, 4,500 out (codex)");
+    expect(out).not.toContain("$");
+    expect(out).not.toContain("null");
+    expect(out).not.toContain("NaN");
+
+    const tokensNull: CompletionRecord = {
+      ...baseCompletion,
+      reviewer: {
+        ...baseCompletion.reviewer!,
+        duration_ms: 15_000,
+        usage: { turns: 2, input_tokens: null, output_tokens: null, cost_usd: 0.13 },
+      },
+    };
+    const outNoTokens = renderReceipt({ ...review(), completion: tokensNull }, paths);
+    expect(outNoTokens).toContain("Usage: 15s, 2 turns, $0.13 (claude)");
+    expect(outNoTokens).not.toContain("tokens");
+  });
+
+  it("prints usage for a keyed model review and keeps the closing link unescaped in markdown", () => {
+    const modelCompletion: ModelCompletionRecord = {
+      contract: "openqodex-model-review-1",
+      status: "complete",
+      missing: [],
+      refused: [],
+      reviewer: { kind: "model", model: "deepseek-chat", provider: "deepseek", host: "api.deepseek.com", servedModels: [], calls: 2 },
+      snapshot: { change_id: "x", tree: null, before: "b", after: "b" },
+      candidates: { total: 0, disposed: 0 },
+      coverage: { hunks: 1, covered: 1, unread: [], files_read: [], files_not_read: [] },
+      tool_log: [],
+      attempts: [
+        { callId: "c1", purpose: "brief", attempt: 1, authorized: true, outcome: "ok", usage: { model: "deepseek-chat", inputTokens: 20_000, outputTokens: 1_200, costUsd: 0.03 }, durationMs: 32_000 },
+        { callId: "c2", purpose: "brief", attempt: 1, authorized: true, outcome: "ok", usage: { model: "deepseek-chat", inputTokens: 15_000, outputTokens: 800, costUsd: 0.02 }, durationMs: 38_000 },
+      ],
+      trace_complete: true,
+    };
+    const out = renderReceipt({ ...review(), completion: modelCompletion }, paths);
+    expect(out).toContain("Usage: 1m 10s, 2 calls, 35,000 tokens in, 2,000 out, $0.05 (deepseek deepseek-chat)");
+    const md = renderReview({ ...review(), completion: modelCompletion }, { format: "markdown" });
+    expect(md).toContain("Made by Qodex: review on every pull request at https://agents.qodex.ai/login/pr-review?utm_source=openqodex&utm_medium=local-report");
+    expect(md).not.toContain("utm\\_source");
+  });
+
+  it("prints side-by-side seat usage using the longest seat duration, summed calls, and skipping unavailable seats", () => {
+    const seats = [
+      {
+        name: "claude:opus",
+        label: "claude, model opus",
+        kind: "agent" as const,
+        lead: true,
+        status: "complete" as const,
+        merged: true,
+        findings: 1,
+        alone: 1,
+        summary: "Found one issue.",
+        duration_ms: 82_000,
+        usage: { calls: 4, input_tokens: 90_000, output_tokens: 6_000, cost_usd: 0.42 },
+      },
+      {
+        name: "codex",
+        label: "codex",
+        kind: "agent" as const,
+        lead: false,
+        status: "complete" as const,
+        merged: true,
+        findings: 0,
+        alone: 0,
+        summary: "No issues.",
+        duration_ms: 45_000,
+        usage: { calls: 2, input_tokens: 30_000, output_tokens: 2_500, cost_usd: null },
+      },
+      {
+        name: "antigravity",
+        label: "antigravity",
+        kind: "agent" as const,
+        lead: false,
+        status: "unavailable" as const,
+        reason: "not installed",
+        merged: false,
+        findings: 0,
+        alone: 0,
+        summary: null,
+        duration_ms: 999_000,
+        usage: { calls: 99, input_tokens: 1, output_tokens: 1, cost_usd: 9.99 },
+      },
+    ];
+    const out = renderReceipt({ ...review(), seats }, paths);
+    const usageLine = out.split("\n").find((l) => l.startsWith("Usage:"));
+    expect(usageLine).toBe("Usage: 1m 22s, 6 calls, 120,000 tokens in, 8,500 out (claude:opus, codex)");
+    expect(usageLine).not.toContain("antigravity");
+    expect(usageLine).not.toContain("$");
+  });
+
+  it("uses timings.reviewer_ms instead of summing overlapping staged model attempts", () => {
+    const stagedModelCompletion: ModelCompletionRecord = {
+      contract: "openqodex-model-review-1",
+      status: "complete",
+      missing: [],
+      refused: [],
+      reviewer: { kind: "model", model: "deepseek-chat", provider: "deepseek", host: "api.deepseek.com", servedModels: [], calls: 2 },
+      snapshot: { change_id: "x", tree: null, before: "b", after: "b" },
+      candidates: { total: 0, disposed: 0 },
+      coverage: { hunks: 1, covered: 1, unread: [], files_read: [], files_not_read: [] },
+      tool_log: [],
+      sessions: [
+        { role: "finder:u1:local", rounds: 1, usage: { turns: 1, input_tokens: 20_000, output_tokens: 1_200, cost_usd: 0.03 }, failure: null },
+        { role: "finder:u1:contracts", rounds: 1, usage: { turns: 1, input_tokens: 15_000, output_tokens: 800, cost_usd: 0.02 }, failure: null },
+      ],
+      attempts: [
+        { callId: "c1", purpose: "find", attempt: 1, authorized: true, outcome: "ok", usage: { model: "deepseek-chat", inputTokens: 20_000, outputTokens: 1_200, costUsd: 0.03 }, durationMs: 40_000 },
+        { callId: "c2", purpose: "find", attempt: 1, authorized: true, outcome: "ok", usage: { model: "deepseek-chat", inputTokens: 15_000, outputTokens: 800, costUsd: 0.02 }, durationMs: 45_000 },
+      ],
+      trace_complete: true,
+    };
+    const withTimings = renderReceipt(
+      { ...review(), completion: stagedModelCompletion, timings: { change_ms: 100, scan_ms: 200, graph_ms: 0, brief_ms: 50, reviewer_ms: 48_000, finalize_ms: 50, total_ms: 48_400 } },
+      paths,
+    );
+    expect(withTimings.split("\n").find((l) => l.startsWith("Usage:"))).toBe(
+      "Usage: 48s, 2 sessions, 35,000 tokens in, 2,000 out, $0.05 (deepseek deepseek-chat)",
+    );
+    const withoutTimings = renderReceipt({ ...review(), completion: stagedModelCompletion }, paths);
+    expect(withoutTimings.split("\n").find((l) => l.startsWith("Usage:"))).toBe(
+      "Usage: 2 sessions, 35,000 tokens in, 2,000 out, $0.05 (deepseek deepseek-chat)",
+    );
   });
 });

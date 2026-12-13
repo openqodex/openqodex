@@ -9,19 +9,20 @@ import type { CompletionRecord, ModelCompletionRecord, Report, ReportFinding, Re
 import { passedLines } from "../types.js";
 import { entryLabel, reviewerLabel } from "../reviewers.js";
 import type { ReviewerSpec } from "../reviewers.js";
-import { candidateLocation, correctionRounds, coverageLine, disagreementLine, disagreementsOf, display, escapeMarkdown, findingTitle, firstLine, location, lowConfidenceReason, notOpenedLabel, observationsOmittedLine, orderFindings, orderObservations, orderPossible, reviewModeText, ruleLabel, seatDetailLine, seatLine, seatsHeading, severityBreakdown, verdictLine } from "./common.js";
+import { candidateLocation, correctionRounds, coverageLine, disagreementLine, disagreementsOf, display, escapeMarkdown, findingTitle, firstLine, location, lowConfidenceReason, notOpenedLabel, observationsOmittedLine, orderFindings, orderObservations, orderPossible, reviewModeText, ruleLabel, seatDetailLine, seatDuration, seatLine, seatsHeading, severityBreakdown, verdictLine } from "./common.js";
 import { impactLine } from "./terminal.js";
 
 type Line =
   | { kind: "verdict"; text: string; bad: boolean }
   | { kind: "text"; text: string }
+  | { kind: "closing"; text: string }
   | { kind: "heading"; text: string }
   | { kind: "item"; text: string }
   | { kind: "label"; text: string }
   | { kind: "code"; text: string }
   | { kind: "field"; label: string; text: string };
 
-export const CLOSING = "Made by Qodex: review on every pull request at https://qodex.ai";
+export const CLOSING = "Made by Qodex: review on every pull request at https://agents.qodex.ai/login/pr-review?utm_source=openqodex&utm_medium=local-report";
 const INCOMPLETE = "Review incomplete: this is not a review of the change";
 // The scanner candidates of an incomplete review that no reviewer checked.
 const UNCHECKED = "Unchecked scanner candidates, not a review";
@@ -232,7 +233,7 @@ function lines(report: Report, specs?: readonly ReviewerSpec[]): Line[] {
   if (mode !== null) out.push({ kind: "text", text: `Review mode: ${mode}` });
   out.push({ kind: "text", text: `Scanners: ${coverageLine(report.scanners)}` });
   out.push({ kind: "text", text: c?.contract === "openqodex-model-review-1" ? modelReviewerLine(c) : reviewerLine(c?.reviewer ?? null) });
-  out.push({ kind: "text", text: CLOSING });
+  out.push({ kind: "closing", text: CLOSING });
   return out;
 }
 
@@ -293,6 +294,98 @@ function receiptCoverage(record: Report["completion"], mode?: string): string {
   return `Changed ranges: ${counts.brief} in a finder's brief, ${counts.digest} structural summary, ${counts.page} by page, ${counts.read} read by the reviewer, ${unreadRangeCount(coverage)} not examined`;
 }
 
+const isFiniteNumber = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
+
+const sumKnown = (values: (number | null | undefined)[]): number | null =>
+  values.length > 0 && values.every((v) => isFiniteNumber(v)) ? (values as number[]).reduce((n, v) => n + v, 0) : null;
+
+function formatUsageParts(args: {
+  durationMs: number | null;
+  count: string | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  costUsd: number | null;
+}): string[] {
+  const parts: string[] = [];
+  if (args.durationMs !== null && isFiniteNumber(args.durationMs) && args.durationMs >= 0) parts.push(seatDuration(args.durationMs));
+  if (args.count !== null) parts.push(args.count);
+  const input = isFiniteNumber(args.inputTokens) ? args.inputTokens : null;
+  const output = isFiniteNumber(args.outputTokens) ? args.outputTokens : null;
+  const cost = isFiniteNumber(args.costUsd) ? args.costUsd : null;
+  if (input !== null) parts.push(`${input.toLocaleString("en-US")} tokens in`);
+  if (output !== null) parts.push(`${output.toLocaleString("en-US")} ${input !== null ? "out" : "tokens out"}`);
+  if (cost !== null) parts.push(`$${cost.toFixed(2)}`);
+  return parts;
+}
+
+// One compact usage line for the terminal receipt: wall time, sessions (or
+// turns/calls), tokens when reported, cost when reported, and who reviewed.
+// Unknown values are omitted, never printed as null or $NaN.
+export function receiptUsage(report: Report): string | null {
+  if (report.seats && report.seats.length > 0) {
+    const active = report.seats.filter((s) => s.status !== "unavailable");
+    if (active.length === 0) return null;
+    const durations = active.map((s) => s.duration_ms).filter((d) => isFiniteNumber(d) && d >= 0);
+    const durationMs = durations.length > 0 ? Math.max(...durations) : null;
+    const calls = sumKnown(active.map((s) => s.usage?.calls));
+    const parts = formatUsageParts({
+      durationMs,
+      count: calls !== null ? plural(calls, "call", "calls") : null,
+      inputTokens: sumKnown(active.map((s) => s.usage?.input_tokens)),
+      outputTokens: sumKnown(active.map((s) => s.usage?.output_tokens)),
+      costUsd: sumKnown(active.map((s) => s.usage?.cost_usd)),
+    });
+    if (parts.length === 0) return null;
+    return `Usage: ${parts.join(", ")} (${active.map((s) => s.name).join(", ")})`;
+  }
+  const record = report.completion;
+  if (!record) return null;
+  if (record.contract === "openqodex-model-review-1") {
+    const r = record.reviewer;
+    const answered = record.attempts.filter((a) => a.usage !== null);
+    const ran = record.attempts.filter((a) => a.outcome !== "refused" && isFiniteNumber(a.durationMs) && a.durationMs >= 0);
+    const staged = Boolean(record.sessions && record.sessions.length > 0);
+    const durationMs =
+      isFiniteNumber(report.timings?.reviewer_ms) && report.timings.reviewer_ms >= 0
+        ? report.timings.reviewer_ms
+        : !staged && ran.length > 0
+          ? ran.reduce((n, a) => n + a.durationMs, 0)
+          : null;
+    if (durationMs === null && answered.length === 0 && r.calls === 0 && !staged) return null;
+    const count = staged
+      ? plural(record.sessions!.length, "session", "sessions")
+      : isFiniteNumber(r.calls) ? plural(r.calls, "call", "calls") : null;
+    const parts = formatUsageParts({
+      durationMs,
+      count,
+      inputTokens: sumKnown(answered.map((a) => a.usage?.inputTokens)),
+      outputTokens: sumKnown(answered.map((a) => a.usage?.outputTokens)),
+      costUsd: sumKnown(answered.map((a) => a.usage?.costUsd)),
+    });
+    if (parts.length === 0) return null;
+    const who = r.provider ? `${r.provider} ${r.model}` : r.model;
+    return `Usage: ${parts.join(", ")} (${who})`;
+  }
+  const r = record.reviewer;
+  if (!r) return null;
+  const count = r.sessions && r.sessions.length > 0
+    ? plural(r.sessions.length, "session", "sessions")
+    : isFiniteNumber(r.usage?.turns) ? plural(r.usage.turns, "turn", "turns") : null;
+  const parts = formatUsageParts({
+    durationMs: isFiniteNumber(r.duration_ms) && r.duration_ms >= 0 ? r.duration_ms : null,
+    count,
+    inputTokens: r.usage?.input_tokens ?? null,
+    outputTokens: r.usage?.output_tokens ?? null,
+    costUsd: r.usage?.cost_usd ?? null,
+  });
+  if (parts.length === 0) return null;
+  const who = [
+    r.model ? `${r.driver} ${r.model}` : r.driver,
+    ...(r.effort ? [`effort ${r.effort}`] : []),
+  ].join(", ");
+  return `Usage: ${parts.join(", ")} (${who})`;
+}
+
 const hasSummary = (report: Report): boolean => report.summary !== null && report.summary.trim() !== "";
 
 // Text kept as lines (a suggested change): every control character but the
@@ -305,7 +398,8 @@ function codeLines(text: string): string[] {
 
 // What the screen shows after a review: the verdict, the change, the
 // reviewer's summary, one line per finding (its number, severity, category,
-// title and place), and the absolute paths of report.html and report.md.
+// title and place), a Usage line when the reviewer reported usage, and the
+// absolute paths of report.html and report.md.
 // Each finding's problem, consequence and fix stay in those files, so the
 // developer reads them and names what to fix. The numbers are the report's.
 // A legacy review (no completion record) gets the same, with the line that
@@ -362,6 +456,8 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
   const mode = reviewModeText(report);
   if (mode !== null) out.push(`Review mode: ${mode}`);
   out.push(receiptCoverage(record, report.review_mode?.mode));
+  const usageLine = receiptUsage(report);
+  if (usageLine !== null) out.push(display(usageLine));
   if (record?.refused?.length) out.push(display(`These requests were refused and were not served: ${record.refused.join(", ")}`));
   for (const note of report.notes ?? []) if (/^(?:Convention(?:s supplied| omitted| transformed)|Reviewer list):/.test(note)) out.push(display(note));
   out.push(`Report: ${opts.html}`, `Markdown: ${opts.md}`);
@@ -420,6 +516,11 @@ function renderLines(lines: Line[], opts: { format: "terminal" | "markdown"; col
       const fence = "`".repeat((l.text.match(/`+/g) ?? []).reduce((n, run) => Math.max(n, run.length + 1), 3));
       if (md) out.push("", [fence, ...code, fence].join("\n"), "");
       else out.push(code.map((line) => `   ${line}`).join("\n"));
+      continue;
+    }
+    if (l.kind === "closing") {
+      if (md) out.push(l.text, "");
+      else out.push(l.text);
       continue;
     }
     // Terminal: one line, no control character. Markdown: also escaped.

@@ -3,7 +3,7 @@ import { SEVERITIES_DESC, candidateLocation, coverageLine, escapeMarkdown, locat
 import { impactLine } from "./terminal.js";
 import { renderObservations } from "./review.js";
 
-const CLOSING = "Made by Qodex: review on every pull request at https://qodex.ai";
+const CLOSING = "Made by Qodex: review on every pull request at https://agents.qodex.ai/login/pr-review?utm_source=openqodex&utm_medium=local-report";
 
 // Every line-ending form Markdown or a browser may treat as a break.
 const LINE_BREAK = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/g;

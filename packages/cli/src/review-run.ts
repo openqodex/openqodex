@@ -17,7 +17,7 @@
 //
 // The developer's files are never written. A tool failure, an incomplete
 // review and a missing reviewer all exit 2.
-import { unlinkSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { OpenQodexError, STATE_DIR, buildDisplay, gateReceipt, openReportDir, reviewerPolicy, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, writeLatest, writeReportFiles } from "@openqodex/core";
 import type { ChangeScope, Config, Display, Latest, ModelCompletionRecord, Report, ReviewerEntry, ReviewerSessionRecord, RunTarget, Severity } from "@openqodex/core";
@@ -31,7 +31,8 @@ import { checkoutOwner, laptopSnapshots } from "./checkout.js";
 import { EXIT_OK, EXIT_TOOL_FAILED } from "./exit-codes.js";
 import { scannerList } from "./flags.js";
 import type { GlobalFlags } from "./flags.js";
-import { INSTALL_BUDGET_MS, emitReview, exitFor, graphStore, loadRepo, ownersInstructions, progress, reportFolderWriter, reviewOutputs, warn, writeReportHtml } from "./pipeline.js";
+import { INSTALL_BUDGET_MS, emitReview, exitFor, graphStore, isPathInside, loadRepo, ownersInstructions, progress, reportFolderWriter, reviewOutputs, warn, writeReportHtml } from "./pipeline.js";
+import type { ReportFolderWriter } from "./pipeline.js";
 import { keepRunStateOutOfRepo, noteScan } from "./feedback.js";
 import { directRunner, launcherPath, launcherRunner, launcherStarted, openqodexHomeDir, shQuote } from "./launcher.js";
 import { writeHomeLastReview, writeHomeReceipt } from "./receipts.js";
@@ -247,6 +248,58 @@ function fallbackCommand(o: ReviewOptions): string {
   return [runner, "review", "--agent", ...scope, ...kept].join(" ");
 }
 
+// Known top-level files and folders a review writes into its run folder.
+// When --report-dir reuses an existing OpenQodex report folder outside the
+// repository, clearing only these through the checked folder guard keeps
+// earlier run outputs from surviving beside the new report, while leaving
+// unrelated files and any folder inside the repository untouched.
+export const RUN_FILES = [
+  "report.html",
+  "report.md",
+  "report.json",
+  "report.sarif",
+  "manifest.json",
+  "scan.json",
+  "brief.md",
+  "impact.json",
+  "reviewer.json",
+  "rounds.json",
+  "verdicts.json",
+  "usage.json",
+  "submission.json",
+  "trace.json",
+  "units.json",
+  "unchecked-candidates.json",
+] as const;
+
+export const RUN_DIRS = ["briefs", "digests", "seats"] as const;
+
+function isReviewerRecord(raw: Buffer | null): boolean {
+  if (raw === null) return false;
+  try {
+    const parsed = JSON.parse(raw.toString("utf8")) as unknown;
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) && typeof (parsed as { started?: unknown }).started === "boolean";
+  } catch {
+    return false;
+  }
+}
+
+function clearReusedReportDir(reportWriter: ReportFolderWriter, repoRoot: string): void {
+  if (!lstatSync(reportWriter.dir, { throwIfNoEntry: false })?.isDirectory()) return;
+  if (isPathInside(reportWriter.dir, repoRoot)) {
+    warn(`openqodex: --report-dir ${reportWriter.dir} is inside the repository; skipping cleanup of earlier files`);
+    return;
+  }
+  let raw: Buffer | null = null;
+  try {
+    raw = reportWriter.read("reviewer.json");
+  } catch {
+    return;
+  }
+  if (!isReviewerRecord(raw)) return;
+  reportWriter.clear(RUN_FILES, RUN_DIRS);
+}
+
 type RunFolder = { dir: string; shown: string; write: (files: Record<string, string>) => void };
 
 // Where a run's files go: a new folder under .openqodex/reviews/ in the
@@ -255,10 +308,10 @@ type RunFolder = { dir: string; shown: string; write: (files: Record<string, str
 // commit links there). `shown`: the folder as the receipts name it.
 // `reportWriter`: the --report-dir writer, made when the run began, so its
 // folder was checked before anything else ran.
-function runFolder(o: ReviewOptions, repoRoot: string, shortId: string, reportWriter: ((files: Record<string, string>) => void) | null): RunFolder {
+function runFolder(o: ReviewOptions, repoRoot: string, shortId: string, reportWriter: ReportFolderWriter | null, clearReportDir: () => void): RunFolder {
   if (o.reportDir !== undefined && reportWriter !== null) {
-    const dir = resolve(o.reportDir);
-    return { dir, shown: dir, write: reportWriter };
+    clearReportDir();
+    return { dir: reportWriter.dir, shown: reportWriter.dir, write: reportWriter };
   }
   const dir = openReportDir(repoRoot, shortId);
   return { dir, shown: relative(repoRoot, dir), write: (files) => writeReportFiles(repoRoot, dir, files, PRIVATE) };
@@ -288,6 +341,12 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   // A --report-dir reached through a link stops the run here, before
   // anything is made, scanned or written.
   const reportWriter = o.reportDir === undefined ? null : reportFolderWriter(o.reportDir, repoRoot);
+  let reportDirCleared = false;
+  const clearReportDirOnce = (): void => {
+    if (reportDirCleared || reportWriter === null) return;
+    reportDirCleared = true;
+    clearReusedReportDir(reportWriter, repoRoot);
+  };
   // A flag that does not name a reviewer stops the run before any file is
   // made, and before the scanner lists are read.
   // A flag naming no reviewer may name a provider this machine defines.
@@ -518,8 +577,9 @@ export async function runReview(o: ReviewOptions): Promise<number> {
         note = { started: r.started === true, reasons: redactStored(r.reasons, secrets) };
         if (r.usage) seatFiles({ "usage.json": `${JSON.stringify(redactStored(r.usage, secrets), null, 2)}\n` });
         if (o.reportDir !== undefined) {
-          for (const stale of ["verdicts.json", "rounds.json"]) {
-            try { unlinkSync(join(folder!.dir, under, stale)); } catch { /* Missing or not a file; best-effort cleanup. */ }
+          const seatDir = join(folder!.dir, under);
+          if (lstatSync(seatDir, { throwIfNoEntry: false })?.isDirectory()) {
+            reportFolderWriter(seatDir, repoRoot).clear(["verdicts.json", "rounds.json"], []);
           }
         }
       } else if (r.ended === "model-reviewed") {
@@ -565,6 +625,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   };
   const finish = (result: ReviewCoreResult): number => {
     if (result.ended === "nothing") {
+      clearReportDirOnce();
       if (o.end) o.end.ended = "nothing";
       return EXIT_OK;
     }
@@ -583,13 +644,6 @@ export async function runReview(o: ReviewOptions): Promise<number> {
         "unchecked-candidates.json": `${JSON.stringify({ label: "unchecked scanner candidates, not a review: no reviewer checked them", change_id: result.change.id, candidates: result.scan.candidates }, null, 2)}\n`,
         "report.html": renderUnavailableHtml({ changeId: result.change.id, reasons, candidatesPath: path, fallback, version: __OPENQODEX_VERSION__ }),
       });
-      // A reused --report-dir must not keep an earlier review's verdicts or
-      // rounds beside an unavailable run. Leave a fresh folder untouched.
-      if (o.reportDir !== undefined) {
-        for (const stale of ["verdicts.json", "rounds.json"]) {
-          try { unlinkSync(join(dir, stale)); } catch { /* Missing or not a file; best-effort cleanup. */ }
-        }
-      }
       // A list whose entries all failed after one started: the record says
       // a reviewer started, and the calls those runs made are kept. Side by
       // side, each seat's folder gets its final records too.
@@ -709,7 +763,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
           else if (e.type === "prepared") {
             secrets = e.secrets;
             if (o.end) o.end.installing = e.scan.scanners.filter((s) => s.status === "installing").map((s) => s.scanner);
-            folder = runFolder(o, repoRoot, e.change.shortId, reportWriter);
+            folder = runFolder(o, repoRoot, e.change.shortId, reportWriter, clearReportDirOnce);
           } else if (e.type === "brief") {
             write({
               "manifest.json": `${JSON.stringify(e.manifest, null, 2)}\n`,
