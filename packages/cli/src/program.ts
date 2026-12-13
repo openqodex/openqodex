@@ -19,6 +19,11 @@ const commands: Record<string, { summary: string; usage?: string; hidden?: true;
     load: () => import("./commands/review.js"),
   },
   update: { summary: "Update OpenQodex now, roll back, or turn updates off", load: () => import("./commands/update.js") },
+  recap: {
+    summary: "Summarize recent local review history across work trees",
+    usage: "[--days <n>] [--json] [--forget]",
+    load: () => import("./commands/recap.js"),
+  },
   trust: { summary: "Approve a custom scanner from .openqodex/config.yaml", load: () => import("./commands/trust.js") },
   scan: { summary: "Run the scanners on the current change", hidden: true, load: () => import("./commands/scan.js") },
   doctor: { summary: "Show which scanners are installed", hidden: true, load: () => import("./commands/doctor.js") },

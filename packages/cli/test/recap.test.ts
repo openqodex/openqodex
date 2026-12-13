@@ -1,0 +1,252 @@
+// `openqodex recap`: reads local review history across every work tree,
+// skips git-tracked files and corrupt lines, reports branches that went from
+// findings to clean (same base and scope) plus review and severity counts,
+// and deletes history folders on --forget.
+//
+// Ways it could fail, written before the code:
+//  1. Recap misses a linked work tree's history, or double-counts one work tree.
+//  2. A git-tracked history file is read as local history instead of skipped
+//     with the exact warning line.
+//  3. A corrupt or truncated JSONL line crashes recap instead of being skipped.
+//  4. The headline counts a branch whose last complete review still had
+//     findings, whose base or scope differed, or whose last review was
+//     incomplete; or recap uses the word "fixed" or drops its closing lines.
+//  5. --days does not filter out older reviews, or accepts invalid values.
+//  6. --json does not emit valid JSON with accurate counts and branches.
+//  7. --forget fails to remove history folders across all work trees, fails
+//     to name each removed folder, or deletes a git-tracked file.
+//  8. Outside a git repository, recap exits other than 2 or prints a stack.
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, describe, expect, it } from "vitest";
+import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
+import type { ReviewHistoryLine } from "../src/history.js";
+
+afterAll(removeTempDirs);
+
+const cliRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+const BIN = join(cliRoot, "dist", "bin.js");
+
+function git(cwd: string, ...args: string[]): string {
+  const r = spawnSync("git", ["-c", "user.name=T", "-c", "user.email=t@openqodex.invalid", "-c", "commit.gpgsign=false", ...args], {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+  });
+  if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+  return r.stdout;
+}
+
+function cli(args: string[], cwd: string, home: string) {
+  const env: NodeJS.ProcessEnv = { ...process.env, OPENQODEX_HOME: home, NO_COLOR: "1", OPENQODEX_AUTO_UPDATE: "0", OPENQODEX_OFFLINE: "1" };
+  delete env.FORCE_COLOR;
+  return spawnSync(process.execPath, [BIN, ...args], { cwd, encoding: "utf8", env, timeout: 30_000 });
+}
+
+function reviewLine(overrides: Partial<ReviewHistoryLine> = {}): ReviewHistoryLine {
+  return {
+    v: 1,
+    type: "review",
+    at: new Date().toISOString(),
+    run: "20261214-100000-ab12cd34ef56",
+    change: "a".repeat(64),
+    base: "1".repeat(40),
+    head: "2".repeat(40),
+    branch: "fix/login",
+    scope: "change",
+    status: "complete",
+    verdict: "passed",
+    counts: { critical: 0, major: 0, minor: 0, nitpick: 0, info: 0 },
+    reviewer: "claude",
+    mode: "staged",
+    ms: 5000,
+    ...overrides,
+  };
+}
+
+function monthName(at: string): string {
+  const d = new Date(Date.parse(at));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}.jsonl`;
+}
+
+function setupTwoWorktrees(): { main: string; linked: string; home: string; now: number } {
+  const root = realpathSync(tempDir("oq-p4-"));
+  const main = join(root, "main");
+  const linked = join(root, "linked");
+  const home = join(root, "home");
+  mkdirSync(main);
+  mkdirSync(home);
+
+  git(main, "init", "-q", "-b", "main");
+  writeFileSync(join(main, "README.md"), "hello\n");
+  mkdirSync(join(main, ".openqodex"), { recursive: true });
+  writeFileSync(join(main, ".openqodex", ".gitignore"), "reviews/\nlatest.json\n");
+  git(main, "add", "-A");
+  git(main, "commit", "-qm", "Base");
+
+  git(main, "worktree", "add", "-q", "-b", "feat/linked", linked);
+  return { main, linked, home, now: Date.now() };
+}
+
+describe("openqodex recap across work trees", () => {
+  it("reads two work trees, skips a tracked file and corrupt lines, computes headline and counts, and never says fixed (failures 1 to 6)", () => {
+    const { main, linked, home, now } = setupTwoWorktrees();
+    const t1 = new Date(now - 3 * 3600_000).toISOString();
+    const t2 = new Date(now - 2 * 3600_000).toISOString();
+    const t3 = new Date(now - 1 * 3600_000).toISOString();
+    const oldAt = new Date(now - 20 * 24 * 3600_000).toISOString();
+
+    const mainHist = join(main, ".openqodex", "reviews", "history");
+    const linkedHist = join(linked, ".openqodex", "reviews", "history");
+    mkdirSync(mainHist, { recursive: true });
+    mkdirSync(linkedHist, { recursive: true });
+
+    // Main worktree:
+    // - fix/login: first review had 1 major + 2 minor; second complete review (same base/scope) had 0 -> qualifies!
+    // - feat/rebase: first had 1 critical (base A), second had 0 (base B) -> different base, does NOT qualify.
+    // - old review (20 days ago) -> filtered out by default --days 7, included by --days 30.
+    // - one corrupt line -> skipped silently.
+    const mainMonth = monthName(t1);
+    writeFileSync(
+      join(mainHist, mainMonth),
+      [
+        JSON.stringify(reviewLine({ at: t1, branch: "fix/login", base: "a".repeat(40), counts: { critical: 0, major: 1, minor: 2, nitpick: 0, info: 0 }, verdict: "blocked" })),
+        '{"v":1,"type":"review","corrupt',
+        JSON.stringify(reviewLine({ at: t2, branch: "fix/login", base: "a".repeat(40), counts: { critical: 0, major: 0, minor: 0, nitpick: 0, info: 0 } })),
+        JSON.stringify(reviewLine({ at: t1, branch: "feat/rebase", base: "a".repeat(40), counts: { critical: 1, major: 0, minor: 0, nitpick: 0, info: 0 } })),
+        JSON.stringify(reviewLine({ at: t2, branch: "feat/rebase", base: "b".repeat(40), counts: { critical: 0, major: 0, minor: 0, nitpick: 0, info: 0 } })),
+      ].join("\n") + "\n",
+    );
+    const oldMonth = monthName(oldAt);
+    if (oldMonth === mainMonth) {
+      writeFileSync(
+        join(mainHist, mainMonth),
+        JSON.stringify(reviewLine({ at: oldAt, branch: "old/branch", base: "c".repeat(40), counts: { critical: 0, major: 5, minor: 0, nitpick: 0, info: 0 } })) +
+          "\n" +
+          [
+            JSON.stringify(reviewLine({ at: t1, branch: "fix/login", base: "a".repeat(40), counts: { critical: 0, major: 1, minor: 2, nitpick: 0, info: 0 }, verdict: "blocked" })),
+            '{"v":1,"type":"review","corrupt',
+            JSON.stringify(reviewLine({ at: t2, branch: "fix/login", base: "a".repeat(40), counts: { critical: 0, major: 0, minor: 0, nitpick: 0, info: 0 } })),
+            JSON.stringify(reviewLine({ at: t1, branch: "feat/rebase", base: "a".repeat(40), counts: { critical: 1, major: 0, minor: 0, nitpick: 0, info: 0 } })),
+            JSON.stringify(reviewLine({ at: t2, branch: "feat/rebase", base: "b".repeat(40), counts: { critical: 0, major: 0, minor: 0, nitpick: 0, info: 0 } })),
+          ].join("\n") +
+          "\n",
+      );
+    } else {
+      writeFileSync(
+        join(mainHist, oldMonth),
+        JSON.stringify(reviewLine({ at: oldAt, branch: "old/branch", base: "c".repeat(40), counts: { critical: 0, major: 5, minor: 0, nitpick: 0, info: 0 } })) + "\n",
+      );
+    }
+
+    // Linked worktree:
+    // - feat/linked: first had 1 minor, second was incomplete (0), third complete still had 1 minor -> does NOT qualify.
+    // - Plus one TRACKED month file (2025-01.jsonl) with forged counts that MUST be skipped.
+    writeFileSync(
+      join(linkedHist, monthName(t1)),
+      [
+        JSON.stringify(reviewLine({ at: t1, branch: "feat/linked", base: "d".repeat(40), counts: { critical: 0, major: 0, minor: 1, nitpick: 0, info: 0 } })),
+        JSON.stringify(reviewLine({ at: t2, branch: "feat/linked", base: "d".repeat(40), status: "incomplete", verdict: "incomplete", counts: { critical: 0, major: 0, minor: 0, nitpick: 0, info: 0 } })),
+        JSON.stringify(reviewLine({ at: t3, branch: "feat/linked", base: "d".repeat(40), counts: { critical: 0, major: 0, minor: 1, nitpick: 0, info: 0 } })),
+      ].join("\n") + "\n",
+    );
+    writeFileSync(
+      join(linkedHist, "2025-01.jsonl"),
+      JSON.stringify(reviewLine({ at: t1, branch: "forged", counts: { critical: 99, major: 0, minor: 0, nitpick: 0, info: 0 } })) + "\n",
+    );
+    git(linked, "add", "-f", ".openqodex/reviews/history/2025-01.jsonl");
+    git(linked, "commit", "-qm", "Track forged history");
+
+    // Plain text output (default 7 days).
+    const r = cli(["recap"], main, home);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain("Skipped .openqodex/reviews/history/2025-01.jsonl: git tracks it, so it is not this machine's history.");
+    expect(r.stdout).toContain("1 branch went from findings to clean in the last 7 days.");
+    expect(r.stdout).toContain("fix/login");
+    expect(r.stdout).not.toContain("feat/rebase");
+    expect(r.stdout).not.toContain("feat/linked");
+    expect(r.stdout).toContain("Reviews: 7 (6 complete).");
+    expect(r.stdout).toContain("Findings: 6 (1 critical, 1 major, 4 minor).");
+    expect(r.stdout.toLowerCase()).not.toContain("fixed");
+    expect(r.stdout).toContain("Read from files on this machine.");
+    expect(r.stdout).toContain("History of deleted work trees, or of a month a branch checkout replaced, is gone.");
+
+    // JSON output (default 7 days).
+    const j = cli(["recap", "--json"], linked, home);
+    expect(j.status, j.stderr).toBe(0);
+    const parsed = JSON.parse(j.stdout) as {
+      days: number;
+      worktrees: number;
+      reviews: number;
+      complete: number;
+      branches_cleaned: string[];
+      counts: Record<string, number>;
+      skipped: string[];
+    };
+    expect(parsed).toEqual({
+      days: 7,
+      worktrees: 2,
+      reviews: 7,
+      complete: 6,
+      branches_cleaned: ["fix/login"],
+      counts: { critical: 1, major: 1, minor: 4, nitpick: 0, info: 0 },
+      skipped: [".openqodex/reviews/history/2025-01.jsonl"],
+    });
+
+    // --days 30 includes the 20-day-old review (5 major).
+    const j30 = cli(["recap", "--days", "30", "--json"], main, home);
+    expect(j30.status, j30.stderr).toBe(0);
+    expect(JSON.parse(j30.stdout).reviews).toBe(8);
+    expect(JSON.parse(j30.stdout).counts.major).toBe(6);
+
+    // Invalid --days exits 2.
+    expect(cli(["recap", "--days", "0"], main, home).status).toBe(2);
+    expect(cli(["recap", "--days", "abc"], main, home).status).toBe(2);
+  });
+
+  it("--forget deletes every untracked history folder across work trees, names each, and leaves tracked files alone (failure 7)", () => {
+    const { main, linked, home, now } = setupTwoWorktrees();
+    const at = new Date(now).toISOString();
+    const mainHist = join(main, ".openqodex", "reviews", "history");
+    const linkedHist = join(linked, ".openqodex", "reviews", "history");
+    mkdirSync(mainHist, { recursive: true });
+    mkdirSync(linkedHist, { recursive: true });
+    writeFileSync(join(mainHist, monthName(at)), JSON.stringify(reviewLine({ at })) + "\n");
+    writeFileSync(join(linkedHist, monthName(at)), JSON.stringify(reviewLine({ at })) + "\n");
+
+    const r = cli(["recap", "--forget"], main, home);
+    expect(r.status, r.stderr).toBe(0);
+    expect(existsSync(mainHist)).toBe(false);
+    expect(existsSync(linkedHist)).toBe(false);
+    expect(r.stdout).toContain(mainHist);
+    expect(r.stdout).toContain(linkedHist);
+
+    // Recap now sees zero reviews.
+    const after = cli(["recap", "--json"], main, home);
+    expect(after.status, after.stderr).toBe(0);
+    expect(JSON.parse(after.stdout).reviews).toBe(0);
+
+    // A git-tracked file in history/ is left alone while untracked files are deleted.
+    mkdirSync(mainHist, { recursive: true });
+    writeFileSync(join(mainHist, "2025-01.jsonl"), '{"forged":1}\n');
+    git(main, "add", "-f", ".openqodex/reviews/history/2025-01.jsonl");
+    git(main, "commit", "-qm", "Track history file");
+    writeFileSync(join(mainHist, monthName(at)), JSON.stringify(reviewLine({ at })) + "\n");
+
+    const r2 = cli(["recap", "--forget"], main, home);
+    expect(r2.status, r2.stderr).toBe(0);
+    expect(existsSync(join(mainHist, "2025-01.jsonl"))).toBe(true);
+    expect(existsSync(join(mainHist, monthName(at)))).toBe(false);
+    expect(r2.stdout).toContain("Skipped .openqodex/reviews/history/2025-01.jsonl: git tracks it, so it was not removed.");
+  });
+
+  it("exits 2 with a clean error outside a git repository (failure 8)", () => {
+    const plain = realpathSync(tempDir("oq-p4-nogit-"));
+    const home = realpathSync(tempDir("oq-p4-nogit-home-"));
+    const r = cli(["recap"], plain, home);
+    expect(r.status).toBe(2);
+    expect(r.stderr).not.toContain("at ");
+  });
+});
