@@ -641,7 +641,7 @@ const WORDS: Record<string, readonly string[]> = {
   scope: ["user", "project", "change", "target", "all"],
   hook: ["pre-push", "none"],
   result: ["finished", "incomplete", "skipped", "unavailable"],
-  skipReason: ["flag", "no_repo", "no_change", "declined"],
+  skipReason: ["flag", "no_repo", "no_change"],
   mode: ["reviewer", "agent"],
   verdict: ["passed", "blocked", "incomplete"],
   reviewer: ["claude", "codex", "cursor", "antigravity", "keyed", "other"],

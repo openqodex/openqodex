@@ -1087,7 +1087,7 @@ export async function run(args: string[]): Promise<number> {
       recordEvent("init.completed", () => ({ ended: outcome.ended, agents, scope: setup.scope, hook: setup.chosen?.hook ?? "none", mcp: setup.chosen?.mcp ?? false, inRepo: repoRoot !== null, interactive: interactive(), exitCode: outcome.code }));
       dispatch();
     }
-    if (outcome.code === EXIT_OK && installed) {
+    if (outcome.code === EXIT_OK && outcome.ended === "written") {
       // Whether a reviewer can start, checked whatever comes next, so "set up"
       // never hides a review that cannot run.
       const check = await reviewerCheck(setup);
@@ -1107,12 +1107,18 @@ export async function run(args: string[]): Promise<number> {
         firstReviewLine("unavailable");
         result = "unavailable";
       } else {
-        result = await reviewAfterInit({ repoRoot, runner: setup.runner, interactive: interactive() && !flags.yes, initFiles: setup.before, end, wholeRepo: check.wholeRepo });
-        if (result === "skipped") skipReason = end.why === "not now" ? "declined" : "no_change";
+        result = await reviewAfterInit({ repoRoot, runner: setup.runner, initFiles: setup.before, end, wholeRepo: check.wholeRepo });
+        if (result === "skipped") skipReason = "no_change";
       }
       recordEvent("init.first_review", () => ({ result, reviewerReady: ready, ...(skipReason !== undefined ? { skipReason } : {}) }));
       // The command to run next, by the launcher's full path: an npx install
       // puts no `openqodex` on PATH, and init never edits a shell profile.
+      // Printed only when no review finished, so an agent does not start a second one.
+      if (result !== "finished") {
+        out();
+        out(`Next: say "review my change with openqodex" to your agent, or run ${setup.runner} review`);
+      }
+    } else if (outcome.code === EXIT_OK && outcome.ended === "unchanged") {
       out();
       out(`Next: say "review my change with openqodex" to your agent, or run ${setup.runner} review`);
     } else if (outcome.ended === "unconfirmed") {

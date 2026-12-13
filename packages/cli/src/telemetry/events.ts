@@ -270,7 +270,7 @@ export const TABLES: Record<EventName, Record<string, Kind>> = {
   "init.first_review": {
     result: word(["finished", "incomplete", "skipped", "unavailable"]),
     reviewerReady: B,
-    skipReason: word(["flag", "no_repo", "no_change", "declined"]),
+    skipReason: word(["flag", "no_repo", "no_change"]),
   },
   "review.completed": {
     mode: word(["reviewer", "agent"]),
