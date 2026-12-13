@@ -89,7 +89,7 @@ OpenQodex sends anonymous usage data from a separate background process. It is o
 
 ## The reviewer process
 
-`openqodex review` starts Claude Code (`claude -p`) or Codex (`codex exec`) as its reviewer, or Antigravity (`agy acp`) on macOS and Linux when a list or `--reviewer` names it. Cursor is not used as a reviewer: with the version tested, it cannot be limited to reading. `docs/internal-reviewer-drivers.md` in the repository records the tests.
+`openqodex review` starts Claude Code (`claude -p`) or Codex (`codex exec`) as its reviewer, or Antigravity (`agy acp`) on macOS when a list or `--reviewer` names it. Cursor is not used as a reviewer: with the version tested, it cannot be limited to reading. `docs/internal-reviewer-drivers.md` in the repository records the tests.
 
 With `review.stages` on (the default), `openqodex review` starts several reviewer processes in turn, not one. Each is a fresh process of the same agent on the same login. A finder process reads one changed file, or a small group of them, and names candidate defects. A verifier process checks the candidates of one file and confirms or refutes each one. Every process has the tools, the snapshot and the boundary described for the single reviewer below, and the same checks run on every tool call. The run folder's `reviewer.json` lists every process with its role, its tokens and how it ended. Nothing more is sent anywhere: each process sends its brief and what it reads to the model your login uses, as one reviewer does.
 
@@ -137,7 +137,7 @@ The limits:
 - Hooks and MCP servers in its settings folder would run before any prompt and never show in its event stream. They are kept out only by how the settings folder and the copy are built.
 - Its reads of the copy are its own disk reads, not served by OpenQodex, so the trace is never complete.
 - It writes conversation history into its settings folder. OpenQodex removes that folder after each session.
-- It is supported on macOS and Linux, with agy 1.5.22 or newer (isolation was tested on 1.5.22 on macOS and 1.5.30 on Linux; older versions are refused).
+- It is supported on macOS only, with agy 1.5.22 or newer (isolation was tested on 1.5.22; older versions are refused).
 
 ### A model reviewer (the library)
 

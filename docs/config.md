@@ -310,7 +310,7 @@ review:
 
 - `tool: claude` is Claude Code. `model` is an alias (`fable`, `opus`, `sonnet`, `haiku`, also with a suffix such as `sonnet[1m]`) or a full model id. `effort` is `low`, `medium`, `high`, `xhigh` or `max`. Claude Code gets them as `--model` and `--effort`, so a model set here wins over `ANTHROPIC_MODEL`. Without a model, Claude Code takes `ANTHROPIC_MODEL`, else its own default.
 - `tool: codex` is Codex. `model` is a Codex model id. `effort` is `low`, `medium`, `high` or `xhigh`; `minimal` is refused, because OpenAI refuses web search at that effort. Codex gets them as `-m` and `-c model_reasoning_effort`. Without them, Codex uses its own defaults: the reviewer runs without your Codex `config.toml`.
-- `tool: antigravity` is Antigravity (`agy`), on macOS and Linux with `agy` 1.5.22 or newer. `model` is an Antigravity model id; without one it uses `gemini-4-neon-high`. It takes no `effort`. It reads by exact path only, so `--all` passes it over. `security` says how it is kept apart. Auto never picks it, and `init` never proposes it.
+- `tool: antigravity` is Antigravity (`agy`), on macOS with `agy` 1.5.22 or newer. `model` is an Antigravity model id; without one it uses `gemini-4-neon-high`. It takes no `effort`. It reads by exact path only, so `--all` passes it over. `security` says how it is kept apart. Auto never picks it, and `init` never proposes it.
 
 A value a tool cannot take, or one that starts like a flag, stops `review` with one line that names the file and the key, such as `review.reviewers[0].effort`.
 
