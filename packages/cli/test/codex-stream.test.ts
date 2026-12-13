@@ -131,7 +131,15 @@ describe("the Codex stream reader, on a recorded run", () => {
     const { turn, pids } = await runOnce(bin);
     expect(turn.failure).toBeNull();
     expect(JSON.parse(turn.finalText)).toEqual({ bug: "calc.py's add(a, b) returns a - b instead of a + b, so it subtracts rather than adds.", searched: true });
-    expect(turn.usage).toEqual({ turns: 1, input_tokens: 52911, output_tokens: 207, cost_usd: null });
+    expect(turn.usage).toEqual({
+      turns: 1,
+      input_tokens: 52911,
+      output_tokens: 207,
+      fresh_input_tokens: 52911 - 36096,
+      cache_read_tokens: 36096,
+      cost_usd: null,
+    });
+    expect(turn.usage).not.toHaveProperty("cache_write_tokens");
     expect(turn.calls.map((c) => [c.tool, c.ok])).toEqual([
       ["shell", false],
       ["shell", true],
@@ -212,7 +220,14 @@ describe("the Codex stream reader, on a recorded run", () => {
     const at = [p.indexOf("THE BRIEF"), p.indexOf(first.finalText), p.indexOf("THE CORRECTION")];
     expect(at.every((i) => i >= 0)).toBe(true);
     expect([...at].sort((a, b) => a - b)).toEqual(at);
-    expect(second.usage).toEqual({ turns: 2, input_tokens: 2 * 52911, output_tokens: 2 * 207, cost_usd: null });
+    expect(second.usage).toEqual({
+      turns: 2,
+      input_tokens: 2 * 52911,
+      output_tokens: 2 * 207,
+      fresh_input_tokens: 2 * (52911 - 36096),
+      cache_read_tokens: 2 * 36096,
+      cost_usd: null,
+    });
     await settle();
     expect(pidsOf(bin).filter(alive)).toEqual([]);
   });

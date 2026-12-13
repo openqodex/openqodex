@@ -16,6 +16,9 @@
 //  7. The totals leave out what a failed round reported it used (a result
 //     event that was an error), or count a failed call that reported
 //     nothing as zero or as unknown.
+//  8. Split input tokens (fresh, cache read, cache write) are dropped,
+//     mis-attributed, or summed as zero when a driver or call did not
+//     report them.
 import { chmodSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -70,16 +73,20 @@ describe("an agent reviewer's usage, per round", () => {
     const second = await metered.session.send("Fix these.");
     await metered.session.close();
     // The conversation gets the driver's own turns, running totals and all.
-    expect(first.usage).toEqual({ turns: 2, input_tokens: 4 + 8379 + 938, output_tokens: 127, cost_usd: 0.0117 });
-    expect(second.usage).toEqual({ turns: 4, input_tokens: 10 + 16000 + 1000, output_tokens: 300, cost_usd: 0.03 });
+    expect(first.usage).toEqual({ turns: 2, input_tokens: 4 + 8379 + 938, output_tokens: 127, fresh_input_tokens: 4, cache_read_tokens: 8379, cache_write_tokens: 938, cost_usd: 0.0117 });
+    expect(second.usage).toEqual({ turns: 4, input_tokens: 10 + 16000 + 1000, output_tokens: 300, fresh_input_tokens: 10, cache_read_tokens: 16000, cache_write_tokens: 1000, cost_usd: 0.03 });
     const calls = metered.calls();
     expect(calls).toHaveLength(2);
-    expect(calls[0]).toEqual({ callId: "claude-1", reviewer: "primary", purpose: "brief", attempt: 1, model: "claude-opus-5-5", inputTokens: 9321, outputTokens: 127, costUsd: 0.0117, outcome: "ok", durationMs: 500 });
-    expect(calls[1]).toMatchObject({ callId: "claude-2", purpose: "correction", model: "claude-opus-5-5", inputTokens: 17010 - 9321, outputTokens: 173, outcome: "ok", durationMs: 500 });
+    expect(calls[0]).toEqual({ callId: "claude-1", reviewer: "primary", purpose: "brief", attempt: 1, model: "claude-opus-5-5", inputTokens: 9321, outputTokens: 127, freshInputTokens: 4, cacheReadTokens: 8379, cacheWriteTokens: 938, costUsd: 0.0117, outcome: "ok", durationMs: 500 });
+    expect(calls[1]).toMatchObject({ callId: "claude-2", purpose: "correction", model: "claude-opus-5-5", inputTokens: 17010 - 9321, outputTokens: 173, freshInputTokens: 6, cacheReadTokens: 16000 - 8379, cacheWriteTokens: 1000 - 938, outcome: "ok", durationMs: 500 });
     expect(calls[1]!.costUsd).toBeCloseTo(0.0183, 10);
     const totals = usageTotals(calls);
     expect(totals.inputTokens).toBe(17010);
     expect(totals.outputTokens).toBe(300);
+    expect(totals.freshInputTokens).toBe(10);
+    expect(totals.cacheReadTokens).toBe(16000);
+    expect(totals.cacheWriteTokens).toBe(1000);
+    expect(totals.freshInputTokens! + totals.cacheReadTokens! + totals.cacheWriteTokens!).toBe(totals.inputTokens);
     expect(totals.costUsd).toBeCloseTo(0.03, 10);
   });
 
@@ -91,7 +98,7 @@ describe("an agent reviewer's usage, per round", () => {
     expect(metered.calls()[0]).toMatchObject({ model: null, inputTokens: null, outputTokens: null, costUsd: 0.01, outcome: "ok" });
   });
 
-  it("2, 3. Codex: tokens per round from its turn events, no cost and no model", async () => {
+  it("2, 3, 8. Codex: tokens and cached reads per round from its turn events, no cost, no cache writes, no model", async () => {
     const bin = standIn(
       "codex",
       `let input = "";
@@ -102,7 +109,7 @@ process.stdin.on("end", () => {
   emit({ type: "thread.started", thread_id: "t" });
   emit({ type: "turn.started" });
   emit({ type: "item.completed", item: { id: "a", type: "agent_message", text: "{}" } });
-  emit({ type: "turn.completed", usage: { input_tokens: 1000 * round, cached_input_tokens: 0, output_tokens: 100 * round } });
+  emit({ type: "turn.completed", usage: { input_tokens: 1000 * round, cached_input_tokens: 250 * round, output_tokens: 100 * round } });
 });`,
     );
     const metered = meterSession(codexDriver.start({ snapshotDir: snapshot(), deadline: Date.now() + 30_000, bin, web: false }), { driver: "codex", now: Date.now });
@@ -110,11 +117,73 @@ process.stdin.on("end", () => {
     await metered.session.send("Fix these.");
     await metered.session.close();
     const calls = metered.calls();
-    expect(calls.map((c) => [c.callId, c.purpose, c.model, c.inputTokens, c.outputTokens, c.costUsd, c.outcome])).toEqual([
-      ["codex-1", "brief", null, 1000, 100, null, "ok"],
-      ["codex-2", "correction", null, 2000, 200, null, "ok"],
+    expect(calls.map((c) => [c.callId, c.purpose, c.model, c.inputTokens, c.freshInputTokens, c.cacheReadTokens, c.cacheWriteTokens, c.outputTokens, c.costUsd, c.outcome])).toEqual([
+      ["codex-1", "brief", null, 1000, 750, 250, undefined, 100, null, "ok"],
+      ["codex-2", "correction", null, 2000, 1500, 500, undefined, 200, null, "ok"],
     ]);
-    expect(usageTotals(calls).costUsd).toBeNull();
+    const totals = usageTotals(calls);
+    expect(totals.inputTokens).toBe(3000);
+    expect(totals.freshInputTokens).toBe(2250);
+    expect(totals.cacheReadTokens).toBe(750);
+    expect(totals.cacheWriteTokens).toBeNull();
+    expect(totals.costUsd).toBeNull();
+  });
+
+  it("8. Codex: when cached_input_tokens is omitted, fresh and cache read stay null instead of faking zero", async () => {
+    const bin = standIn(
+      "codex",
+      `process.stdin.resume();
+process.stdin.on("end", () => {
+  const emit = (e) => console.log(JSON.stringify(e));
+  emit({ type: "thread.started", thread_id: "t" });
+  emit({ type: "turn.started" });
+  emit({ type: "item.completed", item: { id: "a", type: "agent_message", text: "{}" } });
+  emit({ type: "turn.completed", usage: { input_tokens: 1000, output_tokens: 100 } });
+});`,
+    );
+    const metered = meterSession(codexDriver.start({ snapshotDir: snapshot(), deadline: Date.now() + 30_000, bin, web: false }), { driver: "codex", now: Date.now });
+    await metered.session.send("Review this.");
+    await metered.session.close();
+    const calls = metered.calls();
+    expect(calls[0]).not.toHaveProperty("freshInputTokens");
+    expect(calls[0]).not.toHaveProperty("cacheReadTokens");
+    expect(calls[0]).not.toHaveProperty("cacheWriteTokens");
+    const totals = usageTotals(calls);
+    expect(totals.inputTokens).toBe(1000);
+    expect(totals.freshInputTokens).toBeNull();
+    expect(totals.cacheReadTokens).toBeNull();
+    expect(totals.cacheWriteTokens).toBeNull();
+  });
+
+  it("8. Antigravity round carries its model, fresh and cache-read tokens, and leaves cache write and cost absent", () => {
+    const turn: Turn = {
+      finalText: "{}",
+      calls: [],
+      models: ["gemini-4-neon-high"],
+      usage: { turns: 1, input_tokens: 6235, output_tokens: 1641, fresh_input_tokens: 5430, cache_read_tokens: 805, cost_usd: null },
+      sessionId: "s1",
+      failure: null,
+    };
+    const call = agentRoundCall({ driver: "antigravity", round: 1, before: { turns: 0, input_tokens: null, output_tokens: null, cost_usd: null }, turn, durationMs: 250 });
+    expect(call).toEqual({
+      callId: "antigravity-1",
+      reviewer: "primary",
+      purpose: "brief",
+      attempt: 1,
+      model: "gemini-4-neon-high",
+      inputTokens: 6235,
+      outputTokens: 1641,
+      freshInputTokens: 5430,
+      cacheReadTokens: 805,
+      costUsd: null,
+      outcome: "ok",
+      durationMs: 250,
+    });
+    const totals = usageTotals([call]);
+    expect(totals.freshInputTokens).toBe(5430);
+    expect(totals.cacheReadTokens).toBe(805);
+    expect(totals.cacheWriteTokens).toBeNull();
+    expect(totals.costUsd).toBeNull();
   });
 
   it("5. a round that failed is recorded as failed, with what its total says it added", () => {
@@ -140,7 +209,22 @@ describe("the totals of failed calls", () => {
       // A transport that threw: nothing reported.
       { ...base, callId: "claude-3", inputTokens: null, outputTokens: null, outcome: "failed" },
     ]);
-    expect(totals).toMatchObject({ attempts: 3, invoked: 3, failed: 2, inputTokens: 1500, outputTokens: 150 });
+    expect(totals).toMatchObject({ attempts: 3, invoked: 3, failed: 2, inputTokens: 1500, outputTokens: 150, freshInputTokens: null, cacheReadTokens: null, cacheWriteTokens: null });
     expect(totals.costUsd).toBeCloseTo(0.015, 10);
+  });
+
+  it("8. unknown cache or fresh counts on any counted call keep the total null instead of summing as zero", () => {
+    const base = { reviewer: "primary" as const, purpose: "brief" as const, attempt: 1 as const, model: "claude-opus-5-5", durationMs: 1, outcome: "ok" as const };
+    const mixed = usageTotals([
+      { ...base, callId: "c-1", inputTokens: 1000, outputTokens: 100, freshInputTokens: 200, cacheReadTokens: 700, cacheWriteTokens: 100, costUsd: 0.01 },
+      { ...base, callId: "c-2", inputTokens: 500, outputTokens: 50, freshInputTokens: 100, cacheReadTokens: 400, costUsd: 0.005 },
+    ]);
+    expect(mixed.freshInputTokens).toBe(300);
+    expect(mixed.cacheReadTokens).toBe(1100);
+    expect(mixed.cacheWriteTokens).toBeNull();
+    const empty = usageTotals([]);
+    expect(empty.freshInputTokens).toBeNull();
+    expect(empty.cacheReadTokens).toBeNull();
+    expect(empty.cacheWriteTokens).toBeNull();
   });
 });

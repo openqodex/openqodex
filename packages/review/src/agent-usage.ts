@@ -13,8 +13,8 @@ const NONE: ReviewerUsage = { turns: 0, input_tokens: null, output_tokens: null,
 
 // What a running total added since `before`: null when the driver reported
 // no total, and when the total went down, which a running total cannot do.
-function added(now: number | null, before: number | null): number | null {
-  if (now === null) return null;
+function added(now: number | null | undefined, before: number | null | undefined): number | null {
+  if (now === null || now === undefined) return null;
   const d = now - (before ?? 0);
   return d < 0 ? null : d;
 }
@@ -22,6 +22,9 @@ function added(now: number | null, before: number | null): number | null {
 // The record of round `round` (from 1), from the total before it and the turn it ended with.
 export function agentRoundCall(args: { driver: string; round: number; before: ReviewerUsage; turn: Turn; durationMs: number; role?: ReviewerRole }): CallRecord {
   const models = args.turn.models ?? [];
+  const freshInputTokens = added(args.turn.usage.fresh_input_tokens, args.before.fresh_input_tokens);
+  const cacheReadTokens = added(args.turn.usage.cache_read_tokens, args.before.cache_read_tokens);
+  const cacheWriteTokens = added(args.turn.usage.cache_write_tokens, args.before.cache_write_tokens);
   return {
     callId: `${args.role ?? args.driver}-${args.round}`,
     reviewer: args.role ?? "primary",
@@ -30,6 +33,9 @@ export function agentRoundCall(args: { driver: string; round: number; before: Re
     model: models.length === 0 ? null : [...models].sort().join(", "),
     inputTokens: added(args.turn.usage.input_tokens, args.before.input_tokens),
     outputTokens: added(args.turn.usage.output_tokens, args.before.output_tokens),
+    ...(freshInputTokens !== null ? { freshInputTokens } : {}),
+    ...(cacheReadTokens !== null ? { cacheReadTokens } : {}),
+    ...(cacheWriteTokens !== null ? { cacheWriteTokens } : {}),
     costUsd: added(args.turn.usage.cost_usd, args.before.cost_usd),
     outcome: args.turn.failure === null ? "ok" : "failed",
     durationMs: args.durationMs,

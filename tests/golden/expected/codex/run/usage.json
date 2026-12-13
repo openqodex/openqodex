@@ -8,6 +8,8 @@
       "model": null,
       "inputTokens": 1000,
       "outputTokens": 500,
+      "freshInputTokens": 1000,
+      "cacheReadTokens": 0,
       "costUsd": null,
       "outcome": "ok",
       "durationMs": "<DURATION_MS>"
@@ -20,6 +22,8 @@
       "model": null,
       "inputTokens": 1000,
       "outputTokens": 500,
+      "freshInputTokens": 1000,
+      "cacheReadTokens": 0,
       "costUsd": null,
       "outcome": "ok",
       "durationMs": "<DURATION_MS>"
@@ -32,6 +36,8 @@
       "model": null,
       "inputTokens": 1000,
       "outputTokens": 500,
+      "freshInputTokens": 1000,
+      "cacheReadTokens": 0,
       "costUsd": null,
       "outcome": "ok",
       "durationMs": "<DURATION_MS>"
@@ -44,6 +50,8 @@
       "model": null,
       "inputTokens": 1000,
       "outputTokens": 500,
+      "freshInputTokens": 1000,
+      "cacheReadTokens": 0,
       "costUsd": null,
       "outcome": "ok",
       "durationMs": "<DURATION_MS>"
@@ -56,6 +64,8 @@
       "model": null,
       "inputTokens": 1000,
       "outputTokens": 500,
+      "freshInputTokens": 1000,
+      "cacheReadTokens": 0,
       "costUsd": null,
       "outcome": "ok",
       "durationMs": "<DURATION_MS>"
@@ -68,6 +78,8 @@
       "model": null,
       "inputTokens": 1000,
       "outputTokens": 500,
+      "freshInputTokens": 1000,
+      "cacheReadTokens": 0,
       "costUsd": null,
       "outcome": "ok",
       "durationMs": "<DURATION_MS>"
@@ -80,6 +92,8 @@
       "model": null,
       "inputTokens": 1000,
       "outputTokens": 500,
+      "freshInputTokens": 1000,
+      "cacheReadTokens": 0,
       "costUsd": null,
       "outcome": "ok",
       "durationMs": "<DURATION_MS>"
@@ -92,6 +106,8 @@
       "model": null,
       "inputTokens": 1000,
       "outputTokens": 500,
+      "freshInputTokens": 1000,
+      "cacheReadTokens": 0,
       "costUsd": null,
       "outcome": "ok",
       "durationMs": "<DURATION_MS>"
@@ -104,6 +120,8 @@
       "model": null,
       "inputTokens": 1000,
       "outputTokens": 500,
+      "freshInputTokens": 1000,
+      "cacheReadTokens": 0,
       "costUsd": null,
       "outcome": "ok",
       "durationMs": "<DURATION_MS>"
@@ -116,6 +134,8 @@
       "model": null,
       "inputTokens": 1000,
       "outputTokens": 500,
+      "freshInputTokens": 1000,
+      "cacheReadTokens": 0,
       "costUsd": null,
       "outcome": "ok",
       "durationMs": "<DURATION_MS>"
@@ -128,6 +148,8 @@
       "model": null,
       "inputTokens": 1000,
       "outputTokens": 500,
+      "freshInputTokens": 1000,
+      "cacheReadTokens": 0,
       "costUsd": null,
       "outcome": "ok",
       "durationMs": "<DURATION_MS>"
@@ -140,6 +162,8 @@
       "model": null,
       "inputTokens": 1000,
       "outputTokens": 500,
+      "freshInputTokens": 1000,
+      "cacheReadTokens": 0,
       "costUsd": null,
       "outcome": "ok",
       "durationMs": "<DURATION_MS>"
@@ -152,6 +176,8 @@
       "model": null,
       "inputTokens": 1000,
       "outputTokens": 500,
+      "freshInputTokens": 1000,
+      "cacheReadTokens": 0,
       "costUsd": null,
       "outcome": "ok",
       "durationMs": "<DURATION_MS>"
@@ -164,8 +190,9 @@
     "refused": 0,
     "inputTokens": 13000,
     "outputTokens": 6500,
+    "freshInputTokens": 13000,
     "cacheReadTokens": 0,
-    "cacheWriteTokens": 0,
+    "cacheWriteTokens": null,
     "costUsd": null
   }
 }

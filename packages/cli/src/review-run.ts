@@ -677,6 +677,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       const keyed = result.ended === "model-reviewed" || leadRecord?.contract === "openqodex-model-review-1";
       const calls = result.ended === "nothing" ? undefined : result.usage?.calls;
       const totals = result.ended === "nothing" ? undefined : result.usage?.totals;
+      const hasUsage = calls !== undefined && calls.some((c) => c.outcome === "ok" || c.inputTokens !== null || c.outputTokens !== null || (c.costUsd !== undefined && c.costUsd !== null));
       record("review.completed", () => reviewProps({
         ...usage,
         ended,
@@ -689,8 +690,14 @@ export async function runReview(o: ReviewOptions): Promise<number> {
         report: result.ended === "reviewed" ? result.report : (merged ?? keyedClosed?.report ?? null),
         ...(merged?.seats ? { seats: merged.seats.length, seatsComplete: merged.seats.filter((x) => x.status === "complete").length } : {}),
         ...(calls !== undefined ? { modelsReported: calls.map((c) => c.model) } : {}),
-        inputTokens: totals?.inputTokens,
-        outputTokens: totals?.outputTokens,
+        ...(hasUsage ? {
+          inputTokens: totals?.inputTokens,
+          outputTokens: totals?.outputTokens,
+          freshInputTokens: totals?.freshInputTokens,
+          cacheReadTokens: totals?.cacheReadTokens,
+          cacheWriteTokens: totals?.cacheWriteTokens,
+          costUsd: totals?.costUsd,
+        } : {}),
       }));
     } catch {
       // never a reason to fail

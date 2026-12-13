@@ -308,12 +308,27 @@ function start(opts: StartOptions): ReviewerSession {
       const byModel = (e.modelUsage ?? {}) as Record<string, Record<string, unknown>>;
       models = Object.keys(byModel);
       const each = Object.values(byModel);
-      const sum = (key: string) => (each.length === 0 ? null : each.reduce((n, m) => n + (num(m[key]) ?? 0), 0));
-      const input = sum("inputTokens");
+      const sumAny = (key: string) => (each.length === 0 ? null : each.reduce((n, m) => n + (num(m[key]) ?? 0), 0));
+      const sumAll = (key: string): number | null => {
+        if (each.length === 0) return null;
+        let total = 0;
+        for (const m of each) {
+          const v = num(m[key]);
+          if (v === null) return null;
+          total += v;
+        }
+        return total;
+      };
+      const fresh = sumAll("inputTokens");
+      const cacheRead = sumAll("cacheReadInputTokens");
+      const cacheWrite = sumAll("cacheCreationInputTokens");
       usage = {
         turns: usage.turns + (num(e.num_turns) ?? 0),
-        input_tokens: input === null ? null : input + (sum("cacheReadInputTokens") ?? 0) + (sum("cacheCreationInputTokens") ?? 0),
-        output_tokens: sum("outputTokens"),
+        input_tokens: fresh === null ? null : fresh + (sumAny("cacheReadInputTokens") ?? 0) + (sumAny("cacheCreationInputTokens") ?? 0),
+        output_tokens: sumAll("outputTokens"),
+        ...(fresh !== null ? { fresh_input_tokens: fresh } : {}),
+        ...(cacheRead !== null ? { cache_read_tokens: cacheRead } : {}),
+        ...(cacheWrite !== null ? { cache_write_tokens: cacheWrite } : {}),
         cost_usd: num(e.total_cost_usd),
       };
       const answer = str(e.result) ?? "";

@@ -47,7 +47,7 @@ import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 import { run as e2eRun } from "../../../tests/e2e/support.js";
 import { AGENT_ENV, agentFreePath, BIN } from "./init-helpers.js";
 import type { Report } from "@openqodex/core";
-import { canonicalModel, commandProps, propertyNames, PUBLIC_MODELS, reviewProps, scanProps, validate, versionOf } from "../src/telemetry/events.js";
+import { canonicalModel, commandProps, commonProps, propertyNames, PUBLIC_MODELS, reviewProps, scanProps, validate, versionOf } from "../src/telemetry/events.js";
 import { telemetryTarget } from "../src/telemetry/config.js";
 import { begin, context, dispatch, recordCommand } from "../src/telemetry/dispatch.js";
 import { parseFlags } from "../src/flags.js";
@@ -613,8 +613,8 @@ const PROPS = [
   "installId", "installAgeDays", "$process_person_profile", "$lib", "openqodexVersion", "platform", "arch", "os", "osMajor", "nodeMajor", "wsl", "hostAgent", "runner", "tty",
   "command", "sub", "exitCode", "durationMs", "threw", "interrupted", "errorKind", "errorClass", "errorCode", "errorLine", "errorColumn", "flags", "format",
   "ended", "agents", "scope", "hook", "mcp", "inRepo", "interactive", "result", "reviewerReady", "skipReason",
-  "mode", "fromInit", "cleanupFailed", "verdict", "nothing", "demo", "reviewer", "reviewerVersion", "modelRequested", "modelReported", "effortRequested", "reviewersPassed", "staged", "web",
-  "sessions", "seats", "seatsComplete", "rounds", "turns", "inputTokens", "outputTokens", "totalMs", "changeMs", "scanMs", "graphMs", "briefMs", "reviewerMs", "finalizeMs", "files", "additions", "deletions",
+  "mode", "fromInit", "cleanupFailed", "verdict", "nothing", "demo", "reviewer", "reviewerVersion", "modelRequested", "modelReported", "effortRequested", "reviewersPassed", "staged", "reviewMode", "reviewModeSource", "web",
+  "sessions", "seats", "seatsComplete", "rounds", "turns", "inputTokens", "outputTokens", "freshInputTokens", "cacheReadTokens", "cacheWriteTokens", "costMicroUsd", "totalMs", "changeMs", "scanMs", "graphMs", "briefMs", "reviewerMs", "finalizeMs", "files", "additions", "deletions",
   "candidates", "findings", "possible", "observations", "outsideChange", "belowThreshold", "notReviewed", "dropped", "lowConfidence", "findingsBySeverity", "findingsByOrigin",
   "candidatesTotal", "candidatesDisposed", "hunks", "hunksCovered", "missingCount", "graph", "blockOn",
   "scannersRan", "scannersFailed", "scannersNotInstalled", "scannersInstalling", "scannersDisabled", "scannerMs", "scannerFailures", "customScanners", "customScannersFailed", "reportDir", "blockOnFlag",
@@ -628,7 +628,7 @@ const WORDS: Record<string, readonly string[]> = {
   platform: [process.platform, "other"],
   arch: [process.arch, "other"],
   os: ["macOS", "Linux", "Windows", "other"],
-  hostAgent: ["claude", "codex", "cursor", "none"],
+  hostAgent: ["claude", "codex", "cursor", "antigravity", "none"],
   runner: ["launcher", "package"],
   command: ["init", "review", "update", "trust", "scan", "doctor", "hook", "guide", "findings", "demo", "report", "config", "graph"],
   sub: ["install", "uninstall", "pre-push", "agent", "finalize", "all", "target", "change", "rollback", "off", "on", "status", "now", "build", "help", "migrate", "search", "symbol", "callers", "callees", "importers", "implementers", "references", "routes", "tests", "path", "impact", "outline", "packages", "cycles", "changes", "unknowns", "explain", "status", "capabilities"],
@@ -643,13 +643,15 @@ const WORDS: Record<string, readonly string[]> = {
   skipReason: ["flag", "no_repo", "no_change", "declined"],
   mode: ["reviewer", "agent"],
   verdict: ["passed", "blocked", "incomplete"],
-  reviewer: ["claude", "codex", "cursor", "other"],
+  reviewer: ["claude", "codex", "cursor", "antigravity", "keyed", "other"],
+  reviewMode: ["staged", "one-step"],
+  reviewModeSource: ["config", "flag", "auto"],
   effortRequested: ["minimal", "low", "medium", "high", "xhigh", "max", "other", "default"],
   graph: ["ok", "partial", "off", "skipped", "failed"],
   blockOn: SEVERITIES,
 };
 const LISTS: Record<string, readonly string[]> = {
-  flags: ["--cwd", "--config", "--format", "--output", "--no-color", "--quiet", "--verbose", "--no-install", "--offline", "--uncommitted", "--base", "--only", "--skip", "--agent", "--finalize", "--all", "--no-graph", "--run", "--reviewer", "--timeout", "--block-on-severity", "--instructions", "--instructions-ref", "--report-dir", "--reviewer-web", "--reviewer-model", "--reviewer-effort", "--intent-file", "--install", "--all-scanners", "--json", "--require-all", "--project", "--hook", "--no-repo", "--no-review", "--mcp", "--no-mcp", "--yes", "-y", "--uninstall", "--dry-run", "--now", "--rollback", "--off", "--on", "--status", "--write", "--repo", "--send-last", "--list", "--revoke", "--force", "--full", "--compact", "--exclude-tests", "--file", "--name", "--tier", "--depth", "--limit", "--cursor", "--generation", "--edges", "--level", "--text", "--tokens", "--budget-ms", "--context"],
+  flags: ["--cwd", "--config", "--format", "--output", "--no-color", "--quiet", "--verbose", "--no-install", "--offline", "--uncommitted", "--base", "--only", "--skip", "--agent", "--finalize", "--all", "--no-graph", "--run", "--reviewer", "--timeout", "--block-on-severity", "--instructions", "--instructions-ref", "--report-dir", "--reviewer-web", "--reviewer-model", "--reviewer-effort", "--intent-file", "--stages", "--install", "--all-scanners", "--json", "--require-all", "--project", "--hook", "--no-repo", "--no-review", "--mcp", "--no-mcp", "--yes", "-y", "--uninstall", "--dry-run", "--now", "--rollback", "--off", "--on", "--status", "--write", "--repo", "--send-last", "--list", "--revoke", "--force", "--full", "--compact", "--exclude-tests", "--file", "--name", "--tier", "--depth", "--limit", "--cursor", "--generation", "--edges", "--level", "--text", "--tokens", "--budget-ms", "--context"],
   agents: ["claude-code", "cursor", "codex", "cline", "goose"],
   scannersRan: SCANNERS,
   scannersFailed: SCANNERS,
@@ -1223,7 +1225,11 @@ describe("model names (failure 15)", () => {
     }
     expect(canonicalModel("sonnet[1m]")).toBe("sonnet");
     expect(canonicalModel("openai/gpt-5.5")).toBe("gpt-5.5");
-    for (const other of ["gpt-42", "claude-opus-9-9", "customerproject", "acme-internal-sonnet", "claude-acme-4-5", "ft:gpt-4o-mini-2024-07-18:acme::abc123", "us.anthropic.claude-acme-4-5-v1:0", "", 42, null]) {
+    expect(canonicalModel("gemini-4-neon-high")).toBe("gemini-4-neon-high");
+    expect(canonicalModel("gemini-4-neon-low")).toBe("gemini-4-neon-low");
+    expect(canonicalModel("google/gemini-2.5-pro")).toBe("gemini-2.5-pro");
+    expect(canonicalModel("gemini-3.5-flash")).toBe("gemini-3.5-flash");
+    for (const other of ["gpt-42", "claude-opus-9-9", "gemini-4-acme-internal", "google/gemini-private-1", "customerproject", "acme-internal-sonnet", "claude-acme-4-5", "ft:gpt-4o-mini-2024-07-18:acme::abc123", "us.anthropic.claude-acme-4-5-v1:0", "", 42, null]) {
       expect(canonicalModel(other), String(other)).toBe("other");
     }
   });
@@ -1480,6 +1486,298 @@ describe("values built from text (failure 4)", () => {
     await waitFor(() => server.hits.length === 1, 10_000, "the request");
     expect(named(server, "command.completed")[0]!.properties).toMatchObject({ command: "graph", sub: "help" });
   }, 30_000);
+
+  it("Antigravity, Gemini models, costMicroUsd, split input tokens and reviewMode pass validation and drop unreported or private values", () => {
+    const base = { mode: "reviewer", scope: "change", fromInit: false, ended: "finished", cleanupFailed: false, exitCode: 0 } as const;
+    const makeCompletion = (driver: string, model?: string, effort?: string) => ({
+      version: 1,
+      contract: "openqodex-review-2",
+      status: "complete",
+      missing: [],
+      refused: [],
+      reviewer: {
+        driver,
+        version: "1.5.22",
+        ...(model !== undefined ? { model } : {}),
+        ...(effort !== undefined ? { effort } : {}),
+        pid: null,
+        started_at: "2026-12-13T00:00:00.000Z",
+        ended_at: "2026-12-13T00:00:01.000Z",
+        duration_ms: 1000,
+        rounds: 1,
+        usage: { turns: 1, input_tokens: 100, output_tokens: 20, cost_usd: null },
+      },
+      snapshot: { change_id: "c", tree: null, before: "b", after: "b" },
+      candidates: { total: 0, disposed: 0 },
+      coverage: { hunks: 1, covered: 1, unread: [], files_read: [], files_not_read: [] },
+      outside_reads: [],
+      trace_complete: false,
+    }) as unknown as NonNullable<Parameters<typeof reviewProps>[0]["completion"]>;
+    const makeReport = (mode: "staged" | "one-step", source: "config" | "flag" | "auto") => ({
+      verdict: "passed",
+      stats: { files: 1, additions: 10, deletions: 2 },
+      findings: [],
+      possible: [],
+      observations: [],
+      outside_change: [],
+      below_threshold: 0,
+      not_reviewed: [],
+      dropped: [],
+      low_confidence: [],
+      block_on_severity: null,
+      scanners: [],
+      review_mode: { mode, source, reason: null },
+    }) as unknown as Report;
+
+    // Antigravity: own reviewer name, model, effort derived from suffix, no cost, no cache writes.
+    const agyProps = reviewProps({
+      ...base,
+      staged: true,
+      completion: makeCompletion("antigravity", "gemini-4-neon-low"),
+      report: makeReport("staged", "flag"),
+      modelsReported: ["gemini-4-neon-low"],
+      inputTokens: 6235,
+      outputTokens: 1641,
+      freshInputTokens: 5430,
+      cacheReadTokens: 805,
+      cacheWriteTokens: null,
+      costUsd: null,
+    });
+    const agyEvent = validate({ ...ENVELOPE, event: "review.completed", properties: { ...commonProps({ hostAgent: null, launcher: false, env: { ANTIGRAVITY_AGENT: "1" } }), ...agyProps } });
+    expect(agyEvent).not.toBeNull();
+    expect(agyEvent!.properties).toMatchObject({
+      hostAgent: "antigravity",
+      reviewer: "antigravity",
+      modelRequested: "gemini-4-neon-low",
+      modelReported: "gemini-4-neon-low",
+      effortRequested: "low",
+      staged: true,
+      reviewMode: "staged",
+      reviewModeSource: "flag",
+      inputTokens: 6235,
+      outputTokens: 1641,
+      freshInputTokens: 5430,
+      cacheReadTokens: 805,
+    });
+    expect(agyEvent!.properties).not.toHaveProperty("costMicroUsd");
+    expect(agyEvent!.properties).not.toHaveProperty("cacheWriteTokens");
+    expect(reviewProps({ ...base, completion: makeCompletion("antigravity", "gemini-4-neon-medium") }).effortRequested).toBe("medium");
+    expect(reviewProps({ ...base, completion: makeCompletion("antigravity", "gemini-4-neon-high") }).effortRequested).toBe("high");
+    expect(reviewProps({ ...base, completion: makeCompletion("antigravity") }).effortRequested).toBe("default");
+    expect(reviewProps({ ...base, completion: makeCompletion("antigravity", "gemini-4-neon") }).effortRequested).toBe("default");
+
+    // Claude: costMicroUsd rounded to millionths of USD, three token fields sum to inputTokens.
+    const claudeProps = reviewProps({
+      ...base,
+      staged: false,
+      completion: makeCompletion("claude", "claude-opus-5-5", "high"),
+      report: makeReport("one-step", "auto"),
+      modelsReported: ["claude-opus-5-5"],
+      inputTokens: 9321,
+      outputTokens: 127,
+      freshInputTokens: 4,
+      cacheReadTokens: 8379,
+      cacheWriteTokens: 938,
+      costUsd: 0.0117358,
+    });
+    const claudeEvent = validate({ ...ENVELOPE, event: "review.completed", properties: claudeProps });
+    expect(claudeEvent!.properties).toMatchObject({
+      reviewer: "claude",
+      staged: false,
+      reviewMode: "one-step",
+      reviewModeSource: "auto",
+      inputTokens: 9321,
+      freshInputTokens: 4,
+      cacheReadTokens: 8379,
+      cacheWriteTokens: 938,
+      costMicroUsd: 11736,
+    });
+    expect((claudeEvent!.properties.freshInputTokens as number) + (claudeEvent!.properties.cacheReadTokens as number) + (claudeEvent!.properties.cacheWriteTokens as number)).toBe(claudeEvent!.properties.inputTokens);
+
+    // Codex: fresh + cacheRead reported, costMicroUsd and cacheWriteTokens omitted.
+    const codexProps = reviewProps({
+      ...base,
+      completion: makeCompletion("codex", "gpt-5.5", "high"),
+      report: makeReport("one-step", "config"),
+      modelsReported: [null],
+      inputTokens: 52911,
+      outputTokens: 207,
+      freshInputTokens: 16815,
+      cacheReadTokens: 36096,
+      cacheWriteTokens: null,
+      costUsd: null,
+    });
+    const codexEvent = validate({ ...ENVELOPE, event: "review.completed", properties: codexProps });
+    expect(codexEvent!.properties).toMatchObject({
+      reviewer: "codex",
+      reviewMode: "one-step",
+      reviewModeSource: "config",
+      inputTokens: 52911,
+      freshInputTokens: 16815,
+      cacheReadTokens: 36096,
+    });
+    expect(codexEvent!.properties).not.toHaveProperty("costMicroUsd");
+    expect(codexEvent!.properties).not.toHaveProperty("cacheWriteTokens");
+
+    // Out-of-range, negative, or non-finite cost is omitted; validator rejects free text and unknown keys.
+    expect(reviewProps({ ...base, costUsd: -1 })).not.toHaveProperty("costMicroUsd");
+    expect(reviewProps({ ...base, costUsd: Number.NaN })).not.toHaveProperty("costMicroUsd");
+    expect(reviewProps({ ...base, costUsd: 5000 })).not.toHaveProperty("costMicroUsd");
+    const dirty = validate({
+      ...ENVELOPE,
+      event: "review.completed",
+      properties: {
+        ...base,
+        reviewMode: "custom-mode",
+        reviewModeSource: "user-typed-text",
+        costMicroUsd: -5,
+        freshInputTokens: "100",
+        cacheReadTokens: 2_147_483_648,
+        secretNote: "customerproject",
+      },
+    });
+    expect(dirty!.properties).not.toHaveProperty("reviewMode");
+    expect(dirty!.properties).not.toHaveProperty("reviewModeSource");
+    expect(dirty!.properties).not.toHaveProperty("costMicroUsd");
+    expect(dirty!.properties).not.toHaveProperty("freshInputTokens");
+    expect(dirty!.properties).not.toHaveProperty("cacheReadTokens");
+    expect(dirty!.properties).not.toHaveProperty("secretNote");
+  });
+
+  it("local capture of a Claude review carries costMicroUsd, split tokens adding up to inputTokens, and reviewMode", async () => {
+    const server = await capture();
+    const b = box({ change: NOTES });
+    seedId(b);
+    const binDir = tempDir("oq-tel-claude-split-");
+    writeFileSync(
+      join(binDir, "claude"),
+      [
+        `#!${process.execPath}`,
+        "const args = process.argv.slice(2);",
+        "if (args[0] === '--version') { console.log('2.1.289 (Claude Code)'); process.exit(0); }",
+        "if (args[0] === 'auth') { console.log(JSON.stringify({ loggedIn: true })); process.exit(0); }",
+        "const say = (e) => process.stdout.write(JSON.stringify(e) + '\\n');",
+        "say({ type: 'system', subtype: 'init', session_id: 's1', tools: ['Glob', 'Grep', 'Read'], mcp_servers: [] });",
+        "let buf = '';",
+        "process.stdin.setEncoding('utf8');",
+        "process.stdin.on('data', (chunk) => {",
+        "  buf += chunk;",
+        "  for (let nl = buf.indexOf('\\n'); nl !== -1; nl = buf.indexOf('\\n')) {",
+        "    const text = JSON.parse(buf.slice(0, nl)).message.content;",
+        "    buf = buf.slice(nl + 1);",
+        "    const id = /`change_id`: `([0-9a-f]{12})`/.exec(text)?.[1] ?? 'missing';",
+        "    const result = JSON.stringify({ version: 2, change_id: id, summary: 'Changes the file.', findings: [], dropped: [] });",
+        "    say({ type: 'result', subtype: 'success', is_error: false, num_turns: 1, total_cost_usd: 0.0117, result, modelUsage: { 'claude-opus-5-5': { inputTokens: 4, outputTokens: 127, cacheReadInputTokens: 8379, cacheCreationInputTokens: 938, costUSD: 0.0117 } } });",
+        "  }",
+        "});",
+        "",
+      ].join("\n"),
+    );
+    chmodSync(join(binDir, "claude"), 0o755);
+    const r = await runCli([...REVIEW, "--stages", "one-step"], { cwd: b.repo, env: onEnv(b, server.url, { PATH: withClaude(binDir) }) });
+    expect(r.status, r.stderr).toBe(0);
+    await waitFor(() => named(server, "review.completed").length === 1, 10_000, "the Claude review event");
+    checkPayloads(server, []);
+    const props = named(server, "review.completed")[0]!.properties;
+    expect(props).toMatchObject({
+      reviewer: "claude",
+      modelReported: "claude-opus-5-5",
+      staged: false,
+      reviewMode: "one-step",
+      reviewModeSource: "flag",
+      inputTokens: 9321,
+      outputTokens: 127,
+      freshInputTokens: 4,
+      cacheReadTokens: 8379,
+      cacheWriteTokens: 938,
+      costMicroUsd: 11700,
+    });
+    expect((props.freshInputTokens as number) + (props.cacheReadTokens as number) + (props.cacheWriteTokens as number)).toBe(props.inputTokens);
+  }, 60_000);
+
+  it.skipIf(process.platform === "win32")("local capture of a Codex review carries fresh and cache-read tokens and omits costMicroUsd and cacheWriteTokens", async () => {
+    const server = await capture();
+    const b = box({ change: NOTES });
+    seedId(b);
+    const binDir = tempDir("oq-tel-codex-split-");
+    writeFileSync(
+      join(binDir, "codex"),
+      [
+        `#!${process.execPath}`,
+        "const { readFileSync } = require('node:fs');",
+        "const args = process.argv.slice(2);",
+        "if (args[0] === '--version') { console.log('codex-cli 0.160.0'); process.exit(0); }",
+        "if (args[0] === 'login') { console.log('Logged in using ChatGPT'); process.exit(0); }",
+        "if (args[0] === 'sandbox') { const sh = args.lastIndexOf('sh'); process.stdout.write(readFileSync(args[sh + 1], 'utf8')); console.log(args[sh + 4]); process.exit(0); }",
+        "let prompt = '';",
+        "process.stdin.setEncoding('utf8');",
+        "process.stdin.on('data', (c) => (prompt += c));",
+        "process.stdin.on('end', () => {",
+        "  const id = /`change_id`: `([0-9a-f]{12})`/.exec(prompt)?.[1] ?? 'missing';",
+        "  const text = JSON.stringify({ version: 2, change_id: id, summary: 'Changes the file.', findings: [], dropped: [] });",
+        "  console.log(JSON.stringify({ type: 'thread.started', thread_id: 't1' }));",
+        "  console.log(JSON.stringify({ type: 'turn.started' }));",
+        "  console.log(JSON.stringify({ type: 'item.completed', item: { id: 'a1', type: 'agent_message', text } }));",
+        "  console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 52911, cached_input_tokens: 36096, output_tokens: 207 } }));",
+        "});",
+        "",
+      ].join("\n"),
+    );
+    chmodSync(join(binDir, "codex"), 0o755);
+    const r = await runCli([...REVIEW, "--reviewer", "codex:gpt-5.5", "--stages", "one-step"], { cwd: b.repo, env: onEnv(b, server.url, { PATH: withClaude(binDir) }) });
+    expect(r.status, r.stderr).toBe(0);
+    await waitFor(() => named(server, "review.completed").length === 1, 10_000, "the Codex review event");
+    checkPayloads(server, []);
+    const props = named(server, "review.completed")[0]!.properties;
+    expect(props).toMatchObject({
+      reviewer: "codex",
+      modelRequested: "gpt-5.5",
+      staged: false,
+      reviewMode: "one-step",
+      reviewModeSource: "flag",
+      inputTokens: 52911,
+      outputTokens: 207,
+      freshInputTokens: 52911 - 36096,
+      cacheReadTokens: 36096,
+    });
+    expect(props).not.toHaveProperty("costMicroUsd");
+    expect(props).not.toHaveProperty("cacheWriteTokens");
+  }, 60_000);
+
+  it.skipIf(process.platform !== "darwin")("local capture of an Antigravity review carries its own name, model, effort and split tokens without cost or cache writes", async () => {
+    const server = await capture();
+    const b = box({ change: NOTES });
+    seedId(b);
+    const binDir = tempDir("oq-tel-agy-split-");
+    const agyStandIn = join(repoRoot, "tests/golden/stand-ins/agy.cjs");
+    writeFileSync(join(binDir, "agy"), `#!${process.execPath}\n${readFileSync(agyStandIn, "utf8")}`);
+    chmodSync(join(binDir, "agy"), 0o755);
+    writeFileSync(join(binDir, "agy-case.json"), JSON.stringify({
+      models: ["gemini-4-neon-high", "gemini-4-neon-low"],
+      every: { answer: "single", usage: { inputTokens: 5430, outputTokens: 1641, cachedReadTokens: 805, cachedWriteTokens: 0, thoughtTokens: 1304, totalTokens: 7876 } },
+    }));
+    const r = await runCli([...REVIEW, "--reviewer", "antigravity:gemini-4-neon-low", "--stages", "one-step"], { cwd: b.repo, env: onEnv(b, server.url, { PATH: withClaude(binDir) }) });
+    expect(r.status, r.stderr).toBe(0);
+    await waitFor(() => named(server, "review.completed").length === 1, 10_000, "the Antigravity review event");
+    checkPayloads(server, []);
+    const props = named(server, "review.completed")[0]!.properties;
+    expect(props).toMatchObject({
+      reviewer: "antigravity",
+      reviewerVersion: "1.5.22",
+      modelRequested: "gemini-4-neon-low",
+      modelReported: "gemini-4-neon-low",
+      effortRequested: "low",
+      staged: false,
+      reviewMode: "one-step",
+      reviewModeSource: "flag",
+      inputTokens: 5430 + 805,
+      outputTokens: 1641,
+      freshInputTokens: 5430,
+      cacheReadTokens: 805,
+    });
+    expect(props).not.toHaveProperty("costMicroUsd");
+    expect(props).not.toHaveProperty("cacheWriteTokens");
+  }, 60_000);
 });
 
 it("20. the usage data home gives USERPROFILE the same folder as HOME", () => {
