@@ -181,7 +181,7 @@ describe("one reader for the user config", () => {
 
     writeFileSync(config(s), "update: maybe\n");
     const bad = launch(s, ["update", "--status"]);
-    expect(bad.stdout).toMatch(/^updates +off: unknown value maybe for update/m);
+    expect(bad.stdout).toMatch(/^updates +off: update in .*config\.yaml is neither on nor off/m);
   });
 
   it("pr_comment: off is a known key, and an unknown key warns once on review without pausing updates (failure 11)", () => {
