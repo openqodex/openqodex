@@ -535,14 +535,24 @@ describe("the turn (T4, T5, T6, T9, T14, T15, T16)", () => {
     });
   }
 
-  it("T16. usage adds input and cached reads, and output, across turns", async () => {
+  it("T16. usage adds input and cached reads, and output, across turns, reports the active model, and omits cache writes", async () => {
     const usage = { inputTokens: 5430, outputTokens: 1641, cachedReadTokens: 805, cachedWriteTokens: 0, thoughtTokens: 1304, totalTokens: 7876 };
     const s = setup({ every: { answer: "{}", usage } });
     await checked(s);
-    const session = start(s);
-    await session.send("one");
+    const session = start(s, { model: "gemini-4-neon-low" });
+    const first = await session.send("one");
     const turn = await session.send("two");
-    expect(turn.usage).toEqual({ turns: 2, input_tokens: 2 * (5430 + 805), output_tokens: 2 * 1641, cost_usd: null });
+    expect(first.models).toEqual(["gemini-4-neon-low"]);
+    expect(turn.models).toEqual(["gemini-4-neon-low"]);
+    expect(turn.usage).toEqual({
+      turns: 2,
+      input_tokens: 2 * (5430 + 805),
+      output_tokens: 2 * 1641,
+      fresh_input_tokens: 2 * 5430,
+      cache_read_tokens: 2 * 805,
+      cost_usd: null,
+    });
+    expect(turn.usage).not.toHaveProperty("cache_write_tokens");
   });
 });
 

@@ -1112,6 +1112,8 @@
         "turns": 13,
         "input_tokens": 13000,
         "output_tokens": 6500,
+        "fresh_input_tokens": 13000,
+        "cache_read_tokens": 0,
         "cost_usd": null
       },
       "sessions": [
@@ -1123,6 +1125,8 @@
             "turns": 1,
             "input_tokens": 1000,
             "output_tokens": 500,
+            "fresh_input_tokens": 1000,
+            "cache_read_tokens": 0,
             "cost_usd": null
           },
           "failure": null,
@@ -1155,6 +1159,8 @@
             "turns": 1,
             "input_tokens": 1000,
             "output_tokens": 500,
+            "fresh_input_tokens": 1000,
+            "cache_read_tokens": 0,
             "cost_usd": null
           },
           "failure": null,
@@ -1186,6 +1192,8 @@
             "turns": 1,
             "input_tokens": 1000,
             "output_tokens": 500,
+            "fresh_input_tokens": 1000,
+            "cache_read_tokens": 0,
             "cost_usd": null
           },
           "failure": null
@@ -1197,6 +1205,8 @@
             "turns": 1,
             "input_tokens": 1000,
             "output_tokens": 500,
+            "fresh_input_tokens": 1000,
+            "cache_read_tokens": 0,
             "cost_usd": null
           },
           "failure": null
@@ -1208,6 +1218,8 @@
             "turns": 1,
             "input_tokens": 1000,
             "output_tokens": 500,
+            "fresh_input_tokens": 1000,
+            "cache_read_tokens": 0,
             "cost_usd": null
           },
           "failure": null
@@ -1219,6 +1231,8 @@
             "turns": 1,
             "input_tokens": 1000,
             "output_tokens": 500,
+            "fresh_input_tokens": 1000,
+            "cache_read_tokens": 0,
             "cost_usd": null
           },
           "failure": null
@@ -1230,6 +1244,8 @@
             "turns": 1,
             "input_tokens": 1000,
             "output_tokens": 500,
+            "fresh_input_tokens": 1000,
+            "cache_read_tokens": 0,
             "cost_usd": null
           },
           "failure": null
@@ -1241,6 +1257,8 @@
             "turns": 1,
             "input_tokens": 1000,
             "output_tokens": 500,
+            "fresh_input_tokens": 1000,
+            "cache_read_tokens": 0,
             "cost_usd": null
           },
           "failure": null
@@ -1252,6 +1270,8 @@
             "turns": 1,
             "input_tokens": 1000,
             "output_tokens": 500,
+            "fresh_input_tokens": 1000,
+            "cache_read_tokens": 0,
             "cost_usd": null
           },
           "failure": null
@@ -1263,6 +1283,8 @@
             "turns": 1,
             "input_tokens": 1000,
             "output_tokens": 500,
+            "fresh_input_tokens": 1000,
+            "cache_read_tokens": 0,
             "cost_usd": null
           },
           "failure": null
@@ -1274,6 +1296,8 @@
             "turns": 1,
             "input_tokens": 1000,
             "output_tokens": 500,
+            "fresh_input_tokens": 1000,
+            "cache_read_tokens": 0,
             "cost_usd": null
           },
           "failure": null
@@ -1285,6 +1309,8 @@
             "turns": 1,
             "input_tokens": 1000,
             "output_tokens": 500,
+            "fresh_input_tokens": 1000,
+            "cache_read_tokens": 0,
             "cost_usd": null
           },
           "failure": null
@@ -1296,6 +1322,8 @@
             "turns": 1,
             "input_tokens": 1000,
             "output_tokens": 500,
+            "fresh_input_tokens": 1000,
+            "cache_read_tokens": 0,
             "cost_usd": null
           },
           "failure": null

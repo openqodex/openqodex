@@ -140,12 +140,37 @@ export const PUBLIC_MODELS: readonly string[] = [
   "o3-mini",
   "o1",
   "o1-pro",
+  // Google / Antigravity.
+  "gemini-4-neon",
+  "gemini-4-neon-high",
+  "gemini-4-neon-medium",
+  "gemini-4-neon-low",
+  "gemini-4-neon-minimal",
+  "gemini-3.5-pro",
+  "gemini-3.5-pro-high",
+  "gemini-3.5-pro-low",
+  "gemini-3.5-flash",
+  "gemini-3.5-flash-high",
+  "gemini-3.5-flash-medium",
+  "gemini-3.5-flash-low",
+  "gemini-3.5-flash-minimal",
+  "gemini-3-pro",
+  "gemini-3-pro-high",
+  "gemini-3-pro-low",
+  "gemini-3-flash",
+  "gemini-3-flash-high",
+  "gemini-3-flash-medium",
+  "gemini-3-flash-low",
+  "gemini-3-flash-minimal",
+  "gemini-2.5-pro",
+  "gemini-2.5-flash",
+  "gemini-2.5-flash-lite",
 ];
 
 // The values a model property may hold besides a list member.
 const MODEL_WORDS = ["other", "default", "unknown", "mixed"] as const;
 
-const PROVIDER_PREFIXES = ["us.anthropic.", "eu.anthropic.", "apac.anthropic.", "global.anthropic.", "anthropic.", "anthropic/", "openai/"];
+const PROVIDER_PREFIXES = ["us.anthropic.", "eu.anthropic.", "apac.anthropic.", "global.anthropic.", "anthropic.", "anthropic/", "openai/", "google/"];
 
 // A model name as the list knows it, else `other`. Only public decoration
 // comes off: one provider prefix from the closed list, then the known
@@ -193,7 +218,7 @@ const COMMON: Record<string, Kind> = {
   osMajor: N,
   nodeMajor: N,
   wsl: B,
-  hostAgent: word(["claude", "codex", "cursor", "none"]),
+  hostAgent: word(["claude", "codex", "cursor", "antigravity", "none"]),
   runner: word(["launcher", "package"]),
   tty: B,
 };
@@ -252,7 +277,7 @@ export const TABLES: Record<EventName, Record<string, Kind>> = {
     cleanupFailed: B,
     verdict: word(VERDICTS),
     exitCode: { kind: "exit" },
-    reviewer: word(["claude", "codex", "cursor", "keyed", "other"]),
+    reviewer: word(["claude", "codex", "cursor", "antigravity", "keyed", "other"]),
     reviewerVersion: { kind: "version" },
     modelRequested: { kind: "model" },
     modelReported: { kind: "model" },
@@ -261,12 +286,18 @@ export const TABLES: Record<EventName, Record<string, Kind>> = {
     seats: N,
     seatsComplete: N,
     staged: B,
+    reviewMode: word(["staged", "one-step"]),
+    reviewModeSource: word(["config", "flag", "auto"]),
     web: B,
     sessions: N,
     rounds: N,
     turns: N,
     inputTokens: N,
     outputTokens: N,
+    freshInputTokens: N,
+    cacheReadTokens: N,
+    cacheWriteTokens: N,
+    costMicroUsd: N,
     ...Object.fromEntries(TIMINGS.map((t) => [t, N])),
     files: N,
     additions: N,
@@ -410,7 +441,7 @@ export function commonProps(o: { hostAgent: string | null; launcher: boolean; en
     osMajor: Number(release().split(".")[0]),
     nodeMajor: Number(process.versions.node.split(".")[0]),
     wsl: o.env.WSL_DISTRO_NAME !== undefined && o.env.WSL_DISTRO_NAME !== "",
-    hostAgent: o.hostAgent ?? "none",
+    hostAgent: o.hostAgent ?? (o.env.ANTIGRAVITY_AGENT !== undefined && o.env.ANTIGRAVITY_AGENT !== "" ? "antigravity" : "none"),
     runner: o.launcher ? "launcher" : "package",
     tty: process.stdout.isTTY === true,
   };
@@ -551,11 +582,23 @@ export type ReviewInput = {
   modelsReported?: (string | null)[];
   inputTokens?: number | null;
   outputTokens?: number | null;
+  freshInputTokens?: number | null;
+  cacheReadTokens?: number | null;
+  cacheWriteTokens?: number | null;
+  costUsd?: number | null;
   // Side by side: how many reviewers were asked, and how many finished a
   // complete review. `reviewer` is then the lead's.
   seats?: number;
   seatsComplete?: number;
 };
+
+// Antigravity encodes reasoning effort as a suffix on the model id
+// (such as gemini-4-neon-high or gemini-4-neon-low).
+function antigravityEffort(model: string | undefined): string | undefined {
+  if (model === undefined) return undefined;
+  const m = /-(minimal|low|medium|high|xhigh|max)$/.exec(model.trim().toLowerCase());
+  return m?.[1];
+}
 
 // The model the agent reported, across every call: one name, `mixed` for
 // more than one, `unknown` when it named none. Two spellings of one public
@@ -582,13 +625,14 @@ export function reviewProps(o: ReviewInput): Record<string, unknown> {
   const served = o.completion && o.completion.contract !== "openqodex-model-review-1" ? o.completion.reviewer : null;
   const reviewer = served?.driver ?? o.reviewer ?? null;
   if (reviewer !== null) {
-    p.reviewer = ["claude", "codex", "cursor", "keyed"].includes(reviewer) ? reviewer : "other";
+    p.reviewer = ["claude", "codex", "cursor", "antigravity", "keyed"].includes(reviewer) ? reviewer : "other";
     const version = served?.version ?? o.reviewerVersion;
     if (version !== undefined) p.reviewerVersion = version;
   }
   if (served !== null) {
     p.modelRequested = served.model === undefined ? "default" : canonicalModel(served.model);
-    p.effortRequested = served.effort === undefined ? "default" : (EFFORTS as readonly string[]).includes(served.effort) ? served.effort : "other";
+    const effort = served.effort ?? (served.driver === "antigravity" ? antigravityEffort(served.model) : undefined);
+    p.effortRequested = effort === undefined ? "default" : (EFFORTS as readonly string[]).includes(effort) ? effort : "other";
     p.reviewersPassed = served.passed?.length ?? 0;
     p.sessions = served.sessions?.length ?? 1;
     p.rounds = served.rounds;
@@ -605,10 +649,21 @@ export function reviewProps(o: ReviewInput): Record<string, unknown> {
   if (o.seatsComplete !== undefined) p.seatsComplete = o.seatsComplete;
   if (o.inputTokens !== undefined && o.inputTokens !== null) p.inputTokens = o.inputTokens;
   if (o.outputTokens !== undefined && o.outputTokens !== null) p.outputTokens = o.outputTokens;
+  if (o.freshInputTokens !== undefined && o.freshInputTokens !== null) p.freshInputTokens = o.freshInputTokens;
+  if (o.cacheReadTokens !== undefined && o.cacheReadTokens !== null) p.cacheReadTokens = o.cacheReadTokens;
+  if (o.cacheWriteTokens !== undefined && o.cacheWriteTokens !== null) p.cacheWriteTokens = o.cacheWriteTokens;
+  if (o.costUsd !== undefined && o.costUsd !== null && Number.isFinite(o.costUsd) && o.costUsd >= 0) {
+    const micro = Math.round(o.costUsd * 1_000_000);
+    if (micro <= MAX_COUNT) p.costMicroUsd = micro;
+  }
   const r = o.report;
   if (r !== undefined && r !== null) {
     Object.assign(p, reportProps(r));
     if (o.ended !== "finished" && o.ended !== "incomplete") delete p.verdict;
+    if (r.review_mode !== undefined) {
+      p.reviewMode = r.review_mode.mode;
+      p.reviewModeSource = r.review_mode.source;
+    }
     p.possible = r.possible.length;
     p.observations = r.observations?.length ?? 0;
     p.outsideChange = r.outside_change.length;

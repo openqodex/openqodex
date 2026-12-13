@@ -164,8 +164,9 @@
     "refused": 0,
     "inputTokens": null,
     "outputTokens": null,
-    "cacheReadTokens": 0,
-    "cacheWriteTokens": 0,
+    "freshInputTokens": null,
+    "cacheReadTokens": null,
+    "cacheWriteTokens": null,
     "costUsd": 0.12999999999999998
   }
 }

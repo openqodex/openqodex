@@ -127,7 +127,7 @@ const firstLine = (error: unknown) => ((error instanceof Error ? error.message :
 const count = (v: unknown) => typeof v === "number" && Number.isInteger(v) && v >= 0;
 
 // The response's usage as the contract shapes it, or what is wrong with it.
-function readUsage(response: unknown): ModelUsage | string {
+function readUsage(response: unknown): { usage: ModelUsage; freshInputTokens?: number } | string {
   const u = (response as { usage?: unknown } | null)?.usage as Record<string, unknown> | undefined;
   if (u === null || typeof u !== "object") return "it has no usage";
   if (typeof u.model !== "string" || u.model === "") return "usage.model is not a model name";
@@ -138,18 +138,25 @@ function readUsage(response: unknown): ModelUsage | string {
   if (u.costUsd !== undefined && u.costUsd !== null && !(typeof u.costUsd === "number" && Number.isFinite(u.costUsd) && u.costUsd >= 0)) return "usage.costUsd must be a number of 0 or more, or null";
   const cacheReadTokens = u.cacheReadTokens as number | undefined;
   const cacheWriteTokens = u.cacheWriteTokens as number | undefined;
+  const rawInput = u.inputTokens as number;
   const inputTokens =
     u.inputTokensIncludesCache === false
-      ? (u.inputTokens as number) + (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0)
-      : (u.inputTokens as number);
+      ? rawInput + (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0)
+      : rawInput;
+  const hasCache = cacheReadTokens !== undefined || cacheWriteTokens !== undefined;
+  const computedFresh = u.inputTokensIncludesCache === false ? rawInput : inputTokens - (cacheReadTokens ?? 0) - (cacheWriteTokens ?? 0);
+  const freshInputTokens = hasCache && computedFresh >= 0 ? computedFresh : undefined;
   return {
-    model: u.model,
-    ...(u.servedModel !== undefined ? { servedModel: u.servedModel as string } : {}),
-    inputTokens,
-    outputTokens: u.outputTokens as number,
-    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
-    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
-    ...(u.costUsd !== undefined ? { costUsd: u.costUsd as number | null } : {}),
+    usage: {
+      model: u.model,
+      ...(u.servedModel !== undefined ? { servedModel: u.servedModel as string } : {}),
+      inputTokens,
+      outputTokens: u.outputTokens as number,
+      ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+      ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+      ...(u.costUsd !== undefined ? { costUsd: u.costUsd as number | null } : {}),
+    },
+    ...(freshInputTokens !== undefined ? { freshInputTokens } : {}),
   };
 }
 
@@ -353,13 +360,15 @@ export function callModel(args: { reviewer: ModelReviewer; role: ReviewerRole; b
     if (running?.record !== record) return { failure: stopped ?? "the review stopped" };
     running = null;
     record.durationMs = now() - started;
-    const usage = readUsage(response);
-    if (typeof usage === "string") return { failure: `the model reviewer's reply could not be read: ${usage}` };
+    const parsedUsage = readUsage(response);
+    if (typeof parsedUsage === "string") return { failure: `the model reviewer's reply could not be read: ${parsedUsage}` };
+    const { usage, freshInputTokens } = parsedUsage;
     Object.assign(record, {
       outcome: "ok",
       inputTokens: usage.inputTokens,
       outputTokens: usage.outputTokens,
       ...(usage.servedModel !== undefined ? { servedModel: usage.servedModel } : {}),
+      ...(freshInputTokens !== undefined ? { freshInputTokens } : {}),
       ...(usage.cacheReadTokens !== undefined ? { cacheReadTokens: usage.cacheReadTokens } : {}),
       ...(usage.cacheWriteTokens !== undefined ? { cacheWriteTokens: usage.cacheWriteTokens } : {}),
       ...(usage.costUsd !== undefined ? { costUsd: usage.costUsd } : {}),
@@ -397,7 +406,15 @@ function freeze<T>(value: T): T {
 // The running total a ReviewerUsage keeps, from the attempts.
 function runningUsage(attempts: CallRecord[]): ReviewerUsage {
   const t = usageTotals(attempts);
-  return { turns: t.invoked, input_tokens: t.inputTokens, output_tokens: t.outputTokens, cost_usd: t.costUsd };
+  return {
+    turns: t.invoked,
+    input_tokens: t.inputTokens,
+    output_tokens: t.outputTokens,
+    ...(t.freshInputTokens !== null ? { fresh_input_tokens: t.freshInputTokens } : {}),
+    ...(t.cacheReadTokens !== null ? { cache_read_tokens: t.cacheReadTokens } : {}),
+    ...(t.cacheWriteTokens !== null ? { cache_write_tokens: t.cacheWriteTokens } : {}),
+    cost_usd: t.costUsd,
+  };
 }
 
 export function modelSession(args: { reviewer: ModelReviewer; role: ReviewerRole; box: ToolBox; budget?: Budget; now: () => number; earlier?: readonly CallRecord[]; shared?: CallRecord[]; budgetState?: ModelBudgetState; deadline?: number; retry?: RetryPolicy; pace?: SeatPace; classify?: RetryClassifier }): ModelSession {
