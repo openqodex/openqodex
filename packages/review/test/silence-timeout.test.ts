@@ -230,7 +230,7 @@ function agyPromptScript(mode: "hang-prompt" | "hang-init" | "stream-stdout" | "
     "    if (!line.trim()) continue;",
     "    const msg = JSON.parse(line);",
     "    if (msg.method === 'initialize') send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });",
-    "    else if (msg.method === 'session/new') send({ id: msg.id, result: { sessionId: 's1', models: { availableModels: [{ modelId: 'gemini-4-neon-high', name: 'gemini-4-neon-high' }] } } });",
+    "    else if (msg.method === 'session/new') send({ id: msg.id, result: { sessionId: 's1', models: { availableModels: [{ modelId: 'gemini-4-neon-medium', name: 'gemini-4-neon-medium' }, { modelId: 'gemini-4-neon-high', name: 'gemini-4-neon-high' }] } } });",
     "    else if (msg.method === 'session/set_model') send({ id: msg.id, result: {} });",
     "    else if (msg.method === 'session/prompt') {",
     ...promptBody.map((l) => `      ${l}`),
@@ -391,7 +391,7 @@ describe("retry once on silence stop in staged review (8)", () => {
                 unit: brief.unit.id,
                 examined: brief.unit.hunks.map((h) => h.id),
                 analysis: [{ hunks: brief.unit.hunks.map((h) => h.id), changed: "The operation changed.", could_break: "Inputs can be unsafe.", outcome: "ruled_out", why: "No defect here." }],
-                candidates: brief.pass === "local" ? [candidate(brief.unit.files[0]!)] : [],
+                candidates: brief.pass === "all" ? [candidate(brief.unit.files[0]!)] : [],
               };
               return okTurn(answer);
             }
@@ -407,35 +407,35 @@ describe("retry once on silence stop in staged review (8)", () => {
   }
 
   it("8a. retries a silent finder once and completes cleanly when attempt 2 answers", async () => {
-    const h = stagedHarness(new Set(["finder:u1:local"]));
+    const h = stagedHarness(new Set(["finder:u1:all"]));
     const r = await runStagedReview(h.args);
-    expect(h.started).toContain("finder:u1:local");
-    expect(h.started).toContain("finder:u1:local:retry1");
+    expect(h.started).toContain("finder:u1:all");
+    expect(h.started).toContain("finder:u1:all:retry1");
     expect(r.missing).toEqual([]);
     expect(r.report.verdict).toBe("passed");
     expect(r.report.findings).toHaveLength(1);
   });
 
   it("8b. stops after 1 retry when a finder goes silent on both attempts and marks the review incomplete", async () => {
-    const h = stagedHarness(new Set(["finder:u1:local", "finder:u1:local:retry1"]));
+    const h = stagedHarness(new Set(["finder:u1:all", "finder:u1:all:retry1"]));
     const r = await runStagedReview(h.args);
-    expect(h.started.filter((role) => role.startsWith("finder:u1:local"))).toEqual(["finder:u1:local", "finder:u1:local:retry1"]);
+    expect(h.started.filter((role) => role.startsWith("finder:u1:all"))).toEqual(["finder:u1:all", "finder:u1:all:retry1"]);
     expect(r.report.verdict).toBe("incomplete");
     expect(r.missing.some((line) => line.includes(SILENCE_TIMED_OUT))).toBe(true);
     expect(r.missing.some((line) => line.includes(TIMED_OUT))).toBe(false);
   });
 
   it("8c. retries a silent verifier once and completes when attempt 2 answers, or fails incomplete after 1 retry", async () => {
-    const ok = stagedHarness(new Set(["verifier:1"]));
+    const ok = stagedHarness(new Set(["verifier:u1:1"]));
     const okRes = await runStagedReview(ok.args);
-    expect(ok.started.filter((role) => role.startsWith("verifier:1"))).toEqual(["verifier:1", "verifier:1:retry1"]);
+    expect(ok.started.filter((role) => role.startsWith("verifier:u1:1"))).toEqual(["verifier:u1:1", "verifier:u1:1:retry1"]);
     expect(okRes.missing).toEqual([]);
     expect(okRes.report.verdict).toBe("passed");
     expect(okRes.report.findings).toHaveLength(1);
 
-    const both = stagedHarness(new Set(["verifier:1", "verifier:1:retry1"]));
+    const both = stagedHarness(new Set(["verifier:u1:1", "verifier:u1:1:retry1"]));
     const bothRes = await runStagedReview(both.args);
-    expect(both.started.filter((role) => role.startsWith("verifier:1"))).toEqual(["verifier:1", "verifier:1:retry1"]);
+    expect(both.started.filter((role) => role.startsWith("verifier:u1:1"))).toEqual(["verifier:u1:1", "verifier:u1:1:retry1"]);
     expect(bothRes.report.verdict).toBe("incomplete");
     expect(bothRes.missing.some((line) => line.includes(SILENCE_TIMED_OUT))).toBe(true);
   });
@@ -445,15 +445,15 @@ describe("retry once on silence stop in staged review (8)", () => {
       answer.verdicts.forEach((v) => { v.verdict = "refuted"; });
       if (!role.includes(":assembly")) answer.verdicts.find((v) => v.id === "c1")!.file_path = "missing.txt";
     };
-    const ok = stagedHarness(new Set(["verifier:1:assembly1"]), { withScanner: true, editVerify: triggerAssembly });
+    const ok = stagedHarness(new Set(["verifier:u1:1:assembly1"]), { withScanner: true, editVerify: triggerAssembly });
     const okRes = await runStagedReview(ok.args);
-    expect(ok.started.filter((role) => role.includes(":assembly"))).toEqual(["verifier:1:assembly1", "verifier:1:assembly1:retry1"]);
+    expect(ok.started.filter((role) => role.includes(":assembly"))).toEqual(["verifier:u1:1:assembly1", "verifier:u1:1:assembly1:retry1"]);
     expect(okRes.missing).toEqual([]);
     expect(okRes.report.verdict).toBe("passed");
 
-    const both = stagedHarness(new Set(["verifier:1:assembly1", "verifier:1:assembly1:retry1"]), { withScanner: true, editVerify: triggerAssembly });
+    const both = stagedHarness(new Set(["verifier:u1:1:assembly1", "verifier:u1:1:assembly1:retry1"]), { withScanner: true, editVerify: triggerAssembly });
     const bothRes = await runStagedReview(both.args);
-    expect(both.started.filter((role) => role.includes(":assembly"))).toEqual(["verifier:1:assembly1", "verifier:1:assembly1:retry1"]);
+    expect(both.started.filter((role) => role.includes(":assembly"))).toEqual(["verifier:u1:1:assembly1", "verifier:u1:1:assembly1:retry1"]);
     expect(bothRes.report.verdict).toBe("incomplete");
     expect(bothRes.missing.some((line) => line.includes("were not verified"))).toBe(true);
   });
