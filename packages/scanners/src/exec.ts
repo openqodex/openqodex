@@ -3,6 +3,7 @@
 // cap. It never rejects; the caller reads the result.
 
 import { execFile } from "node:child_process";
+import os from "node:os";
 
 // Variables a scanner may see from the developer's environment. Everything
 // else (tokens, cloud credentials, tool settings) stays out of the process.
@@ -114,6 +115,13 @@ export function execTool(
           settle({ stdout: out, stderr: e.message, exitCode: null, failure: "not_found" });
         },
       );
+      if (typeof child.pid === "number" && child.pid > 0) {
+        try {
+          os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
+        } catch {
+          // Ignore EPERM/ESRCH if process already exited or OS restricts priority changes.
+        }
+      }
       hardStop = setTimeout(() => {
         child.kill("SIGKILL");
         child.stdout?.destroy();

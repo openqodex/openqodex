@@ -14,3 +14,4 @@ export * from "./formats/json-map.js";
 export * from "./custom/index.js";
 export * from "./detect.js";
 export * from "./select.js";
+export { scannerConcurrency } from "@openqodex/core";

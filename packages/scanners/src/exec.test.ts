@@ -21,10 +21,14 @@
 //  11. A whole-repo file list is passed to one process, which fails with
 //      E2BIG and loses every finding; or the chunks drop, repeat or reorder
 //      a file when their results are merged.
+//  12. Spawned scanner processes run at normal priority instead of
+//      PRIORITY_BELOW_NORMAL.
+//  13. An os.setPriority error (EPERM on restricted containers or ESRCH on
+//      a fast-exiting process) fails or rejects execTool.
 
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ARG_BUDGET_BYTES, describeFailure, execTool, runInChunks, scannerEnv, stderrTail } from "./exec.js";
 
 const NODE = process.execPath;
@@ -37,6 +41,7 @@ const opts = (over: Partial<{ timeoutMs: number; maxBytes: number; env: Record<s
 
 const saved = { ...process.env };
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
   Object.assign(process.env, saved);
 });
@@ -121,6 +126,27 @@ describe("execTool", () => {
     expect(r.failure).toBe("timeout");
     expect(Date.now() - started).toBeLessThan(5_000);
   }, 10_000);
+
+  it("lowers spawned scanner process priority to PRIORITY_BELOW_NORMAL (12)", async () => {
+    const r = await execTool(
+      NODE,
+      ["-e", "setTimeout(() => process.stdout.write(String(require('node:os').getPriority())), 50)"],
+      opts(),
+    );
+    expect(r.failure).toBeNull();
+    expect(r.exitCode).toBe(0);
+    expect(Number(r.stdout.trim())).toBeGreaterThanOrEqual(os.constants.priority.PRIORITY_BELOW_NORMAL);
+  });
+
+  it("ignores os.setPriority failures and still completes the scan (13)", async () => {
+    const spy = vi.spyOn(os, "setPriority").mockImplementation(() => {
+      throw Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+    });
+    const r = await execTool(NODE, ["-e", "process.stdout.write('ok')"], opts());
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0]?.[1]).toBe(os.constants.priority.PRIORITY_BELOW_NORMAL);
+    expect(r).toMatchObject({ stdout: "ok", exitCode: 0, failure: null });
+  });
 
 });
 
