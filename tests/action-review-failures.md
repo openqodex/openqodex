@@ -66,7 +66,3 @@ Added with side by side reviewers (C10):
 42. A provider key reaches setup, doctor, a fallback scan, the logs or a saved file.
 43. A fork pull request starts a reviewer even with a key or a runner login.
 44. A configured provider or Antigravity is overlooked, or a workflow sends a vendor key to a custom address.
-45. LiteLLM with no LITELLM_API_KEY is skipped or fails instead of completing a keyless review.
-46. A valid Claude model suffix with brackets such as claude:sonnet[1m] is rejected as an invalid reviewer input.
-47. Invalid reviewer or provider-base-url inputs silently pass when review is off, on a fork pull request, or on another event.
-48. The scanners-only explanation falsely says the config lists Codex only when a workflow overrides reviewer to codex or the config also lists keyed providers.

@@ -148,7 +148,7 @@ Without a `reviewer` override, the Action reads the reviewer list, `review.revie
 | `openai:gpt-4.1` | `OPENAI_API_KEY` | `https://api.openai.com/v1` |
 | `openrouter:deepseek/deepseek-chat` | `OPENROUTER_API_KEY` | OpenRouter |
 | `deepseek:deepseek-chat` | `DEEPSEEK_API_KEY` | DeepSeek |
-| `litellm:review-model` | `LITELLM_API_KEY` (optional) | `http://localhost:4000` or the workflow's base URL |
+| `litellm:review-model` | `LITELLM_API_KEY` | `http://localhost:4000` or the workflow's base URL |
 | `team:review-model` | `OPENQODEX_API_KEY` | The workflow's base URL |
 
 The first four names also work as `provider` entries with a `model` in the config. A key alone never chooses a model. Put a keyed reviewer first in `review.reviewers` or give it a place in `review.side_by_side`. The Action grants no permission for a keyed provider to take over from another reviewer. For a custom address, set both workflow inputs as in the example above.
