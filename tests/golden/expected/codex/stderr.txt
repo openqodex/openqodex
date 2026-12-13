@@ -2,7 +2,7 @@ Reviewing the change against HEAD: 11 files, +45 -16
 Scanners: 15 ran, 5 had nothing to check, 24 candidates to check
 Redacted secrets in 1 file of the snapshot
 Code graph: 4 files in <SECONDS> s (0 parsed, 4 from cache, fresh)
-Reviewer: codex 0.160.0; staged review, 1 unit, 1 finder session, then verifiers; this takes several minutes
+Reviewer: codex 0.160.0, effort medium; staged review, 1 unit, 1 finder session, then verifiers; this takes several minutes
 Finder for unit u1 started
 Verifier u1:1 for .github/workflows/ci.yml (+1 more) started
 Verifier u1:2 for Dockerfile started
