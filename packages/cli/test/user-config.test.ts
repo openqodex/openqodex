@@ -3,28 +3,29 @@
 // named and never silently becomes a default.
 //
 // Ways it could fail, written before the code:
-//  1. A misspelled key (`updat: off`) leaves automatic updates on, exit 0,
-//     and no command names the key.
-//  2. A misspelled reviewer key (`reviewer-web: off`) silently keeps the
-//     default, and no command names it.
+//  1. A misspelled key (`updat: off`) pauses automatic updates instead of
+//     warning and leaving updates on, or no command names the key.
+//  2. A misspelled reviewer key (`reviewer-web: off`) pauses automatic
+//     updates or is not named with reviewer_web.
 //  3. A file that is not a list of keys turns updates off silently, or
 //     stops a review, which reads nothing from it.
 //  4. doctor does not say which value is in force for each key and where
 //     it came from.
 //  5. `update --off` or `--on` on a file of comments only drops the comments.
-//  6. A key OpenQodex itself writes (skip_version) is taken for unknown and
-//     pauses updates.
+//  6. A key OpenQodex itself writes (skip_version) is taken for unknown.
 //  7. A skip_version the update cannot read as a version (a part too large
 //     to count) passes the config check but is dropped when releases are
 //     chosen, so updates run with no threshold.
 //  8. The reviewer keys the file held up to 0.23.0 (reviewer, reviewer_web,
-//     reviewer_model, reviewer_effort) pause updates as unknown keys, or
-//     doctor shows them as if they were in force instead of naming the
-//     project lines that replace them.
+//     reviewer_model, reviewer_effort) warn as unknown keys, or doctor shows
+//     them as if they were in force instead of naming the project lines that
+//     replace them.
 //  9. openqodex_telemetry: 0, the usage data switch, is taken for an unknown
-//     key and pauses updates, or doctor does not say usage data is off and why.
+//     key, or doctor does not say usage data is off and why.
 // 10. allow_reviewers: [antigravity], kept in an existing user config, is
-//     taken for an unknown key and pauses updates.
+//     taken for an unknown key.
+// 11. pr_comment: off is taken for an unknown key, or an unknown machine key
+//     stops automatic updates or fails to warn once during a review.
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -54,22 +55,23 @@ function installed(): Sandbox {
 const config = (s: Sandbox): string => join(s.oqHome, "config.yaml");
 
 describe("one reader for the user config", () => {
-  it("updat: off pauses automatic updates, and update --status names the key and the one it is near (failure 1)", () => {
+  it("updat: off leaves automatic updates on, and update --status warns with the key and nearest key (failure 1)", () => {
     const s = installed();
     writeFileSync(config(s), "updat: off\n");
     const r = launch(s, ["update", "--status"]);
     expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout).toMatch(/^updates +paused: unknown key updat in .*config\.yaml \(did you mean update\?\)/m);
+    expect(r.stdout).toMatch(/^updates +on$/m);
+    expect(r.stdout).toMatch(/^warning +unknown key updat in .*config\.yaml \(did you mean update\?\): ignored$/m);
   });
 
-  it("reviewer-web: off is named with reviewer_web, and doctor shows update on (default) (failures 2 and 4)", () => {
+  it("reviewer-web: off is named with reviewer_web, and updates stay on (failures 2 and 4)", () => {
     const s = installed();
     writeFileSync(config(s), "reviewer-web: off\n");
     const r = launch(s, ["doctor"]);
     expect(r.stdout).toMatch(/^ {2}update +on \(default\)$/m);
     expect(r.stdout).not.toMatch(/^ {2}reviewer_web /m);
-    expect(r.stdout).toMatch(/unknown key reviewer-web in .*config\.yaml \(did you mean reviewer_web\?\)/);
-    expect(r.stdout).toMatch(/^ {2}updates +paused: unknown key reviewer-web/m);
+    expect(r.stdout).toMatch(/unknown key reviewer-web in .*config\.yaml \(did you mean reviewer_web\?\): ignored$/m);
+    expect(r.stdout).toMatch(/^ {2}updates +on$/m);
   });
 
   it("doctor names the retired reviewer keys and the project lines that replace them, and updates stay on (failure 8)", () => {
@@ -157,7 +159,7 @@ describe("one reader for the user config", () => {
     expect(`${doctor.stdout}${doctor.stderr}`).not.toMatch(/unknown key/);
   });
 
-  it("project keys like review: in the machine config name the project config path, never suggest reviewer, and keep updates on, while a true typo still pauses", () => {
+  it("project keys like review: in the machine config name the project config path, never suggest reviewer, and keep updates on, while a wrong update value turns updates off", () => {
     const s = installed();
     writeFileSync(config(s), "review:\n  severity_threshold: major\n");
     const status = launch(s, ["update", "--status"]);
@@ -174,6 +176,26 @@ describe("one reader for the user config", () => {
 
     writeFileSync(config(s), "updat: off\n");
     const typo = launch(s, ["update", "--status"]);
-    expect(typo.stdout).toMatch(/^updates +paused: unknown key updat/m);
+    expect(typo.stdout).toMatch(/^updates +on$/m);
+    expect(typo.stdout).toMatch(/^warning +unknown key updat in .*config\.yaml \(did you mean update\?\): ignored$/m);
+
+    writeFileSync(config(s), "update: maybe\n");
+    const bad = launch(s, ["update", "--status"]);
+    expect(bad.stdout).toMatch(/^updates +off: unknown value maybe for update/m);
+  });
+
+  it("pr_comment: off is a known key, and an unknown key warns once on review without pausing updates (failure 11)", () => {
+    const s = installed();
+    writeFileSync(config(s), "pr_comment: off\n");
+    const status = launch(s, ["update", "--status"]);
+    expect(status.status, status.stderr).toBe(0);
+    expect(status.stdout).toMatch(/^updates +on$/m);
+    expect(`${status.stdout}${status.stderr}`).not.toMatch(/unknown key/);
+
+    writeFileSync(config(s), "future_key: on\n");
+    const review = launch(s, ["review", "--no-install", "--offline"]);
+    expect(review.status).toBe(0);
+    expect(review.stderr).toMatch(/unknown key future_key in .*config\.yaml: ignored$/m);
+    expect(review.stderr).not.toContain("paused");
   });
 });

@@ -19,6 +19,7 @@ import { removeConfigHookForRollback } from "./hook.js";
 import { clearPostUpgradeState } from "../update/post-upgrade.js";
 import { pinnedNote } from "../update/trigger.js";
 import { RETRY_SKIPPED_MS, readState, setUserKeys, setUserUpdate, skipVersion, updatesAllowed, userConfigPath, type SkippedRelease } from "../update/state.js";
+import { invalidPrCommentWarning, readUserConfig, unknownKeysWarning } from "../user-config.js";
 
 const USAGE = "usage: openqodex update [--now | --rollback | --off | --on | --status]";
 const FLAGS = ["--now", "--rollback", "--off", "--on", "--status"];
@@ -113,6 +114,16 @@ function readsSkipVersion(home: string, version: string): boolean {
   }
 }
 
+// True when the runtime of `version` knows the machine key `pr_comment`.
+// Older runtimes treated unknown machine keys as a pause on automatic updates.
+function knowsPrComment(home: string, version: string): boolean {
+  try {
+    return /["']pr_comment["']/.test(readFileSync(runtimeBin(home, version), "utf8"));
+  } catch {
+    return false;
+  }
+}
+
 // Inside the commit boundary, so no worker switches versions meanwhile.
 // The release left is written as skip_version first: when that cannot be
 // written, nothing changes, or the next daily check would install the
@@ -147,6 +158,10 @@ async function rollback(home: string): Promise<number> {
         ? `Rolled back to ${to} (was ${from}). ${from} and every older release will not be installed again; updates stay on, so the next release comes.`
         : `Rolled back to ${to} (was ${from}). ${to} cannot skip one release, so updates are off; turn them back on with openqodex update --on once a release after ${from} is out.`,
     );
+    const user = readUserConfig(home);
+    if (user.error === null && user.values.pr_comment !== undefined && !knowsPrComment(home, to)) {
+      out(`pr_comment in ~/.openqodex/config.yaml is unknown to ${to}: there, automatic updates pause until you remove it.`);
+    }
     return EXIT_OK;
   });
 }
@@ -160,6 +175,10 @@ export async function run(args: string[]): Promise<number> {
 
   if (args.includes("--status")) {
     for (const line of statusLines(home)) out(line);
+    const user = readUserConfig(home);
+    for (const warning of [unknownKeysWarning(user), invalidPrCommentWarning(user)]) {
+      if (warning !== null) out(`warning      ${warning}`);
+    }
     return EXIT_OK;
   }
   if (args.includes("--off") || args.includes("--on")) {

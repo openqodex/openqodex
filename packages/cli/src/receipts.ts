@@ -198,11 +198,31 @@ export function readHomeReceipts(home: string, repoRoot: string, limit: number):
 }
 
 // Removes receipts and run records not written for 30 days, and repo
-// folders left empty. Run by init and the foreground update, never by a hook.
-// Each removal goes through the guard (guarded-fs.ts): it never follows a
-// link and removes only under OpenQodex's home, by identity.
+// folders left empty. Run by init, the foreground update and every review,
+// never by a hook. Each removal goes through the guard (guarded-fs.ts): it
+// never follows a link and removes only under OpenQodex's home, by identity.
 export function pruneHomeReceipts(home: string, now = Date.now(), guard: Guard = homeGuard(home)): void {
   for (const kind of PRUNED) pruneFolder(join(home, kind), now, guard);
+}
+
+// Removes records older than 30 days for one repository only, and its folder
+// when left empty. Neither the kind folder nor the repository folder may be
+// a symbolic link.
+export function pruneRepoHomeReceipts(home: string, repoRoot: string, now = Date.now(), guard: Guard = homeGuard(home)): void {
+  const id = repoId(repoRoot);
+  for (const kind of PRUNED) {
+    const root = join(home, kind);
+    const dir = join(root, id);
+    try {
+      const rootSt = lstatSync(root, { throwIfNoEntry: false });
+      if (!rootSt?.isDirectory() || rootSt.isSymbolicLink()) continue;
+      const dirSt = lstatSync(dir, { throwIfNoEntry: false });
+      if (!dirSt?.isDirectory() || dirSt.isSymbolicLink()) continue;
+      pruneRepoDir(dir, now, guard);
+    } catch {
+      // a folder that cannot be read, or a removal refused, is left alone
+    }
+  }
 }
 
 // The repo folders of receipts and run records, as pruning sees them; a
@@ -233,15 +253,19 @@ export function staleReceipts(home: string, now = Date.now()): string[] {
     });
 }
 
+function pruneRepoDir(dir: string, now: number, guard: Guard): void {
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name);
+    const st = lstatSync(path);
+    if (now - st.mtimeMs > KEEP_MS) guard.remove(path);
+  }
+  if (readdirSync(dir).length === 0) guard.removeEmptyFolder(dir);
+}
+
 function pruneFolder(root: string, now: number, guard: Guard): void {
   for (const dir of repoFolders(root)) {
     try {
-      for (const name of readdirSync(dir)) {
-        const path = join(dir, name);
-        const st = lstatSync(path);
-        if (now - st.mtimeMs > KEEP_MS) guard.remove(path);
-      }
-      if (readdirSync(dir).length === 0) guard.removeEmptyFolder(dir);
+      pruneRepoDir(dir, now, guard);
     } catch {
       // a folder that cannot be read, or a removal refused, is left alone
     }

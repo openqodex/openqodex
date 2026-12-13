@@ -15,23 +15,22 @@
 //                                 machine switches them on, read by
 //                                 reviewers/allowed.ts from a trusted
 //                                 home only
+//   pr_comment: on | off          whether OpenQodex may comment on pull
+//                                 requests from this machine (on)
 //
 // reviewer, reviewer_web, reviewer_model and reviewer_effort were read up to
 // 0.23.0; each project's .openqodex/config.yaml chooses its reviewer now.
 // They stay known keys, read only to name them in one warning
-// (reviewers/settings.ts), so a file that still holds them never pauses
-// automatic updates.
+// (reviewers/settings.ts).
 //
 // A key this version does not know is named with the known key nearest to
-// it. While one is there, automatic updates pause (update/state.ts): the key
-// may be a misspelled `update: off`, or a setting of a newer version this
-// one cannot honour.
+// it in a warning, and never pauses automatic updates.
 import { join } from "node:path";
 import { isScalar, parseDocument, type Document } from "yaml";
-import { CONFIG_KEYS, nearestName } from "@openqodex/core";
+import { CONFIG_KEYS, nearestName, type Config } from "@openqodex/core";
 import { readText } from "./agents/files.js";
 
-export const USER_KEYS = ["update", "reviewer", "reviewer_web", "reviewer_model", "reviewer_effort", "skip_version", "openqodex_telemetry", "providers", "allow_reviewers"] as const;
+export const USER_KEYS = ["update", "reviewer", "reviewer_web", "reviewer_model", "reviewer_effort", "skip_version", "openqodex_telemetry", "providers", "allow_reviewers", "pr_comment"] as const;
 export type UserKey = (typeof USER_KEYS)[number];
 
 // Top-level keys that belong in the project config (.openqodex/config.yaml),
@@ -114,7 +113,32 @@ export function unknownKeys(config: UserConfig): string | null {
 // The line a command prints once for unknown keys.
 export function unknownKeysWarning(config: UserConfig): string | null {
   const line = unknownKeys(config);
-  return line === null ? null : `${line}: ignored, and automatic updates are paused until it is fixed`;
+  return line === null ? null : `${line}: ignored`;
+}
+
+export function parsePrCommentValue(value: unknown): "on" | "off" | "unset" | "invalid" {
+  if (value === undefined || value === null) return "unset";
+  if (value === "on" || value === true) return "on";
+  if (value === "off" || value === false) return "off";
+  return "invalid";
+}
+
+// One warning line when machine pr_comment is set to something other than on or off.
+export function invalidPrCommentWarning(config: UserConfig): string | null {
+  if (config.error !== null) return null;
+  if (parsePrCommentValue(config.values.pr_comment) !== "invalid") return null;
+  return `pr_comment in ${config.path} is neither on nor off.`;
+}
+
+// Effective pull request comment switch from the project and machine configs.
+// Off in either wins; an unreadable or invalid machine setting fails closed.
+export function prCommentEnabled(project: Pick<Config, "prComment">, user: UserConfig): { enabled: boolean; reason: string | null } {
+  if (project.prComment === false) return { enabled: false, reason: "review.pr_comment: off in project config" };
+  if (user.error !== null) return { enabled: false, reason: `${user.path} cannot be used` };
+  const machine = parsePrCommentValue(user.values.pr_comment);
+  if (machine === "off") return { enabled: false, reason: `pr_comment: off in ${user.path}` };
+  if (machine === "invalid") return { enabled: false, reason: `pr_comment in ${user.path} is neither on nor off` };
+  return { enabled: true, reason: null };
 }
 
 // Makes the document a mapping, so keys can be set: a file of comments

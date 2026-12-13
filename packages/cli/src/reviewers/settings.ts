@@ -18,7 +18,7 @@ import { isMap, parseDocument } from "yaml";
 import type { Document } from "yaml";
 import { namesSet } from "./list.js";
 import { openqodexHomeDir } from "../launcher.js";
-import { projectKeysWarning, readUserConfig, unknownKeysWarning } from "../user-config.js";
+import { invalidPrCommentWarning, projectKeysWarning, readUserConfig, unknownKeysWarning } from "../user-config.js";
 import type { UserConfig } from "../user-config.js";
 
 // The retired keys, in the order the warning names them.
@@ -111,6 +111,7 @@ export function userConfigNotes(home: string = openqodexHomeDir(), repoRoot: str
   const misplaced = projectKeysWarning(config, projectPath);
   return [
     unknownKeysWarning(config),
+    invalidPrCommentWarning(config),
     ...(misplaced !== null ? misplaced.split("\n") : []),
     retiredReviewerWarning(config, project),
   ].filter((w): w is string => w !== null);

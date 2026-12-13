@@ -186,6 +186,33 @@ export function writeRepoFile(repoRoot: string, path: string, content: string, o
   return guard.write(join(resolve(repoRoot), ...parts), content, { exclusive: opts.exclusive, mode: opts.mode ?? 0o600, folderMode: 0o700, wider: closeWider(guard, resolve(repoRoot)) });
 }
 
+// Maximum size of one appended line (including its trailing newline): stays
+// under 4 KB so each append is a single write.
+export const APPEND_LINE_MAX_BYTES = 4096;
+
+// Appends one line (under 4 KB, no embedded line breaks) to `path` in the
+// repo state, creating missing folders 0700 and the file 0600. Uses the same
+// link checks as writeRepoFile and one open (append, create, no-follow),
+// refusing anything other than a single-link regular file. A torn previous
+// line without a trailing newline gets a newline written before the new line.
+export function appendRepoLine(repoRoot: string, path: string, line: string): void {
+  const clean = line.endsWith("\n") ? line.slice(0, -1) : line;
+  if (clean.includes("\n") || clean.includes("\r")) throw new OpenQodexError("appendRepoLine takes a single line with no embedded newline");
+  const payload = Buffer.from(`${clean}\n`, "utf8");
+  if (payload.length >= APPEND_LINE_MAX_BYTES) {
+    throw new OpenQodexError(`line is ${payload.length} bytes, at or over the ${APPEND_LINE_MAX_BYTES} byte (4 KB) limit`);
+  }
+  const parts = steps(repoRoot, path);
+  refuseLinks(repoRoot, parts);
+  const guard = guardFor(repoRoot);
+  try {
+    guard.append(join(resolve(repoRoot), ...parts), payload, { mode: 0o600, folderMode: 0o700, wider: closeWider(guard, resolve(repoRoot)) });
+  } catch (error) {
+    if (error instanceof OpenQodexError) throw error;
+    throw new OpenQodexError(error instanceof Error ? error.message : String(error));
+  }
+}
+
 // Removes a file or an empty folder in the repo state; nothing when it is
 // missing. A link at it or on the way throws, so nothing outside is touched.
 export function removeRepoFile(repoRoot: string, path: string): void {

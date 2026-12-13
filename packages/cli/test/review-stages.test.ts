@@ -100,7 +100,7 @@ function review(stages?: ReviewOptions["stages"], nitpick = false, configPath?: 
 // The newest run folder.
 function lastRun(): string {
   const root = join(s.repo, ".openqodex", "reviews");
-  return join(root, readdirSync(root).sort().at(-1)!);
+  return join(root, readdirSync(root).filter((n) => n !== "history").sort().at(-1)!);
 }
 const reportOf = (dir: string) => JSON.parse(readFileSync(join(dir, "report.json"), "utf8")) as Report;
 

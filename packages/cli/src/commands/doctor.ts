@@ -26,7 +26,7 @@ import type { Config, ReviewerEntry } from "@openqodex/core";
 import { listReadiness } from "../reviewers/list.js";
 import { SWITCHED, allowedReviewers, machineDrivers } from "../reviewers/allowed.js";
 import { personalWebOff, projectFile, retiredReviewerWarning } from "../reviewers/settings.js";
-import { projectKeysWarning, readUserConfig, unknownKeysWarning } from "../user-config.js";
+import { invalidPrCommentWarning, projectKeysWarning, readUserConfig, unknownKeysWarning } from "../user-config.js";
 import { statusLines } from "./update.js";
 import { machineProviders } from "../providers.js";
 import { CI_MARKERS } from "../telemetry/config.js";
@@ -141,6 +141,8 @@ export function userSettings(home: string, env: NodeJS.ProcessEnv, repo: string 
   const project = projectFile(repo);
   const misplaced = config.error === null ? projectKeysWarning(config, repo !== null ? join(repo, project.file) : project.file) : null;
   if (misplaced !== null) warnings.push(...misplaced.split("\n"));
+  const badPrComment = invalidPrCommentWarning(config);
+  if (badPrComment !== null) warnings.push(badPrComment);
   const retired = config.error === null ? retiredReviewerWarning(config, project) : null;
   if (retired !== null) warnings.push(...retired.split("\n"));
   const v = config.values;
