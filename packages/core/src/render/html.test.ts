@@ -363,6 +363,17 @@ describe("report.html", () => {
     const html = page(report(change), change);
     expect(html.indexOf("Builds the search query from the request")).toBeGreaterThan(html.indexOf("Passed with warnings"));
   });
+
+  it("24. says reads outside the snapshot were not recorded when the reviewer's reads were not", () => {
+    const change = fixtureChange();
+    const reviewer = { ...COMPLETE.reviewer!, driver: "codex" as const };
+    const r = report(change, { completion: { ...COMPLETE, snapshot: { ...COMPLETE.snapshot, change_id: change.id }, reviewer, trace_complete: false } });
+    const md = renderReview(r, { format: "terminal" });
+    expect(md).toContain("Reads outside the snapshot: not recorded by Codex");
+    const html = page(r, change);
+    expect(html).toContain("<dt>Files the reviewer opened</dt><dd>not recorded by Codex</dd>");
+    expect(html).toContain("<dt>Reads outside the snapshot</dt><dd>not recorded by Codex</dd>");
+  });
 });
 
 describe("the receipt", () => {
