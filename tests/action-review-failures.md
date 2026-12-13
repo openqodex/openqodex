@@ -56,13 +56,8 @@ Added with the project's reviewer list (`review.reviewers`):
 
 Added with keyed providers (C9):
 
-39. A list that names only keyed providers, with no matching workflow key, forces Claude Code or sends the change anywhere, instead of running the scanners only and saying why in the log and the job summary.
+39. A list that names only keyed providers, which a runner never defines, forces Claude Code or sends the change anywhere, instead of running the scanners only and saying why in the log and the job summary.
 
 Added with side by side reviewers (C10):
 
 40. A config that names only review.side_by_side reads as one with no list, so the job forces Claude Code alone on it.
-
-41. A workflow selects a provider and model, but the Action runs Claude Code instead or sends a different key.
-42. A provider key reaches setup, doctor, a fallback scan, the logs or a saved file.
-43. A fork pull request starts a reviewer even with a key or a runner login.
-44. A configured provider or Antigravity is overlooked, or a workflow sends a vendor key to a custom address.

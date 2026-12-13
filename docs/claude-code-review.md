@@ -247,7 +247,7 @@ OpenQodex fetches the pull request or the branch, checks it out in a temporary f
 
 The OpenQodex GitHub Action runs the review on a pull request when the workflow gives it your Anthropic API key. It runs the full `openqodex review`: the scanners and a separate Claude Code reviewer, with script checks of its answer. The job summary shows the report, and the findings go to GitHub code scanning. The reviewer's web tools are off there.
 
-Add the key as a repository secret named `ANTHROPIC_API_KEY`, and set it on the OpenQodex step only. Each review spends your repository's own API credit at Anthropic's prices. Without a key or another available reviewer, the Action runs the scanners only (`openqodex scan`). The `github-action` guide also covers other agents and keyed providers.
+Add the key as a repository secret named `ANTHROPIC_API_KEY`, and set it on the OpenQodex step only. Each review spends your repository's own API credit at Anthropic's prices. Without a key, the Action runs the scanners only (`openqodex scan`), which is not a review. `github-action` gives the workflow and every input.
 
 ## What it does not do yet
 

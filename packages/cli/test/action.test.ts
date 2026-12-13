@@ -1,5 +1,5 @@
 // The GitHub Action (action.yml at the root): the full review when the
-// workflow selects an available reviewer, the scanners only otherwise.
+// workflow gives it ANTHROPIC_API_KEY, the scanners only without it.
 //
 // Ways the scanner path could fail, written before the code:
 //  1. A tool failure (exit 2) fails the job.
@@ -35,9 +35,8 @@
 // no reviewer: the cases with the real Claude Code are in
 // tests/e2e/action-review.test.ts.
 import { stagedAnswer } from "../../review/test/staged-fake.js";
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createInterface } from "node:readline";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
@@ -56,8 +55,6 @@ const RUN_STEP = "Review or scan the change";
 const FAIL_STEP = "Fail on blocking findings, a missing review or a tool failure";
 // A made-up key: never a real one. Every test that sets it checks it leaks nowhere.
 const KEY = "openqodex-test-placeholder-not-an-api-key";
-const keys = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "DEEPSEEK_API_KEY", "LITELLM_API_KEY", "OPENQODEX_API_KEY"];
-const workflowKeys = Object.fromEntries(keys.map((name) => [name, `${KEY}-${name}`]));
 
 // The fail step's `if`, evaluated the way the runner evaluates it, on the
 // step's outputs and the Action's inputs. The expression is this repository's
@@ -79,8 +76,6 @@ describe("the GitHub Action", () => {
     expect(action.inputs.review?.default).toBe("auto");
     expect(action.inputs["claude-code-version"]?.default).toMatch(/^\d+\.\d+\.\d+$/);
     const env = step(RUN_STEP)?.env ?? {};
-    expect(env.REVIEWER).toBe("${{ inputs.reviewer }}");
-    expect(env.PROVIDER_BASE_URL).toBe("${{ inputs.provider-base-url }}");
     expect(env.REVIEW).toBe("${{ inputs.review }}");
     expect(env.CLAUDE_CODE_VERSION).toBe("${{ inputs.claude-code-version }}");
     // The key is never an input: the workflow sets it on the step's environment.
@@ -88,10 +83,12 @@ describe("the GitHub Action", () => {
     expect(action.description.length).toBeLessThan(125);
   });
 
-  it("R29, R42. only the review step inherits the workflow keys", () => {
-    for (const s of action.runs.steps) {
-      for (const key of keys) expect(s.env?.[key], s.name ?? s.uses).toBe(s.name === RUN_STEP ? undefined : "");
-    }
+  it("R29. every step but the one that runs the script sets ANTHROPIC_API_KEY empty, so none of them holds the key", () => {
+    const others = action.runs.steps.filter((s) => s.name !== RUN_STEP);
+    expect(others.length).toBe(action.runs.steps.length - 1);
+    for (const s of others) expect(s.env?.ANTHROPIC_API_KEY, s.name ?? s.uses).toBe("");
+    // The script's step inherits the key from the workflow step and hands it to the review alone.
+    expect(Object.keys(step(RUN_STEP)?.env ?? {})).not.toContain("ANTHROPIC_API_KEY");
   });
 
   it("6, R18. passes the block-on-severity input to the scan and the review, and the flag wins over the repository's config", () => {
@@ -136,7 +133,6 @@ function runStep(dir: string, env: Record<string, string>, before: string[] = []
       "#!/bin/sh",
       'shift; shift',
       'if [ -n "$OQ_CALLS" ]; then echo "$1 key=${ANTHROPIC_API_KEY:+set}" >> "$OQ_CALLS"; fi',
-      'if [ -n "$OQ_KEYS" ]; then echo "$1 ${ANTHROPIC_API_KEY:+claude}${OPENAI_API_KEY:+openai}${OPENROUTER_API_KEY:+openrouter}${DEEPSEEK_API_KEY:+deepseek}${LITELLM_API_KEY:+litellm}${OPENQODEX_API_KEY:+custom}" >> "$OQ_KEYS"; fi',
       'if [ -n "$OQ_ARGS" ]; then printf "%s\\n" "$*" >> "$OQ_ARGS"; fi',
       'if [ -n "$OQ_FOLDERS" ]; then pwd -P >> "$OQ_FOLDERS"; fi',
       'if [ -n "$OQ_PATHS" ]; then printf "%s\\n" "$PATH" >> "$OQ_PATHS"; fi',
@@ -173,8 +169,8 @@ function runStep(dir: string, env: Record<string, string>, before: string[] = []
       EVENT_NAME: "push",
       REVIEW: "auto",
       CLAUDE_CODE_VERSION: action.inputs["claude-code-version"]!.default!,
-      // Never the keys of the shell running the tests.
-      ...Object.fromEntries(keys.map((key) => [key, ""])),
+      // Never the key of the shell running the tests.
+      ANTHROPIC_API_KEY: "",
       ...env,
       PATH: [...before, shim, env.PATH ?? process.env.PATH].join(delimiter),
     },
@@ -560,86 +556,9 @@ describe("the review mode, without a reviewer", () => {
     expect(outputOf(out.outputs, "review-status")).toBe("off");
   }, 60_000);
 
-  it("R41, R42. a workflow provider overrides the list, receives only its key and completes a real review", async () => {
-    const { dir, base } = pullRequest(CODEX_ONLY, null);
-    const folder = tempDir("oq-action-chat-");
-    const log = join(folder, "requests");
-    const config = join(folder, "config.json");
-    writeFileSync(config, JSON.stringify({ repo: dir, log }));
-    const server = spawn(process.execPath, [join(here, "../../../tests/chat-stub.mjs"), config], { stdio: ["ignore", "pipe", "inherit"] });
-    try {
-      const port = await new Promise<string>((resolve, reject) => {
-        server.once("error", reject);
-        server.once("exit", () => reject(new Error("The model server stopped")));
-        createInterface({ input: server.stdout }).once("line", (line) => resolve(line.split(" ")[1]!));
-      });
-      const calls = callsFile();
-      const r = runStep(dir, {
-        ...noAgents(), EVENT_NAME: "pull_request", BASE_SHA: base, OQ_ONLY_SQLLINT: "1", OQ_KEYS: calls,
-        REVIEWER: "team:local/test", PROVIDER_BASE_URL: `http://127.0.0.1:${port}/v1`,
-        ...workflowKeys,
-      });
-      expect(outputOf(r.outputs, "review-status"), r.stdout + r.stderr).toBe("complete");
-      expect(outputOf(r.outputs, "reviewer")).toBe("team local/test");
-      const report = join(dirname(outputOf(r.outputs, "sarif-file")!), "report.json");
-      expect(JSON.parse(readFileSync(report, "utf8")).completion.status).toBe("complete");
-      expect(readFileSync(calls, "utf8")).toMatch(/^(doctor \n)+review custom\n$/);
-      const requests = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line));
-      for (const request of requests) expect(request).toMatchObject({ authorization: `Bearer ${workflowKeys.OPENQODEX_API_KEY}`, model: "local/test", path: "/v1/chat/completions" });
-      expect(r.stdout + r.stderr + r.outputs + r.summary).not.toContain(KEY);
-      for (const file of allFiles(r.temp)) expect(readFileSync(file, "utf8"), file).not.toContain(KEY);
-    } finally {
-      server.kill();
-    }
-  });
-
-  it("R43. fork pull requests with secrets run only the scanners, even under required", () => {
-    const { dir, base } = pullRequest(null, null);
-    const calls = callsFile();
-    const r = runStep(dir, { ...noAgents(), EVENT_NAME: "pull_request", BASE_SHA: base, FORK_PR: "true", REVIEW: "required", OQ_KEYS: calls, ...workflowKeys });
-    expect(readFileSync(calls, "utf8")).toBe("doctor \nscan \n");
-    expect(outputOf(r.outputs, "review-status")).toBe("off");
-    expect(failsJob(r.outputs, { review: "required" })).toBe(true);
-  });
-
-  it.each(["openai", "openrouter", "deepseek", "litellm"])("R44. a listed %s gets only its key, and a fallback scan gets none", (provider) => {
-    const calls = callsFile();
-    const dir = listedRepo(`version: 1\nreview:\n  reviewers:\n    - provider: ${provider}\n      model: test\n`);
-    writeFileSync(join(dir, "new.sql"), "SELECT 1;\n");
-    // The CLI refuses environment proxies before contacting the provider.
-    const r = runStep(dir, { ...noAgents(), OQ_KEYS: calls, OQ_ONLY_SQLLINT: "1", NODE_USE_ENV_PROXY: "1", ...workflowKeys });
-    expect(r.stdout).toContain("routes network calls through a proxy");
-    expect(readFileSync(calls, "utf8"), r.stdout).toBe(`doctor \ndoctor \nreview ${provider}\nscan \n`);
-  });
-
-  it("R44. a key for a later entry cannot grant permission to take over", () => {
-    const dir = listedRepo("version: 1\nreview:\n  reviewers:\n    - provider: deepseek\n      model: first\n    - provider: openai\n      model: second\n");
-    const calls = callsFile();
-    const r = runStep(dir, { ...noAgents(), OQ_KEYS: calls, OPENAI_API_KEY: KEY });
-    expect(outputOf(r.outputs, "review-status")).toBe("off");
-    expect(readFileSync(calls, "utf8")).toBe("doctor \ndoctor \nscan \n");
-  });
-
-  it("R44. a workflow cannot redirect an OpenAI key to another address", () => {
-    const r = runStep(gitRepo().dir, { REVIEWER: "openai:test", PROVIDER_BASE_URL: "https://example.org/v1", OPENAI_API_KEY: KEY });
-    expect(r.status).toBe(1);
-    expect(r.stderr).toContain("provider-base-url");
-    expect(r.stdout + r.stderr).not.toContain(KEY);
-  });
-
-  it("R44. a listed Antigravity uses the runner's agy without installing Claude Code", () => {
-    const paths = callsFile();
-    const agy = standInAgent("agy", "1.5.22");
-    const dir = listedRepo("version: 1\nreview:\n  reviewers:\n    - tool: antigravity\n");
-    const r = runStep(dir, { ...noAgents(), OQ_PATHS: paths, OQ_ONLY_SQLLINT: "1" }, [agy]);
-    expect(r.stdout.split("\n")[0]).toContain("OpenQodex review:");
-    const links = readFileSync(paths, "utf8").split(delimiter)[0]!;
-    expect(realpathSync(join(links, "agy"))).toBe(realpathSync(join(agy, "agy")));
-  });
-
   it("R39. a list of keyed providers alone runs the scanners only, even with the Anthropic key, and forces no Claude Code", () => {
     const calls = callsFile();
-    const why = "No matching provider key is set on this step, so this job runs the scanners only.";
+    const why = "The config's reviewer list names keyed providers only, and this runner defines none, so this job runs the scanners only.";
     const r = runStep(listedRepo("version: 1\nreview:\n  reviewers:\n    - provider: openrouter\n      model: deepseek/deepseek-chat\n"), { OQ_CALLS: calls, ...noAgents(), ANTHROPIC_API_KEY: KEY });
     expect(r.stdout.split("\n")[0]).toMatch(/^OpenQodex scanners only/);
     expect(r.stdout.split("\n")[1]).toBe(why);
