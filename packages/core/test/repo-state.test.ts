@@ -17,7 +17,7 @@
 //    at a deeper part, a zero-width character in a folder not made yet) is
 //    not seen as state.
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, linkSync, mkdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { appendRepoLine, isRepoState, readRepoFile, removeRepoFile, repoStat, writeRepoFile } from "../src/repo-state.js";
@@ -191,6 +191,25 @@ describe("appendRepoLine", () => {
     const lines = readFileSync(full, "utf8").split("\n").filter((l) => l !== "");
     expect(lines).toEqual(['{"v":1,"n":1}', '{"torn":tru', '{"v":1,"n":2}']);
     expect(JSON.parse(lines[2]!)).toEqual({ v: 1, n: 2 });
+  });
+
+  it("tightens an existing wider-mode month file to 0600 on append while still refusing a folder", () => {
+    const { root } = repo();
+    const rel = ".openqodex/reviews/history/2026-12.jsonl";
+    const full = join(root, rel);
+    mkdirSync(join(root, ".openqodex/reviews/history"), { recursive: true, mode: 0o700 });
+    writeFileSync(full, '{"v":1,"n":1}\n');
+    chmodSync(full, 0o666);
+    expect(statSync(full).mode & 0o777).toBe(0o666);
+
+    appendRepoLine(root, rel, '{"v":1,"n":2}');
+    expect(statSync(full).mode & 0o777).toBe(0o600);
+    const lines = readFileSync(full, "utf8").trim().split("\n");
+    expect(lines).toEqual(['{"v":1,"n":1}', '{"v":1,"n":2}']);
+
+    const dirRel = ".openqodex/reviews/history/2026-11.jsonl";
+    mkdirSync(join(root, dirRel), { recursive: true });
+    expect(() => appendRepoLine(root, dirRel, '{"v":1}')).toThrow("not a regular file");
   });
 
   it("keeps two concurrent appends whole with no lost line", async () => {

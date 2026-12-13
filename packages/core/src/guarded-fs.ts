@@ -367,6 +367,11 @@ export class Guard {
       if (!same(idOf(lstatOf(final)), idOf(st)) || !same(idOf(lstatOf(folder.dir)), folder.id)) {
         throw new Error(`${folder.dir} changed while openqodex was appending in it`);
       }
+      const hadMode = Number(st.mode & 0o777n);
+      if ((hadMode & ~mode) !== 0) {
+        const uid = process.geteuid?.() ?? process.getuid?.();
+        if (uid !== undefined && st.uid === BigInt(uid)) fchmodSync(fd, hadMode & mode);
+      }
       if (st.size > 0n) {
         const tail = Buffer.allocUnsafe(1);
         const n = readSync(fd, tail, 0, 1, Number(st.size - 1n));
