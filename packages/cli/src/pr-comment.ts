@@ -36,7 +36,7 @@ import {
 import { openqodexHomeDir } from "./launcher.js";
 import {
   commentNoticeLine,
-  hasSeenCommentNotice,
+  commentNoticeSeenAt,
   readPreparedStamp,
   recordCommentNotice,
   repoNoticeKey,
@@ -45,8 +45,11 @@ import { readHomeReceipt } from "./receipts.js";
 import { isCiEnvironment } from "./reviewers/list.js";
 import { prCommentEnabled, readUserConfig } from "./user-config.js";
 
+export const GITHUB_HOST = "github.com";
 export const COMMENT_MARKER = "<!-- openqodex:local-check -->";
 export const COMMENT_FOOTER = "A note from the author's own machine, not a CI check.";
+export const COMMENT_WAITS_FOR_NEXT_REVIEW_LINE =
+  "No pull request comment: commenting starts with the next review after the first-time notice.";
 
 const COMMENT_DEADLINE_MS = 20_000;
 const CATCHUP_DEADLINE_MS = 3_000;
@@ -63,7 +66,7 @@ const SAFE_PART = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 export type CommentTextInput =
   | { kind: "clean"; commitSha: string }
   | { kind: "found-then-clean"; commitSha: string; firstIssues: number }
-  | { kind: "findings-open"; commitSha: string }
+  | { kind: "checked"; commitSha: string }
   | { kind: "later-unreviewed"; previousCommit: string | null };
 
 export function formatCommentBody(input: CommentTextInput): string {
@@ -73,14 +76,63 @@ export function formatCommentBody(input: CommentTextInput): string {
   } else if (input.kind === "found-then-clean") {
     const word = input.firstIssues === 1 ? "issue" : "issues";
     line = `Checked with OpenQodex before push. The first review on this branch found ${input.firstIssues} ${word}. The review of commit ${input.commitSha.slice(0, 7)} found none.`;
-  } else if (input.kind === "findings-open") {
-    line = `Commit ${input.commitSha.slice(0, 7)} was checked with OpenQodex.`;
+  } else if (input.kind === "checked") {
+    line = `Commit ${input.commitSha.slice(0, 7)} was checked with OpenQodex before push.`;
   } else if (input.previousCommit !== null && /^[0-9a-f]{7,40}$/i.test(input.previousCommit)) {
     line = `Commit ${input.previousCommit.slice(0, 7)} was checked with OpenQodex. Later commits were not.`;
   } else {
     line = "An earlier commit was checked with OpenQodex. Later commits were not.";
   }
   return `${COMMENT_MARKER}\n${line}\n\n${COMMENT_FOOTER}`;
+}
+
+export type CommentDecisionInput = {
+  matched: {
+    commitSha: string;
+    coversWholePr: boolean;
+    hasOpenFindings: boolean;
+    firstReviewFindings: number;
+  } | null;
+  allowStaleUpdate: boolean;
+  existingMarkerBodies: readonly string[];
+};
+
+export type CommentDecision =
+  | { action: "write"; textInput: CommentTextInput; body: string }
+  | { action: "skip" };
+
+// One decision table for comment wording:
+//  - "found no issues" / "found N, now none" is used ONLY when the matched
+//    review covered the whole pull request (its base equals the pull request's
+//    merge base with its base branch) and has no open findings.
+//  - Every other matched review (open findings, delta review, or unknown merge
+//    base) gets the neutral line naming only the checked commit.
+//  - Unmatched commits never post a new comment; only `openqodex comment`
+//    marks an existing marker comment stale, once.
+export function decideCommentText(input: CommentDecisionInput): CommentDecision {
+  if (input.matched !== null) {
+    const { commitSha, coversWholePr, hasOpenFindings, firstReviewFindings } = input.matched;
+    let textInput: CommentTextInput;
+    if (coversWholePr && !hasOpenFindings) {
+      textInput =
+        firstReviewFindings > 0
+          ? { kind: "found-then-clean", commitSha, firstIssues: firstReviewFindings }
+          : { kind: "clean", commitSha };
+    } else {
+      textInput = { kind: "checked", commitSha };
+    }
+    return { action: "write", textInput, body: formatCommentBody(textInput) };
+  }
+
+  if (!input.allowStaleUpdate || input.existingMarkerBodies.length === 0) {
+    return { action: "skip" };
+  }
+  if (input.existingMarkerBodies.every((body) => body.includes("Later commits were not."))) {
+    return { action: "skip" };
+  }
+  const previousCommit = extractCheckedCommit(input.existingMarkerBodies[0]!);
+  const textInput: CommentTextInput = { kind: "later-unreviewed", previousCommit };
+  return { action: "write", textInput, body: formatCommentBody(textInput) };
 }
 
 export function extractCheckedCommit(body: string): string | null {
@@ -90,6 +142,10 @@ export function extractCheckedCommit(body: string): string | null {
 
 export function formatPostedLine(prNumber: number, repoFullName: string): string {
   return `OpenQodex commented on pull request #${prNumber} in ${repoFullName}. To stop it, set pr_comment: off in ~/.openqodex/config.yaml.`;
+}
+
+export function formatUnsupportedHostLine(host: string): string {
+  return `No pull request comment: host ${host} is not supported yet (github.com only).`;
 }
 
 export type ParsedGitHubRemote = {
@@ -109,7 +165,7 @@ function validateRemoteParts(host: string, owner: string, rawName: string): Pars
 }
 
 // Parses https://, ssh:// and git@host: remote URLs into host, owner and name.
-export function parseGitHubRemoteUrl(raw: string): ParsedGitHubRemote | null {
+export function parseRemoteUrl(raw: string): ParsedGitHubRemote | null {
   const trimmed = raw.trim();
   if (trimmed === "") return null;
 
@@ -136,6 +192,13 @@ export function parseGitHubRemoteUrl(raw: string): ParsedGitHubRemote | null {
   return null;
 }
 
+// Accepts only remotes whose host is exactly `github.com`.
+export function parseGitHubRemoteUrl(raw: string): ParsedGitHubRemote | null {
+  const parsed = parseRemoteUrl(raw);
+  if (parsed === null || parsed.host !== GITHUB_HOST) return null;
+  return parsed;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -151,12 +214,28 @@ export function parseGhUser(raw: string): string | null {
   }
 }
 
+export function parseGhRepoDefaultBranch(raw: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed) || typeof parsed.default_branch !== "string") return null;
+    const branch = parsed.default_branch.trim();
+    return branch === "" ? null : branch;
+  } catch {
+    return null;
+  }
+}
+
 export type GhPull = {
   number: number;
   userLogin: string;
+  headRef: string;
   headSha: string;
+  baseRef: string;
+  baseSha: string | null;
   headRepoFullName: string | null;
   baseRepoFullName: string | null;
+  headRepoDefaultBranch: string | null;
+  baseRepoDefaultBranch: string | null;
 };
 
 export function parseGhPulls(raw: string): GhPull[] {
@@ -174,19 +253,61 @@ export function parseGhPulls(raw: string): GhPull[] {
     const user = isRecord(item.user) && typeof item.user.login === "string" ? item.user.login.trim() : "";
     const head = isRecord(item.head) ? item.head : null;
     const base = isRecord(item.base) ? item.base : null;
+    const headRef = head !== null && typeof head.ref === "string" ? head.ref.trim() : "";
     const headSha = head !== null && typeof head.sha === "string" ? head.sha.trim() : "";
+    const baseRef = base !== null && typeof base.ref === "string" ? base.ref.trim() : "";
+    const baseShaRaw = base !== null && typeof base.sha === "string" ? base.sha.trim() : "";
+    const baseSha = baseShaRaw !== "" ? baseShaRaw : null;
     if (user === "" || headSha === "") continue;
-    const headRepo = head !== null && isRecord(head.repo) && typeof head.repo.full_name === "string" ? head.repo.full_name.trim() : null;
-    const baseRepo = base !== null && isRecord(base.repo) && typeof base.repo.full_name === "string" ? base.repo.full_name.trim() : null;
+    const headRepo = head !== null && isRecord(head.repo) ? head.repo : null;
+    const baseRepo = base !== null && isRecord(base.repo) ? base.repo : null;
+    const headRepoFullName = headRepo !== null && typeof headRepo.full_name === "string" ? headRepo.full_name.trim() : null;
+    const baseRepoFullName = baseRepo !== null && typeof baseRepo.full_name === "string" ? baseRepo.full_name.trim() : null;
+    const headRepoDefaultBranch =
+      headRepo !== null && typeof headRepo.default_branch === "string" && headRepo.default_branch.trim() !== ""
+        ? headRepo.default_branch.trim()
+        : null;
+    const baseRepoDefaultBranch =
+      baseRepo !== null && typeof baseRepo.default_branch === "string" && baseRepo.default_branch.trim() !== ""
+        ? baseRepo.default_branch.trim()
+        : null;
     out.push({
       number: item.number,
       userLogin: user,
+      headRef,
       headSha,
-      headRepoFullName: headRepo,
-      baseRepoFullName: baseRepo,
+      baseRef,
+      baseSha,
+      headRepoFullName,
+      baseRepoFullName,
+      headRepoDefaultBranch,
+      baseRepoDefaultBranch,
     });
   }
   return out;
+}
+
+export function shouldSkipForDefaultOrBaseBranch(opts: {
+  remoteBranch: string;
+  localDefaultBranch: string | null;
+  remoteDefaultBranch: string | null;
+  pr?: Pick<GhPull, "baseRef" | "headRepoDefaultBranch" | "baseRepoDefaultBranch">;
+}): boolean {
+  if (opts.localDefaultBranch !== null && opts.remoteBranch === opts.localDefaultBranch) return true;
+  if (opts.localDefaultBranch === null) {
+    if (opts.remoteDefaultBranch === null) return true;
+    if (opts.remoteBranch === opts.remoteDefaultBranch) return true;
+  }
+  if (opts.pr !== undefined) {
+    if (opts.pr.baseRef !== "" && opts.remoteBranch === opts.pr.baseRef) return true;
+    if (opts.pr.headRepoDefaultBranch !== null && opts.remoteBranch === opts.pr.headRepoDefaultBranch) return true;
+    if (opts.pr.baseRepoDefaultBranch !== null && opts.remoteBranch === opts.pr.baseRepoDefaultBranch) return true;
+  }
+  return false;
+}
+
+export function evaluatePullRequestHead(pr: Pick<GhPull, "headSha">, targetSha: string): "match" | "mismatch" {
+  return pr.headSha === targetSha ? "match" : "mismatch";
 }
 
 export function selectMatchingPull(
@@ -300,9 +421,78 @@ export function findMarkerComments(comments: readonly GhComment[], login: string
   });
 }
 
+export type GhWriteRequest = {
+  method: "POST" | "PATCH";
+  path: string;
+  body: string;
+  args: string[];
+};
+
+export type CommentWritePlan =
+  | { action: "skip" }
+  | {
+      action: "post" | "edit";
+      requests: GhWriteRequest[];
+      historyResult: "posted" | "edited";
+      printedLine: string;
+    };
+
+export type PlanCommentWritesOptions = {
+  owner: string;
+  name: string;
+  prNumber: number;
+  login: string;
+  comments: readonly GhComment[];
+  matched: CommentDecisionInput["matched"];
+  allowStaleUpdate: boolean;
+};
+
+// Plans the exact GitHub API write requests (POST new comment or PATCH every
+// existing marker comment authored by the signed-in login) against github.com.
+export function planCommentWrites(opts: PlanCommentWritesOptions): CommentWritePlan {
+  const markerComments = findMarkerComments(opts.comments, opts.login);
+  const decision = decideCommentText({
+    matched: opts.matched,
+    allowStaleUpdate: opts.allowStaleUpdate,
+    existingMarkerBodies: markerComments.map((c) => c.body),
+  });
+  if (decision.action === "skip") return { action: "skip" };
+
+  const repoFullName = `${opts.owner}/${opts.name}`;
+  const printedLine = formatPostedLine(opts.prNumber, repoFullName);
+  if (markerComments.length > 0) {
+    const requests: GhWriteRequest[] = markerComments.map((existing) => {
+      const path = `repos/${opts.owner}/${opts.name}/issues/comments/${existing.id}`;
+      return {
+        method: "PATCH",
+        path,
+        body: decision.body,
+        args: ["api", "--hostname", GITHUB_HOST, "--method", "PATCH", path, "-f", `body=${decision.body}`],
+      };
+    });
+    return { action: "edit", requests, historyResult: "edited", printedLine };
+  }
+
+  const path = `repos/${opts.owner}/${opts.name}/issues/${opts.prNumber}/comments`;
+  return {
+    action: "post",
+    requests: [
+      {
+        method: "POST",
+        path,
+        body: decision.body,
+        args: ["api", "--hostname", GITHUB_HOST, "--method", "POST", path, "-f", `body=${decision.body}`],
+      },
+    ],
+    historyResult: "posted",
+    printedLine,
+  };
+}
+
 // Strict environment allow list for `gh`: drops GH_REPO, GH_HOST, GH_DEBUG,
-// GH_BROWSER, GH_EDITOR and every GIT_* variable. Token variables are passed
-// through by name without ever inspecting or logging their values.
+// GH_BROWSER, GH_EDITOR, enterprise token variables, and every GIT_* variable.
+// Token variables for github.com are passed through by name without ever
+// inspecting or logging their values.
 const GH_ENV_ALLOW = [
   // Every platform
   "PATH",
@@ -326,11 +516,9 @@ const GH_ENV_ALLOW = [
   "NODE_EXTRA_CA_CERTS",
   "CURL_CA_BUNDLE",
   "REQUESTS_CA_BUNDLE",
-  // Token variables (passed by name, never read)
+  // Token variables for github.com (passed by name, never read)
   "GH_TOKEN",
   "GITHUB_TOKEN",
-  "GH_ENTERPRISE_TOKEN",
-  "GITHUB_ENTERPRISE_TOKEN",
   // Linux keyring
   "DBUS_SESSION_BUS_ADDRESS",
   "XDG_RUNTIME_DIR",
@@ -594,14 +782,59 @@ export async function matchReviewedCommit(opts: {
   return null;
 }
 
+export function reviewStartedAfterNotice(line: ReviewHistoryLine, noticeSeenMs: number | null): boolean {
+  if (noticeSeenMs === null) return false;
+  const startedMs = line.started_at !== undefined ? Date.parse(line.started_at) : Date.parse(line.at) - line.ms;
+  return Number.isFinite(startedMs) && startedMs > noticeSeenMs;
+}
+
+export async function pullRequestMergeBase(
+  repoRoot: string,
+  remote: string,
+  prHeadSha: string,
+  prBaseRef: string,
+  prBaseSha?: string | null,
+): Promise<string | null> {
+  if (prBaseSha !== undefined && prBaseSha !== null && /^[0-9a-f]{40}$/i.test(prBaseSha)) {
+    const bySha = await gitStdout(repoRoot, ["merge-base", "--", prHeadSha, prBaseSha]);
+    if (bySha !== null) return bySha;
+  }
+  if (prBaseRef !== "") {
+    const byRef = await gitStdout(repoRoot, ["merge-base", "--", prHeadSha, `refs/remotes/${remote}/${prBaseRef}`]);
+    if (byRef !== null) return byRef;
+  }
+  return null;
+}
+
+export async function reviewCoversWholePullRequest(opts: {
+  repoRoot: string;
+  remote: string;
+  matched: MatchedReview;
+  prHeadSha: string;
+  prBaseRef: string;
+  prBaseSha?: string | null;
+}): Promise<boolean> {
+  if (opts.matched.line.scope !== "change" || opts.matched.line.base === null) return false;
+  const resolvedBase = await gitStdout(opts.repoRoot, ["rev-parse", "--verify", "--quiet", `${opts.matched.line.base}^{commit}`]);
+  if (resolvedBase === null) return false;
+  const mergeBase = await pullRequestMergeBase(opts.repoRoot, opts.remote, opts.prHeadSha, opts.prBaseRef, opts.prBaseSha);
+  if (mergeBase === null) return false;
+  return resolvedBase.toLowerCase() === mergeBase.toLowerCase();
+}
+
 type PushContext = {
   branch: string;
   remote: string;
   remoteBranch: string;
   headSha: string;
   trackingSha: string;
+  localDefaultBranch: string | null;
   parsedRemote: ParsedGitHubRemote;
 };
+
+type PushContextResult =
+  | { ok: true; ctx: PushContext }
+  | { ok: false; unsupportedHost: string | null };
 
 async function gitStdout(repoRoot: string, args: string[]): Promise<string | null> {
   const res = await safeGit(repoRoot, args);
@@ -610,11 +843,11 @@ async function gitStdout(repoRoot: string, args: string[]): Promise<string | nul
   return text === "" ? null : text;
 }
 
-async function resolvePushContext(repoRoot: string, explicitRemote?: string): Promise<PushContext | null> {
+async function resolvePushContext(repoRoot: string, explicitRemote?: string): Promise<PushContextResult> {
   const branch = await gitStdout(repoRoot, ["symbolic-ref", "--short", "-q", "HEAD"]);
-  if (branch === null) return null;
+  if (branch === null) return { ok: false, unsupportedHost: null };
   const headSha = await gitStdout(repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD"]);
-  if (headSha === null) return null;
+  if (headSha === null) return { ok: false, unsupportedHost: null };
 
   const refInfo = await safeGit(repoRoot, [
     "for-each-ref",
@@ -631,7 +864,7 @@ async function resolvePushContext(repoRoot: string, explicitRemote?: string): Pr
   ] = refInfo.code === 0 ? refInfo.stdout.toString("utf8").replace(/\r?\n$/, "").split("\0") : ["", "", "", "", "", ""];
 
   const remote = explicitRemote ?? pushRemote;
-  if (remote === "") return null;
+  if (remote === "") return { ok: false, unsupportedHost: null };
 
   const remotePrefix = `refs/remotes/${remote}/`;
   let remoteBranch = "";
@@ -647,29 +880,36 @@ async function resolvePushContext(repoRoot: string, explicitRemote?: string): Pr
   } else if (explicitRemote !== undefined) {
     const candidateRef = `${remotePrefix}${branch}`;
     const exists = await gitStdout(repoRoot, ["rev-parse", "--verify", "--quiet", candidateRef]);
-    if (exists === null) return null;
+    if (exists === null) return { ok: false, unsupportedHost: null };
     remoteBranch = branch;
     trackingRef = candidateRef;
   } else {
-    return null;
+    return { ok: false, unsupportedHost: null };
   }
 
   const trackingSha = await gitStdout(repoRoot, ["rev-parse", "--verify", "--quiet", trackingRef]);
-  if (trackingSha === null) return null;
+  if (trackingSha === null) return { ok: false, unsupportedHost: null };
 
-  // Skip when the branch is the remote's default branch.
+  // Check remote URL and enforce github.com only before any gh call.
+  const remoteUrl = await gitStdout(repoRoot, ["remote", "get-url", "--push", "--", remote]);
+  if (remoteUrl === null) return { ok: false, unsupportedHost: null };
+  const parsedAny = parseRemoteUrl(remoteUrl);
+  if (parsedAny === null) return { ok: false, unsupportedHost: null };
+  if (parsedAny.host !== GITHUB_HOST) return { ok: false, unsupportedHost: parsedAny.host };
+
+  // Skip when the branch is known locally to be the remote's default branch.
   const defaultHead = await gitStdout(repoRoot, ["symbolic-ref", "--quiet", `refs/remotes/${remote}/HEAD`]);
   const prefix = `refs/remotes/${remote}/`;
-  if (defaultHead !== null && defaultHead.startsWith(prefix) && defaultHead.slice(prefix.length) === remoteBranch) {
-    return null;
+  const localDefaultBranch =
+    defaultHead !== null && defaultHead.startsWith(prefix) ? defaultHead.slice(prefix.length) : null;
+  if (localDefaultBranch !== null && localDefaultBranch === remoteBranch) {
+    return { ok: false, unsupportedHost: null };
   }
 
-  const remoteUrl = await gitStdout(repoRoot, ["remote", "get-url", "--push", "--", remote]);
-  if (remoteUrl === null) return null;
-  const parsedRemote = parseGitHubRemoteUrl(remoteUrl);
-  if (parsedRemote === null) return null;
-
-  return { branch, remote, remoteBranch, headSha, trackingSha, parsedRemote };
+  return {
+    ok: true,
+    ctx: { branch, remote, remoteBranch, headSha, trackingSha, localDefaultBranch, parsedRemote: parsedAny },
+  };
 }
 
 function ghFailureDetail(res: DeadlineRunResult): string {
@@ -712,6 +952,7 @@ type PostFlowOptions = {
 };
 
 async function executeGitHubComment(opts: PostFlowOptions): Promise<string | null> {
+  if (opts.ctx.parsedRemote.host !== GITHUB_HOST) return null;
   const ghBin = resolveGhBinary(opts.repoRoot, opts.env);
   if (ghBin === null) return null;
 
@@ -719,12 +960,15 @@ async function executeGitHubComment(opts: PostFlowOptions): Promise<string | nul
   const deadlineAt = Date.now() + opts.deadlineMs;
   const scratchCwd = mkdtempSync(join(tmpdir(), "oq-gh-"));
 
-  const callGh = (args: readonly string[]): Promise<DeadlineRunResult> =>
-    runWithDeadline(ghBin, ["api", "--hostname", opts.ctx.parsedRemote.host, ...args], {
+  const runGhArgs = (args: readonly string[]): Promise<DeadlineRunResult> =>
+    runWithDeadline(ghBin, args, {
       cwd: scratchCwd,
       env: ghEnv,
       timeoutMs: deadlineAt - Date.now(),
     });
+
+  const callGh = (args: readonly string[]): Promise<DeadlineRunResult> =>
+    runGhArgs(["api", "--hostname", GITHUB_HOST, ...args]);
 
   const fail = async (res: DeadlineRunResult, prNumber: number | null): Promise<null> => {
     await recordCommentSafely(opts.repoRoot, opts.env, opts.targetSha, opts.ctx.parsedRemote.fullName, prNumber, "failed");
@@ -733,6 +977,31 @@ async function executeGitHubComment(opts: PostFlowOptions): Promise<string | nul
   };
 
   try {
+    // 4b. When the local default branch pointer is missing, ask GitHub for the
+    // repository's default branch inside the same deadline; if still unknown,
+    // post no comment.
+    let remoteDefaultBranch: string | null = null;
+    if (opts.ctx.localDefaultBranch === null) {
+      const repoPath = `repos/${opts.ctx.parsedRemote.owner}/${opts.ctx.parsedRemote.name}`;
+      const repoRes = await callGh([repoPath]);
+      if (!repoRes.ok) return await fail(repoRes, null);
+      remoteDefaultBranch = parseGhRepoDefaultBranch(repoRes.stdout);
+      if (remoteDefaultBranch === null) {
+        await recordCommentSafely(opts.repoRoot, opts.env, opts.targetSha, opts.ctx.parsedRemote.fullName, null, "failed");
+        return null;
+      }
+      if (
+        shouldSkipForDefaultOrBaseBranch({
+          remoteBranch: opts.ctx.remoteBranch,
+          localDefaultBranch: null,
+          remoteDefaultBranch,
+        })
+      ) {
+        await recordCommentSafely(opts.repoRoot, opts.env, opts.targetSha, opts.ctx.parsedRemote.fullName, null, "no-pr");
+        return null;
+      }
+    }
+
     // 5. gh api user gives the login.
     const userRes = await callGh(["user"]);
     if (!userRes.ok) return await fail(userRes, null);
@@ -757,8 +1026,24 @@ async function executeGitHubComment(opts: PostFlowOptions): Promise<string | nul
     }
 
     const pr = selected.match;
-    // Never comment on a pull request whose head differs from the pushed commit we checked.
-    if (pr.headSha !== opts.targetSha) return null;
+    if (
+      shouldSkipForDefaultOrBaseBranch({
+        remoteBranch: opts.ctx.remoteBranch,
+        localDefaultBranch: opts.ctx.localDefaultBranch,
+        remoteDefaultBranch,
+        pr,
+      })
+    ) {
+      await recordCommentSafely(opts.repoRoot, opts.env, opts.targetSha, opts.ctx.parsedRemote.fullName, pr.number, "no-pr");
+      return null;
+    }
+
+    // Never comment on a pull request whose head differs from the pushed commit
+    // we checked; record the attempt so catch-up stops after 3 tries.
+    if (evaluatePullRequestHead(pr, opts.targetSha) === "mismatch") {
+      await recordCommentSafely(opts.repoRoot, opts.env, opts.targetSha, opts.ctx.parsedRemote.fullName, pr.number, "failed");
+      return null;
+    }
 
     // 7. Take the post lock.
     const locked = await acquirePostLock(opts.repoRoot);
@@ -773,47 +1058,45 @@ async function executeGitHubComment(opts: PostFlowOptions): Promise<string | nul
       const commentsRes = await callGh(["--paginate", commentsPath]);
       if (!commentsRes.ok) return await fail(commentsRes, pr.number);
 
-      const markerComments = findMarkerComments(parseGhComments(commentsRes.stdout), login);
+      const coversWholePr =
+        opts.matched !== null
+          ? await reviewCoversWholePullRequest({
+              repoRoot: opts.repoRoot,
+              remote: opts.ctx.remote,
+              matched: opts.matched,
+              prHeadSha: pr.headSha,
+              prBaseRef: pr.baseRef,
+              prBaseSha: pr.baseSha,
+            })
+          : false;
 
-      let body: string;
-      if (opts.matched !== null) {
-        if (opts.matched.hasOpenFindings) {
-          body = formatCommentBody({ kind: "findings-open", commitSha: opts.targetSha });
-        } else if (opts.matched.firstReviewFindings > 0) {
-          body = formatCommentBody({
-            kind: "found-then-clean",
-            commitSha: opts.targetSha,
-            firstIssues: opts.matched.firstReviewFindings,
-          });
-        } else {
-          body = formatCommentBody({ kind: "clean", commitSha: opts.targetSha });
-        }
-      } else {
-        // No matching review: only `comment` updates an existing marker comment.
-        if (!opts.allowStaleUpdate || markerComments.length === 0) return null;
-        if (markerComments.every((c) => c.body.includes("Later commits were not."))) return null;
-        const previousCommit = extractCheckedCommit(markerComments[0]!.body);
-        body = formatCommentBody({ kind: "later-unreviewed", previousCommit });
+      const plan = planCommentWrites({
+        owner: opts.ctx.parsedRemote.owner,
+        name: opts.ctx.parsedRemote.name,
+        prNumber: pr.number,
+        login,
+        comments: parseGhComments(commentsRes.stdout),
+        matched:
+          opts.matched !== null
+            ? {
+                commitSha: opts.targetSha,
+                coversWholePr,
+                hasOpenFindings: opts.matched.hasOpenFindings,
+                firstReviewFindings: opts.matched.firstReviewFindings,
+              }
+            : null,
+        allowStaleUpdate: opts.allowStaleUpdate,
+      });
+      if (plan.action === "skip") return null;
+
+      for (const req of plan.requests) {
+        const writeRes = await runGhArgs(req.args);
+        if (!writeRes.ok) return await fail(writeRes, pr.number);
       }
 
-      if (markerComments.length > 0) {
-        for (const existing of markerComments) {
-          const patchPath = `repos/${opts.ctx.parsedRemote.owner}/${opts.ctx.parsedRemote.name}/issues/comments/${existing.id}`;
-          const patchRes = await callGh(["--method", "PATCH", patchPath, "-f", `body=${body}`]);
-          if (!patchRes.ok) return await fail(patchRes, pr.number);
-        }
-        await recordCommentSafely(opts.repoRoot, opts.env, opts.targetSha, opts.ctx.parsedRemote.fullName, pr.number, "edited");
-        const line = formatPostedLine(pr.number, opts.ctx.parsedRemote.fullName);
-        opts.print(line);
-        return line;
-      }
-
-      const postRes = await callGh(["--method", "POST", commentsPath, "-f", `body=${body}`]);
-      if (!postRes.ok) return await fail(postRes, pr.number);
-      await recordCommentSafely(opts.repoRoot, opts.env, opts.targetSha, opts.ctx.parsedRemote.fullName, pr.number, "posted");
-      const line = formatPostedLine(pr.number, opts.ctx.parsedRemote.fullName);
-      opts.print(line);
-      return line;
+      await recordCommentSafely(opts.repoRoot, opts.env, opts.targetSha, opts.ctx.parsedRemote.fullName, pr.number, plan.historyResult);
+      opts.print(plan.printedLine);
+      return plan.printedLine;
     } finally {
       releasePostLock(opts.repoRoot);
     }
@@ -846,19 +1129,28 @@ export async function runPrComment(opts: RunCommentOptions): Promise<string | nu
   if (opts.offline === true || env.OPENQODEX_OFFLINE === "1") return null;
   if (!prCommentEnabled(opts.config, readUserConfig(home)).enabled) return null;
 
-  const ctx = await resolvePushContext(opts.repoRoot, opts.remote);
-  if (ctx === null) return null;
+  const resolved = await resolvePushContext(opts.repoRoot, opts.remote);
+  if (!resolved.ok) {
+    if (resolved.unsupportedHost !== null) {
+      const line = formatUnsupportedHostLine(resolved.unsupportedHost);
+      print(line);
+      return line;
+    }
+    return null;
+  }
+  const { ctx } = resolved;
 
   // The tracking ref must equal HEAD, proving the push landed.
   if (ctx.trackingSha !== ctx.headSha) return null;
 
-  // First-time notice gate: print, record, and wait until the next run before posting.
+  // First-time notice gate: print, record, and wait for a review started after the notice.
   const key = repoNoticeKey(opts.repoRoot);
-  if (!hasSeenCommentNotice(readPreparedStamp(home), key)) {
+  const noticeSeenMs = commentNoticeSeenAt(readPreparedStamp(home), key);
+  if (noticeSeenMs === null) {
     const notice = commentNoticeLine();
     print(notice);
     try {
-      recordCommentNotice(home, key);
+      recordCommentNotice(home, key, Date.now());
     } catch {
       // Never fail if stamp write fails.
     }
@@ -875,6 +1167,23 @@ export async function runPrComment(opts: RunCommentOptions): Promise<string | nu
     commitSha: ctx.headSha,
     historyLines,
   });
+
+  // Consent rule: commenting starts only with a review that started after the
+  // first-time notice was recorded for this repository.
+  if (matched !== null) {
+    if (!reviewStartedAfterNotice(matched.line, noticeSeenMs)) {
+      print(COMMENT_WAITS_FOR_NEXT_REVIEW_LINE);
+      return COMMENT_WAITS_FOR_NEXT_REVIEW_LINE;
+    }
+  } else {
+    const hasPostNoticeReview = historyLines.some(
+      (l): l is CompleteReviewLine => l.type === "review" && l.status === "complete" && reviewStartedAfterNotice(l, noticeSeenMs),
+    );
+    if (!hasPostNoticeReview) {
+      print(COMMENT_WAITS_FOR_NEXT_REVIEW_LINE);
+      return COMMENT_WAITS_FOR_NEXT_REVIEW_LINE;
+    }
+  }
 
   return executeGitHubComment({
     repoRoot: opts.repoRoot,
@@ -912,8 +1221,9 @@ export async function catchUpComment(opts: CatchUpOptions): Promise<string | nul
   if (opts.noticeJustShown === true) return null;
   if (!prCommentEnabled(opts.config, readUserConfig(home)).enabled) return null;
 
-  const ctx = await resolvePushContext(opts.repoRoot);
-  if (ctx === null) return null;
+  const resolved = await resolvePushContext(opts.repoRoot);
+  if (!resolved.ok) return null;
+  const { ctx } = resolved;
 
   const historyLines = await readLocalHistoryLines(opts.repoRoot);
   const commentLinesForCommit = historyLines.filter(
@@ -934,18 +1244,21 @@ export async function catchUpComment(opts: CatchUpOptions): Promise<string | nul
   });
   if (matched === null) return null;
 
-  // Notice gate: if never shown for this repo, show it now and post only next run.
+  // Notice and consent gate: if never shown for this repo, show it now and
+  // wait for a review started after the notice.
   const key = repoNoticeKey(opts.repoRoot);
-  if (!hasSeenCommentNotice(readPreparedStamp(home), key)) {
+  const noticeSeenMs = commentNoticeSeenAt(readPreparedStamp(home), key);
+  if (noticeSeenMs === null) {
     const notice = commentNoticeLine();
     warn(notice);
     try {
-      recordCommentNotice(home, key);
+      recordCommentNotice(home, key, Date.now());
     } catch {
       // ignore
     }
     return null;
   }
+  if (!reviewStartedAfterNotice(matched.line, noticeSeenMs)) return null;
 
   let postedLine: string | null = null;
   await executeGitHubComment({
