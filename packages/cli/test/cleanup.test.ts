@@ -19,7 +19,9 @@
 //  6. A failure during cleanup throws, changes the review's exit code, or
 //     prints more than one warning.
 //  7. Cleanup does not run on every review outcome (nothing, unavailable,
-//     reviewed).
+//     reviewed, thrown error, or two-step review --agent / --finalize); or a
+//     cleanup failure replaces the thrown error; or a failed review writes
+//     findings counts instead of null.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -27,7 +29,9 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { DEPTH_ENV } from "@openqodex/review";
 import type { ReviewerDriver, ReviewerSession, Turn } from "@openqodex/review";
 import { cleanup, preparedStampPath, readPreparedStamp, writePreparedStamp } from "../src/cleanup.js";
+import { run as runReviewCommand } from "../src/commands/review.js";
 import { parseFlags } from "../src/flags.js";
+import { parseHistoryLine } from "../src/history.js";
 import { homeReceiptPath, writeHomeLastReview, writeHomeReceipt, writeHomeRun } from "../src/receipts.js";
 import { runReview } from "../src/review-run.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
@@ -149,6 +153,9 @@ beforeEach(() => {
   err = "";
   vi.stubEnv("OPENQODEX_HOME", home);
   vi.stubEnv(DEPTH_ENV, "");
+  for (const k of ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "JENKINS_URL", "TF_BUILD", "TEAMCITY_VERSION", "BUILDKITE", "CODEBUILD_BUILD_ID", "BUILDER_OUTPUT"]) {
+    vi.stubEnv(k, "");
+  }
   vi.spyOn(process.stdout, "write").mockImplementation((s) => ((out += String(s)), true));
   vi.spyOn(process.stderr, "write").mockImplementation((s) => ((err += String(s)), true));
 });
@@ -299,5 +306,108 @@ describe("6 and 7. cleanup runs on every review outcome and failures warn once w
     const cleanupWarnings = err.split("\n").filter((l) => l.includes("openqodex: review cleanup"));
     expect(cleanupWarnings).toHaveLength(1);
     expect(readFileSync(join(dir, ".openqodex", "latest.json"), "utf8")).toContain('"kind": "review"');
+  });
+
+  it("runs cleanup, trims old months, prunes home records, and writes a failed history line without counts when a review throws (failure 7)", async () => {
+    const dir = makeRepo("throw", true);
+    const histDir = join(dir, ".openqodex", "reviews", "history");
+    mkdirSync(histDir, { recursive: true });
+    writeFileSync(join(histDir, "2020-01.jsonl"), '{"v":1}\n');
+    const oldHome = plantOldRecords(home, dir, "7", Date.now());
+
+    const throwingDriver: ReviewerDriver = {
+      name: "claude",
+      traced: true,
+      detect: async () => {
+        throw new Error("driver exploded");
+      },
+      start() {
+        throw new Error("should not start");
+      },
+    };
+
+    const { global } = parseFlags(["--cwd", dir, "--no-color", "--no-install", "--format", "json"], {});
+    await expect(
+      runReview({ flags: global, scope: {}, noGraph: true, only: "sqllint", stages: "one-step", timeoutMs: 60_000, drivers: [throwingDriver] }),
+    ).rejects.toThrow("driver exploded");
+
+    // Old month trimmed and old home records pruned despite the throw.
+    expect(existsSync(join(histDir, "2020-01.jsonl"))).toBe(false);
+    for (const p of oldHome) expect(existsSync(p), p).toBe(false);
+
+    // One history line recorded with status failed and no findings counts.
+    const files = readdirSync(histDir).filter((f) => f.endsWith(".jsonl"));
+    expect(files).toHaveLength(1);
+    const lines = readFileSync(join(histDir, files[0]!), "utf8").trim().split("\n");
+    expect(lines).toHaveLength(1);
+    const parsed = parseHistoryLine(lines[0]!);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.type).toBe("review");
+    if (parsed?.type === "review") {
+      expect(parsed.status).toBe("failed");
+      expect(parsed.verdict).toBeNull();
+      expect(parsed.counts).toBeNull();
+    }
+
+    // A cleanup failure (symlinked history folder) never replaces the thrown error.
+    const symDir = makeRepo("throw-sym", true);
+    const away = realpathSync(tempDir("oq-p1-throw-away-"));
+    mkdirSync(join(symDir, ".openqodex", "reviews"), { recursive: true });
+    symlinkSync(away, join(symDir, ".openqodex", "reviews", "history"));
+    const fSym = parseFlags(["--cwd", symDir, "--no-color", "--no-install", "--format", "json"], {});
+    await expect(
+      runReview({ flags: fSym.global, scope: {}, noGraph: true, only: "sqllint", stages: "one-step", timeoutMs: 60_000, drivers: [throwingDriver] }),
+    ).rejects.toThrow("driver exploded");
+  });
+
+  it("writes one history line and runs cleanup once at finalize for the two-step --agent / --finalize review (failure 7)", async () => {
+    const dir = makeRepo("two-step", true);
+    const histDir = join(dir, ".openqodex", "reviews", "history");
+    mkdirSync(histDir, { recursive: true });
+    writeFileSync(join(histDir, "2020-01.jsonl"), '{"v":1}\n');
+    const oldHome = plantOldRecords(home, dir, "8", Date.now());
+
+    // Step 1: review --agent does not write history or run cleanup.
+    expect(await runReviewCommand(["--agent", "--cwd", dir, "--no-color", "--no-install", "--no-graph", "--only", "sqllint"])).toBe(0);
+    expect(existsSync(join(histDir, "2020-01.jsonl"))).toBe(true);
+    for (const p of oldHome) expect(existsSync(p), p).toBe(true);
+    expect(readdirSync(histDir).filter((f) => f.endsWith(".jsonl"))).toEqual(["2020-01.jsonl"]);
+
+    // Step 2: write agent findings and finalize.
+    const latest = JSON.parse(readFileSync(join(dir, ".openqodex", "latest.json"), "utf8")) as { dir: string; change_id: string };
+    const candidates = JSON.parse(readFileSync(join(dir, latest.dir, "candidates.json"), "utf8")) as { id: string }[];
+    writeFileSync(
+      join(dir, latest.dir, "agent-findings.json"),
+      JSON.stringify({
+        version: 1,
+        change_id: latest.change_id,
+        reviewer: "same-agent",
+        summary: "Clean.",
+        findings: [],
+        dropped: candidates.map((c) => ({ candidate: c.id, reason: "internal helper", file_path: "db/x.sql", line_number: 1 })),
+      }),
+    );
+
+    expect(await runReviewCommand(["--finalize", "--cwd", dir, "--no-color"])).toBe(0);
+
+    // Old month trimmed and old home records pruned at finalize.
+    expect(existsSync(join(histDir, "2020-01.jsonl"))).toBe(false);
+    expect(existsSync(oldHome[0]!)).toBe(false);
+    expect(existsSync(oldHome[2]!)).toBe(false);
+
+    // Exactly one history line written for the finalized review.
+    const files = readdirSync(histDir).filter((f) => f.endsWith(".jsonl"));
+    expect(files).toHaveLength(1);
+    const lines = readFileSync(join(histDir, files[0]!), "utf8").trim().split("\n");
+    expect(lines).toHaveLength(1);
+    const parsed = parseHistoryLine(lines[0]!);
+    expect(parsed).not.toBeNull();
+    if (parsed?.type === "review") {
+      expect(parsed.status).toBe("complete");
+      expect(parsed.verdict).toBe("passed");
+      expect(parsed.change).toBe(latest.change_id);
+      expect(parsed.mode).toBe("one-step");
+      expect(parsed.counts).toEqual({ critical: 0, major: 0, minor: 0, nitpick: 0, info: 0 });
+    }
   });
 });

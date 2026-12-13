@@ -22,23 +22,45 @@ export const HISTORY_ADDED_LINE = "Added reviews/history/ to .openqodex/.gitigno
 
 export type SeverityCounts = Record<Severity, number>;
 
-export type ReviewHistoryLine = {
-  v: 1;
-  type: "review";
-  at: string;
-  run: string;
-  change: string;
-  base: string | null;
-  head: string | null;
-  branch: string | null;
-  scope: "change" | "target" | "all";
-  status: "complete" | "incomplete";
-  verdict: Verdict;
-  counts: SeverityCounts;
-  reviewer: string | null;
-  mode: "staged" | "one-step" | null;
-  ms: number;
-};
+export type ReviewHistoryLine =
+  | {
+      v: 1;
+      type: "review";
+      at: string;
+      run: string;
+      change: string;
+      base: string | null;
+      head: string | null;
+      branch: string | null;
+      scope: "change" | "target" | "all";
+      status: "complete" | "incomplete";
+      verdict: Verdict;
+      counts: SeverityCounts;
+      reviewer: string | null;
+      mode: "staged" | "one-step" | null;
+      ms: number;
+    }
+  | {
+      v: 1;
+      type: "review";
+      at: string;
+      run: string | null;
+      change: string | null;
+      base: string | null;
+      head: string | null;
+      branch: string | null;
+      scope: "change" | "target" | "all";
+      status: "failed";
+      verdict: null;
+      counts: null;
+      reviewer: string | null;
+      mode: "staged" | "one-step" | null;
+      ms: number;
+    };
+
+export type ReviewHistoryDraft =
+  | (Omit<Extract<ReviewHistoryLine, { status: "complete" | "incomplete" }>, "at" | "head" | "branch"> & { targetHead?: string | null })
+  | (Omit<Extract<ReviewHistoryLine, { status: "failed" }>, "at" | "head" | "branch"> & { targetHead?: string | null });
 
 export type CommentHistoryResult = "posted" | "edited" | "no-pr" | "fork" | "failed";
 
@@ -151,6 +173,26 @@ export async function appendHistoryLine(repoRoot: string, line: HistoryLine, opt
   return true;
 }
 
+export async function resolveReviewHistoryLine(
+  repoRoot: string,
+  draft: ReviewHistoryDraft | null,
+  opts: { reportDir?: string; env?: NodeJS.ProcessEnv } = {},
+): Promise<ReviewHistoryLine | null> {
+  if (draft === null || opts.reportDir !== undefined || isCiEnvironment(opts.env)) return null;
+  const { targetHead = null, ...rest } = draft;
+  const [headRes, branchRes] = await Promise.all([
+    targetHead !== null
+      ? Promise.resolve<string | null>(targetHead)
+      : safeGit(repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD"])
+          .then((r) => (r.code === 0 ? r.stdout.toString("utf8").trim() || null : null))
+          .catch(() => null),
+    safeGit(repoRoot, ["symbolic-ref", "--short", "-q", "HEAD"])
+      .then((r) => (r.code === 0 ? r.stdout.toString("utf8").trim() || null : null))
+      .catch(() => null),
+  ]);
+  return { ...rest, at: new Date().toISOString(), head: headRes, branch: branchRes };
+}
+
 export function appendReviewHistory(repoRoot: string, line: ReviewHistoryLine, opts: HistoryWriteOptions = {}): Promise<boolean> {
   return appendHistoryLine(repoRoot, line, opts);
 }
@@ -196,20 +238,51 @@ export function parseHistoryLine(raw: string): HistoryLine | null {
     return null;
   }
   if (parsed.type === "review") {
+    if (
+      (parsed.base !== null && typeof parsed.base !== "string") ||
+      (parsed.head !== null && typeof parsed.head !== "string") ||
+      (parsed.branch !== null && typeof parsed.branch !== "string") ||
+      typeof parsed.scope !== "string" || !REVIEW_SCOPES.has(parsed.scope) ||
+      (parsed.reviewer !== null && typeof parsed.reviewer !== "string") ||
+      (parsed.mode !== null && (typeof parsed.mode !== "string" || !REVIEW_MODES.has(parsed.mode))) ||
+      typeof parsed.ms !== "number" || !Number.isFinite(parsed.ms) || parsed.ms < 0
+    ) {
+      return null;
+    }
+    if (parsed.status === "failed") {
+      if (
+        (parsed.run !== null && typeof parsed.run !== "string") ||
+        (parsed.change !== null && typeof parsed.change !== "string") ||
+        parsed.verdict !== null ||
+        (parsed.counts !== null && parsed.counts !== undefined)
+      ) {
+        return null;
+      }
+      return {
+        v: 1,
+        type: "review",
+        at: parsed.at,
+        run: parsed.run,
+        change: parsed.change,
+        base: parsed.base,
+        head: parsed.head,
+        branch: parsed.branch,
+        scope: parsed.scope as ReviewHistoryLine["scope"],
+        status: "failed",
+        verdict: null,
+        counts: null,
+        reviewer: parsed.reviewer,
+        mode: parsed.mode as ReviewHistoryLine["mode"],
+        ms: parsed.ms,
+      };
+    }
     const counts = parseCounts(parsed.counts);
     if (
       counts === null ||
       typeof parsed.run !== "string" ||
       typeof parsed.change !== "string" ||
-      (parsed.base !== null && typeof parsed.base !== "string") ||
-      (parsed.head !== null && typeof parsed.head !== "string") ||
-      (parsed.branch !== null && typeof parsed.branch !== "string") ||
-      typeof parsed.scope !== "string" || !REVIEW_SCOPES.has(parsed.scope) ||
       typeof parsed.status !== "string" || !REVIEW_STATUSES.has(parsed.status) ||
-      typeof parsed.verdict !== "string" || !REVIEW_VERDICTS.has(parsed.verdict) ||
-      (parsed.reviewer !== null && typeof parsed.reviewer !== "string") ||
-      (parsed.mode !== null && (typeof parsed.mode !== "string" || !REVIEW_MODES.has(parsed.mode))) ||
-      typeof parsed.ms !== "number" || !Number.isFinite(parsed.ms) || parsed.ms < 0
+      typeof parsed.verdict !== "string" || !REVIEW_VERDICTS.has(parsed.verdict)
     ) {
       return null;
     }
@@ -223,7 +296,7 @@ export function parseHistoryLine(raw: string): HistoryLine | null {
       head: parsed.head,
       branch: parsed.branch,
       scope: parsed.scope as ReviewHistoryLine["scope"],
-      status: parsed.status as ReviewHistoryLine["status"],
+      status: parsed.status as "complete" | "incomplete",
       verdict: parsed.verdict as Verdict,
       counts,
       reviewer: parsed.reviewer,

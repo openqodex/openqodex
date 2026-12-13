@@ -19,7 +19,7 @@
 // review and a missing reviewer all exit 2.
 import { unlinkSync } from "node:fs";
 import { basename, join, relative, resolve, sep } from "node:path";
-import { OpenQodexError, STATE_DIR, buildDisplay, gateReceipt, openReportDir, reviewerPolicy, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, safeGit, writeLatest, writeReportFiles } from "@openqodex/core";
+import { OpenQodexError, STATE_DIR, buildDisplay, gateReceipt, openReportDir, reviewerPolicy, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, writeLatest, writeReportFiles } from "@openqodex/core";
 import type { ChangeScope, Config, Display, Latest, ModelCompletionRecord, Report, ReviewerEntry, ReviewerSessionRecord, RunTarget, Severity } from "@openqodex/core";
 import { AUTO_LIMITS, DEPTH_ENV, TIMED_OUT, closeModelReview, openaiChatReviewer, redactStored, reviewerOrder, runReviewCore } from "@openqodex/review";
 import { REVIEWER_NAMES, entryName, loadConfig, passedLines, reviewerLabel, reviewerSpec, seatNames } from "@openqodex/core";
@@ -32,7 +32,7 @@ import { cleanup } from "./cleanup.js";
 import { EXIT_OK, EXIT_TOOL_FAILED } from "./exit-codes.js";
 import { scannerList } from "./flags.js";
 import type { GlobalFlags } from "./flags.js";
-import { emptyCounts, isCiEnvironment, severityCounts, type ReviewHistoryLine } from "./history.js";
+import { emptyCounts, resolveReviewHistoryLine, severityCounts, type ReviewHistoryDraft } from "./history.js";
 import { INSTALL_BUDGET_MS, emitReview, exitFor, graphStore, loadRepo, ownersInstructions, progress, reportFolderWriter, reviewOutputs, warn, writeReportHtml } from "./pipeline.js";
 import { keepRunStateOutOfRepo, noteScan } from "./feedback.js";
 import { directRunner, launcherPath, launcherRunner, launcherStarted, openqodexHomeDir, shQuote } from "./launcher.js";
@@ -440,7 +440,8 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   let keyedClosed: { report: Report; completion: ModelCompletionRecord } | null = null;
   // Metadata for this review's history line, filled by writeOutputs and written
   // by cleanup() after the review finishes.
-  let historyDraft: { draft: Omit<ReviewHistoryLine, "at" | "head" | "branch">; targetHead: string | null } | null = null;
+  let historyDraft: ReviewHistoryDraft | null = null;
+  let preparedChange: { id: string; base: string | null } | null = null;
   // The files, receipts and records every reviewed run writes from its
   // report: report.json, report.md, report.html and the rest, the push
   // hooks' record and the one openqodex findings reads. False when
@@ -454,21 +455,19 @@ export async function runReview(o: ReviewOptions): Promise<number> {
     const recordHistoryDraft = (finalStatus: "complete" | "incomplete"): void => {
       const keyed = keyedClosed !== null || out.report.completion?.contract === "openqodex-model-review-1";
       historyDraft = {
+        v: 1,
+        type: "review",
+        run: basename(dir),
+        change: change.id,
+        base: whole ? (out.report.base.sha || null) : out.report.base.sha,
         targetHead: target?.head_sha ?? null,
-        draft: {
-          v: 1,
-          type: "review",
-          run: basename(dir),
-          change: change.id,
-          base: whole ? (out.report.base.sha || null) : out.report.base.sha,
-          scope: whole ? "all" : target !== null ? "target" : "change",
-          status: finalStatus,
-          verdict: finalStatus === "incomplete" ? "incomplete" : out.report.verdict,
-          counts: finalStatus === "incomplete" ? emptyCounts() : severityCounts(out.report),
-          reviewer: keyed ? "keyed" : reviewerProps().reviewer,
-          mode: out.report.review_mode?.mode ?? (usage.staged ? "staged" : "one-step"),
-          ms: out.report.timings?.total_ms ?? Math.max(0, Date.now() - reviewStartedAt),
-        },
+        scope: whole ? "all" : target !== null ? "target" : "change",
+        status: finalStatus,
+        verdict: finalStatus === "incomplete" ? "incomplete" : out.report.verdict,
+        counts: finalStatus === "incomplete" ? emptyCounts() : severityCounts(out.report),
+        reviewer: keyed ? "keyed" : reviewerProps().reviewer,
+        mode: out.report.review_mode?.mode ?? (usage.staged ? "staged" : "one-step"),
+        ms: out.report.timings?.total_ms ?? Math.max(0, Date.now() - reviewStartedAt),
       };
     };
     if (!writeReportHtml(write, html!)) {
@@ -724,6 +723,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       // never a reason to fail
     }
   };
+  let threw = false;
   try {
     await runReviewCore(
       { repoRoot, config, scope: o.scope, all: o.all, target: o.target, overlay: o.overlay, only, skip, noGraph: o.noGraph, reviewer: choice, ...(seatSet ? { sideBySide: seatSet } : {}), web, timeoutMs: o.timeoutMs, timedOut: timedOutLine(o.timeoutMs), runtimeVersion: __OPENQODEX_VERSION__, mode: reviewMode(o.stages, config) },
@@ -738,6 +738,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
             secrets = e.secrets;
             if (o.end) o.end.installing = e.scan.scanners.filter((s) => s.status === "installing").map((s) => s.scanner);
             folder = runFolder(o, repoRoot, e.change.shortId, reportWriter);
+            preparedChange = { id: e.change.id, base: e.change.baseSha || null };
           } else if (e.type === "brief") {
             write({
               "manifest.json": `${JSON.stringify(e.manifest, null, 2)}\n`,
@@ -829,6 +830,8 @@ export async function runReview(o: ReviewOptions): Promise<number> {
             } catch {
               // never a reason to fail
             }
+            // Cleanup and history writes spawn git subprocesses, so a signal
+            // does nothing for them; the next review still trims and prunes.
             process.exit(exit);
           };
           process.once("SIGINT", onSignal);
@@ -847,28 +850,39 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       },
     );
     noteReview(kept, code, false);
-    let history: ReviewHistoryLine | null = null;
-    if (historyDraft !== null && o.reportDir === undefined && !isCiEnvironment()) {
-      const saved = historyDraft as { draft: Omit<ReviewHistoryLine, "at" | "head" | "branch">; targetHead: string | null };
-      const [headRes, branchRes] = await Promise.all([
-        saved.targetHead !== null
-          ? Promise.resolve<string | null>(saved.targetHead)
-          : safeGit(repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD"])
-              .then((r) => (r.code === 0 ? r.stdout.toString("utf8").trim() || null : null))
-              .catch(() => null),
-        safeGit(repoRoot, ["symbolic-ref", "--short", "-q", "HEAD"])
-          .then((r) => (r.code === 0 ? r.stdout.toString("utf8").trim() || null : null))
-          .catch(() => null),
-      ]);
-      history = { ...saved.draft, at: new Date().toISOString(), head: headRes, branch: branchRes };
-    }
-    await cleanup({ repoRoot, home: openqodexHomeDir(), reportDir: o.reportDir, history, warn });
     return code;
   } catch (error) {
+    threw = true;
     // A result kept, then a failure: the review was written and its cleanup failed.
     noteReview(kept, EXIT_TOOL_FAILED, kept !== null);
     throw error;
   } finally {
     offSignals();
+    // Cleanup runs on every outcome (success, nothing, unavailable, or throw).
+    // A failure inside cleanup warns once and never replaces the original error or exit code.
+    try {
+      const draft: ReviewHistoryDraft | null =
+        historyDraft ??
+        (threw
+          ? {
+              v: 1,
+              type: "review",
+              run: folder !== null ? basename((folder as RunFolder).dir) : null,
+              change: preparedChange?.id ?? null,
+              base: preparedChange?.base ?? null,
+              scope: usage.scope,
+              status: "failed",
+              verdict: null,
+              counts: null,
+              reviewer: reviewerProps().reviewer,
+              mode: usage.staged ? "staged" : null,
+              ms: Math.max(0, Date.now() - reviewStartedAt),
+            }
+          : null);
+      const history = await resolveReviewHistoryLine(repoRoot, draft, { reportDir: o.reportDir }).catch(() => null);
+      await cleanup({ repoRoot, home: openqodexHomeDir(), reportDir: o.reportDir, history, warn });
+    } catch {
+      // cleanup() already warns once; never replace the original error or exit code.
+    }
   }
 }
