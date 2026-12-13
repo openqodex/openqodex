@@ -1296,14 +1296,19 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       const severity = raised.get(findingKey({ ...finding, line_end: finding.line_end ?? finding.line_number, candidate: finding.candidate ?? null }));
       return severity ? { ...finding, severity } : finding;
     }) };
-    const sent = runs.filter((r) => (r.session.sentRounds ?? r.talk.rounds) > 0);
+    // Only finder runs whose unit completed an accepted pass credit coverage.
+    // A finder that started and then timed out or failed never examined its
+    // ranges, so crediting its briefCarried would undercount unread ranges.
+    const finished = new Set(units.filter((u) => isExemptUnit(u) || findings.some((f) => f.passRole === `finder:${u.id}:all`) || (["local", "contracts"] as const).every((pass) => findings.some((f) => f.passRole === `finder:${u.id}:${pass}`))).map((u) => u.id));
+    const accepted = new Set(findings.map((f) => f.run));
+    const sent = runs.filter((r) => accepted.has(r) && (r.unit === undefined || finished.has(r.unit)) && (r.session.sentRounds ?? r.talk.rounds) > 0);
     const digested = new Set(sent.filter((r) => r.digestCarried.length).map((r) => r.unit));
     for (const unit of units) if (unit.digest && digested.has(unit.id)) {
       (report.notes ??= []).push(`structural summary coverage (${unit.digest.kind}): ${unit.hunks.filter((h) => unit.digest!.processed.includes(h.id)).map((h) => `${h.path}:${h.start}-${h.end}`).join(", ")}`);
     }
-    return { report, submission, sessions, trace, usage: { calls, totals: usageTotals(calls) }, rounds, verdicts, missing: [...new Set(missing)], causes, required: requiredCandidates(scan, config).length, disposed: requiredCandidates(scan, config).filter((c) => !unverified.has(c.id)).length, obligations: hunks, briefCarried: sent.flatMap((r) => r.briefCarried), digestCarried: sent.flatMap((r) => r.digestCarried), delivered: runs.flatMap((r) => r.talk.carried.slice(0, Math.max(0, (r.session.sentRounds ?? r.talk.rounds) - 1)).flat()),
+    return { report, submission, sessions, trace, usage: { calls, totals: usageTotals(calls) }, rounds, verdicts, missing: [...new Set(missing)], causes, required: requiredCandidates(scan, config).length, disposed: requiredCandidates(scan, config).filter((c) => !unverified.has(c.id)).length, obligations: hunks, briefCarried: sent.flatMap((r) => r.briefCarried), digestCarried: sent.flatMap((r) => r.digestCarried), delivered: sent.flatMap((r) => r.talk.carried.slice(0, Math.max(0, (r.session.sentRounds ?? r.talk.rounds) - 1)).flat()),
       answered: findings.length > 0 || verified.length > 0,
-      finishedUnits: units.filter((u) => isExemptUnit(u) || findings.some((f) => f.passRole === `finder:${u.id}:all`) || (["local", "contracts"] as const).every((pass) => findings.some((f) => f.passRole === `finder:${u.id}:${pass}`))).map((u) => u.id),
+      finishedUnits: [...finished],
       unverifiedFiles: [...new Set(allCandidates.filter((c) => unverified.has(c.id)).flatMap((c) => [candidateFile(c), ...(c.kind === "finder" ? units.filter((u) => c.foundBy.some((role) => role.startsWith(`finder:${u.id}:`))).flatMap((u) => [...u.files, ...u.hunks.map((h) => h.path)]) : [])]))] };
   } finally {
     clearInterval(heartbeat);
