@@ -259,7 +259,7 @@ async function runAgent(flags: GlobalFlags, scope: ChangeScope, only: string | u
   }, async (p) => {
     announceRepoFiles(p.repoRoot);
     if (p.scan === null) { nothingToReview(p.change); return; }
-    progress(flags)(reviewScopeLine(p.change));
+    progress(flags)(reviewScopeLine(p.change, p.secrets));
     await writeBrief(p, flags, noGraph, scope);
   });
   return EXIT_OK;

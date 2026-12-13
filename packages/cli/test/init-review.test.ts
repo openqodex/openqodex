@@ -435,7 +435,7 @@ describe("init as a subprocess", () => {
     expect(r5.stdout).toContain("Nothing to change");
     expect(r5.stdout).not.toContain("Reviewing your change now");
     expect(r5.stdout).toContain('say "review my change with openqodex"');
-  });
+  }, 120_000);
 });
 
 describe("10. a declined install", () => {

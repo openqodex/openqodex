@@ -868,9 +868,21 @@ async function prepare(inputs: ReviewInputs, deps: ReviewDeps, scanHost: ScanHos
     noLines();
     return null;
   }
-  say(reviewScopeLine(change));
   clock.enter("scan");
-  const p = await scanChange({ repoRoot, workDir: snap.tree, config, change, only, skip, host: scanHost });
+  // Hold the final Scanners: summary until reviewScopeLine has printed with
+  // secrets redacted, so a secret in a file name is never printed to stderr
+  // while keeping the progress line order unchanged.
+  let stage: string | null = null;
+  const scopedHost: ScanHost = {
+    ...scanHost,
+    onProgress: (line) => {
+      if (line.startsWith("Scanners:")) stage = line;
+      else scanHost.onProgress(line);
+    },
+  };
+  const p = await scanChange({ repoRoot, workDir: snap.tree, config, change, only, skip, host: scopedHost });
+  say(reviewScopeLine(change, p.secrets));
+  if (stage !== null) say(stage);
   return { p, snapshot: snap, tree: treeSha };
 }
 

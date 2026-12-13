@@ -530,7 +530,12 @@ function printInstallPlan(
     for (const a of issuesMine) out(`  ${a.verb.padEnd(8)} ${a.path}  (${a.note})`);
   }
   const workTeam = team.filter((a) => a.apply !== undefined);
-  const issuesTeam = team.filter((a) => a.verb === "keep" || a.verb === "refuse");
+  const issuesTeam = team.filter(
+    (a) =>
+      a.verb === "keep" ||
+      a.verb === "refuse" ||
+      (a.verb === "skip" && !a.note.includes("already ") && !a.note.includes("none in project scope")),
+  );
   if (team.length > 0) {
     if (workTeam.length > 0) {
       const paths = [...new Set(workTeam.map((a) => shown(s, a.path)))];
@@ -539,6 +544,10 @@ function printInstallPlan(
       out("For the team, in this repo: already set up.");
     }
     for (const a of issuesTeam) out(`  ${a.verb.padEnd(8)} ${a.path}  (${a.note})`);
+  }
+  for (const a of workTeam) {
+    const target = targets.find((t) => t.path === a.path && "hint" in t && typeof t.hint === "string" && t.hint.length > 0);
+    if (target && "hint" in target && target.hint) out(`  note     ${shown(s, a.path)}  (${target.hint})`);
   }
   for (const note of notes) out(`  note     ${note}`);
   for (const line of extraLines) out(line);
