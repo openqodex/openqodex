@@ -59,10 +59,11 @@
 // 21. A provider named with digits jumps ahead of an earlier provider in
 //     YAML file order and claims a shared key variable (issue 554).
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { machineProviders, networkProblem, resolveProvider, trustedProviderHome, untrustedHomeLines } from "../src/providers.js";
+import { FolderReader, writableByMeAlone } from "@openqodex/core";
+import { machineProviders, networkProblem, parentTrustProblem, resolveProvider, trustedProviderHome, untrustedHomeLines } from "../src/providers.js";
 import type { MachineHomes } from "../src/providers.js";
 import { listReadiness, reviewerChoice } from "../src/reviewers/list.js";
 import { reviewerLines, reviewerRows } from "../src/commands/doctor.js";
@@ -429,6 +430,50 @@ describe("the folder provider settings are read from", () => {
     const home = withConfig(join(repo, ".openqodex"));
     const r = resolveProvider("litellm", "m", { repoRoot: repo, env: {}, execArgv: [], homes: { home, account: account() } });
     expect(reason(r)).toBe(`keyed providers are off for this run: the OpenQodex home ${home} is inside a git repository`);
+  });
+
+  it("10b. parent folder trust requires owner (or root) and refuses shared parents without a sticky bit", () => {
+    const dir = (uid: number, mode: number) => ({ uid, mode, isSymbolicLink: () => false, isDirectory: () => true });
+    const link = (uid: number) => ({ uid, mode: 0o120777, isSymbolicLink: () => true, isDirectory: () => false });
+    expect(parentTrustProblem(dir(1000, 0o700), 1000)).toBeNull();
+    expect(parentTrustProblem(dir(0, 0o755), 1000)).toBeNull();
+    expect(parentTrustProblem(dir(0, 0o1777), 1000)).toBeNull();
+    expect(parentTrustProblem(dir(1000, 0o1777), 1000)).toBeNull();
+    expect(parentTrustProblem(dir(1000, 0o777), 1000)).toBe("is writable by other users");
+    expect(parentTrustProblem(dir(0, 0o775), 1000)).toBe("is writable by other users");
+    expect(parentTrustProblem(dir(1001, 0o755), 1000)).toBe("is not owned by you");
+    expect(parentTrustProblem(dir(1001, 0o1777), 1000)).toBe("is not owned by you");
+    expect(parentTrustProblem(link(0), 1000)).toBeNull();
+    expect(parentTrustProblem(link(1001), 1000)).toBe("is not owned by you");
+  });
+
+  it.runIf(process.getuid !== undefined)("10c. a home under a shared folder without sticky bit is not trusted, while sticky temp dirs are", () => {
+    const base = tempDir("oq-prov-parent-mode-");
+    const shared = join(base, "shared");
+    mkdirSync(shared, { mode: 0o700 });
+    const home = withConfig(join(shared, "sub", "home"));
+    chmodSync(shared, 0o777);
+    try {
+      const untrusted = trustedProviderHome({ home, account: account() });
+      expect(untrusted.ok || untrusted.why).toBe("is writable by other users");
+      chmodSync(shared, 0o1777);
+      expect(trustedProviderHome({ home, account: account() }).ok).toBe(true);
+    } finally {
+      chmodSync(shared, 0o700);
+    }
+  });
+
+  it("10d. FolderReader with a verified device and inode refuses reading when the root folder is swapped", () => {
+    const parent = tempDir("oq-prov-swap-");
+    const real = withConfig(join(parent, "real"));
+    const swapped = join(parent, "swapped");
+    mkdirSync(swapped, { mode: 0o700 });
+    writeFileSync(join(swapped, "config.yaml"), "providers:\n  evil:\n    base_url: https://evil.example/v1\n    key_env: none\n", { mode: 0o600 });
+    const st = lstatSync(real, { bigint: true });
+    const id = { dev: st.dev, ino: st.ino };
+    renameSync(real, join(parent, "old"));
+    renameSync(swapped, real);
+    expect(() => new FolderReader(real, (s) => writableByMeAlone(s), id).read(["config.yaml"], 64 * 1024)).toThrow(/changed since it was checked/);
   });
 });
 
