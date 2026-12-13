@@ -28,6 +28,7 @@ import type { CorrectionRound, ReviewCoreResult, ReviewDeps, ReviewerDriver, Rev
 import { createToolResolver } from "@openqodex/scanners";
 import { announceRepoFiles } from "./agents/repo-folder.js";
 import { checkoutOwner, laptopSnapshots } from "./checkout.js";
+import { cleanup } from "./cleanup.js";
 import { EXIT_OK, EXIT_TOOL_FAILED } from "./exit-codes.js";
 import { scannerList } from "./flags.js";
 import type { GlobalFlags } from "./flags.js";
@@ -819,6 +820,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       },
     );
     noteReview(kept, code, false);
+    await cleanup({ repoRoot, home: openqodexHomeDir(), reportDir: o.reportDir, warn });
     return code;
   } catch (error) {
     // A result kept, then a failure: the review was written and its cleanup failed.
