@@ -1091,9 +1091,10 @@ ${
     : "";
 
   const revSentence = reviewerSentence(report);
+  const revWithCostNote = costUsd === null ? `${revSentence.replace(/\.+$/, "")}. Cost was not reported.` : revSentence;
   const usageGroup =
     usageRows.length > 0
-      ? `<details class="group"><summary><span class="g-title">Usage by step<small>${text(revSentence)}${costUsd === null ? " Cost was not reported." : ""}</small></span><span class="g-n">${plural(input.usage?.totals?.attempts ?? usageCalls.length, "call")}</span></summary><div class="group-body"><div class="tablewrap"><table class="t stack"><thead><tr><th>Step</th><th class="r">Calls</th><th class="r">Failed</th><th class="r">Tokens in</th><th class="r">Tokens out</th></tr></thead><tbody>${usageRows}</tbody></table></div>${timingsNote}</div></details>`
+      ? `<details class="group"><summary><span class="g-title">Usage by step<small>${text(revWithCostNote)}</small></span><span class="g-n">${plural(input.usage?.totals?.attempts ?? usageCalls.length, "call")}</span></summary><div class="group-body"><div class="tablewrap"><table class="t stack"><thead><tr><th>Step</th><th class="r">Calls</th><th class="r">Failed</th><th class="r">Tokens in</th><th class="r">Tokens out</th></tr></thead><tbody>${usageRows}</tbody></table></div>${timingsNote}</div></details>`
       : `<details class="group"><summary><span class="g-title">Reviewer<small>${text(revSentence)}</small></span><span class="g-n">details</span></summary><div class="group-body"><p>${text(revSentence)}</p>${timingsNote}</div></details>`;
 
   const summaryGroup =

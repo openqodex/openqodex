@@ -71,6 +71,7 @@ const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const CLOCK_KEYS = "created_at|generated_at|written_at|started_at|ended_at|createdAt|builtAt";
 const DURATION_KEYS = "durationMs|duration_ms|resolveMs|predictedMs";
 const SECONDS = String.raw`\d+(?:\.\d+)? s`;
+const COMPACT_DURATION = String.raw`(?:\d+h \d+m|\d+m \d+s|\d+s)`;
 
 export function normalize(name, raw, context) {
   let text = raw;
@@ -113,16 +114,42 @@ export function normalize(name, raw, context) {
   if (name === "brief.md" || name.startsWith("briefs/")) {
     text = text.replace(new RegExp(String.raw`(Built on this machine from [^\n]*? in )${SECONDS}`, "g"), "$1<SECONDS> s");
   }
+  if (name === "stdout.txt") {
+    text = text.replace(new RegExp(String.raw`(^Usage: )${COMPACT_DURATION}(, )`, "gm"), "$1<SECONDS>$2");
+  }
   if (name === "report.md") {
     text = text.replace(/(Reviewer: (?:claude|codex) [\d.]+, (?:effort [a-z]+, )?)\d+ s/g, "$1<SECONDS> s");
     text = text.replace(new RegExp(String.raw`(\| \d+ \| \d+ \| )${SECONDS}( \|)`, "g"), "$1<SECONDS> s$2");
+    text = text.replace(new RegExp(String.raw`(\| Usage \| )${COMPACT_DURATION}(, )`, "g"), "$1<SECONDS>$2");
+    text = text.replace(new RegExp(String.raw`(## Usage\n\n)${COMPACT_DURATION}(, )`, "g"), "$1<SECONDS>$2");
   }
   if (name === "report.html") {
     text = text.replace(/((?:claude|codex) [\d.]+, (?:effort [a-z]+, )?)\d+ s/g, "$1<SECONDS> s");
     text = text.replace(/(<section class="scanners"[\s\S]*?<\/section>)/g, (section) => section.replace(new RegExp(String.raw`(<td class="n">)${SECONDS}(</td>)`, "g"), "$1<SECONDS> s$2"));
+    text = text.replace(/(<details class="group" id="scanners"[\s\S]*?<\/details>)/g, (section) => section.replace(new RegExp(String.raw`(<td class="r" data-h="Time">)${SECONDS}(</td>)`, "g"), "$1<SECONDS> s$2"));
     text = text.replace(new RegExp(String.raw`(Built on this machine from the call graph of \d+ files? in )${SECONDS}`, "g"), "$1<SECONDS> s");
     text = text.replace(/(<dt>Generated<\/dt><dd>)\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC(<\/dd>)/g, "$1<TIMESTAMP>$2");
     text = text.replace(/(\. Generated )\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/g, "$1<TIMESTAMP>");
+    text = text.replace(/(\. )\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC(<\/span><\/header>)/g, "$1<TIMESTAMP>$2");
+    text = text.replace(new RegExp(String.raw`(Session timeline \(\d+ sessions?, )${COMPACT_DURATION}(\))`, "g"), "$1<SECONDS>$2");
+    text = text.replace(new RegExp(String.raw`(The sessions ran side by side for )${COMPACT_DURATION}(\.)`, "g"), "$1<SECONDS>$2");
+    text = text.replace(new RegExp(String.raw`(Their time adds up to )${COMPACT_DURATION}(\.)`, "g"), "$1<SECONDS>$2");
+    text = text.replace(
+      new RegExp(String.raw`(<rect class="(?:find|check|stop)" x="\d+" )y="\d+"( width="\d+" )height="\d+"( rx="1\.5"><title>[^<]+?, )${COMPACT_DURATION}(<\/title><\/rect>)`, "g"),
+      '$1y="<Y>"$2height="<H>"$3<SECONDS>$4',
+    );
+    text = text.replace(/(<p class="repo" id="repo">[\s\S]*?<\/p>)/g, (strip) =>
+      strip.replace(new RegExp(String.raw`(title=")\d{4}-\d{2}-\d{2}(, [^"]+? )${COMPACT_DURATION}(\.")`, "g"), "$1<DATE>$2<SECONDS>$3"),
+    );
+    text = text.replace(new RegExp(String.raw`(<dt>Reviewer time<\/dt><dd>)${COMPACT_DURATION}(<\/dd>)`, "g"), "$1<SECONDS>$2");
+    text = text.replace(
+      new RegExp(String.raw`(Before the reviewer: scanners )${SECONDS}(, code graph )${SECONDS}(\. The whole run took )${COMPACT_DURATION}(\.)`, "g"),
+      "$1<SECONDS> s$2<SECONDS> s$3<SECONDS>$4",
+    );
+    text = text.replace(
+      new RegExp(String.raw`(Before the reviewer: scanners )${SECONDS}(\. The whole run took )${COMPACT_DURATION}(\.)`, "g"),
+      "$1<SECONDS> s$2<SECONDS>$3",
+    );
   }
   return text;
 }
