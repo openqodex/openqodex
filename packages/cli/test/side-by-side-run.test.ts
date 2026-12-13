@@ -26,10 +26,12 @@
 //     ended") and no usage.json, and the top level does not say how each
 //     seat ended.
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Report } from "@openqodex/core";
+import type { Report, ReviewerEntry } from "@openqodex/core";
 import { parseFlags } from "../src/flags.js";
 import { runReview } from "../src/review-run.js";
 import { DEPTH_ENV, reviewerError } from "@openqodex/review";
@@ -116,7 +118,7 @@ afterEach(() => {
 
 let runDir = "";
 let repoDir = "";
-async function review(drivers: ReviewerDriver[], sideBySide: { tool: string; model?: string }[] | undefined, format = "terminal", more: { all?: boolean } = {}, config = ""): Promise<number> {
+async function review(drivers: ReviewerDriver[], sideBySide: ReviewerEntry[] | undefined, format = "terminal", more: { all?: boolean } = {}, config = ""): Promise<number> {
   const dir = repo(config);
   repoDir = dir;
   const { global } = parseFlags(["--cwd", dir, "--no-color", "--format", format], {});
@@ -224,5 +226,45 @@ describe("the command with reviewers side by side", () => {
     };
     expect(await review([fake("claude", { during }), fake("codex")], [{ tool: "claude" }, { tool: "codex" }])).toBe(0);
     expect(seen).toMatchObject({ started: true });
+  });
+
+  it("12. every keyed seat fails: sent_to and keyless reach each seat's reviewer.json, reviewer.json, and report.html", async () => {
+    for (const k of ["NODE_USE_ENV_PROXY", "NODE_OPTIONS", "NODE_TLS_REJECT_UNAUTHORIZED", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR"]) vi.stubEnv(k, "");
+    vi.stubEnv("FIRST_KEY", "test-first-key");
+    const server = createServer((_req, res) => {
+      res.writeHead(402, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "quota exceeded" } }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const { port } = server.address() as AddressInfo;
+      writeFileSync(
+        join(process.env.OPENQODEX_HOME!, "config.yaml"),
+        `providers:\n  first:\n    base_url: http://127.0.0.1:${port}/v1\n    key_env: FIRST_KEY\n  local:\n    base_url: http://localhost:${port}/v1\n    key_env: none\n`,
+        { mode: 0o600 },
+      );
+      const code = await review([], [{ provider: "first", model: "m-a" }, { provider: "local", model: "m-b" }]);
+      expect(code).toBe(2);
+      const firstHost = `127.0.0.1:${port}`;
+      const localHost = `localhost:${port}`;
+      expect(json("seats/1-first-m-a/reviewer.json")).toMatchObject({ started: true, sent_to: [firstHost] });
+      expect(json("seats/1-first-m-a/reviewer.json").keyless).toBeUndefined();
+      expect(json("seats/2-local-m-b/reviewer.json")).toMatchObject({ started: true, sent_to: [localHost], keyless: [localHost] });
+      expect(json("reviewer.json")).toMatchObject({
+        started: true,
+        sent_to: [firstHost, localHost],
+        keyless: [localHost],
+        seats: [
+          { name: "first:m-a", status: "failed", sent_to: [firstHost] },
+          { name: "local:m-b", status: "failed", sent_to: [localHost], keyless: [localHost] },
+        ],
+      });
+      const html = readFileSync(join(runDir, "report.html"), "utf8");
+      expect(html).toContain("Code sent to");
+      expect(html).toContain(`first:m-a: Sent by key to ${firstHost}.`);
+      expect(html).toContain(`local:m-b: Sent with no key to ${localHost}.`);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

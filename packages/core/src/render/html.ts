@@ -20,7 +20,7 @@ import { createHash } from "node:crypto";
 import type { Candidate, ImpactEdge, ImpactSummary, Report, ReportFinding } from "../types.js";
 import { passedLines } from "../types.js";
 import type { Display, DisplayFile, DisplayHunk } from "./display.js";
-import { correctionRounds, coverageLine, disagreementLine, disagreementsOf, lowConfidenceReason, observationsOmittedLine, orderObservations, orderPossible, reviewModeText, ruleLabel, seatDetailLine, seatsHeading, verdictLine } from "./common.js";
+import { correctionRounds, coverageLine, disagreementLine, disagreementsOf, lowConfidenceReason, observationsOmittedLine, orderObservations, orderPossible, reviewModeText, ruleLabel, seatDetailLine, seatsHeading, sentHostsPhrase, verdictLine } from "./common.js";
 import { REPORT_CSS } from "./html-style.js";
 import { fileCoverageLines, modelReviewerLine } from "./review.js";
 import { reviewerLabel } from "../reviewers.js";
@@ -875,9 +875,20 @@ function disagreementsSection(report: Report): string {
   return `\n<section class="coverage" id="disagreements"><h2>Disagreements <span class="count">(${all.length})</span></h2><ul>${all.map((d) => `<li>${text(disagreementLine(d))}</li>`).join("")}</ul></section>`;
 }
 
+export type UnavailableSentTo = { seat?: string; hosts: readonly string[]; keyless?: readonly string[] };
+
 // The page of a review that never started: no reviewer could. It is not a
 // review and says so; the unchecked scanner candidates are in their own file.
-export function renderUnavailableHtml(input: { changeId: string; reasons: string[]; candidatesPath: string; fallback: string; version: string }): string {
+export function renderUnavailableHtml(input: { changeId: string; reasons: string[]; candidatesPath: string; fallback: string; version: string; sentTo?: readonly UnavailableSentTo[] }): string {
+  const sentLines = (input.sentTo ?? [])
+    .filter((entry) => entry.hosts.length > 0)
+    .map((entry) => {
+      const phrase = `Sent ${sentHostsPhrase(entry.hosts, entry.keyless)}.`;
+      return entry.seat ? `${entry.seat}: ${phrase}` : phrase;
+    });
+  const sentBlock = sentLines.length === 0
+    ? ""
+    : `<div class="meta-item"><dt>Code sent to</dt><dd>${sentLines.length === 1 ? text(sentLines[0]) : `<ul>${sentLines.map((l) => `<li>${text(l)}</li>`).join("")}</ul>`}</dd></div>`;
   const body = `<div class="page">
 <header class="masthead">
 <div class="masthead-row">
@@ -886,7 +897,7 @@ export function renderUnavailableHtml(input: { changeId: string; reasons: string
 </div>
 <h1 class="verdict verdict-failed">Full review unavailable: openqodex could not start a reviewer</h1>
 <div class="missing"><h2>Why</h2><ul>${input.reasons.map((r) => `<li>${text(r)}</li>`).join("")}</ul></div>
-<dl class="meta"><div class="meta-item"><dt>Change</dt><dd><code>${shortId(input.changeId)}</code></dd></div></dl>
+<dl class="meta"><div class="meta-item"><dt>Change</dt><dd><code>${shortId(input.changeId)}</code></dd></div>${sentBlock}</dl>
 </header>
 </div>
 <main class="page">

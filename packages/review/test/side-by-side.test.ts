@@ -653,4 +653,33 @@ describe("reviewers side by side in the review core", () => {
     expect(result.ended).toBe("reviewed");
     expect(events.some((e) => "seat" in e)).toBe(false);
   });
+
+  it("19. when every keyed seat fails, the unavailable result and each seat carry sent_to and keyless", async () => {
+    const fail = (model: string): ModelReviewer => ({
+      kind: "model",
+      model,
+      async complete() {
+        throw new ProviderError("plan-limit", `${model} hit its usage or plan limit (no credits)`, "no credits");
+      },
+    });
+    const { result } = await review({
+      seats: [{ provider: "stub", model: "m-a" }, { provider: "local", model: "m-b" }],
+      drivers: [],
+      keyed: { stub: fail("m-a"), local: fail("m-b") },
+      noKey: ["local"],
+    });
+    expect(result.ended).toBe("unavailable");
+    if (result.ended !== "unavailable") return;
+    expect(result.sent_to).toEqual(["stub.example", "local.example"]);
+    expect(result.keyless).toEqual(["local.example"]);
+    expect(result.seats?.map((s) => ({
+      name: s.name,
+      status: s.status,
+      sent_to: s.result.ended === "unavailable" ? s.result.sent_to : undefined,
+      keyless: s.result.ended === "unavailable" ? s.result.keyless : undefined,
+    }))).toEqual([
+      { name: "stub:m-a", status: "failed", sent_to: ["stub.example"], keyless: undefined },
+      { name: "local:m-b", status: "failed", sent_to: ["local.example"], keyless: ["local.example"] },
+    ]);
+  });
 });

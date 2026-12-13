@@ -208,13 +208,17 @@ export function seatLine(s: SeatRecord): string {
 // over from. A keyed seat's line names its own address, as the receipt of
 // one keyed review does. An agent's line names the addresses apart: the
 // agent sent nothing. A seat no reviewer served took over from nobody.
+export function sentHostsPhrase(hosts: readonly string[], keyless?: readonly string[]): string {
+  const keyed = hosts.filter((h) => !keyless?.includes(h));
+  const bare = hosts.filter((h) => keyless?.includes(h));
+  return [...(keyed.length > 0 ? [`by key to ${keyed.join(", ")}`] : []), ...(bare.length > 0 ? [`with no key to ${bare.join(", ")}`] : [])].join(" and ");
+}
+
 function keyedSeat(s: SeatRecord): string {
   if (s.sent_to === undefined || s.sent_to.length === 0) return "";
   const served = s.status !== "unavailable" && s.status !== "failed";
   const took = served ? [...(s.passed ?? [])].reverse().find((p) => p.outcome === "failed") : undefined;
-  const keyed = s.sent_to.filter((h) => !s.keyless?.includes(h));
-  const bare = s.sent_to.filter((h) => s.keyless?.includes(h));
-  const to = [...(keyed.length > 0 ? [`by key to ${keyed.join(", ")}`] : []), ...(bare.length > 0 ? [`with no key to ${bare.join(", ")}`] : [])].join(" and ");
+  const to = sentHostsPhrase(s.sent_to, s.keyless);
   const sent = s.kind === "keyed" ? `Sent ${to}.` : `The change was also sent ${to}.`;
   return ` ${sent}${took ? ` ${s.kind === "keyed" ? "It" : "This reviewer"} took over from ${entryLabel(took)}: ${took.reason.replace(/\.$/, "")}.` : ""}`;
 }
