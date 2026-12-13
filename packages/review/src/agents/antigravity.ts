@@ -30,7 +30,7 @@
 import { execFile } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { closeSync, constants, cpSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, cpSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { promisify } from "node:util";
@@ -48,6 +48,39 @@ const execFileAsync = promisify(execFile);
 // The oldest agy version the safety test and the acceptance run passed on.
 // That version and any newer one are accepted; older ones are refused.
 export const AGY_MIN_VERSION = "1.5.22";
+export const AGY_MIN_VERSION_LINUX = "1.5.30";
+
+export function agyMinVersion(platform: NodeJS.Platform = process.platform): string {
+  return platform === "linux" ? AGY_MIN_VERSION_LINUX : AGY_MIN_VERSION;
+}
+
+// Managed policy file that agy acp always reads and applies (gateway, proxy,
+// models, auth and policy controls) with no switch to turn it off.
+export function agyAdminSettingsPath(platform: NodeJS.Platform = process.platform): string | null {
+  if (platform === "linux") return "/etc/antigravity/admin_settings.json";
+  if (platform === "darwin") return "/Library/Application Support/Antigravity/admin_settings.json";
+  return null;
+}
+
+function adminSettingsProblem(path: string | null): string | null {
+  if (path === null) return null;
+  try {
+    lstatSync(path);
+    return `Antigravity cannot run sealed because ${path} exists and cannot be turned off`;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    return `Antigravity cannot run sealed because ${path} exists and cannot be turned off`;
+  }
+}
+
+function isSocket(path: string): boolean {
+  try {
+    return statSync(path).isSocket();
+  } catch {
+    return false;
+  }
+}
 // The model when the list entry names none: the one the tests used.
 export const AGY_DEFAULT_MODEL = "gemini-4-neon-high";
 // The tools a session may use. The profile gives read_file and finish;
@@ -77,7 +110,6 @@ export function agyEnv(bin: string, home: string | null, env: NodeJS.ProcessEnv 
   out.PATH = [dirname(bin), "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":");
   if (home !== null) {
     out.GEMINI_HOME = home;
-    out.AGY_ACP_FORCE_FILE_STORAGE = "1";
   }
   out.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
   out[DEPTH_ENV] = "1";
@@ -129,10 +161,29 @@ export function agyVersionSupported(version: string, min: string = AGY_MIN_VERSI
 
 const OTHERS = "use another reviewer (claude, codex or a keyed provider)";
 
-async function detect(repoRoot: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): Promise<Detected> {
+export type DetectAntigravityOptions = {
+  adminPath?: string | null;
+  busPath?: string | null;
+};
+
+async function detect(repoRoot: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, opts: DetectAntigravityOptions = {}): Promise<Detected> {
   if (platform !== "darwin" && platform !== "linux") return { ok: false, missing: "The Antigravity reviewer is tested on macOS and Linux only.", fix: OTHERS };
   const bin = findOnPath("agy", [repoRoot, checkoutsDir()], env.PATH ?? "", platform);
   if (bin === null) return { ok: false, missing: "Antigravity (agy) is not on PATH", fix: "install the Antigravity CLI and sign in, then review again" };
+  const adminPath = opts.adminPath !== undefined ? opts.adminPath : agyAdminSettingsPath(platform);
+  const adminWhy = adminSettingsProblem(adminPath);
+  if (adminWhy !== null) return { ok: false, missing: adminWhy, fix: OTHERS };
+  if (platform === "linux") {
+    const uid = typeof process.getuid === "function" ? process.getuid() : null;
+    const busPath = opts.busPath !== undefined ? opts.busPath : uid === null ? null : `/run/user/${uid}/bus`;
+    if (busPath === null || !isSocket(busPath)) {
+      const missing = busPath === null
+        ? "No desktop keyring socket was found. Antigravity needs one on Linux"
+        : `No desktop keyring socket was found at ${busPath}. Antigravity needs one on Linux`;
+      return { ok: false, missing, fix: OTHERS };
+    }
+  }
+  const min = agyMinVersion(platform);
   const childEnv = agyEnv(bin, null, env);
   let version: string | null;
   // It runs in a fresh empty folder, so nothing it does lands in the
@@ -147,8 +198,8 @@ async function detect(repoRoot: string, env: NodeJS.ProcessEnv = process.env, pl
   } finally {
     if (cwd !== null) rmSync(cwd, { recursive: true, force: true });
   }
-  if (version === null) return { ok: false, missing: `agy --version printed no version number, so openqodex cannot tell whether it is ${AGY_MIN_VERSION} or newer`, fix: OTHERS };
-  if (!agyVersionSupported(version)) return { ok: false, missing: `Antigravity ${version} is older than the minimum version OpenQodex supports (${AGY_MIN_VERSION})`, fix: `update agy to ${AGY_MIN_VERSION} or newer, or ${OTHERS}` };
+  if (version === null) return { ok: false, missing: `agy --version printed no version number, so openqodex cannot tell whether it is ${min} or newer`, fix: OTHERS };
+  if (!agyVersionSupported(version, min)) return { ok: false, missing: `Antigravity ${version} is older than the minimum version OpenQodex supports (${min})`, fix: `update agy to ${min} or newer, or ${OTHERS}` };
   // No sign-in check here: `agy models`, the one that costs no model call,
   // takes no settings-folder option and ignores GEMINI_HOME, so on 1.5.22
   // it writes into ~/.gemini/antigravity-cli and starts the developer's own
@@ -578,6 +629,8 @@ function start(opts: StartOptions): ReviewerSession {
   // The handshake runs behind `ready`; the first send waits for it.
   let ready: Promise<void>;
   try {
+    const adminWhy = adminSettingsProblem(agyAdminSettingsPath());
+    if (adminWhy !== null) throw new Error(adminWhy);
     mkdirSync(agentsDir, { recursive: true, mode: 0o700 });
     writeFileSync(profile, agyProfile(name), { mode: 0o600, flag: "wx" });
     const problem = settingsProblem(home, name);

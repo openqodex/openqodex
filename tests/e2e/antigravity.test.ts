@@ -57,12 +57,24 @@ function repo(review = ""): string {
   return dir;
 }
 
+const MIN_VERSION = process.platform === "linux" ? "1.5.30" : "1.5.22";
+const OLD_VERSION = process.platform === "linux" ? "1.5.29" : "1.5.21";
+const NEXT_VERSION = process.platform === "linux" ? "1.5.31" : "1.5.23";
+const linuxBusReady = process.platform !== "linux" || (() => {
+  try {
+    const uid = typeof process.getuid === "function" ? process.getuid() : null;
+    return uid !== null && statSync(`/run/user/${uid}/bus`).isSocket();
+  } catch {
+    return false;
+  }
+})();
+
 // The stand-in as `agy`, with its case file beside it.
 function agy(kase: Record<string, unknown>): string {
   const folder = tempDir("oq-agy-e2e-bin-");
   writeFileSync(join(folder, "agy"), `#!${process.execPath}\n${readFileSync(join(root, "tests/golden/stand-ins/agy.cjs"), "utf8")}`);
   chmodSync(join(folder, "agy"), 0o755);
-  writeFileSync(join(folder, "agy-case.json"), JSON.stringify({ chatStub: join(root, "tests/chat-stub.mjs"), plant: PLANT, ...kase }));
+  writeFileSync(join(folder, "agy-case.json"), JSON.stringify({ version: MIN_VERSION, chatStub: join(root, "tests/chat-stub.mjs"), plant: PLANT, ...kase }));
   return folder;
 }
 
@@ -75,7 +87,7 @@ function home(): string {
 
 function review(dir: string, oqHome: string, path: string, extraArgs: string[] = []): { status: number | null; stdout: string; stderr: string } {
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: tempDir("oq-agy-e2e-user-"), OPENQODEX_HOME: oqHome, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", OPENQODEX_AUTO_UPDATE: "0", PATH: [path, dirname(process.execPath), process.env.PATH].join(delimiter) };
-  for (const k of ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CURSOR_AGENT", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "NODE_OPTIONS", "OPENQODEX_REVIEW_DEPTH"]) delete env[k];
+  for (const k of ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CURSOR_AGENT", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "NODE_OPTIONS", "OPENQODEX_REVIEW_DEPTH", "OPENQODEX_ANTIGRAVITY"]) delete env[k];
   const p = spawnSync(process.execPath, [bin, "review", "--no-install", "--only", "sqllint", "--no-color", ...extraArgs], { cwd: dir, env, encoding: "utf8", timeout: 240_000 });
   return { status: p.status, stdout: p.stdout ?? "", stderr: p.stderr ?? String(p.error ?? "") };
 }
@@ -93,7 +105,7 @@ const receipts = (oqHome: string): { kind: string }[] => {
 
 type Completion = { status: string; trace_complete: boolean; missing: string[]; reviewer: { driver: string } };
 
-describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("an Antigravity review through the command", () => {
+describe.skipIf((process.platform !== "darwin" && process.platform !== "linux") || !linuxBusReady)("an Antigravity review through the command", () => {
   it("1. reviews through agy, finds the planted bug, and labels it nowhere: the report, the receipt line, the HTML and the push receipt", () => {
     const dir = repo();
     const oqHome = home();
@@ -181,22 +193,32 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
     expect(report.completion.reviewer.version).toBe("1.10.0");
   });
 
-  it("6b. agy 1.5.21 is refused with the minimum-version message", () => {
+  it(`6b. agy ${OLD_VERSION} is refused with the minimum-version message`, () => {
     const dir = repo();
     const oqHome = home();
-    const r = review(dir, oqHome, agy({ version: "1.5.21" }), ["--reviewer", "antigravity"]);
+    const r = review(dir, oqHome, agy({ version: OLD_VERSION }), ["--reviewer", "antigravity"]);
     expect(r.status).toBe(2);
-    expect(r.stdout + r.stderr).toContain("Antigravity 1.5.21 is older than the minimum version OpenQodex supports (1.5.22)");
+    expect(r.stdout + r.stderr).toContain(`Antigravity ${OLD_VERSION} is older than the minimum version OpenQodex supports (${MIN_VERSION})`);
   });
 
   it("6c. existing allow_reviewers: [antigravity] in user config completes with no unknown-key warning", () => {
     const dir = repo();
     const oqHome = home();
     writeFileSync(join(oqHome, "config.yaml"), "allow_reviewers: [antigravity]\n", { mode: 0o600 });
-    const r = review(dir, oqHome, agy({ version: "1.5.23" }));
+    const r = review(dir, oqHome, agy({ version: NEXT_VERSION }));
     expect([0, 1], r.stderr).toContain(r.status);
     expect(r.stderr).not.toMatch(/unknown key/i);
     const report = json<{ completion: Completion }>(join(runDir(dir), "report.json"));
     expect(report.completion.status).toBe("complete");
+  });
+});
+
+describe.skipIf(process.platform !== "linux" || linuxBusReady)("Antigravity on headless Linux without a desktop keyring socket", () => {
+  it("refuses with the desktop keyring message", () => {
+    const dir = repo();
+    const oqHome = home();
+    const r = review(dir, oqHome, agy({ version: "1.5.30" }), ["--reviewer", "antigravity"]);
+    expect(r.status).toBe(2);
+    expect(r.stdout + r.stderr).toContain("No desktop keyring socket was found at");
   });
 });

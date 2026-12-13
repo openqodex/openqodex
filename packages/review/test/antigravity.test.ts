@@ -40,10 +40,13 @@
 //      reads as an answer.
 //  T15. A change to the copy between turns goes unseen.
 //  T16. Usage leaves out the cached reads, or does not add up across turns.
-//  T27. A version older than AGY_MIN_VERSION (1.5.22) or with no version
-//      printed is used, or a newer version (>= 1.5.22, including 1.10.0)
-//      is refused; or Linux is refused while unsupported platforms (win32)
-//      are accepted.
+//  T27. A version older than the platform minimum (1.5.22 on macOS, 1.5.30
+//      on Linux) or with no version printed is used, or a newer version
+//      (including 1.10.0) is refused; an unsupported platform (win32) is
+//      accepted; Linux without a desktop keyring socket at
+//      /run/user/<uid>/bus passes detect instead of failing truthfully and
+//      letting a list move on; or an existing admin_settings.json does not
+//      stop detect and start on macOS and Linux.
 //  T27b. detect runs `agy models`, which ignores every settings-folder
 //      option: on agy 1.5.22 it wrote into ~/.gemini/antigravity-cli and
 //      started the developer's own MCP servers (acceptance run 1).
@@ -119,12 +122,15 @@
 //      path 4).
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { createServer } from "node:net";
+import type { Server } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { AGY_MIN_VERSION, agyCheck, agyVersionSupported, antigravityDriver, checkToolCall, copyUnchanged, detectAntigravity, leftover, reviewCopy, settingsProblem, stripCopy } from "../src/agents/antigravity.js";
+import { AGY_MIN_VERSION, agyAdminSettingsPath, agyCheck, agyVersionSupported, antigravityDriver, checkToolCall, copyUnchanged, detectAntigravity, leftover, reviewCopy, settingsProblem, stripCopy } from "../src/agents/antigravity.js";
 import { cannotServe, isBreach } from "../src/agents/driver.js";
-import type { ReviewerSession, Turn } from "../src/agents/driver.js";
+import type { ReviewerDriver, ReviewerSession, Turn } from "../src/agents/driver.js";
+import { entryCanStart } from "../src/review-change.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
 const root = resolve(__dirname, "../../..");
@@ -135,10 +141,23 @@ const supportedPlatform = process.platform === "darwin" || process.platform === 
 
 afterAll(removeTempDirs);
 const open: ReviewerSession[] = [];
+const sockets: Server[] = [];
 afterEach(async () => {
   for (const s of open.splice(0)) await s.close();
+  for (const srv of sockets.splice(0)) await new Promise<void>((done) => srv.close(() => done()));
   vi.unstubAllEnvs();
 });
+
+async function tempBusSocket(): Promise<string> {
+  const path = join(tempDir("oq-agy-bus-"), "bus");
+  const srv = createServer();
+  await new Promise<void>((done, fail) => {
+    srv.once("error", fail);
+    srv.listen(path, () => done());
+  });
+  sockets.push(srv);
+  return path;
+}
 
 type Case = Record<string, unknown>;
 // A review checkout under a fresh OpenQodex home, and the stand-in as `agy`.
@@ -206,9 +225,11 @@ describe("the launch (T1, T2, T3, T29)", () => {
     const shell = process.env.SHELL?.startsWith("/") ? ["SHELL"] : [];
     // macOS adds __CF_USER_TEXT_ENCODING to every process it starts, even
     // under `env -i`; it is not the developer's.
-    expect(Object.keys(run!.env).filter((k) => k !== "__CF_USER_TEXT_ENCODING").sort()).toEqual([...kept, ...shell, "PATH", "GEMINI_HOME", "AGY_ACP_FORCE_FILE_STORAGE", "AGY_CLI_DISABLE_AUTO_UPDATE", "OPENQODEX_REVIEW_DEPTH"].sort());
+    expect(Object.keys(run!.env).filter((k) => k !== "__CF_USER_TEXT_ENCODING").sort()).toEqual([...kept, ...shell, "PATH", "GEMINI_HOME", "AGY_CLI_DISABLE_AUTO_UPDATE", "OPENQODEX_REVIEW_DEPTH"].sort());
     expect(run!.env.PATH).toBe(`${s.binDir}:/usr/bin:/bin:/usr/sbin:/sbin`);
-    expect(run!.env).toMatchObject({ GEMINI_HOME: home, AGY_ACP_FORCE_FILE_STORAGE: "1", AGY_CLI_DISABLE_AUTO_UPDATE: "true", OPENQODEX_REVIEW_DEPTH: "1" });
+    expect(run!.env).toMatchObject({ GEMINI_HOME: home, AGY_CLI_DISABLE_AUTO_UPDATE: "true", OPENQODEX_REVIEW_DEPTH: "1" });
+    expect(run!.env).not.toHaveProperty("AGY_ACP_FORCE_FILE_STORAGE");
+    expect(run!.env).not.toHaveProperty("AGY_CLI_FORCE_FILE_TOKEN_STORAGE");
   });
 
   it("T2. the settings folder holds one profile, its random name is --agent, its front matter is the tested one", async () => {
@@ -954,10 +975,9 @@ describe("detect (T27)", () => {
   });
 
   for (const version of ["1.5.21", "1.4.99", "0.9.9"]) {
-    it.skipIf(!supportedPlatform)(`T27. agy ${version} is refused as older than 1.5.22`, async () => {
+    it.skipIf(!supportedPlatform)(`T27. macOS refuses agy ${version} as older than 1.5.22`, async () => {
       const s = setup({ version });
-      vi.stubEnv("PATH", `${s.binDir}:/usr/bin:/bin`);
-      expect(await detectAntigravity(tempDir("oq-agy-repo-"))).toEqual({
+      expect(await detectAntigravity(tempDir("oq-agy-repo-"), { ...process.env, PATH: `${s.binDir}:/usr/bin:/bin` }, "darwin")).toEqual({
         ok: false,
         missing: `Antigravity ${version} is older than the minimum version OpenQodex supports (1.5.22)`,
         fix: "update agy to 1.5.22 or newer, or use another reviewer (claude, codex or a keyed provider)",
@@ -966,34 +986,79 @@ describe("detect (T27)", () => {
   }
 
   for (const version of ["1.5.22", "1.5.23", "1.6.0", "1.10.0", "2.0.0"]) {
-    it.skipIf(!supportedPlatform)(`T27. agy ${version} is accepted as >= 1.5.22`, async () => {
+    it.skipIf(!supportedPlatform)(`T27. macOS accepts agy ${version} as >= 1.5.22`, async () => {
       const s = setup({ version });
-      vi.stubEnv("PATH", `${s.binDir}:/usr/bin:/bin`);
-      expect(await detectAntigravity(tempDir("oq-agy-repo-"))).toEqual({ ok: true, version, bin: s.bin });
+      expect(await detectAntigravity(tempDir("oq-agy-repo-"), { ...process.env, PATH: `${s.binDir}:/usr/bin:/bin` }, "darwin")).toEqual({ ok: true, version, bin: s.bin });
     });
   }
 
-  for (const platform of ["darwin", "linux"] as const) {
-    it.skipIf(!supportedPlatform)(`T27. platform ${platform} is accepted`, async () => {
-      const s = setup({ version: "1.5.30" });
-      expect(await detectAntigravity(tempDir("oq-agy-repo-"), { ...process.env, PATH: `${s.binDir}:/usr/bin:/bin` }, platform)).toEqual({ ok: true, version: "1.5.30", bin: s.bin });
-    });
-  }
-
-  for (const platform of ["win32", "freebsd"] as const) {
-    it(`T27. unsupported platform ${platform} is refused with macOS and Linux message`, async () => {
-      expect(await detectAntigravity(tempDir("oq-agy-repo-"), process.env, platform)).toEqual({
+  for (const version of ["1.5.22", "1.5.29"]) {
+    it.skipIf(!supportedPlatform)(`T27. Linux refuses agy ${version} as older than 1.5.30`, async () => {
+      const s = setup({ version });
+      const busPath = await tempBusSocket();
+      expect(await detectAntigravity(tempDir("oq-agy-repo-"), { ...process.env, PATH: `${s.binDir}:/usr/bin:/bin` }, "linux", { busPath })).toEqual({
         ok: false,
-        missing: "The Antigravity reviewer is tested on macOS and Linux only.",
-        fix: "use another reviewer (claude, codex or a keyed provider)",
+        missing: `Antigravity ${version} is older than the minimum version OpenQodex supports (1.5.30)`,
+        fix: "update agy to 1.5.30 or newer, or use another reviewer (claude, codex or a keyed provider)",
       });
     });
   }
 
+  for (const version of ["1.5.30", "1.10.0"]) {
+    it.skipIf(!supportedPlatform)(`T27. Linux with a desktop keyring socket accepts agy ${version}`, async () => {
+      const s = setup({ version });
+      const busPath = await tempBusSocket();
+      expect(await detectAntigravity(tempDir("oq-agy-repo-"), { ...process.env, PATH: `${s.binDir}:/usr/bin:/bin` }, "linux", { busPath })).toEqual({ ok: true, version, bin: s.bin });
+    });
+  }
+
+  it.skipIf(!supportedPlatform)("T27. Linux without a desktop keyring socket fails detect truthfully and a list moves on", async () => {
+    const s = setup({ version: "1.5.30" });
+    const missingBus = join(tempDir("oq-agy-nobus-"), "bus");
+    const env = { ...process.env, PATH: `${s.binDir}:/usr/bin:/bin` };
+    const refused = await detectAntigravity(tempDir("oq-agy-repo-"), env, "linux", { busPath: missingBus });
+    expect(refused).toEqual({
+      ok: false,
+      missing: `No desktop keyring socket was found at ${missingBus}. Antigravity needs one on Linux`,
+      fix: "use another reviewer (claude, codex or a keyed provider)",
+    });
+    // A regular file in place of the socket is also refused.
+    writeFileSync(missingBus, "not a socket");
+    expect((await detectAntigravity(tempDir("oq-agy-repo-"), env, "linux", { busPath: missingBus })).ok).toBe(false);
+    // A reviewer list skips this entry and moves on to the next one.
+    const agyLinux: ReviewerDriver = { ...antigravityDriver, detect: (root) => detectAntigravity(root, env, "linux", { busPath: missingBus }) };
+    const claudeReady: ReviewerDriver = { name: "claude", traced: true, detect: async () => ({ ok: true, version: "2.1.289", bin: "/fake/claude" }), start: antigravityDriver.start };
+    const first = await entryCanStart({ tool: "antigravity" }, [agyLinux, claudeReady], tempDir("oq-agy-repo-"));
+    expect(first.ok).toBe(false);
+    const second = await entryCanStart({ tool: "claude" }, [agyLinux, claudeReady], tempDir("oq-agy-repo-"));
+    expect(second.ok).toBe(true);
+  });
+
+  for (const platform of ["darwin", "linux"] as const) {
+    it.skipIf(!supportedPlatform)(`T27. ${platform} refuses to start when admin_settings.json exists`, async () => {
+      expect(agyAdminSettingsPath(platform)).toBe(platform === "linux" ? "/etc/antigravity/admin_settings.json" : "/Library/Application Support/Antigravity/admin_settings.json");
+      const s = setup({ version: "1.5.30" });
+      const adminPath = join(tempDir("oq-agy-admin-"), "admin_settings.json");
+      writeFileSync(adminPath, '{"gateway":{"enabled":true}}');
+      const busPath = platform === "linux" ? await tempBusSocket() : undefined;
+      expect(await detectAntigravity(tempDir("oq-agy-repo-"), { ...process.env, PATH: `${s.binDir}:/usr/bin:/bin` }, platform, { adminPath, busPath })).toEqual({
+        ok: false,
+        missing: `Antigravity cannot run sealed because ${adminPath} exists and cannot be turned off`,
+        fix: "use another reviewer (claude, codex or a keyed provider)",
+      });
+      expect(existsSync(join(s.binDir, "version-cwd"))).toBe(false);
+    });
+  }
+
+  it("T27. unsupported platform win32 is refused", async () => {
+    const result = await detectAntigravity(tempDir("oq-agy-repo-"), process.env, "win32");
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.fix).toContain("use another reviewer");
+  });
+
   it.skipIf(!supportedPlatform)("T27. agy --version with no version number is refused", async () => {
     const s = setup({ version: "agy dev" });
-    vi.stubEnv("PATH", `${s.binDir}:/usr/bin:/bin`);
-    expect(await detectAntigravity(tempDir("oq-agy-repo-"))).toEqual({
+    expect(await detectAntigravity(tempDir("oq-agy-repo-"), { ...process.env, PATH: `${s.binDir}:/usr/bin:/bin` }, "darwin")).toEqual({
       ok: false,
       missing: "agy --version printed no version number, so openqodex cannot tell whether it is 1.5.22 or newer",
       fix: "use another reviewer (claude, codex or a keyed provider)",
@@ -1002,31 +1067,24 @@ describe("detect (T27)", () => {
 
   it.skipIf(!supportedPlatform)("T27b. agy 1.5.22 is ready from its version alone; detect never runs agy models", async () => {
     const s = setup({ signedIn: false });
-    vi.stubEnv("PATH", `${s.binDir}:/usr/bin:/bin`);
-    expect(await detectAntigravity(tempDir("oq-agy-repo-"))).toEqual({ ok: true, version: "1.5.22", bin: s.bin });
+    expect(await detectAntigravity(tempDir("oq-agy-repo-"), { ...process.env, PATH: `${s.binDir}:/usr/bin:/bin` }, "darwin")).toEqual({ ok: true, version: "1.5.22", bin: s.bin });
     expect(existsSync(join(s.binDir, "models-ran"))).toBe(false);
   });
 
   it.skipIf(!supportedPlatform)("T27d. a temporary folder detect cannot make is a failed detect, not a throw", async () => {
     const s = setup();
-    vi.stubEnv("PATH", `${s.binDir}:/usr/bin:/bin`);
     const repo = tempDir("oq-agy-repo-");
     vi.stubEnv("TMPDIR", "/oq-nowhere/tmp");
-    expect(await detectAntigravity(repo)).toMatchObject({ ok: false, missing: expect.stringMatching(/^agy --version failed: /) });
+    expect(await detectAntigravity(repo, { ...process.env, PATH: `${s.binDir}:/usr/bin:/bin` }, "darwin")).toMatchObject({ ok: false, missing: expect.stringMatching(/^agy --version failed: /) });
   });
 
   it.skipIf(!supportedPlatform)("T27c. agy --version runs in a fresh temporary folder, never the caller's, and the folder goes after", async () => {
     const s = setup();
-    vi.stubEnv("PATH", `${s.binDir}:/usr/bin:/bin`);
     const repo = tempDir("oq-agy-repo-");
-    expect(await detectAntigravity(repo)).toMatchObject({ ok: true });
+    expect(await detectAntigravity(repo, { ...process.env, PATH: `${s.binDir}:/usr/bin:/bin` }, "darwin")).toMatchObject({ ok: true });
     const ran = readFileSync(join(s.binDir, "version-cwd"), "utf8");
     expect(ran).not.toBe(realpathSync(process.cwd()));
     expect(ran.startsWith(realpathSync(tmpdir()))).toBe(true);
     expect(existsSync(ran)).toBe(false);
-  });
-
-  it.skipIf(supportedPlatform)("T27. another system is told the reviewer is tested on macOS and Linux only", async () => {
-    expect(await detectAntigravity(tempDir("oq-agy-repo-"))).toMatchObject({ ok: false, missing: "The Antigravity reviewer is tested on macOS and Linux only." });
   });
 });
