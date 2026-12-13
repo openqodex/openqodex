@@ -188,17 +188,18 @@ function review(dir: string, driver: ReviewerDriver, extra: string[] = [], repor
 const pathOf = (label: string, text: string): string => /^(?:Report|Markdown): (.+)$/m.exec(text.split("\n").filter((l) => l.startsWith(`${label}: `)).join("\n"))?.[1] ?? "";
 
 describe("the receipt", () => {
-  it("1. prints the verdict, one line per finding, the summary and the absolute paths of report.html and report.md, and no finding's prose, with --quiet and from another folder", async () => {
+  it("1. prints the verdict, open findings with why it matters, folds lower severities, and prints absolute paths with --quiet and from another folder", async () => {
     const dir = repo();
     expect(process.cwd()).not.toBe(dir);
     expect(await review(dir, fake([three]), ["--quiet"])).toBe(0);
     const lines = out.trimEnd().split("\n");
     expect(lines[0]).toBe("Passed with warnings: 3 findings (1 critical, 1 major, 1 minor)");
-    expect(lines).toContain("Summary: Reviewed units u1. The operation changed.");
-    expect(lines).toContain("1. Critical bug: README line <script>alert(1)</script> (README.md:2)");
-    expect(lines).toContain("2. Major security: Admin function callable by anyone (db/x.sql:1)");
-    expect(lines).toContain("3. Minor maintainability: Function body is a placeholder (db/x.sql:2)");
-    for (const prose of ["Problem:", "Fix:", "Why it matters:", "default execute grant", "Revoke execute"]) expect(out).not.toContain(prose);
+    expect(out).not.toContain("Summary:");
+    expect(out).toContain(" 1  critical bug  README line <script>alert(1)</script>");
+    expect(out).toContain("README.md:2");
+    expect(out).toContain("Readers learn nothing.");
+    expect(out).toContain("Other findings, numbers 2 to 3: 1 major, 1 minor.");
+    for (const prose of ["Problem:", "Fix:", "Why it matters:", "Revoke execute"]) expect(out).not.toContain(prose);
     const html = pathOf("Report", out);
     const md = pathOf("Markdown", out);
     expect(isAbsolute(html)).toBe(true);
@@ -206,7 +207,8 @@ describe("the receipt", () => {
     expect(html.endsWith("/report.html")).toBe(true);
     expect(md).toBe(html.replace(/report\.html$/, "report.md"));
     expect(existsSync(html) && existsSync(md)).toBe(true);
-    expect(lines.slice(-2)).toEqual([`Report: ${html}`, `Markdown: ${md}`]);
+    expect(lines.slice(-3, -1)).toEqual([`Report: ${html}`, `Markdown: ${md}`]);
+    expect(lines.at(-1)).toMatch(/^Review on every pull request: https:\/\/agents\.qodex\.ai\//);
     // Progress is gone with --quiet; the paths are results, on stdout.
     expect(err).not.toMatch(/Reviewer|Report:|Markdown:/);
   });
@@ -244,7 +246,7 @@ describe("the receipt", () => {
 });
 
 describe("report.html", () => {
-  it("4. holds every finding once under its line, every changed file and the verdict of report.json, readable by its owner only", async () => {
+  it("4. holds every finding once with its code excerpt, every changed file and the verdict of report.json, readable by its owner only", async () => {
     const dir = repo();
     expect(await review(dir, fake([three]))).toBe(0);
     const path = pathOf("Report", out);
@@ -257,8 +259,9 @@ describe("report.html", () => {
     expect(html).toContain("README.md");
     expect(html).toContain("CREATE OR REPLACE FUNCTION public.admin_get_hygiene()");
     expect(report.verdict).toBe("passed");
-    expect(html).toContain("Passed with warnings: 3 findings (1 critical, 1 major, 1 minor)");
-    expect(html).not.toMatch(/<script/i);
+    expect(html).toContain("Passed with warnings");
+    expect(html.split("<script>").length - 1).toBe(1);
+    expect(html).not.toContain("<script>alert(1)</script>");
     expect(html).toContain("README line &lt;script&gt;alert(1)&lt;/script&gt;");
   });
 
@@ -280,7 +283,7 @@ describe("report.html", () => {
     expect(await runReview({ flags: global, scope: {}, all: true, noGraph: true, only: "sqllint", reviewer: "auto", timeoutMs: 60_000, drivers: [fake([answer])] }), err).toBe(0);
     const html = readFileSync(pathOf("Report", out), "utf8");
     expect(html.split('id="f1"').length - 1).toBe(1);
-    expect(html).toContain("lines 1 to 2");
+    expect(html).toContain("db/x.sql:1");
     expect(html).toContain("CREATE OR REPLACE FUNCTION public.admin_get_hygiene()");
     expect(html).not.toContain("@@ -");
     expect(html).not.toContain("Diffs for");
@@ -320,7 +323,8 @@ describe("7. the two-step review", () => {
     expect(done.status, done.stderr).toBe(0);
     const html = pathOf("Report", done.stdout);
     expect(html).toBe(join(realpathSync(dir), "report.html"));
-    expect(done.stdout).toContain("1. Minor maintainability: Notes have no heading (notes.txt:1)");
+    expect(done.stdout).toContain(" 1  minor maintainability  Notes have no heading");
+    expect(done.stdout).toContain("notes.txt:1");
     const page = readFileSync(html, "utf8");
     expect(page).toContain("first line of the notes");
     expect(page.split('id="f1"').length - 1).toBe(1);
@@ -565,7 +569,7 @@ it("findings resolves possible issues after observations without changing all", 
     return { ...turn, finalText: JSON.stringify(value) };
   };
   expect(await review(dir, fake([answer]))).toBe(0);
-  expect(out).toContain("4. Minor bug: Possible operation");
+  expect(out).toContain("Not counted, number 4: 1 possible issue.");
   out = "";
   expect(await findings(["4", "--cwd", dir])).toBe(0);
   expect(out).toContain("4. Minor bug: Possible operation");

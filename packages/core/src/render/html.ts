@@ -402,7 +402,7 @@ function findingCard(
   const twin = twins.length ? `<p class="ev"><span>Same line as</span>${twins.map((k) => `<a class="tag same" href="#f${k}">finding ${k}</a>`).join("")}</p>` : "";
   const source = findingSource(f) === "scanner" ? text(String(f.source ?? "a scanner").split(":")[0]) : "the reviewer";
   const conf = typeof f.confidence === "number" ? ` Confidence ${num(f.confidence)}.` : "";
-  const foundBy = named && f.found_by?.length ? ` Found by ${text(f.found_by.join(", "))}.` : "";
+  const foundBy = (groupName !== "findings" || named) && f.found_by?.length ? ` Found by: ${text(f.found_by.join(", "))}.` : "";
   const side = code || suggested || evidence || twin ? `<div class="side">${code}${suggested}${evidence}${twin}</div>` : "";
   const facts: string[] = [`<div><dt>Problem</dt><dd>${prose(problem)}</dd></div>`];
   if (f.consequence) facts.push(`<div><dt>Why it matters</dt><dd>${prose(f.consequence)}</dd></div>`);
@@ -571,6 +571,9 @@ export function renderHtml(input: HtmlInput): string {
         ? `${smallWord(findings.length)} ${findings.length === 1 ? "finding does" : "findings do"} not block.`
         : "The review found nothing on the changed lines.";
 
+  const vLine = verdictLine(report);
+  const noFindingsGap = complete && vLine.startsWith("No findings from ");
+  const hasScannerGap = complete && (noFindingsGap || vLine.includes(" did not run"));
   let sub: string;
   if (!complete) {
     sub =
@@ -579,14 +582,17 @@ export function renderHtml(input: HtmlInput): string {
         : "An incomplete review does not block a push.";
   } else if (report.verdict === "blocked" && threshold !== null) {
     const below = findings.length - blockers;
-    sub =
+    const baseSub =
       below > 0
         ? `The block level is ${threshold}. ${plural(below, "finding is", "findings are")} below it and do not block.`
         : `The block level is ${threshold}. Every finding stops the push.`;
+    sub = hasScannerGap ? `${baseSub} ${vLine}.` : baseSub;
+  } else if (noFindingsGap) {
+    sub = `${vLine}.`;
   } else {
     const rangePart = !wholeRepo && totalRanges > 0 ? `All ${group(totalRanges)} changed ranges were examined.` : "";
     const scanPart = scannerShortSummary(scanners);
-    sub = [rangePart, scanPart].filter(Boolean).join(" ") || verdictLine(report);
+    sub = hasScannerGap ? `${vLine}.` : [rangePart, scanPart].filter(Boolean).join(" ") || `${vLine}.`;
   }
 
   const blockNumbers = openList.map((_, i) => i + 1);
@@ -699,9 +705,11 @@ ${
   // Three plain lines to share in a pull request: no path, no finding text, no code.
   const line1 = !complete
     ? `OpenQodex review: incomplete. ${timedOutSessions > 0 ? `${timedOutSessions} of ${sessions.length} reviewer sessions timed out.` : "The review did not finish."}`
-    : report.verdict === "blocked" && threshold !== null
-      ? `OpenQodex review: blocked. ${plural(blockers, "finding is", "findings are")} at or above ${threshold}.`
-      : `OpenQodex review: passed${findings.length > 0 ? "" : ", no findings"}.`;
+    : noFindingsGap
+      ? `OpenQodex review: ${vLine}.`
+      : report.verdict === "blocked" && threshold !== null
+        ? `OpenQodex review: blocked. ${plural(blockers, "finding is", "findings are")} at or above ${threshold}.`
+        : `OpenQodex review: passed${findings.length > 0 ? "" : ", no findings"}.`;
   const rangeSummary = !wholeRepo && totalRanges > 0
     ? `${unreadCount > 0 ? `${group(coveredRanges)} of ${group(totalRanges)}` : `all ${group(totalRanges)}`} changed ranges in `
     : "";
@@ -985,7 +993,7 @@ ${
         coverageDetailItems.push(`<p>${label}: ${cov.files_not_read.map((p) => text(p)).join(", ")}.</p>`);
       }
     }
-    if (completion.refused.length > 0) {
+    if (completion.refused?.length) {
       coverageDetailItems.push(`<p>Refused requests: ${completion.refused.map((r) => text(r)).join(", ")}.</p>`);
     }
   }
@@ -1207,7 +1215,7 @@ export function renderUnavailableHtml(input: { changeId: string; reasons: string
 <main>
 <div class="wrap">
 <section class="hero">
-<p class="state tone-fail"><i></i>Review unavailable</p>
+<p class="state tone-fail"><i></i>Full review unavailable</p>
 <h1>No reviewer could start. <span>This is not a review of the change.</span></h1>
 <p class="sub">Unchecked scanner candidates are saved beside this file.</p>
 <div class="next"><span class="next-label">Review with the agent you are in instead:</span><div class="cmd"><code>${text(input.fallback)}</code></div></div>

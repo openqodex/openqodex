@@ -5,7 +5,7 @@
 import { afterAll, expect, it } from "vitest";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildFindBrief, buildVerifyBrief, changedHunks, completionRecord, diffIndex, hunkRows, readCoverage, renderReceipt, setFragmentSource, singlePassCoverage, stagedDiffCache } from "@openqodex/core";
+import { buildFindBrief, buildVerifyBrief, changedHunks, completionRecord, diffIndex, hunkRows, readCoverage, renderReceipt, renderReview, setFragmentSource, singlePassCoverage, stagedDiffCache } from "@openqodex/core";
 import type { HunkRef, ReviewUnit, ReviewerRecord } from "@openqodex/core";
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { longestBrief, MAX_BRIEF_BYTES, obligations, unitsOf } from "../src/units.js";
@@ -153,9 +153,12 @@ it("R3.7 labels a renamed file's fragments the same in brief, page, given, missi
   // Each part's heading names the line once, in the label's form.
   expect(brief).toContain("### h6 a.js 7-7 (part 6 of 6) (a.js: line 7, bytes 236,001 to 300,000 of 300,000)");
   expect(brief).toContain("### h3 a.js 7-7 (part 3 of 6) (old.js: old line 7, bytes 236,001 to 300,000 of 300,000) (old lines 7-7)");
-  // The receipt names the missing bytes by the same label.
-  const report = { completion: missingRecord, findings: [], observations: [], possible: [], not_reviewed: [], notes: [], stats: { files: 1, additions: 1, deletions: 1 }, change_id: "abcdef123456", base: { ref: "main" }, summary: null, verdict: "pass" } as never;
-  expect(renderReceipt(report, { html: "r.html", md: "r.md" })).toContain(`Missing: 2 changed ranges were not examined; a.js:7 (deletion a.js#replacement0:7, old lines 7-7); ${oldLabel} (deletion a.js#replacement0:7, old lines 7-7); a.js:7; ${newLabel}\n`);
+  // The receipt summarizes the unread ranges; the markdown report names the missing bytes by the same label.
+  const report = { completion: missingRecord, findings: [], observations: [], possible: [], outside_change: [], low_confidence: [], dropped: [], scanners: [], not_reviewed: [], not_reviewed_paths: [], notes: [], stats: { files: 1, additions: 1, deletions: 1 }, change_id: "abcdef123456", base: { ref: "main", sha: "0".repeat(40) }, block_on_severity: null, summary: null, verdict: "incomplete" } as never;
+  expect(renderReceipt(report, { html: "r.html", md: "r.md" })).toContain("Not reviewed: 2 of 2 changed ranges, in 1 file.");
+  const fullMd = renderReview(report, { format: "markdown" });
+  expect(fullMd).toContain(oldLabel);
+  expect(fullMd).toContain(newLabel);
   // The per-file line prints each path once, from the labels alone.
   expect(fileCoverageLines(full)).toEqual([[`a.js: line 7, bytes 1 to 298,000 of 300,000 brief`, `${newLabel} page`, `old.js: old line 7, bytes 1 to 298,000 of 300,000 (deletion a.js#replacement0:7) brief`, `${oldLabel} (deletion a.js#replacement0:7) page`].join(", ")]);
 });

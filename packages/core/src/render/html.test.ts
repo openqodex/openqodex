@@ -50,7 +50,9 @@ import { makeChange, makeScan } from "../test-fixtures.js";
 import type { Change, CompletionRecord, Report, ReportFinding } from "../types.js";
 import { DISPLAY_MAX_BYTES, DISPLAY_MAX_ROWS, buildDisplay, buildExcerptDisplay, checkDisplay, displayHunks, displayJson } from "./display.js";
 import type { Display, DisplayRow } from "./display.js";
-import { renderHtml } from "./html.js";
+import { FINDING_CODE_MAX_BYTES, renderHtml } from "./html.js";
+import { REPORT_JS } from "./html-script.js";
+import { summarizeRepoHistory } from "./common.js";
 import { renderMarkdown } from "./markdown.js";
 import { renderReceipt, renderReview } from "./review.js";
 
@@ -168,7 +170,9 @@ describe("report.html", () => {
       source: "lens:<b>x</b>",
     });
     const html = page(report(change, { findings: [hostile], summary: "<iframe src=//evil>" }), change);
-    expect(html).not.toMatch(/<script/i);
+    // Only the one built-in script element may appear; hostile tags are escaped.
+    expect(count(html, "<script>")).toBe(1);
+    expect(html).not.toContain("<script>alert(");
     expect(html).not.toMatch(/<img/i);
     expect(html).not.toMatch(/<iframe/i);
     expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
@@ -182,26 +186,38 @@ describe("report.html", () => {
     expect(out).not.toMatch(/id="[^"]*app\//);
   });
 
-  it("2. loads nothing and runs nothing: no script, no source, one outgoing link with no referrer, no style attribute, a policy that allows its own stylesheet only", () => {
+  it("2. loads nothing outside, has no vh or inline style, and pins both the stylesheet and the one script by sha256 hash", () => {
     const change = fixtureChange();
     const html = page(report(change), change);
-    expect(html).not.toMatch(/<script|<link|<img|<iframe|<object|<embed|<form|<base/i);
+    expect(html).not.toMatch(/<link|<img|<iframe|<object|<embed|<form|<base/i);
     expect(html).not.toMatch(/\s(src|action|formaction|srcset)=/i);
-    // The closing line's link is the one address on the page, and it sends no referrer.
+    expect(html).not.toMatch(/\d(?:vh|svh|lvh|dvh)\b/i);
+    // The closing line's link is the one http(s) URL on the page, and sends no referrer.
     const hosted = "https://agents.qodex.ai/login/pr-review?utm_source=openqodex&amp;utm_medium=local-report";
     expect(html.match(/href="(?!#)[^"]*"/g)).toEqual([`href="${hosted}"`]);
+    expect(html.match(/https?:\/\/[^"'\s<>]+/g)).toEqual([hosted]);
     expect(html).toContain(`<a href="${hosted}" rel="noreferrer">`);
     expect(html).toContain('<meta name="referrer" content="no-referrer">');
     expect(html).not.toMatch(/\sstyle=/i);
     expect(html).not.toMatch(/\son[a-z]+=/i);
-    const css = /<style>([\s\S]*?)<\/style>/.exec(html)?.[1] ?? "";
     expect(count(html, "<style>")).toBe(1);
-    const hash = createHash("sha256").update(css, "utf8").digest("base64");
+    expect(count(html, "<script>")).toBe(1);
+    const css = /<style>([\s\S]*?)<\/style>/.exec(html)?.[1] ?? "";
+    const js = /<script>([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
+    expect(js).toBe(REPORT_JS);
+    const cssHash = createHash("sha256").update(css, "utf8").digest("base64");
+    const jsHash = createHash("sha256").update(js, "utf8").digest("base64");
     const policy = /<meta http-equiv="Content-Security-Policy" content="([^"]+)">/.exec(html)?.[1] ?? "";
     expect(policy).toContain("default-src 'none'");
-    expect(policy).toContain(`style-src 'sha256-${hash}'`);
+    expect(policy).toContain(`style-src 'sha256-${cssHash}'`);
+    expect(policy).toContain(`script-src 'sha256-${jsHash}'`);
     expect(policy).not.toContain("unsafe-inline");
-    expect(policy).toContain("script-src 'none'");
+    expect(policy).toContain("connect-src 'none'");
+    expect(policy).toContain("img-src 'none'");
+    expect(policy).toContain("font-src 'none'");
+    // Footer truthfully describes the one built-in script.
+    expect(html).toContain("It runs one built-in script and makes no outside request.");
+    expect(html).not.toContain("runs no script");
     // Every other href is an anchor in the page.
     for (const href of html.match(/href="#([^"]*)"/g) ?? []) expect(href).toMatch(/^href="#[a-z0-9-]+"$/);
   });
@@ -259,27 +275,25 @@ describe("report.html", () => {
     expect(html).not.toContain(last.slice(0, 12));
   });
 
-  it("4. shows each finding once, right under the line it cites", () => {
+  it("4. shows each finding once with its code excerpt and cited line highlighted", () => {
     const change = fixtureChange();
     const html = page(report(change), change);
     expect(count(html, 'id="f1"')).toBe(1);
-    const row = html.indexOf('num-new" data-n="14"');
     const card = html.indexOf('id="f1"');
-    expect(row).toBeGreaterThan(-1);
-    expect(card).toBeGreaterThan(row);
-    expect(html.indexOf('num-new" data-n="15"')).toBeGreaterThan(card);
-    // The cited line is marked with the finding's severity.
-    expect(html).toMatch(/<tr class="line line-add line-flagged sev-major"><td class="num num-old"><\/td><td class="num num-new" data-n="14">/);
+    const hitRow = html.indexOf('<tr class="a hit"><td class="ln" data-n="14">');
+    expect(card).toBeGreaterThan(-1);
+    expect(hitRow).toBeGreaterThan(card);
+    // The full diff table of every file is no longer in the page.
+    expect(html).not.toContain('<table class="diff">');
   });
 
-  it("5. puts a finding on a line the page does not show in a labelled group of its file", () => {
+  it("5. keeps a finding whose cited line is absent from the display without inventing code", () => {
     const change = fixtureChange();
     const html = page(report(change, { findings: [agentFinding({ line_number: 40, line_end: 41 })] }), change);
     expect(count(html, 'id="f1"')).toBe(1);
-    const group = html.indexOf("Not on a line shown above");
-    expect(group).toBeGreaterThan(html.indexOf('num-new" data-n="15"'));
-    expect(html.indexOf('id="f1"')).toBeGreaterThan(group);
     expect(html).toContain("app/search.py:40-41");
+    expect(html).toContain("The query interpolates the q request parameter.");
+    expect(html).not.toContain('<table class="rows">');
   });
 
   it("6. writes a page for a review with no findings that says so", () => {
@@ -288,7 +302,7 @@ describe("report.html", () => {
     expect(html).toContain("No findings from 3 of 4 scanners; 1 did not run (1 not installed)");
     expect(html).toContain("No findings on the changed lines.");
     expect(html).not.toContain('id="f1"');
-    expect(html).toContain('id="file-1"');
+    expect(html).toContain('id="files"');
   });
 
   it("23. names the model and effort the reviewer was asked for, and none when none was set", () => {
@@ -298,15 +312,15 @@ describe("report.html", () => {
     expect(page(report(change), change)).toContain("claude 2.1.293, 60 s");
   });
 
-  it("7. shows what an incomplete review is missing first, and its findings as findings so far", () => {
+  it("7. shows an incomplete review as Wait to push and labels its findings as findings so far", () => {
     const change = fixtureChange();
     const completion: CompletionRecord = { ...COMPLETE, status: "incomplete", missing: ["the reviewer timed out and was stopped"] };
     const html = page(report(change, { verdict: "incomplete", completion }), change);
     const verdict = html.indexOf("Review incomplete");
-    const missing = html.indexOf("the reviewer timed out and was stopped");
     expect(verdict).toBeGreaterThan(-1);
-    expect(missing).toBeGreaterThan(verdict);
-    expect(missing).toBeLessThan(html.indexOf("Findings so far"));
+    expect(html).toContain("Wait to push.");
+    expect(html).toContain("Findings so far");
+    expect(html).toContain("the reviewer timed out and was stopped");
   });
 
   it("8. reads a removed line that looks like a header as a removed line", async () => {
@@ -320,7 +334,7 @@ describe("report.html", () => {
     ]);
   });
 
-  it("9. keeps a binary file, a renamed file and a file over the size cap, each with a note", () => {
+  it("9. keeps a binary file, a renamed file and a file over the size cap in the file list with their notes", () => {
     const change: Change = {
       ...fixtureChange(),
       files: [
@@ -333,9 +347,9 @@ describe("report.html", () => {
     };
     const html = page(report(change, { findings: [] }), change);
     for (const path of ["logo.png", "new/name.py", "old/name.py", "big.json"]) expect(html).toContain(path);
-    expect(html).toContain("Diff not shown: binary file");
+    expect(html).toContain("binary file");
     expect(html).toContain("renamed from old/name.py");
-    expect(html).toContain("Diff not shown: the change to this file is over the size the review takes");
+    expect(html).toContain("the change to this file is over the size the review takes");
   });
 
   it("10. keeps no more source rows than its bound and names the files left out", () => {
@@ -359,7 +373,7 @@ describe("report.html", () => {
     expect(checkDisplay(null, change.id)).toBeNull();
   });
 
-  it("14. shows the reviewer's summary under the verdict", () => {
+  it("14. shows the reviewer's summary under the run section", () => {
     const change = fixtureChange();
     const html = page(report(change), change);
     expect(html.indexOf("Builds the search query from the request")).toBeGreaterThan(html.indexOf("Passed with warnings"));
@@ -372,46 +386,125 @@ describe("report.html", () => {
     const md = renderReview(r, { format: "terminal" });
     expect(md).toContain("Reads outside the snapshot: not recorded by Codex");
     const html = page(r, change);
-    expect(html).toContain("<dt>Files the reviewer opened</dt><dd>not recorded by Codex</dd>");
-    expect(html).toContain("<dt>Reads outside the snapshot</dt><dd>not recorded by Codex</dd>");
+    expect(html).toContain("Files the reviewer opened: not recorded by Codex.");
+    expect(html).toContain("Reads outside the snapshot: not recorded by Codex.");
+  });
+
+  it("26. open rule with a block level opens every finding at or above it with no cap and folds the rest", () => {
+    const change = fixtureChange();
+    const sevenMajors = Array.from({ length: 7 }, (_, i) => agentFinding({ severity: "major", title: `Major ${i + 1}`, line_number: 14, line_end: 14 }));
+    const twoMinors = Array.from({ length: 2 }, (_, i) => agentFinding({ severity: "minor", title: `Minor ${i + 1}`, line_number: 15, line_end: 15 }));
+    const html = page(report(change, { verdict: "blocked", block_on_severity: "major", findings: [...sevenMajors, ...twoMinors] }), change);
+    expect(html).toContain("Rule: every finding at or above the block level, major, is open.");
+    for (let n = 1; n <= 7; n++) expect(html).toMatch(new RegExp(`id="f${n}"[^>]*data-rule open>`));
+    for (let n = 8; n <= 9; n++) expect(html).not.toMatch(new RegExp(`id="f${n}"[^>]*open>`));
+    expect(html).toContain("Nothing is left out of this page.");
+    expect(html).toContain('id="all" class="sr nojs-only"');
+  });
+
+  it("27. open rule with no block level opens every finding at the highest severity found with no cap", () => {
+    const change = fixtureChange();
+    const sixMajors = Array.from({ length: 6 }, (_, i) => agentFinding({ severity: "major", title: `Major ${i + 1}` }));
+    const threeMinors = Array.from({ length: 3 }, (_, i) => agentFinding({ severity: "minor", title: `Minor ${i + 1}` }));
+    const html = page(report(change, { verdict: "passed", block_on_severity: null, findings: [...sixMajors, ...threeMinors] }), change);
+    expect(html).toContain("Rule: with no block level set, every finding at the highest severity found is open.");
+    for (let n = 1; n <= 6; n++) expect(html).toMatch(new RegExp(`id="f${n}"[^>]*data-rule open>`));
+    for (let n = 7; n <= 9; n++) expect(html).not.toMatch(new RegExp(`id="f${n}"[^>]*open>`));
+  });
+
+  it("28. omits the repository history strip without history and counts a two-branch history by recap rules without saying fixed", () => {
+    const change = fixtureChange();
+    const noHist = renderHtml({ report: report(change), display: null, version: "0.0.0-test" });
+    expect(noHist).not.toContain('id="repo"');
+    expect(noHist).not.toContain("In this repository:");
+
+    const history = summarizeRepoHistory([
+      { at: "2026-12-01T10:00:00.000Z", branch: "feat/a", base: "main", scope: "change", status: "complete", verdict: "blocked", counts: { critical: 1, major: 2, minor: 0, nitpick: 0, info: 0 }, ms: 120_000 },
+      { at: "2026-12-01T12:00:00.000Z", branch: "feat/a", base: "main", scope: "change", status: "complete", verdict: "passed", counts: { critical: 0, major: 0, minor: 0, nitpick: 0, info: 0 }, ms: 90_000 },
+      { at: "2026-12-02T10:00:00.000Z", branch: "feat/b", base: "main", scope: "change", status: "complete", verdict: "blocked", counts: { critical: 0, major: 1, minor: 2, nitpick: 0, info: 0 }, ms: 150_000 },
+      { at: "2026-12-02T11:00:00.000Z", branch: "feat/b", base: "main", scope: "change", status: "complete", verdict: "passed", counts: { critical: 0, major: 0, minor: 1, nitpick: 0, info: 0 }, ms: 110_000 },
+    ]);
+    const withHist = renderHtml({ report: report(change), display: null, version: "0.0.0-test", history });
+    expect(withHist).toContain('id="repo"');
+    expect(withHist).toContain("In this repository: <b>4 reviews</b>.");
+    expect(withHist).toContain("<b>6 findings</b> at first complete review and <b>1</b> still open at the last.");
+    expect(withHist).toContain("<b>1 branch</b> went from findings to none.");
+    const strip = /<p class="repo" id="repo">[\s\S]*?<\/p>/.exec(withHist)?.[0] ?? "";
+    expect(strip.toLowerCase()).not.toContain("fixed");
+    expect(strip).not.toContain("Sample data");
+  });
+
+  it("29. stops adding finding code excerpts past the 1 MB limit while keeping later findings' text and saying so", () => {
+    const line = "x".repeat(4_800);
+    const lines = Array.from({ length: 40 }, () => `+${line}`).join("\n");
+    const text = `diff --git a/big.ts b/big.ts\nnew file mode 100644\n--- /dev/null\n+++ b/big.ts\n@@ -0,0 +1,40 @@\n${lines}\n`;
+    const change: Change = { ...fixtureChange(), files: [{ path: "big.ts", status: "added", oldPath: null, binary: false }], diffs: [{ path: "big.ts", text }] };
+    const display = buildDisplay({ change, secrets: [] });
+    // Each finding cites 12 lines of 4,800 chars (~60 KB per card); 25 findings exceed 1 MB.
+    const many = Array.from({ length: 25 }, (_, i) => agentFinding({ file_path: "big.ts", line_number: 1, line_end: 12, title: `Big finding ${i + 1}`, problem: `Problem text ${i + 1}.` }));
+    const html = renderHtml({ report: report(change, { findings: many }), display, version: "0.0.0-test" });
+    expect(html).toContain("Code excerpts stopped at the 1 MB limit.");
+    const figures = html.match(/<figure class="code">[\s\S]*?<\/figure>/g) ?? [];
+    expect(figures.length).toBeGreaterThan(0);
+    expect(figures.length).toBeLessThan(many.length);
+    const totalFigureBytes = figures.reduce((n, f) => n + Buffer.byteLength(f, "utf8"), 0);
+    expect(totalFigureBytes).toBeLessThanOrEqual(FINDING_CODE_MAX_BYTES);
+    // The last finding keeps its full text even though its code was omitted.
+    expect(html).toContain("Big finding 25");
+    expect(html).toContain("Problem text 25.");
+  });
+
+  it("30. counts a reviewer-confirmed scanner candidate as from a scanner via findingSource", () => {
+    const change = fixtureChange();
+    const confirmedScanner = agentFinding({ origin: "agent", candidate: "c1", source: "semgrep:sql-injection", title: "Confirmed scanner bug" });
+    const ownReviewer = agentFinding({ origin: "agent", candidate: null, source: "the reviewer", title: "Own reviewer bug", line_number: 15, line_end: 15 });
+    const html = page(report(change, { findings: [confirmedScanner, ownReviewer] }), change);
+    expect(html).toContain("<b>1</b> from the reviewer, <b>1</b> from scanners");
+    expect(html).toContain('<tr><th scope="row">The reviewer</th><td class="">1</td><td class="tot">1</td></tr>');
+    expect(html).toContain('<tr><th scope="row">Scanners</th><td class="">1</td><td class="tot">1</td></tr>');
   });
 });
 
 describe("the receipt", () => {
   const paths = { html: "/abs/repo/.openqodex/reviews/run/report.html", md: "/abs/repo/.openqodex/reviews/run/report.md" };
 
-  it("12. names the verdict, each finding by number, severity, category, title and place, the summary and both absolute paths, and nothing of a finding's prose", () => {
+  it("12. names the verdict, open findings with why it matters, folds lower severities, omits summary, and ends with paths and hosted link", () => {
     const change = fixtureChange();
     const r = report(change, {
       findings: [agentFinding({ severity: "minor", title: "Second", line_number: 15, line_end: 15 }), agentFinding({ severity: "critical", title: "First" })],
     });
-    const out = renderReceipt(r, { ...paths, color: false }).trimEnd().split("\n");
-    expect(out[0]).toBe("Passed with warnings: 2 findings (1 critical, 1 minor); 1 of 4 scanners did not run");
-    expect(out).toContain("Summary: Builds the search query from the request and adds a settings module.");
-    expect(out).toContain("1. Critical security: First (app/search.py:14)");
-    expect(out).toContain("2. Minor security: Second (app/search.py:15)");
-    expect(out.slice(-2)).toEqual([`Report: ${paths.html}`, `Markdown: ${paths.md}`]);
-    const text = out.join("\n");
-    for (const prose of ["interpolates the q request", "Any caller can inject", "bound parameter"]) expect(text).not.toContain(prose);
+    const out = renderReceipt(r, { ...paths, color: false });
+    const lines = out.trimEnd().split("\n");
+    expect(lines[0]).toBe("Passed with warnings: 2 findings (1 critical, 1 minor); 1 of 4 scanners did not run");
+    expect(out).not.toContain("Summary:");
+    expect(out).toContain("First");
+    expect(out).toContain("app/search.py:14");
+    expect(out).toContain("Any caller can inject SQL.");
+    expect(out).toContain("Other findings, number 2: 1 minor.");
+    expect(out).toContain(`Report: ${paths.html}`);
+    expect(out).toContain(`Markdown: ${paths.md}`);
+    expect(out).toContain("Review on every pull request:");
     // The same numbers as the full report.
     const full = renderReview(r, { format: "terminal" });
     expect(full).toContain("1. Critical security: First");
     expect(full).toContain("2. Minor security: Second");
   });
 
-  it("12. says what an incomplete review is missing in one line", () => {
+  it("12. puts the incomplete cause in line 1 and gives the next command", () => {
     const change = fixtureChange();
-    const completion: CompletionRecord = { ...COMPLETE, status: "incomplete", missing: ["the reviewer timed out and was stopped", "1 scanner candidate has no disposition"] };
-    const out = renderReceipt(report(change, { verdict: "incomplete", completion, findings: [] }), { ...paths, color: false }).split("\n");
-    expect(out[0]).toBe("Review incomplete: this is not a review of the change");
-    expect(out).toContain("Missing: the reviewer timed out and was stopped; 1 scanner candidate has no disposition");
+    const completion: CompletionRecord = { ...COMPLETE, status: "incomplete", missing: ["the reviewer timed out and was stopped at the 30 minute cap; pass --timeout <seconds> to allow more", "1 scanner candidate has no disposition"] };
+    const out = renderReceipt(report(change, { verdict: "incomplete", completion, findings: [] }), { ...paths, color: false });
+    expect(out.split("\n")[0]).toBe("Review incomplete: the reviewer stopped at the 30 minute cap");
+    expect(out).toContain("Run again with more time: openqodex review --timeout 3600");
+    expect(out).toContain("An incomplete review does not block a push.");
   });
 
-  it("12. says when there is nothing to fix", () => {
+  it("12. says when there is nothing to fix without repeating no findings twice", () => {
     const change = fixtureChange();
     const out = renderReceipt(report(change, { findings: [] }), { ...paths, color: false });
     expect(out.split("\n")[0]).toBe("No findings from 3 of 4 scanners; 1 did not run (1 not installed)");
-    expect(out).toContain("No findings on the changed lines.");
+    expect(out).not.toContain("No findings on the changed lines.");
+    expect(out).toContain("Reviewed: all 2 changed ranges. 3 of 4 scanners ran.");
   });
 });
 
@@ -465,7 +558,7 @@ describe("bounds", () => {
     return performance.now() - t;
   };
 
-  it("16. renders a legacy finding that cites twenty million lines on a one-line diff in well under a second, its one shown line flagged", () => {
+  it("16. renders a legacy finding that cites twenty million lines on a one-line diff in well under a second, its one shown line highlighted", () => {
     // The one changed line is line 20,000,000; the finding cites lines 1 to it.
     const text = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -20000000 +20000000 @@\n-old\n+new\n";
     const change: Change = { ...fixtureChange(), files: [{ path: "a.txt", status: "modified", oldPath: null, binary: false }], diffs: [{ path: "a.txt", text }] };
@@ -473,8 +566,8 @@ describe("bounds", () => {
     let html = "";
     expect(ms(() => (html = renderHtml({ report: report(change, { findings: [wide] }), display: buildDisplay({ change, secrets: [] }), version: "0.0.0-test" })))).toBeLessThan(1000);
     expect(html.split('id="f1"').length - 1).toBe(1);
-    expect(html).toMatch(/<tr class="line line-add line-flagged sev-major"><td class="num num-old"><\/td><td class="num num-new" data-n="20000000">/);
-    expect(html).not.toMatch(/line-del line-flagged/);
+    expect(html).toContain('<tr class="a hit"><td class="ln" data-n="20000000">');
+    expect(html).not.toContain('<tr class="d hit">');
   });
 
   it("17. leaves out a 2.5 million blank-line file of a whole-repository review at once, in well under a second, within the cap", () => {
@@ -518,7 +611,7 @@ describe("bounds", () => {
     expect(checkDisplay(JSON.parse(text), change.id)).not.toBeNull();
     let html = "";
     expect(ms(() => (html = renderHtml({ report: report(change, { findings: [] }), display, version: "0.0.0-test" })))).toBeLessThan(1000);
-    expect(html).toContain(`Diffs for ${(n - display.files.length).toLocaleString("en-US")} other changed files are not in this report.`);
+    expect(html).toContain(`Diffs for ${(n - display.files.length).toLocaleString("en-US")} other changed files are not listed in this report.`);
   });
 
   const longLines = (count: number, chars: number): Change => {
@@ -683,62 +776,20 @@ function displayOf(diff: SampleDiff, changeId: string): Display {
   return { version: 1, change_id: changeId, kind: "change", files, omitted_files: 0, rows: files.reduce((n, f) => n + f.hunks.reduce((k, h) => k + h.rows.length, 0), 0) };
 }
 
-const NAMED: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"' };
-const decode = (s: string): string =>
-  s.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot);/gi, (_, e: string) => (e[0] === "#" ? String.fromCodePoint(e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : Number(e.slice(1))) : (NAMED[e.toLowerCase()] ?? e)));
-
-// The body as a list of start tags (with the attributes that carry meaning:
-// class, id, href, rel, colspan, data-n, aria-label), end tags and text,
-// whitespace runs folded; the stylesheet and the title are compared apart.
-function structure(html: string): string[] {
-  const body = html.slice(html.indexOf("<body>"), html.indexOf("</body>") + "</body>".length);
-  const keep = new Set(["class", "id", "href", "rel", "colspan", "data-n", "aria-label"]);
-  const out: string[] = [];
-  for (const m of body.matchAll(/<(\/?)([a-zA-Z][a-zA-Z0-9]*)([^>]*)>|([^<]+)/g)) {
-    if (m[4] !== undefined) {
-      const t = decode(m[4]).replace(/\s+/g, " ").trim();
-      if (t !== "") out.push(`text: ${t}`);
-    } else if (m[1] === "/") {
-      out.push(`</${m[2]}>`);
-    } else {
-      const attrs = [...(m[3] ?? "").matchAll(/([a-zA-Z-]+)="([^"]*)"/g)].filter((a) => keep.has(a[1]!)).map((a) => `${a[1]}="${decode(a[2]!)}"`).sort();
-      out.push(`<${m[2]}${attrs.length > 0 ? ` ${attrs.join(" ")}` : ""}>`);
-    }
-  }
-  return out;
-}
-
-const codeCells = (html: string): string[] => [...html.matchAll(/<td class="code">([\s\S]*?)<\/td>/g)].map((m) => m[1]!);
-const styleOf = (html: string): string | undefined => /<style>([\s\S]*?)<\/style>/.exec(html)?.[1];
-
 describe("the port of the designer's page", () => {
-  it("15. renders the designer's sample with the same elements, classes, ids, links, line numbers and text as render.py, and the same stylesheet", () => {
+  it("15. renders the sample report with the value band, open-by-rule findings, no full diff and matching CSP hashes", () => {
     const sample = JSON.parse(readFileSync(join(FIXTURES, "sample-report.json"), "utf8")) as Report;
     const diff = JSON.parse(readFileSync(join(FIXTURES, "sample-diff.json"), "utf8")) as SampleDiff;
-    const expected = readFileSync(join(FIXTURES, "expected.html"), "utf8");
     const ours = renderHtml({ report: sample, display: displayOf(diff, sample.change_id), reportMd: diff.report_md });
-    // Two details differ on purpose: the coverage label says "opened", since
-    // the changed lines were in the brief whether or not the reviewer opened a
-    // file, and the closing link points at the hosted PR review sign-up page.
-    const hostedUrl = "https://agents.qodex.ai/login/pr-review?utm_source=openqodex&utm_medium=local-report";
-    const want = structure(expected).map((t) =>
-      t === "text: Files the reviewer read"
-        ? "text: Files the reviewer opened"
-        : t === '<a href="https://qodex.ai" rel="noreferrer">'
-          ? `<a href="${hostedUrl}" rel="noreferrer">`
-          : t === "text: https://qodex.ai"
-            ? `text: ${hostedUrl}`
-            : t,
-    );
-    // The whole page is compared: every file, card and table of the sample.
-    expect(want.length).toBeGreaterThan(2000);
-    expect(want.filter((t) => t.startsWith("<article")).length).toBe(4);
-    expect(structure(ours)).toEqual(want);
-    // The code in every diff cell, exactly, indentation included.
-    expect(codeCells(ours)).toEqual(codeCells(expected));
-    // The stylesheet is the designer's, byte for byte, and so is the title.
-    expect(styleOf(ours)).toBe(styleOf(expected));
-    expect(/<title>(.*)<\/title>/.exec(ours)?.[1]).toBe(/<title>(.*)<\/title>/.exec(expected)?.[1]);
+    expect(ours).toContain("What OpenQodex did for this change");
+    expect(ours).toContain("Summary to share");
+    expect(ours).toContain('id="findings"');
+    expect(ours).toContain('id="not-counted"');
+    expect(ours).toContain('id="reviewed"');
+    expect(ours).toContain('id="run"');
+    expect(ours).not.toContain('<table class="diff">');
+    for (let n = 1; n <= sample.findings.length; n++) expect(count(ours, `id="f${n}"`)).toBe(1);
+    expect(/<title>(.*)<\/title>/.exec(ours)?.[1]).toBe("OpenQodex review: Passed with warnings");
   });
 });
 

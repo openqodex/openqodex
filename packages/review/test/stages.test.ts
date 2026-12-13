@@ -45,7 +45,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { buildFindBrief, buildVerifyBrief, completionRecord, getChange, readCoverage } from "@openqodex/core";
+import { buildFindBrief, buildVerifyBrief, completionRecord, getChange, readCoverage, renderReceipt } from "@openqodex/core";
 import type { FindAnswer, ReviewUnit, VerifyAnswer, VerifyBatch, VerifyVerdict } from "@openqodex/core";
 import { deliverRanges } from "../src/conversation.js";
 import { foldNearDuplicateCandidates, runStagedReview } from "../src/stages.js";
@@ -2049,4 +2049,7 @@ it("does not credit briefCarried for a finder that started and timed out, so unr
   expect(coverage.unread.map((h) => h.path).sort()).toEqual(["b.txt", "c.txt"]);
   expect(r.missing).toContain("hunk h2 of b.txt:1-1 was not examined by the all pass");
   expect(r.missing).toContain("hunk h3 of c.txt:1-1 was not examined by the all pass");
+  const record = completionRecord({ change: f.change, reviewer: { driver: "codex", version: "test", pid: null, started_at: "now", ended_at: "now", duration_ms: 1000, rounds: 2, usage: { turns: 1, input_tokens: null, output_tokens: null, cost_usd: null }, sessions: r.sessions }, snapshot: { tree: null, before: "same", after: "same" }, candidates: { total: 0, disposed: 0 }, coverage, trace: [], submissionErrors: [], wholeRepo: false, missing: r.missing });
+  const receipt = renderReceipt({ ...r.report, completion: record }, { html: "/r/report.html", md: "/r/report.md", color: false });
+  expect(receipt).toContain("Not reviewed: 2 of 3 changed ranges, in 2 files.");
 });

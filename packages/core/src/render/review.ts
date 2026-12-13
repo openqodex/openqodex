@@ -380,25 +380,27 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
     blockFindings.push(`Not counted, ${numberRangeText(start, end)}: ${plural(possible.length, "possible issue", "possible issues")}.`);
   }
 
-  if (report.outside_change.length > 0) {
-    blockFindings.push(`Not counted: ${plural(report.outside_change.length, "scanner result", "scanner results")} outside the change.`);
+  const outsideChange = report.outside_change ?? [];
+  if (outsideChange.length > 0) {
+    blockFindings.push(`Not counted: ${plural(outsideChange.length, "scanner result", "scanner results")} outside the change.`);
   }
 
-  if (!complete && report.not_reviewed.length > 0) {
-    blockFindings.push(`${UNCHECKED} (${report.not_reviewed.length}):`);
-    for (const cand of report.not_reviewed.slice(0, MAX_RECEIPT_UNCHECKED)) {
-      blockFindings.push(`  ${display(`${cand.id} at ${candidateLocation(cand)}: ${cand.source} ${cand.ruleId} (${cand.reviewSeverity}): ${firstLine(cand.message)}`)}`);
+  const notReviewed = report.not_reviewed ?? [];
+  if (!complete && notReviewed.length > 0) {
+    blockFindings.push(`${UNCHECKED} (${notReviewed.length}):`);
+    for (const cand of notReviewed.slice(0, MAX_RECEIPT_UNCHECKED)) {
+      blockFindings.push(display(`${cand.id} at ${candidateLocation(cand)}: ${cand.source} ${cand.ruleId} (${cand.reviewSeverity}): ${firstLine(cand.message)}`));
     }
-    if (report.not_reviewed.length > MAX_RECEIPT_UNCHECKED) {
-      blockFindings.push(`  and ${report.not_reviewed.length - MAX_RECEIPT_UNCHECKED} more; the report names each one`);
+    if (notReviewed.length > MAX_RECEIPT_UNCHECKED) {
+      blockFindings.push(`  and ${notReviewed.length - MAX_RECEIPT_UNCHECKED} more; the report names each one`);
     }
-  } else if (report.not_reviewed.length > 0) {
-    blockFindings.push(`${plural(report.not_reviewed.length, "scanner candidate was", "scanner candidates were")} not checked by the reviewer and count toward the verdict; the report lists them.`);
+  } else if (notReviewed.length > 0) {
+    blockFindings.push(`${plural(notReviewed.length, "scanner candidate was", "scanner candidates were")} not checked by the reviewer and count toward the verdict; the report lists them.`);
   }
 
   // Block 3: what was reviewed, usage, refused requests, convention notes.
   const blockRun: string[] = [];
-  const scanSummary = scannerShortSummary(report.scanners);
+  const scanSummary = scannerShortSummary(report.scanners ?? []);
   if (complete || unreadCount === 0) {
     if (record && record.coverage.hunks > 0) {
       const rangeText = unreadCount === 0
@@ -511,7 +513,7 @@ function mdFindingBlock(f: ReportFinding, n: number): string[] {
   if (f.suggested_change !== null && f.suggested_change.trim() !== "") {
     const code = codeLines(f.suggested_change);
     const fence = "`".repeat((f.suggested_change.match(/`+/g) ?? []).reduce((m, run) => Math.max(m, run.length + 1), 3));
-    out.push("- **Suggested change:**", "", fence, ...code, fence);
+    out.push("- **Suggested change:**", "", [fence, ...code, fence].join("\n"));
   }
   out.push("");
   return out;
@@ -542,10 +544,15 @@ function renderMarkdownReview(report: Report, specs?: readonly ReviewerSpec[]): 
         : `${c.coverage.covered} of ${c.coverage.hunks} changed ranges`
       : "0 changed ranges"
     : "not recorded";
+  const notReviewed = report.not_reviewed ?? [];
+  const lowConfidence = report.low_confidence ?? [];
+  const outsideChange = report.outside_change ?? [];
+  const dropped = report.dropped ?? [];
+  const scanners = report.scanners ?? [];
   const overview: [string, string][] = [
     ["Blocks at", threshold ? `${threshold} and above` : "none set, warnings only"],
     ["Reviewed", reviewedCell],
-    ["Scanners", markdownText(coverageLine(report.scanners))],
+    ["Scanners", markdownText(coverageLine(scanners))],
   ];
   if (usageLine) overview.push(["Usage", markdownText(usageLine.replace(/^Usage:\s*/, ""))]);
   out.push("| | |", "|---|---|", ...overview.map(([k, v]) => `| ${k} | ${v} |`), "");
@@ -602,12 +609,12 @@ function renderMarkdownReview(report: Report, specs?: readonly ReviewerSpec[]): 
   }
 
   // Unchecked scanner candidates (incomplete reviews only, kept visible).
-  if (!complete && report.not_reviewed.length > 0) {
-    out.push(`## ${UNCHECKED} (${report.not_reviewed.length})`, "");
+  if (!complete && notReviewed.length > 0) {
+    out.push(`## ${UNCHECKED} (${notReviewed.length})`, "");
     out.push("The scanners found these. No reviewer checked them, so each may be a real problem or a false alarm.", "");
-    for (const cand of report.not_reviewed) {
+    for (const cand of notReviewed) {
       out.push(
-        `### ${markdownText(cand.id)} at ${mdCode(candidateLocation(cand))}: ${markdownText(cand.ruleId)}`,
+        `### ${markdownText(cand.id)} at ${markdownText(candidateLocation(cand))}: ${markdownText(cand.ruleId)}`,
         "",
         `- **Scanner:** ${markdownText(cand.source)}`,
         `- **Severity:** ${cand.reviewSeverity}`,
@@ -626,9 +633,9 @@ function renderMarkdownReview(report: Report, specs?: readonly ReviewerSpec[]): 
     observations.length > 0 ||
     omitted !== null ||
     possible.length > 0 ||
-    report.low_confidence.length > 0 ||
-    report.outside_change.length > 0 ||
-    report.dropped.length > 0 ||
+    lowConfidence.length > 0 ||
+    outsideChange.length > 0 ||
+    dropped.length > 0 ||
     (report.second_dropped?.length ?? 0) > 0 ||
     disagreements.length > 0;
 
@@ -646,20 +653,20 @@ function renderMarkdownReview(report: Report, specs?: readonly ReviewerSpec[]): 
       possible.forEach((f, i) => out.push(...mdFindingBlock(f, offset + i + 1)));
       out.push("</details>", "");
     }
-    if (report.low_confidence.length > 0) {
-      out.push(`<details><summary>Below the confidence floor (${report.low_confidence.length})</summary>`, "");
+    if (lowConfidence.length > 0) {
+      out.push(`<details><summary>Below the confidence floor (${lowConfidence.length})</summary>`, "");
       out.push("| File | Item | Confidence | Floor | Note |", "|---|---|---|---|---|");
-      for (const l of report.low_confidence) {
+      for (const l of lowConfidence) {
         const note = lowConfidenceReason(l).replace(/^ \(|\)$/g, "");
         out.push(`| ${mdCode(l.file_path)} | ${markdownText(l.title)} | ${l.confidence} | ${l.floor} | ${note ? markdownText(note) : ""} |`);
       }
       out.push("", "</details>", "");
     }
-    if (report.outside_change.length > 0) {
-      const groups = outsideGroups(report.outside_change);
-      const outFiles = new Set(report.outside_change.map((f) => f.file_path)).size;
+    if (outsideChange.length > 0) {
+      const groups = outsideGroups(outsideChange);
+      const outFiles = new Set(outsideChange.map((f) => f.file_path)).size;
       const allPackages = groups.every((g) => g.isPackage);
-      out.push(`<details><summary>Outside the change: ${plural(report.outside_change.length, "scanner result", "scanner results")} in ${plural(outFiles, "file", "files")}</summary>`, "");
+      out.push(`<details><summary>Outside the change: ${plural(outsideChange.length, "scanner result", "scanner results")} in ${plural(outFiles, "file", "files")}</summary>`, "");
       out.push("These results are on lines this change did not touch. They were in the tree before this change. Each one is in `report.json` under `outside_change`.", "");
       out.push(`| ${allPackages ? "Package" : "Rule or package"} | Highest severity | ${allPackages ? "Advisories" : "Titles"} | Results | Files |`, "|---|---|---|---|---|");
       for (const g of groups) {
@@ -667,9 +674,9 @@ function renderMarkdownReview(report: Report, specs?: readonly ReviewerSpec[]): 
       }
       out.push("", "</details>", "");
     }
-    if (report.dropped.length > 0) {
-      out.push(`<details><summary>Dropped scanner candidates (${report.dropped.length})</summary>`, "");
-      for (const d of report.dropped) {
+    if (dropped.length > 0) {
+      out.push(`<details><summary>Dropped scanner candidates (${dropped.length})</summary>`, "");
+      for (const d of dropped) {
         const cited = d.cited ? ` (see ${mdCode(`${d.cited.file_path}:${d.cited.line_number}`)})` : "";
         out.push(`- ${mdCode(d.candidate.id)} at ${mdCode(candidateLocation(d.candidate))}: ${markdownText(d.reason)}${cited} (${markdownText(d.candidate.token)})`);
       }
@@ -693,7 +700,7 @@ function renderMarkdownReview(report: Report, specs?: readonly ReviewerSpec[]): 
   out.push("## What was reviewed", "");
   if (c) {
     out.push(`- **Changed ranges:** ${c.coverage.covered} of ${c.coverage.hunks} examined.`);
-    if (c.refused?.length) out.push(`- **Refused requests:** ${markdownText(c.refused.join(", "))}`);
+    if (c.refused?.length) out.push(`- **These requests were refused and were not served:** ${markdownText(c.refused.join(", "))}`);
     if (c.trace_complete === false) {
       const by = `not recorded by ${c.reviewer ? reviewerLabel(c.reviewer.driver, specs) : "the reviewer"}`;
       out.push(`- **Files the reviewer opened:** ${markdownText(by)}`);
@@ -705,7 +712,7 @@ function renderMarkdownReview(report: Report, specs?: readonly ReviewerSpec[]): 
   }
   const mode = reviewModeText(report);
   if (mode !== null) out.push(`- **Review mode:** ${markdownText(mode)}`);
-  out.push(`- **Scanners:** ${markdownText(coverageLine(report.scanners))}`);
+  out.push(`- **Scanners:** ${markdownText(coverageLine(scanners))}`);
   const risk = impactLine(report);
   if (risk) out.push(`- **Blast radius:** ${markdownText(risk.replace(/^Blast radius:\s*/, ""))}`);
   if (report.base.ref === "all" && report.not_reviewed_paths.length > 0) {
@@ -855,15 +862,24 @@ function renderTerminalReview(report: Report, opts: { color?: boolean; specs?: r
   return `${out.join("\n").trim()}\n`;
 }
 
+const LEGACY_VISIBLE_OBSERVATIONS = 3;
+
 // The legacy markdown report uses an unnumbered table for findings.
 export function renderObservations(report: Report): string {
   const ordered = orderObservations(report);
   const omitted = observationsOmittedLine(report);
   if (ordered.length === 0 && omitted === null) return "";
-  const out = ["## Observations", "", "These do not count toward the verdict. The numbers continue the receipt's numbering.", ""];
-  ordered.forEach((f, i) => out.push(...mdFindingBlock(f, report.findings.length + i + 1)));
+  const out = ["## Observations", "", "The numbers continue the receipt's numbering.", "", "These do not count toward the verdict.", ""];
+  const shown = ordered.slice(0, LEGACY_VISIBLE_OBSERVATIONS);
+  const folded = ordered.slice(LEGACY_VISIBLE_OBSERVATIONS);
+  shown.forEach((f, i) => out.push(...mdFindingBlock(f, report.findings.length + i + 1)));
+  if (folded.length > 0) {
+    out.push(`<details><summary>${folded.length} more ${folded.length === 1 ? "observation" : "observations"}</summary>`, "");
+    folded.forEach((f, i) => out.push(...mdFindingBlock(f, report.findings.length + LEGACY_VISIBLE_OBSERVATIONS + i + 1)));
+    out.push("</details>", "");
+  }
   if (omitted) out.push(omitted, "");
-  return `${out.join("\n").trim()}\n`;
+  return `${out.filter((line, i) => line !== "" || out[i - 1] !== "").join("\n").trim()}\n`;
 }
 
 // `specs`: the reviewer table the labels come from; tests pass their own.
