@@ -1042,7 +1042,8 @@ describe("init, writes nothing when it should not", () => {
     const r = cli(s, ["init", "--agent", "claude-code"]);
     expect(r.status).toBe(2);
     expect(r.stdout).toContain("install plan");
-    expect(r.stdout).toContain(join(s.home, ".claude/skills/openqodex/SKILL.md"));
+    expect(r.stdout).toContain("For you, on this machine (Claude Code):");
+    expect(r.stdout).toContain("For the team, in this repo");
     for (const flag of ["--yes", "--hook none", "--no-repo", "--project"]) expect(r.stderr).toContain(flag);
     expect(snapshot(s)).toEqual(before);
   });
@@ -1139,6 +1140,34 @@ describe("18. init asks once", () => {
     expect(promptsAsked(r.stdout)).toEqual(["Write these files?"]);
     expect(existsSync(join(s.repo, ".git/hooks/pre-push")) || globalConfigHook(s) !== null).toBe(true);
     expect(readFileSync(join(s.repo, "CLAUDE.md"), "utf8")).toContain(SECTION_START);
+  });
+
+  it("in a terminal on a three-agent machine with a convention file, asks once, prints 12 plan lines or fewer, and writes both families at medium with the installer first", () => {
+    const s = sandbox({ "CONTRIBUTING.md": "Follow team conventions.\n" });
+    const declined = inTerminal(
+      s,
+      ["init", "--agent", "claude-code", "--agent", "codex", "--agent", "cursor"],
+      [["Write these files?", "n"]],
+      { env: { CODEX_THREAD_ID: "t1" } },
+    );
+    expect(declined.status, declined.stdout).toBe(0);
+    expect(promptsAsked(declined.stdout)).toEqual(["Write these files?"]);
+    const beforePrompt = declined.stdout.slice(0, declined.stdout.indexOf("Write these files?"));
+    const planLines = beforePrompt.split("\n").map((l) => l.trim()).filter((l) => l !== "" && !l.startsWith("◆"));
+    expect(planLines.length, beforePrompt).toBeLessThanOrEqual(12);
+
+    const accepted = inTerminal(
+      s,
+      ["init", "--agent", "claude-code", "--agent", "codex", "--agent", "cursor"],
+      [["Write these files?", "\r"]],
+      { env: { CODEX_THREAD_ID: "t1" } },
+    );
+    expect(accepted.status, accepted.stdout).toBe(0);
+    expect(promptsAsked(accepted.stdout)).toEqual(["Write these files?"]);
+    expect(accepted.stdout).toContain("CONTRIBUTING.md");
+    expect(accepted.stdout).toContain("review.instructions_files");
+    const cfg = readFileSync(join(s.repo, ".openqodex/config.yaml"), "utf8");
+    expect(cfg).toMatch(/tool: codex[\s\S]*effort: medium[\s\S]*tool: claude[\s\S]*model: opus[\s\S]*effort: medium/);
   });
 
   it("11 and 18. --dry-run for every agent writes nothing, puts every file under 'For you' or 'For the team' and names the two opt-outs", () => {

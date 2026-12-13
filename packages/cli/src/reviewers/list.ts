@@ -119,31 +119,34 @@ export function resolveInitModel(spec: ReviewerSpec, catalog: { models: string[]
   return undefined;
 }
 
-// The list `init` writes when the project has none: the agent running init
-// first, then each other one a list may name, when it can start here. Each
-// entry is its row's initEntry: Claude Code reviews with opus at medium
-// effort; Codex prefers gpt-6.3-astra when listed by the login, else the
-// first model its login lists (left out when that list cannot be read, or
-// its row's model rule refuses it) at medium effort. Nothing when no such
-// agent runs init nor can start: the project then reviews with `auto`.
-export async function defaultReviewerList(drivers: readonly ReviewerDriver[], repoRoot: string, specs: readonly ReviewerSpec[] = REVIEWER_SPECS): Promise<{ entries: ReviewerEntry[]; ready: boolean[] }> {
+// The list `init` writes when the project has none: every proposable family
+// at medium effort, with the installer's agent first (running agent, then a
+// ready login on this laptop, then the requested agent, then table order).
+// An entry that cannot start on a teammate's machine is passed over when a
+// review runs. Claude Code reviews with opus at medium effort; Codex prefers
+// gpt-6.3-astra when listed by the login, else the first model its login
+// lists (left out when unavailable or unreadable) at medium effort.
+export async function defaultReviewerList(drivers: readonly ReviewerDriver[], repoRoot: string, specs: readonly ReviewerSpec[] = REVIEWER_SPECS, preferred?: string): Promise<{ entries: ReviewerEntry[]; ready: boolean[] }> {
   const host = hostReviewer(process.env, specs);
-  const order = proposable(specs).sort((a, b) => Number(b.name === host) - Number(a.name === host));
-  const entries: ReviewerEntry[] = [];
-  const ready: boolean[] = [];
-  for (const spec of order) {
+  const items: { spec: ReviewerSpec; ready: boolean; entry: ReviewerEntry }[] = [];
+  for (const spec of proposable(specs)) {
     const tool = spec.name;
     const init = spec.initEntry!;
     const driver = drivers.find((d) => d.name === tool);
     if (driver === undefined) continue;
     const d = await driver.detect(repoRoot);
-    if (!d.ok && tool !== host) continue;
     const catalog = init.firstModel && d.ok && driver.models ? await driver.models(d.bin).catch(() => null) : null;
     const model = resolveInitModel(spec, catalog, specs);
-    entries.push({ tool, ...(model !== undefined ? { model } : {}), ...(init.effort !== undefined ? { effort: init.effort } : {}) });
-    ready.push(d.ok);
+    items.push({
+      spec,
+      ready: d.ok,
+      entry: { tool, ...(model !== undefined ? { model } : {}), ...(init.effort !== undefined ? { effort: init.effort } : {}) },
+    });
   }
-  return { entries, ready };
+  const rank = (item: (typeof items)[number]): number =>
+    item.spec.name === host ? 0 : item.ready ? 1 : item.spec.name === preferred ? 2 : 3;
+  items.sort((a, b) => rank(a) - rank(b));
+  return { entries: items.map((i) => i.entry), ready: items.map((i) => i.ready) };
 }
 
 // True when a CI environment variable is set to a truthy value.
@@ -359,41 +362,6 @@ function blockKey(doc: Document, block: string, key: string): unknown {
   const follow = (node: unknown): unknown => (isAlias(node) ? node.resolve(doc) : node);
   const at = follow(doc.get(block, true));
   return isMap(at) && at.has(key) ? (follow(at.get(key, true)) ?? null) : undefined;
-}
-
-// One question with a list of answers; null when the person cancels. init
-// asks through @clack/prompts' select; the tests answer from a script.
-export type PickOne = (message: string, options: { value: string; label: string }[]) => Promise<string | null>;
-
-// The planned entry as a terminal shows it.
-export const plannedLabel = (entry: ReviewerEntry, ready: boolean): string => `${entryLabel(entry)} (${ready ? "can start here" : "cannot start here yet"})`;
-
-// What a person in a terminal makes of the planned list: the indexes of the
-// entries to write, in their order. Kept as shown, picked again one place at
-// a time (which reorders it and drops what is not picked), or none, which
-// writes no list. A cancel writes no list: the team gets only a list the
-// person saw through. Models and effort stay as planned.
-export async function chooseReviewerList(entries: readonly ReviewerEntry[], ready: readonly boolean[], pick: PickOne): Promise<number[]> {
-  const how = await pick("Write this reviewer list for the whole team?", [
-    { value: "keep", label: "Yes, as shown" },
-    { value: "change", label: "Change the order or leave reviewers out" },
-    { value: "none", label: "No list: each review picks the first reviewer that can start" },
-  ]);
-  const all = entries.map((_, i) => i);
-  if (how === "keep") return all;
-  if (how !== "change") return [];
-  const chosen: number[] = [];
-  for (;;) {
-    const left = all.filter((i) => !chosen.includes(i));
-    if (left.length === 0) return chosen;
-    const next = await pick(`Reviewer ${chosen.length + 1} of the list`, [
-      ...left.map((i) => ({ value: String(i), label: plannedLabel(entries[i]!, ready[i]!) })),
-      { value: "stop", label: chosen.length === 0 ? "None: write no list" : "No more" },
-    ]);
-    if (next === null) return [];
-    if (next === "stop") return chosen;
-    chosen.push(Number(next));
-  }
 }
 
 const newer = (a: string, b: string): boolean => {
