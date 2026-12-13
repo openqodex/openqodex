@@ -344,10 +344,16 @@ export function receiptUsage(report: Report): string | null {
     const r = record.reviewer;
     const answered = record.attempts.filter((a) => a.usage !== null);
     const ran = record.attempts.filter((a) => a.outcome !== "refused" && isFiniteNumber(a.durationMs) && a.durationMs >= 0);
-    const durationMs = ran.length > 0 ? ran.reduce((n, a) => n + a.durationMs, 0) : null;
-    if (durationMs === null && answered.length === 0 && r.calls === 0 && !record.sessions?.length) return null;
-    const count = record.sessions && record.sessions.length > 0
-      ? plural(record.sessions.length, "session", "sessions")
+    const staged = Boolean(record.sessions && record.sessions.length > 0);
+    const durationMs =
+      isFiniteNumber(report.timings?.reviewer_ms) && report.timings.reviewer_ms >= 0
+        ? report.timings.reviewer_ms
+        : !staged && ran.length > 0
+          ? ran.reduce((n, a) => n + a.durationMs, 0)
+          : null;
+    if (durationMs === null && answered.length === 0 && r.calls === 0 && !staged) return null;
+    const count = staged
+      ? plural(record.sessions!.length, "session", "sessions")
       : isFiniteNumber(r.calls) ? plural(r.calls, "call", "calls") : null;
     const parts = formatUsageParts({
       durationMs,
@@ -392,7 +398,8 @@ function codeLines(text: string): string[] {
 
 // What the screen shows after a review: the verdict, the change, the
 // reviewer's summary, one line per finding (its number, severity, category,
-// title and place), and the absolute paths of report.html and report.md.
+// title and place), a Usage line when the reviewer reported usage, and the
+// absolute paths of report.html and report.md.
 // Each finding's problem, consequence and fix stay in those files, so the
 // developer reads them and names what to fix. The numbers are the report's.
 // A legacy review (no completion record) gets the same, with the line that

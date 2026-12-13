@@ -135,6 +135,25 @@ process.stdin.on("end", () => {
     expect(usageTotals([call]).inputTokens).toBe(500);
   });
 
+  it("5, 7. a failed round where input grew and output stayed flat records 0 output instead of voiding the run total", () => {
+    const okCall = agentRoundCall({
+      driver: "codex",
+      round: 1,
+      before: { turns: 0, input_tokens: null, output_tokens: null, cost_usd: null },
+      turn: { finalText: "{}", calls: [], usage: { turns: 1, input_tokens: 1000, output_tokens: 100, cost_usd: null }, sessionId: null, failure: null },
+      durationMs: 10,
+    });
+    const failedCall = agentRoundCall({
+      driver: "codex",
+      round: 2,
+      before: { turns: 1, input_tokens: 1000, output_tokens: 100, cost_usd: null },
+      turn: { finalText: "", calls: [], usage: { turns: 2, input_tokens: 1200, output_tokens: 100, cost_usd: null }, sessionId: null, failure: "failed mid-turn" },
+      durationMs: 10,
+    });
+    expect(failedCall).toMatchObject({ outcome: "failed", inputTokens: 200, outputTokens: 0, costUsd: null });
+    expect(usageTotals([okCall, failedCall])).toMatchObject({ inputTokens: 1200, outputTokens: 100, costUsd: null });
+  });
+
   it("1, 2. a total that is not reported or that went down gives null, never a made-up difference", () => {
     const before = { turns: 1, input_tokens: 500, output_tokens: 50, cost_usd: null };
     const turn: Turn = { finalText: "{}", calls: [], usage: { turns: 2, input_tokens: 400, output_tokens: null, cost_usd: null }, sessionId: null, failure: null };

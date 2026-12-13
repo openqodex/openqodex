@@ -577,4 +577,38 @@ describe("12. the receipt's usage summary line", () => {
     expect(usageLine).not.toContain("antigravity");
     expect(usageLine).not.toContain("$");
   });
+
+  it("uses timings.reviewer_ms instead of summing overlapping staged model attempts", () => {
+    const stagedModelCompletion: ModelCompletionRecord = {
+      contract: "openqodex-model-review-1",
+      status: "complete",
+      missing: [],
+      refused: [],
+      reviewer: { kind: "model", model: "deepseek-chat", provider: "deepseek", host: "api.deepseek.com", servedModels: [], calls: 2 },
+      snapshot: { change_id: "x", tree: null, before: "b", after: "b" },
+      candidates: { total: 0, disposed: 0 },
+      coverage: { hunks: 1, covered: 1, unread: [], files_read: [], files_not_read: [] },
+      tool_log: [],
+      sessions: [
+        { role: "finder:u1:local", rounds: 1, usage: { turns: 1, input_tokens: 20_000, output_tokens: 1_200, cost_usd: 0.03 }, failure: null },
+        { role: "finder:u1:contracts", rounds: 1, usage: { turns: 1, input_tokens: 15_000, output_tokens: 800, cost_usd: 0.02 }, failure: null },
+      ],
+      attempts: [
+        { callId: "c1", purpose: "find", attempt: 1, authorized: true, outcome: "ok", usage: { model: "deepseek-chat", inputTokens: 20_000, outputTokens: 1_200, costUsd: 0.03 }, durationMs: 40_000 },
+        { callId: "c2", purpose: "find", attempt: 1, authorized: true, outcome: "ok", usage: { model: "deepseek-chat", inputTokens: 15_000, outputTokens: 800, costUsd: 0.02 }, durationMs: 45_000 },
+      ],
+      trace_complete: true,
+    };
+    const withTimings = renderReceipt(
+      { ...review(), completion: stagedModelCompletion, timings: { change_ms: 100, scan_ms: 200, graph_ms: 0, brief_ms: 50, reviewer_ms: 48_000, finalize_ms: 50, total_ms: 48_400 } },
+      paths,
+    );
+    expect(withTimings.split("\n").find((l) => l.startsWith("Usage:"))).toBe(
+      "Usage: 48s, 2 sessions, 35,000 tokens in, 2,000 out, $0.05 (deepseek deepseek-chat)",
+    );
+    const withoutTimings = renderReceipt({ ...review(), completion: stagedModelCompletion }, paths);
+    expect(withoutTimings.split("\n").find((l) => l.startsWith("Usage:"))).toBe(
+      "Usage: 2 sessions, 35,000 tokens in, 2,000 out, $0.05 (deepseek deepseek-chat)",
+    );
+  });
 });
