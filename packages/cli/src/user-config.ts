@@ -28,11 +28,18 @@
 // one cannot honour.
 import { join } from "node:path";
 import { isScalar, parseDocument, type Document } from "yaml";
-import { nearestName } from "@openqodex/core";
+import { CONFIG_KEYS, nearestName } from "@openqodex/core";
 import { readText } from "./agents/files.js";
 
 export const USER_KEYS = ["update", "reviewer", "reviewer_web", "reviewer_model", "reviewer_effort", "skip_version", "openqodex_telemetry", "providers", "allow_reviewers"] as const;
 export type UserKey = (typeof USER_KEYS)[number];
+
+// Top-level keys that belong in the project config (.openqodex/config.yaml),
+// never the machine config (~/.openqodex/config.yaml). Shared keys such as
+// openqodex_telemetry stay in USER_KEYS.
+const PROJECT_ONLY_KEYS: ReadonlySet<string> = new Set(
+  [...CONFIG_KEYS.map((k) => k.key.split(".")[0]!), "pr_review"].filter((k) => !(USER_KEYS as readonly string[]).includes(k)),
+);
 
 export type UserConfig = {
   path: string;
@@ -43,6 +50,9 @@ export type UserConfig = {
   error: string | null;
   // The value of each known key, as written.
   values: Partial<Record<UserKey, unknown>>;
+  // Project-config keys misplaced in the machine config: named with the
+  // project path and never pause automatic updates.
+  projectKeys: string[];
   // The keys this version does not know, each with the nearest known key.
   unknown: { key: string; nearest: string | null }[];
 };
@@ -62,7 +72,7 @@ export function nearestKey(key: string, known: readonly string[] = USER_KEYS): s
 
 export function readUserConfig(home: string): UserConfig {
   const path = userConfigPath(home);
-  const none = { values: {}, unknown: [] };
+  const none = { values: {}, projectKeys: [], unknown: [] };
   let raw: string | null;
   try {
     raw = readText(path);
@@ -76,12 +86,20 @@ export function readUserConfig(home: string): UserConfig {
   if (data === null || data === undefined) return { path, raw, error: null, ...none };
   if (!isObject(data)) return { path, raw, error: `${path} is not a list of keys and values`, ...none };
   const values: Partial<Record<UserKey, unknown>> = {};
+  const projectKeys: string[] = [];
   const unknown: UserConfig["unknown"] = [];
   for (const [key, value] of Object.entries(data)) {
     if ((USER_KEYS as readonly string[]).includes(key)) values[key as UserKey] = value;
+    else if (PROJECT_ONLY_KEYS.has(key)) projectKeys.push(key);
     else unknown.push({ key, nearest: nearestKey(key) });
   }
-  return { path, raw, error: null, values, unknown };
+  return { path, raw, error: null, values, projectKeys, unknown };
+}
+
+// One line per project-config key misplaced in the machine config.
+export function projectKeysWarning(config: UserConfig, projectPath: string): string | null {
+  if (config.projectKeys.length === 0) return null;
+  return config.projectKeys.map((key) => `\`${key}\` belongs in the project config at ${projectPath}.`).join("\n");
 }
 
 // "unknown key reviewer-web in <path> (did you mean reviewer_web?)", or for

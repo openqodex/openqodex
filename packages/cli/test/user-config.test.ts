@@ -74,6 +74,8 @@ describe("one reader for the user config", () => {
 
   it("doctor names the retired reviewer keys and the project lines that replace them, and updates stay on (failure 8)", () => {
     const s = installed();
+    // Pre-0.24 project config with no review.reviewers yet.
+    writeFileSync(join(s.repo, ".openqodex/config.yaml"), "version: 1\n");
     writeFileSync(config(s), "reviewer: codex\nreviewer_model: gpt-test-model\nreviewer_effort: high\nreviewer_web: off\n");
     const r = launch(s, ["doctor"]);
     expect(r.stdout).toMatch(/config\.yaml sets reviewer: codex, reviewer_web: off, reviewer_model: gpt-test-model, reviewer_effort: high\. openqodex no longer reads them there/);
@@ -153,5 +155,25 @@ describe("one reader for the user config", () => {
     expect(`${status.stdout}${status.stderr}`).not.toMatch(/unknown key/);
     const doctor = launch(s, ["doctor"]);
     expect(`${doctor.stdout}${doctor.stderr}`).not.toMatch(/unknown key/);
+  });
+
+  it("project keys like review: in the machine config name the project config path, never suggest reviewer, and keep updates on, while a true typo still pauses", () => {
+    const s = installed();
+    writeFileSync(config(s), "review:\n  severity_threshold: major\n");
+    const status = launch(s, ["update", "--status"]);
+    expect(status.stdout).toMatch(/^updates +on$/m);
+    const doctor = launch(s, ["doctor"]);
+    expect(doctor.stdout).toContain("`review` belongs in the project config at");
+    expect(doctor.stdout).toContain(join(s.repo, ".openqodex/config.yaml"));
+    expect(doctor.stdout).not.toContain("did you mean reviewer");
+    expect(doctor.stdout).toMatch(/^ {2}updates +on$/m);
+
+    const review = launch(s, ["review", "--no-install", "--offline"]);
+    expect(review.stderr).toContain("`review` belongs in the project config at");
+    expect(review.stderr).not.toContain("did you mean reviewer");
+
+    writeFileSync(config(s), "updat: off\n");
+    const typo = launch(s, ["update", "--status"]);
+    expect(typo.stdout).toMatch(/^updates +paused: unknown key updat/m);
   });
 });

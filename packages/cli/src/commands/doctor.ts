@@ -12,7 +12,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { statSync } from "node:fs";
-import { relative, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { OpenQodexError, REVIEWER_SPECS, autoOrderText, canonicalJson, entryLabel, findRepoRoot, highEffortNote, loadConfig } from "@openqodex/core";
 import type { ToolStatus } from "@openqodex/core";
 import { checkScanners, choiceLine, downloadsFor, installTools, openqodexHome, repoInventory, selectScanners, toolchainHash, toolsDir, toolStatuses, trustState } from "@openqodex/scanners";
@@ -25,7 +25,7 @@ import type { Config, ReviewerEntry } from "@openqodex/core";
 import { listReadiness } from "../reviewers/list.js";
 import { SWITCHED, allowedReviewers, machineDrivers } from "../reviewers/allowed.js";
 import { personalWebOff, projectFile, retiredReviewerWarning } from "../reviewers/settings.js";
-import { readUserConfig, unknownKeysWarning } from "../user-config.js";
+import { projectKeysWarning, readUserConfig, unknownKeysWarning } from "../user-config.js";
 import { statusLines } from "./update.js";
 import { telemetryStatus } from "../telemetry/dispatch.js";
 
@@ -135,7 +135,10 @@ function userSettings(home: string, env: NodeJS.ProcessEnv, repo: string | null)
   if (config.error !== null) warnings.push(`${config.error}: updates are off until it is fixed`);
   const unknown = unknownKeysWarning(config);
   if (unknown !== null) warnings.push(unknown);
-  const retired = config.error === null ? retiredReviewerWarning(config, projectFile(repo)) : null;
+  const project = projectFile(repo);
+  const misplaced = config.error === null ? projectKeysWarning(config, repo !== null ? join(repo, project.file) : project.file) : null;
+  if (misplaced !== null) warnings.push(...misplaced.split("\n"));
+  const retired = config.error === null ? retiredReviewerWarning(config, project) : null;
   if (retired !== null) warnings.push(...retired.split("\n"));
   const v = config.values;
   const set = (value: unknown): boolean => value !== undefined && value !== null;
