@@ -353,10 +353,22 @@ describe("4. every result path is honest", () => {
   });
 
   it("7. a file whose candidate no verifier ruled on is unfinished, and a sibling whose candidates were all ruled on is finished", async () => {
-    // Verifier 1 takes src/math.ts (the finders' candidate), verifier 2
-    // db/x.sql (the scanner's), so refusing verifier 2 leaves db/x.sql's
-    // candidate without a verdict.
-    const result = await review(repo(), { model: provider(false, [SUBTRACTION]), authorize: (call) => call.reviewer !== "verifier:2" });
+    // Pad db/x.sql so db/x.sql (u1, scanner candidate) and src/math.ts
+    // (u2, finder candidate) sit in separate units; failing db/x.sql's
+    // verifier leaves its candidate without a verdict while src/math.ts finishes.
+    const r = repo();
+    const sqlPath = join(r.dir, "db/x.sql");
+    const pad = Array.from({ length: 1500 }, (_, i) => `-- padding line ${i + 1} for unit separation`).join("\n");
+    writeFileSync(sqlPath, `${readFileSync(sqlPath, "utf8")}\n${pad}\n`);
+    git(r.dir, "add", "db/x.sql");
+    git(r.dir, "commit", "-qm", "Grow db/x.sql into its own unit");
+    const inner = provider(false, [SUBTRACTION]);
+    const model: ModelReviewer = { ...inner, async complete(request) {
+      const brief = request.messages.find((m) => m.role === "user")!.text;
+      if (brief.startsWith("# OpenQodex review brief: verify") && brief.includes("db/x.sql")) throw new Error("connection reset by the provider");
+      return inner.complete(request);
+    } };
+    const result = await review({ ...r, head: git(r.dir, "rev-parse", "HEAD") }, { model });
     honest(result);
     expect(result.status).toBe("incomplete");
     expect(result.incomplete!.causes).toContain("candidates_not_disposed");
@@ -426,7 +438,7 @@ describe("4. every result path is honest", () => {
     const result = await review(repo(), { model });
     honest(result);
     expect(result.status).toBe("incomplete");
-    expect(result.reason).toMatch(/candidates k\d+ were not verified/);
+    expect(result.reason).toMatch(/candidates (?:c\d+, )?k\d+ were not verified/);
     expect(result.finishedFiles).toEqual([]);
     expect(result.unfinishedFiles).toEqual(["db/x.sql", "src/math.ts"]);
   });

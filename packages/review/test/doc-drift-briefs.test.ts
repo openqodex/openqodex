@@ -48,8 +48,8 @@ function recorder(contracts: string[]): ModelReviewer {
     async complete(request: ModelRequest) {
       const brief = request.messages.find((m) => m.role === "user")?.text ?? "";
       const changeId = /`change_id`: `([0-9a-f]{12})`/.exec(brief)?.[1] ?? "missing";
-      const pass = /^Pass: (local|contracts)$/m.exec(brief)?.[1];
-      if (pass === "contracts") contracts.push(brief);
+      const pass = /^Pass: (all|local|contracts)$/m.exec(brief)?.[1];
+      if (pass === "all" || pass === "contracts") contracts.push(brief);
       const hunks = [...brief.matchAll(/^### (h\d+) /gm)].map((m) => m[1]!);
       const answer = pass
         ? { version: "find-2", change_id: changeId, unit: /^Unit: (u\d+)$/m.exec(brief)![1], examined: hunks, analysis: [{ hunks, changed: "Fixture.", could_break: "Fixture.", outcome: "ruled_out", why: "Fixture." }], candidates: [] }

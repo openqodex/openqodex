@@ -598,12 +598,19 @@ function findingsIndex(findings: Numbered[], complete: boolean): string {
   return `<section class="findings-index" id="findings"><h2>${title} <span class="count">(${findings.length})</span></h2><ol>${rows.join("")}</ol></section>`;
 }
 
+const VISIBLE_OBSERVATIONS = 3;
+
 function observationsSection(report: Report): string {
   const ordered = orderObservations(report);
   const omitted = observationsOmittedLine(report);
   if (ordered.length === 0 && omitted === null) return "";
-  const cards = ordered.map((f, i) => findingCard(f, report.findings.length + i + 1, "observations")).join("\n");
-  return `\n<section id="observations"><h2 class="muted">Observations</h2><p class="muted">These do not count toward the verdict.</p><div class="review-main">${cards}</div>${omitted ? `<p class="muted">${text(omitted)}</p>` : ""}</section>`;
+  const shown = ordered.slice(0, VISIBLE_OBSERVATIONS);
+  const folded = ordered.slice(VISIBLE_OBSERVATIONS);
+  const cards = shown.map((f, i) => findingCard(f, report.findings.length + i + 1, "observations")).join("\n");
+  const more = folded.length > 0
+    ? `<details class="more-observations"><summary>${folded.length} more ${folded.length === 1 ? "observation" : "observations"}</summary><div class="review-main">${folded.map((f, i) => findingCard(f, report.findings.length + VISIBLE_OBSERVATIONS + i + 1, "observations")).join("\n")}</div></details>`
+    : "";
+  return `\n<section id="observations"><h2 class="muted">Observations</h2><p class="muted">These do not count toward the verdict.</p><div class="review-main">${cards}</div>${more}${omitted ? `<p class="muted">${text(omitted)}</p>` : ""}</section>`;
 }
 
 function possibleSection(report: Report): string {
@@ -612,7 +619,7 @@ function possibleSection(report: Report): string {
   const offset = report.findings.length + orderObservations(report).length;
   const cards = ordered.map((f, i) => findingCard(f, offset + i + 1, "possible")).join("\n");
   // wording: session
-  return `\n<section id="possible"><h2 class="muted">Possible issues (not counted)</h2><div class="review-main">${cards}</div></section>`;
+  return `\n<section id="possible"><h2 class="muted">Possible issues (not counted)</h2><details class="possible-details"><summary>${ordered.length} possible ${ordered.length === 1 ? "issue" : "issues"}</summary><div class="review-main">${cards}</div></details></section>`;
 }
 
 function accounting(report: Report): string {

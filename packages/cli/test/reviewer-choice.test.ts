@@ -148,7 +148,7 @@ describe("choosing the reviewer", () => {
   it("1. auto passes by Cursor, which is not enabled, and starts Claude Code", async () => {
     const claude = fake();
     expect(await review([cursorDriver, claude])).toBe(0);
-    expect(claude.starts).toHaveLength(2);
+    expect(claude.starts).toHaveLength(1);
     expect((JSON.parse(out) as Report).completion?.reviewer?.driver).toBe("claude");
   });
 
@@ -157,14 +157,14 @@ describe("choosing the reviewer", () => {
     const codex = fake([], "codex");
     const claude = fake();
     expect(await review([codex, claude])).toBe(0);
-    expect(claude.starts).toHaveLength(2);
+    expect(claude.starts).toHaveLength(1);
     expect(codex.starts).toHaveLength(0);
   });
 
   it("9. auto with only Codex available picks Codex, and the report names it", async () => {
     const codex = fake([], "codex");
     expect(await review([fake([], "claude", false), codex])).toBe(0);
-    expect(codex.starts).toHaveLength(2);
+    expect(codex.starts).toHaveLength(1);
     const completion = (JSON.parse(out) as Report).completion;
     expect(completion?.reviewer?.driver).toBe("codex");
     expect(completion?.trace_complete).toBe(false);
@@ -175,7 +175,7 @@ describe("choosing the reviewer", () => {
     const codex = fake([], "codex");
     const claude = fake();
     expect(await review([claude, codex])).toBe(0);
-    expect(codex.starts).toHaveLength(2);
+    expect(codex.starts).toHaveLength(1);
     expect(claude.starts).toHaveLength(0);
   });
 
@@ -191,7 +191,7 @@ describe("choosing the reviewer", () => {
     const claude = fake();
     const codex = fake([], "codex");
     expect(await review([claude, codex], undefined, listing("tool: codex"))).toBe(0);
-    expect(codex.starts).toHaveLength(2);
+    expect(codex.starts).toHaveLength(1);
     expect(claude.starts).toHaveLength(0);
     expect((JSON.parse(out) as Report).completion?.reviewer?.driver).toBe("codex");
   });
@@ -200,7 +200,7 @@ describe("choosing the reviewer", () => {
     const claude = fake();
     const codex = fake([], "codex");
     expect(await review([claude, codex], "claude", listing("tool: codex"))).toBe(0);
-    expect(claude.starts).toHaveLength(2);
+    expect(claude.starts).toHaveLength(1);
     expect(codex.starts).toHaveLength(0);
   });
 
@@ -300,7 +300,7 @@ describe("web tools", () => {
   it("5. with no config file the reviewer is started with web on and the Claude Code command line carries WebSearch and WebFetch", async () => {
     const claude = fake();
     expect(await review([claude])).toBe(0);
-    expect(claude.starts).toEqual([{ web: true, effort: "medium" }, { web: true, effort: "medium" }]);
+    expect(claude.starts).toEqual([{ web: true, effort: "medium" }]);
     const args = claudeArgs(true);
     expect(args[args.indexOf("--tools") + 1]).toBe("Read,Grep,Glob,WebSearch,WebFetch");
     expect(args[args.indexOf("--allowedTools") + 1]).toBe("WebSearch,WebFetch");
@@ -309,7 +309,7 @@ describe("web tools", () => {
   it("5. the project's review.reviewer_web: off starts the reviewer without web tools, and the Claude Code command line names none", async () => {
     const claude = fake();
     expect(await review([claude], undefined, "review:\n  reviewer_web: off\n")).toBe(0);
-    expect(claude.starts).toEqual([{ web: false, model: "opus", effort: "medium" }, { web: false, model: "opus", effort: "medium" }]);
+    expect(claude.starts).toEqual([{ web: false, model: "opus", effort: "medium" }]);
     const args = claudeArgs(false);
     expect(args[args.indexOf("--tools") + 1]).toBe("Read,Grep,Glob");
     expect(args.join(" ")).not.toMatch(/WebSearch|WebFetch/);
@@ -319,7 +319,7 @@ describe("web tools", () => {
     const web = [{ tool: "WebSearch", input: { query: "flask pagination" }, ok: true, read: null }];
     const claude = fake(web);
     expect(await review([claude])).toBe(0);
-    expect(claude.starts).toEqual([{ web: true, effort: "medium" }, { web: true, effort: "medium" }]);
+    expect(claude.starts).toEqual([{ web: true, effort: "medium" }]);
     expect((JSON.parse(out) as Report).completion?.status).toBe("complete");
   });
 
@@ -329,12 +329,12 @@ describe("web tools", () => {
     const claude = fake();
     const { global } = parseFlags(["--cwd", cwd, "--no-color", "--format", "json"], {});
     expect(await runReview({ flags: global, scope: {}, noGraph: true, only: "sqllint", timeoutMs: 60_000, drivers: [claude], web: false })).toBe(0);
-    expect(claude.starts).toEqual([{ web: false, model: "opus", effort: "medium" }, { web: false, model: "opus", effort: "medium" }]);
+    expect(claude.starts).toEqual([{ web: false, model: "opus", effort: "medium" }]);
     expect(readFileSync(join(cwd, ".openqodex", "config.yaml"), "utf8")).toBe(text);
     // Without the flag the same file turns the web tools on.
     const own = fake();
     expect(await review([own], undefined, text)).toBe(0);
-    expect(own.starts).toEqual([{ web: true, model: "opus", effort: "medium" }, { web: true, model: "opus", effort: "medium" }]);
+    expect(own.starts).toEqual([{ web: true, model: "opus", effort: "medium" }]);
   });
 
   it("5. with review.reviewer_web: off, a web tool call makes the run incomplete", async () => {

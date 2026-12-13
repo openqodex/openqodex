@@ -122,12 +122,12 @@ async function runWithFakeModel(opts: RunHarnessOpts) {
                   hunks: ids,
                   changed: "The operation changed.",
                   could_break: "Inputs can be unsafe.",
-                  outcome: meta.pass === "local" && hasBug ? "candidate" : "ruled_out",
-                  ...(meta.pass === "local" && hasBug ? {} : { why: "No defect here." }),
+                  outcome: (meta.pass === "all" || meta.pass === "local") && hasBug ? "candidate" : "ruled_out",
+                  ...((meta.pass === "all" || meta.pass === "local") && hasBug ? {} : { why: "No defect here." }),
                 },
               ]
             : [],
-          candidates: meta.pass === "local" && hasBug ? [c] : [],
+          candidates: (meta.pass === "all" || meta.pass === "local") && hasBug ? [c] : [],
         };
         if (opts.customizeFind) answer = opts.customizeFind(answer, unit, meta.pass!);
         return reply(answer);
@@ -623,7 +623,7 @@ describe("Issue #572 Layer 2: trivial deletion exemptions and guards", () => {
       const lockUnit = run.plannedUnits.find((u) => u.files.includes("package-lock.json"))!;
       expect(lockUnit.digest?.kind).toBe("json");
       expect(lockUnit.hunks.some((h) => h.exempt)).toBe(false);
-      expect(run.result.sessions.filter((s) => s.unit === lockUnit.id)).toHaveLength(2);
+      expect(run.result.sessions.filter((s) => s.unit === lockUnit.id)).toHaveLength(1);
       expect(run.completion.status).toBe("complete");
       expect(run.result.report.notes?.some((n) => /Skipped \d+ trivial deletion/.test(n)) ?? false).toBe(false);
     }

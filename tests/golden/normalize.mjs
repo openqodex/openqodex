@@ -103,7 +103,7 @@ export function normalize(name, raw, context) {
     // Concurrent sessions print their lines in completion order. The lines
     // are put back in their own slots, sorted, so the recording holds.
     const lines = text.split("\n");
-    const slots = lines.map((line, i) => (/^(?:Finder for unit |Verifier \d+ for |(?:Finder for unit|Verifier \d+ for)[^\n]*: correction round )/.test(line) ? i : -1)).filter((i) => i >= 0);
+    const slots = lines.map((line, i) => (/^(?:Finder for unit |Verifier [^\s]+ for |(?:Finder for unit|Verifier [^\s]+ for)[^\n]*: correction round )/.test(line) ? i : -1)).filter((i) => i >= 0);
     const sorted = slots.map((i) => lines[i]).sort();
     slots.forEach((i, n) => { lines[i] = sorted[n]; });
     text = lines.join("\n");

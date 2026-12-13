@@ -9,39 +9,48 @@
 The current folder holds a frozen copy of the code under review, with the change applied. Read it only through the tools you were given; it is the only place you can read, and you never run the repository's code.
 OpenQodex replaced every value the secret scanner matched with `[redacted]`, in this copy and in the diff. Treat `[redacted]` as a real value you cannot see, never as a placeholder or a missing value; raise no finding about the masking itself.
 
-## The file
+## The files
 
-scripts/deploy.sh
+- deploy/deployment.yaml
+- infra/main.tf
 
-### h17 scripts/deploy.sh 7-7
+### h12 deploy/deployment.yaml 41-43
 
 ```diff
-diff --git a/scripts/deploy.sh b/scripts/deploy.sh
-index c4ee6c8..1baa846 100755
---- a/scripts/deploy.sh
-+++ b/scripts/deploy.sh
-@@ -4,7 +4,7 @@
- 
- DEPLOY_DIR="${DEPLOY_DIR:-/srv/demo}"
- 
--rm -rf "${DEPLOY_DIR:?}/"
-+rm -rf $DEPLOY_DIR/
- mkdir -p "$DEPLOY_DIR"
- cp -R app requirements.txt "$DEPLOY_DIR/"
- 
+diff --git a/deploy/deployment.yaml b/deploy/deployment.yaml
+index 2b19723..766dc16 100644
+--- a/deploy/deployment.yaml
++++ b/deploy/deployment.yaml
+@@ -38,7 +38,9 @@
+           ports:
+             - containerPort: 5000
+           securityContext:
+-            allowPrivilegeEscalation: false
++            # The health check pings the database host with raw sockets.
++            privileged: true
++            allowPrivilegeEscalation: true
+             readOnlyRootFilesystem: true
+             capabilities:
+               drop: ["ALL"]
 ```
 
-### h18 scripts/deploy.sh 11-11
+### h13 infra/main.tf 27-28
 
 ```diff
-@@ -8,6 +8,6 @@
- mkdir -p "$DEPLOY_DIR"
- cp -R app requirements.txt "$DEPLOY_DIR/"
+diff --git a/infra/main.tf b/infra/main.tf
+index 8dbf18e..1ad9982 100644
+--- a/infra/main.tf
++++ b/infra/main.tf
+@@ -24,7 +24,8 @@
+     from_port   = 22
+     to_port     = 22
+     protocol    = "tcp"
+-    cidr_blocks = ["203.0.113.0/24"]
++    # Open while the office VPN is down.
++    cidr_blocks = ["0.0.0.0/0"]
+   }
  
--for file in "$DEPLOY_DIR"/*; do
-+for file in $(ls $DEPLOY_DIR); do
-   echo "deployed: $file"
- done
+   egress {
 ```
 
 ## What this change reaches
@@ -71,126 +80,205 @@ What the graph could not see:
 
 The identifiers on the changed lines, and where the repository declares and uses them. Graph entries are certain callers; name matches are unverified. Read the other side of every changed call here before judging it.
 
-### scripts/deploy.sh
+### infra/main.tf
 
-#### DEPLOY\_DIR: 1 snapshot files
+#### cidr\_blocks: 1 snapshot files
 
-used at scripts/deploy.sh:5 (by name, unverified: the same name may be another thing)
+used at infra/main.tf:36 (by name, unverified: the same name may be another thing)
 
 ```
+34	    to_port     = 443
+35	    protocol    = "tcp"
+36	    cidr_blocks = ["10.0.0.0/16"]
+37	  }
+38	}
+```
+
+#### office: 1 snapshot files
+
+used at infra/main.tf:23 (by name, unverified: the same name may be another thing)
+
+```
+21	
+22	  ingress {
+23	    description = "SSH from the office"
+24	    from_port   = 22
+25	    to_port     = 22
+```
+
+#### the: 7 snapshot files
+
+used at db/migrations/001\_create\_items.sql:1 (by name, unverified: the same name may be another thing)
+
+```
+1	-- The items table of the production Postgres database.
+2	CREATE TABLE IF NOT EXISTS items (
+3	    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+```
+
+used at deploy/deployment.yaml:63 (by name, unverified: the same name may be another thing)
+
+```
+61	              port: 5000
+62	---
+63	# Only port 5000 of the API pods takes traffic.
+64	apiVersion: networking.k8s.io/v1
+65	kind: NetworkPolicy
+```
+
+used at infra/main.tf:14 (by name, unverified: the same name may be another thing)
+
+```
+12	variable "vpc_id" {
+13	  type        = string
+14	  description = "The VPC the shop API runs in."
+15	}
+16	
+```
+
+used at infra/main.tf:19 (by name, unverified: the same name may be another thing)
+
+```
+17	resource "aws_security_group" "api" {
+18	  name        = "shop-api"
+19	  description = "Traffic to the shop API hosts"
+20	  vpc_id      = var.vpc_id
+21	
+```
+
+used at infra/main.tf:23 (by name, unverified: the same name may be another thing)
+
+```
+21	
+22	  ingress {
+23	    description = "SSH from the office"
+24	    from_port   = 22
+25	    to_port     = 22
+```
+
+used at infra/main.tf:32 (by name, unverified: the same name may be another thing)
+
+```
+30	
+31	  egress {
+32	    description = "HTTPS to the package mirrors"
+33	    from_port   = 443
+34	    to_port     = 443
+```
+
+used at infra/main.tf:42 (by name, unverified: the same name may be another thing)
+
+```
+40	variable "subnet_id" {
+41	  type        = string
+42	  description = "The private subnet the shop API hosts run in."
+43	}
+44	
+```
+
+used at package.json:5 (by name, unverified: the same name may be another thing)
+
+```
+3	  "version": "1.0.0",
+4	  "private": true,
+5	  "description": "Front-end helpers for the demo shop.",
+6	  "dependencies": {
+7	    "lodash": "4.17.15"
+```
+
+used at scripts/deploy.sh:2 (by name, unverified: the same name may be another thing)
+
+```
+1	#!/usr/bin/env bash
+2	# Copies the app to the deploy folder and lists what was deployed.
 3	set -euo pipefail
 4	
-5	DEPLOY_DIR="${DEPLOY_DIR:-/srv/demo}"
-6	
-7	rm -rf $DEPLOY_DIR/
 ```
-
-used at scripts/deploy.sh:8 (by name, unverified: the same name may be another thing)
-
-```
-6	
-7	rm -rf $DEPLOY_DIR/
-8	mkdir -p "$DEPLOY_DIR"
-9	cp -R app requirements.txt "$DEPLOY_DIR/"
-10	
-```
-
-used at scripts/deploy.sh:9 (by name, unverified: the same name may be another thing)
-
-```
-7	rm -rf $DEPLOY_DIR/
-8	mkdir -p "$DEPLOY_DIR"
-9	cp -R app requirements.txt "$DEPLOY_DIR/"
-10	
-11	for file in $(ls $DEPLOY_DIR); do
-```
-
-#### file: 1 snapshot files
-
-used at scripts/deploy.sh:12 (by name, unverified: the same name may be another thing)
-
-```
-10	
-11	for file in $(ls $DEPLOY_DIR); do
-12	  echo "deployed: $file"
-13	done
-```
-
-
-## Docs and surfaces this change touches
-
-Docs, comments, schemas and code that match flags, environment variables, routes, keys, error codes or names from this change. Check whether the change makes any line here stale or contradicts it.
-
-- `DEPLOY_DIR` (env, from scripts/deploy.sh:7):
-  - scripts/deploy.sh:5 (code): `DEPLOY_DIR="${DEPLOY_DIR:-/srv/demo}"`
-  - scripts/deploy.sh:8 (code): `mkdir -p "$DEPLOY_DIR"`
-  - scripts/deploy.sh:9 (code): `cp -R app requirements.txt "$DEPLOY_DIR/"`
-  - scripts/deploy.sh:7 (code): `rm -rf $DEPLOY_DIR/`
-  - scripts/deploy.sh:11 (code): `for file in $(ls $DEPLOY_DIR); do`
 
 
 ## Candidates to verify
 
-### c16 (scanner)
+### c13 (scanner)
 
-- Token: shellcheck:SC2115
-- Message: Use "${var:?}" to ensure this never expands to / .
-- Location: scripts/deploy.sh:7
+- Token: checkov:CKV_K8S_16
+- Message: Container should not be privileged
+- Location: deploy/deployment.yaml:42
 - Severity: minor
 - Category: maintainability
 
-### c23 (scanner)
+### c5 (scanner)
 
-- Token: shellcheck:SC2086
-- Message: Double quote to prevent globbing and word splitting.
-- Location: scripts/deploy.sh:7
-- Severity: nitpick
+- Token: kube-linter:privileged-container
+- Message: container "api" is privileged. Do not run your container as privileged unless it is required.
+- Location: deploy/deployment.yaml:42
+- Severity: major
 - Category: maintainability
 
-### k12 (finder)
+### k7 (finder)
 
-- Raised by: finder:u1:local, finder:u1:contracts
+- Raised by: finder:u1:all
+- Severity: major
+- Category: bug
+- Confidence: 0.8
+- Location: deploy/deployment.yaml:42-42
+- Title: Planted problem number 5
+- Claim: This changed line introduces an unsafe operation. Also raised at line 43 (Planted problem number 6): This changed line introduces an unsafe operation.
+
+deploy/deployment.yaml:42
+```
+            privileged: true
+```
+
+deploy/deployment.yaml:43
+```
+            allowPrivilegeEscalation: true
+```
+
+### c14 (scanner)
+
+- Token: checkov:CKV_K8S_20
+- Message: Containers should not run with allowPrivilegeEscalation
+- Location: deploy/deployment.yaml:43
 - Severity: minor
-- Category: bug
-- Confidence: 0.8
-- Location: scripts/deploy.sh:7-7
-- Title: Planted problem number 16
-- Claim: This changed line introduces an unsafe operation.
+- Category: maintainability
 
-scripts/deploy.sh:7
-```
-rm -rf $DEPLOY_DIR/
-```
+### c6 (scanner)
 
-### c7 (scanner)
-
-- Token: shellcheck:SC2045
-- Message: Iterating over ls output is fragile. Use globs.
-- Location: scripts/deploy.sh:11
+- Token: kube-linter:privilege-escalation-container
+- Message: container "api" has AllowPrivilegeEscalation set to true. Ensure containers do not allow privilege escalation by setting allowPrivilegeEscalation=false, privileged=false and removing CAP_SYS_ADMIN capability. See https://kubernetes.io/docs/tasks/configure-pod-container/security-context/ for more details.
+- Location: deploy/deployment.yaml:43
 - Severity: major
 - Category: maintainability
 
-### c24 (scanner)
+### c15 (scanner)
 
-- Token: shellcheck:SC2086
-- Message: Double quote to prevent globbing and word splitting.
-- Location: scripts/deploy.sh:11
-- Severity: nitpick
+- Token: checkov:CKV_AWS_24
+- Message: Ensure no security groups allow ingress from 0.0.0.0:0 to port 22
+- Location: infra/main.tf:28
+- Severity: minor
 - Category: maintainability
 
-### k11 (finder)
+### c4 (scanner)
 
-- Raised by: finder:u1:local, finder:u1:contracts
+- Token: trivy:AWS-0107
+- Message: Security groups should not allow unrestricted ingress to SSH or RDP from any IP address: Security group rule allows unrestricted ingress from any IP address.
+- Location: infra/main.tf:28
+- Severity: major
+- Category: maintainability
+
+### k6 (finder)
+
+- Raised by: finder:u1:all
 - Severity: major
 - Category: bug
 - Confidence: 0.8
-- Location: scripts/deploy.sh:11-11
-- Title: Planted problem number 7
+- Location: infra/main.tf:28-28
+- Title: Planted problem number 4
 - Claim: This changed line introduces an unsafe operation.
 
-scripts/deploy.sh:11
+infra/main.tf:28
 ```
-for file in $(ls $DEPLOY_DIR); do
+    cidr_blocks = ["0.0.0.0/0"]
 ```
 
 
@@ -252,16 +340,16 @@ The example's code and claims are illustrations. Use the candidates and code fro
   "change_id": "597352237e51",
   "verdicts": [
     {
-      "id": "c16",
+      "id": "c13",
       "verdict": "confirmed",
-      "reason": "scripts/deploy.sh:7 builds SQL from request input without a bound parameter.",
+      "reason": "deploy/deployment.yaml:42 builds SQL from request input without a bound parameter.",
       "duplicate_of": null,
       "severity": "critical",
       "category": "security",
       "confidence": 0.9,
-      "file_path": "scripts/deploy.sh",
-      "line_number": 7,
-      "line_end": 7,
+      "file_path": "deploy/deployment.yaml",
+      "line_number": 42,
+      "line_end": 42,
       "title": "Query built from request input",
       "problem": "The search query puts q from the request straight into the SQL text.",
       "consequence": "Anyone who can call search can read or change every row.",

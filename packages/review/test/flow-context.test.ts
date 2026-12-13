@@ -144,7 +144,7 @@ function commits(base: Record<string, string>, head: Record<string, string>): Re
   return { dir, base: sha, head: git(dir, "rev-parse", "HEAD") };
 }
 
-type CapturedFind = { unit: string; pass: "local" | "contracts"; files: string[]; brief: string };
+type CapturedFind = { unit: string; pass: "all" | "local" | "contracts"; files: string[]; brief: string };
 
 function capturingProvider(): ModelReviewer & { finds: CapturedFind[] } {
   const finds: CapturedFind[] = [];
@@ -157,7 +157,7 @@ function capturingProvider(): ModelReviewer & { finds: CapturedFind[] } {
       const brief = request.messages.find((m) => m.role === "user")?.text ?? "";
       const changeId = /`change_id`: `([0-9a-f]{12})`/.exec(brief)?.[1] ?? "missing";
       const unit = /^Unit: (u\d+)$/m.exec(brief)?.[1] ?? "u1";
-      const pass = (/^Pass: (local|contracts)$/m.exec(brief)?.[1] ?? "local") as "local" | "contracts";
+      const pass = (/^Pass: (all|local|contracts)$/m.exec(brief)?.[1] ?? "all") as "all" | "local" | "contracts";
       const unitSection = block(brief, "## Your unit");
       const files = [...unitSection.matchAll(/^- (.+)$/gm)].map((m) => m[1]!);
       finds.push({ unit, pass, files, brief });
@@ -437,7 +437,7 @@ describe("flow context: split-hunk bridges and cross-unit callers", () => {
 
     const on = await runStaged(r, true);
     expect(on.result.status, on.result.reason).toMatch(/^complete/);
-    const localOn = on.model.finds.find((f) => f.pass === "local")!.brief;
+    const localOn = on.model.finds.find((f) => f.pass === "all" || f.pass === "local")!.brief;
     const flowOn = block(localOn, "## Flow context");
     expect(flowOn).toContain("processPayment");
     expect(flowOn).toContain("declaration from the code graph");
@@ -446,7 +446,7 @@ describe("flow context: split-hunk bridges and cross-unit callers", () => {
 
     const off = await runStaged(r, false);
     expect(off.result.status, off.result.reason).toMatch(/^complete/);
-    const localOff = off.model.finds.find((f) => f.pass === "local")!.brief;
+    const localOff = off.model.finds.find((f) => f.pass === "all" || f.pass === "local")!.brief;
     const flowOff = block(localOff, "## Flow context");
     expect(flowOff).toContain("processPayment");
     expect(flowOff).toContain("declaration from block scan");
@@ -497,8 +497,8 @@ describe("flow context: split-hunk bridges and cross-unit callers", () => {
     expect(on.result.status, on.result.reason).toMatch(/^complete/);
     const guardUnits = on.model.finds.filter((f) => f.files.includes("src/guard.ts") && !f.files.includes("src/caller.ts"));
     const callerUnits = on.model.finds.filter((f) => f.files.includes("src/caller.ts") && !f.files.includes("src/guard.ts"));
-    expect(guardUnits.length).toBeGreaterThanOrEqual(2);
-    expect(callerUnits.length).toBeGreaterThanOrEqual(2);
+    expect(guardUnits.length).toBeGreaterThanOrEqual(1);
+    expect(callerUnits.length).toBeGreaterThanOrEqual(1);
 
     // Both units receive the connecting call site snippet within the 24 KB context budget.
     for (const entry of [...guardUnits, ...callerUnits]) {

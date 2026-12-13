@@ -10,15 +10,7 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 
 ## Findings \(27\)
 
-### 1. Major security: Planted problem number 1
-
-- **Where:** app/config.py:2
-- **Problem:** This changed line introduces an unsafe operation.
-- **Why it matters:** The affected behavior can fail when this path runs.
-- **Fix:** Correct the flagged operation before using this change.
-- **Source:** gitleaks:stripe-access-token
-
-### 2. Major maintainability: Planted problem number 2
+### 1. Major maintainability: Planted problem number 2
 
 - **Where:** .github/workflows/ci.yml:17
 - **Problem:** This changed line introduces an unsafe operation.
@@ -26,7 +18,7 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 - **Fix:** Correct the flagged operation before using this change.
 - **Source:** actionlint:expression
 
-### 3. Major maintainability: Planted problem number 3
+### 2. Major maintainability: Planted problem number 3
 
 - **Where:** Dockerfile:6
 - **Problem:** This changed line introduces an unsafe operation.
@@ -34,7 +26,7 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 - **Fix:** Correct the flagged operation before using this change.
 - **Source:** hadolint:DL3020
 
-### 4. Major bug: Planted docker-root problem
+### 3. Major bug: Planted docker-root problem
 
 - **Where:** Dockerfile:10-11
 - **Problem:** This changed line introduces an unsafe operation.
@@ -42,21 +34,29 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 - **Fix:** Correct the operation before using this change.
 - **Source:** the reviewer
 
-### 5. Major maintainability: Planted problem number 4
+### 4. Major security: Planted problem number 1
 
-- **Where:** infra/main.tf:28
+- **Where:** app/config.py:2
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
-- **Source:** trivy:AWS-0107
+- **Source:** gitleaks:stripe-access-token
 
-### 6. Major maintainability: Planted problem number 4
+### 5. Major bug: Planted pagination-off-by-one problem
 
-- **Where:** infra/main.tf:28
+- **Where:** app/server.py:23
+- **Problem:** This changed line introduces an unsafe operation.
+- **Why it matters:** The affected behavior can fail when this path runs.
+- **Fix:** Correct the operation before using this change.
+- **Source:** the reviewer
+
+### 6. Major maintainability: Planted problem number 5
+
+- **Where:** deploy/deployment.yaml:42
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
-- **Source:** checkov:CKV\_AWS\_24
+- **Source:** checkov:CKV\_K8S\_16
 
 ### 7. Major maintainability: Planted problem number 5
 
@@ -66,13 +66,13 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 - **Fix:** Correct the flagged operation before using this change.
 - **Source:** kube-linter:privileged-container
 
-### 8. Major maintainability: Planted problem number 5
+### 8. Major maintainability: Planted problem number 6
 
-- **Where:** deploy/deployment.yaml:42
+- **Where:** deploy/deployment.yaml:43
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
-- **Source:** checkov:CKV\_K8S\_16
+- **Source:** checkov:CKV\_K8S\_20
 
 ### 9. Major maintainability: Planted problem number 6
 
@@ -82,31 +82,23 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 - **Fix:** Correct the flagged operation before using this change.
 - **Source:** kube-linter:privilege-escalation-container
 
-### 10. Major maintainability: Planted problem number 6
+### 10. Major maintainability: Planted problem number 4
 
-- **Where:** deploy/deployment.yaml:43
+- **Where:** infra/main.tf:28
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
-- **Source:** checkov:CKV\_K8S\_20
+- **Source:** checkov:CKV\_AWS\_24
 
-### 11. Major maintainability: Planted problem number 7
+### 11. Major maintainability: Planted problem number 4
 
-- **Where:** scripts/deploy.sh:11
+- **Where:** infra/main.tf:28
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
-- **Source:** shellcheck:SC2045
+- **Source:** trivy:AWS-0107
 
-### 12. Major maintainability: Planted problem number 7
-
-- **Where:** scripts/deploy.sh:11
-- **Problem:** This changed line introduces an unsafe operation.
-- **Why it matters:** The affected behavior can fail when this path runs.
-- **Fix:** Correct the flagged operation before using this change.
-- **Source:** shellcheck:SC2086
-
-### 13. Major bug: Planted vulnerable-lodash problem
+### 12. Major bug: Planted vulnerable-lodash problem
 
 - **Where:** package-lock.json:11
 - **Problem:** This changed line introduces an unsafe operation.
@@ -114,13 +106,21 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 - **Fix:** Correct the operation before using this change.
 - **Source:** the reviewer
 
-### 14. Major bug: Planted pagination-off-by-one problem
+### 13. Major maintainability: Planted problem number 7
 
-- **Where:** app/server.py:23
+- **Where:** scripts/deploy.sh:11
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
-- **Fix:** Correct the operation before using this change.
-- **Source:** the reviewer
+- **Fix:** Correct the flagged operation before using this change.
+- **Source:** shellcheck:SC2086
+
+### 14. Major maintainability: Planted problem number 7
+
+- **Where:** scripts/deploy.sh:11
+- **Problem:** This changed line introduces an unsafe operation.
+- **Why it matters:** The affected behavior can fail when this path runs.
+- **Fix:** Correct the flagged operation before using this change.
+- **Source:** shellcheck:SC2045
 
 ### 15. Minor maintainability: Planted problem number 9
 
@@ -170,31 +170,15 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 - **Fix:** Correct the flagged operation before using this change.
 - **Source:** hadolint:DL3042
 
-### 21. Minor maintainability: Planted problem number 16
+### 21. Minor security: Planted problem number 17
 
-- **Where:** scripts/deploy.sh:7
+- **Where:** app/search.py:14
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
-- **Source:** shellcheck:SC2115
+- **Source:** bandit:B608
 
-### 22. Minor maintainability: Planted problem number 16
-
-- **Where:** scripts/deploy.sh:7
-- **Problem:** This changed line introduces an unsafe operation.
-- **Why it matters:** The affected behavior can fail when this path runs.
-- **Fix:** Correct the flagged operation before using this change.
-- **Source:** shellcheck:SC2086
-
-### 23. Minor maintainability: Planted problem number 8
-
-- **Where:** db/migrations/002\_index\_item\_names.sql:2
-- **Problem:** This changed line introduces an unsafe operation.
-- **Why it matters:** The affected behavior can fail when this path runs.
-- **Fix:** Correct the flagged operation before using this change.
-- **Source:** squawk:require-concurrent-index-creation
-
-### 24. Minor maintainability: Planted problem number 8
+### 22. Minor maintainability: Planted problem number 8
 
 - **Where:** db/migrations/002\_index\_item\_names.sql:2
 - **Problem:** This changed line introduces an unsafe operation.
@@ -202,7 +186,7 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 - **Fix:** Correct the flagged operation before using this change.
 - **Source:** squawk:prefer-robust-stmts
 
-### 25. Minor maintainability: Planted problem number 8
+### 23. Minor maintainability: Planted problem number 8
 
 - **Where:** db/migrations/002\_index\_item\_names.sql:2
 - **Problem:** This changed line introduces an unsafe operation.
@@ -210,7 +194,7 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 - **Fix:** Correct the flagged operation before using this change.
 - **Source:** squawk:require-lock-timeout
 
-### 26. Minor maintainability: Planted problem number 8
+### 24. Minor maintainability: Planted problem number 8
 
 - **Where:** db/migrations/002\_index\_item\_names.sql:2
 - **Problem:** This changed line introduces an unsafe operation.
@@ -218,13 +202,29 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 - **Fix:** Correct the flagged operation before using this change.
 - **Source:** squawk:require-statement-timeout
 
-### 27. Minor security: Planted problem number 17
+### 25. Minor maintainability: Planted problem number 8
 
-- **Where:** app/search.py:14
+- **Where:** db/migrations/002\_index\_item\_names.sql:2
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
-- **Source:** bandit:B608
+- **Source:** squawk:require-concurrent-index-creation
+
+### 26. Minor maintainability: Planted problem number 16
+
+- **Where:** scripts/deploy.sh:7
+- **Problem:** This changed line introduces an unsafe operation.
+- **Why it matters:** The affected behavior can fail when this path runs.
+- **Fix:** Correct the flagged operation before using this change.
+- **Source:** shellcheck:SC2115
+
+### 27. Minor maintainability: Planted problem number 16
+
+- **Where:** scripts/deploy.sh:7
+- **Problem:** This changed line introduces an unsafe operation.
+- **Why it matters:** The affected behavior can fail when this path runs.
+- **Fix:** Correct the flagged operation before using this change.
+- **Source:** shellcheck:SC2086
 
 ## Coverage
 
@@ -258,6 +258,6 @@ Review mode: staged, set by review.stages.
 
 Scanners: 15 scanners ran, 5 had nothing to check
 
-Reviewer: claude 2.1.289, effort medium, <SECONDS> s, 13 turns, $0.13
+Reviewer: claude 2.1.289, <SECONDS> s, 6 turns, $0.06
 
-Made by Qodex: review on every pull request at https://agents.qodex.ai/login/pr-review?utm_source=openqodex&utm_medium=local-report
+Made by Qodex: review on every pull request at https://qodex.ai

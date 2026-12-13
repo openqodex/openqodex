@@ -729,7 +729,7 @@ it.each([false, true])("records staged model sessions and missing work before th
   const primary: ModelReviewer = {
     kind: "model", model: "staged-fixture", maxOutputTokens: 4096,
     async complete(request) {
-      if (failLocal && request.callId.startsWith("finder:u1:local")) throw new Error("finder unavailable");
+      if (failLocal && request.callId.startsWith("finder:u1:all")) throw new Error("finder unavailable");
       const brief = request.messages.find((m) => m.role === "user")!.text;
       const fixed = JSON.parse(recorded(brief));
       for (const m of brief.matchAll(/^### (c\d+) \(scanner\)\n([\s\S]*?)(?=^### |^## )/gm)) {
@@ -744,10 +744,10 @@ it.each([false, true])("records staged model sessions and missing work before th
     secondReviewer: fixtureModel({ model: "second-fixture", findings: [SUBTRACTION] }),
     budget: { deadlineMs: 120_000, authorize: async (call) => { asked.push(call); return true; } },
   });
-  expect(result.completion!.sessions!.length).toBeGreaterThanOrEqual(3);
+  expect(result.completion!.sessions!.length).toBeGreaterThanOrEqual(2);
   expect(result.completion!.second!.status).toBe("complete");
   expect(result.status, result.reason).toBe(failLocal ? "incomplete" : "complete");
-  if (failLocal) expect(result.completion!.missing.join(" ")).toMatch(/hunk h\d+ .*local pass/);
+  if (failLocal) expect(result.completion!.missing.join(" ")).toMatch(/hunk h\d+ .*all pass/);
   else expect(result.completion!.missing).toEqual([]);
   const secondAt = asked.findIndex((call) => call.reviewer === "second");
   expect(secondAt).toBeGreaterThan(1);
@@ -782,7 +782,7 @@ it("7r. reviews a 9000-line file with fresh model finder pairs and exact brief c
   const { result, requests } = await stagedBig();
   expect(result.status, result.reason).toBe("complete");
   const briefs = requests.filter((q) => q.purpose === "find").map((q) => q.messages[1]!.text).filter((text) => /^### h\d+ big.ts /m.test(text));
-  expect(briefs.length).toBeGreaterThanOrEqual(6);
+  expect(briefs.length).toBeGreaterThanOrEqual(3);
   expect(result.coverage!.given!.filter((g) => g.path === "big.ts").length).toBeGreaterThanOrEqual(3);
   expect(result.coverage!.given!.filter((g) => g.path === "big.ts").every((g) => g.by === "brief")).toBe(true);
   expect(result.rounds.flatMap((r) => r.delivered).filter((h) => h.path === "big.ts")).toEqual([]);

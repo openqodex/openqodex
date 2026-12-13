@@ -18,6 +18,7 @@
 // The developer's files are never written. A tool failure, an incomplete
 // review and a missing reviewer all exit 2.
 import { lstatSync } from "node:fs";
+import { totalmem } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import { OpenQodexError, STATE_DIR, buildDisplay, gateReceipt, openReportDir, reviewerPolicy, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, writeLatest, writeReportFiles } from "@openqodex/core";
 import type { ChangeScope, Config, Display, Latest, ModelCompletionRecord, Report, ReviewerEntry, ReviewerSessionRecord, RunTarget, Severity } from "@openqodex/core";
@@ -330,6 +331,13 @@ function runFolder(o: ReviewOptions, repoRoot: string, shortId: string, reportWr
   }
   const dir = openReportDir(repoRoot, shortId);
   return { dir, shown: relative(repoRoot, dir), write: (files) => writeReportFiles(repoRoot, dir, files, PRIVATE) };
+}
+
+// Laptops with 8 GB RAM (8 GiB = 8.589 GB decimal) run 3 concurrent staged
+// reviewer sessions; larger laptops run 4. Library callers stay at 4.
+export const LOW_RAM_SESSION_BYTES = 8.5 * 1024 * 1024 * 1024;
+export function sessionConcurrencyForMemory(totalMemBytes: number): number {
+  return totalMemBytes <= LOW_RAM_SESSION_BYTES ? 3 : 4;
 }
 
 export async function runReview(o: ReviewOptions): Promise<number> {
@@ -777,7 +785,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   };
   try {
     await runReviewCore(
-      { repoRoot, config, scope: o.scope, all: o.all, target: o.target, overlay: o.overlay, only, skip, noGraph: o.noGraph, reviewer: choice, ...(seatSet ? { sideBySide: seatSet } : {}), web, timeoutMs: o.timeoutMs, timedOut: timedOutLine(o.timeoutMs), runtimeVersion: __OPENQODEX_VERSION__, mode: reviewMode(o.stages, config) },
+      { repoRoot, config, scope: o.scope, all: o.all, target: o.target, overlay: o.overlay, only, skip, noGraph: o.noGraph, reviewer: choice, ...(seatSet ? { sideBySide: seatSet } : {}), web, timeoutMs: o.timeoutMs, timedOut: timedOutLine(o.timeoutMs), runtimeVersion: __OPENQODEX_VERSION__, mode: reviewMode(o.stages, config), sessionConcurrency: sessionConcurrencyForMemory(totalmem()) },
       {
         ...parts,
         clock,

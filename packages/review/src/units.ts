@@ -1,5 +1,5 @@
 import { DELIVERY_ROW_BYTES, HUNK_CONTEXT_ROWS, isGeneratedLockfilePath, registeredSecrets, fragmentSizes, fragmentSources, oldPathOf, setFragmentSource, changedHunks, diffEntry, indexedLines, reconstructOldText, fragmentLabel, textByteLine, hunkRows, partHeading, stagedDiffCache } from "@openqodex/core";
-import type { ByteLines, Change, DiffEntry, HunkRef, ReviewUnit } from "@openqodex/core";
+import type { ByteLines, Change, DiffEntry, FindPass, HunkRef, ReviewUnit } from "@openqodex/core";
 import { jsonSections, recognise, storeSections, storeRoot } from "./digest.js";
 import type { Digest, JsonEntry, JsonSections, StoreFile } from "./digest.js";
 import { DELIVER_LINES, pageRows } from "./conversation.js";
@@ -430,14 +430,10 @@ export function hunkRefs(change: Change): HunkRef[] {
   return inventoryOf(change, () => null, stagedDiffCache(change, registeredSecrets(change) ?? []), false);
 }
 
-// The finder brief a unit is measured by. A unit holding a fragment part, or
-// `both`, is measured over both passes, the longer brief; any other unit by
-// the local pass alone, so short units render one brief per measure.
-export function longestBrief(unit: ReviewUnit, find: (unit: ReviewUnit, pass: "local" | "contracts") => { text: string }, both = unit.hunks.some((h) => h.fragment)): string {
-  const local = find(unit, "local").text;
-  if (!both) return local;
-  const contracts = find(unit, "contracts").text;
-  return Buffer.byteLength(contracts) > Buffer.byteLength(local) ? contracts : local;
+// The finder brief a unit is measured by: the single merged "all" pass,
+// which carries both correctness/safety and callers/surfaces blocks.
+export function longestBrief(unit: ReviewUnit, find: (unit: ReviewUnit, pass: FindPass) => { text: string }, _both = unit.hunks.some((h) => h.fragment)): string {
+  return find(unit, "all").text;
 }
 
 // `brief`: a unit's finder brief, with its real file list and every fixed

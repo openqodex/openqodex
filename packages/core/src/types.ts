@@ -714,8 +714,9 @@ export type ReviewUnit = {
   digest?: { id: string; kind: "json" | "store"; text: string; processed: string[]; omitted: { path: string; lines: [number, number]; why: string }[] };
 };
 
-// The two finder passes run on every unit, each in a fresh session.
-export type FindPass = "local" | "contracts";
+// The finder pass run on each unit ("all"). The older "local" and
+// "contracts" names stay valid so saved reports and readers still parse them.
+export type FindPass = "all" | "local" | "contracts";
 
 // One line of code a finder or the verifier cites as proof. `quote` is the
 // line's text; the tool checks it against the snapshot file within two lines

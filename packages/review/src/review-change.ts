@@ -265,6 +265,9 @@ export type ReviewInputs = {
   // out, config.stages decides, and the brief, the answer and the report
   // keep their shape.
   mode?: ReviewModeInput;
+  // Shared pool cap for live staged reviewer sessions. Left unset in library
+  // calls (defaults to 4); the CLI sets 3 on <= 8.5 GB laptops and 4 above.
+  sessionConcurrency?: number;
 };
 
 // The limits `auto` holds a change to before it picks one-step: changed
@@ -1318,14 +1321,15 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         (unit: ReviewUnit, pass: import("@openqodex/core").FindPass) => {
           const others = otherFilesOf(unit);
           const unitLenses = lensesForUnit(unit.files);
+          const includeContracts = pass === "all" || pass === "contracts";
           return {
             ...buildFindBrief({
               ...briefArgs,
               lenses: unitLenses,
-              neighbourhoodBlock: pass === "contracts"
+              neighbourhoodBlock: includeContracts
                 ? withCrossFile(() => renderContractsBlock(neighbourhood, unit.files), unit.files, others)
                 : withCrossFile(null, unit.files, others),
-              ...(pass === "contracts" ? { surfaceBlock: surfaceBlock(unit.files) } : {}),
+              ...(includeContracts ? { surfaceBlock: surfaceBlock(unit.files) } : {}),
             }, unit, pass),
             lenses: unitLenses,
           };
@@ -1396,16 +1400,17 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         const modelSessions: ModelSession[] = [];
         clock.enter("reviewer");
         const activeUnitCount = units.filter((u) => !(u.hunks.length > 0 && u.hunks.every((h) => h.exempt))).length;
-        say(`Reviewer: ${label}; staged review, ${activeUnitCount} units, ${activeUnitCount * 2} finder sessions, then verifiers; this takes several minutes`);
+        say(`Reviewer: ${label}; staged review, ${activeUnitCount} ${activeUnitCount === 1 ? "unit" : "units"}, ${activeUnitCount} finder ${activeUnitCount === 1 ? "session" : "sessions"}, then verifiers; this takes several minutes`);
         const stagedRun = await runStagedReview({
-          snapshotDir: prep.snapshot.tree, change, citationChange: full, scan, config, manifest: stagedManifest, secrets: p.secrets, deadline, now: deps.now, traced, model: model !== null, timedOut: inputs.timedOut, confidenceFloor: inputs.confidenceFloor, instructionFiles: instructions.files, say, stopped: () => stopped || unserved !== null || unchecked !== null,
+          snapshotDir: prep.snapshot.tree, change, citationChange: full, scan, config, manifest: stagedManifest, secrets: p.secrets, deadline, now: deps.now, traced, model: model !== null, timedOut: inputs.timedOut, confidenceFloor: inputs.confidenceFloor, instructionFiles: instructions.files, ...(inputs.sessionConcurrency !== undefined ? { sessionConcurrency: inputs.sessionConcurrency } : {}), say, stopped: () => stopped || unserved !== null || unchecked !== null,
           inventory, units, findBrief,
           onUnits: (units) => ctx.emit({ type: "staged-units", units }),
           // The verifier also gets the code around every changed file its
           // candidates cite, the cited lines of every other file, and the
           // matching docs and surfaces block for those files.
           verifyBrief: (batch) => {
-            const files = [batch.file, ...batch.candidates.flatMap((c) => c.kind === "finder" ? c.candidate.evidence.filter((e) => !e.removed).map((e) => e.file_path) : [])];
+            const ownFiles = batch.files?.length ? batch.files : [batch.file];
+            const files = [...new Set([...ownFiles, ...batch.candidates.flatMap((c) => c.kind === "finder" ? c.candidate.evidence.filter((e) => !e.removed).map((e) => e.file_path) : [])])];
             return buildVerifyBrief({ ...briefArgs, lenses: stagedLenses, neighbourhoodBlock: withCrossFile(() => renderCitedBlock(prep.snapshot.tree, batch, p.secrets), files), surfaceBlock: surfaceBlock(files) }, batch);
           },
           openSession: (role) => {

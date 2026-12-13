@@ -9,9 +9,26 @@
 The current folder holds a frozen copy of the code under review, with the change applied. Read it only through the tools you were given; it is the only place you can read, and you never run the repository's code.
 OpenQodex replaced every value the secret scanner matched with `[redacted]`, in this copy and in the diff. Treat `[redacted]` as a real value you cannot see, never as a placeholder or a missing value; raise no finding about the masking itself.
 
-## The file
+## The files
 
-app/search.py
+- app/config.py
+- app/search.py
+- app/server.py
+- db/migrations/002_index_item_names.sql
+
+### h6 app/config.py 1-3
+
+```diff
+diff --git a/app/config.py b/app/config.py
+new file mode 100644
+index 0000000..10def54
+--- /dev/null
++++ b/app/config.py
+@@ -0,0 +1,3 @@
++# Payment settings for the demo shop.
++STRIPE_KEY = "[redacted]"
++CURRENCY = "usd"
+```
 
 ### h7 app/search.py 1-17
 
@@ -41,6 +58,60 @@ index 0000000..9f41c7f
 +    return jsonify([dict(row) for row in rows])
 ```
 
+### h8 app/server.py 5-6
+
+```diff
+diff --git a/app/server.py b/app/server.py
+index 1afabc9..91d6b02 100644
+--- a/app/server.py
++++ b/app/server.py
+@@ -2,4 +2,6 @@
+ 
+ from flask import Flask, jsonify, request
+ 
++from app.search import search
++
+ app = Flask(__name__)
+```
+
+### h9 app/server.py 8-8
+
+```diff
+@@ -5,4 +7,5 @@
+ app = Flask(__name__)
++app.register_blueprint(search)
+ 
+ DATABASE = "items.db"
+ PAGE_SIZE = 20
+```
+
+### h10 app/server.py 23-23
+
+```diff
+@@ -17,7 +20,7 @@
+ @app.get("/items")
+ def list_items():
+     page = max(int(request.args.get("page", "1")), 1)
+-    offset = (page - 1) * PAGE_SIZE
++    offset = page * PAGE_SIZE
+     with get_db() as conn:
+         rows = conn.execute(
+             "SELECT id, name, price FROM items ORDER BY id LIMIT ? OFFSET ?",
+```
+
+### h11 db/migrations/002_index_item_names.sql 1-2
+
+```diff
+diff --git a/db/migrations/002_index_item_names.sql b/db/migrations/002_index_item_names.sql
+new file mode 100644
+index 0000000..d551e32
+--- /dev/null
++++ b/db/migrations/002_index_item_names.sql
+@@ -0,0 +1,2 @@
++-- The search endpoint filters items by name.
++CREATE INDEX items_name_idx ON items (name);
+```
+
 ## What this change reaches
 
 Built on this machine from 4 files of 4 eligible files in <SECONDS> s, fresh from cached facts; 6 call sites in the repository could not be bound.
@@ -67,6 +138,393 @@ What the graph could not see:
 ## Code around the change
 
 The identifiers on the changed lines, and where the repository declares and uses them. Graph entries are certain callers; name matches are unverified. Read the other side of every changed call here before judging it.
+
+### app/server.py
+
+#### list\_items: 1 snapshot files
+
+declared at app/server.py:21 (by name, unverified: the same name may be another thing)
+
+```
+19	
+20	@app.get("/items")
+21	def list_items():
+22	    page = max(int(request.args.get("page", "1")), 1)
+23	    offset = page * PAGE_SIZE
+```
+
+#### app: 5 snapshot files
+
+used at .github/workflows/ci.yml:22 (by name, unverified: the same name may be another thing)
+
+```
+20	          python-version: "3.12"
+21	      - run: pip install -r requirements.txt
+22	      - run: python -m compileall app
+```
+
+used at Dockerfile:8 (by name, unverified: the same name may be another thing)
+
+```
+6	ADD requirements.txt .
+7	RUN pip install -r requirements.txt
+8	COPY app ./app
+9	
+10	EXPOSE 5000
+```
+
+used at Dockerfile:11 (by name, unverified: the same name may be another thing)
+
+```
+9	
+10	EXPOSE 5000
+11	CMD ["python", "-m", "flask", "--app", "app.server", "run", "--host", "0.0.0.0"]
+```
+
+used at app/server.py:7 (by name, unverified: the same name may be another thing)
+
+```
+5	from app.search import search
+6	
+7	app = Flask(__name__)
+8	app.register_blueprint(search)
+9	
+```
+
+used at app/server.py:20 (by name, unverified: the same name may be another thing)
+
+```
+18	
+19	
+20	@app.get("/items")
+21	def list_items():
+22	    page = max(int(request.args.get("page", "1")), 1)
+```
+
+used at app/server.py:32 (by name, unverified: the same name may be another thing)
+
+```
+30	
+31	
+32	@app.get("/items/<int:item_id>")
+33	def get_item(item_id):
+34	    with get_db() as conn:
+```
+
+used at deploy/deployment.yaml:7 (by name, unverified: the same name may be another thing)
+
+```
+5	  namespace: shop
+6	  labels:
+7	    app: shop-api
+8	spec:
+9	  replicas: 2
+```
+
+used at deploy/deployment.yaml:12 (by name, unverified: the same name may be another thing)
+
+```
+10	  selector:
+11	    matchLabels:
+12	      app: shop-api
+13	  template:
+14	    metadata:
+```
+
+used at deploy/deployment.yaml:16 (by name, unverified: the same name may be another thing)
+
+```
+14	    metadata:
+15	      labels:
+16	        app: shop-api
+17	    spec:
+18	      automountServiceAccountToken: false
+```
+
+used at deploy/deployment.yaml:33 (by name, unverified: the same name may be another thing)
+
+```
+31	                labelSelector:
+32	                  matchLabels:
+33	                    app: shop-api
+34	      containers:
+35	        - name: api
+```
+
+used at deploy/deployment.yaml:72 (by name, unverified: the same name may be another thing)
+
+```
+70	  podSelector:
+71	    matchLabels:
+72	      app: shop-api
+73	  policyTypes:
+74	    - Ingress
+```
+
+used at scripts/deploy.sh:2 (by name, unverified: the same name may be another thing)
+
+```
+1	#!/usr/bin/env bash
+2	# Copies the app to the deploy folder and lists what was deployed.
+3	set -euo pipefail
+4	
+```
+
+#### PAGE\_SIZE: 1 snapshot files
+
+used at app/server.py:11 (by name, unverified: the same name may be another thing)
+
+```
+9	
+10	DATABASE = "items.db"
+11	PAGE_SIZE = 20
+12	
+13	
+```
+
+used at app/server.py:27 (by name, unverified: the same name may be another thing)
+
+```
+25	        rows = conn.execute(
+26	            "SELECT id, name, price FROM items ORDER BY id LIMIT ? OFFSET ?",
+27	            (PAGE_SIZE, offset),
+28	        ).fetchall()
+29	    return jsonify([dict(row) for row in rows])
+```
+
+#### offset: 1 snapshot files
+
+used at app/server.py:27 (by name, unverified: the same name may be another thing)
+
+```
+25	        rows = conn.execute(
+26	            "SELECT id, name, price FROM items ORDER BY id LIMIT ? OFFSET ?",
+27	            (PAGE_SIZE, offset),
+28	        ).fetchall()
+29	    return jsonify([dict(row) for row in rows])
+```
+
+#### page: 1 snapshot files
+
+used at app/server.py:22 (by name, unverified: the same name may be another thing)
+
+```
+20	@app.get("/items")
+21	def list_items():
+22	    page = max(int(request.args.get("page", "1")), 1)
+23	    offset = page * PAGE_SIZE
+24	    with get_db() as conn:
+```
+
+### db/migrations/002\_index\_item\_names.sql
+
+#### name: 9 snapshot files
+
+used at .github/workflows/ci.yml:1 (by name, unverified: the same name may be another thing)
+
+```
+1	name: ci
+2	
+3	on:
+```
+
+used at app/server.py:26 (by name, unverified: the same name may be another thing)
+
+```
+24	    with get_db() as conn:
+25	        rows = conn.execute(
+26	            "SELECT id, name, price FROM items ORDER BY id LIMIT ? OFFSET ?",
+27	            (PAGE_SIZE, offset),
+28	        ).fetchall()
+```
+
+used at app/server.py:36 (by name, unverified: the same name may be another thing)
+
+```
+34	    with get_db() as conn:
+35	        row = conn.execute(
+36	            "SELECT id, name, price FROM items WHERE id = ?", (item_id,)
+37	        ).fetchone()
+38	    if row is None:
+```
+
+used at db/migrations/001\_create\_items.sql:4 (by name, unverified: the same name may be another thing)
+
+```
+2	CREATE TABLE IF NOT EXISTS items (
+3	    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+4	    name text NOT NULL,
+5	    price numeric(10, 2) NOT NULL,
+6	    created_at timestamptz NOT NULL DEFAULT now()
+```
+
+used at deploy/deployment.yaml:4 (by name, unverified: the same name may be another thing)
+
+```
+2	kind: Deployment
+3	metadata:
+4	  name: shop-api
+5	  namespace: shop
+6	  labels:
+```
+
+used at deploy/deployment.yaml:35 (by name, unverified: the same name may be another thing)
+
+```
+33	                    app: shop-api
+34	      containers:
+35	        - name: api
+36	          image: 123456789012.dkr.ecr.us-east-1.amazonaws.com/shop-api:1.4.2@sha256:9b1d3c5e7f2a4b6c8d0e1f3a5b7c9d1e3f5a7b9c1d3e5f7a9b1c3d5e7f9a1b3c
+37	          imagePullPolicy: Always
+```
+
+used at deploy/deployment.yaml:67 (by name, unverified: the same name may be another thing)
+
+```
+65	kind: NetworkPolicy
+66	metadata:
+67	  name: shop-api
+68	  namespace: shop
+69	spec:
+```
+
+used at infra/main.tf:18 (by name, unverified: the same name may be another thing)
+
+```
+16	
+17	resource "aws_security_group" "api" {
+18	  name        = "shop-api"
+19	  description = "Traffic to the shop API hosts"
+20	  vpc_id      = var.vpc_id
+```
+
+used at package-lock.json:2 (by name, unverified: the same name may be another thing)
+
+```
+1	{
+2	  "name": "demo-shop",
+3	  "version": "1.0.0",
+4	  "lockfileVersion": 3,
+```
+
+used at package-lock.json:8 (by name, unverified: the same name may be another thing)
+
+```
+6	  "packages": {
+7	    "": {
+8	      "name": "demo-shop",
+9	      "version": "1.0.0",
+10	      "dependencies": {
+```
+
+used at package.json:2 (by name, unverified: the same name may be another thing)
+
+```
+1	{
+2	  "name": "demo-shop",
+3	  "version": "1.0.0",
+4	  "private": true,
+```
+
+#### CREATE: 2 snapshot files
+
+used at db/migrations/001\_create\_items.sql:2 (by name, unverified: the same name may be another thing)
+
+```
+1	-- The items table of the production Postgres database.
+2	CREATE TABLE IF NOT EXISTS items (
+3	    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+4	    name text NOT NULL,
+```
+
+#### items: 5 snapshot files
+
+used at app/server.py:10 (by name, unverified: the same name may be another thing)
+
+```
+8	app.register_blueprint(search)
+9	
+10	DATABASE = "items.db"
+11	PAGE_SIZE = 20
+12	
+```
+
+used at app/server.py:20 (by name, unverified: the same name may be another thing)
+
+```
+18	
+19	
+20	@app.get("/items")
+21	def list_items():
+22	    page = max(int(request.args.get("page", "1")), 1)
+```
+
+used at app/server.py:26 (by name, unverified: the same name may be another thing)
+
+```
+24	    with get_db() as conn:
+25	        rows = conn.execute(
+26	            "SELECT id, name, price FROM items ORDER BY id LIMIT ? OFFSET ?",
+27	            (PAGE_SIZE, offset),
+28	        ).fetchall()
+```
+
+used at app/server.py:32 (by name, unverified: the same name may be another thing)
+
+```
+30	
+31	
+32	@app.get("/items/<int:item_id>")
+33	def get_item(item_id):
+34	    with get_db() as conn:
+```
+
+used at app/server.py:36 (by name, unverified: the same name may be another thing)
+
+```
+34	    with get_db() as conn:
+35	        row = conn.execute(
+36	            "SELECT id, name, price FROM items WHERE id = ?", (item_id,)
+37	        ).fetchone()
+38	    if row is None:
+```
+
+used at db/migrations/001\_create\_items.sql:1 (by name, unverified: the same name may be another thing)
+
+```
+1	-- The items table of the production Postgres database.
+2	CREATE TABLE IF NOT EXISTS items (
+3	    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+```
+
+used at db/migrations/001\_create\_items.sql:2 (by name, unverified: the same name may be another thing)
+
+```
+1	-- The items table of the production Postgres database.
+2	CREATE TABLE IF NOT EXISTS items (
+3	    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+4	    name text NOT NULL,
+```
+
+used at deploy/deployment.yaml:56 (by name, unverified: the same name may be another thing)
+
+```
+54	          readinessProbe:
+55	            httpGet:
+56	              path: /items
+57	              port: 5000
+58	          livenessProbe:
+```
+
+used at deploy/deployment.yaml:60 (by name, unverified: the same name may be another thing)
+
+```
+58	          livenessProbe:
+59	            httpGet:
+60	              path: /items
+61	              port: 5000
+62	---
+```
 
 ### app/search.py
 
@@ -478,6 +936,29 @@ Docs, comments, schemas and code that match flags, environment variables, routes
 
 ## Candidates to verify
 
+### c1 (scanner)
+
+- Token: gitleaks:stripe-access-token
+- Message: Found a Stripe Access Token, posing a risk to payment processing services and sensitive financial data.
+- Location: app/config.py:2
+- Severity: major
+- Category: security
+
+### k1 (finder)
+
+- Raised by: finder:u1:all
+- Severity: major
+- Category: bug
+- Confidence: 0.8
+- Location: app/config.py:2-2
+- Title: Planted problem number 1
+- Claim: This changed line introduces an unsafe operation.
+
+app/config.py:2
+```
+STRIPE_KEY = "[redacted]"
+```
+
 ### c17 (scanner)
 
 - Token: bandit:B608
@@ -486,9 +967,9 @@ Docs, comments, schemas and code that match flags, environment variables, routes
 - Severity: minor
 - Category: security
 
-### k14 (finder)
+### k11 (finder)
 
-- Raised by: finder:u1:local, finder:u1:contracts
+- Raised by: finder:u1:all
 - Severity: minor
 - Category: bug
 - Confidence: 0.8
@@ -499,6 +980,68 @@ Docs, comments, schemas and code that match flags, environment variables, routes
 app/search.py:14
 ```
     cur.execute(f"SELECT id, name, price FROM items WHERE name = '{q}'")
+```
+
+### k13 (finder)
+
+- Raised by: finder:u1:all
+- Severity: major
+- Category: bug
+- Confidence: 0.8
+- Location: app/server.py:23-23
+- Title: Planted pagination-off-by-one problem
+- Claim: This changed line introduces an unsafe operation.
+
+app/server.py:23
+```
+    offset = page * PAGE_SIZE
+```
+
+### c18 (scanner)
+
+- Token: squawk:prefer-robust-stmts
+- Message: Missing `IF NOT EXISTS`, the migration can't be rerun if it fails part way through. Use an explicit name for a concurrently created index
+- Location: db/migrations/002_index_item_names.sql:2
+- Severity: nitpick
+- Category: maintainability
+
+### c19 (scanner)
+
+- Token: squawk:require-lock-timeout
+- Message: Missing `set lock_timeout` before potentially slow SHARE lock operations Configure a `lock_timeout` before this statement. Statement requires: SHARE lock; blocking: writes, schema changes.
+- Location: db/migrations/002_index_item_names.sql:2
+- Severity: nitpick
+- Category: maintainability
+
+### c20 (scanner)
+
+- Token: squawk:require-statement-timeout
+- Message: Missing `set statement_timeout` before potentially slow operations Configure a `statement_timeout` before this statement
+- Location: db/migrations/002_index_item_names.sql:2
+- Severity: nitpick
+- Category: maintainability
+
+### c8 (scanner)
+
+- Token: squawk:require-concurrent-index-creation
+- Message: During normal index creation, table updates are blocked, but reads are still allowed. Use `concurrently` to avoid blocking writes.
+- Location: db/migrations/002_index_item_names.sql:2
+- Severity: minor
+- Category: maintainability
+
+### k10 (finder)
+
+- Raised by: finder:u1:all
+- Severity: minor
+- Category: bug
+- Confidence: 0.8
+- Location: db/migrations/002_index_item_names.sql:2-2
+- Title: Planted problem number 8
+- Claim: This changed line introduces an unsafe operation.
+
+db/migrations/002_index_item_names.sql:2
+```
+CREATE INDEX items_name_idx ON items (name);
 ```
 
 
@@ -560,16 +1103,16 @@ The example's code and claims are illustrations. Use the candidates and code fro
   "change_id": "597352237e51",
   "verdicts": [
     {
-      "id": "c17",
+      "id": "c1",
       "verdict": "confirmed",
-      "reason": "app/search.py:14 builds SQL from request input without a bound parameter.",
+      "reason": "app/config.py:2 builds SQL from request input without a bound parameter.",
       "duplicate_of": null,
       "severity": "critical",
       "category": "security",
       "confidence": 0.9,
-      "file_path": "app/search.py",
-      "line_number": 14,
-      "line_end": 14,
+      "file_path": "app/config.py",
+      "line_number": 2,
+      "line_end": 2,
       "title": "Query built from request input",
       "problem": "The search query puts q from the request straight into the SQL text.",
       "consequence": "Anyone who can call search can read or change every row.",

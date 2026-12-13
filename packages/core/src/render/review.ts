@@ -20,7 +20,9 @@ type Line =
   | { kind: "item"; text: string }
   | { kind: "label"; text: string }
   | { kind: "code"; text: string }
-  | { kind: "field"; label: string; text: string };
+  | { kind: "field"; label: string; text: string }
+  | { kind: "details-open"; summary: string }
+  | { kind: "details-close" };
 
 export const CLOSING = "Made by Qodex: review on every pull request at https://agents.qodex.ai/login/pr-review?utm_source=openqodex&utm_medium=local-report";
 const INCOMPLETE = "Review incomplete: this is not a review of the change";
@@ -94,17 +96,31 @@ function findingLines(f: ReportFinding, n: number): Line[] {
   ];
 }
 
+const VISIBLE_OBSERVATIONS = 3;
+
 function observationLines(report: Report): Line[] {
   const ordered = orderObservations(report);
   const omitted = observationsOmittedLine(report);
   if (ordered.length === 0 && omitted === null) return [];
   const out: Line[] = [{ kind: "heading", text: "Observations" }, { kind: "text", text: "These do not count toward the verdict." }];
-  ordered.forEach((f, i) => {
+  const shown = ordered.slice(0, VISIBLE_OBSERVATIONS);
+  const folded = ordered.slice(VISIBLE_OBSERVATIONS);
+  shown.forEach((f, i) => {
     out.push(...findingLines(f, report.findings.length + i + 1));
     if (f.suggested_change) {
       out.push({ kind: "label", text: "Suggested change" }, { kind: "code", text: f.suggested_change });
     }
   });
+  if (folded.length > 0) {
+    out.push({ kind: "details-open", summary: `${folded.length} more ${folded.length === 1 ? "observation" : "observations"}` });
+    folded.forEach((f, i) => {
+      out.push(...findingLines(f, report.findings.length + VISIBLE_OBSERVATIONS + i + 1));
+      if (f.suggested_change) {
+        out.push({ kind: "label", text: "Suggested change" }, { kind: "code", text: f.suggested_change });
+      }
+    });
+    out.push({ kind: "details-close" });
+  }
   if (omitted) out.push({ kind: "text", text: omitted });
   return out;
 }
@@ -117,12 +133,16 @@ function possibleHeading(report: Report): string {
 function possibleLines(report: Report): Line[] {
   const ordered = orderPossible(report);
   if (ordered.length === 0) return [];
-  const out: Line[] = [{ kind: "heading", text: possibleHeading(report) }];
+  const out: Line[] = [
+    { kind: "heading", text: possibleHeading(report) },
+    { kind: "details-open", summary: `${ordered.length} possible ${ordered.length === 1 ? "issue" : "issues"}` },
+  ];
   const offset = report.findings.length + orderObservations(report).length;
   ordered.forEach((f, i) => {
     out.push(...findingLines(f, offset + i + 1));
     if (f.suggested_change) out.push({ kind: "label", text: "Suggested change" }, { kind: "code", text: f.suggested_change });
   });
+  out.push({ kind: "details-close" });
   return out;
 }
 
@@ -511,6 +531,14 @@ function renderLines(lines: Line[], opts: { format: "terminal" | "markdown"; col
   const out: string[] = [];
   const md = opts.format === "markdown";
   for (const l of lines) {
+    if (l.kind === "details-open") {
+      if (md) out.push("", `<details><summary>${markdownText(l.summary)}</summary>`, "");
+      continue;
+    }
+    if (l.kind === "details-close") {
+      if (md) out.push("", "</details>", "");
+      continue;
+    }
     if (l.kind === "code") {
       const code = codeLines(l.text);
       const fence = "`".repeat((l.text.match(/`+/g) ?? []).reduce((n, run) => Math.max(n, run.length + 1), 3));
