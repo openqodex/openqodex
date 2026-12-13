@@ -4,7 +4,7 @@
 // here give them the CLI's parts from the flags.
 import { createHash, randomBytes } from "node:crypto";
 import { lstatSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, parse, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import {
   OpenQodexError,
   DEFAULT_CONFIG,
@@ -349,7 +349,37 @@ export function checkReportFolder(folder: string): string {
   return dir;
 }
 
-export function reportFolderWriter(folder: string, repoRoot: string | null): (files: Record<string, string>) => void {
+function resolvedRealPath(path: string): string {
+  const abs = resolve(path);
+  let cur = abs;
+  const tail: string[] = [];
+  while (true) {
+    try {
+      const real = realpathSync(cur);
+      return tail.length === 0 ? real : join(real, ...tail.reverse());
+    } catch {
+      const parent = dirname(cur);
+      if (parent === cur) return abs;
+      tail.push(basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+export function isPathInside(target: string, root: string): boolean {
+  const realRoot = resolvedRealPath(root);
+  const realTarget = resolvedRealPath(target);
+  const rel = relative(realRoot, realTarget);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+export type ReportFolderWriter = ((files: Record<string, string>) => void) & {
+  readonly dir: string;
+  read(name: string, maxBytes?: number): Buffer | null;
+  clear(files: readonly string[], dirs: readonly string[]): void;
+};
+
+export function reportFolderWriter(folder: string, repoRoot: string | null): ReportFolderWriter {
   const dir = checkReportFolder(folder);
   const guard = new Guard({ repoRoot, gitFolders: [], roots: [dir], writeRepo: false });
   // Named by its real path: the write reports the folder as it really lies.
@@ -360,13 +390,43 @@ export function reportFolderWriter(folder: string, repoRoot: string | null): (fi
     // not made yet: the write makes it 0700 and has nothing to report
   }
   const wider = closeWider(guard, shownFrom);
-  return (files) => {
+  const plain = (name: string, kind: string): void => {
+    if (name !== basename(name) || name.startsWith(".")) throw new Error(`not a plain ${kind} name: ${name}`);
+  };
+  const write = (files: Record<string, string>): void => {
     for (const [name, text] of Object.entries(files)) {
-      if (name !== basename(name) || name.startsWith(".")) throw new Error(`not a plain file name: ${name}`);
+      plain(name, "file");
       if (lstatSync(join(dir, name), { throwIfNoEntry: false })?.isSymbolicLink()) throw new OpenQodexError(`--report-dir ${folder}: ${join(dir, name)} is a symbolic link; openqodex does not write through it`);
       guard.write(join(dir, name), text, { mode: 0o600, folderMode: 0o700, wider });
     }
   };
+  const read = (name: string, maxBytes = 1024 * 1024): Buffer | null => {
+    plain(name, "file");
+    return guard.read(join(dir, name), maxBytes);
+  };
+  const clear = (files: readonly string[], dirs: readonly string[]): void => {
+    for (const name of files) {
+      plain(name, "file");
+      const target = join(dir, name);
+      try {
+        guard.remove(target);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        warn(`openqodex: could not remove ${target}: ${String((error as Error).message ?? error).split("\n")[0]}`);
+      }
+    }
+    for (const name of dirs) {
+      plain(name, "folder");
+      const target = join(dir, name);
+      try {
+        guard.removeTree(target);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        warn(`openqodex: could not remove ${target}: ${String((error as Error).message ?? error).split("\n")[0]}`);
+      }
+    }
+  };
+  return Object.assign(write, { dir, read, clear });
 }
 
 export function writeReportCopies(folder: string, repoRoot: string | null, files: Record<string, string>): void {

@@ -53,7 +53,7 @@ const SCANNER_STATUS_WORDS: Record<string, string> = {
 };
 const FILE_STATUS_WORDS: Record<string, string> = { added: "added", modified: "modified", deleted: "deleted", renamed: "renamed" };
 const CLOSING = "Made by Qodex: review on every pull request at ";
-const CLOSING_URL = "https://qodex.ai";
+const CLOSING_URL = "https://agents.qodex.ai/login/pr-review?utm_source=openqodex&utm_medium=local-report";
 
 // Control characters other than tab and line break; carriage returns and
 // the other line separators become line breaks first.

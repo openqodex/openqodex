@@ -188,8 +188,9 @@ describe("report.html", () => {
     expect(html).not.toMatch(/<script|<link|<img|<iframe|<object|<embed|<form|<base/i);
     expect(html).not.toMatch(/\s(src|action|formaction|srcset)=/i);
     // The closing line's link is the one address on the page, and it sends no referrer.
-    expect(html.match(/href="(?!#)[^"]*"/g)).toEqual(['href="https://qodex.ai"']);
-    expect(html).toContain('<a href="https://qodex.ai" rel="noreferrer">');
+    const hosted = "https://agents.qodex.ai/login/pr-review?utm_source=openqodex&amp;utm_medium=local-report";
+    expect(html.match(/href="(?!#)[^"]*"/g)).toEqual([`href="${hosted}"`]);
+    expect(html).toContain(`<a href="${hosted}" rel="noreferrer">`);
     expect(html).toContain('<meta name="referrer" content="no-referrer">');
     expect(html).not.toMatch(/\sstyle=/i);
     expect(html).not.toMatch(/\son[a-z]+=/i);
@@ -716,9 +717,19 @@ describe("the port of the designer's page", () => {
     const diff = JSON.parse(readFileSync(join(FIXTURES, "sample-diff.json"), "utf8")) as SampleDiff;
     const expected = readFileSync(join(FIXTURES, "expected.html"), "utf8");
     const ours = renderHtml({ report: sample, display: displayOf(diff, sample.change_id), reportMd: diff.report_md });
-    // One wording differs on purpose: the coverage label says "opened", since
-    // the changed lines were in the brief whether or not the reviewer opened a file.
-    const want = structure(expected).map((t) => (t === "text: Files the reviewer read" ? "text: Files the reviewer opened" : t));
+    // Two details differ on purpose: the coverage label says "opened", since
+    // the changed lines were in the brief whether or not the reviewer opened a
+    // file, and the closing link points at the hosted PR review sign-up page.
+    const hostedUrl = "https://agents.qodex.ai/login/pr-review?utm_source=openqodex&utm_medium=local-report";
+    const want = structure(expected).map((t) =>
+      t === "text: Files the reviewer read"
+        ? "text: Files the reviewer opened"
+        : t === '<a href="https://qodex.ai" rel="noreferrer">'
+          ? `<a href="${hostedUrl}" rel="noreferrer">`
+          : t === "text: https://qodex.ai"
+            ? `text: ${hostedUrl}`
+            : t,
+    );
     // The whole page is compared: every file, card and table of the sample.
     expect(want.length).toBeGreaterThan(2000);
     expect(want.filter((t) => t.startsWith("<article")).length).toBe(4);
