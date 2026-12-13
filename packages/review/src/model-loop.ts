@@ -243,43 +243,30 @@ export function callModel(args: { reviewer: ModelReviewer; role: ReviewerRole; b
         // extended past its slot takes a new slot.
         const stagger = args.retry?.staggerMs ?? 0;
         const pace = args.pace;
-        let waited = false;
         while (pace !== undefined && now() < pace.notBefore) {
-          waited = true;
           const slot = pace.notBefore;
           pace.notBefore = slot + stagger;
           if (args.deadline !== undefined && slot >= args.deadline) return last ?? { failure: DEADLINE_PASSED };
           if (!(await sleep(slot - now()))) return { failure: stopped ?? "the review stopped" };
           if ((pace.hold ?? 0) <= slot) break;
         }
-        // If sessions waited on a hold and woke past their slots together after
-        // an event-loop stall, re-space them from the latest post-hold dispatch
-        // and any extended hold. Calls that never waited on a hold run in parallel.
+        // If sessions slept through a stall and woke past their slots together,
+        // re-space from the last dispatched start and any active hold.
         while (
           pace !== undefined &&
           (now() < (pace.hold ?? 0) ||
-            (waited &&
-              stagger > 0 &&
-              pace.hold !== undefined &&
-              pace.lastSent !== undefined &&
-              pace.lastSent >= pace.hold &&
-              now() < pace.lastSent + stagger))
+            (pace.hold !== undefined && stagger > 0 && pace.lastSent !== undefined && now() < pace.lastSent + stagger))
         ) {
-          waited = true;
-          const afterLast =
-            pace.hold !== undefined && pace.lastSent !== undefined && pace.lastSent >= pace.hold
-              ? pace.lastSent + stagger
-              : 0;
-          const slot = Math.max(pace.notBefore, pace.hold ?? 0, afterLast);
+          const slot = Math.max(
+            pace.notBefore,
+            pace.hold ?? 0,
+            pace.lastSent !== undefined ? pace.lastSent + stagger : 0,
+          );
           pace.notBefore = slot + stagger;
           if (args.deadline !== undefined && slot >= args.deadline) return last ?? { failure: DEADLINE_PASSED };
           if (!(await sleep(slot - now()))) return { failure: stopped ?? "the review stopped" };
         }
-        if (pace !== undefined && waited) {
-          const sentAt = now();
-          pace.lastSent = sentAt;
-          if (stagger > 0) pace.notBefore = Math.max(pace.notBefore, sentAt + stagger);
-        }
+        if (pace !== undefined) pace.lastSent = now();
         const out = await once(purpose, messages, onInvoke, retryOf, toolChoice);
         if (!("error" in out)) return out;
         const failed = { failure: out.failure };
@@ -303,12 +290,8 @@ export function callModel(args: { reviewer: ModelReviewer; role: ReviewerRole; b
         if (args.deadline !== undefined && now() + wait >= args.deadline) return failed;
         retries++;
         pace.left--;
-        const until = now() + wait;
-        pace.notBefore = Math.max(pace.notBefore, until);
-        if (until >= (pace.hold ?? 0)) {
-          pace.hold = until;
-          pace.lastSent = undefined;
-        }
+        pace.notBefore = Math.max(pace.notBefore, now() + wait);
+        pace.hold = Math.max(pace.hold ?? 0, now() + wait);
         retryOf ??= out.callId;
       }
     },
