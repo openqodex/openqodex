@@ -137,6 +137,7 @@ function runStep(dir: string, env: Record<string, string>, before: string[] = []
       'if [ -n "$OQ_FOLDERS" ]; then pwd -P >> "$OQ_FOLDERS"; fi',
       'if [ -n "$OQ_PATHS" ]; then printf "%s\\n" "$PATH" >> "$OQ_PATHS"; fi',
       'if [ -n "$OQ_PROVIDERS_SEEN" ]; then echo "$1 ${OPENQODEX_PROVIDERS-unset}" >> "$OQ_PROVIDERS_SEEN"; fi',
+      'if [ -n "$OQ_ANTIGRAVITY_SEEN" ]; then echo "$1 ${OPENQODEX_ANTIGRAVITY-unset}" >> "$OQ_ANTIGRAVITY_SEEN"; fi',
       'if [ "$1" = "doctor" ] && [ -n "$OQ_DOCTOR_JSON_FAILS" ]; then case " $* " in *" --json "*) exit 2 ;; esac; fi',
       'if [ "$1" = "doctor" ]; then shift; set -- doctor $(for a in "$@"; do [ "$a" = "--install" ] || printf "%s\\n" "$a"; done); fi',
       'if [ "$1" = "scan" ] && [ -z "$OQ_ALL_SCANNERS" ]; then shift; set -- scan --no-install --only sqllint "$@"; fi',
@@ -171,6 +172,7 @@ function runStep(dir: string, env: Record<string, string>, before: string[] = []
       CLAUDE_CODE_VERSION: action.inputs["claude-code-version"]!.default!,
       // Never the key of the shell running the tests.
       ANTHROPIC_API_KEY: "",
+      OPENQODEX_ANTIGRAVITY: "",
       ...env,
       PATH: [...before, shim, env.PATH ?? process.env.PATH].join(delimiter),
     },
@@ -593,6 +595,28 @@ describe("the review mode, without a reviewer", () => {
     expect(r.stdout).not.toContain("Installing Claude Code");
     const review = readFileSync(args, "utf8").split("\n").find((l) => l.startsWith("review "))!;
     expect(review).not.toContain("--reviewer claude");
+  }, 60_000);
+
+  it("R41. the Action turns Antigravity off by default so a runner with agy in a system folder does not start it, unless the workflow sets OPENQODEX_ANTIGRAVITY", () => {
+    const version = action.inputs["claude-code-version"]!.default!;
+    const claude = standInAgent("claude", `${version} (Claude Code)`);
+    const env = noAgents();
+    const listConfig = "version: 1\nreview:\n  reviewers:\n    - tool: antigravity\n    - tool: claude\n";
+    const seen = callsFile();
+    const args = callsFile();
+    runStep(listedRepo(listConfig), { ...env, OQ_ARGS: args, OQ_ANTIGRAVITY_SEEN: seen, OQ_ONLY_SQLLINT: "1", ANTHROPIC_API_KEY: KEY, PATH: `${claude}${delimiter}${env.PATH}` });
+    const lines = readFileSync(seen, "utf8").trim().split("\n");
+    expect(lines.some((l) => l.startsWith("review "))).toBe(true);
+    for (const line of lines) expect(line, line).toMatch(/ 0$/);
+    const review = readFileSync(args, "utf8").split("\n").find((l) => l.startsWith("review "));
+    expect(review).toBeDefined();
+    expect(review).not.toContain("--reviewer claude");
+    // A workflow that asks for Antigravity explicitly keeps its value.
+    const optedIn = callsFile();
+    runStep(listedRepo(listConfig), { ...env, OQ_ANTIGRAVITY_SEEN: optedIn, OQ_ONLY_SQLLINT: "1", ANTHROPIC_API_KEY: KEY, OPENQODEX_ANTIGRAVITY: "1", PATH: `${claude}${delimiter}${env.PATH}` });
+    const optLines = readFileSync(optedIn, "utf8").trim().split("\n");
+    expect(optLines.some((l) => l.startsWith("review "))).toBe(true);
+    for (const line of optLines) expect(line, line).toMatch(/ 1$/);
   }, 60_000);
 
   it("R36, R38. with a list the review gets no --reviewer claude and Codex from the runner; without one it gets --reviewer claude, as before; when doctor cannot say, none is forced", () => {

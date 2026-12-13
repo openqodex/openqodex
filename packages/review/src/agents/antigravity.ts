@@ -168,6 +168,7 @@ export type DetectAntigravityOptions = {
 
 async function detect(repoRoot: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, opts: DetectAntigravityOptions = {}): Promise<Detected> {
   if (platform !== "darwin" && platform !== "linux") return { ok: false, missing: "The Antigravity reviewer is tested on macOS and Linux only.", fix: OTHERS };
+  if (env.OPENQODEX_ANTIGRAVITY === "0") return { ok: false, missing: "Antigravity is off for this run: OPENQODEX_ANTIGRAVITY is 0", fix: OTHERS };
   const bin = findOnPath("agy", [repoRoot, checkoutsDir()], env.PATH ?? "", platform);
   if (bin === null) return { ok: false, missing: "Antigravity (agy) is not on PATH", fix: "install the Antigravity CLI and sign in, then review again" };
   const adminPath = opts.adminPath !== undefined ? opts.adminPath : agyAdminSettingsPath(platform);

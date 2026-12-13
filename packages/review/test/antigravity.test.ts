@@ -1050,6 +1050,24 @@ describe("detect (T27)", () => {
     });
   }
 
+  it.skipIf(!supportedPlatform)("T27. OPENQODEX_ANTIGRAVITY=0 turns off Antigravity without running agy, so a list moves on", async () => {
+    const s = setup({ version: "1.5.30" });
+    const env = { ...process.env, PATH: `${s.binDir}:/usr/bin:/bin`, OPENQODEX_ANTIGRAVITY: "0" };
+    const busPath = await tempBusSocket();
+    for (const platform of ["darwin", "linux"] as const) {
+      expect(await detectAntigravity(tempDir("oq-agy-repo-"), env, platform, { busPath })).toEqual({
+        ok: false,
+        missing: "Antigravity is off for this run: OPENQODEX_ANTIGRAVITY is 0",
+        fix: "use another reviewer (claude, codex or a keyed provider)",
+      });
+    }
+    expect(existsSync(join(s.binDir, "version-cwd"))).toBe(false);
+    const agyOff: ReviewerDriver = { ...antigravityDriver, detect: (root) => detectAntigravity(root, env, "linux", { busPath }) };
+    const claudeReady: ReviewerDriver = { name: "claude", traced: true, detect: async () => ({ ok: true, version: "2.1.289", bin: "/fake/claude" }), start: antigravityDriver.start };
+    expect((await entryCanStart({ tool: "antigravity" }, [agyOff, claudeReady], tempDir("oq-agy-repo-"))).ok).toBe(false);
+    expect((await entryCanStart({ tool: "claude" }, [agyOff, claudeReady], tempDir("oq-agy-repo-"))).ok).toBe(true);
+  });
+
   it("T27. unsupported platform win32 is refused", async () => {
     const result = await detectAntigravity(tempDir("oq-agy-repo-"), process.env, "win32");
     expect(result.ok).toBe(false);

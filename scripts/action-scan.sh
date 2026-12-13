@@ -188,6 +188,12 @@ export PATH
 # whatever its OpenQodex home defines.
 OPENQODEX_PROVIDERS=0
 export OPENQODEX_PROVIDERS
+# Antigravity is off in the Action unless the workflow asks for it: a
+# self-hosted Linux runner may have agy in a system folder on PATH.
+if [ -z "${OPENQODEX_ANTIGRAVITY-}" ]; then
+  OPENQODEX_ANTIGRAVITY=0
+  export OPENQODEX_ANTIGRAVITY
+fi
 
 # While a program's output goes to the job log, the runner reads no workflow
 # command in it: the output sits between ::stop-commands::<token> and
