@@ -475,6 +475,33 @@ describe("the folder provider settings are read from", () => {
     renameSync(swapped, real);
     expect(() => new FolderReader(real, (s) => writableByMeAlone(s), id).read(["config.yaml"], 64 * 1024)).toThrow(/changed since it was checked/);
   });
+
+  it.runIf(process.getuid !== undefined)("10e. intermediate parents in a multi-symlink ancestor chain are checked for sticky-bit trust", () => {
+    const base = tempDir("oq-prov-chain-");
+    const a = join(base, "a");
+    const b = join(base, "b");
+    const bc = join(b, "c");
+    const d = join(base, "d");
+    const de = join(d, "e");
+    mkdirSync(a, { mode: 0o700 });
+    mkdirSync(b, { mode: 0o700 });
+    mkdirSync(bc, { mode: 0o700 });
+    mkdirSync(d, { mode: 0o700 });
+    mkdirSync(de, { mode: 0o700 });
+    withConfig(join(de, "home"));
+    symlinkSync(bc, join(a, "link1"));
+    symlinkSync(de, join(bc, "link2"));
+    const home = join(a, "link1", "link2", "home");
+    chmodSync(b, 0o777);
+    try {
+      const untrusted = trustedProviderHome({ home, account: account() });
+      expect(untrusted.ok || untrusted.why).toBe("is writable by other users");
+      chmodSync(b, 0o1777);
+      expect(trustedProviderHome({ home, account: account() }).ok).toBe(true);
+    } finally {
+      chmodSync(b, 0o700);
+    }
+  });
 });
 
 describe("the environment between the tool and the provider", () => {
