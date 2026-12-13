@@ -113,7 +113,7 @@ import { PacketCollision, PacketLeak, renderImpactBlock, writePacket } from "@op
 import type { Answer, Graph, GraphStore, Lease } from "@openqodex/graph";
 import { createToolResolver, isSettingsFilePath } from "@openqodex/scanners";
 import { meterSession } from "./agent-usage.js";
-import { BREACH, SNAPSHOT_CHANGED, TIMED_OUT, boundaryTurn, cannotServe, isBreach, startUnchecked } from "./agents/driver.js";
+import { BREACH, SILENCE_TIMED_OUT, SNAPSHOT_CHANGED, TIMED_OUT, boundaryTurn, cannotServe, isBreach, startUnchecked } from "./agents/driver.js";
 import type { Detected, ReviewerDriver, ReviewerSession, Turn } from "./agents/driver.js";
 import { checkContext, guardIntent, useContext } from "./context.js";
 import type { ContextItem } from "./context.js";
@@ -1493,8 +1493,17 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       // the turns reach the conversation unchanged.
       let metered: { session: ReviewerSession; calls(): CallRecord[] } | null = null;
       let pid: number | null = null;
+      const attemptCalls: CallRecord[] = [];
       clock.enter("reviewer");
       const notStarted = refused ?? (stopped ? "the review stopped before the reviewer was started" : null);
+      const startAgent = () => {
+        const nextMetered = meterSession(agentReviewer(agent!.driver, { snapshotDir: prep.snapshot.tree, deadline, bin: agent!.bin, web: inputs.web, ...tuned, secrets: p.secrets }), { driver: agent!.driver.name, now: deps.now });
+        const nextSession = register(nextMetered.session, ctx);
+        const nextPid = nextMetered.session.pid;
+        ctx.emit({ type: "started", driver: agent!.driver.name, version: agent!.version, pid: nextPid });
+        say(`Reviewer: ${label} started${nextPid !== null ? ` (process ${nextPid})` : ""}; this takes several minutes`);
+        return { metered: nextMetered, session: nextSession, pid: nextPid };
+      };
       if (notStarted === null && model) {
         modelTalk = modelSession({
           reviewer: model.reviewer,
@@ -1509,13 +1518,9 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         ctx.emit({ type: "started", driver: keyed?.provider ?? "model", version: model.reviewer.model, pid: null, ...(keyed ? { kind: "keyed" as const } : {}) });
         say(`Reviewer: ${label} started; this takes several minutes`);
       } else if (notStarted === null && agent) {
-        metered = meterSession(agentReviewer(agent.driver, { snapshotDir: prep.snapshot.tree, deadline, bin: agent.bin, web: inputs.web, ...tuned, secrets: p.secrets }), { driver: agent.driver.name, now: deps.now });
-        session = register(metered.session, ctx);
-        pid = metered.session.pid;
-        ctx.emit({ type: "started", driver: agent.driver.name, version: agent.version, pid });
-        say(`Reviewer: ${label} started${pid !== null ? ` (process ${pid})` : ""}; this takes several minutes`);
+        ({ metered, session, pid } = startAgent());
       }
-      const startedIso = new Date(deps.now()).toISOString();
+      let startedIso = new Date(deps.now()).toISOString();
       const now = deps.now();
       // The checks every answer passes, and the changed ranges a correction
       // round carries: the same for the primary and the second reviewer.
@@ -1563,27 +1568,45 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           evidence: async (s, t, startedAt) => modelEvidence({ role: "second", model: reviewer.model, session: s, talk: t, change, snapshot: { tree: prep.tree, before: first.snapshot.after ?? first.snapshot.before, after: await hashTree(prep.snapshot.tree) }, diffFiles: brief.diffFiles, lineCount, secrets: p.secrets, startedAt }),
         });
       };
-      const talk: Conversation = session === null ? { rounds: 0, trace: [], usage: { turns: 0, input_tokens: null, output_tokens: null, cost_usd: null }, report: null, checked: null, errors: [], required: 0, disposed: 0, failure: notStarted, submission: null, delivered: [], carried: [], startedAt: now, endedAt: now } : await converse({
-        session,
-        snapshotDir: prep.snapshot.tree,
-        brief: brief.text,
-        deadline,
-        traced,
-        say,
-        now: deps.now,
-        check,
-        deliver,
-        onRound: onRound("primary"),
-        timedOut: inputs.timedOut,
-      }).finally(async () => {
-        await session?.close();
-      });
+      const runOneStep = async (): Promise<Conversation> => {
+        if (session === null) {
+          return { rounds: 0, trace: [], usage: { turns: 0, input_tokens: null, output_tokens: null, cost_usd: null }, report: null, checked: null, errors: [], required: 0, disposed: 0, failure: notStarted, submission: null, delivered: [], carried: [], startedAt: now, endedAt: now };
+        }
+        const active = session;
+        return await converse({
+          session: active,
+          snapshotDir: prep.snapshot.tree,
+          brief: brief.text,
+          deadline,
+          traced,
+          say,
+          now: deps.now,
+          check,
+          deliver,
+          onRound: onRound("primary"),
+          timedOut: inputs.timedOut,
+        }).finally(async () => {
+          await active.close();
+        });
+      };
+      let talk = await runOneStep();
       // A breach the driver saw after the last answer, when no turn was left
       // to carry it, is the review's failure, as one in a turn is.
-      const late = metered?.session.breach?.() ?? null;
+      let late = metered?.session.breach?.() ?? null;
       if (late !== null && !isBreach(talk.failure)) talk.failure = late;
       if (isBreach(talk.failure)) breached = true;
-      if (ctx.canRestart && seat !== null && cannotServe(talk.failure) && (await keptBoundary(talk.trace, modelTalk?.log ?? []))) return { restart: "failed", reason: talk.failure!, calls: metered?.calls() ?? modelTalk?.attempts ?? [] };
+      // Retry once when an agent session stopped on silence and time remains.
+      if (agent && talk.failure === SILENCE_TIMED_OUT && !stopped && !breached && deps.now() < deadline && (await keptBoundary(talk.trace, [])) && !stopped) {
+        attemptCalls.push(...(metered?.calls() ?? []));
+        say(`Reviewer: ${label} produced no output for 5 minutes and was stopped; retrying once`);
+        ({ metered, session, pid } = startAgent());
+        startedIso = new Date(deps.now()).toISOString();
+        talk = await runOneStep();
+        late = metered?.session.breach?.() ?? null;
+        if (late !== null && !isBreach(talk.failure)) talk.failure = late;
+        if (isBreach(talk.failure)) breached = true;
+      }
+      if (ctx.canRestart && seat !== null && cannotServe(talk.failure) && (await keptBoundary(talk.trace, modelTalk?.log ?? []))) return { restart: "failed", reason: talk.failure!, calls: [...attemptCalls, ...(metered?.calls() ?? modelTalk?.attempts ?? [])] };
       clock.enter("finalize");
       if (talk.failure !== null) warn(`openqodex: ${talk.failure}`);
       const common = await hashTree(prep.snapshot.tree);
@@ -1658,7 +1681,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
             secrets: p.secrets,
           })
         : buildDisplay({ change: full, secrets: p.secrets });
-      const calls = [...ctx.earlierCalls, ...(metered?.calls() ?? [])];
+      const calls = [...ctx.earlierCalls, ...attemptCalls, ...(metered?.calls() ?? [])];
       report.timings = clock.timings();
       return { ended: "reviewed", report, completion, display, submission: talk.submission, trace: talk.trace, change: full, secrets: p.secrets, whole: prep.whole !== undefined, target: prep.target ?? null, usage: { calls, totals: usageTotals(calls) }, ...(context ? { context: context.manifest } : {}) };
     };

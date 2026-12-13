@@ -12,7 +12,7 @@ import type { ReviewerUsage } from "@openqodex/core";
 import { DELIVERY_ROW_BYTES, REVIEWER_TOOLS, REVIEWER_WEB_TOOLS } from "@openqodex/core";
 import { checkoutsDir } from "../checkouts.js";
 import { fromEnv } from "./homes.js";
-import { DEPTH_ENV, START_UNCHECKED, TIMED_OUT, findOnPath, killGroup, launch, onAllowlist, reviewerError, spawnGroup } from "./driver.js";
+import { DEPTH_ENV, SILENCE_TIMED_OUT, SILENCE_TIMEOUT_MS, START_UNCHECKED, TIMED_OUT, createSilenceWatchdog, findOnPath, killGroup, launch, onAllowlist, reviewerError, spawnGroup } from "./driver.js";
 import type { Detected, ReviewerDriver, ReviewerSession, StartOptions, Turn } from "./driver.js";
 import type { ToolCall } from "./trace.js";
 
@@ -236,6 +236,7 @@ function start(opts: StartOptions): ReviewerSession {
   let checked = false;
 
   const finish = (finalText: string, why: string | null): void => {
+    watchdog.disarm();
     const done = waiting;
     waiting = null;
     const turn: Turn = { finalText, calls, usage, sessionId, failure: why, ...(models.length > 0 ? { models } : {}), own: sessionId === null ? null : { configDir, sessionId } };
@@ -246,10 +247,12 @@ function start(opts: StartOptions): ReviewerSession {
     done?.(turn);
   };
   const fail = (why: string): void => {
+    watchdog.disarm();
     failure ??= why;
     killGroup(child);
     finish("", failure);
   };
+  const watchdog = createSilenceWatchdog(opts.silenceTimeoutMs ?? SILENCE_TIMEOUT_MS, () => fail(SILENCE_TIMED_OUT));
   const timer = setTimeout(() => fail(TIMED_OUT), Math.max(0, opts.deadline - Date.now()));
   timer.unref();
 
@@ -332,6 +335,7 @@ function start(opts: StartOptions): ReviewerSession {
   child.stdout?.setEncoding("utf8");
   child.stdout?.on("data", (chunk: string) => {
     if (failure !== null) return;
+    if (chunk.length > 0) watchdog.touch();
     buf += chunk;
     for (let nl = buf.indexOf("\n"); nl !== -1 && failure === null; nl = buf.indexOf("\n")) {
       const line = buf.slice(0, nl);
@@ -349,11 +353,14 @@ function start(opts: StartOptions): ReviewerSession {
     if (failure !== null) buf = "";
   });
   // Read and dropped: it may hold the agent's view of the code.
-  child.stderr?.resume();
+  child.stderr?.on("data", (chunk: Buffer | string) => {
+    if (failure === null && chunk.length > 0) watchdog.touch();
+  });
   child.on("error", (e) => fail(`could not start the reviewer: ${e.message}`));
   child.on("exit", (code, signal) => {
     exited = true;
     clearTimeout(timer);
+    watchdog.disarm();
     if (waiting) fail(`the reviewer exited (${signal ?? `exit ${code}`}) before it answered`);
   });
   child.stdin?.on("error", () => {
@@ -373,6 +380,7 @@ function start(opts: StartOptions): ReviewerSession {
       if (failure !== null || exited) return Promise.resolve({ finalText: "", calls: [], usage, sessionId, failure: failure ?? "the reviewer is no longer running" });
       return new Promise((done) => {
         waiting = done;
+        watchdog.arm();
         child.stdin?.write(`${JSON.stringify({ type: "user", message: { role: "user", content: text } })}\n`);
       });
     },
@@ -380,10 +388,12 @@ function start(opts: StartOptions): ReviewerSession {
     // output goes here too, synchronously.
     kill(): void {
       clearTimeout(timer);
+      watchdog.disarm();
       stop();
     },
     async close(): Promise<void> {
       clearTimeout(timer);
+      watchdog.disarm();
       if (!exited) {
         child.stdin?.end();
         const gone = new Promise<void>((done) => child.once("exit", () => done()));

@@ -40,7 +40,7 @@ import { checkoutsDir } from "../checkouts.js";
 import { hashSnapshot } from "../snapshot.js";
 import { AcpError, acpClient } from "./acp.js";
 import type { AcpClient } from "./acp.js";
-import { DEPTH_ENV, SNAPSHOT_CHANGED, TIMED_OUT, UNREAD_OUTPUT, findOnPath, killGroup, reviewerError, servingFailure, servingKind, spawnGroup } from "./driver.js";
+import { DEPTH_ENV, SILENCE_TIMED_OUT, SILENCE_TIMEOUT_MS, SNAPSHOT_CHANGED, TIMED_OUT, UNREAD_OUTPUT, createSilenceWatchdog, findOnPath, killGroup, reviewerError, servingFailure, servingKind, spawnGroup } from "./driver.js";
 import type { Detected, ReviewerDriver, ReviewerSession, StartOptions, Turn } from "./driver.js";
 import type { ToolCall } from "./trace.js";
 
@@ -454,6 +454,7 @@ function start(opts: StartOptions): ReviewerSession {
   // Kills the group first, then ends the turn: no turn goes on after a
   // failure. Whatever ended the turn, a changed copy is the failure.
   const fail = (why: string, breach = false): void => {
+    watchdog.disarm();
     if (failure === null) {
       const changed = !breach && !copyIntact(snapshotDir);
       failure = changed ? copyChanged : why;
@@ -472,6 +473,7 @@ function start(opts: StartOptions): ReviewerSession {
     turn = null;
     done?.({ ...empty(failure), calls });
   };
+  const watchdog = createSilenceWatchdog(opts.silenceTimeoutMs ?? SILENCE_TIMEOUT_MS, () => fail(SILENCE_TIMED_OUT));
   const timer = setTimeout(() => fail(TIMED_OUT), Math.max(0, opts.deadline - Date.now()));
   timer.unref();
   const record = (given: Record<string, unknown>): void => {
@@ -585,6 +587,7 @@ function start(opts: StartOptions): ReviewerSession {
     const proc = spawnGroup(opts.bin, agyArgs(home, name, log), { cwd: copy.copy, env: agyEnv(opts.bin, home) });
     child = proc;
     proc.stderr?.on("data", (chunk: Buffer) => {
+      if (chunk.length > 0) watchdog.touch();
       stderr = (stderr + chunk.toString("utf8")).slice(-STDERR_TAIL);
     });
     proc.on("error", (e) => fail(`could not start the reviewer: ${e.message}`));
@@ -598,24 +601,33 @@ function start(opts: StartOptions): ReviewerSession {
     proc.on("close", (code, signal) => {
       drained = true;
       clearTimeout(timer);
+      watchdog.disarm();
       if (failure !== null) return;
       const kind = stderrKind(stderr);
       fail(kind !== null ? servingFailure(kind, STDERR_SAID)! : `the reviewer exited (${signal ?? `exit ${code}`}) before it answered`);
     });
-    const c = acpClient(proc, { request: onRequest, notify: (method, params) => method === "session/update" && onUpdate(params), failed: (why) => (late || afterAnswer() ? fail(UNREAD_OUTPUT, true) : fail(why)), dropped: unread });
+    const c = acpClient(proc, { request: onRequest, notify: (method, params) => method === "session/update" && onUpdate(params), failed: (why) => (late || afterAnswer() ? fail(UNREAD_OUTPUT, true) : fail(why)), dropped: unread, data: () => watchdog.touch() });
     client = c;
     ready = (async () => {
-      const shake = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("the reviewer did not start in time")), Math.max(0, Math.min(HANDSHAKE_MS, opts.deadline - Date.now()))).unref());
-      await Promise.race([shake, (async () => {
-        await c.request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: true, writeTextFile: false }, terminal: false }, clientInfo: { name: "openqodex", version: "1" } });
-        const made = await c.request("session/new", { cwd: copy.copy, mcpServers: [] });
-        if (!isRecord(made) || typeof made.sessionId !== "string") throw new Error("the reviewer gave no session");
-        sessionId = made.sessionId;
-        const model = opts.model ?? AGY_DEFAULT_MODEL;
-        const offered = isRecord(made.models) && Array.isArray(made.models.availableModels) ? made.models.availableModels.filter(isRecord).map((m) => m.modelId) : null;
-        if (offered !== null && !offered.includes(model)) throw new Error(servingFailure("model-unavailable", `this Antigravity login has no model ${model}`)!);
-        await c.request("session/set_model", { sessionId, modelId: model });
-      })()]);
+      let shakeTimer: NodeJS.Timeout | undefined;
+      const shake = new Promise<never>((_, reject) => {
+        shakeTimer = setTimeout(() => reject(new Error("the reviewer did not start in time")), Math.max(0, Math.min(HANDSHAKE_MS, opts.deadline - Date.now())));
+        shakeTimer.unref();
+      });
+      try {
+        await Promise.race([shake, (async () => {
+          await c.request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: true, writeTextFile: false }, terminal: false }, clientInfo: { name: "openqodex", version: "1" } });
+          const made = await c.request("session/new", { cwd: copy.copy, mcpServers: [] });
+          if (!isRecord(made) || typeof made.sessionId !== "string") throw new Error("the reviewer gave no session");
+          sessionId = made.sessionId;
+          const model = opts.model ?? AGY_DEFAULT_MODEL;
+          const offered = isRecord(made.models) && Array.isArray(made.models.availableModels) ? made.models.availableModels.filter(isRecord).map((m) => m.modelId) : null;
+          if (offered !== null && !offered.includes(model)) throw new Error(servingFailure("model-unavailable", `this Antigravity login has no model ${model}`)!);
+          await c.request("session/set_model", { sessionId, modelId: model });
+        })()]);
+      } finally {
+        clearTimeout(shakeTimer);
+      }
     })();
   } catch (error) {
     const why = (error as Error).message.split("\n")[0]!;
@@ -638,8 +650,13 @@ function start(opts: StartOptions): ReviewerSession {
       return child?.pid ?? null;
     },
     async send(text: string): Promise<Turn> {
+      if (failure !== null || exited || client === null) return empty(failure ?? "the reviewer is no longer running");
+      watchdog.arm();
       await ready;
-      if (failure !== null || exited || client === null || sessionId === null) return empty(failure ?? "the reviewer is no longer running");
+      if (failure !== null || exited || client === null || sessionId === null) {
+        watchdog.disarm();
+        return empty(failure ?? "the reviewer is no longer running");
+      }
       const sent = swap(text, snapshotNames, copy.copy);
       // A leading `/` would read as one of agy's slash commands.
       const prompt = sent.startsWith("/") ? `\n${sent}` : sent;
@@ -650,6 +667,7 @@ function start(opts: StartOptions): ReviewerSession {
       const c = client;
       void c.request("session/prompt", { sessionId, prompt: [{ type: "text", text: prompt }] }, () => { responded = waiting; }).then(
         (result) => {
+          watchdog.disarm();
           if (failure !== null || turn !== waiting) return;
           const r = isRecord(result) ? result : {};
           const u = isRecord(r.usage) ? r.usage : {};
@@ -673,6 +691,7 @@ function start(opts: StartOptions): ReviewerSession {
           done?.({ finalText: swap(answer, copyNames, snapshotDir), calls: [...waiting.calls.values()], usage, sessionId, failure: null });
         },
         (error: unknown) => {
+          watchdog.disarm();
           if (failure !== null) return;
           fail(signedOut(error) ? SIGNED_OUT_LINE : reviewerError((error as Error).message, undefined, opts.secrets));
         },
@@ -681,6 +700,7 @@ function start(opts: StartOptions): ReviewerSession {
     },
     kill(): void {
       clearTimeout(timer);
+      watchdog.disarm();
       if (failure === null) fail("the reviewer was stopped");
       if (child !== null) killGroup(child);
       removeFolder();
@@ -690,6 +710,7 @@ function start(opts: StartOptions): ReviewerSession {
     breach: () => (boundary ? failure : null),
     async close(): Promise<void> {
       clearTimeout(timer);
+      watchdog.disarm();
       if (child !== null && !drained) {
         if (!exited) child.stdin?.end();
         const proc = child;

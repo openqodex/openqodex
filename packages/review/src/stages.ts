@@ -1,7 +1,7 @@
 import { FINDER_CONFIDENCE_FLOOR, GLOBAL_CONFIDENCE_FLOOR, hunkFragmentLabel, matchesGlob, oldPathOf, redactByFingerprint, redactSecrets, VERIFY_BATCH_SIZE, verifyPartDistance, hunksBlock, checkSubmission, findingKey, modelCoverage, leftSnapshot, readCoverage, requiredCandidates, severityRank, stagedDiffCache } from "@openqodex/core";
 import type { Change, Config, FindAnswer, FindPass, FindingV2, Hunk, HunkRef, InstructionFile, Report, ReportFinding, ReviewerSessionRecord, ReviewerUsage, ReviewUnit, RunManifest, ScanResult, SelectedLens, SubmissionV2, TraceEntry, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
 import { MAX_CORRECTIONS, converse, deliverRanges } from "./conversation.js";
-import { TIMED_OUT, boundaryTurn, isBreach } from "./agents/driver.js";
+import { SILENCE_TIMED_OUT, TIMED_OUT, boundaryTurn, isBreach } from "./agents/driver.js";
 import type { Conversation, CorrectionRound, Speaker } from "./conversation.js";
 import { checkFindAnswer, checkVerifyAnswer } from "./evidence-check.js";
 import { isNonCodePath } from "./flow-context.js";
@@ -675,29 +675,41 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           return;
         }
         owner.corrections++;
-        const run = start(`verifier:${owner.number}:assembly${owner.corrections}`, owner.run.order + owner.corrections / 10, owner.run.name, owner.brief);
         const prior = owner.answer;
-        try {
-          let answer: VerifyAnswer | null = null;
-          const saved = { ...run.talk, rounds: 1, submission: owner.answer };
-          run.talk = await converse({ session: run.session, snapshotDir: args.snapshotDir, brief: owner.brief, continuation: { conversation: saved, errors: problems }, deadline: args.deadline, traced: args.traced, heartbeat: false, staged: true, sessionName: run.name, now: args.now, timedOut: args.timedOut, say, check: verifyCheck(owner.batch, (a) => { answer = a; }), deliver: noDelivery, onRound: roundFor(run.role) });
-          // The saved answer is context, not a call in this new session.
-          run.talk.rounds--;
-          noteRefusal(run);
-          const crossed = breached(run.talk);
-          if (crossed !== null) halt(crossed);
-          if (answer !== null && run.talk.failure === null && (!args.traced || !run.talk.trace.some(leftSnapshot)) && (failed(run.talk) === null || isolate(owner.batch, answer, run.talk.errors))) owner.answer = answer;
-          else {
-            if (!isolate(owner.batch, owner.answer, problems)) {
-              abandon(owner.batch, "the verifier did not correct its answer", run.talk.failure !== null ? failedCause(run.talk) : "answer_rejected");
-              verified.splice(verified.indexOf(owner), 1);
+        let corrected = false;
+        let lastFailure: string | null = null;
+        let lastCause: StagedCause["cause"] = "answer_rejected";
+        for (let attempt = 0; attempt < 2 && !stopped("verify") && args.now() < args.deadline; attempt++) {
+          const run = start(`verifier:${owner.number}:assembly${owner.corrections}${attempt ? ":retry1" : ""}`, owner.run.order + owner.corrections / 10 + attempt / 100, owner.run.name, owner.brief);
+          try {
+            let answer: VerifyAnswer | null = null;
+            const saved = { ...run.talk, rounds: 1, submission: owner.answer };
+            run.talk = await converse({ session: run.session, snapshotDir: args.snapshotDir, brief: owner.brief, continuation: { conversation: saved, errors: problems }, deadline: args.deadline, traced: args.traced, heartbeat: false, staged: true, sessionName: run.name, now: args.now, timedOut: args.timedOut, say, check: verifyCheck(owner.batch, (a) => { answer = a; }), deliver: noDelivery, onRound: roundFor(run.role) });
+            // The saved answer is context, not a call in this new session.
+            run.talk.rounds--;
+            noteRefusal(run);
+            const crossed = breached(run.talk);
+            if (crossed !== null) halt(crossed);
+            if (answer !== null && run.talk.failure === null && (!args.traced || !run.talk.trace.some(leftSnapshot)) && (failed(run.talk) === null || isolate(owner.batch, answer, run.talk.errors))) {
+              owner.answer = answer;
+              corrected = true;
+              break;
             }
+            lastFailure = run.talk.failure;
+            lastCause = run.talk.failure !== null ? failedCause(run.talk) : "answer_rejected";
+            if (run.talk.failure !== SILENCE_TIMED_OUT) break;
+          } finally {
+            await close(run);
+            // A correction whose session breached after its answer is not
+            // taken: the answer before it stands, as after a breach in a turn.
+            if (isBreach(run.talk.failure)) owner.answer = prior;
           }
-        } finally {
-          await close(run);
-          // A correction whose session breached after its answer is not
-          // taken: the answer before it stands, as after a breach in a turn.
-          if (isBreach(run.talk.failure)) owner.answer = prior;
+        }
+        if (!corrected && verified.includes(owner)) {
+          if (!isolate(owner.batch, owner.answer, problems)) {
+            abandon(owner.batch, "the verifier did not correct its answer", lastFailure !== null ? lastCause : args.now() >= args.deadline ? "deadline_timeout" : stopped("verify") ? stoppedCause("verify") : lastCause);
+            verified.splice(verified.indexOf(owner), 1);
+          }
         }
       });
       built = assemble();

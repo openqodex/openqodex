@@ -19,8 +19,8 @@ import { promisify } from "node:util";
 import type { ReviewerUsage } from "@openqodex/core";
 import { openqodexHome } from "@openqodex/scanners";
 import { checkoutsDir } from "../checkouts.js";
-import { DEPTH_ENV, TIMED_OUT, cannotServe, findOnPath, killGroup, launch, onAllowlist, reviewerError, spawnGroup } from "./driver.js";
-import type { Detected, ReviewerDriver, ReviewerSession, StartOptions, Turn } from "./driver.js";
+import { DEPTH_ENV, SILENCE_TIMED_OUT, SILENCE_TIMEOUT_MS, TIMED_OUT, cannotServe, createSilenceWatchdog, findOnPath, killGroup, launch, onAllowlist, reviewerError, spawnGroup } from "./driver.js";
+import type { Detected, ReviewerDriver, ReviewerSession, SilenceWatchdog, StartOptions, Turn } from "./driver.js";
 import type { ToolCall } from "./trace.js";
 
 const execFileAsync = promisify(execFile);
@@ -408,6 +408,7 @@ function start(opts: StartOptions): ReviewerSession {
   const history: string[] = [];
   let usage: ReviewerUsage = { turns: 0, input_tokens: null, output_tokens: null, cost_usd: null };
   let child: ChildProcess | null = null;
+  let activeWatchdog: SilenceWatchdog | null = null;
   let closed = false;
 
   const run = (prompt: string): Promise<CodexRun> =>
@@ -417,16 +418,21 @@ function start(opts: StartOptions): ReviewerSession {
       child = proc;
       let stopped: string | null = null;
       let errLine: string | null = null;
+      const watchdog = createSilenceWatchdog(opts.silenceTimeoutMs ?? SILENCE_TIMEOUT_MS, () => stop(SILENCE_TIMED_OUT));
+      activeWatchdog = watchdog;
       const stop = (why: string): void => {
         stopped ??= why;
+        watchdog.disarm();
         killGroup(proc);
       };
       const timer = setTimeout(() => stop(TIMED_OUT), Math.max(0, opts.deadline - Date.now()));
       timer.unref();
+      watchdog.arm();
       let buf = "";
       proc.stdout?.setEncoding("utf8");
       proc.stdout?.on("data", (chunk: string) => {
         if (stopped !== null) return;
+        if (chunk.length > 0) watchdog.touch();
         buf += chunk;
         for (let nl = buf.indexOf("\n"); nl !== -1 && stopped === null; nl = buf.indexOf("\n")) {
           const why = stream.line(buf.slice(0, nl));
@@ -440,12 +446,15 @@ function start(opts: StartOptions): ReviewerSession {
       // agent's view of the code.
       proc.stderr?.setEncoding("utf8");
       proc.stderr?.on("data", (chunk: string) => {
+        if (stopped === null && chunk.length > 0) watchdog.touch();
         const hit = /^Error: (.{1,200})/m.exec(chunk);
         if (hit) errLine = hit[1] ?? null;
       });
       proc.on("error", (e) => stop(`could not start the reviewer: ${e.message}`));
       proc.on("close", (code, signal) => {
         clearTimeout(timer);
+        watchdog.disarm();
+        if (activeWatchdog === watchdog) activeWatchdog = null;
         // Children the agent left behind go with the group.
         killGroup(proc);
         if (child === proc) child = null;
@@ -485,10 +494,12 @@ function start(opts: StartOptions): ReviewerSession {
     },
     kill(): void {
       closed = true;
+      activeWatchdog?.disarm();
       if (child !== null) killGroup(child);
     },
     async close(): Promise<void> {
       closed = true;
+      activeWatchdog?.disarm();
       if (child !== null) killGroup(child);
     },
   };
