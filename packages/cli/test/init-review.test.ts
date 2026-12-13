@@ -46,7 +46,7 @@ import { delimiter, dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { gitDirs, gitPath, inWorkTree, repoRootOf } from "../src/agents/git.js";
-import { reviewAfterInit } from "../src/commands/init-review.js";
+import { noUpstreamBaseHint, reviewAfterInit } from "../src/commands/init-review.js";
 import { DEPTH_ENV } from "@openqodex/review";
 import type { ReviewerDriver, ReviewerSession, Turn } from "@openqodex/review";
 import { agentFreePath, cli, globalConfigHook, inTerminal, sandbox, snapshot } from "./init-helpers.js";
@@ -191,7 +191,7 @@ describe("the review init ends with", () => {
     await reviewAfterInit({ repoRoot: repo(false), runner: "openqodex", drivers: [driver] });
     expect(driver.started).toBe(0);
     expect(out).toContain("No change to review against HEAD.");
-    expect(out).toContain("openqodex review --base main");
+    expect(out).not.toContain("openqodex review --base main");
     expect(out).toContain("openqodex review --all");
     expect(out).toContain("openqodex review '#<number>'");
     expect(out).toContain("openqodex review <branch>");
@@ -387,7 +387,7 @@ describe("init as a subprocess", () => {
     expect(r1.stdout).toContain("First review: finished.");
     expect(r1.stdout).not.toContain('say "review my change with openqodex"');
 
-    // 2. Clean repo in a terminal: 0 reviewer calls, no clean-repo menu, prints base + --base hint + three commands + closing line.
+    // 2. Clean repo in a terminal: 0 reviewer calls, no clean-repo menu, prints base + three commands + closing line, and no false --base main hint on main with no remote.
     const c2 = join(tempDir("oq-count-2-"), "calls");
     const s2 = sandbox({ "README.md": "hello\n", ...cfg });
     const r2 = inTerminal(s2, ["init", "--agent", "claude-code", "--hook", "none", "--no-repo"], [["Write these files?", "\r"]], { env: { PATH: `${countingStandIn(c2)}${delimiter}${agentFreePath()}` }, review: true });
@@ -395,7 +395,7 @@ describe("init as a subprocess", () => {
     expect(countOf(c2)).toBe(0);
     expect(r2.stdout).not.toContain("What should OpenQodex review?");
     expect(r2.stdout).toContain("HEAD");
-    expect(r2.stdout).toContain("--base main");
+    expect(r2.stdout).not.toContain("--base main");
     expect(r2.stdout).toContain("review --all");
     expect(r2.stdout).toContain("review '#<number>'");
     expect(r2.stdout).toContain("review <branch>");
@@ -554,5 +554,56 @@ describe("which files init writes count as work tree files", () => {
     const folders = await gitDirs(dir);
     expect(inWorkTree(dir, folders, join(dir, "CLAUDE.md"))).toBe(true);
     expect(inWorkTree(dir, folders, join(dir, ".git", "info", "exclude"))).toBe(false);
+  });
+});
+
+describe("first review start line and no-upstream default branch hint", () => {
+  it("names the file count, the 30 minute limit and Ctrl-C instead of claiming a few minutes", async () => {
+    const dir = repo(true);
+    writeFileSync(join(dir, "extra.txt"), "second file\n");
+    const driver = fake();
+    await reviewAfterInit({ repoRoot: dir, runner: "openqodex", drivers: [driver] });
+    expect(out).toContain("Reviewing your change now (2 files). A large change takes longer, up to 30 minutes. Ctrl-C stops it and loses nothing.");
+    expect(out).not.toContain("This takes a few minutes.");
+  });
+
+  it("prints no false --base main hint on master or on the default branch, and resolves the real default branch from origin/HEAD", async () => {
+    // Local repo on master with no remote: no default branch can be found, so no --base hint.
+    const masterDir = tempDir("oq-master-no-remote-");
+    git(masterDir, "init", "-q", "-b", "master");
+    writeFileSync(join(masterDir, "README.md"), "hello\n");
+    mkdirSync(join(masterDir, ".openqodex"), { recursive: true });
+    writeFileSync(join(masterDir, ".openqodex/config.yaml"), NO_DOWNLOADS[".openqodex/config.yaml"]);
+    git(masterDir, "add", "-A");
+    git(masterDir, "commit", "-qm", "Base");
+    await reviewAfterInit({ repoRoot: masterDir, runner: "openqodex", drivers: [fake()] });
+    expect(out).toContain("No change to review against HEAD. This branch has no upstream.");
+    expect(out).not.toContain("--base");
+    expect(await noUpstreamBaseHint(masterDir, null)).toBeNull();
+
+    // Repo cloned from a bare origin whose default branch is trunk:
+    // on trunk -> no hint; on feature -> resolves origin/trunk, never hardcoded main.
+    const origin = tempDir("oq-origin-trunk-");
+    git(origin, "init", "-q", "--bare", "-b", "trunk");
+    const seed = tempDir("oq-seed-trunk-");
+    git(seed, "init", "-q", "-b", "trunk");
+    writeFileSync(join(seed, "README.md"), "hello\n");
+    mkdirSync(join(seed, ".openqodex"), { recursive: true });
+    writeFileSync(join(seed, ".openqodex/config.yaml"), NO_DOWNLOADS[".openqodex/config.yaml"]);
+    git(seed, "add", "-A");
+    git(seed, "commit", "-qm", "Base");
+    git(seed, "remote", "add", "origin", origin);
+    git(seed, "push", "-q", "origin", "trunk");
+
+    const clone = tempDir("oq-clone-trunk-");
+    git(clone, "clone", "-q", origin, ".");
+    git(clone, "branch", "--unset-upstream");
+    out = "";
+    await reviewAfterInit({ repoRoot: clone, runner: "openqodex", drivers: [fake()] });
+    expect(out).not.toContain("--base");
+    expect(await noUpstreamBaseHint(clone, null)).toBeNull();
+
+    git(clone, "checkout", "-q", "-b", "feature");
+    expect(await noUpstreamBaseHint(clone, null)).toBe("origin/trunk");
   });
 });

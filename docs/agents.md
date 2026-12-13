@@ -12,7 +12,7 @@ npx openqodex init
 
 An agent installs OpenQodex for itself with the same command, naming itself and asking nothing: `npx -y openqodex@<version> init --yes --agent <host>`, where `<host>` is `claude-code`, `codex`, `cursor`, `cline` or `goose`. The README and the quickstart give that line with the current version. Codex runs commands in a sandbox that by default cannot write outside the project or reach the network, so from Codex, run it in your own terminal.
 
-`init` prints a compact plan and asks once: "Write these files?". The plan groups work under "For you, on this machine" and "For the team, in this repo". `--dry-run` prints every file path and writes nothing. `--agent <name>` picks agents by hand: `claude-code`, `cursor`, `codex`, `cline`, `goose` or `all`. When `init` finds no agent, it asks which of the five to install into. Inside a repository whose project config has no reviewer list, `init` writes both reviewer families at medium effort with no extra prompt (`config`, "Reviewers"). It prints a one-line hint when convention files exist. `--yes` writes the plan without asking.
+`init` prints a compact plan and asks once: "Write these files?". The plan groups work under "For you, on this machine" and "For the team, in this repo". `--dry-run` prints every file path and writes nothing. `--agent <name>` picks agents by hand: `claude-code`, `cursor`, `codex`, `cline`, `goose` or `all`. When `init` finds no agent, it asks which of the five to install into. On a fresh repository install, `init` writes both reviewer families at medium effort into the new project config with no extra prompt (`config`, "Reviewers"). When a project config already exists with no reviewer list, `init` leaves it untouched and prints a one-line hint. It prints a one-line hint when convention files exist. `--yes` writes the plan without asking.
 
 Inside a repository, the plan also holds the git pre-push hook, so every push from this repo is checked for a review, from an agent or by hand. `--hook none` leaves it out, and `--hook pre-push` puts it back. The choice is recorded for that repository, so a later `init` keeps it. The hook is described under "A git hook for every tool" below.
 
@@ -40,7 +40,7 @@ The Cursor and Cline rules carry this line too, followed by the line that runs t
 
 Inside a repository, user-scope `init` adds a review section to the repository's agent instructions so teammates' agents review before pushing too. `--no-repo` leaves it out, and the choice is recorded for that repository: a later `init`, with `--yes` or without, keeps it out. `init --uninstall` removes the section and forgets the choice once no agent stays set up in user scope.
 
-When `CLAUDE.md` or `AGENTS.md` exists at the repository root, `init` updates only the existing file or files. When the repository has neither, `init` creates only the file for the agent or agents found on this laptop (`CLAUDE.md` for Claude Code, `AGENTS.md` for other agents):
+`init` writes the section into every existing `CLAUDE.md` or `AGENTS.md` at the repository root, and creates the file each detected agent on this machine reads when it is missing (`CLAUDE.md` for Claude Code, `AGENTS.md` for other agents):
 
 ```
 <!-- openqodex:start -->
@@ -48,7 +48,7 @@ Before any push, review the change with OpenQodex: use the openqodex skill when 
 <!-- openqodex:end -->
 ```
 
-An earlier section written by a previous version is replaced on the next `init` while it is still untouched. These files show in `git status` to commit. When git ignores a file, `init` skips it and says why. `init` never writes through a symbolic link and leaves edited sections untouched. `--uninstall` removes untouched sections and deletes a file only when `init` created it and nothing else is inside. At the end of a repository install, `init` prints: `Installed for this repository. Run \`openqodex init\` in any other repository to add it there.` In project scope the files carry the instruction section instead, never both.
+An earlier section written by a previous version is replaced on the next `init` while it is still untouched. These files show in `git status` to commit. When git ignores a file, `init` skips it and says why. `init` never writes through a symbolic link and leaves edited sections untouched. `--uninstall` removes untouched sections and deletes a file only when `init` created it and nothing else is inside. At the end of a repository install, `init` prints: `Installed for this repository. Run <launcher> init in any other repository to add it there.` (or `npx -y openqodex@<version> init` in project scope). In project scope the files carry the instruction section instead, never both.
 
 ## The review runs in its own reviewer process
 

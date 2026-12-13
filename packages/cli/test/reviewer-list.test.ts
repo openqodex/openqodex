@@ -551,15 +551,12 @@ describe("the note of a project with no list", () => {
 });
 
 describe("the list a terminal init writes", () => {
-  // The built CLI in a repo whose settings file has no list (a project set
-  // up before lists), with Claude Code as the agent running init: writes both
-  // families at medium with no second question.
   const ARGS = ["init", "--project", "--agent", "codex", "--no-mcp", "--hook", "none"];
   const SHOWN = "Reviewers for .openqodex/config.yaml: claude, model opus, effort medium; codex, effort medium.";
   const reviewersIn = (repo: string): unknown => parseYaml(readFileSync(join(repo, ".openqodex/config.yaml"), "utf8"))?.review?.reviewers;
 
-  it("15. in a terminal, shows the list, asks only 'Write these files?', and writes both families at medium", () => {
-    const s = sandbox({ ".openqodex/config.yaml": "version: 1\n" });
+  it("15. on a fresh install in a terminal, shows the list, asks only 'Write these files?', and writes both families at medium", () => {
+    const s = sandbox();
     const r = inTerminal(s, ARGS, [["Write these files?", "\r"]], { env: { CLAUDECODE: "1" } });
     expect(r.status, r.stdout).toBe(0);
     expect(r.stdout).toContain(SHOWN);
@@ -570,8 +567,8 @@ describe("the list a terminal init writes", () => {
     ]);
   });
 
-  it("15. on the agent path, asks nothing and writes both families at medium", () => {
-    const s = sandbox({ ".openqodex/config.yaml": "version: 1\n" });
+  it("15. on a fresh install on the agent path, asks nothing and writes both families at medium", () => {
+    const s = sandbox();
     const r = cli(s, ARGS, { env: { CLAUDECODE: "1" } });
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain(SHOWN);
@@ -580,5 +577,15 @@ describe("the list a terminal init writes", () => {
       { tool: "claude", model: "opus", effort: "medium" },
       { tool: "codex", effort: "medium" },
     ]);
+  });
+
+  it("leaves an existing project config with no reviewer list untouched and prints a one-line hint", () => {
+    const before = "version: 1\n";
+    const s = sandbox({ ".openqodex/config.yaml": before });
+    const r = cli(s, [...ARGS, "--yes"], { env: { CLAUDECODE: "1" } });
+    expect(r.status, r.stderr).toBe(0);
+    expect(readFileSync(join(s.repo, ".openqodex/config.yaml"), "utf8")).toBe(before);
+    expect(r.stdout).toContain("No reviewer list in .openqodex/config.yaml. Add review.reviewers there to choose reviewers.");
+    expect(r.stdout).not.toContain("Reviewers for .openqodex/config.yaml");
   });
 });

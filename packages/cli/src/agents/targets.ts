@@ -259,6 +259,16 @@ export function teamSection(version: string): string {
   return fill(template("repo", "team-section.md"), version).trimEnd();
 }
 
+// Which repository instruction file each agent reads for the team review
+// section.
+export const TEAM_INSTRUCTION_FILE: Record<AgentId, "CLAUDE.md" | "AGENTS.md"> = {
+  "claude-code": "CLAUDE.md",
+  codex: "AGENTS.md",
+  cursor: "AGENTS.md",
+  cline: "AGENTS.md",
+  goose: "AGENTS.md",
+};
+
 export function teamTargets(repoRoot: string, version: string): Target[] {
   const section = teamSection(version);
   const replaces = [...previousTeamSections(), instructionSection(), ...previousInstructionSections()];

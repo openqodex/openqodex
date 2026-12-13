@@ -23,7 +23,7 @@ import { isTargetSetUp, planInstall, planMcpOff, planUninstall, type Action, typ
 import { withBoundary } from "../agents/lock.js";
 import { loadRecord, saveRecord, serialize, type InstallRecord } from "../agents/record.js";
 import { commitLines, INSTRUCTIONS_LINE, planRepoFiles, planRepoFilesRemoval, ROOT_CONFIG_NOTE } from "../agents/repo-folder.js";
-import { clineCliData, legacyGlobalSectionTarget, targetsFor, teamSection, teamTargets, type Scope, type Target } from "../agents/targets.js";
+import { clineCliData, legacyGlobalSectionTarget, targetsFor, TEAM_INSTRUCTION_FILE, teamSection, teamTargets, type Scope, type Target } from "../agents/targets.js";
 import { runningContract } from "../contract.js";
 import { markPostUpgradeDone } from "../update/post-upgrade.js";
 import { EXIT_OK, EXIT_TOOL_FAILED } from "../exit-codes.js";
@@ -32,7 +32,7 @@ import { machineDrivers } from "../reviewers/allowed.js";
 import { defaultReviewerList, detectCodexDefaultModel, fillReviewerDefaults, formatAutoFillNote, insertReviewerList, isCiEnvironment, needsReviewerFill } from "../reviewers/list.js";
 import { launcherPath, launcherRunner, launcherUsers, oldLocks, openqodexHomeDir, planRuntime, planRuntimeRemoval, pruneRuntimes, removeOldLocks, staleRuntimes } from "../launcher.js";
 import { clearHookChoice, planGitConfigHookRemoval, planGitHook, planGitHookRemovals, setHookChoice } from "./hook.js";
-import { instructionCandidates } from "../instructions.js";
+import { conventionHint } from "../instructions.js";
 import { firstReviewLine, reviewAfterInit } from "./init-review.js";
 import type { FirstReview } from "./init-review.js";
 import { dispatch, permitId, record as recordEvent } from "../telemetry/dispatch.js";
@@ -178,13 +178,8 @@ function planTeam(s: Setup, record: InstallRecord): Action[] {
   try {
     const actions: Action[] = [];
     const all = teamTargets(s.repoRoot!, s.version);
-    const chosen = s.flags.uninstall
-      ? all
-      : (() => {
-          const existing = all.filter((t) => present(t.path));
-          if (existing.length > 0) return existing;
-          return all.filter((t) => (t.agent === "claude-code" ? s.agents.includes("claude-code") : s.agents.some((a) => a !== "claude-code")));
-        })();
+    const needed = new Set(s.agents.map((a) => join(s.repoRoot!, TEAM_INSTRUCTION_FILE[a])));
+    const chosen = s.flags.uninstall ? all : all.filter((t) => present(t.path) || needed.has(t.path));
     for (const t of chosen) {
       if (!s.flags.uninstall && ignoredByGit(s.repoRoot!, t.path)) {
         actions.push({ verb: "skip", path: t.path, note: `team review section not written: ${relative(s.repoRoot!, t.path)} is in this repo's git ignore rules, so it could not be committed` });
@@ -842,7 +837,7 @@ async function runLocked(s: Setup): Promise<Outcome> {
     out(`To put the agent files in this repo instead, for the team to commit: ${s.runner} init --project (the scanners and init's record stay in ~/.openqodex)`);
   }
   if (s.repoRoot !== null) {
-    out("Installed for this repository. Run `openqodex init` in any other repository to add it there.");
+    out(`Installed for this repository. Run ${s.runner} init in any other repository to add it there.`);
   }
   // An agent reads its MCP servers when it starts.
   const mcpPaths = new Set(targets.filter(isMcp).map((t) => t.path));
@@ -855,15 +850,13 @@ async function runLocked(s: Setup): Promise<Outcome> {
 // One-line hint naming convention files when none are configured yet.
 function conventionNote(s: Setup): string | null {
   if (s.repoRoot === null) return null;
+  let paths: readonly string[] = [];
   try {
-    const loaded = loadConfig(s.repoRoot, undefined, { runtimeVersion: s.version });
-    if ((loaded.config.instructionsFiles ?? []).length > 0) return null;
+    paths = loadConfig(s.repoRoot, undefined, { runtimeVersion: s.version }).config.instructionsFiles ?? [];
   } catch {
     // Broken config still prints the candidate hint.
   }
-  const candidates = instructionCandidates(s.repoRoot);
-  if (candidates.length === 0) return null;
-  return `Convention files found: ${candidates.map((file) => file.path).join(", ")}. Set review.instructions_files in .openqodex/config.yaml to use them.`;
+  return conventionHint(s.repoRoot, paths);
 }
 
 // The project's reviewer list, when its config has none (review.reviewers
@@ -932,8 +925,11 @@ async function planReviewerList(s: Setup, actions: Action[], record: InstallReco
     }
     return high;
   }
+  if (before !== null) {
+    return `No reviewer list in ${shown(s, path)}. Add review.reviewers there to choose reviewers.`;
+  }
   const planned = actions.find((a) => a.path === path && a.apply !== undefined);
-  if (before === null && planned === undefined) return null;
+  if (planned === undefined) return null;
   const preferred = s.agents.includes("codex") && !s.agents.includes("claude-code")
     ? "codex"
     : s.agents.includes("claude-code") && !s.agents.includes("codex")
@@ -953,13 +949,9 @@ async function planReviewerList(s: Setup, actions: Action[], record: InstallReco
     if (owned !== undefined && owned.sha256 === sha256(now)) owned.sha256 = sha256(next.text);
     if (next.oldMin !== null) out(`${shown(s, path)} says min_version: ${next.oldMin}; openqodex older than ${REVIEWERS_SINCE} ignores the reviewer list, so raise min_version to ${REVIEWERS_SINCE} if teammates may run one.`);
   };
-  if (planned !== undefined) {
-    const apply = planned.apply!;
-    planned.apply = async () => { await apply(); write(); };
-    planned.note += "; with the reviewer list";
-  } else {
-    actions.push({ verb: "update", path, note: "the reviewer list, tried top to bottom", guard: { path, before }, apply: write });
-  }
+  const apply = planned.apply!;
+  planned.apply = async () => { await apply(); write(); };
+  planned.note += "; with the reviewer list";
   return `Reviewers for ${shown(s, path)}: ${entries.map((e) => entryLabel(e)).join("; ")}.`;
 }
 

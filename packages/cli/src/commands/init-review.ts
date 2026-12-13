@@ -9,7 +9,7 @@
 // to FIRST_REVIEW_INSTALL_WAIT_MS, then names the ones still downloading;
 // it resolves only the scanners its own change calls for.
 import { isAbsolute, relative, resolve } from "node:path";
-import { getChange, loadConfig, safeGit } from "@openqodex/core";
+import { getChange, loadConfig, resolveDefaultBase, safeGit } from "@openqodex/core";
 import { removeDiffs } from "../pipeline.js";
 import { parseFlags } from "../flags.js";
 import { CHANGE_TIMEOUT_SECONDS, reviewerReadiness, runReview } from "../review-run.js";
@@ -54,6 +54,24 @@ async function hasHeadCommit(repoRoot: string): Promise<boolean> {
 async function hasUpstream(repoRoot: string): Promise<boolean> {
   const r = await safeGit(repoRoot, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]);
   return r.code === 0 && r.stdout.toString("utf8").trim() !== "";
+}
+
+async function currentBranch(repoRoot: string): Promise<string | null> {
+  const r = await safeGit(repoRoot, ["symbolic-ref", "--short", "HEAD"]);
+  const name = r.code === 0 ? r.stdout.toString("utf8").trim() : "";
+  return name === "" ? null : name;
+}
+
+// The default branch to suggest in `--base <ref>` when the current branch has
+// no upstream. Reuses the change source's default-base lookup and returns null
+// when the current branch is already the default branch or no default exists.
+export async function noUpstreamBaseHint(repoRoot: string, defaultBase: string | null): Promise<string | null> {
+  const found = await resolveDefaultBase(repoRoot, defaultBase);
+  if (found === null) return null;
+  const branch = await currentBranch(repoRoot);
+  const defaultName = found.ref.replace(/^origin\//, "");
+  if (branch !== null && (branch === found.ref || branch === defaultName)) return null;
+  return found.ref;
 }
 
 export async function reviewAfterInit(o: {
@@ -104,14 +122,17 @@ async function firstReview(o: Parameters<typeof reviewAfterInit>[0]): Promise<{ 
     const change = await getChange({ repoRoot: o.repoRoot, scope: {}, exclude: config.exclude, defaultBase: config.defaultBase, overlay });
     try {
       if (change.files.length > 0) {
+        const files = change.files.length;
+        const limitMinutes = Math.round(CHANGE_TIMEOUT_SECONDS / 60);
         out();
-        out("Reviewing your change now. This takes a few minutes.");
+        out(`Reviewing your change now (${files} ${files === 1 ? "file" : "files"}). A large change takes longer, up to ${limitMinutes} minutes. Ctrl-C stops it and loses nothing.`);
         return await review({ overlay });
       }
       out();
       if (change.baseRef === "HEAD" && !(await hasUpstream(o.repoRoot))) {
+        const hintBase = await noUpstreamBaseHint(o.repoRoot, config.defaultBase);
         out(`No change to review against ${change.baseRef}. This branch has no upstream.`);
-        out(`To include its commits, run: ${o.runner} review --base main`);
+        if (hintBase !== null) out(`To include its commits, run: ${o.runner} review --base ${hintBase}`);
         out("To review something else, run one of these:");
       } else {
         out("No change to review here. To review something else, run one of these:");

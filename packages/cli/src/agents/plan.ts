@@ -659,6 +659,8 @@ export function planUninstall(t: Target, ctx: Ctx): Action | null {
       let tail = before.slice(at.end);
       if (tail.startsWith("\n")) tail = tail.slice(1);
       if (tail === "" && head.endsWith("\n\n")) head = head.slice(0, -1);
+      else if (head === "" && tail.startsWith("\n")) tail = tail.slice(1);
+      else if (head.endsWith("\n\n") && tail.startsWith("\n")) tail = tail.slice(1);
       const rest = head + tail;
       const created = rec ? rec.createdFile : scope === "project";
       if (rest.trim() === "" && created) {

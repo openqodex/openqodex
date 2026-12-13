@@ -133,7 +133,7 @@ export async function reviewerRows(config: Pick<Config, "reviewers" | "sideBySid
 // up to 0.23.0 are named in a warning: the project's file holds them now.
 export function userSettings(home: string, env: NodeJS.ProcessEnv, repo: string | null): Report["settings"] {
   const config = readUserConfig(home);
-  const file = "config.yaml";
+  const file = "machine config";
   const warnings: string[] = [];
   if (config.error !== null) warnings.push(`${config.error}: updates are off until it is fixed`);
   const unknown = unknownKeysWarning(config);
@@ -161,13 +161,13 @@ export function userSettings(home: string, env: NodeJS.ProcessEnv, repo: string 
   let telemetry: Setting;
   if (env.OPENQODEX_TELEMETRY !== undefined) {
     const on = ["1", "on", "true"].includes(env.OPENQODEX_TELEMETRY.trim().toLowerCase());
-    telemetry = { key: "openqodex_telemetry", value: on ? "1" : "0", source: "environment (OPENQODEX_TELEMETRY)" };
+    telemetry = { key: "openqodex_telemetry", value: on ? "1" : "0", source: "environment: OPENQODEX_TELEMETRY" };
   } else if (env.DO_NOT_TRACK !== undefined && env.DO_NOT_TRACK !== "" && !["0", "false"].includes(env.DO_NOT_TRACK.trim().toLowerCase())) {
-    telemetry = { key: "openqodex_telemetry", value: "0", source: "environment (DO_NOT_TRACK)" };
+    telemetry = { key: "openqodex_telemetry", value: "0", source: "environment: DO_NOT_TRACK" };
   } else if (env.OPENQODEX_OFFLINE === "1") {
-    telemetry = { key: "openqodex_telemetry", value: "0", source: "environment (OPENQODEX_OFFLINE=1)" };
+    telemetry = { key: "openqodex_telemetry", value: "0", source: "environment: OPENQODEX_OFFLINE=1" };
   } else if (ciMarker !== undefined) {
-    telemetry = { key: "openqodex_telemetry", value: "0", source: `environment (${ciMarker})` };
+    telemetry = { key: "openqodex_telemetry", value: "0", source: `environment: ${ciMarker}` };
   } else if (config.error !== null) {
     telemetry = { key: "openqodex_telemetry", value: "0", source: `${file} cannot be used` };
   } else if (set(v.openqodex_telemetry)) {
@@ -179,7 +179,7 @@ export function userSettings(home: string, env: NodeJS.ProcessEnv, repo: string 
   const mp = machineProviders({ home, account: userInfo().homedir }, env);
   let providers: Setting;
   if (env.OPENQODEX_PROVIDERS === "0") {
-    providers = { key: "providers", value: "off", source: "environment (OPENQODEX_PROVIDERS=0)" };
+    providers = { key: "providers", value: "off", source: "environment: OPENQODEX_PROVIDERS=0" };
   } else if (!mp.trust.ok) {
     providers = { key: "providers", value: "none", source: `the home ${mp.trust.why}` };
   } else if (mp.fileProblem !== null) {

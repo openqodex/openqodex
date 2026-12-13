@@ -40,8 +40,7 @@ describe("init convention hint", () => {
     const s1 = sandbox({ "CONTRIBUTING.md": "Chosen only by a person.\n" });
     const got = cli(s1, ["init", "--project", "--agent", "codex", "--yes", "--no-mcp", "--hook", "none"]);
     expect(got.status, got.stderr).toBe(0);
-    expect(got.stdout).toContain("Convention files found: CONTRIBUTING.md.");
-    expect(got.stdout).toContain("review.instructions_files");
+    expect(got.stdout).toContain("Convention files available: CONTRIBUTING.md. Ask the developer which files to set in review.instructions_files.");
     const config1 = parse(readFileSync(join(s1.repo, ".openqodex/config.yaml"), "utf8"));
     expect(config1.review?.instructions_files).toBeUndefined();
 
@@ -51,7 +50,7 @@ describe("init convention hint", () => {
     ]);
     expect(term.status, term.stderr + term.stdout).toBe(0);
     expect(promptsAsked(term.stdout)).toEqual(["Write these files?"]);
-    expect(term.stdout).toContain("Convention files found: CONTRIBUTING.md, AGENTS.md.");
+    expect(term.stdout).toContain("Convention files available: CONTRIBUTING.md, AGENTS.md. Ask the developer which files to set in review.instructions_files.");
     const config2 = parse(readFileSync(join(s2.repo, ".openqodex/config.yaml"), "utf8"));
     expect(config2.review?.instructions_files).toBeUndefined();
   });

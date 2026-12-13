@@ -1072,14 +1072,34 @@ describe("20. the global section and what init says it wrote", () => {
     expect(existsSync(join(clean.repo, "CLAUDE.md"))).toBe(true);
     expect(existsSync(join(clean.repo, "AGENTS.md"))).toBe(false);
     expect(readFileSync(join(clean.repo, "CLAUDE.md"), "utf8")).toContain("use the openqodex skill when it is installed, otherwise run `npx -y openqodex review`");
-    expect(rClean.stdout).toContain("Installed for this repository. Run `openqodex init` in any other repository to add it there.");
+    expect(rClean.stdout).toContain(`Installed for this repository. Run '${join(clean.oqHome, "bin/openqodex")}' init in any other repository to add it there.`);
+    expect(rClean.stdout).not.toContain("Run `openqodex init`");
 
-    // 2. Repo with AGENTS.md only on a Claude-only machine: only AGENTS.md changes, CLAUDE.md not created.
+    // 2. Repo with AGENTS.md only on a Claude-only machine: updates AGENTS.md AND creates CLAUDE.md so Claude Code is told to review.
     const agentsOnly = sandbox({ "AGENTS.md": "# Team agents\n" });
     const rAgents = cli(agentsOnly, ["init", "--yes", "--agent", "claude-code"]);
     expect(rAgents.status, rAgents.stderr).toBe(0);
-    expect(existsSync(join(agentsOnly.repo, "CLAUDE.md"))).toBe(false);
+    expect(existsSync(join(agentsOnly.repo, "CLAUDE.md"))).toBe(true);
+    expect(readFileSync(join(agentsOnly.repo, "CLAUDE.md"), "utf8")).toContain("use the openqodex skill when it is installed");
     expect(readFileSync(join(agentsOnly.repo, "AGENTS.md"), "utf8")).toContain("use the openqodex skill when it is installed");
+
+    // 2b. Repo with CLAUDE.md only on a Codex-only machine: plan lists both files before the question, updates CLAUDE.md and creates AGENTS.md.
+    const claudeOnly = sandbox({ "CLAUDE.md": "# Team claude\n" });
+    const rCodex = inTerminal(claudeOnly, ["init", "--agent", "codex"], [["Write these files?", "\r"]]);
+    expect(rCodex.status, rCodex.stdout).toBe(0);
+    const beforeAsk = rCodex.stdout.slice(0, rCodex.stdout.indexOf("Write these files?"));
+    expect(beforeAsk).toContain("CLAUDE.md");
+    expect(beforeAsk).toContain("AGENTS.md");
+    expect(existsSync(join(claudeOnly.repo, "AGENTS.md"))).toBe(true);
+    expect(readFileSync(join(claudeOnly.repo, "AGENTS.md"), "utf8")).toContain("use the openqodex skill when it is installed");
+    expect(readFileSync(join(claudeOnly.repo, "CLAUDE.md"), "utf8")).toContain("use the openqodex skill when it is installed");
+
+    // 2c. Project scope closing line uses the pinned npx runner, never bare `openqodex init`.
+    const proj = sandbox();
+    const rProj = cli(proj, ["init", "--project", "--yes", "--agent", "claude-code", "--hook", "none", "--no-mcp"]);
+    expect(rProj.status, rProj.stderr).toBe(0);
+    expect(rProj.stdout).toMatch(/Installed for this repository\. Run npx -y openqodex@\S+ init in any other repository to add it there\./);
+    expect(rProj.stdout).not.toContain("Run `openqodex init`");
 
     // 3. Old team section in CLAUDE.md is replaced, not doubled.
     const oldTeam = [
@@ -1145,7 +1165,7 @@ describe("20. the global section and what init says it wrote", () => {
 
     const un = cli(s, ["init", "--uninstall", "--yes", "--agent", "claude-code", "--agent", "codex"]);
     expect(un.status, un.stderr).toBe(0);
-    expect(readFileSync(claudeMd, "utf8")).toBe("# Mine\n\n\nAfter.\n");
+    expect(readFileSync(claudeMd, "utf8")).toBe("# Mine\n\nAfter.\n");
     expect(readFileSync(codexMd, "utf8")).toBe(`${edited}\n`);
   });
 });

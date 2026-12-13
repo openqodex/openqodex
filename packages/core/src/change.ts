@@ -179,6 +179,31 @@ async function mergeBaseWithHead(repoRoot: string, ref: string): Promise<string 
   return gitLine(repoRoot, ["merge-base", "HEAD", ref]);
 }
 
+// Finds the repository's default base (review.default_base, else
+// refs/remotes/origin/HEAD) when it resolves and shares history with HEAD.
+export async function resolveDefaultBase(repoRoot: string, defaultBase: string | null): Promise<Base | null> {
+  // review.default_base: the ref as written, else the same name on origin,
+  // so a branch that was never checked out here is still found.
+  if (defaultBase !== null) {
+    for (const ref of [defaultBase, `origin/${defaultBase}`]) {
+      const sha = await gitLine(repoRoot, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`]);
+      const mb = sha === null ? null : await mergeBaseWithHead(repoRoot, sha);
+      if (mb !== null) return { ref, sha: mb };
+    }
+    throw new OpenQodexError(
+      `review.default_base: ${defaultBase} is not a ref here or a branch on origin, or shares no history with HEAD; fetch it or change the config`,
+    );
+  }
+
+  const remoteHead = await gitLine(repoRoot, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]);
+  if (remoteHead !== null) {
+    const mb = await mergeBaseWithHead(repoRoot, remoteHead);
+    if (mb !== null) return { ref: remoteHead.replace(/^refs\/remotes\//, ""), sha: mb };
+  }
+
+  return null;
+}
+
 async function resolveBase(repoRoot: string, scope: ChangeScope, defaultBase: string | null): Promise<Base> {
   const head = await gitLine(repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
 
@@ -205,24 +230,8 @@ async function resolveBase(repoRoot: string, scope: ChangeScope, defaultBase: st
     if (mb !== null) return { ref: upstream, sha: mb };
   }
 
-  // review.default_base: the ref as written, else the same name on origin,
-  // so a branch that was never checked out here is still found.
-  if (defaultBase !== null) {
-    for (const ref of [defaultBase, `origin/${defaultBase}`]) {
-      const sha = await gitLine(repoRoot, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`]);
-      const mb = sha === null ? null : await mergeBaseWithHead(repoRoot, sha);
-      if (mb !== null) return { ref, sha: mb };
-    }
-    throw new OpenQodexError(
-      `review.default_base: ${defaultBase} is not a ref here or a branch on origin, or shares no history with HEAD; fetch it or change the config`,
-    );
-  }
-
-  const remoteHead = await gitLine(repoRoot, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]);
-  if (remoteHead !== null) {
-    const mb = await mergeBaseWithHead(repoRoot, remoteHead);
-    if (mb !== null) return { ref: remoteHead.replace(/^refs\/remotes\//, ""), sha: mb };
-  }
+  const fallback = await resolveDefaultBase(repoRoot, defaultBase);
+  if (fallback !== null) return fallback;
 
   return { ref: "HEAD", sha: head };
 }

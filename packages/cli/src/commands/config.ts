@@ -59,7 +59,7 @@ function projectRows(repoRoot: string, configFlag?: string): { header: string; r
     {
       key: "review.reviewer_web",
       value: c.reviewerWeb === false || webOff ? "off" : "on",
-      source: has(reviewBlock, "reviewer_web") ? "project config" : webOff ? "machine config (retired reviewer_web)" : "default",
+      source: has(reviewBlock, "reviewer_web") ? "project config" : webOff ? "machine config: retired reviewer_web" : "default",
     },
     { key: "review.severity_threshold", value: c.severityThreshold, source: reviewSrc("severity_threshold") },
     { key: "review.block_on_severity", value: c.blockOnSeverity ?? "null", source: reviewSrc("block_on_severity") },
