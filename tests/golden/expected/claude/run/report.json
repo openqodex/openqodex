@@ -1102,6 +1102,7 @@
     "reviewer": {
       "driver": "claude",
       "version": "2.1.289",
+      "effort": "medium",
       "pid": null,
       "started_at": "<TIMESTAMP>",
       "ended_at": "<TIMESTAMP>",

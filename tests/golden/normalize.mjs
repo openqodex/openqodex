@@ -114,11 +114,11 @@ export function normalize(name, raw, context) {
     text = text.replace(new RegExp(String.raw`(Built on this machine from [^\n]*? in )${SECONDS}`, "g"), "$1<SECONDS> s");
   }
   if (name === "report.md") {
-    text = text.replace(/(Reviewer: (?:claude|codex) [\d.]+, )\d+ s/g, "$1<SECONDS> s");
+    text = text.replace(/(Reviewer: (?:claude|codex) [\d.]+, (?:effort [a-z]+, )?)\d+ s/g, "$1<SECONDS> s");
     text = text.replace(new RegExp(String.raw`(\| \d+ \| \d+ \| )${SECONDS}( \|)`, "g"), "$1<SECONDS> s$2");
   }
   if (name === "report.html") {
-    text = text.replace(/((?:claude|codex) [\d.]+, )\d+ s/g, "$1<SECONDS> s");
+    text = text.replace(/((?:claude|codex) [\d.]+, (?:effort [a-z]+, )?)\d+ s/g, "$1<SECONDS> s");
     text = text.replace(/(<section class="scanners"[\s\S]*?<\/section>)/g, (section) => section.replace(new RegExp(String.raw`(<td class="n">)${SECONDS}(</td>)`, "g"), "$1<SECONDS> s$2"));
     text = text.replace(new RegExp(String.raw`(Built on this machine from the call graph of \d+ files? in )${SECONDS}`, "g"), "$1<SECONDS> s");
     text = text.replace(/(<dt>Generated<\/dt><dd>)\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC(<\/dd>)/g, "$1<TIMESTAMP>$2");
