@@ -70,9 +70,12 @@ export async function gitVersion(cwd?: string): Promise<[number, number, number]
 }
 
 // Config hooks (`hook.<name>.event` / `hook.<name>.command`) arrived in Git 2.54.0.
-export async function supportsConfigHooks(cwd?: string): Promise<boolean> {
-  const v = await gitVersion(cwd);
+export function isConfigHookVersion(v: [number, number, number] | null): boolean {
   return v !== null && (v[0] > 2 || (v[0] === 2 && v[1] >= 54));
+}
+
+export async function supportsConfigHooks(cwd?: string): Promise<boolean> {
+  return isConfigHookVersion(await gitVersion(cwd));
 }
 
 // True when Git's own config hook `openqodex` is active (and not disabled) for

@@ -1,0 +1,13 @@
+---
+"openqodex": minor
+---
+
+Push checks now run once through Git, with a global hook on Git 2.54.0 or newer.
+
+- On Git 2.54.0 or newer, `init` and `hook install` write a global Git config hook (`hook.openqodex`). It checks pushes in repositories with an OpenQodex settings file without editing repository files.
+- `hook uninstall` turns the check off for the current repository only. `init --uninstall` and `update --rollback` remove the global config hook.
+- On Git older than 2.54.0, `init` and `hook install` can add a marked block to husky or foreign hooks. The block runs first and replays standard input to the rest of the hook.
+- The agent hook stays silent when a Git pre-push hook is active, including pasted 0.29 husky and lefthook lines. The agent hook now checks committed push ranges instead of unrelated working tree edits.
+- A one-time background helper refreshes unmodified user-scope agent hooks on the first command after an update.
+- Codex hooks no longer print status text on every shell command.
+- Anonymous telemetry now records `push.checked` events for checked pushes in opted-in repositories.

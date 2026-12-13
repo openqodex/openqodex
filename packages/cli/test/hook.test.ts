@@ -63,6 +63,19 @@
 // 25. The agent hook speaks in a repository with no OpenQodex settings file,
 //     which has not opted in; or stays silent in one that has, through
 //     .openqodex/config.yaml or the legacy .openqodex.yaml.
+// 26. On older Git, a foreign pre-push hook that drains stdin leaves the
+//     OpenQodex marked block 0 ref lines, or OpenQodex consumes stdin so the
+//     foreign hook gets none.
+// 27. A work tree that chose a pre-push hook is silenced by a sibling work
+//     tree that chose --hook none.
+// 28. `hook uninstall` in one repository removes the global Git config hook
+//     and turns the check off in every other repository.
+// 29. A Husky or Lefthook repo with a pasted v0.29 `hook pre-push` line (no
+//     OpenQodex marker) causes both the agent hook and the git hook to speak.
+// 30. `--no-verify` on an earlier command (`git commit --no-verify && git push`)
+//     is misread as `git push --no-verify`.
+// 31. On any Git version, injecting a Git version below 2.54.0 selects the
+//     per-repo hook instead of the global config hook.
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -82,7 +95,10 @@ import { BIN, cli, env, git, globalConfigHook, lockTools, oldGitPath, sandbox, t
 import { gateReceipt } from "@openqodex/core";
 import { readHomeReceipt, writeHomeReceipt } from "../src/receipts.js";
 import { pushFolders } from "../src/agents/push-command.js";
-import { aliasOf, plainLine, plainPush } from "../src/commands/hook.js";
+import { aliasOf, isRepoHookOptedOut, plainLine, plainPush, planGitHook } from "../src/commands/hook.js";
+import { emptyRecord } from "../src/agents/record.js";
+import { Guard } from "../src/agents/guarded-fs.js";
+import { gitDirs } from "../src/agents/git.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -1016,23 +1032,88 @@ describe.skipIf(!hasGit254)("Piece B5: Git 2.54.0+ machine-wide config hook", ()
     expect(`${wtPush.stdout}${wtPush.stderr}`).not.toContain("OpenQodex");
   }, 60_000);
 
-  it("Trap T13: hook uninstall, init --uninstall, and update --rollback all remove hook.openqodex.*", () => {
-    // hook uninstall
-    const a = sandbox();
+  it("27. a work tree's own pre-push choice wins over a sibling work tree's --hook none, in either order", () => {
+    const s = sandbox({ "README.md": "hello\n", [BLOCK]: BLOCK_YAML });
+    lockTools(s);
+    withRemote(s);
+    git(s.repo, "remote", "set-head", "origin", "main");
+    expect(cli(s, ["hook", "install"]).status).toBe(0);
+    expect(globalConfigHook(s)).not.toBeNull();
+
+    // Linked work tree wt2 shares the same git common dir.
+    const wt = join(s.root, "wt-opposite");
+    git(s.repo, "worktree", "add", "-q", "-b", "wt-opp", wt);
+
+    // Order 1: main repo opts out (--hook none), sibling wt2 chooses pre-push.
+    expect(cli(s, ["init", "--yes", "--hook", "none", "--no-repo", "--agent", "claude-code"]).status).toBe(0);
+    expect(cli(s, ["hook", "install"], { cwd: wt }).status).toBe(0);
+
+    writeFileSync(join(s.repo, "README.md"), "main unreviewed\n");
+    commitAll(s.repo);
+    const mainPush = push(s, "origin", "main");
+    expect(mainPush.status, mainPush.out).toBe(0);
+    expect(mainPush.out).not.toContain("OpenQodex");
+
+    writeFileSync(join(wt, "README.md"), "wt unreviewed\n");
+    commitAll(wt);
+    const wtPush = spawnSync("git", ["push", "origin", "wt-opp"], { cwd: wt, env: env(s), encoding: "utf8" });
+    expect(wtPush.status, `${wtPush.stdout}${wtPush.stderr}`).not.toBe(0);
+    expect(`${wtPush.stdout}${wtPush.stderr}`).toContain(UNREVIEWED);
+
+    // Order 2: now flip choices: main chooses pre-push, wt2 chooses --hook none.
+    expect(cli(s, ["hook", "install"]).status).toBe(0);
+    expect(cli(s, ["init", "--yes", "--hook", "none", "--no-repo", "--agent", "claude-code"], { cwd: wt }).status).toBe(0);
+
+    writeFileSync(join(s.repo, "README.md"), "main unreviewed 2\n");
+    commitAll(s.repo);
+    const mainBlocked = push(s, "origin", "main");
+    expect(mainBlocked.status, mainBlocked.out).not.toBe(0);
+    expect(mainBlocked.out).toContain(UNREVIEWED);
+
+    const wtSilent = spawnSync("git", ["push", "origin", "wt-opp"], { cwd: wt, env: env(s), encoding: "utf8" });
+    expect(wtSilent.status, `${wtSilent.stdout}${wtSilent.stderr}`).toBe(0);
+    expect(`${wtSilent.stdout}${wtSilent.stderr}`).not.toContain("OpenQodex");
+  }, 60_000);
+
+  it("28. Trap T13: hook uninstall turns off only the current repository, while init --uninstall and update --rollback remove hook.openqodex.*", () => {
+    // hook uninstall in repo A keeps global config hook intact for repo B.
+    const a = sandbox({ "README.md": "hello\n", [BLOCK]: BLOCK_YAML });
+    withRemote(a);
     expect(cli(a, ["hook", "install"]).status).toBe(0);
     expect(globalConfigHook(a)).not.toBeNull();
+
+    const b = sandbox({ "README.md": "hello\n", [BLOCK]: BLOCK_YAML });
+    b.home = a.home;
+    b.oqHome = a.oqHome;
+    withRemote(b);
+
     expect(cli(a, ["hook", "uninstall"]).status).toBe(0);
-    expect(globalConfigHook(a)).toBeNull();
+    // Machine-wide config hook stays installed.
+    expect(globalConfigHook(a)).not.toBeNull();
 
-    // init --uninstall
-    const b = sandbox();
-    lockTools(b);
-    expect(cli(b, ["init", "--yes", "--agent", "claude-code"]).status).toBe(0);
-    expect(globalConfigHook(b)).not.toBeNull();
-    expect(cli(b, ["init", "--yes", "--uninstall", "--agent", "claude-code"]).status).toBe(0);
-    expect(globalConfigHook(b)).toBeNull();
+    // Repo A is silenced.
+    writeFileSync(join(a.repo, "README.md"), "unreviewed a\n");
+    commitAll(a.repo);
+    const pushA = push(a, "origin", "main");
+    expect(pushA.status, pushA.out).toBe(0);
+    expect(pushA.out).not.toContain("OpenQodex");
 
-    // update --rollback
+    // Repo B is still checked and blocked.
+    writeFileSync(join(b.repo, "README.md"), "unreviewed b\n");
+    commitAll(b.repo);
+    const pushB = push(b, "origin", "main");
+    expect(pushB.status, pushB.out).not.toBe(0);
+    expect(pushB.out).toContain(UNREVIEWED);
+
+    // init --uninstall removes hook.openqodex.*
+    const u = sandbox();
+    lockTools(u);
+    expect(cli(u, ["init", "--yes", "--agent", "claude-code"]).status).toBe(0);
+    expect(globalConfigHook(u)).not.toBeNull();
+    expect(cli(u, ["init", "--yes", "--uninstall", "--agent", "claude-code"]).status).toBe(0);
+    expect(globalConfigHook(u)).toBeNull();
+
+    // update --rollback removes hook.openqodex.*
     const c = sandbox();
     lockTools(c);
     expect(cli(c, ["init", "--yes", "--agent", "claude-code"]).status).toBe(0);
@@ -1067,8 +1148,9 @@ describe("Piece B7: older Git (< 2.54.0) Husky and foreign hook marked blocks", 
     expect(cli(s, ["hook", "uninstall"], { env: oldEnv() }).status).toBe(0);
     expect(readFileSync(huskyPath, "utf8")).toBe(original);
 
-    // Same through init --yes and init --uninstall
-    expect(cli(s, ["init", "--yes", "--agent", "claude-code"], { env: oldEnv() }).status).toBe(0);
+    // Same through init --yes and init --uninstall (passing --hook pre-push
+    // because hook uninstall above recorded the per-repo off choice).
+    expect(cli(s, ["init", "--yes", "--hook", "pre-push", "--agent", "claude-code"], { env: oldEnv() }).status).toBe(0);
     expect(readFileSync(huskyPath, "utf8")).toContain("# openqodex:start");
     expect(cli(s, ["init", "--yes", "--uninstall", "--agent", "claude-code"], { env: oldEnv() }).status).toBe(0);
     expect(readFileSync(huskyPath, "utf8")).toBe(original);
@@ -1090,4 +1172,122 @@ describe("Piece B7: older Git (< 2.54.0) Husky and foreign hook marked blocks", 
     expect(cli(s, ["hook", "uninstall"], { env: oldEnv() }).status).toBe(0);
     expect(readFileSync(hookPath, "utf8")).toBe(original);
   }, 60_000);
+
+  it("26. a foreign pre-push hook that drains stdin still lets OpenQodex check the push and still receives git's ref lines", async () => {
+    const s = sandbox({ "README.md": "hello\n", [BLOCK]: BLOCK_YAML });
+    const stdinLog = join(s.root, "foreign-stdin.txt");
+    const foreign = `#!/bin/sh\ncat > '${stdinLog}'\necho foreign-ran >&2\n`;
+    const hookPath = join(s.repo, ".git/hooks/pre-push");
+    writeFileSync(hookPath, foreign, { mode: 0o755 });
+
+    // Create remote with upstream tracking and commit an unreviewed change.
+    writeFileSync(join(s.repo, "README.md"), "unreviewed\n");
+    published(s);
+    rmSync(stdinLog, { force: true });
+
+    expect(cli(s, ["hook", "install", "--yes"], { env: oldEnv() }).status).toBe(0);
+
+    // Unreviewed commit in blocking repo: OpenQodex sees the ref lines and stops the push.
+    const blocked = push(s, "origin", "main");
+    expect(blocked.status, blocked.out).not.toBe(0);
+    expect(blocked.out).toContain(UNREVIEWED);
+    expect(existsSync(stdinLog)).toBe(false);
+
+    // After passing review: OpenQodex passes AND the foreign hook receives git's exact ref lines.
+    await finalizedPassingReview(s.oqHome, s.repo);
+    const passed = push(s, "origin", "main");
+    expect(passed.status, passed.out).toBe(0);
+    expect(passed.out).toContain("OpenQodex: push checked. Reviewed, 0 findings.");
+    expect(passed.out).toContain("foreign-ran");
+    const received = readFileSync(stdinLog, "utf8");
+    const head = git(s.repo, "rev-parse", "HEAD").trim();
+    expect(received).toContain(`refs/heads/main ${head}`);
+
+    // Fail-open: deleting the launcher lets the push pass and replays stdin to the foreign hook.
+    rmSync(stdinLog);
+    rmSync(join(s.oqHome, "bin/openqodex"));
+    writeFileSync(join(s.repo, "README.md"), "after-delete\n");
+    commitAll(s.repo);
+    const failOpen = push(s, "origin", "main");
+    expect(failOpen.status, failOpen.out).toBe(0);
+    expect(failOpen.out).toContain("foreign-ran");
+    const head2 = git(s.repo, "rev-parse", "HEAD").trim();
+    expect(readFileSync(stdinLog, "utf8")).toContain(`refs/heads/main ${head2}`);
+  }, 60_000);
+
+  it("29. detects a pasted v0.29 hook pre-push line without markers in Husky and Lefthook files so only one voice speaks", () => {
+    // Husky repo with pasted v0.29 line (no marker).
+    const husky = sandbox({
+      "README.md": "hello\n",
+      [BLOCK]: BLOCK_YAML,
+      ".husky/pre-push": 'npx -y openqodex@0.29.3 hook pre-push "$@" || [ $? -ne 1 ]\n',
+    });
+    writeFileSync(join(husky.repo, "README.md"), "changed\n");
+    published(husky);
+    expect(check(husky, "git push", { env: oldEnv() }).stdout).toBe("");
+
+    // Commented-out pasted line in Husky does NOT silence the agent hook.
+    writeFileSync(join(husky.repo, ".husky/pre-push"), '# npx -y openqodex@0.29.3 hook pre-push "$@"\n');
+    expect(decision(check(husky, "git push", { env: oldEnv() }).stdout)).toBe("deny");
+
+    // Lefthook repo with pasted v0.29 line under pre-push (no marker).
+    const lefthook = sandbox({
+      "README.md": "hello\n",
+      [BLOCK]: BLOCK_YAML,
+      "lefthook.yml": "pre-push:\n  commands:\n    openqodex:\n      run: npx -y openqodex@0.29.3 hook pre-push || [ $? -ne 1 ]\n",
+    });
+    writeFileSync(join(lefthook.repo, "README.md"), "changed\n");
+    published(lefthook);
+    expect(check(lefthook, "git push", { env: oldEnv() }).stdout).toBe("");
+
+    // Lefthook with openqodex only under pre-commit does NOT silence the agent hook.
+    writeFileSync(
+      join(lefthook.repo, "lefthook.yml"),
+      "pre-commit:\n  commands:\n    openqodex:\n      run: npx -y openqodex@0.29.3 hook pre-push || [ $? -ne 1 ]\n",
+    );
+    expect(decision(check(lefthook, "git push", { env: oldEnv() }).stdout)).toBe("deny");
+  }, 60_000);
+
+  it("30. matches --no-verify only on git push arguments, never on an earlier command such as git commit --no-verify", () => {
+    const s = sandbox({ "README.md": "hello\n", [BLOCK]: BLOCK_YAML });
+    writeFileSync(join(s.repo, "README.md"), "changed\n");
+    published(s);
+    expect(cli(s, ["hook", "install"], { env: oldEnv() }).status).toBe(0);
+
+    // Earlier command has --no-verify, git push does not: agent hook stays silent for the git hook.
+    const commitNoVerify = check(s, 'git commit --no-verify -m "wip" && git push', { env: oldEnv() });
+    expect(commitNoVerify.stdout).toBe("");
+
+    // git push itself has --no-verify: agent hook must speak because the git hook is bypassed.
+    const pushNoVerify = check(s, 'git commit -m "wip" && git push --no-verify', { env: oldEnv() });
+    expect(decision(pushNoVerify.stdout)).toBe("deny");
+  }, 60_000);
+
+  it("31. on any Git version, injecting a Git version below 2.54.0 selects the per-repo hook instead of the global config hook", async () => {
+    const s = sandbox({ "README.md": "hello\n" });
+    const guard = new Guard({ repoRoot: s.repo, gitFolders: await gitDirs(s.repo), roots: [s.oqHome] });
+    const older = await planGitHook(s.repo, emptyRecord(), s.oqHome, false, guard, { gitVersion: [2, 53, 9] });
+    expect(older.configHook).toBe(false);
+    expect(older.path).toBe(join(s.repo, ".git/hooks/pre-push"));
+    expect(older.action.verb).toBe("create");
+
+    // Verify the 2.54.0 boundary selects the global config hook without touching the real ~/.gitconfig.
+    const prevGlobal = process.env.GIT_CONFIG_GLOBAL;
+    process.env.GIT_CONFIG_GLOBAL = join(s.home, ".gitconfig");
+    try {
+      const newer = await planGitHook(s.repo, emptyRecord(), s.oqHome, false, guard, { gitVersion: [2, 54, 0] });
+      expect(newer.configHook).toBe(true);
+    } finally {
+      if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+      else process.env.GIT_CONFIG_GLOBAL = prevGlobal;
+    }
+
+    // Also prove worktree opt-out precedence on any Git version (two worktrees, opposite choices).
+    const wt = join(s.root, "wt-any-git");
+    git(s.repo, "worktree", "add", "-q", "-b", "wt-any", wt);
+    const rec = emptyRecord();
+    rec.hookChoices.push({ repo: s.repo, hook: "none" }, { repo: wt, hook: "pre-push" });
+    expect(await isRepoHookOptedOut(rec, s.repo)).toBe(true);
+    expect(await isRepoHookOptedOut(rec, wt)).toBe(false);
+  });
 });

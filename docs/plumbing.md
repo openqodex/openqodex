@@ -62,16 +62,18 @@ Called by the agent push hooks and the git pre-push hook that `init` writes. You
 
 ```
 openqodex hook check
-openqodex hook install [--force]
+openqodex hook install [--force] [--yes]
 openqodex hook uninstall
 ```
 
 - `hook check`: the push gate. The Claude Code and Codex hooks call it before a shell command. It reads the hook's JSON on stdin and looks up the review of your current work. It does not know what a push sends: for any push command other than a plain `git push` (also after one leading `cd <folder> &&`, with the folder as a full path or one starting with `./` or `../`, judged in that folder, and with its output trimmed, as in `2>&1 | tail -5`), it says it cannot tell. It always exits 0.
 - `hook install`: add a git pre-push hook to this repository. It also sets up the launcher in `~/.openqodex/`, which the hook calls. The hook runs `hook pre-push`, which looks up the review of exactly what the push sends, branch by branch (`agents` has the details). It prints no scanner findings and never starts a review. It stops the push (exit 1) only when the config sets `block_on_severity` and the review is missing or blocked. A lookup that fails for its own reasons never stops the push. A config in the work tree that cannot be read, such as a malformed file or a symbolic link for `.openqodex`, stops the push only when the config in a commit the remote already has, which a pushed branch starts from, sets `block_on_severity`; the hook then says what is wrong with the config.
 - `hook install` refuses to replace a hook it did not write. `--force` replaces it and keeps the old hook as `pre-push.openqodex.bak`.
-- `hook uninstall`: remove that hook and put back the one it replaced. A hook you edited after install is left in place.
+- `hook uninstall`: turn off the pre-push check for this repository. On older Git, it removes the OpenQodex hook or marked block and restores any saved backup. A hook you edited stays in place.
 
-When the repository uses husky or lefthook, `hook install` writes nothing. It prints the line to add to their pre-push hook. For husky it is `npx -y openqodex@<version> hook pre-push "$@" || [ $? -ne 1 ]`, so the hook gets the remote's name, which picks the base for a new branch. For lefthook the line has no `"$@"`: lefthook puts git's hook arguments into its command line as raw text, so a remote URL could carry shell code into it. Without the arguments, the hook looks the push up against `origin`, so a push to another remote is checked as if it went to `origin`. The part after `||` makes the line stop the push only on exit 1, as the hook `hook install` writes does: a lookup that fails for its own reasons (exit 2) never stops the push.
+On Git 2.54.0 or newer, `hook install` writes a machine-wide config hook in your global Git config. A config hook is a Git hook configured under `hook.openqodex` in Git settings. Git runs it before every push, including in husky and lefthook repositories, without editing repository files. It stays silent in repositories without an OpenQodex settings file. Run `openqodex hook uninstall` inside a repository to turn the check off for that repository only. You can also run `git config --local hook.openqodex.enabled false` in that repository to turn it off. Run `openqodex init --uninstall` or `openqodex update --rollback` to remove the machine-wide config hook.
+
+On Git older than 2.54.0, `hook install` writes a per-repository hook at `.git/hooks/pre-push`. With a foreign pre-push hook or husky, `hook install` asks before adding a marked OpenQodex block. Pass `--yes` to add that marked block without prompting. Without consent, `hook install` writes nothing and prints the line to add. The marked block runs first, saves standard input, and replays it to the rest of the hook. With lefthook on Git older than 2.54.0, `hook install` writes nothing and prints the line to add. The husky line is `npx -y openqodex@<version> hook pre-push "$@" || [ $? -ne 1 ]`. That passes the remote name, which picks the base for a new branch. The lefthook line leaves out `"$@"` so a remote URL cannot inject shell code. Without arguments, the hook checks pushes against `origin`. Only exit 1 stops a push. A failed lookup never blocks a push.
 
 `init` asks whether to install the git hook. `agents` explains the push gate.
 

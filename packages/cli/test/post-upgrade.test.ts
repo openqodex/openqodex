@@ -14,13 +14,19 @@
 //     recording postUpgradeDone in install.json.
 //  6. When the install commit boundary is held, the helper marks itself done
 //     without running, instead of retrying on the next command.
+//  7. A helper that always fails spawns on every command forever instead of
+//     stopping after 3 attempts, or starts a second helper while one runs,
+//     or prevents a later `init` from finishing the migration.
+//  8. `init --agent claude-code` marks postUpgradeDone even though Codex's
+//     recorded user-scope hook was not refreshed.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { withBoundary } from "../src/agents/lock.js";
 import { POST_UPGRADE_ID } from "../src/update/post-upgrade.js";
-import { cli, env, globalConfigHook, lockTools, sandbox, type Sandbox } from "./init-helpers.js";
+import { BIN, cli, env, globalConfigHook, lockTools, sandbox, type Sandbox } from "./init-helpers.js";
 import { removeTempDirs } from "../../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -210,5 +216,121 @@ describe("Piece B6: one-time detached post-upgrade helper", () => {
       "postUpgradeDone after retry",
     );
     expect(readFileSync(codexPath, "utf8")).not.toContain("statusMessage");
+  }, 60_000);
+
+  it("7. a helper that always fails starts at most 3 times across 10 commands, never starts concurrently, and a later init still completes the migration", async () => {
+    const s = sandbox();
+    simulate029Install(s, { hookChoice: "pre-push" });
+    const version = (JSON.parse(readFileSync(join(BIN, "..", "..", "package.json"), "utf8")) as { version: string }).version;
+    const runtimeBin = join(s.oqHome, "runtime", version, "dist", "bin.js");
+    const origRuntimeBin = readFileSync(runtimeBin, "utf8");
+    const startsLog = join(s.root, "post-upgrade-starts.log");
+    const doneLog = join(s.root, "post-upgrade-done.log");
+    const binUrl = pathToFileURL(BIN).href;
+
+    // Wrap the runtime entry point to count every __post-upgrade start and exit
+    // while running the real built CLI.
+    writeFileSync(
+      runtimeBin,
+      [
+        'import { appendFileSync } from "node:fs";',
+        'if (process.argv.includes("__post-upgrade")) {',
+        `  appendFileSync(${JSON.stringify(startsLog)}, "start\\n");`,
+        `  process.on("exit", () => appendFileSync(${JSON.stringify(doneLog)}, "done\\n"));`,
+        "}",
+        `await import(${JSON.stringify(binUrl)});`,
+        "",
+      ].join("\n"),
+    );
+
+    // Replace install.json with a symlink to a copy of the same record:
+    // loadRecord reads it, but saveRecord refuses symlinks and fails every time.
+    const recPath = join(s.oqHome, "install.json");
+    const recTarget = join(s.root, "install-target.json");
+    renameSync(recPath, recTarget);
+    symlinkSync(recTarget, recPath);
+
+    const countLines = (p: string): number => (existsSync(p) ? readFileSync(p, "utf8").trim().split("\n").filter(Boolean).length : 0);
+
+    for (let i = 0; i < 10; i++) {
+      const prevStarts = countLines(startsLog);
+      const r = launch(s, ["guide", "config"]);
+      expect(r.status, r.stderr).toBe(0);
+      // Wait for any helper started by this command to exit before the next command.
+      if (countLines(startsLog) > prevStarts) {
+        await waitFor(() => countLines(doneLog) >= countLines(startsLog), 10_000, `helper exit #${i + 1}`);
+      } else {
+        await new Promise((res) => setTimeout(res, 100));
+      }
+    }
+
+    const totalStarts = countLines(startsLog);
+    expect(totalStarts).toBeGreaterThanOrEqual(1);
+    expect(totalStarts).toBeLessThanOrEqual(3);
+
+    // Restore regular install.json and original runtime copy, then verify a later `openqodex init` completes the migration.
+    writeFileSync(runtimeBin, origRuntimeBin);
+    rmSync(recPath);
+    renameSync(recTarget, recPath);
+    const initRes = cli(s, ["init", "--yes", "--agent", "codex", "--agent", "claude-code", "--no-repo"]);
+    expect(initRes.status, initRes.stderr).toBe(0);
+    expect(readFileSync(join(s.home, ".codex/hooks.json"), "utf8")).not.toContain("statusMessage");
+    const finalRec = JSON.parse(readFileSync(recPath, "utf8")) as { postUpgradeDone?: string[] };
+    expect(finalRec.postUpgradeDone?.includes(POST_UPGRADE_ID)).toBe(true);
+
+    // Never start a second helper while one is already running.
+    const s2 = sandbox();
+    simulate029Install(s2, { hookChoice: "pre-push" });
+    const startsLog2 = join(s2.root, "concurrent-starts.log");
+    const runtimeBin2 = join(s2.oqHome, "runtime", version, "dist", "bin.js");
+    writeFileSync(
+      runtimeBin2,
+      [
+        'import { appendFileSync } from "node:fs";',
+        'if (process.argv.includes("__post-upgrade")) {',
+        `  appendFileSync(${JSON.stringify(startsLog2)}, "start\\n");`,
+        "}",
+        `await import(${JSON.stringify(binUrl)});`,
+        "",
+      ].join("\n"),
+    );
+    writeFileSync(
+      join(s2.oqHome, "update.json"),
+      `${JSON.stringify({
+        checkedAt: null,
+        latestSeen: null,
+        skipped: [],
+        lastError: null,
+        notice: null,
+        held: null,
+        userConfig: null,
+        postUpgrade: { id: POST_UPGRADE_ID, attempts: 1, runningPid: process.pid, runningAt: new Date().toISOString() },
+      })}\n`,
+    );
+    const whileRunning = launch(s2, ["guide", "config"]);
+    expect(whileRunning.status, whileRunning.stderr).toBe(0);
+    await new Promise((res) => setTimeout(res, 300));
+    expect(countLines(startsLog2)).toBe(0);
+  }, 60_000);
+
+  it("8. init for only one agent does not mark postUpgradeDone while another recorded agent hook is still stale", () => {
+    const s = sandbox();
+    simulate029Install(s, { hookChoice: "pre-push" });
+    const codexPath = join(s.home, ".codex/hooks.json");
+    const recPath = join(s.oqHome, "install.json");
+
+    // Refresh only Claude Code: Codex still carries the 0.29.3 statusMessage.
+    const partial = cli(s, ["init", "--yes", "--agent", "claude-code", "--no-repo"]);
+    expect(partial.status, partial.stderr).toBe(0);
+    expect(readFileSync(codexPath, "utf8")).toContain("statusMessage");
+    const afterPartial = JSON.parse(readFileSync(recPath, "utf8")) as { postUpgradeDone?: string[] };
+    expect(afterPartial.postUpgradeDone?.includes(POST_UPGRADE_ID) ?? false).toBe(false);
+
+    // Refreshing Codex too completes every owned step and marks postUpgradeDone.
+    const rest = cli(s, ["init", "--yes", "--agent", "codex", "--no-repo"]);
+    expect(rest.status, rest.stderr).toBe(0);
+    expect(readFileSync(codexPath, "utf8")).not.toContain("statusMessage");
+    const afterAll = JSON.parse(readFileSync(recPath, "utf8")) as { postUpgradeDone?: string[] };
+    expect(afterAll.postUpgradeDone?.includes(POST_UPGRADE_ID)).toBe(true);
   }, 60_000);
 });

@@ -11,7 +11,7 @@ import { staleLine } from "../agents/stale.js";
 import { hookExitedSilently } from "../commands/hook.js";
 import { launcherStarted } from "../launcher.js";
 import { noticesBetween } from "../notices.js";
-import { needsPostUpgrade } from "./post-upgrade.js";
+import { needsPostUpgrade, recordPostUpgradeStart } from "./post-upgrade.js";
 import { readState, updateState, updatesAllowed, type UpdateState } from "./state.js";
 
 // The hidden argument a finalize handoff passes to the runtime that wrote the brief.
@@ -64,9 +64,10 @@ export function maybeStartUpdate(home: string, state: UpdateState): void {
 }
 
 // Starts the one-time detached post-upgrade helper when install.json has not
-// yet recorded the current migration. Fast no-op once done.
-export function maybeStartPostUpgrade(home: string): void {
-  if (!needsPostUpgrade(home)) return;
+// yet recorded the current migration, no helper is running, and the retry cap
+// has not been reached. Fast no-op once done.
+export function maybeStartPostUpgrade(home: string, state?: UpdateState): void {
+  if (!needsPostUpgrade(home, state)) return;
   const entry = process.argv[1];
   if (entry === undefined) return;
   const child = spawn(process.execPath, [resolve(entry), "__post-upgrade"], {
@@ -76,6 +77,7 @@ export function maybeStartPostUpgrade(home: string): void {
     windowsHide: true,
     env: { ...process.env, OPENQODEX_HOME: home },
   });
+  recordPostUpgradeStart(home, child.pid);
   child.once("error", () => undefined);
   child.unref();
 }
@@ -116,7 +118,7 @@ export function afterCommand(name: string, args: string[]): void {
     // nothing, so a notice there would leak or be marked seen unseen.
     if (!(name === "hook" && (sub === "check" || hookExitedSilently()))) notices(home, state);
     // One-time post-upgrade migration for installs upgraded from older versions.
-    if (name !== "init" && !(name === "update" && args.includes("--rollback"))) maybeStartPostUpgrade(home);
+    if (name !== "init" && !(name === "update" && args.includes("--rollback"))) maybeStartPostUpgrade(home, state);
     // --offline is read from the arguments too: it counts even where the
     // command's own flag parsing never reached it.
     if (args.includes("--offline")) return;

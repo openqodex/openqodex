@@ -16,6 +16,7 @@ import { EXIT_OK, EXIT_TOOL_FAILED } from "../exit-codes.js";
 import { pruneHomeReceipts } from "../receipts.js";
 import { activeVersion, launcherPath, launcherStarted, openqodexHomeDir, pruneRuntimes, readActive, runtimeBin, writeActive } from "../launcher.js";
 import { removeConfigHookForRollback } from "./hook.js";
+import { clearPostUpgradeState } from "../update/post-upgrade.js";
 import { pinnedNote } from "../update/trigger.js";
 import { readState, setUserKeys, setUserUpdate, skipVersion, updatesAllowed, userConfigPath } from "../update/state.js";
 
@@ -115,6 +116,7 @@ async function rollback(home: string): Promise<number> {
     // version (which does not know `hook.openqodex.*`) never leaves it behind.
     try {
       await removeConfigHookForRollback(home);
+      clearPostUpgradeState(home);
     } catch {
       // rollback itself succeeded; leave no partial failure
     }

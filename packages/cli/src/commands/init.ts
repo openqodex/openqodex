@@ -25,7 +25,7 @@ import { loadRecord, saveRecord, serialize, type InstallRecord } from "../agents
 import { commitLines, INSTRUCTIONS_LINE, planRepoFiles, planRepoFilesRemoval, ROOT_CONFIG_NOTE } from "../agents/repo-folder.js";
 import { clineCliData, targetsFor, teamSection, teamTargets, type Scope, type Target } from "../agents/targets.js";
 import { runningContract } from "../contract.js";
-import { markPostUpgradeDone } from "../update/post-upgrade.js";
+import { clearPostUpgradeState, markPostUpgradeDone, POST_UPGRADE_ID, postUpgradeSatisfied } from "../update/post-upgrade.js";
 import { EXIT_OK, EXIT_TOOL_FAILED } from "../exit-codes.js";
 import { hostAgent } from "@openqodex/review";
 import { machineDrivers } from "../reviewers/allowed.js";
@@ -629,7 +629,13 @@ async function runLocked(s: Setup): Promise<Outcome> {
         return { code: EXIT_OK, ended: "cancelled" };
       }
     }
-    if (consent !== "none") saveRecord(s.oqHome, record, recordBefore, s.guard);
+    if (consent !== "none") {
+      if (!s.flags.uninstall && !failed && !record.postUpgradeDone?.includes(POST_UPGRADE_ID) && (await postUpgradeSatisfied(record, s.home, s.oqHome))) {
+        markPostUpgradeDone(record);
+        clearPostUpgradeState(s.oqHome);
+      }
+      saveRecord(s.oqHome, record, recordBefore, s.guard);
+    }
     out(s.flags.uninstall ? "Nothing to remove." : "Nothing to change: OpenQodex is already installed.");
     if (!s.flags.uninstall) {
       closingRepoLines(s, rootConfig);
@@ -658,12 +664,8 @@ async function runLocked(s: Setup): Promise<Outcome> {
   }
 
   const failedPaths = new Set<string>();
-  // The files below are written under this version's agent contract, and this
-  // version's post-upgrade migrations are already satisfied by init.
-  if (!s.flags.uninstall) {
-    record.agentContract = runningContract().agent;
-    markPostUpgradeDone(record);
-  }
+  // The files below are written under this version's agent contract.
+  if (!s.flags.uninstall) record.agentContract = runningContract().agent;
   // Only a file git could stage is part of the change: never one in the git
   // folder (the pre-push hook, the exclude file), wherever that folder is.
   const gitFolders = s.gitFolders;
@@ -697,6 +699,11 @@ async function runLocked(s: Setup): Promise<Outcome> {
         if (runtimeActions.has(a) && !s.flags.uninstall) return { code: EXIT_TOOL_FAILED, ended: "stopped" };
         if (a.agent) brokenAgents.add(a.agent);
       }
+    }
+    // Mark the post-upgrade migration done only when every step it owns is finished.
+    if (!s.flags.uninstall && !failed && (await postUpgradeSatisfied(record, s.home, s.oqHome))) {
+      markPostUpgradeDone(record);
+      clearPostUpgradeState(s.oqHome);
     }
   } finally {
     saveRecord(s.oqHome, record, recordBefore, s.guard);

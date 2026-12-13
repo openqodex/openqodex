@@ -6,15 +6,15 @@
 // boundary: it does not know what a push sends. The git pre-push hook, which
 // git hands the exact ranges, is the authoritative check.
 import { execFile, spawn } from "node:child_process";
-import { existsSync, rmSync, statSync } from "node:fs";
+import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { readText, sha256 } from "../agents/files.js";
 import { Guard, homeGuard } from "../agents/guarded-fs.js";
-import { gitCommonDir, gitDirs, gitPath, isConfigHookActive, repoRootOf, supportsConfigHooks } from "../agents/git.js";
+import { gitCommonDir, gitDirs, gitPath, isConfigHookActive, isConfigHookVersion, repoRootOf, supportsConfigHooks } from "../agents/git.js";
 import { ownedFile, type Action } from "../agents/plan.js";
-import { pushFolders } from "../agents/push-command.js";
+import { pushCommands } from "../agents/push-command.js";
 import { withBoundary } from "../agents/lock.js";
 import { loadRecord, samePinned, saveRecord, serialize, type InstallRecord } from "../agents/record.js";
 import { EXIT_OK, EXIT_TOOL_FAILED } from "../exit-codes.js";
@@ -404,37 +404,120 @@ async function onlyStateWork(core: Core, repoRoot: string, command: string, base
 }
 
 // Whether a repository opted out of the git pre-push hook (--hook none) in
-// install.json: matches the work tree itself OR any work tree sharing its
-// git common dir (Trap T7).
+// install.json: this work tree's own recorded choice wins; otherwise a choice
+// recorded for the repository's shared git common dir applies (Trap T7).
 export async function isRepoHookOptedOut(record: InstallRecord, repoRoot: string): Promise<boolean> {
+  const own = record.hookChoices.find((c) => c.repo === repoRoot);
+  if (own !== undefined) return own.hook === "none";
   const noneChoices = record.hookChoices.filter((c) => c.hook === "none");
   const noneCommons = (record.hookCommonDirs ?? []).filter((c) => c.hook === "none");
   if (noneChoices.length === 0 && noneCommons.length === 0) return false;
-  if (noneChoices.some((c) => c.repo === repoRoot)) return true;
   const common = await gitCommonDir(repoRoot);
   if (common === null) return false;
-  if (noneCommons.some((c) => c.commonDir === common)) return true;
-  for (const c of noneChoices) {
-    if ((await gitCommonDir(c.repo)) === common) return true;
+  const byCommon = (record.hookCommonDirs ?? []).find((c) => c.commonDir === common);
+  if (byCommon !== undefined) return byCommon.hook === "none";
+  // Legacy records before hookCommonDirs: use the most recent choice recorded
+  // for a sibling work tree sharing this common dir.
+  for (let i = record.hookChoices.length - 1; i >= 0; i--) {
+    const c = record.hookChoices[i]!;
+    if ((await gitCommonDir(c.repo)) === common) return c.hook === "none";
   }
   return false;
 }
 
-function isExecutableHookWithMarker(path: string): boolean {
+const PASTED_PRE_PUSH_RE = /(?:^|[\s/'"])openqodex(?:@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)?['"]?\s+hook\s+pre-push(?:\s|$)/;
+
+function hasPastedPrePushCommand(text: string): boolean {
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line === "" || line.startsWith("#")) continue;
+    if (PASTED_PRE_PUSH_RE.test(line)) return true;
+  }
+  return false;
+}
+
+function hasOpenQodexHookContent(text: string): boolean {
+  return text.includes(GIT_HOOK_MARKER) || text.includes(HOOK_BLOCK_START) || hasPastedPrePushCommand(text);
+}
+
+function isHookFileActive(path: string, requireExecutable: boolean): boolean {
   try {
     const st = statSync(path);
     if (!st.isFile()) return false;
-    if (process.platform !== "win32" && (st.mode & 0o111) === 0) return false;
+    if (requireExecutable && process.platform !== "win32" && (st.mode & 0o111) === 0) return false;
     const text = readText(path);
-    return text !== null && (text.includes(GIT_HOOK_MARKER) || text.includes(HOOK_BLOCK_START));
+    return text !== null && hasOpenQodexHookContent(text);
   } catch {
     return false;
   }
 }
 
+const LEFTHOOK_CONFIGS = [
+  "lefthook.yml",
+  "lefthook.yaml",
+  ".lefthook.yml",
+  ".lefthook.yaml",
+  "lefthook-local.yml",
+  "lefthook-local.yaml",
+  ".lefthook-local.yml",
+  ".lefthook-local.yaml",
+];
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function lefthookJobsHavePrePush(jobs: unknown): boolean {
+  if (!Array.isArray(jobs)) return false;
+  for (const job of jobs) {
+    if (!isPlainObject(job) || job.skip === true) continue;
+    if (typeof job.run === "string" && hasPastedPrePushCommand(job.run)) return true;
+    if (isPlainObject(job.group) && lefthookJobsHavePrePush(job.group.jobs)) return true;
+  }
+  return false;
+}
+
+async function hasLefthookPrePush(repoRoot: string): Promise<boolean> {
+  const existingConfigs = LEFTHOOK_CONFIGS.map((name) => join(repoRoot, name)).filter((p) => existsSync(p));
+  if (existingConfigs.length > 0) {
+    const { parse } = await import("yaml");
+    for (const cfgPath of existingConfigs) {
+      try {
+        const raw = readText(cfgPath);
+        if (raw === null) continue;
+        const doc: unknown = parse(raw);
+        if (!isPlainObject(doc)) continue;
+        const prePush = doc["pre-push"];
+        if (!isPlainObject(prePush) || prePush.skip === true) continue;
+        if (isPlainObject(prePush.commands)) {
+          for (const cmd of Object.values(prePush.commands)) {
+            if (!isPlainObject(cmd) || cmd.skip === true) continue;
+            if (typeof cmd.run === "string" && hasPastedPrePushCommand(cmd.run)) return true;
+          }
+        }
+        if (lefthookJobsHavePrePush(prePush.jobs)) return true;
+      } catch {
+        // Unreadable or invalid YAML: ignore and keep checking.
+      }
+    }
+  }
+  const scriptsDir = join(repoRoot, ".lefthook", "pre-push");
+  try {
+    if (statSync(scriptsDir).isDirectory()) {
+      for (const entry of readdirSync(scriptsDir)) {
+        if (isHookFileActive(join(scriptsDir, entry), false)) return true;
+      }
+    }
+  } catch {
+    // no .lefthook/pre-push directory
+  }
+  return false;
+}
+
 // True when a Git-level OpenQodex pre-push check (the machine-wide Git 2.54.0+
-// config hook, or an installed hook file / husky marked block) will run for
-// `repoRoot`. When true, the agent hook stays silent so only one voice speaks.
+// config hook, an installed hook file, a marked block, or a pasted v0.29 line
+// in Husky or Lefthook) will run for `repoRoot`. When true, the agent hook
+// stays silent so only one voice speaks.
 async function hasActiveGitHook(repoRoot: string, home: string): Promise<boolean> {
   let record: InstallRecord | null = null;
   try {
@@ -447,12 +530,13 @@ async function hasActiveGitHook(repoRoot: string, home: string): Promise<boolean
   }
   try {
     const hookPath = await gitHookPath(repoRoot);
-    if (isExecutableHookWithMarker(hookPath)) return true;
+    if (isHookFileActive(hookPath, true)) return true;
   } catch {
     // ignore
   }
   const huskyHook = join(repoRoot, ".husky", "pre-push");
-  if (isExecutableHookWithMarker(huskyHook)) return true;
+  if (isHookFileActive(huskyHook, false)) return true;
+  if (await hasLefthookPrePush(repoRoot)) return true;
   return false;
 }
 
@@ -536,25 +620,27 @@ async function decide(input: HookInput): Promise<void> {
   const command = input.tool_input?.command;
   if (typeof command !== "string") return;
   const cwd = typeof input.cwd === "string" && input.cwd !== "" ? input.cwd : process.cwd();
-  const folders = await pushFolders(command, cwd, aliasOf);
-  if (folders.length === 0) return;
+  const pushes = await pushCommands(command, cwd, aliasOf);
+  if (pushes.length === 0) return;
 
   // Loaded only for a push, so every other shell command stays fast.
   const core = await import("@openqodex/core");
   const line = plainLine(command);
   const spec = plainPush(command);
-  const noVerify = /(?:^|\s)--no-verify(?:\s|$)/.test(command);
   // A recognised line runs in `cwd`, or in the folder its `cd` names; any
   // other is checked in the folders it pushes from, as one the hook cannot
   // tell.
   const roots: string[] = [];
+  const noVerifyRoots = new Set<string>();
   const denials = new Set<string>();
   const notes = new Set<string>();
   const passes = new Set<string>();
-  for (const folder of line !== null ? [resolve(cwd, line.folder ?? ".")] : folders) {
+  const targets = line !== null ? [{ folder: resolve(cwd, line.folder ?? "."), noVerify: false }] : pushes;
+  for (const target of targets) {
     try {
-      const root = await core.findRepoRoot(folder);
+      const root = await core.findRepoRoot(target.folder);
       if (!roots.includes(root)) roots.push(root);
+      if (target.noVerify) noVerifyRoots.add(root);
     } catch {
       // not a repository: git itself will say so. A `cd` folder that is not
       // a checkout leaves the hook unable to tell where the push runs.
@@ -569,7 +655,7 @@ async function decide(input: HookInput): Promise<void> {
     for (const repoRoot of roots) {
       const { config, path } = core.loadConfig(repoRoot, undefined, { runtimeVersion: __OPENQODEX_VERSION__ });
       if (path === null) continue;
-      if (!noVerify && (await hasActiveGitHook(repoRoot, home))) continue;
+      if (!noVerifyRoots.has(repoRoot) && (await hasActiveGitHook(repoRoot, home))) continue;
       anyConfigured = true;
       if (config.blockOnSeverity !== null) anyBlocking = true;
       noteFolder(repoRoot);
@@ -589,7 +675,7 @@ async function decide(input: HookInput): Promise<void> {
     // One voice per push: when a Git-level check is active for this repo and
     // the push does not bypass it with --no-verify, stay silent and let the
     // Git hook speak once.
-    if (!noVerify && (await hasActiveGitHook(repoRoot, home))) continue;
+    if (!noVerifyRoots.has(repoRoot) && (await hasActiveGitHook(repoRoot, home))) continue;
     noteFolder(repoRoot);
     const blocking = config.blockOnSeverity !== null;
     const where = (m: string) => (roots.length > 1 ? `${repoRoot}: ${m}` : m);
@@ -1014,10 +1100,30 @@ export function hookLine(command: string, args = '"$@"'): string {
   return `${command} hook pre-push ${args === "" ? "" : `${args} `}|| [ $? -ne 1 ]`;
 }
 
-// Marked block appended to `.husky/pre-push` or an existing foreign
-// `.git/hooks/pre-push` on Git older than 2.54.0 (Piece B7).
+// Marked block placed at the top of `.husky/pre-push` or an existing foreign
+// `.git/hooks/pre-push` on Git older than 2.54.0 (Piece B7). Runs first, saves
+// git's ref lines from stdin, runs the OpenQodex check on them (failing open on
+// any exit code other than 1), and replays stdin to the rest of the hook so a
+// foreign hook that reads stdin (such as git lfs) still gets every line.
 export function hookMarkedBlock(command: string): string {
-  return [HOOK_BLOCK_START, GIT_HOOK_MARKER, hookLine(command, '"$@"'), HOOK_BLOCK_END].join("\n");
+  return [
+    HOOK_BLOCK_START,
+    GIT_HOOK_MARKER,
+    'oq_in=$(mktemp "${TMPDIR:-/tmp}/openqodex-pre-push.XXXXXX" 2>/dev/null || true)',
+    "oq_s=0",
+    'if [ -n "$oq_in" ]; then',
+    '  cat > "$oq_in" 2>/dev/null || true',
+    `  ${command} hook pre-push "$@" < "$oq_in" || oq_s=$?`,
+    '  if [ "$oq_s" -eq 1 ]; then rm -f "$oq_in" 2>/dev/null || true; exit 1; fi',
+    '  exec < "$oq_in"',
+    '  rm -f "$oq_in" 2>/dev/null || true',
+    "else",
+    `  ${command} hook pre-push "$@" || oq_s=$?`,
+    '  if [ "$oq_s" -eq 1 ]; then exit 1; fi',
+    "fi",
+    "unset oq_in oq_s",
+    HOOK_BLOCK_END,
+  ].join("\n");
 }
 
 function hookBlockBounds(text: string): { start: number; end: number } | null {
@@ -1028,10 +1134,17 @@ function hookBlockBounds(text: string): { start: number; end: number } | null {
   return { start, end: endAt + HOOK_BLOCK_END.length };
 }
 
-function appendHookBlock(before: string | null, block: string): string {
+function prependHookBlock(before: string | null, block: string): string {
   if (before === null) return `#!/bin/sh\n${block}\n`;
   if (before === "") return `${block}\n`;
-  return `${before}${before.endsWith("\n") ? "\n" : "\n\n"}${block}\n`;
+  if (before.startsWith("#!")) {
+    const nl = before.indexOf("\n");
+    if (nl === -1) return `${before}\n${block}\n`;
+    const shebang = before.slice(0, nl + 1);
+    const rest = before.slice(nl + 1);
+    return `${shebang}${block}\n${rest}`;
+  }
+  return `${block}\n${before}`;
 }
 
 function stripHookBlock(text: string): string | null {
@@ -1041,8 +1154,8 @@ function stripHookBlock(text: string): string | null {
   let after = text.slice(at.end);
   if (after.startsWith("\r\n")) after = after.slice(2);
   else if (after.startsWith("\n")) after = after.slice(1);
-  // Drop one extra blank line we added before the block.
-  if (before.endsWith("\n\n")) before = before.slice(0, -1);
+  // Drop one extra blank line added before a legacy appended block.
+  if (after === "" && before.endsWith("\n\n")) before = before.slice(0, -1);
   return `${before}${after}`;
 }
 
@@ -1139,7 +1252,7 @@ function planHookBlockInstall(opts: {
       note: `${label}: add OpenQodex pre-push block`,
       guard: { path, before },
       apply: () => {
-        guard.write(path, appendHookBlock(null, block), { mode: 0o755 });
+        guard.write(path, prependHookBlock(null, block), { mode: 0o755 });
         remember(true);
       },
     };
@@ -1147,24 +1260,25 @@ function planHookBlockInstall(opts: {
   const at = hookBlockBounds(before);
   if (at === null) {
     return {
-      verb: "append",
+      verb: "update",
       path,
-      note: `${label}: append OpenQodex pre-push block`,
+      note: `${label}: add OpenQodex pre-push block`,
       guard: { path, before },
       apply: () => {
-        guard.write(path, appendHookBlock(before, block), { mode: 0o755, keepMode: true });
+        guard.write(path, prependHookBlock(before, block), { mode: 0o755, keepMode: true });
         remember(false);
       },
     };
   }
   const existing = before.slice(at.start, at.end);
-  if (existing === block) {
-    if (rec === undefined) remember(false);
-    return { verb: "skip", path, note: `${label} block already present` };
-  }
-  const ours = (rec !== undefined && existing === rec.block) || samePinned(block, existing);
+  const ours = existing === block || (rec !== undefined && existing === rec.block) || samePinned(block, existing);
   if (ours) {
-    const replaced = before.slice(0, at.start) + block + before.slice(at.end);
+    const stripped = stripHookBlock(before);
+    const replaced = stripped !== null ? prependHookBlock(stripped, block) : before.slice(0, at.start) + block + before.slice(at.end);
+    if (replaced === before) {
+      if (rec === undefined) remember(false);
+      return { verb: "skip", path, note: `${label} block already present` };
+    }
     return {
       verb: "replace",
       path,
@@ -1238,16 +1352,17 @@ export type GitHookPlan = {
 // What installing the pre-push hook would do. On Git 2.54.0+, writes the
 // machine-wide Git config hook (Piece B5). On older Git, writes `.git/hooks/pre-push`
 // or, when `allowBlock` is true (with consent, never during background upgrade),
-// appends a marked block into `.husky/pre-push` or a foreign pre-push hook (Piece B7).
+// adds a marked block to `.husky/pre-push` or a foreign pre-push hook (Piece B7).
 export async function planGitHook(
   repoRoot: string,
   record: InstallRecord,
   home: string,
   force: boolean,
   guard: Guard,
-  opts: { allowBlock?: boolean } = {},
+  opts: { allowBlock?: boolean; gitVersion?: [number, number, number] | null } = {},
 ): Promise<GitHookPlan> {
-  if (await supportsConfigHooks(repoRoot)) {
+  const useConfigHook = opts.gitVersion !== undefined ? isConfigHookVersion(opts.gitVersion) : await supportsConfigHooks(repoRoot);
+  if (useConfigHook) {
     const action = await planGitConfigHook(record, home);
     return { path: action.path, manager: null, foreign: false, configHook: true, inRepo: false, action };
   }
@@ -1302,7 +1417,7 @@ export async function planGitHook(
       foreign: true,
       configHook: false,
       inRepo: false,
-      action: { verb: "keep", path, note: `${label}: a hook openqodex did not write is there; add ${hookLine(shQuote(launcher))} to it, run openqodex hook install --yes to append a marked block, or run openqodex hook install --force` },
+      action: { verb: "keep", path, note: `${label}: a hook openqodex did not write is there; add ${hookLine(shQuote(launcher))} to it, run openqodex hook install --yes to add a marked block, or run openqodex hook install --force` },
     };
   }
   return {
@@ -1418,7 +1533,7 @@ async function install(args: string[]): Promise<number> {
       }
     } else {
       process.stdout.write(
-        `This repo manages its git hooks with ${manager.label}. Add this line to its pre-push hook:\n  ${MANAGED_LINE(manager)}\nOr run openqodex hook install --yes to append an OpenQodex marked block to .husky/pre-push.\nNothing was written.\n`,
+        `This repo manages its git hooks with ${manager.label}. Add this line to its pre-push hook:\n  ${MANAGED_LINE(manager)}\nOr run openqodex hook install --yes to add an OpenQodex marked block to .husky/pre-push.\nNothing was written.\n`,
       );
       return EXIT_OK;
     }
@@ -1436,7 +1551,7 @@ async function install(args: string[]): Promise<number> {
       await applyAll(runtime);
       let plan = await planGitHook(target.repoRoot, record, home, force, guard, { allowBlock });
       if (plan.foreign && interactive && !force) {
-        const ok = await confirmHookWrite(`${target.path} already exists. Append an OpenQodex pre-push block to it?`);
+        const ok = await confirmHookWrite(`${target.path} already exists. Add an OpenQodex pre-push block to it?`);
         if (!ok) {
           process.stdout.write("Nothing was written.\n");
           return EXIT_OK;
@@ -1445,10 +1560,16 @@ async function install(args: string[]): Promise<number> {
       }
       if (plan.foreign) {
         return fail(
-          `openqodex hook install: ${target.path} already exists and is not ours. Add this line to it:\n  ${hookLine(shQuote(launcher))}\nor run openqodex hook install --yes to append an OpenQodex marked block, or --force to replace it (the old hook is kept beside it).`,
+          `openqodex hook install: ${target.path} already exists and is not ours. Add this line to it:\n  ${hookLine(shQuote(launcher))}\nor run openqodex hook install --yes to add an OpenQodex marked block, or --force to replace it (the old hook is kept beside it).`,
         );
       }
       if (plan.action.verb === "skip") {
+        const wasOff = await isRepoHookOptedOut(record, target.repoRoot);
+        if (wasOff) {
+          setHookChoice(record, target.repoRoot, "pre-push", await gitCommonDir(target.repoRoot));
+          process.stdout.write(`Enabled the OpenQodex pre-push hook for this repository: ${plan.path}\n`);
+          return EXIT_OK;
+        }
         process.stdout.write(`The OpenQodex pre-push hook is already installed: ${plan.path}\n`);
         return EXIT_OK;
       }
@@ -1458,9 +1579,11 @@ async function install(args: string[]): Promise<number> {
       }
       await applyAll([plan.action]);
       setHookChoice(record, target.repoRoot, "pre-push", await gitCommonDir(target.repoRoot));
+      const { markPostUpgradeDone, postUpgradeSatisfied } = await import("../update/post-upgrade.js");
+      if (await postUpgradeSatisfied(record, homedir(), home)) markPostUpgradeDone(record);
       process.stdout.write(
         plan.configHook
-          ? `Installed the OpenQodex global pre-push hook: ${plan.path}\nBefore each push in any repository with an OpenQodex settings file, it checks for a review of what the push sends (openqodex review), and stops the push only when the config sets block_on_severity and that review is missing or blocked. Undo: openqodex hook uninstall\n`
+          ? `Installed the OpenQodex global pre-push hook: ${plan.path}\nBefore each push in any repository with an OpenQodex settings file, it checks for a review of what the push sends (openqodex review), and stops the push only when the config sets block_on_severity and that review is missing or blocked. Undo for this repository: openqodex hook uninstall. Undo for every repository: openqodex init --uninstall\n`
           : `Installed the OpenQodex pre-push hook: ${plan.path}\nBefore each push it checks for a review of what the push sends (openqodex review), and stops the push only when the config sets block_on_severity and that review is missing or blocked. Undo: openqodex hook uninstall\n`,
       );
       return EXIT_OK;
@@ -1473,25 +1596,21 @@ async function install(args: string[]): Promise<number> {
 async function uninstall(args: string[]): Promise<number> {
   if (args.length > 0) return fail(`openqodex hook uninstall: unknown argument: ${args[0]}\n${USAGE}`);
   const target = await hookFile();
+  if (target === null) return fail("openqodex hook uninstall: run it inside a git repository");
   const home = openqodexHomeDir();
-  const guard =
-    target !== null
-      ? new Guard({ repoRoot: target.repoRoot, gitFolders: await gitDirs(target.repoRoot), roots: [home] })
-      : homeGuard(home);
+  const guard = new Guard({ repoRoot: target.repoRoot, gitFolders: await gitDirs(target.repoRoot), roots: [home] });
   return withBoundary(home, { wait: 60_000 }, async () => {
     const record = loadRecord(home);
     const recordBefore = serialize(record);
     try {
-      const actions: Action[] = [];
-      if (target !== null) {
-        actions.push(...(await planGitHookRemovals(target.repoRoot, record, home, guard)));
-      }
-      const configAction = await planGitConfigHookRemoval(record, home);
-      if (configAction !== null) actions.push(configAction);
+      const actions = await planGitHookRemovals(target.repoRoot, record, home, guard);
       const applicable = actions.filter((a) => a.apply !== undefined);
-      if (applicable.length === 0) {
-        if (target === null) {
-          process.stdout.write("No pre-push hook is installed.\n");
+      const configActive = await isConfigHookActive(target.repoRoot);
+      const alreadyOptedOut = await isRepoHookOptedOut(record, target.repoRoot);
+      const optOutConfig = configActive && !alreadyOptedOut;
+      if (applicable.length === 0 && !optOutConfig) {
+        if (configActive && alreadyOptedOut) {
+          process.stdout.write("The OpenQodex pre-push check is already off for this repository.\n");
           return EXIT_OK;
         }
         const current = readText(target.path);
@@ -1506,8 +1625,9 @@ async function uninstall(args: string[]): Promise<number> {
         return EXIT_OK;
       }
       await applyAll(applicable);
-      // A later init asks again.
-      if (target !== null) await clearHookChoice(record, target.repoRoot);
+      // Record the per-repository off choice (as --hook none does) so this
+      // repository stays off without removing the machine-wide git config hook.
+      setHookChoice(record, target.repoRoot, "none", await gitCommonDir(target.repoRoot));
       for (const action of applicable) {
         process.stdout.write(
           action.verb === "restore"
@@ -1515,6 +1635,11 @@ async function uninstall(args: string[]): Promise<number> {
             : action.verb === "update"
               ? `Removed the OpenQodex pre-push block from ${action.path}\n`
               : `Removed the OpenQodex pre-push hook: ${action.path}\n`,
+        );
+      }
+      if (optOutConfig) {
+        process.stdout.write(
+          "Turned off the OpenQodex pre-push check for this repository. To remove the global hook for every repository: openqodex init --uninstall\n",
         );
       }
       return EXIT_OK;
