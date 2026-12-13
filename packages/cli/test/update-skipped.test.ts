@@ -97,7 +97,7 @@ describe("skipped releases in update --status and doctor (failures 1, 2 and 3)",
     expect(off.stdout).toContain("skipped      0.99.2: the provenance signature does not verify. Will not try again while updates are off.");
     expect(off.stdout).not.toContain("Will try again");
 
-    writeFileSync(configPath, "unknown_future_key: true\n");
+    writeFileSync(configPath, "skip_version: not-a-version\n");
     const paused = launch(s, ["update", "--status"]);
     expect(paused.status, paused.stderr).toBe(0);
     expect(paused.stdout).toContain("skipped      0.99.2: the provenance signature does not verify. Will not try again while updates are paused.");
