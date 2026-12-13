@@ -33,14 +33,26 @@
 //     cause (issue 542).
 // 11. A finder whose session breaches after its last answer still leaves its
 //     rejected low-confidence entries in the report (issue 549).
+// 12. A single-pass reviewer answers with findings and candidate counts, then
+//     breaches after close(): the incomplete report keeps the findings and
+//     candidate counts (issue 548).
 import { afterAll, expect, it } from "vitest";
 import type { FindAnswer, ReviewUnit, VerifyAnswer, VerifyBatch } from "@openqodex/core";
+import { makeConfig } from "../../core/src/test-fixtures.js";
+import { decideIncremental } from "../src/incremental.js";
+import { runReviewCore } from "../src/review-change.js";
+import { serverScope } from "../src/scoped.js";
 import { runStagedReview } from "../src/stages.js";
 import type { StagedArgs } from "../src/stages.js";
-import type { Turn } from "../src/agents/driver.js";
+import type { ReviewerDriver, Turn } from "../src/agents/driver.js";
+import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
+import { git, SQL, write } from "./scope-fixture.js";
 import { candidate, cleanupFixtures, fixture, scanner, verdict } from "./staged-fixture.js";
 
-afterAll(cleanupFixtures);
+afterAll(() => {
+  cleanupFixtures();
+  removeTempDirs();
+});
 
 const usage = { turns: 1, input_tokens: 10, output_tokens: 5, cost_usd: null };
 const answerTurn = (value: unknown): Turn => ({ finalText: JSON.stringify(value), calls: [], usage, sessionId: null, failure: null });
@@ -238,4 +250,90 @@ it("11. a finder dropped after a late breach adds no low-confidence entries (iss
   expect(r.report.verdict).toBe("incomplete");
   expect(r.report.low_confidence).toEqual([]);
   expect(r.sessions.find((s) => s.role === breachedRole)?.dropped).toBeUndefined();
+});
+
+it("12. a single-pass reviewer whose session breaches after close discards its findings and candidate counts (issue 548)", async () => {
+  const dir = tempDir("oq-single-late-");
+  git(dir, "init", "-q", "-b", "main");
+  write(dir, "code.txt", "line 1\n");
+  git(dir, "add", ".");
+  git(dir, "commit", "-qm", "Base");
+  const base = git(dir, "rev-parse", "HEAD");
+  write(dir, "code.txt", "changed line 1\n");
+  write(dir, "q.sql", SQL);
+  git(dir, "add", ".");
+  git(dir, "commit", "-qm", "Edit");
+  const head = git(dir, "rev-parse", "HEAD");
+  const decision = await decideIncremental({ clonePath: dir, mergeBaseSha: base, headSha: head });
+  if (!decision.ok) throw new Error(decision.reason);
+  const work = tempDir("oq-single-late-work-");
+  const server = serverScope({ clonePath: dir, workDir: work, exclude: [], decision });
+  const late = "the reviewer's output was not read to its end";
+  const driver: ReviewerDriver = {
+    name: "antigravity",
+    traced: false,
+    async detect() {
+      return { ok: true as const, version: "1.5.22", bin: "/fake/agy" };
+    },
+    start() {
+      let breached = false;
+      return {
+        pid: 4242,
+        async send(text: string): Promise<Turn> {
+          const id = /`change_id`: `([0-9a-f]{12})`/.exec(text)?.[1] ?? "missing";
+          return {
+            finalText: JSON.stringify({
+              version: 2,
+              change_id: id,
+              summary: "Found three issues.",
+              findings: [
+                {
+                  severity: "major",
+                  category: "bug",
+                  confidence: 0.9,
+                  file_path: "code.txt",
+                  line_number: 1,
+                  title: "Issue before late breach",
+                  problem: "The line breaks under edge inputs.",
+                  consequence: "Callers fail.",
+                  fix: "Handle the edge case.",
+                },
+              ],
+              dropped: [{ candidate: "c1", file_path: "q.sql", line_number: 1, reason: "The function takes no inputs and reads no state." }],
+            }),
+            calls: [],
+            usage,
+            sessionId: null,
+            failure: null,
+          };
+        },
+        async close() { breached = true; },
+        breach() { return breached ? late : null; },
+      };
+    },
+  };
+  const result = await runReviewCore(
+    { repoRoot: dir, config: makeConfig({ stages: false }), scope: {}, target: head, only: ["sqllint"], noGraph: true, reviewer: "antigravity", web: false, timeoutMs: 30_000, runtimeVersion: "0.0.0-test" },
+    {
+      drivers: [driver],
+      snapshots: server.snapshots,
+      scoped: server.scoped,
+      resolveTool: async () => { throw new Error("no matching scanner"); },
+      resolveTarget: async () => ({ headSha: head, baseRef: "main", baseSource: "the host", baseSha: base, mergeBase: base, notes: [], release: async () => {} }),
+      instructions: () => ({ text: "", hash: null }),
+      onEvent: () => {},
+      now: Date.now,
+    },
+  );
+  expect(result.ended).toBe("reviewed");
+  if (result.ended !== "reviewed") return;
+  expect(result.report.verdict).toBe("incomplete");
+  expect(result.report.summary).toBeNull();
+  expect(result.report.findings).toEqual([]);
+  expect(result.report.dropped).toEqual([]);
+  expect(result.report.not_reviewed.map((c) => c.id)).toEqual(["c1"]);
+  expect(result.completion.status).toBe("incomplete");
+  expect(result.completion.missing).toContain(late);
+  expect(result.completion.candidates).toEqual({ total: 0, disposed: 0 });
+  expect(result.submission).toBeNull();
 });

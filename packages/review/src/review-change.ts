@@ -1594,6 +1594,16 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       if (late !== null && !isBreach(talk.failure)) talk.failure = late;
       if (late !== null || (!model && isBreach(talk.failure))) breached = true;
       if (ctx.canRestart && seat !== null && cannotServe(talk.failure) && (await keptBoundary(talk.trace, modelTalk?.log ?? []))) return { restart: "failed", reason: talk.failure!, calls: metered?.calls() ?? modelTalk?.attempts ?? [] };
+      // An answer taken before a boundary breach does not count, as in
+      // stages.ts: discard its findings and its candidate counts.
+      if (breached) {
+        talk.report = null;
+        talk.checked = null;
+        talk.submission = null;
+        talk.errors = [];
+        talk.required = 0;
+        talk.disposed = 0;
+      }
       clock.enter("finalize");
       if (talk.failure !== null) warn(`openqodex: ${talk.failure}`);
       const common = await hashTree(prep.snapshot.tree);
