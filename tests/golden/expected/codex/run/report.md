@@ -7,7 +7,7 @@ Summary: Reviewed units u1. The planted operation changes here.
 | | |
 |---|---|
 | Blocks at | none set, warnings only |
-| Reviewed | all 18 changed ranges |
+| Examined | all 18 changed ranges |
 | Scanners | 15 scanners ran, 5 had nothing to check |
 | Usage | <SECONDS>, 6 sessions, 6,000 tokens in, 3,000 out \(codex, effort medium\) |
 

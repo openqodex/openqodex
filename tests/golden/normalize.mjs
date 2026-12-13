@@ -138,9 +138,6 @@ export function normalize(name, raw, context) {
       new RegExp(String.raw`(<rect class="(?:find|check|stop)" x="\d+" )y="\d+"( width="\d+" )height="\d+"( rx="1\.5"><title>[^<]+?, )${COMPACT_DURATION}(<\/title><\/rect>)`, "g"),
       '$1y="<Y>"$2height="<H>"$3<SECONDS>$4',
     );
-    text = text.replace(/(<p class="repo" id="repo">[\s\S]*?<\/p>)/g, (strip) =>
-      strip.replace(new RegExp(String.raw`(title=")\d{4}-\d{2}-\d{2}(, [^"]+? )${COMPACT_DURATION}(\.")`, "g"), "$1<DATE>$2<SECONDS>$3"),
-    );
     text = text.replace(new RegExp(String.raw`(<dt>Reviewer time<\/dt><dd>)${COMPACT_DURATION}(<\/dd>)`, "g"), "$1<SECONDS>$2");
     text = text.replace(
       new RegExp(String.raw`(Before the reviewer: scanners )${SECONDS}(, code graph )${SECONDS}(\. The whole run took )${COMPACT_DURATION}(\.)`, "g"),
