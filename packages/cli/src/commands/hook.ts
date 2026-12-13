@@ -864,14 +864,15 @@ export function globalGitConfigPath(env: NodeJS.ProcessEnv = process.env): strin
 async function readGlobalConfigHook(): Promise<{ event: string | null; command: string | null; origin: string | null }> {
   const get = async (key: string): Promise<{ value: string | null; origin: string | null }> => {
     try {
-      const { stdout } = await execFileAsync("git", ["config", "--global", "--show-origin", "--get", key], { timeout: 5000 });
-      const line = stdout.replace(/\r?\n$/, "");
-      const tab = line.indexOf("\t");
-      if (tab === -1) return { value: line.trim() === "" ? null : line.trim(), origin: null };
-      const rawOrigin = line.slice(0, tab);
-      const origin = rawOrigin.startsWith("file:") ? rawOrigin.slice("file:".length) : rawOrigin;
-      const value = line.slice(tab + 1);
-      return { value: value === "" ? null : value, origin };
+      const { stdout } = await execFileAsync("git", ["config", "--global", "--show-origin", "-z", "--get", key], { timeout: 5000 });
+      const parts = stdout.split("\0");
+      if (parts.length >= 2) {
+        const rawOrigin = parts[0]!;
+        const origin = rawOrigin.startsWith("file:") ? rawOrigin.slice("file:".length) : rawOrigin;
+        const value = parts[1]!;
+        return { value: value === "" ? null : value, origin };
+      }
+      return { value: null, origin: null };
     } catch {
       return { value: null, origin: null };
     }
