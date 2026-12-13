@@ -861,6 +861,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
     // Cleanup runs on every outcome (success, nothing, unavailable, or throw).
     // A failure inside cleanup warns once and never replaces the original error or exit code.
     try {
+      const prepared = preparedChange as { id: string; base: string | null } | null;
       const draft: ReviewHistoryDraft | null =
         historyDraft ??
         (threw
@@ -868,8 +869,8 @@ export async function runReview(o: ReviewOptions): Promise<number> {
               v: 1,
               type: "review",
               run: folder !== null ? basename((folder as RunFolder).dir) : null,
-              change: preparedChange?.id ?? null,
-              base: preparedChange?.base ?? null,
+              change: prepared?.id ?? null,
+              base: prepared?.base ?? null,
               scope: usage.scope,
               status: "failed",
               verdict: null,
