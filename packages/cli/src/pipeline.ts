@@ -245,9 +245,9 @@ export function emitReport(report: Report, flags: GlobalFlags, repoRoot: string)
 }
 
 // What a finished review prints. The default terminal format is the
-// receipt: the verdict, one line per finding and the absolute paths of
-// report.html and report.md, so the developer reads the review there and
-// names what to fix. An explicit markdown, json or sarif format is the whole
+// receipt: the verdict, the deciding findings, remaining counts and the
+// absolute paths of report.html and report.md, so the developer reads the
+// review there and names what to fix. An explicit markdown, json or sarif format is the whole
 // report in that format, as before (the Action and scripts read it), and the
 // two paths go to stderr, where --quiet keeps them: they are results, not
 // progress. --output writes the chosen text to a file instead of stdout.

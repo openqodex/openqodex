@@ -130,3 +130,20 @@ it.each(["cursor", "cline"] as const)("does not hide an owner command in a shipp
     }
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
+
+it("current project rules and cli docs match the current receipt and report.html while older shipped rules stay recognized", () => {
+  const root = fileURLToPath(new URL("../../../", import.meta.url));
+  for (const rel of ["packages/cli/templates/cline/openqodex.md", "packages/cli/templates/cursor/openqodex.mdc"]) {
+    const text = readFileSync(join(root, rel), "utf8");
+    expect(text, rel).not.toContain("one line per finding");
+    expect(text, rel).not.toContain("under its line of code");
+    expect(text, rel).toContain("That page shows every finding with its cited code lines.");
+  }
+  for (const rel of ["packages/cli/templates/previous/rules/cline-0.29.3.md", "packages/cli/templates/previous/rules/cursor-0.29.3.mdc"]) {
+    const raw = readFileSync(join(root, rel), "utf8").replaceAll("{{VERSION}}", "0.29.3");
+    expect(isShippedInstructionFile(raw, "project"), rel).toBe(true);
+  }
+  const cliDoc = readFileSync(join(root, "docs/cli.md"), "utf8");
+  expect(cliDoc).toContain("Review on every pull request: https://agents.qodex.ai/login/pr-review?utm_source=openqodex&utm_medium=local-report");
+  expect(cliDoc).not.toContain("Review on every pull request: https://qodex.ai/pr-review");
+});

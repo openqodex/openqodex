@@ -162,17 +162,17 @@ Look at these first:
                        An attacker can read any row in the database.
 Other findings, numbers 2 to 3: 1 major, 1 minor.
 
-Reviewed: all 4 changed ranges. 4 scanners ran.
+Examined: all 4 changed ranges. 4 scanners ran.
 Usage: 1m 12s, 4 turns, 48,200 tokens in, 3,100 out, $0.24 (claude opus)
 
 Report: /home/you/repo/.openqodex/reviews/20261007-101500-2ef34fbe8470/report.html
 Markdown: /home/you/repo/.openqodex/reviews/20261007-101500-2ef34fbe8470/report.md
-Review on every pull request: https://qodex.ai/pr-review
+Review on every pull request: https://agents.qodex.ai/login/pr-review?utm_source=openqodex&utm_medium=local-report
 ```
 
 The verdict line also says how many scanners did not run. A scanner with nothing to check in the change is left out of the count. A scanner switched off by `scanners.disable` is left out too. A scanner that `--offline` skips still counts. When every other scanner ran, a run with no findings says `Passed: no findings`. When at least one did not run and there are no findings, the line says `No findings from 1 of 17 scanners; 16 did not run (16 not installed)`. The brackets list only the reasons that apply: not installed, failed, installing, skipped offline, skipped or untrusted. With findings, the `Passed`, `Passed with warnings` or `Blocked` line ends with `; 16 of 17 scanners did not run`. The terminal, `report.md` and `report.html` show the same line. A scanner that did not run never changes the exit code.
 
-The receipt holds the verdict, the change, the deciding findings (every finding at or above `block_on_severity`, or every finding at the highest severity found when no block level is set, each with its number, severity, category, title, location and why it matters), one-line counts with number ranges for any lower-severity findings, observations, possible issues and results outside the change, a `Reviewed:` line, a `Usage:` line when the reviewer reported usage, and the absolute paths of `report.html` and `report.md`. The `Usage:` line gives the reviewer's time, sessions or turns, tokens and cost, when reported. An incomplete review says how many changed ranges were not reviewed and prints the next command to run. When no answer passed the checks, it also lists each scanner candidate no reviewer checked, one line each: its id, file and line, scanner, rule, severity and message. Each finding's full problem, consequence and fix are in the report files and `findings <numbers>`, so you read them and name what to fix. The numbers are the same in the receipt, `report.md`, `report.html` and `findings`. The two path lines are results, not progress: `--quiet` keeps them, and with `--cwd` they name the run folder of that repository.
+The receipt holds the verdict, the change, the deciding findings (every finding at or above `block_on_severity`, or every finding at the highest severity found when no block level is set, each with its number, severity, category, title, location and why it matters), one-line counts with number ranges for any lower-severity findings, observations, possible issues and results outside the change, an `Examined:` line, a `Usage:` line when the reviewer reported usage, and the absolute paths of `report.html` and `report.md`. The `Usage:` line gives the reviewer's time, sessions or turns, tokens and cost, when reported. An incomplete review says how many changed ranges were not examined and prints the next command to run. When no answer passed the checks, it also lists each scanner candidate no reviewer checked, one line each: its id, file and line, scanner, rule, severity and message. Each finding's full problem, consequence and fix are in the report files and `findings <numbers>`, so you read them and name what to fix. The numbers are the same in the receipt, `report.md`, `report.html` and `findings`. The two path lines are results, not progress: `--quiet` keeps them, and with `--cwd` they name the run folder of that repository.
 
 With reviewers side by side, a `Reviewers:` block follows the change line. It says how many reviewers finished, then one line per reviewer:
 
