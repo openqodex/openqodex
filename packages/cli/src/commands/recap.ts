@@ -30,7 +30,8 @@ export type RecapSummary = {
   reviews: number;
   complete: number;
   branches_cleaned: string[];
-  counts: SeverityCounts;
+  findings_first_complete: SeverityCounts;
+  findings_last_complete: SeverityCounts;
   skipped: string[];
 };
 
@@ -82,15 +83,19 @@ function breakdownText(counts: SeverityCounts): string {
     .join(", ");
 }
 
+function addCounts(into: SeverityCounts, add: SeverityCounts): void {
+  for (const s of SEVERITY_ORDER) into[s] += add[s];
+}
+
 function summarize(reviews: ReviewHistoryLine[], days: number, worktrees: number, skipped: string[]): RecapSummary {
   const ordered = [...reviews].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-  const counts = emptyCounts();
+  const firstCounts = emptyCounts();
+  const lastCounts = emptyCounts();
   let complete = 0;
   const groups = new Map<string, ReviewHistoryLine[]>();
 
   for (const r of ordered) {
     if (r.status === "complete") complete++;
-    for (const s of SEVERITY_ORDER) counts[s] += r.counts[s];
     if (r.branch !== null) {
       const key = `${r.branch}\0${r.base ?? ""}\0${r.scope}`;
       const list = groups.get(key);
@@ -101,16 +106,13 @@ function summarize(reviews: ReviewHistoryLine[], days: number, worktrees: number
 
   const cleaned = new Set<string>();
   for (const list of groups.values()) {
-    const first = list[0];
-    if (first === undefined || totalFindings(first.counts) === 0) continue;
-    let lastComplete: ReviewHistoryLine | undefined;
-    for (let i = list.length - 1; i >= 0; i--) {
-      if (list[i]!.status === "complete") {
-        lastComplete = list[i];
-        break;
-      }
-    }
-    if (lastComplete !== undefined && totalFindings(lastComplete.counts) === 0 && first.branch !== null) {
+    const completes = list.filter((r) => r.status === "complete" && r.counts !== null);
+    const first = completes[0];
+    const last = completes[completes.length - 1];
+    if (first === undefined || last === undefined || first.counts === null || last.counts === null) continue;
+    addCounts(firstCounts, first.counts);
+    addCounts(lastCounts, last.counts);
+    if (totalFindings(first.counts) > 0 && totalFindings(last.counts) === 0 && first.branch !== null) {
       cleaned.add(first.branch);
     }
   }
@@ -121,7 +123,8 @@ function summarize(reviews: ReviewHistoryLine[], days: number, worktrees: number
     reviews: ordered.length,
     complete,
     branches_cleaned: [...cleaned].sort(),
-    counts,
+    findings_first_complete: firstCounts,
+    findings_last_complete: lastCounts,
     skipped,
   };
 }
@@ -133,11 +136,21 @@ function formatText(summary: RecapSummary, skippedLines: string[]): string {
     lines.push(`No reviews in the last ${summary.days} ${dayWord}.`);
   } else {
     const n = summary.branches_cleaned.length;
-    lines.push(`${n} ${n === 1 ? "branch" : "branches"} went from findings to clean in the last ${summary.days} ${dayWord}.`);
+    lines.push(`Last ${summary.days} ${dayWord}: ${n} ${n === 1 ? "branch" : "branches"} had findings at the first complete review and none at the last.`);
     if (n > 0) lines.push(`Branches: ${summary.branches_cleaned.join(", ")}.`);
     lines.push(`Reviews: ${summary.reviews} (${summary.complete} complete).`);
-    const total = totalFindings(summary.counts);
-    lines.push(total > 0 ? `Findings: ${total} (${breakdownText(summary.counts)}).` : "Findings: 0.");
+    const firstTotal = totalFindings(summary.findings_first_complete);
+    const lastTotal = totalFindings(summary.findings_last_complete);
+    lines.push(
+      firstTotal > 0
+        ? `Findings at first complete review across branches: ${firstTotal} (${breakdownText(summary.findings_first_complete)}).`
+        : "Findings at first complete review across branches: 0.",
+    );
+    lines.push(
+      lastTotal > 0
+        ? `Findings still open at last complete review across branches: ${lastTotal} (${breakdownText(summary.findings_last_complete)}).`
+        : "Findings still open at last complete review across branches: 0.",
+    );
   }
   lines.push("Read from files on this machine.");
   lines.push("History of deleted work trees, or of a month a branch checkout replaced, is gone.");

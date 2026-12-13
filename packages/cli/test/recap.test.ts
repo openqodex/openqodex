@@ -10,7 +10,10 @@
 //  3. A corrupt or truncated JSONL line crashes recap instead of being skipped.
 //  4. The headline counts a branch whose last complete review still had
 //     findings, whose base or scope differed, or whose last review was
-//     incomplete; or recap uses the word "fixed" or drops its closing lines.
+//     incomplete; or hides a cleaned branch whose first review was incomplete;
+//     or recap sums findings across repeated reviews instead of first/last
+//     complete review per branch; or uses the word "fixed" or drops its
+//     closing lines.
 //  5. --days does not filter out older reviews, or accepts invalid values.
 //  6. --json does not emit valid JSON with accurate counts and branches.
 //  7. --forget fails to remove history folders across all work trees, fails
@@ -163,12 +166,13 @@ describe("openqodex recap across work trees", () => {
     const r = cli(["recap"], main, home);
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain("Skipped .openqodex/reviews/history/2025-01.jsonl: git tracks it, so it is not this machine's history.");
-    expect(r.stdout).toContain("1 branch went from findings to clean in the last 7 days.");
+    expect(r.stdout).toContain("Last 7 days: 1 branch had findings at the first complete review and none at the last.");
     expect(r.stdout).toContain("fix/login");
     expect(r.stdout).not.toContain("feat/rebase");
     expect(r.stdout).not.toContain("feat/linked");
     expect(r.stdout).toContain("Reviews: 7 (6 complete).");
-    expect(r.stdout).toContain("Findings: 6 (1 critical, 1 major, 4 minor).");
+    expect(r.stdout).toContain("Findings at first complete review across branches: 5 (1 critical, 1 major, 3 minor).");
+    expect(r.stdout).toContain("Findings still open at last complete review across branches: 2 (1 critical, 1 minor).");
     expect(r.stdout.toLowerCase()).not.toContain("fixed");
     expect(r.stdout).toContain("Read from files on this machine.");
     expect(r.stdout).toContain("History of deleted work trees, or of a month a branch checkout replaced, is gone.");
@@ -182,7 +186,8 @@ describe("openqodex recap across work trees", () => {
       reviews: number;
       complete: number;
       branches_cleaned: string[];
-      counts: Record<string, number>;
+      findings_first_complete: Record<string, number>;
+      findings_last_complete: Record<string, number>;
       skipped: string[];
     };
     expect(parsed).toEqual({
@@ -191,19 +196,80 @@ describe("openqodex recap across work trees", () => {
       reviews: 7,
       complete: 6,
       branches_cleaned: ["fix/login"],
-      counts: { critical: 1, major: 1, minor: 4, nitpick: 0, info: 0 },
+      findings_first_complete: { critical: 1, major: 1, minor: 3, nitpick: 0, info: 0 },
+      findings_last_complete: { critical: 1, major: 0, minor: 1, nitpick: 0, info: 0 },
       skipped: [".openqodex/reviews/history/2025-01.jsonl"],
     });
 
     // --days 30 includes the 20-day-old review (5 major).
     const j30 = cli(["recap", "--days", "30", "--json"], main, home);
     expect(j30.status, j30.stderr).toBe(0);
-    expect(JSON.parse(j30.stdout).reviews).toBe(8);
-    expect(JSON.parse(j30.stdout).counts.major).toBe(6);
+    const parsed30 = JSON.parse(j30.stdout);
+    expect(parsed30.reviews).toBe(8);
+    expect(parsed30.findings_first_complete.major).toBe(6);
+    expect(parsed30.findings_last_complete.major).toBe(5);
 
     // Invalid --days exits 2.
     expect(cli(["recap", "--days", "0"], main, home).status).toBe(2);
     expect(cli(["recap", "--days", "abc"], main, home).status).toBe(2);
+  });
+
+  it("does not multiply findings across repeated reviews and starts from the first complete review when the first is incomplete (failure 4)", () => {
+    const { main, linked, home, now } = setupTwoWorktrees();
+    const mainHist = join(main, ".openqodex", "reviews", "history");
+    const linkedHist = join(linked, ".openqodex", "reviews", "history");
+    mkdirSync(mainHist, { recursive: true });
+    mkdirSync(linkedHist, { recursive: true });
+
+    const at = (minsAgo: number) => new Date(now - minsAgo * 60_000).toISOString();
+    const month = monthName(at(60));
+
+    // Main work tree: one branch reviewed 5 times with 3 findings then 0.
+    // Must show 3 at first complete review (not 12 or 15) and 0 still open.
+    writeFileSync(
+      join(mainHist, month),
+      [
+        JSON.stringify(reviewLine({ at: at(50), branch: "feat/repeat", base: "1".repeat(40), counts: { critical: 0, major: 3, minor: 0, nitpick: 0, info: 0 }, verdict: "blocked" })),
+        JSON.stringify(reviewLine({ at: at(40), branch: "feat/repeat", base: "1".repeat(40), counts: { critical: 0, major: 3, minor: 0, nitpick: 0, info: 0 }, verdict: "blocked" })),
+        JSON.stringify(reviewLine({ at: at(30), branch: "feat/repeat", base: "1".repeat(40), counts: { critical: 0, major: 3, minor: 0, nitpick: 0, info: 0 }, verdict: "blocked" })),
+        JSON.stringify(reviewLine({ at: at(20), branch: "feat/repeat", base: "1".repeat(40), counts: { critical: 0, major: 3, minor: 0, nitpick: 0, info: 0 }, verdict: "blocked" })),
+        JSON.stringify(reviewLine({ at: at(10), branch: "feat/repeat", base: "1".repeat(40), counts: { critical: 0, major: 0, minor: 0, nitpick: 0, info: 0 }, verdict: "passed" })),
+      ].join("\n") + "\n",
+    );
+
+    // Linked work tree: one branch whose first review is incomplete (0 counts),
+    // second (first complete) has 2 findings, third (last complete) has 0.
+    // Must appear in branches_cleaned and contribute 2 to findings_first_complete.
+    writeFileSync(
+      join(linkedHist, month),
+      [
+        JSON.stringify(reviewLine({ at: at(45), branch: "feat/incomplete-first", base: "2".repeat(40), status: "incomplete", verdict: "incomplete", counts: { critical: 0, major: 0, minor: 0, nitpick: 0, info: 0 } })),
+        JSON.stringify(reviewLine({ at: at(25), branch: "feat/incomplete-first", base: "2".repeat(40), status: "complete", verdict: "blocked", counts: { critical: 1, major: 0, minor: 1, nitpick: 0, info: 0 } })),
+        JSON.stringify(reviewLine({ at: at(5), branch: "feat/incomplete-first", base: "2".repeat(40), status: "complete", verdict: "passed", counts: { critical: 0, major: 0, minor: 0, nitpick: 0, info: 0 } })),
+      ].join("\n") + "\n",
+    );
+
+    const textRes = cli(["recap"], main, home);
+    expect(textRes.status, textRes.stderr).toBe(0);
+    expect(textRes.stdout).toContain("Last 7 days: 2 branches had findings at the first complete review and none at the last.");
+    expect(textRes.stdout).toContain("Branches: feat/incomplete-first, feat/repeat.");
+    expect(textRes.stdout).toContain("Reviews: 8 (7 complete).");
+    expect(textRes.stdout).toContain("Findings at first complete review across branches: 5 (1 critical, 3 major, 1 minor).");
+    expect(textRes.stdout).toContain("Findings still open at last complete review across branches: 0.");
+    expect(textRes.stdout.toLowerCase()).not.toContain("fixed");
+
+    const jsonRes = cli(["recap", "--json"], linked, home);
+    expect(jsonRes.status, jsonRes.stderr).toBe(0);
+    expect(JSON.parse(jsonRes.stdout)).toEqual({
+      days: 7,
+      worktrees: 2,
+      reviews: 8,
+      complete: 7,
+      branches_cleaned: ["feat/incomplete-first", "feat/repeat"],
+      findings_first_complete: { critical: 1, major: 3, minor: 1, nitpick: 0, info: 0 },
+      findings_last_complete: { critical: 0, major: 0, minor: 0, nitpick: 0, info: 0 },
+      skipped: [],
+    });
   });
 
   it("--forget deletes every untracked history folder across work trees, names each, and leaves tracked files alone (failure 7)", () => {
