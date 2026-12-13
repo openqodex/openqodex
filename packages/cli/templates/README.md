@@ -10,11 +10,11 @@ Each file here is copied or merged by `openqodex init`. Three placeholders are f
 
 `instructions-section.md` is the one-line marked section (between `<!-- openqodex:start -->` and `<!-- openqodex:end -->`) that tells an agent to review with the openqodex skill before any push in a repository that has an OpenQodex settings file (`.openqodex/config.yaml`, or `.openqodex.yaml` at its root). OpenQodex is opt-in per repository: every instruction text is one line, the settings file holds the rules, and the skill holds the procedure. `init` prints it before writing, records it, and `--uninstall` removes exactly that section. It goes into the repo's `CLAUDE.md` and `AGENTS.md` in project scope, and inside the Cursor and Cline rules.
 
-`global-section.md` is the one-line marked section for each agent's global instruction file in user scope (`CLAUDE.md` in Claude Code's folder, `AGENTS.md` in Codex's, `.goosehints` in Goose's), with the same line. The global file is read in every repository, so it holds the trigger only, for a repository with a settings file. It replaces the section an earlier `init` wrote there while that one is still as recorded, and the one-line note of 0.9.0 to 0.24.0 (`previous/global-0.9.0.md`) recorded or not.
+`global-section.md` is the legacy one-line marked section from earlier versions for each agent's global instruction file in user scope (`CLAUDE.md` in Claude Code's folder, `AGENTS.md` in Codex's, `.goosehints` in Goose's). Fresh `init` no longer writes it. Existing global sections stay untouched on `init` and updates, and `init --uninstall` still removes `global-section.md` and `previous/global-0.9.0.md`.
 
 ## The team section
 
-`repo/team-section.md` is the marked section a user-scope `init` writes into the repository's own `CLAUDE.md` and `AGENTS.md` (creating a file that is not there), unless `--no-repo`, given now or recorded for that repository, says otherwise (`--yes` keeps a recorded "no"). It is for a teammate with nothing installed: one line that names only `npx -y openqodex review`, with no version so it never goes stale, and never the skill or the launcher. Unlike other repository files in user scope, it is not added to `.git/info/exclude`: the developer commits it. It replaces an instruction section found there exactly as written, and an earlier team section in `previous/` as some version wrote it (its `{{VERSION}}` filled with the version its pin names), recorded or not. It is recorded with `createdFile`, and `--uninstall` removes exactly it. In project scope the same two files get the instruction section instead.
+`repo/team-section.md` is the marked section a user-scope `init` writes into the repository's existing `CLAUDE.md` or `AGENTS.md` (or creates only the file for the detected agent or agents when the repository has neither), unless `--no-repo`, given now or recorded for that repository, says otherwise (`--yes` keeps a recorded "no"). It names the openqodex skill when installed, otherwise `npx -y openqodex review`, with no version so it never goes stale. Unlike other repository files in user scope, it is not added to `.git/info/exclude`: the developer commits it. It replaces an instruction section found there exactly as written, and an earlier team section in `previous/` as some version wrote it (its `{{VERSION}}` filled with the version its pin names), recorded or not. It is recorded with `createdFile`, and `--uninstall` removes exactly it. In project scope the same files get the instruction section instead.
 
 ## The skill and rules in user scope
 
@@ -47,7 +47,7 @@ No template: `src/agents/targets.ts` builds each entry, and `src/agents/mcp.ts` 
 |---|---|---|---|
 | Skill | `skill-stub.md` in user scope, `skills/openqodex/SKILL.md` in project scope | `~/.claude/skills/openqodex/SKILL.md` | `.claude/skills/openqodex/SKILL.md` |
 | Push gate hook | `claude-code/settings-hook.json`, merged | `~/.claude/settings.json` | `.claude/settings.json` |
-| Instructions | `global-section.md` in user scope, `instructions-section.md` in project scope, between their markers | `~/.claude/CLAUDE.md` | `CLAUDE.md` |
+| Instructions | `instructions-section.md` in project scope only (user-scope fresh installs write no global section) | none (legacy `~/.claude/CLAUDE.md` removed by `--uninstall`) | `CLAUDE.md` |
 | Team section | `repo/team-section.md`, between its markers | `CLAUDE.md` in the repository, committed | none (the instruction section is there) |
 | MCP server | `{ "type": "stdio", "command", "args" }` under `mcpServers.openqodex` | `~/.claude.json`, in the home folder itself; `$CLAUDE_CONFIG_DIR/.claude.json` when that is set | `.mcp.json` at the repository root |
 
@@ -63,7 +63,7 @@ No template: `src/agents/targets.ts` builds each entry, and `src/agents/mcp.ts` 
 | What | Template | User scope | Project scope |
 |---|---|---|---|
 | Skill | `skill-stub.md` in user scope, `skills/openqodex/SKILL.md` in project scope | see the note below | `.agents/skills/openqodex/SKILL.md` |
-| Instructions | `global-section.md` in user scope, `instructions-section.md` in project scope, between their markers | `$CODEX_HOME/AGENTS.md`, default `~/.codex/AGENTS.md` | `AGENTS.md` (replace the text between the markers, or append) |
+| Instructions | `instructions-section.md` in project scope only (user-scope fresh installs write no global section) | none (legacy `$CODEX_HOME/AGENTS.md` removed by `--uninstall`) | `AGENTS.md` (replace the text between the markers, or append) |
 | Team section | `repo/team-section.md`, between its markers | `AGENTS.md` in the repository, committed | none (the instruction section is there) |
 | Push gate hook | `codex/hooks.json`, merged | `$CODEX_HOME/hooks.json`, default `~/.codex/hooks.json` | `.codex/hooks.json` |
 | MCP server | a `[mcp_servers.openqodex]` table with `command` and `args`, between `# openqodex:start` and `# openqodex:end` | `$CODEX_HOME/config.toml`, default `~/.codex/config.toml` | `.codex/config.toml` |
@@ -108,7 +108,7 @@ No template: `src/agents/targets.ts` builds each entry, and `src/agents/mcp.ts` 
 | What | Template | User scope | Project scope |
 |---|---|---|---|
 | Skill | `skill-stub.md` in user scope, `skills/openqodex/SKILL.md` in project scope | `~/.config/goose/skills/openqodex/SKILL.md` | `.goose/skills/openqodex/SKILL.md` |
-| Instructions | `global-section.md` in user scope, `instructions-section.md` in project scope, between their markers | `~/.config/goose/.goosehints` | `.goosehints` |
+| Instructions | `instructions-section.md` in project scope only (user-scope fresh installs write no global section) | none (legacy `~/.config/goose/.goosehints` removed by `--uninstall`) | `.goosehints` |
 | MCP server | none: a note in the plan with the entry for `extensions` in `~/.config/goose/config.yaml` | none | none |
 
 Read on 2026-11-11. Goose was not installed: none of this was run against Goose.

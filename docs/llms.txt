@@ -13,7 +13,7 @@
 - [The review benchmark](benchmark.md): This page is for contributors and for anyone who wants to check a claim about review quality.
 - [Code review in Claude Code](claude-code-review.md): OpenQodex gives you code review in Claude Code before you push.
 - [Commands](cli.md): Run every command with `npx openqodex <command>`, or `openqodex <command>` when the package is installed.
-- [Configuration](config.md): OpenQodex reads `.openqodex/config.yaml` in the repository.
+- [Configuration](config.md): OpenQodex uses two configuration files: the project config and the machine config.
 - [Custom scanners](custom-scanners.md): You or your agent can configure a compatible scanner from GitHub.
 - [The code graph](graph.md): The code graph is a map of your repository: every function, method, class and type as a point, and every call, import and inheritance between them as a line, with the proof attached.
 - [Reviewer drivers](internal-reviewer-drivers.md): This page is for contributors.

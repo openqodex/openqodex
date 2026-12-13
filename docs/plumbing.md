@@ -43,7 +43,7 @@ Prints the Node and git versions, the repository, the config, the OpenQodex home
 - `--require-all`: with `--install --all-scanners`, for an image build. After the install, every scanner must be installed at its pinned version with its runtime, and must report the finding of its check case, a tiny input run through the real tool. Each one that does not gets one stderr line, `openqodex: missing: <scanner>: <why>`, and doctor exits 2. With `--json`, the report holds the result as `required`. `library` explains the check.
 - `--json`: print the same facts as JSON: `selection` (each scanner, whether it is needed, its line), `downloads` (what `--install` downloads here, or null for every scanner) and `toolchain` (the sha256 of the pinned scanner table and its lock files).
 
-Under "Your settings" it prints each key of `~/.openqodex/config.yaml` (`update`, `skip_version`) with the value in force and where it comes from: the file, the default, or the environment variable that turns updates off. It names a key it does not know with the known key nearest to it. When the file still holds a reviewer key of 0.23.0 or older (`reviewer`, `reviewer_web`, `reviewer_model`, `reviewer_effort`), it names them and the lines to add to the project's file instead.
+Under "Your settings" it prints each key of the machine config (`update`, `skip_version`, `openqodex_telemetry`, `providers`) with the value in force and its source: the file, the default, or an environment variable. A project config key placed in the machine config prints a warning naming the project config path and leaves automatic updates on. Any other unknown key is named with the nearest known key and pauses updates. When the file still holds a reviewer key of 0.23.0 or older (`reviewer`, `reviewer_web`, `reviewer_model`, `reviewer_effort`), it names them and the lines to add to the project config instead.
 
 Under "Reviewers", in a repository, it lists the project's `review.reviewers`, top to bottom, each entry with whether it can start on this machine and why not, and `reviewer_web`. With no list, it says the agent you run the review from reviews, then Claude Code, then Codex. With `--json`, the report holds them as `reviewers`.
 
@@ -73,7 +73,7 @@ openqodex hook uninstall
 
 When the repository uses husky or lefthook, `hook install` writes nothing. It prints the line to add to their pre-push hook. For husky it is `npx -y openqodex@<version> hook pre-push "$@" || [ $? -ne 1 ]`, so the hook gets the remote's name, which picks the base for a new branch. For lefthook the line has no `"$@"`: lefthook puts git's hook arguments into its command line as raw text, so a remote URL could carry shell code into it. Without the arguments, the hook looks the push up against `origin`, so a push to another remote is checked as if it went to `origin`. The part after `||` makes the line stop the push only on exit 1, as the hook `hook install` writes does: a lookup that fails for its own reasons (exit 2) never stops the push.
 
-`init` asks whether to install the git hook. `agents` explains the push gate.
+`init` adds the git hook by default (`--hook none` leaves it out). `agents` explains the push gate.
 
 ## guide
 
@@ -105,15 +105,18 @@ openqodex demo [dir]
 
 Builds the demo repository in `<dir>`, or in a new temporary folder. A relative `<dir>` resolves from the folder you run the command in. The folder must be empty or new. The demo commits a clean baseline, then adds a change with planted bugs and leaves it uncommitted. It scans that change and prints the report. When some scanners are still installing, it says so and asks you to run `scan` again. The secret in the demo is generated each time and works nowhere.
 
-## config migrate
+## config
 
-For you, after a release renames or removes a key of the repo config, or for a repository that still has the 0.1.0 root `.openqodex.yaml`.
+Prints both configuration files with each value's source, or migrates an older project config.
 
 ```
+openqodex config
 openqodex config migrate [--write]
 ```
 
-Prints each change the table in `config` ("Changes between versions") asks of this repository's config, and the file as it would be, and writes nothing. With `--write` it writes that file: a renamed key gets its new name in place, a removed key is taken out, every comment stays, and the root `.openqodex.yaml` moves to `.openqodex/config.yaml`. A rewrite that would change what the config does is refused with exit 2. With nothing to change, it says so.
+With no subcommand, `openqodex config` prints the project config (`.openqodex/config.yaml`) and the machine config (`~/.openqodex/config.yaml`), showing each value and where it comes from. Neither file overrides the other.
+
+`openqodex config migrate` prints each change the table in `config` ("Changes between versions") asks of this repository's project config, and the file as it would be, and writes nothing. With `--write` it writes that file: a renamed key gets its new name in place, a removed key is taken out, every comment stays, and the root `.openqodex.yaml` moves to `.openqodex/config.yaml`. A rewrite that would change what the config does is refused with exit 2. With nothing to change, it says so.
 
 ## report
 
