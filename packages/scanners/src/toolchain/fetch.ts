@@ -3,9 +3,9 @@
 // scanner install reuses these.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { accessSync, constants, createWriteStream, lstatSync, readdirSync, rmSync } from "node:fs";
+import { accessSync, closeSync, constants, createWriteStream, lstatSync, openSync, readdirSync, rmSync } from "node:fs";
 import type { WriteStream } from "node:fs";
-import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ArchiveKind } from "./table.js";
@@ -130,7 +130,7 @@ const MAX_OUTPUT = 64 * 1024 * 1024;
 export function run(
   file: string,
   args: string[],
-  opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number } = {},
+  opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; stdinFile?: string } = {},
 ): Promise<RunResult> {
   return new Promise((done) => {
     let stdout = "";
@@ -144,13 +144,22 @@ export function run(
       done(result);
     };
     let child: ReturnType<typeof spawn>;
+    let stdinFd: number | undefined;
     try {
-      child = spawn(file, args, { cwd: opts.cwd, env: opts.env ?? smallEnv(), detached: true, stdio: ["ignore", "pipe", "pipe"] });
+      if (opts.stdinFile !== undefined) stdinFd = openSync(opts.stdinFile, "r");
+      child = spawn(file, args, {
+        cwd: opts.cwd,
+        env: opts.env ?? smallEnv(),
+        detached: true,
+        stdio: [stdinFd ?? "ignore", "pipe", "pipe"],
+      });
     } catch (error) {
+      if (stdinFd !== undefined) closeSync(stdinFd);
       // A binary for another CPU (an Intel Ruby on Apple Silicon) throws here.
       finish({ code: null, stdout: "", stderr: error instanceof Error ? error.message : String(error), missing: true, timedOut: false });
       return;
     }
+    if (stdinFd !== undefined) closeSync(stdinFd);
     timer = setTimeout(() => {
       try {
         if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
@@ -205,13 +214,57 @@ function findLinks(dir: string): string[] {
   return found;
 }
 
+export type ArchiveCommand = { file: string; args: string[]; cwd: string; stdinFile?: string };
+export type ArchiveCommands = { list: ArchiveCommand; longList: ArchiveCommand; extract: ArchiveCommand };
+
+type PathApi = Pick<typeof import("node:path"), "basename" | "dirname" | "isAbsolute" | "relative" | "resolve" | "sep">;
+
+// Builds the list, long-list and extract commands so tar and unzip run in the
+// archive's folder with a bare file name and a relative destination whenever
+// both paths share a root. On Windows GNU tar treats a colon in -f as a remote
+// host, and bsdtar rejects --force-local; bare names avoid both. Across two
+// Windows drives, tar runs in the destination folder and reads stdin instead.
+export function archiveCommands(
+  archive: string,
+  kind: ArchiveKind,
+  destDir: string,
+  pathApi: PathApi = { basename, dirname, isAbsolute, relative, resolve, sep },
+): ArchiveCommands {
+  const absArchive = pathApi.resolve(archive);
+  const archiveDir = pathApi.dirname(absArchive);
+  const archiveName = pathApi.basename(absArchive);
+  const root = pathApi.resolve(destDir);
+  const rawRel = pathApi.relative(archiveDir, root);
+  const toToolPath = (p: string): string => (pathApi.sep === "\\" ? p.replaceAll("\\", "/") : p);
+  const crossDrive = pathApi.isAbsolute(rawRel);
+  const relDest = rawRel === "" ? "." : toToolPath(rawRel);
+  const safeRelDest = !crossDrive && relDest.startsWith("-") ? `./${relDest}` : relDest;
+
+  if (kind === "zip") {
+    return {
+      list: { file: "unzip", args: ["-Z1", archiveName], cwd: archiveDir },
+      longList: { file: "unzip", args: ["-Z", archiveName], cwd: archiveDir },
+      extract: { file: "unzip", args: ["-q", "-o", archiveName, "-d", safeRelDest], cwd: archiveDir },
+    };
+  }
+  const flag = tarFlag[kind];
+  const extract: ArchiveCommand = crossDrive
+    ? { file: "tar", args: [`-x${flag}f`, "-", "--no-same-owner"], cwd: root, stdinFile: absArchive }
+    : { file: "tar", args: [`-x${flag}f`, archiveName, "-C", safeRelDest, "--no-same-owner"], cwd: archiveDir };
+  return {
+    list: { file: "tar", args: [`-t${flag}f`, archiveName], cwd: archiveDir },
+    longList: { file: "tar", args: [`-tv${flag}f`, archiveName], cwd: archiveDir },
+    extract,
+  };
+}
+
 // Unpacks a tar.gz, tar.xz or zip into `destDir`. Members are listed and
 // checked before anything is written: a member whose path escapes the folder,
 // or that is a symlink or hardlink, is refused, because a link would select
 // bytes the checksum never covered.
 export async function extractArchive(archive: string, kind: ArchiveKind, destDir: string): Promise<void> {
-  const list =
-    kind === "zip" ? await run("unzip", ["-Z1", archive]) : await run("tar", [`-t${tarFlag[kind]}f`, archive]);
+  const cmds = archiveCommands(archive, kind, destDir);
+  const list = await run(cmds.list.file, cmds.list.args, { cwd: cmds.list.cwd });
   if (list.code !== 0) {
     if (kind === "zip" && list.missing) throw new InstallError("not_installed", "unzip missing");
     if (list.missing) throw new InstallError("not_installed", "tar missing");
@@ -229,17 +282,14 @@ export async function extractArchive(archive: string, kind: ArchiveKind, destDir
   }
   // The long listing shows each member's type in its first column: l for a
   // symlink, h for a hardlink (tar and zipinfo alike).
-  const long = kind === "zip" ? await run("unzip", ["-Z", archive]) : await run("tar", [`-tv${tarFlag[kind]}f`, archive]);
+  const long = await run(cmds.longList.file, cmds.longList.args, { cwd: cmds.longList.cwd });
   if (long.code !== 0) throw new InstallError("failed", `could not unpack: ${lastLine(long.stderr)}`);
   for (const line of long.stdout.split("\n")) {
     if (/^[lh][rwxsStT-]{9}/.test(line) || / link to /.test(line)) {
       throw new InstallError("failed", `archive member is a link: ${line.trim().slice(0, 200)}`);
     }
   }
-  const out =
-    kind === "zip"
-      ? await run("unzip", ["-q", "-o", archive, "-d", root])
-      : await run("tar", [`-x${tarFlag[kind]}f`, archive, "-C", root, "--no-same-owner"]);
+  const out = await run(cmds.extract.file, cmds.extract.args, { cwd: cmds.extract.cwd, stdinFile: cmds.extract.stdinFile });
   if (out.code !== 0) throw new InstallError("failed", `could not unpack: ${lastLine(out.stderr)}`);
   // A second check after unpacking, in case a listing format hid a link.
   const links = findLinks(root);

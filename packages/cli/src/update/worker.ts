@@ -15,13 +15,11 @@ import { contractOf, contractText, runningContract, sameContract, type Contract 
 import { activeVersion, checkRuns, identicalTree, launcherPath, launcherRunner, pruneRuntimes, runtimeDir, tempRuntimes, writeActive } from "../launcher.js";
 import { byContract, contractChange, MIN_AGE_MS, selectCandidates } from "./candidate.js";
 import { fetchAttestations, fetchMetadata, fetchTarball } from "./fetch.js";
-import { readState, skipVersion, updateState, updatesAllowed, type UpdateState } from "./state.js";
+import { readState, skipStillHolds, skipVersion, updateState, updatesAllowed, type UpdateState } from "./state.js";
 import { verifyRelease } from "./verify.js";
 
 // The whole worker ends by this deadline, whatever it is doing.
 const LIMIT_MS = 10 * 60_000;
-// A release skipped once is tried again after this long.
-const RETRY_SKIPPED_MS = 7 * 24 * 60 * 60 * 1000;
 const CHECK_EVERY_MS = 24 * 60 * 60 * 1000;
 const PLAIN_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
@@ -183,7 +181,12 @@ export async function activateUnpacked(opts: {
       // The commit. What follows is a cache: its failure changes no outcome.
       writeActive(home, { current: version, previous: active });
       try {
-        updateState(home, { lastError: null, notice: { version, from: active, text: `openqodex updated to ${version} (was ${active}). Roll back: openqodex update --rollback` } });
+        const remainingSkipped = readState(home).skipped.filter((s) => s.version !== version);
+        updateState(home, {
+          lastError: null,
+          skipped: remainingSkipped,
+          notice: { version, from: active, text: `openqodex updated to ${version} (was ${active}). Roll back: openqodex update --rollback` },
+        });
       } catch {
         // the notice is lost; the switch stands
       }
@@ -309,11 +312,11 @@ async function work(home: string, env: NodeJS.ProcessEnv, anyAge: boolean, wait:
     reasons.push(reason);
     lines.push(`Skipped ${version}: ${reason}`);
     const skipped = readState(home).skipped.filter((s) => s.version !== version);
-    await note(home, { skipped: [...skipped, { version, reason, at: new Date().toISOString() }] });
+    await note(home, { skipped: [...skipped, { version, reason, at: new Date().toISOString(), by: self }] });
   };
 
   for (const c of candidates) {
-    const earlier = readState(home).skipped.find((s) => s.version === c.version && now - Date.parse(s.at) < RETRY_SKIPPED_MS);
+    const earlier = readState(home).skipped.find((s) => s.version === c.version && skipStillHolds(s, self, now));
     if (earlier) {
       reasons.push(earlier.reason);
       lines.push(`${c.version} was skipped earlier: ${earlier.reason}`);

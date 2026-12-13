@@ -9,10 +9,33 @@ import { join } from "node:path";
 import { parseDocument } from "yaml";
 import { readText, sha256 } from "../agents/files.js";
 import { homeGuard } from "../agents/guarded-fs.js";
+import { compareVersions } from "../notices.js";
 import { asMapping, readUserConfig, unknownKeys, userConfigPath } from "../user-config.js";
 import { parseVersion } from "./candidate.js";
 
 export { userConfigPath } from "../user-config.js";
+
+// A release skipped once is tried again after this long.
+export const RETRY_SKIPPED_MS = 7 * 24 * 60 * 60 * 1000;
+
+export type SkippedRelease = { version: string; reason: string; at: string; by?: string };
+
+// True when a release was skipped because unpacking failed.
+export function isUnpackSkip(reason: string): boolean {
+  return reason.includes("could not unpack");
+}
+
+// True while a skipped entry still stops `runningVersion` from trying that
+// release at `now`. A release skipped by an older version because it could not
+// unpack is tried again at the next check instead of waiting 7 days.
+export function skipStillHolds(entry: SkippedRelease, runningVersion: string, now: number): boolean {
+  const at = Date.parse(entry.at);
+  if (!Number.isFinite(at) || now - at >= RETRY_SKIPPED_MS) return false;
+  if (isUnpackSkip(entry.reason) && (entry.by === undefined || compareVersions(entry.by, runningVersion) < 0)) {
+    return false;
+  }
+  return true;
+}
 
 export type UpdateState = {
   // When a worker last started a check (ISO time); the trigger waits 24 hours after it.
@@ -20,7 +43,7 @@ export type UpdateState = {
   // The registry's latest version at the last check that reached it.
   latestSeen: string | null;
   // Releases that failed verification or could not be activated, with when.
-  skipped: { version: string; reason: string; at: string }[];
+  skipped: SkippedRelease[];
   lastError: string | null;
   // One line for the next command run by `version` to print, then cleared.
   // `from`: after a switch, the version it switched from, so the new one
@@ -59,7 +82,9 @@ export function readState(home: string): UpdateState {
   if (!isObject(parsed)) return emptyState();
   const skipped = Array.isArray(parsed.skipped)
     ? parsed.skipped.filter(isObject).flatMap((s) =>
-        typeof s.version === "string" && typeof s.reason === "string" && typeof s.at === "string" ? [{ version: s.version, reason: s.reason, at: s.at }] : [],
+        typeof s.version === "string" && typeof s.reason === "string" && typeof s.at === "string"
+          ? [{ version: s.version, reason: s.reason, at: s.at, ...(typeof s.by === "string" ? { by: s.by } : {}) }]
+          : [],
       )
     : [];
   const n = parsed.notice;
