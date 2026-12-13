@@ -42,7 +42,8 @@
 //  T16. Usage leaves out the cached reads, or does not add up across turns.
 //  T27. A version older than AGY_MIN_VERSION (1.5.22) or with no version
 //      printed is used, or a newer version (>= 1.5.22, including 1.10.0)
-//      is refused.
+//      is refused; or Linux is refused while unsupported platforms (win32)
+//      are accepted.
 //  T27b. detect runs `agy models`, which ignores every settings-folder
 //      option: on agy 1.5.22 it wrote into ~/.gemini/antigravity-cli and
 //      started the developer's own MCP servers (acceptance run 1).
@@ -130,6 +131,7 @@ const root = resolve(__dirname, "../../..");
 const STAND_IN = join(root, "tests/golden/stand-ins/agy.cjs");
 const CHAT_STUB = join(root, "tests/chat-stub.mjs");
 const mac = process.platform === "darwin";
+const supportedPlatform = process.platform === "darwin" || process.platform === "linux";
 
 afterAll(removeTempDirs);
 const open: ReviewerSession[] = [];
@@ -952,7 +954,7 @@ describe("detect (T27)", () => {
   });
 
   for (const version of ["1.5.21", "1.4.99", "0.9.9"]) {
-    it.skipIf(!mac)(`T27. agy ${version} is refused as older than 1.5.22`, async () => {
+    it.skipIf(!supportedPlatform)(`T27. agy ${version} is refused as older than 1.5.22`, async () => {
       const s = setup({ version });
       vi.stubEnv("PATH", `${s.binDir}:/usr/bin:/bin`);
       expect(await detectAntigravity(tempDir("oq-agy-repo-"))).toEqual({
@@ -964,14 +966,31 @@ describe("detect (T27)", () => {
   }
 
   for (const version of ["1.5.22", "1.5.23", "1.6.0", "1.10.0", "2.0.0"]) {
-    it.skipIf(!mac)(`T27. agy ${version} is accepted as >= 1.5.22`, async () => {
+    it.skipIf(!supportedPlatform)(`T27. agy ${version} is accepted as >= 1.5.22`, async () => {
       const s = setup({ version });
       vi.stubEnv("PATH", `${s.binDir}:/usr/bin:/bin`);
       expect(await detectAntigravity(tempDir("oq-agy-repo-"))).toEqual({ ok: true, version, bin: s.bin });
     });
   }
 
-  it.skipIf(!mac)("T27. agy --version with no version number is refused", async () => {
+  for (const platform of ["darwin", "linux"] as const) {
+    it.skipIf(!supportedPlatform)(`T27. platform ${platform} is accepted`, async () => {
+      const s = setup({ version: "1.5.30" });
+      expect(await detectAntigravity(tempDir("oq-agy-repo-"), { ...process.env, PATH: `${s.binDir}:/usr/bin:/bin` }, platform)).toEqual({ ok: true, version: "1.5.30", bin: s.bin });
+    });
+  }
+
+  for (const platform of ["win32", "freebsd"] as const) {
+    it(`T27. unsupported platform ${platform} is refused with macOS and Linux message`, async () => {
+      expect(await detectAntigravity(tempDir("oq-agy-repo-"), process.env, platform)).toEqual({
+        ok: false,
+        missing: "The Antigravity reviewer is tested on macOS and Linux only.",
+        fix: "use another reviewer (claude, codex or a keyed provider)",
+      });
+    });
+  }
+
+  it.skipIf(!supportedPlatform)("T27. agy --version with no version number is refused", async () => {
     const s = setup({ version: "agy dev" });
     vi.stubEnv("PATH", `${s.binDir}:/usr/bin:/bin`);
     expect(await detectAntigravity(tempDir("oq-agy-repo-"))).toEqual({
@@ -981,14 +1000,14 @@ describe("detect (T27)", () => {
     });
   });
 
-  it.skipIf(!mac)("T27b. agy 1.5.22 is ready from its version alone; detect never runs agy models", async () => {
+  it.skipIf(!supportedPlatform)("T27b. agy 1.5.22 is ready from its version alone; detect never runs agy models", async () => {
     const s = setup({ signedIn: false });
     vi.stubEnv("PATH", `${s.binDir}:/usr/bin:/bin`);
     expect(await detectAntigravity(tempDir("oq-agy-repo-"))).toEqual({ ok: true, version: "1.5.22", bin: s.bin });
     expect(existsSync(join(s.binDir, "models-ran"))).toBe(false);
   });
 
-  it.skipIf(!mac)("T27d. a temporary folder detect cannot make is a failed detect, not a throw", async () => {
+  it.skipIf(!supportedPlatform)("T27d. a temporary folder detect cannot make is a failed detect, not a throw", async () => {
     const s = setup();
     vi.stubEnv("PATH", `${s.binDir}:/usr/bin:/bin`);
     const repo = tempDir("oq-agy-repo-");
@@ -996,7 +1015,7 @@ describe("detect (T27)", () => {
     expect(await detectAntigravity(repo)).toMatchObject({ ok: false, missing: expect.stringMatching(/^agy --version failed: /) });
   });
 
-  it.skipIf(!mac)("T27c. agy --version runs in a fresh temporary folder, never the caller's, and the folder goes after", async () => {
+  it.skipIf(!supportedPlatform)("T27c. agy --version runs in a fresh temporary folder, never the caller's, and the folder goes after", async () => {
     const s = setup();
     vi.stubEnv("PATH", `${s.binDir}:/usr/bin:/bin`);
     const repo = tempDir("oq-agy-repo-");
@@ -1007,7 +1026,7 @@ describe("detect (T27)", () => {
     expect(existsSync(ran)).toBe(false);
   });
 
-  it.skipIf(mac)("T27. another system is told the reviewer is tested on macOS only", async () => {
-    expect(await detectAntigravity(tempDir("oq-agy-repo-"))).toMatchObject({ ok: false, missing: "The Antigravity reviewer is tested on macOS only." });
+  it.skipIf(supportedPlatform)("T27. another system is told the reviewer is tested on macOS and Linux only", async () => {
+    expect(await detectAntigravity(tempDir("oq-agy-repo-"))).toMatchObject({ ok: false, missing: "The Antigravity reviewer is tested on macOS and Linux only." });
   });
 });

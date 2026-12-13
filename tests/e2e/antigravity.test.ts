@@ -2,7 +2,7 @@
 // repository with a planted bug, a clean home with no allow_reviewers entry,
 // and the agy stand-in (tests/golden/stand-ins/agy.cjs) on PATH, which speaks
 // ACP and answers each staged brief from tests/chat-stub.mjs. The stand-in
-// is the one fake: the model behind agy. macOS only, as the driver is.
+// is the one fake: the model behind agy. macOS and Linux only, as the driver is.
 //
 // Ways it could fail, written before the code:
 //  1. Without allow_reviewers in user config, a list naming antigravity does
@@ -93,7 +93,7 @@ const receipts = (oqHome: string): { kind: string }[] => {
 
 type Completion = { status: string; trace_complete: boolean; missing: string[]; reviewer: { driver: string } };
 
-describe.skipIf(process.platform !== "darwin")("an Antigravity review through the command", () => {
+describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("an Antigravity review through the command", () => {
   it("1. reviews through agy, finds the planted bug, and labels it nowhere: the report, the receipt line, the HTML and the push receipt", () => {
     const dir = repo();
     const oqHome = home();
