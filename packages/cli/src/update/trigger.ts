@@ -8,6 +8,7 @@ import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { openqodexHome } from "@openqodex/scanners";
 import { staleLine } from "../agents/stale.js";
+import { hookExitedSilently } from "../commands/hook.js";
 import { launcherStarted } from "../launcher.js";
 import { noticesBetween } from "../notices.js";
 import { readState, updateState, updatesAllowed, type UpdateState } from "./state.js";
@@ -92,13 +93,14 @@ export function afterCommand(name: string, args: string[]): void {
       if (note !== null) process.stderr.write(`openqodex: ${note}\n`);
       return;
     }
-    // The agent hook's stderr is not shown on success, so a notice there
-    // would be marked as seen without being seen.
-    if (!(name === "hook" && sub === "check")) notices(home, state);
+    // The agent hook's stderr is not shown on success, and a silent Git hook
+    // (no settings file, --hook none, or config-hook step-aside) must print
+    // nothing, so a notice there would leak or be marked seen unseen.
+    if (!(name === "hook" && (sub === "check" || hookExitedSilently()))) notices(home, state);
     // --offline is read from the arguments too: it counts even where the
     // command's own flag parsing never reached it.
     if (args.includes("--offline")) return;
-    if (name === "review" || name === "scan" || (name === "hook" && (sub === "check" || sub === "pre-push"))) maybeStartUpdate(home, state);
+    if (name === "review" || name === "scan" || (name === "hook" && (sub === "check" || sub === "pre-push" || sub === "pre-push-global"))) maybeStartUpdate(home, state);
   } catch {
     // Updating is never a reason for a command to fail.
   }

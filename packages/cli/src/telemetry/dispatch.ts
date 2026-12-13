@@ -37,6 +37,8 @@ type Run = {
   started: number;
   // Nothing at all is read, written or sent for this command line (rule 0).
   silent: boolean;
+  // Command never sends command.completed, only domain events (e.g. push.checked).
+  skipCommand: boolean;
   // Whether this command may create the install id.
   mayCreate: boolean;
   // A finalize another openqodex started: it sends its review event only.
@@ -50,13 +52,18 @@ type Run = {
 let run: Run | null = null;
 let pending: Pending[] = [];
 
-// Rule 0: hook check, mcp, a hidden worker, any --dry-run, init --uninstall.
+// Rule 0: mcp, a hidden worker, any --dry-run, init --uninstall.
 export function silentCommand(command: string, args: string[]): boolean {
   if (command === "mcp" || command.startsWith("__")) return true;
-  if (command === "hook" && args[0] === "check") return true;
   if (args.includes("--dry-run")) return true;
   if (command === "init" && args.includes("--uninstall")) return true;
   return false;
+}
+
+// Commands that never emit command.completed; they only emit push.checked on
+// real pushes in a repository with an OpenQodex settings file.
+function skipCommandEvent(command: string, args: string[]): boolean {
+  return command === "hook" && (args[0] === "check" || args[0] === "pre-push-global");
 }
 
 // Called at the top of every command's action.
@@ -64,7 +71,24 @@ export function begin(command: string, args: string[], started = Date.now()): vo
   // Only a review's own flag: words after `--` are a path or report text.
   const flags = args.includes("--") ? args.slice(0, args.indexOf("--")) : args;
   const handedOff = command === "review" && flags.includes(HANDED_OFF);
-  run = { command, args, started, silent: silentCommand(command, args), mayCreate: command !== "init" && command !== "hook" && !handedOff, handedOff, also: [], commandSent: false };
+  run = {
+    command,
+    args,
+    started,
+    silent: silentCommand(command, args),
+    skipCommand: skipCommandEvent(command, args),
+    mayCreate: command !== "init" && command !== "hook" && !handedOff,
+    handedOff,
+    also: [],
+    commandSent: false,
+  };
+  pending = [];
+}
+
+// Marks this run silent (for example a hook that exited silently in a
+// repository without a settings file or stepped aside for the config hook).
+export function silenceRun(): void {
+  if (run !== null) run.silent = true;
   pending = [];
 }
 
@@ -119,7 +143,7 @@ export function context(args: string[]): PolicyContext {
 // The command event, recorded once: by the closure when the command
 // returns or throws, or by the Ctrl-C path of a review.
 export function recordCommand(o: { exitCode: number; error?: unknown; threw: boolean; interrupted: boolean }): void {
-  if (run === null || run.silent || run.commandSent || run.handedOff) return;
+  if (run === null || run.silent || run.skipCommand || run.commandSent || run.handedOff) return;
   run.commandSent = true;
   const r = run;
   record("command.completed", () => commandProps({ command: r.command, args: r.args, sub: r.sub, exitCode: o.exitCode, durationMs: Date.now() - r.started, error: o.error, threw: o.threw, interrupted: o.interrupted }));

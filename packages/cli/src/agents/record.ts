@@ -23,6 +23,9 @@ export type InstallRecord = {
   // The answer to init's pre-push hook question, per repo work tree, so a
   // second init does not ask again.
   hookChoices: { repo: string; hook: "pre-push" | "none" }[];
+  // The same choice keyed by canonical git common dir, so linked work trees of
+  // a repository share `--hook none` even if the first work tree is gone.
+  hookCommonDirs?: { commonDir: string; hook: "pre-push" | "none" }[];
   // Files we rewrote in place (the Day 0 .gitignore holding "*"): the
   // original bytes, and the sha256 of what we wrote, so uninstall restores them.
   migrations: { path: string; original: string; sha256: string }[];

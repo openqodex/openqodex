@@ -6,20 +6,22 @@
 // boundary: it does not know what a push sends. The git pre-push hook, which
 // git hands the exact ranges, is the authoritative check.
 import { execFile, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { readText, sha256 } from "../agents/files.js";
 import { Guard } from "../agents/guarded-fs.js";
-import { gitDirs, gitPath, repoRootOf } from "../agents/git.js";
+import { gitCommonDir, gitDirs, gitPath, isConfigHookActive, repoRootOf } from "../agents/git.js";
 import { ownedFile, type Action } from "../agents/plan.js";
 import { pushFolders } from "../agents/push-command.js";
 import { withBoundary } from "../agents/lock.js";
 import { loadRecord, saveRecord, serialize, type InstallRecord } from "../agents/record.js";
 import { EXIT_OK, EXIT_TOOL_FAILED } from "../exit-codes.js";
 import { readHomeReceipt, readHomeReceipts } from "../receipts.js";
-import type { GateReceipt } from "@openqodex/core";
+import type { GateReceipt, PushReason } from "@openqodex/core";
 import { launcherPath, openqodexHomeDir, planRuntime, shQuote } from "../launcher.js";
+import { noteFolder, record as recordEvent, silenceRun } from "../telemetry/dispatch.js";
+import { pushCheckedProps, type PushOutcome, type PushSource } from "../telemetry/events.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -31,6 +33,15 @@ const USAGE = [
 ].join("\n");
 
 export const GIT_HOOK_MARKER = "# openqodex pre-push hook: openqodex hook uninstall removes it";
+export const HOOK_BLOCK_START = "# openqodex:start";
+export const HOOK_BLOCK_END = "# openqodex:end";
+
+// Set when a hook subcommand exited silently (no settings file, opt-out,
+// config-hook step-aside, or no pushed refs) so trigger.ts prints no notice.
+let silentHookExit = false;
+export function hookExitedSilently(): boolean {
+  return silentHookExit;
+}
 
 // ---------- hook check ----------
 
@@ -72,8 +83,15 @@ function emit(value: unknown): void {
 // One output shape for both agents: Claude Code and Codex both read
 // hookSpecificOutput.permissionDecision "deny", additionalContext and
 // systemMessage from a PreToolUse hook. Never "allow" or "ask".
+// Each non-blocking message uses one channel only: actionable warnings go to
+// additionalContext (for the model), and a passing check goes to systemMessage
+// (one line for the developer on screen).
 function abstainWith(message: string): void {
-  emit({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: message }, systemMessage: message });
+  emit({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: message } });
+}
+
+function notifyScreen(message: string): void {
+  emit({ hookSpecificOutput: { hookEventName: "PreToolUse" }, systemMessage: message });
 }
 
 function deny(message: string): void {
@@ -383,9 +401,135 @@ async function onlyStateWork(core: Core, repoRoot: string, command: string, base
   }
 }
 
+// Whether a repository opted out of the git pre-push hook (--hook none) in
+// install.json: matches the work tree itself OR any work tree sharing its
+// git common dir (Trap T7).
+export async function isRepoHookOptedOut(record: InstallRecord, repoRoot: string): Promise<boolean> {
+  const noneChoices = record.hookChoices.filter((c) => c.hook === "none");
+  const noneCommons = (record.hookCommonDirs ?? []).filter((c) => c.hook === "none");
+  if (noneChoices.length === 0 && noneCommons.length === 0) return false;
+  if (noneChoices.some((c) => c.repo === repoRoot)) return true;
+  const common = await gitCommonDir(repoRoot);
+  if (common === null) return false;
+  if (noneCommons.some((c) => c.commonDir === common)) return true;
+  for (const c of noneChoices) {
+    if ((await gitCommonDir(c.repo)) === common) return true;
+  }
+  return false;
+}
+
+function isExecutableHookWithMarker(path: string): boolean {
+  try {
+    const st = statSync(path);
+    if (!st.isFile()) return false;
+    if (process.platform !== "win32" && (st.mode & 0o111) === 0) return false;
+    const text = readText(path);
+    return text !== null && (text.includes(GIT_HOOK_MARKER) || text.includes(HOOK_BLOCK_START));
+  } catch {
+    return false;
+  }
+}
+
+// True when a Git-level OpenQodex pre-push check (the machine-wide Git 2.54.0+
+// config hook, or an installed hook file / husky marked block) will run for
+// `repoRoot`. When true, the agent hook stays silent so only one voice speaks.
+async function hasActiveGitHook(repoRoot: string, home: string): Promise<boolean> {
+  let record: InstallRecord | null = null;
+  try {
+    record = loadRecord(home);
+  } catch {
+    // unreadable install record: fall through to file check
+  }
+  if (await isConfigHookActive(repoRoot)) {
+    if (record === null || !(await isRepoHookOptedOut(record, repoRoot))) return true;
+  }
+  try {
+    const hookPath = await gitHookPath(repoRoot);
+    if (isExecutableHookWithMarker(hookPath)) return true;
+  } catch {
+    // ignore
+  }
+  const huskyHook = join(repoRoot, ".husky", "pre-push");
+  if (isExecutableHookWithMarker(huskyHook)) return true;
+  return false;
+}
+
+const OUTCOME_RANK: Record<PushOutcome, number> = { passed: 1, noted: 2, stopped: 3 };
+const REASON_RANK: Record<PushReason, number> = {
+  skipped: 1,
+  reviewed: 2,
+  incomplete: 3,
+  cannot_tell: 4,
+  other_settings: 5,
+  earlier_version: 6,
+  not_reviewed: 7,
+  blocked_findings: 8,
+};
+
+type CheckResult = { outcome: PushOutcome; reason: PushReason };
+
+function worseResult(a: CheckResult | null, b: CheckResult): CheckResult {
+  if (a === null) return b;
+  if (OUTCOME_RANK[b.outcome] !== OUTCOME_RANK[a.outcome]) return OUTCOME_RANK[b.outcome] > OUTCOME_RANK[a.outcome] ? b : a;
+  return REASON_RANK[b.reason] > REASON_RANK[a.reason] ? b : a;
+}
+
+function outcomeOf(decision: { decision: "abstain" | "deny"; reason: PushReason }): PushOutcome {
+  if (decision.decision === "deny") return "stopped";
+  return decision.reason === "reviewed" ? "passed" : "noted";
+}
+
+function recordPushChecked(args: { source: PushSource; outcome: PushOutcome; reason: PushReason; blocking: boolean; started: number }): void {
+  recordEvent("push.checked", () =>
+    pushCheckedProps({
+      source: args.source,
+      outcome: args.outcome,
+      reason: args.reason,
+      blocking: args.blocking,
+      durationMs: Date.now() - args.started,
+    }),
+  );
+}
+
+// Resolves what a recognised plain `git push` command sends, reusing the same
+// remote and target-branch rules as git so `hook check` checks committed work
+// (Trap T14) instead of getting fooled by unrelated dirty work-tree edits.
+async function resolveAgentPushTarget(
+  repoRoot: string,
+  pushCommand: string,
+): Promise<{
+  remote: string;
+  remoteSha: string | null;
+  head: string | null;
+  force: boolean;
+  multiTarget: boolean;
+}> {
+  const current = await git(repoRoot, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+  const head = await commitOf(repoRoot, "HEAD");
+  const words = plainWords(pushCommand) ?? [];
+  const force = pushCommand.trim().split(" ").some((w) => FORCE_OPTIONS.has(w));
+  const remote =
+    words[0] ??
+    (current !== null ? await git(repoRoot, ["config", "--get", `branch.${current}.pushRemote`]) : null) ??
+    (await git(repoRoot, ["config", "--get", "remote.pushDefault"])) ??
+    (current !== null ? await git(repoRoot, ["config", "--get", `branch.${current}.remote`]) : null) ??
+    "origin";
+  const pushDefault = await git(repoRoot, ["config", "--get", "push.default"]);
+  const multiTarget =
+    pushDefault === "matching" ||
+    (await git(repoRoot, ["config", "--get-all", `remote.${remote}.push`])) !== null ||
+    (await git(repoRoot, ["config", "--type=bool", "--get", `remote.${remote}.mirror`])) === "true" ||
+    (await git(repoRoot, ["config", "--type=bool", "--get", "push.followTags"])) === "true";
+  const merge = words[1] === undefined && pushDefault === "upstream" && current !== null ? await git(repoRoot, ["config", "--get", `branch.${current}.merge`]) : null;
+  const target = merge?.replace(/^refs\/heads\//, "") ?? (words[1] !== undefined && words[1] !== "HEAD" ? words[1] : current);
+  const remoteSha = target !== null ? await commitOf(repoRoot, `refs/remotes/${remote}/${target}`) : null;
+  return { remote, remoteSha, head, force, multiTarget };
+}
+
 const CANNOT_TELL = "OpenQodex could not tell what this push sends; run openqodex review and push with plain git push";
 
 async function decide(input: HookInput): Promise<void> {
+  const started = Date.now();
   if (typeof input.tool_name === "string" && input.tool_name !== "Bash") return;
   const command = input.tool_input?.command;
   if (typeof command !== "string") return;
@@ -393,21 +537,18 @@ async function decide(input: HookInput): Promise<void> {
   const folders = await pushFolders(command, cwd, aliasOf);
   if (folders.length === 0) return;
 
-  if (process.env.OPENQODEX_SKIP === "1") {
-    abstainWith("OpenQodex check skipped (OPENQODEX_SKIP is set)");
-    return;
-  }
-
   // Loaded only for a push, so every other shell command stays fast.
   const core = await import("@openqodex/core");
   const line = plainLine(command);
   const spec = plainPush(command);
+  const noVerify = /(?:^|\s)--no-verify(?:\s|$)/.test(command);
   // A recognised line runs in `cwd`, or in the folder its `cd` names; any
   // other is checked in the folders it pushes from, as one the hook cannot
   // tell.
   const roots: string[] = [];
   const denials = new Set<string>();
   const notes = new Set<string>();
+  const passes = new Set<string>();
   for (const folder of line !== null ? [resolve(cwd, line.folder ?? ".")] : folders) {
     try {
       const root = await core.findRepoRoot(folder);
@@ -419,31 +560,94 @@ async function decide(input: HookInput): Promise<void> {
     }
   }
   const home = openqodexHomeDir();
+
+  if (process.env.OPENQODEX_SKIP === "1") {
+    let anyConfigured = false;
+    let anyBlocking = false;
+    for (const repoRoot of roots) {
+      const { config, path } = core.loadConfig(repoRoot, undefined, { runtimeVersion: __OPENQODEX_VERSION__ });
+      if (path === null) continue;
+      if (!noVerify && (await hasActiveGitHook(repoRoot, home))) continue;
+      anyConfigured = true;
+      if (config.blockOnSeverity !== null) anyBlocking = true;
+      noteFolder(repoRoot);
+    }
+    if (anyConfigured) {
+      recordPushChecked({ source: "agent", outcome: "noted", reason: "skipped", blocking: anyBlocking, started });
+    }
+    abstainWith("OpenQodex check skipped (OPENQODEX_SKIP is set)");
+    return;
+  }
+
   for (const repoRoot of roots) {
     const { config, path } = core.loadConfig(repoRoot, undefined, { runtimeVersion: __OPENQODEX_VERSION__ });
     // A repository opts in with a settings file (.openqodex/config.yaml, or
     // the legacy .openqodex.yaml). Without one the hook says nothing.
     if (path === null) continue;
+    // One voice per push: when a Git-level check is active for this repo and
+    // the push does not bypass it with --no-verify, stay silent and let the
+    // Git hook speak once.
+    if (!noVerify && (await hasActiveGitHook(repoRoot, home))) continue;
+    noteFolder(repoRoot);
+    const blocking = config.blockOnSeverity !== null;
     const where = (m: string) => (roots.length > 1 ? `${repoRoot}: ${m}` : m);
     const branch = spec === null || spec === "" || spec === "HEAD" ? null : await git(repoRoot, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
     if (spec === null || (spec !== "" && spec !== "HEAD" && spec !== branch)) {
       // Not recognised: no record, never reviewed. It denies under a threshold.
-      if (config.blockOnSeverity !== null) denials.add(where(CANNOT_TELL));
+      if (blocking) denials.add(where(CANNOT_TELL));
       else notes.add(where(CANNOT_TELL));
+      recordPushChecked({ source: "agent", outcome: blocking ? "stopped" : "noted", reason: "cannot_tell", blocking, started });
       continue;
     }
-    // The developer's current work, as the default review takes it.
-    const change = await core.getChange({ repoRoot, scope: {}, exclude: config.exclude, defaultBase: config.defaultBase, idOnly: true });
-    if (await onlyStateWork(core, repoRoot, line!.push, change.baseSha)) continue;
+
+    // Reuse the Git check's committed-range lookup so unrelated dirty files in
+    // the work tree never trigger a false "not reviewed" warning (Trap T14).
+    const target = await resolveAgentPushTarget(repoRoot, line!.push);
+    const found = target.head !== null ? await rangeChangeId(core, repoRoot, config, target.remote, target.head, target.remoteSha) : null;
+
+    let changeId: string;
+    let receipt: GateReceipt | null;
+    if (found !== null && "id" in found && target.head !== null) {
+      const canSkipState =
+        !target.force &&
+        !target.multiTarget &&
+        (target.remoteSha === null || (await isAncestor(repoRoot, target.remoteSha, target.head, core.SERVER_GIT_ENV)));
+      if (canSkipState && (await onlyState(core, repoRoot, target.remote, found.base, target.head, target.remoteSha !== null))) {
+        recordPushChecked({ source: "agent", outcome: "passed", reason: "skipped", blocking, started });
+        continue;
+      }
+      changeId = found.id;
+      const exact = readHomeReceipt(home, repoRoot, changeId);
+      const saved = exact !== null ? [] : readHomeReceipts(home, repoRoot, CONTAINING_LIMIT);
+      receipt = exact ?? (await containingReceipt(core, repoRoot, config, saved, found.base, target.head, changeId)) ?? readHomeReceipt(home, repoRoot, "latest");
+    } else {
+      // No remote or base ref could be resolved (for example a new repo with
+      // no remote yet): fall back to the work-tree change lookup.
+      const change = await core.getChange({ repoRoot, scope: {}, exclude: config.exclude, defaultBase: config.defaultBase, idOnly: true });
+      if (await onlyStateWork(core, repoRoot, line!.push, change.baseSha)) {
+        recordPushChecked({ source: "agent", outcome: "passed", reason: "skipped", blocking, started });
+        continue;
+      }
+      changeId = change.id;
+      receipt = readHomeReceipt(home, repoRoot, changeId) ?? readHomeReceipt(home, repoRoot, "latest");
+    }
+
     // Only the record in the developer's own home counts, never one under
     // the repository's .openqodex/, which a branch can carry.
-    const receipt = readHomeReceipt(home, repoRoot, change.id) ?? readHomeReceipt(home, repoRoot, "latest");
-    const decision = core.checkPush({ currentChangeId: change.id, receipt, config });
+    const decision = core.checkPush({ currentChangeId: changeId, receipt, config });
+    recordPushChecked({ source: "agent", outcome: outcomeOf(decision), reason: decision.reason, blocking, started });
     if (decision.decision === "deny") denials.add(where(decision.message ?? "OpenQodex blocks this push"));
-    else if (decision.message) notes.add(where(decision.message));
+    else if (decision.message) {
+      if (decision.reason === "reviewed" && receipt?.kind === "complete" && receipt.seats_asked === undefined) {
+        passes.add(where(decision.message));
+      } else {
+        notes.add(where(decision.message));
+      }
+    }
   }
   if (denials.size > 0) deny([...denials, ...notes].join("\n"));
   else if (notes.size > 0) abstainWith([...notes].join("\n"));
+  else if (passes.size > 0) notifyScreen([...passes].join("\n"));
 }
 
 async function check(): Promise<number> {
@@ -492,26 +696,26 @@ function pushedRanges(input: string): Range[] {
   return [...out.values()];
 }
 
-// `openqodex hook pre-push <remote>`, run by the git pre-push hook. The same
-// lookup as the agent hook (core checkPush), for exactly what is pushed: each
-// pushed range (rangeChangeId) must be a change a review recorded in the
-// developer's home covered. It prints no scanner output and never starts a
-// review. Exit 1 only when the lookup denies (block_on_severity is set and
-// the review is missing or blocked, or the work tree's config cannot be read
-// and a pushed range's base chose blocking: brokenConfig); an incomplete
-// review never blocks.
-async function prePush(args: string[]): Promise<number> {
-  // Git sets these for hooks; they would point git at another index or tree.
-  for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"]) delete process.env[name];
-  const repoRoot = await repoRootOf(process.cwd());
-  if (repoRoot === null) return fail("openqodex hook pre-push: run it inside a git repository");
-  const core = await import("@openqodex/core");
-  const remote = args[0] ?? "origin";
-  let config: Config;
-  try {
-    ({ config } = core.loadConfig(repoRoot, undefined, { runtimeVersion: __OPENQODEX_VERSION__ }));
-  } catch (error) {
-    return brokenConfig(core, repoRoot, remote, error);
+async function runGitPrePushCheck(opts: {
+  source: PushSource;
+  core: Core;
+  repoRoot: string;
+  config: Config;
+  remote: string;
+  started: number;
+}): Promise<number> {
+  const { source, core, repoRoot, config, remote, started } = opts;
+  const ranges = pushedRanges(await readAll());
+  if (ranges.length === 0) {
+    silenceRun();
+    silentHookExit = true;
+    return EXIT_OK;
+  }
+  const blocking = config.blockOnSeverity !== null;
+  if (process.env.OPENQODEX_SKIP === "1") {
+    process.stderr.write("OpenQodex check skipped (OPENQODEX_SKIP is set)\n");
+    recordPushChecked({ source, outcome: "noted", reason: "skipped", blocking, started });
+    return EXIT_OK;
   }
   const home = openqodexHomeDir();
   // Only the records in the developer's own home count (see hook check).
@@ -519,30 +723,118 @@ async function prePush(args: string[]): Promise<number> {
   const saved = readHomeReceipts(home, repoRoot, CONTAINING_LIMIT);
   const messages = new Set<string>();
   let denied = false;
-  for (const range of pushedRanges(await readAll())) {
-    let changeId = "";
+  let summary: CheckResult | null = null;
+  for (const range of ranges) {
     const found = await rangeChangeId(core, repoRoot, config, remote, range.local, range.remoteSha);
     // The remote's old tip is a commit the remote has; a new branch's base
     // counts only when a remote-tracking ref contains it.
-    if ("id" in found && (await onlyState(core, repoRoot, remote, found.base, range.local, range.remoteSha !== null))) continue;
-    if ("id" in found) changeId = found.id;
-    else messages.add(`OpenQodex could not tell what this push sends (${found.unknown}); run openqodex review, then push again.`);
-    const exact = changeId === "" ? null : readHomeReceipt(home, repoRoot, changeId);
-    const receipt = exact ?? ("id" in found ? await containingReceipt(core, repoRoot, config, saved, found.base, range.local, changeId) : null) ?? newest;
+    if ("id" in found && (await onlyState(core, repoRoot, remote, found.base, range.local, range.remoteSha !== null))) {
+      summary = worseResult(summary, { outcome: "passed", reason: "skipped" });
+      continue;
+    }
+    if (!("id" in found)) {
+      messages.add(`OpenQodex could not tell what this push sends (${found.unknown}); run openqodex review, then push again.`);
+      if (blocking) denied = true;
+      summary = worseResult(summary, { outcome: blocking ? "stopped" : "noted", reason: "cannot_tell" });
+      continue;
+    }
+    const changeId = found.id;
+    const exact = readHomeReceipt(home, repoRoot, changeId);
+    const receipt = exact ?? (await containingReceipt(core, repoRoot, config, saved, found.base, range.local, changeId)) ?? newest;
     const decision = core.checkPush({ currentChangeId: changeId, receipt, config });
     if (decision.decision === "deny") denied = true;
+    summary = worseResult(summary, { outcome: outcomeOf(decision), reason: decision.reason });
     if (decision.message === null) continue;
     // A branch the remote has, with no upstream here: a review measures it
     // from another base than the push, so say how to line the two up.
-    const unreviewed = decision.message.startsWith("OpenQodex has not reviewed");
+    const unreviewed = decision.reason === "not_reviewed" || decision.reason === "earlier_version";
     const branch = range.remoteRef.replace(/^refs\/heads\//, "");
     const upstream = range.localRef.startsWith("refs/heads/") ? await git(repoRoot, ["for-each-ref", "--format=%(upstream)", range.localRef]) : null;
     const local = range.localRef.replace(/^refs\/heads\//, "");
     const fix = unreviewed && range.remoteSha !== null && upstream === null ? ` If you reviewed it already, set the branch's upstream (git branch --set-upstream-to ${shQuote(`${remote}/${branch}`)} ${shQuote(local)}), run openqodex review on that branch, then push.` : "";
     messages.add(`${decision.message}${fix}`);
   }
+  if (summary !== null) {
+    recordPushChecked({ source, outcome: summary.outcome, reason: summary.reason, blocking, started });
+  }
   for (const m of messages) process.stderr.write(`${m}\n`);
   return denied ? 1 : EXIT_OK;
+}
+
+// `openqodex hook pre-push <remote>`, run by the per-repo git pre-push hook.
+// The same lookup as the agent hook (core checkPush), for exactly what is
+// pushed. Silent (exit 0, zero output) when the repo has no OpenQodex settings
+// file (Trap T6) or when Git's config hook `openqodex` already runs for this
+// push (Trap T4).
+async function prePush(args: string[]): Promise<number> {
+  const started = Date.now();
+  // Git sets these for hooks; they would point git at another index or tree.
+  for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"]) delete process.env[name];
+  const repoRoot = await repoRootOf(process.cwd());
+  if (repoRoot === null) return fail("openqodex hook pre-push: run it inside a git repository");
+  // Trap T4: config hooks run before hookdir hooks; if Git's config hook is
+  // active in this repository, step aside so only one voice speaks.
+  if (await isConfigHookActive(repoRoot)) {
+    silenceRun();
+    silentHookExit = true;
+    return EXIT_OK;
+  }
+  const core = await import("@openqodex/core");
+  const remote = args[0] ?? "origin";
+  let config: Config;
+  let configPath: string | null;
+  try {
+    ({ config, path: configPath } = core.loadConfig(repoRoot, undefined, { runtimeVersion: __OPENQODEX_VERSION__ }));
+  } catch (error) {
+    return brokenConfig(core, repoRoot, remote, error);
+  }
+  // Trap T6: a repository opts in with a settings file. Without one, exit silently.
+  if (configPath === null) {
+    silenceRun();
+    silentHookExit = true;
+    return EXIT_OK;
+  }
+  return runGitPrePushCheck({ source: "git_file", core, repoRoot, config, remote, started });
+}
+
+// `openqodex hook pre-push-global <remote>`, run by the Git 2.54.0+ machine-wide
+// config hook. Silent in any repository without a settings file (Trap T6) or
+// opted out with `--hook none` across any work tree (Trap T7).
+async function prePushGlobal(args: string[]): Promise<number> {
+  const started = Date.now();
+  for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"]) delete process.env[name];
+  const repoRoot = await repoRootOf(process.cwd());
+  if (repoRoot === null) {
+    silenceRun();
+    silentHookExit = true;
+    return EXIT_OK;
+  }
+  const home = openqodexHomeDir();
+  try {
+    const record = loadRecord(home);
+    if (await isRepoHookOptedOut(record, repoRoot)) {
+      silenceRun();
+      silentHookExit = true;
+      return EXIT_OK;
+    }
+  } catch {
+    // unreadable install record: keep checking
+  }
+  const core = await import("@openqodex/core");
+  const remote = args[0] ?? "origin";
+  let config: Config;
+  let configPath: string | null;
+  try {
+    ({ config, path: configPath } = core.loadConfig(repoRoot, undefined, { runtimeVersion: __OPENQODEX_VERSION__ }));
+  } catch (error) {
+    return brokenConfig(core, repoRoot, remote, error);
+  }
+  if (configPath === null) {
+    silenceRun();
+    silentHookExit = true;
+    return EXIT_OK;
+  }
+  return runGitPrePushCheck({ source: "git_config", core, repoRoot, config, remote, started });
 }
 
 // ---------- hook install / uninstall ----------
@@ -811,10 +1103,12 @@ async function uninstall(args: string[]): Promise<number> {
 }
 
 export async function run(args: string[]): Promise<number> {
+  silentHookExit = false;
   const [sub, ...rest] = args;
   try {
     if (sub === "check") return await check();
     if (sub === "pre-push") return await prePush(rest);
+    if (sub === "pre-push-global") return await prePushGlobal(rest);
     if (sub === "install") return await install(rest);
     if (sub === "uninstall") return await uninstall(rest);
   } catch (error) {

@@ -12,6 +12,8 @@ Two events for `init`: which agents it set up, and how the first review ended.
 
 One event after a review and after a scan: the verdict, the time of each step, which built-in scanners ran or failed, how many files and lines changed, how many findings there were by severity, which agent reviewed, its version, its model and effort, and token counts.
 
+One event when a push check runs on a real push in a repository with an OpenQodex settings file: which hook checked it, whether it passed, noted or stopped the push, why, whether the repository blocks on severity, and how long the check took. Non-push commands and repositories without a settings file send nothing, and hooks never create an install id.
+
 Every event also has: the OpenQodex version, your operating system and its major version, the processor type, the Node major version, the agent you ran the command from, whether the command ran in a terminal, how OpenQodex was started, a random id for this install, and the age of that id in days.
 
 Every value is a yes or no, a whole number, a word from a fixed list in the OpenQodex program, a version number rebuilt from its digits, or the hash of the install id. A model name that is not on the list of public models is sent as `other`.
@@ -38,7 +40,7 @@ Each event also carries a random event id and the time it happened, to the milli
 
 ### `command.completed`
 
-One event per command. `hook check` and `mcp` send none.
+One event per command. `hook check`, `hook pre-push-global` and `mcp` send none.
 
 | Field | Value |
 |---|---|
@@ -107,6 +109,18 @@ Sent once for each OpenQodex home, by the background process that creates its in
 | `scannerFailures` | Why each built-in scanner failed, from a fixed list such as `timeout` or `exit`. |
 | `customScanners`, `customScannersFailed` | How many custom scanners ran and failed. Their names are not sent. |
 | `reportDir`, `blockOnFlag` | Whether `--report-dir` and `--block-on-severity` were given. |
+
+### `push.checked`
+
+One event per real push checked in a repository with an OpenQodex settings file. Non-push commands and repositories without a settings file send none. Hooks never create an install id.
+
+| Field | Value |
+|---|---|
+| `source` | Which check ran: `agent`, `git_config` or `git_file`. |
+| `outcome` | How the check ended: `passed`, `noted` or `stopped`. |
+| `reason` | Why the check made that decision: `reviewed`, `not_reviewed`, `earlier_version`, `incomplete`, `other_settings`, `blocked_findings`, `cannot_tell` or `skipped`. |
+| `blocking` | Whether the repository sets `block_on_severity`. |
+| `durationMs` | How long the push check took, in milliseconds. |
 
 ## What is never sent
 

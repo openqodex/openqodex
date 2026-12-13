@@ -334,19 +334,34 @@ function decision(stdout: string): string | undefined {
 }
 
 describe("hook check: decisions", () => {
-  it("12. a finalized passing review of the same change prints nothing, stops covering it once the change moves, and an incomplete record of the moved change never blocks, even in block mode", async () => {
+  const PASS_LINE = "OpenQodex: push checked. Reviewed, 0 findings.";
+  const expectPass = (stdout: string, label?: string) => {
+    expect(stdout, label).not.toBe("");
+    const parsed = JSON.parse(stdout) as { hookSpecificOutput: { hookEventName?: string; permissionDecision?: string; additionalContext?: string }; systemMessage?: string };
+    expect(parsed.hookSpecificOutput.permissionDecision, label).toBeUndefined();
+    expect(parsed.hookSpecificOutput.additionalContext, label).toBeUndefined();
+    expect(parsed.systemMessage, label).toBe(PASS_LINE);
+  };
+
+  it("12. a finalized passing review passes with one screen line, stops covering it once committed change moves, and an incomplete record never blocks", async () => {
     const s = sandbox({ "README.md": "hello\n", [BLOCK]: BLOCK_YAML });
     writeFileSync(join(s.repo, "README.md"), "changed\n");
     published(s);
     await finalizedPassingReview(s.oqHome, s.repo);
-    expect(check(s, "git push").stdout).toBe("");
+    expectPass(check(s, "git push").stdout);
+    // T14: editing an unrelated file in the working tree does not cause a false "not reviewed" warning.
+    writeFileSync(join(s.repo, "unrelated-notes.txt"), "local scratch\n");
+    expectPass(check(s, "git push").stdout, "dirty tree after review");
     writeFileSync(join(s.repo, "README.md"), "changed again\n");
     commitAll(s.repo);
     expect(decision(check(s, "git push").stdout)).toBe("deny");
     await finalizedPassingReview(s.oqHome, s.repo, "incomplete");
     const r = check(s, "git push");
     expect(decision(r.stdout)).toBeUndefined();
-    expect(r.stdout).toContain("incomplete");
+    const parsed = JSON.parse(r.stdout) as { hookSpecificOutput: { additionalContext?: string }; systemMessage?: string };
+    // T15: one channel only (additionalContext for warnings, never duplicated on systemMessage).
+    expect(parsed.hookSpecificOutput.additionalContext).toContain("incomplete");
+    expect(parsed.systemMessage).toBeUndefined();
   });
 
   it("checks a plain push in the folder it runs in, and treats any other form as unresolved", async () => {
@@ -355,9 +370,9 @@ describe("hook check: decisions", () => {
     published(s, a);
     await finalizedPassingReview(s.oqHome, a);
     const at = (cwd: string, command: string) => check(s, command, { cwd }).stdout;
-    expect(at(a, "git push")).toBe("");
-    expect(at(a, "git push 2>&1 | tail -2")).toBe("");
-    expect(at(s.root, "cd ./a && git push")).toBe("");
+    expectPass(at(a, "git push"), "plain push");
+    expectPass(at(a, "git push 2>&1 | tail -2"), "trimmed push");
+    expectPass(at(s.root, "cd ./a && git push"), "cd push");
     for (const command of [
       "git -C a push",
       "(cd ./a && git push)",
@@ -392,9 +407,22 @@ describe("hook check: decisions", () => {
       expect(out, command).not.toContain(COULD_NOT);
     }
     await finalizedPassingReview(s.oqHome, other);
-    expect(check(s, `cd ${other} && ${line}`, { cwd: session }).stdout).toBe("");
+    expectPass(check(s, `cd ${other} && ${line}`, { cwd: session }).stdout);
     // The session folder's own branch is not what this line pushes.
     expect(check(s, `cd ${session} && ${line}`, { cwd: other }).stdout).toContain(COULD_NOT);
+  });
+
+  it("stays completely silent (no double voice, no false CANNOT_TELL) when a Git-level hook is active for the repo", async () => {
+    const s = sandbox({ "README.md": "hello\n", [BLOCK]: BLOCK_YAML });
+    writeFileSync(join(s.repo, "README.md"), "changed\n");
+    published(s);
+    // Write a repo pre-push hook with our marker directly.
+    const hookFile = join(s.repo, ".git/hooks/pre-push");
+    writeFileSync(hookFile, "#!/bin/sh\n# openqodex pre-push hook: openqodex hook uninstall removes it\nexit 0\n", { mode: 0o755 });
+    expect(check(s, "git push").stdout).toBe("");
+    expect(check(s, "cd ./the\\ repo && git push && gh pr create").stdout).toBe("");
+    // --no-verify bypasses Git hooks, so the agent hook still checks.
+    expect(decision(check(s, "git push --no-verify").stdout)).toBe("deny");
   });
 
   it("24. says it cannot tell when the cd folder is missing or not a checkout", () => {
@@ -575,8 +603,20 @@ function push(s: Sandbox, ...args: string[]) {
 }
 
 describe("the pre-push hook looks up the review of what the push sends", () => {
-  it("10. with no review it prints one line, no scanner output, starts no review and lets the push through", () => {
-    const s = sandbox({ "README.md": "hello\n" });
+  it("10. with no review it prints one line, no scanner output, starts no review and lets the push through; with no settings file it prints nothing", () => {
+    // Trap T6: without a settings file, hook pre-push exits 0 silently.
+    const unconfigured = sandbox({ "README.md": "hello\n" });
+    withRemote(unconfigured);
+    writeFileSync(join(unconfigured.repo, "deploy.sh"), "#!/bin/sh\necho $1\n");
+    commitAll(unconfigured.repo);
+    const head = git(unconfigured.repo, "rev-parse", "HEAD").trim();
+    const base = git(unconfigured.repo, "rev-parse", "HEAD~1").trim();
+    const silent = cli(unconfigured, ["hook", "pre-push", "origin"], { input: `refs/heads/main ${head} refs/heads/main ${base}\n` });
+    expect(silent.status).toBe(0);
+    expect(silent.stdout).toBe("");
+    expect(silent.stderr).toBe("");
+
+    const s = sandbox({ "README.md": "hello\n", ".openqodex/config.yaml": DEFAULT_CONFIG_YAML });
     withRemote(s);
     writeFileSync(join(s.repo, "deploy.sh"), "#!/bin/sh\necho $1\n");
     git(s.repo, "add", "-A");
@@ -589,6 +629,19 @@ describe("the pre-push hook looks up the review of what the push sends", () => {
     expect(existsSync(join(s.repo, ".openqodex/latest-scan.json"))).toBe(false);
     expect(existsSync(join(s.repo, ".openqodex/reviews"))).toBe(false);
   }, 60_000);
+
+  it("B2. a passed review then push prints exactly one vocal OpenQodex line", async () => {
+    const s = sandbox({ "README.md": "hello\n", ".openqodex/config.yaml": DEFAULT_CONFIG_YAML });
+    writeFileSync(join(s.repo, "README.md"), "changed\n");
+    published(s);
+    await finalizedPassingReview(s.oqHome, s.repo);
+    const head = git(s.repo, "rev-parse", "HEAD").trim();
+    const base = git(s.repo, "rev-parse", "@{upstream}").trim();
+    const r = cli(s, ["hook", "pre-push", "origin"], { input: `refs/heads/main ${head} refs/heads/main ${base}\n` });
+    expect(r.status, r.stderr).toBe(0);
+    const oqLines = r.stderr.trim().split("\n").filter((l) => l.includes("OpenQodex"));
+    expect(oqLines).toEqual(["OpenQodex: push checked. Reviewed, 0 findings."]);
+  });
 
   // A branch the remote already has, reviewed with no upstream set: the
   // review measured from the merge base with the default branch, the push
@@ -632,6 +685,7 @@ describe("the pre-push hook looks up the review of what the push sends", () => {
   it("11. a branch that is not checked out is looked up by its own commit, not the reviewed work in place", () => {
     const s = sandbox({ "README.md": "hello\n", [BLOCK]: BLOCK_YAML });
     withRemote(s);
+    git(s.repo, "remote", "set-head", "origin", "main");
     git(s.repo, "checkout", "-q", "-b", "feature");
     writeFileSync(join(s.repo, "deploy.sh"), "#!/bin/sh\necho hi\n");
     git(s.repo, "add", "-A");
@@ -825,7 +879,7 @@ describe("the line printed for a hook manager", () => {
   // A repo whose only remote is "upstream", with a branch the remote has and
   // a new commit on it that no review covers.
   function upstreamFeature(managerFile: string): Sandbox {
-    const s = sandbox({ "README.md": "hello\n", [managerFile]: "pre-push:\n  commands: {}\n" });
+    const s = sandbox({ "README.md": "hello\n", ".openqodex/config.yaml": DEFAULT_CONFIG_YAML, [managerFile]: "pre-push:\n  commands: {}\n" });
     git(s.root, "init", "-q", "--bare", join(s.root, "remote.git"));
     git(s.repo, "remote", "add", "upstream", join(s.root, "remote.git"));
     git(s.repo, "push", "-q", "upstream", "main");
