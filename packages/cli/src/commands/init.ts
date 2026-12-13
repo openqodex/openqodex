@@ -25,6 +25,7 @@ import { loadRecord, saveRecord, serialize, type InstallRecord } from "../agents
 import { commitLines, INSTRUCTIONS_LINE, planRepoFiles, planRepoFilesRemoval, ROOT_CONFIG_NOTE } from "../agents/repo-folder.js";
 import { clineCliData, targetsFor, teamSection, teamTargets, type Scope, type Target } from "../agents/targets.js";
 import { runningContract } from "../contract.js";
+import { markPostUpgradeDone } from "../update/post-upgrade.js";
 import { EXIT_OK, EXIT_TOOL_FAILED } from "../exit-codes.js";
 import { hostAgent } from "@openqodex/review";
 import { machineDrivers } from "../reviewers/allowed.js";
@@ -657,8 +658,12 @@ async function runLocked(s: Setup): Promise<Outcome> {
   }
 
   const failedPaths = new Set<string>();
-  // The files below are written under this version's agent contract.
-  if (!s.flags.uninstall) record.agentContract = runningContract().agent;
+  // The files below are written under this version's agent contract, and this
+  // version's post-upgrade migrations are already satisfied by init.
+  if (!s.flags.uninstall) {
+    record.agentContract = runningContract().agent;
+    markPostUpgradeDone(record);
+  }
   // Only a file git could stage is part of the change: never one in the git
   // folder (the pre-push hook, the exclude file), wherever that folder is.
   const gitFolders = s.gitFolders;

@@ -11,6 +11,7 @@ import { staleLine } from "../agents/stale.js";
 import { hookExitedSilently } from "../commands/hook.js";
 import { launcherStarted } from "../launcher.js";
 import { noticesBetween } from "../notices.js";
+import { needsPostUpgrade } from "./post-upgrade.js";
 import { readState, updateState, updatesAllowed, type UpdateState } from "./state.js";
 
 // The hidden argument a finalize handoff passes to the runtime that wrote the brief.
@@ -62,6 +63,23 @@ export function maybeStartUpdate(home: string, state: UpdateState): void {
   child.unref();
 }
 
+// Starts the one-time detached post-upgrade helper when install.json has not
+// yet recorded the current migration. Fast no-op once done.
+export function maybeStartPostUpgrade(home: string): void {
+  if (!needsPostUpgrade(home)) return;
+  const entry = process.argv[1];
+  if (entry === undefined) return;
+  const child = spawn(process.execPath, [resolve(entry), "__post-upgrade"], {
+    cwd: homedir(),
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+    env: { ...process.env, OPENQODEX_HOME: home },
+  });
+  child.once("error", () => undefined);
+  child.unref();
+}
+
 // The pending notice, printed once by the version it is for, then cleared.
 // update.json is not locked: two commands at once may both print it. After a
 // switch it is followed by the notices of every release after the version
@@ -97,6 +115,8 @@ export function afterCommand(name: string, args: string[]): void {
     // (no settings file, --hook none, or config-hook step-aside) must print
     // nothing, so a notice there would leak or be marked seen unseen.
     if (!(name === "hook" && (sub === "check" || hookExitedSilently()))) notices(home, state);
+    // One-time post-upgrade migration for installs upgraded from older versions.
+    if (name !== "init" && !(name === "update" && args.includes("--rollback"))) maybeStartPostUpgrade(home);
     // --offline is read from the arguments too: it counts even where the
     // command's own flag parsing never reached it.
     if (args.includes("--offline")) return;
