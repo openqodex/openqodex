@@ -24,6 +24,10 @@
 //     cap, waits on the clock, or resends more than once.
 // 15. Sessions waking together past their slots after an event-loop stall
 //     still space their requests after a rate limit.
+// 16. A single-session retry with wait shorter than staggerMs is pushed back
+//     by its own pre-hold lastSent.
+// 17. Normal parallel calls long after a rate-limit hold ends stay serialized
+//     by staggerMs forever.
 import { describe, expect, it, vi } from "vitest";
 import { cannotServe } from "../src/agents/driver.js";
 import { callModel } from "../src/model-loop.js";
@@ -265,6 +269,48 @@ describe("retries in the model loop", () => {
     } finally {
       vi.unstubAllGlobals();
       vi.restoreAllMocks();
+    }
+  });
+
+  it("16. a single-session retry shorter than staggerMs is not delayed by its pre-hold send time", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(100_000);
+      const shared = pace();
+      const model = scripted([err("rate-limit", 100), ok]);
+      const p = callModel({ reviewer: model, role: "finder:u1:local", now: Date.now, retry: policy({ staggerMs: 500 }), pace: shared }).call("find", messages, () => {});
+      await vi.runAllTimersAsync();
+      await p;
+      expect(model.sent).toHaveLength(2);
+      expect(model.sent[1]!.at - model.sent[0]!.at).toBe(100);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("17. parallel calls after a previous hold ended dispatch together without stagger serialization", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(100_000);
+      const shared = pace();
+      const first = scripted([err("rate-limit", 200), ok]);
+      const p1 = callModel({ reviewer: first, role: "finder:u1:local", now: Date.now, retry: policy({ staggerMs: 500 }), pace: shared }).call("find", messages, () => {});
+      await vi.runAllTimersAsync();
+      await p1;
+      // Minutes later, no hold or post-hold burst is active.
+      vi.setSystemTime(300_000);
+      const parallel = [1, 2, 3, 4].map(() => scripted([ok]));
+      const all = Promise.all(
+        parallel.map((m, i) =>
+          callModel({ reviewer: m, role: `finder:u${i + 2}:local`, now: Date.now, retry: policy({ staggerMs: 500 }), pace: shared }).call("find", messages, () => {}),
+        ),
+      );
+      await vi.runAllTimersAsync();
+      await all;
+      const times = parallel.map((m) => m.sent[0]!.at);
+      expect(times).toEqual([300_000, 300_000, 300_000, 300_000]);
+    } finally {
+      vi.useRealTimers();
     }
   });
 
