@@ -8,7 +8,7 @@
 // private model name has no way into an event.
 import { platform as osPlatform, release } from "node:os";
 import { OPERATIONS } from "@openqodex/graph";
-import { OpenQodexError } from "@openqodex/core";
+import { OpenQodexError, findingSource } from "@openqodex/core";
 import type { AnyCompletionRecord, Report, ScannerRunSummary } from "@openqodex/core";
 import { failureCode } from "../feedback.js";
 
@@ -200,6 +200,8 @@ const COMMON: Record<string, Kind> = {
 
 const TIMINGS = ["totalMs", "changeMs", "scanMs", "graphMs", "briefMs", "reviewerMs", "finalizeMs"] as const;
 
+const FINDINGS_BY_ORIGIN: Kind = { kind: "map", keys: ["agent", "scanner"], values: "count" };
+
 const SCANNER_PROPS: Record<string, Kind> = {
   scannersRan: { kind: "words", list: SCANNERS },
   scannersFailed: { kind: "words", list: SCANNERS },
@@ -280,7 +282,7 @@ export const TABLES: Record<EventName, Record<string, Kind>> = {
     dropped: N,
     lowConfidence: N,
     findingsBySeverity: { kind: "map", keys: SEVERITIES, values: "count" },
-    findingsByOrigin: { kind: "map", keys: ["agent", "scanner"], values: "count" },
+    findingsByOrigin: FINDINGS_BY_ORIGIN,
     candidatesTotal: N,
     candidatesDisposed: N,
     hunks: N,
@@ -303,6 +305,7 @@ export const TABLES: Record<EventName, Record<string, Kind>> = {
     deletions: N,
     candidates: N,
     findings: N,
+    findingsByOrigin: FINDINGS_BY_ORIGIN,
     ...SCANNER_PROPS,
     reportDir: B,
     blockOnFlag: B,
@@ -508,6 +511,15 @@ function scannerProps(scanners: readonly ScannerRunSummary[]): Record<string, un
   };
 }
 
+function findingsByOrigin(findings: Report["findings"]): Record<string, number> {
+  const byOrigin: Record<string, number> = {};
+  for (const f of findings) {
+    const source = findingSource(f);
+    byOrigin[source] = (byOrigin[source] ?? 0) + 1;
+  }
+  return byOrigin;
+}
+
 function reportProps(report: Report): Record<string, unknown> {
   const t = report.timings;
   const p: Record<string, unknown> = {
@@ -516,6 +528,7 @@ function reportProps(report: Report): Record<string, unknown> {
     additions: report.stats.additions,
     deletions: report.stats.deletions,
     findings: report.findings.length,
+    findingsByOrigin: findingsByOrigin(report.findings),
     ...scannerProps(report.scanners),
   };
   if (t !== undefined) {
@@ -617,13 +630,10 @@ export function reviewProps(o: ReviewInput): Record<string, unknown> {
     p.dropped = r.dropped.length;
     p.lowConfidence = r.low_confidence.length;
     const bySeverity: Record<string, number> = {};
-    const byOrigin: Record<string, number> = {};
     for (const f of r.findings) {
       bySeverity[f.severity] = (bySeverity[f.severity] ?? 0) + 1;
-      byOrigin[f.origin] = (byOrigin[f.origin] ?? 0) + 1;
     }
     p.findingsBySeverity = bySeverity;
-    p.findingsByOrigin = byOrigin;
     p.graph = r.impact?.status ?? "off";
     if (r.block_on_severity !== null) p.blockOn = r.block_on_severity;
   }

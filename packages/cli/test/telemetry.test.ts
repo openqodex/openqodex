@@ -33,6 +33,8 @@
 // 19. A custom scanner's name reaches the scanner fields of an event.
 // 20. On Windows the CLI runs in the developer's real profile: the test's
 //     home sets HOME, but Node's homedir() reads USERPROFILE there.
+// 21. A review finding that cites a scanner candidate is counted as agent
+//     instead of scanner, or a scan event leaves out findingsByOrigin.
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingHttpHeaders } from "node:http";
@@ -46,7 +48,8 @@ import { homeEnv } from "../../../tests/home-env.mjs";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 import { run as e2eRun } from "../../../tests/e2e/support.js";
 import { AGENT_ENV, agentFreePath, BIN } from "./init-helpers.js";
-import type { Report } from "@openqodex/core";
+import { checkSubmission, scanReport, type Report } from "@openqodex/core";
+import { KEY_CANDIDATE, SQL_CANDIDATE, makeChange, makeConfig, makeManifest, makeScan } from "../../core/src/test-fixtures.js";
 import { canonicalModel, commandProps, propertyNames, PUBLIC_MODELS, reviewProps, scanProps, validate, versionOf } from "../src/telemetry/events.js";
 import { telemetryTarget } from "../src/telemetry/config.js";
 import { begin, context, dispatch, recordCommand } from "../src/telemetry/dispatch.js";
@@ -1485,4 +1488,73 @@ describe("values built from text (failure 4)", () => {
 it("20. the usage data home gives USERPROFILE the same folder as HOME", () => {
   const b = box();
   expect(onEnv(b, "http://127.0.0.1:9").USERPROFILE).toBe(b.home);
+});
+
+// ---------- 21. findingsByOrigin for review and scan events ----------
+
+describe("findingsByOrigin (failure 21)", () => {
+  it("a review report with one finding citing a scanner candidate and one without gives { agent: 1, scanner: 1 } in the review event", () => {
+    const change = makeChange();
+    const scan = makeScan({ candidates: [SQL_CANDIDATE] });
+    const checked = checkSubmission({
+      change,
+      scan,
+      manifest: makeManifest(change),
+      config: makeConfig(),
+      lineCount: () => 50,
+      submission: {
+        version: 2,
+        change_id: change.shortId,
+        summary: "Checks the search query and settings.",
+        findings: [
+          {
+            severity: "critical",
+            category: "security",
+            confidence: 0.9,
+            file_path: "app/search.py",
+            line_number: 14,
+            title: "Query interpolates request input",
+            problem: "The query formats q directly into SQL.",
+            consequence: "A caller can run arbitrary SQL.",
+            fix: "Pass q as a bound parameter.",
+            source: SQL_CANDIDATE.token,
+            candidate: "c1",
+          },
+          {
+            severity: "minor",
+            category: "maintainability",
+            confidence: 0.85,
+            file_path: "app/settings.py",
+            line_number: 2,
+            title: "Settings lack startup validation",
+            problem: "The module loads settings without validation.",
+            consequence: "Missing values fail late at request time.",
+            fix: "Validate required settings on startup.",
+            source: null,
+            candidate: null,
+          },
+        ],
+        dropped: [],
+      },
+    });
+    expect(checked.ok).toBe(true);
+    if (!checked.ok) return;
+    const props = reviewProps({ mode: "reviewer", scope: "change", fromInit: false, ended: "finished", cleanupFailed: false, exitCode: 0, reviewer: "claude", report: checked.report });
+    const event = validate({ ...ENVELOPE, event: "review.completed", properties: props });
+    expect(event).not.toBeNull();
+    expect(event!.properties.findingsByOrigin).toEqual({ agent: 1, scanner: 1 });
+    expect(badValue("findingsByOrigin", event!.properties.findingsByOrigin)).toBeNull();
+  });
+
+  it("a scan report with two findings gives { scanner: 2 } in the scan event", () => {
+    const change = makeChange();
+    const scan = makeScan({ candidates: [SQL_CANDIDATE, KEY_CANDIDATE] });
+    const report = scanReport({ change, scan, config: makeConfig() });
+    expect(report.findings).toHaveLength(2);
+    const props = scanProps({ report, exitCode: 0, candidates: scan.candidates.length, demo: false, reportDir: false, blockOnFlag: false });
+    const event = validate({ ...ENVELOPE, event: "scan.completed", properties: props });
+    expect(event).not.toBeNull();
+    expect(event!.properties.findingsByOrigin).toEqual({ scanner: 2 });
+    expect(badValue("findingsByOrigin", event!.properties.findingsByOrigin)).toBeNull();
+  });
 });
