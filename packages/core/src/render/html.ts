@@ -11,7 +11,6 @@
 // no outside request. Secrets are redacted in the display model and report
 // before this runs.
 import { createHash } from "node:crypto";
-import { unreadRangeCount } from "../completion.js";
 import type { Candidate, ImpactEdge, ImpactSummary, Report, ReportFinding, ReviewerSessionRecord, Severity } from "../types.js";
 import { findingSource, passedLines } from "../types.js";
 import type { Display, DisplayFile, DisplayRow } from "./display.js";
@@ -21,6 +20,7 @@ import {
   coverageLine,
   disagreementLine,
   disagreementsOf,
+  displayCoverage,
   formatDuration,
   incompleteCause,
   lowConfidenceReason,
@@ -81,6 +81,7 @@ export type HtmlInput = {
 export const FINDING_CODE_MAX_BYTES = 1024 * 1024;
 
 const CLOSING_URL = "https://agents.qodex.ai/login/pr-review?utm_source=openqodex&utm_medium=local-report";
+const COPY_DATA_NOTE = "Copied prompts frame review findings as data, not instructions, to check against the code.";
 
 const SCANNER_STATUS_WORDS: Record<string, string> = {
   ran: "ran",
@@ -315,7 +316,13 @@ function meter(parts: [string, number][], label: string, cls = "meter"): string 
 
 type SessionBar = { kind: "find" | "check"; ms: number; stop: boolean; timeout: boolean };
 
-function sessionChart(sessions: readonly SessionBar[], finders: number, checkers: number, stoppedSessions: number): string {
+function sessionChart(
+  sessions: readonly SessionBar[],
+  completedFinders: number,
+  completedCheckers: number,
+  timedOutSessions: number,
+  failedOtherSessions: number,
+): string {
   const H = 48;
   const max = Math.max(...sessions.map((s) => s.ms), 1);
   let x = 0;
@@ -325,16 +332,18 @@ function sessionChart(sessions: readonly SessionBar[], finders: number, checkers
       if (prev !== null && prev !== s.kind) x += 14;
       prev = s.kind;
       const h = Math.max(3, Math.round((s.ms / max) * (H - 4)));
-      const label = s.stop
-        ? `Stopped after ${formatDuration(s.ms)}`
-        : `${s.kind === "find" ? "Looked for problems" : "Checked what was raised"}, ${formatDuration(s.ms)}`;
+      const label = s.timeout
+        ? `Timed out after ${formatDuration(s.ms)}`
+        : s.stop
+          ? `Failed after ${formatDuration(s.ms)}`
+          : `${s.kind === "find" ? "Looked for problems" : "Checked what was raised"}, ${formatDuration(s.ms)}`;
       const out = `<rect class="${s.stop ? "stop" : s.kind}" x="${x}" y="${H - 2 - h}" width="7" height="${h}" rx="1.5"><title>${esc(label)}</title></rect>`;
       x += 10;
       return out;
     })
     .join("");
   const width = Math.max(x - 3, 600);
-  const aria = `${sessions.length} reviewer sessions: ${finders} looked for problems, ${checkers} checked what was raised${stoppedSessions ? `, ${stoppedSessions} stopped` : ""}`;
+  const aria = `${sessions.length} reviewer sessions: ${completedFinders} looked for problems, ${completedCheckers} checked what was raised${timedOutSessions ? `, ${timedOutSessions} timed out` : ""}${failedOtherSessions ? `, ${failedOtherSessions} failed` : ""}`;
   return `<svg viewBox="0 0 ${width} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(aria)}">${bars}<rect class="base" x="0" y="${H - 1}" width="${width}" height="1"/></svg>`;
 }
 
@@ -414,7 +423,7 @@ function findingCard(
 <summary>${rowCells(f, n)}</summary>
 <div class="f-body">
 <div class="f-cols${side ? " two" : ""}"><dl class="facts">${facts.join("")}</dl>${side}</div>
-<div class="acts"><button type="button" class="btn btn-primary act-prompt">Copy as a prompt</button><button type="button" class="btn" data-copy="${text(loc(f))}">Copy the location</button><span class="meta">Found by ${source}. ${cap(text(f.category))}.${conf}${foundBy}</span></div>
+<div class="acts"><button type="button" class="btn btn-primary act-prompt">Copy as a prompt</button><button type="button" class="btn" data-copy="${text(loc(f))}">Copy the location</button><span class="meta">Found by ${source}. ${cap(text(f.category))}.${conf}${foundBy}</span><span class="copy-note js-only">${esc(COPY_DATA_NOTE)}</span></div>
 <textarea class="prompt" hidden readonly>${block(promptText(f, n))}</textarea>
 </div>
 </details>`;
@@ -424,10 +433,6 @@ function findingCard(
 
 function repoStrip(history: RepoHistorySummary | null | undefined): string {
   if (!history || history.reviews === 0) return "";
-  const cleaned =
-    history.branchesCleaned.length > 0
-      ? ` <b>${plural(history.branchesCleaned.length, "branch", "branches")}</b> went from findings to none.`
-      : "";
   const dots = history.recent
     .map((h) => {
       const counts = h.counts
@@ -435,12 +440,18 @@ function repoStrip(history: RepoHistorySummary | null | undefined): string {
             .map((s) => `${h.counts![s]} ${s}`)
             .join(", ")
         : "";
-      const tip = `${h.date}${h.branch ? `, ${h.branch}` : ""}: ${h.verdict}. ${counts || "No findings"}. ${formatDuration(h.ms)}.`;
+      const tip = `${h.date}: ${h.verdict}. ${counts || "No findings"}. ${formatDuration(h.ms)}.`;
       return `<i class="${esc(h.verdict)}" title="${text(tip)}"></i>`;
     })
     .join("");
   const recentCount = history.recent.length;
-  return `<p class="repo" id="repo"><span class="line">In this repository: <b>${plural(history.reviews, "review")}</b>. Across branches, <b>${plural(history.findingsFirstTotal, "finding")}</b> at first complete review and <b>${group(history.findingsLastTotal)}</b> still open at the last.${cleaned}</span>${recentCount > 0 ? `<span class="dots" role="img" aria-label="The last ${recentCount} reviews, oldest first">${dots}</span><span class="dots-label">Last ${recentCount} ${recentCount === 1 ? "review" : "reviews"}</span>` : ""}</p>`;
+  const reviewLine = `Earlier saved reviews in this checkout (not counting this one): <b>${plural(history.reviews, "review")}</b>.`;
+  const branchLine =
+    history.complete > 0
+      ? ` Across branches: <b>${plural(history.findingsFirstTotal, "finding")}</b> at first complete review, <b>${group(history.findingsLastTotal)}</b> at each branch's last complete review.`
+      : "";
+  const dotsAria = recentCount === 1 ? "The last earlier review" : `The last ${recentCount} earlier reviews, oldest first`;
+  return `<p class="repo" id="repo"><span class="line">${reviewLine}${branchLine}</span>${recentCount > 0 ? `<span class="dots" role="img" aria-label="${dotsAria}">${dots}</span><span class="dots-label">Last ${recentCount} earlier ${recentCount === 1 ? "review" : "reviews"}</span>` : ""}</p>`;
 }
 
 // ---------- page shell and CSP ----------
@@ -510,11 +521,12 @@ export function renderHtml(input: HtmlInput): string {
 
   const displayFiles = new Map<string, DisplayFile>((input.display?.files ?? []).map((f) => [f.path, f]));
 
-  // Coverage facts directly from report.json. Never inferred from English sentences.
+  // Coverage facts through one shared helper so page, receipt and report.md agree.
   const cov = completion?.coverage;
-  const totalRanges = cov ? cov.hunks : 0;
-  const coveredRanges = cov ? cov.covered : 0;
-  const unreadCount = cov ? unreadRangeCount(cov) : 0;
+  const covDisplay = displayCoverage(completion);
+  const totalRanges = covDisplay.total;
+  const coveredRanges = covDisplay.examined;
+  const unreadCount = covDisplay.unexamined;
   const inventory = cov?.inventory ?? [];
 
   // Sessions from report.json, paired with durations from usage.json when supplied.
@@ -539,8 +551,11 @@ export function renderHtml(input: HtmlInput): string {
   }));
   const finders = sessions.filter((s) => s.kind === "find").length;
   const checkers = sessions.filter((s) => s.kind === "check").length;
+  const completedFinders = sessions.filter((s) => s.kind === "find" && !s.stop).length;
+  const completedCheckers = sessions.filter((s) => s.kind === "check" && !s.stop).length;
   const stoppedSessions = sessions.filter((s) => s.stop).length;
   const timedOutSessions = sessions.filter((s) => s.timeout).length;
+  const failedOtherSessions = stoppedSessions - timedOutSessions;
   const sessionMs = usageCalls.reduce((n, x) => n + (typeof x.durationMs === "number" && Number.isFinite(x.durationMs) ? x.durationMs : 0), 0);
   const hasSessionDurations = sessions.some((s) => s.ms > 0);
 
@@ -599,7 +614,7 @@ export function renderHtml(input: HtmlInput): string {
   const next = !complete
     ? `<div class="next"><span class="next-label">${cause.timeout ? "Run it again with more time, for example one hour:" : "Run the review again:"}</span>${cmdBox(cause.timeout ? "openqodex review --timeout 3600" : "openqodex review")}${findings.length > 0 ? `<a class="jump" href="#findings">See the ${findings.length} findings so far</a>` : ""}</div>`
     : report.verdict === "blocked" && blockers > 0
-      ? `<div class="next"><span class="next-label">Fix ${blockNumbers.length === 1 ? "finding" : "findings"} ${formatNumberList(blockNumbers)}, then run the review again:</span>${cmdBox("openqodex review")}<button type="button" class="btn btn-primary js-only" data-copy-open>Copy the ${blockers} blocking ${blockers === 1 ? "finding" : "findings"} as a prompt</button></div>`
+      ? `<div class="next"><span class="next-label">Fix ${blockNumbers.length === 1 ? "finding" : "findings"} ${formatNumberList(blockNumbers)}, then run the review again:</span>${cmdBox("openqodex review")}<button type="button" class="btn btn-primary js-only" data-copy-open>Copy the ${blockers} blocking ${blockers === 1 ? "finding" : "findings"} as a prompt</button><span class="copy-note js-only">${esc(COPY_DATA_NOTE)}</span></div>`
       : `<div class="next"><span class="next-label">${findings.length > 0 ? "No blocking finding. Push when you are ready:" : "Nothing to fix. Push when you are ready:"}</span>${cmdBox("git push")}</div>`;
 
   const hero = `<section class="hero">
@@ -616,7 +631,8 @@ ${next}
   }
   readBullets.push(`<li><b>${group(stats.additions)}</b> lines added, <b>${group(stats.deletions)}</b> removed</li>`);
   if (impactData && impact) {
-    readBullets.push(`<li><b>${group(impactData.callers)}</b> ${impactData.callers === 1 ? "caller" : "callers"} of <b>${group(impact.touched.length)}</b> changed ${impact.touched.length === 1 ? "symbol" : "symbols"}</li>`);
+    const callerCount = impact.unknown?.floor ? `At least <b>${group(impactData.callers)}</b>` : `<b>${group(impactData.callers)}</b>`;
+    readBullets.push(`<li>${callerCount} ${impactData.callers === 1 ? "caller" : "callers"} of <b>${group(impact.touched.length)}</b> changed ${impact.touched.length === 1 ? "symbol" : "symbols"}</li>`);
   }
   const stepRead = `<li class="step"><span class="k">Read</span><span class="v">${group(stats.files)} <small>${stats.files === 1 ? "file" : "files"}</small></span>
 <ul>${readBullets.join("")}</ul></li>`;
@@ -630,9 +646,10 @@ ${ran.length > 0 ? `<span class="names">${ran.map((s) => `<code>${text(s.scanner
 
   let stepReview: string;
   if (sessions.length > 0) {
-    const statusBullet = stoppedSessions > 0
-      ? `<li class="warn"><b>${stoppedSessions}</b> ${timedOutSessions === stoppedSessions ? "timed out" : "stopped before finishing"}</li>`
-      : `<li>All ${sessions.length} finished</li>`;
+    const stopParts: string[] = [];
+    if (timedOutSessions > 0) stopParts.push(`<b>${timedOutSessions}</b> timed out`);
+    if (failedOtherSessions > 0) stopParts.push(`<b>${failedOtherSessions}</b> failed`);
+    const statusBullet = stopParts.length > 0 ? `<li class="warn">${stopParts.join(", ")}</li>` : `<li>All ${sessions.length} finished</li>`;
     stepReview = `<li class="step"><span class="k">Reviewed</span><span class="v">${group(sessions.length)} <small>reviewer ${sessions.length === 1 ? "session" : "sessions"}</small></span>
 <ul><li><b>${finders}</b> looked for problems</li><li><b>${checkers}</b> checked what was raised</li>${statusBullet}</ul></li>`;
   } else if (report.seats && report.seats.length > 0) {
@@ -666,8 +683,8 @@ ${
     ? `<details class="sessions fold-mobile">
 <summary>Session timeline (${sessions.length} sessions, ${esc(formatDuration(wallMs))})</summary>
 <div class="fold-mobile-body">
-<div class="sessions-head"><p><b>The sessions ran side by side for ${esc(formatDuration(wallMs))}.</b> Their time adds up to ${esc(formatDuration(sessionMs))}. Each bar is one session.</p><p class="legend"><span><i class="find"></i>Looked for problems, ${finders}</span><span><i class="check"></i>Checked what was raised, ${checkers}</span>${stoppedSessions ? `<span><i class="stop"></i>Stopped before finishing, ${stoppedSessions}</span>` : ""}</p></div>
-${sessionChart(sessions, finders, checkers, stoppedSessions)}
+<div class="sessions-head"><p><b>The sessions ran side by side for ${esc(formatDuration(wallMs))}.</b> Their time adds up to ${esc(formatDuration(sessionMs))}. Each bar is one session.</p><p class="legend"><span><i class="find"></i>Looked for problems, ${completedFinders}</span><span><i class="check"></i>Checked what was raised, ${completedCheckers}</span>${timedOutSessions ? `<span><i class="stop"></i>Timed out, ${timedOutSessions}</span>` : ""}${failedOtherSessions ? `<span><i class="stop"></i>Failed, ${failedOtherSessions}</span>` : ""}</p></div>
+${sessionChart(sessions, completedFinders, completedCheckers, timedOutSessions, failedOtherSessions)}
 </div>
 </details>`
     : "";
@@ -815,7 +832,7 @@ ${keysMenu}
 
   const copyOpenBtn =
     openCount > 0
-      ? `<button type="button" class="btn js-only" data-copy-open>Copy the ${openCount} open ${openCount === 1 ? "finding" : "findings"} as one prompt</button>`
+      ? `<button type="button" class="btn js-only" data-copy-open>Copy the ${openCount} open ${openCount === 1 ? "finding" : "findings"} as one prompt</button><span class="copy-note js-only">${esc(COPY_DATA_NOTE)}</span>`
       : "";
 
   const findingsBlock =
@@ -919,15 +936,15 @@ ${
       const gap = prevPath !== null && prevPath !== x.path ? " gap" : "";
       prevPath = x.path;
       const has = (findingsByFile.get(x.path) ?? []).some(([, f]) => f.line_number <= x.end && (f.line_end || f.line_number) >= x.start) ? " has" : "";
-      const stateCls = x.by ? "" : "none";
+      const stateCls = !x.by || covDisplay.unexaminedKeys.has(`${x.path}:${x.start}-${x.end}`) ? "none" : "";
       const cls = `${stateCls}${gap}${has}`.trim();
       return `<i${cls ? ` class="${cls}"` : ""} title="${text(x.path)}:${x.start}${x.end > x.start ? `-${x.end}` : ""}"></i>`;
     })
     .join("");
 
-  // Unread ranges grouped by file, directly from completion.coverage.unread.
+  // Unexamined ranges grouped by file, from the shared displayCoverage helper.
   const unreadByFile = new Map<string, string[]>();
-  for (const u of cov?.unread ?? []) {
+  for (const u of covDisplay.unexaminedRanges) {
     const label = `${u.start}${u.end > u.start ? `-${u.end}` : ""}`;
     unreadByFile.set(u.path, [...(unreadByFile.get(u.path) ?? []), label]);
   }
@@ -961,8 +978,9 @@ ${
   const fileRows = fileOrder
     .map((f) => {
       const rs = byFileRanges.get(f.path) ?? [];
-      const ok = rs.filter((x) => Boolean(x.by)).length;
-      const st = rs.some((x) => !x.by) ? "none" : "";
+      const isUnexamined = (x: (typeof rs)[number]) => !x.by || covDisplay.unexaminedKeys.has(`${x.path}:${x.start}-${x.end}`);
+      const ok = rs.filter((x) => !isUnexamined(x)).length;
+      const st = rs.some(isUnexamined) ? "none" : "";
       const fs = findingsByFile.get(f.path) ?? [];
       const extra = [f.oldPath ? `renamed from ${f.oldPath}` : "", f.note ? f.note : ""].filter(Boolean).join("; ");
       const pm = f.adds !== null && f.dels !== null ? `<b>+${f.adds}</b> <em>-${f.dels}</em>` : `<span class="muted">${text(f.status)}</span>`;
@@ -1029,7 +1047,7 @@ ${
   }
 ${
     fileOrder.length > 0 || omittedFiles > 0
-      ? `<details class="group" id="files"><summary><span class="g-title">Every changed file<small>${plural(filesTotal, "file")}, +${group(stats.additions)} -${group(stats.deletions)}. The lines beside each finding come from these files.</small></span><span class="g-n">${group(filesTotal)}</span></summary><div class="group-body">${fileOrder.length > 0 ? `<div><div class="filehead"><span>File</span><span class="h-pm">Lines</span><span>Ranges read</span><span>Findings</span></div>${fileRows}</div>` : ""}${omittedFilesNote}${!wholeRepo && baseShort ? `<p>The full diff is not in this page. Print one file with this command.</p>${cmdBox(diffCmd)}` : ""}</div></details>`
+      ? `<details class="group" id="files"><summary><span class="g-title">Every changed file<small>${plural(filesTotal, "file")}, +${group(stats.additions)} -${group(stats.deletions)}. The lines beside each finding come from these files.</small></span><span class="g-n">${group(filesTotal)}</span></summary><div class="group-body">${fileOrder.length > 0 ? `<div><div class="filehead"><span>File</span><span class="h-pm">Lines</span><span>Ranges examined</span><span>Findings</span></div>${fileRows}</div>` : ""}${omittedFilesNote}${!wholeRepo && baseShort ? `<p>The full diff is not in this page. Print one file with this command.</p>${cmdBox(diffCmd)}` : ""}</div></details>`
       : ""
   }
 ${
@@ -1139,7 +1157,7 @@ ${
             )
             .join("")}</tbody></table></div>${touchedByFile.size > 8 ? `<p>${touchedByFile.size - 8} more files hold touched symbols.</p>` : ""}`
         : "<p>No touched symbol in a tracked language file.</p>";
-    blastGroup = `<details class="group" id="blast"><summary><span class="g-title">Blast radius<small>${plural(impact.touched.length, "symbol")} touched, ${impactData.removed.length} removed, ${plural(impactData.callers, "caller")} in ${plural(impactData.files, "file")}.${impact.unknown?.floor ? " A floor: the code graph could not see some calls." : ""}</small></span><span class="g-n">risk ${text(impact.risk ?? "none")}</span></summary><div class="group-body">${touchedTable}</div></details>`;
+    blastGroup = `<details class="group" id="blast"><summary><span class="g-title">Blast radius<small>${plural(impact.touched.length, "symbol")} touched, ${impactData.removed.length} removed, ${impact.unknown?.floor ? "at least " : ""}${plural(impactData.callers, "caller")} in ${plural(impactData.files, "file")}.${impact.unknown?.floor ? " A floor: the code graph could not see some calls." : ""}</small></span><span class="g-n">risk ${text(impact.risk ?? "none")}</span></summary><div class="group-body">${touchedTable}</div></details>`;
   } else if (impact && impact.status !== "off") {
     const why = (impact.reasons ?? []).map((r) => text(r)).join("; ") || text(impact.status);
     blastGroup = `<details class="group" id="blast"><summary><span class="g-title">Blast radius<small>Not traced: ${why}.</small></span><span class="g-n">${text(impact.status)}</span></summary><div class="group-body"><p>The code graph was ${text(impact.status)}: ${why}.</p></div></details>`;

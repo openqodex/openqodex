@@ -53,7 +53,7 @@ it("7k. eleven unread ranges keep all eleven entries in JSON, Markdown, HTML and
 it("7k. the receipt summarizes eleven unread ranges in one line and points to the report", () => {
   const receipt = renderReceipt(unreadReport(), paths);
   expect(receipt).toContain("Review incomplete: 11 changed ranges were not examined");
-  expect(receipt).toContain("Not reviewed: 11 of 11 changed ranges, in 11 files.");
+  expect(receipt).toContain("Not examined: 11 of 11 changed ranges, in 11 files.");
   expect(receipt).not.toContain("src/file11.ts:1-5");
   expect(receipt).toContain(`Report: ${paths.html}`);
 });
@@ -63,7 +63,7 @@ it("3. per-file coverage keeps brief, page and read labels for all files", () =>
   const extra = Array.from({ length: 11 }, (_, i) => ({ path: `src/extra${i + 1}.ts`, start: 1, end: 2, deletion: false }));
   const coverage = readCoverage({ change: makeChange(), obligations: [{ ...hunk, end: 3000 }, { ...hunk, start: 3001, end: 6000 }, { ...hunk, start: 6001 }, ...extra], briefCarried: [{ ...hunk, end: 3000 }, { ...hunk, start: 3001, end: 6000 }, ...extra], delivered: [{ ...hunk, start: 6001, end: 6400 }], trace: [{ tool: "Read", path: hunk.path, range: [1, 7000], ok: true, inside: true }] });
   const r = report(coverage);
-  expect(renderReceipt(r, paths)).toContain("Reviewed: all 14 changed ranges.");
+  expect(renderReceipt(r, paths)).toContain("Examined: all 14 changed ranges.");
   const expected = "src/big.ts: 1-3000 brief, 3001-6000 brief, 6001-6400 page, 6401-7000 read";
   const md = renderReview(r, { format: "markdown" });
   const html = renderHtml({ report: r, display: null });
@@ -80,7 +80,7 @@ it("4. a complete review prints the reviewed ranges line in the receipt", () => 
   const refs = ["brief.ts", "page.ts", "read.ts"].map((path) => ({ path, start: 1, end: 2, deletion: false }));
   const coverage = readCoverage({ change: makeChange(), obligations: refs, briefCarried: [refs[0]!], delivered: [refs[1]!], trace: [{ tool: "Read", path: "read.ts", range: [1, 2], ok: true, inside: true }] });
   const receipt = renderReceipt(report(coverage), paths);
-  expect(receipt.split("\n").filter((line) => line.startsWith("Reviewed:"))).toEqual(["Reviewed: all 3 changed ranges."]);
+  expect(receipt.split("\n").filter((line) => line.startsWith("Examined:"))).toEqual(["Examined: all 3 changed ranges."]);
 });
 
 it("5. digested-only files keep their structural summary label in report.md and HTML", () => {
@@ -88,12 +88,12 @@ it("5. digested-only files keep their structural summary label in report.md and 
   const r = report(readCoverage({ change: makeChange(), obligations: [ref], digestCarried: [ref], trace: [] }));
   expect(renderReview(r, { format: "markdown" })).toContain("runs/x.json: 1-11710 structural summary");
   expect(renderHtml({ report: r, display: null })).toContain("runs/x.json: 1-11710 structural summary");
-  expect(renderReceipt(r, paths)).toContain("Reviewed: all 1 changed range.");
+  expect(renderReceipt(r, paths)).toContain("Examined: all 1 changed range.");
 });
 
 it("6. legacy receipts print plain reviewed counts without inventing labels", () => {
   const r = report({ hunks: 2, covered: 2, unread: [], files_read: [], files_not_read: [] });
-  expect(renderReceipt(r, paths)).toContain("Reviewed: all 2 changed ranges.");
+  expect(renderReceipt(r, paths)).toContain("Examined: all 2 changed ranges.");
   delete r.completion;
   expect(renderReceipt(r, paths)).not.toContain("Changed ranges:");
 });
@@ -101,7 +101,7 @@ it("6. legacy receipts print plain reviewed counts without inventing labels", ()
 it("C3 fix 1. separated brief pieces count as one range before fallback reads", () => {
   const h = { path: "a.py", start: 1, end: 10, deletion: false };
   const coverage = readCoverage({ change: makeChange(), obligations: [h], briefCarried: [{ ...h, end: 3 }, { ...h, start: 7 }], trace: [{ tool: "Read", path: h.path, range: [4, 6], ok: true, inside: true }] });
-  expect(renderReceipt(report(coverage), paths)).toContain("Reviewed: all 1 changed range.");
+  expect(renderReceipt(report(coverage), paths)).toContain("Examined: all 1 changed range.");
 });
 
 it("C3 fix 4. unread deletion fragment prints before a later brief fragment", () => {

@@ -1,5 +1,6 @@
 // Wording shared by the renderers and the brief, so the terminal, the
 // markdown report and the brief say the same thing the same way.
+import { unreadRangeCount } from "../completion.js";
 import { DISABLED_REASON } from "../config.js";
 import { entryLabel } from "../reviewers.js";
 import { SEVERITIES, atOrAbove } from "../severity.js";
@@ -350,7 +351,7 @@ export function incompleteCause(record: AnyCompletionRecord | undefined | null):
   if (missing.length === 0) return { cause: "this is not a review of the change", timeout: false };
   const first = missing[0]!.trim();
   const cap = /timed out and was stopped at the ([^;]+)/i.exec(first);
-  if (cap) return { cause: `the reviewer stopped at the ${cap[1]!.trim()}`, timeout: true };
+  if (cap) return { cause: `the reviewer timed out at the ${cap[1]!.trim()}`, timeout: true };
   if (/timed out/i.test(first)) return { cause: first.split(";")[0]!.trim(), timeout: true };
   const cand = /^(\d+) scanner candidates? (?:has|have) no disposition$/.exec(first);
   if (cand) {
@@ -358,6 +359,59 @@ export function incompleteCause(record: AnyCompletionRecord | undefined | null):
     return { cause: `${n} scanner ${n === 1 ? "candidate was" : "candidates were"} not checked`, timeout: false };
   }
   return { cause: first.split(";")[0]!.trim() || "this is not a review of the change", timeout: false };
+}
+
+export type DisplayUnreadRange = {
+  path: string;
+  start: number;
+  end: number;
+};
+
+export type DisplayCoverage = {
+  total: number;
+  examined: number;
+  unexamined: number;
+  unexaminedRanges: DisplayUnreadRange[];
+  unexaminedKeys: ReadonlySet<string>;
+  unexaminedFiles: number;
+};
+
+const MISSING_HUNK = /^hunk \S+ of (.+):(\d+)-(\d+) was not examined\b/;
+
+// Coverage counts for display across report.html, report.md and the receipt.
+// When an older saved report lists more distinct unexamined ranges in `missing`
+// than its stored `coverage.unread` recorded, display uses the larger distinct
+// count so every view agrees without rewriting report.json.
+export function displayCoverage(record: AnyCompletionRecord | undefined | null): DisplayCoverage {
+  const cov = record?.coverage;
+  if (!cov) {
+    return { total: 0, examined: 0, unexamined: 0, unexaminedRanges: [], unexaminedKeys: new Set(), unexaminedFiles: 0 };
+  }
+  const total = cov.hunks;
+  const storedUnread = unreadRangeCount(cov);
+  const distinct = new Map<string, DisplayUnreadRange>();
+  const add = (path: string, start: number, end: number) => {
+    const key = `${path}:${start}-${end}`;
+    if (!distinct.has(key)) distinct.set(key, { path, start, end });
+  };
+  for (const u of cov.unread ?? []) add(u.path, u.start, u.end);
+  for (const line of record.missing ?? []) {
+    const m = MISSING_HUNK.exec(line);
+    if (m) add(m[1]!, Number(m[2]), Number(m[3]));
+  }
+  const listedCount = distinct.size;
+  const unexamined = listedCount > storedUnread ? (total > 0 ? Math.min(total, listedCount) : listedCount) : storedUnread;
+  const examined = listedCount > storedUnread ? Math.max(0, total - unexamined) : cov.covered;
+  const unexaminedRanges = [...distinct.values()];
+  const unexaminedFiles = new Set(unexaminedRanges.map((r) => r.path)).size;
+  return {
+    total,
+    examined,
+    unexamined,
+    unexaminedRanges,
+    unexaminedKeys: new Set(distinct.keys()),
+    unexaminedFiles,
+  };
 }
 
 // "1h 36m", "27m 11s", "45s".

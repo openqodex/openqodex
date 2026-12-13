@@ -60,6 +60,6 @@ it("3. a report without the field has no mode line", () => {
 
 it("4. receipt summarizes reviewed changed ranges in plain words", () => {
   for (const r of [report(), report({ mode: "one-step", source: "config", reason: null }), report({ mode: "staged", source: "config", reason: null })]) {
-    expect(renderReceipt(r, paths)).toContain("Reviewed: all 2 changed ranges.");
+    expect(renderReceipt(r, paths)).toContain("Examined: all 2 changed ranges.");
   }
 });

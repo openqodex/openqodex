@@ -2051,5 +2051,5 @@ it("does not credit briefCarried for a finder that started and timed out, so unr
   expect(r.missing).toContain("hunk h3 of c.txt:1-1 was not examined by the all pass");
   const record = completionRecord({ change: f.change, reviewer: { driver: "codex", version: "test", pid: null, started_at: "now", ended_at: "now", duration_ms: 1000, rounds: 2, usage: { turns: 1, input_tokens: null, output_tokens: null, cost_usd: null }, sessions: r.sessions }, snapshot: { tree: null, before: "same", after: "same" }, candidates: { total: 0, disposed: 0 }, coverage, trace: [], submissionErrors: [], wholeRepo: false, missing: r.missing });
   const receipt = renderReceipt({ ...r.report, completion: record }, { html: "/r/report.html", md: "/r/report.md", color: false });
-  expect(receipt).toContain("Not reviewed: 2 of 3 changed ranges, in 2 files.");
+  expect(receipt).toContain("Not examined: 2 of 3 changed ranges, in 2 files.");
 });

@@ -6,7 +6,7 @@
 //   and clean tool-written headings.
 // - renderFindingDetails: full text of named findings for `openqodex findings`.
 import pc from "picocolors";
-import { deletionLabel, deletionLabels, unreadRangeCount } from "../completion.js";
+import { deletionLabel, deletionLabels } from "../completion.js";
 import { hunkFragmentLabel } from "../delivery.js";
 import type { CompletionRecord, ModelCompletionRecord, Report, ReportFinding, ReviewerRecord, Severity } from "../types.js";
 import { passedLines } from "../types.js";
@@ -19,6 +19,7 @@ import {
   disagreementLine,
   disagreementsOf,
   display,
+  displayCoverage,
   escapeMarkdown,
   findingTitle,
   firstLine,
@@ -292,7 +293,7 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
   const { ordered, open, rest, threshold } = openFindings(report);
   const { files, additions, deletions } = report.stats;
   const cause = incompleteCause(record);
-  const unreadCount = record ? unreadRangeCount(record.coverage) : 0;
+  const cov = displayCoverage(record);
 
   // Block 1: verdict and change.
   const verdict = complete ? verdictLine(report) : `Review incomplete: ${cause.cause}`;
@@ -313,10 +314,9 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
   // Block 1b (incomplete only): unread ranges and next command.
   const blockIncomplete: string[] = [];
   if (!complete) {
-    if (record && unreadCount > 0 && record.coverage.hunks > 0) {
-      const unreadFiles = new Set(record.coverage.unread.map((h) => h.path)).size;
+    if (record && cov.unexamined > 0 && cov.total > 0) {
       blockIncomplete.push(
-        `Not reviewed: ${unreadCount} of ${record.coverage.hunks} changed ${record.coverage.hunks === 1 ? "range" : "ranges"}${unreadFiles > 0 ? `, in ${plural(unreadFiles, "file", "files")}` : ""}.`,
+        `Not examined: ${cov.unexamined} of ${cov.total} changed ${cov.total === 1 ? "range" : "ranges"}${cov.unexaminedFiles > 0 ? `, in ${plural(cov.unexaminedFiles, "file", "files")}` : ""}.`,
       );
     }
     blockIncomplete.push(
@@ -398,17 +398,17 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
     blockFindings.push(`${plural(notReviewed.length, "scanner candidate was", "scanner candidates were")} not checked by the reviewer and count toward the verdict; the report lists them.`);
   }
 
-  // Block 3: what was reviewed, usage, refused requests, convention notes.
+  // Block 3: what was examined, usage, refused requests, convention notes.
   const blockRun: string[] = [];
   const scanSummary = scannerShortSummary(report.scanners ?? []);
-  if (complete || unreadCount === 0) {
-    if (record && record.coverage.hunks > 0) {
-      const rangeText = unreadCount === 0
-        ? `all ${record.coverage.hunks} changed ${record.coverage.hunks === 1 ? "range" : "ranges"}.`
-        : `${record.coverage.covered} of ${record.coverage.hunks} changed ranges.`;
-      blockRun.push(`Reviewed: ${rangeText}${scanSummary ? ` ${scanSummary}` : ""}`);
+  if (complete || cov.unexamined === 0) {
+    if (record && cov.total > 0) {
+      const rangeText = cov.unexamined === 0
+        ? `all ${cov.total} changed ${cov.total === 1 ? "range" : "ranges"}.`
+        : `${cov.examined} of ${cov.total} changed ranges.`;
+      blockRun.push(`Examined: ${rangeText}${scanSummary ? ` ${scanSummary}` : ""}`);
     } else if (scanSummary) {
-      blockRun.push(`Reviewed: ${scanSummary}`);
+      blockRun.push(`Examined: ${scanSummary}`);
     }
   }
   const usageLine = receiptUsage(report);
@@ -537,11 +537,12 @@ function renderMarkdownReview(report: Report, specs?: readonly ReviewerSpec[]): 
   }
 
   // Overview table.
-  const reviewedCell = c
-    ? c.coverage.hunks > 0
-      ? unreadRangeCount(c.coverage) === 0
-        ? `all ${c.coverage.hunks} changed ${c.coverage.hunks === 1 ? "range" : "ranges"}`
-        : `${c.coverage.covered} of ${c.coverage.hunks} changed ranges`
+  const cov = displayCoverage(c);
+  const examinedCell = c
+    ? cov.total > 0
+      ? cov.unexamined === 0
+        ? `all ${cov.total} changed ${cov.total === 1 ? "range" : "ranges"}`
+        : `${cov.examined} of ${cov.total} changed ranges`
       : "0 changed ranges"
     : "not recorded";
   const notReviewed = report.not_reviewed ?? [];
@@ -551,7 +552,7 @@ function renderMarkdownReview(report: Report, specs?: readonly ReviewerSpec[]): 
   const scanners = report.scanners ?? [];
   const overview: [string, string][] = [
     ["Blocks at", threshold ? `${threshold} and above` : "none set, warnings only"],
-    ["Reviewed", reviewedCell],
+    ["Examined", examinedCell],
     ["Scanners", markdownText(coverageLine(scanners))],
   ];
   if (usageLine) overview.push(["Usage", markdownText(usageLine.replace(/^Usage:\s*/, ""))]);
@@ -565,10 +566,9 @@ function renderMarkdownReview(report: Report, specs?: readonly ReviewerSpec[]): 
 
   if (!complete) {
     const missing = c?.missing ?? ["no completion record"];
-    const unreadCount = c ? unreadRangeCount(c.coverage) : 0;
     const summarySentence =
-      c && unreadCount > 0 && c.coverage.hunks > 0
-        ? `${unreadCount} of ${c.coverage.hunks} changed ranges were not examined. An incomplete review does not block a push.`
+      c && cov.unexamined > 0 && cov.total > 0
+        ? `${cov.unexamined} of ${cov.total} changed ranges were not examined. An incomplete review does not block a push.`
         : "The review did not finish. An incomplete review does not block a push.";
     out.push("## Missing", "", summarySentence, "");
     out.push(`<details><summary>Missing details (${missing.length})</summary>`, "");
@@ -699,7 +699,7 @@ function renderMarkdownReview(report: Report, specs?: readonly ReviewerSpec[]): 
   // What was reviewed.
   out.push("## What was reviewed", "");
   if (c) {
-    out.push(`- **Changed ranges:** ${c.coverage.covered} of ${c.coverage.hunks} examined.`);
+    out.push(`- **Changed ranges:** ${cov.examined} of ${cov.total} examined.`);
     if (c.refused?.length) out.push(`- **These requests were refused and were not served:** ${markdownText(c.refused.join(", "))}`);
     if (c.trace_complete === false) {
       const by = `not recorded by ${c.reviewer ? reviewerLabel(c.reviewer.driver, specs) : "the reviewer"}`;
