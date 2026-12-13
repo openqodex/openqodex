@@ -21,7 +21,7 @@ afterAll(cleanupFixtures);
 
 const reviewer: ReviewerRecord = { driver: "fixture", version: "1", pid: null, started_at: "now", ended_at: "now", duration_ms: 0, rounds: 1, usage: { turns: 1, input_tokens: null, output_tokens: null, cost_usd: null } };
 type Fixture = ReturnType<typeof fixture>;
-const find = (f: Fixture, extra = 0, count?: { local: number; contracts: number }) => (unit: ReviewUnit, pass: "local" | "contracts") => {
+const find = (f: Fixture, extra = 0, count?: { all: number; local: number; contracts: number }) => (unit: ReviewUnit, pass: import("@openqodex/core").FindPass) => {
   if (count) count[pass]++;
   return buildFindBrief({ ...f, secrets: [], lenses: [], instructions: extra ? "r".repeat(extra) : undefined }, unit, pass);
 };
@@ -79,13 +79,14 @@ it("R4.21 refuses to cut a removed line for a library caller on a change with no
   expect(registeredSecrets(f.change)).toBeUndefined();
 });
 
-it("R4.22 renders each short unit's brief once, by the local pass alone", () => {
+it("R4.22 renders each short unit's brief once, by the merged all pass alone", () => {
   const f = fixture(["a.txt", "b.txt"]);
-  const count = { local: 0, contracts: 0 };
+  const count = { all: 0, local: 0, contracts: 0 };
   const units = unitsOf(f.change, obligations(f.change, fragmentSnapshotText(f.dir)), (unit, both) => longestBrief(unit, find(f, 0, count), both));
   expect(units.length).toBeGreaterThan(0);
   expect(count.contracts).toBe(0);
-  expect(count.local).toBeGreaterThan(0);
+  expect(count.local).toBe(0);
+  expect(count.all).toBeGreaterThan(0);
 });
 
 it("R4.23 digests a top-level JSON string over the part budget", () => {

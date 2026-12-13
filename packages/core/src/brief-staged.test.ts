@@ -632,3 +632,23 @@ it("shows the verifier the context items given with the review, after the conven
   expect(text.indexOf("## Notes given with this review")).toBeLessThan(text.indexOf("## The file"));
   expect(buildVerifyBrief(args(), batch).text).not.toContain("given with this review\n");
 });
+
+it("merges correctness, safety, interfaces, conventions, docs, callers and surfaces into the all pass while keeping floor 0.5", () => {
+  expect(FINDER_CONFIDENCE_FLOOR).toBe(0.5);
+  const text = buildFindBrief(args({
+    hasGraph: true,
+    impactBlock: "## What this change reaches\n\nCaller list.",
+    neighbourhoodBlock: "## Callers of the changed declarations\n\n### search, declared at app/search.py:14",
+    surfaceBlock: "## Docs and surfaces this change touches\n\nREADME.md:3",
+  }), unit, "all").text;
+  expect(text).toContain("Pass: all");
+  expect(text).toContain("- Correctness:");
+  expect(text).toContain("- Safety:");
+  expect(text).toContain("- Interfaces:");
+  expect(text).toContain("- Conventions:");
+  expect(text).toContain("- Docs:");
+  expect(text).toContain("## Callers of the changed declarations");
+  expect(text).toContain('Then read "Callers of the changed declarations".');
+  expect(text).toContain("## Docs and surfaces this change touches");
+  expect(text).toContain("at confidence 0.5 or higher");
+});

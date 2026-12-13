@@ -871,7 +871,7 @@ describe("declared design verdict validation", () => {
           return reply(answer);
         }
         const parsed = JSON.parse(text.split("\nPrevious answer:")[0]!) as { unit: import("@openqodex/core").ReviewUnit; pass: string };
-        const isCodeUnit = parsed.unit.files.includes("lib/comparison.mjs") && parsed.pass === "local";
+        const isCodeUnit = parsed.unit.files.includes("lib/comparison.mjs") && (parsed.pass === "all" || parsed.pass === "local");
         const answer: FindAnswer = {
           version: "find-2",
           change_id: f.change.id,
@@ -979,7 +979,7 @@ describe("declared design verdict validation", () => {
           return reply(answer);
         }
         const parsed = JSON.parse(text.split("\nPrevious answer:")[0]!) as { unit: import("@openqodex/core").ReviewUnit; pass: string };
-        const isLocal = parsed.pass === "local";
+        const isLocal = parsed.pass === "all" || parsed.pass === "local";
         const answer: FindAnswer = {
           version: "find-2",
           change_id: f.change.id,

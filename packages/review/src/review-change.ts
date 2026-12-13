@@ -1315,14 +1315,15 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         (unit: ReviewUnit, pass: import("@openqodex/core").FindPass) => {
           const others = otherFilesOf(unit);
           const unitLenses = lensesForUnit(unit.files);
+          const includeContracts = pass === "all" || pass === "contracts";
           return {
             ...buildFindBrief({
               ...briefArgs,
               lenses: unitLenses,
-              neighbourhoodBlock: pass === "contracts"
+              neighbourhoodBlock: includeContracts
                 ? withCrossFile(() => renderContractsBlock(neighbourhood, unit.files), unit.files, others)
                 : withCrossFile(null, unit.files, others),
-              ...(pass === "contracts" ? { surfaceBlock: surfaceBlock(unit.files) } : {}),
+              ...(includeContracts ? { surfaceBlock: surfaceBlock(unit.files) } : {}),
             }, unit, pass),
             lenses: unitLenses,
           };
@@ -1393,7 +1394,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         const modelSessions: ModelSession[] = [];
         clock.enter("reviewer");
         const activeUnitCount = units.filter((u) => !(u.hunks.length > 0 && u.hunks.every((h) => h.exempt))).length;
-        say(`Reviewer: ${label}; staged review, ${activeUnitCount} units, ${activeUnitCount * 2} finder sessions, then verifiers; this takes several minutes`);
+        say(`Reviewer: ${label}; staged review, ${activeUnitCount} ${activeUnitCount === 1 ? "unit" : "units"}, ${activeUnitCount} finder ${activeUnitCount === 1 ? "session" : "sessions"}, then verifiers; this takes several minutes`);
         const stagedRun = await runStagedReview({
           snapshotDir: prep.snapshot.tree, change, citationChange: full, scan, config, manifest: stagedManifest, secrets: p.secrets, deadline, now: deps.now, traced, model: model !== null, timedOut: inputs.timedOut, confidenceFloor: inputs.confidenceFloor, instructionFiles: instructions.files, say, stopped: () => stopped || unserved !== null || unchecked !== null,
           inventory, units, findBrief,

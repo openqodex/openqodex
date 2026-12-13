@@ -68,7 +68,7 @@ export function buildFindBrief(args: StagedBriefArgs, unit: ReviewUnit, pass: Fi
     args.surfaceBlock ?? "",
     lensBlock(args.lenses, false, true),
     passBlock(pass),
-    findWork(args.hasGraph === true, pass === "contracts" && (args.neighbourhoodBlock ?? "").startsWith(CALLERS_HEADING)),
+    findWork(args.hasGraph === true, (pass === "all" || pass === "contracts") && (args.neighbourhoodBlock ?? "").startsWith(CALLERS_HEADING)),
     unit.digest ? "A structural summary replaces the lines of a file a parser understood. Judge the shape, the values, the counts and the outliers, and open any range with your tools when the summary leaves a question open." : "",
     findAnswerBlock(args.change, unit),
   ];
@@ -879,19 +879,30 @@ export function hunksBlock(change: Change, hunks: HunkRef[], secrets: string[]):
 }
 
 function passBlock(pass: FindPass): string {
+  const bullets = pass === "local"
+    ? [
+        "- Correctness: does the logic handle edge cases, error paths, data flow and defaults?",
+        "- Safety: check security, secrets, injection, auth, resources, concurrency, unbounded work and performance.",
+      ]
+    : pass === "contracts"
+      ? [
+          "- Interfaces: check callers and callees, compatibility, removed or changed behaviour, schema, config and API surface.",
+          "- Conventions: check repo rules, naming, wording, clarity and tests.",
+          "- Docs: check each changed doc line against the code it describes. Check each doc under \"Docs and surfaces this change touches\" against the changed code too.",
+        ]
+      : [
+          "- Correctness: does the logic handle edge cases, error paths, data flow and defaults?",
+          "- Safety: check security, secrets, injection, auth, resources, concurrency, unbounded work and performance.",
+          "- Interfaces: check callers and callees, compatibility, removed or changed behaviour, schema, config and API surface.",
+          "- Conventions: check repo rules, naming, wording, clarity and tests.",
+          "- Docs: check each changed doc line against the code it describes. Check each doc under \"Docs and surfaces this change touches\" against the changed code too.",
+        ];
   return [
     "## Your pass",
     "",
     `Pass: ${pass}`,
     "",
-    ...(pass === "local" ? [
-      "- Correctness: does the logic handle edge cases, error paths, data flow and defaults?",
-      "- Safety: check security, secrets, injection, auth, resources, concurrency, unbounded work and performance.",
-    ] : [
-      "- Interfaces: check callers and callees, compatibility, removed or changed behaviour, schema, config and API surface.",
-      "- Conventions: check repo rules, naming, wording, clarity and tests.",
-      "- Docs: check each changed doc line against the code it describes. Check each doc under \"Docs and surfaces this change touches\" against the changed code too.",
-    ]),
+    ...bullets,
   ].join("\n");
 }
 

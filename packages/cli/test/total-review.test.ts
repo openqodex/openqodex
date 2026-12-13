@@ -1211,7 +1211,7 @@ describe("the Action's review flags", () => {
     expect(readFileSync(join(folder, "report.md"), "utf8")).not.toContain("PLANTED");
     const reviewer = JSON.parse(readFileSync(join(folder, "reviewer.json"), "utf8"));
     expect(reviewer).toMatchObject({ started: true, driver: "claude", version: "9.9.9" });
-    expect(reviewer.sessions.map((s: { role: string }) => s.role)).toEqual(["finder:u1:local", "finder:u1:contracts", "verifier:1"]);
+    expect(reviewer.sessions.map((s: { role: string }) => s.role)).toEqual(["finder:u1:all", "verifier:1"]);
     for (const f of readdirSync(folder, { recursive: true })) {
       const item = statSync(join(folder, String(f)));
       expect(item.mode & 0o777).toBe(item.isDirectory() ? 0o700 : 0o600);

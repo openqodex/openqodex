@@ -125,7 +125,7 @@ export function synthesizeSummary(args: {
   const { units, findings, changedFiles } = args;
   const unitOrder = new Map(units.map((u, i) => [u.id, i]));
   const unitById = new Map(units.map((u) => [u.id, u]));
-  const passOrder = (role: string) => (role.endsWith(":local") ? 0 : 1);
+  const passOrder = (role: string) => (role.endsWith(":all") ? 0 : role.endsWith(":local") ? 1 : 2);
   const ordered = [...findings].sort(
     (a, b) =>
       (unitOrder.get(a.answer.unit) ?? Infinity) - (unitOrder.get(b.answer.unit) ?? Infinity) ||
@@ -408,7 +408,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
   const unitLenses = new Map<string, { name: string; confidenceFloor: number }>();
   try {
     const activeUnits = units.filter((unit) => !isExemptUnit(unit));
-    const jobs = activeUnits.flatMap((unit) => (["local", "contracts"] as const).map((pass) => ({ unit, pass }))).map((job, index) => ({ ...job, index }));
+    const jobs = activeUnits.map((unit, index) => ({ unit, pass: "all" as const, index }));
     await pool(jobs, FINDERS_CONCURRENCY, async ({ unit, pass, index }) => {
       let answer: FindAnswer | null = null;
       let last: string | null = null;
@@ -428,7 +428,8 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
             for (const h of unit.hunks) { h.note = last; notes.push(noteLine(h, last)); }
             break;
           }
-          run = start(attempt === 0 ? passRole : `${passRole}:retry1`, index * 10 + attempt, `Finder for unit ${unit.id} (${pass === "local" ? "correctness and safety" : "interfaces and conventions"})`, brief.text, unit.id);
+          const passLabel = pass === "all" ? "" : ` (${pass === "local" ? "correctness and safety" : "interfaces and conventions"})`;
+          run = start(attempt === 0 ? passRole : `${passRole}:retry1`, index * 10 + attempt, `Finder for unit ${unit.id}${passLabel}`, brief.text, unit.id);
           run.briefCarried = unit.digest ? [] : brief.carried;
           run.digestCarried = unit.digest ? unit.hunks.filter((h) => unit.digest!.processed.includes(h.id)) : [];
           began = true;
@@ -439,8 +440,9 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
               const result = checkFindAnswer(value, unit, citationChange, read, allowedLenses);
               checked = result;
               run!.examined = result.answer.examined;
-              const unread: Hunk[] = result.parsed && pass === "local" && !unit.digest ? unit.hunks.filter((h) => !h.exempt && !result.answer.examined.includes(h.id)) : [];
-              if (result.parsed && pass === "local") for (const h of undelivered(unit, brief.carried, trace, delivered)) if (!unread.some((u) => u.path === h.path && u.start === h.start && u.end === h.end && JSON.stringify(u.deletion) === JSON.stringify(h.deletion))) unread.push(h);
+              const checkCoverage = pass === "all" || pass === "local";
+              const unread: Hunk[] = result.parsed && checkCoverage && !unit.digest ? unit.hunks.filter((h) => !h.exempt && !result.answer.examined.includes(h.id)) : [];
+              if (result.parsed && checkCoverage) for (const h of undelivered(unit, brief.carried, trace, delivered)) if (!unread.some((u) => u.path === h.path && u.start === h.start && u.end === h.end && JSON.stringify(u.deletion) === JSON.stringify(h.deletion))) unread.push(h);
               return { report: null, errors: result.errors, notes: result.notes, unread, required: 0, disposed: 0 };
             },
             deliver: (unread, earlier) => deliverRanges({ snapshotDir: args.snapshotDir, unread: unread.filter((h) => unit.hunks.some((u) => u.id === h.id)), earlier, secrets: args.secrets, change }),
@@ -960,7 +962,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     }
     return { report, submission, sessions, trace, usage: { calls, totals: usageTotals(calls) }, rounds, verdicts, missing: [...new Set(missing)], causes, required: requiredCandidates(scan, config).length, disposed: requiredCandidates(scan, config).filter((c) => !unverified.has(c.id)).length, obligations: hunks, briefCarried: sent.flatMap((r) => r.briefCarried), digestCarried: sent.flatMap((r) => r.digestCarried), delivered: runs.flatMap((r) => r.talk.carried.slice(0, Math.max(0, (r.session.sentRounds ?? r.talk.rounds) - 1)).flat()),
       answered: findings.length > 0 || verified.length > 0,
-      finishedUnits: units.filter((u) => isExemptUnit(u) || (["local", "contracts"] as const).every((pass) => findings.some((f) => f.passRole === `finder:${u.id}:${pass}`))).map((u) => u.id),
+      finishedUnits: units.filter((u) => isExemptUnit(u) || findings.some((f) => f.passRole === `finder:${u.id}:all`) || (["local", "contracts"] as const).every((pass) => findings.some((f) => f.passRole === `finder:${u.id}:${pass}`))).map((u) => u.id),
       unverifiedFiles: [...new Set(allCandidates.filter((c) => unverified.has(c.id)).flatMap((c) => [candidateFile(c), ...(c.kind === "finder" ? units.filter((u) => c.foundBy.some((role) => role.startsWith(`finder:${u.id}:`))).flatMap((u) => [...u.files, ...u.hunks.map((h) => h.path)]) : [])]))] };
   } finally {
     clearInterval(heartbeat);

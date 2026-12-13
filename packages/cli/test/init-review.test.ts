@@ -125,7 +125,7 @@ describe("the review init ends with", () => {
   it("1. with a change, prints the receipt of a complete review, whose report names the reviewer", async () => {
     const driver = fake();
     await reviewAfterInit({ repoRoot: repo(true), runner: "openqodex", interactive: false, drivers: [driver] });
-    expect(driver.started).toBe(2);
+    expect(driver.started).toBe(1);
     // The config disables both scanners: the developer's choice, not a gap.
     expect(out).toContain("Passed: no findings");
     const md = /^Markdown: (\/.+\/report\.md)$/m.exec(out)?.[1];
@@ -427,7 +427,7 @@ describe("7. what init wrote is not part of the first review", () => {
     appendFileSync(join(dir, "CLAUDE.md"), "\n<!-- openqodex -->\nReview before you push.\n");
     const driver = seeing("CLAUDE.md");
     await reviewAfterInit({ repoRoot: dir, runner: "openqodex", interactive: false, drivers: [driver], initFiles: new Map([[join(dir, "CLAUDE.md"), mine]]) });
-    expect(driver.seen).toEqual([mine, mine]);
+    expect(driver.seen).toEqual([mine]);
   });
 
   it("a file init created is the whole change: nothing is reviewed", async () => {

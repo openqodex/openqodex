@@ -519,9 +519,10 @@ describe("end-to-end surface block delivery in staged and one-step review", () =
         const brief = request.messages.find((m) => m.role === "user")?.text ?? "";
         const changeId = /`change_id`: `([0-9a-f]{12})`/.exec(brief)?.[1] ?? "missing";
         if (brief.startsWith("# OpenQodex review brief: find pass")) {
-          const pass = /^Pass: (local|contracts)$/m.exec(brief)![1]!;
+          const pass = /^Pass: (all|local|contracts)$/m.exec(brief)![1]!;
           finds.set(pass, brief);
           const hunks = [...brief.matchAll(/^### (h\d+) /gm)].map((m) => m[1]!);
+          const raise = pass === "all" || pass === "contracts";
           const answer = {
             version: "find-2",
             change_id: changeId,
@@ -531,10 +532,10 @@ describe("end-to-end surface block delivery in staged and one-step review", () =
               hunks,
               changed: "The CLI flag changed from --old-flag to --new-flag.",
               could_break: "README.md still documents --old-flag.",
-              outcome: pass === "contracts" ? "candidate" : "ruled_out",
-              ...(pass === "contracts" ? {} : { why: "Local logic is valid." }),
+              outcome: raise ? "candidate" : "ruled_out",
+              ...(raise ? {} : { why: "Local logic is valid." }),
             }],
-            candidates: pass === "contracts" ? [{
+            candidates: raise ? [{
               severity: "minor",
               category: "bug",
               confidence: 0.9,
@@ -603,11 +604,11 @@ describe("end-to-end surface block delivery in staged and one-step review", () =
     );
     expect(staged.status, staged.reason).toMatch(/^complete/);
 
-    const contractsSurface = blockOf(finds.get("contracts")!, "## Docs and surfaces this change touches");
+    const contractsSurface = blockOf(finds.get("all")!, "## Docs and surfaces this change touches");
     expect(contractsSurface).toContain("--old-flag");
     expect(contractsSurface).toContain("README.md:3");
     expect(contractsSurface).toContain("Pass `--old-flag` to run without writing files.");
-    expect(blockOf(finds.get("local")!, "## Docs and surfaces this change touches")).toBe("");
+    expect(finds.size).toBe(1);
 
     expect(verifies.length).toBeGreaterThan(0);
     const verifySurface = blockOf(verifies[0]!, "## Docs and surfaces this change touches");

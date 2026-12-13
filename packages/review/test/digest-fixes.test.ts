@@ -66,7 +66,7 @@ it("paginates 3000 records with every scalar once and credits only sent pages", 
     } }),
   });
   expect(result.missing).toEqual([]);
-  expect(result.sessions).toHaveLength(2 * f.units.length);
+  expect(result.sessions).toHaveLength(f.units.length);
   expect(readCoverage({ change: f.change, obligations: result.obligations, trace: [], digestCarried: result.digestCarried }).unread).toEqual([]);
   console.log(`JSON pagination: 30000 scalar rows in, ${rows.length} unique rows out, ${f.units.length} pages, ${result.sessions.length} sent briefs`);
 });
@@ -182,13 +182,13 @@ it("plans every store page so that both finder briefs fit, the longer contracts 
   const shared = { ...f, lenses: [], secrets: [] };
   // As in a real review, the contracts pass carries its own callers block,
   // so its brief is longer than the local one by more than its pass text.
-  const find = (unit: ReviewUnit, pass: "local" | "contracts") => buildFindBrief({ ...shared, neighbourhoodBlock: pass === "contracts" ? "caller of a changed declaration\n".repeat(400) : "" }, unit, pass);
+  const find = (unit: ReviewUnit, pass: import("@openqodex/core").FindPass) => buildFindBrief({ ...shared, neighbourhoodBlock: pass === "all" || pass === "contracts" ? "caller of a changed declaration\n".repeat(400) : "" }, unit, pass);
   const units = unitsOf(f.change, obligations(f.change, fragmentSnapshotText(f.dir)), (unit, both) => longestBrief(unit, find, both));
   expect(units.length).toBeGreaterThan(1);
   expect(units.every((u) => u.digest?.kind === "store")).toBe(true);
-  // The pages are packed to the bound, so the contracts brief decides.
-  expect(units.some((u) => Buffer.byteLength(find(u, "local").text) > MAX_BRIEF_BYTES - 16 * 1024)).toBe(true);
-  const over = units.flatMap((u) => (["local", "contracts"] as const).filter((pass) => Buffer.byteLength(find(u, pass).text) > MAX_BRIEF_BYTES).map((pass) => `${u.id} ${pass}`));
+  // The pages are packed to the bound, so the merged brief with callers decides.
+  expect(units.some((u) => Buffer.byteLength(find(u, "all").text) > MAX_BRIEF_BYTES - 16 * 1024)).toBe(true);
+  const over = units.flatMap((u) => (["all"] as const).filter((pass) => Buffer.byteLength(find(u, pass).text) > MAX_BRIEF_BYTES).map((pass) => `${u.id} ${pass}`));
   expect(over).toEqual([]);
   expect(units.flatMap((u) => u.hunks).filter((h) => h.note)).toEqual([]);
 });

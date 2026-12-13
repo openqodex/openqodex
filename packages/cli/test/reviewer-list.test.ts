@@ -84,16 +84,23 @@ function git(cwd: string, ...args: string[]): void {
 // A repo whose base commit holds `config` as .openqodex/config.yaml, with an
 // uncommitted edit to a tracked text file (so no global ignore can hide it):
 // no scanner candidate.
-function repo(config: string): string {
+function repo(config: string, twoUnits = false): string {
   const dir = tempDir("oq-list-");
   git(dir, "init", "-q", "-b", "main");
   writeFileSync(join(dir, "README.md"), "hello\n");
   writeFileSync(join(dir, "notes.txt"), "first line\n");
+  if (twoUnits) writeFileSync(join(dir, "more.txt"), "first line\n");
   mkdirSync(join(dir, ".openqodex"));
   writeFileSync(join(dir, ".openqodex", "config.yaml"), config);
   git(dir, "add", "-A");
   git(dir, "commit", "-qm", "Base");
-  writeFileSync(join(dir, "notes.txt"), "first line\none line\n");
+  if (twoUnits) {
+    const block = Array.from({ length: 1200 }, (_, i) => `row ${i + 1} with enough bytes to fill a unit`).join("\n") + "\n";
+    writeFileSync(join(dir, "notes.txt"), `first line\n${block}`);
+    writeFileSync(join(dir, "more.txt"), `first line\n${block}`);
+  } else {
+    writeFileSync(join(dir, "notes.txt"), "first line\none line\n");
+  }
   return dir;
 }
 
@@ -186,8 +193,8 @@ const runFile = (name: string): string | null => {
   return null;
 };
 
-function review(drivers: ReviewerDriver[], config: string, more: { reviewer?: string; reviewerEffort?: string; web?: boolean; format?: string } = {}): Promise<number> {
-  lastRepo = repo(config);
+function review(drivers: ReviewerDriver[], config: string, more: { reviewer?: string; reviewerEffort?: string; web?: boolean; format?: string; twoUnits?: boolean } = {}): Promise<number> {
+  lastRepo = repo(config, more.twoUnits);
   const { global } = parseFlags(["--cwd", lastRepo, "--no-color", "--format", more.format ?? "json"], {});
   return runReview({ flags: global, scope: {}, noGraph: true, only: "sqllint", timeoutMs: 60_000, drivers, ...more });
 }
@@ -261,7 +268,7 @@ describe("an entry that cannot serve partway", () => {
       fail: (_model, index) => (index === 1 ? LIMIT : null),
     });
     const claude = fake("claude");
-    expect(await review([claude, codex], listing(["tool: codex\n      model: gpt-first", "tool: claude\n      model: haiku"]))).toBe(0);
+    expect(await review([claude, codex], listing(["tool: codex\n      model: gpt-first", "tool: claude\n      model: haiku"]), { twoUnits: true })).toBe(0);
     // The first finder answered; then the limit stopped Codex for good.
     expect(codex.starts[0]?.sent).toBeGreaterThan(0);
     expect(codex.starts.length).toBeLessThanOrEqual(2);
@@ -288,8 +295,8 @@ describe("an entry that cannot serve partway", () => {
     const claude = fake("claude", { fail: () => UNCHECKED });
     const codex = fake("codex");
     expect(await review([claude, codex], listing(["tool: claude", "tool: codex"]))).toBe(2);
-    // The unit's two finders start together; neither is tried a second time.
-    expect(claude.starts).toHaveLength(2);
+    // The unit's single finder starts once and is not tried a second time.
+    expect(claude.starts).toHaveLength(1);
     expect(codex.starts).toHaveLength(0);
     expect(JSON.stringify(JSON.parse(out) as Report)).toContain(UNCHECKED);
   });

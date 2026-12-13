@@ -109,14 +109,14 @@ function provider(raised: Raised[]): ModelReviewer & { finds: Map<string, string
       const changeId = /`change_id`: `([0-9a-f]{12})`/.exec(brief)?.[1] ?? "missing";
       let answer: unknown;
       if (brief.startsWith("# OpenQodex review brief: find pass")) {
-        const pass = /^Pass: (local|contracts)$/m.exec(brief)![1]! as Raised["pass"];
+        const pass = /^Pass: (all|local|contracts)$/m.exec(brief)![1]!;
         finds.set(pass, brief);
-        if (pass === "contracts") contracts.push(brief);
+        if (pass === "all" || pass === "contracts") contracts.push(brief);
         const hunks = [...brief.matchAll(/^### (h\d+) /gm)].map((m) => m[1]!);
         answer = {
           version: "find-2", change_id: changeId, unit: /^Unit: (u\d+)$/m.exec(brief)![1], examined: hunks,
           analysis: (hunks.length ? [{ hunks: hunks, changed: "The lookup changed.", could_break: "A caller can get no user.", outcome: "ruled_out" as const, why: "No defect here." }] : []),
-          candidates: raised.filter((r) => r.pass === pass).map((r) => ({ severity: "major", category: "bug", confidence: 0.9, file_path: "src/users.ts", line_number: r.line, title: r.title, claim: "The lookup can return no user. A caller then reads a field of nothing.", evidence: r.evidence })),
+          candidates: raised.filter((r) => pass === "all" || r.pass === pass).map((r) => ({ severity: "major", category: "bug", confidence: 0.9, file_path: "src/users.ts", line_number: r.line, title: r.title, claim: "The lookup can return no user. A caller then reads a field of nothing.", evidence: r.evidence })),
         };
       } else {
         verifies.push(brief);
@@ -153,13 +153,13 @@ describe("cross-file evidence in the staged review", () => {
     const { result, model } = await review([CROSS, LOCAL]);
     expect(result.status, result.reason).toMatch(/^complete/);
 
-    // 1. The callers block names the declaration and the caller's lines.
-    const contracts = block(model.finds.get("contracts")!, "## Callers of the changed declarations");
+    // 1. The callers block names the declaration and the caller's lines in the merged finder brief.
+    const contracts = block(model.finds.get("all")!, "## Callers of the changed declarations");
     expect(contracts).toContain("### findUser, declared at src/users.ts:3");
     expect(contracts).toMatch(/at src\/greet\.ts:4 \(/);
     expect(contracts).toContain("4\t  const user = findUser(id);");
     expect(contracts).toContain("5\t  return `Hello ${user.name}`;");
-    expect(model.finds.get("local")).not.toContain("## Callers of the changed declarations");
+    expect(model.finds.size).toBe(1);
 
     // 2. The verifier gets the cited range of the other file.
     const verify = model.verifies.join("\n");
@@ -219,7 +219,7 @@ describe("cross-file evidence in the staged review", () => {
 
   it("6. cuts a declaration with hundreds of callers to the cap and says so, within the brief's budget", async () => {
     const { model } = await review([], 300);
-    const brief = model.finds.get("contracts")!;
+    const brief = model.finds.get("all")!;
     const contracts = block(brief, "## Callers of the changed declarations");
     const shown = contracts.match(/^(?:caller|use) at /gm) ?? [];
     expect(shown.length).toBeGreaterThan(0);
