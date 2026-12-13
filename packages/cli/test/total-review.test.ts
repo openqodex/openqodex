@@ -1445,6 +1445,28 @@ describe("44. a reused --report-dir", () => {
     expect(readFileSync(outside, "utf8")).toBe("untouched\n");
   });
 
+  it("removes nested symlinks inside briefs/ and seats/ without touching outside targets", async () => {
+    const folder = join(tempDir("oq-report-dir-"), "review");
+    mkdirSync(join(folder, "briefs"), { recursive: true });
+    mkdirSync(join(folder, "seats"), { recursive: true });
+    writeFileSync(join(folder, "reviewer.json"), "{\"started\":true}\n");
+    const outsideDir = tempDir("oq-outside-");
+    const outsideFile = join(outsideDir, "secret.md");
+    const outsideSub = join(outsideDir, "sub");
+    mkdirSync(outsideSub, { recursive: true });
+    writeFileSync(outsideFile, "keep file\n");
+    writeFileSync(join(outsideSub, "nested.txt"), "keep folder\n");
+    symlinkSync(outsideFile, join(folder, "briefs", "x.md"));
+    symlinkSync(outsideSub, join(folder, "seats", "1-claude"));
+    const clean = repo();
+    git(clean, "add", "-A");
+    git(clean, "commit", "-qm", "Clean");
+    expect(await runInto(clean, fake([good]), folder)).toBe(0);
+    expect(readdirSync(folder)).toEqual([]);
+    expect(readFileSync(outsideFile, "utf8")).toBe("keep file\n");
+    expect(readFileSync(join(outsideSub, "nested.txt"), "utf8")).toBe("keep folder\n");
+  });
+
   it("leaves a --report-dir without an OpenQodex reviewer.json untouched", async () => {
     const dir = repo();
     const folder = join(tempDir("oq-report-dir-"), "dev-folder");

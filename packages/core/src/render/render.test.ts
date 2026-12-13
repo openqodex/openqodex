@@ -527,4 +527,54 @@ describe("12. the receipt's usage summary line", () => {
     expect(md).toContain("Made by Qodex: review on every pull request at https://agents.qodex.ai/login/pr-review?utm_source=openqodex&utm_medium=local-report");
     expect(md).not.toContain("utm\\_source");
   });
+
+  it("prints side-by-side seat usage using the longest seat duration, summed calls, and skipping unavailable seats", () => {
+    const seats = [
+      {
+        name: "claude:opus",
+        label: "claude, model opus",
+        kind: "agent" as const,
+        lead: true,
+        status: "complete" as const,
+        merged: true,
+        findings: 1,
+        alone: 1,
+        summary: "Found one issue.",
+        duration_ms: 82_000,
+        usage: { calls: 4, input_tokens: 90_000, output_tokens: 6_000, cost_usd: 0.42 },
+      },
+      {
+        name: "codex",
+        label: "codex",
+        kind: "agent" as const,
+        lead: false,
+        status: "complete" as const,
+        merged: true,
+        findings: 0,
+        alone: 0,
+        summary: "No issues.",
+        duration_ms: 45_000,
+        usage: { calls: 2, input_tokens: 30_000, output_tokens: 2_500, cost_usd: null },
+      },
+      {
+        name: "antigravity",
+        label: "antigravity",
+        kind: "agent" as const,
+        lead: false,
+        status: "unavailable" as const,
+        reason: "not installed",
+        merged: false,
+        findings: 0,
+        alone: 0,
+        summary: null,
+        duration_ms: 999_000,
+        usage: { calls: 99, input_tokens: 1, output_tokens: 1, cost_usd: 9.99 },
+      },
+    ];
+    const out = renderReceipt({ ...review(), seats }, paths);
+    const usageLine = out.split("\n").find((l) => l.startsWith("Usage:"));
+    expect(usageLine).toBe("Usage: 1m 22s, 6 calls, 120,000 tokens in, 8,500 out (claude:opus, codex)");
+    expect(usageLine).not.toContain("antigravity");
+    expect(usageLine).not.toContain("$");
+  });
 });
