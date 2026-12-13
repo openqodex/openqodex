@@ -1,8 +1,5 @@
 #!/usr/bin/env bash
-# The GitHub Action's step (action.yml runs it): the full review when the
-# step's environment holds ANTHROPIC_API_KEY or `review` is required, the
-# scanners only otherwise. Every value comes from the environment, never
-# pasted into the script:
+# The GitHub Action's review or scan step. Values come from the environment:
 #   OPENQODEX_VERSION   the openqodex version to run
 #   BASE_SHA            the pull request's base commit, empty outside one
 #   PUSH_BEFORE         a push event's previous commit (all zeros for a new ref)
@@ -12,14 +9,14 @@
 #   EVENT_NAME          the event that started the workflow
 #   REVIEW              auto, off or required
 #   CLAUDE_CODE_VERSION the Claude Code version the review runs
-#   ANTHROPIC_API_KEY   the repository's key, set on the step from a secret
+#   REVIEWER            optional agent or provider:model override
+#   PROVIDER_BASE_URL   workflow address for a custom provider or LiteLLM
+#   FORK_PR             true for a pull request from another repository
 #   OPENQODEX_STEP      plan for the Action's first step: the cache key of
 #                       the scanner folder, nothing installed or scanned
 #   RUNNER_TEMP, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY, RUNNER_OS, RUNNER_ARCH
 #                       set by the runner
-# The key leaves the environment on the first line below. Only the review
-# command gets it back: doctor, the Claude Code install and a fallback scan
-# never see it, and nothing here prints it or writes it to a file.
+# Only review gets the selected keys, never doctor, npm install or scan.
 # The script's own helpers (od, tee, mktemp, sed and the rest) come from the
 # system folders only. git, node, npx, npm and claude, and the runtimes the
 # scanners use, come from the workflow's PATH only when the file and every
@@ -33,8 +30,15 @@
 # whether that fails the job.
 set -eo pipefail
 
+# Keep keys in unexported shell variables before running any program.
+unset key openai_key openrouter_key deepseek_key litellm_key custom_key
 key="${ANTHROPIC_API_KEY-}"
-unset ANTHROPIC_API_KEY
+openai_key="${OPENAI_API_KEY-}"
+openrouter_key="${OPENROUTER_API_KEY-}"
+deepseek_key="${DEEPSEEK_API_KEY-}"
+litellm_key="${LITELLM_API_KEY-}"
+custom_key="${OPENQODEX_API_KEY-}"
+unset ANTHROPIC_API_KEY OPENAI_API_KEY OPENROUTER_API_KEY DEEPSEEK_API_KEY LITELLM_API_KEY OPENQODEX_API_KEY
 workflow_path="${PATH-}"
 BOOTSTRAP_PATH="/usr/bin:/bin:/usr/sbin:/sbin"
 PATH="$BOOTSTRAP_PATH"
@@ -415,9 +419,24 @@ review_result() {
 }
 
 npx_openqodex() { (cd "$out_dir" && "$npx_bin" -y "openqodex@${OPENQODEX_VERSION}" "$@" --cwd "$repo_dir"); }
-# The one command that gets the key, in its environment only (never on a
-# command line, where other processes could read it).
-review_with_key() { (cd "$out_dir" && ANTHROPIC_API_KEY="$key" "$npx_bin" -y "openqodex@${OPENQODEX_VERSION}" "$@" --cwd "$repo_dir"); }
+# A subshell keeps the keys and the temporary provider home out of a
+# fallback scan. No key is a command argument.
+run_review() (
+  if wants claude && [ -n "$key" ]; then export ANTHROPIC_API_KEY="$key"; fi
+  if [ -n "$enabled" ]; then
+    export OPENQODEX_HOME="${out_dir}/review-home" OPENQODEX_PROVIDERS=1
+    for provider in $enabled; do
+      case "$provider" in
+        openai) export OPENAI_API_KEY="$openai_key" ;;
+        openrouter) export OPENROUTER_API_KEY="$openrouter_key" ;;
+        deepseek) export DEEPSEEK_API_KEY="$deepseek_key" ;;
+        litellm) export LITELLM_API_KEY="$litellm_key" ;;
+        custom) export OPENQODEX_API_KEY="$custom_key" ;;
+      esac
+    done
+  fi
+  npx_openqodex "$@"
+)
 
 # The plan step: the key the scanner folder is cached under, from the hash of
 # the pinned scanner table and the scanners this repository's files call for,
@@ -453,45 +472,24 @@ for (const c of r.selection || []) if (c && c.wanted) process.stdout.write(`${li
   exit 0
 fi
 
-# The reviewers this job may start: the list (review.reviewers) of the
-# config file the review reads, from the same settings commit, as this
-# step's doctor reads it. `list` is known when doctor answered; `listed`
-# holds the list's tools in order, empty when it lists none; `keyed` counts
-# its keyed provider entries, which a runner never defines. A side by side
-# set (review.side_by_side) counts as part of the list, its seats first;
-# `seats` is how many it names, 0 without one. Without a
-# list, Claude Code alone, as before lists existed. When doctor gave no
-# answer (it failed, or the pinned openqodex is older than lists), the
-# review reads the list itself, and no reviewer is forced on it. Claude
-# Code needs the Anthropic key or a runner login; Codex needs a codex on
-# the runner's PATH that is logged in, since the Action installs none.
+# Use the workflow's override or the reviewer list at the settings commit.
+# If doctor cannot say, let review read the list. Never consult a runner's
+# provider config. Only key availability reaches the selection helper.
 list=""
 listed=""
 keyed=0
 seats=0
-if [ "$REVIEW" != "off" ] && { [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "push" ]; }; then
-  set +e
-  npx_openqodex doctor --json "${config_args[@]}" > "${out_dir}/reviewers.json" 2> "${out_dir}/reviewers-stderr.txt"
-  set -e
-  read_list="$("$node_bin" -e '
-const fs = require("fs");
-let r;
-try { r = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); } catch { process.exit(1); }
-if (!r || !r.reviewers || typeof r.reviewers !== "object") process.exit(1);
-const set = Array.isArray(r.reviewers.side_by_side) ? r.reviewers.side_by_side : [];
-const entries = [...set, ...(r.reviewers.entries || [])];
-const tools = [...new Set(entries.map((e) => e && e.tool).filter((t) => t === "claude" || t === "codex"))];
-const keyed = entries.filter((e) => e && typeof e.provider === "string").length;
-process.stdout.write(`${tools.join(" ")}\n${keyed}\n${set.length}\n`);
-' "${out_dir}/reviewers.json")" && list=known || read_list=""
-  tools="$(printf '%s\n' "$read_list" | sed -n 1p)"
-  keyed="$(printf '%s\n' "$read_list" | sed -n 2p)"
-  case "$keyed" in '' | *[!0-9]*) keyed=0 ;; esac
-  seats="$(printf '%s\n' "$read_list" | sed -n 3p)"
-  case "$seats" in '' | *[!0-9]*) seats=0 ;; esac
-  for tool in $tools; do
-    case "$tool" in claude | codex) listed="${listed:+${listed} }${tool}" ;; esac
-  done
+enabled=""
+if [ "$REVIEW" != "off" ] && [ "${FORK_PR-}" != "true" ] && { [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "push" ]; }; then
+  if [ -z "${REVIEWER-}" ]; then
+    npx_openqodex doctor --json "${config_args[@]}" > "${out_dir}/reviewers.json" 2> "${out_dir}/reviewers-stderr.txt" || true
+  fi
+  read_list="$("$node_bin" "$(dirname "${BASH_SOURCE[0]}")/action-reviewers.mjs" "$out_dir" \
+    "${openai_key:+openai}" "${openrouter_key:+openrouter}" "${deepseek_key:+deepseek}" "${litellm_key:+litellm}" "${custom_key:+custom}")"
+  if [ -n "$read_list" ]; then
+    list=known
+    { IFS= read -r listed; IFS= read -r keyed; IFS= read -r seats; IFS= read -r enabled || true; } <<< "$read_list"
+  fi
 fi
 # Without a list, Claude Code; a known list of keyed providers only wants
 # no login tool, so Claude Code is never installed for it.
@@ -508,6 +506,9 @@ if [ -n "$listed" ] && wants codex; then
   fi
 fi
 
+agy_bin=""
+if wants antigravity; then agy_bin="$(program agy)" || agy_bin=""; fi
+
 # Review mode or scan mode. `note` is the one line that says, in scan mode,
 # why there is no review or how to turn it on. The review never runs on
 # pull_request_target: that event hands the repository's secrets to a
@@ -518,24 +519,34 @@ note=""
 if [ "$codex_out" = "logged out" ]; then codex_why="this runner's codex is not logged in"; else codex_why="this runner has no codex on its PATH"; fi
 if [ "$REVIEW" = "off" ]; then
   note="The review is off: the workflow sets review: off."
+elif [ "${FORK_PR-}" = "true" ]; then
+  note="Pull requests from forks run the scanners only, even when a reviewer is available."
 elif [ "$EVENT_NAME" = "pull_request_target" ]; then
   note="The review never runs on pull_request_target, which hands the repository's secrets to code from forks, so this job runs the scanners only."
 elif [ "$EVENT_NAME" != "pull_request" ] && [ "$EVENT_NAME" != "push" ]; then
   note="The review runs on pull_request and push events only, so this job runs the scanners only."
+elif [ -n "$enabled" ] || [ -n "$agy_bin" ]; then
+  mode=review
 elif [ "$list" = "known" ] && [ -z "$listed" ] && [ "$keyed" -gt 0 ] && [ "$REVIEW" != "required" ]; then
-  note="The config's reviewer list names keyed providers only, and this runner defines none, so this job runs the scanners only."
+  note="No matching provider key is set on this step, so this job runs the scanners only."
 elif { wants claude && [ -n "$key" ]; } || [ -n "$codex_bin" ] || [ "$REVIEW" = "required" ]; then
   mode=review
 elif wants claude; then
   note="To run the full review in this job, set ANTHROPIC_API_KEY on this step from a repository secret; GitHub gives no secrets to a pull request from a fork."
   if [ -n "$listed" ] && wants codex; then note="${note} The config's list also names Codex, and ${codex_why}."; fi
+elif wants antigravity; then
+  note="No selected reviewer is available. Antigravity needs agy on the runner's PATH."
 else
   note="The config's reviewer list names Codex only, and ${codex_why}, so this job runs the scanners only."
 fi
 
 if [ "$mode" = "review" ]; then
-  if [ "$seats" -gt 0 ]; then
+  if [ -n "${REVIEWER-}" ]; then
+    echo "OpenQodex review: this job runs the full review of the change with the workflow reviewer ${REVIEWER}.${no_base}"
+  elif [ "$seats" -gt 0 ]; then
     echo "OpenQodex review: this job runs the full review of the change, with ${seats} reviewers side by side from the config.${no_base}"
+  elif [ "$keyed" -gt 0 ]; then
+    echo "OpenQodex review: this job runs the full review of the change with the config's reviewer list, including keyed providers.${no_base}"
   elif [ -z "$listed" ] || [ "$listed" = "claude" ]; then
     if [ -n "$key" ]; then who="on the repository's Anthropic API key"; else who="on this runner's Claude Code login"; fi
     echo "OpenQodex review: this job runs the full review of the change, with Claude Code ${CLAUDE_CODE_VERSION} as the reviewer, ${who}.${no_base}"
@@ -564,7 +575,7 @@ if [ "$code" != "0" ]; then
   fi
 elif [ "$mode" = "scan" ]; then
   run_scan=1
-elif wants claude && ! use_claude_code && [ -z "$codex_bin" ]; then
+elif wants claude && ! use_claude_code && [ -z "$codex_bin$agy_bin$enabled" ]; then
   review_status=unavailable
   review_reason="Claude Code ${CLAUDE_CODE_VERSION} could not be installed from npm"
   run_scan=1
@@ -573,6 +584,7 @@ else
   # could not be installed is not on the programs' PATH, so the review
   # passes its entry over with that reason.
   if [ -n "$codex_bin" ]; then ln -s "$codex_bin" "${links}/codex"; fi
+  if [ -n "$agy_bin" ]; then ln -s "$agy_bin" "${links}/agy"; fi
   # The run's files go to a folder of this run's own, and review touches
   # nothing under .openqodex/ in the checkout, so a report or a link the pull
   # request committed there is never read and cannot stop the run. The
@@ -583,15 +595,14 @@ else
   report_dir="${out_dir}/review"
   review_err="${out_dir}/review-stderr.txt"
   rargs=(review "${config_args[@]}" "${instructions_args[@]}" --reviewer-web off --report-dir "$report_dir")
-  # A list of keyed providers only is never replaced by Claude Code.
-  if [ "$list" = "known" ] && [ -z "$listed" ] && [ "$keyed" -eq 0 ]; then rargs+=(--reviewer claude); fi
+  if [ -n "${REVIEWER-}" ]; then
+    rargs+=(--reviewer "$REVIEWER")
+  elif [ "$list" = "known" ] && [ -z "$listed" ] && [ "$keyed" -eq 0 ]; then
+    rargs+=(--reviewer claude)
+  fi
   if [ -n "$base" ]; then rargs+=(--base "$base"); fi
   if [ -n "$BLOCK_ON_SEVERITY" ]; then rargs+=(--block-on-severity "$BLOCK_ON_SEVERITY"); fi
-  if [ -n "$key" ]; then
-    forward "$review_err" review_with_key "${rargs[@]}"
-  else
-    forward "$review_err" npx_openqodex "${rargs[@]}"
-  fi
+  forward "$review_err" run_review "${rargs[@]}"
   rc=$?
   review_result "$rc" "$report_dir" "$review_err"
   if [ "$review_status" = "complete" ]; then sarif="${report_dir}/report.sarif"; fi

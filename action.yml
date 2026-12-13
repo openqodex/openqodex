@@ -1,5 +1,5 @@
 name: "OpenQodex AI Code Review: SAST, Secret Scanning and Lint for Pull Requests"
-description: "AI code review for pull requests. Review needs an Anthropic key or a Claude Code or Codex login. Without one, scanners only."
+description: "Review pull requests with a reviewer agent or an OpenAI-compatible provider. Without a reviewer, run scanners only."
 author: OpenQodex
 branding:
   icon: check-circle
@@ -11,9 +11,17 @@ inputs:
     required: false
     default: "0.29.3"
   review:
-    description: auto runs the full review when a reviewer the config lists can run (Claude Code with ANTHROPIC_API_KEY in the step's environment, Codex on the runner's PATH; with no list, Claude Code), and the scanners only otherwise. off always runs the scanners only. required always attempts the review and fails the job unless the review completes or the change has nothing to review.
+    description: auto reviews when a selected reviewer can run. off runs scanners only. required fails without a complete review or a change with nothing to review.
     required: false
     default: "auto"
+  reviewer:
+    description: One agent (claude, codex or antigravity) or provider:model for this run. Empty uses the config list, or Claude Code without a list.
+    required: false
+    default: ""
+  provider-base-url:
+    description: OpenAI-compatible base URL for a custom reviewer or LiteLLM. Set the key in the step environment.
+    required: false
+    default: ""
   claude-code-version:
     description: The Claude Code version the review runs, an exact release version. The Action installs it from npm into the runner's temporary folder unless the runner's own claude is that version.
     required: false
@@ -51,14 +59,16 @@ outputs:
 
 runs:
   using: composite
-  # Every step here inherits the environment of the workflow step that uses
-  # this Action, ANTHROPIC_API_KEY included. Each step but the one that runs
-  # the script sets it empty, so setup-node, the cache, the SARIF upload and
-  # the last step never hold the key.
+  # Only the review step inherits the workflow's model keys.
   steps:
     - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
       env:
         ANTHROPIC_API_KEY: ""
+        OPENAI_API_KEY: ""
+        OPENROUTER_API_KEY: ""
+        DEEPSEEK_API_KEY: ""
+        LITELLM_API_KEY: ""
+        OPENQODEX_API_KEY: ""
       with:
         node-version: 22
 
@@ -69,6 +79,11 @@ runs:
       shell: bash
       env:
         ANTHROPIC_API_KEY: ""
+        OPENAI_API_KEY: ""
+        OPENROUTER_API_KEY: ""
+        DEEPSEEK_API_KEY: ""
+        LITELLM_API_KEY: ""
+        OPENQODEX_API_KEY: ""
         OPENQODEX_STEP: plan
         OPENQODEX_VERSION: ${{ inputs.version }}
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -84,21 +99,25 @@ runs:
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       env:
         ANTHROPIC_API_KEY: ""
+        OPENAI_API_KEY: ""
+        OPENROUTER_API_KEY: ""
+        DEEPSEEK_API_KEY: ""
+        LITELLM_API_KEY: ""
+        OPENQODEX_API_KEY: ""
       with:
         path: ~/.openqodex/tools
         key: ${{ steps.plan.outputs.cache-key }}
 
     # Inputs and event values reach the script through the environment only,
-    # never pasted into it, so a branch name cannot inject a command. The key
-    # is not an input: the workflow sets ANTHROPIC_API_KEY on the step that
-    # uses this Action. The script (scripts/action-scan.sh) validates the
-    # inputs, decides between the review and the scanners only, and runs them
-    # under one tool-failure policy; it hands the key to the review command
-    # alone.
+    # never pasted into it. The script takes the keys out of the environment
+    # before running any program and restores only those the review needs.
     - name: Review or scan the change
       id: scan
       shell: bash
       env:
+        REVIEWER: ${{ inputs.reviewer }}
+        PROVIDER_BASE_URL: ${{ inputs.provider-base-url }}
+        FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
         OPENQODEX_VERSION: ${{ inputs.version }}
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
         BLOCK_ON_SEVERITY: ${{ inputs.block-on-severity }}
@@ -115,6 +134,11 @@ runs:
       uses: github/codeql-action/upload-sarif@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4.38.2
       env:
         ANTHROPIC_API_KEY: ""
+        OPENAI_API_KEY: ""
+        OPENROUTER_API_KEY: ""
+        DEEPSEEK_API_KEY: ""
+        LITELLM_API_KEY: ""
+        OPENQODEX_API_KEY: ""
       with:
         sarif_file: ${{ steps.scan.outputs.sarif-file }}
         category: openqodex
@@ -126,6 +150,11 @@ runs:
       shell: bash
       env:
         ANTHROPIC_API_KEY: ""
+        OPENAI_API_KEY: ""
+        OPENROUTER_API_KEY: ""
+        DEEPSEEK_API_KEY: ""
+        LITELLM_API_KEY: ""
+        OPENQODEX_API_KEY: ""
         CODE: ${{ steps.scan.outputs.exit-code }}
         REVIEW: ${{ inputs.review }}
         REVIEW_STATUS: ${{ steps.scan.outputs.review-status }}
