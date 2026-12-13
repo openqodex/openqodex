@@ -4,7 +4,7 @@
 // bundle inlines it.
 export { checkoutsDir } from "./checkouts.js";
 export { DELIVER_LINES, deliverRanges, parseAnswer, redactSnapshot } from "./conversation.js";
-export { buildGraphRun, buildHotSpots, nothingToReviewLine, ruleCoverage, scanChange, wholeRepoLenses } from "./pipeline.js";
+export { buildGraphRun, buildHotSpots, nothingToReviewLine, reviewScopeLine, ruleCoverage, scanChange, wholeRepoLenses } from "./pipeline.js";
 export type { GraphHost, GraphRun, PipelineResult, ScanHost } from "./pipeline.js";
 export { redactStored, redactWith } from "./redact.js";
 export { hashSnapshotAsync, lfsPaths, snapshotFilesAsync } from "./snapshot.js";

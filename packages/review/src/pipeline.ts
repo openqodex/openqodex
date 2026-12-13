@@ -39,6 +39,31 @@ export function nothingToReviewLine(change: Change): string {
   return `Nothing to review: no changes against ${change.baseRef}`;
 }
 
+function listedPaths(paths: readonly string[], limit = 5): string {
+  return paths.length <= limit ? paths.join(", ") : `${paths.slice(0, limit).join(", ")} (+${paths.length - limit} more)`;
+}
+
+// The scope line printed before a change review: counts, any new untracked
+// files included, any tracked files matching .gitignore, and the --tracked-only
+// flag hint when untracked files are present.
+export function reviewScopeLine(change: Change): string {
+  const base = `Reviewing the change against ${change.baseRef}: ${change.stats.files} ${change.stats.files === 1 ? "file" : "files"}, +${change.stats.additions} -${change.stats.deletions}`;
+  const parts: string[] = [];
+  const untracked = change.untrackedPaths ?? [];
+  const trackedIgnored = change.trackedIgnoredPaths ?? [];
+  if (untracked.length > 0) {
+    parts.push(`${untracked.length} new ${untracked.length === 1 ? "file" : "files"}: ${listedPaths(untracked)}.`);
+  }
+  if (trackedIgnored.length > 0) {
+    const noun = trackedIgnored.length === 1 ? "file git tracks though .gitignore matches it" : "files git tracks though .gitignore matches them";
+    parts.push(`${trackedIgnored.length} ${noun}: ${listedPaths(trackedIgnored)}.`);
+  }
+  if (untracked.length > 0) {
+    parts.push("Leave new files out: --tracked-only.");
+  }
+  return parts.length === 0 ? base : `${base}. ${parts.join(" ")}`;
+}
+
 // What the host gives the scan: where each scanner's binary comes from (and
 // whether a missing one may install), where progress lines go, what it
 // does with the scan as the scanners left it (the CLI queues its feedback

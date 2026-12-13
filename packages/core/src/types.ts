@@ -235,6 +235,8 @@ export type DeletionPoint = { after: number; lines: number; anchors: number[] };
 export type ChangeScope = {
   base?: string; // explicit ref
   uncommitted?: boolean; // diff against HEAD only
+  // Leave untracked files out of the change for one run (--tracked-only).
+  trackedOnly?: boolean;
   // Compare the tree to `base` itself, never its merge base with HEAD: the
   // pre-push hook's remote tip, so a force push to an ancestor shows the
   // code it removes.
@@ -269,6 +271,10 @@ export type Change = {
   // known: a review counts one as read only when the reviewer read all of it.
   // Absent where a caller built a Change by hand.
   uncovered?: string[];
+  // New untracked files included in this change (absent when none or for tree diffs).
+  untrackedPaths?: string[];
+  // Tracked files in this change that match .gitignore rules (absent when none or for tree diffs).
+  trackedIgnoredPaths?: string[];
   stats: { files: number; additions: number; deletions: number };
 };
 

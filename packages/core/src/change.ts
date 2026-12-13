@@ -540,10 +540,16 @@ export async function getChange(args: {
       GIT_ALTERNATE_OBJECT_DIRECTORIES: quoteAlternate(objectsPath),
     };
 
+    const untrackedRaw =
+      !scope.trackedOnly && !args.idOnly
+        ? splitNul(await gitOk(repoRoot, ["ls-files", "--others", "--exclude-standard", "-z"]))
+        : [];
+
     // No exclude pathspec here: git refuses a pathspec that names a path the
     // repo's own .gitignore ignores. The report folder is left out by the
-    // pathspec on every diff below instead.
-    await gitOk(repoRoot, ["add", "-A", "--", "."], { env, config: noFilters });
+    // pathspec on every diff below instead. With trackedOnly, `-u` stages
+    // tracked modifications and deletions only, leaving untracked files out.
+    await gitOk(repoRoot, ["add", scope.trackedOnly ? "-u" : "-A", "--", "."], { env, config: noFilters });
     for (const [i, o] of (args.overlay ?? []).entries()) {
       if (o.content === null) {
         await gitOk(repoRoot, ["update-index", "--force-remove", "--", o.path], { env });
@@ -560,7 +566,21 @@ export async function getChange(args: {
       await args.onTree({ sha, objects: tmpObjects, alternates: objectsPath });
     }
 
-    return await diffChange({ repoRoot, baseRef: base.ref, baseSha: base.sha, range: ["--cached", base.sha], env, exclude, tempRoot: args.tempRoot, idOnly: args.idOnly });
+    const change = await diffChange({ repoRoot, baseRef: base.ref, baseSha: base.sha, range: ["--cached", base.sha], env, exclude, tempRoot: args.tempRoot, idOnly: args.idOnly });
+    if (!args.idOnly) {
+      const admitted = new Set(change.files.map((f) => f.path));
+      const untrackedSet = new Set(untrackedRaw.filter((p) => admitted.has(p)));
+      if (untrackedSet.size > 0) change.untrackedPaths = [...untrackedSet];
+      const trackedCandidates = change.changedPaths.filter((p) => !untrackedSet.has(p));
+      if (trackedCandidates.length > 0) {
+        const checked = await git(repoRoot, ["check-ignore", "--no-index", "-z", "--stdin"], { input: `${trackedCandidates.join("\0")}\0` });
+        if (checked.code === 0) {
+          const ignored = splitNul(checked.stdout).filter((p) => admitted.has(p));
+          if (ignored.length > 0) change.trackedIgnoredPaths = ignored;
+        }
+      }
+    }
+    return change;
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }
