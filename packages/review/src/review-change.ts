@@ -400,10 +400,11 @@ export type ReviewCoreResult =
   | { ended: "nothing"; lineless?: true }
   // No reviewer could start, or its boundary could not be shown for this
   // run: the scan's candidates stay unchecked.
-  // `started` and `usage`: a list whose every entry failed or was passed
-  // over after one had started; the calls those runs made. `seats`: side by
-  // side, every seat's own result, when no seat could review.
-  | { ended: "unavailable"; reasons: string[]; change: Change; scan: ScanResult; secrets: string[]; started?: true; usage?: { calls: CallRecord[]; totals: UsageTotals }; seats?: SeatRun[] }
+  // `started`, `usage`, `sent_to`, and `keyless`: a list whose every entry
+  // failed or was passed over after one had started; the calls those runs
+  // made and the keyed hosts the change reached. `seats`: side by side,
+  // every seat's own result, when no seat could review.
+  | { ended: "unavailable"; reasons: string[]; change: Change; scan: ScanResult; secrets: string[]; started?: true; usage?: { calls: CallRecord[]; totals: UsageTotals }; sent_to?: string[]; keyless?: string[]; seats?: SeatRun[] }
   // The reviewer ran. `report` carries the completion record and says
   // incomplete when the record does; `display` is the code report.html shows.
   // `usage`: one record per round, from the driver's running totals.
@@ -1662,6 +1663,10 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     // A stand-in's name while it reviews, told apart from every seat's entry.
     // The seats' names are made again together once they end (runSeats).
     const liveName = (entry: ReviewerEntry): string => seatNames([...(set ?? []), entry]).at(-1)!;
+    const hostMeta = (sentTo: readonly string[], keyless: readonly string[]) => ({
+      ...(sentTo.length > 0 ? { sent_to: [...sentTo] } : {}),
+      ...(keyless.length > 0 ? { keyless: [...keyless] } : {}),
+    });
     // One seat from its first entry to its result: an entry that cannot
     // serve hands over to `next`, which picks the entry that takes its place
     // (the list's next one, or side by side a stand-in). `fresh`: the entry
@@ -1684,7 +1689,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         if (after.picked === null) {
           ctx.warn(redact(`openqodex: ${passedReason(failed)}; no reviewer of the project's list is left`));
           const reasons = [...ctx.passed.map(passedReason), ...(stopped ? ["the review stopped"] : [])].map(redact);
-          return { ended: "unavailable", reasons, change, scan, secrets: p.secrets, ...(ctx.anyStarted ? { started: true as const } : {}), ...(ctx.earlierCalls.length > 0 ? { usage: { calls: ctx.earlierCalls, totals: usageTotals(ctx.earlierCalls) } } : {}) };
+          return { ended: "unavailable", reasons, change, scan, secrets: p.secrets, ...(ctx.anyStarted ? { started: true as const } : {}), ...(ctx.earlierCalls.length > 0 ? { usage: { calls: ctx.earlierCalls, totals: usageTotals(ctx.earlierCalls) } } : {}), ...hostMeta(ctx.sentTo, ctx.keyless) };
         }
         seat = after.picked;
         if (ctx.seat !== null) ctx.name = liveName(seat.entry!);
@@ -1771,10 +1776,10 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       const ran = await Promise.all(seats.map(async (s) => {
         const started = deps.now();
         const result: SeatResult = s.first === null
-          ? { ended: "unavailable", reasons: s.ctx.passed.map(passedReason).map(redact), change, scan, secrets: p.secrets }
+          ? { ended: "unavailable", reasons: s.ctx.passed.map(passedReason).map(redact), change, scan, secrets: p.secrets, ...hostMeta(s.ctx.sentTo, s.ctx.keyless) }
           : await seatLoop(s.ctx, s.first, deadline, () => standIn(), false).catch((error: unknown): SeatResult => {
               if (error instanceof HostEventError) throw error;
-              return { ended: "unavailable", reasons: [redact(`the reviewer stopped on an error: ${(error instanceof Error ? error.message : String(error)).split("\n")[0]}`)], change, scan, secrets: p.secrets, started: true };
+              return { ended: "unavailable", reasons: [redact(`the reviewer stopped on an error: ${(error instanceof Error ? error.message : String(error)).split("\n")[0]}`)], change, scan, secrets: p.secrets, started: true, ...hostMeta(s.ctx.sentTo, s.ctx.keyless) };
             });
         return { ...s, result, durationMs: deps.now() - started };
       }));
@@ -1794,7 +1799,10 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       if (leadAt < 0) {
         const started = ran.some((r) => r.result.ended === "unavailable" && r.result.started === true);
         const seats: SeatRun[] = closed.map((c, i) => ({ seat: i + 1, name: c.name, status: c.status, lead: false, result: ran[i]!.result }));
-        return { ended: "unavailable", reasons: closed.flatMap((c) => c.reasons.map((line) => `${c.name}: ${line}`)), change, scan, secrets: p.secrets, ...(started ? { started: true as const } : {}), ...(calls.length > 0 ? { usage: { calls, totals: usageTotals(calls) } } : {}), seats };
+        const sentTo: string[] = [];
+        for (const r of ran) for (const h of r.ctx.sentTo) if (!sentTo.includes(h)) sentTo.push(h);
+        const keyless = sentTo.filter((h) => !ran.some((r) => r.ctx.sentTo.includes(h) && !r.ctx.keyless.includes(h)));
+        return { ended: "unavailable", reasons: closed.flatMap((c) => c.reasons.map((line) => `${c.name}: ${line}`)), change, scan, secrets: p.secrets, ...(started ? { started: true as const } : {}), ...(calls.length > 0 ? { usage: { calls, totals: usageTotals(calls) } } : {}), ...hostMeta(sentTo, keyless), seats };
       }
       const lead = closed[leadAt]!;
       let leadRecord = lead.record!;

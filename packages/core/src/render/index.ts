@@ -4,7 +4,7 @@ export { renderJson } from "./json.js";
 export { renderSarif } from "./sarif.js";
 export { modelReviewerLine, renderFindingDetails, renderReceipt, renderReview, reviewerLine } from "./review.js";
 export { renderHtml, renderUnavailableHtml } from "./html.js";
-export type { HtmlInput } from "./html.js";
+export type { HtmlInput, UnavailableSentTo } from "./html.js";
 export { DISPLAY_MAX_BYTES, DISPLAY_MAX_ROWS, buildDisplay, buildExcerptDisplay, checkDisplay, displayJson, parseHunks } from "./display.js";
 export type { Display, DisplayFile, DisplayHunk, DisplayRow } from "./display.js";
 export { display, escapeMarkdown, orderFindings } from "./common.js";
