@@ -1593,7 +1593,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       if (late !== null && !isBreach(talk.failure)) talk.failure = late;
       if (isBreach(talk.failure)) breached = true;
       // Retry once when an agent session stopped on silence and time remains.
-      if (agent && talk.failure === SILENCE_TIMED_OUT && !stopped && !breached && deps.now() < deadline && (await keptBoundary(talk.trace, []))) {
+      if (agent && talk.failure === SILENCE_TIMED_OUT && !stopped && !breached && deps.now() < deadline && (await keptBoundary(talk.trace, [])) && !stopped) {
         attemptCalls.push(...(metered?.calls() ?? []));
         say(`Reviewer: ${label} produced no output for 5 minutes and was stopped; retrying once`);
         ({ metered, session, pid } = startAgent());

@@ -25,38 +25,39 @@
 //  7. Antigravity driver: a streaming stand-in emitting thought chunks on
 //     stdout or progress chunks on stderr every 100 ms past silenceTimeoutMs
 //     (600 ms) is wrongly killed instead of completing cleanly.
-//  8. Staged review: a finder or verifier stopped on silence is not retried
-//     once when time remains, or succeeds on retry yet still marks the review
-//     timed out/incomplete, or retries more than once when attempt 2 also
-//     goes silent.
+//  8. Staged review: a finder, verifier or verifier assembly correction
+//     stopped on silence is not retried once when time remains, or succeeds
+//     on retry yet still marks the review timed out/incomplete, or retries
+//     more than once when attempt 2 also goes silent.
 //  9. One-step review: an agent session stopped on silence is not retried
 //     once when time remains, retries when the deadline has already passed,
 //     retries more than once when attempt 2 also goes silent, or triggers
 //     reviewer-list fallback instead of surfacing the failure cleanly.
-// 10. A driver leaves a ref'd silence timer behind after a turn finishes or
-//     fails, keeping the Node process alive until silenceTimeoutMs elapses.
-import { execFile } from "node:child_process";
+// 10. createSilenceWatchdog leaves pending timers behind after disarm() or
+//     after firing on silence.
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG } from "@openqodex/core";
 import type { FindAnswer, ReviewUnit, VerifyAnswer, VerifyBatch } from "@openqodex/core";
 import { agyCheck, antigravityDriver } from "../src/agents/antigravity.js";
 import { claudeDriver } from "../src/agents/claude.js";
 import { codexDriver } from "../src/agents/codex.js";
-import { SILENCE_TIMED_OUT, SILENCE_TIMEOUT_MS, TIMED_OUT, cannotServe, isBreach } from "../src/agents/driver.js";
+import { SILENCE_TIMED_OUT, SILENCE_TIMEOUT_MS, TIMED_OUT, cannotServe, createSilenceWatchdog, isBreach } from "../src/agents/driver.js";
 import type { ReviewerDriver, ReviewerSession, Turn } from "../src/agents/driver.js";
 import { runReviewCore } from "../src/review-change.js";
 import type { Snapshot, SnapshotMaker } from "../src/review-change.js";
 import { runStagedReview } from "../src/stages.js";
 import type { StagedArgs } from "../src/stages.js";
 import { changeRepo } from "./repos.js";
-import { candidate, cleanupFixtures, fixture, verdict } from "./staged-fixture.js";
+import { candidate, cleanupFixtures, fixture, scanner, verdict } from "./staged-fixture.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
+
+const SILENCE_MS = 600;
 
 const openSessions: ReviewerSession[] = [];
 afterEach(async () => {
+  vi.useRealTimers();
   for (const s of openSessions.splice(0)) await s.close();
   vi.unstubAllEnvs();
 });
@@ -255,12 +256,13 @@ describe("Claude driver silence watchdog (2, 3)", () => {
     const bin = claudeHangStandIn();
     const snapshotDir = realpathSync(tempDir("oq-claude-snap-"));
     const started = Date.now();
-    const session = claudeDriver.start({ snapshotDir, deadline: Date.now() + 30_000, bin, web: false, silenceTimeoutMs: 600 });
+    const session = claudeDriver.start({ snapshotDir, deadline: Date.now() + 30_000, bin, web: false, silenceTimeoutMs: SILENCE_MS });
     openSessions.push(session);
     const turn = await session.send("Review this.");
     const elapsed = Date.now() - started;
     expect(turn.failure).toBe(SILENCE_TIMED_OUT);
     expect(turn.finalText).toBe("");
+    expect(elapsed).toBeGreaterThanOrEqual(SILENCE_MS - 50);
     expect(elapsed).toBeLessThan(5_000);
     await session.close();
     const pids = existsSync(`${bin}.pids`) ? readFileSync(`${bin}.pids`, "utf8").trim().split(" ").map(Number) : [];
@@ -272,7 +274,7 @@ describe("Claude driver silence watchdog (2, 3)", () => {
     it(`3. does not stop a stand-in streaming periodic ${stream} chunks every 100 ms past silenceTimeoutMs`, async () => {
       const bin = claudeStreamStandIn(stream);
       const snapshotDir = realpathSync(tempDir("oq-claude-snap-"));
-      const session = claudeDriver.start({ snapshotDir, deadline: Date.now() + 30_000, bin, web: false, silenceTimeoutMs: 600 });
+      const session = claudeDriver.start({ snapshotDir, deadline: Date.now() + 30_000, bin, web: false, silenceTimeoutMs: SILENCE_MS });
       openSessions.push(session);
       const turn = await session.send("Review this.");
       expect(turn.failure).toBeNull();
@@ -287,12 +289,13 @@ describe("Codex driver silence watchdog (4, 5)", () => {
     const bin = codexHangStandIn();
     const snapshotDir = realpathSync(tempDir("oq-codex-snap-"));
     const started = Date.now();
-    const session = codexDriver.start({ snapshotDir, deadline: Date.now() + 30_000, bin, web: false, silenceTimeoutMs: 600 });
+    const session = codexDriver.start({ snapshotDir, deadline: Date.now() + 30_000, bin, web: false, silenceTimeoutMs: SILENCE_MS });
     openSessions.push(session);
     const turn = await session.send("Review this.");
     const elapsed = Date.now() - started;
     expect(turn.failure).toBe(SILENCE_TIMED_OUT);
     expect(turn.finalText).toBe("");
+    expect(elapsed).toBeGreaterThanOrEqual(SILENCE_MS - 50);
     expect(elapsed).toBeLessThan(5_000);
     await session.close();
     const pids = existsSync(`${bin}.pids`) ? readFileSync(`${bin}.pids`, "utf8").trim().split(" ").map(Number) : [];
@@ -304,7 +307,7 @@ describe("Codex driver silence watchdog (4, 5)", () => {
     it(`5. does not stop a stand-in streaming periodic ${stream} chunks every 100 ms past silenceTimeoutMs`, async () => {
       const bin = codexStreamStandIn(stream);
       const snapshotDir = realpathSync(tempDir("oq-codex-snap-"));
-      const session = codexDriver.start({ snapshotDir, deadline: Date.now() + 30_000, bin, web: false, silenceTimeoutMs: 600 });
+      const session = codexDriver.start({ snapshotDir, deadline: Date.now() + 30_000, bin, web: false, silenceTimeoutMs: SILENCE_MS });
       openSessions.push(session);
       const turn = await session.send("Review this.");
       expect(turn.failure).toBeNull();
@@ -319,13 +322,14 @@ describe("Antigravity driver silence watchdog (6, 7)", () => {
     it(`6. stops a silent hanging stand-in (${mode}) at silenceTimeoutMs, kills its process group and reports silence`, async () => {
       const { tree, bin } = await agySetup(agyPromptScript(mode));
       const started = Date.now();
-      const session = antigravityDriver.start({ snapshotDir: tree, deadline: Date.now() + 30_000, bin, web: false, silenceTimeoutMs: 600 });
+      const session = antigravityDriver.start({ snapshotDir: tree, deadline: Date.now() + 30_000, bin, web: false, silenceTimeoutMs: SILENCE_MS });
       openSessions.push(session);
       const pid = session.pid!;
       const turn = await session.send("Review this.");
       const elapsed = Date.now() - started;
       expect(turn.failure).toBe(SILENCE_TIMED_OUT);
       expect(turn.finalText).toBe("");
+      expect(elapsed).toBeGreaterThanOrEqual(SILENCE_MS - 50);
       expect(elapsed).toBeLessThan(5_000);
       await session.close();
       const extra = existsSync(`${bin}.pids`) ? readFileSync(`${bin}.pids`, "utf8").trim().split(" ").map(Number) : [];
@@ -338,7 +342,7 @@ describe("Antigravity driver silence watchdog (6, 7)", () => {
   for (const mode of ["stream-stdout", "stream-stderr"] as const) {
     it(`7. does not stop a stand-in streaming periodic chunks (${mode}) every 100 ms past silenceTimeoutMs`, async () => {
       const { tree, bin } = await agySetup(agyPromptScript(mode));
-      const session = antigravityDriver.start({ snapshotDir: tree, deadline: Date.now() + 30_000, bin, web: false, silenceTimeoutMs: 600 });
+      const session = antigravityDriver.start({ snapshotDir: tree, deadline: Date.now() + 30_000, bin, web: false, silenceTimeoutMs: SILENCE_MS });
       openSessions.push(session);
       const turn = await session.send("Review this.");
       expect(turn.failure).toBeNull();
@@ -354,8 +358,12 @@ describe("retry once on silence stop in staged review (8)", () => {
   const silentTurn = (): Turn => ({ finalText: "", calls: [], usage, sessionId: null, failure: SILENCE_TIMED_OUT });
   type Brief = { unit?: ReviewUnit; batch?: VerifyBatch; pass?: string };
 
-  function stagedHarness(failRoles: Set<string>, files = ["a.txt"]) {
-    const f = fixture(files);
+  function stagedHarness(
+    failRoles: Set<string>,
+    opts: { files?: string[]; editVerify?: (role: string, answer: VerifyAnswer) => void; withScanner?: boolean } = {},
+  ) {
+    const f = fixture(opts.files ?? ["a.txt"]);
+    if (opts.withScanner) f.scan.candidates.push(scanner("a.txt"));
     const started: string[] = [];
     const args: StagedArgs = {
       snapshotDir: f.dir,
@@ -375,7 +383,7 @@ describe("retry once on silence stop in staged review (8)", () => {
         return {
           async send(text: string): Promise<Turn> {
             if (failRoles.has(role)) return silentTurn();
-            const brief = JSON.parse(text) as Brief;
+            const brief = JSON.parse(text.split("\nPrevious answer:")[0]!) as Brief;
             if (brief.unit) {
               const answer: FindAnswer = {
                 version: "find-2",
@@ -388,6 +396,7 @@ describe("retry once on silence stop in staged review (8)", () => {
               return okTurn(answer);
             }
             const answer: VerifyAnswer = { version: "verify-1", change_id: f.change.id, verdicts: brief.batch!.candidates.map((c) => verdict(c)) };
+            opts.editVerify?.(role, answer);
             return okTurn(answer);
           },
           close() {},
@@ -429,6 +438,24 @@ describe("retry once on silence stop in staged review (8)", () => {
     expect(both.started.filter((role) => role.startsWith("verifier:1"))).toEqual(["verifier:1", "verifier:1:retry1"]);
     expect(bothRes.report.verdict).toBe("incomplete");
     expect(bothRes.missing.some((line) => line.includes(SILENCE_TIMED_OUT))).toBe(true);
+  });
+
+  it("8d. retries a silent verifier assembly correction once and completes when attempt 2 answers, or marks incomplete after 1 retry", async () => {
+    const triggerAssembly = (role: string, answer: VerifyAnswer) => {
+      answer.verdicts.forEach((v) => { v.verdict = "refuted"; });
+      if (!role.includes(":assembly")) answer.verdicts.find((v) => v.id === "c1")!.file_path = "missing.txt";
+    };
+    const ok = stagedHarness(new Set(["verifier:1:assembly1"]), { withScanner: true, editVerify: triggerAssembly });
+    const okRes = await runStagedReview(ok.args);
+    expect(ok.started.filter((role) => role.includes(":assembly"))).toEqual(["verifier:1:assembly1", "verifier:1:assembly1:retry1"]);
+    expect(okRes.missing).toEqual([]);
+    expect(okRes.report.verdict).toBe("passed");
+
+    const both = stagedHarness(new Set(["verifier:1:assembly1", "verifier:1:assembly1:retry1"]), { withScanner: true, editVerify: triggerAssembly });
+    const bothRes = await runStagedReview(both.args);
+    expect(both.started.filter((role) => role.includes(":assembly"))).toEqual(["verifier:1:assembly1", "verifier:1:assembly1:retry1"]);
+    expect(bothRes.report.verdict).toBe("incomplete");
+    expect(bothRes.missing.some((line) => line.includes("were not verified"))).toBe(true);
   });
 });
 
@@ -563,22 +590,26 @@ describe("retry once on silence stop in one-step review (9)", () => {
 });
 
 describe("no dangling silence timers (10)", () => {
-  it("10. a Node process that finishes a turn with a 45 s silenceTimeoutMs exits at once", async () => {
-    const dist = resolve(__dirname, "../dist/index.js");
-    const bin = claudeStreamStandIn("stdout");
-    const snapshotDir = realpathSync(tempDir("oq-exit-snap-"));
-    const script = `
-      const { claudeDriver } = await import(${JSON.stringify(pathToFileURL(dist).href)});
-      const session = claudeDriver.start({ snapshotDir: ${JSON.stringify(snapshotDir)}, deadline: Date.now() + 60000, bin: ${JSON.stringify(bin)}, web: false, silenceTimeoutMs: 45000 });
-      const turn = await session.send("Review this.");
-      await session.close();
-      console.log(turn.failure === null ? "ok" : turn.failure);
-    `;
-    const started = Date.now();
-    const stdout = await new Promise<string>((done, fail) => {
-      execFile(process.execPath, ["--input-type=module", "-e", script], { timeout: 15_000 }, (error, out) => (error ? fail(error) : done(out)));
-    });
-    expect(stdout.trim()).toBe("ok");
-    expect(Date.now() - started).toBeLessThan(10_000);
-  }, 20_000);
+  it("10. createSilenceWatchdog leaves zero pending timers after disarm() and after firing on silence", () => {
+    vi.useFakeTimers();
+    let fired = 0;
+    const watchdog = createSilenceWatchdog(300_000, () => { fired++; });
+
+    expect(vi.getTimerCount()).toBe(0);
+    watchdog.arm();
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(150_000);
+    watchdog.touch();
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(200_000);
+    expect(fired).toBe(0);
+    watchdog.disarm();
+    expect(vi.getTimerCount()).toBe(0);
+
+    watchdog.arm();
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(300_000);
+    expect(fired).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
