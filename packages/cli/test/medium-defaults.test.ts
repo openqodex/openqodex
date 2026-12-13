@@ -12,13 +12,13 @@
 //     `effort: medium`; or an explicit `effort: high` / `--reviewer-effort`
 //     does not win.
 //  4. Option B auto-fill does not fill missing `effort` / `model` (or absent
-//     `review.reviewers`) in `.openqodex/config.yaml` (or `.openqodex.yaml`)
-//     on a local review, drops YAML comments, overwrites an explicit `model`
-//     or `effort`, forgets the 1-line stderr note, or breaks the push-gate
-//     policy hash on the first run.
-//  5. An existing config that explicitly pins `effort: high` (or
-//     `gemini-4-neon-high`) is modified by `init` or `review`, or `init` and
-//     `doctor` fail to print the quiet informational note.
+//     `review.reviewers`) in `.openqodex/config.yaml` on a local review,
+//     drops YAML comments, rewraps long lines, overwrites an explicit `model`
+//     or `effort`, forgets the 1-line stderr note, breaks the push-gate
+//     policy hash, or rewrites legacy root `.openqodex.yaml` into the diff.
+//  5. An existing config that explicitly pins `effort: high` (with or without
+//     a `model`, or `gemini-4-neon-high`) is modified by `init` or `review`,
+//     or `init` and `doctor` fail to print the quiet informational note.
 //  6. Option B edits the repo config under `--report-dir`, `--config`, CI
 //     environment markers, `init --dry-run`, broken YAML, or a symlink, or
 //     crashes a review when `.openqodex/config.yaml` cannot be written.
@@ -340,27 +340,48 @@ describe("4. Option B auto-fill on local runs", () => {
     expect(err).not.toContain("added default");
   });
 
-  it("fills absent review.reviewers in an existing .openqodex/config.yaml and in legacy .openqodex.yaml", async () => {
-    const before = "# Legacy root config\nversion: 1\nreview:\n  stages: false\n";
-    const dir = repo(before, ".openqodex.yaml");
-    const claude = fake("claude");
-    const codex = fake("codex", { catalog: { models: ["gpt-6.3-astra"], top: "gpt-6.3-astra" } });
-    const { global } = parseFlags(["--cwd", dir, "--no-color", "--format", "json"], {});
-    expect(await runReview({ flags: global, scope: {}, noGraph: true, only: "sqllint", timeoutMs: 60_000, drivers: [claude, codex] })).toBe(0);
+  it("fills absent review.reviewers in .openqodex/config.yaml without rewrapping long lines, and leaves legacy root .openqodex.yaml untouched", async () => {
+    const longGlob = "packages/very-long-directory-name/sub-directory/another-level/generated-output-files/**/*.generated.ts";
+    const withLongLine = `# Team config\nversion: 1\nreview:\n  stages: false\n  paths:\n    exclude:\n      - "${longGlob}"\n  reviewers:\n    - tool: claude\n`;
+    const filled = fillReviewerDefaults(withLongLine);
+    expect(filled).not.toBeNull();
+    expect(filled!.text).toContain(`"${longGlob}"`);
 
-    const after = readFileSync(join(dir, ".openqodex.yaml"), "utf8");
-    expect(after).toContain("# Legacy root config");
-    expect(parseConfig(after).config.reviewers).toEqual([
+    const absentBefore = "# No reviewers yet\nversion: 1\nreview:\n  stages: false\n";
+    const dirAbsent = repo(absentBefore);
+    const claudeAbsent = fake("claude");
+    const codexAbsent = fake("codex", { catalog: { models: ["gpt-6.3-astra"], top: "gpt-6.3-astra" } });
+    const { global: gAbsent } = parseFlags(["--cwd", dirAbsent, "--no-color", "--format", "json"], {});
+    expect(await runReview({ flags: gAbsent, scope: {}, noGraph: true, only: "sqllint", timeoutMs: 60_000, drivers: [claudeAbsent, codexAbsent] })).toBe(0);
+    const afterAbsent = readFileSync(join(dirAbsent, ".openqodex/config.yaml"), "utf8");
+    expect(afterAbsent).toContain("# No reviewers yet");
+    expect(parseConfig(afterAbsent).config.reviewers).toEqual([
       { tool: "claude", model: "opus", effort: "medium" },
       { tool: "codex", model: "gpt-6.3-astra", effort: "medium" },
     ]);
-    expect(err).toContain("openqodex: added default medium reviewers to .openqodex.yaml (edit anytime to change)");
+    expect(err).toContain("openqodex: added default medium reviewers to .openqodex/config.yaml (edit anytime to change)");
+
+    // Legacy root .openqodex.yaml is NOT rewritten on review (git change
+    // detection excludes only .openqodex/), while runtime still uses medium.
+    err = "";
+    out = "";
+    const legacyBefore = "# Legacy root config\nversion: 1\nreview:\n  stages: false\n";
+    const dirLegacy = repo(legacyBefore, ".openqodex.yaml");
+    const claudeLegacy = fake("claude");
+    const { global: gLegacy } = parseFlags(["--cwd", dirLegacy, "--no-color", "--format", "json"], {});
+    expect(await runReview({ flags: gLegacy, scope: {}, noGraph: true, only: "sqllint", timeoutMs: 60_000, drivers: [claudeLegacy] })).toBe(0);
+    expect(readFileSync(join(dirLegacy, ".openqodex.yaml"), "utf8")).toBe(legacyBefore);
+    expect(err).not.toContain("added default");
+    for (const st of claudeLegacy.starts) expect(st.effort).toBe("medium");
   });
 
-  it("fillReviewerDefaults leaves an empty review.reviewers list and explicit high entries untouched", () => {
+  it("fillReviewerDefaults leaves an empty review.reviewers list and explicit-effort entries untouched", () => {
     expect(fillReviewerDefaults("version: 1\nreview:\n  reviewers: []\n", { fallbackEntries: [{ tool: "claude", model: "opus", effort: "medium" }] })).toBeNull();
     expect(
       fillReviewerDefaults("version: 1\nreview:\n  reviewers:\n    - tool: claude\n      model: opus\n      effort: high\n"),
+    ).toBeNull();
+    expect(
+      fillReviewerDefaults("version: 1\nreview:\n  reviewers:\n    - tool: claude\n      effort: high\n    - tool: codex\n      effort: high\n", { codexModel: "gpt-6.3-astra" }),
     ).toBeNull();
     expect(
       fillReviewerDefaults("version: 1\nreview:\n  reviewers:\n    - tool: antigravity\n      model: gemini-4-neon-high\n"),
@@ -408,6 +429,37 @@ describe("5. explicit high effort is preserved byte-identically and noted in ini
     expect(lines).toContain("Note: .openqodex/config.yaml explicitly pins high effort");
     expect(lines).toContain("claude, model opus, effort high");
     expect(lines).toContain("antigravity, model gemini-4-neon-high");
+  });
+
+  it("keeps model-less explicit effort: high entries for Claude and Codex byte-identical after both init and review", async () => {
+    const pinnedNoModel = [
+      "# High effort without model",
+      "version: 1",
+      "review:",
+      "  stages: false",
+      "  reviewers:",
+      "    - tool: codex",
+      "      effort: high",
+      "    - tool: claude",
+      "      effort: high",
+      "",
+    ].join("\n");
+    const s = sandbox({ "README.md": "hello\n", ".openqodex/config.yaml": pinnedNoModel });
+    const bins = fakeBins([{ slug: "gpt-6.3-astra", visibility: "list", priority: 1 }]);
+    const initRes = cli(s, ["init", "--yes", "--no-review", "--agent", "claude-code", "--hook", "none", "--no-repo"], {
+      env: { PATH: `${bins}${delimiter}${agentFreePath()}` },
+    });
+    expect(initRes.status, initRes.stderr).toBe(0);
+    expect(readFileSync(join(s.repo, ".openqodex/config.yaml"), "utf8")).toBe(pinnedNoModel);
+    expect(initRes.stdout).toContain("Note: .openqodex/config.yaml explicitly pins high effort");
+
+    writeFileSync(join(s.repo, "notes.txt"), "added line\n");
+    const claude = fake("claude");
+    const codex = fake("codex", { catalog: { models: ["gpt-6.3-astra"], top: "gpt-6.3-astra" } });
+    const { global } = parseFlags(["--cwd", s.repo, "--no-color", "--format", "json"], {});
+    expect(await runReview({ flags: global, scope: {}, noGraph: true, only: "sqllint", timeoutMs: 60_000, drivers: [claude, codex] })).toBe(0);
+    expect(readFileSync(join(s.repo, ".openqodex/config.yaml"), "utf8")).toBe(pinnedNoModel);
+    for (const st of codex.starts) expect(st).toMatchObject({ effort: "high" });
   });
 });
 

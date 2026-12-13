@@ -3,7 +3,7 @@
 // list `init` writes when the file has none, and whether each entry can
 // start on this machine (doctor, init).
 import { relative, resolve } from "node:path";
-import { ANTIGRAVITY_DEFAULT_MODEL, CONFIG_MAX_BYTES, Guard, OpenQodexError, PROVIDER_MODEL, REVIEWERS_SINCE, REVIEWER_SPECS, entryLabel, hostReviewer, loadConfig, nearestName, notSetUpLine, orList, parseConfig, providerNameProblem, providerPreset, readRepoFile, reviewerEffortProblem, reviewerModelProblem, reviewerSpec, shownValue } from "@openqodex/core";
+import { ANTIGRAVITY_DEFAULT_MODEL, CONFIG_FILE, CONFIG_MAX_BYTES, Guard, OpenQodexError, PROVIDER_MODEL, REVIEWERS_SINCE, REVIEWER_SPECS, entryLabel, hostReviewer, loadConfig, nearestName, notSetUpLine, orList, parseConfig, providerNameProblem, providerPreset, readRepoFile, reviewerEffortProblem, reviewerModelProblem, reviewerSpec, shownValue } from "@openqodex/core";
 import type { ReviewerEntry, ReviewerSpec } from "@openqodex/core";
 import { entryCanStart, keyedTakeoverProblem, readinessCache } from "@openqodex/review";
 import type { ReviewerDriver } from "@openqodex/review";
@@ -189,15 +189,19 @@ export function needsReviewerFill(before: string): { needed: boolean; missingLis
     if (!isMap(item) || item.has("provider")) continue;
     const tool = item.get("tool");
     if (tool === "claude") {
-      if (!item.has("model") || !item.has("effort")) needed = true;
+      // An explicit effort (for example `effort: high` without a model) is left
+      // untouched so pinned configs stay byte-identical.
+      if (item.has("effort")) continue;
+      needed = true;
     } else if (tool === "codex") {
-      if (!item.has("effort")) needed = true;
+      if (item.has("effort")) continue;
+      needed = true;
       if (!item.has("model")) needsCodexModel = true;
     } else if (tool === "antigravity") {
       if (!item.has("model")) needed = true;
     }
   }
-  return { needed: needed || needsCodexModel, missingList: false, needsCodexModel };
+  return { needed, missingList: false, needsCodexModel };
 }
 
 export type ReviewerFillResult = { text: string; addedList: boolean; addedModel: boolean; addedEffort: boolean };
@@ -237,27 +241,25 @@ export function fillReviewerDefaults(
     if (!isMap(item) || item.has("provider")) continue;
     const tool = item.get("tool");
     if (tool === "claude") {
+      if (item.has("effort")) continue;
       if (!item.has("model")) {
         item.set("model", "opus");
         addedModel = true;
         changed = true;
       }
-      if (!item.has("effort")) {
-        item.set("effort", "medium");
-        addedEffort = true;
-        changed = true;
-      }
+      item.set("effort", "medium");
+      addedEffort = true;
+      changed = true;
     } else if (tool === "codex") {
+      if (item.has("effort")) continue;
       if (!item.has("model") && opts.codexModel !== undefined && reviewerModelProblem("codex", opts.codexModel, specs) === null) {
         item.set("model", opts.codexModel);
         addedModel = true;
         changed = true;
       }
-      if (!item.has("effort")) {
-        item.set("effort", "medium");
-        addedEffort = true;
-        changed = true;
-      }
+      item.set("effort", "medium");
+      addedEffort = true;
+      changed = true;
     } else if (tool === "antigravity") {
       if (!item.has("model")) {
         item.set("model", ANTIGRAVITY_DEFAULT_MODEL);
@@ -267,7 +269,7 @@ export function fillReviewerDefaults(
     }
   }
   if (!changed) return null;
-  return { text: doc.toString(), addedList: false, addedModel, addedEffort };
+  return { text: doc.toString({ lineWidth: 0, flowCollectionPadding: false }), addedList: false, addedModel, addedEffort };
 }
 
 export function formatAutoFillNote(relPath: string, result: Pick<ReviewerFillResult, "addedList" | "addedModel" | "addedEffort">): string {
@@ -278,9 +280,10 @@ export function formatAutoFillNote(relPath: string, result: Pick<ReviewerFillRes
 }
 
 // Option B: fills missing default model/effort (or an absent review.reviewers
-// list) in an existing repo config on a local run, preserving comments and
-// never overwriting explicit values. Never throws: a read-only file or
-// symlink warns once and lets the review continue.
+// list) in `.openqodex/config.yaml` on a local run, preserving comments and
+// never overwriting explicit values. Legacy root `.openqodex.yaml` is left
+// untouched because git change detection only excludes `.openqodex/`. Never
+// throws: a read-only file or symlink warns once and lets the review continue.
 export async function autoFillRepoConfig(
   repoRoot: string,
   configPath: string | null,
@@ -289,6 +292,7 @@ export async function autoFillRepoConfig(
 ): Promise<{ updated: boolean; note: string | null }> {
   if (configPath === null) return { updated: false, note: null };
   const fullPath = resolve(configPath);
+  if (fullPath !== resolve(repoRoot, CONFIG_FILE)) return { updated: false, note: null };
   const relPath = relative(resolve(repoRoot), fullPath);
   let before: string | null;
   try {

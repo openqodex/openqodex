@@ -11,8 +11,8 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative } from "node:path";
-import { CONFIG_MAX_BYTES, DEFAULT_CONFIG_YAML, REVIEWERS_SINCE, readRepoFile, FOLDER_CONFIG, INSTRUCTIONS_FILE, STATE_DIR, autoLabels, highEffortNote, loadConfig, orList, parseConfig, proposedLabels, repoStat, reviewerLabel } from "@openqodex/core";
+import { isAbsolute, join, relative, resolve } from "node:path";
+import { CONFIG_FILE, CONFIG_MAX_BYTES, DEFAULT_CONFIG_YAML, REVIEWERS_SINCE, readRepoFile, FOLDER_CONFIG, INSTRUCTIONS_FILE, STATE_DIR, autoLabels, highEffortNote, loadConfig, orList, parseConfig, proposedLabels, repoStat, reviewerLabel } from "@openqodex/core";
 import type { BuiltinScanner, Config, ReviewerEntry } from "@openqodex/core";
 import { AGENT_NAMES, AGENTS, detectAgents, type AgentId } from "../agents/detect.js";
 import { readText, sha256 } from "../agents/files.js";
@@ -793,7 +793,7 @@ async function planReviewerList(s: Setup, actions: Action[], record: InstallReco
   if (insertReviewerList(before ?? DEFAULT_CONFIG_YAML, []) === null) {
     const high = highEffortNote([...(loadedConfig.reviewers ?? []), ...(loadedConfig.sideBySide ?? [])], shown(s, path));
     if (high !== null) out(high);
-    if (before !== null && !isCiEnvironment()) {
+    if (before !== null && resolve(path) === resolve(repoRoot, CONFIG_FILE) && !isCiEnvironment()) {
       const check = needsReviewerFill(before);
       if (check.needed && !check.missingList) {
         const codexModel = check.needsCodexModel ? await detectCodexDefaultModel(machineDrivers(), repoRoot) : undefined;
