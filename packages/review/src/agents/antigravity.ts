@@ -50,7 +50,8 @@ const execFileAsync = promisify(execFile);
 export const AGY_MIN_VERSION = "1.5.22";
 
 // Managed policy file that agy acp always reads and applies (gateway, proxy,
-// models, auth and policy controls) with no switch to turn it off.
+// models, auth, permission presets, remote control, MCP, plugins and browser
+// controls) with no switch to turn it off.
 export function agyAdminSettingsPath(platform: NodeJS.Platform = process.platform): string | null {
   if (platform === "linux") return "/etc/antigravity/admin_settings.json";
   if (platform === "darwin") return "/Library/Application Support/Antigravity/admin_settings.json";
@@ -61,12 +62,19 @@ function adminSettingsProblem(path: string | null): string | null {
   if (path === null) return null;
   try {
     lstatSync(path);
-    return `Antigravity cannot run sealed because ${path} exists and cannot be turned off`;
+    return `Antigravity policy file found at ${path}. OpenQodex cannot seal Antigravity when that policy file applies.`;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "ENOTDIR") return null;
-    return `Antigravity cannot run sealed because ${path} exists and cannot be turned off`;
+    return `Antigravity policy file at ${path} could not be checked (${code ?? "error"}). OpenQodex cannot seal Antigravity without confirming that file is absent.`;
   }
+}
+
+// Same convention as OPENQODEX_TELEMETRY: unset leaves Antigravity enabled;
+// when set, any value other than 1, on or true turns it off.
+export function antigravityDisabledByEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = env.OPENQODEX_ANTIGRAVITY;
+  return raw !== undefined && !["1", "on", "true"].includes(raw.trim().toLowerCase());
 }
 
 // The model when the list entry names none: the one the tests used.
@@ -98,6 +106,7 @@ export function agyEnv(bin: string, home: string | null, env: NodeJS.ProcessEnv 
   out.PATH = [dirname(bin), "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":");
   if (home !== null) {
     out.GEMINI_HOME = home;
+    out.AGY_ACP_FORCE_FILE_STORAGE = "1";
   }
   out.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
   out[DEPTH_ENV] = "1";
@@ -155,7 +164,7 @@ export type DetectAntigravityOptions = {
 
 async function detect(repoRoot: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, opts: DetectAntigravityOptions = {}): Promise<Detected> {
   if (platform !== "darwin") return { ok: false, missing: "The Antigravity reviewer is tested on macOS only.", fix: OTHERS };
-  if (env.OPENQODEX_ANTIGRAVITY === "0") return { ok: false, missing: "Antigravity is off for this run: OPENQODEX_ANTIGRAVITY is 0", fix: OTHERS };
+  if (antigravityDisabledByEnv(env)) return { ok: false, missing: "Antigravity is off for this run (OPENQODEX_ANTIGRAVITY).", fix: OTHERS };
   const bin = findOnPath("agy", [repoRoot, checkoutsDir()], env.PATH ?? "", platform);
   if (bin === null) return { ok: false, missing: "Antigravity (agy) is not on PATH", fix: "install the Antigravity CLI and sign in, then review again" };
   const adminPath = opts.adminPath !== undefined ? opts.adminPath : agyAdminSettingsPath(platform);
@@ -420,7 +429,11 @@ const swap = (text: string, from: readonly string[], to: string): string => from
 
 type Waiting = { chunks: string[]; bytes: number; calls: Map<string, ToolCall>; traceChars: number };
 
-function start(opts: StartOptions): ReviewerSession {
+export type StartAntigravityOptions = {
+  adminPath?: string | null;
+};
+
+function start(opts: StartOptions, extra: StartAntigravityOptions = {}): ReviewerSession {
   const snapshotDir = opts.snapshotDir;
   prune();
   const verified = copies.get(snapshotDir);
@@ -606,8 +619,9 @@ function start(opts: StartOptions): ReviewerSession {
   // The handshake runs behind `ready`; the first send waits for it.
   let ready: Promise<void>;
   try {
-    const adminWhy = adminSettingsProblem(agyAdminSettingsPath());
-    if (adminWhy !== null) throw new Error(adminWhy);
+    const adminPath = extra.adminPath !== undefined ? extra.adminPath : agyAdminSettingsPath();
+    const adminWhy = adminSettingsProblem(adminPath);
+    if (adminWhy !== null) throw new Error(`${adminWhy} Use another reviewer (claude, codex or a keyed provider).`);
     mkdirSync(agentsDir, { recursive: true, mode: 0o700 });
     writeFileSync(profile, agyProfile(name), { mode: 0o600, flag: "wx" });
     const problem = settingsProblem(home, name);
@@ -758,6 +772,6 @@ export const antigravityDriver: ReviewerDriver = {
   detect: (repoRoot) => detect(repoRoot),
   check: ({ snapshotDir, register }) => agyCheck(snapshotDir, register),
   copyUnchanged,
-  start,
+  start: (opts) => start(opts),
 };
-export { detect as detectAntigravity };
+export { detect as detectAntigravity, start as startAntigravity };

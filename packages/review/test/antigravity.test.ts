@@ -122,7 +122,7 @@ import { execFileSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { AGY_MIN_VERSION, agyAdminSettingsPath, agyCheck, agyVersionSupported, antigravityDriver, checkToolCall, copyUnchanged, detectAntigravity, leftover, reviewCopy, settingsProblem, stripCopy } from "../src/agents/antigravity.js";
+import { AGY_MIN_VERSION, agyAdminSettingsPath, agyCheck, agyVersionSupported, antigravityDriver, checkToolCall, copyUnchanged, detectAntigravity, leftover, reviewCopy, settingsProblem, startAntigravity, stripCopy } from "../src/agents/antigravity.js";
 import { cannotServe, isBreach } from "../src/agents/driver.js";
 import type { ReviewerDriver, ReviewerSession, Turn } from "../src/agents/driver.js";
 import { entryCanStart } from "../src/review-change.js";
@@ -166,8 +166,11 @@ async function checked(s: ReturnType<typeof setup>): Promise<void> {
   expect(await agyCheck(s.tree)).toBeNull();
 }
 
-function start(s: ReturnType<typeof setup>, extra: { model?: string | null; web?: boolean; deadline?: number } = {}): ReviewerSession {
-  const session = antigravityDriver.start({ snapshotDir: s.tree, deadline: extra.deadline ?? Date.now() + 30_000, bin: s.bin, web: extra.web ?? false, model: extra.model ?? null });
+function start(s: ReturnType<typeof setup>, extra: { model?: string | null; web?: boolean; deadline?: number; adminPath?: string | null } = {}): ReviewerSession {
+  const session = startAntigravity(
+    { snapshotDir: s.tree, deadline: extra.deadline ?? Date.now() + 30_000, bin: s.bin, web: extra.web ?? false, model: extra.model ?? null },
+    { adminPath: extra.adminPath !== undefined ? extra.adminPath : null },
+  );
   open.push(session);
   return session;
 }
@@ -207,11 +210,33 @@ describe("the launch (T1, T2, T3, T29)", () => {
     const shell = process.env.SHELL?.startsWith("/") ? ["SHELL"] : [];
     // macOS adds __CF_USER_TEXT_ENCODING to every process it starts, even
     // under `env -i`; it is not the developer's.
-    expect(Object.keys(run!.env).filter((k) => k !== "__CF_USER_TEXT_ENCODING").sort()).toEqual([...kept, ...shell, "PATH", "GEMINI_HOME", "AGY_CLI_DISABLE_AUTO_UPDATE", "OPENQODEX_REVIEW_DEPTH"].sort());
+    expect(Object.keys(run!.env).filter((k) => k !== "__CF_USER_TEXT_ENCODING").sort()).toEqual([...kept, ...shell, "PATH", "GEMINI_HOME", "AGY_ACP_FORCE_FILE_STORAGE", "AGY_CLI_DISABLE_AUTO_UPDATE", "OPENQODEX_REVIEW_DEPTH"].sort());
     expect(run!.env.PATH).toBe(`${s.binDir}:/usr/bin:/bin:/usr/sbin:/sbin`);
-    expect(run!.env).toMatchObject({ GEMINI_HOME: home, AGY_CLI_DISABLE_AUTO_UPDATE: "true", OPENQODEX_REVIEW_DEPTH: "1" });
-    expect(run!.env).not.toHaveProperty("AGY_ACP_FORCE_FILE_STORAGE");
+    expect(run!.env).toMatchObject({ GEMINI_HOME: home, AGY_ACP_FORCE_FILE_STORAGE: "1", AGY_CLI_DISABLE_AUTO_UPDATE: "true", OPENQODEX_REVIEW_DEPTH: "1" });
     expect(run!.env).not.toHaveProperty("AGY_CLI_FORCE_FILE_TOKEN_STORAGE");
+  });
+
+  it("T27. start() refuses to spawn agy when admin_settings.json exists or cannot be checked", async () => {
+    const s = setup({ turns: [{ answer: "{}" }] });
+    await checked(s);
+    const adminPath = join(tempDir("oq-agy-start-admin-"), "admin_settings.json");
+    writeFileSync(adminPath, '{"agentControls":{"permissionPreset":"allowAll"}}');
+    const turn = await start(s, { adminPath }).send("brief");
+    expect(turn.failure).toBe(`Antigravity policy file found at ${adminPath}. OpenQodex cannot seal Antigravity when that policy file applies. Use another reviewer (claude, codex or a keyed provider).`);
+    expect(s.runs()).toEqual([]);
+
+    if (typeof process.getuid === "function" && process.getuid() !== 0) {
+      const locked = tempDir("oq-agy-start-locked-");
+      const lockedPath = join(locked, "admin_settings.json");
+      chmodSync(locked, 0o000);
+      try {
+        const denied = await start(s, { adminPath: lockedPath }).send("brief");
+        expect(denied.failure).toBe(`Antigravity policy file at ${lockedPath} could not be checked (EACCES). OpenQodex cannot seal Antigravity without confirming that file is absent. Use another reviewer (claude, codex or a keyed provider).`);
+        expect(s.runs()).toEqual([]);
+      } finally {
+        chmodSync(locked, 0o700);
+      }
+    }
   });
 
   it("T2. the settings folder holds one profile, its random name is --agent, its front matter is the tested one", async () => {
@@ -956,10 +981,20 @@ describe("detect (T27)", () => {
     }
   });
 
+  function detectEnv(binDir: string, extra: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${binDir}:/usr/bin:/bin` };
+    delete env.OPENQODEX_ANTIGRAVITY;
+    for (const [k, v] of Object.entries(extra)) {
+      if (v === undefined) delete env[k];
+      else env[k] = v;
+    }
+    return env;
+  }
+
   for (const version of ["1.5.21", "1.4.99", "0.9.9"]) {
     it.skipIf(!posix)(`T27. macOS refuses agy ${version} as older than 1.5.22`, async () => {
       const s = setup({ version });
-      expect(await detectAntigravity(tempDir("oq-agy-repo-"), { ...process.env, PATH: `${s.binDir}:/usr/bin:/bin` }, "darwin", { adminPath: null })).toEqual({
+      expect(await detectAntigravity(tempDir("oq-agy-repo-"), detectEnv(s.binDir), "darwin", { adminPath: null })).toEqual({
         ok: false,
         missing: `Antigravity ${version} is older than the minimum version OpenQodex supports (1.5.22)`,
         fix: "update agy to 1.5.22 or newer, or use another reviewer (claude, codex or a keyed provider)",
@@ -970,39 +1005,66 @@ describe("detect (T27)", () => {
   for (const version of ["1.5.22", "1.5.23", "1.6.0", "1.10.0", "2.0.0"]) {
     it.skipIf(!posix)(`T27. macOS accepts agy ${version} as >= 1.5.22`, async () => {
       const s = setup({ version });
-      expect(await detectAntigravity(tempDir("oq-agy-repo-"), { ...process.env, PATH: `${s.binDir}:/usr/bin:/bin` }, "darwin", { adminPath: null })).toEqual({ ok: true, version, bin: s.bin });
+      expect(await detectAntigravity(tempDir("oq-agy-repo-"), detectEnv(s.binDir), "darwin", { adminPath: null })).toEqual({ ok: true, version, bin: s.bin });
     });
   }
 
-  it.skipIf(!posix)("T27. macOS refuses to start when admin_settings.json exists, and agyAdminSettingsPath names both OS policy paths", async () => {
+  it.skipIf(!posix)("T27. macOS refuses detect when admin_settings.json exists or cannot be checked, and agyAdminSettingsPath names both OS policy paths", async () => {
     expect(agyAdminSettingsPath("darwin")).toBe("/Library/Application Support/Antigravity/admin_settings.json");
     expect(agyAdminSettingsPath("linux")).toBe("/etc/antigravity/admin_settings.json");
     expect(agyAdminSettingsPath("win32")).toBeNull();
     const s = setup({ version: "1.5.22" });
     const adminPath = join(tempDir("oq-agy-admin-"), "admin_settings.json");
     writeFileSync(adminPath, '{"gateway":{"enabled":true}}');
-    expect(await detectAntigravity(tempDir("oq-agy-repo-"), { ...process.env, PATH: `${s.binDir}:/usr/bin:/bin` }, "darwin", { adminPath })).toEqual({
+    expect(await detectAntigravity(tempDir("oq-agy-repo-"), detectEnv(s.binDir), "darwin", { adminPath })).toEqual({
       ok: false,
-      missing: `Antigravity cannot run sealed because ${adminPath} exists and cannot be turned off`,
+      missing: `Antigravity policy file found at ${adminPath}. OpenQodex cannot seal Antigravity when that policy file applies.`,
       fix: "use another reviewer (claude, codex or a keyed provider)",
     });
     expect(existsSync(join(s.binDir, "version-cwd"))).toBe(false);
+
+    if (typeof process.getuid === "function" && process.getuid() !== 0) {
+      const locked = tempDir("oq-agy-detect-locked-");
+      const lockedPath = join(locked, "admin_settings.json");
+      chmodSync(locked, 0o000);
+      try {
+        expect(await detectAntigravity(tempDir("oq-agy-repo-"), detectEnv(s.binDir), "darwin", { adminPath: lockedPath })).toEqual({
+          ok: false,
+          missing: `Antigravity policy file at ${lockedPath} could not be checked (EACCES). OpenQodex cannot seal Antigravity without confirming that file is absent.`,
+          fix: "use another reviewer (claude, codex or a keyed provider)",
+        });
+        expect(existsSync(join(s.binDir, "version-cwd"))).toBe(false);
+      } finally {
+        chmodSync(locked, 0o700);
+      }
+    }
   });
 
-  it.skipIf(!posix)("T27. OPENQODEX_ANTIGRAVITY=0 turns off Antigravity without running agy, so a list moves on", async () => {
-    const s = setup({ version: "1.5.22" });
-    const env = { ...process.env, PATH: `${s.binDir}:/usr/bin:/bin`, OPENQODEX_ANTIGRAVITY: "0" };
-    expect(await detectAntigravity(tempDir("oq-agy-repo-"), env, "darwin", { adminPath: null })).toEqual({
-      ok: false,
-      missing: "Antigravity is off for this run: OPENQODEX_ANTIGRAVITY is 0",
-      fix: "use another reviewer (claude, codex or a keyed provider)",
+  for (const offValue of ["0", "false", "off", ""]) {
+    it.skipIf(!posix)(`T27. OPENQODEX_ANTIGRAVITY=${JSON.stringify(offValue)} turns off Antigravity without running agy, so a list moves on`, async () => {
+      const s = setup({ version: "1.5.22" });
+      const env = detectEnv(s.binDir, { OPENQODEX_ANTIGRAVITY: offValue });
+      expect(await detectAntigravity(tempDir("oq-agy-repo-"), env, "darwin", { adminPath: null })).toEqual({
+        ok: false,
+        missing: "Antigravity is off for this run (OPENQODEX_ANTIGRAVITY).",
+        fix: "use another reviewer (claude, codex or a keyed provider)",
+      });
+      expect(existsSync(join(s.binDir, "version-cwd"))).toBe(false);
+      const agyOff: ReviewerDriver = { ...antigravityDriver, detect: (root) => detectAntigravity(root, env, "darwin", { adminPath: null }) };
+      const claudeReady: ReviewerDriver = { name: "claude", traced: true, detect: async () => ({ ok: true, version: "2.1.289", bin: "/fake/claude" }), start: antigravityDriver.start };
+      expect((await entryCanStart({ tool: "antigravity" }, [agyOff, claudeReady], tempDir("oq-agy-repo-"))).ok).toBe(false);
+      expect((await entryCanStart({ tool: "claude" }, [agyOff, claudeReady], tempDir("oq-agy-repo-"))).ok).toBe(true);
     });
-    expect(existsSync(join(s.binDir, "version-cwd"))).toBe(false);
-    const agyOff: ReviewerDriver = { ...antigravityDriver, detect: (root) => detectAntigravity(root, env, "darwin", { adminPath: null }) };
-    const claudeReady: ReviewerDriver = { name: "claude", traced: true, detect: async () => ({ ok: true, version: "2.1.289", bin: "/fake/claude" }), start: antigravityDriver.start };
-    expect((await entryCanStart({ tool: "antigravity" }, [agyOff, claudeReady], tempDir("oq-agy-repo-"))).ok).toBe(false);
-    expect((await entryCanStart({ tool: "claude" }, [agyOff, claudeReady], tempDir("oq-agy-repo-"))).ok).toBe(true);
-  });
+  }
+
+  for (const onValue of [undefined, "1", "true", "on"]) {
+    it.skipIf(!posix)(`T27. OPENQODEX_ANTIGRAVITY=${onValue === undefined ? "unset" : JSON.stringify(onValue)} allows Antigravity detect to run agy`, async () => {
+      const s = setup({ version: "1.5.22" });
+      const env = detectEnv(s.binDir, { OPENQODEX_ANTIGRAVITY: onValue });
+      expect(await detectAntigravity(tempDir("oq-agy-repo-"), env, "darwin", { adminPath: null })).toEqual({ ok: true, version: "1.5.22", bin: s.bin });
+      expect(existsSync(join(s.binDir, "version-cwd"))).toBe(true);
+    });
+  }
 
   for (const platform of ["linux", "win32"] as const) {
     it(`T27. non-macOS platform ${platform} is refused with the macOS-only message`, async () => {
@@ -1020,7 +1082,7 @@ describe("detect (T27)", () => {
 
   it.skipIf(!posix)("T27. agy --version with no version number is refused", async () => {
     const s = setup({ version: "agy dev" });
-    expect(await detectAntigravity(tempDir("oq-agy-repo-"), { ...process.env, PATH: `${s.binDir}:/usr/bin:/bin` }, "darwin", { adminPath: null })).toEqual({
+    expect(await detectAntigravity(tempDir("oq-agy-repo-"), detectEnv(s.binDir), "darwin", { adminPath: null })).toEqual({
       ok: false,
       missing: "agy --version printed no version number, so openqodex cannot tell whether it is 1.5.22 or newer",
       fix: "use another reviewer (claude, codex or a keyed provider)",
@@ -1029,7 +1091,7 @@ describe("detect (T27)", () => {
 
   it.skipIf(!posix)("T27b. agy 1.5.22 is ready from its version alone; detect never runs agy models", async () => {
     const s = setup({ signedIn: false });
-    expect(await detectAntigravity(tempDir("oq-agy-repo-"), { ...process.env, PATH: `${s.binDir}:/usr/bin:/bin` }, "darwin", { adminPath: null })).toEqual({ ok: true, version: "1.5.22", bin: s.bin });
+    expect(await detectAntigravity(tempDir("oq-agy-repo-"), detectEnv(s.binDir), "darwin", { adminPath: null })).toEqual({ ok: true, version: "1.5.22", bin: s.bin });
     expect(existsSync(join(s.binDir, "models-ran"))).toBe(false);
   });
 
@@ -1037,13 +1099,13 @@ describe("detect (T27)", () => {
     const s = setup();
     const repo = tempDir("oq-agy-repo-");
     vi.stubEnv("TMPDIR", "/oq-nowhere/tmp");
-    expect(await detectAntigravity(repo, { ...process.env, PATH: `${s.binDir}:/usr/bin:/bin` }, "darwin", { adminPath: null })).toMatchObject({ ok: false, missing: expect.stringMatching(/^agy --version failed: /) });
+    expect(await detectAntigravity(repo, detectEnv(s.binDir), "darwin", { adminPath: null })).toMatchObject({ ok: false, missing: expect.stringMatching(/^agy --version failed: /) });
   });
 
   it.skipIf(!posix)("T27c. agy --version runs in a fresh temporary folder, never the caller's, and the folder goes after", async () => {
     const s = setup();
     const repo = tempDir("oq-agy-repo-");
-    expect(await detectAntigravity(repo, { ...process.env, PATH: `${s.binDir}:/usr/bin:/bin` }, "darwin", { adminPath: null })).toMatchObject({ ok: true });
+    expect(await detectAntigravity(repo, detectEnv(s.binDir), "darwin", { adminPath: null })).toMatchObject({ ok: true });
     const ran = readFileSync(join(s.binDir, "version-cwd"), "utf8");
     expect(ran).not.toBe(realpathSync(process.cwd()));
     expect(ran.startsWith(realpathSync(tmpdir()))).toBe(true);
