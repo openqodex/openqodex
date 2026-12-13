@@ -330,7 +330,11 @@ describe("4. Option B auto-fill on local runs", () => {
     const change = await getChange({ repoRoot: dir, scope: {}, exclude: [] });
     const receipt = readHomeReceipt(home, dir, change.id);
     expect(receipt).not.toBeNull();
-    expect(checkPush({ currentChangeId: change.id, receipt, config: loadConfig(dir).config })).toEqual({ decision: "abstain", message: null });
+    expect(checkPush({ currentChangeId: change.id, receipt, config: loadConfig(dir).config })).toEqual({
+      decision: "abstain",
+      reason: "reviewed",
+      message: "OpenQodex: push checked. Reviewed, 0 findings.",
+    });
 
     // Second run is a no-op: file stays byte-identical and no second auto-fill note prints.
     err = "";
