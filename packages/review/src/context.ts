@@ -112,25 +112,73 @@ export function useContext(items: readonly ContextItem[], change: Change, secret
 
 export const INTENT_LEFT_OUT = "Stated intent was left out. The secret scanner could not check it.";
 
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+async function withDeadline<T>(promise: Promise<T>, ms: number): Promise<{ timedOut: true } | { timedOut: false; value: T }> {
+  if (!(ms > 0)) {
+    promise.catch(() => {});
+    return { timedOut: true };
+  }
+  if (!Number.isFinite(ms) || ms > MAX_TIMEOUT_MS) {
+    return { timedOut: false, value: await promise };
+  }
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const guarded = promise.then(
+    (value) => ({ timedOut: false as const, value }),
+    (error: unknown) => {
+      if (timedOut) return { timedOut: true as const };
+      throw error;
+    },
+  );
+  const timeout = new Promise<{ timedOut: true }>((resolve) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      resolve({ timedOut: true });
+    }, Math.max(1, Math.floor(ms)));
+  });
+  try {
+    return await Promise.race([guarded, timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 // The secrets gitleaks finds in `text`, scanned alone in a folder of its own
 // that is removed after; null when gitleaks cannot check it (not installed,
-// failed, or left out by `only` or `skip`). `scratchRoot`: a server run's
-// scratch folder, which the scan writes under, as runScanners does. A
-// folder that cannot be removed never fails the scan: it gets one line in
-// `notes`, and the scan's answer stands.
-export async function textSecrets(text: string, o: { resolveTool: ResolveTool; scratchRoot?: string; only?: readonly string[]; skip?: readonly string[]; notes?: string[] }): Promise<string[] | null> {
+// failed, left out by `only` or `skip`, or past `deadlineAt`). `scratchRoot`:
+// a server run's scratch folder, which the scan writes under, as runScanners
+// does. A folder that cannot be removed never fails the scan: it gets one line
+// in `notes`, and the scan's answer stands.
+export async function textSecrets(text: string, o: { resolveTool: ResolveTool; scratchRoot?: string; only?: readonly string[]; skip?: readonly string[]; notes?: string[]; deadlineAt?: number; now?: () => number }): Promise<string[] | null> {
   if ((o.skip ?? []).includes("gitleaks") || (o.only !== undefined && !o.only.includes("gitleaks"))) return null;
   const adapter = ADAPTERS.find((a) => a.source === "gitleaks");
   if (adapter === undefined) return null;
+  const now = o.now ?? Date.now;
+  const remaining = (): number | undefined => (o.deadlineAt === undefined ? undefined : o.deadlineAt - now());
+  const beforeResolve = remaining();
+  if (beforeResolve !== undefined && !(beforeResolve > 0)) return null;
   let dir: string | null = null;
   try {
     const scratch = o.scratchRoot === undefined ? laptopScratch() : scratchAt(o.scratchRoot);
-    const resolved = await o.resolveTool("gitleaks", scratch.laptop ? undefined : { probeHome: scratch.cache("runtime-probe") });
+    const resolvePromise = o.resolveTool("gitleaks", scratch.laptop ? undefined : { probeHome: scratch.cache("runtime-probe") });
+    let resolved: Awaited<ReturnType<ResolveTool>>;
+    if (beforeResolve === undefined) {
+      resolved = await resolvePromise;
+    } else {
+      const raced = await withDeadline(resolvePromise, beforeResolve);
+      if (raced.timedOut) return null;
+      resolved = raced.value;
+    }
     if (!resolved.ok) return null;
+    const beforeStage = remaining();
+    if (beforeStage !== undefined && !(beforeStage > 0)) return null;
     const tool = scratch.laptop ? resolved.tool : { ...resolved.tool, env: scratch.toolEnv(resolved.tool.env) };
     dir = await mkdtemp(join(scratch.temp, "openqodex-intent-"));
     await writeFile(join(dir, "intent.txt"), text, { mode: 0o600 });
-    const result = await adapter.run({ repoDir: dir, changedPaths: ["intent.txt"], tool, facts: { project: () => null, content: () => null }, scratch });
+    const beforeRun = remaining();
+    if (beforeRun !== undefined && !(beforeRun > 0)) return null;
+    const result = await adapter.run({ repoDir: dir, changedPaths: ["intent.txt"], tool, facts: { project: () => null, content: () => null }, scratch, ...(beforeRun !== undefined ? { timeoutMs: beforeRun } : {}) });
     // No `secrets`: gitleaks scanned nothing (it staged no file), so the text is unchecked.
     return result.error === null && result.secrets !== undefined ? result.secrets : null;
   } catch {
@@ -146,14 +194,19 @@ export async function textSecrets(text: string, o: { resolveTool: ResolveTool; s
 
 // A host's stated intent items (reviewChange's `context`), scanned for
 // secrets as the laptop's are (the CLI's intent.ts): each one's text and
-// source redacted, or, when gitleaks cannot check it, left out with a note.
-// Every other item is passed as given.
-export async function guardIntent(items: readonly ContextItem[], o: { resolveTool: ResolveTool; scratchRoot?: string }): Promise<{ items: ContextItem[]; notes: string[] }> {
+// source redacted, or, when gitleaks cannot check it or the deadline has
+// passed, left out with a note. Every other item is passed as given.
+export async function guardIntent(items: readonly ContextItem[], o: { resolveTool: ResolveTool; scratchRoot?: string; deadlineAt?: number; now?: () => number }): Promise<{ items: ContextItem[]; notes: string[] }> {
+  const now = o.now ?? Date.now;
   const out: ContextItem[] = [];
   const notes: string[] = [];
   for (const item of items) {
     if (item.kind !== "intent") {
       out.push(item);
+      continue;
+    }
+    if (o.deadlineAt !== undefined && !(o.deadlineAt - now() > 0)) {
+      if (!notes.includes(INTENT_LEFT_OUT)) notes.push(INTENT_LEFT_OUT);
       continue;
     }
     const secrets = await textSecrets(`${item.text}\n${item.source}`, { ...o, notes });

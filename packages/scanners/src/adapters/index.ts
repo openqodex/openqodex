@@ -53,6 +53,8 @@ export type Adapter = {
   // changed lines, for adapters that choose between places to anchor a
   // finding. `scratch`: where the run may write (scratch.ts); an adapter
   // makes its temporary folders and caches there and nowhere else.
+  // `timeoutMs`: optional upper bound in milliseconds for adapters that cap
+  // their own timeout.
   run(args: {
     repoDir: string;
     changedPaths: string[];
@@ -62,6 +64,7 @@ export type Adapter = {
     baseText?: (path: string) => Promise<string | null>;
     facts: RepoFacts;
     scratch: Scratch;
+    timeoutMs?: number;
   }): Promise<AdapterResult>;
 };
 
