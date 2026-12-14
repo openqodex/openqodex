@@ -658,12 +658,15 @@ it("skips naming, wording, style and test-coverage nits unless repo rules ask fo
   const plain = buildFindBrief(args(), unit, "all").text;
   expect(plain).toContain("For every defect candidate, state the concrete failure path from the changed code to the broken outcome.");
   expect(plain).toContain("Skip naming, wording, style and test-coverage nits.");
+  // Guards: the skip of naming nits silencing a real bug, a name spelled differently where it is written and where it is read.
+  expect(plain).toContain("A name that does not match its counterpart is a defect, not a nit:");
   expect(plain).toContain("- Conventions: skip naming, wording, style and test-coverage nits; focus on behaviour and contracts.");
   expect(plain).not.toContain("check repo rules, naming, wording, clarity and tests");
 
   const withInstructions = buildFindBrief(args({ instructions: "Keep public names concise." }), unit, "all").text;
   expect(withInstructions).toContain("check explicit rules from the repository instructions and convention files. Skip naming, wording, style and test-coverage nits unless those files ask for them.");
   expect(withInstructions).toContain("Skip naming, wording, style and test-coverage nits unless the repository instructions or convention files explicitly ask for them.");
+  expect(withInstructions).toContain("A name that does not match its counterpart is a defect, not a nit:");
 
   const withFiles = buildFindBrief(args({ instructionFiles: [{ path: "STYLE.md", text: "Require JSDoc on exports." }] }), unit, "all").text;
   expect(withFiles).toContain("check explicit rules from the repository instructions and convention files. Skip naming, wording, style and test-coverage nits unless those files ask for them.");
