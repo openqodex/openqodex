@@ -526,8 +526,9 @@ describe("the note of a project with no list", () => {
     vi.stubEnv("CI", "1");
     expect(await review([fake("claude"), fake("codex")], `version: 1\nreview:\n${SINGLE}`, { format: "terminal" })).toBe(0);
     expect(out.split("\n")).toContain(NOTE);
-    expect(runFile("report.md")!.split("\n")).toContain(NOTE.replace(/`/g, "\\`"));
-    expect(runFile("report.html")).toContain(`<section class="coverage" aria-label="Review notes"><h2>Review notes</h2><ul><li>${NOTE}</li>`);
+    expect(runFile("report.md")!.split("\n")).toContain(`- **Note:** ${NOTE.replace(/`/g, "\\`")}`);
+    expect(runFile("report.html")).toContain('<details class="group" id="notes">');
+    expect(runFile("report.html")).toContain(`<p>${NOTE}</p>`);
     out = "";
     expect(await review([fake("claude", { available: false }), fake("codex")], "version: 1\n")).toBe(0);
     expect((JSON.parse(out) as Report).notes).toContain(NOTE.replace("Claude Code", "Codex"));

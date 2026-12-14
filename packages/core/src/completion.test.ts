@@ -202,7 +202,7 @@ describe("1, 2. the agent record and its report", () => {
     expect(receipt).toContain("Blocked: 1 finding at or above major (1 critical); 1 of 4 scanners did not run");
     expect(receipt).toContain("Fix these before you push:");
     expect(receipt).toContain(" 1  critical security  Query built from request input");
-    expect(receipt).toContain("Reviewed: all 2 changed ranges. 3 of 4 scanners ran.");
+    expect(receipt).toContain("Examined: all 2 changed ranges. 3 of 4 scanners ran.");
     expect(receipt).toContain("Usage: 1m 12s, 10 turns, 45,000 tokens in, 3,000 out, $0.31 (claude)");
     expect(receipt).toContain("Print findings in full: openqodex findings 1");
   });
@@ -583,7 +583,7 @@ it("R2.8 and R2.10 count one range with two missing byte gaps", () => {
   const rendered = renderReview({ ...checkedReport(), completion: record }, { format: "terminal" });
   expect(rendered).toContain("line 7, bytes 6,001 to 8,000 of 10,000");
   const receipt = renderReceipt({ ...checkedReport(), completion: record }, { html: "/r/report.html", md: "/r/report.md" });
-  expect(receipt).toContain("Not reviewed: 1 of 1 changed range, in 1 file.");
+  expect(receipt).toContain("Not examined: 1 of 1 changed range, in 1 file.");
 });
 it("R2.17 a cut Read credits only its returned bytes", () => {
   const change = makeChange();

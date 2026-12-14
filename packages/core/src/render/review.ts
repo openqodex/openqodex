@@ -496,6 +496,11 @@ function mdCode(text: string): string {
   return `${ticks}${padded}${ticks}`;
 }
 
+// Inline code span safe inside a GFM table cell (pipes must be escaped even inside code spans).
+function mdTableCode(text: string): string {
+  return mdCode(display(text).replace(/\|/g, "\\|"));
+}
+
 function mdFindingBlock(f: ReportFinding, n: number): string[] {
   const out: string[] = [
     `### ${n}. ${f.severity[0]?.toUpperCase()}${f.severity.slice(1)} ${f.category}: ${markdownText(f.title)}`,
@@ -600,7 +605,7 @@ function renderMarkdownReview(report: Report, specs?: readonly ReviewerSpec[]): 
       out.push(`## ${restHeading}`, "");
       out.push("| # | Severity | Finding | Where |", "|---|---|---|---|");
       rest.forEach((f, i) => {
-        out.push(`| ${firstRest + i} | ${f.severity} | ${markdownText(f.title)} | ${mdCode(location(f))} |`);
+        out.push(`| ${firstRest + i} | ${f.severity} | ${markdownText(f.title)} | ${mdTableCode(location(f))} |`);
       });
       out.push("", `<details><summary>Findings ${firstRest} to ${lastRest} in full</summary>`, "");
       rest.forEach((f, i) => out.push(...mdFindingBlock(f, firstRest + i)));
@@ -658,7 +663,7 @@ function renderMarkdownReview(report: Report, specs?: readonly ReviewerSpec[]): 
       out.push("| File | Item | Confidence | Floor | Note |", "|---|---|---|---|---|");
       for (const l of lowConfidence) {
         const note = lowConfidenceReason(l).replace(/^ \(|\)$/g, "");
-        out.push(`| ${mdCode(l.file_path)} | ${markdownText(l.title)} | ${l.confidence} | ${l.floor} | ${note ? markdownText(note) : ""} |`);
+        out.push(`| ${mdTableCode(l.file_path)} | ${markdownText(l.title)} | ${l.confidence} | ${l.floor} | ${note ? markdownText(note) : ""} |`);
       }
       out.push("", "</details>", "");
     }
@@ -670,7 +675,7 @@ function renderMarkdownReview(report: Report, specs?: readonly ReviewerSpec[]): 
       out.push("These results are on lines this change did not touch. They were in the tree before this change. Each one is in `report.json` under `outside_change`.", "");
       out.push(`| ${allPackages ? "Package" : "Rule or package"} | Highest severity | ${allPackages ? "Advisories" : "Titles"} | Results | Files |`, "|---|---|---|---|---|");
       for (const g of groups) {
-        out.push(`| ${mdCode(g.key)} | ${g.worst} | ${g.titles} | ${g.count} | ${g.files} |`);
+        out.push(`| ${mdTableCode(g.key)} | ${g.worst} | ${g.titles} | ${g.count} | ${g.files} |`);
       }
       out.push("", "</details>", "");
     }
@@ -716,7 +721,7 @@ function renderMarkdownReview(report: Report, specs?: readonly ReviewerSpec[]): 
   const risk = impactLine(report);
   if (risk) out.push(`- **Blast radius:** ${markdownText(risk.replace(/^Blast radius:\s*/, ""))}`);
   if (report.base.ref === "all" && report.not_reviewed_paths.length > 0) {
-    out.push(`- **Not reviewed (${plural(report.not_reviewed_paths.length, "file", "files")}):** ${markdownText(report.not_reviewed_paths.join(", "))}`);
+    out.push(`- **Not reviewed: ${plural(report.not_reviewed_paths.length, "file", "files")}, over 5 MB, links or unreadable:** ${markdownText(report.not_reviewed_paths.join(", "))}`);
   }
   for (const n of report.notes ?? []) out.push(`- **Note:** ${markdownText(n)}`);
   out.push("");

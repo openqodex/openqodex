@@ -565,7 +565,7 @@ export function renderHtml(input: HtmlInput): string {
       : report.timings?.reviewer_ms ?? (report.seats?.length ? Math.max(...report.seats.map((s) => s.duration_ms)) : 0);
 
   const impact = report.impact;
-  const impactRan = impact !== null && (impact.status === "ok" || impact.status === "partial");
+  const impactRan = impact != null && (impact.status === "ok" || impact.status === "partial");
   const impactData = impactRan ? impactCounts(impact) : null;
 
   // ---------- hero ----------
@@ -1019,7 +1019,7 @@ ${
     coverageDetailItems.push(`<ul class="plain-list">${covLines.map((l) => `<li>${text(l)}</li>`).join("")}</ul>`);
   }
   if (wholeRepo && report.not_reviewed_paths.length > 0) {
-    coverageDetailItems.push(`<p>Not reviewed (${plural(report.not_reviewed_paths.length, "file")}): ${report.not_reviewed_paths.map((p) => text(p)).join(", ")}.</p>`);
+    coverageDetailItems.push(`<p>Not reviewed: ${plural(report.not_reviewed_paths.length, "file")}, over 5 MB, links or unreadable: ${report.not_reviewed_paths.map((p) => text(p)).join(", ")}.</p>`);
   }
 
   const reviewedHeadingCount = !wholeRepo && totalRanges > 0 ? ` <span class="n">${group(coveredRanges)} of ${group(totalRanges)} changed ranges</span>` : "";

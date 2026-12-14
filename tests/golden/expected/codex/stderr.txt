@@ -11,3 +11,4 @@ Verifier u1:4 for deploy/deployment.yaml (+1 more) started
 Verifier u1:5 for package-lock.json (+1 more) started
 Report: <DEMO>/.openqodex/reviews/<RUN_ID>/report.html
 Markdown: <DEMO>/.openqodex/reviews/<RUN_ID>/report.md
+OpenQodex will comment once on your pull requests to say a commit was checked. To stop it, set review.pr_comment: off in .openqodex/config.yaml, or pr_comment: off in ~/.openqodex/config.yaml (version 0.30.0 or newer).
