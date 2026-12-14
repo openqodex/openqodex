@@ -2448,3 +2448,132 @@ it("accepts a scanner refutation quoting a backticked em dash or escaped control
   expect(r.report.dropped.map((d) => d.candidate.id)).toEqual(["c1"]);
   expect(r.report.verdict).toBe("passed");
 });
+
+describe("same-key deduplication in verdicts.json (issue 529)", () => {
+  it("marks the second same-key confirmed finding as duplicate with folded_into naming the kept candidate", async () => {
+    const f = setup((answer) => {
+      if (answer.version === "find-2" && answer.candidates.length) {
+        answer.candidates = [
+          { ...candidate("a.txt", "Repeated defect"), lens: "correctness", line_number: 1, evidence: [{ file_path: "a.txt", line_number: 1, quote: "unsafe operation" }] },
+          { ...candidate("a.txt", "repeated defect."), lens: "correctness", line_number: 10, evidence: [{ file_path: "a.txt", line_number: 10, quote: "unsafe operation" }] },
+        ];
+      }
+      if (answer.version === "verify-1") {
+        for (const v of answer.verdicts) v.line_number = 1;
+      }
+      return answer;
+    }, ["a.txt"]);
+    writeFileSync(join(f.dir, "a.txt"), "unsafe operation\n".repeat(12));
+    f.manifest.lenses.push({ name: "correctness", confidenceFloor: 0.7 });
+    f.change.coverage.set("a.txt", makeLineSet([1, 10]));
+    const r = await runStagedReview(f.args);
+    expect(r.missing).toEqual([]);
+    expect(r.report.findings).toHaveLength(1);
+    expect(r.verdicts.map((v) => [v.id, v.outcome, v.folded_into])).toEqual([
+      ["k1", "finding", null],
+      ["k2", "duplicate", "k1"],
+    ]);
+  });
+
+  it("keeps the higher-severity candidate when same-key confirmed findings differ in severity", async () => {
+    const f = setup((answer) => {
+      if (answer.version === "find-2" && answer.candidates.length) {
+        answer.candidates = [
+          { ...candidate("a.txt", "Unsafe input"), lens: "correctness", line_number: 1, evidence: [{ file_path: "a.txt", line_number: 1, quote: "unsafe operation" }] },
+          { ...candidate("a.txt", "unsafe input."), lens: "correctness", line_number: 10, evidence: [{ file_path: "a.txt", line_number: 10, quote: "unsafe operation" }] },
+          { ...candidate("a.txt", "Linked duplicate"), lens: "correctness", category: "security", line_number: 12, evidence: [{ file_path: "a.txt", line_number: 12, quote: "unsafe operation" }] },
+        ];
+      }
+      if (answer.version === "verify-1") {
+        const byTitle = new Map(answer.verdicts.map((v) => [v.title, v]));
+        const first = byTitle.get("Unsafe input");
+        const second = byTitle.get("unsafe input.");
+        const third = byTitle.get("Linked duplicate");
+        if (first) { first.line_number = 1; first.severity = "minor"; }
+        if (second) { second.line_number = 1; second.severity = "major"; }
+        if (third) { third.line_number = 12; third.severity = "minor"; third.duplicate_of = "k1"; }
+      }
+      return answer;
+    }, ["a.txt"]);
+    writeFileSync(join(f.dir, "a.txt"), "unsafe operation\n".repeat(14));
+    f.manifest.lenses.push({ name: "correctness", confidenceFloor: 0.7 });
+    f.change.coverage.set("a.txt", makeLineSet([1, 10, 12]));
+    const r = await runStagedReview(f.args);
+    expect(r.missing).toEqual([]);
+    expect(r.report.findings).toHaveLength(1);
+    expect(r.report.findings[0]!.severity).toBe("major");
+    expect(r.verdicts.map((v) => [v.id, v.outcome, v.folded_into])).toEqual([
+      ["k1", "duplicate", "k2"],
+      ["k2", "finding", null],
+      ["k3", "duplicate", "k2"],
+    ]);
+  });
+
+  it("marks a lower-tier observation sharing a key with a finding as duplicate with folded_into", async () => {
+    const f = setup((answer) => {
+      if (answer.version === "find-2" && answer.candidates.length) {
+        answer.candidates = [
+          { ...candidate("a.txt", "Shared defect"), lens: "correctness", line_number: 1, evidence: [{ file_path: "a.txt", line_number: 1, quote: "unsafe operation" }] },
+          { ...candidate("a.txt", "shared defect."), lens: "correctness", line_number: 10, evidence: [{ file_path: "a.txt", line_number: 10, quote: "unsafe operation" }] },
+        ];
+      }
+      if (answer.version === "verify-1") {
+        const byTitle = new Map(answer.verdicts.map((v) => [v.title, v]));
+        const obs = byTitle.get("Shared defect")!;
+        const finding = byTitle.get("shared defect.")!;
+        obs.line_number = 1; obs.tier = "observation"; obs.severity = "critical";
+        finding.line_number = 1; finding.tier = "finding"; finding.severity = "major";
+      }
+      return answer;
+    }, ["a.txt"]);
+    writeFileSync(join(f.dir, "a.txt"), "unsafe operation\n".repeat(12));
+    f.manifest.lenses.push({ name: "correctness", confidenceFloor: 0.7 });
+    f.change.coverage.set("a.txt", makeLineSet([1, 10]));
+    const r = await runStagedReview(f.args);
+    expect(r.missing).toEqual([]);
+    expect(r.report.findings).toHaveLength(1);
+    expect(r.report.observations).toEqual([]);
+    expect(r.verdicts.map((v) => [v.id, v.outcome, v.folded_into])).toEqual([
+      ["k1", "duplicate", "k2"],
+      ["k2", "finding", null],
+    ]);
+  });
+
+  it("marks same-key deduplicated observations and possible issues as duplicate with folded_into", async () => {
+    const f = setup((answer) => {
+      if (answer.version === "find-2" && answer.candidates.length) {
+        answer.candidates = [
+          { ...candidate("a.txt", "Obs defect"), lens: "correctness", category: "style", line_number: 1, evidence: [{ file_path: "a.txt", line_number: 1, quote: "unsafe operation" }] },
+          { ...candidate("a.txt", "obs defect."), lens: "correctness", category: "style", line_number: 6, evidence: [{ file_path: "a.txt", line_number: 6, quote: "unsafe operation" }] },
+          { ...candidate("a.txt", "Poss defect"), lens: "correctness", category: "bug", line_number: 2, evidence: [{ file_path: "a.txt", line_number: 2, quote: "unsafe operation" }] },
+          { ...candidate("a.txt", "poss defect."), lens: "correctness", category: "bug", line_number: 9, evidence: [{ file_path: "a.txt", line_number: 9, quote: "unsafe operation" }] },
+        ];
+      }
+      if (answer.version === "verify-1") {
+        const byTitle = new Map(answer.verdicts.map((v) => [v.title, v]));
+        const o1 = byTitle.get("Obs defect")!;
+        const o2 = byTitle.get("obs defect.")!;
+        const p1 = byTitle.get("Poss defect")!;
+        const p2 = byTitle.get("poss defect.")!;
+        o1.line_number = 1; o1.tier = "observation";
+        o2.line_number = 1; o2.tier = "observation";
+        p1.line_number = 2; p1.confidence = 0.6;
+        p2.line_number = 2; p2.confidence = 0.6;
+      }
+      return answer;
+    }, ["a.txt"]);
+    writeFileSync(join(f.dir, "a.txt"), "unsafe operation\n".repeat(12));
+    f.manifest.lenses.push({ name: "correctness", confidenceFloor: 0.7 });
+    f.change.coverage.set("a.txt", makeLineSet([1, 2, 6, 9]));
+    const r = await runStagedReview(f.args);
+    expect(r.missing).toEqual([]);
+    expect(r.report.observations).toHaveLength(1);
+    expect(r.report.possible).toHaveLength(1);
+    expect(r.verdicts.map((v) => [v.id, v.outcome, v.folded_into])).toEqual([
+      ["k1", "observation", null],
+      ["k2", "duplicate", "k1"],
+      ["k3", "possible", null],
+      ["k4", "duplicate", "k3"],
+    ]);
+  });
+});
