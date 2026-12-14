@@ -56,7 +56,7 @@ import { announceRepoFiles } from "../agents/repo-folder.js";
 import { addTargetCheckout, checkoutOwner, inCheckouts, lfsPaths, placeSettings, removeTargetCheckout, sweepCheckouts } from "../checkout.js";
 import { cleanup } from "../cleanup.js";
 import { EXIT_OK, EXIT_TOOL_FAILED } from "../exit-codes.js";
-import { emptyCounts, resolveReviewHistoryLine, severityCounts, type ReviewHistoryDraft } from "../history.js";
+import { emptyCounts, readRepoHistorySummary, resolveReviewHistoryLine, severityCounts, type ReviewHistoryDraft } from "../history.js";
 import { directRunner, launcherPath, launcherRunner, launcherStarted, openqodexHomeDir, runtimeBin } from "../launcher.js";
 import { HANDED_OFF } from "../update/trigger.js";
 import { conventionHint, readInstructions } from "../instructions.js";
@@ -732,7 +732,8 @@ async function runFinalize(flags: GlobalFlags, path: string | undefined, all: bo
     // Every output from one redaction pass. The secrets are gone from memory
     // by now; their saved fingerprints (scan.json, every line of a multi-line
     // secret included) redact the report, the paths and anything else printed.
-    const out = reviewOutputs({ report, display: verified ? savedDisplay(repoRoot, dir, change, record) : null, dir, redact: (text) => redactByFingerprint(text, scan.secretFingerprints), version: __OPENQODEX_VERSION__ });
+    const repoHistory = await readRepoHistorySummary(repoRoot).catch(() => null);
+    const out = reviewOutputs({ report, display: verified ? savedDisplay(repoRoot, dir, change, record) : null, dir, redact: (text) => redactByFingerprint(text, scan.secretFingerprints), version: __OPENQODEX_VERSION__, history: repoHistory });
     const { "report.html": html, ...files } = out.files;
     writeReportFiles(repoRoot, dir, files);
     if (!writeReportHtml((f) => writeReportFiles(repoRoot, dir, f, PRIVATE), html!)) {

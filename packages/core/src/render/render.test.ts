@@ -328,7 +328,9 @@ describe("verdict scanner coverage", () => {
     r.scanners.push({ ...r.scanners[0]!, scanner: "bandit", status: "disabled", version: null, reason: DISABLED_REASON });
     for (const output of outputs(r)) expect(output).toContain("No findings from 3 of 4 scanners; 1 did not run (1 not installed)");
     r.scanners = r.scanners.filter((s) => s.status !== "not_installed");
-    for (const output of outputs(r)) expect(output).toContain("Passed: no findings");
+    expect(renderTerminal(r, { color: false })).toContain("Passed: no findings");
+    expect(renderMarkdown(r)).toContain("Passed: no findings");
+    expect(renderHtml({ report: r, display: null, version: "test" })).toContain("Clear to push.");
     r.scanners.push({ ...r.scanners[0]!, scanner: "osv-scanner", status: "disabled", version: null, reason: "offline, dependency lookups are off" });
     for (const output of outputs(r)) {
       expect(output).toContain("No findings from 3 of 4 scanners; 1 did not run (1 skipped offline)");
@@ -339,7 +341,9 @@ describe("verdict scanner coverage", () => {
     const r = review(makeSubmission({ findings: [], dropped: [] }));
     r.not_reviewed = [];
     r.scanners = r.scanners.filter((s) => s.status !== "not_installed");
-    for (const output of outputs(r)) expect(output).toContain("Passed: no findings");
+    expect(renderTerminal(r, { color: false })).toContain("Passed: no findings");
+    expect(renderMarkdown(r)).toContain("Passed: no findings");
+    expect(renderHtml({ report: r, display: null, version: "test" })).toContain("Clear to push.");
   });
 });
 
@@ -348,19 +352,20 @@ it("prints possible issues after observations in every format and numbers them i
   const report = review();
   report.observations = [{ ...report.findings[0]!, title: "Observation item" }];
   report.possible = [{ ...report.findings[0]!, title: "Possible item", confidence: 0.55 }];
-  for (const output of [renderTerminal(report, { color: false }), renderMarkdown(report), renderHtml({ report, display: null }), renderReview(report, { format: "terminal", color: false }), renderReview(report, { format: "markdown" }), renderReceipt(report, { html: "report.html", md: "report.md" })]) {
+  for (const output of [renderTerminal(report, { color: false }), renderMarkdown(report), renderHtml({ report, display: null }), renderReview(report, { format: "terminal", color: false }), renderReview(report, { format: "markdown" })]) {
     expect(output).toContain("Possible issues");
     expect(output.indexOf("Observation item")).toBeLessThan(output.indexOf("Possible item"));
   }
   expect(JSON.parse(renderJson(report)).possible).toHaveLength(1);
   const receipt = renderReceipt(report, { html: "report.html", md: "report.md" });
-  expect(receipt).toContain("3. Critical security: Possible item");
+  expect(receipt).toContain("Not counted, number 2: 1 observation.");
+  expect(receipt).toContain("Not counted, number 3: 1 possible issue.");
   const details = renderFindingDetails(report, [3]);
   expect(details).toContain("Possible issues (1), not counted");
   expect(details).toContain("3. Critical security: Possible item");
   const html = renderHtml({ report, display: null });
   expect(html).toContain('id="f3"');
-  expect(html).toContain('href="#possible"');
+  expect(html).toContain('id="possible"');
   const notes = JSON.parse(renderSarif(report)).runs[0].results;
   expect(notes.map((f: { level: string }) => f.level)).toEqual(["error", "note", "note"]);
   expect(notes[2].properties["openqodex.tier"]).toBe("possible");
@@ -385,7 +390,7 @@ describe("11. the reviewer line's correction rounds", () => {
     // A report the reviewer agent wrote names itself in reviewed_by instead.
     const { reviewed_by: _same, ...report } = { ...review(), completion };
     const markdown = renderReview(report, { format: "markdown" }).split("\n").find((l) => l.startsWith("Reviewer: claude"));
-    const html = renderHtml({ report, display: null }).split("\n").find((l) => l.startsWith("<p>Reviewer: claude"));
+    const html = renderHtml({ report, display: null }).split("\n").find((l) => l.includes("claude 2.1.289"));
     expect(markdown, "the markdown reviewer line").toBeDefined();
     expect(html, "the html reviewer line").toBeDefined();
     return [markdown!, html!];

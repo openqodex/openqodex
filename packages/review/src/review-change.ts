@@ -1470,9 +1470,13 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         const after = copyIntact() ? common : null;
         const sessionOrder = new Map(stagedRun.sessions.map((s, i) => [s.role, i]));
         const modelLog = modelSessions.flatMap((s) => s.log).sort((a, b) => (sessionOrder.get(a.session ?? "") ?? 0) - (sessionOrder.get(b.session ?? "") ?? 0));
+        const finishedUnitSet = new Set(stagedRun.finishedUnits);
+        const acceptedFinderRoles = new Set(stagedRun.sessions.filter((s) => s.role.startsWith("finder:") && s.failure === null && (s.unit === undefined || finishedUnitSet.has(s.unit))).map((s) => s.role));
+        const coverageTrace = traced ? stagedRun.trace.filter((t) => t.session === undefined || acceptedFinderRoles.has(t.session)) : [];
+        const coverageModelLog = modelLog.filter((t) => t.session === undefined || acceptedFinderRoles.has(t.session));
         const coverage = model
-          ? modelCoverage({ change, briefSent: true, obligations: stagedRun.obligations, briefCarried: stagedRun.briefCarried, digestCarried: stagedRun.digestCarried, toolLog: modelLog.map(modelToolEntry), delivered: stagedRun.delivered, lineCount })
-          : readCoverage({ change, obligations: stagedRun.obligations, briefCarried: stagedRun.briefCarried, digestCarried: stagedRun.digestCarried, trace: traced ? stagedRun.trace : [], lineCount, delivered: stagedRun.delivered });
+          ? modelCoverage({ change, briefSent: true, obligations: stagedRun.obligations, briefCarried: stagedRun.briefCarried, digestCarried: stagedRun.digestCarried, toolLog: coverageModelLog.map(modelToolEntry), delivered: stagedRun.delivered, lineCount })
+          : readCoverage({ change, obligations: stagedRun.obligations, briefCarried: stagedRun.briefCarried, digestCarried: stagedRun.digestCarried, trace: coverageTrace, lineCount, delivered: stagedRun.delivered });
         const notes = [...(stagedRun.report.notes ?? []), ...(ctx.runNotes ? runNotes() : [])];
         const report = redactStored({ ...stagedRun.report, impact, ...(notes.length ? { notes } : {}), timings: clock.timings(), ...(mode.record ? { review_mode: mode.record } : {}), ...singleSent() }, p.secrets);
         const stagedBreached = breached || stagedRun.causes.some((c) => c.cause === "boundary_breach");

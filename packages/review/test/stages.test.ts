@@ -45,7 +45,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { buildFindBrief, buildVerifyBrief, completionRecord, getChange, readCoverage } from "@openqodex/core";
+import { buildFindBrief, buildVerifyBrief, completionRecord, getChange, readCoverage, renderReceipt } from "@openqodex/core";
 import type { FindAnswer, ReviewUnit, VerifyAnswer, VerifyBatch, VerifyVerdict } from "@openqodex/core";
 import { deliverRanges } from "../src/conversation.js";
 import { foldNearDuplicateCandidates, runStagedReview } from "../src/stages.js";
@@ -2015,4 +2015,41 @@ describe("Piece 6: near-duplicate finder candidate folding", () => {
     expect(r.verdicts.find((v) => v.title === "Off-by-one loop bound")?.reason).toContain("k1");
     expect(r.verdicts.map((v) => v.id)).toEqual(["k1", "k1:folded1", "k2", "c1"]);
   });
+});
+
+it("does not credit briefCarried for a finder that started and timed out, so unreadRangeCount counts both timed-out and unstarted ranges", async () => {
+  const f = setup((answer) => {
+    if (answer.version === "find-2") answer.candidates = [];
+    return answer;
+  }, ["a.txt", "b.txt", "c.txt"]);
+  f.args.sessionConcurrency = 1;
+  const cap = "the reviewer timed out and was stopped at the 1 second cap; pass --timeout <seconds> to allow more";
+  f.args.timedOut = cap;
+  const open = f.args.openSession;
+  let seen = 0;
+  f.args.openSession = (role) => {
+    seen++;
+    if (seen === 1) return open(role);
+    // Second unit's finder starts (sentRounds === 1) and times out before answering;
+    // advancing past the deadline leaves the third unit never started.
+    return {
+      send: async () => {
+        f.advance(60_000);
+        return { finalText: "", calls: [], usage: { turns: 0, input_tokens: null, output_tokens: null, cost_usd: null }, sessionId: null, failure: cap };
+      },
+      sentRounds: 1,
+      kill: () => {},
+      close: async () => {},
+    };
+  };
+  const r = await runStagedReview(f.args);
+  const coverage = readCoverage({ change: f.change, obligations: r.obligations, briefCarried: r.briefCarried, digestCarried: r.digestCarried, delivered: r.delivered, trace: [] });
+  expect(coverage.hunks).toBe(3);
+  expect(coverage.covered).toBe(1);
+  expect(coverage.unread.map((h) => h.path).sort()).toEqual(["b.txt", "c.txt"]);
+  expect(r.missing).toContain("hunk h2 of b.txt:1-1 was not examined by the all pass");
+  expect(r.missing).toContain("hunk h3 of c.txt:1-1 was not examined by the all pass");
+  const record = completionRecord({ change: f.change, reviewer: { driver: "codex", version: "test", pid: null, started_at: "now", ended_at: "now", duration_ms: 1000, rounds: 2, usage: { turns: 1, input_tokens: null, output_tokens: null, cost_usd: null }, sessions: r.sessions }, snapshot: { tree: null, before: "same", after: "same" }, candidates: { total: 0, disposed: 0 }, coverage, trace: [], submissionErrors: [], wholeRepo: false, missing: r.missing });
+  const receipt = renderReceipt({ ...r.report, completion: record }, { html: "/r/report.html", md: "/r/report.md", color: false });
+  expect(receipt).toContain("Not examined: 2 of 3 changed ranges, in 2 files.");
 });

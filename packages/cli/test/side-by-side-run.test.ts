@@ -162,8 +162,10 @@ describe("the command with reviewers side by side", () => {
     expect(Object.fromEntries(report.findings.map((f) => [f.title, f.found_by]))).toEqual({ Shared: ["claude:opus", "codex"], "Only claude": ["claude:opus"] });
     expect(out).toContain("Reviewers: 2 of 2 finished.");
     expect(out).toContain("- claude:opus finished. 2 findings, 1 only it found.");
-    expect(out).toMatch(/Shared \(notes\.txt:2\) \[claude:opus, codex\]/);
-    expect(readFileSync(join(runDir, "report.md"), "utf8")).toContain("Reviewers");
+    expect(out).toContain("Below the block level, numbers 1 to 2: 2 minor.");
+    const md = readFileSync(join(runDir, "report.md"), "utf8");
+    expect(md).toContain("Reviewers");
+    expect(md).toContain("**Found by:** claude:opus, codex");
   });
 
   it("5. a seat at its limit: the other seat's findings stand and the receipt says why", async () => {
@@ -171,13 +173,16 @@ describe("the command with reviewers side by side", () => {
     expect(code).toBe(0);
     expect(out).toContain("Reviewers: 1 of 2 finished.");
     expect(out).toMatch(/- claude did not finish\. Claude failed: the reviewer hit its usage or plan limit/);
-    expect(out).toMatch(/Codex found \(notes\.txt:4\) \[codex\]/);
+    expect(out).toContain("Below the block level, number 1: 1 minor.");
+    expect(readFileSync(join(runDir, "report.md"), "utf8")).toContain("**Found by:** codex");
     expect(json("reviewer.json").seats).toEqual([{ name: "claude", status: "failed", folder: "seats/1-claude" }, { name: "codex", status: "complete", folder: "seats/2-codex" }]);
   });
 
   it("6. one seat blocks and the other passes: exit 1", async () => {
     const code = await review([fake("claude"), fake("codex", { findings: [{ line: 5, title: "Bad", severity: "critical" }] })], [{ tool: "claude" }, { tool: "codex" }]);
     expect(code).toBe(1);
+    expect(out).toMatch(/Bad \[codex\]/);
+    expect(out).toContain("notes.txt:5");
   });
 
   it("7. a run with one reviewer writes no seats folder and no seat fields", async () => {

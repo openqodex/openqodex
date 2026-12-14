@@ -4,12 +4,17 @@
 // or unignorable files are never written. Never writes in CI or with --report-dir.
 import { join } from "node:path";
 import {
+  RUN_FILE_MAX_BYTES,
   STATE_DIR,
   STATE_GITIGNORE,
   appendRepoLine,
+  listRepoDir,
   readRepoFile,
   safeGit,
+  summarizeRepoHistory,
   writeRepoFile,
+  type RepoHistoryEntry,
+  type RepoHistorySummary,
   type Report,
   type Severity,
   type Verdict,
@@ -21,6 +26,7 @@ export { isCiEnvironment };
 export const HISTORY_REL_DIR = `${STATE_DIR}/reviews/history`;
 export const HISTORY_IGNORE_ENTRY = "reviews/history/";
 export const HISTORY_ADDED_LINE = "Added reviews/history/ to .openqodex/.gitignore so review history stays out of git.";
+const HISTORY_MONTH_FILE = /^(\d{4})-(0[1-9]|1[0-2])\.jsonl$/;
 
 export type SeverityCounts = Record<Severity, number>;
 
@@ -320,4 +326,40 @@ export function parseHistoryLine(raw: string): HistoryLine | null {
     };
   }
   return null;
+}
+
+// Reads ignored per-repository review history files under
+// .openqodex/reviews/history/<yyyy-mm>.jsonl. Skips tracked files and corrupt
+// lines. Returns null when no history file exists or it holds no review lines.
+export async function readRepoHistorySummary(
+  repoRoot: string,
+  opts: { reportDir?: string; env?: NodeJS.ProcessEnv } = {},
+): Promise<RepoHistorySummary | null> {
+  if (opts.reportDir !== undefined || isCiEnvironment(opts.env)) return null;
+  let names: string[];
+  try {
+    names = listRepoDir(repoRoot, HISTORY_REL_DIR);
+  } catch {
+    return null;
+  }
+  const monthFiles = names.filter((n) => HISTORY_MONTH_FILE.test(n)).sort();
+  if (monthFiles.length === 0) return null;
+  const reviews: RepoHistoryEntry[] = [];
+  for (const name of monthFiles) {
+    const relPath = `${HISTORY_REL_DIR}/${name}`;
+    const tracked = await safeGit(repoRoot, ["ls-files", "--error-unmatch", "--", relPath]).catch(() => ({ code: 1 }));
+    if (tracked.code === 0) continue;
+    let raw: string | null;
+    try {
+      raw = readRepoFile(repoRoot, relPath, RUN_FILE_MAX_BYTES);
+    } catch {
+      continue;
+    }
+    if (raw === null) continue;
+    for (const line of raw.split(/\r?\n/)) {
+      const parsed = parseHistoryLine(line);
+      if (parsed !== null && parsed.type === "review") reviews.push(parsed);
+    }
+  }
+  return summarizeRepoHistory(reviews);
 }

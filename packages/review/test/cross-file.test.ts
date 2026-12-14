@@ -173,7 +173,7 @@ describe("cross-file evidence in the staged review", () => {
     expect(cross.evidence).toEqual([{ file: "src/greet.ts", line: 5 }]);
     const json = JSON.parse(result.render.json()) as { findings: { title: string; evidence?: unknown }[] };
     expect(json.findings.find((f) => f.title === CROSS.title)!.evidence).toEqual([{ file_path: "src/greet.ts", line_number: 5 }]);
-    expect(result.render.markdown()).toContain("**Evidence in other files:** src/greet.ts:5");
+    expect(result.render.markdown()).toContain("**Evidence in other files:** `src/greet.ts:5`");
 
     // 4. A finding with evidence in its own file only is as it was.
     const local = result.findings.find((f) => f.title === LOCAL.title)!;

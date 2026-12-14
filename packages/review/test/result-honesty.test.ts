@@ -140,8 +140,9 @@ describe("the result says what a staged review examined and why it is not comple
     expect(result.status).toBe("incomplete");
     expect(result.reason).toContain("connection reset by the provider");
     expect(result.incomplete).toMatchObject({ cause: "reviewer_failed", retryable: true, units: ["u1"] });
-    // The verifier failed too, so the scanner candidate has no disposition.
-    expect(result.incomplete!.causes).toEqual(["reviewer_failed", "candidates_not_disposed"]);
+    // The verifier failed too, so the scanner candidate has no disposition,
+    // and the failed finder left the unit's changed ranges unexamined.
+    expect(result.incomplete!.causes).toEqual(["reviewer_failed", "candidates_not_disposed", "range_not_examined"]);
   });
 
   it("2. a deadline that passed before the finders started is retryable", async () => {

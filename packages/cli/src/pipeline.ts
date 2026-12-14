@@ -26,7 +26,7 @@ import {
   renderTerminal,
   writeRepoFile,
 } from "@openqodex/core";
-import type { Change, ChangeScope, Config, Display, HotSpot, ImpactSummary, PhaseClock, Report, ScannerSource } from "@openqodex/core";
+import type { Change, ChangeScope, Config, Display, HotSpot, HtmlUsage, ImpactSummary, PhaseClock, RepoHistorySummary, Report, ScannerSource } from "@openqodex/core";
 import { openStore } from "@openqodex/graph";
 import type { GraphStore } from "@openqodex/graph";
 import { buildGraphRun as reviewGraphRun, buildHotSpots as reviewHotSpots, nothingToReviewLine, redactWith, scanChange as reviewScan } from "@openqodex/review";
@@ -146,10 +146,20 @@ export type ReviewOutputs = {
 // their saved fingerprints in a two-step finalize (redactByFingerprint);
 // both remove every line of a multi-line secret too. `display` is redacted
 // when it is built.
-export function reviewOutputs(args: { report: Report; display: Display | null; dir: string; redact: (text: string) => string; version: string }): ReviewOutputs {
+export function reviewOutputs(args: { report: Report; display: Display | null; dir: string; redact: (text: string) => string; version: string; usage?: HtmlUsage | null; history?: RepoHistorySummary | null }): ReviewOutputs {
   const report = redactWith(args.report, args.redact);
   const paths = { html: args.redact(join(args.dir, "report.html")), md: args.redact(join(args.dir, "report.md")) };
-  const files: Record<string, string> = { ...reportFiles(report), "report.html": renderHtml({ report, display: args.display, version: args.version, reportMd: paths.md }) };
+  const files: Record<string, string> = {
+    ...reportFiles(report),
+    "report.html": renderHtml({
+      report,
+      display: args.display,
+      version: args.version,
+      reportMd: paths.md,
+      ...(args.usage !== undefined ? { usage: args.usage } : {}),
+      ...(args.history !== undefined ? { history: args.history } : {}),
+    }),
+  };
   return { report, paths, files, reportSha256: createHash("sha256").update(files["report.json"] as string, "utf8").digest("hex") };
 }
 
@@ -235,9 +245,9 @@ export function emitReport(report: Report, flags: GlobalFlags, repoRoot: string)
 }
 
 // What a finished review prints. The default terminal format is the
-// receipt: the verdict, one line per finding and the absolute paths of
-// report.html and report.md, so the developer reads the review there and
-// names what to fix. An explicit markdown, json or sarif format is the whole
+// receipt: the verdict, the deciding findings, remaining counts and the
+// absolute paths of report.html and report.md, so the developer reads the
+// review there and names what to fix. An explicit markdown, json or sarif format is the whole
 // report in that format, as before (the Action and scripts read it), and the
 // two paths go to stderr, where --quiet keeps them: they are results, not
 // progress. --output writes the chosen text to a file instead of stdout.

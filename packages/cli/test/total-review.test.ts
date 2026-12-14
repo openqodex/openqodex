@@ -1618,7 +1618,8 @@ describe("37, 38, 39. the review's time cap", () => {
     const report = JSON.parse(readFileSync(join(r.folder, "report.json"), "utf8")) as Report;
     expect(report.verdict).toBe("incomplete");
     expect(report.completion?.missing).toContain(capLine("1 second"));
-    expect(out).toContain(`Missing: ${capLine("1 second")}`);
+    expect(out).toContain("Review incomplete: the reviewer timed out at the 1 second cap");
+    expect(out).toContain("Run again with more time: openqodex review --timeout 3600");
   });
 });
 
