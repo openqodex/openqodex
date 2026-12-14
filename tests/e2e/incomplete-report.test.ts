@@ -141,14 +141,19 @@ describe("a review stopped at the time cap", () => {
     }
   });
 
-  it("2, 3. the terminal receipt lists each candidate on one line with its place, scanner, rule and message", () => {
+  // The receipt lists the report's first ten candidates and counts the rest;
+  // report.md, above, names every one.
+  it("2, 3. the terminal receipt lists the first ten candidates on one line each with its place, scanner, rule and message, and counts the rest", () => {
+    // More than ten, so the count line is always tested.
+    expect(report.not_reviewed.length).toBeGreaterThan(10);
     const lines = review.stdout.split("\n");
-    for (const c of candidates) {
+    for (const c of report.not_reviewed.slice(0, 10)) {
       const line = lines.find((l) => l.startsWith(`${c.id} at ${location(c)}: `));
       expect(line, `the receipt has no line for ${c.id}`).toBeDefined();
       expect(line).toContain(`${c.source} ${c.ruleId}`);
       expect(line).toContain(firstLine(c.message));
     }
+    expect(lines).toContain(`  and ${report.not_reviewed.length - 10} more; the report names each one`);
   });
 
   it("5. no output shows the demo's secret", () => {

@@ -30,10 +30,14 @@ beforeAll(() => {
   planted = git(dir, "ls-files", "--modified", "--others", "--exclude-standard").trim().split("\n");
   snaps.start = snapshot(dir);
 
-  init = run("flow-init", dir, ["init", "--yes", "--no-review", "--agent", "all"], { home });
+  // On Git 2.54.0 or newer, init writes the push check into the global git
+  // config, so it needs one it can write. The agent hook runs below read
+  // none: with Git's own check active, the agent hook stays silent.
+  const gitConfig = { GIT_CONFIG_GLOBAL: join(home, ".gitconfig") };
+  init = run("flow-init", dir, ["init", "--yes", "--no-review", "--agent", "all"], { home, env: gitConfig });
   snaps.init = snapshot(dir);
   homeAfterFirstInit = inventory(home, true);
-  run("flow-init-again", dir, ["init", "--yes", "--no-review", "--agent", "all"], { home });
+  run("flow-init-again", dir, ["init", "--yes", "--no-review", "--agent", "all"], { home, env: gitConfig });
   homeAfterSecondInit = inventory(home, true);
   const settings = readJson<{ hooks: { PreToolUse: { hooks: { command: string }[] }[] } }>(join(home, ".claude/settings.json"));
   hookCommand = settings.hooks.PreToolUse.flatMap((h) => h.hooks)[0]!.command;

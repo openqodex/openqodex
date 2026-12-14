@@ -1,6 +1,6 @@
 # Plumbing commands
 
-`openqodex --help` lists five commands: `init`, `review`, `update`, `trust` and `graph`. The commands below still work the same way. They are hidden from `--help` because hooks, the skill, the Action, an agent or OpenQodex itself call them, not people in daily use.
+`openqodex --help` lists seven commands: `init`, `review`, `update`, `recap`, `comment`, `trust` and `graph`. The commands below still work the same way. They are hidden from `--help` because hooks, the skill, the Action, an agent or OpenQodex itself call them, not people in daily use.
 
 ## scan
 
