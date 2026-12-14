@@ -1,6 +1,6 @@
 // 1. The filed JSON shapes leave pages unread or hide planted scalar errors.
 // 2. A dependency store loses files between summary pages or consumes line pages.
-// 3. The integration receipt must count structural summaries once C3 lands.
+// 3. The report hides which changed ranges a structural summary covered.
 // 4. A modified JSON file whose disk-spilled patch passes 5 MB loses its old side and reports unknown counts.
 // 5. A modified JSON file whose old side cannot be rebuilt as JSON is credited by a digest instead of falling back to parts.
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
@@ -55,7 +55,7 @@ function filedJson(lines: number, plants: boolean) {
   if (lines === 11710) expect(Buffer.byteLength(text)).toBeGreaterThan(500000);
   return { records, text, rows };
 }
-let jsonStdout = "";
+let jsonReport = { md: "", digests: 0 };
 it("reviews 11710 and 9426 JSON lines by structural summary and finds only the three planted value errors", () => {
   const dir = demo("digest-json");
   fixDemoSecret(dir);
@@ -83,7 +83,7 @@ it("reviews 11710 and 9426 JSON lines by structural summary and finds only the t
   for (const unit of units) {
     expect(saved.completion!.coverage.given).toContainEqual(expect.objectContaining({ path: unit.files[0], by: "digest" }));
     const briefs = savedBriefs(out).filter((text) => text.includes(`Unit: ${unit.id}\n`));
-    expect(briefs).toHaveLength(2);
+    expect(briefs).toHaveLength(1);
     for (const text of briefs) {
       expect(Buffer.byteLength(text)).toBeLessThanOrEqual(256 * 1024);
       expect(text).toContain("(structural summary: json)");
@@ -98,11 +98,13 @@ it("reviews 11710 and 9426 JSON lines by structural summary and finds only the t
   expect(firstBriefs).toContain(JSON.stringify(first.records[42]));
   expect(firstBriefs).toMatch(new RegExp(`odd record \\$\\[42\\]@${locations[2][0]}-`));
   expect(readJson<{ delivered: unknown[] }[]>(join(out, "rounds.json")).flatMap((r) => r.delivered)).toEqual([]);
-  jsonStdout = result.stdout;
+  jsonReport = { md: readFileSync(join(out, "report.md"), "utf8"), digests: saved.completion!.coverage.given!.filter((g) => g.by === "digest").length };
 });
-it("counts structural summaries in the receipt's changed-ranges line", () => {
-  expect(jsonStdout).toContain(" structural summary");
-  expect(jsonStdout).toMatch(/Changed ranges:.*[1-9]\d* structural summary/);
+it("labels each range a structural summary covered in the report's changed-ranges list", () => {
+  expect(jsonReport.digests).toBeGreaterThan(0);
+  const list = jsonReport.md.slice(jsonReport.md.indexOf("Changed ranges by file"), jsonReport.md.indexOf("## Usage"));
+  expect(list).toContain("runs-a.json: ");
+  expect(list.match(/ structural summary\b/g) ?? []).toHaveLength(jsonReport.digests);
 });
 it("reviews all 798 dependency-store files through bounded summary pages and still finds a code defect", () => {
   const dir = demo("digest-store");
@@ -140,7 +142,7 @@ it("reviews all 798 dependency-store files through bounded summary pages and sti
   const briefs = savedBriefs(out);
   for (const unit of units) {
     const own = briefs.filter((text) => text.includes(`Unit: ${unit.id}\n`));
-    expect(own).toHaveLength(2);
+    expect(own).toHaveLength(1);
     for (const text of own) {
       expect(Buffer.byteLength(text)).toBeLessThanOrEqual(256 * 1024);
       expect(text).toContain("digest-manifest 7.8.9");

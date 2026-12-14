@@ -278,13 +278,18 @@ When an exact value matters, the reviewer can read the file with its tools.
 You can open the saved summary file, described below.
 
 Every unexamined range has its own entry in the report.
-The receipt names the first ten, then prints `and N more; the report names each one`.
-The receipt's `Changed ranges` line takes one of four forms:
+The receipt prints no coverage labels.
+When the change has changed ranges, it counts them on one line:
 
-- counts per label, such as `Changed ranges: 40 in a finder's brief, 1 structural summary, 2 by page, 0 read by the reviewer, 0 not examined`;
-- `Changed ranges: N examined, M not examined, in one pass by the one-step reviewer`, for a one-step review (`review_mode` one-step in `report.json`, set by `review.stages: false` or `--stages`), which has no coverage labels by design;
-- `Changed ranges: N examined, M not examined; coverage labels not recorded`, for a record without labels, as from a single pass that did not record its mode;
-- `Changed ranges: N examined, M not examined; range source counts not recorded`, for a record with labels but no list of ranges.
+- `Examined: all N changed ranges.` when no range is left unexamined;
+- `Not examined: N of M changed ranges, in K files.` when an incomplete review left ranges unexamined;
+- `Examined: N of M changed ranges.` when a complete review left ranges unexamined.
+
+When scanners ran, an `Examined` line ends with their count, such as `Examined: all 18 changed ranges. 15 scanners ran.`
+`report.md` prints `Changed ranges: N of M examined.` under "What was reviewed".
+When the review recorded coverage labels, its "Changed ranges by file" list gives each range with its label, such as `app/server.py: 5-6 read, 8 read`.
+`report.html` shows the same list.
+A one-step review records no coverage labels, so its reports have no such list.
 
 The same review is in `.openqodex/reviews/<time>-<id>/` in your repository, as `report.html`, `report.md`, `report.json` and `report.sarif`.
 A staged review also saves `units.json`: every changed range, its measured parts and their units.

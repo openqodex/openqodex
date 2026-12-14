@@ -8,7 +8,7 @@ import { begin, dispatch, recordCommand } from "./telemetry/dispatch.js";
 type CommandModule = { run: (args: string[]) => Promise<number> };
 
 // Each command is loaded only when it runs, so startup stays fast. `--help`
-// shows the five a person uses (init, review, update, trust, graph); the hidden ones stay callable: hooks, the
+// shows the seven a person uses (init, review, update, recap, comment, trust, graph); the hidden ones stay callable: hooks, the
 // skill, the Action and pre-commit call them (docs/plumbing.md). `scan` is
 // what plain `review` does, kept by its own name for released hooks.
 const commands: Record<string, { summary: string; usage?: string; hidden?: true; load: () => Promise<CommandModule> }> = {

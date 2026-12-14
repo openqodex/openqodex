@@ -32,15 +32,18 @@ const root = join(import.meta.dirname, "../..");
 const bin = join(root, "packages/cli/dist/bin.js");
 const KEY = "sk-stub-0123456789abcdefghij";
 const SHARED = { file: "src/math.ts", line: 2, title: "Subtraction in add" };
-const ALONE = { file: "src/math.ts", line: 5, title: "Addition in sub" };
+// Six lines from SHARED: one finder's candidates within 3 lines, in one
+// file and one category, merge into one before verification.
+const ALONE = { file: "src/math.ts", line: 8, title: "Addition in sub" };
 
 function git(cwd: string, ...args: string[]): void {
   const r = spawnSync("git", ["-c", "user.name=E2E", "-c", "user.email=e2e@openqodex.invalid", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
   if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
 }
 
-const BEFORE = "export function add(a: number, b: number): number {\n  return a + b;\n}\nexport function sub(a: number, b: number): number {\n  return a - b;\n}\n";
-const AFTER = "export function add(a: number, b: number): number {\n  return a - b;\n}\nexport function sub(a: number, b: number): number {\n  return a + b;\n}\n";
+const MUL = "export function mul(a: number, b: number): number {\n  return a * b;\n}\n";
+const BEFORE = `export function add(a: number, b: number): number {\n  return a + b;\n}\n${MUL}export function sub(a: number, b: number): number {\n  return a - b;\n}\n`;
+const AFTER = `export function add(a: number, b: number): number {\n  return a - b;\n}\n${MUL}export function sub(a: number, b: number): number {\n  return a + b;\n}\n`;
 
 // A repository whose base holds `config`, with both planted bugs left
 // uncommitted.
@@ -102,9 +105,11 @@ function review(dir: string, home: string, args: string[] = []): Run {
   return { status: p.status, stdout: p.stdout ?? "", stderr: p.stderr ?? String(p.error ?? "") };
 }
 
+// The newest run folder. `history` beside the runs is the local review
+// history, not a run.
 function runDir(dir: string): string {
   const reviews = join(dir, ".openqodex/reviews");
-  return readdirSync(reviews).map((d) => join(reviews, d)).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0]!;
+  return readdirSync(reviews).filter((d) => d !== "history").map((d) => join(reviews, d)).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0]!;
 }
 const json = <T>(path: string): T => JSON.parse(readFileSync(path, "utf8")) as T;
 
@@ -153,8 +158,9 @@ describe("two reviewers side by side, through the command", () => {
     expect(new Set(calls.map((c) => c.seat))).toEqual(new Set(["alpha:alpha-model", "beta:beta-model"]));
     expect(r.stdout).toContain("Reviewers: 2 of 2 finished.");
     expect(r.stdout).toMatch(/- alpha:alpha-model finished\. 2 findings, 1 only it found\./);
-    expect(r.stdout).toMatch(new RegExp(`${SHARED.title} \\(src/math\\.ts:2\\) \\[alpha:alpha-model, beta:beta-model\\]`));
-    expect(r.stdout).toMatch(new RegExp(`${ALONE.title} \\(src/math\\.ts:5\\) \\[alpha:alpha-model\\]`));
+    // Each finding's names follow its title; its place is on the next line.
+    expect(r.stdout).toMatch(new RegExp(`${SHARED.title} \\[alpha:alpha-model, beta:beta-model\\]\\n\\s+src/math\\.ts:2\\n`));
+    expect(r.stdout).toMatch(new RegExp(`${ALONE.title} \\[alpha:alpha-model\\]\\n\\s+src/math\\.ts:8\\n`));
     // Time and cost per reviewer in the text report.
     expect(readFileSync(join(run, "report.md"), "utf8")).toMatch(/alpha:alpha-model finished\. 2 findings, 1 only it found\. \d+(\.\d+)?s, (cost not reported|[\d.]+ USD)/);
     expect(homeReceipt(home)).not.toHaveProperty("seats_finished");

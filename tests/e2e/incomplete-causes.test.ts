@@ -37,7 +37,7 @@ function planted(r: ReturnType<typeof review>) {
   const expected = readJson<{ bugs: { id: string; file: string; lines: [number, number] }[] }>(join(root, "examples/demo-repo/expected.json"));
   for (const bug of expected.bugs) expect(r.saved.findings.some((f) => f.file_path === bug.file && f.line_number <= bug.lines[1] && f.line_end >= bug.lines[0]), bug.id).toBe(true);
 }
-for (const [session, path] of [["verifier:app/config.py", "/dev/null"], ["finder:u1:local", "../openqodex-checkout.json"]]) {
+for (const [session, path] of [["verifier:app/config.py", "/dev/null"], ["finder:u1:all", "../openqodex-checkout.json"]]) {
   it(`a refused read outside the snapshot discards the staged review: ${session}`, () => {
     const r = review(`refused-${session}`, session, "Read", path);
     expect(r.result.status, r.result.stderr).toBe(0);
@@ -53,7 +53,7 @@ for (const [session, path] of [["verifier:app/config.py", "/dev/null"], ["finder
   });
 }
 it("one refused Bash call discards the whole staged review", () => {
-  const r = review("refused-bash", "finder:u1:local", "Bash", "");
+  const r = review("refused-bash", "finder:u1:all", "Bash", "");
   expect(r.result.status, r.result.stderr).toBe(0);
   expect(r.completion.status).toBe("complete");
   expect(r.completion.refused).toEqual(["Bash"]);
@@ -64,7 +64,7 @@ it("one refused Bash call discards the whole staged review", () => {
 it("a read that left the snapshot stops the review as incomplete, breach first", () => {
   const path = join(tempDir("oq-served-outside-"), "outside.txt");
   writeFileSync(path, "outside content");
-  const r = review("served-outside", "finder:u1:local", "Read", path, false);
+  const r = review("served-outside", "finder:u1:all", "Read", path, false);
   expect(r.result.status).toBe(2);
   expect(r.completion.status).toBe("incomplete");
   expect(r.completion.missing[0]).toBe("the reviewer read outside the snapshot");

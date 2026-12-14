@@ -4,7 +4,8 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, expect, it } from "vitest";
-import type { CompletionRecord, ReviewerSessionRecord } from "@openqodex/core";
+import { findingSource } from "../../packages/core/src/index.js";
+import type { CompletionRecord, ReviewerSessionRecord, ReviewUnit } from "@openqodex/core";
 import "./global-setup.js";
 import { demo, readJson, report, reportDir, root, run, stagedProviderEnv, writeConfig } from "./support.js";
 import { fixDemoSecret } from "../golden/fixture-secret.mjs";
@@ -40,7 +41,7 @@ for (const driver of ["claude", "codex"] as const) {
     const usage = readJson<{ calls: { callId: string }[]; totals: { attempts: number } }>(join(r.out, "usage.json"));
     expect(new Set(usage.calls.map((c) => c.callId)).size).toBe(usage.calls.length);
     expect(usage.totals.attempts).toBe(usage.calls.length);
-    expect(existsSync(join(r.out, "briefs/finder-u1-local.md"))).toBe(true);
+    expect(existsSync(join(r.out, "briefs/finder-u1-all.md"))).toBe(true);
     const expected = readJson<{ bugs: { id: string; file: string; lines: [number, number] }[] }>(join(root, "examples/demo-repo/expected.json"));
     for (const bug of expected.bugs) expect(r.report.findings.some((f) => f.file_path === bug.file && f.line_number <= bug.lines[1] && f.line_end >= bug.lines[0]), bug.id).toBe(true);
     expect(r.report.findings.some((f) => f.file_path === "app/config.py")).toBe(true);
@@ -57,12 +58,16 @@ it("stages false preserves a single session", () => {
   expect(readJson<{ calls: unknown[] }>(join(r.out, "usage.json")).calls).toHaveLength(1);
 });
 it("a finder failing twice names its hunks and pass and keeps other findings", () => {
-  const r = review("stages-finder-failure", "review:\n  stages: true\n", { OPENQODEX_STANDIN_FAIL_FINDER: "u1:local" }, true);
+  const r = review("stages-finder-failure", "review:\n  stages: true\n", { OPENQODEX_STANDIN_FAIL_FINDER: "u1:all" }, true);
   expect(r.result.status).toBe(2);
   expect(r.report.completion!.status).toBe("incomplete");
-  expect(r.report.completion!.missing.join(" ")).toMatch(/hunk h\d+ of .+ was not examined by the local pass/);
-  expect((r.report.completion as CompletionRecord).reviewer!.sessions!.filter((s) => s.role.startsWith("finder:u1:local"))).toHaveLength(2);
-  expect(r.report.findings.some((f) => f.file_path === "app/server.py")).toBe(true);
+  expect(r.report.completion!.missing.join(" ")).toMatch(/hunk h\d+ of .+ was not examined by the all pass/);
+  expect((r.report.completion as CompletionRecord).reviewer!.sessions!.filter((s) => s.role.startsWith("finder:u1:all"))).toHaveLength(2);
+  // Each unit has one finder, so u1's files have no finder of their own left.
+  // The other unit's finder findings must survive the failure.
+  const others = readJson<ReviewUnit[]>(join(r.out, "units.json")).filter((u) => u.id !== "u1").flatMap((u) => u.files);
+  expect(others.length).toBeGreaterThan(0);
+  expect(r.report.findings.some((f) => findingSource(f) === "agent" && others.includes(f.file_path))).toBe(true);
 });
 it("an unresolved scanner gets a correction and is accepted on the second answer", () => {
   const r = review("stages-unresolved", "review:\n  stages: true\n", { OPENQODEX_STANDIN_UNRESOLVED_SCANNER: "1" });

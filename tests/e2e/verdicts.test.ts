@@ -19,7 +19,9 @@ it("the saved run holds every verifier verdict with its reason, and what the rev
   const dir = demo(label);
   fixDemoSecret(dir);
   writeConfig(dir, "review:\n  stages: true\n");
-  const behavior = { OPENQODEX_STANDIN_REFUTE: "Planted pagination-off-by-one problem", OPENQODEX_STANDIN_FAIL_VERIFIER: "app/search.py" };
+  // A verifier checks several files per batch. The batch package-lock.json
+  // opens holds neither the refuted claim nor the folded one, so it fails.
+  const behavior = { OPENQODEX_STANDIN_REFUTE: "Planted pagination-off-by-one problem", OPENQODEX_STANDIN_FAIL_VERIFIER: "package-lock.json" };
   const result = run(label, dir, ["review", "--reviewer", "claude", "--skip", "semgrep,osv-scanner", "--no-color"], { timeout: 300_000, env: stagedProviderEnv("claude", behavior) });
   // The failed verifier leaves candidates unverified, so the review is incomplete.
   expect(result.status, result.stderr).toBe(2);
@@ -39,7 +41,7 @@ it("the saved run holds every verifier verdict with its reason, and what the rev
   expect(folded).toMatchObject({ verdict: "confirmed", outcome: "duplicate", duplicate_of: scanner.id, folded_into: scanner.id });
   expect(scanner.outcome).toBe("finding");
 
-  const unverified = rows.filter((r) => r.file_path === "app/search.py");
+  const unverified = rows.filter((r) => r.file_path === "package-lock.json");
   expect(unverified.length).toBeGreaterThan(0);
   for (const row of unverified) expect(row).toMatchObject({ verdict: null, by: null, outcome: "not_verified" });
 

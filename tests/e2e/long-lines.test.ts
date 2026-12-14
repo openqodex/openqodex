@@ -17,7 +17,7 @@ afterAll(removeTempDirs);
 const flags = ["review", "--reviewer", "claude", "--offline", "--no-install", "--no-color"];
 const staged = (dir: string) => writeConfig(dir, "review:\n  stages: true\n");
 
-// Walks one side's fragment parts in order. Each part's first finder brief
+// Walks one side's fragment parts in order. Each part's one finder brief
 // must carry exactly its bytes, labelled and contiguous. Returns the joined text.
 function walk(out: string, path: string, side: "+" | "-", label: string, total: number): string {
   const refs = readJson<ReviewUnit[]>(join(out, "units.json")).flatMap((u) => u.hunks).filter((h) => h.path === path && Boolean(h.deletion) === (side === "-"));
@@ -31,7 +31,7 @@ function walk(out: string, path: string, side: "+" | "-", label: string, total: 
     expect(h.fragment!.of).toBe(h.id);
     expect(h.fragment!.from).toBe(next);
     const own = briefs.filter((text) => text.includes(`### ${h.id} ${path} `));
-    expect(own).toHaveLength(2);
+    expect(own).toHaveLength(1);
     const labels = [...own[0]!.matchAll(pattern)];
     expect(labels.length).toBeGreaterThan(0);
     for (const m of labels) {

@@ -82,7 +82,8 @@ function review(dir: string, oqHome: string, path: string, extraArgs: string[] =
 
 function runDir(dir: string): string {
   const reviews = join(dir, ".openqodex/reviews");
-  return readdirSync(reviews).map((d) => join(reviews, d)).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0]!;
+  // `history` beside the runs is the local review history, not a run.
+  return readdirSync(reviews).filter((d) => d !== "history").map((d) => join(reviews, d)).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0]!;
 }
 const json = <T>(path: string): T => JSON.parse(readFileSync(path, "utf8")) as T;
 const receipts = (oqHome: string): { kind: string }[] => {
