@@ -100,9 +100,8 @@ describe("the receipt", () => {
     const md = renderReview(r, { format: "markdown" });
     expect(md).toContain("Reviewer: codex 1.0.0, 5 s, 1 turn, 100 tokens in, 50 out; tried first: deepseek, model deepseek-chat failed: the reviewer hit a rate limit. The change was also sent by key to api.deepseek.com and with no key to localhost:4999.");
     expect(md).not.toContain("..");
-    const html = renderHtml({ report: r, display: null, paths: { ...paths, json: "/r/report.json" }, version: "0.0.0" });
-    expect(html).toContain("<dd>codex 1.0.0, 5 s, 1 turn, 100 tokens in, 50 out; tried first: deepseek, model deepseek-chat failed: the reviewer hit a rate limit. The change was also sent by key to api.deepseek.com and with no key to localhost:4999.</dd>");
-    expect(html).toContain("<p>Reviewer: codex 1.0.0, 5 s, 1 turn, 100 tokens in, 50 out; tried first: deepseek, model deepseek-chat failed: the reviewer hit a rate limit. The change was also sent by key to api.deepseek.com and with no key to localhost:4999. Generated ");
+    const html = renderHtml({ report: r, display: null, version: "0.0.0" });
+    expect(html).toContain("codex 1.0.0, 5 s, 1 turn, 100 tokens in, 50 out; tried first: deepseek, model deepseek-chat failed: the reviewer hit a rate limit. The change was also sent by key to api.deepseek.com and with no key to localhost:4999.");
     expect(html).not.toContain("..");
 
     // A passed reason that already ends with a full stop still joins with one full stop.
@@ -116,8 +115,8 @@ describe("the receipt", () => {
     const mdDot = renderReview(rDot, { format: "markdown" });
     expect(mdDot).toContain("the reviewer hit a rate limit. The change was also sent by key to api.deepseek.com and with no key to localhost:4999.");
     expect(mdDot).not.toContain("..");
-    const htmlDot = renderHtml({ report: rDot, display: null, paths: { ...paths, json: "/r/report.json" }, version: "0.0.0" });
-    expect(htmlDot).toContain("the reviewer hit a rate limit. The change was also sent by key to api.deepseek.com and with no key to localhost:4999. Generated ");
+    const htmlDot = renderHtml({ report: rDot, display: null, version: "0.0.0" });
+    expect(htmlDot).toContain("the reviewer hit a rate limit. The change was also sent by key to api.deepseek.com and with no key to localhost:4999.");
     expect(htmlDot).not.toContain("..");
   });
 });

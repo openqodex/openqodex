@@ -1,18 +1,21 @@
-# Passed with warnings: 27 findings \(14 major, 13 minor\)
+# Passed with warnings: 27 findings (14 major, 13 minor)
 
-Change 597352237e51 against HEAD, 11 files, +45 -16
+Change `597352237e51` against `HEAD`, 11 files, +45 -16
 
 Summary: Reviewed units u1. The planted operation changes here.
 
-Blast radius: risk low \(2 symbols touched, 0 callers in 0 files\)
+| | |
+|---|---|
+| Blocks at | none set, warnings only |
+| Examined | all 18 changed ranges |
+| Scanners | 15 scanners ran, 5 had nothing to check |
+| Usage | <SECONDS>, 6 sessions, $0.06 \(claude, effort medium\) |
 
-Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
-
-## Findings \(27\)
+## Highest severity findings (14)
 
 ### 1. Major maintainability: Planted problem number 2
 
-- **Where:** .github/workflows/ci.yml:17
+- **Where:** `.github/workflows/ci.yml:17`
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
@@ -20,7 +23,7 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 
 ### 2. Major maintainability: Planted problem number 3
 
-- **Where:** Dockerfile:6
+- **Where:** `Dockerfile:6`
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
@@ -28,15 +31,14 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 
 ### 3. Major bug: Planted docker-root problem
 
-- **Where:** Dockerfile:10-11
+- **Where:** `Dockerfile:10-11`
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the operation before using this change.
-- **Source:** the reviewer
 
 ### 4. Major security: Planted problem number 1
 
-- **Where:** app/config.py:2
+- **Where:** `app/config.py:2`
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
@@ -44,15 +46,14 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 
 ### 5. Major bug: Planted pagination-off-by-one problem
 
-- **Where:** app/server.py:23
+- **Where:** `app/server.py:23`
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the operation before using this change.
-- **Source:** the reviewer
 
 ### 6. Major maintainability: Planted problem number 5
 
-- **Where:** deploy/deployment.yaml:42
+- **Where:** `deploy/deployment.yaml:42`
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
@@ -60,7 +61,7 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 
 ### 7. Major maintainability: Planted problem number 5
 
-- **Where:** deploy/deployment.yaml:42
+- **Where:** `deploy/deployment.yaml:42`
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
@@ -68,7 +69,7 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 
 ### 8. Major maintainability: Planted problem number 6
 
-- **Where:** deploy/deployment.yaml:43
+- **Where:** `deploy/deployment.yaml:43`
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
@@ -76,7 +77,7 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 
 ### 9. Major maintainability: Planted problem number 6
 
-- **Where:** deploy/deployment.yaml:43
+- **Where:** `deploy/deployment.yaml:43`
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
@@ -84,7 +85,7 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 
 ### 10. Major maintainability: Planted problem number 4
 
-- **Where:** infra/main.tf:28
+- **Where:** `infra/main.tf:28`
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
@@ -92,7 +93,7 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 
 ### 11. Major maintainability: Planted problem number 4
 
-- **Where:** infra/main.tf:28
+- **Where:** `infra/main.tf:28`
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
@@ -100,15 +101,14 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 
 ### 12. Major bug: Planted vulnerable-lodash problem
 
-- **Where:** package-lock.json:11
+- **Where:** `package-lock.json:11`
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the operation before using this change.
-- **Source:** the reviewer
 
 ### 13. Major maintainability: Planted problem number 7
 
-- **Where:** scripts/deploy.sh:11
+- **Where:** `scripts/deploy.sh:11`
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
@@ -116,15 +116,35 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 
 ### 14. Major maintainability: Planted problem number 7
 
-- **Where:** scripts/deploy.sh:11
+- **Where:** `scripts/deploy.sh:11`
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
 - **Source:** shellcheck:SC2045
 
+## Other findings (13)
+
+| # | Severity | Finding | Where |
+|---|---|---|---|
+| 15 | minor | Planted problem number 9 | `Dockerfile:1` |
+| 16 | minor | Planted problem number 10 | `Dockerfile:3` |
+| 17 | minor | Planted problem number 10 | `Dockerfile:3` |
+| 18 | minor | Planted problem number 10 | `Dockerfile:3` |
+| 19 | minor | Planted problem number 10 | `Dockerfile:3` |
+| 20 | minor | Planted problem number 12 | `Dockerfile:7` |
+| 21 | minor | Planted problem number 17 | `app/search.py:14` |
+| 22 | minor | Planted problem number 8 | `db/migrations/002_index_item_names.sql:2` |
+| 23 | minor | Planted problem number 8 | `db/migrations/002_index_item_names.sql:2` |
+| 24 | minor | Planted problem number 8 | `db/migrations/002_index_item_names.sql:2` |
+| 25 | minor | Planted problem number 8 | `db/migrations/002_index_item_names.sql:2` |
+| 26 | minor | Planted problem number 16 | `scripts/deploy.sh:7` |
+| 27 | minor | Planted problem number 16 | `scripts/deploy.sh:7` |
+
+<details><summary>Findings 15 to 27 in full</summary>
+
 ### 15. Minor maintainability: Planted problem number 9
 
-- **Where:** Dockerfile:1
+- **Where:** `Dockerfile:1`
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
@@ -132,7 +152,7 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 
 ### 16. Minor maintainability: Planted problem number 10
 
-- **Where:** Dockerfile:3
+- **Where:** `Dockerfile:3`
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
@@ -140,7 +160,7 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 
 ### 17. Minor maintainability: Planted problem number 10
 
-- **Where:** Dockerfile:3
+- **Where:** `Dockerfile:3`
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
@@ -148,7 +168,7 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 
 ### 18. Minor maintainability: Planted problem number 10
 
-- **Where:** Dockerfile:3
+- **Where:** `Dockerfile:3`
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
@@ -156,7 +176,7 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 
 ### 19. Minor maintainability: Planted problem number 10
 
-- **Where:** Dockerfile:3
+- **Where:** `Dockerfile:3`
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
@@ -164,7 +184,7 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 
 ### 20. Minor maintainability: Planted problem number 12
 
-- **Where:** Dockerfile:7
+- **Where:** `Dockerfile:7`
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
@@ -172,7 +192,7 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 
 ### 21. Minor security: Planted problem number 17
 
-- **Where:** app/search.py:14
+- **Where:** `app/search.py:14`
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
@@ -180,7 +200,7 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 
 ### 22. Minor maintainability: Planted problem number 8
 
-- **Where:** db/migrations/002\_index\_item\_names.sql:2
+- **Where:** `db/migrations/002_index_item_names.sql:2`
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
@@ -188,7 +208,7 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 
 ### 23. Minor maintainability: Planted problem number 8
 
-- **Where:** db/migrations/002\_index\_item\_names.sql:2
+- **Where:** `db/migrations/002_index_item_names.sql:2`
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
@@ -196,7 +216,7 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 
 ### 24. Minor maintainability: Planted problem number 8
 
-- **Where:** db/migrations/002\_index\_item\_names.sql:2
+- **Where:** `db/migrations/002_index_item_names.sql:2`
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
@@ -204,7 +224,7 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 
 ### 25. Minor maintainability: Planted problem number 8
 
-- **Where:** db/migrations/002\_index\_item\_names.sql:2
+- **Where:** `db/migrations/002_index_item_names.sql:2`
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
@@ -212,7 +232,7 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 
 ### 26. Minor maintainability: Planted problem number 16
 
-- **Where:** scripts/deploy.sh:7
+- **Where:** `scripts/deploy.sh:7`
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
@@ -220,17 +240,24 @@ Counts: 27 findings \(14 major, 13 minor\), 0 scanner candidates dropped
 
 ### 27. Minor maintainability: Planted problem number 16
 
-- **Where:** scripts/deploy.sh:7
+- **Where:** `scripts/deploy.sh:7`
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
 - **Source:** shellcheck:SC2086
 
-## Coverage
+</details>
 
+## What was reviewed
+
+- **Changed ranges:** 18 of 18 examined.
 - **Files the reviewer opened:** app/server.py
 - **Files not opened (their changed lines were in the brief):** .github/workflows/ci.yml, Dockerfile, app/config.py, app/search.py, db/migrations/002\_index\_item\_names.sql, deploy/deployment.yaml, infra/main.tf, package-lock.json, package.json, scripts/deploy.sh
-- **Changed ranges given to the reviewer:** 18 of 18
+- **Review mode:** staged, set by review.stages.
+- **Scanners:** 15 scanners ran, 5 had nothing to check
+- **Blast radius:** risk low \(2 symbols touched, 0 callers in 0 files\)
+
+<details><summary>Changed ranges by file (11 files)</summary>
 
 .github/workflows/ci.yml: 16-17 brief
 
@@ -254,10 +281,14 @@ package.json: 7 brief
 
 scripts/deploy.sh: 7 brief, 11 brief
 
-Review mode: staged, set by review.stages.
+</details>
 
-Scanners: 15 scanners ran, 5 had nothing to check
+## Usage
+
+<SECONDS>, 6 sessions, $0.06 \(claude, effort medium\)
 
 Reviewer: claude 2.1.289, effort medium, <SECONDS> s, 6 turns, $0.06
+
+---
 
 Made by Qodex: review on every pull request at https://agents.qodex.ai/login/pr-review?utm_source=openqodex&utm_medium=local-report

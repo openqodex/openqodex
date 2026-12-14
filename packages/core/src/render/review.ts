@@ -1,36 +1,59 @@
-// The standard report of a review run by `review` itself: one list of lines
-// built from the report's fields, then dressed for the terminal (colour and
-// indent) or for markdown (headings, bullets and bold labels). The words and
-// their order are the same in both; only the markup differs.
+// The standard report and receipt of a review run by `review` itself:
+// - renderReceipt: concise four-block terminal output (verdict, deciding
+//   findings with remaining counts, what was reviewed and usage, next paths).
+// - renderReview: report.md (and full terminal text) with the same finding
+//   order and numbering, compact tables for folded items and outside results,
+//   and clean tool-written headings.
+// - renderFindingDetails: full text of named findings for `openqodex findings`.
 import pc from "picocolors";
-import { deletionLabel, unreadRangeCount, deletionLabels, shortenedMissing } from "../completion.js";
+import { deletionLabel, deletionLabels } from "../completion.js";
 import { hunkFragmentLabel } from "../delivery.js";
-import type { CompletionRecord, ModelCompletionRecord, Report, ReportFinding, ReviewerRecord } from "../types.js";
+import type { CompletionRecord, ModelCompletionRecord, Report, ReportFinding, ReviewerRecord, Severity } from "../types.js";
 import { passedLines } from "../types.js";
 import { entryLabel, reviewerLabel } from "../reviewers.js";
 import type { ReviewerSpec } from "../reviewers.js";
-import { candidateLocation, correctionRounds, coverageLine, disagreementLine, disagreementsOf, display, escapeMarkdown, findingTitle, firstLine, location, lowConfidenceReason, notOpenedLabel, observationsOmittedLine, orderFindings, orderObservations, orderPossible, reviewModeText, ruleLabel, seatDetailLine, seatDuration, seatLine, seatsHeading, sentToPhrase, severityBreakdown, verdictLine } from "./common.js";
+import {
+  candidateLocation,
+  correctionRounds,
+  coverageLine,
+  disagreementLine,
+  disagreementsOf,
+  display,
+  displayCoverage,
+  escapeMarkdown,
+  findingTitle,
+  firstLine,
+  formatDuration,
+  incompleteCause,
+  location,
+  lowConfidenceReason,
+  notOpenedLabel,
+  observationsOmittedLine,
+  openFindings,
+  orderFindings,
+  orderObservations,
+  orderPossible,
+  outsideGroups,
+  reviewModeText,
+  ruleLabel,
+  scannerShortSummary,
+  seatDetailLine,
+  seatDuration,
+  seatLine,
+  seatsHeading,
+  sentToPhrase,
+  severityBreakdown,
+  verdictLine,
+} from "./common.js";
 import { impactLine } from "./terminal.js";
 
-type Line =
-  | { kind: "verdict"; text: string; bad: boolean }
-  | { kind: "text"; text: string }
-  | { kind: "closing"; text: string }
-  | { kind: "heading"; text: string }
-  | { kind: "item"; text: string }
-  | { kind: "label"; text: string }
-  | { kind: "code"; text: string }
-  | { kind: "field"; label: string; text: string }
-  | { kind: "details-open"; summary: string }
-  | { kind: "details-close" };
-
-export const CLOSING = "Made by Qodex: review on every pull request at https://agents.qodex.ai/login/pr-review?utm_source=openqodex&utm_medium=local-report";
-const INCOMPLETE = "Review incomplete: this is not a review of the change";
+export const CLOSING_URL = "https://agents.qodex.ai/login/pr-review?utm_source=openqodex&utm_medium=local-report";
+export const CLOSING = `Made by Qodex: review on every pull request at ${CLOSING_URL}`;
 // The scanner candidates of an incomplete review that no reviewer checked.
 const UNCHECKED = "Unchecked scanner candidates, not a review";
+const MAX_RECEIPT_UNCHECKED = 10;
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-
 
 export function reviewerLine(r: ReviewerRecord | null): string {
   if (r === null) return "Reviewer: none started";
@@ -103,198 +126,16 @@ function keyedReceiptLines(report: Report): string[] {
 // "1. Critical security: Search query built from request input"
 const findingLabel = (f: ReportFinding, n: number) => `${n}. ${findingTitle(f)}`;
 
-function findingLines(f: ReportFinding, n: number): Line[] {
-  return [
-    { kind: "item", text: findingLabel(f, n) },
-    { kind: "field", label: "Where", text: location(f) },
-    { kind: "field", label: "Problem", text: f.problem ?? f.description },
-    { kind: "field", label: "Why it matters", text: f.consequence ?? "" },
-    { kind: "field", label: "Fix", text: f.fix ?? "" },
-    { kind: "field", label: "Source", text: f.source ?? "the reviewer" },
-    ...(f.rule ? [{ kind: "field" as const, label: "Rule", text: ruleLabel(f.rule) }] : []),
-    ...f.notes.map((text): Line => ({ kind: "field", label: "Note", text })),
-    ...(f.found_by ? [{ kind: "field" as const, label: "Found by", text: f.found_by.join(", ") }] : []),
-    ...(f.evidence?.length ? [{ kind: "field" as const, label: "Evidence in other files", text: f.evidence.map((e) => `${e.file_path}:${e.line_number}`).join(", ") }] : []),
-  ];
-}
-
-const VISIBLE_OBSERVATIONS = 3;
-
-function observationLines(report: Report): Line[] {
-  const ordered = orderObservations(report);
-  const omitted = observationsOmittedLine(report);
-  if (ordered.length === 0 && omitted === null) return [];
-  const out: Line[] = [{ kind: "heading", text: "Observations" }, { kind: "text", text: "These do not count toward the verdict." }];
-  const shown = ordered.slice(0, VISIBLE_OBSERVATIONS);
-  const folded = ordered.slice(VISIBLE_OBSERVATIONS);
-  shown.forEach((f, i) => {
-    out.push(...findingLines(f, report.findings.length + i + 1));
-    if (f.suggested_change) {
-      out.push({ kind: "label", text: "Suggested change" }, { kind: "code", text: f.suggested_change });
-    }
-  });
-  if (folded.length > 0) {
-    out.push({ kind: "details-open", summary: `${folded.length} more ${folded.length === 1 ? "observation" : "observations"}` });
-    folded.forEach((f, i) => {
-      out.push(...findingLines(f, report.findings.length + VISIBLE_OBSERVATIONS + i + 1));
-      if (f.suggested_change) {
-        out.push({ kind: "label", text: "Suggested change" }, { kind: "code", text: f.suggested_change });
-      }
-    });
-    out.push({ kind: "details-close" });
-  }
-  if (omitted) out.push({ kind: "text", text: omitted });
-  return out;
-}
-
-function possibleHeading(report: Report): string {
-  // wording: session
-  return `Possible issues (${report.possible?.length ?? 0}), not counted`;
-}
-
-function possibleLines(report: Report): Line[] {
-  const ordered = orderPossible(report);
-  if (ordered.length === 0) return [];
-  const out: Line[] = [
-    { kind: "heading", text: possibleHeading(report) },
-    { kind: "details-open", summary: `${ordered.length} possible ${ordered.length === 1 ? "issue" : "issues"}` },
-  ];
-  const offset = report.findings.length + orderObservations(report).length;
-  ordered.forEach((f, i) => {
-    out.push(...findingLines(f, offset + i + 1));
-    if (f.suggested_change) out.push({ kind: "label", text: "Suggested change" }, { kind: "code", text: f.suggested_change });
-  });
-  out.push({ kind: "details-close" });
-  return out;
-}
-
-// A dropped candidate, as one item and its source.
-function droppedLines(d: Report["dropped"][number]): Line[] {
-  const cited = d.cited ? ` (see ${d.cited.file_path}:${d.cited.line_number})` : "";
-  return [
-    { kind: "item", text: `${d.candidate.id} at ${candidateLocation(d.candidate)}: ${d.reason}${cited}` },
-    { kind: "field", label: "Source", text: d.candidate.token },
-    ...(d.candidate.fixedIn?.length ? [{ kind: "field" as const, label: "Note", text: `Scanner: fixed in ${d.candidate.fixedIn.join(", ")}` }] : []),
-  ];
-}
-
-// A scanner candidate no reviewer checked: where, the rule, the scanner,
-// its severity and its message.
-function uncheckedLines(c: Report["not_reviewed"][number]): Line[] {
-  return [
-    { kind: "item", text: `${c.id} at ${candidateLocation(c)}: ${c.ruleId}` },
-    { kind: "field", label: "Scanner", text: c.source },
-    { kind: "field", label: "Severity", text: c.reviewSeverity },
-    { kind: "field", label: "Message", text: c.message },
-  ];
-}
-
-function lines(report: Report, specs?: readonly ReviewerSpec[]): Line[] {
-  const c = report.completion;
-  const out: Line[] = [];
-  const { files, additions, deletions } = report.stats;
-  const changeLine = { kind: "text" as const, text: `Change ${report.change_id.slice(0, 12)} against ${report.base.ref}, ${plural(files, "file", "files")}, +${additions} -${deletions}` };
-  const complete = c?.status === "complete";
-  const ordered = orderFindings(report.findings);
-  // Side by side: each reviewer, with its time and cost, after the summary.
-  const reviewers: Line[] = report.seats ? [{ kind: "heading", text: "Reviewers" }, { kind: "text", text: seatsHeading(report.seats) }, ...report.seats.map((s): Line => ({ kind: "item", text: seatDetailLine(s) }))] : [];
-  const summary: Line[] = [...(hasSummary(report) ? [{ kind: "text" as const, text: `Summary: ${report.summary}` }] : []), ...reviewers];
-  if (!complete) {
-    // What is missing comes first; the findings that passed every check
-    // follow under a heading that says the change was not fully reviewed.
-    out.push({ kind: "verdict", text: INCOMPLETE, bad: true }, changeLine, ...summary, { kind: "heading", text: "Missing" });
-    for (const m of c?.missing ?? ["no completion record"]) out.push({ kind: "item", text: m });
-    out.push({ kind: "heading", text: `Findings so far (the change was not fully reviewed) (${ordered.length})` });
-    if (ordered.length === 0) out.push({ kind: "text", text: "None yet." });
-  } else {
-    out.push({ kind: "verdict", text: verdictLine(report), bad: report.verdict === "blocked" }, changeLine, ...summary);
-    const risk = impactLine(report);
-    if (risk) out.push({ kind: "text", text: risk });
-    const counts = [report.findings.length > 0 ? `${plural(report.findings.length, "finding", "findings")} (${severityBreakdown(report.findings.map((f) => f.severity))})` : "no findings"];
-    counts.push(`${plural(report.dropped.length, "scanner candidate", "scanner candidates")} dropped`);
-    if (report.below_threshold > 0) counts.push(`${report.below_threshold} below the severity threshold`);
-    out.push({ kind: "text", text: `Counts: ${counts.join(", ")}` });
-    out.push({ kind: "heading", text: `Findings (${ordered.length})` });
-    if (ordered.length === 0) out.push({ kind: "text", text: "No findings on the changed lines." });
-  }
-  ordered.forEach((f, i) => out.push(...findingLines(f, i + 1)));
-  out.push(...observationLines(report), ...possibleLines(report));
-  if (report.outside_change.length > 0) {
-    // Numbered after findings, observations and possible issues.
-    const shown = ordered.length + orderObservations(report).length + orderPossible(report).length;
-    out.push({ kind: "heading", text: `Outside the changed lines (${report.outside_change.length}), never counted` });
-    report.outside_change.forEach((f, i) => out.push(...findingLines(f, shown + i + 1)));
-  }
-  // Only an incomplete review has them: what the scanners found, unchecked.
-  if (!complete && report.not_reviewed.length > 0) {
-    out.push({ kind: "heading", text: `${UNCHECKED} (${report.not_reviewed.length})` });
-    out.push({ kind: "text", text: "The scanners found these. No reviewer checked them, so each may be a real problem or a false alarm." });
-    for (const cand of report.not_reviewed) out.push(...uncheckedLines(cand));
-  }
-
-  if (report.dropped.length > 0) {
-    out.push({ kind: "heading", text: `Dropped scanner candidates (${report.dropped.length})` });
-    for (const d of report.dropped) out.push(...droppedLines(d));
-  }
-  if (report.second_dropped && report.second_dropped.length > 0) {
-    out.push({ kind: "heading", text: `Dropped by the second reviewer (${report.second_dropped.length})` });
-    for (const d of report.second_dropped) out.push(...droppedLines(d));
-  }
-  const disagreements = disagreementsOf(report);
-  if (disagreements.length > 0) {
-    out.push({ kind: "heading", text: `Disagreements (${disagreements.length})` });
-    for (const d of disagreements) out.push({ kind: "item", text: disagreementLine(d) });
-  }
-  if (report.notes && report.notes.length > 0) {
-    out.push({ kind: "heading", text: "Notes" });
-    for (const n of report.notes) out.push({ kind: "text", text: n });
-  }
-  if (report.low_confidence.length > 0) {
-    out.push({ kind: "heading", text: "Below the confidence floor (not counted)" });
-    for (const l of report.low_confidence) out.push({ kind: "item", text: `${l.file_path}: ${l.title} (confidence ${l.confidence}, floor ${l.floor})${lowConfidenceReason(l)}` });
-  }
-  if (c) {
-    out.push({ kind: "heading", text: "Coverage" });
-    if (c.refused?.length) out.push({ kind: "text", text: `These requests were refused and were not served: ${c.refused.join(", ")}` });
-    if (c.trace_complete === false) {
-      // Reads were not measured: say so, never "Files not read".
-      const by = `not recorded by ${c.reviewer ? reviewerLabel(c.reviewer.driver, specs) : "the reviewer"}`;
-      out.push({ kind: "field", label: "Files the reviewer opened", text: by });
-      out.push({ kind: "field", label: "Reads outside the snapshot", text: by });
-    } else {
-      out.push({ kind: "field", label: "Files the reviewer opened", text: c.coverage.files_read.length > 0 ? c.coverage.files_read.join(", ") : "none" });
-      out.push({ kind: "field", label: notOpenedLabel(c.coverage), text: c.coverage.files_not_read.length > 0 ? c.coverage.files_not_read.join(", ") : "none" });
-    }
-    out.push({ kind: "field", label: "Changed ranges given to the reviewer", text: `${c.coverage.covered} of ${c.coverage.hunks}` });
-    const fileLines = fileCoverageLines(c.coverage);
-    if (fileLines.length > 0) out.push({ kind: "text", text: "" });
-    for (const text of fileLines) out.push({ kind: "text", text });
-  }
-  if (report.base.ref === "all" && report.not_reviewed_paths.length > 0) out.push({ kind: "field", label: `Not reviewed: ${report.not_reviewed_paths.length} ${report.not_reviewed_paths.length === 1 ? "file" : "files"}, over 5 MB, links or unreadable`, text: report.not_reviewed_paths.join(", ") });
-  const mode = reviewModeText(report);
-  if (mode !== null) out.push({ kind: "text", text: `Review mode: ${mode}` });
-  out.push({ kind: "text", text: `Scanners: ${coverageLine(report.scanners)}` });
-  const extraSent = !report.seats ? extraSentAddresses(report.sent_to, report.keyless, c?.contract === "openqodex-model-review-1" ? c.reviewer.host : undefined) : null;
-  const revLine = c?.contract === "openqodex-model-review-1" ? modelReviewerLine(c) : reviewerLine(c?.reviewer ?? null);
-  out.push({ kind: "text", text: extraSent ? `${revLine.replace(/\.+$/, "")}. ${extraSent}` : revLine });
-  out.push({ kind: "closing", text: CLOSING });
-  return out;
-}
-
 // Coverage labels come from the record even when no diff or tool read was
 // saved for a file, as with a structural summary. Keep every file and range.
-// The same shape the Missing list uses: one number for a single line or an
-// empty range, so the two never disagree.
 function span(start: number, end: number): string {
   return `${start}${end > start ? `-${end}` : ""}`;
 }
 
 export function fileCoverageLines(coverage: CompletionRecord["coverage"]): string[] {
   if (coverage.given === undefined) return [];
-  // `named`: the label is a fragment label, which carries its own path.
   const files = new Map<string, { start: number; end: number; oldStart: number; label: string; named?: boolean }[]>();
   const ids = deletionLabels(coverage);
-  // A removed fragment of a renamed file names the old path.
   const oldPath = (path: string) => coverage.files?.find((f) => f.path === path)?.oldPath ?? path;
   for (const g of coverage.given) {
     const deletion = g.deletion ? ` (deletion ${g.deletion}${g.old && !g.lineBytes ? `, old lines ${g.old[0]}-${g.old[1]}` : ""})` : "";
@@ -318,24 +159,10 @@ export function fileCoverageLines(coverage: CompletionRecord["coverage"]): strin
     const label = file.binary ? "binary, not reviewed by line" : file.status === "renamed" ? "renamed, no changed lines" : file.status === "modified" ? "mode change only" : `${file.status}, no changed lines`;
     files.set(file.path, [{ start: 0, end: 0, oldStart: 0, label }]);
   }
-  // A line that opens with a fragment label takes its path from that label.
-  return [...files].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([path, ranges]) => {
+  return [...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([path, ranges]) => {
     const sorted = ranges.sort((a, b) => a.start - b.start || a.end - b.end || a.oldStart - b.oldStart);
     return `${sorted[0]!.named ? "" : `${path}: `}${sorted.map((r) => r.label).join(", ")}`;
   });
-}
-
-// `mode`: the mode report.json records, if any. A one-step review has no
-// coverage labels by design, and says so in its own words.
-function receiptCoverage(record: Report["completion"], mode?: string): string {
-  if (!record) return "Changed ranges: not recorded in this report";
-  const coverage = record.coverage;
-  if (coverage.given === undefined && mode === "one-step") return `Changed ranges: ${coverage.covered} examined, ${unreadRangeCount(coverage)} not examined, in one pass by the one-step reviewer`;
-  if (coverage.given === undefined) return `Changed ranges: ${coverage.covered} examined, ${unreadRangeCount(coverage)} not examined; coverage labels not recorded`;
-  const counts = { brief: 0, digest: 0, page: 0, read: 0 };
-  if (coverage.inventory === undefined) return `Changed ranges: ${coverage.covered} examined, ${unreadRangeCount(coverage)} not examined; range source counts not recorded`;
-  for (const range of coverage.inventory) if (range.by) counts[range.by]++;
-  return `Changed ranges: ${counts.brief} in a finder's brief, ${counts.digest} structural summary, ${counts.page} by page, ${counts.read} read by the reviewer, ${unreadRangeCount(coverage)} not examined`;
 }
 
 const isFiniteNumber = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
@@ -440,73 +267,166 @@ function codeLines(text: string): string[] {
   return text.replace(/\r\n?/g, "\n").split("\n").map((l) => l.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, ""));
 }
 
-// What the screen shows after a review: the verdict, the change, the
-// reviewer's summary, one line per finding (its number, severity, category,
-// title and place), a Usage line when the reviewer reported usage, and the
-// absolute paths of report.html and report.md.
-// Each finding's problem, consequence and fix stay in those files, so the
-// developer reads them and names what to fix. The numbers are the report's.
-// A legacy review (no completion record) gets the same, with the line that
-// names who reviewed.
+function numberRangeText(first: number, last: number): string {
+  return first === last ? `number ${first}` : `numbers ${first} to ${last}`;
+}
+
+function colorSeverity(c: ReturnType<typeof pc.createColors>, sev: Severity, text: string): string {
+  if (sev === "critical" || sev === "major") return c.red(text);
+  if (sev === "minor") return c.yellow(text);
+  return text;
+}
+
+// What the screen shows after a review: four blocks separated by blank lines.
+// 1. Verdict and change (plus seats / keyed lines when present, and incomplete
+//    coverage + next command when the review did not finish).
+// 2. Deciding findings (three lines each: title, location, why it matters) by
+//    the openFindings rule (no cap), followed by one-line counts for remaining
+//    findings, observations, possible issues, outside results, and unchecked
+//    scanner candidates.
+// 3. Reviewed line and Usage line (plus refused requests and convention notes).
+// 4. Report paths, findings command when blocked, and the hosted PR review URL.
 export function renderReceipt(report: Report, opts: { html: string; md: string; color?: boolean }): string {
   const c = pc.createColors(opts.color === true);
   const record = report.completion;
   const complete = record === undefined || record.status === "complete";
-  const ordered = orderFindings(report.findings);
+  const { ordered, open, rest, threshold } = openFindings(report);
   const { files, additions, deletions } = report.stats;
-  const verdict = complete ? verdictLine(report) : INCOMPLETE;
-  const out: string[] = [report.verdict === "blocked" || !complete ? c.red(c.bold(verdict)) : c.green(c.bold(verdict))];
-  if (report.reviewed_by && record === undefined) out.push(display(report.reviewed_by));
-  out.push(display(`Change ${report.change_id.slice(0, 12)} against ${report.base.ref}, ${plural(files, "file", "files")}, +${additions} -${deletions}`));
-  // Side by side, each keyed reviewer's line below names its address; a single
-  // review names any keyed providers that ran, whoever finished.
-  if (!report.seats) for (const line of keyedReceiptLines(report)) out.push(display(line));
-  // Side by side: how many reviewers finished, and why each other did not.
-  // From the report's seats, never from its notes, which the receipt
-  // filters.
+  const cause = incompleteCause(record);
+  const cov = displayCoverage(record);
+
+  // Block 1: verdict and change.
+  const verdict = complete ? verdictLine(report) : `Review incomplete: ${cause.cause}`;
+  const coloredVerdict = !complete
+    ? c.yellow(c.bold(verdict))
+    : report.verdict === "blocked"
+      ? c.red(c.bold(verdict))
+      : c.green(c.bold(verdict));
+  const block1: string[] = [coloredVerdict];
+  if (report.reviewed_by && record === undefined) block1.push(display(report.reviewed_by));
+  block1.push(display(`Change ${report.change_id.slice(0, 12)} against ${report.base.ref}, ${plural(files, "file", "files")}, +${additions} -${deletions}`));
+  if (!report.seats) for (const line of keyedReceiptLines(report)) block1.push(display(line));
   if (report.seats) {
-    out.push(display(seatsHeading(report.seats)));
-    for (const s of report.seats) out.push(display(`- ${seatLine(s)}`));
+    block1.push(display(seatsHeading(report.seats)));
+    for (const s of report.seats) block1.push(display(`- ${seatLine(s)}`));
   }
-  if (hasSummary(report)) out.push(display(`Summary: ${report.summary}`));
+
+  // Block 1b (incomplete only): unread ranges and next command.
+  const blockIncomplete: string[] = [];
   if (!complete) {
-    out.push(display(`Missing: ${shortenedMissing(record?.missing ?? ["no completion record"]).join("; ")}`));
-    out.push(`Findings so far (the change was not fully reviewed): ${ordered.length === 0 ? "none" : ordered.length}`);
-  } else if (ordered.length === 0) {
-    out.push("No findings on the changed lines.");
+    if (record && cov.unexamined > 0 && cov.total > 0) {
+      blockIncomplete.push(
+        `Not examined: ${cov.unexamined} of ${cov.total} changed ${cov.total === 1 ? "range" : "ranges"}${cov.unexaminedFiles > 0 ? `, in ${plural(cov.unexaminedFiles, "file", "files")}` : ""}.`,
+      );
+    }
+    blockIncomplete.push(
+      cause.timeout
+        ? `Run again with more time: ${c.bold("openqodex review --timeout 3600")}`
+        : `Run again: ${c.bold("openqodex review")}`,
+    );
+    blockIncomplete.push("An incomplete review does not block a push.");
   }
-  // Side by side, each finding, observation and possible issue ends with
-  // who found it.
+
+  // Block 2: findings, folded groups, unchecked candidates.
+  const blockFindings: string[] = [];
   const by = (f: ReportFinding) => (report.seats && f.found_by?.length ? ` [${f.found_by.join(", ")}]` : "");
-  ordered.forEach((f, i) => out.push(display(`${findingLabel(f, i + 1)} (${location(f)})${by(f)}`)));
+  if (ordered.length > 0) {
+    if (!complete) {
+      blockFindings.push(`Findings so far: ${ordered.length}. More can be missing.`);
+    } else if (report.verdict === "blocked" && threshold !== null) {
+      blockFindings.push("Fix these before you push:");
+    } else if (open.length > 0) {
+      blockFindings.push("Look at these first:");
+    }
+
+    if (open.length > 0) {
+      const numWidth = Math.max(2, String(open.length).length);
+      const tagWidth = Math.max(...open.map((f) => `${f.severity} ${f.category}`.length));
+      const indent = " ".repeat(numWidth + 2 + tagWidth + 2);
+      open.forEach((f, i) => {
+        const nStr = String(i + 1).padStart(numWidth, " ");
+        const rawTag = `${f.severity} ${f.category}`;
+        const padTag = rawTag.padEnd(tagWidth, " ");
+        const coloredTag = colorSeverity(c, f.severity, padTag);
+        blockFindings.push(`${nStr}  ${coloredTag}  ${display(f.title)}${display(by(f))}`);
+        blockFindings.push(`${indent}${c.dim(display(location(f)))}`);
+        const why = f.consequence && f.consequence.trim() !== "" ? f.consequence : firstLine(f.problem ?? f.description);
+        if (why.trim() !== "") blockFindings.push(`${indent}${display(why)}`);
+      });
+    }
+
+    if (rest.length > 0) {
+      const firstRest = open.length + 1;
+      const lastRest = ordered.length;
+      const prefix = threshold !== null ? "Below the block level" : "Other findings";
+      blockFindings.push(`${prefix}, ${numberRangeText(firstRest, lastRest)}: ${severityBreakdown(rest.map((f) => f.severity))}.`);
+    }
+  }
+
   const observations = orderObservations(report);
   const omitted = observationsOmittedLine(report);
-  if (observations.length > 0 || omitted) {
-    out.push("Observations (do not count toward the verdict):");
-    observations.forEach((f, i) => out.push(display(`${findingLabel(f, ordered.length + i + 1)} (${location(f)})${by(f)}`)));
-    if (omitted) out.push(omitted);
+  if (observations.length > 0) {
+    const start = ordered.length + 1;
+    const end = ordered.length + observations.length;
+    blockFindings.push(`Not counted, ${numberRangeText(start, end)}: ${plural(observations.length, "observation", "observations")}.${omitted ? ` ${omitted}` : ""}`);
+  } else if (omitted) {
+    blockFindings.push(`Not counted: ${omitted}`);
   }
+
   const possible = orderPossible(report);
   if (possible.length > 0) {
-    out.push(possibleHeading(report));
-    possible.forEach((f, i) => out.push(display(`${findingLabel(f, ordered.length + observations.length + i + 1)} (${location(f)})${by(f)}`)));
+    const start = ordered.length + observations.length + 1;
+    const end = start + possible.length - 1;
+    blockFindings.push(`Not counted, ${numberRangeText(start, end)}: ${plural(possible.length, "possible issue", "possible issues")}.`);
   }
-  if (!complete && report.not_reviewed.length > 0) {
-    // One line each: the developer sees what the scanners found, unchecked.
-    out.push(`${UNCHECKED} (${report.not_reviewed.length}):`);
-    for (const cand of report.not_reviewed) out.push(display(`${cand.id} at ${candidateLocation(cand)}: ${cand.source} ${cand.ruleId} (${cand.reviewSeverity}): ${firstLine(cand.message)}`));
-  } else if (report.not_reviewed.length > 0) {
-    out.push(`${plural(report.not_reviewed.length, "scanner candidate was", "scanner candidates were")} not checked by the reviewer and count toward the verdict; the report lists them.`);
+
+  const outsideChange = report.outside_change ?? [];
+  if (outsideChange.length > 0) {
+    blockFindings.push(`Not counted: ${plural(outsideChange.length, "scanner result", "scanner results")} outside the change.`);
   }
-  const mode = reviewModeText(report);
-  if (mode !== null) out.push(`Review mode: ${mode}`);
-  out.push(receiptCoverage(record, report.review_mode?.mode));
+
+  const notReviewed = report.not_reviewed ?? [];
+  if (!complete && notReviewed.length > 0) {
+    blockFindings.push(`${UNCHECKED} (${notReviewed.length}):`);
+    for (const cand of notReviewed.slice(0, MAX_RECEIPT_UNCHECKED)) {
+      blockFindings.push(display(`${cand.id} at ${candidateLocation(cand)}: ${cand.source} ${cand.ruleId} (${cand.reviewSeverity}): ${firstLine(cand.message)}`));
+    }
+    if (notReviewed.length > MAX_RECEIPT_UNCHECKED) {
+      blockFindings.push(`  and ${notReviewed.length - MAX_RECEIPT_UNCHECKED} more; the report names each one`);
+    }
+  } else if (notReviewed.length > 0) {
+    blockFindings.push(`${plural(notReviewed.length, "scanner candidate was", "scanner candidates were")} not checked by the reviewer and count toward the verdict; the report lists them.`);
+  }
+
+  // Block 3: what was examined, usage, refused requests, convention notes.
+  const blockRun: string[] = [];
+  const scanSummary = scannerShortSummary(report.scanners ?? []);
+  if (complete || cov.unexamined === 0) {
+    if (record && cov.total > 0) {
+      const rangeText = cov.unexamined === 0
+        ? `all ${cov.total} changed ${cov.total === 1 ? "range" : "ranges"}.`
+        : `${cov.examined} of ${cov.total} changed ranges.`;
+      blockRun.push(`Examined: ${rangeText}${scanSummary ? ` ${scanSummary}` : ""}`);
+    } else if (scanSummary) {
+      blockRun.push(`Examined: ${scanSummary}`);
+    }
+  }
   const usageLine = receiptUsage(report);
-  if (usageLine !== null) out.push(display(usageLine));
-  if (record?.refused?.length) out.push(display(`These requests were refused and were not served: ${record.refused.join(", ")}`));
-  for (const note of report.notes ?? []) if (/^(?:Convention(?:s supplied| omitted| transformed)|Reviewer list):/.test(note)) out.push(display(note));
-  out.push(`Report: ${opts.html}`, `Markdown: ${opts.md}`);
-  return `${out.join("\n")}\n`;
+  if (usageLine !== null) blockRun.push(c.dim(display(usageLine)));
+  if (record?.refused?.length) blockRun.push(display(`These requests were refused and were not served: ${record.refused.join(", ")}`));
+  for (const note of report.notes ?? []) {
+    if (/^(?:Convention(?:s supplied| omitted| transformed)|Reviewer list):/.test(note)) blockRun.push(display(note));
+  }
+
+  // Block 4: report paths and next commands.
+  const blockNext: string[] = [`Report: ${opts.html}`, `Markdown: ${opts.md}`];
+  if (complete && report.verdict === "blocked" && open.length > 0) {
+    blockNext.push(`Print findings in full: ${c.bold(`openqodex findings ${open.map((_, i) => i + 1).join(",")}`)}`);
+  }
+  blockNext.push(`Review on every pull request: ${CLOSING_URL}`);
+
+  const blocks = [block1, blockIncomplete, blockFindings, blockRun, blockNext].filter((b) => b.length > 0);
+  return `${blocks.map((b) => b.join("\n")).join("\n\n")}\n`;
 }
 
 // The named findings in full, for the agent to fix: each one's number,
@@ -524,7 +444,7 @@ export function renderFindingDetails(report: Report, numbers: number[]): string 
     const possibleItem = n > report.findings.length + (report.observations?.length ?? 0);
     const observation = n > report.findings.length && !possibleItem;
     if (possibleItem && !possible) {
-      out.push(possibleHeading(report));
+      out.push(`Possible issues (${report.possible?.length ?? 0}), not counted`);
       possible = true;
     }
     if (observation && !observations) {
@@ -532,8 +452,25 @@ export function renderFindingDetails(report: Report, numbers: number[]): string 
       observations = true;
     }
     out.push(display(findingLabel(f, n)));
-    const fields = f.problem !== undefined || observation || possibleItem ? findingLines(f, n).slice(1) : [{ kind: "field" as const, label: "Where", text: location(f) }, { kind: "field" as const, label: "Description", text: f.description }, { kind: "field" as const, label: "Source", text: f.source ?? "the reviewer" }];
-    for (const l of fields) if (l.kind === "field") out.push(`   ${l.label}: ${display(l.text)}`);
+    const fields: [string, string][] =
+      f.problem !== undefined || observation || possibleItem
+        ? [
+            ["Where", location(f)],
+            ["Problem", f.problem ?? f.description],
+            ...(f.consequence ? [["Why it matters", f.consequence] as [string, string]] : []),
+            ...(f.fix ? [["Fix", f.fix] as [string, string]] : []),
+            ["Source", f.source ?? "the reviewer"],
+            ...(f.rule ? [["Rule", ruleLabel(f.rule)] as [string, string]] : []),
+            ...f.notes.map((text): [string, string] => ["Note", text]),
+            ...(f.found_by ? [["Found by", f.found_by.join(", ")] as [string, string]] : []),
+            ...(f.evidence?.length ? [["Evidence in other files", f.evidence.map((e) => `${e.file_path}:${e.line_number}`).join(", ")] as [string, string]] : []),
+          ]
+        : [
+            ["Where", location(f)],
+            ["Description", f.description],
+            ["Source", f.source ?? "the reviewer"],
+          ];
+    for (const [label, value] of fields) out.push(`   ${label}: ${display(value)}`);
     if (f.suggested_change !== null && f.suggested_change.trim() !== "") {
       out.push("   Suggested change:");
       for (const l of codeLines(f.suggested_change)) out.push(`      ${l}`);
@@ -551,65 +488,401 @@ export function markdownText(text: string): string {
   return escapeMarkdown(display(text));
 }
 
-function renderLines(lines: Line[], opts: { format: "terminal" | "markdown"; color?: boolean }): string {
-  const c = pc.createColors(opts.format === "terminal" && opts.color === true);
-  const out: string[] = [];
-  const md = opts.format === "markdown";
-  for (const l of lines) {
-    if (l.kind === "details-open") {
-      if (md) out.push("", `<details><summary>${markdownText(l.summary)}</summary>`, "");
-      continue;
-    }
-    if (l.kind === "details-close") {
-      if (md) out.push("", "</details>", "");
-      continue;
-    }
-    if (l.kind === "code") {
-      const code = codeLines(l.text);
-      const fence = "`".repeat((l.text.match(/`+/g) ?? []).reduce((n, run) => Math.max(n, run.length + 1), 3));
-      if (md) out.push("", [fence, ...code, fence].join("\n"), "");
-      else out.push(code.map((line) => `   ${line}`).join("\n"));
-      continue;
-    }
-    if (l.kind === "closing") {
-      if (md) out.push(l.text, "");
-      else out.push(l.text);
-      continue;
-    }
-    // Terminal: one line, no control character. Markdown: also escaped.
-    const text = md ? markdownText(l.text) : display(l.text);
-    if (l.kind === "label") {
-      out.push(md ? `- **${text}:**` : `   ${c.dim(`${text}:`)}`);
-      continue;
-    }
-    if (l.kind === "field") {
-      out.push(md ? `- **${l.label}:** ${text}` : `   ${c.dim(`${l.label}:`)} ${text}`);
-      continue;
-    }
-    if (md) {
-      if (l.kind === "verdict") out.push(`# ${text}`, "");
-      else if (l.kind === "heading") out.push("", `## ${text}`, "");
-      else if (l.kind === "item") out.push("", `### ${text}`, "");
-      else out.push(text, "");
-      continue;
-    }
-    if (l.kind === "verdict") out.push(l.bad ? c.red(c.bold(text)) : c.green(c.bold(text)));
-    else if (l.kind === "heading") out.push("", c.bold(text));
-    else if (l.kind === "item") out.push(`${text}`);
-    else out.push(text);
+// Inline code span in markdown: safe for paths and tokens containing backticks.
+function mdCode(text: string): string {
+  const clean = display(text);
+  const ticks = "`".repeat((clean.match(/`+/g) ?? []).reduce((n, r) => Math.max(n, r.length + 1), 1));
+  const padded = clean.startsWith("`") || clean.endsWith("`") ? ` ${clean} ` : clean;
+  return `${ticks}${padded}${ticks}`;
+}
+
+function mdFindingBlock(f: ReportFinding, n: number): string[] {
+  const out: string[] = [
+    `### ${n}. ${f.severity[0]?.toUpperCase()}${f.severity.slice(1)} ${f.category}: ${markdownText(f.title)}`,
+    "",
+    `- **Where:** ${mdCode(location(f))}`,
+    `- **Problem:** ${markdownText(f.problem ?? f.description)}`,
+  ];
+  if (f.consequence && f.consequence.trim() !== "") out.push(`- **Why it matters:** ${markdownText(f.consequence)}`);
+  if (f.fix && f.fix.trim() !== "") out.push(`- **Fix:** ${markdownText(f.fix)}`);
+  if (f.source) out.push(`- **Source:** ${markdownText(f.source)}`);
+  if (f.rule) out.push(`- **Rule:** ${markdownText(ruleLabel(f.rule))}`);
+  for (const note of f.notes ?? []) out.push(`- **Note:** ${markdownText(note)}`);
+  if (f.found_by?.length) out.push(`- **Found by:** ${markdownText(f.found_by.join(", "))}`);
+  if (f.evidence?.length) out.push(`- **Evidence in other files:** ${f.evidence.map((e) => mdCode(`${e.file_path}:${e.line_number}`)).join(", ")}`);
+  if (f.suggested_change !== null && f.suggested_change.trim() !== "") {
+    const code = codeLines(f.suggested_change);
+    const fence = "`".repeat((f.suggested_change.match(/`+/g) ?? []).reduce((m, run) => Math.max(m, run.length + 1), 3));
+    out.push("- **Suggested change:**", "", [fence, ...code, fence].join("\n"));
   }
+  out.push("");
+  return out;
+}
+
+function renderMarkdownReview(report: Report, specs?: readonly ReviewerSpec[]): string {
+  const c = report.completion;
+  const complete = c?.status === "complete";
+  const { ordered, open, rest, threshold } = openFindings(report);
+  const cause = incompleteCause(c);
+  const { files, additions, deletions } = report.stats;
+  const usageLine = receiptUsage(report);
+  const out: string[] = [];
+
+  const title = complete ? verdictLine(report) : `Review incomplete: ${cause.cause}`;
+  out.push(`# ${title}`, "");
+  out.push(`Change ${mdCode(report.change_id.slice(0, 12))} against ${mdCode(report.base.ref)}, ${plural(files, "file", "files")}, +${additions} -${deletions}`, "");
+
+  if (hasSummary(report)) {
+    out.push(`Summary: ${markdownText(report.summary!)}`, "");
+  }
+
+  // Overview table.
+  const cov = displayCoverage(c);
+  const examinedCell = c
+    ? cov.total > 0
+      ? cov.unexamined === 0
+        ? `all ${cov.total} changed ${cov.total === 1 ? "range" : "ranges"}`
+        : `${cov.examined} of ${cov.total} changed ranges`
+      : "0 changed ranges"
+    : "not recorded";
+  const notReviewed = report.not_reviewed ?? [];
+  const lowConfidence = report.low_confidence ?? [];
+  const outsideChange = report.outside_change ?? [];
+  const dropped = report.dropped ?? [];
+  const scanners = report.scanners ?? [];
+  const overview: [string, string][] = [
+    ["Blocks at", threshold ? `${threshold} and above` : "none set, warnings only"],
+    ["Examined", examinedCell],
+    ["Scanners", markdownText(coverageLine(scanners))],
+  ];
+  if (usageLine) overview.push(["Usage", markdownText(usageLine.replace(/^Usage:\s*/, ""))]);
+  out.push("| | |", "|---|---|", ...overview.map(([k, v]) => `| ${k} | ${v} |`), "");
+
+  if (report.seats) {
+    out.push("## Reviewers", "", seatsHeading(report.seats), "");
+    for (const s of report.seats) out.push(`- ${markdownText(seatDetailLine(s))}`);
+    out.push("");
+  }
+
+  if (!complete) {
+    const missing = c?.missing ?? ["no completion record"];
+    const summarySentence =
+      c && cov.unexamined > 0 && cov.total > 0
+        ? `${cov.unexamined} of ${cov.total} changed ranges were not examined. An incomplete review does not block a push.`
+        : "The review did not finish. An incomplete review does not block a push.";
+    out.push("## Missing", "", summarySentence, "");
+    out.push(`<details><summary>Missing details (${missing.length})</summary>`, "");
+    for (const m of missing) out.push(`- ${markdownText(m)}`);
+    out.push("", "</details>", "");
+  }
+
+  // Findings.
+  if (ordered.length === 0) {
+    out.push(complete ? "## Findings (0)" : "## Findings so far (0)", "");
+    out.push(complete ? "No findings on the changed lines." : "None yet. The change was not fully reviewed.", "");
+  } else {
+    if (open.length > 0) {
+      const heading = !complete
+        ? `Findings so far (${open.length} open of ${ordered.length})`
+        : report.verdict === "blocked" && threshold !== null
+          ? `Fix before you push (${open.length})`
+          : rest.length > 0
+            ? `Highest severity findings (${open.length})`
+            : `Findings (${open.length})`;
+      out.push(`## ${heading}`, "");
+      if (!complete) out.push("The change was not fully reviewed, so more findings can be missing.", "");
+      open.forEach((f, i) => out.push(...mdFindingBlock(f, i + 1)));
+    }
+    if (rest.length > 0) {
+      const firstRest = open.length + 1;
+      const lastRest = ordered.length;
+      const restHeading = threshold !== null ? `Below the block level (${rest.length})` : `Other findings (${rest.length})`;
+      out.push(`## ${restHeading}`, "");
+      out.push("| # | Severity | Finding | Where |", "|---|---|---|---|");
+      rest.forEach((f, i) => {
+        out.push(`| ${firstRest + i} | ${f.severity} | ${markdownText(f.title)} | ${mdCode(location(f))} |`);
+      });
+      out.push("", `<details><summary>Findings ${firstRest} to ${lastRest} in full</summary>`, "");
+      rest.forEach((f, i) => out.push(...mdFindingBlock(f, firstRest + i)));
+      out.push("</details>", "");
+    }
+  }
+
+  // Unchecked scanner candidates (incomplete reviews only, kept visible).
+  if (!complete && notReviewed.length > 0) {
+    out.push(`## ${UNCHECKED} (${notReviewed.length})`, "");
+    out.push("The scanners found these. No reviewer checked them, so each may be a real problem or a false alarm.", "");
+    for (const cand of notReviewed) {
+      out.push(
+        `### ${markdownText(cand.id)} at ${markdownText(candidateLocation(cand))}: ${markdownText(cand.ruleId)}`,
+        "",
+        `- **Scanner:** ${markdownText(cand.source)}`,
+        `- **Severity:** ${cand.reviewSeverity}`,
+        `- **Message:** ${markdownText(cand.message)}`,
+        "",
+      );
+    }
+  }
+
+  // Not counted section.
+  const observations = orderObservations(report);
+  const omitted = observationsOmittedLine(report);
+  const possible = orderPossible(report);
+  const disagreements = disagreementsOf(report);
+  const hasNotCounted =
+    observations.length > 0 ||
+    omitted !== null ||
+    possible.length > 0 ||
+    lowConfidence.length > 0 ||
+    outsideChange.length > 0 ||
+    dropped.length > 0 ||
+    (report.second_dropped?.length ?? 0) > 0 ||
+    disagreements.length > 0;
+
+  if (hasNotCounted) {
+    out.push("## Not counted", "", "Nothing in this section changes the verdict or blocks a push.", "");
+    if (observations.length > 0 || omitted !== null) {
+      out.push(`<details><summary>Observations (${observations.length})</summary>`, "");
+      observations.forEach((f, i) => out.push(...mdFindingBlock(f, ordered.length + i + 1)));
+      if (omitted) out.push(omitted, "");
+      out.push("</details>", "");
+    }
+    if (possible.length > 0) {
+      const offset = ordered.length + observations.length;
+      out.push(`<details><summary>Possible issues (${possible.length})</summary>`, "");
+      possible.forEach((f, i) => out.push(...mdFindingBlock(f, offset + i + 1)));
+      out.push("</details>", "");
+    }
+    if (lowConfidence.length > 0) {
+      out.push(`<details><summary>Below the confidence floor (${lowConfidence.length})</summary>`, "");
+      out.push("| File | Item | Confidence | Floor | Note |", "|---|---|---|---|---|");
+      for (const l of lowConfidence) {
+        const note = lowConfidenceReason(l).replace(/^ \(|\)$/g, "");
+        out.push(`| ${mdCode(l.file_path)} | ${markdownText(l.title)} | ${l.confidence} | ${l.floor} | ${note ? markdownText(note) : ""} |`);
+      }
+      out.push("", "</details>", "");
+    }
+    if (outsideChange.length > 0) {
+      const groups = outsideGroups(outsideChange);
+      const outFiles = new Set(outsideChange.map((f) => f.file_path)).size;
+      const allPackages = groups.every((g) => g.isPackage);
+      out.push(`<details><summary>Outside the change: ${plural(outsideChange.length, "scanner result", "scanner results")} in ${plural(outFiles, "file", "files")}</summary>`, "");
+      out.push("These results are on lines this change did not touch. They were in the tree before this change. Each one is in `report.json` under `outside_change`.", "");
+      out.push(`| ${allPackages ? "Package" : "Rule or package"} | Highest severity | ${allPackages ? "Advisories" : "Titles"} | Results | Files |`, "|---|---|---|---|---|");
+      for (const g of groups) {
+        out.push(`| ${mdCode(g.key)} | ${g.worst} | ${g.titles} | ${g.count} | ${g.files} |`);
+      }
+      out.push("", "</details>", "");
+    }
+    if (dropped.length > 0) {
+      out.push(`<details><summary>Dropped scanner candidates (${dropped.length})</summary>`, "");
+      for (const d of dropped) {
+        const cited = d.cited ? ` (see ${mdCode(`${d.cited.file_path}:${d.cited.line_number}`)})` : "";
+        out.push(`- ${mdCode(d.candidate.id)} at ${mdCode(candidateLocation(d.candidate))}: ${markdownText(d.reason)}${cited} (${markdownText(d.candidate.token)})`);
+      }
+      out.push("", "</details>", "");
+    }
+    if (report.second_dropped && report.second_dropped.length > 0) {
+      out.push(`<details><summary>Dropped by the second reviewer (${report.second_dropped.length})</summary>`, "");
+      for (const d of report.second_dropped) {
+        out.push(`- ${mdCode(d.candidate.id)} at ${mdCode(candidateLocation(d.candidate))}: ${markdownText(d.reason)} (${markdownText(d.candidate.token)})`);
+      }
+      out.push("", "</details>", "");
+    }
+    if (disagreements.length > 0) {
+      out.push(`<details><summary>Disagreements (${disagreements.length})</summary>`, "");
+      for (const d of disagreements) out.push(`- ${markdownText(disagreementLine(d))}`);
+      out.push("", "</details>", "");
+    }
+  }
+
+  // What was reviewed.
+  out.push("## What was reviewed", "");
+  if (c) {
+    out.push(`- **Changed ranges:** ${cov.examined} of ${cov.total} examined.`);
+    if (c.refused?.length) out.push(`- **These requests were refused and were not served:** ${markdownText(c.refused.join(", "))}`);
+    if (c.trace_complete === false) {
+      const by = `not recorded by ${c.reviewer ? reviewerLabel(c.reviewer.driver, specs) : "the reviewer"}`;
+      out.push(`- **Files the reviewer opened:** ${markdownText(by)}`);
+      out.push(`- **Reads outside the snapshot:** ${markdownText(by)}`);
+    } else {
+      out.push(`- **Files the reviewer opened:** ${c.coverage.files_read.length > 0 ? markdownText(c.coverage.files_read.join(", ")) : "none"}`);
+      out.push(`- **${notOpenedLabel(c.coverage)}:** ${c.coverage.files_not_read.length > 0 ? markdownText(c.coverage.files_not_read.join(", ")) : "none"}`);
+    }
+  }
+  const mode = reviewModeText(report);
+  if (mode !== null) out.push(`- **Review mode:** ${markdownText(mode)}`);
+  out.push(`- **Scanners:** ${markdownText(coverageLine(scanners))}`);
+  const risk = impactLine(report);
+  if (risk) out.push(`- **Blast radius:** ${markdownText(risk.replace(/^Blast radius:\s*/, ""))}`);
+  if (report.base.ref === "all" && report.not_reviewed_paths.length > 0) {
+    out.push(`- **Not reviewed (${plural(report.not_reviewed_paths.length, "file", "files")}):** ${markdownText(report.not_reviewed_paths.join(", "))}`);
+  }
+  for (const n of report.notes ?? []) out.push(`- **Note:** ${markdownText(n)}`);
+  out.push("");
+
+  const fileLines = c ? fileCoverageLines(c.coverage) : [];
+  if (fileLines.length > 0) {
+    out.push(`<details><summary>Changed ranges by file (${plural(fileLines.length, "file", "files")})</summary>`, "");
+    for (const line of fileLines) out.push(`${markdownText(line)}`, "");
+    out.push("</details>", "");
+  }
+
+  // Usage.
+  out.push("## Usage", "");
+  if (usageLine) out.push(markdownText(usageLine.replace(/^Usage:\s*/, "")), "");
+  const extraSent = !report.seats ? extraSentAddresses(report.sent_to, report.keyless, c?.contract === "openqodex-model-review-1" ? c.reviewer.host : undefined) : null;
+  const revLine = c?.contract === "openqodex-model-review-1" ? modelReviewerLine(c) : reviewerLine(c?.reviewer ?? null);
+  out.push(markdownText(extraSent ? `${revLine.replace(/\.+$/, "")}. ${extraSent}` : revLine), "");
+  out.push("---", "", CLOSING, "");
+
   return `${out.filter((line, i) => line !== "" || out[i - 1] !== "").join("\n").trim()}\n`;
 }
 
+function renderTerminalReview(report: Report, opts: { color?: boolean; specs?: readonly ReviewerSpec[] }): string {
+  const c = pc.createColors(opts.color === true);
+  const record = report.completion;
+  const complete = record?.status === "complete";
+  const { ordered } = openFindings(report);
+  const cause = incompleteCause(record);
+  const { files, additions, deletions } = report.stats;
+  const out: string[] = [];
+
+  const title = complete ? verdictLine(report) : `Review incomplete: ${cause.cause}`;
+  out.push(!complete ? c.yellow(c.bold(title)) : report.verdict === "blocked" ? c.red(c.bold(title)) : c.green(c.bold(title)));
+  out.push(display(`Change ${report.change_id.slice(0, 12)} against ${report.base.ref}, ${plural(files, "file", "files")}, +${additions} -${deletions}`));
+  if (hasSummary(report)) out.push(display(`Summary: ${report.summary}`));
+  if (report.seats) {
+    out.push("", c.bold("Reviewers"), display(seatsHeading(report.seats)));
+    for (const s of report.seats) out.push(display(seatDetailLine(s)));
+  }
+  if (!complete) {
+    out.push("", c.bold("Missing"));
+    for (const m of record?.missing ?? ["no completion record"]) out.push(display(m));
+    out.push("", c.bold(`Findings so far (${ordered.length})`));
+    if (ordered.length === 0) out.push("None yet.");
+  } else {
+    const risk = impactLine(report);
+    if (risk) out.push(display(risk));
+    out.push("", c.bold(`Findings (${ordered.length})`));
+    if (ordered.length === 0) out.push("No findings on the changed lines.");
+  }
+
+  const pushFinding = (f: ReportFinding, n: number) => {
+    out.push(display(findingLabel(f, n)));
+    out.push(`   ${c.dim("Where:")} ${display(location(f))}`);
+    out.push(`   ${c.dim("Problem:")} ${display(f.problem ?? f.description)}`);
+    if (f.consequence && f.consequence.trim() !== "") out.push(`   ${c.dim("Why it matters:")} ${display(f.consequence)}`);
+    if (f.fix && f.fix.trim() !== "") out.push(`   ${c.dim("Fix:")} ${display(f.fix)}`);
+    out.push(`   ${c.dim("Source:")} ${display(f.source ?? "the reviewer")}`);
+    if (f.rule) out.push(`   ${c.dim("Rule:")} ${display(ruleLabel(f.rule))}`);
+    for (const note of f.notes ?? []) out.push(`   ${c.dim("Note:")} ${display(note)}`);
+    if (f.found_by?.length) out.push(`   ${c.dim("Found by:")} ${display(f.found_by.join(", "))}`);
+    if (f.evidence?.length) out.push(`   ${c.dim("Evidence in other files:")} ${display(f.evidence.map((e) => `${e.file_path}:${e.line_number}`).join(", "))}`);
+    if (f.suggested_change !== null && f.suggested_change.trim() !== "") {
+      out.push(`   ${c.dim("Suggested change:")}`);
+      for (const l of codeLines(f.suggested_change)) out.push(`      ${l}`);
+    }
+  };
+
+  ordered.forEach((f, i) => pushFinding(f, i + 1));
+
+  const observations = orderObservations(report);
+  const omitted = observationsOmittedLine(report);
+  if (observations.length > 0 || omitted) {
+    out.push("", c.bold("Observations"), "These do not count toward the verdict.");
+    observations.forEach((f, i) => pushFinding(f, ordered.length + i + 1));
+    if (omitted) out.push(omitted);
+  }
+
+  const possible = orderPossible(report);
+  if (possible.length > 0) {
+    out.push("", c.bold(`Possible issues (${possible.length}), not counted`));
+    possible.forEach((f, i) => pushFinding(f, ordered.length + observations.length + i + 1));
+  }
+
+  if (report.outside_change.length > 0) {
+    const groups = outsideGroups(report.outside_change);
+    out.push("", c.bold(`Outside the changed lines (${report.outside_change.length}), never counted`));
+    for (const g of groups) out.push(display(`  ${g.key} (${g.worst}): ${plural(g.count, "result", "results")} in ${plural(g.files, "file", "files")}`));
+  }
+
+  if (!complete && report.not_reviewed.length > 0) {
+    out.push("", c.bold(`${UNCHECKED} (${report.not_reviewed.length})`));
+    for (const cand of report.not_reviewed) {
+      out.push(display(`${cand.id} at ${candidateLocation(cand)}: ${cand.source} ${cand.ruleId} (${cand.reviewSeverity}): ${firstLine(cand.message)}`));
+    }
+  }
+
+  if (report.dropped.length > 0) {
+    out.push("", c.bold(`Dropped scanner candidates (${report.dropped.length})`));
+    for (const d of report.dropped) out.push(display(`${d.candidate.id} at ${candidateLocation(d.candidate)}: ${d.reason} (${d.candidate.token})`));
+  }
+
+  const disagreements = disagreementsOf(report);
+  if (disagreements.length > 0) {
+    out.push("", c.bold(`Disagreements (${disagreements.length})`));
+    for (const d of disagreements) out.push(display(disagreementLine(d)));
+  }
+
+  if (report.notes && report.notes.length > 0) {
+    out.push("", c.bold("Notes"));
+    for (const n of report.notes) out.push(display(n));
+  }
+
+  if (report.low_confidence.length > 0) {
+    out.push("", c.bold("Below the confidence floor (not counted)"));
+    for (const l of report.low_confidence) out.push(display(`${l.file_path}: ${l.title} (confidence ${l.confidence}, floor ${l.floor})${lowConfidenceReason(l)}`));
+  }
+
+  if (record) {
+    out.push("", c.bold("Coverage"));
+    if (record.refused?.length) out.push(display(`These requests were refused and were not served: ${record.refused.join(", ")}`));
+    if (record.trace_complete === false) {
+      const by = `not recorded by ${record.reviewer ? reviewerLabel(record.reviewer.driver, opts.specs) : "the reviewer"}`;
+      out.push(`   ${c.dim("Files the reviewer opened:")} ${display(by)}`);
+      out.push(`   ${c.dim("Reads outside the snapshot:")} ${display(by)}`);
+    } else {
+      out.push(`   ${c.dim("Files the reviewer opened:")} ${display(record.coverage.files_read.length > 0 ? record.coverage.files_read.join(", ") : "none")}`);
+      out.push(`   ${c.dim(`${notOpenedLabel(record.coverage)}:`)} ${display(record.coverage.files_not_read.length > 0 ? record.coverage.files_not_read.join(", ") : "none")}`);
+    }
+    out.push(`   ${c.dim("Changed ranges given to the reviewer:")} ${record.coverage.covered} of ${record.coverage.hunks}`);
+    const fileLines = fileCoverageLines(record.coverage);
+    if (fileLines.length > 0) out.push("", ...fileLines.map(display));
+  }
+
+  const mode = reviewModeText(report);
+  if (mode !== null) out.push(`Review mode: ${display(mode)}`);
+  out.push(`Scanners: ${display(coverageLine(report.scanners))}`);
+  const extraSent = !report.seats ? extraSentAddresses(report.sent_to, report.keyless, record?.contract === "openqodex-model-review-1" ? record.reviewer.host : undefined) : null;
+  const revLine = record?.contract === "openqodex-model-review-1" ? modelReviewerLine(record) : reviewerLine(record?.reviewer ?? null);
+  out.push(display(extraSent ? `${revLine.replace(/\.+$/, "")}. ${extraSent}` : revLine));
+  if (report.timings) out.push(c.dim(`Duration: ${formatDuration(report.timings.total_ms)}`));
+  out.push(CLOSING);
+  return `${out.join("\n").trim()}\n`;
+}
+
+const LEGACY_VISIBLE_OBSERVATIONS = 3;
+
 // The legacy markdown report uses an unnumbered table for findings.
 export function renderObservations(report: Report): string {
-  const lines = observationLines(report);
-  if (lines.length === 0) return "";
-  lines.splice(1, 0, { kind: "text", text: "The numbers continue the receipt's numbering." });
-  return renderLines(lines, { format: "markdown" });
+  const ordered = orderObservations(report);
+  const omitted = observationsOmittedLine(report);
+  if (ordered.length === 0 && omitted === null) return "";
+  const out = ["## Observations", "", "The numbers continue the receipt's numbering.", "", "These do not count toward the verdict.", ""];
+  const shown = ordered.slice(0, LEGACY_VISIBLE_OBSERVATIONS);
+  const folded = ordered.slice(LEGACY_VISIBLE_OBSERVATIONS);
+  shown.forEach((f, i) => out.push(...mdFindingBlock(f, report.findings.length + i + 1)));
+  if (folded.length > 0) {
+    out.push(`<details><summary>${folded.length} more ${folded.length === 1 ? "observation" : "observations"}</summary>`, "");
+    folded.forEach((f, i) => out.push(...mdFindingBlock(f, report.findings.length + LEGACY_VISIBLE_OBSERVATIONS + i + 1)));
+    out.push("</details>", "");
+  }
+  if (omitted) out.push(omitted, "");
+  return `${out.filter((line, i) => line !== "" || out[i - 1] !== "").join("\n").trim()}\n`;
 }
 
 // `specs`: the reviewer table the labels come from; tests pass their own.
 export function renderReview(report: Report, opts: { format: "terminal" | "markdown"; color?: boolean; specs?: readonly ReviewerSpec[] }): string {
-  return renderLines(lines(report, opts.specs), opts);
+  return opts.format === "markdown" ? renderMarkdownReview(report, opts.specs) : renderTerminalReview(report, opts);
 }

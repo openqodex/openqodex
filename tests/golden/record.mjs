@@ -104,10 +104,17 @@ export async function prepare(options = {}) {
   }
 }
 
-export async function capture(prepared, destination) {
+export async function capture(prepared, destination, options = {}) {
   const { work, home, demo, env, cliBin } = prepared;
+  const order = options.drivers ?? drivers;
   const repoId = sha256(realpathSync(demo));
-  for (const driver of drivers) {
+  for (const driver of order) {
+    // Each golden driver runs with no prior repository history or graph cache so
+    // recordings never depend on driver order or on whether CI suppresses writes.
+    rmSync(join(demo, ".openqodex", "reviews", "history"), { recursive: true, force: true });
+    rmSync(join(demo, ".openqodex", "graph"), { recursive: true, force: true });
+    rmSync(join(demo, ".git", "refs", "openqodex"), { recursive: true, force: true });
+    rmSync(join(home, "graph"), { recursive: true, force: true });
     const provider = join(work, `provider-${driver}`);
     mkdirSync(provider);
     const source = join(here, "stand-ins", `${driver}.cjs`);
@@ -165,10 +172,11 @@ export async function capture(prepared, destination) {
 export async function record(destination = join(here, "expected"), options = {}) {
   const prepared = await prepare(options);
   const staging = join(prepared.work, "recording");
+  const order = options.drivers ?? drivers;
   try {
-    await capture(prepared, staging);
+    await capture(prepared, staging, { ...options, drivers: order });
     mkdirSync(destination, { recursive: true });
-    for (const driver of drivers) {
+    for (const driver of order) {
       // These are harness-owned recordings, never product data.
       rmSync(join(destination, driver), { recursive: true, force: true });
       cpSync(join(staging, driver), join(destination, driver), { recursive: true });

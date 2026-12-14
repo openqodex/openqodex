@@ -46,7 +46,7 @@ Looking for a hosted version? [Get the pricing here](https://openqodex.com/prici
 - Every supported lockfile in the repository is checked against osv.dev at every review and scan of a change. Advisories outside the changed lines are shown, never counted.
 - Fresh reviewers check the change: separate Claude Code or Codex processes on your own login, with no memory of your session. A model on your own API key, or Antigravity on macOS, can review too ([reviewer options](https://github.com/openqodex/openqodex/blob/main/README.md#reviewer-options)).
 - A script checks every line a reviewer quotes as evidence against the code. Verifiers confirm or refute every candidate and every scanner finding.
-- At the end, it prints a receipt: the verdict, one line per finding and the path of `report.html`. It also writes `report.md`, `report.json` and `report.sarif`. Here is an [example report](https://github.com/openqodex/openqodex/blob/main/tests/golden/expected/claude/run/report.md).
+- At the end, it prints a receipt: the verdict, the deciding findings, counts for any remaining items, and the path of `report.html`. It also writes `report.md`, `report.json` and `report.sarif`. Here is an [example report](https://github.com/openqodex/openqodex/blob/main/tests/golden/expected/claude/run/report.md).
 - You choose what gets fixed. Your agent asks "Fix all, or tell me which?" and fixes only the findings you name.
 - The push gate warns by default. It blocks only when `.openqodex/config.yaml` sets `review.block_on_severity`.
 - It runs only in repositories you opt in. A repository opts in with `.openqodex/config.yaml`, which `openqodex init` writes there. Elsewhere your agents do not review before a push, and the push gate says nothing.

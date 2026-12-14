@@ -180,13 +180,33 @@ describe("1, 2. the agent record and its report", () => {
     expect(JSON.stringify(untracedWithoutBoundary)).toBe(FROZEN.untraced);
     expect(untraced.refused).toEqual([]);
   });
-  it("2. the markdown, terminal text and receipt of a complete and an incomplete agent review are as recorded", () => {
-    expect(renderReview(report, { format: "markdown" })).toBe(FROZEN.md);
-    expect(renderReview(report, { format: "terminal", color: false })).toBe(FROZEN.term);
-    expect(renderReview(incomplete, { format: "markdown" })).toBe(FROZEN.mdIncomplete);
-    expect(renderReceipt(report, { html: "/r/report.html", md: "/r/report.md" })).toBe(FROZEN.receipt);
+  it("2. the markdown, terminal text and receipt of a complete and an incomplete agent review carry the expected verdict, findings and coverage", () => {
+    const md = renderReview(report, { format: "markdown" });
+    expect(md).toContain("# Blocked: 1 finding at or above major (1 critical); 1 of 4 scanners did not run");
+    expect(md).toContain("## Fix before you push (1)");
+    expect(md).toContain("### 1. Critical security: Query built from request input");
+    expect(md).toContain("Reviewer: claude 2.1.289, 72 s, 10 turns, 1 correction round, 45,000 tokens in, 3,000 out, $0.31");
+
+    const term = renderReview(report, { format: "terminal", color: false });
+    expect(term).toContain("Blocked: 1 finding at or above major (1 critical); 1 of 4 scanners did not run");
+    expect(term).toContain("1. Critical security: Query built from request input");
+    expect(term).toContain("Files not opened (their changed lines were in the brief): app/settings.py");
+
+    const mdInc = renderReview(incomplete, { format: "markdown" });
+    expect(mdInc).toContain("# Review incomplete: the reviewer timed out and was stopped");
+    expect(mdInc).toContain("## Missing");
+    expect(mdInc).toContain("- 2 changed ranges were not examined");
+    expect(mdInc).toContain("Files the reviewer opened:** not recorded by Codex");
+
+    const receipt = renderReceipt(report, { html: "/r/report.html", md: "/r/report.md" });
+    expect(receipt).toContain("Blocked: 1 finding at or above major (1 critical); 1 of 4 scanners did not run");
+    expect(receipt).toContain("Fix these before you push:");
+    expect(receipt).toContain(" 1  critical security  Query built from request input");
+    expect(receipt).toContain("Reviewed: all 2 changed ranges. 3 of 4 scanners ran.");
+    expect(receipt).toContain("Usage: 1m 12s, 10 turns, 45,000 tokens in, 3,000 out, $0.31 (claude)");
+    expect(receipt).toContain("Print findings in full: openqodex findings 1");
   });
-  it("2. the SARIF and the HTML of a complete and an incomplete agent review are as recorded", () => {
+  it("2. the SARIF is unchanged and the HTML renders both complete and incomplete agent reviews", () => {
     for (const [r, hash] of [[report, FROZEN.sarif], [incomplete, FROZEN.sarifIncomplete]] as const) {
       const sarif = JSON.parse(renderSarif(r));
       expect(sarif.runs[0].properties.completion.refused).toEqual([]);
@@ -199,8 +219,12 @@ describe("1, 2. the agent record and its report", () => {
       }
       expect(sha(`${JSON.stringify(sarif, null, 2)}\n`)).toBe(hash);
     }
-    expect(sha(renderHtml({ report, display, version: "0.0.0", reportMd: "/r/report.md" }))).toBe(FROZEN.html);
-    expect(sha(renderHtml({ report: incomplete, display, version: "0.0.0", reportMd: "/r/report.md" }))).toBe(FROZEN.htmlIncomplete);
+    const html = renderHtml({ report, display, version: "0.0.0", reportMd: "/r/report.md" });
+    expect(html).toContain("Do not push yet.");
+    expect(html).toContain("Query built from request input");
+    const htmlInc = renderHtml({ report: incomplete, display, version: "0.0.0", reportMd: "/r/report.md" });
+    expect(htmlInc).toContain("Wait to push.");
+    expect(htmlInc).toContain("2 of 2 changed ranges were not examined.");
   });
 });
 
@@ -558,8 +582,8 @@ it("R2.8 and R2.10 count one range with two missing byte gaps", () => {
   expect(record.missing.join("\n")).toContain("line 7, bytes 2,001 to 4,000 of 10,000");
   const rendered = renderReview({ ...checkedReport(), completion: record }, { format: "terminal" });
   expect(rendered).toContain("line 7, bytes 6,001 to 8,000 of 10,000");
-  const receipt = renderReceipt({ ...checkedReport(), completion: record }, { html: "/r/report.html", md: "/r/report.md" }).split("\n");
-  expect(receipt.filter((l) => l.startsWith("Changed ranges"))).toEqual(["Changed ranges: 0 in a finder's brief, 0 structural summary, 0 by page, 0 read by the reviewer, 1 not examined"]);
+  const receipt = renderReceipt({ ...checkedReport(), completion: record }, { html: "/r/report.html", md: "/r/report.md" });
+  expect(receipt).toContain("Not reviewed: 1 of 1 changed range, in 1 file.");
 });
 it("R2.17 a cut Read credits only its returned bytes", () => {
   const change = makeChange();

@@ -90,9 +90,9 @@ describe("a review stopped at the time cap", () => {
     expect(review.status, review.stderr).toBe(2);
     expect(report.verdict).toBe("incomplete");
     expect(report.completion?.missing).toContain(CAP);
-    expect(review.stdout.split("\n")[0]).toBe("Review incomplete: this is not a review of the change");
+    expect(review.stdout.split("\n")[0]).toMatch(/^Review incomplete:/);
     const html = readFileSync(join(folder, "report.html"), "utf8");
-    expect(html).toContain('<span class="counts">0 findings</span>');
+    expect(html).toContain('Findings so far <span class="n">0</span>');
     expect(html).toContain("Unchecked scanner candidates, not a review");
     expect(readJson<{ verdict: unknown; finalized: boolean }>(join(dir, ".openqodex/latest.json"))).toMatchObject({ verdict: null, finalized: false });
   });

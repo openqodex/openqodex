@@ -21,7 +21,7 @@ import { lstatSync } from "node:fs";
 import { totalmem } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { OpenQodexError, STATE_DIR, buildDisplay, gateReceipt, openReportDir, reviewerPolicy, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, writeLatest, writeReportFiles } from "@openqodex/core";
-import type { ChangeScope, Config, Display, Latest, ModelCompletionRecord, Report, ReviewerEntry, ReviewerSessionRecord, RunTarget, Severity } from "@openqodex/core";
+import type { ChangeScope, Config, Display, HtmlUsage, Latest, ModelCompletionRecord, Report, ReviewerEntry, ReviewerSessionRecord, RunTarget, Severity } from "@openqodex/core";
 import { AUTO_LIMITS, DEPTH_ENV, TIMED_OUT, closeModelReview, openaiChatReviewer, redactStored, reviewerOrder, runReviewCore } from "@openqodex/review";
 import { ANTIGRAVITY_DEFAULT_MODEL, REVIEWER_NAMES, defaultReviewerEffort, entryName, loadConfig, passedLines, reviewerLabel, reviewerSpec, seatNames } from "@openqodex/core";
 import { machineProviders, resolveProvider, untrustedHomeLines } from "./providers.js";
@@ -33,7 +33,7 @@ import { cleanup } from "./cleanup.js";
 import { EXIT_OK, EXIT_TOOL_FAILED } from "./exit-codes.js";
 import { scannerList } from "./flags.js";
 import type { GlobalFlags } from "./flags.js";
-import { emptyCounts, resolveReviewHistoryLine, severityCounts, type ReviewHistoryDraft } from "./history.js";
+import { emptyCounts, readRepoHistorySummary, resolveReviewHistoryLine, severityCounts, type ReviewHistoryDraft } from "./history.js";
 import { INSTALL_BUDGET_MS, emitReview, exitFor, graphStore, isPathInside, loadRepo, ownersInstructions, progress, reportFolderWriter, reviewOutputs, warn, writeReportHtml } from "./pipeline.js";
 import type { ReportFolderWriter } from "./pipeline.js";
 import { keepRunStateOutOfRepo, noteScan } from "./feedback.js";
@@ -561,14 +561,17 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   // by cleanup() after the review finishes.
   let historyDraft: ReviewHistoryDraft | null = null;
   let preparedChange: { id: string; base: string | null } | null = null;
+  // Existing per-repository history for the report.html strip, read once before
+  // the run starts; null when no history file exists, in CI, or with --report-dir.
+  const repoHistory = await readRepoHistorySummary(repoRoot, { reportDir: o.reportDir }).catch(() => null);
   // The files, receipts and records every reviewed run writes from its
   // report: report.json, report.md, report.html and the rest, the push
   // hooks' record and the one openqodex findings reads. False when
   // report.html could not be written.
-  const writeOutputs = (report: Report, display: Display | null, status: "complete" | "incomplete", extra: Record<string, string>, change: { id: string }, whole: boolean, target: RunTarget | null): { ok: boolean; out: ReturnType<typeof reviewOutputs> } => {
+  const writeOutputs = (report: Report, display: Display | null, status: "complete" | "incomplete", extra: Record<string, string>, change: { id: string }, whole: boolean, target: RunTarget | null, runUsage?: HtmlUsage | null): { ok: boolean; out: ReturnType<typeof reviewOutputs> } => {
     const dir = (folder as RunFolder | null)!.dir;
     const shown = (folder as RunFolder | null)!.shown;
-    const out = reviewOutputs({ report, display, dir, redact, version: __OPENQODEX_VERSION__ });
+    const out = reviewOutputs({ report, display, dir, redact, version: __OPENQODEX_VERSION__, usage: runUsage ?? null, history: repoHistory });
     const { "report.html": html, ...files } = out.files;
     write({ ...files, ...extra });
     const recordHistoryDraft = (finalStatus: "complete" | "incomplete"): void => {
@@ -715,7 +718,8 @@ export async function runReview(o: ReviewOptions): Promise<number> {
     writeRounds([]);
     writeVerdicts([]);
     noteReviewer({ ...leadNote, seats: seatList(result.seats) });
-    const written = writeOutputs(report, result.display, status, { "usage.json": `${JSON.stringify(redactStored(result.usage, secrets), null, 2)}\n` }, result.change, result.whole, result.target);
+    const redactedUsage = redactStored(result.usage, secrets);
+    const written = writeOutputs(report, result.display, status, { "usage.json": `${JSON.stringify(redactedUsage, null, 2)}\n` }, result.change, result.whole, result.target, redactedUsage);
     if (!written.ok) return EXIT_TOOL_FAILED;
     emitReview(written.out.report, o.flags, repoRoot, written.out.paths);
     emitCommentNoticeOnce();
@@ -813,11 +817,12 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       target = result.target;
     }
     // Every file, record and line printed from here on is drawn from `out`.
+    const redactedUsage = redactStored(result.usage, secrets);
     const written = writeOutputs(report, display, status, {
-      "usage.json": `${JSON.stringify(redactStored(result.usage, secrets), null, 2)}\n`,
+      "usage.json": `${JSON.stringify(redactedUsage, null, 2)}\n`,
       "submission.json": `${JSON.stringify(redactStored(result.submission, secrets), null, 2)}\n`,
       "trace.json": `${JSON.stringify(redactStored(trace, secrets), null, 2)}\n`,
-    }, change, whole, target);
+    }, change, whole, target, redactedUsage);
     if (!written.ok) return EXIT_TOOL_FAILED;
     const { out } = written;
     emitReview(out.report, o.flags, repoRoot, out.paths);

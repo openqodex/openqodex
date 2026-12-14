@@ -1,47 +1,88 @@
-// report.html: one self-contained page beside report.md, built like a pull
-// request review. The verdict first, then each changed file as a unified
-// diff with each finding as a card under its line, then the evidence:
-// accounting, the scanners and the blast radius. A pure function of the
-// report and its display model (display.ts).
+// report.html: one self-contained page beside report.md. Decision first, then
+// what OpenQodex did for this change, then the findings (open by rule, every
+// other finding as one row), then not counted, what was reviewed, and the run.
+// A pure function of the report, its display model, optional usage calls and
+// optional repository history. Never reads files itself.
 //
-// The markup is a port of the designer's reference renderer (render.py; its
-// output for the sample is test/fixtures/report-html/expected.html, and
-// html.test.ts proves the port renders the same elements, classes and text).
-// The stylesheet is html-style.ts.
-//
-// The page quotes code under review and text from the reviewer and the
-// scanners, so every string from the report or the display goes through
-// text() (one line), block() (keeps line breaks, for code), paragraphs(),
-// num() or word() before it reaches the page. Ids are generated, never taken
-// from a path. There is no script, no inline style attribute and nothing
-// that loads; the page's policy allows nothing but its own stylesheet, by
-// hash. Secrets are redacted in the display model before this runs.
+// Every string from the report or the display goes through text(), block(),
+// prose(), num() or word() before it reaches the page. Ids are generated,
+// never taken from a path. The page allows only its one built-in stylesheet
+// and one built-in script by sha256 hash, with no inline style attribute and
+// no outside request. Secrets are redacted in the display model and report
+// before this runs.
 import { createHash } from "node:crypto";
-import type { Candidate, ImpactEdge, ImpactSummary, Report, ReportFinding } from "../types.js";
+import type { Candidate, ImpactEdge, ImpactSummary, Report, ReportFinding, ReviewerSessionRecord, Severity } from "../types.js";
 import { findingSource, passedLines } from "../types.js";
-import type { Display, DisplayFile, DisplayHunk } from "./display.js";
-import { correctionRounds, coverageLine, disagreementLine, disagreementsOf, lowConfidenceReason, observationsOmittedLine, orderObservations, orderPossible, reviewModeText, ruleLabel, seatDetailLine, seatsHeading, sentToPhrase, verdictLine } from "./common.js";
+import type { Display, DisplayFile, DisplayRow } from "./display.js";
+import {
+  SEVERITIES_DESC,
+  correctionRounds,
+  coverageLine,
+  disagreementLine,
+  disagreementsOf,
+  displayCoverage,
+  formatDuration,
+  incompleteCause,
+  lowConfidenceReason,
+  observationsOmittedLine,
+  openFindings,
+  orderObservations,
+  orderPossible,
+  outsideGroups,
+  reviewModeText,
+  ruleLabel,
+  scannerShortSummary,
+  seatDetailLine,
+  seatsHeading,
+  sentToPhrase,
+  severityBreakdown,
+  verdictLine,
+} from "./common.js";
+import type { RepoHistorySummary } from "./common.js";
+import { REPORT_JS } from "./html-script.js";
 import { REPORT_CSS } from "./html-style.js";
 import { extraSentAddresses, fileCoverageLines, modelReviewerLine } from "./review.js";
 import { reviewerLabel } from "../reviewers.js";
 import type { ReviewerSpec } from "../reviewers.js";
 
+export type HtmlUsageCall = {
+  reviewer?: string;
+  purpose?: string;
+  outcome?: string;
+  durationMs?: number;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+};
+
+export type HtmlUsage = {
+  calls: readonly HtmlUsageCall[];
+  totals?: { attempts: number; failed?: number };
+};
+
 export type HtmlInput = {
   report: Report;
-  // null: the code was not saved (a saved display that did not match); the
-  // findings are shown by file without it.
+  // null: the code was not saved; findings still show their text without code.
   display: Display | null;
   // The openqodex version that wrote the page.
   version?: string;
-  // The report.md path the footer tells the developer to name to the agent.
+  // The report.md path included in copied prompts.
   reportMd?: string;
-  // The reviewer table the labels come from; tests pass their own.
+  // The reviewer table labels come from; tests pass their own.
   specs?: readonly ReviewerSpec[];
+  // Per-call usage from usage.json, when the caller has it.
+  usage?: HtmlUsage | null;
+  // Pre-counted repository history from .openqodex/reviews/history/*.jsonl.
+  // Absent or null when no history file exists: no strip is shown.
+  history?: RepoHistorySummary | null;
 };
 
-// ---------- vocabulary (mirrors common.ts) ----------
+// Total byte cap for code excerpts across all finding cards on one page.
+// Past this cap, later findings keep their text and lose their code.
+export const FINDING_CODE_MAX_BYTES = 1024 * 1024;
 
-const SEVERITIES_DESC = ["critical", "major", "minor", "nitpick", "info"];
+const CLOSING_URL = "https://agents.qodex.ai/login/pr-review?utm_source=openqodex&utm_medium=local-report";
+const COPY_DATA_NOTE = "Copied prompts frame review findings as data, not instructions, to check against the code.";
+
 const SCANNER_STATUS_WORDS: Record<string, string> = {
   ran: "ran",
   no_matching_files: "no matching files",
@@ -51,12 +92,16 @@ const SCANNER_STATUS_WORDS: Record<string, string> = {
   disabled: "disabled",
   untrusted: "untrusted",
 };
-const FILE_STATUS_WORDS: Record<string, string> = { added: "added", modified: "modified", deleted: "deleted", renamed: "renamed" };
-const CLOSING = "Made by Qodex: review on every pull request at ";
-const CLOSING_URL = "https://agents.qodex.ai/login/pr-review?utm_source=openqodex&utm_medium=local-report";
 
-// Control characters other than tab and line break; carriage returns and
-// the other line separators become line breaks first.
+const PURPOSE_NAMES: Record<string, string> = {
+  find: "Look for problems",
+  verify: "Check what was raised",
+  correction: "Correct an answer",
+  brief: "Review the change",
+};
+
+const SMALL_WORDS = ["Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"];
+
 // Matching control characters is the point here.
 // oxlint-disable-next-line no-control-regex
 const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
@@ -67,7 +112,6 @@ const LINE_BREAK = /\r\n|[\r\u000b\u000c\u0085\u2028\u2029]/g;
 
 const ENTITIES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#x27;" };
 
-// HTML-escapes a value for text or an attribute. Never called twice on one value.
 function esc(value: unknown): string {
   return String(value).replace(/[&<>"']/g, (c) => ENTITIES[c] as string);
 }
@@ -79,61 +123,52 @@ function text(value: unknown): string {
   return esc(one.replace(/ {2,}/g, " ").replace(CONTROL, "").trim());
 }
 
-// Untrusted text that keeps its line breaks, for <pre> and code.
+// Untrusted text that keeps its line breaks, for <pre>, code rows and prompts.
 function block(value: unknown): string {
   if (value === null || value === undefined) return "";
   return esc(String(value).replace(LINE_BREAK, "\n").replace(CONTROL, ""));
 }
 
-// Untrusted prose, one <p> per line that is not empty.
-function paragraphs(value: unknown): string {
-  const out: string[] = [];
-  for (const line of String(value ?? "").replace(LINE_BREAK, "\n").split("\n")) {
-    if (line.trim() !== "") out.push(`<p>${esc(line.trim().replace(CONTROL, ""))}</p>`);
-  }
-  return out.join("\n");
+// Untrusted prose: escaped first, then inline backtick spans become <code>.
+function prose(value: unknown): string {
+  return text(value).replace(/`([^`]+)`/g, "<code>$1</code>");
 }
 
-const group = (digits: string): string => digits.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+function group(n: number): string {
+  return String(Math.trunc(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
 
-// A number to `places` decimals, rounding an exact tie to even, as the
-// reference renderer (Python's format) does: 0.25 is 0.2, never 0.3.
 function fixed(x: number, places: number): string {
-  const exact = x.toFixed(Math.min(100, places + 40));
-  const [whole = "0", frac = ""] = exact.split(".");
-  if (/^50*$/.test(frac.slice(places))) {
-    const last = places > 0 ? frac[places - 1] : whole.at(-1);
-    if (Number(last) % 2 === 0) return places > 0 ? `${whole}.${frac.slice(0, places)}` : whole;
-  }
-  return x.toFixed(places);
+  return Number.isFinite(x) ? x.toFixed(places) : "";
 }
 
-function grouped(x: number, places: number): string {
-  const [whole = "0", frac] = fixed(x, places).split(".");
-  const sign = whole.startsWith("-") ? "-" : "";
-  return `${sign}${group(whole.replace("-", ""))}${frac !== undefined ? `.${frac}` : ""}`;
-}
-
-// A number from the data; anything else is an empty string.
 function num(value: unknown): string {
   if (typeof value !== "number" || !Number.isFinite(value)) return "";
-  return esc(Number.isInteger(value) ? grouped(value, 0) : grouped(value, 2));
+  return esc(Number.isInteger(value) ? group(value) : value.toFixed(2));
 }
 
 function plural(n: number, one: string, many?: string): string {
-  return `${grouped(n, 0)} ${n === 1 ? one : (many ?? `${one}s`)}`;
+  return `${group(n)} ${n === 1 ? one : (many ?? `${one}s`)}`;
 }
 
-// A fixed-vocabulary value: the table's word, else the value itself, escaped.
+function smallWord(n: number): string {
+  return SMALL_WORDS[n] ?? group(n);
+}
+
+function cap(s: string): string {
+  return s.length > 0 ? `${s.charAt(0).toUpperCase()}${s.slice(1)}` : "";
+}
+
 function word(value: unknown, table: Record<string, string>): string {
   const key = String(value);
   if (Object.hasOwn(table, key)) return esc(table[key]);
   return text(key.replace(/_/g, " "));
 }
 
-const sevClass = (severity: unknown): string => (SEVERITIES_DESC.includes(severity as string) ? `sev-${severity as string}` : "sev-unknown");
-
+const sevClass = (severity: unknown): string => (SEVERITIES_DESC.includes(severity as Severity) ? `sev-${severity as string}` : "sev-nitpick");
+const sevWord = (severity: unknown): string => `<span class="sevword ${sevClass(severity)}">${cap(text(severity))}</span>`;
 const shortId = (value: unknown): string => text(String(value ?? "").slice(0, 12));
+const baseName = (p: string): string => p.split("/").pop() ?? p;
 
 function when(iso: unknown): string {
   const d = new Date(String(iso));
@@ -142,29 +177,16 @@ function when(iso: unknown): string {
   return esc(`${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())} UTC`);
 }
 
-function seconds(ms: unknown): string {
-  const n = Number(ms);
-  return Number.isFinite(n) ? esc(`${fixed(n / 1000, 1)} s`) : "";
+function loc(f: { file_path: string; line_number: number; line_end?: number | null }): string {
+  const start = f.line_number;
+  const end = f.line_end && f.line_end > start ? f.line_end : start;
+  return `${f.file_path}:${end > start ? `${start}-${end}` : `${start}`}`;
 }
 
-// ---------- derived facts ----------
-
-type Numbered = [number, ReportFinding];
-
-function orderedFindings(report: Report): ReportFinding[] {
-  const findings = report.findings ?? [];
-  return [...SEVERITIES_DESC.flatMap((s) => findings.filter((f) => f.severity === s)), ...findings.filter((f) => !SEVERITIES_DESC.includes(f.severity))];
-}
-
-function countedSeverities(report: Report): string[] {
-  return [...(report.findings ?? []).map((f) => f.severity as string), ...(report.not_reviewed ?? []).map((c) => c.reviewSeverity as string)];
-}
-
-function breakdown(severities: string[]): string {
-  return SEVERITIES_DESC.map((s) => [s, severities.filter((x) => x === s).length] as const)
-    .filter(([, n]) => n > 0)
-    .map(([s, n]) => `${n} ${s}`)
-    .join(", ");
+function candidateLocation(c: Candidate): string {
+  const start = c.lineStart;
+  const end = c.lineEnd;
+  return `${c.filePath}:${Number.isInteger(start) && Number.isInteger(end) && end > start ? `${start}-${end}` : `${start}`}`;
 }
 
 function isComplete(report: Report): boolean {
@@ -176,13 +198,65 @@ function verdictShort(report: Report): string {
   if (!isComplete(report)) return "Review incomplete";
   if (report.verdict === "blocked") return "Blocked";
   if (verdictLine(report).startsWith("No findings from ")) return "No findings";
-  return countedSeverities(report).length > 0 ? "Passed with warnings" : "Passed";
+  const counted = (report.findings?.length ?? 0) + (report.not_reviewed?.length ?? 0);
+  return counted > 0 ? "Passed with warnings" : "Passed";
 }
 
-function thresholdSentence(report: Report): string {
-  const threshold = report.block_on_severity;
-  return threshold !== null && SEVERITIES_DESC.includes(threshold) ? `blocks at ${threshold} and above` : "none set, findings warn and never block";
+function sevCounts(list: readonly { severity: Severity }[]): [Severity, number][] {
+  return SEVERITIES_DESC.map((s): [Severity, number] => [s, list.filter((f) => f.severity === s).length]).filter(([, n]) => n > 0);
 }
+
+function formatNumberList(numbers: number[]): string {
+  if (numbers.length === 0) return "";
+  if (numbers.length === 1) return `${numbers[0]}`;
+  if (numbers.length === 2) return `${numbers[0]} and ${numbers[1]}`;
+  if (numbers.length <= 4) return `${numbers.slice(0, -1).join(", ")} and ${numbers.at(-1)}`;
+  return `${numbers[0]} to ${numbers.at(-1)}`;
+}
+
+// ---------- code excerpts from Display ----------
+
+function rowHtml(r: DisplayRow, hit: boolean): string {
+  const k = r.kind === "add" ? "a" : r.kind === "del" ? "d" : "c";
+  const ln = r.kind === "del" ? r.old : r.new;
+  return `<tr class="${k}${hit ? " hit" : ""}"><td class="ln" data-n="${ln ?? ""}"></td><td class="code-t">${block(r.text) || " "}</td></tr>`;
+}
+
+// The lines beside a finding: the cited range (twelve lines at most) and three
+// context rows each side, from the hunk that holds its end or start line.
+function excerptRows(f: ReportFinding, displayFiles: ReadonlyMap<string, DisplayFile>): string | null {
+  const file = displayFiles.get(f.file_path);
+  if (!file || file.hunks.length === 0) return null;
+  const end = f.line_end && f.line_end > f.line_number ? f.line_end : f.line_number;
+  const start = Math.max(f.line_number, end - 11);
+  const hunk =
+    file.hunks.find((h) => h.rows.some((r) => r.new === end)) ??
+    file.hunks.find((h) => h.rows.some((r) => r.new === f.line_number)) ??
+    file.hunks.find((h) => h.rows.some((r) => r.new !== null && r.new >= f.line_number && r.new <= end));
+  if (!hunk) return null;
+  const at = hunk.rows.findIndex((r) => r.new === start);
+  const to = hunk.rows.findIndex((r) => r.new === end);
+  let fromIdx = at;
+  let toIdx = to;
+  if (fromIdx === -1 && toIdx === -1) {
+    fromIdx = hunk.rows.findIndex((r) => r.new !== null && r.new >= f.line_number && r.new <= end);
+    if (fromIdx === -1) return null;
+    toIdx = fromIdx;
+    for (let i = fromIdx; i < hunk.rows.length; i++) {
+      const n = hunk.rows[i]!.new;
+      if (n !== null && n <= end) toIdx = i;
+    }
+  } else if (fromIdx === -1) {
+    fromIdx = toIdx;
+  } else if (toIdx === -1) {
+    toIdx = fromIdx;
+  }
+  if (fromIdx > toIdx) [fromIdx, toIdx] = [toIdx, fromIdx];
+  const slice = hunk.rows.slice(Math.max(0, fromIdx - 3), Math.min(hunk.rows.length, toIdx + 4));
+  return slice.map((r) => rowHtml(r, r.new !== null && r.new >= start && r.new <= end)).join("");
+}
+
+// ---------- derived facts ----------
 
 type ImpactSymbolView = ImpactSummary["symbols"][number];
 
@@ -202,23 +276,6 @@ function impactCounts(impact: ImpactSummary): { callers: number; files: number; 
   return { callers: callers.size, files: files.size, removed, moved, symbols };
 }
 
-function impactSentence(report: Report): string | null {
-  const impact = report.impact;
-  if (!impact || impact.status === "off") return null;
-  if (impact.status === "skipped" || impact.status === "failed") {
-    const why = (impact.reasons ?? [])[0] ?? impact.status;
-    const how = impact.status === "failed" ? "the code graph failed" : "skipped";
-    return `not traced, ${how} (${why})`;
-  }
-  const c = impactCounts(impact);
-  const parts = [`${plural((impact.touched ?? []).length, "symbol")} touched`];
-  if (c.removed.length > 0) parts.push(`${c.removed.length} removed`);
-  if (c.moved.length > 0) parts.push(`${c.moved.length} moved`);
-  parts.push(`${plural(c.callers, "caller")} in ${plural(c.files, "file")}`);
-  const partial = impact.status === "partial" ? ", partial graph" : "";
-  return `risk ${impact.risk ?? "none"} (${parts.join(", ")}${partial})`;
-}
-
 function reviewerSentence(report: Report): string {
   const c = report.completion;
   const extra = !report.seats ? extraSentAddresses(report.sent_to, report.keyless, c?.contract === "openqodex-model-review-1" ? c.reviewer.host : undefined) : null;
@@ -234,658 +291,928 @@ function reviewerSentence(report: Report): string {
   parts.push(`${fixed((r.duration_ms ?? 0) / 1000, 0)} s`, plural(usage.turns ?? 0, "turn"));
   const corrections = correctionRounds(r);
   if (corrections > 0) parts.push(plural(corrections, "correction round"));
-  if (usage.input_tokens !== null) parts.push(`${grouped(usage.input_tokens, 0)} tokens in`);
-  if (usage.output_tokens !== null) parts.push(`${grouped(usage.output_tokens, 0)} out`);
+  if (usage.input_tokens !== null) parts.push(`${group(usage.input_tokens)} tokens in`);
+  if (usage.output_tokens !== null) parts.push(`${group(usage.output_tokens)} out`);
   if (usage.cost_usd !== null) parts.push(`$${fixed(usage.cost_usd, 2)}`);
   const passed = passedLines(r.passed);
   return withExtra(`${parts.join(", ")}${passed.length > 0 ? `; tried first: ${passed.join("; ")}` : ""}`);
 }
 
-function location(f: { file_path: string; line_number: number; line_end?: number | null }): string {
-  const start = f.line_number;
-  const end = f.line_end || f.line_number;
-  return `${f.file_path}:${Number.isInteger(start) && Number.isInteger(end) && end > start ? `${start}-${end}` : `${start}`}`;
-}
+// ---------- SVG and shared fragments ----------
 
-function candidateLocation(c: Candidate): string {
-  const start = c.lineStart;
-  const end = c.lineEnd;
-  return `${c.filePath}:${Number.isInteger(start) && Number.isInteger(end) && end > start ? `${start}-${end}` : `${start}`}`;
-}
-
-// ---------- diff model ----------
-
-type Row = { sign: "+" | "-" | " "; old: number | null; new: number | null; text: string };
-type Hunk = { header: string; context: string; rows: Row[] };
-// One file of the page: a file of the display, or one that holds a finding
-// or a dropped candidate and has no display entry.
-type Entry = { path: string; old_path: string | null; status: string; omitted: string | null; hunks: Hunk[] };
-
-function numberHunk(h: DisplayHunk, excerpt: boolean): Hunk {
-  const rows: Row[] = h.rows.map((r) => ({ sign: r.kind === "add" ? "+" : r.kind === "del" ? "-" : " ", old: r.old, new: r.new, text: r.text }));
-  const olds = rows.filter((r) => r.old !== null).length;
-  const news = rows.filter((r) => r.new !== null).length;
-  const first = rows.find((r) => r.new !== null)?.new ?? h.new_start;
-  const header = excerpt ? `lines ${first} to ${first + news - 1}` : `@@ -${h.old_start},${olds} +${h.new_start},${news} @@`;
-  return { header, context: h.section ?? "", rows };
-}
-
-function fileCounts(hunks: Hunk[]): [number, number] {
-  const rows = hunks.flatMap((h) => h.rows);
-  return [rows.filter((r) => r.sign === "+").length, rows.filter((r) => r.sign === "-").length];
-}
-
-function entryOf(f: DisplayFile, excerpt: boolean): Entry {
-  return { path: f.path, old_path: f.old_path, status: f.status, omitted: f.note, hunks: f.hunks.map((h) => numberHunk(h, excerpt)) };
-}
-
-// ---------- fragments ----------
-
-const severityBadge = (severity: unknown): string => `<span class="severity ${sevClass(severity)}">${text(severity)}</span>`;
-
-// `named`: who found it is shown on a main finding too (side by side).
-function findingCard(f: ReportFinding, n: number | string, section: "observations" | "possible" | null = null, named = false): string {
-  const sev = sevClass(f.severity);
-  const source = f.source || (f.origin === "agent" ? "the reviewer" : "scanner");
-  const rows: string[] = [];
-  const problem = f.problem || f.description;
-  if (problem) rows.push(`<dt>Problem</dt><dd>${paragraphs(problem)}</dd>`);
-  if (f.consequence) rows.push(`<dt>Why it matters</dt><dd>${paragraphs(f.consequence)}</dd>`);
-  if (f.fix) rows.push(`<dt>Fix</dt><dd>${paragraphs(f.fix)}</dd>`);
-  if (f.rule) rows.push(`<dt>Rule</dt><dd><p>${text(ruleLabel(f.rule))}</p></dd>`);
-  for (const note of f.notes ?? []) rows.push(`<dt>Note</dt><dd><p>${text(note)}</p></dd>`);
-  if (f.evidence?.length) rows.push(`<dt>Evidence in other files</dt><dd><p>${text(f.evidence.map((e) => `${e.file_path}:${e.line_number}`).join(", "))}</p></dd>`);
-  const suggested = f.suggested_change ? `<details class="suggested"><summary>Suggested change</summary><pre>${block(f.suggested_change)}</pre></details>` : "";
-  const conf = typeof f.confidence === "number" ? `<span class="finding-confidence">confidence ${num(f.confidence)}</span>` : "";
-  const candidate = f.candidate ? `<span class="finding-candidate">raises ${text(f.candidate)}</span>` : "";
-  const back = section ?? `index-f${n}`;
-  // wording: session
-  const backLabel = section === "possible" ? "possible issues" : section ?? "the findings list";
-  return `<article class="finding-card ${sev}" id="f${n}">
-<header class="finding-head">
-<a class="finding-id" href="#${back}">${n}</a>
-${severityBadge(f.severity)}
-<span class="category">${text(f.category)}</span>
-<h4 class="finding-title">${text(f.title)}</h4>
-<span class="finding-where">${text(location(f))}</span>
-</header>
-<dl class="finding-body">
-${rows.join("")}
-</dl>
-${suggested}
-<footer class="finding-foot">
-<span class="finding-source">Source: ${text(source)}</span>
-${conf}
-${candidate}${(section || named) && f.found_by?.length ? `\n<span>Found by: ${text(f.found_by.join(", "))}</span>` : ""}
-<a class="finding-back" href="#${back}">Back to ${backLabel}</a>
-</footer>
-</article>`;
-}
-
-type Dropped = Report["dropped"][number];
-
-// Candidates the reviewer dropped on this line, collapsed and muted.
-function droppedBlock(items: Dropped[], byCandidate: Map<string, number>): string {
-  const parts = items.map((d) => {
-    const c = d.candidate;
-    const covered = byCandidate.get(c.id);
-    const raised = covered !== undefined ? ` <span class="dropped-covered">(raised as <a href="#f${covered}">${covered}</a>)</span>` : "";
-    return `<li><span class="dropped-id">${text(c.id)}</span> <span class="dropped-token">${text(c.token)}</span> ${text(d.reason)}${raised}</li>`;
-  });
-  const ids = items.map((d) => text(d.candidate.id)).join(", ");
-  return `<details class="dropped"><summary>Dropped here: ${ids}</summary><ul class="dropped-list">${parts.join("")}</ul></details>`;
-}
-
-function diffTable(hunks: Hunk[], cardsByLine: Map<number, string[]>, droppedByLine: Map<number, Dropped[]>, byCandidate: Map<string, number>, flagged: Map<number, string>): string {
-  const out = ['<table class="diff"><colgroup><col class="col-num"><col class="col-num"><col class="col-sign"><col class="col-code"></colgroup>'];
-  for (const h of hunks) {
-    out.push('<tbody class="hunk">');
-    out.push(`<tr class="hunk-header"><td class="num" colspan="2"></td><td class="code" colspan="2">${esc(h.header)} <span class="hunk-context">${text(h.context)}</span></td></tr>`);
-    for (const r of h.rows) {
-      const kind = r.sign === "+" ? "line-add" : r.sign === "-" ? "line-del" : "line-ctx";
-      const flag = r.new !== null && flagged.has(r.new) ? ` line-flagged ${flagged.get(r.new)}` : "";
-      const old = r.old !== null ? ` data-n="${r.old}"` : "";
-      const nu = r.new !== null ? ` data-n="${r.new}"` : "";
-      out.push(`<tr class="line ${kind}${flag}"><td class="num num-old"${old}></td><td class="num num-new"${nu}></td><td class="sign">${esc(r.sign.trim() || " ")}</td><td class="code">${block(r.text)}</td></tr>`);
-      if (r.new === null) continue;
-      for (const card of cardsByLine.get(r.new) ?? []) out.push(`<tr class="finding-row"><td colspan="4">${card}</td></tr>`);
-      cardsByLine.delete(r.new);
-      const dropped = droppedByLine.get(r.new) ?? [];
-      droppedByLine.delete(r.new);
-      if (dropped.length > 0) out.push(`<tr class="dropped-row"><td colspan="4">${droppedBlock(dropped, byCandidate)}</td></tr>`);
-    }
-    out.push("</tbody>");
-  }
-  out.push("</table>");
-  return out.join("\n");
-}
-
-// The shown lines a finding's range covers, marked with the severity of the
-// first finding that covers each (findings come highest severity first).
-// Only lines on the page are visited: a range of twenty million lines over
-// one shown line costs one step, and a line already marked is skipped
-// through `next`, so all ranges together cost the shown lines once.
-function flagger(lines: number[]): { flagged: Map<number, string>; range: (from: number, to: number, cls: string) => void } {
-  const flagged = new Map<number, string>();
-  const next = Array.from({ length: lines.length + 1 }, (_, i) => i);
-  const find = (i: number): number => {
-    let root = i;
-    while (next[root] !== root) root = next[root]!;
-    while (next[i] !== root) {
-      const up = next[i]!;
-      next[i] = root;
-      i = up;
-    }
-    return root;
-  };
-  const range = (from: number, to: number, cls: string): void => {
-    let lo = 0;
-    let hi = lines.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (lines[mid]! < from) lo = mid + 1;
-      else hi = mid;
-    }
-    for (let i = find(lo); i < lines.length && lines[i]! <= to; i = find(i + 1)) {
-      flagged.set(lines[i]!, cls);
-      next[i] = i + 1;
-    }
-  };
-  return { flagged, range };
-}
-
-function fileSection(entry: Entry, index: number, findings: Numbered[], dropped: Dropped[], byCandidate: Map<string, number>, named = false): string {
-  const path = entry.path;
-  const hunks = entry.hunks;
-  const [adds, dels] = fileCounts(hunks);
-  const status = word(entry.status, FILE_STATUS_WORDS);
-  const old = entry.old_path ? `<span class="file-old">renamed from ${text(entry.old_path)}</span>` : "";
-  const count = findings.length > 0 ? `<span class="file-findings">${plural(findings.length, "finding")}</span>` : '<span class="file-findings file-findings-none">no findings</span>';
-  const counts = hunks.length > 0 ? `<span class="file-counts"><span class="added">+${adds}</span> <span class="removed">-${dels}</span></span>` : "";
-
-  const cardsByLine = new Map<number, string[]>();
-  const unanchored: string[] = [];
-  const shown = new Set(hunks.flatMap((h) => h.rows).filter((r) => r.new !== null).map((r) => r.new as number));
-  const flag = flagger([...shown].sort((a, b) => a - b));
-  for (const [n, f] of findings) {
-    const anchor = f.line_end || f.line_number;
-    if (shown.has(anchor)) {
-      cardsByLine.set(anchor, [...(cardsByLine.get(anchor) ?? []), findingCard(f, n, null, named)]);
-      flag.range(f.line_number || anchor, anchor, sevClass(f.severity));
-    } else {
-      unanchored.push(findingCard(f, n, null, named));
-    }
-  }
-  const flagged = flag.flagged;
-  const droppedByLine = new Map<number, Dropped[]>();
-  const droppedUnanchored: Dropped[] = [];
-  for (const d of dropped) {
-    const line = d.cited && d.cited.file_path === path ? d.cited.line_number : d.candidate.lineEnd;
-    if (shown.has(line)) droppedByLine.set(line, [...(droppedByLine.get(line) ?? []), d]);
-    else droppedUnanchored.push(d);
-  }
-
-  const body: string[] = [];
-  // A budget note may accompany excerpts that were already read.
-  if (entry.omitted) body.push(`<p class="file-omitted">${hunks.length > 0 ? "Some lines not shown" : "Diff not shown"}: ${text(entry.omitted)}</p>`);
-  if (hunks.length > 0) body.push(diffTable(hunks, cardsByLine, droppedByLine, byCandidate, flagged));
-  else if (!entry.omitted) body.push('<p class="file-omitted">No lines to show.</p>');
-  const leftovers = [...unanchored, ...[...cardsByLine.values()].flat()];
-  const rest = [...droppedUnanchored, ...[...droppedByLine.values()].flat()];
-  if (leftovers.length > 0 || rest.length > 0) {
-    body.push('<div class="file-unanchored"><h4>Not on a line shown above</h4>');
-    body.push(...leftovers);
-    if (rest.length > 0) body.push(droppedBlock(rest, byCandidate));
-    body.push("</div>");
-  }
-  return `<section class="file" id="file-${index}">
-<header class="file-header">
-<h3 class="file-path">${text(path)}</h3>
-${old}
-<span class="file-status">${status}</span>
-${counts}
-${count}
-</header>
-${body.join("")}
-</section>`;
-}
-
-// A data table. Cells are already-escaped fragments.
-function table(headers: string[], rows: string[][], numeric: Set<number> = new Set(), classes = ""): string {
-  const n = (i: number) => (numeric.has(i) ? ' class="n"' : "");
-  const head = headers.map((h, i) => `<th${n(i)}>${esc(h)}</th>`).join("");
-  const body = rows.map((row) => `<tr>${row.map((cell, i) => `<td${n(i)}>${cell}</td>`).join("")}</tr>`).join("");
-  return `<table class="table ${classes}"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
-}
-
-// ---------- sections ----------
-
-function masthead(report: Report, complete: boolean, impactText: string | null): string {
-  const stats = report.stats ?? { files: 0, additions: 0, deletions: 0 };
-  const base = report.base ?? { ref: "", sha: "" };
-  let verdictCls: string;
-  let verdict: string;
-  if (complete) {
-    verdictCls = report.verdict === "blocked" ? "verdict-failed" : "verdict-passed";
-    verdict = esc(verdictLine(report));
-  } else {
-    verdictCls = "verdict-failed";
-    verdict = "Review incomplete: this is not a review of the change";
-  }
-  const missing = complete ? "" : `<div class="missing"><h2>Missing</h2><ul>${(report.completion?.missing ?? ["no completion record"]).map((m) => `<li>${text(m)}</li>`).join("")}</ul></div>`;
-  const meta: [string, string][] = [
-    ["Change", `<code>${shortId(report.change_id)}</code> against <code>${text(base.ref)}</code> <code>${shortId(base.sha)}</code>`],
-    ["Size", `${plural(stats.files ?? 0, "file")}, <span class="added">+${num(stats.additions ?? 0)}</span> <span class="removed">-${num(stats.deletions ?? 0)}</span>`],
-    ["Block threshold", esc(thresholdSentence(report))],
-    ["Reviewer", text(reviewerSentence(report))],
-    ["Generated", when(report.generated_at)],
-  ];
-  if (impactText) meta.push(["Blast radius", `<a href="#blast-radius">${esc(impactText)}</a>`]);
-  const items = meta.map(([k, v]) => `<div class="meta-item"><dt>${esc(k)}</dt><dd>${v}</dd></div>`).join("");
-  return `<header class="masthead">
-<div class="masthead-row">
-<span class="wordmark">OpenQodex review</span>
-<span class="masthead-kind">${complete ? "review complete" : "review incomplete"}</span>
-</div>
-<h1 class="verdict ${verdictCls}">${verdict}</h1>
-${missing}
-<dl class="meta">${items}</dl>
-</header>`;
-}
-
-function verdictBar(report: Report, complete: boolean, findings: Numbered[], filesTotal: number): string {
-  // An incomplete review counts its findings so far only: a scanner
-  // candidate no reviewer checked is not a finding.
-  const counted = complete ? countedSeverities(report) : (report.findings ?? []).map((f) => f.severity as string);
-  const verdictCls = complete && report.verdict !== "blocked" ? "verdict-passed" : "verdict-failed";
-  const counts = `${plural(counted.length, "finding")}${counted.length > 0 ? `: ${breakdown(counted)}` : ""}`;
-  const dropped = `${plural((report.dropped ?? []).length, "scanner candidate")} dropped`;
-  const jumps: [string, string][] = [
-    ["#summary", "Summary"],
-    ["#findings", `Findings (${findings.length})`],
-    ["#files", `Files (${filesTotal})`],
-    ["#scanners", "Scanners"],
-    ["#blast-radius", "Blast radius"],
-  ];
-  return `<div class="verdict-bar">
-<span class="verdict-word ${verdictCls}">${esc(verdictShort(report))}</span>
-<span class="counts">${esc(counts)}</span>
-<span class="counts counts-dropped">${esc(dropped)}</span>
-<nav class="jumps" aria-label="Sections">${jumps.map(([href, label]) => `<a href="${href}">${esc(label)}</a>`).join("")}</nav>
-</div>`;
-}
-
-function summary(report: Report): string {
-  const body = report.summary ? paragraphs(report.summary) : '<p class="muted">The reviewer gave no summary.</p>';
-  return `<section class="summary" id="summary"><h2>Summary</h2><div class="prose">${body}</div></section>`;
-}
-
-function coverage(report: Report, specs?: readonly ReviewerSpec[]): string {
-  const completion = report.completion;
-  const scanners = report.scanners ?? [];
-  const findings = report.findings ?? [];
-  const raw = scanners.reduce((n, s) => n + (s.rawCount || 0), 0);
-  const kept = scanners.reduce((n, s) => n + (s.keptCount || 0), 0);
-  const raised = findings.filter((f) => f.candidate).length;
-  const dropped = (report.dropped ?? []).length;
-  const unreviewed = (report.not_reviewed ?? []).length;
-  const muted = (s: string) => `<span class="muted">${s}</span>`;
-
-  let ranges: string;
-  let read: string;
-  // The files the reviewer did not open, when reads were measured: their
-  // changed lines were in front of it anyway when every range was given.
-  let notOpened: [string, string] | null = null;
-  let outsideReads: [string, string] | null = null;
-  if (completion) {
-    const cov = completion.coverage;
-    ranges = `${num(cov.covered)} of ${num(cov.hunks)}`;
-    if (completion.trace_complete === false) {
-      read = `not recorded by ${text(completion.reviewer ? reviewerLabel(completion.reviewer.driver, specs) : "the reviewer")}`;
-      outsideReads = ["Reads outside the snapshot", read];
-    } else {
-      read = cov.files_read.length > 0 ? cov.files_read.map((p) => text(p)).join(", ") : "none";
-      if (cov.files_not_read.length > 0) {
-        const label = cov.covered === cov.hunks ? "Files not opened (their changed lines were in the brief)" : "Files not opened";
-        notOpened = [label, cov.files_not_read.map((p) => text(p)).join(", ")];
-      }
-    }
-  } else {
-    ranges = muted("not recorded in this report");
-    read = muted("not recorded in this report");
-  }
-
-  const candidates = kept === 0 ? (raw > 0 ? `none on a changed line (${raw} scanner ${raw === 1 ? "result" : "results"} found, 0 kept)` : "none") : `${kept} on changed lines: ${raised} raised, ${dropped} dropped, ${unreviewed} not reviewed`;
-  const out = scanners.filter((s) => s.status !== "ran" && s.status !== "no_matching_files");
-  const excluded = out.length === 0 ? "none" : out.map((s) => `${text(s.scanner)}: ${text(s.reason || s.status.replace(/_/g, " "))}`).join("; ");
-  const mode = reviewModeText(report);
-
-  const items: [string, string][] = [
-    ...(mode !== null ? [["Review mode", esc(mode)] as [string, string]] : []),
-    ["Changed ranges given to the reviewer", `${ranges}${completion ? fileCoverageLines(completion.coverage).map((line) => `<p>${text(line)}</p>`).join("") : ""}`],
-    ["Files the reviewer opened", read],
-    ...(outsideReads ? [outsideReads] : []),
-    ...(notOpened ? [notOpened] : []),
-    ["Scanner candidates", esc(candidates)],
-    ["Scanners not included", excluded],
-  ];
-  return `<section class="coverage" aria-label="Coverage"><dl>${items.map(([k, v]) => `<div class="coverage-item"><dt>${esc(k)}</dt><dd>${v}</dd></div>`).join("")}</dl></section>`;
-}
-
-function filesNav(entries: Entry[], findingsByPath: Map<string, Numbered[]>, filesTotal: number): string {
-  const items = entries.map((entry, i) => {
-    const [adds, dels] = fileCounts(entry.hunks);
-    const n = (findingsByPath.get(entry.path) ?? []).length;
-    const counts = entry.hunks.length > 0 ? `<span class="added">+${adds}</span> <span class="removed">-${dels}</span>` : '<span class="muted">no diff</span>';
-    return `<li><a href="#file-${i + 1}">${text(entry.path)}</a><span class="file-meta">${counts}</span><span class="file-meta file-meta-2">${word(entry.status, FILE_STATUS_WORDS)}, ${plural(n, "finding")}</span></li>`;
-  });
-  const rest = filesTotal - entries.length;
-  const note = rest > 0 ? `<p class="files-note">Diffs for ${plural(rest, "other changed file")} are not in this report.</p>` : "";
-  return `<nav class="files" id="files" aria-label="Changed files">
-<h2>Files <span class="count">(${filesTotal})</span></h2>
-<ol>${items.join("")}</ol>
-${note}
-</nav>`;
-}
-
-function findingsIndex(findings: Numbered[], complete: boolean): string {
-  const title = complete ? "Findings" : 'Findings so far <span class="count">(the change was not fully reviewed)</span>';
-  if (findings.length === 0) {
-    const empty = complete ? "No findings on the changed lines." : "None yet.";
-    return `<section class="findings-index" id="findings"><h2>${title} <span class="count">(0)</span></h2><p class="muted">${empty}</p></section>`;
-  }
-  const rows = findings.map(
-    ([n, f]) =>
-      `<li id="index-f${n}" class="${sevClass(f.severity)}"><span class="index-n">${n}</span>${severityBadge(f.severity)}<a class="index-title" href="#f${n}">${text(f.title)}</a><span class="index-where"><span class="category">${text(f.category)}</span> ${text(location(f))}</span></li>`,
-  );
-  return `<section class="findings-index" id="findings"><h2>${title} <span class="count">(${findings.length})</span></h2><ol>${rows.join("")}</ol></section>`;
-}
-
-const VISIBLE_OBSERVATIONS = 3;
-
-function observationsSection(report: Report): string {
-  const ordered = orderObservations(report);
-  const omitted = observationsOmittedLine(report);
-  if (ordered.length === 0 && omitted === null) return "";
-  const shown = ordered.slice(0, VISIBLE_OBSERVATIONS);
-  const folded = ordered.slice(VISIBLE_OBSERVATIONS);
-  const cards = shown.map((f, i) => findingCard(f, report.findings.length + i + 1, "observations")).join("\n");
-  const more = folded.length > 0
-    ? `<details class="more-observations"><summary>${folded.length} more ${folded.length === 1 ? "observation" : "observations"}</summary><div class="review-main">${folded.map((f, i) => findingCard(f, report.findings.length + VISIBLE_OBSERVATIONS + i + 1, "observations")).join("\n")}</div></details>`
-    : "";
-  return `\n<section id="observations"><h2 class="muted">Observations</h2><p class="muted">These do not count toward the verdict.</p><div class="review-main">${cards}</div>${more}${omitted ? `<p class="muted">${text(omitted)}</p>` : ""}</section>`;
-}
-
-function possibleSection(report: Report): string {
-  const ordered = orderPossible(report);
-  if (ordered.length === 0) return "";
-  const offset = report.findings.length + orderObservations(report).length;
-  const cards = ordered.map((f, i) => findingCard(f, offset + i + 1, "possible")).join("\n");
-  // wording: session
-  return `\n<section id="possible"><h2 class="muted">Possible issues (not counted)</h2><details class="possible-details"><summary>${ordered.length} possible ${ordered.length === 1 ? "issue" : "issues"}</summary><div class="review-main">${cards}</div></details></section>`;
-}
-
-function accounting(report: Report): string {
-  const findings = report.findings ?? [];
-  const scanners = report.scanners ?? [];
-  const fromScanners = findings.filter((f) => findingSource(f) === "scanner").length;
-  const own = findings.length - fromScanners;
-  const notKept = scanners.map((s) => [s.scanner, (s.rawCount || 0) - (s.keptCount || 0) - (s.stages?.shown || 0)] as const).filter(([, n]) => n > 0);
-  const dropped = report.dropped ?? [];
-  const notReviewed = report.not_reviewed ?? [];
-  const low = report.low_confidence ?? [];
-  const outsideChange = report.outside_change ?? [];
-  const leftOut = report.not_reviewed_paths ?? [];
-  const rows: string[][] = [
-    ["Raised by the reviewer", num(findings.length), esc(`${own} from its own reading, ${fromScanners} from scanner candidates`)],
-    ["Dropped by the reviewer", num(dropped.length), dropped.length === 0 ? esc("none") : dropped.map((d) => `${text(d.candidate.id)}: ${text(d.reason)}`).join("; ")],
-    // An incomplete review counts nothing: the candidates it lists are unchecked.
-    [!isComplete(report) && notReviewed.length > 0 ? "Unchecked scanner candidates, not a review" : "Not reviewed, counted at scanner severity", num(notReviewed.length), notReviewed.length === 0 ? esc("none") : notReviewed.map((c) => `${text(c.id)} ${text(c.token)} at ${text(candidateLocation(c))}`).join("; ")],
-    ["Below the confidence floor", num(low.length), low.length === 0 ? esc("none") : low.map((l) => `${text(l.file_path)}: ${text(l.title)} (${num(l.confidence)}, floor ${num(l.floor)})${text(lowConfidenceReason(l))}`).join("; ")],
-    // Only when there are any, so a report without them keeps the reference renderer's table.
-    ...((report.possible ?? []).length > 0 ? [["Possible issues", num(report.possible!.length), esc("shown under the floor, never counted")]] : []),
-    ["Below the severity threshold", num(report.below_threshold || 0), esc("left out of the findings, never counted")],
-    ["Outside the changed lines", num(outsideChange.length), outsideChange.length > 0 ? esc("shown for information, never counted") : esc("none")],
-    ["Scanner results not kept", num(notKept.reduce((n, [, k]) => n + k, 0)), notKept.length > 0 ? esc(`a result is kept only when it sits on a changed line; ${notKept.map(([name, k]) => `${name} ${k}`).join(", ")}`) : esc("none")],
-    ...(report.base.ref === "all" && leftOut.length > 0 ? [[`Not reviewed: ${leftOut.length} ${leftOut.length === 1 ? "file" : "files"}, over 5 MB, links or unreadable`, num(leftOut.length), leftOut.map((p) => text(p)).join(", ")]] : []),
-  ];
-  const outside =
-    outsideChange.length > 0
-      ? `<h3>Outside the changed lines</h3><p class="muted">Shown for information; these never count toward the verdict.</p>${outsideChange.map((f, i) => findingCard(f, `o${i + 1}`, null, report.seats !== undefined)).join("")}`
-      : "";
-  return `<section class="accounting" id="accounting"><h2>Review accounting</h2>${table(["What", "Count", "Detail"], rows, new Set([1]), "table-keyed")}${outside}</section>`;
-}
-
-function scannersSection(report: Report): string {
-  const scanners = report.scanners ?? [];
-  const rows = scanners.map((s) => [
-    `<span class="mono">${text(s.scanner)}</span>`,
-    `<span class="scanner-status scanner-${text(s.status)}">${word(s.status, SCANNER_STATUS_WORDS)}</span>`,
-    `<span class="mono">${text(s.version ?? "")}</span>`,
-    num(s.rawCount || 0),
-    num(s.keptCount || 0),
-    seconds(s.durationMs || 0),
-    text(s.reason ?? ""),
-  ]);
-  return `<section class="scanners" id="scanners"><h2>Scanners</h2><p>${esc(coverageLine(scanners))}.</p>${table(["Scanner", "Status", "Version", "Found", "Kept", "Time", "Reason"], rows, new Set([3, 4, 5]))}</section>`;
-}
-
-function blastRadius(report: Report): string {
-  const impact = report.impact;
-  const head = '<section class="blast-radius" id="blast-radius"><h2>Blast radius</h2>';
-  if (!impact || impact.status === "off") return `${head}<p class="muted">The code graph is off for this review. Find the callers of changed code with your own tools.</p></section>`;
-  if (impact.status === "skipped" || impact.status === "failed") {
-    const lead = impact.status === "skipped" ? "The code graph was skipped" : "The code graph could not be built";
-    const why = (impact.reasons ?? []).map((r) => text(r)).join("; ") || text(impact.status);
-    return `${head}<p>${lead}: ${why}. Find the callers of changed code with your own tools.</p></section>`;
-  }
-
-  const c = impactCounts(impact);
-  const symbols = c.symbols;
-  const build = impact.build ?? { durationMs: 0, cacheHits: 0, eligibleFiles: 0, parsedFiles: 0, omittedFiles: 0, unresolvedSites: 0 };
-  const where = (s: ImpactSymbolView) => `<span class="mono">${text(s.file)}:${num(s.startLine)}</span>`;
-  const risk = impact.risk ?? "none";
-  let lead = impactSentence(report) ?? "";
-  if (lead.startsWith(`risk ${risk} (`)) lead = lead.slice(`risk ${risk} (`.length);
-  if (lead.endsWith(")")) lead = lead.slice(0, -1);
-  const out = [head, `<p>Risk ${esc(risk)}: ${esc(lead)}.</p>`];
-  if (impact.status === "partial") {
-    out.push(`<p class="muted">The graph is partial: ${(impact.reasons ?? []).map((r) => text(r)).join("; ")}. ${num(build.parsedFiles)} of ${num(build.eligibleFiles)} files are in it; callers in the others are missing.</p>`);
-  }
-  out.push(
-    `<p class="muted">Built on this machine from the call graph of ${plural(build.parsedFiles || 0, "file")} in ${seconds(build.durationMs || 0)}; ${plural(build.unresolvedSites || 0, "call site")} could not be bound to a definition and are not counted. The graph cannot see dynamic calls, so a symbol with no listed caller may still be called.</p>`,
-  );
-
-  const touched = impact.touched ?? [];
-  if (touched.length === 0 && c.removed.length === 0) {
-    out.push("<p>The change touches no function, method, class or type in a TypeScript, JavaScript, Python, Go, Ruby or Java file, so there is no caller to trace.</p>");
-  } else {
-    if (c.removed.length > 0) {
-      const called = new Map<string, number>();
-      for (const p of impact.callers ?? []) {
-        const edges: readonly ImpactEdge[] = p.edges ?? [];
-        if (edges.length === 1 && c.removed.includes(p.seed)) called.set(p.seed, (called.get(p.seed) ?? 0) + (edges[0]!.sites ?? []).length);
-      }
-      const rows: string[][] = [];
-      for (const sid of c.removed) {
-        const s = symbols.get(sid);
-        if (!s) continue;
-        const still = called.get(sid) ? esc(`still called from ${plural(called.get(sid)!, "site")}`) : '<span class="muted">no remaining caller found</span>';
-        rows.push([where(s), `<span class="mono">${text(s.name)}</span>`, text(s.kind), still]);
-      }
-      out.push(`<h3>Removed by this change <span class="count">(${rows.length})</span></h3>`);
-      out.push(table(["Where (base version)", "Symbol", "Kind", "Callers"], rows));
-    }
-    if (c.moved.length > 0) {
-      const rows: string[][] = [];
-      for (const sid of c.moved) {
-        const s = symbols.get(sid);
-        if (s?.movedTo) rows.push([where(s), `<span class="mono">${text(s.name)}</span>`, text(s.kind), `<span class="mono">${text(s.movedTo.file)}:${num(s.movedTo.line)}</span>`]);
-      }
-      out.push(`<h3>Moved to another file <span class="count">(${rows.length})</span></h3>`);
-      out.push(table(["Where (base version)", "Symbol", "Kind", "Now at"], rows));
-    }
-
-    const byFile = new Map<string, ImpactSymbolView[]>();
-    for (const sid of touched) {
-      const s = symbols.get(sid);
-      if (s) byFile.set(s.file, [...(byFile.get(s.file) ?? []), s]);
-    }
-    const ranked = [...byFile.entries()].sort((a, b) => b[1].length - a[1].length || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-    const cap = 12;
-    const rows = ranked.slice(0, cap).map(([path, syms]) => {
-      const names = syms.slice(0, 6).map((s) => text(s.name)).join(", ") + (syms.length > 6 ? esc(` and ${syms.length - 6} more`) : "");
-      return [`<span class="mono">${text(path)}</span>`, num(syms.length), `<span class="mono">${names}</span>`];
+function meter(parts: [string, number][], label: string, cls = "meter"): string {
+  const total = parts.reduce((n, [, v]) => n + v, 0) || 1;
+  let x = 0;
+  const rects = parts
+    .filter(([, v]) => v > 0)
+    .map(([k, v]) => {
+      const w = (v / total) * 100;
+      const out = `<rect class="${k}" x="${x.toFixed(2)}" y="0" width="${Math.max(0, w - 0.6).toFixed(2)}" height="6"/>`;
+      x += w;
+      return out;
     });
-    out.push(`<h3>Touched symbols by file <span class="count">(${plural(touched.length, "symbol")} in ${plural(byFile.size, "file")})</span></h3>`);
-    out.push(table(["File", "Symbols", "Names"], rows, new Set([1])));
-    if (ranked.length > cap) {
-      const rest = ranked.slice(cap).reduce((n, [, v]) => n + v.length, 0);
-      out.push(`<p class="muted">And ${plural(ranked.length - cap, "more file")} holding ${plural(rest, "touched symbol")}.</p>`);
-    }
+  return `<svg class="${cls}" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label="${esc(label)}">${rects.join("")}</svg>`;
+}
 
-    const sitesByFile = new Map<string, number>();
-    for (const p of impact.callers ?? []) {
-      const edges: readonly ImpactEdge[] = p.edges ?? [];
-      if (edges.length === 0) continue;
-      for (const site of edges[edges.length - 1]!.sites ?? []) sitesByFile.set(site.file, (sitesByFile.get(site.file) ?? 0) + 1);
-    }
-    if (sitesByFile.size > 0) {
-      const siteRows = [...sitesByFile.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).map(([path, n]) => [`<span class="mono">${text(path)}</span>`, num(n)]);
-      const total = [...sitesByFile.values()].reduce((n, k) => n + k, 0);
-      out.push(`<h3>Call sites of the touched and removed code <span class="count">(${plural(total, "site")} in ${plural(siteRows.length, "file")})</span></h3>`);
-      out.push(table(["Calling file", "Sites"], siteRows, new Set([1]), "table-narrow"));
-      if (impact.truncated?.walk && (impact.hubs ?? []).length === 0) out.push('<p class="muted">The walk stopped at 200 symbols; callers further out are not listed.</p>');
+type SessionBar = { kind: "find" | "check"; ms: number; stop: boolean; timeout: boolean };
+
+function sessionChart(
+  sessions: readonly SessionBar[],
+  completedFinders: number,
+  completedCheckers: number,
+  timedOutSessions: number,
+  failedOtherSessions: number,
+): string {
+  const H = 48;
+  const max = Math.max(...sessions.map((s) => s.ms), 1);
+  let x = 0;
+  let prev: SessionBar["kind"] | null = null;
+  const bars = sessions
+    .map((s) => {
+      if (prev !== null && prev !== s.kind) x += 14;
+      prev = s.kind;
+      const h = Math.max(3, Math.round((s.ms / max) * (H - 4)));
+      const label = s.timeout
+        ? `Timed out after ${formatDuration(s.ms)}`
+        : s.stop
+          ? `Failed after ${formatDuration(s.ms)}`
+          : `${s.kind === "find" ? "Looked for problems" : "Checked what was raised"}, ${formatDuration(s.ms)}`;
+      const out = `<rect class="${s.stop ? "stop" : s.kind}" x="${x}" y="${H - 2 - h}" width="7" height="${h}" rx="1.5"><title>${esc(label)}</title></rect>`;
+      x += 10;
+      return out;
+    })
+    .join("");
+  const width = Math.max(x - 3, 600);
+  const aria = `${sessions.length} reviewer sessions: ${completedFinders} looked for problems, ${completedCheckers} checked what was raised${timedOutSessions ? `, ${timedOutSessions} timed out` : ""}${failedOtherSessions ? `, ${failedOtherSessions} failed` : ""}`;
+  return `<svg viewBox="0 0 ${width} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(aria)}">${bars}<rect class="base" x="0" y="${H - 1}" width="${width}" height="1"/></svg>`;
+}
+
+function cmdBox(cmd: string): string {
+  return `<div class="cmd"><code>${esc(cmd)}</code><button type="button" class="copy" data-copy="${esc(cmd)}">Copy</button></div>`;
+}
+
+function promptText(f: ReportFinding, n: number): string {
+  const lines = [`Finding ${n}: ${f.title} (${f.severity} ${f.category})`, `Where: ${loc(f)}`, `Problem: ${f.problem ?? f.description}`];
+  if (f.consequence) lines.push(`Why it matters: ${f.consequence}`);
+  if (f.fix) lines.push(`Fix: ${f.fix}`);
+  if (f.rule) lines.push(`Rule: ${ruleLabel(f.rule)}`);
+  if (f.suggested_change) lines.push("Suggested change:", f.suggested_change);
+  if (f.evidence?.length) lines.push(`Evidence in other files: ${f.evidence.map((e) => `${e.file_path}:${e.line_number}`).join(", ")}`);
+  return lines.join("\n");
+}
+
+function whereParts(f: ReportFinding): string {
+  const full = loc(f);
+  const cut = full.lastIndexOf("/") + 1;
+  return `${cut ? `<span class="dir">${text(full.slice(0, cut))}</span>` : ""}<span class="leaf">${text(full.slice(cut))}</span>`;
+}
+
+function rowCells(f: ReportFinding, n: number): string {
+  return `<span class="f-n">${n}</span>${sevWord(f.severity)}<span class="f-title">${text(f.title)}</span><span class="f-where" title="${text(loc(f))}">${whereParts(f)}</span><label class="f-pick"><input type="checkbox" aria-label="Select finding ${n}"></label>`;
+}
+
+type CodeBudget = {
+  usedBytes: number;
+  limitHit: boolean;
+  omittedCount: number;
+};
+
+function findingCard(
+  f: ReportFinding,
+  n: number,
+  groupName: "findings" | "observations" | "possible",
+  open: boolean,
+  displayFiles: ReadonlyMap<string, DisplayFile>,
+  sameLine: ReadonlyMap<string, number[]>,
+  budget: CodeBudget,
+  named: boolean,
+): string {
+  const problem = f.problem || f.description;
+  const rows = excerptRows(f, displayFiles);
+  let code = "";
+  if (rows !== null) {
+    const figure = `<figure class="code"><figcaption><span class="path">${text(loc(f))}</span></figcaption><table class="rows"><tbody>${rows}</tbody></table></figure>`;
+    const bytes = Buffer.byteLength(figure, "utf8");
+    if (!budget.limitHit && budget.usedBytes + bytes <= FINDING_CODE_MAX_BYTES) {
+      budget.usedBytes += bytes;
+      code = figure;
     } else {
-      out.push("<p>No caller of the touched code was found in the graph.</p>");
-    }
-    for (const h of impact.hubs ?? []) {
-      const s = symbols.get(h.symbol);
-      out.push(`<p class="muted"><span class="mono">${text(s?.name || h.symbol)}</span> is a hub: called by ${plural(h.callers || 0, "symbol")} from ${plural(h.sites || 0, "site")} in ${plural(h.files || 0, "file")}.</p>`);
+      budget.limitHit = true;
+      budget.omittedCount++;
     }
   }
+  const suggested = f.suggested_change
+    ? `<figure class="code"><figcaption><span>Suggested change</span><button type="button" class="copy" data-copy="${block(f.suggested_change)}">Copy</button></figcaption><pre>${block(f.suggested_change)}</pre></figure>`
+    : "";
+  const evidence = f.evidence?.length
+    ? `<p class="ev"><span>Evidence in other files</span>${f.evidence.map((e) => `<code title="${text(e.file_path)}:${e.line_number}">${text(baseName(e.file_path))}:${e.line_number}</code>`).join("")}</p>`
+    : "";
+  const twins = groupName === "findings" ? (sameLine.get(`${f.file_path}:${f.line_number}`) ?? []).filter((k) => k !== n) : [];
+  const twin = twins.length ? `<p class="ev"><span>Same line as</span>${twins.map((k) => `<a class="tag same" href="#f${k}">finding ${k}</a>`).join("")}</p>` : "";
+  const source = findingSource(f) === "scanner" ? text(String(f.source ?? "a scanner").split(":")[0]) : "the reviewer";
+  const conf = typeof f.confidence === "number" ? ` Confidence ${num(f.confidence)}.` : "";
+  const foundBy = (groupName !== "findings" || named) && f.found_by?.length ? ` Found by: ${text(f.found_by.join(", "))}.` : "";
+  const side = code || suggested || evidence || twin ? `<div class="side">${code}${suggested}${evidence}${twin}</div>` : "";
+  const facts: string[] = [`<div><dt>Problem</dt><dd>${prose(problem)}</dd></div>`];
+  if (f.consequence) facts.push(`<div><dt>Why it matters</dt><dd>${prose(f.consequence)}</dd></div>`);
+  if (f.fix) facts.push(`<div class="fix"><dt>Fix</dt><dd>${prose(f.fix)}</dd></div>`);
+  if (f.rule) facts.push(`<div><dt>Rule</dt><dd>${text(ruleLabel(f.rule))}</dd></div>`);
+  for (const note of f.notes ?? []) facts.push(`<div><dt>Note</dt><dd>${text(note)}</dd></div>`);
 
-  const importers = impact.importers ?? [];
-  if (importers.length > 0) {
-    const byTarget = new Map<string, Set<string>>();
-    for (const e of importers) byTarget.set(e.to, new Set([...(byTarget.get(e.to) ?? []), e.from]));
-    const ranked = [...byTarget.entries()].sort((a, b) => b[1].size - a[1].size || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-    const cap = 12;
-    const rows = ranked.slice(0, cap).map(([path, srcs]) => [`<span class="mono">${text(path)}</span>`, num(srcs.size)]);
-    out.push(`<h3>Changed files that others import <span class="count">(${plural(byTarget.size, "file")}, ${plural(new Set(importers.map((e) => e.from)).size, "importing file")})</span></h3>`);
-    out.push(table(["Changed file", "Imported by"], rows, new Set([1]), "table-narrow"));
-    if (ranked.length > cap) out.push(`<p class="muted">And ${plural(ranked.length - cap, "more changed file")} that others import.</p>`);
-  }
-  out.push("</section>");
-  return out.join("");
+  return `<details class="f ${sevClass(f.severity)}" id="f${n}" data-sev="${text(f.severity)}" data-file="${text(f.file_path)}" data-group="${groupName}"${open ? " data-rule open" : ""}>
+<summary>${rowCells(f, n)}</summary>
+<div class="f-body">
+<div class="f-cols${side ? " two" : ""}"><dl class="facts">${facts.join("")}</dl>${side}</div>
+<div class="acts"><button type="button" class="btn btn-primary act-prompt">Copy as a prompt</button><button type="button" class="btn" data-copy="${text(loc(f))}">Copy the location</button><span class="meta">Found by ${source}. ${cap(text(f.category))}.${conf}${foundBy}</span><span class="copy-note js-only">${esc(COPY_DATA_NOTE)}</span></div>
+<textarea class="prompt" hidden readonly>${block(promptText(f, n))}</textarea>
+</div>
+</details>`;
 }
 
-function footer(report: Report, input: HtmlInput, findings: Numbered[]): string {
-  const reviewer = text(reviewerSentence(report).replace(/\.+$/, ""));
-  const ids = findings.slice(0, 2).map(([n]) => String(n)).join(", ") || "1";
-  const where = input.reportMd ? text(input.reportMd) : "report.md beside this file";
-  const by = input.version ? ` by openqodex ${text(input.version)}` : "";
-  return `<footer class="footer">
-<p>Reviewer: ${reviewer}. Generated ${when(report.generated_at)}${by}. Report schema version ${num(report.version || 1)}.</p>
-<p>report.md, report.json and report.sarif are beside this file. To have your agent fix findings by number, say:</p>
-<p class="ask"><code>Fix OpenQodex findings ${esc(ids)} from ${where}</code></p>
-<p>This page is a file on your disk. It loads nothing, runs no script and sends nothing.</p>
-<p class="closing">${esc(CLOSING)}<a href="${esc(CLOSING_URL)}" rel="noreferrer">${esc(CLOSING_URL)}</a></p>
-</footer>`;
+// ---------- repository history strip ----------
+
+function repoStrip(history: RepoHistorySummary | null | undefined): string {
+  if (!history || history.reviews === 0) return "";
+  const dots = history.recent
+    .map((h) => {
+      const counts = h.counts
+        ? SEVERITIES_DESC.filter((s) => h.counts![s] > 0)
+            .map((s) => `${h.counts![s]} ${s}`)
+            .join(", ")
+        : "";
+      const tip = `${h.date}: ${h.verdict}. ${counts || "No findings"}. ${formatDuration(h.ms)}.`;
+      return `<i class="${esc(h.verdict)}" title="${text(tip)}"></i>`;
+    })
+    .join("");
+  const recentCount = history.recent.length;
+  const reviewLine = `Earlier saved reviews in this checkout (not counting this one): <b>${plural(history.reviews, "review")}</b>.`;
+  const branchLine =
+    history.complete > 0
+      ? ` Across branches: <b>${plural(history.findingsFirstTotal, "finding")}</b> at first complete review, <b>${group(history.findingsLastTotal)}</b> at each branch's last complete review.`
+      : "";
+  const dotsAria = recentCount === 1 ? "The last earlier review" : `The last ${recentCount} earlier reviews, oldest first`;
+  return `<p class="repo" id="repo"><span class="line">${reviewLine}${branchLine}</span>${recentCount > 0 ? `<span class="dots" role="img" aria-label="${dotsAria}">${dots}</span><span class="dots-label">Last ${recentCount} earlier ${recentCount === 1 ? "review" : "reviews"}</span>` : ""}</p>`;
 }
 
-// ---------- page ----------
+// ---------- page shell and CSP ----------
 
-// The page's policy: nothing loads, nothing runs, no form goes anywhere;
-// the one stylesheet is allowed by its hash, so a style element anywhere
-// else in the page (from text that escaped its escaping) would not apply.
-function policy(css: string): string {
-  const hash = createHash("sha256").update(css, "utf8").digest("base64");
-  return `default-src 'none'; style-src 'sha256-${hash}'; script-src 'none'; img-src 'none'; font-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'`;
+const MARK_SVG = `<svg viewBox="0 0 20 20" aria-hidden="true"><path class="ring" d="M 18.43 7.655 A 8.75 8.75 0 1 1 12.345 1.57 L 10.117 5.001 A 5 5 0 1 0 14.999 9.883 Z"/><path class="notch" d="M 13.406 1.956 A 0.5 0.5 0 0 1 14.179 1.875 L 18.125 5.821 A 0.5 0.5 0 0 1 18.044 6.594 L 15.686 8.126 A 0.5 0.5 0 0 1 15.06 8.06 L 11.94 4.94 A 0.5 0.5 0 0 1 11.874 4.314 Z"/></svg>`;
+
+function sha256Base64(content: string): string {
+  return createHash("sha256").update(content, "utf8").digest("base64");
 }
 
-function page(title: string, body: string): string {
+function buildPolicy(css: string, js: string | null): string {
+  const styleHash = sha256Base64(css);
+  const scriptSrc = js === null ? "script-src 'none'" : `script-src 'sha256-${sha256Base64(js)}'`;
+  return `default-src 'none'; style-src 'sha256-${styleHash}'; ${scriptSrc}; img-src 'none'; font-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'`;
+}
+
+function buildPage(title: string, body: string, opts: { reportPath?: string; withScript: boolean }): string {
+  const js = opts.withScript ? REPORT_JS : null;
+  const dataAttr = opts.reportPath ? ` data-report="${text(opts.reportPath)}"` : "";
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="${policy(REPORT_CSS)}">
+<meta http-equiv="Content-Security-Policy" content="${buildPolicy(REPORT_CSS, js)}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="dark light">
 <title>${esc(title)}</title>
 <style>${REPORT_CSS}</style>
 </head>
-<body>
+<body${dataAttr}>
 ${body}
+${js !== null ? `<script>${js}</script>` : ""}
 </body>
 </html>
 `;
 }
 
+// ---------- main renderer ----------
+
 export function renderHtml(input: HtmlInput): string {
   const { report } = input;
+  const completion = report.completion;
   const complete = isComplete(report);
-  const findings: Numbered[] = orderedFindings(report).map((f, i) => [i + 1, f]);
-  const findingsByPath = new Map<string, Numbered[]>();
-  for (const [n, f] of findings) findingsByPath.set(f.file_path, [...(findingsByPath.get(f.file_path) ?? []), [n, f]]);
-  const byCandidate = new Map<string, number>();
-  for (const [n, f] of findings) if (f.candidate) byCandidate.set(f.candidate, n);
-  const droppedByPath = new Map<string, Dropped[]>();
-  for (const d of report.dropped ?? []) {
-    const path = d.cited?.file_path || d.candidate.filePath;
-    droppedByPath.set(path, [...(droppedByPath.get(path) ?? []), d]);
+  const wholeRepo = input.display?.kind === "excerpts" || report.base.ref === "all";
+  const stats = report.stats ?? { files: 0, additions: 0, deletions: 0 };
+  const scanners = report.scanners ?? [];
+  const ran = scanners.filter((s) => s.status === "ran");
+  const idle = scanners.filter((s) => s.status === "no_matching_files");
+  const scannersOut = scanners.filter((s) => s.status !== "ran" && s.status !== "no_matching_files");
+  const rawTotal = scanners.reduce((n, s) => n + (s.rawCount || 0), 0);
+  const keptTotal = scanners.reduce((n, s) => n + (s.keptCount || 0), 0);
+
+  const { ordered: findings, open: openList, rest: restList, threshold } = openFindings(report);
+  const openCount = openList.length;
+  const listedCount = restList.length;
+  const observations = orderObservations(report);
+  const possible = orderPossible(report);
+  const outsideChange = report.outside_change ?? [];
+  const dropped = report.dropped ?? [];
+  const lowConfidence = report.low_confidence ?? [];
+  const notReviewed = report.not_reviewed ?? [];
+
+  const fromScanner = findings.filter((f) => findingSource(f) === "scanner");
+  const fromReviewer = findings.filter((f) => findingSource(f) === "agent");
+  const topCatch = findings[0];
+
+  const displayFiles = new Map<string, DisplayFile>((input.display?.files ?? []).map((f) => [f.path, f]));
+
+  // Coverage facts through one shared helper so page, receipt and report.md agree.
+  const cov = completion?.coverage;
+  const covDisplay = displayCoverage(completion);
+  const totalRanges = covDisplay.total;
+  const coveredRanges = covDisplay.examined;
+  const unreadCount = covDisplay.unexamined;
+  const inventory = cov?.inventory ?? [];
+
+  // Sessions from report.json, paired with durations from usage.json when supplied.
+  const rawSessions: readonly ReviewerSessionRecord[] =
+    completion?.contract === "openqodex-review-2"
+      ? (completion.reviewer?.sessions ?? [])
+      : completion?.contract === "openqodex-model-review-1"
+        ? (completion.sessions ?? [])
+        : [];
+  const usageCalls = input.usage?.calls ?? [];
+  const callMs = new Map<string, number>();
+  for (const call of usageCalls) {
+    if (call.reviewer && typeof call.durationMs === "number" && Number.isFinite(call.durationMs)) {
+      callMs.set(call.reviewer, (callMs.get(call.reviewer) ?? 0) + call.durationMs);
+    }
+  }
+  const sessions: SessionBar[] = rawSessions.map((s) => ({
+    kind: s.role.startsWith("verifier") ? "check" : "find",
+    ms: callMs.get(s.role) ?? 0,
+    stop: Boolean(s.failure),
+    timeout: /timed out/i.test(s.failure ?? ""),
+  }));
+  const finders = sessions.filter((s) => s.kind === "find").length;
+  const checkers = sessions.filter((s) => s.kind === "check").length;
+  const completedFinders = sessions.filter((s) => s.kind === "find" && !s.stop).length;
+  const completedCheckers = sessions.filter((s) => s.kind === "check" && !s.stop).length;
+  const stoppedSessions = sessions.filter((s) => s.stop).length;
+  const timedOutSessions = sessions.filter((s) => s.timeout).length;
+  const failedOtherSessions = stoppedSessions - timedOutSessions;
+  const sessionMs = usageCalls.reduce((n, x) => n + (typeof x.durationMs === "number" && Number.isFinite(x.durationMs) ? x.durationMs : 0), 0);
+  const hasSessionDurations = sessions.some((s) => s.ms > 0);
+
+  const wallMs =
+    completion?.contract === "openqodex-review-2" && completion.reviewer
+      ? completion.reviewer.duration_ms
+      : report.timings?.reviewer_ms ?? (report.seats?.length ? Math.max(...report.seats.map((s) => s.duration_ms)) : 0);
+
+  const impact = report.impact;
+  const impactRan = impact !== null && (impact.status === "ok" || impact.status === "partial");
+  const impactData = impactRan ? impactCounts(impact) : null;
+
+  // ---------- hero ----------
+  const blockers = threshold !== null ? openCount : 0;
+  const cause = incompleteCause(completion);
+  const stateWord = verdictShort(report);
+  const tone = !complete ? "wait" : report.verdict === "blocked" ? "fail" : "pass";
+  const decision = !complete ? "Wait to push." : report.verdict === "blocked" ? "Do not push yet." : "Clear to push.";
+  const reason = !complete
+    ? timedOutSessions > 0
+      ? `${smallWord(timedOutSessions)} reviewer ${timedOutSessions === 1 ? "session" : "sessions"} timed out.`
+      : cause.timeout
+        ? "The reviewer timed out."
+        : "The review did not finish."
+    : report.verdict === "blocked" && threshold !== null
+      ? `${smallWord(blockers)} ${blockers === 1 ? "finding is" : "findings are"} at or above ${threshold}.`
+      : findings.length > 0
+        ? `${smallWord(findings.length)} ${findings.length === 1 ? "finding does" : "findings do"} not block.`
+        : "The review found nothing on the changed lines.";
+
+  const vLine = verdictLine(report);
+  const noFindingsGap = complete && vLine.startsWith("No findings from ");
+  const hasScannerGap = complete && (noFindingsGap || vLine.includes(" did not run"));
+  let sub: string;
+  if (!complete) {
+    sub =
+      totalRanges > 0 && unreadCount > 0
+        ? `${group(unreadCount)} of ${group(totalRanges)} changed ranges were not examined. An incomplete review does not block a push.`
+        : "An incomplete review does not block a push.";
+  } else if (report.verdict === "blocked" && threshold !== null) {
+    const below = findings.length - blockers;
+    const baseSub =
+      below > 0
+        ? `The block level is ${threshold}. ${plural(below, "finding is", "findings are")} below it and do not block.`
+        : `The block level is ${threshold}. Every finding stops the push.`;
+    sub = hasScannerGap ? `${baseSub} ${vLine}.` : baseSub;
+  } else if (noFindingsGap) {
+    sub = `${vLine}.`;
+  } else {
+    const rangePart = !wholeRepo && totalRanges > 0 ? `All ${group(totalRanges)} changed ranges were examined.` : "";
+    const scanPart = scannerShortSummary(scanners);
+    sub = hasScannerGap ? `${vLine}.` : [rangePart, scanPart].filter(Boolean).join(" ") || `${vLine}.`;
   }
 
-  const excerpt = input.display?.kind === "excerpts";
-  const entries: Entry[] = (input.display?.files ?? []).map((f) => entryOf(f, excerpt));
-  const listed = new Set(entries.map((e) => e.path));
-  // A file that holds a finding or a dropped candidate but has no display entry still gets a section.
-  for (const path of [...findingsByPath.keys(), ...droppedByPath.keys()]) {
-    if (listed.has(path)) continue;
-    entries.push({ path, old_path: null, status: "modified", omitted: "diff not included in this report", hunks: [] });
-    listed.add(path);
-  }
-  // A review of the whole repository lists only the files it cites.
-  const filesTotal = excerpt ? entries.length + (input.display?.omitted_files ?? 0) : Math.max(report.stats?.files ?? 0, entries.length);
+  const blockNumbers = openList.map((_, i) => i + 1);
+  const next = !complete
+    ? `<div class="next"><span class="next-label">${cause.timeout ? "Run it again with more time, for example one hour:" : "Run the review again:"}</span>${cmdBox(cause.timeout ? "openqodex review --timeout 3600" : "openqodex review")}${findings.length > 0 ? `<a class="jump" href="#findings">See the ${findings.length} findings so far</a>` : ""}</div>`
+    : report.verdict === "blocked" && blockers > 0
+      ? `<div class="next"><span class="next-label">Fix ${blockNumbers.length === 1 ? "finding" : "findings"} ${formatNumberList(blockNumbers)}, then run the review again:</span>${cmdBox("openqodex review")}<button type="button" class="btn btn-primary js-only" data-copy-open>Copy the ${blockers} blocking ${blockers === 1 ? "finding" : "findings"} as a prompt</button><span class="copy-note js-only">${esc(COPY_DATA_NOTE)}</span></div>`
+      : `<div class="next"><span class="next-label">${findings.length > 0 ? "No blocking finding. Push when you are ready:" : "Nothing to fix. Push when you are ready:"}</span>${cmdBox("git push")}</div>`;
 
-  const sections = entries.map((e, i) => fileSection(e, i + 1, findingsByPath.get(e.path) ?? [], droppedByPath.get(e.path) ?? [], byCandidate, report.seats !== undefined)).join("\n");
-  const body = `<div class="page">
-${masthead(report, complete, impactSentence(report))}
+  const hero = `<section class="hero">
+<p class="state tone-${tone}"><i></i>${esc(stateWord)}</p>
+<h1>${esc(decision)} <span>${esc(reason)}</span></h1>
+<p class="sub">${esc(sub)}</p>
+${next}
+</section>`;
+
+  // ---------- value band ----------
+  const readBullets: string[] = [];
+  if (!wholeRepo && totalRanges > 0) {
+    readBullets.push(`<li><b>${group(totalRanges)}</b> changed ${totalRanges === 1 ? "range" : "ranges"}${unreadCount > 0 ? `, <b>${group(coveredRanges)}</b> examined` : ", all examined"}</li>`);
+  }
+  readBullets.push(`<li><b>${group(stats.additions)}</b> lines added, <b>${group(stats.deletions)}</b> removed</li>`);
+  if (impactData && impact) {
+    const callerCount = impact.unknown?.floor ? `At least <b>${group(impactData.callers)}</b>` : `<b>${group(impactData.callers)}</b>`;
+    readBullets.push(`<li>${callerCount} ${impactData.callers === 1 ? "caller" : "callers"} of <b>${group(impact.touched.length)}</b> changed ${impact.touched.length === 1 ? "symbol" : "symbols"}</li>`);
+  }
+  const stepRead = `<li class="step"><span class="k">Read</span><span class="v">${group(stats.files)} <small>${stats.files === 1 ? "file" : "files"}</small></span>
+<ul>${readBullets.join("")}</ul></li>`;
+
+  const scanBullets: string[] = [`<li><b>${group(rawTotal)}</b> ${rawTotal === 1 ? "result" : "results"}, <b>${group(keptTotal)}</b> on changed lines</li>`];
+  if (scannersOut.length > 0) scanBullets.push(`<li><b>${group(scannersOut.length)}</b> did not run</li>`);
+  else if (idle.length > 0) scanBullets.push(`<li><b>${group(idle.length)}</b> had nothing to check</li>`);
+  const stepScan = `<li class="step"><span class="k">Scanned</span><span class="v">${group(ran.length)} <small>${ran.length === 1 ? "scanner" : "scanners"}</small></span>
+<ul>${scanBullets.join("")}</ul>
+${ran.length > 0 ? `<span class="names">${ran.map((s) => `<code>${text(s.scanner)}</code>`).join("")}</span>` : ""}</li>`;
+
+  let stepReview: string;
+  if (sessions.length > 0) {
+    const stopParts: string[] = [];
+    if (timedOutSessions > 0) stopParts.push(`<b>${timedOutSessions}</b> timed out`);
+    if (failedOtherSessions > 0) stopParts.push(`<b>${failedOtherSessions}</b> failed`);
+    const statusBullet = stopParts.length > 0 ? `<li class="warn">${stopParts.join(", ")}</li>` : `<li>All ${sessions.length} finished</li>`;
+    stepReview = `<li class="step"><span class="k">Reviewed</span><span class="v">${group(sessions.length)} <small>reviewer ${sessions.length === 1 ? "session" : "sessions"}</small></span>
+<ul><li><b>${finders}</b> looked for problems</li><li><b>${checkers}</b> checked what was raised</li>${statusBullet}</ul></li>`;
+  } else if (report.seats && report.seats.length > 0) {
+    const doneSeats = report.seats.filter((s) => s.status === "complete").length;
+    stepReview = `<li class="step"><span class="k">Reviewed</span><span class="v">${report.seats.length} <small>${report.seats.length === 1 ? "reviewer" : "reviewers"}</small></span>
+<ul><li><b>${doneSeats}</b> of <b>${report.seats.length}</b> finished</li><li>Side by side review</li></ul></li>`;
+  } else if (completion?.contract === "openqodex-review-2" && completion.reviewer) {
+    const r = completion.reviewer;
+    stepReview = `<li class="step"><span class="k">Reviewed</span><span class="v">1 <small>reviewer session</small></span>
+<ul><li><b>${group(r.usage.turns)}</b> ${r.usage.turns === 1 ? "turn" : "turns"}</li><li>${esc(formatDuration(r.duration_ms))} total</li></ul></li>`;
+  } else if (completion?.contract === "openqodex-model-review-1") {
+    const calls = completion.reviewer.calls;
+    stepReview = `<li class="step"><span class="k">Reviewed</span><span class="v">1 <small>model reviewer</small></span>
+<ul><li><b>${group(calls)}</b> ${calls === 1 ? "call" : "calls"}</li>${wallMs > 0 ? `<li>${esc(formatDuration(wallMs))} total</li>` : ""}</ul></li>`;
+  } else {
+    stepReview = `<li class="step"><span class="k">Reviewed</span><span class="v">1 <small>reviewer</small></span>
+<ul><li>${complete ? "Review finished" : "Review incomplete"}</li></ul></li>`;
+  }
+
+  const fSev = sevCounts(findings);
+  const sevParts: [string, number][] = fSev.map(([s, n]) => [sevClass(s), n]);
+  const stepCaught = `<li class="step caught"><span class="k">Caught before the push</span><span class="v">${group(findings.length)} <small>${findings.length === 1 ? "finding" : "findings"}${complete ? "" : " so far"}</small></span>
+${
+    findings.length > 0
+      ? `${meter(sevParts, severityBreakdown(findings.map((f) => f.severity)))}<ul><li>${fSev.map(([s, n]) => `<b>${n}</b> ${s}`).join(", ")}</li><li><b>${fromReviewer.length}</b> from the reviewer, <b>${fromScanner.length}</b> from scanners</li></ul>`
+      : `<ul><li>Nothing found on the changed lines.</li><li>${keptTotal === 0 ? `${plural(rawTotal, "scanner result")}, none on a changed line.` : `${plural(keptTotal, "scanner result")} on changed lines, all dismissed.`}</li></ul>`
+  }</li>`;
+
+  // Session bar chart (folded on phone widths per decision 7).
+  const sessionsBlock = hasSessionDurations
+    ? `<details class="sessions fold-mobile">
+<summary>Session timeline (${sessions.length} sessions, ${esc(formatDuration(wallMs))})</summary>
+<div class="fold-mobile-body">
+<div class="sessions-head"><p><b>The sessions ran side by side for ${esc(formatDuration(wallMs))}.</b> Their time adds up to ${esc(formatDuration(sessionMs))}. Each bar is one session.</p><p class="legend"><span><i class="find"></i>Looked for problems, ${completedFinders}</span><span><i class="check"></i>Checked what was raised, ${completedCheckers}</span>${timedOutSessions ? `<span><i class="stop"></i>Timed out, ${timedOutSessions}</span>` : ""}${failedOtherSessions ? `<span><i class="stop"></i>Failed, ${failedOtherSessions}</span>` : ""}</p></div>
+${sessionChart(sessions, completedFinders, completedCheckers, timedOutSessions, failedOtherSessions)}
 </div>
-${verdictBar(report, complete, findings, filesTotal)}
-<main class="page">
-${summary(report)}${reviewersSection(report)}${report.notes?.length ? `
-<section class="coverage" aria-label="Review notes"><h2>Review notes</h2><ul>${report.notes.map((note) => `<li>${text(note)}</li>`).join("")}</ul></section>` : ""}
-${coverage(report, input.specs)}
-<div class="review-body">
-${filesNav(entries, findingsByPath, filesTotal)}
-<div class="review-main">
-${findingsIndex(findings, complete)}
-${sections}${observationsSection(report)}${possibleSection(report)}
+</details>`
+    : "";
+
+  // Findings by source table (folded on phone widths per decision 7; uses findingSource per decision 8).
+  const sevCols = fSev.map(([s]) => s);
+  const cell = (n: number, cls = "") => `<td class="${n ? cls : "zero"}">${n}</td>`;
+  const catchRow = (name: string, list: readonly ReportFinding[]) =>
+    `<tr><th scope="row">${name}</th>${sevCols.map((s) => cell(list.filter((f) => f.severity === s).length)).join("")}${cell(list.length, "tot")}</tr>`;
+
+  const candTotal = completion?.candidates.total ?? keptTotal;
+  const scannerNote =
+    candTotal > 0
+      ? fromScanner.length > 0
+        ? `Scanners raised ${plural(candTotal, "result")} on changed lines. The reviewer confirmed ${fromScanner.length} and dismissed ${dropped.length}.`
+        : `Scanners raised ${plural(candTotal, "result")} on changed lines. The reviewer checked each one and dismissed ${dropped.length === candTotal ? `all ${dropped.length}` : dropped.length}.`
+      : `Scanners raised ${plural(rawTotal, "result")}. None is on a changed line.`;
+
+  const caughtBy = `<div class="caught-by">
+<details class="fold-mobile">
+<summary>${complete ? "Caught before the push" : "Caught so far"}, by source (${fromReviewer.length} reviewer, ${fromScanner.length} scanners)</summary>
+<div class="fold-mobile-body">
+<h3>${complete ? "Caught before the push" : "Caught so far"}, by source</h3>
+<table class="catch"><thead><tr><th scope="col">Source</th>${sevCols.map((s) => `<th scope="col">${cap(s)}</th>`).join("")}<th scope="col">${findings.length ? "Total" : "Findings"}</th></tr></thead><tbody>${catchRow("The reviewer", fromReviewer)}${catchRow("Scanners", fromScanner)}</tbody></table>
+<p>${esc(scannerNote)}</p>
 </div>
-</div>
-${accounting(report)}${disagreementsSection(report)}
-${scannersSection(report)}
-${blastRadius(report)}
-</main>
-<div class="page">
-${footer(report, input, findings)}
+</details>
+${
+    topCatch
+      ? `<a class="top-catch" href="#f1"><span class="lab">The most serious catch</span>${sevWord(topCatch.severity)}<span class="t">${text(topCatch.title)}</span><span class="w">${text(loc(topCatch))}</span></a>`
+      : `<p>${checkers ? `${plural(checkers, "session")} checked what the first ${finders} raised. None of it held.` : "No finding on the changed lines."}</p>`
+  }
 </div>`;
-  return page(`OpenQodex review: ${verdictShort(report)}`, body);
-}
 
-// Side by side: each reviewer, with its time and cost.
-function reviewersSection(report: Report): string {
-  if (!report.seats) return "";
-  return `\n<section class="coverage" id="reviewers"><h2>Reviewers</h2><p>${text(seatsHeading(report.seats))}</p><ul>${report.seats.map((s) => `<li>${text(seatDetailLine(s))}</li>`).join("")}</ul></section>`;
-}
+  // Three plain lines to share in a pull request: no path, no finding text, no code.
+  const line1 = !complete
+    ? `OpenQodex review: incomplete. ${timedOutSessions > 0 ? `${timedOutSessions} of ${sessions.length} reviewer sessions timed out.` : "The review did not finish."}`
+    : noFindingsGap
+      ? `OpenQodex review: ${vLine}.`
+      : report.verdict === "blocked" && threshold !== null
+        ? `OpenQodex review: blocked. ${plural(blockers, "finding is", "findings are")} at or above ${threshold}.`
+        : `OpenQodex review: passed${findings.length > 0 ? "" : ", no findings"}.`;
+  const rangeSummary = !wholeRepo && totalRanges > 0
+    ? `${unreadCount > 0 ? `${group(coveredRanges)} of ${group(totalRanges)}` : `all ${group(totalRanges)}`} changed ranges in `
+    : "";
+  const sessionSummary = sessions.length > 0 ? ` and ${plural(sessions.length, "reviewer session")}` : "";
+  const line2 = `It examined ${rangeSummary}${plural(stats.files, "file")}, with ${plural(ran.length, "scanner")}${sessionSummary}.`;
+  const datePart = String(report.generated_at ?? "").slice(0, 10);
+  const line3 =
+    findings.length > 0
+      ? `${complete ? "Findings" : "Findings so far"}: ${findings.length} (${severityBreakdown(findings.map((f) => f.severity))}).`
+      : `Reviewed before the push${datePart ? ` on ${datePart}` : ""}${input.version ? `, with openqodex ${input.version}` : ""}.`;
+  const summaryLines = [line1, line2, line3];
 
-// The candidates one reviewer raised and another dropped.
-function disagreementsSection(report: Report): string {
-  const all = disagreementsOf(report);
-  if (all.length === 0) return "";
-  return `\n<section class="coverage" id="disagreements"><h2>Disagreements <span class="count">(${all.length})</span></h2><ul>${all.map((d) => `<li>${text(disagreementLine(d))}</li>`).join("")}</ul></section>`;
+  const share = `<div class="share">
+<h3>Summary to share</h3>
+<pre id="summary-text">${esc(summaryLines.join("\n"))}</pre>
+<div class="row"><button type="button" class="btn js-only" data-copy-from="summary-text">Copy summary</button><span class="hint">Three plain lines for a pull request. No path, no finding text, no code.</span></div>
+</div>`;
+
+  const value = `<section class="value" id="value" aria-labelledby="value-h">
+<div class="value-head"><h2 id="value-h">What OpenQodex did for this change</h2><p>Every number is from the saved files of this run.</p></div>
+<ol class="steps">
+${stepRead}
+${stepScan}
+${stepReview}
+${stepCaught}
+</ol>
+${sessionsBlock}
+<div class="value-foot">
+${caughtBy}
+${share}
+</div>
+</section>`;
+
+  // ---------- findings ----------
+  const sameLine = new Map<string, number[]>();
+  const findingsByFile = new Map<string, [number, ReportFinding][]>();
+  findings.forEach((f, i) => {
+    const k = `${f.file_path}:${f.line_number}`;
+    sameLine.set(k, [...(sameLine.get(k) ?? []), i + 1]);
+    findingsByFile.set(f.file_path, [...(findingsByFile.get(f.file_path) ?? []), [i + 1, f]]);
+  });
+
+  const codeBudget: CodeBudget = { usedBytes: 0, limitHit: false, omittedCount: 0 };
+  const named = report.seats !== undefined;
+  const openSet = new Set(openList);
+  const findingCards = findings.map((f, i) => findingCard(f, i + 1, "findings", openSet.has(f), displayFiles, sameLine, codeBudget, named));
+  const obsCards = observations.map((f, i) => findingCard(f, findings.length + i + 1, "observations", false, displayFiles, sameLine, codeBudget, named));
+  const posCards = possible.map((f, i) => findingCard(f, findings.length + observations.length + i + 1, "possible", false, displayFiles, sameLine, codeBudget, named));
+
+  const fileButtons = [...findingsByFile.entries()].sort((a, b) => b[1].length - a[1].length || (a[0] < b[0] ? -1 : 1));
+  const maxInFile = fileButtons[0]?.[1].length ?? 1;
+  const fileMenu = `<details class="menu" id="file-menu"><summary><span>All files</span></summary><div class="menu-list">
+<button type="button" data-file="" aria-current="true"><span>All files</span><i></i><b>${findings.length}</b></button>
+${fileButtons
+    .map(
+      ([p, fs]) =>
+        `<button type="button" data-file="${text(p)}" title="${text(p)}"><span>${text(p)}</span>${meter(
+          sevCounts(fs.map(([, f]) => f))
+            .map(([s, n]): [string, number] => [sevClass(s), n])
+            .concat([["idle", maxInFile - fs.length]]),
+          `${fs.length} findings`,
+          "",
+        )}<b>${fs.length}</b></button>`,
+    )
+    .join("\n")}
+</div></details>`;
+
+  const keysMenu = `<details class="menu keys" id="keys"><summary><span>Keys</span></summary><div class="menu-list"><dl><dt><kbd>j</kbd> <kbd>k</kbd></dt><dd>Next and previous finding</dd><dt><kbd>o</kbd></dt><dd>Open or fold the finding</dd><dt><kbd>x</kbd></dt><dd>Select the finding</dd><dt><kbd>c</kbd></dt><dd>Copy the finding, or every selected one, as a prompt</dd><dt><kbd>e</kbd></dt><dd>Expand or fold every finding</dd><dt><kbd>/</kbd></dt><dd>Filter by word or path</dd><dt><kbd>Esc</kbd></dt><dd>Clear the word filter</dd></dl></div></details>`;
+
+  const bar =
+    findings.length > 0
+      ? `<div class="bar"><div class="wrap">
+<div class="chips" role="group" aria-label="Filter by severity">${fSev.map(([s, n]) => `<button type="button" class="chip ${sevClass(s)}" data-sev="${s}" aria-pressed="false"><i></i>${cap(s)} <b>${n}</b></button>`).join("")}</div>
+${fileMenu}
+<input class="search" id="q" type="search" placeholder="Filter by word or path" aria-label="Filter findings by word or path" autocomplete="off">
+<span class="count" id="count" aria-live="polite"></span>
+<button type="button" class="ghost strong" id="toggle-all">Expand all ${findings.length}</button>
+${keysMenu}
+</div></div>`
+      : "";
+
+  const ruleLine =
+    threshold !== null
+      ? `Rule: every finding at or above the block level, ${threshold}, is open.`
+      : "Rule: with no block level set, every finding at the highest severity found is open.";
+
+  const countLine =
+    listedCount > 0 && openCount > 0
+      ? `<b>${plural(findings.length, "finding")}.</b> ${openCount} open below, <a href="#listed">${listedCount} listed under them</a>.`
+      : listedCount > 0
+        ? `<b>${plural(findings.length, "finding")}.</b> None at or above the block level, <a href="#listed">${listedCount} listed below</a>.`
+        : `<b>${plural(findings.length, "finding")}.</b> ${openCount === 1 ? "It is open below." : `All ${openCount} are open below.`}`;
+
+  const divider =
+    listedCount > 0
+      ? `<p class="divider" id="listed"><b>${listedCount} listed, one row each.</b><span>Select a row to open it. Nothing is left out of this page.</span></p>`
+      : "";
+
+  const codeLimitNote =
+    codeBudget.omittedCount > 0
+      ? `<p class="rule-line">Code excerpts stopped at the 1 MB limit. ${plural(codeBudget.omittedCount, "later finding keeps", "later findings keep")} text without code.</p>`
+      : "";
+
+  const copyOpenBtn =
+    openCount > 0
+      ? `<button type="button" class="btn js-only" data-copy-open>Copy the ${openCount} open ${openCount === 1 ? "finding" : "findings"} as one prompt</button><span class="copy-note js-only">${esc(COPY_DATA_NOTE)}</span>`
+      : "";
+
+  const findingsBlock =
+    findings.length > 0
+      ? `<section class="block" id="findings">
+<h2>${complete ? "Findings" : "Findings so far"} <span class="n">${findings.length}</span></h2>
+<div class="tally"><p class="count-line">${countLine}</p><input type="checkbox" id="all" class="sr nojs-only"><label for="all" class="ghost strong nojs-only">Expand all ${findings.length}</label>${copyOpenBtn}</div>
+<p class="rule-line">${esc(ruleLine)}${complete ? "" : " The review did not finish, so more findings can be missing."}</p>
+${codeLimitNote}
+${openCount > 0 ? `<div class="list">\n${findingCards.slice(0, openCount).join("\n")}\n</div>` : ""}
+${divider}
+${listedCount > 0 ? `<div class="list">\n${findingCards.slice(openCount).join("\n")}\n</div>` : ""}
+<p class="empty" id="empty" hidden>No finding matches these filters. <button type="button" class="ghost" id="clear">Clear the filters</button></p>
+<div class="tray" id="tray" hidden><span id="tray-n"></span><button type="button" class="btn btn-primary" id="tray-copy">Copy as one prompt</button><button type="button" class="btn" id="tray-clear">Clear</button></div>
+</section>`
+      : `<section class="block" id="findings">
+<h2>${complete ? "Findings" : "Findings so far"} <span class="n">0</span></h2>
+<p class="none-found">${complete ? "No findings on the changed lines. The band above shows what was checked to reach that result." : "None yet. The review did not finish, so findings can be missing."}</p>
+</section>`;
+
+  // ---------- unchecked candidates (only when incomplete and present) ----------
+  const uncheckedSection =
+    !complete && notReviewed.length > 0
+      ? `<section class="block" id="unchecked">
+<h2>Unchecked scanner candidates, not a review <span class="n">${notReviewed.length}</span></h2>
+<p class="lead">Scanners raised these results. No reviewer checked them, so each may be a real bug or a false alarm.</p>
+<div class="tablewrap"><table class="t stack"><thead><tr><th>Id</th><th>Rule</th><th>Where</th><th>Severity</th><th>Message</th></tr></thead><tbody>${notReviewed
+          .map(
+            (c) =>
+              `<tr><td class="m">${text(c.id)}</td><td class="m" data-h="Rule">${text(c.token)}</td><td class="m" data-h="Where">${text(candidateLocation(c))}</td><td data-h="Severity">${sevWord(c.reviewSeverity)}</td><td data-h="Message">${text(c.message)}</td></tr>`,
+          )
+          .join("")}</tbody></table></div>
+</section>`
+      : "";
+
+  // ---------- not counted ----------
+  const outGroups = outsideGroups(outsideChange);
+  const outFilesCount = new Set(outsideChange.map((f) => f.file_path)).size;
+  const allPackages = outGroups.length > 0 && outGroups.every((g) => g.isPackage);
+  const outScanners = [...new Set(outsideChange.map((f) => String(f.source ?? "a scanner").split(":")[0]))];
+  const outRows = outGroups
+    .map(
+      (g) =>
+        `<tr><td class="m">${text(g.key)}</td><td>${sevWord(g.worst)}</td><td class="r" data-h="${allPackages ? "Advisories" : "Titles"}">${g.titles}</td><td class="r" data-h="Results">${g.count}</td><td class="r" data-h="Files">${g.files}</td></tr>`,
+    )
+    .join("");
+  const droppedRows = dropped
+    .map(
+      (d) =>
+        `<tr><td class="m">${text(d.candidate.token)}</td><td class="m" data-h="Where">${text(candidateLocation(d.candidate))}</td><td data-h="Why">${prose(d.reason)}</td></tr>`,
+    )
+    .join("");
+  const lowRows = lowConfidence
+    .map(
+      (l) =>
+        `<tr><td class="m">${text(l.file_path)}</td><td data-h="Item">${text(l.title)}</td><td class="r" data-h="Confidence">${num(l.confidence)}</td><td class="r" data-h="Floor">${num(l.floor)}</td><td data-h="Note">${text(lowConfidenceReason(l).replace(/^ \(|\)$/g, ""))}</td></tr>`,
+    )
+    .join("");
+  const omittedLine = observationsOmittedLine(report);
+  const noneGroup = (title: string, small: string) => `<div class="group group-none"><span class="g-title">${title}<small>${small}</small></span><span class="g-n">0</span><span></span></div>`;
+
+  const notCounted = `<section class="block" id="not-counted">
+<h2>Not counted</h2>
+<p class="lead">Nothing in these groups changes the verdict or blocks a push.</p>
+<div class="groups">
+${
+    observations.length > 0
+      ? `<details class="group" id="observations"><summary><span class="g-title">Observations<small>Notes on docs, wording, naming and tests.${omittedLine ? ` ${esc(omittedLine)}` : ""}</small></span><span class="g-n">${observations.length}</span></summary><div class="group-body"><div class="list">${obsCards.join("\n")}</div></div></details>`
+      : noneGroup("Observations", omittedLine ? `Notes on docs, wording, naming and tests. ${esc(omittedLine)}` : "Notes on docs, wording, naming and tests. None in this review.")
+  }
+${
+    possible.length > 0
+      ? `<details class="group" id="possible"><summary><span class="g-title">Possible issues<small>The reviewer was not sure of these.</small></span><span class="g-n">${possible.length}</span></summary><div class="group-body"><div class="list">${posCards.join("\n")}</div></div></details>`
+      : noneGroup("Possible issues", "Findings the reviewer was not sure of. None in this review.")
+  }
+${
+    outsideChange.length > 0
+      ? `<details class="group" id="outside"><summary><span class="g-title">Outside the change<small>Results on lines this change did not touch, in ${plural(outFilesCount, "file")}. They were in the tree before this change.</small></span><span class="g-n">${group(outsideChange.length)}</span></summary><div class="group-body"><p>${group(outsideChange.length)} ${outsideChange.length === 1 ? "result" : "results"} from ${text(outScanners.join(", "))}, in ${plural(outGroups.length, allPackages ? "package" : "group")}. Each result is in report.json under <code>outside_change</code>.</p><div class="tablewrap"><table class="t stack"><thead><tr><th>${allPackages ? "Package" : "Rule or package"}</th><th>Highest severity</th><th class="r">${allPackages ? "Advisories" : "Titles"}</th><th class="r">Results</th><th class="r">Files</th></tr></thead><tbody>${outRows}</tbody></table></div></div></details>`
+      : noneGroup("Outside the change", "Results on lines this change did not touch. None in this review.")
+  }
+${
+    dropped.length > 0
+      ? `<details class="group" id="dropped"><summary><span class="g-title">Scanner results the reviewer dismissed<small>The reviewer checked each one against the code and gave a reason.</small></span><span class="g-n">${dropped.length}</span></summary><div class="group-body"><div class="tablewrap"><table class="t stack"><thead><tr><th>Rule</th><th>Where</th><th>Why it was dismissed</th></tr></thead><tbody>${droppedRows}</tbody></table></div></div></details>`
+      : noneGroup("Scanner results the reviewer dismissed", "No scanner result was dismissed.")
+  }
+${
+    lowConfidence.length > 0
+      ? `<details class="group" id="low-confidence"><summary><span class="g-title">Below the confidence floor<small>Items below the confidence floor for their lens.</small></span><span class="g-n">${lowConfidence.length}</span></summary><div class="group-body"><div class="tablewrap"><table class="t stack"><thead><tr><th>File</th><th>Item</th><th class="r">Confidence</th><th class="r">Floor</th><th>Note</th></tr></thead><tbody>${lowRows}</tbody></table></div></div></details>`
+      : ""
+  }
+</div>
+</section>`;
+
+  // ---------- what was reviewed ----------
+  const byFileRanges = new Map<string, typeof inventory>();
+  for (const r of inventory) byFileRanges.set(r.path, [...(byFileRanges.get(r.path) ?? []), r]);
+
+  let prevPath: string | null = null;
+  const mapCells = inventory
+    .map((x) => {
+      const gap = prevPath !== null && prevPath !== x.path ? " gap" : "";
+      prevPath = x.path;
+      const has = (findingsByFile.get(x.path) ?? []).some(([, f]) => f.line_number <= x.end && (f.line_end || f.line_number) >= x.start) ? " has" : "";
+      const stateCls = !x.by || covDisplay.unexaminedKeys.has(`${x.path}:${x.start}-${x.end}`) ? "none" : "";
+      const cls = `${stateCls}${gap}${has}`.trim();
+      return `<i${cls ? ` class="${cls}"` : ""} title="${text(x.path)}:${x.start}${x.end > x.start ? `-${x.end}` : ""}"></i>`;
+    })
+    .join("");
+
+  // Unexamined ranges grouped by file, from the shared displayCoverage helper.
+  const unreadByFile = new Map<string, string[]>();
+  for (const u of covDisplay.unexaminedRanges) {
+    const label = `${u.start}${u.end > u.start ? `-${u.end}` : ""}`;
+    unreadByFile.set(u.path, [...(unreadByFile.get(u.path) ?? []), label]);
+  }
+  const gapList = [...unreadByFile.entries()]
+    .map(([p, spans]) => `<li><span class="p">${text(p)} <span class="muted">${text(spans.join(", "))}</span></span><span class="why none">not examined</span></li>`)
+    .join("");
+
+  // Missing entries from completion.missing for incomplete reviews (so nothing is dropped).
+  const missingEntries = !complete ? (completion?.missing ?? ["no completion record"]) : [];
+
+  // Build unified file list from display, coverage.files, and any file holding a finding.
+  const fileOrder: { path: string; oldPath: string | null; status: string; adds: number | null; dels: number | null; note: string | null }[] = [];
+  const seenFiles = new Set<string>();
+  for (const f of input.display?.files ?? []) {
+    seenFiles.add(f.path);
+    const adds = f.additions ?? (f.hunks.length > 0 ? f.hunks.flatMap((h) => h.rows).filter((r) => r.kind === "add").length : null);
+    const dels = f.deletions ?? (f.hunks.length > 0 ? f.hunks.flatMap((h) => h.rows).filter((r) => r.kind === "del").length : null);
+    fileOrder.push({ path: f.path, oldPath: f.old_path, status: f.status, adds, dels, note: f.note });
+  }
+  for (const f of cov?.files ?? []) {
+    if (seenFiles.has(f.path)) continue;
+    seenFiles.add(f.path);
+    fileOrder.push({ path: f.path, oldPath: f.oldPath, status: f.status, adds: null, dels: null, note: f.binary ? "binary file" : null });
+  }
+  for (const p of findingsByFile.keys()) {
+    if (seenFiles.has(p)) continue;
+    seenFiles.add(p);
+    fileOrder.push({ path: p, oldPath: null, status: "modified", adds: null, dels: null, note: null });
+  }
+
+  const fileRows = fileOrder
+    .map((f) => {
+      const rs = byFileRanges.get(f.path) ?? [];
+      const isUnexamined = (x: (typeof rs)[number]) => !x.by || covDisplay.unexaminedKeys.has(`${x.path}:${x.start}-${x.end}`);
+      const ok = rs.filter((x) => !isUnexamined(x)).length;
+      const st = rs.some(isUnexamined) ? "none" : "";
+      const fs = findingsByFile.get(f.path) ?? [];
+      const extra = [f.oldPath ? `renamed from ${f.oldPath}` : "", f.note ? f.note : ""].filter(Boolean).join("; ");
+      const pm = f.adds !== null && f.dels !== null ? `<b>+${f.adds}</b> <em>-${f.dels}</em>` : `<span class="muted">${text(f.status)}</span>`;
+      const cv = rs.length > 0 ? `${ok} of ${rs.length}` : "none";
+      return `<div class="filerow"><span class="p">${text(f.path)}${extra ? ` <span class="muted">(${text(extra)})</span>` : ""}</span><span class="pm">${pm}</span><span class="cv ${st}">${cv}</span><span class="fn">${fs.length ? `<a href="#f${fs[0]![0]}">${plural(fs.length, "finding")}</a>` : "none"}</span></div>`;
+    })
+    .join("\n");
+
+  const omittedFiles = input.display?.omitted_files ?? 0;
+  const omittedFilesNote =
+    omittedFiles > 0 ? `<p>Diffs for ${plural(omittedFiles, "other changed file")} are not listed in this report.</p>` : "";
+  const baseShort = report.base.sha ? report.base.sha.slice(0, 12) : report.base.ref;
+  const diffCmd = `git diff ${baseShort} -- <file>`;
+
+  const covLines = cov ? fileCoverageLines(cov) : [];
+  const modeText = reviewModeText(report);
+  const coverageDetailItems: string[] = [];
+  if (modeText) coverageDetailItems.push(`<p>Review mode: ${esc(modeText)}</p>`);
+  if (completion) {
+    if (completion.trace_complete === false) {
+      const who = completion.reviewer ? reviewerLabel(completion.reviewer.driver, input.specs) : "the reviewer";
+      coverageDetailItems.push(`<p>Files the reviewer opened: not recorded by ${text(who)}.</p>`);
+      coverageDetailItems.push(`<p>Reads outside the snapshot: not recorded by ${text(who)}.</p>`);
+    } else if (cov) {
+      coverageDetailItems.push(`<p>Files the reviewer opened: ${cov.files_read.length > 0 ? cov.files_read.map((p) => text(p)).join(", ") : "none"}.</p>`);
+      if (cov.files_not_read.length > 0) {
+        const label = cov.covered === cov.hunks ? "Files not opened (their changed lines were in the brief)" : "Files not opened";
+        coverageDetailItems.push(`<p>${label}: ${cov.files_not_read.map((p) => text(p)).join(", ")}.</p>`);
+      }
+    }
+    if (completion.refused?.length) {
+      coverageDetailItems.push(`<p>Refused requests: ${completion.refused.map((r) => text(r)).join(", ")}.</p>`);
+    }
+  }
+  if (covLines.length > 0) {
+    coverageDetailItems.push(`<ul class="plain-list">${covLines.map((l) => `<li>${text(l)}</li>`).join("")}</ul>`);
+  }
+  if (wholeRepo && report.not_reviewed_paths.length > 0) {
+    coverageDetailItems.push(`<p>Not reviewed (${plural(report.not_reviewed_paths.length, "file")}): ${report.not_reviewed_paths.map((p) => text(p)).join(", ")}.</p>`);
+  }
+
+  const reviewedHeadingCount = !wholeRepo && totalRanges > 0 ? ` <span class="n">${group(coveredRanges)} of ${group(totalRanges)} changed ranges</span>` : "";
+  const mapBlock =
+    !wholeRepo && inventory.length > 0
+      ? `<p class="lead">A changed range is one run of changed lines in a file. Each square is one range, in file order.</p>
+<div class="map" role="img" aria-label="${coveredRanges} ranges examined, ${unreadCount} not examined">${mapCells}</div>
+<p class="legend"><span><i></i>Examined, ${group(coveredRanges)}</span>${unreadCount > 0 ? `<span><i class="none"></i>Not examined, ${group(unreadCount)}</span>` : ""}${findings.length > 0 ? `<span><i class="has"></i>Has a finding</span>` : ""}</p>`
+      : "";
+
+  const filesTotal = wholeRepo ? fileOrder.length + omittedFiles : Math.max(stats.files, fileOrder.length);
+  const reviewed = `<section class="block" id="reviewed">
+<h2>What was reviewed${reviewedHeadingCount}</h2>
+${mapBlock}
+<div class="groups">
+${
+    unreadCount > 0 && unreadByFile.size > 0
+      ? `<details class="group" open><summary><span class="g-title">Not examined<small>${group(unreadCount)} ${unreadCount === 1 ? "range" : "ranges"} in ${plural(unreadByFile.size, "file")}. No finding can come from these lines.</small></span><span class="g-n">${group(unreadCount)}</span></summary><div class="group-body"><ul class="gaps">${gapList}</ul></div></details>`
+      : ""
+  }
+${
+    missingEntries.length > 0
+      ? `<details class="group" id="missing" open><summary><span class="g-title">What did not finish<small>The completion record listed these gaps.</small></span><span class="g-n">${missingEntries.length}</span></summary><div class="group-body"><ul class="plain-list">${missingEntries.map((m) => `<li>${text(m)}</li>`).join("")}</ul></div></details>`
+      : ""
+  }
+${
+    fileOrder.length > 0 || omittedFiles > 0
+      ? `<details class="group" id="files"><summary><span class="g-title">Every changed file<small>${plural(filesTotal, "file")}, +${group(stats.additions)} -${group(stats.deletions)}. The lines beside each finding come from these files.</small></span><span class="g-n">${group(filesTotal)}</span></summary><div class="group-body">${fileOrder.length > 0 ? `<div><div class="filehead"><span>File</span><span class="h-pm">Lines</span><span>Ranges examined</span><span>Findings</span></div>${fileRows}</div>` : ""}${omittedFilesNote}${!wholeRepo && baseShort ? `<p>The full diff is not in this page. Print one file with this command.</p>${cmdBox(diffCmd)}` : ""}</div></details>`
+      : ""
+  }
+${
+    coverageDetailItems.length > 0
+      ? `<details class="group" id="coverage-details"><summary><span class="g-title">Coverage details<small>Per-file delivery labels and file opens.</small></span><span class="g-n">${covLines.length > 0 ? plural(covLines.length, "file") : "details"}</span></summary><div class="group-body">${coverageDetailItems.join("")}</div></details>`
+      : ""
+  }
+</div>
+</section>`;
+
+  // ---------- the run ----------
+  const kvItems: [string, string][] = [];
+  if (wallMs > 0) kvItems.push(["Reviewer time", esc(formatDuration(wallMs))]);
+  if (sessions.length > 0) {
+    kvItems.push(["Sessions", group(sessions.length)]);
+  } else if (completion?.contract === "openqodex-review-2" && completion.reviewer) {
+    kvItems.push(["Turns", group(completion.reviewer.usage.turns)]);
+  } else if (completion?.contract === "openqodex-model-review-1") {
+    kvItems.push(["Calls", group(completion.reviewer.calls)]);
+  }
+
+  let inputTokens: number | null = null;
+  let outputTokens: number | null = null;
+  let costUsd: number | null = null;
+  if (completion?.contract === "openqodex-review-2" && completion.reviewer) {
+    inputTokens = completion.reviewer.usage.input_tokens;
+    outputTokens = completion.reviewer.usage.output_tokens;
+    costUsd = completion.reviewer.usage.cost_usd;
+  } else if (completion?.contract === "openqodex-model-review-1") {
+    const answered = completion.attempts.filter((a) => a.usage !== null);
+    if (answered.length > 0 && answered.every((a) => typeof a.usage?.inputTokens === "number")) {
+      inputTokens = answered.reduce((n, a) => n + (a.usage?.inputTokens ?? 0), 0);
+    }
+    if (answered.length > 0 && answered.every((a) => typeof a.usage?.outputTokens === "number")) {
+      outputTokens = answered.reduce((n, a) => n + (a.usage?.outputTokens ?? 0), 0);
+    }
+    if (answered.length > 0 && answered.every((a) => typeof a.usage?.costUsd === "number")) {
+      costUsd = answered.reduce((n, a) => n + (a.usage?.costUsd ?? 0), 0);
+    }
+  }
+  if (inputTokens !== null) kvItems.push(["Tokens in", group(inputTokens)]);
+  if (outputTokens !== null) kvItems.push(["Tokens out", group(outputTokens)]);
+
+  // Usage by step table when usage.json calls are supplied.
+  const purposeOrder = [...new Set(usageCalls.map((c) => c.purpose).filter((p): p is string => typeof p === "string" && p.length > 0))];
+  const usageRows = purposeOrder
+    .map((p) => {
+      const calls = usageCalls.filter((x) => x.purpose === p);
+      const failed = calls.filter((x) => x.outcome !== "ok").length;
+      const tin = calls.reduce((n, x) => n + (x.inputTokens ?? 0), 0);
+      const tout = calls.reduce((n, x) => n + (x.outputTokens ?? 0), 0);
+      return `<tr><td>${text(PURPOSE_NAMES[p] ?? cap(p))}</td><td class="r" data-h="Calls">${calls.length}</td><td class="r" data-h="Failed">${failed}</td><td class="r" data-h="Tokens in">${group(tin)}</td><td class="r" data-h="Tokens out">${group(tout)}</td></tr>`;
+    })
+    .join("");
+
+  const timings = report.timings;
+  const timingsNote = timings
+    ? `<p>Before the reviewer: scanners ${fixed(timings.scan_ms / 1000, 1)} s${timings.graph_ms !== undefined ? `, code graph ${fixed(timings.graph_ms / 1000, 1)} s` : ""}. The whole run took ${esc(formatDuration(timings.total_ms))}.</p>`
+    : "";
+
+  const revSentence = reviewerSentence(report);
+  const revWithCostNote = costUsd === null ? `${revSentence.replace(/\.+$/, "")}. Cost was not reported.` : revSentence;
+  const usageGroup =
+    usageRows.length > 0
+      ? `<details class="group"><summary><span class="g-title">Usage by step<small>${text(revWithCostNote)}</small></span><span class="g-n">${plural(input.usage?.totals?.attempts ?? usageCalls.length, "call")}</span></summary><div class="group-body"><div class="tablewrap"><table class="t stack"><thead><tr><th>Step</th><th class="r">Calls</th><th class="r">Failed</th><th class="r">Tokens in</th><th class="r">Tokens out</th></tr></thead><tbody>${usageRows}</tbody></table></div>${timingsNote}</div></details>`
+      : `<details class="group"><summary><span class="g-title">Reviewer<small>${text(revSentence)}</small></span><span class="g-n">details</span></summary><div class="group-body"><p>${text(revSentence)}</p>${timingsNote}</div></details>`;
+
+  const summaryGroup =
+    report.summary && report.summary.trim() !== ""
+      ? `<details class="group" id="summary"><summary><span class="g-title">Reviewer summary<small>Written by the reviewer about this change.</small></span><span class="g-n">summary</span></summary><div class="group-body"><p>${prose(report.summary)}</p></div></details>`
+      : "";
+
+  const seatsGroup =
+    report.seats && report.seats.length > 0
+      ? `<details class="group" id="reviewers"><summary><span class="g-title">Reviewers<small>${text(seatsHeading(report.seats))}</small></span><span class="g-n">${report.seats.length}</span></summary><div class="group-body"><ul class="plain-list">${report.seats.map((s) => `<li>${text(seatDetailLine(s))}</li>`).join("")}</ul></div></details>`
+      : "";
+
+  const disagreements = disagreementsOf(report);
+  const disagreementsGroup =
+    disagreements.length > 0
+      ? `<details class="group" id="disagreements"><summary><span class="g-title">Disagreements<small>Candidates one reviewer raised and another dismissed.</small></span><span class="g-n">${disagreements.length}</span></summary><div class="group-body"><ul class="plain-list">${disagreements.map((d) => `<li>${text(disagreementLine(d))}</li>`).join("")}</ul></div></details>`
+      : "";
+
+  const scannerRows = ran
+    .map(
+      (s) =>
+        `<tr><td class="m">${text(s.scanner)}</td><td class="m" data-h="Version">${text(s.version ?? "")}</td><td class="r" data-h="Found">${s.rawCount}</td><td class="r" data-h="On changed lines">${s.keptCount}</td><td class="r" data-h="Time">${fixed((s.durationMs || 0) / 1000, 1)} s</td></tr>`,
+    )
+    .join("");
+  const outScannerLines = scannersOut.map((s) => `${text(s.scanner)}: ${text(s.reason || word(s.status, SCANNER_STATUS_WORDS))}`);
+  const scannersGroup = `<details class="group" id="scanners"><summary><span class="g-title">Scanners<small>${esc(coverageLine(scanners))}.</small></span><span class="g-n">${scanners.length}</span></summary><div class="group-body">${ran.length > 0 ? `<div class="tablewrap"><table class="t stack"><thead><tr><th>Scanner</th><th>Version</th><th class="r">Found</th><th class="r">On changed lines</th><th class="r">Time</th></tr></thead><tbody>${scannerRows}</tbody></table></div>` : ""}${idle.length > 0 ? `<p>Nothing to check: ${idle.map((s) => text(s.scanner)).join(", ")}.</p>` : ""}${outScannerLines.length > 0 ? `<p>Did not run: ${outScannerLines.join("; ")}.</p>` : ""}</div></details>`;
+
+  let blastGroup = "";
+  if (impactRan && impact && impactData) {
+    const touchedByFile = new Map<string, string[]>();
+    for (const id of impact.touched) {
+      const s = impactData.symbols.get(id);
+      if (s) touchedByFile.set(s.file, [...(touchedByFile.get(s.file) ?? []), s.name]);
+    }
+    const touchedTop = [...touchedByFile.entries()].sort((a, b) => b[1].length - a[1].length || (a[0] < b[0] ? -1 : 1)).slice(0, 8);
+    const touchedTable =
+      touchedTop.length > 0
+        ? `<div class="tablewrap"><table class="t stack"><thead><tr><th>File with the most touched symbols</th><th class="r">Symbols</th><th>Names</th></tr></thead><tbody>${touchedTop
+            .map(
+              ([p, names]) =>
+                `<tr><td class="m">${text(p)}</td><td class="r" data-h="Symbols">${names.length}</td><td class="m">${text(names.slice(0, 5).join(", "))}${names.length > 5 ? ` and ${names.length - 5} more` : ""}</td></tr>`,
+            )
+            .join("")}</tbody></table></div>${touchedByFile.size > 8 ? `<p>${touchedByFile.size - 8} more files hold touched symbols.</p>` : ""}`
+        : "<p>No touched symbol in a tracked language file.</p>";
+    blastGroup = `<details class="group" id="blast"><summary><span class="g-title">Blast radius<small>${plural(impact.touched.length, "symbol")} touched, ${impactData.removed.length} removed, ${impact.unknown?.floor ? "at least " : ""}${plural(impactData.callers, "caller")} in ${plural(impactData.files, "file")}.${impact.unknown?.floor ? " A floor: the code graph could not see some calls." : ""}</small></span><span class="g-n">risk ${text(impact.risk ?? "none")}</span></summary><div class="group-body">${touchedTable}</div></details>`;
+  } else if (impact && impact.status !== "off") {
+    const why = (impact.reasons ?? []).map((r) => text(r)).join("; ") || text(impact.status);
+    blastGroup = `<details class="group" id="blast"><summary><span class="g-title">Blast radius<small>Not traced: ${why}.</small></span><span class="g-n">${text(impact.status)}</span></summary><div class="group-body"><p>The code graph was ${text(impact.status)}: ${why}.</p></div></details>`;
+  }
+
+  const notesGroup =
+    report.notes && report.notes.length > 0
+      ? `<details class="group" id="notes"><summary><span class="g-title">Notes<small>${text(report.notes[0])}</small></span><span class="g-n">${report.notes.length}</span></summary><div class="group-body">${report.notes.map((n) => `<p>${text(n)}</p>`).join("")}</div></details>`
+      : "";
+
+  const runSection = `<section class="block" id="run">
+<h2>The run</h2>
+${kvItems.length > 0 ? `<dl class="kv">${kvItems.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${v}</dd></div>`).join("")}</dl>` : ""}
+<div class="groups">
+${usageGroup}
+${summaryGroup}
+${seatsGroup}
+${disagreementsGroup}
+${scannersGroup}
+${blastGroup}
+${notesGroup}
+</div>
+</section>`;
+
+  const header = `<header class="top wrap"><span class="brand">${MARK_SVG}OpenQodex</span><span class="kind">review</span><span class="meta">${shortId(report.change_id)} against ${text(report.base.ref)}. ${plural(stats.files, "file")}, +${group(stats.additions)} -${group(stats.deletions)}. ${when(report.generated_at)}</span></header>`;
+
+  const byVersion = input.version ? ` by openqodex ${text(input.version)}` : "";
+  const body = `${header}
+<main>
+<div class="wrap">
+${hero}
+${value}
+${repoStrip(input.history)}
+</div>
+<div class="zone">
+${bar}
+<div class="wrap">
+${findingsBlock}
+</div>
+</div>
+<div class="wrap">
+${uncheckedSection}
+${notCounted}
+${reviewed}
+${runSection}
+</div>
+</main>
+<footer><div class="wrap">
+<p>report.md, report.json and report.sarif are beside this file. Print a finding by number: <code>openqodex findings 1,3</code></p>
+<p>This page is one file on your disk. It runs one built-in script and makes no outside request.</p>
+<p>Written${byVersion}. Report schema version ${num(report.version || 1)}.</p>
+<p class="made">Made by Qodex: <a href="${esc(CLOSING_URL)}" rel="noreferrer">review on every pull request</a>.</p>
+</div></footer>`;
+
+  return buildPage(`OpenQodex review: ${stateWord}`, body, { reportPath: input.reportMd, withScript: true });
 }
 
 export type UnavailableSentTo = { seat?: string; hosts: readonly string[]; keyless?: readonly string[] };
@@ -899,28 +1226,33 @@ export function renderUnavailableHtml(input: { changeId: string; reasons: string
       const phrase = `Sent ${sentToPhrase(entry.hosts, entry.keyless)}.`;
       return entry.seat ? `${entry.seat}: ${phrase}` : phrase;
     });
-  const sentBlock = sentLines.length === 0
-    ? ""
-    : `<div class="meta-item"><dt>Code sent to</dt><dd>${sentLines.length === 1 ? text(sentLines[0]) : `<ul>${sentLines.map((l) => `<li>${text(l)}</li>`).join("")}</ul>`}</dd></div>`;
-  const body = `<div class="page">
-<header class="masthead">
-<div class="masthead-row">
-<span class="wordmark">OpenQodex review</span>
-<span class="masthead-kind">review unavailable</span>
+  const sentGroup =
+    sentLines.length > 0
+      ? `<details class="group" open><summary><span class="g-title">Code sent to<small>Providers contacted before the run stopped.</small></span><span class="g-n">${sentLines.length}</span></summary><div class="group-body"><ul class="plain-list">${sentLines.map((l) => `<li>${text(l)}</li>`).join("")}</ul></div></details>`
+      : "";
+  const body = `<header class="top wrap"><span class="brand">${MARK_SVG}OpenQodex</span><span class="kind">unavailable</span><span class="meta">${shortId(input.changeId)}</span></header>
+<main>
+<div class="wrap">
+<section class="hero">
+<p class="state tone-fail"><i></i>Full review unavailable</p>
+<h1>No reviewer could start. <span>This is not a review of the change.</span></h1>
+<p class="sub">Unchecked scanner candidates are saved beside this file.</p>
+<div class="next"><span class="next-label">Review with the agent you are in instead:</span><div class="cmd"><code>${text(input.fallback)}</code></div></div>
+</section>
+<section class="block">
+<h2>Why it could not start</h2>
+<div class="groups">
+<details class="group" open><summary><span class="g-title">Reasons<small>Every configured reviewer failed or could not start.</small></span><span class="g-n">${input.reasons.length}</span></summary><div class="group-body"><ul class="plain-list">${input.reasons.map((r) => `<li>${text(r)}</li>`).join("")}</ul></div></details>
+<details class="group" open><summary><span class="g-title">Unchecked scanner candidates<small>No reviewer checked these scanner results.</small></span><span class="g-n">file</span></summary><div class="group-body"><p><code>${text(input.candidatesPath)}</code></p></div></details>
+${sentGroup}
 </div>
-<h1 class="verdict verdict-failed">Full review unavailable: openqodex could not start a reviewer</h1>
-<div class="missing"><h2>Why</h2><ul>${input.reasons.map((r) => `<li>${text(r)}</li>`).join("")}</ul></div>
-<dl class="meta"><div class="meta-item"><dt>Change</dt><dd><code>${shortId(input.changeId)}</code></dd></div>${sentBlock}</dl>
-</header>
+</section>
 </div>
-<main class="page">
-<section class="coverage" aria-label="What there is"><dl><div class="coverage-item"><dt>Unchecked scanner candidates, not a review</dt><dd>${text(input.candidatesPath)}</dd></div><div class="coverage-item"><dt>To review with the agent you are in</dt><dd><code>${text(input.fallback)}</code></dd></div></dl></section>
 </main>
-<div class="page">
-<footer class="footer">
-<p>Generated by openqodex ${text(input.version)}.</p>
-<p>This page is a file on your disk. It loads nothing, runs no script and sends nothing.</p>
-</footer>
-</div>`;
-  return page("OpenQodex review: unavailable", body);
+<footer><div class="wrap">
+<p>Written by openqodex ${text(input.version)}.</p>
+<p>This page is one file on your disk. It runs no script and makes no outside request.</p>
+<p class="made">Made by Qodex: <a href="${esc(CLOSING_URL)}" rel="noreferrer">review on every pull request</a>.</p>
+</div></footer>`;
+  return buildPage("OpenQodex review: unavailable", body, { withScript: false });
 }
