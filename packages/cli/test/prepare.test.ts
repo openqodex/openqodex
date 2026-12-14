@@ -32,6 +32,8 @@
 //     symlinked stamp), prepare still runs a repair it cannot record or prints
 //     "Will retry on the next review." forever instead of skipping the repair
 //     and naming the file and fix.
+// 13. A different repository cloned into the same folder inherits the earlier
+//     repository's PR comment notice stamp instead of getting its own notice.
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -622,6 +624,47 @@ describe("P2 prepare: history ignore and first-time PR comment notice", () => {
     expect(second.commentNotice).toBeNull();
     const inLinked = await prepare({ home, repoRoot: linked, version: PR_COMMENT_SINCE, env: {} });
     expect(inLinked.commentNotice).toBeNull();
+  });
+
+  it("13. binds the PR comment notice to the push remote so a different repository in the same folder gets its own notice", async () => {
+    const home = realpathSync(tempDir("oq-p2-rebind-home-"));
+    const slot = join(realpathSync(tempDir("oq-p2-rebind-slot-")), "repo");
+    const moved = `${slot}-gone`;
+
+    mkdirSync(slot, { recursive: true });
+    git(slot, "init", "-q", "-b", "main");
+    writeFileSync(join(slot, "README.md"), "repo A\n");
+    git(slot, "add", "-A");
+    git(slot, "commit", "-qm", "base A");
+    git(slot, "remote", "add", "origin", "https://github.com/acme/widget.git");
+
+    const linked = join(tempDir("oq-p2-rebind-wt-"), "wt");
+    git(slot, "worktree", "add", "-q", "-b", "feat", linked);
+    const keyA = repoNoticeKey(slot);
+    expect(repoNoticeKey(linked)).toBe(keyA);
+
+    const firstA = await prepare({ home, repoRoot: slot, version: PR_COMMENT_SINCE, env: {} });
+    expect(firstA.commentNotice).toBe(commentNoticeLine());
+    firstA.markNoticeShown();
+
+    // Linked worktree of repo A shares the same notice.
+    const inLinkedA = await prepare({ home, repoRoot: linked, version: PR_COMMENT_SINCE, env: {} });
+    expect(inLinkedA.commentNotice).toBeNull();
+
+    // Replace the checkout at the exact same path with a different repository (acme/other).
+    git(slot, "worktree", "remove", "--force", linked);
+    renameSync(slot, moved);
+    mkdirSync(slot, { recursive: true });
+    git(slot, "init", "-q", "-b", "main");
+    writeFileSync(join(slot, "README.md"), "repo B\n");
+    git(slot, "add", "-A");
+    git(slot, "commit", "-qm", "base B");
+    git(slot, "remote", "add", "origin", "https://github.com/acme/other.git");
+
+    const keyB = repoNoticeKey(slot);
+    expect(keyB).not.toBe(keyA);
+    const firstB = await prepare({ home, repoRoot: slot, version: PR_COMMENT_SINCE, env: {} });
+    expect(firstB.commentNotice).toBe(commentNoticeLine());
   });
 });
 

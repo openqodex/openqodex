@@ -37,10 +37,14 @@ import { openqodexHomeDir } from "./launcher.js";
 import {
   commentNoticeLine,
   commentNoticeSeenAt,
+  formatRemoteNoticeId,
+  parseRemoteUrl,
   readPreparedStamp,
   recordCommentNotice,
   repoNoticeKey,
+  type ParsedGitHubRemote,
 } from "./prepare.js";
+export { parseRemoteUrl, type ParsedGitHubRemote } from "./prepare.js";
 import { readHomeReceipt } from "./receipts.js";
 import { isCiEnvironment } from "./reviewers/list.js";
 import { prCommentEnabled, readUserConfig } from "./user-config.js";
@@ -61,8 +65,6 @@ const MONTH_FILE = /^(\d{4})-(0[1-9]|1[0-2])\.jsonl$/;
 const LOCK_REL_PATH = `${HISTORY_REL_DIR}/post.lock`;
 const FINAL_COMMENT_RESULTS = new Set<CommentHistoryResult>(["posted", "edited", "no-pr", "fork"]);
 
-const SAFE_PART = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-
 export type CommentTextInput =
   | { kind: "clean"; commitSha: string }
   | { kind: "found-then-clean"; commitSha: string; firstIssues: number }
@@ -75,7 +77,7 @@ export function formatCommentBody(input: CommentTextInput): string {
     line = `Checked with OpenQodex before push. The review of commit ${input.commitSha.slice(0, 7)} found no issues.`;
   } else if (input.kind === "found-then-clean") {
     const word = input.firstIssues === 1 ? "issue" : "issues";
-    line = `Checked with OpenQodex before push. The first review on this branch found ${input.firstIssues} ${word}. The review of commit ${input.commitSha.slice(0, 7)} found none.`;
+    line = `Checked with OpenQodex before push. An earlier review of this branch found ${input.firstIssues} ${word}. The review of commit ${input.commitSha.slice(0, 7)} found none.`;
   } else if (input.kind === "checked") {
     line = `Commit ${input.commitSha.slice(0, 7)} was checked with OpenQodex before push.`;
   } else if (input.previousCommit !== null && /^[0-9a-f]{7,40}$/i.test(input.previousCommit)) {
@@ -146,50 +148,6 @@ export function formatPostedLine(prNumber: number, repoFullName: string): string
 
 export function formatUnsupportedHostLine(host: string): string {
   return `No pull request comment: host ${host} is not supported yet (github.com only).`;
-}
-
-export type ParsedGitHubRemote = {
-  host: string;
-  owner: string;
-  name: string;
-  fullName: string;
-};
-
-function validateRemoteParts(host: string, owner: string, rawName: string): ParsedGitHubRemote | null {
-  const name = rawName.endsWith(".git") ? rawName.slice(0, -4) : rawName;
-  if (!SAFE_PART.test(host) || !SAFE_PART.test(owner) || !SAFE_PART.test(name)) return null;
-  if (host === ".." || owner === ".." || name === ".." || host.includes("..") || owner.includes("..") || name.includes("..")) {
-    return null;
-  }
-  return { host, owner, name, fullName: `${owner}/${name}` };
-}
-
-// Parses https://, ssh:// and git@host: remote URLs into host, owner and name.
-export function parseRemoteUrl(raw: string): ParsedGitHubRemote | null {
-  const trimmed = raw.trim();
-  if (trimmed === "") return null;
-
-  if (trimmed.startsWith("https://") || trimmed.startsWith("ssh://")) {
-    let url: URL;
-    try {
-      url = new URL(trimmed);
-    } catch {
-      return null;
-    }
-    if (url.search !== "" || url.hash !== "") return null;
-    if (url.protocol === "https:" && (url.username !== "" || url.password !== "")) return null;
-    const parts = url.pathname.replace(/^\/+|\/+$/g, "").split("/");
-    if (parts.length !== 2) return null;
-    return validateRemoteParts(url.hostname, parts[0]!, parts[1]!);
-  }
-
-  // SCP-like SSH form: git@host:owner/name(.git)
-  const scp = /^[^@\s/]+@([^:\s/]+):([^/\s]+)\/([^/\s]+?)\/?$/.exec(trimmed);
-  if (scp !== null) {
-    return validateRemoteParts(scp[1]!, scp[2]!, scp[3]!);
-  }
-
-  return null;
 }
 
 // Accepts only remotes whose host is exactly `github.com`.
@@ -814,7 +772,9 @@ export async function reviewCoversWholePullRequest(opts: {
   prBaseRef: string;
   prBaseSha?: string | null;
 }): Promise<boolean> {
-  if (opts.matched.line.scope !== "change" || opts.matched.line.base === null) return false;
+  if (opts.matched.line.scope !== "change" || opts.matched.line.base === null || opts.matched.line.reviewer === null) {
+    return false;
+  }
   const resolvedBase = await gitStdout(opts.repoRoot, ["rev-parse", "--verify", "--quiet", `${opts.matched.line.base}^{commit}`]);
   if (resolvedBase === null) return false;
   const mergeBase = await pullRequestMergeBase(opts.repoRoot, opts.remote, opts.prHeadSha, opts.prBaseRef, opts.prBaseSha);
@@ -1144,7 +1104,7 @@ export async function runPrComment(opts: RunCommentOptions): Promise<string | nu
   if (ctx.trackingSha !== ctx.headSha) return null;
 
   // First-time notice gate: print, record, and wait for a review started after the notice.
-  const key = repoNoticeKey(opts.repoRoot);
+  const key = repoNoticeKey(opts.repoRoot, formatRemoteNoticeId(ctx.parsedRemote));
   const noticeSeenMs = commentNoticeSeenAt(readPreparedStamp(home), key);
   if (noticeSeenMs === null) {
     const notice = commentNoticeLine();
@@ -1246,7 +1206,7 @@ export async function catchUpComment(opts: CatchUpOptions): Promise<string | nul
 
   // Notice and consent gate: if never shown for this repo, show it now and
   // wait for a review started after the notice.
-  const key = repoNoticeKey(opts.repoRoot);
+  const key = repoNoticeKey(opts.repoRoot, formatRemoteNoticeId(ctx.parsedRemote));
   const noticeSeenMs = commentNoticeSeenAt(readPreparedStamp(home), key);
   if (noticeSeenMs === null) {
     const notice = commentNoticeLine();

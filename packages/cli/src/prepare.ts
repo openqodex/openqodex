@@ -7,8 +7,10 @@
 //  - History ignore line: ensures .openqodex/.gitignore ignores reviews/history/
 //    when missing, with 0 git spawns and 0 writes on the normal path.
 //  - Reviewer config fill-in (Option B): returns early on an in-memory check.
-//  - First-time PR comment notice: keyed by git common dir in prepared.json
-//    so linked worktrees share one notice; 0 git spawns and 0 writes once seen.
+//  - First-time PR comment notice: keyed by git common dir and push remote in
+//    prepared.json so linked worktrees share one notice and a different
+//    repository cloned into the same folder gets its own notice; 0 git spawns
+//    and 0 writes once seen.
 //
 // A failure in prepare warns once and never changes a review's exit code.
 import { spawnSync } from "node:child_process";
@@ -40,6 +42,56 @@ export const PREPARE_CAP_LINE = "OpenQodex could not finish the upgrade housekee
 
 const STAMP_FILE = "prepared.json";
 const MAX_STAMP_BYTES = 256 * 1024;
+const MAX_GIT_CONFIG_BYTES = 256 * 1024;
+const SAFE_REMOTE_PART = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+export type ParsedGitHubRemote = {
+  host: string;
+  owner: string;
+  name: string;
+  fullName: string;
+};
+
+function validateRemoteParts(host: string, owner: string, rawName: string): ParsedGitHubRemote | null {
+  const name = rawName.endsWith(".git") ? rawName.slice(0, -4) : rawName;
+  if (!SAFE_REMOTE_PART.test(host) || !SAFE_REMOTE_PART.test(owner) || !SAFE_REMOTE_PART.test(name)) return null;
+  if (host === ".." || owner === ".." || name === ".." || host.includes("..") || owner.includes("..") || name.includes("..")) {
+    return null;
+  }
+  return { host, owner, name, fullName: `${owner}/${name}` };
+}
+
+// Parses https://, ssh:// and git@host: remote URLs into host, owner and name.
+export function parseRemoteUrl(raw: string): ParsedGitHubRemote | null {
+  const trimmed = raw.trim();
+  if (trimmed === "") return null;
+
+  if (trimmed.startsWith("https://") || trimmed.startsWith("ssh://")) {
+    let url: URL;
+    try {
+      url = new URL(trimmed);
+    } catch {
+      return null;
+    }
+    if (url.search !== "" || url.hash !== "") return null;
+    if (url.protocol === "https:" && (url.username !== "" || url.password !== "")) return null;
+    const parts = url.pathname.replace(/^\/+|\/+$/g, "").split("/");
+    if (parts.length !== 2) return null;
+    return validateRemoteParts(url.hostname, parts[0]!, parts[1]!);
+  }
+
+  // SCP-like SSH form: git@host:owner/name(.git)
+  const scp = /^[^@\s/]+@([^:\s/]+):([^/\s]+)\/([^/\s]+?)\/?$/.exec(trimmed);
+  if (scp !== null) {
+    return validateRemoteParts(scp[1]!, scp[2]!, scp[3]!);
+  }
+
+  return null;
+}
+
+export function formatRemoteNoticeId(remote: Pick<ParsedGitHubRemote, "host" | "owner" | "name">): string {
+  return `${remote.host}/${remote.owner.toLowerCase()}/${remote.name.toLowerCase()}`;
+}
 
 export type PreparedNotice = { hash: string; seen_at: string; [key: string]: unknown };
 
@@ -114,29 +166,34 @@ function firstLine(error: unknown): string {
   return msg.split("\n")[0] ?? "unknown error";
 }
 
-// Resolves the repository's common git directory without spawning git on
-// regular checkouts and linked worktrees. Falls back to `git rev-parse
-// --git-common-dir` only when .git has an unusual shape.
-function resolveGitCommonDir(repoRoot: string): string {
+type GitDirs = { gitDir: string | null; commonDir: string };
+
+// Resolves the repository's git directory and common git directory without
+// spawning git on regular checkouts and linked worktrees. Falls back to
+// `git rev-parse --git-common-dir` only when .git has an unusual shape.
+function resolveGitDirs(repoRoot: string): GitDirs {
   try {
     const dotGit = join(repoRoot, ".git");
     const st = lstatSync(dotGit);
-    if (st.isDirectory()) return realpathSync(dotGit);
+    if (st.isDirectory()) {
+      const real = realpathSync(dotGit);
+      return { gitDir: real, commonDir: real };
+    }
     if (st.isFile()) {
       const content = readFileSync(dotGit, "utf8");
       const match = /^gitdir:\s*(.+)$/m.exec(content);
       if (match !== null) {
         const rawDir = match[1]!.trim();
-        const gitDir = isAbsolute(rawDir) ? rawDir : resolve(repoRoot, rawDir);
+        const gitDir = realpathSync(isAbsolute(rawDir) ? rawDir : resolve(repoRoot, rawDir));
         const commonFile = join(gitDir, "commondir");
         if (existsSync(commonFile)) {
           const commonRel = readFileSync(commonFile, "utf8").trim();
           if (commonRel !== "") {
             const commonPath = isAbsolute(commonRel) ? commonRel : resolve(gitDir, commonRel);
-            return realpathSync(commonPath);
+            return { gitDir, commonDir: realpathSync(commonPath) };
           }
         }
-        return realpathSync(gitDir);
+        return { gitDir, commonDir: gitDir };
       }
     }
   } catch {
@@ -148,22 +205,155 @@ function resolveGitCommonDir(repoRoot: string): string {
     if (raw !== "") {
       const resolved = isAbsolute(raw) ? raw : resolve(repoRoot, raw);
       try {
-        return realpathSync(resolved);
+        const real = realpathSync(resolved);
+        return { gitDir: null, commonDir: real };
       } catch {
-        return resolved;
+        return { gitDir: null, commonDir: resolved };
       }
     }
   }
   try {
-    return realpathSync(repoRoot);
+    return { gitDir: null, commonDir: realpathSync(repoRoot) };
   } catch {
-    return resolve(repoRoot);
+    return { gitDir: null, commonDir: resolve(repoRoot) };
   }
 }
 
-// Stable repository key shared across all linked worktrees of one repository.
-export function repoNoticeKey(repoRoot: string): string {
-  return createHash("sha256").update(resolveGitCommonDir(repoRoot)).digest("hex");
+function unquoteGitConfigValue(raw: string): string {
+  let out = "";
+  let inQuotes = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (escaped) {
+      out += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && inQuotes) {
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if (!inQuotes && (ch === "#" || ch === ";")) break;
+    out += ch;
+  }
+  return out.trim();
+}
+
+type GitConfigRemotes = {
+  remotes: Map<string, { url?: string; pushurl?: string }>;
+  branches: Map<string, { remote?: string; pushRemote?: string }>;
+  pushDefault?: string;
+};
+
+function parseGitConfigRemotes(text: string, state: GitConfigRemotes): void {
+  let section = "";
+  let subsection: string | null = null;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (trimmed === "" || trimmed.startsWith("#") || trimmed.startsWith(";")) continue;
+    if (trimmed.startsWith("[")) {
+      const header = /^\[\s*([A-Za-z0-9-]+)(?:\s+"((?:\\.|[^"\\])*)")?\s*\]/.exec(trimmed);
+      if (header !== null) {
+        section = header[1]!.toLowerCase();
+        subsection = header[2] !== undefined ? header[2]!.replace(/\\(.)/g, "$1") : null;
+      } else {
+        section = "";
+        subsection = null;
+      }
+      continue;
+    }
+    const eq = trimmed.indexOf("=");
+    if (eq <= 0) continue;
+    const key = trimmed.slice(0, eq).trim().toLowerCase();
+    const val = unquoteGitConfigValue(trimmed.slice(eq + 1));
+    if (val === "") continue;
+
+    if (section === "remote" && subsection !== null) {
+      let entry = state.remotes.get(subsection);
+      if (entry === undefined) {
+        entry = {};
+        state.remotes.set(subsection, entry);
+      }
+      if (key === "pushurl" && entry.pushurl === undefined) entry.pushurl = val;
+      else if (key === "url" && entry.url === undefined) entry.url = val;
+    } else if (section === "remote" && subsection === null) {
+      if (key === "pushdefault") state.pushDefault = val;
+    } else if (section === "branch" && subsection !== null) {
+      let entry = state.branches.get(subsection);
+      if (entry === undefined) {
+        entry = {};
+        state.branches.set(subsection, entry);
+      }
+      if (key === "pushremote") entry.pushRemote = val;
+      else if (key === "remote") entry.remote = val;
+    }
+  }
+}
+
+function readSmallText(path: string, maxBytes: number): string | null {
+  try {
+    const st = lstatSync(path);
+    if (!st.isFile() || st.size > maxBytes) return null;
+    return readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+// Reads the push remote's host/owner/name directly from git metadata with zero
+// git spawns. Returns null when the repository has no parsed remote.
+function resolveRepoRemoteId(dirs: GitDirs): string | null {
+  const state: GitConfigRemotes = { remotes: new Map(), branches: new Map() };
+  const commonConfig = readSmallText(join(dirs.commonDir, "config"), MAX_GIT_CONFIG_BYTES);
+  if (commonConfig !== null) parseGitConfigRemotes(commonConfig, state);
+  if (dirs.gitDir !== null && dirs.gitDir !== dirs.commonDir) {
+    const worktreeConfig = readSmallText(join(dirs.gitDir, "config.worktree"), MAX_GIT_CONFIG_BYTES);
+    if (worktreeConfig !== null) parseGitConfigRemotes(worktreeConfig, state);
+  }
+  if (state.remotes.size === 0) return null;
+
+  let branch: string | null = null;
+  const headPath = join(dirs.gitDir ?? dirs.commonDir, "HEAD");
+  const headText = readSmallText(headPath, 4096);
+  if (headText !== null) {
+    const match = /^ref:\s*refs\/heads\/(.+)$/m.exec(headText.trim());
+    if (match !== null) branch = match[1]!.trim();
+  }
+
+  const branchEntry = branch !== null ? state.branches.get(branch) : undefined;
+  const candidates = [branchEntry?.pushRemote, state.pushDefault, branchEntry?.remote, "origin"];
+  let remoteName: string | null = null;
+  for (const name of candidates) {
+    if (name !== undefined && state.remotes.has(name)) {
+      remoteName = name;
+      break;
+    }
+  }
+  if (remoteName === null && state.remotes.size === 1) {
+    remoteName = state.remotes.keys().next().value ?? null;
+  }
+  if (remoteName === null) return null;
+
+  const entry = state.remotes.get(remoteName);
+  const rawUrl = entry?.pushurl ?? entry?.url;
+  if (rawUrl === undefined) return null;
+  const parsed = parseRemoteUrl(rawUrl);
+  return parsed !== null ? formatRemoteNoticeId(parsed) : null;
+}
+
+// Stable repository key shared across all linked worktrees of one repository
+// and bound to the push remote's host/owner/name so a different repository
+// cloned into the same folder gets its own notice.
+export function repoNoticeKey(repoRoot: string, remoteId?: string | null): string {
+  const dirs = resolveGitDirs(repoRoot);
+  const resolvedRemote = remoteId === undefined ? resolveRepoRemoteId(dirs) : remoteId;
+  const raw = resolvedRemote !== null ? `${dirs.commonDir}\0${resolvedRemote}` : dirs.commonDir;
+  return createHash("sha256").update(raw).digest("hex");
 }
 
 export function commentNoticeSeenAt(stamp: PreparedStamp, key: string): number | null {

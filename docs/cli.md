@@ -327,13 +327,13 @@ Posts or edits one public comment on your open `github.com` pull request under y
 
 This command supports `github.com` only. It matches the pushed commit to a complete review by base commit and tree. One comment per pull request is edited in place using a hidden marker.
 
-The comment holds the short commit hash and a note that OpenQodex checked it before push. When the review covered the whole pull request with no open findings, it says so. In that case, it can also state the first review's issue count. It never says "fixed". It never states open finding counts or severities.
+The comment holds the short commit hash and a note that OpenQodex checked it before push. When the review covered the whole pull request with no open findings, it says so. In that case, it can also state an earlier review's issue count. It never says "fixed". It never states open finding counts or severities.
 
 OpenQodex calls the GitHub CLI (`gh`) to read your login, open pull requests and comments. When the local default branch pointer is missing, it asks GitHub for the repository's default branch. OpenQodex reads no token.
 
 Comments never post to hosts other than `github.com`. They never post to fork pull requests. They never post on the default branch or on the pull request's base branch. They never post in CI or with `--offline`. They never post before the first-time notice and a review started after it. A branch with no push remote gets no comment unless `--remote` is given. A renamed remote URL gets none until you update it.
 
-OpenQodex prints a one-time notice per repository before commenting starts there. Every post or edit prints one line naming the pull request and how to turn comments off. Set `review.pr_comment: off` in `.openqodex/config.yaml` to turn comments off for a repository. Set `pr_comment: off` in `~/.openqodex/config.yaml` to turn comments off for your machine. The machine switch needs version 0.30.0 or newer. An older version pauses updates until you remove it.
+OpenQodex prints a one-time notice per repository before commenting starts there. It repeats while OpenQodex cannot save that it was shown, and no comment is posted until it can. Every post or edit prints one line naming the pull request and how to turn comments off. Set `review.pr_comment: off` in `.openqodex/config.yaml` to turn comments off for a repository. Set `pr_comment: off` in `~/.openqodex/config.yaml` to turn comments off for your machine. The machine switch needs version 0.30.0 or newer. An older version pauses updates until you remove it.
 
 When a reviewed push waits for a comment, the next review runs catch-up under a 3-second deadline.
 

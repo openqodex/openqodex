@@ -36,14 +36,24 @@
 // 10. Catch-up ignores the 3-failure cap (including on PR head mismatch,
 //     probe S3), or skips are broken for pr_comment off, CI, offline, default
 //     branch, or dry-run / unpushed commits.
+// 11. A different repository cloned into the same folder inherits the old
+//     repository's notice stamp instead of showing the notice again with zero
+//     gh calls (probe E / N1).
+// 12. After a rebase onto a newer base commit, the comment falsely claims
+//     "The first review on this branch found N issues" instead of an accurate
+//     earlier-review line, or leaks findings from an older base (N3).
+// 13. A run with no completed reviewer session (missing reviewer, failed or
+//     timed-out session, scanners only, or zero-session exempt staged run) is
+//     recorded so the comment claims "found no issues" (Q).
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "@openqodex/core";
 import { DEPTH_ENV } from "@openqodex/review";
 import type { ReviewerDriver, ReviewerSession, Turn } from "@openqodex/review";
 import { run as runComment } from "../src/commands/comment.js";
+import { runScan } from "../src/commands/scan.js";
 import { parseFlags } from "../src/flags.js";
 import { appendCommentHistory } from "../src/history.js";
 import {
@@ -233,7 +243,7 @@ describe("1. Comment text decision table (every row)", () => {
       },
       expectedAction: "write",
       expectedKind: "found-then-clean",
-      expectedLine: "Checked with OpenQodex before push. The first review on this branch found 1 issue. The review of commit abc1234 found none.",
+      expectedLine: "Checked with OpenQodex before push. An earlier review of this branch found 1 issue. The review of commit abc1234 found none.",
     },
     {
       name: "row 2b: matched + whole PR + no open findings + 3 first findings -> found-then-clean (plural)",
@@ -244,7 +254,7 @@ describe("1. Comment text decision table (every row)", () => {
       },
       expectedAction: "write",
       expectedKind: "found-then-clean",
-      expectedLine: "Checked with OpenQodex before push. The first review on this branch found 3 issues. The review of commit abc1234 found none.",
+      expectedLine: "Checked with OpenQodex before push. An earlier review of this branch found 3 issues. The review of commit abc1234 found none.",
     },
     {
       name: "row 3: matched + whole PR + open findings -> neutral checked (no count, no severity)",
@@ -761,12 +771,13 @@ describe("7. Change identity, whole-PR coverage vs delta review (probe S2), and 
     git(repo, "remote", "add", "origin", bare);
     git(repo, "push", "-u", "-q", "origin", "main");
     git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    git(repo, "remote", "set-url", "--push", "origin", "https://github.com/acme/widget.git");
     return { home, bare, repo, mainSha: git(repo, "rev-parse", "HEAD").trim() };
   }
 
   function pushToBareThenSetUrl(repo: string, bare: string, branch: string, pushUrl = "https://github.com/acme/widget.git") {
     git(repo, "remote", "set-url", "--push", "origin", bare);
-    git(repo, "push", "-u", "-q", "origin", branch);
+    git(repo, "push", "-u", "-q", "-f", "origin", branch);
     git(repo, "remote", "set-url", "--push", "origin", pushUrl);
   }
 
@@ -957,8 +968,416 @@ describe("7. Change identity, whole-PR coverage vs delta review (probe S2), and 
     expect(decision.action).toBe("write");
     if (decision.action === "write") {
       expect(decision.textInput.kind).toBe("found-then-clean");
-      expect(decision.body).toContain("The first review on this branch found 2 issues.");
+      expect(decision.body).toContain("An earlier review of this branch found 2 issues.");
+      expect(decision.body).not.toContain("The first review on this branch");
     }
+  }, 60_000);
+
+  it("11. probe E (N1): a different repository cloned into the same folder shows the notice again with zero gh calls", async () => {
+    const emptyBin = tempDir("oq-p6-probe-e-emptybin-");
+
+    // Variant 1: repo X (acme/widget) -> moved -> repo Y (acme/other) at exact same folder.
+    {
+      const { home, bare, repo } = setupReviewRepo();
+      git(repo, "checkout", "-q", "-b", "fix/login");
+      writeFileSync(join(repo, "app.js"), "export const v = 1;\n");
+
+      vi.stubEnv("OPENQODEX_HOME", home);
+      vi.stubEnv(DEPTH_ENV, "");
+      for (const k of ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS"]) vi.stubEnv(k, "");
+
+      const outX: string[] = [];
+      vi.spyOn(process.stdout, "write").mockImplementation((c) => {
+        outX.push(String(c));
+        return true;
+      });
+      vi.spyOn(process.stderr, "write").mockImplementation((c) => {
+        outX.push(String(c));
+        return true;
+      });
+
+      const { global } = parseFlags(["--cwd", repo, "--no-color", "--no-install", "--format", "json"], {});
+      expect(await runReview({ flags: global, scope: {}, noGraph: true, timeoutMs: 60_000, drivers: [stubReviewer(0)] })).toBe(0);
+      expect(outX.join("")).toContain(commentNoticeLine());
+
+      const keyX = repoNoticeKey(repo);
+      const gone = join(realpathSync(tempDir("oq-p6-probe-e-gone-")), "gone");
+      renameSync(repo, gone);
+
+      const bare2 = realpathSync(tempDir("oq-p6-probe-e-bare2-"));
+      git(bare2, "init", "--bare", "-q", "-b", "main");
+      mkdirSync(repo, { recursive: true });
+      git(repo, "init", "-q", "-b", "main");
+      mkdirSync(join(repo, ".openqodex"), { recursive: true });
+      writeFileSync(join(repo, ".openqodex", ".gitignore"), "reviews/\nlatest.json\n");
+      writeFileSync(join(repo, ".openqodex", "config.yaml"), readFileSync(join(gone, ".openqodex", "config.yaml"), "utf8"));
+      writeFileSync(join(repo, "app.js"), "export const other = 0;\n");
+      git(repo, "add", "-A");
+      git(repo, "commit", "-qm", "other initial");
+      git(repo, "remote", "add", "origin", bare2);
+      git(repo, "push", "-u", "-q", "origin", "main");
+      git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+      git(repo, "remote", "set-url", "--push", "origin", "https://github.com/acme/other.git");
+      git(repo, "checkout", "-q", "-b", "feat/y");
+
+      const keyY = repoNoticeKey(repo);
+      expect(keyY).not.toBe(keyX);
+      expect(hasSeenCommentNotice(readPreparedStamp(home), keyY)).toBe(false);
+
+      // Repo Y's first review must show the notice again.
+      outX.length = 0;
+      writeFileSync(join(repo, "app.js"), "export const other = 1;\n");
+      expect(await runReview({ flags: global, scope: {}, noGraph: true, timeoutMs: 60_000, drivers: [stubReviewer(0)] })).toBe(0);
+      expect(outX.join("")).toContain(commentNoticeLine());
+
+      git(repo, "add", "app.js");
+      git(repo, "commit", "-qm", "y1");
+      pushToBareThenSetUrl(repo, bare2, "feat/y", "https://github.com/acme/other.git");
+
+      // Both manual `comment` and catch-up wait for a review started after repo Y's notice (zero gh calls).
+      const cfgY = loadConfig(repo, undefined, { runtimeVersion: "0.29.3" }).config;
+      const printed: string[] = [];
+      expect(
+        await runPrComment({ repoRoot: repo, home, config: cfgY, env: { PATH: emptyBin }, print: (l) => printed.push(l) }),
+      ).toBe(COMMENT_WAITS_FOR_NEXT_REVIEW_LINE);
+      expect(printed).toEqual([COMMENT_WAITS_FOR_NEXT_REVIEW_LINE]);
+
+      const warns: string[] = [];
+      expect(
+        await catchUpComment({ repoRoot: repo, home, config: cfgY, env: { PATH: emptyBin }, warn: (l) => warns.push(l) }),
+      ).toBeNull();
+      expect(warns).toEqual([]);
+      void bare;
+    }
+
+    // Variant 2 (exact probe E sequence): repo X had a local-only remote at review time,
+    // repo Y at the same path also reviewed before setting its github.com push URL, then
+    // catch-up runs with push URL acme/other -> must show notice and never reach gh.
+    {
+      const home = realpathSync(tempDir("oq-p6-probe-e2-home-"));
+      const bare1 = realpathSync(tempDir("oq-p6-probe-e2-bare1-"));
+      const bare2 = realpathSync(tempDir("oq-p6-probe-e2-bare2-"));
+      const repo = realpathSync(tempDir("oq-p6-probe-e2-repo-"));
+
+      git(bare1, "init", "--bare", "-q", "-b", "main");
+      git(repo, "init", "-q", "-b", "main");
+      mkdirSync(join(repo, ".openqodex"), { recursive: true });
+      writeFileSync(join(repo, ".openqodex", ".gitignore"), "reviews/\nlatest.json\n");
+      writeFileSync(
+        join(repo, ".openqodex", "config.yaml"),
+        "version: 1\nscanners:\n  disable: [gitleaks, semgrep, osv-scanner, trivy]\nreview:\n  stages: false\n  reviewers:\n    - tool: claude\n      model: opus\n      effort: medium\n",
+      );
+      writeFileSync(join(repo, "app.js"), "export const x = 0;\n");
+      git(repo, "add", "-A");
+      git(repo, "commit", "-qm", "x0");
+      git(repo, "remote", "add", "origin", bare1);
+      git(repo, "push", "-u", "-q", "origin", "main");
+      git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+      git(repo, "checkout", "-q", "-b", "fix/x");
+
+      vi.stubEnv("OPENQODEX_HOME", home);
+      vi.stubEnv(DEPTH_ENV, "");
+      for (const k of ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS"]) vi.stubEnv(k, "");
+      vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+      vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+      const { global } = parseFlags(["--cwd", repo, "--no-color", "--no-install", "--format", "json"], {});
+      writeFileSync(join(repo, "app.js"), "export const x = 1;\n");
+      expect(await runReview({ flags: global, scope: {}, noGraph: true, timeoutMs: 60_000, drivers: [stubReviewer(0)] })).toBe(0);
+
+      const gone = join(realpathSync(tempDir("oq-p6-probe-e2-gone-")), "gone");
+      renameSync(repo, gone);
+      git(bare2, "init", "--bare", "-q", "-b", "main");
+      mkdirSync(repo, { recursive: true });
+      git(repo, "init", "-q", "-b", "main");
+      mkdirSync(join(repo, ".openqodex"), { recursive: true });
+      writeFileSync(join(repo, ".openqodex", ".gitignore"), "reviews/\nlatest.json\n");
+      writeFileSync(join(repo, ".openqodex", "config.yaml"), readFileSync(join(gone, ".openqodex", "config.yaml"), "utf8"));
+      writeFileSync(join(repo, "app.js"), "export const y = 0;\n");
+      git(repo, "add", "-A");
+      git(repo, "commit", "-qm", "y0");
+      git(repo, "remote", "add", "origin", bare2);
+      git(repo, "push", "-u", "-q", "origin", "main");
+      git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+      git(repo, "checkout", "-q", "-b", "feat/y");
+
+      writeFileSync(join(repo, "app.js"), "export const y = 1;\n");
+      expect(await runReview({ flags: global, scope: {}, noGraph: true, timeoutMs: 60_000, drivers: [stubReviewer(0)] })).toBe(0);
+      git(repo, "add", "app.js");
+      git(repo, "commit", "-qm", "y1");
+      pushToBareThenSetUrl(repo, bare2, "feat/y", "https://github.com/acme/other.git");
+
+      const cfgY = loadConfig(repo, undefined, { runtimeVersion: "0.29.3" }).config;
+      const warns: string[] = [];
+      expect(
+        await catchUpComment({ repoRoot: repo, home, config: cfgY, env: { PATH: emptyBin }, warn: (l) => warns.push(l) }),
+      ).toBeNull();
+      // Catch-up stops at the notice gate for acme/other instead of calling gh.
+      expect(warns).toEqual([commentNoticeLine()]);
+      expect(hasSeenCommentNotice(readPreparedStamp(home), repoNoticeKey(repo))).toBe(true);
+    }
+  }, 60_000);
+
+  it("12. rebase case (N3): uses accurate earlier-review wording after rebase and never leaks counts from an older base", async () => {
+    const { home, bare, repo } = setupReviewRepo();
+    vi.stubEnv("OPENQODEX_HOME", home);
+    vi.stubEnv(DEPTH_ENV, "");
+    for (const k of ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS"]) vi.stubEnv(k, "");
+    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+    const { global } = parseFlags(["--cwd", repo, "--no-color", "--no-install", "--format", "json"], {});
+
+    // Start branch fix/rebase off main (M1) and review with 2 findings.
+    git(repo, "checkout", "-q", "-b", "fix/rebase");
+    writeFileSync(join(repo, "app.js"), "export const v = 1;\nexport const w = 1;\n");
+    git(repo, "add", "app.js");
+    git(repo, "commit", "-qm", "work on M1");
+    expect(await runReview({ flags: global, scope: {}, noGraph: true, timeoutMs: 60_000, drivers: [stubReviewer(2)] })).toBe(0);
+
+    // Advance main to M2 and push M2 to origin/main.
+    git(repo, "checkout", "-q", "main");
+    writeFileSync(join(repo, "other.js"), "export const m2 = 1;\n");
+    git(repo, "add", "other.js");
+    git(repo, "commit", "-qm", "advance main to M2");
+    const m2 = git(repo, "rev-parse", "HEAD").trim();
+    pushToBareThenSetUrl(repo, bare, "main");
+
+    // Rebase fix/rebase onto M2.
+    git(repo, "checkout", "-q", "fix/rebase");
+    git(repo, "rebase", "-q", "main");
+
+    // Review 2 on M2 finds 1 issue; fix in working tree; Review 3 on M2 finds 0 issues.
+    expect(await runReview({ flags: global, scope: {}, noGraph: true, timeoutMs: 60_000, drivers: [stubReviewer(1)] })).toBe(0);
+    writeFileSync(join(repo, "app.js"), "export const v = 2;\n");
+    expect(await runReview({ flags: global, scope: {}, noGraph: true, timeoutMs: 60_000, drivers: [stubReviewer(0)] })).toBe(0);
+
+    git(repo, "add", "app.js");
+    git(repo, "commit", "-qm", "clean after rebase");
+    const head = git(repo, "rev-parse", "HEAD").trim();
+    pushToBareThenSetUrl(repo, bare, "fix/rebase");
+
+    const cfg = loadConfig(repo, undefined, { runtimeVersion: "0.29.3" }).config;
+    const matched = await matchReviewedCommit({ repoRoot: repo, home, config: cfg, remote: "origin", branch: "fix/rebase", commitSha: head });
+    expect(matched).not.toBeNull();
+    expect(matched!.hasOpenFindings).toBe(false);
+    expect(matched!.firstReviewFindings).toBe(1);
+
+    const coversWhole = await reviewCoversWholePullRequest({
+      repoRoot: repo,
+      remote: "origin",
+      matched: matched!,
+      prHeadSha: head,
+      prBaseRef: "main",
+      prBaseSha: m2,
+    });
+    expect(coversWhole).toBe(true);
+
+    const decision = decideCommentText({
+      matched: {
+        commitSha: head,
+        coversWholePr: coversWhole,
+        hasOpenFindings: matched!.hasOpenFindings,
+        firstReviewFindings: matched!.firstReviewFindings,
+      },
+      allowStaleUpdate: true,
+      existingMarkerBodies: [],
+    });
+    expect(decision.action).toBe("write");
+    if (decision.action === "write") {
+      expect(decision.textInput.kind).toBe("found-then-clean");
+      expect(decision.body).toContain("An earlier review of this branch found 1 issue.");
+      expect(decision.body).not.toContain("The first review on this branch");
+    }
+
+    // Reused branch name on a newer base (M3) with an immediate clean review must NOT
+    // inherit findings from M1 or M2.
+    git(repo, "checkout", "-q", "main");
+    writeFileSync(join(repo, "other2.js"), "export const m3 = 1;\n");
+    git(repo, "add", "other2.js");
+    git(repo, "commit", "-qm", "advance main to M3");
+    const m3 = git(repo, "rev-parse", "HEAD").trim();
+    pushToBareThenSetUrl(repo, bare, "main");
+
+    git(repo, "branch", "-D", "fix/rebase");
+    git(repo, "checkout", "-q", "-b", "fix/rebase", "main");
+    writeFileSync(join(repo, "app.js"), "export const v = 3;\n");
+    expect(await runReview({ flags: global, scope: {}, noGraph: true, timeoutMs: 60_000, drivers: [stubReviewer(0)] })).toBe(0);
+    git(repo, "add", "app.js");
+    git(repo, "commit", "-qm", "clean on new branch");
+    const head2 = git(repo, "rev-parse", "HEAD").trim();
+    pushToBareThenSetUrl(repo, bare, "fix/rebase");
+
+    const matched2 = await matchReviewedCommit({ repoRoot: repo, home, config: cfg, remote: "origin", branch: "fix/rebase", commitSha: head2 });
+    expect(matched2).not.toBeNull();
+    expect(matched2!.firstReviewFindings).toBe(0);
+    const covers2 = await reviewCoversWholePullRequest({
+      repoRoot: repo,
+      remote: "origin",
+      matched: matched2!,
+      prHeadSha: head2,
+      prBaseRef: "main",
+      prBaseSha: m3,
+    });
+    expect(covers2).toBe(true);
+    const decision2 = decideCommentText({
+      matched: {
+        commitSha: head2,
+        coversWholePr: covers2,
+        hasOpenFindings: matched2!.hasOpenFindings,
+        firstReviewFindings: matched2!.firstReviewFindings,
+      },
+      allowStaleUpdate: true,
+      existingMarkerBodies: [],
+    });
+    expect(decision2.action).toBe("write");
+    if (decision2.action === "write") {
+      expect(decision2.textInput.kind).toBe("clean");
+      expect(decision2.body).toContain(`The review of commit ${head2.slice(0, 7)} found no issues.`);
+    }
+  }, 60_000);
+
+  it("13. no-reviewer runs (Q): missing, failed/timed-out, scanners-only, and zero-session staged runs never produce 'found no issues'", async () => {
+    const { home, bare, repo, mainSha } = setupReviewRepo();
+    vi.stubEnv("OPENQODEX_HOME", home);
+    vi.stubEnv(DEPTH_ENV, "");
+    for (const k of ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS"]) vi.stubEnv(k, "");
+    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+    const cfg = loadConfig(repo, undefined, { runtimeVersion: "0.29.3" }).config;
+    const { global } = parseFlags(["--cwd", repo, "--no-color", "--no-install", "--format", "json"], {});
+
+    // 13a. Reviewer missing (unavailable) -> exits 2, never matches.
+    git(repo, "checkout", "-q", "-b", "feat/missing");
+    writeFileSync(join(repo, "app.js"), "export const v = 10;\n");
+    git(repo, "add", "app.js");
+    git(repo, "commit", "-qm", "missing reviewer commit");
+    const cMissing = git(repo, "rev-parse", "HEAD").trim();
+    const missingDriver: ReviewerDriver = {
+      name: "claude",
+      traced: true,
+      detect: async () => ({ ok: false, missing: "claude not installed", fix: "install claude" }),
+      start(): ReviewerSession {
+        throw new Error("should not start");
+      },
+    };
+    expect(await runReview({ flags: global, scope: {}, noGraph: true, timeoutMs: 60_000, drivers: [missingDriver] })).toBe(2);
+    pushToBareThenSetUrl(repo, bare, "feat/missing");
+    expect(await matchReviewedCommit({ repoRoot: repo, home, config: cfg, remote: "origin", branch: "feat/missing", commitSha: cMissing })).toBeNull();
+
+    // 13b. Reviewer session failed / timed out -> exits 2, recorded incomplete, never matches.
+    git(repo, "checkout", "-q", "-b", "feat/timeout", "main");
+    writeFileSync(join(repo, "app.js"), "export const v = 11;\n");
+    git(repo, "add", "app.js");
+    git(repo, "commit", "-qm", "timed out reviewer commit");
+    const cTimeout = git(repo, "rev-parse", "HEAD").trim();
+    const timedOutDriver: ReviewerDriver = {
+      name: "claude",
+      traced: true,
+      detect: async () => ({ ok: true, version: "9.9.9", bin: "/fake/claude" }),
+      start(): ReviewerSession {
+        return {
+          pid: 1,
+          async send(): Promise<Turn> {
+            return {
+              finalText: "",
+              calls: [],
+              usage: { turns: 0, input_tokens: null, output_tokens: null, cost_usd: null },
+              sessionId: null,
+              failure: "reviewer timed out",
+            };
+          },
+          async close() {},
+        };
+      },
+    };
+    expect(await runReview({ flags: global, scope: {}, noGraph: true, timeoutMs: 60_000, drivers: [timedOutDriver] })).toBe(2);
+    pushToBareThenSetUrl(repo, bare, "feat/timeout");
+    expect(await matchReviewedCommit({ repoRoot: repo, home, config: cfg, remote: "origin", branch: "feat/timeout", commitSha: cTimeout })).toBeNull();
+
+    // 13c. Scanners only (`openqodex scan`) -> never matches.
+    git(repo, "checkout", "-q", "-b", "feat/scan-only", "main");
+    writeFileSync(join(repo, "app.js"), "export const v = 12;\n");
+    git(repo, "add", "app.js");
+    git(repo, "commit", "-qm", "scan only commit");
+    const cScan = git(repo, "rev-parse", "HEAD").trim();
+    const scanOutcome = await runScan({ flags: global, scope: {} });
+    expect(scanOutcome.exitCode).toBe(0);
+    pushToBareThenSetUrl(repo, bare, "feat/scan-only");
+    expect(await matchReviewedCommit({ repoRoot: repo, home, config: cfg, remote: "origin", branch: "feat/scan-only", commitSha: cScan })).toBeNull();
+
+    // 13d. Staged exempt-only change (deletes only a blank line, so 0 reviewer sessions start):
+    // even if complete, reviewer is null -> reviewCoversWholePullRequest returns false ->
+    // decision produces neutral "was checked" line at most, NEVER "found no issues".
+    git(repo, "checkout", "-q", "main");
+    writeFileSync(join(repo, "app.js"), "export const v = 0;\n\nexport const keep = 1;\n");
+    git(repo, "add", "app.js");
+    git(repo, "commit", "-qm", "add blank line on main");
+    const mainWithBlank = git(repo, "rev-parse", "HEAD").trim();
+    pushToBareThenSetUrl(repo, bare, "main");
+
+    writeFileSync(
+      join(repo, ".openqodex", "config.yaml"),
+      "version: 1\nscanners:\n  disable: [gitleaks, semgrep, osv-scanner, trivy]\nreview:\n  stages: true\n  reviewers:\n    - tool: claude\n      model: opus\n      effort: medium\n",
+    );
+    git(repo, "add", ".openqodex/config.yaml");
+    git(repo, "commit", "-qm", "enable staged");
+    const mainStaged = git(repo, "rev-parse", "HEAD").trim();
+    pushToBareThenSetUrl(repo, bare, "main");
+
+    git(repo, "checkout", "-q", "-b", "feat/blank-delete");
+    writeFileSync(join(repo, "app.js"), "export const v = 0;\nexport const keep = 1;\n");
+    git(repo, "add", "app.js");
+    git(repo, "commit", "-qm", "delete blank line only");
+    const cBlank = git(repo, "rev-parse", "HEAD").trim();
+    let sessionsStarted = 0;
+    const countingDriver: ReviewerDriver = {
+      name: "claude",
+      traced: true,
+      detect: async () => ({ ok: true, version: "9.9.9", bin: "/fake/claude" }),
+      start(): ReviewerSession {
+        sessionsStarted++;
+        return stubReviewer(0).start({ snapshotDir: repo, deadline: Date.now() + 60_000, bin: "/fake/claude", web: false });
+      },
+    };
+    expect(await runReview({ flags: global, scope: {}, noGraph: true, timeoutMs: 60_000, drivers: [countingDriver] })).toBe(0);
+    expect(sessionsStarted).toBe(0);
+    pushToBareThenSetUrl(repo, bare, "feat/blank-delete");
+
+    const stagedCfg = loadConfig(repo, undefined, { runtimeVersion: "0.29.3" }).config;
+    const matchedBlank = await matchReviewedCommit({ repoRoot: repo, home, config: stagedCfg, remote: "origin", branch: "feat/blank-delete", commitSha: cBlank });
+    expect(matchedBlank).not.toBeNull();
+    expect(matchedBlank!.line.reviewer).toBeNull();
+
+    const coversBlank = await reviewCoversWholePullRequest({
+      repoRoot: repo,
+      remote: "origin",
+      matched: matchedBlank!,
+      prHeadSha: cBlank,
+      prBaseRef: "main",
+      prBaseSha: mainStaged,
+    });
+    expect(coversBlank).toBe(false);
+
+    const decisionBlank = decideCommentText({
+      matched: {
+        commitSha: cBlank,
+        coversWholePr: coversBlank,
+        hasOpenFindings: matchedBlank!.hasOpenFindings,
+        firstReviewFindings: matchedBlank!.firstReviewFindings,
+      },
+      allowStaleUpdate: true,
+      existingMarkerBodies: [],
+    });
+    expect(decisionBlank.action).toBe("write");
+    if (decisionBlank.action === "write") {
+      expect(decisionBlank.textInput.kind).toBe("checked");
+      expect(decisionBlank.body).toContain(`Commit ${cBlank.slice(0, 7)} was checked with OpenQodex before push.`);
+      expect(decisionBlank.body).not.toContain("found no issues");
+    }
+    void mainSha;
+    void mainWithBlank;
   }, 60_000);
 });
 

@@ -573,6 +573,10 @@ export async function runReview(o: ReviewOptions): Promise<number> {
     write({ ...files, ...extra });
     const recordHistoryDraft = (finalStatus: "complete" | "incomplete"): void => {
       const keyed = keyedClosed !== null || out.report.completion?.contract === "openqodex-model-review-1";
+      const keyedCalled =
+        out.report.completion?.contract === "openqodex-model-review-1"
+          ? out.report.completion.reviewer.calls > 0
+          : keyedClosed !== null && keyedClosed.completion.reviewer.calls > 0;
       historyDraft = {
         v: 1,
         type: "review",
@@ -585,7 +589,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
         status: finalStatus,
         verdict: finalStatus === "incomplete" ? "incomplete" : out.report.verdict,
         counts: finalStatus === "incomplete" ? emptyCounts() : severityCounts(out.report),
-        reviewer: keyed ? "keyed" : reviewerProps().reviewer,
+        reviewer: keyed ? (keyedCalled ? "keyed" : null) : reviewerProps().reviewer,
         mode: out.report.review_mode?.mode ?? (usage.staged ? "staged" : "one-step"),
         ms: out.report.timings?.total_ms ?? Math.max(0, Date.now() - reviewStartedAt),
       };
