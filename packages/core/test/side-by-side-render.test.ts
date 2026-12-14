@@ -43,7 +43,8 @@ describe("a side by side review's reviewers in the outputs", () => {
     const r = report({ seats: two({ status: "timed_out", reason: "the reviewer timed out and was stopped at the 30 minute cap", merged: false }) });
     const out = renderReceipt(r, { html: "r.html", md: "r.md" });
     expect(out).toContain("Reviewers: 1 of 2 finished.\n- claude:opus finished. 3 findings, 1 only it found.\n- codex timed out. The reviewer timed out and was stopped at the 30 minute cap. It gave no answer.");
-    expect(out).toContain("1. Critical security: Search query built from request input (src/search.ts:42) [claude:opus, codex]");
+    expect(out).toContain(" 1  critical security  Search query built from request input [claude:opus, codex]");
+    expect(out).toContain("src/search.ts:42");
   });
 
   it("3. a reviewer that timed out with findings kept says so", () => {
@@ -78,20 +79,25 @@ describe("a side by side review's reviewers in the outputs", () => {
     expect(md).toContain("C1: raised by claude:opus, dropped by codex (not reachable)");
   });
 
-  it("6b. side by side, observations and possible issues end with who found them, as findings do (review finding 33)", () => {
+  it("6b. side by side, observations and possible issues are counted in the receipt and keep who found them in report.md and HTML", () => {
     const r = report({ seats: two({}), observations: [finding({ severity: "minor", category: "maintainability", title: "Long function", line_number: 7, line_end: 7, found_by: ["codex"] })], possible: [finding({ title: "Maybe unchecked input", line_number: 9, line_end: 9, found_by: ["claude:opus", "codex"] })] });
     const out = renderReceipt(r, { html: "r.html", md: "r.md" });
-    expect(out).toMatch(/Long function \(src\/search\.ts:7\) \[codex\]$/m);
-    expect(out).toMatch(/Maybe unchecked input \(src\/search\.ts:9\) \[claude:opus, codex\]$/m);
-    const alone = renderReceipt({ ...r, seats: undefined }, { html: "r.html", md: "r.md" });
-    expect(alone).toMatch(/Long function \(src\/search\.ts:7\)$/m);
+    expect(out).toContain("Not counted, number 2: 1 observation.");
+    expect(out).toContain("Not counted, number 3: 1 possible issue.");
+    const html = renderHtml({ report: r, display: null, version: "0.0.0" });
+    expect(html).toContain("Found by: codex.");
+    expect(html).toContain("Found by: claude:opus, codex.");
+    const md = renderReview(r, { format: "markdown" });
+    expect(md).toContain("- **Found by:** codex");
+    expect(md).toContain("- **Found by:** claude:opus, codex");
   });
 
   it("6. a report with no seats has no Reviewers block and no names after its findings", () => {
     const r = report({ findings: [finding()] });
     expect(renderReceipt(r, { html: "r.html", md: "r.md" })).not.toContain("Reviewers:");
-    expect(renderReceipt(r, { html: "r.html", md: "r.md" })).toContain("(src/search.ts:42)\n");
-    const html = renderHtml({ report: r, display: null, paths: { html: "r.html", md: "r.md", json: "r.json" }, version: "0.0.0" } as unknown as Parameters<typeof renderHtml>[0]);
+    expect(renderReceipt(r, { html: "r.html", md: "r.md" })).toContain("src/search.ts:42\n");
+    expect(renderReceipt(r, { html: "r.html", md: "r.md" })).not.toContain("[claude:opus");
+    const html = renderHtml({ report: r, display: null, version: "0.0.0" });
     expect(html).not.toContain('id="reviewers"');
   });
 

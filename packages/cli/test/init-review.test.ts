@@ -46,10 +46,10 @@ import { delimiter, dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { gitDirs, gitPath, inWorkTree, repoRootOf } from "../src/agents/git.js";
-import { reviewAfterInit } from "../src/commands/init-review.js";
+import { noUpstreamBaseHint, reviewAfterInit } from "../src/commands/init-review.js";
 import { DEPTH_ENV } from "@openqodex/review";
 import type { ReviewerDriver, ReviewerSession, Turn } from "@openqodex/review";
-import { agentFreePath, cli, inTerminal, sandbox, snapshot } from "./init-helpers.js";
+import { agentFreePath, cli, globalConfigHook, inTerminal, sandbox, snapshot } from "./init-helpers.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -124,8 +124,8 @@ afterEach(() => {
 describe("the review init ends with", () => {
   it("1. with a change, prints the receipt of a complete review, whose report names the reviewer", async () => {
     const driver = fake();
-    await reviewAfterInit({ repoRoot: repo(true), runner: "openqodex", interactive: false, drivers: [driver] });
-    expect(driver.started).toBe(2);
+    await reviewAfterInit({ repoRoot: repo(true), runner: "openqodex", drivers: [driver] });
+    expect(driver.started).toBe(1);
     // The config disables both scanners: the developer's choice, not a gap.
     expect(out).toContain("Passed: no findings");
     const md = /^Markdown: (\/.+\/report\.md)$/m.exec(out)?.[1];
@@ -141,7 +141,7 @@ describe("the review init ends with", () => {
       const session = start(opts);
       return { ...session, send: async (text: string) => ({ ...(await session.send(text)), finalText: "not an answer" }) };
     };
-    await expect(reviewAfterInit({ repoRoot: repo(true), runner: "openqodex", interactive: false, drivers: [driver] })).resolves.toBe("incomplete");
+    await expect(reviewAfterInit({ repoRoot: repo(true), runner: "openqodex", drivers: [driver] })).resolves.toBe("incomplete");
     expect(out).toContain("First review: incomplete.");
   });
 
@@ -162,7 +162,7 @@ describe("the review init ends with", () => {
         },
       };
     };
-    await expect(reviewAfterInit({ repoRoot: dir, runner: "openqodex", interactive: false, drivers: [driver] })).resolves.toBe("incomplete");
+    await expect(reviewAfterInit({ repoRoot: dir, runner: "openqodex", drivers: [driver] })).resolves.toBe("incomplete");
     expect(out).toContain("First review: incomplete (report.html could not be written).");
     expect(out).not.toContain("nothing to review");
   });
@@ -178,7 +178,7 @@ describe("the review init ends with", () => {
       writeFileSync(join(process.env.OPENQODEX_HOME!, "tools", tool, ".lock"), `${process.pid} test\n`);
     }
     const started = Date.now();
-    const ended = await reviewAfterInit({ repoRoot: dir, runner: "openqodex", interactive: false, drivers: [fake()], installWaitMs: 1500 });
+    const ended = await reviewAfterInit({ repoRoot: dir, runner: "openqodex", drivers: [fake()], installWaitMs: 1500 });
     expect(Date.now() - started).toBeGreaterThanOrEqual(1500);
     expect(Date.now() - started).toBeLessThan(30_000);
     expect(ended).toBe("finished");
@@ -186,12 +186,12 @@ describe("the review init ends with", () => {
     expect(out + err).not.toContain("installs are off");
   });
 
-  it("3. with no change and no terminal, prints the three commands and asks nothing", async () => {
+  it("3. with no change, prints the three commands and asks nothing", async () => {
     const driver = fake();
-    const ask = vi.fn();
-    await reviewAfterInit({ repoRoot: repo(false), runner: "openqodex", interactive: false, drivers: [driver], ask });
-    expect(ask).not.toHaveBeenCalled();
+    await reviewAfterInit({ repoRoot: repo(false), runner: "openqodex", drivers: [driver] });
     expect(driver.started).toBe(0);
+    expect(out).toContain("No change to review against HEAD.");
+    expect(out).not.toContain("openqodex review --base main");
     expect(out).toContain("openqodex review --all");
     expect(out).toContain("openqodex review '#<number>'");
     expect(out).toContain("openqodex review <branch>");
@@ -200,22 +200,15 @@ describe("the review init ends with", () => {
 
   it("3b. with no change and only keyed providers ready, does not offer the whole repository (review finding 21)", async () => {
     const driver = fake();
-    await reviewAfterInit({ repoRoot: repo(false), runner: "openqodex", interactive: false, drivers: [driver], wholeRepo: false });
+    await reviewAfterInit({ repoRoot: repo(false), runner: "openqodex", drivers: [driver], wholeRepo: false });
     expect(out).not.toContain("openqodex review --all");
     expect(out).toContain("openqodex review '#<number>'");
     expect(out).toContain("openqodex review <branch>");
   });
 
-  it("with no change and the answer not now, reviews nothing", async () => {
-    const driver = fake();
-    await reviewAfterInit({ repoRoot: repo(false), runner: "openqodex", interactive: true, drivers: [driver], ask: async () => null });
-    expect(driver.started).toBe(0);
-    expect(out).toContain("First review: skipped");
-  });
-
   it("2. a review that cannot start is reported and never throws", async () => {
     const none: ReviewerDriver = { name: "claude", traced: true, detect: async () => ({ ok: false, missing: "claude is not installed", fix: "install it" }), start: () => { throw new Error("no"); } };
-    await expect(reviewAfterInit({ repoRoot: repo(true), runner: "openqodex", interactive: false, drivers: [none] })).resolves.toBe("unavailable");
+    await expect(reviewAfterInit({ repoRoot: repo(true), runner: "openqodex", drivers: [none] })).resolves.toBe("unavailable");
     expect(err).toContain("Full review unavailable");
     expect(out).toContain("First review: unavailable.");
   });
@@ -263,8 +256,8 @@ describe("init as a subprocess", () => {
     const r = cli(s, ["init", "--yes", "--agent", "claude-code", "--hook", "none", "--no-repo"], { review: true });
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain("No reviewer can start yet");
-    expect(r.stdout).toContain("claude: Claude Code (claude) is not on PATH; install Claude Code and log in");
-    expect(r.stdout).toContain("codex: Codex (codex) is not on PATH");
+    expect(r.stdout).toContain("Claude Code (claude) is not on PATH; install Claude Code and log in");
+    expect(r.stdout).toContain("Codex (codex) is not on PATH");
     expect(r.stdout).toContain(`'${join(s.oqHome, "bin/openqodex")}' review --agent`);
     expect(r.stdout).toContain("First review: unavailable.");
     expect(r.stdout).not.toContain("Reviewing your change now");
@@ -309,7 +302,7 @@ describe("init as a subprocess", () => {
     writeFileSync(join(s.repo, "notes.txt"), "one line\n");
     const r = cli(s, ["init", "--yes", "--agent", "claude-code", "--agent", "cursor", "--hook", "pre-push", "--no-repo"], { env: { PATH: `${standIn()}${delimiter}${agentFreePath()}` }, review: true });
     expect(r.status, r.stderr).toBe(0);
-    expect(existsSync(join(s.repo, ".git/hooks/pre-push"))).toBe(true);
+    expect(existsSync(join(s.repo, ".git/hooks/pre-push")) || globalConfigHook(s) !== null).toBe(true);
     expect(readFileSync(join(s.repo, ".git/info/exclude"), "utf8")).toContain(".cursor");
     expect(r.stderr).not.toContain("did not run");
     expect(r.stdout).toContain("Reviewer ready: Claude Code 9.9.9");
@@ -323,7 +316,7 @@ describe("init as a subprocess", () => {
     const s = sandbox({ "README.md": "hello\n", ...NO_DOWNLOADS });
     const r = cli(s, ["init", "--yes", "--agent", "claude-code", "--hook", "none", "--no-repo"], { env: { PATH: `${standIn()}${delimiter}${agentFreePath()}` }, review: true });
     expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout).toContain("No change to review here");
+    expect(r.stdout).toContain("No change to review against HEAD.");
     expect(r.stdout).toContain("review <branch>");
   });
 
@@ -346,6 +339,103 @@ describe("init as a subprocess", () => {
       expect(r.stdout).not.toContain("No change to review here");
     }
   });
+
+  it("five first-review edge cases with the model provider stand-in (change 1, clean 0, no commit 0, new files only 1, second init 0)", () => {
+    const countingStandIn = (counterFile: string): string => {
+      const dir = tempDir("oq-init-review-count-");
+      writeFileSync(
+        join(dir, "claude"),
+        [
+          `#!${process.execPath}`,
+          "const fs = require('node:fs');",
+          "const args = process.argv.slice(2);",
+          "if (args[0] === '--version') { console.log('9.9.9 (Claude Code)'); process.exit(0); }",
+          "if (args[0] === 'auth') { console.log(JSON.stringify({ loggedIn: true })); process.exit(0); }",
+          `fs.appendFileSync(${JSON.stringify(counterFile)}, 'call\\n');`,
+          `const stagedAnswer = ${stagedAnswer.toString()};`,
+          "let id = 'missing';",
+          "const say = (e) => process.stdout.write(JSON.stringify(e) + '\\n');",
+          "say({ type: 'system', subtype: 'init', session_id: 'fake', tools: ['Glob', 'Grep', 'Read'], mcp_servers: [] });",
+          "let buf = '';",
+          "process.stdin.setEncoding('utf8');",
+          "process.stdin.on('data', (chunk) => {",
+          "  buf += chunk;",
+          "  for (let nl = buf.indexOf('\\n'); nl !== -1; nl = buf.indexOf('\\n')) {",
+          "    const text = JSON.parse(buf.slice(0, nl)).message.content;",
+          "    buf = buf.slice(nl + 1);",
+          "    id = /`change_id`: `([0-9a-f]{12})`/.exec(text)?.[1] ?? id;",
+          "    const result = stagedAnswer(text, JSON.stringify({ version: 2, change_id: id, summary: 'Checked.', findings: [], dropped: [] }), () => '');",
+          "    say({ type: 'result', subtype: 'success', is_error: false, num_turns: 1, result });",
+          "  }",
+          "});",
+          "",
+        ].join("\n"),
+      );
+      chmodSync(join(dir, "claude"), 0o755);
+      return dir;
+    };
+    const countOf = (file: string): number => (existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean).length : 0);
+    const cfg = { ".openqodex/config.yaml": "review:\n  stages: false\nscanners:\n  disable: [semgrep, gitleaks]\n" };
+
+    // 1. Tracked change: 1 reviewer call, no "say review my change" closing line.
+    const c1 = join(tempDir("oq-count-1-"), "calls");
+    const s1 = sandbox({ "README.md": "hello\n", ...cfg });
+    writeFileSync(join(s1.repo, "README.md"), "hello world\n");
+    const r1 = cli(s1, ["init", "--yes", "--agent", "claude-code", "--hook", "none", "--no-repo"], { env: { PATH: `${countingStandIn(c1)}${delimiter}${agentFreePath()}` }, review: true });
+    expect(r1.status, r1.stderr).toBe(0);
+    expect(countOf(c1)).toBe(1);
+    expect(r1.stdout).toContain("First review: finished.");
+    expect(r1.stdout).not.toContain('say "review my change with openqodex"');
+
+    // 2. Clean repo in a terminal: 0 reviewer calls, no clean-repo menu, prints base + three commands + closing line, and no false --base main hint on main with no remote.
+    const c2 = join(tempDir("oq-count-2-"), "calls");
+    const s2 = sandbox({ "README.md": "hello\n", ...cfg });
+    const r2 = inTerminal(s2, ["init", "--agent", "claude-code", "--hook", "none", "--no-repo"], [["Write these files?", "\r"]], { env: { PATH: `${countingStandIn(c2)}${delimiter}${agentFreePath()}` }, review: true });
+    expect(r2.status, r2.stdout).toBe(0);
+    expect(countOf(c2)).toBe(0);
+    expect(r2.stdout).not.toContain("What should OpenQodex review?");
+    expect(r2.stdout).toContain("HEAD");
+    expect(r2.stdout).not.toContain("--base main");
+    expect(r2.stdout).toContain("review --all");
+    expect(r2.stdout).toContain("review '#<number>'");
+    expect(r2.stdout).toContain("review <branch>");
+    expect(r2.stdout).toContain("First review: skipped");
+    expect(r2.stdout).toContain('say "review my change with openqodex"');
+
+    // 3. No commit yet: 0 reviewer calls, skipped before "Reviewing your change now".
+    const c3 = join(tempDir("oq-count-3-"), "calls");
+    const s3 = sandbox();
+    const emptyRepo = tempDir("oq-no-commit-");
+    git(emptyRepo, "init", "-q", "-b", "main");
+    mkdirSync(join(emptyRepo, ".openqodex"), { recursive: true });
+    writeFileSync(join(emptyRepo, ".openqodex/config.yaml"), cfg[".openqodex/config.yaml"]);
+    writeFileSync(join(emptyRepo, "draft.txt"), "not committed yet\n");
+    const r3 = cli(s3, ["init", "--yes", "--agent", "claude-code", "--hook", "none", "--no-repo"], { cwd: emptyRepo, env: { PATH: `${countingStandIn(c3)}${delimiter}${agentFreePath()}` }, review: true });
+    expect(r3.status, r3.stderr).toBe(0);
+    expect(countOf(c3)).toBe(0);
+    expect(r3.stdout).not.toContain("Reviewing your change now");
+    expect(r3.stdout).toContain("First review: skipped (no commit yet; commit once, then run review).");
+    expect(r3.stdout).toContain('say "review my change with openqodex"');
+
+    // 4. New untracked files only: 1 reviewer call, finishes.
+    const c4 = join(tempDir("oq-count-4-"), "calls");
+    const s4 = sandbox({ "README.md": "hello\n", ...cfg });
+    writeFileSync(join(s4.repo, "fresh.txt"), "new untracked file\n");
+    const r4 = cli(s4, ["init", "--yes", "--agent", "claude-code", "--hook", "none", "--no-repo"], { env: { PATH: `${countingStandIn(c4)}${delimiter}${agentFreePath()}` }, review: true });
+    expect(r4.status, r4.stderr).toBe(0);
+    expect(countOf(c4)).toBe(1);
+    expect(r4.stdout).toContain("First review: finished.");
+    expect(r4.stdout).not.toContain('say "review my change with openqodex"');
+
+    // 5. Second init that wrote nothing: 0 reviewer calls, prints closing line.
+    const c5 = join(tempDir("oq-count-5-"), "calls");
+    const r5 = cli(s4, ["init", "--yes", "--agent", "claude-code", "--hook", "none", "--no-repo"], { env: { PATH: `${countingStandIn(c5)}${delimiter}${agentFreePath()}` }, review: true });
+    expect(r5.status, r5.stderr).toBe(0);
+    expect(countOf(c5)).toBe(0);
+    expect(r5.stdout).toContain("Nothing to change");
+    expect(r5.stdout).not.toContain("Reviewing your change now");
+    expect(r5.stdout).toContain('say "review my change with openqodex"');
+  }, 120_000);
 });
 
 describe("10. a declined install", () => {
@@ -426,17 +516,17 @@ describe("7. what init wrote is not part of the first review", () => {
     writeFileSync(join(dir, "CLAUDE.md"), mine);
     appendFileSync(join(dir, "CLAUDE.md"), "\n<!-- openqodex -->\nReview before you push.\n");
     const driver = seeing("CLAUDE.md");
-    await reviewAfterInit({ repoRoot: dir, runner: "openqodex", interactive: false, drivers: [driver], initFiles: new Map([[join(dir, "CLAUDE.md"), mine]]) });
-    expect(driver.seen).toEqual([mine, mine]);
+    await reviewAfterInit({ repoRoot: dir, runner: "openqodex", drivers: [driver], initFiles: new Map([[join(dir, "CLAUDE.md"), mine]]) });
+    expect(driver.seen).toEqual([mine]);
   });
 
   it("a file init created is the whole change: nothing is reviewed", async () => {
     const dir = repo(false);
     writeFileSync(join(dir, "AGENTS.md"), "<!-- openqodex -->\nReview before you push.\n");
     const driver = seeing("AGENTS.md");
-    await reviewAfterInit({ repoRoot: dir, runner: "openqodex", interactive: false, drivers: [driver], initFiles: new Map([[join(dir, "AGENTS.md"), null]]) });
+    await reviewAfterInit({ repoRoot: dir, runner: "openqodex", drivers: [driver], initFiles: new Map([[join(dir, "AGENTS.md"), null]]) });
     expect(driver.seen).toEqual([]);
-    expect(out).toContain("No change to review here");
+    expect(out).toContain("No change to review against HEAD.");
   });
 });
 
@@ -464,5 +554,56 @@ describe("which files init writes count as work tree files", () => {
     const folders = await gitDirs(dir);
     expect(inWorkTree(dir, folders, join(dir, "CLAUDE.md"))).toBe(true);
     expect(inWorkTree(dir, folders, join(dir, ".git", "info", "exclude"))).toBe(false);
+  });
+});
+
+describe("first review start line and no-upstream default branch hint", () => {
+  it("names the file count, the 30 minute limit and Ctrl-C instead of claiming a few minutes", async () => {
+    const dir = repo(true);
+    writeFileSync(join(dir, "extra.txt"), "second file\n");
+    const driver = fake();
+    await reviewAfterInit({ repoRoot: dir, runner: "openqodex", drivers: [driver] });
+    expect(out).toContain("Reviewing your change now (2 files). A large change takes longer, up to 30 minutes. Ctrl-C stops it and loses nothing.");
+    expect(out).not.toContain("This takes a few minutes.");
+  });
+
+  it("prints no false --base main hint on master or on the default branch, and resolves the real default branch from origin/HEAD", async () => {
+    // Local repo on master with no remote: no default branch can be found, so no --base hint.
+    const masterDir = tempDir("oq-master-no-remote-");
+    git(masterDir, "init", "-q", "-b", "master");
+    writeFileSync(join(masterDir, "README.md"), "hello\n");
+    mkdirSync(join(masterDir, ".openqodex"), { recursive: true });
+    writeFileSync(join(masterDir, ".openqodex/config.yaml"), NO_DOWNLOADS[".openqodex/config.yaml"]);
+    git(masterDir, "add", "-A");
+    git(masterDir, "commit", "-qm", "Base");
+    await reviewAfterInit({ repoRoot: masterDir, runner: "openqodex", drivers: [fake()] });
+    expect(out).toContain("No change to review against HEAD. This branch has no upstream.");
+    expect(out).not.toContain("--base");
+    expect(await noUpstreamBaseHint(masterDir, null)).toBeNull();
+
+    // Repo cloned from a bare origin whose default branch is trunk:
+    // on trunk -> no hint; on feature -> resolves origin/trunk, never hardcoded main.
+    const origin = tempDir("oq-origin-trunk-");
+    git(origin, "init", "-q", "--bare", "-b", "trunk");
+    const seed = tempDir("oq-seed-trunk-");
+    git(seed, "init", "-q", "-b", "trunk");
+    writeFileSync(join(seed, "README.md"), "hello\n");
+    mkdirSync(join(seed, ".openqodex"), { recursive: true });
+    writeFileSync(join(seed, ".openqodex/config.yaml"), NO_DOWNLOADS[".openqodex/config.yaml"]);
+    git(seed, "add", "-A");
+    git(seed, "commit", "-qm", "Base");
+    git(seed, "remote", "add", "origin", origin);
+    git(seed, "push", "-q", "origin", "trunk");
+
+    const clone = tempDir("oq-clone-trunk-");
+    git(clone, "clone", "-q", origin, ".");
+    git(clone, "branch", "--unset-upstream");
+    out = "";
+    await reviewAfterInit({ repoRoot: clone, runner: "openqodex", drivers: [fake()] });
+    expect(out).not.toContain("--base");
+    expect(await noUpstreamBaseHint(clone, null)).toBeNull();
+
+    git(clone, "checkout", "-q", "-b", "feature");
+    expect(await noUpstreamBaseHint(clone, null)).toBe("origin/trunk");
   });
 });

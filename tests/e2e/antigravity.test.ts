@@ -75,7 +75,7 @@ function home(): string {
 
 function review(dir: string, oqHome: string, path: string, extraArgs: string[] = []): { status: number | null; stdout: string; stderr: string } {
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: tempDir("oq-agy-e2e-user-"), OPENQODEX_HOME: oqHome, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", OPENQODEX_AUTO_UPDATE: "0", PATH: [path, dirname(process.execPath), process.env.PATH].join(delimiter) };
-  for (const k of ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CURSOR_AGENT", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "NODE_OPTIONS", "OPENQODEX_REVIEW_DEPTH"]) delete env[k];
+  for (const k of ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CURSOR_AGENT", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "NODE_OPTIONS", "OPENQODEX_REVIEW_DEPTH", "OPENQODEX_ANTIGRAVITY"]) delete env[k];
   const p = spawnSync(process.execPath, [bin, "review", "--no-install", "--only", "sqllint", "--no-color", ...extraArgs], { cwd: dir, env, encoding: "utf8", timeout: 240_000 });
   return { status: p.status, stdout: p.stdout ?? "", stderr: p.stderr ?? String(p.error ?? "") };
 }

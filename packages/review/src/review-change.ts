@@ -70,6 +70,7 @@ import {
   seatNames,
   passedLines,
   REVIEWER_SPECS,
+  defaultReviewerEffort,
   hostReviewer,
   reviewerSpec,
   reviewerLabel,
@@ -112,7 +113,7 @@ import { PacketCollision, PacketLeak, renderImpactBlock, writePacket } from "@op
 import type { Answer, Graph, GraphStore, Lease } from "@openqodex/graph";
 import { createToolResolver, isSettingsFilePath } from "@openqodex/scanners";
 import { meterSession } from "./agent-usage.js";
-import { BREACH, SNAPSHOT_CHANGED, TIMED_OUT, boundaryTurn, cannotServe, isBreach, startUnchecked } from "./agents/driver.js";
+import { SILENCE_TIMED_OUT, SNAPSHOT_CHANGED, TIMED_OUT, cannotServe, startUnchecked } from "./agents/driver.js";
 import type { Detected, ReviewerDriver, ReviewerSession, Turn } from "./agents/driver.js";
 import { checkContext, guardIntent, useContext } from "./context.js";
 import type { ContextItem } from "./context.js";
@@ -134,7 +135,7 @@ import { incompleteDetail, stoppedDetail } from "./outcome.js";
 import type { StagedCause } from "./outcome.js";
 import { disagreementsOf, mergeFindings, mergeSeats, possibleAfterSecond, runSecondReviewer, withSecondReviewer } from "./second.js";
 import type { SecondRun } from "./second.js";
-import { buildGraphRun, buildHotSpots, nothingToReviewLine, ruleCoverage, scanChange, wholeRepoLenses } from "./pipeline.js";
+import { buildGraphRun, buildHotSpots, nothingToReviewLine, reviewScopeLine, ruleCoverage, scanChange, wholeRepoLenses } from "./pipeline.js";
 import type { GraphHost, PipelineResult, ScanHost } from "./pipeline.js";
 import { decideIncremental } from "./incremental.js";
 import type { IncrementalDecision, ReviewScope } from "./incremental.js";
@@ -264,6 +265,9 @@ export type ReviewInputs = {
   // out, config.stages decides, and the brief, the answer and the report
   // keep their shape.
   mode?: ReviewModeInput;
+  // Shared pool cap for live staged reviewer sessions. Left unset in library
+  // calls (defaults to 4); the CLI sets 3 on <= 8.5 GB laptops and 4 above.
+  sessionConcurrency?: number;
 };
 
 // The limits `auto` holds a change to before it picks one-step: changed
@@ -400,10 +404,11 @@ export type ReviewCoreResult =
   | { ended: "nothing"; lineless?: true }
   // No reviewer could start, or its boundary could not be shown for this
   // run: the scan's candidates stay unchecked.
-  // `started` and `usage`: a list whose every entry failed or was passed
-  // over after one had started; the calls those runs made. `seats`: side by
-  // side, every seat's own result, when no seat could review.
-  | { ended: "unavailable"; reasons: string[]; change: Change; scan: ScanResult; secrets: string[]; started?: true; usage?: { calls: CallRecord[]; totals: UsageTotals }; seats?: SeatRun[] }
+  // `started`, `usage`, `sent_to`, and `keyless`: a list whose every entry
+  // failed or was passed over after one had started; the calls those runs
+  // made and the keyed hosts the change reached. `seats`: side by side,
+  // every seat's own result, when no seat could review.
+  | { ended: "unavailable"; reasons: string[]; change: Change; scan: ScanResult; secrets: string[]; started?: true; usage?: { calls: CallRecord[]; totals: UsageTotals }; sent_to?: string[]; keyless?: string[]; seats?: SeatRun[] }
   // The reviewer ran. `report` carries the completion record and says
   // incomplete when the record does; `display` is the code report.html shows.
   // `usage`: one record per round, from the driver's running totals.
@@ -867,9 +872,21 @@ async function prepare(inputs: ReviewInputs, deps: ReviewDeps, scanHost: ScanHos
     noLines();
     return null;
   }
-  say(`Reviewing the change against ${change.baseRef}: ${change.stats.files} ${change.stats.files === 1 ? "file" : "files"}, +${change.stats.additions} -${change.stats.deletions}`);
   clock.enter("scan");
-  const p = await scanChange({ repoRoot, workDir: snap.tree, config, change, only, skip, host: scanHost });
+  // Hold the final Scanners: summary until reviewScopeLine has printed with
+  // secrets redacted, so a secret in a file name is never printed to stderr
+  // while keeping the progress line order unchanged.
+  let stage: string | null = null;
+  const scopedHost: ScanHost = {
+    ...scanHost,
+    onProgress: (line) => {
+      if (line.startsWith("Scanners:")) stage = line;
+      else scanHost.onProgress(line);
+    },
+  };
+  const p = await scanChange({ repoRoot, workDir: snap.tree, config, change, only, skip, host: scopedHost });
+  say(reviewScopeLine(change, p.secrets));
+  if (stage !== null) say(stage);
   return { p, snapshot: snap, tree: treeSha };
 }
 
@@ -1190,6 +1207,10 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     // The result is not yet handed to the host: the caller does that.
     const reviewWith = async (seat: Seat | null, deadline: number, ctx: SeatState): Promise<SeatResult | { restart: PassedReviewer["outcome"]; reason: string; calls: CallRecord[] }> => {
       const { say, warn, clock, passed } = ctx;
+      const singleSent = (): Pick<Report, "sent_to" | "keyless"> =>
+        ctx.seat === null && ctx.sentTo.length > 0
+          ? redactStored({ sent_to: [...ctx.sentTo], ...(ctx.keyless.length > 0 ? { keyless: [...ctx.keyless] } : {}) }, p.secrets)
+          : {};
       let session: (Speaker & { close(): Promise<void>; kill?(): void }) | null = null;
       const agent = seat !== null && "driver" in seat ? seat : null;
       const keyed = seat !== null && "keyed" in seat ? seat.keyed : null;
@@ -1223,16 +1244,18 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       // coverage is the brief and the correction rounds only. The brain's own
       // log of a model reviewer's tools is complete.
       const traced = agent ? agent.driver.traced : true;
-      // The list entry's model and effort, for either agent; none for `auto`
-      // or a reviewer named alone, which take their agent's own default.
-      const tuned = { ...(agent?.entry?.model !== undefined ? { model: agent.entry.model } : {}), ...(agent?.entry?.effort !== undefined ? { effort: agent.entry.effort } : {}) };
+      // The list entry's model and effort, with medium as the runtime default
+      // effort for tools that take reasoning effort (Claude Code, Codex) so
+      // an entry, auto run or bare --reviewer never falls back to high.
+      const effort = agent?.entry?.effort ?? (agent ? defaultReviewerEffort(agent.driver.name) : undefined);
+      const tuned = { ...(agent?.entry?.model !== undefined ? { model: agent.entry.model } : {}), ...(effort !== undefined ? { effort } : {}) };
       const label = agent ? `${agent.driver.name} ${agent.version}${tuned.model !== undefined ? `, model ${tuned.model}` : ""}${tuned.effort !== undefined ? `, effort ${tuned.effort}` : ""}` : keyed ? `model ${keyed.reviewer.model} through ${keyed.provider}` : `model ${model?.reviewer.model}`;
       // The first failure of this run that says the entry's model cannot
       // serve (a list only). It stops every live session at once, and no new
       // one starts: none of their answers is used.
       let unserved: string | null = null;
       // Set once any turn of this run ended in a boundary breach, whatever
-      // the driver's `traced` says (boundaryTurn).
+      // the driver's `traced` says (turn.boundary or session.breach()).
       let breached = false;
       // The first failure of this run that says a start-up could not be
       // checked. Every later session would fail the same way, so none starts.
@@ -1252,11 +1275,13 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           return false;
         }
       };
+      const modelToolBreached = (log: readonly ToolLogEntry[]): boolean =>
+        log.some((t) => t.ok && (!(TOOL_NAMES as readonly string[]).includes(t.tool) || t.inside !== true || t.inScope === false));
       const keptBoundary = async (trace: readonly TraceEntry[], log: readonly ToolLogEntry[]): Promise<boolean> =>
-        !breached && (keyed ? !log.some((t) => t.ok && (!(TOOL_NAMES as readonly string[]).includes(t.tool) || t.inside !== true || t.inScope === false)) : !(traced && crossedBoundary(trace, tools))) && (await hashTree(prep.snapshot.tree)) === before && copyIntact();
+        !breached && (keyed ? !modelToolBreached(log) : !(traced && crossedBoundary(trace, tools))) && (await hashTree(prep.snapshot.tree)) === before && copyIntact();
       const watch = async (sent: Promise<Turn>): Promise<Turn> => {
         const turn = await sent;
-        if (boundaryTurn(turn)) breached = true;
+        if (turn.boundary === true) breached = true;
         if (unchecked === null && startUnchecked(turn.failure)) unchecked = turn.failure;
         if (ctx.canRestart && seat !== null && unserved === null && cannotServe(turn.failure)) {
           unserved = turn.failure;
@@ -1315,14 +1340,15 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         (unit: ReviewUnit, pass: import("@openqodex/core").FindPass) => {
           const others = otherFilesOf(unit);
           const unitLenses = lensesForUnit(unit.files);
+          const includeContracts = pass === "all" || pass === "contracts";
           return {
             ...buildFindBrief({
               ...briefArgs,
               lenses: unitLenses,
-              neighbourhoodBlock: pass === "contracts"
+              neighbourhoodBlock: includeContracts
                 ? withCrossFile(() => renderContractsBlock(neighbourhood, unit.files), unit.files, others)
                 : withCrossFile(null, unit.files, others),
-              ...(pass === "contracts" ? { surfaceBlock: surfaceBlock(unit.files) } : {}),
+              ...(includeContracts ? { surfaceBlock: surfaceBlock(unit.files) } : {}),
             }, unit, pass),
             lenses: unitLenses,
           };
@@ -1393,16 +1419,17 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         const modelSessions: ModelSession[] = [];
         clock.enter("reviewer");
         const activeUnitCount = units.filter((u) => !(u.hunks.length > 0 && u.hunks.every((h) => h.exempt))).length;
-        say(`Reviewer: ${label}; staged review, ${activeUnitCount} units, ${activeUnitCount * 2} finder sessions, then verifiers; this takes several minutes`);
+        say(`Reviewer: ${label}; staged review, ${activeUnitCount} ${activeUnitCount === 1 ? "unit" : "units"}, ${activeUnitCount} finder ${activeUnitCount === 1 ? "session" : "sessions"}, then verifiers; this takes several minutes`);
         const stagedRun = await runStagedReview({
-          snapshotDir: prep.snapshot.tree, change, citationChange: full, scan, config, manifest: stagedManifest, secrets: p.secrets, deadline, now: deps.now, traced, model: model !== null, timedOut: inputs.timedOut, confidenceFloor: inputs.confidenceFloor, instructionFiles: instructions.files, say, stopped: () => stopped || unserved !== null || unchecked !== null,
+          snapshotDir: prep.snapshot.tree, change, citationChange: full, scan, config, manifest: stagedManifest, secrets: p.secrets, deadline, now: deps.now, traced, model: model !== null, timedOut: inputs.timedOut, confidenceFloor: inputs.confidenceFloor, instructionFiles: instructions.files, ...(inputs.sessionConcurrency !== undefined ? { sessionConcurrency: inputs.sessionConcurrency } : {}), say, stopped: () => stopped || unserved !== null || unchecked !== null,
           inventory, units, findBrief,
           onUnits: (units) => ctx.emit({ type: "staged-units", units }),
           // The verifier also gets the code around every changed file its
           // candidates cite, the cited lines of every other file, and the
           // matching docs and surfaces block for those files.
           verifyBrief: (batch) => {
-            const files = [batch.file, ...batch.candidates.flatMap((c) => c.kind === "finder" ? c.candidate.evidence.filter((e) => !e.removed).map((e) => e.file_path) : [])];
+            const ownFiles = batch.files?.length ? batch.files : [batch.file];
+            const files = [...new Set([...ownFiles, ...batch.candidates.flatMap((c) => c.kind === "finder" ? c.candidate.evidence.filter((e) => !e.removed).map((e) => e.file_path) : [])])];
             return buildVerifyBrief({ ...briefArgs, lenses: stagedLenses, neighbourhoodBlock: withCrossFile(() => renderCitedBlock(prep.snapshot.tree, batch, p.secrets), files), surfaceBlock: surfaceBlock(files) }, batch);
           },
           openSession: (role) => {
@@ -1443,22 +1470,30 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         const after = copyIntact() ? common : null;
         const sessionOrder = new Map(stagedRun.sessions.map((s, i) => [s.role, i]));
         const modelLog = modelSessions.flatMap((s) => s.log).sort((a, b) => (sessionOrder.get(a.session ?? "") ?? 0) - (sessionOrder.get(b.session ?? "") ?? 0));
+        const finishedUnitSet = new Set(stagedRun.finishedUnits);
+        const acceptedFinderRoles = new Set(stagedRun.sessions.filter((s) => s.role.startsWith("finder:") && s.failure === null && (s.unit === undefined || finishedUnitSet.has(s.unit))).map((s) => s.role));
+        const coverageTrace = traced ? stagedRun.trace.filter((t) => t.session === undefined || acceptedFinderRoles.has(t.session)) : [];
+        const coverageModelLog = modelLog.filter((t) => t.session === undefined || acceptedFinderRoles.has(t.session));
         const coverage = model
-          ? modelCoverage({ change, briefSent: true, obligations: stagedRun.obligations, briefCarried: stagedRun.briefCarried, digestCarried: stagedRun.digestCarried, toolLog: modelLog.map(modelToolEntry), delivered: stagedRun.delivered, lineCount })
-          : readCoverage({ change, obligations: stagedRun.obligations, briefCarried: stagedRun.briefCarried, digestCarried: stagedRun.digestCarried, trace: traced ? stagedRun.trace : [], lineCount, delivered: stagedRun.delivered });
+          ? modelCoverage({ change, briefSent: true, obligations: stagedRun.obligations, briefCarried: stagedRun.briefCarried, digestCarried: stagedRun.digestCarried, toolLog: coverageModelLog.map(modelToolEntry), delivered: stagedRun.delivered, lineCount })
+          : readCoverage({ change, obligations: stagedRun.obligations, briefCarried: stagedRun.briefCarried, digestCarried: stagedRun.digestCarried, trace: coverageTrace, lineCount, delivered: stagedRun.delivered });
         const notes = [...(stagedRun.report.notes ?? []), ...(ctx.runNotes ? runNotes() : [])];
-        const report = redactStored({ ...stagedRun.report, impact, ...(notes.length ? { notes } : {}), timings: clock.timings(), ...(mode.record ? { review_mode: mode.record } : {}) }, p.secrets);
+        const report = redactStored({ ...stagedRun.report, impact, ...(notes.length ? { notes } : {}), timings: clock.timings(), ...(mode.record ? { review_mode: mode.record } : {}), ...singleSent() }, p.secrets);
+        const stagedBreached = breached || stagedRun.causes.some((c) => c.cause === "boundary_breach");
+        const primaryCrossed = stagedBreached ||
+          after === null ||
+          ctx.moved ||
+          (model ? modelToolBreached(modelLog) : traced && crossedBoundary(stagedRun.trace, tools));
         if (model) {
           const evidence: ModelReviewEvidence = redactStored({
-            reviewer: "primary", model: model.reviewer.model, changeId: change.id, snapshot: { tree: prep.tree, before, after }, candidates: { total: stagedRun.required, disposed: stagedRun.disposed }, coverage, briefSent: modelSessions.some((s) => s.sentRounds > 0), toolLog: modelLog, attempts: stagedRun.usage.calls, rounds: stagedRun.sessions.reduce((n, s) => n + s.rounds, 0), submissionErrors: [], failure: null, tools: [...TOOL_NAMES], startedAt: startedIso, endedAt: new Date(deps.now()).toISOString(), durationMs: deps.now() - started, sessions: stagedRun.sessions, missing: stagedRun.missing,
+            reviewer: "primary", model: model.reviewer.model, changeId: change.id, snapshot: { tree: prep.tree, before, after }, candidates: { total: stagedRun.required, disposed: stagedRun.disposed }, coverage, briefSent: modelSessions.some((s) => s.sentRounds > 0), toolLog: modelLog, attempts: stagedRun.usage.calls, rounds: stagedRun.sessions.reduce((n, s) => n + s.rounds, 0), submissionErrors: [], failure: null, tools: [...TOOL_NAMES], startedAt: startedIso, endedAt: new Date(deps.now()).toISOString(), durationMs: deps.now() - started, sessions: stagedRun.sessions, missing: stagedRun.missing, ...(stagedBreached ? { boundary: true as const } : {}),
           }, p.secrets);
           // The optional second reviewer retains its existing single pass.
           let second: SecondRun | null = null;
           const secondModel = model.second;
           // Never after a breach: one the stages halted on, or a snapshot
           // that changed under the primary.
-          const crossed = stagedRun.causes.some((c) => c.cause === "boundary_breach") || after !== before;
-          if (secondModel && !evidence.attempts.some((a) => a.outcome === "refused") && !stopped && !crossed) {
+          if (secondModel && !evidence.attempts.some((a) => a.outcome === "refused") && !stopped && !primaryCrossed) {
             clock.enter("reviewer");
             second = await runSecondReviewer({ reviewer: secondModel, budget: model.budget, box, earlier: evidence.attempts, now: deps.now, deadline, ...secondPaced,
               started: (s) => { session = register(s, ctx); say(`Second reviewer: model ${secondModel.model} started`); },
@@ -1479,8 +1514,28 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           return { ended: "model-reviewed", neighbourhood: neighbourhoodStatus(neighbourhood), causes: stagedRun.causes, progress, report, evidence, submission: stagedRun.submission, change: full, scan, secrets: p.secrets, usage: { calls, totals: usageTotals(calls) }, rounds: redactStored(stagedRun.rounds, p.secrets), ...(second ? { second } : {}), ...(context ? { context: context.manifest } : {}), ...keyedResult(ctx, keyed), ...(stagedRun.answered ? {} : { unanswered: true as const }) };
         }
         const totals = stagedRun.usage.totals;
-        const reviewer: ReviewerRecord = { driver: agent!.driver.name, version: agent!.version, ...tuned, ...(passed.length > 0 ? { passed } : {}), pid: null, started_at: startedIso, ended_at: new Date(deps.now()).toISOString(), duration_ms: deps.now() - started, rounds: stagedRun.sessions.reduce((n, s) => n + s.rounds, 0), usage: { turns: stagedRun.sessions.reduce((n, s) => n + s.usage.turns, 0), input_tokens: totals.inputTokens, output_tokens: totals.outputTokens, cost_usd: totals.costUsd }, sessions: stagedRun.sessions };
-        const completion = redactStored(completionRecord({ change, reviewer, snapshot: { tree: prep.tree, before, after }, candidates: { total: stagedRun.required, disposed: stagedRun.disposed }, coverage, trace: stagedRun.trace, submissionErrors: [], wholeRepo: false, missing: stagedRun.missing, traced, tools }), p.secrets);
+        const reviewer: ReviewerRecord = {
+          driver: agent!.driver.name,
+          version: agent!.version,
+          ...tuned,
+          ...(passed.length > 0 ? { passed } : {}),
+          pid: null,
+          started_at: startedIso,
+          ended_at: new Date(deps.now()).toISOString(),
+          duration_ms: deps.now() - started,
+          rounds: stagedRun.sessions.reduce((n, s) => n + s.rounds, 0),
+          usage: {
+            turns: stagedRun.sessions.reduce((n, s) => n + s.usage.turns, 0),
+            input_tokens: totals.inputTokens,
+            output_tokens: totals.outputTokens,
+            ...(totals.freshInputTokens !== null ? { fresh_input_tokens: totals.freshInputTokens } : {}),
+            ...(totals.cacheReadTokens !== null ? { cache_read_tokens: totals.cacheReadTokens } : {}),
+            ...(totals.cacheWriteTokens !== null ? { cache_write_tokens: totals.cacheWriteTokens } : {}),
+            cost_usd: totals.costUsd,
+          },
+          sessions: stagedRun.sessions,
+        };
+        const completion = redactStored(completionRecord({ change, reviewer, snapshot: { tree: prep.tree, before, after }, candidates: { total: stagedRun.required, disposed: stagedRun.disposed }, coverage, trace: stagedRun.trace, submissionErrors: [], wholeRepo: false, missing: stagedRun.missing, traced, tools, ...(stagedBreached ? { boundary: true } : {}) }), p.secrets);
         report.completion = completion;
         if (completion.status !== "complete") report.verdict = "incomplete";
         return { ended: "reviewed", report, completion, display: buildDisplay({ change: full, secrets: p.secrets }), submission: stagedRun.submission, trace: redactStored(stagedRun.trace, p.secrets), change: full, secrets: p.secrets, whole: false, target: prep.target ?? null, usage: redactStored(withEarlier(ctx, stagedRun.usage), p.secrets), rounds: redactStored(stagedRun.rounds, p.secrets), verdicts: redactStored(stagedRun.verdicts, p.secrets), ...(context ? { context: context.manifest } : {}), ...(stagedRun.answered ? {} : { unanswered: true as const }) };
@@ -1490,8 +1545,17 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       // the turns reach the conversation unchanged.
       let metered: { session: ReviewerSession; calls(): CallRecord[] } | null = null;
       let pid: number | null = null;
+      const attemptCalls: CallRecord[] = [];
       clock.enter("reviewer");
       const notStarted = refused ?? (stopped ? "the review stopped before the reviewer was started" : null);
+      const startAgent = () => {
+        const nextMetered = meterSession(agentReviewer(agent!.driver, { snapshotDir: prep.snapshot.tree, deadline, bin: agent!.bin, web: inputs.web, ...tuned, secrets: p.secrets }), { driver: agent!.driver.name, now: deps.now });
+        const nextSession = register(nextMetered.session, ctx);
+        const nextPid = nextMetered.session.pid;
+        ctx.emit({ type: "started", driver: agent!.driver.name, version: agent!.version, pid: nextPid });
+        say(`Reviewer: ${label} started${nextPid !== null ? ` (process ${nextPid})` : ""}; this takes several minutes`);
+        return { metered: nextMetered, session: nextSession, pid: nextPid };
+      };
       if (notStarted === null && model) {
         modelTalk = modelSession({
           reviewer: model.reviewer,
@@ -1506,13 +1570,9 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         ctx.emit({ type: "started", driver: keyed?.provider ?? "model", version: model.reviewer.model, pid: null, ...(keyed ? { kind: "keyed" as const } : {}) });
         say(`Reviewer: ${label} started; this takes several minutes`);
       } else if (notStarted === null && agent) {
-        metered = meterSession(agentReviewer(agent.driver, { snapshotDir: prep.snapshot.tree, deadline, bin: agent.bin, web: inputs.web, ...tuned, secrets: p.secrets }), { driver: agent.driver.name, now: deps.now });
-        session = register(metered.session, ctx);
-        pid = metered.session.pid;
-        ctx.emit({ type: "started", driver: agent.driver.name, version: agent.version, pid });
-        say(`Reviewer: ${label} started${pid !== null ? ` (process ${pid})` : ""}; this takes several minutes`);
+        ({ metered, session, pid } = startAgent());
       }
-      const startedIso = new Date(deps.now()).toISOString();
+      let startedIso = new Date(deps.now()).toISOString();
       const now = deps.now();
       // The checks every answer passes, and the changed ranges a correction
       // round carries: the same for the primary and the second reviewer.
@@ -1542,7 +1602,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       const secondReview = async (m: NonNullable<ReviewDeps["model"]>, primary: ModelSession | null, first: ModelReviewEvidence): Promise<SecondRun | null> => {
         // Never after a breach: a turn that crossed its boundary, or a
         // snapshot that changed under the primary.
-        if (!m.second || primary === null || first.attempts.some((a) => a.outcome === "refused") || breached || first.snapshot.after !== first.snapshot.before) return null;
+        if (!m.second || primary === null || first.attempts.some((a) => a.outcome === "refused") || breached || first.snapshot.after !== first.snapshot.before || modelToolBreached(first.toolLog)) return null;
         const reviewer = m.second;
         return runSecondReviewer({
           reviewer,
@@ -1560,32 +1620,67 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           evidence: async (s, t, startedAt) => modelEvidence({ role: "second", model: reviewer.model, session: s, talk: t, change, snapshot: { tree: prep.tree, before: first.snapshot.after ?? first.snapshot.before, after: await hashTree(prep.snapshot.tree) }, diffFiles: brief.diffFiles, lineCount, secrets: p.secrets, startedAt }),
         });
       };
-      const talk: Conversation = session === null ? { rounds: 0, trace: [], usage: { turns: 0, input_tokens: null, output_tokens: null, cost_usd: null }, report: null, checked: null, errors: [], required: 0, disposed: 0, failure: notStarted, submission: null, delivered: [], carried: [], startedAt: now, endedAt: now } : await converse({
-        session,
-        snapshotDir: prep.snapshot.tree,
-        brief: brief.text,
-        deadline,
-        traced,
-        say,
-        now: deps.now,
-        check,
-        deliver,
-        onRound: onRound("primary"),
-        timedOut: inputs.timedOut,
-      }).finally(async () => {
-        await session?.close();
-      });
+      const runOneStep = async (): Promise<Conversation> => {
+        if (session === null) {
+          return { rounds: 0, trace: [], usage: { turns: 0, input_tokens: null, output_tokens: null, cost_usd: null }, report: null, checked: null, errors: [], required: 0, disposed: 0, failure: notStarted, submission: null, delivered: [], carried: [], startedAt: now, endedAt: now };
+        }
+        const active = session;
+        return await converse({
+          session: active,
+          snapshotDir: prep.snapshot.tree,
+          brief: brief.text,
+          deadline,
+          traced,
+          say,
+          now: deps.now,
+          check,
+          deliver,
+          onRound: onRound("primary"),
+          timedOut: inputs.timedOut,
+        }).finally(async () => {
+          await active.close();
+        });
+      };
+      let talk = await runOneStep();
       // A breach the driver saw after the last answer, when no turn was left
       // to carry it, is the review's failure, as one in a turn is.
-      const late = metered?.session.breach?.() ?? null;
-      if (late !== null && !isBreach(talk.failure)) talk.failure = late;
-      if (isBreach(talk.failure)) breached = true;
-      if (ctx.canRestart && seat !== null && cannotServe(talk.failure) && (await keptBoundary(talk.trace, modelTalk?.log ?? []))) return { restart: "failed", reason: talk.failure!, calls: metered?.calls() ?? modelTalk?.attempts ?? [] };
+      let late = metered?.session.breach?.() ?? null;
+      if (late !== null) {
+        if (talk.boundary !== true) talk.failure = late;
+        talk.boundary = true;
+      }
+      if (talk.boundary === true) breached = true;
+      // Retry once when an agent session stopped on silence and time remains.
+      if (agent && talk.failure === SILENCE_TIMED_OUT && !stopped && !breached && deps.now() < deadline && (await keptBoundary(talk.trace, [])) && !stopped) {
+        attemptCalls.push(...(metered?.calls() ?? []));
+        say(`Reviewer: ${label} produced no output for 5 minutes and was stopped; retrying once`);
+        ({ metered, session, pid } = startAgent());
+        startedIso = new Date(deps.now()).toISOString();
+        talk = await runOneStep();
+        late = metered?.session.breach?.() ?? null;
+        if (late !== null) {
+          if (talk.boundary !== true) talk.failure = late;
+          talk.boundary = true;
+        }
+        if (talk.boundary === true) breached = true;
+      }
+      if (ctx.canRestart && seat !== null && cannotServe(talk.failure) && (await keptBoundary(talk.trace, modelTalk?.log ?? []))) return { restart: "failed", reason: talk.failure!, calls: [...attemptCalls, ...(metered?.calls() ?? modelTalk?.attempts ?? [])] };
       clock.enter("finalize");
       if (talk.failure !== null) warn(`openqodex: ${talk.failure}`);
       const common = await hashTree(prep.snapshot.tree);
       ctx.moved = common !== before;
       const after = copyIntact() ? common : null;
+      const singlePassBoundary = breached || after === null || ctx.moved || (model ? modelToolBreached(modelTalk?.log ?? []) : traced && crossedBoundary(talk.trace, tools));
+      // An answer taken before any boundary breach (late breach, snapshot change,
+      // modified review copy, or outside/unallowed tool call) does not count,
+      // as in stages.ts: discard its findings and dispositions while keeping
+      // the candidate total and any submission errors.
+      if (singlePassBoundary) {
+        talk.report = null;
+        talk.checked = null;
+        talk.submission = null;
+        talk.disposed = 0;
+      }
 
       if (model) {
         const evidence = modelEvidence({ role: "primary", model: model.reviewer.model, session: modelTalk, talk, change, snapshot: { tree: prep.tree, before, after }, diffFiles: brief.diffFiles, lineCount, secrets: p.secrets, startedAt: startedIso });
@@ -1596,7 +1691,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         // where the record is built (modelReport). A host that gave the clock
         // reads it again once it has finished the report.
         const notes = ctx.runNotes ? runNotes() : [];
-        const report: Report = { ...(talk.report ?? talk.checked?.report ?? incompleteReport(full, scan, config, deps.now())), ...(notes.length ? { notes } : {}), impact, timings: clock.timings(), ...(mode.record ? { review_mode: mode.record } : {}) };
+        const report: Report = { ...(talk.report ?? talk.checked?.report ?? incompleteReport(full, scan, config, deps.now())), ...(notes.length ? { notes } : {}), impact, timings: clock.timings(), ...(mode.record ? { review_mode: mode.record } : {}), ...singleSent() };
         const calls = [...ctx.earlierCalls, ...evidence.attempts, ...(second?.evidence.attempts ?? [])];
         return { ended: "model-reviewed", neighbourhood: neighbourhoodStatus(neighbourhood), causes: [], progress: { paths: change.files.map((f) => f.path), unfinished: null }, report, evidence, submission: talk.report ? talk.submission : (talk.checked?.submission ?? talk.submission), change: full, scan, secrets: p.secrets, usage: { calls, totals: usageTotals(calls) }, rounds, ...(second ? { second } : {}), ...(context ? { context: context.manifest } : {}), ...keyedResult(ctx, keyed) };
       }
@@ -1628,6 +1723,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         failure: talk.failure,
         tools,
         traced,
+        ...(breached ? { boundary: true } : {}),
       }), p.secrets);
       // An incomplete review keeps the findings of an answer that passed every
       // check: the report prints them as the findings so far.
@@ -1638,6 +1734,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         completion,
         ...(notes.length ? { notes } : {}),
         ...(mode.record ? { review_mode: mode.record } : {}),
+        ...singleSent(),
       };
       if (completion.status !== "complete") report.verdict = "incomplete";
 
@@ -1655,13 +1752,18 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
             secrets: p.secrets,
           })
         : buildDisplay({ change: full, secrets: p.secrets });
-      const calls = [...ctx.earlierCalls, ...(metered?.calls() ?? [])];
+      const calls = [...ctx.earlierCalls, ...attemptCalls, ...(metered?.calls() ?? [])];
       report.timings = clock.timings();
       return { ended: "reviewed", report, completion, display, submission: talk.submission, trace: talk.trace, change: full, secrets: p.secrets, whole: prep.whole !== undefined, target: prep.target ?? null, usage: { calls, totals: usageTotals(calls) }, ...(context ? { context: context.manifest } : {}) };
     };
     // A stand-in's name while it reviews, told apart from every seat's entry.
     // The seats' names are made again together once they end (runSeats).
     const liveName = (entry: ReviewerEntry): string => seatNames([...(set ?? []), entry]).at(-1)!;
+    const hostMeta = (sentTo: readonly string[], keyless: readonly string[]) =>
+      redactStored({
+        ...(sentTo.length > 0 ? { sent_to: [...sentTo] } : {}),
+        ...(keyless.length > 0 ? { keyless: [...keyless] } : {}),
+      }, p.secrets);
     // One seat from its first entry to its result: an entry that cannot
     // serve hands over to `next`, which picks the entry that takes its place
     // (the list's next one, or side by side a stand-in). `fresh`: the entry
@@ -1684,7 +1786,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         if (after.picked === null) {
           ctx.warn(redact(`openqodex: ${passedReason(failed)}; no reviewer of the project's list is left`));
           const reasons = [...ctx.passed.map(passedReason), ...(stopped ? ["the review stopped"] : [])].map(redact);
-          return { ended: "unavailable", reasons, change, scan, secrets: p.secrets, ...(ctx.anyStarted ? { started: true as const } : {}), ...(ctx.earlierCalls.length > 0 ? { usage: { calls: ctx.earlierCalls, totals: usageTotals(ctx.earlierCalls) } } : {}) };
+          return { ended: "unavailable", reasons, change, scan, secrets: p.secrets, ...(ctx.anyStarted ? { started: true as const } : {}), ...(ctx.earlierCalls.length > 0 ? { usage: { calls: ctx.earlierCalls, totals: usageTotals(ctx.earlierCalls) } } : {}), ...hostMeta(ctx.sentTo, ctx.keyless) };
         }
         seat = after.picked;
         if (ctx.seat !== null) ctx.name = liveName(seat.entry!);
@@ -1771,10 +1873,10 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       const ran = await Promise.all(seats.map(async (s) => {
         const started = deps.now();
         const result: SeatResult = s.first === null
-          ? { ended: "unavailable", reasons: s.ctx.passed.map(passedReason).map(redact), change, scan, secrets: p.secrets }
+          ? { ended: "unavailable", reasons: s.ctx.passed.map(passedReason).map(redact), change, scan, secrets: p.secrets, ...hostMeta(s.ctx.sentTo, s.ctx.keyless) }
           : await seatLoop(s.ctx, s.first, deadline, () => standIn(), false).catch((error: unknown): SeatResult => {
               if (error instanceof HostEventError) throw error;
-              return { ended: "unavailable", reasons: [redact(`the reviewer stopped on an error: ${(error instanceof Error ? error.message : String(error)).split("\n")[0]}`)], change, scan, secrets: p.secrets, started: true };
+              return { ended: "unavailable", reasons: [redact(`the reviewer stopped on an error: ${(error instanceof Error ? error.message : String(error)).split("\n")[0]}`)], change, scan, secrets: p.secrets, started: true, ...hostMeta(s.ctx.sentTo, s.ctx.keyless) };
             });
         return { ...s, result, durationMs: deps.now() - started };
       }));
@@ -1794,7 +1896,10 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       if (leadAt < 0) {
         const started = ran.some((r) => r.result.ended === "unavailable" && r.result.started === true);
         const seats: SeatRun[] = closed.map((c, i) => ({ seat: i + 1, name: c.name, status: c.status, lead: false, result: ran[i]!.result }));
-        return { ended: "unavailable", reasons: closed.flatMap((c) => c.reasons.map((line) => `${c.name}: ${line}`)), change, scan, secrets: p.secrets, ...(started ? { started: true as const } : {}), ...(calls.length > 0 ? { usage: { calls, totals: usageTotals(calls) } } : {}), seats };
+        const sentTo: string[] = [];
+        for (const r of ran) for (const h of r.ctx.sentTo) if (!sentTo.includes(h)) sentTo.push(h);
+        const keyless = sentTo.filter((h) => !ran.some((r) => r.ctx.sentTo.includes(h) && !r.ctx.keyless.includes(h)));
+        return { ended: "unavailable", reasons: closed.flatMap((c) => c.reasons.map((line) => `${c.name}: ${line}`)), change, scan, secrets: p.secrets, ...(started ? { started: true as const } : {}), ...(calls.length > 0 ? { usage: { calls, totals: usageTotals(calls) } } : {}), ...hostMeta(sentTo, keyless), seats };
       }
       const lead = closed[leadAt]!;
       let leadRecord = lead.record!;
@@ -1805,7 +1910,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       // is used. A change to one seat's own review copy is that seat's
       // breach alone: its record says so, and the others stand.
       if (after !== baseline || ran.some((r) => r.ctx.moved)) {
-        const moved = (r: AnyCompletionRecord): AnyCompletionRecord => ({ ...r, status: "incomplete", missing: r.missing.includes(SNAPSHOT_CHANGED) ? r.missing : [SNAPSHOT_CHANGED, ...r.missing], snapshot: { ...r.snapshot, after } }) as AnyCompletionRecord;
+        const moved = (r: AnyCompletionRecord): AnyCompletionRecord => ({ ...r, status: "incomplete", boundary: true as const, missing: r.missing.includes(SNAPSHOT_CHANGED) ? r.missing : [SNAPSHOT_CHANGED, ...r.missing], snapshot: { ...r.snapshot, after } }) as AnyCompletionRecord;
         for (const c of closed) {
           if (c.record === null || c.status === "boundary") continue;
           c.status = "boundary";
@@ -1886,7 +1991,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       const answered = report.summary !== null && result.unanswered !== true;
       const status: SeatStatus = record.status === "complete"
         ? "complete"
-        : record.missing.some((m) => BREACH.test(m))
+        : record.boundary === true
           ? "boundary"
           : record.missing.some((m) => m.startsWith(TIMED_OUT) || (inputs.timedOut !== undefined && m.startsWith(inputs.timedOut)))
             ? "timed_out"

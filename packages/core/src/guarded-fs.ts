@@ -336,6 +336,59 @@ export class Guard {
     }
   }
 
+  // Appends one line (under 4 KB) to `path` using one open (O_RDWR | O_APPEND
+  // | O_CREAT | O_NOFOLLOW | O_NONBLOCK) after the same link and root checks.
+  // Refuses anything other than a single-link regular file (nlink === 1). If
+  // an existing non-empty file does not end with a newline, writes one first
+  // so a torn previous line never corrupts the new line.
+  append(
+    path: string,
+    data: string | Buffer,
+    opts: { mode?: number; folderMode?: number; wider?: Wider } = {},
+  ): void {
+    const w = this.check(path, false);
+    if (w.stat !== null && !w.stat.isFile()) throw new Error(`${join(w.dir, w.final)} is not a regular file`);
+    const folderMode = opts.folderMode ?? 0o700;
+    const madeFolders = w.pending.length > 1;
+    const folder = this.folderOf(w, folderMode);
+    const final = join(folder.dir, w.final);
+    const mode = opts.mode ?? 0o600;
+    let fd: number;
+    try {
+      fd = openSync(final, constants.O_RDWR | constants.O_APPEND | constants.O_CREAT | NOFOLLOW | NONBLOCK, mode);
+    } catch (error) {
+      closeSync(folder.fd);
+      throw error;
+    }
+    try {
+      const st = fstatSync(fd, { bigint: true });
+      if (!st.isFile()) throw new Error(`${final} is not a regular file`);
+      if (st.nlink !== 1n) throw new Error(`${final} has ${st.nlink} hard links; openqodex appends only to a single-link regular file`);
+      if (!same(idOf(lstatOf(final)), idOf(st)) || !same(idOf(lstatOf(folder.dir)), folder.id)) {
+        throw new Error(`${folder.dir} changed while openqodex was appending in it`);
+      }
+      const hadMode = Number(st.mode & 0o777n);
+      if ((hadMode & ~mode) !== 0) {
+        const uid = process.geteuid?.() ?? process.getuid?.();
+        if (uid !== undefined && st.uid === BigInt(uid)) fchmodSync(fd, hadMode & mode);
+      }
+      if (st.size > 0n) {
+        const tail = Buffer.allocUnsafe(1);
+        const n = readSync(fd, tail, 0, 1, Number(st.size - 1n));
+        if (n === 1 && tail[0] !== 0x0a) writeSync(fd, Buffer.from("\n"), 0, 1);
+      }
+      const bytes = typeof data === "string" ? Buffer.from(data, "utf8") : data;
+      for (let off = 0; off < bytes.length; ) off += writeSync(fd, bytes, off, bytes.length - off);
+      if (opts.wider !== undefined) {
+        const dirMode = Number(fstatSync(folder.fd, { bigint: true }).mode & 0o777n);
+        if (!madeFolders && (dirMode & ~folderMode) !== 0) opts.wider(folder.dir, dirMode, "folder");
+      }
+    } finally {
+      closeSync(fd);
+      closeSync(folder.fd);
+    }
+  }
+
   // Takes from the existing folder `path` every permission `mode` does not
   // give, through a handle on the folder checked by identity; never follows
   // a link. The folder lies under a root, or is a root itself as it stood
@@ -570,6 +623,7 @@ function plainName(name: string): boolean {
 
 export class FolderReader {
   private readonly rootId: Id;
+  private readonly pinRoot: boolean;
   // The root with no separator at its end ("" for the file system's root),
   // so a path below it is this plus a separator and each name: every name
   // is checked to be plain, and joining by hand costs less than join() on
@@ -577,16 +631,37 @@ export class FolderReader {
   private readonly base: string;
 
   // `root`, an absolute path, is known by its identity from now on. It is
-  // found with stat, which follows a link: the path to the root is the
-  // caller's own, as the Guard takes it. Throws when the root is not a
-  // folder.
+  // found with stat, which follows a link, unless `expectedId` is given:
+  // then the verified directory itself must still sit at `root` with that
+  // device and inode, without following a link at `root`. Throws when the
+  // root is not a folder or changed since the check.
   constructor(
     readonly root: string,
     private readonly accept: Accept = () => true,
+    expectedId?: Id,
   ) {
     if (!isAbsolute(root)) throw new Error(`${root} is not an absolute path`);
-    const st = statSync(root, { bigint: true });
-    if (!st.isDirectory()) throw new Error(`${root} is not a folder`);
+    let st: BigIntStats;
+    if (expectedId !== undefined) {
+      if (DIRECTORY !== 0) {
+        const fd = openSync(root, constants.O_RDONLY | DIRECTORY | NOFOLLOW);
+        try {
+          st = fstatSync(fd, { bigint: true });
+        } finally {
+          closeSync(fd);
+        }
+      } else {
+        st = lstatSync(root, { bigint: true });
+      }
+      if (!st.isDirectory() || !same(idOf(st), expectedId)) {
+        throw new Error(`${root} changed since it was checked`);
+      }
+      this.pinRoot = true;
+    } else {
+      st = statSync(root, { bigint: true });
+      if (!st.isDirectory()) throw new Error(`${root} is not a folder`);
+      this.pinRoot = false;
+    }
     this.rootId = idOf(st)!;
     this.base = join(root).replace(/[\\/]+$/, "");
   }
@@ -602,11 +677,11 @@ export class FolderReader {
   private walkIds(names: string[]): Id[] | ReadRefusal {
     let root: BigIntStats;
     try {
-      root = statSync(this.root, { bigint: true });
+      root = this.pinRoot ? lstatSync(this.root, { bigint: true }) : statSync(this.root, { bigint: true });
     } catch {
       return "refused";
     }
-    if (!same(idOf(root), this.rootId)) return "refused";
+    if (!root.isDirectory() || !same(idOf(root), this.rootId)) return "refused";
     const ids = [this.rootId];
     let at = this.base;
     for (const [depth, name] of names.entries()) {

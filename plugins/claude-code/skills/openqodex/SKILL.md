@@ -36,11 +36,13 @@ When the file `~/.openqodex/bin/openqodex` exists, run it in place of `npx -y op
    npx -y openqodex@0.29.3 review --all
    ```
 
-2. Wait for it. A review can take minutes. OpenQodex stops the reviewer after 30 minutes, or after 2 hours with `--all`. Many agents stop a command sooner. So run it in the background and wait until it exits. While the reviewer works, it prints a progress line every 15 seconds on stderr. Do not start it a second time while one runs.
+2. Wait for it. A review can take minutes. OpenQodex stops the reviewer after 30 minutes, or after 2 hours with `--all`. It stops a silent reviewer session after 5 minutes and retries once when time remains. Many agents stop a command sooner. So run it in the background and wait until it exits. While the reviewer works, it prints a progress line every 15 seconds on stderr. Do not start it a second time while one runs.
 
-3. Show the developer the receipt it printed, as printed: the verdict, one line per finding (its number, severity, category, title, file and line) and the absolute path of `report.html`. Do not reword it, shorten it or add findings of your own. Give them the `report.html` path: that page shows each changed file with each finding under its line of code. When the receipt ends with `Observations (do not count toward the verdict):` and numbered lines under it, show those lines as printed too. An observation is a style, naming, wording or test note. It is not a finding to fix unless the developer names its number. When the receipt has a `Reviewers:` block, show it as printed too. It says which reviewers finished, and the names in square brackets say who found each finding.
+3. Show the developer the receipt it printed, as printed: the verdict, the deciding findings (each with its number, severity, category, title, location and why it matters), any count lines for remaining findings, observations, possible issues or results outside the change, and the absolute path of `report.html`. Do not reword it, shorten it or add findings of your own. Give them the `report.html` path: that page shows what OpenQodex checked and every finding with its cited code lines. An observation or possible issue does not count toward the verdict and is not a finding to fix unless the developer names its number. When the receipt has a `Reviewers:` block, show it as printed too. It says which reviewers finished, and the names in square brackets say who found each finding.
 
-   Show the numbered Possible issues section as printed. These issues do not count toward the verdict.
+   Show the one-line possible issues count as printed. These issues do not count toward the verdict.
+
+   Show word for word any line starting with `OpenQodex will comment` (the first-time pull request comment notice) or `OpenQodex commented` (printed whenever a pull request comment is posted or edited).
 
 4. Ask the developer: "Fix all, or tell me which?" Do not change any code before they answer. If they already told you what to fix, for example "review and fix everything", do that without asking again.
 
@@ -56,6 +58,8 @@ When the file `~/.openqodex/bin/openqodex` exists, run it in place of `npx -y op
    - 0: the review is complete and nothing blocks the push.
    - 1: the review is complete and its verdict is `blocked`. Do not push. Show the developer the receipt and ask which findings to fix; push only if they say so after seeing the findings.
    - 2: there is no complete review. The output says what is missing (for example "Full review unavailable" when no reviewer could start, or "Review incomplete" with the reasons). Tell the developer exactly that. Never present the scanner output as a review.
+
+7. After a push lands or a pull request opens, run `npx -y openqodex@0.29.3 comment` and show its output word for word, including any line starting with `OpenQodex will comment` or `OpenQodex commented`.
 
 ## Reviewing a branch or a pull request
 
@@ -79,7 +83,7 @@ Quote `#42`: in a shell `#` starts a comment. A pull request link works too. Ope
 
 ## Reading the report
 
-- The report is in `.openqodex/reviews/<time>-<id>/` in the repository: `report.html` to open in a browser (each changed file as a diff, each finding under its line, then coverage, the scanners and the blast radius), `report.md` to read as text, `report.json` and `report.sarif` for tools. The receipt gives the absolute paths of `report.html` and `report.md`. `.openqodex/latest.json` points at the newest review. The reports never show in `git status`: `.openqodex/.gitignore` keeps them out. The two other files in that folder, `config.yaml` and `custom-instructions.md`, are the team's and are meant to be committed.
+- The report is in `.openqodex/reviews/<time>-<id>/` in the repository: `report.html` to open in a browser (the decision line, what OpenQodex checked, every finding with its cited code lines, then coverage, the scanners and the blast radius), `report.md` to read as text, `report.json` and `report.sarif` for tools. The receipt gives the absolute paths of `report.html` and `report.md`. `.openqodex/latest.json` points at the newest review. The reports never show in `git status`: `.openqodex/.gitignore` keeps them out. The two other files in that folder, `config.yaml` and `custom-instructions.md`, are the team's and are meant to be committed.
 - The verdict is `passed` (with or without warnings) or `blocked`. It is `blocked` only when the repository's config (`.openqodex/config.yaml`, or `.openqodex.yaml` at the root) sets `block_on_severity` and a finding is at or above it. With no config, OpenQodex warns and never blocks.
 - A complete review means every stage ran, every scanner finding was checked and every changed line was put in front of the reviewer; anything not covered is named in the report. It does not mean nothing was missed: no review finds everything.
 - The coverage list says, for each scanner, whether it ran. A scanner that did not run has a one-line reason:

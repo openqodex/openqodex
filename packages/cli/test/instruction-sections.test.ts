@@ -10,7 +10,7 @@ import { expect, it } from "vitest";
 import { isShippedInstructionFile, resolveInstructionFiles, stripInstructionSections } from "@openqodex/core";
 import { instructionSection, previousInstructionSections, targetsFor, teamSection } from "../src/agents/targets.js";
 import { launcherPath, launcherRunner } from "../src/launcher.js";
-import { conventionHint, mergeInstructionChoice } from "../src/instructions.js";
+import { conventionHint } from "../src/instructions.js";
 
 it("strips every shipped section while preserving owner edits and keeping the template set current", () => {
   const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -93,13 +93,6 @@ it("31. tells a user-scope rule from a project-scope one, for every rule any ver
   expect(seen.project).toBeGreaterThan(0);
 });
 
-it("keeps convention precedence when the picker returns candidates in another order", () => {
-  const previous = ["AGENTS.md", "docs/*.md", "CONTRIBUTING.md"];
-  const candidates = ["CONTRIBUTING.md", "AGENTS.md", "CLAUDE.md"];
-  expect(mergeInstructionChoice(previous, candidates, ["CONTRIBUTING.md", "AGENTS.md"])).toEqual(previous);
-  expect(mergeInstructionChoice(previous, candidates, ["CONTRIBUTING.md", "CLAUDE.md"])).toEqual(["docs/*.md", "CONTRIBUTING.md", "CLAUDE.md"]);
-});
-
 it("does not prompt for init-only candidates but still lists an owner rule beside a shipped section", () => {
   const repo = mkdtempSync(join(tmpdir(), "oq-section-hint-"));
   try {
@@ -136,4 +129,21 @@ it.each(["cursor", "cline"] as const)("does not hide an owner command in a shipp
       }
     }
   } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+
+it("current project rules and cli docs match the current receipt and report.html while older shipped rules stay recognized", () => {
+  const root = fileURLToPath(new URL("../../../", import.meta.url));
+  for (const rel of ["packages/cli/templates/cline/openqodex.md", "packages/cli/templates/cursor/openqodex.mdc"]) {
+    const text = readFileSync(join(root, rel), "utf8");
+    expect(text, rel).not.toContain("one line per finding");
+    expect(text, rel).not.toContain("under its line of code");
+    expect(text, rel).toContain("That page shows every finding with its cited code lines.");
+  }
+  for (const rel of ["packages/cli/templates/previous/rules/cline-0.29.3.md", "packages/cli/templates/previous/rules/cursor-0.29.3.mdc"]) {
+    const raw = readFileSync(join(root, rel), "utf8").replaceAll("{{VERSION}}", "0.29.3");
+    expect(isShippedInstructionFile(raw, "project"), rel).toBe(true);
+  }
+  const cliDoc = readFileSync(join(root, "docs/cli.md"), "utf8");
+  expect(cliDoc).toContain("Review on every pull request: https://agents.qodex.ai/login/pr-review?utm_source=openqodex&utm_medium=local-report");
+  expect(cliDoc).not.toContain("Review on every pull request: https://qodex.ai/pr-review");
 });

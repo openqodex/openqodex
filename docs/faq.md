@@ -73,7 +73,7 @@ Yes, in Claude Code, Cursor and Codex CLI, and in the Cline CLI in user scope. `
 
 ## Does it work in Goose?
 
-Goose can start a review. Another reviewer must be set up too, such as Claude Code or Codex. `init` writes a skill and a section in `.goosehints` for Goose, and no hook. The hints ask Goose to review before a push. The git pre-push hook still checks each push from a repository where `init` added it. This setup was built from Goose's documentation and has not been run against Goose.
+Goose can start a review. Another reviewer must be set up too, such as Claude Code or Codex. `init` writes a skill for Goose and a review section in the repository, and no hook. The section asks Goose to review before a push. The git pre-push hook still checks each push from a repository where `init` added it. This setup was built from Goose's documentation and has not been run against Goose.
 
 ## How do I remove it?
 

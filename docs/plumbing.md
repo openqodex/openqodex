@@ -43,7 +43,7 @@ Prints the Node and git versions, the repository, the config, the OpenQodex home
 - `--require-all`: with `--install --all-scanners`, for an image build. After the install, every scanner must be installed at its pinned version with its runtime, and must report the finding of its check case, a tiny input run through the real tool. Each one that does not gets one stderr line, `openqodex: missing: <scanner>: <why>`, and doctor exits 2. With `--json`, the report holds the result as `required`. `library` explains the check.
 - `--json`: print the same facts as JSON: `selection` (each scanner, whether it is needed, its line), `downloads` (what `--install` downloads here, or null for every scanner) and `toolchain` (the sha256 of the pinned scanner table and its lock files).
 
-Under "Your settings" it prints each key of `~/.openqodex/config.yaml` (`update`, `skip_version`) with the value in force and where it comes from: the file, the default, or the environment variable that turns updates off. It names a key it does not know with the known key nearest to it. When the file still holds a reviewer key of 0.23.0 or older (`reviewer`, `reviewer_web`, `reviewer_model`, `reviewer_effort`), it names them and the lines to add to the project's file instead.
+Under "Your settings" it prints each machine key (`update`, `skip_version`, `pr_comment`, `openqodex_telemetry`, `providers`), its value, and its source. A project config key in the machine config warns with the project path and leaves updates on. Any other unknown key warns with the nearest known key and leaves updates on. Versions up to 0.29.3 paused updates on an unknown key. Old reviewer keys (`reviewer`, `reviewer_web`, `reviewer_model`, `reviewer_effort`) print the matching project config lines.
 
 Under "Reviewers", in a repository, it lists the project's `review.reviewers`, top to bottom, each entry with whether it can start on this machine and why not, and `reviewer_web`. With no list, it says the agent you run the review from reviews, then Claude Code, then Codex. With `--json`, the report holds them as `reviewers`.
 
@@ -62,18 +62,20 @@ Called by the agent push hooks and the git pre-push hook that `init` writes. You
 
 ```
 openqodex hook check
-openqodex hook install [--force]
+openqodex hook install [--force] [--yes]
 openqodex hook uninstall
 ```
 
 - `hook check`: the push gate. The Claude Code and Codex hooks call it before a shell command. It reads the hook's JSON on stdin and looks up the review of your current work. It does not know what a push sends: for any push command other than a plain `git push` (also after one leading `cd <folder> &&`, with the folder as a full path or one starting with `./` or `../`, judged in that folder, and with its output trimmed, as in `2>&1 | tail -5`), it says it cannot tell. It always exits 0.
 - `hook install`: add a git pre-push hook to this repository. It also sets up the launcher in `~/.openqodex/`, which the hook calls. The hook runs `hook pre-push`, which looks up the review of exactly what the push sends, branch by branch (`agents` has the details). It prints no scanner findings and never starts a review. It stops the push (exit 1) only when the config sets `block_on_severity` and the review is missing or blocked. A lookup that fails for its own reasons never stops the push. A config in the work tree that cannot be read, such as a malformed file or a symbolic link for `.openqodex`, stops the push only when the config in a commit the remote already has, which a pushed branch starts from, sets `block_on_severity`; the hook then says what is wrong with the config.
 - `hook install` refuses to replace a hook it did not write. `--force` replaces it and keeps the old hook as `pre-push.openqodex.bak`.
-- `hook uninstall`: remove that hook and put back the one it replaced. A hook you edited after install is left in place.
+- `hook uninstall`: turn off the pre-push check for this repository. On older Git, it removes the OpenQodex hook or marked block and restores any saved backup. A hook you edited stays in place.
 
-When the repository uses husky or lefthook, `hook install` writes nothing. It prints the line to add to their pre-push hook. For husky it is `npx -y openqodex@<version> hook pre-push "$@" || [ $? -ne 1 ]`, so the hook gets the remote's name, which picks the base for a new branch. For lefthook the line has no `"$@"`: lefthook puts git's hook arguments into its command line as raw text, so a remote URL could carry shell code into it. Without the arguments, the hook looks the push up against `origin`, so a push to another remote is checked as if it went to `origin`. The part after `||` makes the line stop the push only on exit 1, as the hook `hook install` writes does: a lookup that fails for its own reasons (exit 2) never stops the push.
+On Git 2.54.0 or newer, `hook install` writes a machine-wide config hook in your global Git config. A config hook is a Git hook configured under `hook.openqodex` in Git settings. Git runs it before every push, including in husky and lefthook repositories, without editing repository files. It stays silent in repositories without an OpenQodex settings file. Run `openqodex hook uninstall` inside a repository to turn the check off for that repository only. You can also run `git config --local hook.openqodex.enabled false` in that repository to turn it off. Run `openqodex init --uninstall` or `openqodex update --rollback` to remove the machine-wide config hook.
 
-`init` asks whether to install the git hook. `agents` explains the push gate.
+On Git older than 2.54.0, `hook install` writes a per-repository hook at `.git/hooks/pre-push`. With a foreign pre-push hook or husky, `hook install` asks before adding a marked OpenQodex block. Pass `--yes` to add that marked block without prompting. Without consent, `hook install` writes nothing and prints the line to add. OpenQodex adds a marked block only to plain-text hooks run by `sh`, `bash`, `dash`, `ksh` or `zsh`. For any other hook, it writes nothing, prints the line to run, and records that choice. The marked block runs first, saves standard input, and replays it to the rest of the hook. With lefthook on Git older than 2.54.0, `hook install` writes nothing and prints the line to add. The husky line is `npx -y openqodex@<version> hook pre-push "$@" || [ $? -ne 1 ]`. That passes the remote name, which picks the base for a new branch. The lefthook line leaves out `"$@"` so a remote URL cannot inject shell code. Without arguments, the hook checks pushes against `origin`. Only exit 1 stops a push. A failed lookup never blocks a push.
+
+`init` adds the git hook by default (`--hook none` leaves it out). `agents` explains the push gate.
 
 ## guide
 
@@ -105,15 +107,18 @@ openqodex demo [dir]
 
 Builds the demo repository in `<dir>`, or in a new temporary folder. A relative `<dir>` resolves from the folder you run the command in. The folder must be empty or new. The demo commits a clean baseline, then adds a change with planted bugs and leaves it uncommitted. It scans that change and prints the report. When some scanners are still installing, it says so and asks you to run `scan` again. The secret in the demo is generated each time and works nowhere.
 
-## config migrate
+## config
 
-For you, after a release renames or removes a key of the repo config, or for a repository that still has the 0.1.0 root `.openqodex.yaml`.
+Prints both configuration files with each value's source, or migrates an older project config.
 
 ```
+openqodex config
 openqodex config migrate [--write]
 ```
 
-Prints each change the table in `config` ("Changes between versions") asks of this repository's config, and the file as it would be, and writes nothing. With `--write` it writes that file: a renamed key gets its new name in place, a removed key is taken out, every comment stays, and the root `.openqodex.yaml` moves to `.openqodex/config.yaml`. A rewrite that would change what the config does is refused with exit 2. With nothing to change, it says so.
+With no subcommand, `openqodex config` prints the project config (`.openqodex/config.yaml`) and the machine config (`~/.openqodex/config.yaml`), showing each value and where it comes from. Neither file overrides the other.
+
+`openqodex config migrate` prints each change the table in `config` ("Changes between versions") asks of this repository's project config, and the file as it would be, and writes nothing. With `--write` it writes that file: a renamed key gets its new name in place, a removed key is taken out, every comment stays, and the root `.openqodex.yaml` moves to `.openqodex/config.yaml`. A rewrite that would change what the config does is refused with exit 2. With nothing to change, it says so.
 
 ## report
 

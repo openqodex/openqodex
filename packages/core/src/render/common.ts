@@ -1,9 +1,10 @@
 // Wording shared by the renderers and the brief, so the terminal, the
 // markdown report and the brief say the same thing the same way.
+import { unreadRangeCount } from "../completion.js";
 import { DISABLED_REASON } from "../config.js";
 import { entryLabel } from "../reviewers.js";
 import { SEVERITIES, atOrAbove } from "../severity.js";
-import type { Candidate, Disagreement, Report, ReportFinding, ScannerRunSummary, SeatRecord, Severity } from "../types.js";
+import type { AnyCompletionRecord, Candidate, Disagreement, Report, ReportFinding, ScannerRunSummary, SeatRecord, Severity, Verdict } from "../types.js";
 
 // Highest first, the order findings are shown in.
 export const SEVERITIES_DESC: readonly Severity[] = [...SEVERITIES].reverse();
@@ -138,9 +139,15 @@ export function verdictLine(report: Report): string {
   const out = left.filter((s) => !(s.status === "disabled" && s.reason === DISABLED_REASON));
   const ofSelected = plural(ran + out.length, "scanner", "scanners");
   const clause = out.length > 0 ? `; ${out.length} of ${ofSelected} did not run` : "";
-  if (report.verdict === "blocked" && threshold) {
-    const over = counted.filter((s) => atOrAbove(s, threshold));
-    return `Blocked: ${what(over.length)} at or above ${threshold} (${severityBreakdown(counted)})${clause}`;
+  if (report.verdict === "incomplete") {
+    return `Review incomplete: ${incompleteCause(report.completion).cause}`;
+  }
+  if (report.verdict === "blocked") {
+    if (threshold) {
+      const over = counted.filter((s) => atOrAbove(s, threshold));
+      if (over.length > 0) return `Blocked: ${what(over.length)} at or above ${threshold} (${severityBreakdown(counted)})${clause}`;
+    }
+    return counted.length > 0 ? `Blocked: ${what(counted.length)} (${severityBreakdown(counted)})${clause}` : `Blocked${clause}`;
   }
   if (counted.length === 0) {
     if (out.length === 0) return "Passed: no findings";
@@ -204,6 +211,14 @@ export function seatLine(s: SeatRecord): string {
   return `${seatOutcome(s)}${keyedSeat(s)}`;
 }
 
+// A "by key to <hosts> and with no key to <hosts>" phrase shared between
+// seats, unavailable runs, and single reviews that sent the change to a keyed provider.
+export function sentToPhrase(sentTo: readonly string[], keyless?: readonly string[]): string {
+  const keyed = sentTo.filter((h) => !keyless?.includes(h));
+  const bare = sentTo.filter((h) => keyless?.includes(h));
+  return [...(keyed.length > 0 ? [`by key to ${keyed.join(", ")}`] : []), ...(bare.length > 0 ? [`with no key to ${bare.join(", ")}`] : [])].join(" and ");
+}
+
 // Where the seat sent the change, by key or with none, and the entry its reviewer took
 // over from. A keyed seat's line names its own address, as the receipt of
 // one keyed review does. An agent's line names the addresses apart: the
@@ -212,9 +227,7 @@ function keyedSeat(s: SeatRecord): string {
   if (s.sent_to === undefined || s.sent_to.length === 0) return "";
   const served = s.status !== "unavailable" && s.status !== "failed";
   const took = served ? [...(s.passed ?? [])].reverse().find((p) => p.outcome === "failed") : undefined;
-  const keyed = s.sent_to.filter((h) => !s.keyless?.includes(h));
-  const bare = s.sent_to.filter((h) => s.keyless?.includes(h));
-  const to = [...(keyed.length > 0 ? [`by key to ${keyed.join(", ")}`] : []), ...(bare.length > 0 ? [`with no key to ${bare.join(", ")}`] : [])].join(" and ");
+  const to = sentToPhrase(s.sent_to, s.keyless);
   const sent = s.kind === "keyed" ? `Sent ${to}.` : `The change was also sent ${to}.`;
   return ` ${sent}${took ? ` ${s.kind === "keyed" ? "It" : "This reviewer"} took over from ${entryLabel(took)}: ${took.reason.replace(/\.$/, "")}.` : ""}`;
 }
@@ -261,3 +274,257 @@ export function disagreementsOf(report: Report): Disagreement[] {
 }
 
 export const disagreementLine = (d: Disagreement): string => `${d.candidate}: raised by ${d.raisedBy}, dropped by ${d.droppedBy}${d.reason ? ` (${d.reason})` : ""}`;
+
+// ---------- shared expand rule, grouping, cause and repository history ----------
+
+export type OpenFindingsResult = {
+  ordered: ReportFinding[];
+  open: ReportFinding[];
+  rest: ReportFinding[];
+  threshold: Severity | null;
+};
+
+// Every finding at or above the block level starts open. With no block level
+// set, every finding at the highest severity found starts open. No cap.
+export function openFindings(report: Report): OpenFindingsResult {
+  const ordered = orderFindings(report.findings ?? []);
+  const threshold = report.block_on_severity !== null && SEVERITIES_DESC.includes(report.block_on_severity) ? report.block_on_severity : null;
+  if (ordered.length === 0) return { ordered, open: [], rest: [], threshold };
+  if (threshold !== null) {
+    return {
+      ordered,
+      open: ordered.filter((f) => atOrAbove(f.severity, threshold)),
+      rest: ordered.filter((f) => !atOrAbove(f.severity, threshold)),
+      threshold,
+    };
+  }
+  const highest = ordered[0]!.severity;
+  return {
+    ordered,
+    open: ordered.filter((f) => f.severity === highest),
+    rest: ordered.filter((f) => f.severity !== highest),
+    threshold: null,
+  };
+}
+
+export type OutsideGroup = {
+  key: string;
+  count: number;
+  titles: number;
+  files: number;
+  worst: Severity;
+  isPackage: boolean;
+};
+
+// Groups outside-the-change results so hundreds of dependency advisories render
+// as one compact table instead of hundreds of full cards.
+export function outsideGroups(items: readonly ReportFinding[]): OutsideGroup[] {
+  const map = new Map<string, { key: string; count: number; titles: Set<string>; files: Set<string>; severities: Set<Severity>; isPackage: boolean }>();
+  for (const f of items) {
+    const pkg = /^([^\s:]+@[^\s:]+):/.exec(f.description ?? "");
+    const key = pkg ? pkg[1]! : (f.source ?? f.title);
+    const isPackage = pkg !== null;
+    let g = map.get(key);
+    if (!g) {
+      g = { key, count: 0, titles: new Set(), files: new Set(), severities: new Set(), isPackage };
+      map.set(key, g);
+    }
+    g.count++;
+    g.titles.add(f.title);
+    g.files.add(f.file_path);
+    g.severities.add(f.severity);
+  }
+  return [...map.values()]
+    .map((g) => ({
+      key: g.key,
+      count: g.count,
+      titles: g.titles.size,
+      files: g.files.size,
+      worst: SEVERITIES_DESC.find((s) => g.severities.has(s)) ?? "info",
+      isPackage: g.isPackage,
+    }))
+    .sort((a, b) => b.count - a.count || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
+
+export type IncompleteCause = {
+  cause: string;
+  timeout: boolean;
+};
+
+// Short cause phrase for an incomplete review's first line and next step.
+export function incompleteCause(record: AnyCompletionRecord | undefined | null): IncompleteCause {
+  const missing = record?.missing ?? [];
+  if (missing.length === 0) return { cause: "this is not a review of the change", timeout: false };
+  const first = missing[0]!.trim();
+  const cap = /timed out and was stopped at the ([^;]+)/i.exec(first);
+  if (cap) return { cause: `the reviewer timed out at the ${cap[1]!.trim()}`, timeout: true };
+  if (/timed out/i.test(first)) return { cause: first.split(";")[0]!.trim(), timeout: true };
+  const cand = /^(\d+) scanner candidates? (?:has|have) no disposition$/.exec(first);
+  if (cand) {
+    const n = Number(cand[1]);
+    return { cause: `${n} scanner ${n === 1 ? "candidate was" : "candidates were"} not checked`, timeout: false };
+  }
+  return { cause: first.split(";")[0]!.trim() || "this is not a review of the change", timeout: false };
+}
+
+export type DisplayUnreadRange = {
+  path: string;
+  start: number;
+  end: number;
+};
+
+export type DisplayCoverage = {
+  total: number;
+  examined: number;
+  unexamined: number;
+  unexaminedRanges: DisplayUnreadRange[];
+  unexaminedKeys: ReadonlySet<string>;
+  unexaminedFiles: number;
+};
+
+const MISSING_HUNK = /^hunk \S+ of (.+):(\d+)-(\d+) was not examined\b/;
+
+// Coverage counts for display across report.html, report.md and the receipt.
+// When an older saved report lists more distinct unexamined ranges in `missing`
+// than its stored `coverage.unread` recorded, display uses the larger distinct
+// count so every view agrees without rewriting report.json.
+export function displayCoverage(record: AnyCompletionRecord | undefined | null): DisplayCoverage {
+  const cov = record?.coverage;
+  if (!cov) {
+    return { total: 0, examined: 0, unexamined: 0, unexaminedRanges: [], unexaminedKeys: new Set(), unexaminedFiles: 0 };
+  }
+  const total = cov.hunks;
+  const storedUnread = unreadRangeCount(cov);
+  const distinct = new Map<string, DisplayUnreadRange>();
+  const add = (path: string, start: number, end: number) => {
+    const key = `${path}:${start}-${end}`;
+    if (!distinct.has(key)) distinct.set(key, { path, start, end });
+  };
+  for (const u of cov.unread ?? []) add(u.path, u.start, u.end);
+  for (const line of record.missing ?? []) {
+    const m = MISSING_HUNK.exec(line);
+    if (m) add(m[1]!, Number(m[2]), Number(m[3]));
+  }
+  const listedCount = distinct.size;
+  const unexamined = listedCount > storedUnread ? (total > 0 ? Math.min(total, listedCount) : listedCount) : storedUnread;
+  const examined = listedCount > storedUnread ? Math.max(0, total - unexamined) : cov.covered;
+  const unexaminedRanges = [...distinct.values()];
+  const unexaminedFiles = new Set(unexaminedRanges.map((r) => r.path)).size;
+  return {
+    total,
+    examined,
+    unexamined,
+    unexaminedRanges,
+    unexaminedKeys: new Set(distinct.keys()),
+    unexaminedFiles,
+  };
+}
+
+// "1h 36m", "27m 11s", "45s".
+export function formatDuration(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s >= 3600) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+  return s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
+}
+
+// "4 scanners ran." or "4 of 6 scanners ran."
+export function scannerShortSummary(scanners: readonly ScannerRunSummary[]): string {
+  const ran = scanners.filter((s) => s.status === "ran").length;
+  const out = scanners.filter((s) => s.status !== "ran" && s.status !== "no_matching_files" && !(s.status === "disabled" && s.reason === DISABLED_REASON)).length;
+  if (ran === 0 && out === 0) return "";
+  if (out === 0) return `${plural(ran, "scanner", "scanners")} ran.`;
+  return `${ran} of ${ran + out} scanners ran.`;
+}
+
+export type RepoHistoryCounts = Record<Severity, number>;
+
+export type RepoHistoryEntry = {
+  at: string;
+  branch: string | null;
+  base: string | null;
+  scope: "change" | "target" | "all";
+  status: "complete" | "incomplete" | "failed";
+  verdict: Verdict | null;
+  counts: RepoHistoryCounts | null;
+  ms: number;
+};
+
+export type RepoHistoryRecent = {
+  date: string;
+  branch: string | null;
+  verdict: Verdict | "failed";
+  counts: RepoHistoryCounts | null;
+  total: number;
+  ms: number;
+};
+
+export type RepoHistorySummary = {
+  reviews: number;
+  complete: number;
+  branchesCleaned: string[];
+  findingsFirst: RepoHistoryCounts;
+  findingsLast: RepoHistoryCounts;
+  findingsFirstTotal: number;
+  findingsLastTotal: number;
+  recent: RepoHistoryRecent[];
+};
+
+function totalHistoryCounts(counts: RepoHistoryCounts): number {
+  return counts.critical + counts.major + counts.minor + counts.nitpick + counts.info;
+}
+
+// Counts local review history with the same branch-grouping and first/last
+// complete review rules as `openqodex recap`. Never claims findings were fixed.
+export function summarizeRepoHistory(entries: readonly RepoHistoryEntry[]): RepoHistorySummary | null {
+  if (entries.length === 0) return null;
+  const ordered = [...entries].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  const findingsFirst: RepoHistoryCounts = { critical: 0, major: 0, minor: 0, nitpick: 0, info: 0 };
+  const findingsLast: RepoHistoryCounts = { critical: 0, major: 0, minor: 0, nitpick: 0, info: 0 };
+  let complete = 0;
+  const groups = new Map<string, RepoHistoryEntry[]>();
+
+  for (const r of ordered) {
+    if (r.status === "complete") complete++;
+    if (r.branch !== null) {
+      const key = `${r.branch}\0${r.base ?? ""}\0${r.scope}`;
+      const list = groups.get(key);
+      if (list === undefined) groups.set(key, [r]);
+      else list.push(r);
+    }
+  }
+
+  const cleaned = new Set<string>();
+  for (const list of groups.values()) {
+    const completes = list.filter((r) => r.status === "complete" && r.counts !== null);
+    const first = completes[0];
+    const last = completes[completes.length - 1];
+    if (first === undefined || last === undefined || first.counts === null || last.counts === null) continue;
+    for (const s of SEVERITIES_DESC) {
+      findingsFirst[s] += first.counts[s];
+      findingsLast[s] += last.counts[s];
+    }
+    if (totalHistoryCounts(first.counts) > 0 && totalHistoryCounts(last.counts) === 0 && first.branch !== null) {
+      cleaned.add(first.branch);
+    }
+  }
+
+  const recent: RepoHistoryRecent[] = ordered.slice(-20).map((r) => ({
+    date: r.at.slice(0, 10),
+    branch: r.branch,
+    verdict: r.verdict ?? (r.status === "failed" ? "failed" : "incomplete"),
+    counts: r.counts,
+    total: r.counts ? totalHistoryCounts(r.counts) : 0,
+    ms: r.ms,
+  }));
+
+  return {
+    reviews: ordered.length,
+    complete,
+    branchesCleaned: [...cleaned].sort(),
+    findingsFirst,
+    findingsLast,
+    findingsFirstTotal: totalHistoryCounts(findingsFirst),
+    findingsLastTotal: totalHistoryCounts(findingsLast),
+    recent,
+  };
+}

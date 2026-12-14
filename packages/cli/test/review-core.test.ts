@@ -27,7 +27,7 @@ import { DEFAULT_CONFIG } from "@openqodex/core";
 import { DEPTH_ENV, runReviewCore } from "@openqodex/review";
 import type { ReviewerDriver, ReviewerSession, Turn } from "@openqodex/review";
 import { parseFlags } from "../src/flags.js";
-import { laptopParts, runReview } from "../src/review-run.js";
+import { laptopParts, runReview, sessionConcurrencyForMemory } from "../src/review-run.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -156,7 +156,7 @@ describe("the review core with the laptop's parts", () => {
     const r = await review();
     expect(written).toEqual([]);
     expect(r.lines).toContainEqual(expect.stringMatching(/^Scanners: 1 ran, \d+ had nothing to check, [1-9]\d* candidates? to check$/));
-    expect(r.lines).toContain("Reviewer: claude 9.9.9 started (process 1); this takes several minutes");
+    expect(r.lines).toContain("Reviewer: claude 9.9.9, effort medium started (process 1); this takes several minutes");
   });
 });
 
@@ -165,10 +165,9 @@ it("names each staged session and prints the staged receipt once", async () => {
   const dir = repo();
   const home = process.env.OPENQODEX_HOME!;
   const r = await runCore(dir, standIn(home, []), true);
-  expect(r.lines).toContain("Reviewer: claude 9.9.9; staged review, 1 units, 2 finder sessions, then verifiers; this takes several minutes");
-  expect(r.lines).toContain("Finder for unit u1 (correctness and safety) started (process 1)");
-  expect(r.lines).toContain("Finder for unit u1 (interfaces and conventions) started (process 1)");
-  expect(r.lines).toContain("Verifier 1 for db/x.sql started (process 1)");
+  expect(r.lines).toContain("Reviewer: claude 9.9.9, effort medium; staged review, 1 unit, 1 finder session, then verifiers; this takes several minutes");
+  expect(r.lines).toContain("Finder for unit u1 started (process 1)");
+  expect(r.lines).toContain("Verifier u1:1 for db/x.sql started (process 1)");
   expect(r.lines.filter((line) => line.startsWith("Reviewer:"))).toHaveLength(1);
 });
 
@@ -239,32 +238,33 @@ it("saves ended sessions in reviewer.json before the review finishes and preserv
   const { global } = parseFlags(["--cwd", dir, "--no-color", "--no-install", "--format", "json"], {});
   expect(await runReview({ flags: global, scope: {}, noGraph: true, only: "sqllint", reviewer: "claude", timeoutMs: 60_000, drivers: [driver], reportDir: folder })).toBe(0);
   expect(journal).toMatchObject({ sessions: expect.arrayContaining([
-    { role: "finder:u1:local", unit: "u1", rounds: 1, failure: null, usage: expect.any(Object), examined: expect.any(Array) },
-    { role: "finder:u1:contracts", unit: "u1", rounds: 1, failure: null, usage: expect.any(Object), examined: expect.any(Array) },
-    { role: "verifier:1", rounds: 0, failure: "the session had not ended when this was written", usage: expect.any(Object) },
+    { role: "finder:u1:all", unit: "u1", rounds: 1, failure: null, usage: expect.any(Object), examined: expect.any(Array) },
+    { role: "verifier:u1:1", rounds: 0, failure: "the session had not ended when this was written", usage: expect.any(Object) },
   ]) });
 });
 
 it("writes rounds.json in session order after corrections arrive in reverse order", async () => {
   const dir = repo();
+  // Add a second large file so staged review creates two concurrent finder units (u1, u2).
+  writeFileSync(join(dir, "db/y.sql"), Array.from({ length: 600 }, (_, i) => `SELECT '${"x".repeat(60)}' AS col_${i};`).join("\n") + "\n");
   const folder = tempDir("oq-core-rounds-");
   const base = standIn(home, []);
   const arrivals: string[] = [];
   let release!: () => void;
-  const contractsCorrected = new Promise<void>((resolve) => { release = resolve; });
+  const u2Corrected = new Promise<void>((resolve) => { release = resolve; });
   const driver: ReviewerDriver = { ...base, start(args) {
     const session = base.start(args);
     const send = session.send.bind(session);
     let first = true;
-    let pass = "";
+    let unit = "";
     session.send = async (text) => {
-      pass ||= /^Pass: (local|contracts)$/m.exec(text)?.[1] ?? "";
-      if (!first && pass === "contracts") release();
+      unit ||= /^Unit: (u\d+)$/m.exec(text)?.[1] ?? "";
+      if (!first && unit === "u2") release();
       const turn = await send(text);
-      if (first && pass) {
+      if (first && unit) {
         first = false;
-        if (pass === "local") await contractsCorrected;
-        arrivals.push(pass);
+        if (unit === "u1") await u2Corrected;
+        arrivals.push(unit);
         return { ...turn, finalText: JSON.stringify({ ...JSON.parse(turn.finalText), examined: [] }) };
       }
       first = false;
@@ -274,7 +274,15 @@ it("writes rounds.json in session order after corrections arrive in reverse orde
   } };
   const { global } = parseFlags(["--cwd", dir, "--no-color", "--no-install", "--format", "json"], {});
   expect(await runReview({ flags: global, scope: {}, noGraph: true, only: "sqllint", reviewer: "claude", timeoutMs: 60_000, drivers: [driver], reportDir: folder })).toBe(0);
-  expect(arrivals).toEqual(["contracts", "local"]);
+  expect(arrivals).toEqual(["u2", "u1"]);
   const rounds = JSON.parse(readFileSync(join(folder, "rounds.json"), "utf8")) as { by: string }[];
-  expect(rounds.map((round) => round.by)).toEqual(["finder:u1:local", "finder:u1:contracts"]);
+  expect(rounds.map((round) => round.by)).toEqual(["finder:u1:all", "finder:u2:all"]);
+});
+
+it("scales CLI session concurrency to 3 on <= 8.5 GiB laptops and 4 above (Trap T14)", () => {
+  const GiB = 1024 * 1024 * 1024;
+  expect(sessionConcurrencyForMemory(8 * GiB)).toBe(3);
+  expect(sessionConcurrencyForMemory(8.5 * GiB)).toBe(3);
+  expect(sessionConcurrencyForMemory(16 * GiB)).toBe(4);
+  expect(sessionConcurrencyForMemory(32 * GiB)).toBe(4);
 });

@@ -8,9 +8,6 @@
           "name": "openqodex",
           "rules": [
             {
-              "id": "gitleaks:stripe-access-token"
-            },
-            {
               "id": "actionlint:expression"
             },
             {
@@ -38,34 +35,10 @@
               "id": "bug"
             },
             {
-              "id": "trivy:AWS-0107"
+              "id": "gitleaks:stripe-access-token"
             },
             {
-              "id": "checkov:CKV_AWS_24"
-            },
-            {
-              "id": "kube-linter:privileged-container"
-            },
-            {
-              "id": "checkov:CKV_K8S_16"
-            },
-            {
-              "id": "kube-linter:privilege-escalation-container"
-            },
-            {
-              "id": "checkov:CKV_K8S_20"
-            },
-            {
-              "id": "shellcheck:SC2115"
-            },
-            {
-              "id": "shellcheck:SC2086"
-            },
-            {
-              "id": "shellcheck:SC2045"
-            },
-            {
-              "id": "squawk:require-concurrent-index-creation"
+              "id": "bandit:B608"
             },
             {
               "id": "squawk:prefer-robust-stmts"
@@ -77,37 +50,39 @@
               "id": "squawk:require-statement-timeout"
             },
             {
-              "id": "bandit:B608"
+              "id": "squawk:require-concurrent-index-creation"
+            },
+            {
+              "id": "checkov:CKV_K8S_16"
+            },
+            {
+              "id": "kube-linter:privileged-container"
+            },
+            {
+              "id": "checkov:CKV_K8S_20"
+            },
+            {
+              "id": "kube-linter:privilege-escalation-container"
+            },
+            {
+              "id": "checkov:CKV_AWS_24"
+            },
+            {
+              "id": "trivy:AWS-0107"
+            },
+            {
+              "id": "shellcheck:SC2115"
+            },
+            {
+              "id": "shellcheck:SC2086"
+            },
+            {
+              "id": "shellcheck:SC2045"
             }
           ]
         }
       },
       "results": [
-        {
-          "ruleId": "gitleaks:stripe-access-token",
-          "level": "error",
-          "message": {
-            "text": "Planted problem number 1: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
-          },
-          "locations": [
-            {
-              "physicalLocation": {
-                "artifactLocation": {
-                  "uri": "app/config.py"
-                },
-                "region": {
-                  "startLine": 2,
-                  "endLine": 2
-                }
-              }
-            }
-          ],
-          "properties": {
-            "severity": "major",
-            "category": "security",
-            "confidence": 1
-          }
-        },
         {
           "ruleId": "actionlint:expression",
           "level": "error",
@@ -334,266 +309,16 @@
           }
         },
         {
-          "ruleId": "trivy:AWS-0107",
+          "ruleId": "gitleaks:stripe-access-token",
           "level": "error",
           "message": {
-            "text": "Planted problem number 4: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
+            "text": "Planted problem number 1: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
           },
           "locations": [
             {
               "physicalLocation": {
                 "artifactLocation": {
-                  "uri": "infra/main.tf"
-                },
-                "region": {
-                  "startLine": 28,
-                  "endLine": 28
-                }
-              }
-            }
-          ],
-          "properties": {
-            "severity": "major",
-            "category": "maintainability",
-            "confidence": 1
-          }
-        },
-        {
-          "ruleId": "checkov:CKV_AWS_24",
-          "level": "error",
-          "message": {
-            "text": "Planted problem number 4: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
-          },
-          "locations": [
-            {
-              "physicalLocation": {
-                "artifactLocation": {
-                  "uri": "infra/main.tf"
-                },
-                "region": {
-                  "startLine": 28,
-                  "endLine": 28
-                }
-              }
-            }
-          ],
-          "properties": {
-            "severity": "major",
-            "category": "maintainability",
-            "confidence": 1
-          }
-        },
-        {
-          "ruleId": "kube-linter:privileged-container",
-          "level": "error",
-          "message": {
-            "text": "Planted problem number 5: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
-          },
-          "locations": [
-            {
-              "physicalLocation": {
-                "artifactLocation": {
-                  "uri": "deploy/deployment.yaml"
-                },
-                "region": {
-                  "startLine": 42,
-                  "endLine": 42
-                }
-              }
-            }
-          ],
-          "properties": {
-            "severity": "major",
-            "category": "maintainability",
-            "confidence": 1
-          }
-        },
-        {
-          "ruleId": "checkov:CKV_K8S_16",
-          "level": "error",
-          "message": {
-            "text": "Planted problem number 5: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
-          },
-          "locations": [
-            {
-              "physicalLocation": {
-                "artifactLocation": {
-                  "uri": "deploy/deployment.yaml"
-                },
-                "region": {
-                  "startLine": 42,
-                  "endLine": 42
-                }
-              }
-            }
-          ],
-          "properties": {
-            "severity": "major",
-            "category": "maintainability",
-            "confidence": 1
-          }
-        },
-        {
-          "ruleId": "kube-linter:privilege-escalation-container",
-          "level": "error",
-          "message": {
-            "text": "Planted problem number 6: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
-          },
-          "locations": [
-            {
-              "physicalLocation": {
-                "artifactLocation": {
-                  "uri": "deploy/deployment.yaml"
-                },
-                "region": {
-                  "startLine": 43,
-                  "endLine": 43
-                }
-              }
-            }
-          ],
-          "properties": {
-            "severity": "major",
-            "category": "maintainability",
-            "confidence": 1
-          }
-        },
-        {
-          "ruleId": "checkov:CKV_K8S_20",
-          "level": "error",
-          "message": {
-            "text": "Planted problem number 6: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
-          },
-          "locations": [
-            {
-              "physicalLocation": {
-                "artifactLocation": {
-                  "uri": "deploy/deployment.yaml"
-                },
-                "region": {
-                  "startLine": 43,
-                  "endLine": 43
-                }
-              }
-            }
-          ],
-          "properties": {
-            "severity": "major",
-            "category": "maintainability",
-            "confidence": 1
-          }
-        },
-        {
-          "ruleId": "shellcheck:SC2115",
-          "level": "warning",
-          "message": {
-            "text": "Planted problem number 16: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
-          },
-          "locations": [
-            {
-              "physicalLocation": {
-                "artifactLocation": {
-                  "uri": "scripts/deploy.sh"
-                },
-                "region": {
-                  "startLine": 7,
-                  "endLine": 7
-                }
-              }
-            }
-          ],
-          "properties": {
-            "severity": "minor",
-            "category": "maintainability",
-            "confidence": 1
-          }
-        },
-        {
-          "ruleId": "shellcheck:SC2086",
-          "level": "warning",
-          "message": {
-            "text": "Planted problem number 16: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
-          },
-          "locations": [
-            {
-              "physicalLocation": {
-                "artifactLocation": {
-                  "uri": "scripts/deploy.sh"
-                },
-                "region": {
-                  "startLine": 7,
-                  "endLine": 7
-                }
-              }
-            }
-          ],
-          "properties": {
-            "severity": "minor",
-            "category": "maintainability",
-            "confidence": 1
-          }
-        },
-        {
-          "ruleId": "shellcheck:SC2045",
-          "level": "error",
-          "message": {
-            "text": "Planted problem number 7: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
-          },
-          "locations": [
-            {
-              "physicalLocation": {
-                "artifactLocation": {
-                  "uri": "scripts/deploy.sh"
-                },
-                "region": {
-                  "startLine": 11,
-                  "endLine": 11
-                }
-              }
-            }
-          ],
-          "properties": {
-            "severity": "major",
-            "category": "maintainability",
-            "confidence": 1
-          }
-        },
-        {
-          "ruleId": "shellcheck:SC2086",
-          "level": "error",
-          "message": {
-            "text": "Planted problem number 7: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
-          },
-          "locations": [
-            {
-              "physicalLocation": {
-                "artifactLocation": {
-                  "uri": "scripts/deploy.sh"
-                },
-                "region": {
-                  "startLine": 11,
-                  "endLine": 11
-                }
-              }
-            }
-          ],
-          "properties": {
-            "severity": "major",
-            "category": "maintainability",
-            "confidence": 1
-          }
-        },
-        {
-          "ruleId": "squawk:require-concurrent-index-creation",
-          "level": "warning",
-          "message": {
-            "text": "Planted problem number 8: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
-          },
-          "locations": [
-            {
-              "physicalLocation": {
-                "artifactLocation": {
-                  "uri": "db/migrations/002_index_item_names.sql"
+                  "uri": "app/config.py"
                 },
                 "region": {
                   "startLine": 2,
@@ -603,8 +328,58 @@
             }
           ],
           "properties": {
+            "severity": "major",
+            "category": "security",
+            "confidence": 1
+          }
+        },
+        {
+          "ruleId": "bandit:B608",
+          "level": "warning",
+          "message": {
+            "text": "Planted problem number 17: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "app/search.py"
+                },
+                "region": {
+                  "startLine": 14,
+                  "endLine": 14
+                }
+              }
+            }
+          ],
+          "properties": {
             "severity": "minor",
-            "category": "maintainability",
+            "category": "security",
+            "confidence": 1
+          }
+        },
+        {
+          "ruleId": "bug",
+          "level": "error",
+          "message": {
+            "text": "Planted pagination-off-by-one problem: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the operation before using this change."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "app/server.py"
+                },
+                "region": {
+                  "startLine": 23,
+                  "endLine": 23
+                }
+              }
+            }
+          ],
+          "properties": {
+            "severity": "major",
+            "category": "bug",
             "confidence": 1
           }
         },
@@ -684,27 +459,177 @@
           }
         },
         {
-          "ruleId": "bandit:B608",
+          "ruleId": "squawk:require-concurrent-index-creation",
           "level": "warning",
           "message": {
-            "text": "Planted problem number 17: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
+            "text": "Planted problem number 8: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
           },
           "locations": [
             {
               "physicalLocation": {
                 "artifactLocation": {
-                  "uri": "app/search.py"
+                  "uri": "db/migrations/002_index_item_names.sql"
                 },
                 "region": {
-                  "startLine": 14,
-                  "endLine": 14
+                  "startLine": 2,
+                  "endLine": 2
                 }
               }
             }
           ],
           "properties": {
             "severity": "minor",
-            "category": "security",
+            "category": "maintainability",
+            "confidence": 1
+          }
+        },
+        {
+          "ruleId": "checkov:CKV_K8S_16",
+          "level": "error",
+          "message": {
+            "text": "Planted problem number 5: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "deploy/deployment.yaml"
+                },
+                "region": {
+                  "startLine": 42,
+                  "endLine": 42
+                }
+              }
+            }
+          ],
+          "properties": {
+            "severity": "major",
+            "category": "maintainability",
+            "confidence": 1
+          }
+        },
+        {
+          "ruleId": "kube-linter:privileged-container",
+          "level": "error",
+          "message": {
+            "text": "Planted problem number 5: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "deploy/deployment.yaml"
+                },
+                "region": {
+                  "startLine": 42,
+                  "endLine": 42
+                }
+              }
+            }
+          ],
+          "properties": {
+            "severity": "major",
+            "category": "maintainability",
+            "confidence": 1
+          }
+        },
+        {
+          "ruleId": "checkov:CKV_K8S_20",
+          "level": "error",
+          "message": {
+            "text": "Planted problem number 6: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "deploy/deployment.yaml"
+                },
+                "region": {
+                  "startLine": 43,
+                  "endLine": 43
+                }
+              }
+            }
+          ],
+          "properties": {
+            "severity": "major",
+            "category": "maintainability",
+            "confidence": 1
+          }
+        },
+        {
+          "ruleId": "kube-linter:privilege-escalation-container",
+          "level": "error",
+          "message": {
+            "text": "Planted problem number 6: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "deploy/deployment.yaml"
+                },
+                "region": {
+                  "startLine": 43,
+                  "endLine": 43
+                }
+              }
+            }
+          ],
+          "properties": {
+            "severity": "major",
+            "category": "maintainability",
+            "confidence": 1
+          }
+        },
+        {
+          "ruleId": "checkov:CKV_AWS_24",
+          "level": "error",
+          "message": {
+            "text": "Planted problem number 4: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/main.tf"
+                },
+                "region": {
+                  "startLine": 28,
+                  "endLine": 28
+                }
+              }
+            }
+          ],
+          "properties": {
+            "severity": "major",
+            "category": "maintainability",
+            "confidence": 1
+          }
+        },
+        {
+          "ruleId": "trivy:AWS-0107",
+          "level": "error",
+          "message": {
+            "text": "Planted problem number 4: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/main.tf"
+                },
+                "region": {
+                  "startLine": 28,
+                  "endLine": 28
+                }
+              }
+            }
+          ],
+          "properties": {
+            "severity": "major",
+            "category": "maintainability",
             "confidence": 1
           }
         },
@@ -734,27 +659,102 @@
           }
         },
         {
-          "ruleId": "bug",
-          "level": "error",
+          "ruleId": "shellcheck:SC2115",
+          "level": "warning",
           "message": {
-            "text": "Planted pagination-off-by-one problem: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the operation before using this change."
+            "text": "Planted problem number 16: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
           },
           "locations": [
             {
               "physicalLocation": {
                 "artifactLocation": {
-                  "uri": "app/server.py"
+                  "uri": "scripts/deploy.sh"
                 },
                 "region": {
-                  "startLine": 23,
-                  "endLine": 23
+                  "startLine": 7,
+                  "endLine": 7
+                }
+              }
+            }
+          ],
+          "properties": {
+            "severity": "minor",
+            "category": "maintainability",
+            "confidence": 1
+          }
+        },
+        {
+          "ruleId": "shellcheck:SC2086",
+          "level": "warning",
+          "message": {
+            "text": "Planted problem number 16: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "scripts/deploy.sh"
+                },
+                "region": {
+                  "startLine": 7,
+                  "endLine": 7
+                }
+              }
+            }
+          ],
+          "properties": {
+            "severity": "minor",
+            "category": "maintainability",
+            "confidence": 1
+          }
+        },
+        {
+          "ruleId": "shellcheck:SC2086",
+          "level": "error",
+          "message": {
+            "text": "Planted problem number 7: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "scripts/deploy.sh"
+                },
+                "region": {
+                  "startLine": 11,
+                  "endLine": 11
                 }
               }
             }
           ],
           "properties": {
             "severity": "major",
-            "category": "bug",
+            "category": "maintainability",
+            "confidence": 1
+          }
+        },
+        {
+          "ruleId": "shellcheck:SC2045",
+          "level": "error",
+          "message": {
+            "text": "Planted problem number 7: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "scripts/deploy.sh"
+                },
+                "region": {
+                  "startLine": 11,
+                  "endLine": 11
+                }
+              }
+            }
+          ],
+          "properties": {
+            "severity": "major",
+            "category": "maintainability",
             "confidence": 1
           }
         }
@@ -775,20 +775,21 @@
           "reviewer": {
             "driver": "claude",
             "version": "2.1.289",
+            "effort": "medium",
             "pid": null,
             "started_at": "<TIMESTAMP>",
             "ended_at": "<TIMESTAMP>",
             "duration_ms": "<DURATION_MS>",
-            "rounds": 13,
+            "rounds": 6,
             "usage": {
-              "turns": 13,
+              "turns": 6,
               "input_tokens": null,
               "output_tokens": null,
-              "cost_usd": 0.12999999999999998
+              "cost_usd": 0.060000000000000005
             },
             "sessions": [
               {
-                "role": "finder:u1:local",
+                "role": "finder:u1:all",
                 "unit": "u1",
                 "rounds": 1,
                 "usage": {
@@ -820,39 +821,7 @@
                 ]
               },
               {
-                "role": "finder:u1:contracts",
-                "unit": "u1",
-                "rounds": 1,
-                "usage": {
-                  "turns": 1,
-                  "input_tokens": null,
-                  "output_tokens": null,
-                  "cost_usd": 0.01
-                },
-                "failure": null,
-                "examined": [
-                  "h1",
-                  "h2",
-                  "h3",
-                  "h4",
-                  "h5",
-                  "h6",
-                  "h7",
-                  "h8",
-                  "h9",
-                  "h10",
-                  "h11",
-                  "h12",
-                  "h13",
-                  "h14",
-                  "h15",
-                  "h16",
-                  "h17",
-                  "h18"
-                ]
-              },
-              {
-                "role": "verifier:1",
+                "role": "verifier:u1:1",
                 "rounds": 1,
                 "usage": {
                   "turns": 1,
@@ -863,7 +832,7 @@
                 "failure": null
               },
               {
-                "role": "verifier:2",
+                "role": "verifier:u1:2",
                 "rounds": 1,
                 "usage": {
                   "turns": 1,
@@ -874,7 +843,7 @@
                 "failure": null
               },
               {
-                "role": "verifier:3",
+                "role": "verifier:u1:3",
                 "rounds": 1,
                 "usage": {
                   "turns": 1,
@@ -885,7 +854,7 @@
                 "failure": null
               },
               {
-                "role": "verifier:4",
+                "role": "verifier:u1:4",
                 "rounds": 1,
                 "usage": {
                   "turns": 1,
@@ -896,73 +865,7 @@
                 "failure": null
               },
               {
-                "role": "verifier:5",
-                "rounds": 1,
-                "usage": {
-                  "turns": 1,
-                  "input_tokens": null,
-                  "output_tokens": null,
-                  "cost_usd": 0.01
-                },
-                "failure": null
-              },
-              {
-                "role": "verifier:6",
-                "rounds": 1,
-                "usage": {
-                  "turns": 1,
-                  "input_tokens": null,
-                  "output_tokens": null,
-                  "cost_usd": 0.01
-                },
-                "failure": null
-              },
-              {
-                "role": "verifier:7",
-                "rounds": 1,
-                "usage": {
-                  "turns": 1,
-                  "input_tokens": null,
-                  "output_tokens": null,
-                  "cost_usd": 0.01
-                },
-                "failure": null
-              },
-              {
-                "role": "verifier:8",
-                "rounds": 1,
-                "usage": {
-                  "turns": 1,
-                  "input_tokens": null,
-                  "output_tokens": null,
-                  "cost_usd": 0.01
-                },
-                "failure": null
-              },
-              {
-                "role": "verifier:9",
-                "rounds": 1,
-                "usage": {
-                  "turns": 1,
-                  "input_tokens": null,
-                  "output_tokens": null,
-                  "cost_usd": 0.01
-                },
-                "failure": null
-              },
-              {
-                "role": "verifier:10",
-                "rounds": 1,
-                "usage": {
-                  "turns": 1,
-                  "input_tokens": null,
-                  "output_tokens": null,
-                  "cost_usd": 0.01
-                },
-                "failure": null
-              },
-              {
-                "role": "verifier:11",
+                "role": "verifier:u1:5",
                 "rounds": 1,
                 "usage": {
                   "turns": 1,

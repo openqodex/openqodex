@@ -171,14 +171,14 @@ describe("a second reviewer through reviewChange", () => {
     expect(json.second_dropped.length).toBeGreaterThan(0);
     const markdown = joined.result.render.markdown();
     expect(markdown).toContain("**Found by:** fixture-model, second-model");
-    expect(markdown).toContain(`## Dropped by the second reviewer \\(${json.second_dropped.length}\\)`);
+    expect(markdown).toContain(`<details><summary>Dropped by the second reviewer (${json.second_dropped.length})</summary>`);
     const sarif = JSON.parse(joined.result.render.sarif()) as { runs: { results: { properties: { found_by?: string[] } }[] }[] };
     expect(sarif.runs[0]!.results.map((r) => r.properties.found_by)).toContainEqual(["fixture-model", "second-model"]);
     // A second reviewer that failed: its note in every rendering.
     const failed = await run({ throwOn: 1 });
     const note = "the second reviewer (second-model) did not complete: the model call failed: connection reset by the provider";
     expect(JSON.parse(failed.result.render.json()).notes).toEqual([note]);
-    expect(failed.result.render.markdown()).toContain("## Notes");
+    expect(failed.result.render.markdown()).toContain("- **Note:** ");
     // Markdown escapes the brackets around the model's name.
     expect(failed.result.render.markdown()).toContain("did not complete: the model call failed: connection reset by the provider");
     expect(JSON.parse(failed.result.render.sarif()).runs[0].properties.completion.notes).toEqual([note]);

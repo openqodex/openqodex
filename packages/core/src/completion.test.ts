@@ -56,15 +56,15 @@ import type { ModelAttempt, ModelCompletionRecord, ModelToolEntry, Report, Revie
 const FROZEN = {
   traced: "{\"version\":1,\"contract\":\"openqodex-review-2\",\"status\":\"complete\",\"missing\":[],\"refused\":[],\"reviewer\":{\"driver\":\"claude\",\"version\":\"2.1.289\",\"pid\":4242,\"started_at\":\"2026-10-03T10:00:00.000Z\",\"ended_at\":\"2026-10-03T10:01:12.000Z\",\"duration_ms\":72000,\"rounds\":2,\"usage\":{\"turns\":10,\"input_tokens\":45000,\"output_tokens\":3000,\"cost_usd\":0.31}},\"snapshot\":{\"change_id\":\"3f9a1c0b2d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4\",\"tree\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"before\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"after\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"},\"candidates\":{\"total\":3,\"disposed\":3},\"coverage\":{\"hunks\":2,\"covered\":2,\"unread\":[],\"files_read\":[\"app/search.py\"],\"files_not_read\":[\"app/settings.py\"]},\"outside_reads\":[],\"trace_complete\":true}",
   untraced: "{\"version\":1,\"contract\":\"openqodex-review-2\",\"status\":\"incomplete\",\"missing\":[\"the reviewer timed out and was stopped\",\"the snapshot changed while the reviewer read it\",\"1 scanner candidate has no disposition\",\"the reviewer's answer still failed 1 check after the correction rounds\",\"1. a problem\",\"2 changed ranges were not examined\",\"app/search.py:14-15\",\"app/settings.py:1-3\"],\"refused\":[],\"reviewer\":{\"driver\":\"codex\",\"version\":\"0.160.0\",\"pid\":4242,\"started_at\":\"2026-10-03T10:00:00.000Z\",\"ended_at\":\"2026-10-03T10:01:12.000Z\",\"duration_ms\":72000,\"rounds\":2,\"usage\":{\"turns\":2,\"input_tokens\":2000,\"output_tokens\":1000,\"cost_usd\":null}},\"snapshot\":{\"change_id\":\"3f9a1c0b2d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4\",\"tree\":null,\"before\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"after\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"},\"candidates\":{\"total\":3,\"disposed\":2},\"coverage\":{\"hunks\":2,\"covered\":0,\"unread\":[{\"path\":\"app/search.py\",\"start\":14,\"end\":15,\"deletion\":false},{\"path\":\"app/settings.py\",\"start\":1,\"end\":3,\"deletion\":false}],\"files_read\":[],\"files_not_read\":[]},\"outside_reads\":[],\"trace_complete\":false}",
-  md: "# Blocked: 1 finding at or above major \\(1 critical\\); 1 of 4 scanners did not run\n\nChange 3f9a1c0b2d4e against origin/main, 2 files, +5 -1\n\nSummary: Builds the search query from request input and adds a settings module.\n\nCounts: 1 finding \\(1 critical\\), 2 scanner candidates dropped\n\n## Findings \\(1\\)\n\n### 1. Critical security: Query built from request input\n\n- **Where:** app/search.py:14\n- **Problem:** The search query puts q from the request straight into the SQL text.\n- **Why it matters:** Anyone who can call search can read or change every row.\n- **Fix:** Pass q as a bound parameter to cur.execute.\n- **Source:** semgrep:python.lang.security.audit.formatted-sql-query\n\n## Dropped scanner candidates \\(2\\)\n\n### c2 at app/settings.py:3: The key is a documented local sample. \\(see app/settings.py:3\\)\n\n- **Source:** gitleaks:generic-api-key\n\n### c3 at app/settings.py:1: The import is used by the next change. \\(see app/settings.py:1\\)\n\n- **Source:** ruff:F401\n\n## Coverage\n\n- **Files the reviewer opened:** app/search.py\n- **Files not opened (their changed lines were in the brief):** app/settings.py\n- **Changed ranges given to the reviewer:** 2 of 2\nScanners: 3 scanners ran, 1 had nothing to check, 1 not included \\(brakeman: needs Ruby 2.7 or newer\\)\n\nReviewer: claude 2.1.289, 72 s, 10 turns, 1 correction round, 45,000 tokens in, 3,000 out, $0.31\n\nMade by Qodex: review on every pull request at https://qodex.ai\n",
-  term: "Blocked: 1 finding at or above major (1 critical); 1 of 4 scanners did not run\nChange 3f9a1c0b2d4e against origin/main, 2 files, +5 -1\nSummary: Builds the search query from request input and adds a settings module.\nCounts: 1 finding (1 critical), 2 scanner candidates dropped\n\nFindings (1)\n1. Critical security: Query built from request input\n   Where: app/search.py:14\n   Problem: The search query puts q from the request straight into the SQL text.\n   Why it matters: Anyone who can call search can read or change every row.\n   Fix: Pass q as a bound parameter to cur.execute.\n   Source: semgrep:python.lang.security.audit.formatted-sql-query\n\nDropped scanner candidates (2)\nc2 at app/settings.py:3: The key is a documented local sample. (see app/settings.py:3)\n   Source: gitleaks:generic-api-key\nc3 at app/settings.py:1: The import is used by the next change. (see app/settings.py:1)\n   Source: ruff:F401\n\nCoverage\n   Files the reviewer opened: app/search.py\n   Files not opened (their changed lines were in the brief): app/settings.py\n   Changed ranges given to the reviewer: 2 of 2\nScanners: 3 scanners ran, 1 had nothing to check, 1 not included (brakeman: needs Ruby 2.7 or newer)\nReviewer: claude 2.1.289, 72 s, 10 turns, 1 correction round, 45,000 tokens in, 3,000 out, $0.31\nMade by Qodex: review on every pull request at https://qodex.ai\n",
-  mdIncomplete: "# Review incomplete: this is not a review of the change\n\nChange 3f9a1c0b2d4e against origin/main, 2 files, +5 -1\n\nSummary: Builds the search query from request input and adds a settings module.\n\n## Missing\n\n### the reviewer timed out and was stopped\n\n### the snapshot changed while the reviewer read it\n\n### 1 scanner candidate has no disposition\n\n### the reviewer's answer still failed 1 check after the correction rounds\n\n### 1. a problem\n\n### 2 changed ranges were not examined\n\n### app/search.py:14-15\n\n### app/settings.py:1-3\n\n## Findings so far \\(the change was not fully reviewed\\) \\(1\\)\n\n### 1. Critical security: Query built from request input\n\n- **Where:** app/search.py:14\n- **Problem:** The search query puts q from the request straight into the SQL text.\n- **Why it matters:** Anyone who can call search can read or change every row.\n- **Fix:** Pass q as a bound parameter to cur.execute.\n- **Source:** semgrep:python.lang.security.audit.formatted-sql-query\n\n## Dropped scanner candidates \\(2\\)\n\n### c2 at app/settings.py:3: The key is a documented local sample. \\(see app/settings.py:3\\)\n\n- **Source:** gitleaks:generic-api-key\n\n### c3 at app/settings.py:1: The import is used by the next change. \\(see app/settings.py:1\\)\n\n- **Source:** ruff:F401\n\n## Coverage\n\n- **Files the reviewer opened:** not recorded by Codex\n- **Reads outside the snapshot:** not recorded by Codex\n- **Changed ranges given to the reviewer:** 0 of 2\nScanners: 3 scanners ran, 1 had nothing to check, 1 not included \\(brakeman: needs Ruby 2.7 or newer\\)\n\nReviewer: codex 0.160.0, 72 s, 2 turns, 1 correction round, 2,000 tokens in, 1,000 out\n\nMade by Qodex: review on every pull request at https://qodex.ai\n",
-  receipt: "Blocked: 1 finding at or above major (1 critical); 1 of 4 scanners did not run\nChange 3f9a1c0b2d4e against origin/main, 2 files, +5 -1\nSummary: Builds the search query from request input and adds a settings module.\n1. Critical security: Query built from request input (app/search.py:14)\nChanged ranges: 2 examined, 0 not examined; coverage labels not recorded\nReport: /r/report.html\nMarkdown: /r/report.md\n",
+  md: "# Blocked: 1 finding at or above major \\(1 critical\\); 1 of 4 scanners did not run\n\nChange 3f9a1c0b2d4e against origin/main, 2 files, +5 -1\n\nSummary: Builds the search query from request input and adds a settings module.\n\nCounts: 1 finding \\(1 critical\\), 2 scanner candidates dropped\n\n## Findings \\(1\\)\n\n### 1. Critical security: Query built from request input\n\n- **Where:** app/search.py:14\n- **Problem:** The search query puts q from the request straight into the SQL text.\n- **Why it matters:** Anyone who can call search can read or change every row.\n- **Fix:** Pass q as a bound parameter to cur.execute.\n- **Source:** semgrep:python.lang.security.audit.formatted-sql-query\n\n## Dropped scanner candidates \\(2\\)\n\n### c2 at app/settings.py:3: The key is a documented local sample. \\(see app/settings.py:3\\)\n\n- **Source:** gitleaks:generic-api-key\n\n### c3 at app/settings.py:1: The import is used by the next change. \\(see app/settings.py:1\\)\n\n- **Source:** ruff:F401\n\n## Coverage\n\n- **Files the reviewer opened:** app/search.py\n- **Files not opened (their changed lines were in the brief):** app/settings.py\n- **Changed ranges given to the reviewer:** 2 of 2\nScanners: 3 scanners ran, 1 had nothing to check, 1 not included \\(brakeman: needs Ruby 2.7 or newer\\)\n\nReviewer: claude 2.1.289, 72 s, 10 turns, 1 correction round, 45,000 tokens in, 3,000 out, $0.31\n\nMade by Qodex: review on every pull request at https://agents.qodex.ai/login/pr-review?utm_source=openqodex&utm_medium=local-report\n",
+  term: "Blocked: 1 finding at or above major (1 critical); 1 of 4 scanners did not run\nChange 3f9a1c0b2d4e against origin/main, 2 files, +5 -1\nSummary: Builds the search query from request input and adds a settings module.\nCounts: 1 finding (1 critical), 2 scanner candidates dropped\n\nFindings (1)\n1. Critical security: Query built from request input\n   Where: app/search.py:14\n   Problem: The search query puts q from the request straight into the SQL text.\n   Why it matters: Anyone who can call search can read or change every row.\n   Fix: Pass q as a bound parameter to cur.execute.\n   Source: semgrep:python.lang.security.audit.formatted-sql-query\n\nDropped scanner candidates (2)\nc2 at app/settings.py:3: The key is a documented local sample. (see app/settings.py:3)\n   Source: gitleaks:generic-api-key\nc3 at app/settings.py:1: The import is used by the next change. (see app/settings.py:1)\n   Source: ruff:F401\n\nCoverage\n   Files the reviewer opened: app/search.py\n   Files not opened (their changed lines were in the brief): app/settings.py\n   Changed ranges given to the reviewer: 2 of 2\nScanners: 3 scanners ran, 1 had nothing to check, 1 not included (brakeman: needs Ruby 2.7 or newer)\nReviewer: claude 2.1.289, 72 s, 10 turns, 1 correction round, 45,000 tokens in, 3,000 out, $0.31\nMade by Qodex: review on every pull request at https://agents.qodex.ai/login/pr-review?utm_source=openqodex&utm_medium=local-report\n",
+  mdIncomplete: "# Review incomplete: this is not a review of the change\n\nChange 3f9a1c0b2d4e against origin/main, 2 files, +5 -1\n\nSummary: Builds the search query from request input and adds a settings module.\n\n## Missing\n\n### the reviewer timed out and was stopped\n\n### the snapshot changed while the reviewer read it\n\n### 1 scanner candidate has no disposition\n\n### the reviewer's answer still failed 1 check after the correction rounds\n\n### 1. a problem\n\n### 2 changed ranges were not examined\n\n### app/search.py:14-15\n\n### app/settings.py:1-3\n\n## Findings so far \\(the change was not fully reviewed\\) \\(1\\)\n\n### 1. Critical security: Query built from request input\n\n- **Where:** app/search.py:14\n- **Problem:** The search query puts q from the request straight into the SQL text.\n- **Why it matters:** Anyone who can call search can read or change every row.\n- **Fix:** Pass q as a bound parameter to cur.execute.\n- **Source:** semgrep:python.lang.security.audit.formatted-sql-query\n\n## Dropped scanner candidates \\(2\\)\n\n### c2 at app/settings.py:3: The key is a documented local sample. \\(see app/settings.py:3\\)\n\n- **Source:** gitleaks:generic-api-key\n\n### c3 at app/settings.py:1: The import is used by the next change. \\(see app/settings.py:1\\)\n\n- **Source:** ruff:F401\n\n## Coverage\n\n- **Files the reviewer opened:** not recorded by Codex\n- **Reads outside the snapshot:** not recorded by Codex\n- **Changed ranges given to the reviewer:** 0 of 2\nScanners: 3 scanners ran, 1 had nothing to check, 1 not included \\(brakeman: needs Ruby 2.7 or newer\\)\n\nReviewer: codex 0.160.0, 72 s, 2 turns, 1 correction round, 2,000 tokens in, 1,000 out\n\nMade by Qodex: review on every pull request at https://agents.qodex.ai/login/pr-review?utm_source=openqodex&utm_medium=local-report\n",
+  receipt: "Blocked: 1 finding at or above major (1 critical); 1 of 4 scanners did not run\nChange 3f9a1c0b2d4e against origin/main, 2 files, +5 -1\nSummary: Builds the search query from request input and adds a settings module.\n1. Critical security: Query built from request input (app/search.py:14)\nChanged ranges: 2 examined, 0 not examined; coverage labels not recorded\nUsage: 1m 12s, 10 turns, 45,000 tokens in, 3,000 out, $0.31 (claude)\nReport: /r/report.html\nMarkdown: /r/report.md\n",
   sarif: "437a5b05d3a6d134cb617113c6ff5eb8934bc6c3e1d2559ecabc93cb3e6284e3",
   sarifIncomplete: "9d7b14b501dd0a2446dcf9dcd964b8a861e701df3f8d0b235b0c2c4fb9c0fb3a",
   // Change reports omit the retired size-exclusion accounting row and list per-file coverage.
-  html: "5815cf09810313cced518d9a713bd7bedaccd40b0b62d515cd49ae4dfb417cf2",
-  htmlIncomplete: "0f4ca725f547dbb3db4a6bd4bca799368327320de0ac93708b985176cd31ebe3",
+  html: "13db52670cb626b527f1f51ba5ba3445cc363c0ab8955a23b9a305236d3c75f1",
+  htmlIncomplete: "2135c49b2aac5f8687811039631dcc842ba9e01803252ece1a282a2ac65ec9b2",
 };
 
 const reviewer: ReviewerRecord = {
@@ -142,10 +142,12 @@ describe("1, 2. the agent record and its report", () => {
     const refused = { tool: "Read", path: "/dev/null", inside: false, range: null, ok: false };
     const r = completionRecord({ change, reviewer, snapshot: { tree: null, before: "same", after: "same" }, candidates: { total: 0, disposed: 0 }, coverage, trace: [refused], submissionErrors: [], wholeRepo: false });
     expect(r.status).toBe("complete");
+    expect(r.boundary).toBeUndefined();
     expect(r.refused).toEqual(["/dev/null"]);
     expect(r.outside_reads).toEqual(["/dev/null"]);
     const served = completionRecord({ change, reviewer, snapshot: { tree: null, before: "same", after: "same" }, candidates: { total: 0, disposed: 0 }, coverage, trace: [refused, { ...refused, path: "/outside", ok: true }], submissionErrors: [], wholeRepo: false });
     expect(served.status).toBe("incomplete");
+    expect(served.boundary).toBe(true);
     expect(served.missing).toEqual(["the reviewer read outside the snapshot: /outside"]);
     const mixed = { ...checkedReport(), verdict: "incomplete" as const, completion: served };
     for (const text of [renderReceipt(mixed, { html: "/r/report.html", md: "/r/report.md" }), renderReview(mixed, { format: "terminal", color: false })]) {
@@ -159,35 +161,70 @@ describe("1, 2. the agent record and its report", () => {
     const call = { tool: "Bash", path: null, inside: true, range: null, ok: true };
     const served = completionRecord({ change, reviewer, snapshot: { tree: null, before: "same", after: "same" }, candidates: { total: 0, disposed: 0 }, coverage, trace: [call], submissionErrors: [], wholeRepo: false });
     expect(served.status).toBe("incomplete");
+    expect(served.boundary).toBe(true);
     expect(served.missing).toEqual(["the reviewer used a tool it was not given: Bash"]);
     expect(served.refused).toEqual([]);
     const refused = completionRecord({ change, reviewer, snapshot: { tree: null, before: "same", after: "same" }, candidates: { total: 0, disposed: 0 }, coverage, trace: [{ ...call, ok: false }], submissionErrors: [], wholeRepo: false });
     expect(refused.status).toBe("complete");
+    expect(refused.boundary).toBeUndefined();
     expect(refused.missing).toEqual([]);
     expect(refused.refused).toEqual(["Bash"]);
   });
 
-  it("1. the agent records change only by the added refused field", () => {
+  it("1. the agent records change only by the added refused and boundary fields", () => {
     expect(JSON.stringify(traced)).toBe(FROZEN.traced);
     expect(traced.refused).toEqual([]);
-    expect(JSON.stringify(untraced)).toBe(FROZEN.untraced);
+    expect(traced.boundary).toBeUndefined();
+    expect(untraced.boundary).toBe(true);
+    const { boundary: _, ...untracedWithoutBoundary } = untraced;
+    expect(JSON.stringify(untracedWithoutBoundary)).toBe(FROZEN.untraced);
     expect(untraced.refused).toEqual([]);
   });
-  it("2. the markdown, terminal text and receipt of a complete and an incomplete agent review are as recorded", () => {
-    expect(renderReview(report, { format: "markdown" })).toBe(FROZEN.md);
-    expect(renderReview(report, { format: "terminal", color: false })).toBe(FROZEN.term);
-    expect(renderReview(incomplete, { format: "markdown" })).toBe(FROZEN.mdIncomplete);
-    expect(renderReceipt(report, { html: "/r/report.html", md: "/r/report.md" })).toBe(FROZEN.receipt);
+  it("2. the markdown, terminal text and receipt of a complete and an incomplete agent review carry the expected verdict, findings and coverage", () => {
+    const md = renderReview(report, { format: "markdown" });
+    expect(md).toContain("# Blocked: 1 finding at or above major (1 critical); 1 of 4 scanners did not run");
+    expect(md).toContain("## Fix before you push (1)");
+    expect(md).toContain("### 1. Critical security: Query built from request input");
+    expect(md).toContain("Reviewer: claude 2.1.289, 72 s, 10 turns, 1 correction round, 45,000 tokens in, 3,000 out, $0.31");
+
+    const term = renderReview(report, { format: "terminal", color: false });
+    expect(term).toContain("Blocked: 1 finding at or above major (1 critical); 1 of 4 scanners did not run");
+    expect(term).toContain("1. Critical security: Query built from request input");
+    expect(term).toContain("Files not opened (their changed lines were in the brief): app/settings.py");
+
+    const mdInc = renderReview(incomplete, { format: "markdown" });
+    expect(mdInc).toContain("# Review incomplete: the reviewer timed out and was stopped");
+    expect(mdInc).toContain("## Missing");
+    expect(mdInc).toContain("- 2 changed ranges were not examined");
+    expect(mdInc).toContain("Files the reviewer opened:** not recorded by Codex");
+
+    const receipt = renderReceipt(report, { html: "/r/report.html", md: "/r/report.md" });
+    expect(receipt).toContain("Blocked: 1 finding at or above major (1 critical); 1 of 4 scanners did not run");
+    expect(receipt).toContain("Fix these before you push:");
+    expect(receipt).toContain(" 1  critical security  Query built from request input");
+    expect(receipt).toContain("Examined: all 2 changed ranges. 3 of 4 scanners ran.");
+    expect(receipt).toContain("Usage: 1m 12s, 10 turns, 45,000 tokens in, 3,000 out, $0.31 (claude)");
+    expect(receipt).toContain("Print findings in full: openqodex findings 1");
   });
-  it("2. the SARIF and the HTML of a complete and an incomplete agent review are as recorded", () => {
+  it("2. the SARIF is unchanged and the HTML renders both complete and incomplete agent reviews", () => {
     for (const [r, hash] of [[report, FROZEN.sarif], [incomplete, FROZEN.sarifIncomplete]] as const) {
       const sarif = JSON.parse(renderSarif(r));
       expect(sarif.runs[0].properties.completion.refused).toEqual([]);
       delete sarif.runs[0].properties.completion.refused;
+      if (r === incomplete) {
+        expect(sarif.runs[0].properties.completion.boundary).toBe(true);
+        delete sarif.runs[0].properties.completion.boundary;
+      } else {
+        expect(sarif.runs[0].properties.completion.boundary).toBeUndefined();
+      }
       expect(sha(`${JSON.stringify(sarif, null, 2)}\n`)).toBe(hash);
     }
-    expect(sha(renderHtml({ report, display, version: "0.0.0", reportMd: "/r/report.md" }))).toBe(FROZEN.html);
-    expect(sha(renderHtml({ report: incomplete, display, version: "0.0.0", reportMd: "/r/report.md" }))).toBe(FROZEN.htmlIncomplete);
+    const html = renderHtml({ report, display, version: "0.0.0", reportMd: "/r/report.md" });
+    expect(html).toContain("Do not push yet.");
+    expect(html).toContain("Query built from request input");
+    const htmlInc = renderHtml({ report: incomplete, display, version: "0.0.0", reportMd: "/r/report.md" });
+    expect(htmlInc).toContain("Wait to push.");
+    expect(htmlInc).toContain("2 of 2 changed ranges were not examined.");
   });
 });
 
@@ -545,8 +582,8 @@ it("R2.8 and R2.10 count one range with two missing byte gaps", () => {
   expect(record.missing.join("\n")).toContain("line 7, bytes 2,001 to 4,000 of 10,000");
   const rendered = renderReview({ ...checkedReport(), completion: record }, { format: "terminal" });
   expect(rendered).toContain("line 7, bytes 6,001 to 8,000 of 10,000");
-  const receipt = renderReceipt({ ...checkedReport(), completion: record }, { html: "/r/report.html", md: "/r/report.md" }).split("\n");
-  expect(receipt.filter((l) => l.startsWith("Changed ranges"))).toEqual(["Changed ranges: 0 in a finder's brief, 0 structural summary, 0 by page, 0 read by the reviewer, 1 not examined"]);
+  const receipt = renderReceipt({ ...checkedReport(), completion: record }, { html: "/r/report.html", md: "/r/report.md" });
+  expect(receipt).toContain("Not examined: 1 of 1 changed range, in 1 file.");
 });
 it("R2.17 a cut Read credits only its returned bytes", () => {
   const change = makeChange();

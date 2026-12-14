@@ -92,7 +92,7 @@ export const CONFIG_KEYS: readonly ConfigKey[] = [
   {
     key: "review.stages",
     default: "true",
-    description: "Staged review, the default, splits the change into units. A unit holds a few small files, one measured part or one [structural summary](claude-code-review.md#structural-summaries). Two fresh finder sessions read each unit. A fresh verifier then checks the candidates on each changed file. `false` selects the legacy single pass, without parts, structural summaries or coverage labels. The single pass brief carries at most 200 KB of diff text. Only the single pass has that cap. Its delivery pages hold at most 4,000 rows and 512 KB, as in the staged review. Both routes cut a line over 2,000 bytes into fragments. The single pass does not require a replaced line's old text; its pages still carry pure deletions in fragments. `--agent` and `--all` always run one pass.",
+    description: "Staged review, the default, splits the change into units. A unit holds a few small files, one measured part or one [structural summary](claude-code-review.md#structural-summaries). One fresh finder session reads each unit. A fresh verifier then checks the candidates on each changed file. `false` selects the legacy single pass, without parts, structural summaries or coverage labels. The single pass brief carries at most 200 KB of diff text. Only the single pass has that cap. Its delivery pages hold at most 4,000 rows and 512 KB, as in the staged review. Both routes cut a line over 2,000 bytes into fragments. The single pass does not require a replaced line's old text; its pages still carry pure deletions in fragments. `--agent` and `--all` always run one pass.",
   },
   {
     key: "review.reviewers",
@@ -108,6 +108,11 @@ export const CONFIG_KEYS: readonly ConfigKey[] = [
     key: "review.reviewer_web",
     default: "on",
     description: "`off` removes the reviewer's web tools: Claude Code's WebSearch and WebFetch, Codex's cached web search. `--reviewer-web` wins for one run.",
+  },
+  {
+    key: "review.pr_comment",
+    default: "on",
+    description: "`off` stops OpenQodex from commenting on any pull request in this repository.",
   },
   { key: "scanners.disable", default: "[]", description: "Built-in scanners to switch off, by name." },
   {
@@ -346,6 +351,9 @@ function schemas(strict: boolean, listed: readonly string[] = LISTED_REVIEWERS) 
       reviewers: z.array(reviewer).nullish(),
       side_by_side: z.array(reviewer).nullish(),
       reviewer_web: z.union([z.enum(["on", "off"]), z.boolean()]).optional(),
+      // Any value is accepted: an invalid one warns and turns comments off
+      // rather than stopping the review. Not z.unknown(), so schemaKeys() keeps it.
+      pr_comment: z.any().optional(),
       ...hostedOnly(HOSTED_ONLY_REVIEW_KEYS),
     }).optional(),
     scanners: obj({
@@ -644,6 +652,14 @@ export function parseConfig(source: string, file: string = CONFIG_FILE, opts: Pa
     if (e.tool !== undefined && sideBySide.findIndex(same) < i) failAt(["review", "side_by_side", i], `review.side_by_side lists ${entryLabel({ tool: e.tool!, ...(e.model !== undefined ? { model: e.model } : {}) })} twice, with different efforts. Two reviewers of one tool need different models.`);
   });
   const web = yaml.review?.reviewer_web;
+  const prComment = yaml.review?.pr_comment;
+  let prCommentOff = false;
+  if (prComment === "off" || prComment === false) {
+    prCommentOff = true;
+  } else if (prComment !== undefined && prComment !== null && prComment !== "on" && prComment !== true) {
+    prCommentOff = true;
+    warnings.push(`${keyPath(shown(["review", "pr_comment"]))} in ${file} is neither on nor off.`);
+  }
 
   const graph = DEFAULT_CONFIG.graph;
   return {
@@ -661,6 +677,7 @@ export function parseConfig(source: string, file: string = CONFIG_FILE, opts: Pa
       ...(reviewers.length > 0 ? { reviewers } : {}),
       ...(sideBySide.length > 0 ? { sideBySide } : {}),
       ...(web === "off" || web === false ? { reviewerWeb: false } : {}),
+      ...(prCommentOff ? { prComment: false } : {}),
       disabledScanners: disabled,
       custom,
       graph: {

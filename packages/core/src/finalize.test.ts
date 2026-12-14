@@ -44,9 +44,12 @@
 //     possible issues merged into one leave for a counted finding that
 //     overlaps only one of them, or for one of several counted findings
 //     that overlap its parts.
+// 17. findingSource misclassifies a finding's source for counting across the
+//     combinations of origin and candidate.
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { describe, expect, it } from "vitest";
 import { checkSubmission, finalizeReview, lengthNotes, outsideFromScan, scanReport, sentences, SETTINGS_RULE, SUPPRESSION_RULE } from "./finalize.js";
+import { findingSource } from "./types.js";
 import {
   KEY_CANDIDATE,
   LINT_CANDIDATE,
@@ -702,5 +705,72 @@ describe("one defect under two titles is shown once (16)", () => {
     const lens = `lens:${makeManifest(makeChange()).lenses[0]!.name}`;
     const sources = run2(version, [thin, { ...rich, source: lens }]);
     expect(sources.findings.map((f) => f.title)).toEqual([thin.title, rich.title]);
+  });
+});
+
+describe("findingSource (failure 17)", () => {
+  const cases: { name: string; input: { origin: "agent" | "scanner"; candidate: string | null }; want: "agent" | "scanner" }[] = [
+    { name: "scanner origin with candidate id", input: { origin: "scanner", candidate: "c1" }, want: "scanner" },
+    { name: "scanner origin with null candidate", input: { origin: "scanner", candidate: null }, want: "scanner" },
+    { name: "agent origin with candidate id", input: { origin: "agent", candidate: "c1" }, want: "scanner" },
+    { name: "agent origin with null candidate", input: { origin: "agent", candidate: null }, want: "agent" },
+    { name: "agent origin with empty candidate", input: { origin: "agent", candidate: "" }, want: "agent" },
+    { name: "agent origin with blank candidate", input: { origin: "agent", candidate: "   " }, want: "agent" },
+  ];
+
+  for (const row of cases) {
+    it(`classifies ${row.name} as ${row.want}`, () => {
+      expect(findingSource(row.input)).toBe(row.want);
+    });
+  }
+
+  it("counts a review finding citing a candidate as scanner while keeping origin as agent", () => {
+    const change = makeChange();
+    const scan = makeScan({ candidates: [SQL_CANDIDATE] });
+    const checked = checkSubmission({
+      change,
+      scan,
+      manifest: makeManifest(change),
+      config: makeConfig(),
+      lineCount: () => 50,
+      submission: {
+        version: 2,
+        change_id: change.shortId,
+        summary: "Checks the search query and settings.",
+        findings: [
+          {
+            severity: "critical",
+            category: "security",
+            confidence: 0.9,
+            file_path: "app/search.py",
+            line_number: 14,
+            title: "Query interpolates request input",
+            problem: "The query formats q directly into SQL.",
+            consequence: "A caller can run arbitrary SQL.",
+            fix: "Pass q as a bound parameter.",
+            source: SQL_CANDIDATE.token,
+            candidate: "c1",
+          },
+          {
+            severity: "minor",
+            category: "maintainability",
+            confidence: 0.85,
+            file_path: "app/settings.py",
+            line_number: 2,
+            title: "Settings lack startup validation",
+            problem: "The module loads settings without validation.",
+            consequence: "Missing values fail late at request time.",
+            fix: "Validate required settings on startup.",
+            source: null,
+            candidate: null,
+          },
+        ],
+        dropped: [],
+      },
+    });
+    expect(checked.ok).toBe(true);
+    if (!checked.ok) return;
+    expect(checked.report.findings.map((f) => f.origin)).toEqual(["agent", "agent"]);
+    expect(checked.report.findings.map((f) => findingSource(f))).toEqual(["scanner", "agent"]);
   });
 });

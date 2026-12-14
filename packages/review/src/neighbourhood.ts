@@ -779,14 +779,16 @@ const CITED_CONTEXT = 6;
 // snapshot, at most `maxBytes`. A removed line, or a path the snapshot does
 // not hold as a text file inside it (outside the folder, under .git, a
 // link, missing), is never read: it is named as not shown.
-export function renderCitedBlock(snapshotDir: string, batch: { file: string; candidates: VerifyCandidate[] }, secrets: string[], maxBytes = CITED_BLOCK_BYTES): string {
+export function renderCitedBlock(snapshotDir: string, batch: { file: string; files?: string[]; candidates: VerifyCandidate[] }, secrets: string[], maxBytes = CITED_BLOCK_BYTES): string {
+  const ownFiles = new Set(batch.files?.length ? batch.files : [batch.file]);
   const cited = new Map<string, { id: string; path: string; line: number }>();
   for (const c of batch.candidates) {
     if (c.kind !== "finder") continue;
-    for (const e of c.candidate.evidence) if (!e.removed && e.file_path !== batch.file && !cited.has(`${e.file_path}\0${e.line_number}`)) cited.set(`${e.file_path}\0${e.line_number}`, { id: c.id, path: e.file_path, line: e.line_number });
+    for (const e of c.candidate.evidence) if (!e.removed && !ownFiles.has(e.file_path) && !cited.has(`${e.file_path}\0${e.line_number}`)) cited.set(`${e.file_path}\0${e.line_number}`, { id: c.id, path: e.file_path, line: e.line_number });
   }
   if (cited.size === 0) return "";
-  const header = `## Cited code in other files\n\nThe lines the candidates cite outside ${escapeMarkdown(display(batch.file))}, as the snapshot holds them. Read them before you confirm or refute: a caller, a guard or a check there can prove or disprove the claim.`;
+  const where = ownFiles.size === 1 ? escapeMarkdown(display(batch.file)) : "this batch's files";
+  const header = `## Cited code in other files\n\nThe lines the candidates cite outside ${where}, as the snapshot holds them. Read them before you confirm or refute: a caller, a guard or a check there can prove or disprove the claim.`;
   const out = [header];
   const notShown: string[] = [];
   // Room for the note, which names at most five ranges of 200 characters.

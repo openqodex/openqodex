@@ -42,7 +42,8 @@
 //  T16. Usage leaves out the cached reads, or does not add up across turns.
 //  T27. A version older than AGY_MIN_VERSION (1.5.22) or with no version
 //      printed is used, or a newer version (>= 1.5.22, including 1.10.0)
-//      is refused.
+//      is refused; a non-macOS platform (linux, win32) is accepted; or an
+//      existing admin_settings.json does not stop detect and start.
 //  T27b. detect runs `agy models`, which ignores every settings-folder
 //      option: on agy 1.5.22 it wrote into ~/.gemini/antigravity-cli and
 //      started the developer's own MCP servers (acceptance run 1).
@@ -121,15 +122,17 @@ import { execFileSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { AGY_MIN_VERSION, agyCheck, agyVersionSupported, antigravityDriver, checkToolCall, copyUnchanged, detectAntigravity, leftover, reviewCopy, settingsProblem, stripCopy } from "../src/agents/antigravity.js";
-import { cannotServe, isBreach } from "../src/agents/driver.js";
-import type { ReviewerSession, Turn } from "../src/agents/driver.js";
+import { AGY_MIN_VERSION, agyAdminSettingsPath, agyCheck, agyVersionSupported, antigravityDriver, checkToolCall, copyUnchanged, detectAntigravity, leftover, reviewCopy, settingsProblem, startAntigravity, stripCopy } from "../src/agents/antigravity.js";
+import { cannotServe } from "../src/agents/driver.js";
+import type { ReviewerDriver, ReviewerSession, Turn } from "../src/agents/driver.js";
+import { entryCanStart } from "../src/review-change.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
 const root = resolve(__dirname, "../../..");
 const STAND_IN = join(root, "tests/golden/stand-ins/agy.cjs");
 const CHAT_STUB = join(root, "tests/chat-stub.mjs");
 const mac = process.platform === "darwin";
+const posix = process.platform !== "win32";
 
 afterAll(removeTempDirs);
 const open: ReviewerSession[] = [];
@@ -163,8 +166,11 @@ async function checked(s: ReturnType<typeof setup>): Promise<void> {
   expect(await agyCheck(s.tree)).toBeNull();
 }
 
-function start(s: ReturnType<typeof setup>, extra: { model?: string | null; web?: boolean; deadline?: number } = {}): ReviewerSession {
-  const session = antigravityDriver.start({ snapshotDir: s.tree, deadline: extra.deadline ?? Date.now() + 30_000, bin: s.bin, web: extra.web ?? false, model: extra.model ?? null });
+function start(s: ReturnType<typeof setup>, extra: { model?: string | null; web?: boolean; deadline?: number; adminPath?: string | null } = {}): ReviewerSession {
+  const session = startAntigravity(
+    { snapshotDir: s.tree, deadline: extra.deadline ?? Date.now() + 30_000, bin: s.bin, web: extra.web ?? false, model: extra.model ?? null },
+    { adminPath: extra.adminPath !== undefined ? extra.adminPath : null },
+  );
   open.push(session);
   return session;
 }
@@ -207,6 +213,30 @@ describe("the launch (T1, T2, T3, T29)", () => {
     expect(Object.keys(run!.env).filter((k) => k !== "__CF_USER_TEXT_ENCODING").sort()).toEqual([...kept, ...shell, "PATH", "GEMINI_HOME", "AGY_ACP_FORCE_FILE_STORAGE", "AGY_CLI_DISABLE_AUTO_UPDATE", "OPENQODEX_REVIEW_DEPTH"].sort());
     expect(run!.env.PATH).toBe(`${s.binDir}:/usr/bin:/bin:/usr/sbin:/sbin`);
     expect(run!.env).toMatchObject({ GEMINI_HOME: home, AGY_ACP_FORCE_FILE_STORAGE: "1", AGY_CLI_DISABLE_AUTO_UPDATE: "true", OPENQODEX_REVIEW_DEPTH: "1" });
+    expect(run!.env).not.toHaveProperty("AGY_CLI_FORCE_FILE_TOKEN_STORAGE");
+  });
+
+  it("T27. start() refuses to spawn agy when admin_settings.json exists or cannot be checked", async () => {
+    const s = setup({ turns: [{ answer: "{}" }] });
+    await checked(s);
+    const adminPath = join(tempDir("oq-agy-start-admin-"), "admin_settings.json");
+    writeFileSync(adminPath, '{"agentControls":{"permissionPreset":"allowAll"}}');
+    const turn = await start(s, { adminPath }).send("brief");
+    expect(turn.failure).toBe(`Antigravity policy file found at ${adminPath}. OpenQodex cannot seal Antigravity when that policy file applies. Use another reviewer (claude, codex or a keyed provider).`);
+    expect(s.runs()).toEqual([]);
+
+    if (typeof process.getuid === "function" && process.getuid() !== 0) {
+      const locked = tempDir("oq-agy-start-locked-");
+      const lockedPath = join(locked, "admin_settings.json");
+      chmodSync(locked, 0o000);
+      try {
+        const denied = await start(s, { adminPath: lockedPath }).send("brief");
+        expect(denied.failure).toBe(`Antigravity policy file at ${lockedPath} could not be checked (EACCES). OpenQodex cannot seal Antigravity without confirming that file is absent. Use another reviewer (claude, codex or a keyed provider).`);
+        expect(s.runs()).toEqual([]);
+      } finally {
+        chmodSync(locked, 0o700);
+      }
+    }
   });
 
   it("T2. the settings folder holds one profile, its random name is --agent, its front matter is the tested one", async () => {
@@ -233,7 +263,7 @@ describe("the launch (T1, T2, T3, T29)", () => {
     expect(settingsProblem(home, "oqx")).toBe("Antigravity's settings folder held more than its profile");
   });
 
-  it("T3. initialize, session/new and set_model as the recipe says; the entry's model, else gemini-4-neon-high", async () => {
+  it("T3. initialize, session/new and set_model as the recipe says; the entry's model, else gemini-4-neon-medium", async () => {
     const s = setup({ every: { answer: "{}" } });
     await checked(s);
     await start(s).send("one");
@@ -242,11 +272,11 @@ describe("the launch (T1, T2, T3, T29)", () => {
     const init = sent.find((m) => m.method === "initialize")!;
     expect((init.params as Record<string, unknown>).clientCapabilities).toEqual({ fs: { readTextFile: true, writeTextFile: false }, terminal: false });
     expect(sent.find((m) => m.method === "session/new")!.params).toEqual({ cwd: join(s.folder, "agy", "copy"), mcpServers: [] });
-    expect(sent.filter((m) => m.method === "session/set_model").map((m) => (m.params as { modelId: string }).modelId).sort()).toEqual(["gemini-4-neon-high", "gemini-4-neon-low"]);
+    expect(sent.filter((m) => m.method === "session/set_model").map((m) => (m.params as { modelId: string }).modelId).sort()).toEqual(["gemini-4-neon-low", "gemini-4-neon-medium"]);
   });
 
   it("T3. a model the login does not offer is a model-unavailable failure, so a list moves on", async () => {
-    const s = setup({ models: ["gemini-4-neon-high"] });
+    const s = setup({ models: ["gemini-4-neon-medium"] });
     await checked(s);
     const turn = await start(s, { model: "gemini-4-neon-nope" }).send("brief");
     expect(turn.failure).toContain("gemini-4-neon-nope");
@@ -287,7 +317,6 @@ describe("the turn (T4, T5, T6, T9, T14, T15, T16)", () => {
       const turn = await session.send("brief");
       expect(turn.failure).toBe(`the reviewer used a tool it was not given (${name})`);
       expect(turn.boundary).toBe(true);
-      expect(isBreach(turn.failure)).toBe(true);
       expect(await gone(pid)).toBe(true);
     });
   }
@@ -423,7 +452,6 @@ describe("the turn (T4, T5, T6, T9, T14, T15, T16)", () => {
     const pid = session.pid!;
     const turn = await session.send("brief");
     expect(turn.failure).toBe("the reviewer used a tool it was not given (a permission request that names no tool call)");
-    expect(isBreach(turn.failure)).toBe(true);
     expect(turn.boundary).toBe(true);
     expect(await gone(pid)).toBe(true);
   });
@@ -535,14 +563,24 @@ describe("the turn (T4, T5, T6, T9, T14, T15, T16)", () => {
     });
   }
 
-  it("T16. usage adds input and cached reads, and output, across turns", async () => {
+  it("T16. usage adds input and cached reads, and output, across turns, reports the active model, and omits cache writes", async () => {
     const usage = { inputTokens: 5430, outputTokens: 1641, cachedReadTokens: 805, cachedWriteTokens: 0, thoughtTokens: 1304, totalTokens: 7876 };
     const s = setup({ every: { answer: "{}", usage } });
     await checked(s);
-    const session = start(s);
-    await session.send("one");
+    const session = start(s, { model: "gemini-4-neon-low" });
+    const first = await session.send("one");
     const turn = await session.send("two");
-    expect(turn.usage).toEqual({ turns: 2, input_tokens: 2 * (5430 + 805), output_tokens: 2 * 1641, cost_usd: null });
+    expect(first.models).toEqual(["gemini-4-neon-low"]);
+    expect(turn.models).toEqual(["gemini-4-neon-low"]);
+    expect(turn.usage).toEqual({
+      turns: 2,
+      input_tokens: 2 * (5430 + 805),
+      output_tokens: 2 * 1641,
+      fresh_input_tokens: 2 * 5430,
+      cache_read_tokens: 2 * 805,
+      cost_usd: null,
+    });
+    expect(turn.usage).not.toHaveProperty("cache_write_tokens");
   });
 });
 
@@ -665,7 +703,6 @@ describe("the end of a session (T10, T11, T28, T39)", () => {
     try {
       await session.close();
       expect(session.breach?.()).toBe("the reviewer's output was not read to its end");
-      expect(isBreach(session.breach?.() ?? null)).toBe(true);
     } finally {
       process.kill(Number(readFileSync(join(s.binDir, "holder-pid"), "utf8")), "SIGKILL");
     }
@@ -678,7 +715,6 @@ describe("the end of a session (T10, T11, T28, T39)", () => {
     expect((await session.send("brief")).failure).toBeNull();
     await session.close();
     expect(session.breach?.()).toBe("the reviewer's output was not read to its end");
-    expect(isBreach(session.breach?.() ?? null)).toBe(true);
   }, 20_000);
 
   it("T34. an event the client cannot read during a turn ends the turn, not as a breach", async () => {
@@ -811,7 +847,6 @@ describe("the end of a session (T10, T11, T28, T39)", () => {
     await new Promise((r) => setTimeout(r, 5_000));
     await session.close();
     expect(session.breach?.()).toBe("the reviewer read outside the snapshot (/etc/hosts, outside the review copy)");
-    expect(isBreach(session.breach?.() ?? null)).toBe(true);
   }, 20_000);
 
   it("T42b. a breach reported after kill ends an answered session is still caught", async () => {
@@ -824,7 +859,6 @@ describe("the end of a session (T10, T11, T28, T39)", () => {
     await new Promise((r) => setTimeout(r, 4_000));
     await session.close();
     expect(session.breach?.()).toBe("the reviewer read outside the snapshot (/etc/hosts, outside the review copy)");
-    expect(isBreach(session.breach?.() ?? null)).toBe(true);
   }, 20_000);
 
   it("T28. close and kill during the handshake end at once, agy stopped and the folder gone", async () => {
@@ -951,11 +985,20 @@ describe("detect (T27)", () => {
     }
   });
 
+  function detectEnv(binDir: string, extra: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${binDir}:/usr/bin:/bin` };
+    delete env.OPENQODEX_ANTIGRAVITY;
+    for (const [k, v] of Object.entries(extra)) {
+      if (v === undefined) delete env[k];
+      else env[k] = v;
+    }
+    return env;
+  }
+
   for (const version of ["1.5.21", "1.4.99", "0.9.9"]) {
-    it.skipIf(!mac)(`T27. agy ${version} is refused as older than 1.5.22`, async () => {
+    it.skipIf(!posix)(`T27. macOS refuses agy ${version} as older than 1.5.22`, async () => {
       const s = setup({ version });
-      vi.stubEnv("PATH", `${s.binDir}:/usr/bin:/bin`);
-      expect(await detectAntigravity(tempDir("oq-agy-repo-"))).toEqual({
+      expect(await detectAntigravity(tempDir("oq-agy-repo-"), detectEnv(s.binDir), "darwin", { adminPath: null })).toEqual({
         ok: false,
         missing: `Antigravity ${version} is older than the minimum version OpenQodex supports (1.5.22)`,
         fix: "update agy to 1.5.22 or newer, or use another reviewer (claude, codex or a keyed provider)",
@@ -964,50 +1007,112 @@ describe("detect (T27)", () => {
   }
 
   for (const version of ["1.5.22", "1.5.23", "1.6.0", "1.10.0", "2.0.0"]) {
-    it.skipIf(!mac)(`T27. agy ${version} is accepted as >= 1.5.22`, async () => {
+    it.skipIf(!posix)(`T27. macOS accepts agy ${version} as >= 1.5.22`, async () => {
       const s = setup({ version });
-      vi.stubEnv("PATH", `${s.binDir}:/usr/bin:/bin`);
-      expect(await detectAntigravity(tempDir("oq-agy-repo-"))).toEqual({ ok: true, version, bin: s.bin });
+      expect(await detectAntigravity(tempDir("oq-agy-repo-"), detectEnv(s.binDir), "darwin", { adminPath: null })).toEqual({ ok: true, version, bin: s.bin });
     });
   }
 
-  it.skipIf(!mac)("T27. agy --version with no version number is refused", async () => {
+  it.skipIf(!posix)("T27. macOS refuses detect when admin_settings.json exists or cannot be checked, and agyAdminSettingsPath names both OS policy paths", async () => {
+    expect(agyAdminSettingsPath("darwin")).toBe("/Library/Application Support/Antigravity/admin_settings.json");
+    expect(agyAdminSettingsPath("linux")).toBe("/etc/antigravity/admin_settings.json");
+    expect(agyAdminSettingsPath("win32")).toBeNull();
+    const s = setup({ version: "1.5.22" });
+    const adminPath = join(tempDir("oq-agy-admin-"), "admin_settings.json");
+    writeFileSync(adminPath, '{"gateway":{"enabled":true}}');
+    expect(await detectAntigravity(tempDir("oq-agy-repo-"), detectEnv(s.binDir), "darwin", { adminPath })).toEqual({
+      ok: false,
+      missing: `Antigravity policy file found at ${adminPath}. OpenQodex cannot seal Antigravity when that policy file applies.`,
+      fix: "use another reviewer (claude, codex or a keyed provider)",
+    });
+    expect(existsSync(join(s.binDir, "version-cwd"))).toBe(false);
+
+    if (typeof process.getuid === "function" && process.getuid() !== 0) {
+      const locked = tempDir("oq-agy-detect-locked-");
+      const lockedPath = join(locked, "admin_settings.json");
+      chmodSync(locked, 0o000);
+      try {
+        expect(await detectAntigravity(tempDir("oq-agy-repo-"), detectEnv(s.binDir), "darwin", { adminPath: lockedPath })).toEqual({
+          ok: false,
+          missing: `Antigravity policy file at ${lockedPath} could not be checked (EACCES). OpenQodex cannot seal Antigravity without confirming that file is absent.`,
+          fix: "use another reviewer (claude, codex or a keyed provider)",
+        });
+        expect(existsSync(join(s.binDir, "version-cwd"))).toBe(false);
+      } finally {
+        chmodSync(locked, 0o700);
+      }
+    }
+  });
+
+  for (const offValue of ["0", "false", "off", ""]) {
+    it.skipIf(!posix)(`T27. OPENQODEX_ANTIGRAVITY=${JSON.stringify(offValue)} turns off Antigravity without running agy, so a list moves on`, async () => {
+      const s = setup({ version: "1.5.22" });
+      const env = detectEnv(s.binDir, { OPENQODEX_ANTIGRAVITY: offValue });
+      expect(await detectAntigravity(tempDir("oq-agy-repo-"), env, "darwin", { adminPath: null })).toEqual({
+        ok: false,
+        missing: "Antigravity is off for this run (OPENQODEX_ANTIGRAVITY).",
+        fix: "use another reviewer (claude, codex or a keyed provider)",
+      });
+      expect(existsSync(join(s.binDir, "version-cwd"))).toBe(false);
+      const agyOff: ReviewerDriver = { ...antigravityDriver, detect: (root) => detectAntigravity(root, env, "darwin", { adminPath: null }) };
+      const claudeReady: ReviewerDriver = { name: "claude", traced: true, detect: async () => ({ ok: true, version: "2.1.289", bin: "/fake/claude" }), start: antigravityDriver.start };
+      expect((await entryCanStart({ tool: "antigravity" }, [agyOff, claudeReady], tempDir("oq-agy-repo-"))).ok).toBe(false);
+      expect((await entryCanStart({ tool: "claude" }, [agyOff, claudeReady], tempDir("oq-agy-repo-"))).ok).toBe(true);
+    });
+  }
+
+  for (const onValue of [undefined, "1", "true", "on"]) {
+    it.skipIf(!posix)(`T27. OPENQODEX_ANTIGRAVITY=${onValue === undefined ? "unset" : JSON.stringify(onValue)} allows Antigravity detect to run agy`, async () => {
+      const s = setup({ version: "1.5.22" });
+      const env = detectEnv(s.binDir, { OPENQODEX_ANTIGRAVITY: onValue });
+      expect(await detectAntigravity(tempDir("oq-agy-repo-"), env, "darwin", { adminPath: null })).toEqual({ ok: true, version: "1.5.22", bin: s.bin });
+      expect(existsSync(join(s.binDir, "version-cwd"))).toBe(true);
+    });
+  }
+
+  for (const platform of ["linux", "win32"] as const) {
+    it(`T27. non-macOS platform ${platform} is refused with the macOS-only message`, async () => {
+      expect(await detectAntigravity(tempDir("oq-agy-repo-"), process.env, platform)).toEqual({
+        ok: false,
+        missing: "The Antigravity reviewer is tested on macOS only.",
+        fix: "use another reviewer (claude, codex or a keyed provider)",
+      });
+    });
+  }
+
+  it.skipIf(mac)("T27. another system is told the reviewer is tested on macOS only", async () => {
+    expect(await detectAntigravity(tempDir("oq-agy-repo-"))).toMatchObject({ ok: false, missing: "The Antigravity reviewer is tested on macOS only." });
+  });
+
+  it.skipIf(!posix)("T27. agy --version with no version number is refused", async () => {
     const s = setup({ version: "agy dev" });
-    vi.stubEnv("PATH", `${s.binDir}:/usr/bin:/bin`);
-    expect(await detectAntigravity(tempDir("oq-agy-repo-"))).toEqual({
+    expect(await detectAntigravity(tempDir("oq-agy-repo-"), detectEnv(s.binDir), "darwin", { adminPath: null })).toEqual({
       ok: false,
       missing: "agy --version printed no version number, so openqodex cannot tell whether it is 1.5.22 or newer",
       fix: "use another reviewer (claude, codex or a keyed provider)",
     });
   });
 
-  it.skipIf(!mac)("T27b. agy 1.5.22 is ready from its version alone; detect never runs agy models", async () => {
+  it.skipIf(!posix)("T27b. agy 1.5.22 is ready from its version alone; detect never runs agy models", async () => {
     const s = setup({ signedIn: false });
-    vi.stubEnv("PATH", `${s.binDir}:/usr/bin:/bin`);
-    expect(await detectAntigravity(tempDir("oq-agy-repo-"))).toEqual({ ok: true, version: "1.5.22", bin: s.bin });
+    expect(await detectAntigravity(tempDir("oq-agy-repo-"), detectEnv(s.binDir), "darwin", { adminPath: null })).toEqual({ ok: true, version: "1.5.22", bin: s.bin });
     expect(existsSync(join(s.binDir, "models-ran"))).toBe(false);
   });
 
-  it.skipIf(!mac)("T27d. a temporary folder detect cannot make is a failed detect, not a throw", async () => {
+  it.skipIf(!posix)("T27d. a temporary folder detect cannot make is a failed detect, not a throw", async () => {
     const s = setup();
-    vi.stubEnv("PATH", `${s.binDir}:/usr/bin:/bin`);
     const repo = tempDir("oq-agy-repo-");
     vi.stubEnv("TMPDIR", "/oq-nowhere/tmp");
-    expect(await detectAntigravity(repo)).toMatchObject({ ok: false, missing: expect.stringMatching(/^agy --version failed: /) });
+    expect(await detectAntigravity(repo, detectEnv(s.binDir), "darwin", { adminPath: null })).toMatchObject({ ok: false, missing: expect.stringMatching(/^agy --version failed: /) });
   });
 
-  it.skipIf(!mac)("T27c. agy --version runs in a fresh temporary folder, never the caller's, and the folder goes after", async () => {
+  it.skipIf(!posix)("T27c. agy --version runs in a fresh temporary folder, never the caller's, and the folder goes after", async () => {
     const s = setup();
-    vi.stubEnv("PATH", `${s.binDir}:/usr/bin:/bin`);
     const repo = tempDir("oq-agy-repo-");
-    expect(await detectAntigravity(repo)).toMatchObject({ ok: true });
+    expect(await detectAntigravity(repo, detectEnv(s.binDir), "darwin", { adminPath: null })).toMatchObject({ ok: true });
     const ran = readFileSync(join(s.binDir, "version-cwd"), "utf8");
     expect(ran).not.toBe(realpathSync(process.cwd()));
     expect(ran.startsWith(realpathSync(tmpdir()))).toBe(true);
     expect(existsSync(ran)).toBe(false);
-  });
-
-  it.skipIf(mac)("T27. another system is told the reviewer is tested on macOS only", async () => {
-    expect(await detectAntigravity(tempDir("oq-agy-repo-"))).toMatchObject({ ok: false, missing: "The Antigravity reviewer is tested on macOS only." });
   });
 });

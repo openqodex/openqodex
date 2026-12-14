@@ -17,25 +17,31 @@
 //
 // The developer's files are never written. A tool failure, an incomplete
 // review and a missing reviewer all exit 2.
-import { unlinkSync } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+import { lstatSync } from "node:fs";
+import { totalmem } from "node:os";
+import { basename, join, relative, resolve, sep } from "node:path";
 import { OpenQodexError, STATE_DIR, buildDisplay, gateReceipt, openReportDir, reviewerPolicy, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, writeLatest, writeReportFiles } from "@openqodex/core";
-import type { ChangeScope, Config, Display, Latest, ModelCompletionRecord, Report, ReviewerEntry, ReviewerSessionRecord, RunTarget, Severity } from "@openqodex/core";
+import type { ChangeScope, Config, Display, HtmlUsage, Latest, ModelCompletionRecord, Report, ReviewerEntry, ReviewerSessionRecord, RunTarget, Severity } from "@openqodex/core";
 import { AUTO_LIMITS, DEPTH_ENV, TIMED_OUT, closeModelReview, openaiChatReviewer, redactStored, reviewerOrder, runReviewCore } from "@openqodex/review";
-import { REVIEWER_NAMES, entryName, loadConfig, passedLines, reviewerLabel, reviewerSpec, seatNames } from "@openqodex/core";
+import { ANTIGRAVITY_DEFAULT_MODEL, REVIEWER_NAMES, defaultReviewerEffort, entryName, loadConfig, passedLines, reviewerLabel, reviewerSpec, seatNames } from "@openqodex/core";
 import { machineProviders, resolveProvider, untrustedHomeLines } from "./providers.js";
 import type { CorrectionRound, ReviewCoreResult, ReviewDeps, ReviewerDriver, ReviewModeInput } from "@openqodex/review";
 import { createToolResolver } from "@openqodex/scanners";
 import { announceRepoFiles } from "./agents/repo-folder.js";
 import { checkoutOwner, laptopSnapshots } from "./checkout.js";
+import { cleanup } from "./cleanup.js";
 import { EXIT_OK, EXIT_TOOL_FAILED } from "./exit-codes.js";
 import { scannerList } from "./flags.js";
 import type { GlobalFlags } from "./flags.js";
-import { INSTALL_BUDGET_MS, emitReview, exitFor, graphStore, loadRepo, ownersInstructions, progress, reportFolderWriter, reviewOutputs, warn, writeReportHtml } from "./pipeline.js";
+import { emptyCounts, readRepoHistorySummary, resolveReviewHistoryLine, severityCounts, type ReviewHistoryDraft } from "./history.js";
+import { INSTALL_BUDGET_MS, emitReview, exitFor, graphStore, isPathInside, loadRepo, ownersInstructions, progress, reportFolderWriter, reviewOutputs, warn, writeReportHtml } from "./pipeline.js";
+import type { ClearFolderRule, ReportFolderWriter } from "./pipeline.js";
 import { keepRunStateOutOfRepo, noteScan } from "./feedback.js";
 import { directRunner, launcherPath, launcherRunner, launcherStarted, openqodexHomeDir, shQuote } from "./launcher.js";
+import { prepare } from "./prepare.js";
+import { repoPrCommentOff } from "./pr-comment.js";
 import { writeHomeLastReview, writeHomeReceipt } from "./receipts.js";
-import { listReadiness, projectNamesReviewers, sideBySideChoice } from "./reviewers/list.js";
+import { isCiEnvironment, listReadiness, projectNamesReviewers, sideBySideChoice } from "./reviewers/list.js";
 import { SWITCHED, machineDrivers } from "./reviewers/allowed.js";
 import { personalWebOff, userConfigNotes } from "./reviewers/settings.js";
 import { conventionHint } from "./instructions.js";
@@ -43,6 +49,7 @@ import { readIntentFile, statedIntent } from "./intent.js";
 import { dropTempRef, resolveTarget } from "./target.js";
 import { dispatch, record, recordCommand } from "./telemetry/dispatch.js";
 import { reviewProps, type ReviewInput } from "./telemetry/events.js";
+import { maybeStartReviewUpdate } from "./update/trigger.js";
 
 // How long a review runs before its reviewer is stopped, when --timeout
 // does not say: a change, a branch or a pull request, and the whole
@@ -133,7 +140,7 @@ export type ReviewOptions = {
 // can review the whole repository yet. `providersListed`: the project's
 // list or set names a keyed provider, so a reason may be its setup, not a
 // missing login tool.
-export type ReadyReviewer = { name: string; version: string; keyed?: { host: string } };
+export type ReadyReviewer = { name: string; version: string; model?: string; effort?: string; keyed?: { host: string } };
 export type Readiness = { ready: ReadyReviewer | null; also?: ReadyReviewer[]; noWholeRepo?: true; reasons: string[]; providersListed?: true };
 
 // The reviewer a review started now would use, by the same choice and order
@@ -149,7 +156,17 @@ export async function reviewerReadiness(repoRoot: string, drivers: readonly Revi
     const rows = await listReadiness(listed, drivers, repoRoot, (i) => (seats === undefined ? i === 0 : i < seats));
     const usable = rows.filter((r) => r.version !== null);
     if (usable.length > 0) {
-      const one = (r: (typeof rows)[number]): ReadyReviewer => ({ name: entryName(r.entry), version: r.version!, ...(r.host !== undefined ? { keyed: { host: r.host } } : {}) });
+      const one = (r: (typeof rows)[number]): ReadyReviewer => {
+        const model = r.entry.model ?? (r.entry.tool === "antigravity" ? ANTIGRAVITY_DEFAULT_MODEL : undefined);
+        const effort = r.entry.tool !== undefined ? (r.entry.effort ?? defaultReviewerEffort(r.entry.tool)) : undefined;
+        return {
+          name: entryName(r.entry),
+          version: r.version!,
+          ...(model !== undefined ? { model } : {}),
+          ...(effort !== undefined ? { effort } : {}),
+          ...(r.host !== undefined ? { keyed: { host: r.host } } : {}),
+        };
+      };
       // A seat that cannot start takes the next ready entry of the list it
       // does not hold, as the review gives it a stand-in.
       const held = new Set(rows.slice(0, seats ?? 0).map((r) => JSON.stringify(r.entry)));
@@ -176,7 +193,12 @@ export async function reviewerReadiness(repoRoot: string, drivers: readonly Revi
   const found = await Promise.all(order.map((d) => d.detect(repoRoot)));
   const reasons: string[] = [];
   for (const [i, d] of found.entries()) {
-    if (d.ok) return { ready: { name: order[i].name, version: d.version }, reasons: [] };
+    if (d.ok) {
+      const name = order[i].name;
+      const model = name === "antigravity" ? ANTIGRAVITY_DEFAULT_MODEL : undefined;
+      const effort = defaultReviewerEffort(name);
+      return { ready: { name, version: d.version, ...(model !== undefined ? { model } : {}), ...(effort !== undefined ? { effort } : {}) }, reasons: [] };
+    }
     reasons.push(`${order[i].name}: ${d.missing}; ${d.fix}`);
   }
   return { ready: null, reasons: reasons.length > 0 ? reasons : [`${choice}: no driver of that name`] };
@@ -236,7 +258,7 @@ function fallbackCommand(o: ReviewOptions): string {
   const base = o.base ?? o.scope.base;
   const scope = o.all
     ? ["--all"]
-    : [...(o.target !== undefined ? [shQuote(o.target)] : []), ...(base !== undefined ? ["--base", shQuote(base)] : []), ...(o.scope.uncommitted ? ["--uncommitted"] : [])];
+    : [...(o.target !== undefined ? [shQuote(o.target)] : []), ...(base !== undefined ? ["--base", shQuote(base)] : []), ...(o.scope.uncommitted ? ["--uncommitted"] : []), ...(o.scope.trackedOnly ? ["--tracked-only"] : [])];
   const f = o.flags;
   const kept = [
     ...(f.cwd !== process.cwd() ? ["--cwd", shQuote(f.cwd)] : []),
@@ -247,6 +269,86 @@ function fallbackCommand(o: ReviewOptions): string {
   return [runner, "review", "--agent", ...scope, ...kept].join(" ");
 }
 
+// Known top-level files and folders a review writes into its run folder.
+// When --report-dir reuses an existing OpenQodex report folder outside the
+// repository, clearing only these through the checked folder guard keeps
+// earlier run outputs from surviving beside the new report, while leaving
+// unrelated files and any folder inside the repository untouched.
+export const RUN_FILES = [
+  "report.html",
+  "report.md",
+  "report.json",
+  "report.sarif",
+  "manifest.json",
+  "scan.json",
+  "brief.md",
+  "impact.json",
+  "reviewer.json",
+  "rounds.json",
+  "verdicts.json",
+  "usage.json",
+  "submission.json",
+  "trace.json",
+  "units.json",
+  "unchecked-candidates.json",
+] as const;
+
+export const RUN_DIRS = ["briefs", "digests", "seats"] as const;
+
+export const SEAT_FILES = [
+  "reviewer.json",
+  "rounds.json",
+  "verdicts.json",
+  "usage.json",
+  "submission.json",
+  "trace.json",
+] as const;
+
+export const RUN_BRIEF_FILE_RE = /^(?:finder|verifier)-[A-Za-z0-9._-]+\.md$/;
+export const RUN_DIGEST_FILE_RE = /^u\d+\.md$/;
+export const RUN_SEAT_DIR_RE = /^\d+(?:-[A-Za-z0-9._-]+)?$/;
+
+const RUN_DIR_RULES: Readonly<Record<(typeof RUN_DIRS)[number], ClearFolderRule>> = {
+  briefs: { filePattern: RUN_BRIEF_FILE_RE },
+  digests: { filePattern: RUN_DIGEST_FILE_RE },
+  seats: {
+    folderPattern: {
+      match: RUN_SEAT_DIR_RE,
+      removeSymlink: true,
+      rule: {
+        files: SEAT_FILES,
+        folders: { briefs: { filePattern: RUN_BRIEF_FILE_RE } },
+      },
+    },
+  },
+};
+
+function isReviewerRecord(raw: Buffer | null): boolean {
+  if (raw === null) return false;
+  try {
+    const parsed = JSON.parse(raw.toString("utf8")) as unknown;
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) && typeof (parsed as { started?: unknown }).started === "boolean";
+  } catch {
+    return false;
+  }
+}
+
+function clearReusedReportDir(reportWriter: ReportFolderWriter, repoRoot: string): void {
+  if (!lstatSync(reportWriter.dir, { throwIfNoEntry: false })?.isDirectory()) return;
+  if (isPathInside(reportWriter.dir, repoRoot)) {
+    warn(`openqodex: --report-dir ${reportWriter.dir} is inside the repository; skipping cleanup of earlier files`);
+    return;
+  }
+  let raw: Buffer | null = null;
+  try {
+    raw = reportWriter.read("reviewer.json");
+  } catch {
+    return;
+  }
+  if (!isReviewerRecord(raw)) return;
+  reportWriter.clear(RUN_FILES, RUN_DIR_RULES);
+}
+
 type RunFolder = { dir: string; shown: string; write: (files: Record<string, string>) => void };
 
 // Where a run's files go: a new folder under .openqodex/reviews/ in the
@@ -255,24 +357,70 @@ type RunFolder = { dir: string; shown: string; write: (files: Record<string, str
 // commit links there). `shown`: the folder as the receipts name it.
 // `reportWriter`: the --report-dir writer, made when the run began, so its
 // folder was checked before anything else ran.
-function runFolder(o: ReviewOptions, repoRoot: string, shortId: string, reportWriter: ((files: Record<string, string>) => void) | null): RunFolder {
+function runFolder(o: ReviewOptions, repoRoot: string, shortId: string, reportWriter: ReportFolderWriter | null, clearReportDir: () => void): RunFolder {
   if (o.reportDir !== undefined && reportWriter !== null) {
-    const dir = resolve(o.reportDir);
-    return { dir, shown: dir, write: reportWriter };
+    clearReportDir();
+    return { dir: reportWriter.dir, shown: reportWriter.dir, write: reportWriter };
   }
   const dir = openReportDir(repoRoot, shortId);
   return { dir, shown: relative(repoRoot, dir), write: (files) => writeReportFiles(repoRoot, dir, files, PRIVATE) };
 }
 
+// Laptops with 8 GB RAM (8 GiB = 8.589 GB decimal) run 3 concurrent staged
+// reviewer sessions; larger laptops run 4. Library callers stay at 4.
+export const LOW_RAM_SESSION_BYTES = 8.5 * 1024 * 1024 * 1024;
+export function sessionConcurrencyForMemory(totalMemBytes: number): number {
+  return totalMemBytes <= LOW_RAM_SESSION_BYTES ? 3 : 4;
+}
+
 export async function runReview(o: ReviewOptions): Promise<number> {
   if (process.env[DEPTH_ENV]) throw new OpenQodexError("openqodex review cannot run inside an openqodex reviewer");
+  // Start the daily update check at the very top of a review (before config
+  // load) so a version whose review crashes can still update itself.
+  maybeStartReviewUpdate(o.flags.offline);
+  // Machine housekeeping runs first in every review; one cheap stamp check on
+  // the normal path, never throws, never stops a review.
+  await prepare({ home: openqodexHomeDir(), warn });
   // The report's timings run from here; the core times each phase on it.
+  const reviewStartedAt = Date.now();
   const clock = phaseClock(Date.now);
   const say = progress(o.flags);
   const loaded = await loadRepo(o.flags, o.reportDir === undefined);
   const repoRoot = loaded.repoRoot;
+  const owner = checkoutOwner(repoRoot);
+  if (owner !== null) throw new OpenQodexError(`this folder is the temporary checkout of a review; run review from ${owner}`);
+  // Repo housekeeping: history ignore, Option B default reviewer fill-in, and
+  // first-time PR comment notice check.
+  let loadedConfig = loaded.config;
+  const shouldAutoFill = o.reportDir === undefined && o.flags.config === undefined && o.reviewer === undefined && o.sideBySide === undefined && !o.fromInit && !isCiEnvironment();
+  const preparedRepo = await prepare({
+    home: openqodexHomeDir(),
+    repoRoot,
+    skipMachine: true,
+    configPath: loaded.configPath,
+    reviewerEntries: o.flags.config === undefined && !o.fromInit ? [...(loadedConfig.reviewers ?? []), ...(loadedConfig.sideBySide ?? [])] : undefined,
+    autoFill: shouldAutoFill,
+    drivers: o.drivers ?? machineDrivers(),
+    reportDir: o.reportDir,
+    prCommentOff: loadedConfig.prComment === false || (o.reportDir === undefined && o.flags.config !== undefined && repoPrCommentOff(repoRoot)),
+    warn,
+  });
+  if (preparedRepo.configUpdated) {
+    loadedConfig = loadConfig(repoRoot, undefined, { runtimeVersion: __OPENQODEX_VERSION__ }).config;
+  }
+  const emitClosingLine = (line: string): void => {
+    if (o.flags.format === "terminal" && o.flags.output === undefined) process.stdout.write(`${line}\n`);
+    else warn(line);
+  };
+  let noticeShown = false;
+  const emitCommentNoticeOnce = (): void => {
+    if (noticeShown || preparedRepo.commentNotice === null) return;
+    noticeShown = true;
+    emitClosingLine(preparedRepo.commentNotice);
+    preparedRepo.markNoticeShown();
+  };
   const instructionsRef = o.instructionsRef === undefined ? undefined : await resolveInstructionRef(repoRoot, o.instructionsRef);
-  const config: Config = o.blockOn === undefined ? loaded.config : { ...loaded.config, blockOnSeverity: o.blockOn };
+  const config: Config = o.blockOn === undefined ? loadedConfig : { ...loadedConfig, blockOnSeverity: o.blockOn };
   // A project with no reviewer list, reviewed without --reviewer: one note
   // in the receipt and the report names the pick and how to pin the list.
   // Not with --report-dir or --config, which read another settings file.
@@ -283,11 +431,15 @@ export async function runReview(o: ReviewOptions): Promise<number> {
     const hint = conventionHint(repoRoot, config.instructionsFiles);
     if (hint) warn(hint);
   }
-  const owner = checkoutOwner(repoRoot);
-  if (owner !== null) throw new OpenQodexError(`this folder is the temporary checkout of a review; run review from ${owner}`);
   // A --report-dir reached through a link stops the run here, before
   // anything is made, scanned or written.
   const reportWriter = o.reportDir === undefined ? null : reportFolderWriter(o.reportDir, repoRoot);
+  let reportDirCleared = false;
+  const clearReportDirOnce = (): void => {
+    if (reportDirCleared || reportWriter === null) return;
+    reportDirCleared = true;
+    clearReusedReportDir(reportWriter, repoRoot);
+  };
   // A flag that does not name a reviewer stops the run before any file is
   // made, and before the scanner lists are read.
   // A flag naming no reviewer may name a provider this machine defines.
@@ -344,7 +496,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   // Every run folder records whether a reviewer started and its sessions.
   // A caller tells
   // a review that stopped from one that never began without reading stderr.
-  type ReviewerNote = { started: boolean; reasons?: string[]; driver?: string; version?: string; kind?: "keyed"; host?: string; model?: string; effort?: string; passed?: string[]; sessions?: ReviewerSessionRecord[]; seats?: { name: string; status: string; folder: string }[] };
+  type ReviewerNote = { started: boolean; reasons?: string[]; driver?: string; version?: string; kind?: "keyed"; host?: string; model?: string; effort?: string; passed?: string[]; sent_to?: string[]; keyless?: string[]; sessions?: ReviewerSessionRecord[]; seats?: { name: string; status: string; folder: string; sent_to?: string[]; keyless?: string[] }[] };
   const noteReviewer = (record: ReviewerNote, under = ""): void => {
     const file = { "reviewer.json": `${JSON.stringify(redactStored(record, secrets))}\n` };
     if (under === "") write(file);
@@ -435,24 +587,56 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   let htmlFailed = false;
   // A keyed review's closed record and report, for its usage data.
   let keyedClosed: { report: Report; completion: ModelCompletionRecord } | null = null;
+  // Metadata for this review's history line, filled by writeOutputs and written
+  // by cleanup() after the review finishes.
+  let historyDraft: ReviewHistoryDraft | null = null;
+  let preparedChange: { id: string; base: string | null } | null = null;
+  // Existing per-repository history for the report.html strip, read once before
+  // the run starts; null when no history file exists, in CI, or with --report-dir.
+  const repoHistory = await readRepoHistorySummary(repoRoot, { reportDir: o.reportDir }).catch(() => null);
   // The files, receipts and records every reviewed run writes from its
   // report: report.json, report.md, report.html and the rest, the push
   // hooks' record and the one openqodex findings reads. False when
   // report.html could not be written.
-  const writeOutputs = (report: Report, display: Display | null, status: "complete" | "incomplete", extra: Record<string, string>, change: { id: string }, whole: boolean, target: RunTarget | null): { ok: boolean; out: ReturnType<typeof reviewOutputs> } => {
+  const writeOutputs = (report: Report, display: Display | null, status: "complete" | "incomplete", extra: Record<string, string>, change: { id: string }, whole: boolean, target: RunTarget | null, runUsage?: HtmlUsage | null): { ok: boolean; out: ReturnType<typeof reviewOutputs> } => {
     const dir = (folder as RunFolder | null)!.dir;
     const shown = (folder as RunFolder | null)!.shown;
-    const out = reviewOutputs({ report, display, dir, redact, version: __OPENQODEX_VERSION__ });
+    const out = reviewOutputs({ report, display, dir, redact, version: __OPENQODEX_VERSION__, usage: runUsage ?? null, history: repoHistory });
     const { "report.html": html, ...files } = out.files;
     write({ ...files, ...extra });
+    const recordHistoryDraft = (finalStatus: "complete" | "incomplete"): void => {
+      const keyed = keyedClosed !== null || out.report.completion?.contract === "openqodex-model-review-1";
+      const keyedCalled =
+        out.report.completion?.contract === "openqodex-model-review-1"
+          ? out.report.completion.reviewer.calls > 0
+          : keyedClosed !== null && keyedClosed.completion.reviewer.calls > 0;
+      historyDraft = {
+        v: 1,
+        type: "review",
+        started_at: new Date(reviewStartedAt).toISOString(),
+        run: basename(dir),
+        change: change.id,
+        base: whole ? (out.report.base.sha || null) : out.report.base.sha,
+        targetHead: target?.head_sha ?? null,
+        scope: whole ? "all" : target !== null ? "target" : "change",
+        status: finalStatus,
+        verdict: finalStatus === "incomplete" ? "incomplete" : out.report.verdict,
+        counts: finalStatus === "incomplete" ? emptyCounts() : severityCounts(out.report),
+        reviewer: keyed ? (keyedCalled ? "keyed" : null) : reviewerProps().reviewer,
+        mode: out.report.review_mode?.mode ?? (usage.staged ? "staged" : "one-step"),
+        ms: out.report.timings?.total_ms ?? Math.max(0, Date.now() - reviewStartedAt),
+      };
+    };
     if (!writeReportHtml(write, html!)) {
       htmlFailed = true;
+      recordHistoryDraft("incomplete");
       if (o.end) {
         o.end.ended = "incomplete";
         o.end.why = "report.html could not be written";
       }
       return { ok: false, out };
     }
+    recordHistoryDraft(status);
     const receipt: Latest = { dir: shown, change_id: change.id, kind: "review", finalized: status === "complete", verdict: status === "complete" ? report.verdict : null, completion: status };
     // The push gate's receipt is the developer's own change only. With
     // --report-dir no receipt is written in the checkout; the one in the
@@ -515,11 +699,17 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       const seatFiles = (files: Record<string, string>) => writeIn(join(folder!.dir, under), files);
       let note: ReviewerNote;
       if (r.ended === "unavailable") {
-        note = { started: r.started === true, reasons: redactStored(r.reasons, secrets) };
+        note = {
+          started: r.started === true,
+          reasons: redactStored(r.reasons, secrets),
+          ...(r.sent_to?.length ? { sent_to: r.sent_to } : {}),
+          ...(r.keyless?.length ? { keyless: r.keyless } : {}),
+        };
         if (r.usage) seatFiles({ "usage.json": `${JSON.stringify(redactStored(r.usage, secrets), null, 2)}\n` });
         if (o.reportDir !== undefined) {
-          for (const stale of ["verdicts.json", "rounds.json"]) {
-            try { unlinkSync(join(folder!.dir, under, stale)); } catch { /* Missing or not a file; best-effort cleanup. */ }
+          const seatDir = join(folder!.dir, under);
+          if (lstatSync(seatDir, { throwIfNoEntry: false })?.isDirectory()) {
+            reportFolderWriter(seatDir, repoRoot).clear(["verdicts.json", "rounds.json"]);
           }
         }
       } else if (r.ended === "model-reviewed") {
@@ -546,7 +736,13 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   };
   // Each seat's name, how it ended, and its folder: named after the entry
   // asked for, which a stand-in's name may not match.
-  const seatList = (seats: readonly SeatRun[]) => seats.map((s) => ({ name: s.name, status: s.status, folder: liveOf(s.seat).under.split(sep).join("/") }));
+  const seatList = (seats: readonly SeatRun[]) => seats.map((s) => ({
+    name: s.name,
+    status: s.status,
+    folder: liveOf(s.seat).under.split(sep).join("/"),
+    ...(s.result.ended === "unavailable" && s.result.sent_to?.length ? { sent_to: redactStored(s.result.sent_to, secrets) } : {}),
+    ...(s.result.ended === "unavailable" && s.result.keyless?.length ? { keyless: redactStored(s.result.keyless, secrets) } : {}),
+  }));
   const finishSeats = (result: Extract<ReviewCoreResult, { ended: "side-by-side" }>): number => {
     const { report } = result;
     const status = report.completion?.status === "complete" ? "complete" : "incomplete";
@@ -557,14 +753,17 @@ export async function runReview(o: ReviewOptions): Promise<number> {
     writeRounds([]);
     writeVerdicts([]);
     noteReviewer({ ...leadNote, seats: seatList(result.seats) });
-    const written = writeOutputs(report, result.display, status, { "usage.json": `${JSON.stringify(redactStored(result.usage, secrets), null, 2)}\n` }, result.change, result.whole, result.target);
+    const redactedUsage = redactStored(result.usage, secrets);
+    const written = writeOutputs(report, result.display, status, { "usage.json": `${JSON.stringify(redactedUsage, null, 2)}\n` }, result.change, result.whole, result.target, redactedUsage);
     if (!written.ok) return EXIT_TOOL_FAILED;
     emitReview(written.out.report, o.flags, repoRoot, written.out.paths);
+    emitCommentNoticeOnce();
     if (o.end) o.end.ended = status === "complete" ? "finished" : "incomplete";
     return exitFor(report);
   };
   const finish = (result: ReviewCoreResult): number => {
     if (result.ended === "nothing") {
+      clearReportDirOnce();
       if (o.end) o.end.ended = "nothing";
       return EXIT_OK;
     }
@@ -579,22 +778,28 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       const reasons = redactStored(result.reasons, secrets);
       const path = redact(join(dir, "unchecked-candidates.json"));
       const fallback = redact(fallbackCommand(o));
+      const sentToEntries = result.seats
+        ? result.seats.flatMap((s) => s.result.ended === "unavailable" && s.result.sent_to?.length
+          ? [{ seat: s.name, hosts: redactStored(s.result.sent_to, secrets), ...(s.result.keyless?.length ? { keyless: redactStored(s.result.keyless, secrets) } : {}) }]
+          : [])
+        : result.sent_to?.length
+          ? [{ hosts: redactStored(result.sent_to, secrets), ...(result.keyless?.length ? { keyless: redactStored(result.keyless, secrets) } : {}) }]
+          : [];
       write({
         "unchecked-candidates.json": `${JSON.stringify({ label: "unchecked scanner candidates, not a review: no reviewer checked them", change_id: result.change.id, candidates: result.scan.candidates }, null, 2)}\n`,
-        "report.html": renderUnavailableHtml({ changeId: result.change.id, reasons, candidatesPath: path, fallback, version: __OPENQODEX_VERSION__ }),
+        "report.html": renderUnavailableHtml({ changeId: result.change.id, reasons, candidatesPath: path, fallback, version: __OPENQODEX_VERSION__, ...(sentToEntries.length > 0 ? { sentTo: sentToEntries } : {}) }),
       });
-      // A reused --report-dir must not keep an earlier review's verdicts or
-      // rounds beside an unavailable run. Leave a fresh folder untouched.
-      if (o.reportDir !== undefined) {
-        for (const stale of ["verdicts.json", "rounds.json"]) {
-          try { unlinkSync(join(dir, stale)); } catch { /* Missing or not a file; best-effort cleanup. */ }
-        }
-      }
       // A list whose entries all failed after one started: the record says
       // a reviewer started, and the calls those runs made are kept. Side by
       // side, each seat's folder gets its final records too.
       if (result.seats) writeSeats(result.seats);
-      noteReviewer({ started: result.started === true, reasons, ...(result.seats ? { seats: seatList(result.seats) } : {}) });
+      noteReviewer({
+        started: result.started === true,
+        reasons,
+        ...(result.sent_to?.length ? { sent_to: result.sent_to } : {}),
+        ...(result.keyless?.length ? { keyless: result.keyless } : {}),
+        ...(result.seats ? { seats: seatList(result.seats) } : {}),
+      });
       if (result.usage) write({ "usage.json": `${JSON.stringify(redactStored(result.usage, secrets), null, 2)}\n` });
       warn(result.started ? "Full review unavailable: every reviewer of the project's list failed or was passed over." : "Full review unavailable: openqodex could not start a reviewer.");
       for (const line of reasons) warn(`- ${line}`);
@@ -627,7 +832,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       target = result.target ?? null;
       writeRounds(result.rounds);
       writeVerdicts([]);
-      noteReviewer({ started: true, driver: result.keyed?.provider, version: result.evidence.model, kind: "keyed", host: result.keyed?.host, ...(result.passed?.length ? { passed: passedLines(result.passed) } : {}), sessions: result.evidence.sessions });
+      noteReviewer({ started: true, driver: result.keyed?.provider, version: result.evidence.model, kind: "keyed", host: result.keyed?.host, ...(report.sent_to?.length ? { sent_to: report.sent_to } : {}), ...(report.keyless?.length ? { keyless: report.keyless } : {}), ...(result.passed?.length ? { passed: passedLines(result.passed) } : {}), sessions: result.evidence.sessions });
     } else {
       const { completion } = result;
       writeRounds(result.rounds ?? rounds);
@@ -639,7 +844,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       const served = completion.reviewer;
       const picked = unlisted && served !== null ? reviewerLabel(served.driver) : null;
       report = picked === null ? result.report : { ...result.report, notes: [...(result.report.notes ?? []), `Reviewer list: none set for this project, so the automatic order picked ${picked}. Run \`openqodex init\` to pin the reviewers for the whole team.`] };
-      noteReviewer({ started: served !== null, driver: served?.driver, version: served?.version, model: served?.model, effort: served?.effort, ...(served?.passed?.length ? { passed: passedLines(served.passed) } : {}), sessions: served?.sessions });
+      noteReviewer({ started: served !== null, driver: served?.driver, version: served?.version, model: served?.model, effort: served?.effort, ...(report.sent_to?.length ? { sent_to: report.sent_to } : {}), ...(report.keyless?.length ? { keyless: report.keyless } : {}), ...(served?.passed?.length ? { passed: passedLines(served.passed) } : {}), sessions: served?.sessions });
       status = completion.status;
       display = result.display;
       trace = result.trace;
@@ -647,14 +852,16 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       target = result.target;
     }
     // Every file, record and line printed from here on is drawn from `out`.
+    const redactedUsage = redactStored(result.usage, secrets);
     const written = writeOutputs(report, display, status, {
-      "usage.json": `${JSON.stringify(redactStored(result.usage, secrets), null, 2)}\n`,
+      "usage.json": `${JSON.stringify(redactedUsage, null, 2)}\n`,
       "submission.json": `${JSON.stringify(redactStored(result.submission, secrets), null, 2)}\n`,
       "trace.json": `${JSON.stringify(redactStored(trace, secrets), null, 2)}\n`,
-    }, change, whole, target);
+    }, change, whole, target, redactedUsage);
     if (!written.ok) return EXIT_TOOL_FAILED;
     const { out } = written;
     emitReview(out.report, o.flags, repoRoot, out.paths);
+    emitCommentNoticeOnce();
     if (o.end) o.end.ended = status === "complete" ? "finished" : "incomplete";
     return exitFor(report);
   };
@@ -677,6 +884,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       const keyed = result.ended === "model-reviewed" || leadRecord?.contract === "openqodex-model-review-1";
       const calls = result.ended === "nothing" ? undefined : result.usage?.calls;
       const totals = result.ended === "nothing" ? undefined : result.usage?.totals;
+      const hasUsage = calls !== undefined && calls.some((c) => c.outcome === "ok" || c.inputTokens !== null || c.outputTokens !== null || (c.costUsd !== undefined && c.costUsd !== null));
       record("review.completed", () => reviewProps({
         ...usage,
         ended,
@@ -689,16 +897,23 @@ export async function runReview(o: ReviewOptions): Promise<number> {
         report: result.ended === "reviewed" ? result.report : (merged ?? keyedClosed?.report ?? null),
         ...(merged?.seats ? { seats: merged.seats.length, seatsComplete: merged.seats.filter((x) => x.status === "complete").length } : {}),
         ...(calls !== undefined ? { modelsReported: calls.map((c) => c.model) } : {}),
-        inputTokens: totals?.inputTokens,
-        outputTokens: totals?.outputTokens,
+        ...(hasUsage ? {
+          inputTokens: totals?.inputTokens,
+          outputTokens: totals?.outputTokens,
+          freshInputTokens: totals?.freshInputTokens,
+          cacheReadTokens: totals?.cacheReadTokens,
+          cacheWriteTokens: totals?.cacheWriteTokens,
+          costUsd: totals?.costUsd,
+        } : {}),
       }));
     } catch {
       // never a reason to fail
     }
   };
+  let threw = false;
   try {
     await runReviewCore(
-      { repoRoot, config, scope: o.scope, all: o.all, target: o.target, overlay: o.overlay, only, skip, noGraph: o.noGraph, reviewer: choice, ...(seatSet ? { sideBySide: seatSet } : {}), web, timeoutMs: o.timeoutMs, timedOut: timedOutLine(o.timeoutMs), runtimeVersion: __OPENQODEX_VERSION__, mode: reviewMode(o.stages, config) },
+      { repoRoot, config, scope: o.scope, all: o.all, target: o.target, overlay: o.overlay, only, skip, noGraph: o.noGraph, reviewer: choice, ...(seatSet ? { sideBySide: seatSet } : {}), web, timeoutMs: o.timeoutMs, timedOut: timedOutLine(o.timeoutMs), runtimeVersion: __OPENQODEX_VERSION__, mode: reviewMode(o.stages, config), sessionConcurrency: sessionConcurrencyForMemory(totalmem()) },
       {
         ...parts,
         clock,
@@ -709,7 +924,8 @@ export async function runReview(o: ReviewOptions): Promise<number> {
           else if (e.type === "prepared") {
             secrets = e.secrets;
             if (o.end) o.end.installing = e.scan.scanners.filter((s) => s.status === "installing").map((s) => s.scanner);
-            folder = runFolder(o, repoRoot, e.change.shortId, reportWriter);
+            folder = runFolder(o, repoRoot, e.change.shortId, reportWriter, clearReportDirOnce);
+            preparedChange = { id: e.change.id, base: e.change.baseSha || null };
           } else if (e.type === "brief") {
             write({
               "manifest.json": `${JSON.stringify(e.manifest, null, 2)}\n`,
@@ -801,6 +1017,8 @@ export async function runReview(o: ReviewOptions): Promise<number> {
             } catch {
               // never a reason to fail
             }
+            // Cleanup and history writes spawn git subprocesses, so a signal
+            // does nothing for them; the next review still trims and prunes.
             process.exit(exit);
           };
           process.once("SIGINT", onSignal);
@@ -821,10 +1039,49 @@ export async function runReview(o: ReviewOptions): Promise<number> {
     noteReview(kept, code, false);
     return code;
   } catch (error) {
+    threw = true;
     // A result kept, then a failure: the review was written and its cleanup failed.
     noteReview(kept, EXIT_TOOL_FAILED, kept !== null);
     throw error;
   } finally {
     offSignals();
+    // Cleanup runs on every outcome (success, nothing, unavailable, or throw).
+    // A failure inside cleanup warns once and never replaces the original error or exit code.
+    try {
+      const prepared = preparedChange as { id: string; base: string | null } | null;
+      const draft: ReviewHistoryDraft | null =
+        historyDraft ??
+        (threw
+          ? {
+              v: 1,
+              type: "review",
+              started_at: new Date(reviewStartedAt).toISOString(),
+              run: folder !== null ? basename((folder as RunFolder).dir) : null,
+              change: prepared?.id ?? null,
+              base: prepared?.base ?? null,
+              scope: usage.scope,
+              status: "failed",
+              verdict: null,
+              counts: null,
+              reviewer: reviewerProps().reviewer,
+              mode: usage.staged ? "staged" : null,
+              ms: Math.max(0, Date.now() - reviewStartedAt),
+            }
+          : null);
+      const history = await resolveReviewHistoryLine(repoRoot, draft, { reportDir: o.reportDir }).catch(() => null);
+      await cleanup({
+        repoRoot,
+        home: openqodexHomeDir(),
+        reportDir: o.reportDir,
+        config,
+        offline: o.flags.offline,
+        noticeJustShown: noticeShown,
+        history,
+        warn,
+        onComment: emitClosingLine,
+      });
+    } catch {
+      // cleanup() already warns once; never replace the original error or exit code.
+    }
   }
 }

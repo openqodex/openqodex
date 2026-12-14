@@ -178,9 +178,14 @@ it.each([false, true])("keeps earlier excerpt spans and names the display limit 
   expect(display.files[0]?.note).toContain("the display limit");
   expect(display.files[0]?.hunks.flatMap((h) => h.rows)).toEqual(earlier ? [1, 2, 3, 4].map((n) => ({ kind: "context", old: null, new: n, text: "short" })) : []);
   expect(display.rows).toBe(earlier ? 4 : 0);
-  const html = renderHtml({ report: scanReport({ change, scan, config }), display });
+  const base = scanReport({ change, scan, config });
+  const withFinding = {
+    ...base,
+    findings: [{ origin: "agent" as const, severity: "major" as const, category: "bug" as const, confidence: 0.9, file_path: "a.txt", line_number: 1, line_end: 1, title: "Line 1 bug", description: "Line 1.", suggested_change: null, source: "the reviewer", candidate: null, notes: [] }],
+  };
+  const html = renderHtml({ report: withFinding, display });
   expect(html).toContain("the display limit");
-  expect(html.match(/<tr class="line /g) ?? []).toHaveLength(earlier ? 4 : 0);
+  expect(html.match(/<tr class="c/g) ?? []).toHaveLength(earlier ? 4 : 0);
 });
 
 it.each([1, 2])("continues after oversized row %s without crediting it as read", async (wide) => {

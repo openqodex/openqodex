@@ -102,7 +102,7 @@ function answerForPrompt(prompt) {
   if (kind === "find") {
     const unit = /\b(u\d+)\b/.exec(first)?.[1] ?? /(?:unit|review unit)[`"\s:*]+(u\d+)/i.exec(brief)?.[1];
     if (!unit) throw new Error("find brief has no unit id");
-    const pass = /\b(local|contracts)\b/.exec(first)?.[1] ?? /(?:pass)[`"\s:*]+(local|contracts)/i.exec(brief)?.[1];
+    const pass = /\b(all|local|contracts)\b/.exec(first)?.[1] ?? /(?:pass)[`"\s:*]+(all|local|contracts)/i.exec(brief)?.[1];
     if (!pass) throw new Error("find brief has no pass");
     if (process.env.OPENQODEX_STANDIN_FAIL_FINDER === `${unit}:${pass}`) throw new Error("selected finder fails in both sessions");
     const candidates = [];
@@ -134,7 +134,8 @@ function answerForPrompt(prompt) {
   }
   if (!candidates.size) throw new Error("verify brief has no candidate ids");
   // OPENQODEX_STANDIN_FAIL_VERIFIER names a file whose verifier fails in every session.
-  if (process.env.OPENQODEX_STANDIN_FAIL_VERIFIER && /^## The file\n\n(.+)$/m.exec(brief)?.[1] === process.env.OPENQODEX_STANDIN_FAIL_VERIFIER) throw new Error("selected verifier fails in every session");
+  const verifyFiles = /^## The file\n\n(.+)$/m.exec(brief)?.[1] ? [/^## The file\n\n(.+)$/m.exec(brief)[1]] : ([...(/^## The files\n\n([\s\S]*?)(?:\n\n|$)/m.exec(brief)?.[1] ?? "").matchAll(/^- (.+)$/gm)].map((m) => m[1]));
+  if (process.env.OPENQODEX_STANDIN_FAIL_VERIFIER && verifyFiles.includes(process.env.OPENQODEX_STANDIN_FAIL_VERIFIER)) throw new Error("selected verifier fails in every session");
   const unresolved = process.env.OPENQODEX_STANDIN_UNRESOLVED_SCANNER === "1" && answerRound === 1;
   const verdicts = [...candidates].map(([id, c]) => {
     const details = c.candidate ?? c;
@@ -207,8 +208,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     }
   }
   const first = brief.split("\n")[0];
-  const selected = /verif/i.test(first) ? `verifier:${/^## The file\n\n(.+)$/m.exec(brief)?.[1]}`
-    : /find/i.test(first) ? `finder:${/^Unit: (u\d+)$/m.exec(brief)?.[1]}:${/^Pass: (local|contracts)$/m.exec(brief)?.[1]}` : "primary";
+  const selected = /verif/i.test(first) ? `verifier:${/^## The file\n\n(.+)$/m.exec(brief)?.[1] ?? (/^## The files\n\n- (.+)$/m.exec(brief)?.[1] ?? "")}`
+    : /find/i.test(first) ? `finder:${/^Unit: (u\d+)$/m.exec(brief)?.[1]}:${/^Pass: (all|local|contracts)$/m.exec(brief)?.[1]}` : "primary";
   if (answerRound === 1 && process.env.OPENQODEX_STANDIN_TOOL_SESSION === selected) {
     const name = process.env.OPENQODEX_STANDIN_TOOL_NAME;
     const extraPath = process.env.OPENQODEX_STANDIN_TOOL_PATH;

@@ -12,7 +12,7 @@ Only scanner findings on changed lines remain.
 OpenQodex starts a separate Claude Code reviewer on your own login.
 The reviewer reads a frozen copy of the change.
 A brief is the starting text OpenQodex sends each reviewer session.
-Two finder processes read each [unit](#rows-parts-and-units) of the change, with the code around it.
+One finder process reads each [unit](#rows-parts-and-units) of the change, with the code around it.
 A unit is a few small files, one part of a big file, or one structural summary.
 A fresh verifier process checks every candidate the finders raise.
 Only confirmed defects become findings.
@@ -42,7 +42,7 @@ KB means 1,024 bytes here.
 Headers count towards both limits.
 A finder or verifier brief also shows up to three unchanged lines on each side of a changed range.
 Those lines are for reading: they count towards neither limit, and they never count as reviewed.
-A unit is the work one pair of finder sessions receives.
+A unit is the work one finder session receives.
 A unit holds a few small files, one part or one structural summary.
 Small files share a unit until their diff reaches 30 KB.
 Each finder brief holds at most 256 KB (`MAX_BRIEF_BYTES`), its instructions included.
@@ -157,12 +157,12 @@ npx openqodex init
 
 Or ask Claude Code to run `npx -y openqodex@<version> init --yes --agent claude-code` (the README gives the current version): the same install, with no question.
 
-`init` finds Claude Code, Cursor, Codex CLI, Cline and Goose on your machine. It prints every file it will write and asks once. In the default user scope, it writes these for Claude Code:
+`init` finds Claude Code, Cursor, Codex CLI, Cline and Goose on your machine. It prints a compact plan and asks once. In the default user scope, it writes these for Claude Code:
 
 - the skill, in `~/.claude/skills/openqodex/SKILL.md`.
 - the push gate hook, merged into `~/.claude/settings.json`.
-- one line in `~/.claude/CLAUDE.md`: before any push in a repository that has an OpenQodex settings file, review the change with the openqodex skill.
 - permission rules in `~/.claude/settings.json`, so Claude Code runs `review` and `review --all` without asking you.
+- a short review section in the repository's `CLAUDE.md` (fresh installs write nothing into `~/.claude/CLAUDE.md`).
 
 `agents` lists every file, the project scope and the uninstall.
 
@@ -181,7 +181,7 @@ Say to Claude Code:
 review my change with openqodex
 ```
 
-The skill tells Claude Code to run one command, `openqodex review`, wait for it, and show you the receipt it prints: the verdict, one line per finding and the absolute path of `report.html`. Then Claude Code asks "Fix all, or tell me which?" and fixes only the findings you name. Claude Code does not review the change itself and starts no subagent. In your own terminal, run `~/.openqodex/bin/openqodex review`, the full path `init` prints.
+The skill tells Claude Code to run one command, `openqodex review`, wait for it, and show you the receipt it prints: the verdict, the deciding findings, counts for any remaining items, and the absolute path of `report.html`. Then Claude Code asks "Fix all, or tell me which?" and fixes only the findings you name. Claude Code does not review the change itself and starts no subagent. In your own terminal, run `~/.openqodex/bin/openqodex review`, the full path `init` prints.
 
 A review uses your own Claude Code plan. It can take minutes. On the 2026-10-09 benchmark run, a review of a small change took about two minutes with Claude Code. `review` prints a line every 15 seconds while the reviewer works. `~/.openqodex/bin/openqodex review --all` reviews the whole repository instead of one change.
 
@@ -256,9 +256,9 @@ Add the key as a repository secret named `ANTHROPIC_API_KEY`, and set it on the 
 
 ## Where the report goes
 
-Claude Code shows you the receipt OpenQodex printed: the verdict (`passed` or `blocked`), the reviewer's summary, one line per finding with its number, severity, category, title, file and line, and the absolute paths of `report.html` and `report.md`.
+Claude Code shows you the receipt OpenQodex printed: the verdict (`passed` or `blocked`), the deciding findings with why each matters, one-line counts for any lower-severity findings or not-counted items, and the absolute paths of `report.html` and `report.md`.
 
-Open `report.html` in a browser to read the review. It shows each changed file as a diff with each finding under its line: where it is, the problem, why it matters, the fix and its source. Below are the coverage, the scanners and the blast radius. The page runs no script and loads nothing. Then tell Claude Code which findings to fix, by number, or say "fix all".
+Open `report.html` in a browser to read the review. It shows the decision line, what OpenQodex read, scanned, reviewed and caught, each finding with its cited code lines, the problem, why it matters, the fix and its source, and the coverage, scanners and blast radius below. The page uses one small built-in script, makes no outside request, and stays readable with scripts off. Then tell Claude Code which findings to fix, by number, or say "fix all".
 
 Coverage lists every changed file and how each of its ranges reached the reviewer.
 Each range has one coverage label:

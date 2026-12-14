@@ -30,14 +30,15 @@ function report(mode?: ReviewModeRecord): Report {
 }
 
 // Markdown escapes brackets; the words are compared without the escapes.
-const outputs = (r: Report) => [renderReview(r, { format: "markdown" }).replace(/\\([()])/g, "$1"), renderReceipt(r, paths), renderHtml({ report: r, display: null })];
+// Review mode stays in report.md and report.html (not the short terminal receipt).
+const outputs = (r: Report) => [renderReview(r, { format: "markdown" }).replace(/\\([()])/g, "$1"), renderHtml({ report: r, display: null })];
 
-it("1. names a config mode in all three outputs", () => {
+it("1. names a config mode in report.md and report.html", () => {
   for (const out of outputs(report({ mode: "staged", source: "config", reason: null }))) {
     expect(out).toContain("staged, set by review.stages.");
     expect(out).not.toContain(".openqodex/config.yaml");
   }
-  expect(renderReceipt(report({ mode: "staged", source: "config", reason: null }), paths)).toContain("Review mode: staged, set by review.stages.");
+  expect(renderReceipt(report({ mode: "staged", source: "config", reason: null }), paths)).not.toContain("Review mode:");
 });
 
 it("1. names a flag mode", () => {
@@ -50,16 +51,15 @@ it("2. names what --stages auto measured, and the diff text only when it did not
     expect(out).toContain("one-step, chosen by --stages auto: 22 changed lines (limit 30), 4 scanner candidates (limit 15).");
   }
   const over = report({ mode: "staged", source: "auto", reason: { ...fit, lines: 1, diff_fits: false, candidates: 1 } });
-  expect(renderReceipt(over, paths)).toContain("Review mode: staged, chosen by --stages auto: 1 changed line (limit 30), diff text past the one-step brief's 200 KB, 1 scanner candidate (limit 15).");
+  expect(renderHtml({ report: over, display: null })).toContain("Review mode: staged, chosen by --stages auto: 1 changed line (limit 30), diff text past the one-step brief&#x27;s 200 KB, 1 scanner candidate (limit 15).");
 });
 
 it("3. a report without the field has no mode line", () => {
   for (const out of outputs(report())) expect(out).not.toContain("Review mode");
 });
 
-it("4. a one-step receipt words its coverage as one pass; any other keeps today's line", () => {
-  expect(renderReceipt(report({ mode: "one-step", source: "config", reason: null }), paths)).toContain("Changed ranges: 2 examined, 0 not examined, in one pass by the one-step reviewer");
-  for (const r of [report(), report({ mode: "staged", source: "config", reason: null })]) {
-    expect(renderReceipt(r, paths)).toContain("Changed ranges: 2 examined, 0 not examined; coverage labels not recorded");
+it("4. receipt summarizes reviewed changed ranges in plain words", () => {
+  for (const r of [report(), report({ mode: "one-step", source: "config", reason: null }), report({ mode: "staged", source: "config", reason: null })]) {
+    expect(renderReceipt(r, paths)).toContain("Examined: all 2 changed ranges.");
   }
 });

@@ -16,11 +16,11 @@
 // 11. A name the file system reads as the state but the text does not (case
 //    at a deeper part, a zero-width character in a folder not made yet) is
 //    not seen as state.
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { isRepoState, readRepoFile, removeRepoFile, repoStat, writeRepoFile } from "../src/repo-state.js";
+import { appendRepoLine, isRepoState, readRepoFile, removeRepoFile, repoStat, writeRepoFile } from "../src/repo-state.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -145,5 +145,90 @@ describe("repo state access", () => {
     expect(isRepoState(root, ".open\u200Cqodex/config.yaml")).not.toBeNull();
     expect(isRepoState(root, ".OPENQODEX.yaml.")).not.toBeNull();
     expect(isRepoState(root, "src/.openqodex/config.yaml")).toBeNull();
+  });
+});
+
+describe("appendRepoLine", () => {
+  it("refuses a symbolic link at the file or a parent folder, leaving the target untouched", () => {
+    const { root, away } = repo();
+    mkdirSync(join(root, ".openqodex/reviews/history"), { recursive: true });
+    symlinkSync(join(away, "f.json"), join(root, ".openqodex/reviews/history/2026-12.jsonl"));
+    expect(() => appendRepoLine(root, ".openqodex/reviews/history/2026-12.jsonl", '{"v":1}')).toThrow("is a symbolic link");
+    expect(readFileSync(join(away, "f.json"), "utf8")).toBe("outside\n");
+
+    const b = repo();
+    symlinkSync(b.away, join(b.root, ".openqodex"));
+    expect(() => appendRepoLine(b.root, ".openqodex/reviews/history/2026-12.jsonl", '{"v":1}')).toThrow("is a symbolic link");
+    expect(existsSync(join(b.away, "reviews/history/2026-12.jsonl"))).toBe(false);
+  });
+
+  it("refuses a hard-linked file (nlink > 1) and leaves it untouched", () => {
+    const { root, away } = repo();
+    mkdirSync(join(root, ".openqodex/reviews/history"), { recursive: true });
+    const target = join(away, "hard.jsonl");
+    writeFileSync(target, '{"old":1}\n');
+    linkSync(target, join(root, ".openqodex/reviews/history/2026-12.jsonl"));
+    expect(() => appendRepoLine(root, ".openqodex/reviews/history/2026-12.jsonl", '{"v":1}')).toThrow(/hard link|single-link/i);
+    expect(readFileSync(target, "utf8")).toBe('{"old":1}\n');
+  });
+
+  it("refuses a line of 4096 bytes or more, or one holding a newline", () => {
+    const { root } = repo();
+    expect(() => appendRepoLine(root, ".openqodex/reviews/history/2026-12.jsonl", "a".repeat(4095))).toThrow(/4 KB|4096/);
+    expect(() => appendRepoLine(root, ".openqodex/reviews/history/2026-12.jsonl", "a\nb")).toThrow(/single line|newline/i);
+  });
+
+  it("creates a 0600 file in 0700 folders and repairs a torn last line without trailing newline", () => {
+    const { root } = repo();
+    const rel = ".openqodex/reviews/history/2026-12.jsonl";
+    const full = join(root, rel);
+    appendRepoLine(root, rel, '{"v":1,"n":1}');
+    expect(statSync(full).mode & 0o777).toBe(0o600);
+    expect(statSync(join(root, ".openqodex/reviews/history")).mode & 0o777).toBe(0o700);
+    // Simulate a torn last line without a trailing newline.
+    writeFileSync(full, '{"v":1,"n":1}\n{"torn":tru');
+    appendRepoLine(root, rel, '{"v":1,"n":2}');
+    const lines = readFileSync(full, "utf8").split("\n").filter((l) => l !== "");
+    expect(lines).toEqual(['{"v":1,"n":1}', '{"torn":tru', '{"v":1,"n":2}']);
+    expect(JSON.parse(lines[2]!)).toEqual({ v: 1, n: 2 });
+  });
+
+  it("tightens an existing wider-mode month file to 0600 on append while still refusing a folder", () => {
+    const { root } = repo();
+    const rel = ".openqodex/reviews/history/2026-12.jsonl";
+    const full = join(root, rel);
+    mkdirSync(join(root, ".openqodex/reviews/history"), { recursive: true, mode: 0o700 });
+    writeFileSync(full, '{"v":1,"n":1}\n');
+    chmodSync(full, 0o666);
+    expect(statSync(full).mode & 0o777).toBe(0o666);
+
+    appendRepoLine(root, rel, '{"v":1,"n":2}');
+    expect(statSync(full).mode & 0o777).toBe(0o600);
+    const lines = readFileSync(full, "utf8").trim().split("\n");
+    expect(lines).toEqual(['{"v":1,"n":1}', '{"v":1,"n":2}']);
+
+    const dirRel = ".openqodex/reviews/history/2026-11.jsonl";
+    mkdirSync(join(root, dirRel), { recursive: true });
+    expect(() => appendRepoLine(root, dirRel, '{"v":1}')).toThrow("not a regular file");
+  });
+
+  it("keeps two concurrent appends whole with no lost line", async () => {
+    const { root } = repo();
+    const rel = ".openqodex/reviews/history/2026-12.jsonl";
+    // Pre-create folder so both child processes race on appending lines.
+    appendRepoLine(root, rel, '{"v":1,"n":0}');
+    const coreDist = join(import.meta.dirname, "..", "dist", "index.js");
+    const runChild = (tag: string) =>
+      new Promise<number | null>((resolve) => {
+        const code = `const { appendRepoLine } = await import(${JSON.stringify(coreDist)}); for (let i = 0; i < 10; i++) appendRepoLine(${JSON.stringify(root)}, ${JSON.stringify(rel)}, JSON.stringify({ v: 1, tag: ${JSON.stringify(tag)}, i }));`;
+        const p = spawn(process.execPath, ["--input-type=module", "-e", code], { stdio: "ignore" });
+        p.once("exit", resolve);
+      });
+    const codes = await Promise.all([runChild("a"), runChild("b")]);
+    expect(codes).toEqual([0, 0]);
+    const lines = readFileSync(join(root, rel), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { tag?: string; i?: number });
+    expect(lines).toHaveLength(21);
+    expect(lines.filter((x) => x.tag === "a")).toHaveLength(10);
+    expect(lines.filter((x) => x.tag === "b")).toHaveLength(10);
   });
 });

@@ -34,6 +34,7 @@ OpenQodex and the built-in scanners send no code anywhere. They use the network 
 - The daily version check, for an install made with `init`. It sends GET requests to `registry.npmjs.org` only, with nothing about you, your code or your repository. `security` describes what it checks before it installs a release.
 - Usage data. When a command ends, a background process sends anonymous events to `eu.i.posthog.com`. It never sends code, paths or names. `telemetry` lists the fields. `openqodex_telemetry: 0` in `.openqodex/config.yaml` turns it off.
 - A review of a branch or a pull request. git fetches it from your own remote with git's own credentials, and the GitHub CLI, when it is installed and signed in, is asked for the pull request's base. OpenQodex reads no token.
+- Pull request comments (`github.com` only). After a push, `comment` and the next review can post one public comment under your account. Through `gh`, OpenQodex reads your login, open pull requests, comments and the default branch when missing locally. The comment holds a short commit hash and, when clean across the whole pull request, any earlier issue count. It never posts on other hosts, forks, the default branch, CI, `--offline` or before the notice. OpenQodex reads no token.
 
 `--offline` skips osv-scanner, semgrep, kubeconform and cargo-deny and turns scanner downloads and the version check off. It also stops usage data for that run.
 
@@ -47,7 +48,7 @@ A custom scanner named in `.openqodex/config.yaml` is a command that runs on you
 
 ## What stays on your machine
 
-Scanners, caches and your approvals stay under `~/.openqodex/`. The install id is in `~/.openqodex/telemetry/id`. Each review writes its brief, findings and reports under `.openqodex/` in your repository. When gitleaks finds a secret in the change, OpenQodex removes it from the brief, every report file and the terminal.
+Scanners, caches, your approvals and `~/.openqodex/prepared.json` stay under `~/.openqodex/`. The install id is in `~/.openqodex/telemetry/id`. Each review writes its brief, findings, reports and local history under `.openqodex/` in your repository. Review history is kept 365 days, trimmed at the next review in that checkout. When gitleaks finds a secret in the change, OpenQodex removes it from the brief, every report file and the terminal.
 
 ## Contact
 

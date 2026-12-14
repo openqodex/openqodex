@@ -8,22 +8,23 @@
 // private model name has no way into an event.
 import { platform as osPlatform, release } from "node:os";
 import { OPERATIONS } from "@openqodex/graph";
-import { OpenQodexError } from "@openqodex/core";
+import { OpenQodexError, findingSource } from "@openqodex/core";
 import type { AnyCompletionRecord, Report, ScannerRunSummary } from "@openqodex/core";
 import { failureCode } from "../feedback.js";
 
 // ---------- the closed lists ----------
 
-export const EVENTS = ["install.first_use", "command.completed", "init.completed", "init.first_review", "review.completed", "scan.completed"] as const;
+export const EVENTS = ["install.first_use", "command.completed", "init.completed", "init.first_review", "review.completed", "scan.completed", "push.checked"] as const;
 export type EventName = (typeof EVENTS)[number];
 
 // Every command but `mcp`, which never sends.
-const COMMANDS = ["init", "review", "update", "trust", "scan", "doctor", "hook", "guide", "findings", "demo", "report", "config", "graph"] as const;
+const COMMANDS = ["init", "review", "update", "recap", "comment", "trust", "scan", "doctor", "hook", "guide", "findings", "demo", "report", "config", "graph"] as const;
 
 const SUBS: Record<string, readonly string[]> = {
-  hook: ["install", "uninstall", "pre-push"],
+  hook: ["install", "uninstall", "pre-push", "pre-push-global"],
   review: ["agent", "finalize", "all", "target", "change"],
   update: ["rollback", "off", "on", "status", "now"],
+  recap: ["forget"],
   graph: [...OPERATIONS, "build", "help"],
   config: ["migrate"],
 };
@@ -37,11 +38,12 @@ const ERROR_CODES = ["ENOENT", "EACCES", "EPERM", "ENOSPC", "EEXIST", "ENOTDIR",
 // The CLI's own flags, by name only; a value never leaves.
 const FLAGS = [
   "--cwd", "--config", "--format", "--output", "--no-color", "--quiet", "--verbose", "--no-install", "--offline",
-  "--uncommitted", "--base", "--only", "--skip", "--agent", "--finalize", "--all", "--no-graph", "--run",
+  "--uncommitted", "--tracked-only", "--base", "--only", "--skip", "--agent", "--finalize", "--all", "--no-graph", "--run",
   "--reviewer", "--timeout", "--block-on-severity", "--instructions", "--instructions-ref", "--report-dir", "--reviewer-web", "--reviewer-model", "--reviewer-effort", "--intent-file", "--stages",
   "--install", "--all-scanners", "--json", "--require-all",
   "--project", "--hook", "--no-repo", "--no-review", "--mcp", "--no-mcp", "--yes", "-y", "--uninstall", "--dry-run",
   "--now", "--rollback", "--off", "--on", "--status", "--write", "--repo",
+  "--days", "--forget", "--remote",
   "--send-last", "--list", "--revoke", "--force",
   "--full", "--compact", "--exclude-tests", "--file", "--name", "--tier", "--depth", "--limit", "--cursor", "--generation",
   "--edges", "--level", "--text", "--tokens", "--budget-ms", "--context",
@@ -59,6 +61,9 @@ const VERDICTS = ["passed", "blocked", "incomplete"] as const;
 const EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
 const GRAPH = ["ok", "partial", "off", "skipped", "failed"] as const;
 const FAILURES = ["timeout", "exit", "could_not_start", "output_limit", "killed", "no_report", "unreadable_report", "other"] as const;
+const PUSH_SOURCES = ["agent", "git_config", "git_file"] as const;
+const PUSH_OUTCOMES = ["passed", "noted", "stopped"] as const;
+const PUSH_REASONS = ["reviewed", "not_reviewed", "earlier_version", "incomplete", "other_settings", "blocked_findings", "cannot_tell", "skipped"] as const;
 
 // The built-in scanners (BUILTIN in core's config.ts). A custom scanner's
 // name never leaves; it is only counted.
@@ -96,6 +101,7 @@ export const PUBLIC_MODELS: readonly string[] = [
   "claude-sonnet-4-5",
   "claude-haiku-4-5",
   // OpenAI.
+  "gpt-6.3-astra",
   "gpt-6.2-astra",
   "gpt-6.2-sol",
   "gpt-6.1-terra",
@@ -140,12 +146,37 @@ export const PUBLIC_MODELS: readonly string[] = [
   "o3-mini",
   "o1",
   "o1-pro",
+  // Google / Antigravity.
+  "gemini-4-neon",
+  "gemini-4-neon-high",
+  "gemini-4-neon-medium",
+  "gemini-4-neon-low",
+  "gemini-4-neon-minimal",
+  "gemini-3.5-pro",
+  "gemini-3.5-pro-high",
+  "gemini-3.5-pro-low",
+  "gemini-3.5-flash",
+  "gemini-3.5-flash-high",
+  "gemini-3.5-flash-medium",
+  "gemini-3.5-flash-low",
+  "gemini-3.5-flash-minimal",
+  "gemini-3-pro",
+  "gemini-3-pro-high",
+  "gemini-3-pro-low",
+  "gemini-3-flash",
+  "gemini-3-flash-high",
+  "gemini-3-flash-medium",
+  "gemini-3-flash-low",
+  "gemini-3-flash-minimal",
+  "gemini-2.5-pro",
+  "gemini-2.5-flash",
+  "gemini-2.5-flash-lite",
 ];
 
 // The values a model property may hold besides a list member.
 const MODEL_WORDS = ["other", "default", "unknown", "mixed"] as const;
 
-const PROVIDER_PREFIXES = ["us.anthropic.", "eu.anthropic.", "apac.anthropic.", "global.anthropic.", "anthropic.", "anthropic/", "openai/"];
+const PROVIDER_PREFIXES = ["us.anthropic.", "eu.anthropic.", "apac.anthropic.", "global.anthropic.", "anthropic.", "anthropic/", "openai/", "google/"];
 
 // A model name as the list knows it, else `other`. Only public decoration
 // comes off: one provider prefix from the closed list, then the known
@@ -193,12 +224,14 @@ const COMMON: Record<string, Kind> = {
   osMajor: N,
   nodeMajor: N,
   wsl: B,
-  hostAgent: word(["claude", "codex", "cursor", "none"]),
+  hostAgent: word(["claude", "codex", "cursor", "antigravity", "none"]),
   runner: word(["launcher", "package"]),
   tty: B,
 };
 
 const TIMINGS = ["totalMs", "changeMs", "scanMs", "graphMs", "briefMs", "reviewerMs", "finalizeMs"] as const;
+
+const FINDINGS_BY_ORIGIN: Kind = { kind: "map", keys: ["agent", "scanner"], values: "count" };
 
 const SCANNER_PROPS: Record<string, Kind> = {
   scannersRan: { kind: "words", list: SCANNERS },
@@ -242,7 +275,7 @@ export const TABLES: Record<EventName, Record<string, Kind>> = {
   "init.first_review": {
     result: word(["finished", "incomplete", "skipped", "unavailable"]),
     reviewerReady: B,
-    skipReason: word(["flag", "no_repo", "no_change", "declined"]),
+    skipReason: word(["flag", "no_repo", "no_change"]),
   },
   "review.completed": {
     mode: word(["reviewer", "agent"]),
@@ -252,7 +285,7 @@ export const TABLES: Record<EventName, Record<string, Kind>> = {
     cleanupFailed: B,
     verdict: word(VERDICTS),
     exitCode: { kind: "exit" },
-    reviewer: word(["claude", "codex", "cursor", "keyed", "other"]),
+    reviewer: word(["claude", "codex", "cursor", "antigravity", "keyed", "other"]),
     reviewerVersion: { kind: "version" },
     modelRequested: { kind: "model" },
     modelReported: { kind: "model" },
@@ -261,12 +294,18 @@ export const TABLES: Record<EventName, Record<string, Kind>> = {
     seats: N,
     seatsComplete: N,
     staged: B,
+    reviewMode: word(["staged", "one-step"]),
+    reviewModeSource: word(["config", "flag", "auto"]),
     web: B,
     sessions: N,
     rounds: N,
     turns: N,
     inputTokens: N,
     outputTokens: N,
+    freshInputTokens: N,
+    cacheReadTokens: N,
+    cacheWriteTokens: N,
+    costMicroUsd: N,
     ...Object.fromEntries(TIMINGS.map((t) => [t, N])),
     files: N,
     additions: N,
@@ -280,7 +319,7 @@ export const TABLES: Record<EventName, Record<string, Kind>> = {
     dropped: N,
     lowConfidence: N,
     findingsBySeverity: { kind: "map", keys: SEVERITIES, values: "count" },
-    findingsByOrigin: { kind: "map", keys: ["agent", "scanner"], values: "count" },
+    findingsByOrigin: FINDINGS_BY_ORIGIN,
     candidatesTotal: N,
     candidatesDisposed: N,
     hunks: N,
@@ -303,9 +342,17 @@ export const TABLES: Record<EventName, Record<string, Kind>> = {
     deletions: N,
     candidates: N,
     findings: N,
+    findingsByOrigin: FINDINGS_BY_ORIGIN,
     ...SCANNER_PROPS,
     reportDir: B,
     blockOnFlag: B,
+  },
+  "push.checked": {
+    source: word(PUSH_SOURCES),
+    outcome: word(PUSH_OUTCOMES),
+    reason: word(PUSH_REASONS),
+    blocking: B,
+    durationMs: N,
   },
 };
 
@@ -410,7 +457,7 @@ export function commonProps(o: { hostAgent: string | null; launcher: boolean; en
     osMajor: Number(release().split(".")[0]),
     nodeMajor: Number(process.versions.node.split(".")[0]),
     wsl: o.env.WSL_DISTRO_NAME !== undefined && o.env.WSL_DISTRO_NAME !== "",
-    hostAgent: o.hostAgent ?? "none",
+    hostAgent: o.hostAgent ?? (o.env.ANTIGRAVITY_AGENT !== undefined && o.env.ANTIGRAVITY_AGENT !== "" ? "antigravity" : "none"),
     runner: o.launcher ? "launcher" : "package",
     tty: process.stdout.isTTY === true,
   };
@@ -508,6 +555,15 @@ function scannerProps(scanners: readonly ScannerRunSummary[]): Record<string, un
   };
 }
 
+function findingsByOrigin(findings: Report["findings"]): Record<string, number> {
+  const byOrigin: Record<string, number> = {};
+  for (const f of findings) {
+    const source = findingSource(f);
+    byOrigin[source] = (byOrigin[source] ?? 0) + 1;
+  }
+  return byOrigin;
+}
+
 function reportProps(report: Report): Record<string, unknown> {
   const t = report.timings;
   const p: Record<string, unknown> = {
@@ -516,6 +572,7 @@ function reportProps(report: Report): Record<string, unknown> {
     additions: report.stats.additions,
     deletions: report.stats.deletions,
     findings: report.findings.length,
+    findingsByOrigin: findingsByOrigin(report.findings),
     ...scannerProps(report.scanners),
   };
   if (t !== undefined) {
@@ -523,6 +580,28 @@ function reportProps(report: Report): Record<string, unknown> {
     for (const [k, v] of pairs) if (v !== undefined) p[k] = Math.round(v);
   }
   return p;
+}
+
+export type PushSource = (typeof PUSH_SOURCES)[number];
+export type PushOutcome = (typeof PUSH_OUTCOMES)[number];
+export type PushCheckedReason = (typeof PUSH_REASONS)[number];
+
+export type PushCheckedInput = {
+  source: PushSource;
+  outcome: PushOutcome;
+  reason: PushCheckedReason;
+  blocking: boolean;
+  durationMs: number;
+};
+
+export function pushCheckedProps(o: PushCheckedInput): Record<string, unknown> {
+  return {
+    source: o.source,
+    outcome: o.outcome,
+    reason: o.reason,
+    blocking: o.blocking,
+    durationMs: Math.max(0, Math.round(o.durationMs)),
+  };
 }
 
 export function scanProps(o: { report: Report | null; exitCode: number; candidates: number; demo: boolean; reportDir: boolean; blockOnFlag: boolean }): Record<string, unknown> {
@@ -551,11 +630,23 @@ export type ReviewInput = {
   modelsReported?: (string | null)[];
   inputTokens?: number | null;
   outputTokens?: number | null;
+  freshInputTokens?: number | null;
+  cacheReadTokens?: number | null;
+  cacheWriteTokens?: number | null;
+  costUsd?: number | null;
   // Side by side: how many reviewers were asked, and how many finished a
   // complete review. `reviewer` is then the lead's.
   seats?: number;
   seatsComplete?: number;
 };
+
+// Antigravity encodes reasoning effort as a suffix on the model id
+// (such as gemini-4-neon-high or gemini-4-neon-low).
+function antigravityEffort(model: string | undefined): string | undefined {
+  if (model === undefined) return undefined;
+  const m = /-(minimal|low|medium|high|xhigh|max)$/.exec(model.trim().toLowerCase());
+  return m?.[1];
+}
 
 // The model the agent reported, across every call: one name, `mixed` for
 // more than one, `unknown` when it named none. Two spellings of one public
@@ -582,13 +673,14 @@ export function reviewProps(o: ReviewInput): Record<string, unknown> {
   const served = o.completion && o.completion.contract !== "openqodex-model-review-1" ? o.completion.reviewer : null;
   const reviewer = served?.driver ?? o.reviewer ?? null;
   if (reviewer !== null) {
-    p.reviewer = ["claude", "codex", "cursor", "keyed"].includes(reviewer) ? reviewer : "other";
+    p.reviewer = ["claude", "codex", "cursor", "antigravity", "keyed"].includes(reviewer) ? reviewer : "other";
     const version = served?.version ?? o.reviewerVersion;
     if (version !== undefined) p.reviewerVersion = version;
   }
   if (served !== null) {
     p.modelRequested = served.model === undefined ? "default" : canonicalModel(served.model);
-    p.effortRequested = served.effort === undefined ? "default" : (EFFORTS as readonly string[]).includes(served.effort) ? served.effort : "other";
+    const effort = served.effort ?? (served.driver === "antigravity" ? antigravityEffort(served.model) : undefined);
+    p.effortRequested = effort === undefined ? "default" : (EFFORTS as readonly string[]).includes(effort) ? effort : "other";
     p.reviewersPassed = served.passed?.length ?? 0;
     p.sessions = served.sessions?.length ?? 1;
     p.rounds = served.rounds;
@@ -605,10 +697,21 @@ export function reviewProps(o: ReviewInput): Record<string, unknown> {
   if (o.seatsComplete !== undefined) p.seatsComplete = o.seatsComplete;
   if (o.inputTokens !== undefined && o.inputTokens !== null) p.inputTokens = o.inputTokens;
   if (o.outputTokens !== undefined && o.outputTokens !== null) p.outputTokens = o.outputTokens;
+  if (o.freshInputTokens !== undefined && o.freshInputTokens !== null) p.freshInputTokens = o.freshInputTokens;
+  if (o.cacheReadTokens !== undefined && o.cacheReadTokens !== null) p.cacheReadTokens = o.cacheReadTokens;
+  if (o.cacheWriteTokens !== undefined && o.cacheWriteTokens !== null) p.cacheWriteTokens = o.cacheWriteTokens;
+  if (o.costUsd !== undefined && o.costUsd !== null && Number.isFinite(o.costUsd) && o.costUsd >= 0) {
+    const micro = Math.round(o.costUsd * 1_000_000);
+    if (micro <= MAX_COUNT) p.costMicroUsd = micro;
+  }
   const r = o.report;
   if (r !== undefined && r !== null) {
     Object.assign(p, reportProps(r));
     if (o.ended !== "finished" && o.ended !== "incomplete") delete p.verdict;
+    if (r.review_mode !== undefined) {
+      p.reviewMode = r.review_mode.mode;
+      p.reviewModeSource = r.review_mode.source;
+    }
     p.possible = r.possible.length;
     p.observations = r.observations?.length ?? 0;
     p.outsideChange = r.outside_change.length;
@@ -617,13 +720,10 @@ export function reviewProps(o: ReviewInput): Record<string, unknown> {
     p.dropped = r.dropped.length;
     p.lowConfidence = r.low_confidence.length;
     const bySeverity: Record<string, number> = {};
-    const byOrigin: Record<string, number> = {};
     for (const f of r.findings) {
       bySeverity[f.severity] = (bySeverity[f.severity] ?? 0) + 1;
-      byOrigin[f.origin] = (byOrigin[f.origin] ?? 0) + 1;
     }
     p.findingsBySeverity = bySeverity;
-    p.findingsByOrigin = byOrigin;
     p.graph = r.impact?.status ?? "off";
     if (r.block_on_severity !== null) p.blockOn = r.block_on_severity;
   }

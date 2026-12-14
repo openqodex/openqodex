@@ -28,6 +28,9 @@
 //     push, so `review --stages one-step` gets past a staged repo's gate (or
 //     a staged review past a one-step repo's); or a receipt written before
 //     modes, or a legacy receipt, no longer gets the decision it got before.
+// 15. Push-check messages print bare `openqodex review` instead of the passed
+//     runner, say "before pushing" while the push continues, or exceed 20 words
+//     per sentence on warn and block lines.
 import { describe, expect, it } from "vitest";
 import { finalizeReview } from "./finalize.js";
 import { checkPush, gateReceipt } from "./push-gate.js";
@@ -58,17 +61,34 @@ function incomplete(): GateReceipt {
 }
 
 describe("checkPush", () => {
-  it("9. is silent for a complete passing review of this change", () => {
-    expect(checkPush({ currentChangeId: change.id, receipt: complete(null), config: makeConfig() })).toEqual({ decision: "abstain", message: null });
+  it("9. returns reason reviewed and a crisp pass line for a complete passing review of this change", () => {
+    const clean = { ...complete(null), counts: null };
+    expect(checkPush({ currentChangeId: change.id, receipt: clean, config: makeConfig() })).toEqual({
+      decision: "abstain",
+      reason: "reviewed",
+      message: "OpenQodex: push checked. Reviewed, 0 findings.",
+    });
+    const withFindings = complete(null);
+    expect(withFindings.counts).not.toBeNull();
+    expect(checkPush({ currentChangeId: change.id, receipt: withFindings, config: makeConfig() })).toEqual({
+      decision: "abstain",
+      reason: "reviewed",
+      message: `OpenQodex: push checked. Reviewed, ${withFindings.counts}.`,
+    });
   });
 
   it("3. does not count a review of an earlier version", () => {
     const earlier = { ...complete(null), change_id: "0".repeat(64) };
     const d = checkPush({ currentChangeId: change.id, receipt: earlier, config: makeConfig({ blockOnSeverity: "critical" }) });
     expect(d.decision).toBe("deny");
+    expect(d.reason).toBe("earlier_version");
     expect(d.message).toContain("has not reviewed this change");
     const moved = checkPush({ currentChangeId: change.id, receipt: earlier, config: makeConfig() });
+    expect(moved.reason).toBe("earlier_version");
     expect(moved.message).toContain("the last review was of an earlier version");
+    const none = checkPush({ currentChangeId: change.id, receipt: null, config: makeConfig() });
+    expect(none.decision).toBe("abstain");
+    expect(none.reason).toBe("not_reviewed");
   });
 
   it("4, 5. denies a complete blocked review when block_on_severity is set, and says what to run", () => {
@@ -76,6 +96,7 @@ describe("checkPush", () => {
     expect(r.verdict).toBe("blocked");
     const d = checkPush({ currentChangeId: change.id, receipt: r, config: makeConfig({ blockOnSeverity: "critical" }) });
     expect(d.decision).toBe("deny");
+    expect(d.reason).toBe("blocked_findings");
     expect(d.message).toContain("at or above critical");
     expect(d.message).toContain(HTML);
     expect(d.message).toContain("openqodex review");
@@ -103,13 +124,18 @@ describe("checkPush", () => {
 
   it("4. abstains on a complete passing review of this change when block_on_severity is set", () => {
     const r = { ...complete(null), verdict: "passed" as const, block_on_severity: "critical" as const };
-    expect(checkPush({ currentChangeId: change.id, receipt: r, config: makeConfig({ blockOnSeverity: "critical" }) })).toEqual({ decision: "abstain", message: null });
+    expect(checkPush({ currentChangeId: change.id, receipt: r, config: makeConfig({ blockOnSeverity: "critical" }) })).toEqual({
+      decision: "abstain",
+      reason: "reviewed",
+      message: `OpenQodex: push checked. Reviewed, ${r.counts ?? "0 findings"}.`,
+    });
   });
 
   it("7. an incomplete record of this change never blocks, and says the review did not finish", () => {
     for (const blockOn of [null, "critical"] as const) {
       const d = checkPush({ currentChangeId: change.id, receipt: incomplete(), config: makeConfig({ blockOnSeverity: blockOn }) });
       expect(d.decision).toBe("abstain");
+      expect(d.reason).toBe("incomplete");
       expect(d.message).toContain("incomplete");
       expect(d.message).toContain("the reviewer timed out");
       expect(d.message).toContain("openqodex review");
@@ -156,6 +182,7 @@ describe("checkPush", () => {
   it("6. denies a passing review made before block_on_severity was set", () => {
     const d = checkPush({ currentChangeId: change.id, receipt: complete(null), config: makeConfig({ blockOnSeverity: "critical" }) });
     expect(d.decision).toBe("deny");
+    expect(d.reason).toBe("other_settings");
     expect(d.message).toContain("under the current block_on_severity");
   });
 });
@@ -181,7 +208,7 @@ describe("checkPush and the review mode", () => {
     const abstained = checkPush({ currentChangeId: change.id, receipt: receipt("one-step", null, quiet), config: quiet });
     expect(abstained.decision).toBe("abstain");
     expect(abstained.message).toContain("under the current review.stages");
-    expect(abstained.message).toContain("Run openqodex review before pushing.");
+    expect(abstained.message).toContain("The push goes on. Run openqodex review to review it.");
   });
 
   it("14. a staged receipt in a repo with review.stages false is refused", () => {
@@ -194,15 +221,24 @@ describe("checkPush and the review mode", () => {
   it("14. a receipt in the mode review.stages sets counts, in either mode", () => {
     for (const [mode, stages] of [["staged", true], ["one-step", false]] as const) {
       const config = makeConfig({ blockOnSeverity: "major", stages });
-      expect(checkPush({ currentChangeId: change.id, receipt: receipt(mode, "major", config), config })).toEqual({ decision: "abstain", message: null });
+      const r = receipt(mode, "major", config);
+      expect(checkPush({ currentChangeId: change.id, receipt: r, config })).toEqual({
+        decision: "abstain",
+        reason: "reviewed",
+        message: `OpenQodex: push checked. Reviewed, ${r.counts ?? "0 findings"}.`,
+      });
     }
   });
 
   it("14. a receipt without a mode and a legacy receipt get the decisions they got before modes, in either mode", () => {
     for (const stages of [true, false]) {
-      // A complete passing review, judged under the same threshold: silent.
+      // A complete passing review, judged under the same threshold: passes with vocal line.
       const passing = { ...complete(null), verdict: "passed" as const, block_on_severity: "critical" as const };
-      expect(checkPush({ currentChangeId: change.id, receipt: passing, config: makeConfig({ blockOnSeverity: "critical", stages }) })).toEqual({ decision: "abstain", message: null });
+      expect(checkPush({ currentChangeId: change.id, receipt: passing, config: makeConfig({ blockOnSeverity: "critical", stages }) })).toEqual({
+        decision: "abstain",
+        reason: "reviewed",
+        message: `OpenQodex: push checked. Reviewed, ${passing.counts ?? "0 findings"}.`,
+      });
       // A complete blocked review: denied for its findings.
       const blocked = checkPush({ currentChangeId: change.id, receipt: complete("critical"), config: makeConfig({ blockOnSeverity: "critical", stages }) });
       expect(blocked.decision).toBe("deny");
@@ -223,4 +259,31 @@ it("C3 fix 6. an unread-only push message names its heading and first range", ()
   const result = checkPush({ currentChangeId: change.id, receipt, config: makeConfig() });
   expect(result.message).toContain("2 changed ranges were not examined; a.py:4-5 (deletion a.py#0)");
   expect(result.message).not.toContain("b.py:6-7");
+});
+
+it("15. uses the given runner in push-check messages, says the push goes on or stopped, and keeps sentences to 20 words", () => {
+  const runner = "/Users/dev/.openqodex/bin/openqodex";
+  const warnDecision = checkPush({ currentChangeId: change.id, receipt: null, config: makeConfig(), runner });
+  expect(warnDecision.decision).toBe("abstain");
+  expect(warnDecision.message).toContain("The push goes on.");
+  expect(warnDecision.message).toContain(`Run ${runner} review to review it.`);
+  expect(warnDecision.message).not.toContain("before pushing");
+
+  const blockDecision = checkPush({ currentChangeId: change.id, receipt: null, config: makeConfig({ blockOnSeverity: "major" }), runner });
+  expect(blockDecision.decision).toBe("deny");
+  expect(blockDecision.message).toContain("Push stopped (block_on_severity: major).");
+  expect(blockDecision.message).toContain(`Run ${runner} review, then push again.`);
+
+  const blockedFindings = checkPush({ currentChangeId: change.id, receipt: complete("critical"), config: makeConfig({ blockOnSeverity: "critical" }), runner });
+  expect(blockedFindings.message).toContain(`run ${runner} review again`);
+
+  const inc = checkPush({ currentChangeId: change.id, receipt: incomplete(), config: makeConfig(), runner });
+  expect(inc.message).toContain(`run ${runner} review.`);
+
+  for (const msg of [warnDecision.message!, blockDecision.message!]) {
+    for (const sentence of msg.split(/(?<=\.)\s+/).filter(Boolean)) {
+      const words = sentence.trim().split(/\s+/);
+      expect(words.length, sentence).toBeLessThanOrEqual(20);
+    }
+  }
 });

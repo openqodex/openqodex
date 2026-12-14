@@ -36,6 +36,8 @@ export type AcpHandlers = {
   // process's 'close'. The driver decides whether output it never checked
   // matters at that point.
   dropped?(): void;
+  // Called on every non-empty stdout chunk received from the child process.
+  data?(): void;
 };
 
 export type AcpClient = {
@@ -117,6 +119,7 @@ export function acpClient(child: ChildProcess, handlers: AcpHandlers): AcpClient
   let buf = "";
   child.stdout?.setEncoding("utf8");
   child.stdout?.on("data", (chunk: string) => {
+    if (chunk.length > 0) handlers.data?.();
     if (ended !== null) return;
     buf += chunk;
     for (let nl = buf.indexOf("\n"); nl !== -1 && ended === null; nl = buf.indexOf("\n")) {

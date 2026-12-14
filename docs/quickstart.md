@@ -29,14 +29,13 @@ npx openqodex init
 
 From inside an agent, the line is `npx -y openqodex@0.29.3 init --yes --agent <host>`, as in the prompt above.
 
-`init` finds Claude Code, Cursor, Codex CLI, Cline and Goose on your machine. It prints each file it will write, for you and for the team, then asks once: "Write these files?". `--yes` skips the question. `agents` lists every file for each agent.
+`init` finds Claude Code, Cursor, Codex CLI, Cline and Goose on your machine. It prints a compact plan and asks once: "Write these files?". `--dry-run` prints every file and writes nothing. `--yes` skips the question. `agents` lists every file for each agent.
 
 Inside a repository, `init` also:
 
 - adds the git pre-push hook, so every push from that repository is checked for a review, from an agent or by hand. `--hook none` leaves it out.
-- adds one line to each agent's global instruction file, such as `~/.claude/CLAUDE.md` for Claude Code: before any push in a repository that has an OpenQodex settings file (`.openqodex/config.yaml`), review the change with the openqodex skill. It prints the line before writing it. A repository without that file is never reviewed unless you ask.
-- adds a review section to the repository's `CLAUDE.md` and `AGENTS.md`, so a teammate's agent reviews before it pushes too. `--no-repo` leaves it out.
-- creates `.openqodex/config.yaml` and `.openqodex/custom-instructions.md`. Commit both. Write in `custom-instructions.md` what a reviewer of your repository must know: conventions, what never to flag, what always to check. The review brief carries it word for word. You can also choose [convention files](config.md#convention-files) for the brief.
+- adds a short review section to the repository's `CLAUDE.md` or `AGENTS.md`. When the repository has neither, `init` creates only the file for your installed agent. Fresh installs write nothing into global agent files. `--no-repo` leaves the section out.
+- creates the project config at `.openqodex/config.yaml` (with default medium reviewers) and `.openqodex/custom-instructions.md`. Commit both. Write project rules in `custom-instructions.md`. `init` prints a one-line hint when [convention files](config.md#convention-files) exist.
 
 After writing, `init` lists what it wrote for you, with the command that undoes it (`init --uninstall` through the launcher), and what it wrote for the team, to commit. `init --project` instead puts the agent files inside the repository, for the team to commit; the scanners and the record of what `init` wrote stay in `~/.openqodex` on your machine.
 
@@ -44,7 +43,7 @@ After writing, `init` lists what it wrote for you, with the command that undoes 
 
 Then `init` checks the reviewers: it prints "Reviewer ready" with the Claude Code or Codex it found, or "No reviewer can start yet" with what to fix for each.
 
-Last, `init` reviews, when a reviewer can start: when the repository has a change, it runs `openqodex review` and prints its receipt. When it has none, it asks what to review: the whole repository, a pull request, a branch, or not now. With `--yes` or without a terminal it prints the three commands instead of asking. `--no-review` skips this step. The review waits up to two minutes for a scanner its change needs that is still downloading, names any still going after that, and never fails `init`. One line says how it ended: `First review: finished`, `incomplete`, `skipped` or `unavailable`.
+Last, `init` runs the first review when a reviewer can start and files were written. With a change, it runs `openqodex review` and prints the receipt. With no change, it skips the review and prints the next commands. With no commit yet, it skips with one line. `--no-review` skips this step. The review waits up to two minutes for downloading scanners and never fails `init`. One line says how it ended: `First review: finished`, `incomplete`, `skipped` or `unavailable`. Run `openqodex init` in any other repository to add it there.
 
 Codex only: open Codex, run `/hooks` and trust the OpenQodex hook. Codex runs a new hook only after you trust it.
 
@@ -79,9 +78,9 @@ The agent runs `~/.openqodex/bin/openqodex review feature/login` or `~/.openqode
 
 ## 3. Read the report, then choose what to fix
 
-The agent shows you the receipt as OpenQodex printed it: the verdict, the reviewer's summary, one line per finding (its number, severity, category, title, file and line), and the absolute paths of `report.html` and `report.md`. Then it asks: "Fix all, or tell me which?"
+The agent shows you the receipt as OpenQodex printed it: the verdict, the deciding findings (each with its number, severity, category, title, location and why it matters), counts for any remaining items, and the absolute paths of `report.html` and `report.md`. Then it asks: "Fix all, or tell me which?"
 
-Open `report.html` in a browser. It shows each changed file as a diff with each finding under its line: the problem, why it matters, the fix and its source. Below are the coverage, the scanners and the blast radius. The page runs no script and loads nothing. Then answer the agent by number, such as "fix 1 and 3", or say "fix all". The agent fixes only the findings you name, runs the review again and shows you the new receipt.
+Open `report.html` in a browser. It shows the decision line, what OpenQodex checked, each finding with its cited code lines (the problem, why it matters, the fix and its source), and the coverage, scanners and blast radius below. The page uses one small built-in script, makes no outside request, and stays readable with scripts off. Then answer the agent by number, such as "fix 1 and 3", or say "fix all". The agent fixes only the findings you name, runs the review again and shows you the new receipt.
 
 A complete review means every stage ran, every scanner finding was checked and every changed line was put in front of the reviewer; anything not covered is named. It does not mean nothing was missed. The report is in `.openqodex/reviews/<time>-<id>/` in your repo. `.openqodex/.gitignore` keeps the reports out of git; `git status` shows only the two files above and that `.gitignore`, the first time.
 

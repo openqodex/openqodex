@@ -39,8 +39,9 @@ const EMPTY_USAGE: UsageTotals = {
   refused: 0,
   inputTokens: 0,
   outputTokens: 0,
-  cacheReadTokens: 0,
-  cacheWriteTokens: 0,
+  freshInputTokens: null,
+  cacheReadTokens: null,
+  cacheWriteTokens: null,
   costUsd: 0,
 };
 

@@ -84,29 +84,23 @@ describe("observations in reports", () => {
   });
 
   it("keeps the existing markdown bytes without observations", () => {
-    expect(sha(renderMarkdown(sample))).toBe("7541d742ffdd8231b406e45fccb77ad2d562748b16f2c9de7d6e1da220d4aae9");
-  });
-  it("keeps the existing html bytes without observations", () => {
-    expect(sha(outputs.html!(sample))).toBe("35655e43b9ad100fdb9195373bdf5038bc25dd1021f447149076eec0e4abbc16");
+    expect(sha(renderMarkdown(sample))).toBe("bc7c619955fbfac6f851962c1c0a7733baf29b93c3dbc56bba1338273c0aaaeb");
   });
   it("keeps the existing sarif bytes without observations", () => {
     expect(sha(renderSarif(sample))).toBe("799e8690949407f48546da588ccd4975ea73ef9d1e5c6e67f380584778147bd9");
-  });
-  it("keeps the existing receipt bytes without observations", () => {
-    expect(sha(renderReceipt(sample, paths))).toBe("f116291f779928ac28c627802583eb67dd56efbfa1362835e233b525d1f2cc1e");
   });
 
   it.each(["markdown", "reviewMarkdown"])("keeps all observation fields in %s after findings and before coverage", (name) => {
     const r = { ...report(), observations: [observation()] };
     const out = outputs[name]!(r);
-    const section = out.slice(out.indexOf("## Observations"));
-    expect(section).toContain("These do not count toward the verdict.");
+    const marker = name === "markdown" ? "## Observations" : "<summary>Observations (1)</summary>";
+    const section = out.slice(out.indexOf(marker));
     for (const text of ["Major maintainability: Name the search input", "app/search.py:14-15", "The variable is named q.", "Readers must infer its meaning.", "Use searchInput.", "Suggested change", "const searchInput = query;", "return searchInput;", "naming", "local, contracts"]) expect(section).toContain(text);
-    expect(out.indexOf("## Observations")).toBeGreaterThan(out.indexOf("## Findings"));
-    expect(out.indexOf("## Observations")).toBeLessThan(out.indexOf("Scanners"));
+    expect(out.indexOf(marker)).toBeGreaterThan(out.indexOf("## Findings"));
+    expect(out.indexOf(marker)).toBeLessThan(out.indexOf("What was reviewed") === -1 ? out.indexOf("Scanners") : out.indexOf("What was reviewed"));
   });
 
-  it.each(["markdown", "reviewMarkdown", "receipt"])("orders %s observations by severity before confidence", (name) => {
+  it.each(["markdown", "reviewMarkdown"])("orders %s observations by severity before confidence", (name) => {
     const r = { ...report(), observations: [observation({ title: "Lower severity", severity: "minor", confidence: 1 }), observation({ title: "Lower confidence", confidence: 0.7 }), observation({ title: "Higher confidence", confidence: 0.9 })] };
     const out = outputs[name]!(r);
     expect(out.indexOf("Higher confidence")).toBeLessThan(out.indexOf("Lower confidence"));
@@ -115,10 +109,8 @@ describe("observations in reports", () => {
 
   it("numbers receipt observations after the last finding", () => {
     const r = { ...report(), findings: [observation({ title: "A finding" }), observation({ title: "Another finding" })], observations: [observation()] };
-    const out = renderReceipt(r, paths).split("\n");
-    expect(out).toContain("Observations (do not count toward the verdict):");
-    expect(out).toContain("3. Major maintainability: Name the search input (app/search.py:14-15)");
-    expect(out.filter((line) => /^\d+\. /.test(line))).toHaveLength(3);
+    const out = renderReceipt(r, paths);
+    expect(out).toContain("Not counted, number 3: 1 observation.");
   });
 
   it("keeps observation severity and category visible in the legacy terminal output", () => {
@@ -150,8 +142,8 @@ describe("observations in reports", () => {
       coverage: { hunks: 0, covered: 0, unread: [], files_read: [], files_not_read: [] }, outside_reads: [], trace_complete: true,
     } };
     const out = renderReview(r, { format: "markdown" });
-    expect(out.indexOf("## Observations")).toBeGreaterThan(out.indexOf("## Findings"));
-    expect(out.indexOf("## Observations")).toBeLessThan(out.indexOf("## Coverage"));
+    expect(out.indexOf("<summary>Observations (1)</summary>")).toBeGreaterThan(out.indexOf("## Findings"));
+    expect(out.indexOf("<summary>Observations (1)</summary>")).toBeLessThan(out.indexOf("## What was reviewed"));
     expect(out.split("\n")[0]).toContain("No findings");
   });
 
@@ -197,15 +189,15 @@ describe("observations in reports", () => {
     for (const item of results.slice(1)) expect(item.properties["openqodex.tier"]).toBe("observation");
   });
 
-  it("lists html observations once outside the per-file diff", () => {
+  it("lists html observations once under Not counted", () => {
     const change = makeChange();
     change.diffs = [{ path: "app/search.py", text: change.diff }];
     const r = { ...report(), findings: [observation({ title: "A finding" })], observations: [observation(), observation({ file_path: "observation-only.ts", title: "Only an observation" })] };
     const out = renderHtml({ report: r, display: buildDisplay({ change, secrets: [] }) });
-    const section = /<section[^>]*id="observations"[^>]*>[\s\S]*?<\/section>/.exec(out)?.[0] ?? "";
-    expect(section).toContain('<h2 class="muted">Observations</h2>');
-    expect(section).toContain("These do not count toward the verdict.");
-    expect(section).toContain('class="finding-card sev-major"');
+    const start = out.indexOf('<details class="group" id="observations">');
+    const end = out.indexOf("Possible issues", start);
+    const section = start !== -1 && end !== -1 ? out.slice(start, end) : "";
+    expect(section).toContain("Observations");
     expect(section).toContain("Name the search input");
     expect(section).toContain("Found by: local, contracts");
     expect(section).toContain("Suggested change");
@@ -219,8 +211,34 @@ describe("observations in reports", () => {
     const out = outputs.html!({ ...report(), observations: [hostile] });
     expect(out).toContain("&lt;script&gt;oops&lt;/script&gt;");
     expect(out).toContain("&lt;img src=x&gt;");
-    expect(out).not.toContain("<script>");
+    expect(out).not.toContain("<script>oops");
     expect(out).not.toContain("<img src=x>");
+  });
+
+  it("folds observations in html and reviewMarkdown while keeping legacy markdown folding and report.json unchanged", () => {
+    const makeObs = (n: number) => observation({ title: `Obs ${n}`, line_number: n, line_end: n });
+    const five = { ...report(), observations: [makeObs(1), makeObs(2), makeObs(3), makeObs(4), makeObs(5)] };
+    const htmlFive = renderHtml({ report: five, display: null });
+    const mdFive = renderReview(five, { format: "markdown" });
+    const legacyMdFive = renderMarkdown(five);
+    const jsonFive = JSON.parse(renderJson(five)) as { observations: { title: string }[] };
+
+    // report.json keeps all 5 observations unchanged.
+    expect(jsonFive.observations.map((o) => o.title)).toEqual(["Obs 1", "Obs 2", "Obs 3", "Obs 4", "Obs 5"]);
+    // HTML and reviewMarkdown fold observations under Not counted.
+    expect(htmlFive).toContain('<details class="group" id="observations">');
+    expect(mdFive).toContain("<details><summary>Observations (5)</summary>");
+    for (let i = 1; i <= 5; i++) {
+      expect(htmlFive).toContain(`Obs ${i}`);
+      expect(mdFive).toContain(`Obs ${i}`);
+    }
+    // Legacy markdown keeps 1..3 open and folds 4..5.
+    const mdFolded = /<details><summary>2 more observations<\/summary>[\s\S]*?<\/details>/.exec(legacyMdFive)?.[0] ?? "";
+    const mdOpen = legacyMdFive.replace(mdFolded, "");
+    expect(mdFolded).toContain("### 4. Major maintainability: Obs 4");
+    expect(mdFolded).toContain("### 5. Major maintainability: Obs 5");
+    expect(mdOpen).toContain("### 1. Major maintainability: Obs 1");
+    expect(mdOpen).not.toContain("Obs 4");
   });
 });
 

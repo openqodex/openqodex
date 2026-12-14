@@ -12,12 +12,13 @@
 // the user config (user-config.ts), so a file that still holds them never
 // pauses automatic updates; a review prints one warning that names them and
 // the exact lines to add to the project's file instead.
+import { join } from "node:path";
 import { CONFIG_FILE, CONFIG_MAX_BYTES, LEGACY_CONFIG_FILE, REVIEWER_EFFORTS, autoOrderText, readRepoFile, reviewerModelProblem, shownValue } from "@openqodex/core";
 import { isMap, parseDocument } from "yaml";
 import type { Document } from "yaml";
 import { namesSet } from "./list.js";
 import { openqodexHomeDir } from "../launcher.js";
-import { readUserConfig, unknownKeysWarning } from "../user-config.js";
+import { invalidPrCommentWarning, projectKeysWarning, readUserConfig, unknownKeysWarning } from "../user-config.js";
 import type { UserConfig } from "../user-config.js";
 
 // The retired keys, in the order the warning names them.
@@ -105,5 +106,13 @@ export function retiredReviewerWarning(config: UserConfig, project: ProjectFile 
 export function userConfigNotes(home: string = openqodexHomeDir(), repoRoot: string | null = null): string[] {
   const config = readUserConfig(home);
   if (config.error !== null) return [`${config.error}; automatic updates are off until it is fixed`];
-  return [unknownKeysWarning(config), retiredReviewerWarning(config, projectFile(repoRoot))].filter((w): w is string => w !== null);
+  const project = projectFile(repoRoot);
+  const projectPath = repoRoot !== null ? join(repoRoot, project.file) : project.file;
+  const misplaced = projectKeysWarning(config, projectPath);
+  return [
+    unknownKeysWarning(config),
+    invalidPrCommentWarning(config),
+    ...(misplaced !== null ? misplaced.split("\n") : []),
+    retiredReviewerWarning(config, project),
+  ].filter((w): w is string => w !== null);
 }

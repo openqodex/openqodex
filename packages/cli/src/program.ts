@@ -19,6 +19,16 @@ const commands: Record<string, { summary: string; usage?: string; hidden?: true;
     load: () => import("./commands/review.js"),
   },
   update: { summary: "Update OpenQodex now, roll back, or turn updates off", load: () => import("./commands/update.js") },
+  recap: {
+    summary: "Summarize recent local review history across work trees",
+    usage: "[--days <n>] [--json] [--forget]",
+    load: () => import("./commands/recap.js"),
+  },
+  comment: {
+    summary: "Post or update the local check comment on this branch's open pull request",
+    usage: "[--remote <name>]",
+    load: () => import("./commands/comment.js"),
+  },
   trust: { summary: "Approve a custom scanner from .openqodex/config.yaml", load: () => import("./commands/trust.js") },
   scan: { summary: "Run the scanners on the current change", hidden: true, load: () => import("./commands/scan.js") },
   doctor: { summary: "Show which scanners are installed", hidden: true, load: () => import("./commands/doctor.js") },
@@ -27,7 +37,7 @@ const commands: Record<string, { summary: string; usage?: string; hidden?: true;
   findings: { summary: "Print the named findings of the last review in full", usage: "<numbers | all>", hidden: true, load: () => import("./commands/findings.js") },
   demo: { summary: "Build the demo repo with planted bugs", hidden: true, load: () => import("./commands/demo.js") },
   report: { summary: "Report a problem with OpenQodex as a GitHub issue", hidden: true, load: () => import("./commands/report.js") },
-  config: { summary: "Rewrite the repo config for this version", usage: "migrate [--write]", hidden: true, load: () => import("./commands/config.js") },
+  config: { summary: "Show the project and machine config, or migrate the project config", usage: "[migrate [--write]]", hidden: true, load: () => import("./commands/config.js") },
   graph: {
     summary: "Ask the code graph: who calls this, what it calls, implementers, tests, paths, what a change reaches",
     usage: "<question> [<target>] [--json]; `openqodex graph help` lists the questions",
@@ -76,6 +86,8 @@ export async function main(argv: string[]): Promise<void> {
       .allowUnknownOption()
       .allowExcessArguments()
       .action(async (_options: unknown, command: Command) => {
+        const trigger = await import("./update/trigger.js");
+        trigger.resetUpdateTrigger();
         begin(name, command.args);
         let threw = false;
         let caught: unknown;
@@ -100,12 +112,11 @@ export async function main(argv: string[]): Promise<void> {
         const problem = takePending();
         if (problem !== null && !NO_OFFER.has(name)) await offer(problem, name, command.args, cwdOf(command.args));
         // Last: the update notices on stderr and, after a review, scan or
-        // hook run through the launcher, the detached daily check. Not after
-        // a command that stopped on an error, such as a flag that did not parse.
-        if (!threw) {
-          const { afterCommand } = await import("./update/trigger.js");
-          afterCommand(name, command.args);
-        }
+        // hook run through the launcher, the detached daily check. On a
+        // crashed review, still start the daily update check once so a broken
+        // version can update itself.
+        if (!threw) trigger.afterCommand(name, command.args);
+        else trigger.afterCrash(name, command.args);
       });
   }
 

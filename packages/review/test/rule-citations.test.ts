@@ -21,7 +21,10 @@
 // a file cited as "./AGENTS.md", is dropped as if it were invented; a quote
 // of one or two words, or one that starts or ends inside a word of the
 // file, is taken as a rule.
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterAll, expect, it } from "vitest";
+import { makeLineSet } from "../../../tests/line-set.mjs";
 import { buildVerifyBrief, completionRecord, readCoverage, renderJson, renderReview } from "@openqodex/core";
 import type { FindAnswer, InstructionFile, VerifyAnswer, VerifyBatch, VerifyVerdict } from "@openqodex/core";
 import { runStagedReview } from "../src/stages.js";
@@ -48,7 +51,7 @@ function setup(answer: Answer, instructionFiles: InstructionFile[] = [AGENTS]) {
     const text = request.messages.find((m) => m.role === "user")!.text;
     const brief = text.startsWith("# OpenQodex review brief: verify pass") ? { batch: batches.get(text)! } : JSON.parse(text.split("\nPrevious answer:")[0]!) as { unit?: import("@openqodex/core").ReviewUnit; batch?: VerifyBatch; pass?: string };
     const first: FindAnswer | VerifyAnswer = brief.unit
-      ? { version: "find-2", change_id: f.change.id, unit: brief.unit.id, examined: brief.unit.hunks.map((h) => h.id), analysis: (brief.unit.hunks.length ? [{ hunks: brief.unit.hunks.map((h) => h.id), changed: "The operation changed.", could_break: "Inputs can be unsafe.", outcome: "ruled_out" as const, why: "No defect here." }] : []), candidates: brief.pass === "local" ? [candidate("a.txt")] : [] }
+      ? { version: "find-2", change_id: f.change.id, unit: brief.unit.id, examined: brief.unit.hunks.map((h) => h.id), analysis: (brief.unit.hunks.length ? [{ hunks: brief.unit.hunks.map((h) => h.id), changed: "The operation changed.", could_break: "Inputs can be unsafe.", outcome: "ruled_out" as const, why: "No defect here." }] : []), candidates: brief.pass === "all" || brief.pass === "local" ? [candidate("a.txt")] : [] }
       : { version: "verify-1", change_id: f.change.id, verdicts: brief.batch!.candidates.map((c) => verdict(c)) };
     return reply(answer(first));
   } };
@@ -145,14 +148,20 @@ it("keeps a docs or style item with no rule an observation", async () => {
 });
 
 it("shows a rule finding beside thirteen observations, which keep their cap of 12", async () => {
+  const lines = Array.from({ length: 14 }, (_, i) => i * 4 + 1);
   const f = setup((answer) => {
-    if (answer.version === "find-2" && answer.candidates.length) answer.candidates = [...Array.from({ length: 13 }, (_, i) => candidate("a.txt", `Observation ${i}`)), candidate("a.txt", "Ungated query")];
+    if (answer.version === "find-2" && answer.candidates.length) answer.candidates = [
+      ...Array.from({ length: 13 }, (_, i) => ({ ...candidate("a.txt", `Observation ${i}`), line_number: lines[i]!, category: "style" as const, evidence: [{ file_path: "a.txt", line_number: lines[i]!, quote: "unsafe operation" }] })),
+      { ...candidate("a.txt", "Ungated query"), line_number: lines[13]!, evidence: [{ file_path: "a.txt", line_number: lines[13]!, quote: "unsafe operation" }] },
+    ];
     if (answer.version === "verify-1") for (const v of answer.verdicts) {
-      if (v.title === "Ungated query") v.rule = RULE;
-      else { v.tier = "observation"; v.category = "style"; }
+      if (v.title === "Ungated query") { v.line_number = lines[13]!; v.rule = RULE; }
+      else { const idx = Number(v.title.replace("Observation ", "")); v.line_number = lines[idx]!; v.tier = "observation"; v.category = "style"; }
     }
     return answer;
   });
+  writeFileSync(join(f.dir, "a.txt"), "unsafe operation\n".repeat(lines.at(-1)!));
+  f.change.coverage.set("a.txt", makeLineSet(lines));
   const r = await runStagedReview(f.args);
   expect(r.missing).toEqual([]);
   expect(r.report.findings.map((x) => x.title)).toEqual(["Ungated query"]);

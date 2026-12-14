@@ -28,7 +28,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { BIN, cli, env, sandbox, tree, type Sandbox } from "./init-helpers.js";
+import { BIN, cli, env, oldGitPath, sandbox, tree, type Sandbox } from "./init-helpers.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -139,7 +139,7 @@ describe("the push gates with links in the repo state", () => {
   it("the line printed for husky lets the push through when the tool itself fails", () => {
     const s = sandbox();
     mkdirSync(join(s.repo, ".husky"));
-    const r = cli(s, ["hook", "install"]);
+    const r = cli(s, ["hook", "install"], { env: { PATH: oldGitPath() } });
     const line = r.stdout.split("\n").map((l) => l.trim()).find((l) => l.startsWith("npx -y openqodex@"));
     expect(line).toBeDefined();
     // The same line with the built CLI in place of the published one, run

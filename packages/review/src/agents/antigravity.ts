@@ -34,12 +34,13 @@ import { closeSync, constants, cpSync, existsSync, fstatSync, lstatSync, mkdirSy
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { promisify } from "node:util";
+import { ANTIGRAVITY_DEFAULT_MODEL } from "@openqodex/core";
 import type { ReviewerUsage } from "@openqodex/core";
 import { checkoutsDir } from "../checkouts.js";
 import { hashSnapshot } from "../snapshot.js";
 import { AcpError, acpClient } from "./acp.js";
 import type { AcpClient } from "./acp.js";
-import { DEPTH_ENV, SNAPSHOT_CHANGED, TIMED_OUT, UNREAD_OUTPUT, findOnPath, killGroup, reviewerError, servingFailure, servingKind, spawnGroup } from "./driver.js";
+import { DEPTH_ENV, SILENCE_TIMED_OUT, SILENCE_TIMEOUT_MS, SNAPSHOT_CHANGED, TIMED_OUT, UNREAD_OUTPUT, createSilenceWatchdog, findOnPath, killGroup, reviewerError, servingFailure, servingKind, spawnGroup } from "./driver.js";
 import type { Detected, ReviewerDriver, ReviewerSession, StartOptions, Turn } from "./driver.js";
 import type { ToolCall } from "./trace.js";
 
@@ -48,8 +49,36 @@ const execFileAsync = promisify(execFile);
 // The oldest agy version the safety test and the acceptance run passed on.
 // That version and any newer one are accepted; older ones are refused.
 export const AGY_MIN_VERSION = "1.5.22";
-// The model when the list entry names none: the one the tests used.
-export const AGY_DEFAULT_MODEL = "gemini-4-neon-high";
+// Managed policy file that agy acp always reads and applies (gateway, proxy,
+// models, auth, permission presets, remote control, MCP, plugins and browser
+// controls) with no switch to turn it off.
+export function agyAdminSettingsPath(platform: NodeJS.Platform = process.platform): string | null {
+  if (platform === "linux") return "/etc/antigravity/admin_settings.json";
+  if (platform === "darwin") return "/Library/Application Support/Antigravity/admin_settings.json";
+  return null;
+}
+
+function adminSettingsProblem(path: string | null): string | null {
+  if (path === null) return null;
+  try {
+    lstatSync(path);
+    return `Antigravity policy file found at ${path}. OpenQodex cannot seal Antigravity when that policy file applies.`;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    return `Antigravity policy file at ${path} could not be checked (${code ?? "error"}). OpenQodex cannot seal Antigravity without confirming that file is absent.`;
+  }
+}
+
+// Same convention as OPENQODEX_TELEMETRY: unset leaves Antigravity enabled;
+// when set, any value other than 1, on or true turns it off.
+export function antigravityDisabledByEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = env.OPENQODEX_ANTIGRAVITY;
+  return raw !== undefined && !["1", "on", "true"].includes(raw.trim().toLowerCase());
+}
+
+// The model when the list entry names none.
+export const AGY_DEFAULT_MODEL = ANTIGRAVITY_DEFAULT_MODEL;
 // The tools a session may use. The profile gives read_file and finish;
 // agy keeps manage_task whatever the profile says.
 export const AGY_TOOLS: readonly string[] = ["read_file", "finish", "manage_task"];
@@ -129,10 +158,18 @@ export function agyVersionSupported(version: string, min: string = AGY_MIN_VERSI
 
 const OTHERS = "use another reviewer (claude, codex or a keyed provider)";
 
-async function detect(repoRoot: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): Promise<Detected> {
+export type DetectAntigravityOptions = {
+  adminPath?: string | null;
+};
+
+async function detect(repoRoot: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, opts: DetectAntigravityOptions = {}): Promise<Detected> {
   if (platform !== "darwin") return { ok: false, missing: "The Antigravity reviewer is tested on macOS only.", fix: OTHERS };
-  const bin = findOnPath("agy", [repoRoot, checkoutsDir()], env.PATH ?? "");
+  if (antigravityDisabledByEnv(env)) return { ok: false, missing: "Antigravity is off for this run (OPENQODEX_ANTIGRAVITY).", fix: OTHERS };
+  const bin = findOnPath("agy", [repoRoot, checkoutsDir()], env.PATH ?? "", platform);
   if (bin === null) return { ok: false, missing: "Antigravity (agy) is not on PATH", fix: "install the Antigravity CLI and sign in, then review again" };
+  const adminPath = opts.adminPath !== undefined ? opts.adminPath : agyAdminSettingsPath(platform);
+  const adminWhy = adminSettingsProblem(adminPath);
+  if (adminWhy !== null) return { ok: false, missing: adminWhy, fix: OTHERS };
   const childEnv = agyEnv(bin, null, env);
   let version: string | null;
   // It runs in a fresh empty folder, so nothing it does lands in the
@@ -204,7 +241,8 @@ export function leftover(copy: string): string | null {
 }
 
 // Copies `tree` to `copy` without the strip list, links and special files.
-// On APFS a clone, which takes no space.
+// On APFS and reflink-capable Linux filesystems, a clone, which takes no
+// space; falls back to a regular copy otherwise.
 export function stripCopy(tree: string, copy: string): void {
   cpSync(tree, copy, {
     recursive: true,
@@ -318,7 +356,7 @@ export function outsideCopy(copy: Copy, path: unknown): string | null {
   return within(copy.real, real) || within(copy.copy, real) ? null : path;
 }
 
-// The breach lines: words the review's BREACH test knows.
+// The breach lines reported with `boundary: true` and `session.breach()`.
 const usedTool = (name: string) => `the reviewer used a tool it was not given (${name})`;
 // A control character in agy's path is shown escaped, so the line stays one.
 // oxlint-disable-next-line no-control-regex
@@ -391,7 +429,11 @@ const swap = (text: string, from: readonly string[], to: string): string => from
 
 type Waiting = { chunks: string[]; bytes: number; calls: Map<string, ToolCall>; traceChars: number };
 
-function start(opts: StartOptions): ReviewerSession {
+export type StartAntigravityOptions = {
+  adminPath?: string | null;
+};
+
+function start(opts: StartOptions, extra: StartAntigravityOptions = {}): ReviewerSession {
   const snapshotDir = opts.snapshotDir;
   prune();
   const verified = copies.get(snapshotDir);
@@ -439,6 +481,7 @@ function start(opts: StartOptions): ReviewerSession {
     if (late || afterAnswer()) fail(UNREAD_OUTPUT, true);
   };
   let sessionId: string | null = null;
+  let activeModel: string | null = null;
   let turn: Waiting | null = null;
   let endTurn: ((t: Turn) => void) | null = null;
   let child: ChildProcess | null = null;
@@ -449,10 +492,11 @@ function start(opts: StartOptions): ReviewerSession {
   let stderr = "";
   const names = new Map<string, string>();
   const inputs = new Map<string, unknown>();
-  const empty = (why: string): Turn => ({ finalText: "", calls: [], usage, sessionId, failure: why, ...(boundary ? { boundary: true as const } : {}) });
+  const empty = (why: string): Turn => ({ finalText: "", calls: [], usage, sessionId, failure: why, ...(activeModel !== null ? { models: [activeModel] } : {}), ...(boundary ? { boundary: true as const } : {}) });
   // Kills the group first, then ends the turn: no turn goes on after a
   // failure. Whatever ended the turn, a changed copy is the failure.
   const fail = (why: string, breach = false): void => {
+    watchdog.disarm();
     if (failure === null) {
       const changed = !breach && !copyIntact(snapshotDir);
       failure = changed ? copyChanged : why;
@@ -471,6 +515,7 @@ function start(opts: StartOptions): ReviewerSession {
     turn = null;
     done?.({ ...empty(failure), calls });
   };
+  const watchdog = createSilenceWatchdog(opts.silenceTimeoutMs ?? SILENCE_TIMEOUT_MS, () => fail(SILENCE_TIMED_OUT));
   const timer = setTimeout(() => fail(TIMED_OUT), Math.max(0, opts.deadline - Date.now()));
   timer.unref();
   const record = (given: Record<string, unknown>): void => {
@@ -577,6 +622,9 @@ function start(opts: StartOptions): ReviewerSession {
   // The handshake runs behind `ready`; the first send waits for it.
   let ready: Promise<void>;
   try {
+    const adminPath = extra.adminPath !== undefined ? extra.adminPath : agyAdminSettingsPath();
+    const adminWhy = adminSettingsProblem(adminPath);
+    if (adminWhy !== null) throw new Error(`${adminWhy} Use another reviewer (claude, codex or a keyed provider).`);
     mkdirSync(agentsDir, { recursive: true, mode: 0o700 });
     writeFileSync(profile, agyProfile(name), { mode: 0o600, flag: "wx" });
     const problem = settingsProblem(home, name);
@@ -584,6 +632,7 @@ function start(opts: StartOptions): ReviewerSession {
     const proc = spawnGroup(opts.bin, agyArgs(home, name, log), { cwd: copy.copy, env: agyEnv(opts.bin, home) });
     child = proc;
     proc.stderr?.on("data", (chunk: Buffer) => {
+      if (chunk.length > 0) watchdog.touch();
       stderr = (stderr + chunk.toString("utf8")).slice(-STDERR_TAIL);
     });
     proc.on("error", (e) => fail(`could not start the reviewer: ${e.message}`));
@@ -597,24 +646,34 @@ function start(opts: StartOptions): ReviewerSession {
     proc.on("close", (code, signal) => {
       drained = true;
       clearTimeout(timer);
+      watchdog.disarm();
       if (failure !== null) return;
       const kind = stderrKind(stderr);
       fail(kind !== null ? servingFailure(kind, STDERR_SAID)! : `the reviewer exited (${signal ?? `exit ${code}`}) before it answered`);
     });
-    const c = acpClient(proc, { request: onRequest, notify: (method, params) => method === "session/update" && onUpdate(params), failed: (why) => (late || afterAnswer() ? fail(UNREAD_OUTPUT, true) : fail(why)), dropped: unread });
+    const c = acpClient(proc, { request: onRequest, notify: (method, params) => method === "session/update" && onUpdate(params), failed: (why) => (late || afterAnswer() ? fail(UNREAD_OUTPUT, true) : fail(why)), dropped: unread, data: () => watchdog.touch() });
     client = c;
     ready = (async () => {
-      const shake = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("the reviewer did not start in time")), Math.max(0, Math.min(HANDSHAKE_MS, opts.deadline - Date.now()))).unref());
-      await Promise.race([shake, (async () => {
-        await c.request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: true, writeTextFile: false }, terminal: false }, clientInfo: { name: "openqodex", version: "1" } });
-        const made = await c.request("session/new", { cwd: copy.copy, mcpServers: [] });
-        if (!isRecord(made) || typeof made.sessionId !== "string") throw new Error("the reviewer gave no session");
-        sessionId = made.sessionId;
-        const model = opts.model ?? AGY_DEFAULT_MODEL;
-        const offered = isRecord(made.models) && Array.isArray(made.models.availableModels) ? made.models.availableModels.filter(isRecord).map((m) => m.modelId) : null;
-        if (offered !== null && !offered.includes(model)) throw new Error(servingFailure("model-unavailable", `this Antigravity login has no model ${model}`)!);
-        await c.request("session/set_model", { sessionId, modelId: model });
-      })()]);
+      let shakeTimer: NodeJS.Timeout | undefined;
+      const shake = new Promise<never>((_, reject) => {
+        shakeTimer = setTimeout(() => reject(new Error("the reviewer did not start in time")), Math.max(0, Math.min(HANDSHAKE_MS, opts.deadline - Date.now())));
+        shakeTimer.unref();
+      });
+      try {
+        await Promise.race([shake, (async () => {
+          await c.request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: true, writeTextFile: false }, terminal: false }, clientInfo: { name: "openqodex", version: "1" } });
+          const made = await c.request("session/new", { cwd: copy.copy, mcpServers: [] });
+          if (!isRecord(made) || typeof made.sessionId !== "string") throw new Error("the reviewer gave no session");
+          sessionId = made.sessionId;
+          const model = opts.model ?? AGY_DEFAULT_MODEL;
+          const offered = isRecord(made.models) && Array.isArray(made.models.availableModels) ? made.models.availableModels.filter(isRecord).map((m) => m.modelId) : null;
+          if (offered !== null && !offered.includes(model)) throw new Error(servingFailure("model-unavailable", `this Antigravity login has no model ${model}`)!);
+          await c.request("session/set_model", { sessionId, modelId: model });
+          activeModel = model;
+        })()]);
+      } finally {
+        clearTimeout(shakeTimer);
+      }
     })();
   } catch (error) {
     const why = (error as Error).message.split("\n")[0]!;
@@ -637,8 +696,13 @@ function start(opts: StartOptions): ReviewerSession {
       return child?.pid ?? null;
     },
     async send(text: string): Promise<Turn> {
+      if (failure !== null || exited || client === null) return empty(failure ?? "the reviewer is no longer running");
+      watchdog.arm();
       await ready;
-      if (failure !== null || exited || client === null || sessionId === null) return empty(failure ?? "the reviewer is no longer running");
+      if (failure !== null || exited || client === null || sessionId === null) {
+        watchdog.disarm();
+        return empty(failure ?? "the reviewer is no longer running");
+      }
       const sent = swap(text, snapshotNames, copy.copy);
       // A leading `/` would read as one of agy's slash commands.
       const prompt = sent.startsWith("/") ? `\n${sent}` : sent;
@@ -649,13 +713,32 @@ function start(opts: StartOptions): ReviewerSession {
       const c = client;
       void c.request("session/prompt", { sessionId, prompt: [{ type: "text", text: prompt }] }, () => { responded = waiting; }).then(
         (result) => {
+          watchdog.disarm();
           if (failure !== null || turn !== waiting) return;
           const r = isRecord(result) ? result : {};
           const u = isRecord(r.usage) ? r.usage : {};
-          const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+          const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
+          const fresh = num(u.inputTokens);
+          const cacheRead = num(u.cachedReadTokens);
+          const out = num(u.outputTokens);
+          const first = usage.turns === 0;
+          const addOpt = (prev: number | null | undefined, val: number | null): number | undefined => {
+            if (val === null) return undefined;
+            if (first) return val;
+            return prev !== null && prev !== undefined ? prev + val : undefined;
+          };
+          const freshTotal = addOpt(usage.fresh_input_tokens, fresh);
+          const cacheReadTotal = addOpt(usage.cache_read_tokens, cacheRead);
           // Cached reads are outside inputTokens; thought tokens are inside
-          // outputTokens.
-          usage = { turns: usage.turns + 1, input_tokens: (usage.input_tokens ?? 0) + n(u.inputTokens) + n(u.cachedReadTokens), output_tokens: (usage.output_tokens ?? 0) + n(u.outputTokens), cost_usd: null };
+          // outputTokens. Antigravity does not report cache writes.
+          usage = {
+            turns: usage.turns + 1,
+            input_tokens: (usage.input_tokens ?? 0) + (fresh ?? 0) + (cacheRead ?? 0),
+            output_tokens: (usage.output_tokens ?? 0) + (out ?? 0),
+            ...(freshTotal !== undefined ? { fresh_input_tokens: freshTotal } : {}),
+            ...(cacheReadTotal !== undefined ? { cache_read_tokens: cacheReadTotal } : {}),
+            cost_usd: null,
+          };
           if (r.stopReason !== "end_turn") return fail(`the reviewer stopped: ${typeof r.stopReason === "string" ? r.stopReason : "no reason given"}`);
           if (!copyIntact(snapshotDir)) return fail(copyChanged, true);
           const answer = waiting.chunks.join("");
@@ -665,13 +748,15 @@ function start(opts: StartOptions): ReviewerSession {
             const said = reviewerError(answer, undefined, opts.secrets);
             if (said.startsWith("the reviewer hit ")) return fail(said);
           }
+          const reportedModel = (typeof r.modelId === "string" && r.modelId !== "" ? r.modelId : typeof r.model === "string" && r.model !== "" ? r.model : null) ?? activeModel;
           const done = endTurn;
           endTurn = null;
           turn = null;
           answered = true;
-          done?.({ finalText: swap(answer, copyNames, snapshotDir), calls: [...waiting.calls.values()], usage, sessionId, failure: null });
+          done?.({ finalText: swap(answer, copyNames, snapshotDir), calls: [...waiting.calls.values()], usage, sessionId, failure: null, ...(reportedModel !== null ? { models: [reportedModel] } : {}) });
         },
         (error: unknown) => {
+          watchdog.disarm();
           if (failure !== null) return;
           fail(signedOut(error) ? SIGNED_OUT_LINE : reviewerError((error as Error).message, undefined, opts.secrets));
         },
@@ -680,6 +765,7 @@ function start(opts: StartOptions): ReviewerSession {
     },
     kill(): void {
       clearTimeout(timer);
+      watchdog.disarm();
       if (failure === null) fail("the reviewer was stopped");
       if (child !== null) killGroup(child);
       removeFolder();
@@ -689,6 +775,7 @@ function start(opts: StartOptions): ReviewerSession {
     breach: () => (boundary ? failure : null),
     async close(): Promise<void> {
       clearTimeout(timer);
+      watchdog.disarm();
       if (child !== null && !drained) {
         if (!exited) child.stdin?.end();
         const proc = child;
@@ -727,6 +814,6 @@ export const antigravityDriver: ReviewerDriver = {
   detect: (repoRoot) => detect(repoRoot),
   check: ({ snapshotDir, register }) => agyCheck(snapshotDir, register),
   copyUnchanged,
-  start,
+  start: (opts) => start(opts),
 };
-export { detect as detectAntigravity };
+export { detect as detectAntigravity, start as startAntigravity };

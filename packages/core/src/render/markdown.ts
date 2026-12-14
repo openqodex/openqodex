@@ -3,7 +3,7 @@ import { SEVERITIES_DESC, candidateLocation, coverageLine, escapeMarkdown, locat
 import { impactLine } from "./terminal.js";
 import { renderObservations } from "./review.js";
 
-const CLOSING = "Made by Qodex: review on every pull request at https://qodex.ai";
+const CLOSING = "Made by Qodex: review on every pull request at https://agents.qodex.ai/login/pr-review?utm_source=openqodex&utm_medium=local-report";
 
 // Every line-ending form Markdown or a browser may treat as a break.
 const LINE_BREAK = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/g;
@@ -69,7 +69,7 @@ export function renderMarkdown(report: Report): string {
   if (report.notes?.length) out.push("", "## Review notes", "", ...report.notes.map((note) => `- ${cell(note)}`));
 
   out.push("", "## Findings", "");
-  if (report.findings.length === 0) out.push("No findings on the changed lines.");
+  if (report.findings.length === 0) out.push(report.not_reviewed.length > 0 ? "No confirmed findings on the changed lines." : "No findings on the changed lines.");
   else out.push(...findingTable(report.findings));
 
   const observations = renderObservations(report);
@@ -78,7 +78,7 @@ export function renderMarkdown(report: Report): string {
   const possible = orderPossible(report);
   if (possible.length > 0) {
     // wording: session
-    out.push("", "## Possible issues (not counted)", "", ...findingTable(possible));
+    out.push("", "## Possible issues (not counted)", "", `<details><summary>${possible.length} possible ${possible.length === 1 ? "issue" : "issues"}</summary>`, "", ...findingTable(possible), "", "</details>");
   }
 
   if (report.outside_change.length > 0) {

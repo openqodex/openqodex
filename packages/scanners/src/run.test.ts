@@ -111,6 +111,12 @@
 //      root or in a subfolder) is missed by basename-only matching, matches
 //      a bare basename or partial folder name, loosens root-only entries, is
 //      dropped in a fixture folder, or stays when brakeman is disabled.
+// Added for bounded scanner pool:
+//  46. runScanners starts more scanners concurrently than the pool limit, or
+//      reorders scan.scanners or scan.candidates when scanners finish out of
+//      order.
+//  47. A non-positive or non-finite concurrency override hangs or drops
+//      scanners instead of clamping or falling back cleanly.
 
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { execFileSync } from "node:child_process";
@@ -1084,4 +1090,126 @@ describe("settings file path matching and brakeman ignore files", () => {
       expect(got).toEqual(row.expected);
     });
   }
+});
+
+describe("bounded scanner pool", () => {
+  function slowCustom(
+    index: number,
+    delayMs: number,
+    tracker: { live: number; maxLive: number },
+  ): CustomAdapter {
+    const source = `custom:slow-${index}` as const;
+    return {
+      source,
+      skipped: null,
+      wants: () => true,
+      paths: (changedPaths) => changedPaths,
+      run: async () => {
+        tracker.live += 1;
+        tracker.maxLive = Math.max(tracker.maxLive, tracker.live);
+        try {
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+        } finally {
+          tracker.live -= 1;
+        }
+        return {
+          version: "1.0.0",
+          error: null,
+          findings: [
+            {
+              source,
+              ruleId: `rule-${index}`,
+              filePath: "app.sql",
+              lineStart: index,
+              lineEnd: index,
+              severity: "medium",
+              message: `finding from scanner ${index}`,
+              reference: null,
+            },
+          ],
+        };
+      },
+    };
+  }
+
+  it("caps live concurrent scanners to the pool size and preserves deterministic order (46)", async () => {
+    const dir = repo({ "app.sql": `${SQL}\n-- line 5\n-- line 6\n` });
+    const delays = [90, 70, 50, 30, 15, 5];
+    const tracker = { live: 0, maxLive: 0 };
+    const custom = delays.map((delay, i) => slowCustom(i + 1, delay, tracker));
+    const coverage = new Map([["app.sql", lines(1, 2, 3, 4, 5, 6)]]);
+
+    const bounded = await runScanners({
+      repoDir: dir,
+      changedPaths: ["app.sql"],
+      coverage,
+      config: config(),
+      resolveTool: notInstalled(),
+      only: ["sqllint", ...custom.map((c) => c.source)],
+      custom,
+      concurrency: 2,
+    });
+
+    expect(tracker.maxLive).toBe(2);
+    expect(bounded.scan.scanners.map((s) => s.scanner)).toEqual([
+      "sqllint",
+      "custom:slow-1",
+      "custom:slow-2",
+      "custom:slow-3",
+      "custom:slow-4",
+      "custom:slow-5",
+      "custom:slow-6",
+    ]);
+
+    const widerTracker = { live: 0, maxLive: 0 };
+    const widerCustom = delays.map((delay, i) => slowCustom(i + 1, delay, widerTracker));
+    const wider = await runScanners({
+      repoDir: dir,
+      changedPaths: ["app.sql"],
+      coverage,
+      config: config(),
+      resolveTool: notInstalled(),
+      only: ["sqllint", ...widerCustom.map((c) => c.source)],
+      custom: widerCustom,
+      concurrency: 8,
+    });
+
+    expect(bounded.scan.candidates).toEqual(wider.scan.candidates);
+    expect(bounded.scan.scanners.map((s) => s.scanner)).toEqual(wider.scan.scanners.map((s) => s.scanner));
+  });
+
+  it("clamps non-positive concurrency to 1 and falls back on NaN (47)", async () => {
+    const dir = repo({ "app.sql": `${SQL}\n` });
+    const coverage = new Map([["app.sql", lines(1, 2, 3)]]);
+
+    const clampedTracker = { live: 0, maxLive: 0 };
+    const clampedCustom = [1, 2, 3].map((i) => slowCustom(i, 20, clampedTracker));
+    const clamped = await runScanners({
+      repoDir: dir,
+      changedPaths: ["app.sql"],
+      coverage,
+      config: config(),
+      resolveTool: notInstalled(),
+      only: clampedCustom.map((c) => c.source),
+      custom: clampedCustom,
+      concurrency: 0,
+    });
+    expect(clampedTracker.maxLive).toBe(1);
+    expect(clamped.scan.scanners).toHaveLength(3);
+
+    const nanTracker = { live: 0, maxLive: 0 };
+    const nanCustom = [1, 2, 3].map((i) => slowCustom(i, 15, nanTracker));
+    const fallback = await runScanners({
+      repoDir: dir,
+      changedPaths: ["app.sql"],
+      coverage,
+      config: config(),
+      resolveTool: notInstalled(),
+      only: nanCustom.map((c) => c.source),
+      custom: nanCustom,
+      concurrency: Number.NaN,
+    });
+    expect(nanTracker.maxLive).toBeGreaterThanOrEqual(2);
+    expect(fallback.scan.scanners).toHaveLength(3);
+  });
 });

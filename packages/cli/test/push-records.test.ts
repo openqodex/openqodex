@@ -208,7 +208,11 @@ describe("the home record", () => {
     expect(await review()).toBe(0);
     const receiptOff = readHomeReceipt(s.oqHome, s.repo, changeOff.id);
     expect(receiptOff?.kind).toBe("complete");
-    expect(checkPush({ currentChangeId: changeOff.id, receipt: receiptOff, config: loadConfig(s.repo).config })).toEqual({ decision: "abstain", message: null });
+    expect(checkPush({ currentChangeId: changeOff.id, receipt: receiptOff, config: loadConfig(s.repo).config })).toEqual({
+      decision: "abstain",
+      reason: "reviewed",
+      message: "OpenQodex: push checked. Reviewed, 0 findings.",
+    });
   }, 120_000);
 
   it("19. a review by Antigravity passes the push hooks silently, as a review by Claude Code does (T26)", async () => {
@@ -225,12 +229,12 @@ describe("the home record", () => {
     const change = await getChange({ repoRoot: s.repo, scope: {}, exclude: [] });
     expect(await run("antigravity")).toBe(0);
     expect(readFileSync(homeReceiptPath(s.oqHome, s.repo, change.id), "utf8")).not.toMatch(/weaker|proof/i);
-    expect(check()).toBe("");
+    expect(JSON.parse(check())).toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse" }, systemMessage: "OpenQodex: push checked. Reviewed, 0 findings." });
     expect(await run("claude")).toBe(0);
-    expect(check()).toBe("");
+    expect(JSON.parse(check())).toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse" }, systemMessage: "OpenQodex: push checked. Reviewed, 0 findings." });
   }, 60_000);
 
-  it("1, 2. a complete review writes a 0600 record in the home, and the agent hook is silent for that change", async () => {
+  it("1, 2. a complete review writes a 0600 record in the home, and the agent hook passes with one line for that change", async () => {
     published();
     writeFileSync(join(s.repo, "README.md"), "changed\n");
     commitAll();
@@ -238,7 +242,7 @@ describe("the home record", () => {
     const change = await getChange({ repoRoot: s.repo, scope: {}, exclude: [] });
     expect(readHomeReceipt(s.oqHome, s.repo, change.id)?.kind).toBe("complete");
     expect(statSync(homeReceiptPath(s.oqHome, s.repo, change.id)).mode & 0o777).toBe(0o600);
-    expect(check()).toBe("");
+    expect(JSON.parse(check())).toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse" }, systemMessage: "OpenQodex: push checked. Reviewed, 0 findings." });
   });
 
   it("3. a review of another branch writes no record", async () => {
@@ -396,7 +400,7 @@ describe("the pushed range", () => {
     g("add", "README.md");
     g("commit", "-q", "-m", "readme");
     expect(await review()).toBe(0);
-    expect(check("git push")).toBe("");
+    expect(JSON.parse(check("git push"))).toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse" }, systemMessage: "OpenQodex: push checked. Reviewed, 0 findings." });
     const named = check("git push origin unreviewed:main");
     expect(named, named).toContain('"permissionDecision":"deny"');
     expect(named).toContain("could not tell what this push sends");
@@ -434,19 +438,25 @@ describe("9, 10. every form of push", () => {
   const DENY = '"permissionDecision":"deny"';
   const COULD_NOT = "could not tell what this push sends";
 
-  it("9. recognised lines with a review of the current work are silent, whatever git's push settings say", async () => {
+  it("9. recognised lines with a review of the committed push pass with one line, whatever git's push settings say", async () => {
     await setUp(true);
+    const pass = { hookSpecificOutput: { hookEventName: "PreToolUse" }, systemMessage: "OpenQodex: push checked. Reviewed, 0 findings." };
     const lines = ["git push", "git push origin", "git push origin main", "git push origin HEAD", "git push -u origin main", "git push --set-upstream origin main", "git push -f origin main", "git push --force-with-lease origin main", "cd . && git push", "git push 2>&1 | tail -2"];
-    for (const command of lines) expect(check(command), command).toBe("");
-    // The agent hook reads no git push setting: the same answers with one set.
+    for (const command of lines) expect(JSON.parse(check(command)), command).toEqual(pass);
+    // The agent hook still passes the reviewed committed range with git push settings set.
     g("config", "push.default", "matching");
     g("config", "remote.origin.push", "refs/heads/*:refs/heads/*");
-    for (const command of lines) expect(check(command), command).toBe("");
+    for (const command of lines) expect(JSON.parse(check(command)), command).toEqual(pass);
   });
 
-  it("9. a recognised line with no review of the current work asks for one, and denies under a threshold", async () => {
+  it("9. a recognised line with no review of the committed push asks for one, and denies under a threshold (dirty work tree alone does not false-alarm)", async () => {
     await setUp(true);
+    // Dirty work-tree edit without committing does not change what `git push` sends (Trap T14).
     writeFileSync(join(s.repo, "README.md"), "edited after the review\n");
+    expect(JSON.parse(check("git push origin main"))).toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse" }, systemMessage: "OpenQodex: push checked. Reviewed, 0 findings." });
+    // Once committed, the pushed range has no review and is denied.
+    g("add", "README.md");
+    g("commit", "-q", "-m", "edited");
     const out = check("git push origin main");
     expect(out).toContain(DENY);
     expect(out).toContain("has not reviewed this change");

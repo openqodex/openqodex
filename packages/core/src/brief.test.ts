@@ -158,6 +158,10 @@ describe("buildBrief", () => {
     expect(out).toContain("`.openqodex/reviews/20261001-120000-3f9a1c0b2d4e/agent-findings.json`");
     expect(out).toContain("`npx -y openqodex review --finalize`");
     expect(out).toContain('"change_id": "3f9a1c0b2d4e"');
+    expect(out).toContain("It has the verdict, the deciding findings, remaining counts and the path of `report.html`.");
+    expect(out).toContain("That page shows every finding with its cited code lines.");
+    expect(out).not.toContain("one line per finding");
+    expect(out).not.toContain("under its line of code");
   });
 });
 

@@ -8,7 +8,8 @@
 //      repository can switch a reviewer on through OPENQODEX_HOME; or it is
 //      not read from the account's own home.
 // T24. The switch is read through a config.yaml swapped for a link between
-//      the trust check and the read.
+//      the trust check and the read, or through a home folder swapped after
+//      the trust check.
 // T13. Antigravity still requires allow_reviewers: [antigravity] when named
 //      in a list or --reviewer; or an existing allow_reviewers: [antigravity]
 //      entry produces an error or unknown-key warning; or an untrusted home
@@ -23,7 +24,7 @@
 //      start; or init proposes antigravity or names it among what a review
 //      needs.
 import { stagedFake } from "../../review/test/staged-fake.js";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync, chmodSync, symlinkSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync, chmodSync, symlinkSync } from "node:fs";
 import { join, relative } from "node:path";
 import { spawnSync } from "node:child_process";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -147,6 +148,21 @@ describe("where the switch is read (T12, T24)", () => {
     writeFileSync(elsewhere, "allow_reviewers: [antigravity]\n", { mode: 0o600 });
     symlinkSync(elsewhere, join(home, "config.yaml"));
     expect(allowedReviewers(undefined, trust).on.size).toBe(0);
+  });
+
+  it("T24b. a home folder swapped after the trust check is not read by allowedReviewers", () => {
+    const parent = tempDir("oq-switch-swap-");
+    const real = join(parent, "real");
+    const swapped = join(parent, "swapped");
+    mkdirSync(real, { mode: 0o700 });
+    mkdirSync(swapped, { mode: 0o700 });
+    switchOn(swapped);
+    const account = tempDir("oq-switch-swap-acct-");
+    const trust = allowedReviewers({ home: real, account }).trust;
+    expect(trust.ok).toBe(true);
+    renameSync(real, join(parent, "old"));
+    renameSync(swapped, real);
+    expect(allowedReviewers({ home: real, account }, trust).on.size).toBe(0);
   });
   it("T12. machineDrivers blocks a switched reviewer unless allowed, and lets it run when allowed", async () => {
     expect(SWITCHED).toEqual([]);

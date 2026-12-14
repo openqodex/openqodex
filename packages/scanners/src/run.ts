@@ -3,8 +3,9 @@
 //
 // Order of work: the selector (select.ts) decides which builtin scanners
 // the change calls for, from the files, the project each file is in and the
-// config; the tool is resolved only for those, everything runs in
-// parallel, then one pipeline: paths rebased to repo-relative, the
+// config; the tool is resolved only for those, scanners run in a bounded
+// pool (sized by cores and memory unless overridden), then one pipeline:
+// paths rebased to repo-relative, the
 // changed-line filter, the fixture filter, `disabled_rules`, one fixed
 // order, cross-scanner dedup, a severity sort, candidate ids. Custom
 // scanners join after the builtins through the same pipeline. Every raw
@@ -25,6 +26,7 @@ import {
   matchesGlob,
   REDACTED,
   redactSecrets,
+  scannerConcurrency,
   SETTINGS_RULE,
   SUPPRESSION_RULE,
 } from "@openqodex/core";
@@ -128,6 +130,9 @@ export async function runScanners(args: {
   // this one, and every scanner process gets its HOME and TMPDIR there. The
   // caller removes it when the run is done.
   scratchRoot?: string;
+  // Maximum scanners to run at once. Left out, sized from host cores and
+  // memory (scannerConcurrency).
+  concurrency?: number;
 }): Promise<RunScannersResult> {
   const selected = (source: ScannerSource): boolean =>
     (!args.only || args.only.includes(source)) && !(args.skip ?? []).includes(source);
@@ -160,7 +165,7 @@ export async function runScanners(args: {
     ...chosen.map(({ scanner, wanted, paths, projects, skip }) => ({ scanner, wanted, paths, projects, skip })),
     ...(args.custom ?? []).map((c) => customSelection(c, args.changedPaths)),
   ];
-  const builtins = ADAPTERS.filter((a) => selected(a.source)).map((adapter) =>
+  const builtins: (() => Promise<Outcome>)[] = ADAPTERS.filter((a) => selected(a.source)).map((adapter) => () =>
     guard(adapter.source, async () => {
       const treeError = treeAdapters.includes(adapter) ? inventoryError : null;
       const choice = choices.get(adapter.source)!;
@@ -173,10 +178,11 @@ export async function runScanners(args: {
       return { ...outcome, summary: { ...outcome.summary, reason: outcome.summary.reason ? `${named}; ${outcome.summary.reason}` : named } };
     }),
   );
-  const customs = (args.custom ?? [])
+  const customs: (() => Promise<Outcome>)[] = (args.custom ?? [])
     .filter((c) => selected(c.source))
-    .map((custom) => guard(custom.source, () => runCustom(custom, { ...args, scratch })));
-  const outcomes = await Promise.all([...builtins, ...customs]);
+    .map((custom) => () => guard(custom.source, () => runCustom(custom, { ...args, scratch })));
+  const limit = normalizeConcurrency(args.concurrency ?? scannerConcurrency());
+  const outcomes = await runPool([...builtins, ...customs], limit);
 
   const secrets = outcomes.flatMap((o) => o.secrets);
 
@@ -751,6 +757,29 @@ async function guard(source: ScannerSource, run: () => Promise<Outcome>): Promis
     const message = err instanceof Error ? err.message : String(err);
     return skippedOutcome(source, "failed", message, started);
   }
+}
+
+function normalizeConcurrency(value: number): number {
+  if (!Number.isFinite(value)) return scannerConcurrency();
+  return Math.max(1, Math.floor(value));
+}
+
+// Runs lazy async tasks with at most `limit` in flight at once, preserving the
+// exact input order in the returned array.
+async function runPool<T>(tasks: readonly (() => Promise<T>)[], limit: number): Promise<T[]> {
+  const results = Array.from<T>({ length: tasks.length });
+  let next = 0;
+  const workerCount = Math.min(Math.max(1, Math.floor(limit)), tasks.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      for (;;) {
+        const index = next++;
+        if (index >= tasks.length) break;
+        results[index] = await tasks[index]!();
+      }
+    }),
+  );
+  return results;
 }
 
 // The time a scanner's tool took to resolve and how many changed files it

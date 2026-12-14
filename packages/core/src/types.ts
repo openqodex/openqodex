@@ -235,6 +235,8 @@ export type DeletionPoint = { after: number; lines: number; anchors: number[] };
 export type ChangeScope = {
   base?: string; // explicit ref
   uncommitted?: boolean; // diff against HEAD only
+  // Leave untracked files out of the change for one run (--tracked-only).
+  trackedOnly?: boolean;
   // Compare the tree to `base` itself, never its merge base with HEAD: the
   // pre-push hook's remote tip, so a force push to an ancestor shows the
   // code it removes.
@@ -269,6 +271,10 @@ export type Change = {
   // known: a review counts one as read only when the reviewer read all of it.
   // Absent where a caller built a Change by hand.
   uncovered?: string[];
+  // New untracked files included in this change (absent when none or for tree diffs).
+  untrackedPaths?: string[];
+  // Tracked files in this change that match .gitignore rules (absent when none or for tree diffs).
+  trackedIgnoredPaths?: string[];
   stats: { files: number; additions: number; deletions: number };
 };
 
@@ -328,6 +334,8 @@ export type Config = {
   sideBySide?: ReviewerEntry[];
   // review.reviewer_web: false when the file sets off; absent means on.
   reviewerWeb?: boolean;
+  // review.pr_comment: false when the file sets off; absent means on.
+  prComment?: boolean;
   disabledScanners: BuiltinScanner[];
   custom: CustomScanner[];
   // the code graph in the brief; enabled by default. maxFiles caps new parses per build.
@@ -632,7 +640,15 @@ export type SubmissionV2 = {
 
 // What the tool records about the reviewer process it started. Nothing in it
 // comes from the model.
-export type ReviewerUsage = { turns: number; input_tokens: number | null; output_tokens: number | null; cost_usd: number | null };
+export type ReviewerUsage = {
+  turns: number;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  fresh_input_tokens?: number | null;
+  cache_read_tokens?: number | null;
+  cache_write_tokens?: number | null;
+  cost_usd: number | null;
+};
 
 // An entry of a project's reviewer list that did not review: `skipped`, it
 // could not start on this machine; `failed`, its model could not serve (a
@@ -714,8 +730,9 @@ export type ReviewUnit = {
   digest?: { id: string; kind: "json" | "store"; text: string; processed: string[]; omitted: { path: string; lines: [number, number]; why: string }[] };
 };
 
-// The two finder passes run on every unit, each in a fresh session.
-export type FindPass = "local" | "contracts";
+// The finder pass run on each unit ("all"). The older "local" and
+// "contracts" names stay valid so saved reports and readers still parse them.
+export type FindPass = "all" | "local" | "contracts";
 
 // One line of code a finder or the verifier cites as proof. `quote` is the
 // line's text; the tool checks it against the snapshot file within two lines
@@ -801,6 +818,9 @@ export type CompletionRecord = {
   version: 1;
   contract: "openqodex-review-2";
   status: "complete" | "incomplete";
+  // Set when the reviewer crossed its boundary (snapshot or copy changed,
+  // served outside read or unallowed tool, or a driver-flagged breach).
+  boundary?: true;
   missing: string[];
   // Outside paths and tools not given whose calls were refused.
   refused: string[];
@@ -892,6 +912,9 @@ export type ModelAttempt = {
 export type ModelCompletionRecord = {
   contract: "openqodex-model-review-1";
   status: "complete" | "incomplete";
+  // Set when the reviewer or second reviewer crossed its boundary (snapshot
+  // changed, served outside/unscoped/undefined tool call, or a flagged breach).
+  boundary?: true;
   missing: string[];
   // Outside paths and tools not given whose calls were refused.
   refused: string[];
@@ -994,6 +1017,12 @@ export type ReportFinding = {
   rule?: RuleCitation;
 };
 
+// Where a finding came from for counting: "scanner" when a scanner raised it
+// or when the reviewer confirmed a scanner candidate, else "agent".
+export function findingSource(f: Pick<ReportFinding, "origin" | "candidate">): "agent" | "scanner" {
+  return f.origin === "scanner" || (typeof f.candidate === "string" && f.candidate.trim().length > 0) ? "scanner" : "agent";
+}
+
 // "incomplete": a review `review` ran whose completion record is incomplete.
 // It has no findings, judges nothing and is never finalized.
 export type Verdict = "passed" | "blocked" | "incomplete";
@@ -1054,6 +1083,11 @@ export type Report = {
   disagreements?: Disagreement[];
   // Side by side only: every seat asked for, in config order.
   seats?: SeatRecord[];
+  // Single review only when at least one keyed provider was sent the change:
+  // each address the change was sent to (side by side keeps these per seat).
+  sent_to?: string[];
+  // The addresses in sent_to no request reached with a key.
+  keyless?: string[];
   // A staged review, or a one-step review the command-line tool ran:
   // confirmed items tiered as observations (style, naming, wording, clarity,
   // conventions, test coverage, and anything else that is not a defect), at
@@ -1186,11 +1220,24 @@ export type RunTarget = {
   checkout: string | null; // the temporary checkout the files are read from; null: read in place
 };
 
-// What the agent hook does. It never allows: allowing would skip the
-// developer's own permission prompt for the push.
+// Why the push gate made its decision, from a fixed list so callers and
+// usage data never parse English sentences.
+export type PushReason =
+  | "reviewed"
+  | "not_reviewed"
+  | "earlier_version"
+  | "incomplete"
+  | "other_settings"
+  | "blocked_findings"
+  | "cannot_tell"
+  | "skipped";
+
+// What the push hooks decide before a `git push`. They never allow: allowing
+// would skip the developer's own permission prompt for the push.
 export type PushDecision = {
   decision: "abstain" | "deny";
-  message: string | null; // shown to the agent and the developer when set
+  reason: PushReason;
+  message: string | null; // shown to the agent or the developer when set
 };
 
 // .openqodex/latest.json

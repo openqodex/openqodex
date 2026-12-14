@@ -4,7 +4,7 @@
 // bundle inlines it.
 export { checkoutsDir } from "./checkouts.js";
 export { DELIVER_LINES, deliverRanges, parseAnswer, redactSnapshot } from "./conversation.js";
-export { buildGraphRun, buildHotSpots, nothingToReviewLine, ruleCoverage, scanChange, wholeRepoLenses } from "./pipeline.js";
+export { buildGraphRun, buildHotSpots, nothingToReviewLine, reviewScopeLine, ruleCoverage, scanChange, wholeRepoLenses } from "./pipeline.js";
 export type { GraphHost, GraphRun, PipelineResult, ScanHost } from "./pipeline.js";
 export { redactStored, redactWith } from "./redact.js";
 export { hashSnapshotAsync, lfsPaths, snapshotFilesAsync } from "./snapshot.js";
@@ -14,12 +14,12 @@ export { runGraphWorker } from "./graph-worker-main.js";
 export { AUTO_LIMITS, closeModelReview, entryCanStart, keyedTakeoverProblem, readinessCache, reviewChange, reviewerOrder, runReviewCore } from "./review-change.js";
 export type { AutoLimits, ReadinessCache, ReviewModeInput } from "./review-change.js";
 export type { IntentAnswer, IntentQuery, KeyedResolution, KeyedWhere, PullRequestText, ResolvedTarget, ReviewCoreResult, ReviewDeps, ReviewEvent, ReviewInputs, Snapshot, SnapshotMaker } from "./review-change.js";
-export { DEPTH_ENV, REVIEWER_NAMES, TIMED_OUT, cannotServe, findOnPath, hostAgent, killGroup, launch, reviewerError, spawnGroup, taskkillFailure, windowsStop } from "./agents/driver.js";
+export { DEPTH_ENV, REVIEWER_NAMES, SILENCE_TIMED_OUT, SILENCE_TIMEOUT_MS, TIMED_OUT, cannotServe, findOnPath, hostAgent, killGroup, launch, reviewerError, spawnGroup, taskkillFailure, windowsStop } from "./agents/driver.js";
 export type { Detected, ReviewerDriver, ReviewerSession, StartOptions, Turn } from "./agents/driver.js";
 export { claudeArgs, claudeDriver, reviewerEnv } from "./agents/claude.js";
 export { CODEX_TESTED, PROBE_REFUSED, codexArgs, codexCatalog, codexDriver, codexEnv, codexVersion, detectCodex, olderThanTested, probeSandbox, probeVerdict } from "./agents/codex.js";
 export { CURSOR_NOT_ENABLED, cursorDriver } from "./agents/cursor.js";
-export { AGY_MIN_VERSION, agyVersionSupported, antigravityDriver, detectAntigravity } from "./agents/antigravity.js";
+export { AGY_DEFAULT_MODEL, AGY_MIN_VERSION, agyAdminSettingsPath, agyVersionSupported, antigravityDisabledByEnv, antigravityDriver, detectAntigravity, startAntigravity } from "./agents/antigravity.js";
 export { DRIVERS, driverFor } from "./agents/registry.js";
 export { classify } from "./agents/trace.js";
 export type { OwnFiles, ToolCall } from "./agents/trace.js";
@@ -55,6 +55,6 @@ export type { ScopedParts, ServerScope } from "./scoped.js";
 
 export { GROUP_DIFF_BYTES, MAX_UNIT_DIFF_BYTES, MAX_BRIEF_BYTES, obligations, hunkRefs, unitsOf } from "./units.js";
 export { checkEvidence, checkFindAnswer, checkVerifyAnswer } from "./evidence-check.js";
-export { FINDERS_CONCURRENCY, VERIFIERS_CONCURRENCY, runStagedReview } from "./stages.js";
+export { FINDERS_CONCURRENCY, REVIEW_SESSIONS_CONCURRENCY, UNRESOLVED_POSSIBLE_FLOOR, VERIFIERS_CONCURRENCY, foldNearDuplicateCandidates, runStagedReview } from "./stages.js";
 export type { StagedArgs, StagedResult, StagedSession, StagedSessionRecord } from "./stages.js";
 export { INTENT_LEFT_OUT, textSecrets } from "./context.js";

@@ -8,6 +8,7 @@ import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { openqodexHome } from "@openqodex/scanners";
 import { staleLine } from "../agents/stale.js";
+import { hookExitedSilently } from "../commands/hook.js";
 import { launcherStarted } from "../launcher.js";
 import { noticesBetween } from "../notices.js";
 import { readState, updateState, updatesAllowed, type UpdateState } from "./state.js";
@@ -42,15 +43,23 @@ export function pinnedNote(state: UpdateState, running: string, now = Date.now()
   return `the pinned version ${running} is behind ${state.latestSeen} (seen at the last check, ${days(ageMs(state.checkedAt, now))})`;
 }
 
+let updateStartedThisRun = false;
+
+export function resetUpdateTrigger(): void {
+  updateStartedThisRun = false;
+}
+
 // Starts the worker when a check is due, exactly as the scanner installs start
 // theirs: detached, no stdio, spawn errors swallowed, unref'd.
 export function maybeStartUpdate(home: string, state: UpdateState): void {
+  if (updateStartedThisRun) return;
   if (!updatesAllowed(home, process.env).allowed) return;
   // A check time in the future (a clock that moved back) counts as due.
   const age = ageMs(state.checkedAt, Date.now());
   if (age >= 0 && age < CHECK_EVERY_MS) return;
   const entry = process.argv[1];
   if (entry === undefined) return;
+  updateStartedThisRun = true;
   const child = spawn(process.execPath, [resolve(entry), "__update"], {
     cwd: homedir(),
     detached: true,
@@ -59,6 +68,18 @@ export function maybeStartUpdate(home: string, state: UpdateState): void {
   });
   child.once("error", () => undefined);
   child.unref();
+}
+
+// Starts the daily update check at the top of a review, before config load, so
+// a version whose review breaks can still update itself.
+export function maybeStartReviewUpdate(offline: boolean): void {
+  try {
+    if (offline || !launcherStarted()) return;
+    const home = openqodexHome();
+    maybeStartUpdate(home, readState(home));
+  } catch {
+    // Updating is never a reason for a command to fail.
+  }
 }
 
 // The pending notice, printed once by the version it is for, then cleared.
@@ -92,13 +113,29 @@ export function afterCommand(name: string, args: string[]): void {
       if (note !== null) process.stderr.write(`openqodex: ${note}\n`);
       return;
     }
-    // The agent hook's stderr is not shown on success, so a notice there
-    // would be marked as seen without being seen.
-    if (!(name === "hook" && sub === "check")) notices(home, state);
+    // The agent hook's stderr is not shown on success, and a silent Git hook
+    // (no settings file, --hook none, or config-hook step-aside) must print
+    // nothing, so a notice there would leak or be marked seen unseen.
+    if (!(name === "hook" && (sub === "check" || hookExitedSilently()))) notices(home, state);
     // --offline is read from the arguments too: it counts even where the
     // command's own flag parsing never reached it.
     if (args.includes("--offline")) return;
-    if (name === "review" || name === "scan" || (name === "hook" && (sub === "check" || sub === "pre-push"))) maybeStartUpdate(home, state);
+    if (name === "review" || name === "scan" || (name === "hook" && (sub === "check" || sub === "pre-push" || sub === "pre-push-global"))) maybeStartUpdate(home, state);
+  } catch {
+    // Updating is never a reason for a command to fail.
+  }
+}
+
+// Starts the daily update check when a review crashes before reaching its
+// normal exit, so a broken review can still update itself. Never starts a
+// second worker if the top of runReview already started one.
+export function afterCrash(name: string, args: string[]): void {
+  try {
+    if (name !== "review") return;
+    if (args.includes(HANDED_OFF) || args.includes("--offline")) return;
+    if (!launcherStarted()) return;
+    const home = openqodexHome();
+    maybeStartUpdate(home, readState(home));
   } catch {
     // Updating is never a reason for a command to fail.
   }

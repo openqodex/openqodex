@@ -124,7 +124,11 @@ describe("the push hooks and a side by side review", () => {
       expect("reviewer_policy" in old).toBe(false);
       const d = checkPush({ currentChangeId: "c1", receipt: old, config: set });
       expect(d.message, kind).toContain("under the current review.reviewers, review.side_by_side and review.reviewer_web");
-      expect(checkPush({ currentChangeId: "c1", receipt: old, config: plain }), kind).toEqual({ decision: "abstain", message: kind === "legacy" ? expect.stringContaining("reviewed by the coding agent") : null });
+      expect(checkPush({ currentChangeId: "c1", receipt: old, config: plain }), kind).toEqual({
+        decision: "abstain",
+        reason: "reviewed",
+        message: kind === "legacy" ? expect.stringContaining("reviewed by the coding agent") : "OpenQodex: push checked. Reviewed, 0 findings.",
+      });
     }
   });
 
@@ -141,14 +145,14 @@ describe("the push hooks and a side by side review", () => {
     const set = parseConfig(withSet(["tool: claude", "tool: codex"])).config;
     const receipt = gateReceipt(report({ seats: [seat("claude", "complete"), seat("codex", "failed")] }), "complete", ".openqodex/reviews/x", undefined, set);
     expect(receipt).toMatchObject({ seats_finished: 1, seats_asked: 2 });
-    expect(checkPush({ currentChangeId: "c1", receipt, config: set })).toEqual({ decision: "abstain", message: "OpenQodex: 1 of 2 reviewers finished this review. The push goes on." });
+    expect(checkPush({ currentChangeId: "c1", receipt, config: set })).toEqual({ decision: "abstain", reason: "reviewed", message: "OpenQodex: 1 of 2 reviewers finished this review. The push goes on." });
   });
 
-  it("7. every reviewer finished: the receipt carries no seat counts and the push is silent", () => {
+  it("7. every reviewer finished: the receipt carries no seat counts and the push passes with one line", () => {
     const set = parseConfig(withSet(["tool: claude", "tool: codex"])).config;
     const receipt = gateReceipt(report({ seats: [seat("claude", "complete"), seat("codex", "complete")] }), "complete", ".openqodex/reviews/x", undefined, set);
     expect("seats_finished" in receipt).toBe(false);
-    expect(checkPush({ currentChangeId: "c1", receipt, config: set })).toEqual({ decision: "abstain", message: null });
+    expect(checkPush({ currentChangeId: "c1", receipt, config: set })).toEqual({ decision: "abstain", reason: "reviewed", message: "OpenQodex: push checked. Reviewed, 0 findings." });
   });
 
   it("9. a review served by a reviewer neither list names carries another policy, so the push hooks do not count it", () => {

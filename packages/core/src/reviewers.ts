@@ -17,7 +17,7 @@
 //           name it.
 //   antigravity  never started by auto, never proposed by init, never
 //           reviews the whole repository. model: an Antigravity model id
-//           such as gemini-4-neon-high (the effort is part of the id);
+//           such as gemini-4-neon-medium (the effort is part of the id);
 //           no effort.
 //
 // No value may start with `-`, so none can read as a flag on the agent's
@@ -49,9 +49,10 @@ export type ReviewerSpec = {
   // The models it takes; `hint` is the "such as" text of the error. Null:
   // it takes no model.
   model: { pattern: RegExp; hint: string } | null;
-  // The entry init proposes. `firstModel`: the first model the login
-  // lists, when this row's own model rule accepts it, else `model`. Null:
-  // init never proposes it.
+  // The entry init proposes. `firstModel`: prefer `model` when the login
+  // lists it, else the first model the login lists, when this row's own model
+  // rule accepts it; left unset when the login's list cannot be read. Without
+  // `firstModel`, `model` is used directly. Null: init never proposes it.
   initEntry: { model?: string; effort?: string; firstModel?: true } | null;
   // Whether it runs only on a machine that turns it on with
   // `allow_reviewers: [<name>]` in ~/.openqodex/config.yaml.
@@ -60,6 +61,9 @@ export type ReviewerSpec = {
   // needs a tool to list and search files.
   wholeRepo: boolean;
 };
+
+// Default model for Antigravity when an entry names none.
+export const ANTIGRAVITY_DEFAULT_MODEL = "gemini-4-neon-medium";
 
 export const REVIEWER_SPECS: readonly ReviewerSpec[] = [
   {
@@ -74,7 +78,7 @@ export const REVIEWER_SPECS: readonly ReviewerSpec[] = [
     // (`us.anthropic.claude-sonnet-4-5-20250929-v1:0`, `claude-sonnet-4-5@20250929`),
     // with an optional bracketed suffix such as `[1m]`.
     model: { pattern: /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}(\[[A-Za-z0-9]{1,16}\])?$/, hint: "a Claude model such as opus, sonnet[1m] or claude-sonnet-5-5" },
-    initEntry: { model: "opus", effort: "high" },
+    initEntry: { model: "opus", effort: "medium" },
     switched: false,
     wholeRepo: true,
   },
@@ -88,8 +92,9 @@ export const REVIEWER_SPECS: readonly ReviewerSpec[] = [
     efforts: ["low", "medium", "high", "xhigh"],
     // Letters, digits and `.`, `-`, `_`, `:`, `/`, never starting with `-`.
     model: { pattern: /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/, hint: "a Codex model id such as gpt-5.5" },
-    // A slug the config would refuse is left out: Codex's own default then.
-    initEntry: { firstModel: true, effort: "high" },
+    // Prefer gpt-6.3-astra when listed by the login, else the first listed
+    // model; left out when the login's list cannot be read (Codex's own default).
+    initEntry: { model: "gpt-6.3-astra", firstModel: true, effort: "medium" },
     switched: false,
     wholeRepo: true,
   },
@@ -102,7 +107,7 @@ export const REVIEWER_SPECS: readonly ReviewerSpec[] = [
     // would start Antigravity inside Antigravity: none.
     hostEnv: null,
     efforts: [],
-    model: { pattern: /^[a-z0-9][a-z0-9.-]{0,63}$/, hint: "an Antigravity model id such as gemini-4-neon-high" },
+    model: { pattern: /^[a-z0-9][a-z0-9.-]{0,63}$/, hint: "an Antigravity model id such as gemini-4-neon-medium" },
     initEntry: null,
     switched: false,
     wholeRepo: false,
@@ -244,4 +249,36 @@ export function seatNames(entries: readonly { tool?: string; provider?: string; 
   const short = entries.map((e) => [entryName(e), ...(e.model !== undefined ? [e.model] : [])].join(":"));
   const names = entries.map((e, i) => (short.filter((s) => s === short[i]).length > 1 ? `${short[i]}:${e.effort ?? "default"}` : short[i]!));
   return names.map((n, i) => (names.filter((m) => m === n).length > 1 ? `${n}#${i + 1}` : n));
+}
+
+// The runtime default reasoning effort for `tool` when no explicit effort is
+// given, or undefined when the tool takes no reasoning effort.
+export function defaultReviewerEffort(tool: string, specs: readonly ReviewerSpec[] = REVIEWER_SPECS): string | undefined {
+  const spec = reviewerSpec(tool, specs);
+  if (spec === undefined || spec.efforts.length === 0) return undefined;
+  return spec.initEntry?.effort;
+}
+
+// Entries in a repo config that explicitly pin high effort (either `effort: high`
+// on a tool that takes effort, or `gemini-4-neon-high` on Antigravity).
+export function pinnedHighEffortEntries(entries: readonly ReviewerEntry[] | undefined): ReviewerEntry[] {
+  if (entries === undefined) return [];
+  return entries.filter((e) => e.tool !== undefined && (e.effort === "high" || (e.tool === "antigravity" && e.model === "gemini-4-neon-high")));
+}
+
+// One quiet informational line when an existing repo config explicitly pins
+// high effort, or null when none does.
+export function highEffortNote(entries: readonly ReviewerEntry[] | undefined, file?: string | null): string | null {
+  const pinned = pinnedHighEffortEntries(entries);
+  if (pinned.length === 0) return null;
+  const where = file ?? ".openqodex/config.yaml";
+  const hasEffort = pinned.some((e) => e.effort === "high");
+  const hasAntigravity = pinned.some((e) => e.tool === "antigravity" && e.model === "gemini-4-neon-high");
+  const switchLine =
+    hasEffort && hasAntigravity
+      ? `Set effort: medium or model: ${ANTIGRAVITY_DEFAULT_MODEL} in ${where} to switch.`
+      : hasAntigravity
+        ? `Change model: gemini-4-neon-high to model: ${ANTIGRAVITY_DEFAULT_MODEL} in ${where} to switch.`
+        : `Change effort: high to effort: medium in ${where} to switch.`;
+  return `Note: ${where} explicitly pins high effort (${pinned.map((e) => entryLabel(e)).join("; ")}). Reviews are faster at medium effort. OpenQodex left it unchanged. ${switchLine}`;
 }

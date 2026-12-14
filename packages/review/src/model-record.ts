@@ -56,6 +56,7 @@ function build(e: ModelReviewEvidence, second?: ModelCompletionRecord, deletionP
     failure: e.failure,
     ...(e.sessions ? { sessions: e.sessions } : {}),
     ...(e.missing ? { missing: e.missing } : {}),
+    ...(e.boundary ? { boundary: true } : {}),
     ...(second ? { second } : {}),
   });
 }

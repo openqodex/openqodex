@@ -287,7 +287,7 @@ describe("Issue #573: deterministic multi-unit summary synthesis", () => {
     const results: string[] = [];
     for (let trial = 0; trial < 10; trial++) {
       const shuffle = makeSeededShuffle(1000 + trial * 37);
-      const order = shuffle(["u1:local", "u1:contracts", "u2:local", "u2:contracts", "u3:local", "u3:contracts", "u4:local", "u4:contracts"]);
+      const order = shuffle(["u1:all", "u2:all", "u3:all", "u4:all"]);
       const delayByKey = new Map(order.map((key, idx) => [key, (idx + 1) * 4]));
       const run = await runSummaryReview({
         dir,
@@ -296,7 +296,7 @@ describe("Issue #573: deterministic multi-unit summary synthesis", () => {
         analysisFor: (unit, pass) =>
           unit.hunks.map((h) => ({
             hunks: [h.id],
-            changed: pass === "local" ? sentences[h.path]! : `Contracts pass note for ${h.path}.`,
+            changed: pass === "all" || pass === "local" ? sentences[h.path]! : `Contracts pass note for ${h.path}.`,
             could_break: "Could affect callers.",
             outcome: "ruled_out" as const,
             why: "Verified safe.",
@@ -326,7 +326,7 @@ describe("Issue #573: deterministic multi-unit summary synthesis", () => {
       analysisFor: (unit, pass) => [
         {
           hunks: unit.hunks.map((h) => h.id),
-          changed: pass === "local" ? "The operation changed. Second sentence ignored." : "Contracts pass rewording must not replace pass 1.",
+          changed: pass === "all" || pass === "local" ? "The operation changed. Second sentence ignored." : "Contracts pass rewording must not replace pass 1.",
           could_break: "Inputs can be unsafe.",
           outcome: "ruled_out" as const,
           why: "No defect here.",

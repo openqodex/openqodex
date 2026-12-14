@@ -45,7 +45,7 @@ function answerForPrompt(prompt) {
   if (kind === "find") {
     const unit = /\b(u\d+)\b/.exec(first)?.[1] ?? /(?:unit|review unit)[`"\s:*]+(u\d+)/i.exec(brief)?.[1];
     if (!unit) throw new Error("find brief has no unit id");
-    const pass = /\b(local|contracts)\b/.exec(first)?.[1] ?? /(?:pass)[`"\s:*]+(local|contracts)/i.exec(brief)?.[1];
+    const pass = /\b(all|local|contracts)\b/.exec(first)?.[1] ?? /(?:pass)[`"\s:*]+(all|local|contracts)/i.exec(brief)?.[1];
     if (!pass) throw new Error("find brief has no pass");
     if (process.env.OPENQODEX_STANDIN_FAIL_FINDER === `${unit}:${pass}`) throw new Error("selected finder fails in both sessions");
     const candidates = [];

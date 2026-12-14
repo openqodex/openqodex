@@ -12,7 +12,7 @@ import type { ReviewerUsage } from "@openqodex/core";
 import { DELIVERY_ROW_BYTES, REVIEWER_TOOLS, REVIEWER_WEB_TOOLS } from "@openqodex/core";
 import { checkoutsDir } from "../checkouts.js";
 import { fromEnv } from "./homes.js";
-import { DEPTH_ENV, START_UNCHECKED, TIMED_OUT, findOnPath, killGroup, launch, onAllowlist, reviewerError, spawnGroup } from "./driver.js";
+import { DEPTH_ENV, SILENCE_TIMED_OUT, SILENCE_TIMEOUT_MS, START_UNCHECKED, TIMED_OUT, createSilenceWatchdog, findOnPath, killGroup, launch, onAllowlist, reviewerError, spawnGroup } from "./driver.js";
 import type { Detected, ReviewerDriver, ReviewerSession, StartOptions, Turn } from "./driver.js";
 import type { ToolCall } from "./trace.js";
 
@@ -30,9 +30,13 @@ export function claudeArgs(web: boolean, model: string | null = null, effort: st
     "-p",
     // One JSON event per line out, user messages as JSON lines in: the session
     // stays open between answers, so a correction round goes to the same session.
+    // Partial message events keep the 5-minute silence watchdog alive during
+    // long thinking blocks or replies with no tool calls, and are ignored by
+    // the event parser.
     "--output-format",
     "stream-json",
     "--verbose",
+    "--include-partial-messages",
     "--input-format",
     "stream-json",
     // Reading, searching and listing only (and the web, when allowed): no
@@ -236,6 +240,7 @@ function start(opts: StartOptions): ReviewerSession {
   let checked = false;
 
   const finish = (finalText: string, why: string | null): void => {
+    watchdog.disarm();
     const done = waiting;
     waiting = null;
     const turn: Turn = { finalText, calls, usage, sessionId, failure: why, ...(models.length > 0 ? { models } : {}), own: sessionId === null ? null : { configDir, sessionId } };
@@ -246,14 +251,20 @@ function start(opts: StartOptions): ReviewerSession {
     done?.(turn);
   };
   const fail = (why: string): void => {
+    watchdog.disarm();
     failure ??= why;
     killGroup(child);
     finish("", failure);
   };
+  const watchdog = createSilenceWatchdog(opts.silenceTimeoutMs ?? SILENCE_TIMEOUT_MS, () => fail(SILENCE_TIMED_OUT));
   const timer = setTimeout(() => fail(TIMED_OUT), Math.max(0, opts.deadline - Date.now()));
   timer.unref();
 
   const onEvent = (e: Event): void => {
+    // Partial streaming deltas from --include-partial-messages keep the silence
+    // watchdog alive (via stdout data chunks) and carry nothing the trace or
+    // result parser reads.
+    if (e.type === "stream_event") return;
     // A hook can put text into the session: one that runs means the reviewer is not isolated.
     if (e.type === "system" && typeof e.subtype === "string" && e.subtype.startsWith("hook")) {
       return fail(`a hook ran in the reviewer session (${str(e.hook_name) ?? "unnamed"}); the reviewer is not isolated`);
@@ -308,12 +319,27 @@ function start(opts: StartOptions): ReviewerSession {
       const byModel = (e.modelUsage ?? {}) as Record<string, Record<string, unknown>>;
       models = Object.keys(byModel);
       const each = Object.values(byModel);
-      const sum = (key: string) => (each.length === 0 ? null : each.reduce((n, m) => n + (num(m[key]) ?? 0), 0));
-      const input = sum("inputTokens");
+      const sumAny = (key: string) => (each.length === 0 ? null : each.reduce((n, m) => n + (num(m[key]) ?? 0), 0));
+      const sumAll = (key: string): number | null => {
+        if (each.length === 0) return null;
+        let total = 0;
+        for (const m of each) {
+          const v = num(m[key]);
+          if (v === null) return null;
+          total += v;
+        }
+        return total;
+      };
+      const fresh = sumAll("inputTokens");
+      const cacheRead = sumAll("cacheReadInputTokens");
+      const cacheWrite = sumAll("cacheCreationInputTokens");
       usage = {
         turns: usage.turns + (num(e.num_turns) ?? 0),
-        input_tokens: input === null ? null : input + (sum("cacheReadInputTokens") ?? 0) + (sum("cacheCreationInputTokens") ?? 0),
-        output_tokens: sum("outputTokens"),
+        input_tokens: fresh === null ? null : fresh + (sumAny("cacheReadInputTokens") ?? 0) + (sumAny("cacheCreationInputTokens") ?? 0),
+        output_tokens: sumAll("outputTokens"),
+        ...(fresh !== null ? { fresh_input_tokens: fresh } : {}),
+        ...(cacheRead !== null ? { cache_read_tokens: cacheRead } : {}),
+        ...(cacheWrite !== null ? { cache_write_tokens: cacheWrite } : {}),
         cost_usd: num(e.total_cost_usd),
       };
       const answer = str(e.result) ?? "";
@@ -332,6 +358,7 @@ function start(opts: StartOptions): ReviewerSession {
   child.stdout?.setEncoding("utf8");
   child.stdout?.on("data", (chunk: string) => {
     if (failure !== null) return;
+    if (chunk.length > 0) watchdog.touch();
     buf += chunk;
     for (let nl = buf.indexOf("\n"); nl !== -1 && failure === null; nl = buf.indexOf("\n")) {
       const line = buf.slice(0, nl);
@@ -349,11 +376,14 @@ function start(opts: StartOptions): ReviewerSession {
     if (failure !== null) buf = "";
   });
   // Read and dropped: it may hold the agent's view of the code.
-  child.stderr?.resume();
+  child.stderr?.on("data", (chunk: Buffer | string) => {
+    if (failure === null && chunk.length > 0) watchdog.touch();
+  });
   child.on("error", (e) => fail(`could not start the reviewer: ${e.message}`));
   child.on("exit", (code, signal) => {
     exited = true;
     clearTimeout(timer);
+    watchdog.disarm();
     if (waiting) fail(`the reviewer exited (${signal ?? `exit ${code}`}) before it answered`);
   });
   child.stdin?.on("error", () => {
@@ -373,6 +403,7 @@ function start(opts: StartOptions): ReviewerSession {
       if (failure !== null || exited) return Promise.resolve({ finalText: "", calls: [], usage, sessionId, failure: failure ?? "the reviewer is no longer running" });
       return new Promise((done) => {
         waiting = done;
+        watchdog.arm();
         child.stdin?.write(`${JSON.stringify({ type: "user", message: { role: "user", content: text } })}\n`);
       });
     },
@@ -380,10 +411,12 @@ function start(opts: StartOptions): ReviewerSession {
     // output goes here too, synchronously.
     kill(): void {
       clearTimeout(timer);
+      watchdog.disarm();
       stop();
     },
     async close(): Promise<void> {
       clearTimeout(timer);
+      watchdog.disarm();
       if (!exited) {
         child.stdin?.end();
         const gone = new Promise<void>((done) => child.once("exit", () => done()));

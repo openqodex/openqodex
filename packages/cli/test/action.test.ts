@@ -137,6 +137,8 @@ function runStep(dir: string, env: Record<string, string>, before: string[] = []
       'if [ -n "$OQ_FOLDERS" ]; then pwd -P >> "$OQ_FOLDERS"; fi',
       'if [ -n "$OQ_PATHS" ]; then printf "%s\\n" "$PATH" >> "$OQ_PATHS"; fi',
       'if [ -n "$OQ_PROVIDERS_SEEN" ]; then echo "$1 ${OPENQODEX_PROVIDERS-unset}" >> "$OQ_PROVIDERS_SEEN"; fi',
+      'if [ -n "$OQ_ANTIGRAVITY_SEEN" ]; then echo "$1 ${OPENQODEX_ANTIGRAVITY-unset}" >> "$OQ_ANTIGRAVITY_SEEN"; fi',
+      'if [ -n "$OQ_SYSTEM_AGY" ]; then PATH="${OQ_SYSTEM_AGY}:${PATH}"; export PATH; fi',
       'if [ "$1" = "doctor" ] && [ -n "$OQ_DOCTOR_JSON_FAILS" ]; then case " $* " in *" --json "*) exit 2 ;; esac; fi',
       'if [ "$1" = "doctor" ]; then shift; set -- doctor $(for a in "$@"; do [ "$a" = "--install" ] || printf "%s\\n" "$a"; done); fi',
       'if [ "$1" = "scan" ] && [ -z "$OQ_ALL_SCANNERS" ]; then shift; set -- scan --no-install --only sqllint "$@"; fi',
@@ -171,6 +173,7 @@ function runStep(dir: string, env: Record<string, string>, before: string[] = []
       CLAUDE_CODE_VERSION: action.inputs["claude-code-version"]!.default!,
       // Never the key of the shell running the tests.
       ANTHROPIC_API_KEY: "",
+      OPENQODEX_ANTIGRAVITY: "",
       ...env,
       PATH: [...before, shim, env.PATH ?? process.env.PATH].join(delimiter),
     },
@@ -594,6 +597,107 @@ describe("the review mode, without a reviewer", () => {
     const review = readFileSync(args, "utf8").split("\n").find((l) => l.startsWith("review "))!;
     expect(review).not.toContain("--reviewer claude");
   }, 60_000);
+
+  it("R41. the Action keeps Antigravity off unless the workflow sets OPENQODEX_ANTIGRAVITY=1, never starting agy on PATH for unset, 0 or false, and starting it when named", () => {
+    const version = action.inputs["claude-code-version"]!.default!;
+    const claude = standInAgent("claude", `${version} (Claude Code)`);
+    const env = noAgents();
+    const standInAgy = (): string => {
+      const dir = tempDir("oq-agy-action-");
+      writeFileSync(join(dir, "agy"), `#!${process.execPath}\n${readFileSync(join(here, "..", "..", "..", "tests", "golden", "stand-ins", "agy.cjs"), "utf8")}`);
+      chmodSync(join(dir, "agy"), 0o755);
+      writeFileSync(join(dir, "agy-case.json"), JSON.stringify({ version: "1.5.22", chatStub: join(here, "..", "..", "..", "tests", "chat-stub.mjs") }));
+      return dir;
+    };
+    const agyRepo = (config: string): { dir: string; base: string } => {
+      const { dir, git } = gitRepo();
+      mkdirSync(join(dir, ".openqodex"));
+      writeFileSync(join(dir, ".openqodex/config.yaml"), config);
+      mkdirSync(join(dir, "src"));
+      writeFileSync(join(dir, "src/math.ts"), "export function add(a: number, b: number): number {\n  return a + b;\n}\n");
+      git("add", "-A");
+      git("commit", "-qm", "Config");
+      const base = git("rev-parse", "HEAD");
+      writeFileSync(join(dir, "src/math.ts"), "export function add(a: number, b: number): number {\n  return a - b;\n}\n");
+      git("add", "-A");
+      git("commit", "-qm", "Change");
+      return { dir, base };
+    };
+    const listConfig = "version: 1\nreview:\n  reviewers:\n    - tool: antigravity\n    - tool: claude\n";
+    // Unset, "0", and "false" never link agy and never start it, even when agy sits in a system folder on PATH.
+    for (const [label, extra, expected] of [
+      ["unset", {}, "0"],
+      ["0", { OPENQODEX_ANTIGRAVITY: "0" }, "0"],
+      ["false", { OPENQODEX_ANTIGRAVITY: "false" }, "false"],
+    ] as const) {
+      const agyDir = standInAgy();
+      const { dir, base } = agyRepo(listConfig);
+      const seen = callsFile();
+      const args = callsFile();
+      const paths = join(tempDir("oq-paths-"), "paths");
+      runStep(dir, {
+        ...env,
+        ...extra,
+        PUSH_BEFORE: base,
+        OQ_ARGS: args,
+        OQ_PATHS: paths,
+        OQ_ANTIGRAVITY_SEEN: seen,
+        OQ_SYSTEM_AGY: agyDir,
+        OQ_ONLY_SQLLINT: "1",
+        ANTHROPIC_API_KEY: KEY,
+        PATH: `${agyDir}${delimiter}${claude}${delimiter}${env.PATH}`,
+      });
+      const lines = readFileSync(seen, "utf8").trim().split("\n");
+      expect(lines.some((l) => l.startsWith("review ")), label).toBe(true);
+      for (const line of lines) expect(line, `${label}: ${line}`).toMatch(new RegExp(` ${expected}$`));
+      const review = readFileSync(args, "utf8").split("\n").find((l) => l.startsWith("review "));
+      expect(review, label).toBeDefined();
+      expect(review, label).not.toContain("--reviewer claude");
+      const reviewLinks = readFileSync(paths, "utf8").trim().split("\n").at(-1)!.split(delimiter)[0]!;
+      expect(existsSync(join(reviewLinks, "agy")), label).toBe(false);
+      expect(existsSync(join(agyDir, "version-cwd")), label).toBe(false);
+      expect(existsSync(join(agyDir, "runs")), label).toBe(false);
+    }
+
+    // A list naming Antigravity alone runs scanners only when the workflow does not turn it on.
+    const agyOnlyConfig = "version: 1\nreview:\n  reviewers:\n    - tool: antigravity\n";
+    for (const extra of [{}, { OPENQODEX_ANTIGRAVITY: "false" }] as const) {
+      const agyDir = standInAgy();
+      const { dir, base } = agyRepo(agyOnlyConfig);
+      const r = runStep(dir, { ...env, ...extra, PUSH_BEFORE: base, OQ_ONLY_SQLLINT: "1", PATH: `${agyDir}${delimiter}${env.PATH}` });
+      expect(outputOf(r.outputs, "review-status")).toBe("off");
+      expect(r.stdout).not.toContain("Installing Claude Code");
+      expect(existsSync(join(agyDir, "version-cwd"))).toBe(false);
+      expect(existsSync(join(agyDir, "runs"))).toBe(false);
+    }
+
+    // A workflow that names OPENQODEX_ANTIGRAVITY=1 links agy, keeps 1, and starts the stand-in on macOS.
+    const agyOptIn = standInAgy();
+    const { dir, base } = agyRepo(agyOnlyConfig);
+    const optedIn = callsFile();
+    const optPaths = join(tempDir("oq-paths-"), "paths");
+    const r = runStep(dir, {
+      ...env,
+      PUSH_BEFORE: base,
+      OQ_ANTIGRAVITY_SEEN: optedIn,
+      OQ_PATHS: optPaths,
+      OQ_ONLY_SQLLINT: "1",
+      OPENQODEX_ANTIGRAVITY: "1",
+      PATH: `${agyOptIn}${delimiter}${env.PATH}`,
+    });
+    const optLines = readFileSync(optedIn, "utf8").trim().split("\n");
+    expect(optLines.some((l) => l.startsWith("review "))).toBe(true);
+    for (const line of optLines) expect(line, line).toMatch(/ 1$/);
+    const optLinks = readFileSync(optPaths, "utf8").trim().split("\n").at(-1)!.split(delimiter)[0]!;
+    expect(realpathSync(join(optLinks, "agy"))).toBe(realpathSync(join(agyOptIn, "agy")));
+    if (process.platform === "darwin") {
+      expect(existsSync(join(agyOptIn, "version-cwd"))).toBe(true);
+      expect(existsSync(join(agyOptIn, "runs"))).toBe(true);
+      expect(readdirSync(join(agyOptIn, "runs")).length).toBeGreaterThan(0);
+      expect(outputOf(r.outputs, "review-status")).toBe("complete");
+      expect(outputOf(r.outputs, "reviewer")).toBe("antigravity 1.5.22");
+    }
+  }, 120_000);
 
   it("R36, R38. with a list the review gets no --reviewer claude and Codex from the runner; without one it gets --reviewer claude, as before; when doctor cannot say, none is forced", () => {
     const codex = tempDir("oq-agent-");

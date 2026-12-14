@@ -665,6 +665,49 @@ function hasDeclaredDesignQuote(v: VerifyVerdict, c: VerifyCandidate | undefined
   return false;
 }
 
+const REPO_INSTRUCTIONS_REF = /^repo instructions:/i;
+
+function isValidSnapshotLine(path: string, lineNum: number, snapshotText: SnapshotText, change: Change): boolean {
+  if (lineNum < 1) return false;
+  if (change.files.some((f) => f.path === path && f.status === "deleted")) return true;
+  return citedLineError(snapshotText, path, lineNum) === null;
+}
+
+function hasRedactedDisproof(v: VerifyVerdict, snapshotText: SnapshotText): boolean {
+  if (!v.reason.includes("[redacted]")) return false;
+  const from = Math.max(1, v.line_number - 2);
+  const to = v.line_number + 2;
+  const window = quoteLines(snapshotText, v.file_path, from, to);
+  if (window.error) return false;
+  return window.rows.some((row) => row !== null && row.includes("[redacted]"));
+}
+
+// To refute a finder candidate, the verifier must cite at least one checked
+// snapshot line that disproves it (an explicit path:line in `reason` that
+// exists in the snapshot, a valid `v.file_path:v.line_number` distinct from
+// the candidate's own line, a valid `relied_on` entry, a verified `[redacted]`
+// line, or an explicit `repo instructions:` scope exclusion).
+export function hasCheckedRefutationCitation(
+  v: VerifyVerdict,
+  c: Extract<VerifyCandidate, { kind: "finder" }>,
+  snapshotText: SnapshotText,
+  change: Change,
+): boolean {
+  if (REPO_INSTRUCTIONS_REF.test(v.reason.trim())) return true;
+  if (hasRedactedDisproof(v, snapshotText)) return true;
+  for (const match of v.reason.matchAll(REASON_REF)) {
+    const filePath = match[1]!.replace(/^\.\//, "");
+    const lineNum = Number(match[2]);
+    if (isValidSnapshotLine(filePath, lineNum, snapshotText, change)) return true;
+  }
+  for (const ref of v.relied_on ?? []) {
+    if (isValidSnapshotLine(ref.file_path, ref.line_number, snapshotText, change)) return true;
+  }
+  const sameAsCandidate = v.file_path === c.candidate.file_path && v.line_number === c.candidate.line_number;
+  if (!sameAsCandidate && isValidSnapshotLine(v.file_path, v.line_number, snapshotText, change)) return true;
+  return false;
+}
+
 // This repeats finalize.ts's private citesChange rule, including its
 // 200-line bound. Finalize remains the judge of the assembled submission.
 function citesChange(path: string, start: number, end: number, change: Change, lineCount: (path: string) => number | null): string | null {
@@ -719,6 +762,13 @@ export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Ch
       else if (v.tier !== "observation") errors.push(`${at}.tier: declared design must have tier observation`);
       if (isSecurity) errors.push(`${at}.reason: declared design never applies to category security`);
       if (!hasDeclaredDesignQuote(v, c, snapshotText, change)) errors.push(`${at}.reason: declared design must cite a verified quote from a doc file or comment line in the snapshot`);
+    }
+    // A finder refutation without a checked snapshot citation becomes unresolved
+    // instead of silently deleting the candidate.
+    if (c?.kind === "finder" && v.verdict === "refuted" && !isDeclaredDesign && !v.duplicate_of) {
+      if (!hasCheckedRefutationCitation(v, c, snapshotText, change)) {
+        v.verdict = "unresolved";
+      }
     }
     if (v.verdict === "confirmed") {
       for (const field of ["title", "problem", "consequence", "fix"] as const) {

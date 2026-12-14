@@ -167,7 +167,7 @@ describe("usage data (5)", () => {
   it("sends a reviewer the allowlist names as itself, and any other as other", () => {
     for (const name of specs.map((s) => s.name)) {
       const sent = envelope(reviewProps({ ...base, reviewer: name }))?.properties.reviewer;
-      expect(sent, name).toBe(["claude", "codex", "cursor"].includes(name) ? name : "other");
+      expect(sent, name).toBe(["claude", "codex", "cursor", "antigravity"].includes(name) ? name : "other");
     }
   });
 
@@ -176,6 +176,7 @@ describe("usage data (5)", () => {
     expect(sent({ CLAUDECODE: "1" })).toBe("claude");
     expect(sent({ CODEX_THREAD_ID: "t" })).toBe("codex");
     expect(sent({ CURSOR_AGENT: "1" })).toBe("cursor");
+    expect(sent({ ANTIGRAVITY_AGENT: "1" })).toBe("antigravity");
     expect(sent({})).toBe("none");
     expect(sent({ TESTER_AGENT: "1" })).toBeUndefined();
   });

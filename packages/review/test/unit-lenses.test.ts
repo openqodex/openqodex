@@ -277,10 +277,10 @@ describe("staged per-unit lenses", () => {
       const lensHeadings = [...lensBlock.matchAll(/^### ([a-z0-9-]+)$/gm)].map((m) => m[1]!);
       expect(lensHeadings).toHaveLength(4);
     }
-    const heavyContracts = heavyBriefs.filter((b) => /^Pass: contracts$/m.test(b));
-    expect(heavyContracts.length).toBeGreaterThan(0);
-    expect(heavyContracts.some((b) => b.includes("## Callers of the changed declarations") || b.includes("## Code around the change"))).toBe(true);
-    expect(heavyContracts.some((b) => b.includes("## Docs and surfaces this change touches"))).toBe(true);
+    const heavyMerged = heavyBriefs.filter((b) => /^Pass: all$/m.test(b));
+    expect(heavyMerged.length).toBeGreaterThan(0);
+    expect(heavyMerged.some((b) => b.includes("## Callers of the changed declarations") || b.includes("## Code around the change"))).toBe(true);
+    expect(heavyMerged.some((b) => b.includes("## Docs and surfaces this change touches"))).toBe(true);
 
     const schemaBriefs = findBriefs.filter((b) => unitFilesOf(b).includes("schema.yaml"));
     expect(schemaBriefs.length).toBeGreaterThan(0);

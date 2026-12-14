@@ -103,7 +103,7 @@ afterAll(() => {
 });
 
 function runFolder(dir: string): string {
-  const runs = readdirSync(join(dir, ".openqodex/reviews"));
+  const runs = readdirSync(join(dir, ".openqodex/reviews")).filter((name) => name !== "history");
   expect(runs).toHaveLength(1);
   return join(dir, ".openqodex/reviews", runs[0]!);
 }

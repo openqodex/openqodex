@@ -13,17 +13,20 @@ it("preserves outside entries in version 2 reports and review output while SARIF
   expect(checked.ok).toBe(true);
   if (!checked.ok) return;
   expect(checked.report.outside_change).toHaveLength(1); expect(checked.report.verdict).toBe("passed");
-  for (const format of ["terminal", "markdown"] as const) {
-    const text = renderReview(checked.report, { format });
-    expect(text.replaceAll("\\", "")).toContain("Outside the changed lines (1), never counted");
-    expect(text).toContain("In the tree before this change.");
-    expect(text).toContain("Fixed in 4.17.21");
-  }
+  expect(checked.report.outside_change[0]!.description).toContain("Fixed in 4.17.21");
+  const term = renderReview(checked.report, { format: "terminal" });
+  expect(term.replaceAll("\\", "")).toContain("Outside the changed lines (1), never counted");
+  expect(term).toContain("osv-scanner:GHSA-old (major): 1 result in 1 file");
+  const md = renderReview(checked.report, { format: "markdown" });
+  expect(md).toContain("Outside the change: 1 scanner result in 1 file");
+  expect(md).toContain("They were in the tree before this change.");
+  expect(md).toContain("`osv-scanner:GHSA-old`");
   const report = scanReport({ change, scan, config });
   expect(report.outside_change).toHaveLength(1);
   expect(renderSarif(report)).not.toContain("GHSA-old");
   const outside = report.outside_change[0];
   const numbered = renderReview({ ...report, findings: [{ ...outside, title: "Changed advisory" }] }, { format: "markdown" });
   expect(numbered.replaceAll("\\", "")).toContain("1. Major security: Changed advisory");
-  expect(numbered.replaceAll("\\", "")).toContain("2. Major security: GHSA-old");
+  expect(numbered).toContain("Outside the change: 1 scanner result in 1 file");
+  expect(numbered).toContain("`osv-scanner:GHSA-old`");
 });

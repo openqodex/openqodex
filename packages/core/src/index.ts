@@ -15,6 +15,7 @@ export {
   getWholeRepo,
   onlyStateChanged,
   quoteAlternate,
+  resolveDefaultBase,
   type WholeRepo,
 } from "./change.js";
 export * from "./config.js";
@@ -41,3 +42,4 @@ export * from "./instruction-files.js";
 
 export { isShippedInstructionFile, stripInstructionSections } from "./instruction-sections.js";
 export { isGeneratedLockfilePath } from "./file-kinds.js";
+export { reviewSessionConcurrency, scannerConcurrency } from "./hardware.js";

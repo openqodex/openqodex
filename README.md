@@ -18,7 +18,7 @@
 npx openqodex init
 ```
 
-Then say to your agent: "review my change with openqodex". `init` finds the agents on your machine, lists the files it will write and the reviewers it plans for your team, and asks you. In your own terminal, run `~/.openqodex/bin/openqodex review`. An `npx` install puts no `openqodex` on your `PATH`.
+`init` sets up this repository and asks once to write its files. It writes the team reviewer list at medium effort and runs the first review. Run `npx openqodex init` in any other repository to add it there. In your terminal, run `~/.openqodex/bin/openqodex review`. An `npx` install puts no `openqodex` on your `PATH`.
 
 For agents, the same install with no question:
 
@@ -46,10 +46,12 @@ Looking for a hosted version? [Get the pricing here](https://openqodex.com/prici
 - Every supported lockfile in the repository is checked against osv.dev at every review and scan of a change. Advisories outside the changed lines are shown, never counted.
 - Fresh reviewers check the change: separate Claude Code or Codex processes on your own login, with no memory of your session. A model on your own API key, or Antigravity on macOS, can review too ([reviewer options](https://github.com/openqodex/openqodex/blob/main/README.md#reviewer-options)).
 - A script checks every line a reviewer quotes as evidence against the code. Verifiers confirm or refute every candidate and every scanner finding.
-- At the end, it prints a receipt: the verdict, one line per finding and the path of `report.html`. It also writes `report.md`, `report.json` and `report.sarif`. Here is an [example report](https://github.com/openqodex/openqodex/blob/main/tests/golden/expected/claude/run/report.md).
+- At the end, it prints a receipt: the verdict, the deciding findings, counts for any remaining items, and the path of `report.html`. It also writes `report.md`, `report.json` and `report.sarif`. Here is an [example report](https://github.com/openqodex/openqodex/blob/main/tests/golden/expected/claude/run/report.md).
 - You choose what gets fixed. Your agent asks "Fix all, or tell me which?" and fixes only the findings you name.
 - The push gate warns by default. It blocks only when `.openqodex/config.yaml` sets `review.block_on_severity`.
 - It runs only in repositories you opt in. A repository opts in with `.openqodex/config.yaml`, which `openqodex init` writes there. Elsewhere your agents do not review before a push, and the push gate says nothing.
+- `openqodex recap` summarizes your local review history offline across work trees. History is kept 365 days, trimmed at the next review in that checkout.
+- After a push, `openqodex comment` and catch-up can post one public check comment on your `github.com` pull request. It posts under your account through `gh` and reads no token. The comment holds a short commit hash and, when clean across the whole pull request, any earlier issue count. It skips other hosts, forks, the default branch, CI, `--offline` and runs before the first-time notice. Set `review.pr_comment: off` in `.openqodex/config.yaml` or `pr_comment: off` in `~/.openqodex/config.yaml` to turn it off.
 
 ## What you get: pull request review in your own CI
 
@@ -109,6 +111,15 @@ In Cursor, Cline and Goose, the review needs another reviewer: Claude Code or Co
 | What the change is for | The reviewer gets the commit messages, or a pull request's title and body, and is told to check that text against the code. | On by default. `review --intent-file <file>` passes your own text instead, such as for uncommitted work, which has no commit message. |
 
 A project's `.openqodex/config.yaml` can never set a provider's address or key: those stay in `~/.openqodex/config.yaml` on your own machine. A run whose `--reviewer` or `--stages` differs from the project's config writes its report, but the push gate does not count it. [Configuration](https://github.com/openqodex/openqodex/blob/main/docs/config.md#reviewers) has every key, and [commands](https://github.com/openqodex/openqodex/blob/main/docs/cli.md) has every flag.
+
+## Configuration
+
+| Name | Path | What it holds |
+|---|---|---|
+| project config | `.openqodex/config.yaml` | Team rules for one repository: reviewers, severity threshold, exclusions, disabled rules and custom scanners. |
+| machine config | `~/.openqodex/config.yaml` | Personal settings for this machine: update switch, pull request comment switch, keyed providers and telemetry switch. |
+
+Neither file overrides the other. Run `~/.openqodex/bin/openqodex config` to print both files with each value's source. The [configuration guide](https://github.com/openqodex/openqodex/blob/main/docs/config.md) lists every key.
 
 <!-- benchmark-results:start -->
 ## Benchmark

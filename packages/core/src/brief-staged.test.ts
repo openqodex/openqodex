@@ -434,7 +434,7 @@ it("tells the verifier a doc the code contradicts is a finding at minor or highe
     expect(text).toMatch(/^- `tier`: .* A doc the code contradicts is a defect\.$/m);
   }
   const contracts = buildFindBrief(args(), unit, "contracts").text;
-  expect(contracts).toContain("- Conventions: check repo rules, naming, wording, clarity and tests.");
+  expect(contracts).toContain("- Conventions: skip naming, wording, style and test-coverage nits; focus on behaviour and contracts.");
   expect(contracts).toContain("- Docs: check each changed doc line against the code it describes.");
 });
 
@@ -631,4 +631,44 @@ it("shows the verifier the context items given with the review, after the conven
   expect(text.indexOf("STYLE.md")).toBeLessThan(text.indexOf("## Notes given with this review"));
   expect(text.indexOf("## Notes given with this review")).toBeLessThan(text.indexOf("## The file"));
   expect(buildVerifyBrief(args(), batch).text).not.toContain("given with this review\n");
+});
+
+it("merges correctness, safety, interfaces, conventions, docs, callers and surfaces into the all pass while keeping floor 0.5", () => {
+  expect(FINDER_CONFIDENCE_FLOOR).toBe(0.5);
+  const text = buildFindBrief(args({
+    hasGraph: true,
+    impactBlock: "## What this change reaches\n\nCaller list.",
+    neighbourhoodBlock: "## Callers of the changed declarations\n\n### search, declared at app/search.py:14",
+    surfaceBlock: "## Docs and surfaces this change touches\n\nREADME.md:3",
+  }), unit, "all").text;
+  expect(text).toContain("Pass: all");
+  expect(text).toContain("- Correctness:");
+  expect(text).toContain("- Safety:");
+  expect(text).toContain("- Interfaces:");
+  expect(text).toContain("- Conventions:");
+  expect(text).toContain("- Docs:");
+  expect(text).toContain("## Callers of the changed declarations");
+  expect(text).toContain('Then read "Callers of the changed declarations".');
+  expect(text).toContain("## Docs and surfaces this change touches");
+  expect(text).toContain("at confidence 0.5 or higher");
+});
+
+it("skips naming, wording, style and test-coverage nits unless repo rules ask for them, and requires a concrete failure path", () => {
+  expect(FINDER_CONFIDENCE_FLOOR).toBe(0.5);
+  const plain = buildFindBrief(args(), unit, "all").text;
+  expect(plain).toContain("For every defect candidate, state the concrete failure path from the changed code to the broken outcome.");
+  expect(plain).toContain("Skip naming, wording, style and test-coverage nits.");
+  // Guards: the skip of naming nits silencing a real bug, a name spelled differently where it is written and where it is read.
+  expect(plain).toContain("A name that does not match its counterpart is a defect, not a nit:");
+  expect(plain).toContain("- Conventions: skip naming, wording, style and test-coverage nits; focus on behaviour and contracts.");
+  expect(plain).not.toContain("check repo rules, naming, wording, clarity and tests");
+
+  const withInstructions = buildFindBrief(args({ instructions: "Keep public names concise." }), unit, "all").text;
+  expect(withInstructions).toContain("check explicit rules from the repository instructions and convention files. Skip naming, wording, style and test-coverage nits unless those files ask for them.");
+  expect(withInstructions).toContain("Skip naming, wording, style and test-coverage nits unless the repository instructions or convention files explicitly ask for them.");
+  expect(withInstructions).toContain("A name that does not match its counterpart is a defect, not a nit:");
+
+  const withFiles = buildFindBrief(args({ instructionFiles: [{ path: "STYLE.md", text: "Require JSDoc on exports." }] }), unit, "all").text;
+  expect(withFiles).toContain("check explicit rules from the repository instructions and convention files. Skip naming, wording, style and test-coverage nits unless those files ask for them.");
+  expect(withFiles).toContain("Skip naming, wording, style and test-coverage nits unless the repository instructions or convention files explicitly ask for them.");
 });
