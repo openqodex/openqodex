@@ -36,11 +36,16 @@ export type GitleaksRunArgs = {
   changedPaths: string[];
   tool: ResolvedTool | null;
   scratch: Scratch;
+  timeoutMs?: number;
 };
 
 export async function runGitleaks(args: GitleaksRunArgs): Promise<AdapterResult> {
   if (args.changedPaths.length === 0) return { findings: [], error: null };
   if (!args.tool) return { findings: [], error: "not installed" };
+  if (args.timeoutMs !== undefined && !(args.timeoutMs > 0)) {
+    return { findings: [], error: "gitleaks timed out after 0s" };
+  }
+  const timeoutMs = args.timeoutMs === undefined ? GITLEAKS_TIMEOUT_MS : Math.min(GITLEAKS_TIMEOUT_MS, Math.max(1, Math.floor(args.timeoutMs)));
 
   let reportDir: string | null = null;
   let stagingDir: string | null = null;
@@ -105,11 +110,11 @@ export async function runGitleaks(args: GitleaksRunArgs): Promise<AdapterResult>
 
     const result = await execTool(args.tool.path, cliArgs, {
       cwd: staged.dir,
-      timeoutMs: GITLEAKS_TIMEOUT_MS,
+      timeoutMs,
       maxBytes: 1024 * 1024,
       env: args.tool.env,
     });
-    const failed = describeFailure("gitleaks", result, GITLEAKS_TIMEOUT_MS);
+    const failed = describeFailure("gitleaks", result, timeoutMs);
     if (failed) return { findings: [], error: failed.slice(0, 300) };
     if (result.exitCode !== 0) {
       return { findings: [], error: `gitleaks exit ${result.exitCode}: ${result.stderr.trim().slice(-200)}` };
