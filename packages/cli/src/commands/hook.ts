@@ -662,8 +662,8 @@ async function decide(input: HookInput): Promise<void> {
     }
     if (anyConfigured) {
       recordPushChecked({ source: "agent", outcome: "noted", reason: "skipped", blocking: anyBlocking, started });
+      abstainWith("OpenQodex check skipped (OPENQODEX_SKIP is set)");
     }
-    abstainWith("OpenQodex check skipped (OPENQODEX_SKIP is set)");
     return;
   }
 

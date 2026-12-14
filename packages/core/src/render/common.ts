@@ -139,9 +139,15 @@ export function verdictLine(report: Report): string {
   const out = left.filter((s) => !(s.status === "disabled" && s.reason === DISABLED_REASON));
   const ofSelected = plural(ran + out.length, "scanner", "scanners");
   const clause = out.length > 0 ? `; ${out.length} of ${ofSelected} did not run` : "";
-  if (report.verdict === "blocked" && threshold) {
-    const over = counted.filter((s) => atOrAbove(s, threshold));
-    return `Blocked: ${what(over.length)} at or above ${threshold} (${severityBreakdown(counted)})${clause}`;
+  if (report.verdict === "incomplete") {
+    return `Review incomplete: ${incompleteCause(report.completion).cause}`;
+  }
+  if (report.verdict === "blocked") {
+    if (threshold) {
+      const over = counted.filter((s) => atOrAbove(s, threshold));
+      if (over.length > 0) return `Blocked: ${what(over.length)} at or above ${threshold} (${severityBreakdown(counted)})${clause}`;
+    }
+    return counted.length > 0 ? `Blocked: ${what(counted.length)} (${severityBreakdown(counted)})${clause}` : `Blocked${clause}`;
   }
   if (counted.length === 0) {
     if (out.length === 0) return "Passed: no findings";

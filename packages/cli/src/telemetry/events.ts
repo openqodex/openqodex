@@ -101,6 +101,7 @@ export const PUBLIC_MODELS: readonly string[] = [
   "claude-sonnet-4-5",
   "claude-haiku-4-5",
   // OpenAI.
+  "gpt-6.3-astra",
   "gpt-6.2-astra",
   "gpt-6.2-sol",
   "gpt-6.1-terra",

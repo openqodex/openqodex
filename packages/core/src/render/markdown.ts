@@ -69,7 +69,7 @@ export function renderMarkdown(report: Report): string {
   if (report.notes?.length) out.push("", "## Review notes", "", ...report.notes.map((note) => `- ${cell(note)}`));
 
   out.push("", "## Findings", "");
-  if (report.findings.length === 0) out.push("No findings on the changed lines.");
+  if (report.findings.length === 0) out.push(report.not_reviewed.length > 0 ? "No confirmed findings on the changed lines." : "No findings on the changed lines.");
   else out.push(...findingTable(report.findings));
 
   const observations = renderObservations(report);

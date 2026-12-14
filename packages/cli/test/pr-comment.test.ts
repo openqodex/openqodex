@@ -89,7 +89,7 @@ import {
   selectMatchingPull,
   shouldSkipForDefaultOrBaseBranch,
 } from "../src/pr-comment.js";
-import { commentNoticeLine, commentNoticeSeenAt, hasSeenCommentNotice, readPreparedStamp, recordCommentNotice, repoNoticeKey } from "../src/prepare.js";
+import { commentNoticeLine, commentNoticeSeenAt, formatRemoteNoticeId, hasSeenCommentNotice, readPreparedStamp, recordCommentNotice, repoNoticeKey } from "../src/prepare.js";
 import { runReview } from "../src/review-run.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
@@ -232,7 +232,7 @@ describe("1. Comment text decision table (every row)", () => {
       },
       expectedAction: "write",
       expectedKind: "clean",
-      expectedLine: "Checked with OpenQodex before push. The review of commit abc1234 found no issues.",
+      expectedLine: "Checked with OpenQodex. The review of commit abc1234 found no issues.",
     },
     {
       name: "row 2a: matched + whole PR + no open findings + 1 first finding -> found-then-clean (singular)",
@@ -243,7 +243,7 @@ describe("1. Comment text decision table (every row)", () => {
       },
       expectedAction: "write",
       expectedKind: "found-then-clean",
-      expectedLine: "Checked with OpenQodex before push. An earlier review of this branch found 1 issue. The review of commit abc1234 found none.",
+      expectedLine: "Checked with OpenQodex. An earlier review of this branch found 1 issue. The review of commit abc1234 found none.",
     },
     {
       name: "row 2b: matched + whole PR + no open findings + 3 first findings -> found-then-clean (plural)",
@@ -254,7 +254,7 @@ describe("1. Comment text decision table (every row)", () => {
       },
       expectedAction: "write",
       expectedKind: "found-then-clean",
-      expectedLine: "Checked with OpenQodex before push. An earlier review of this branch found 3 issues. The review of commit abc1234 found none.",
+      expectedLine: "Checked with OpenQodex. An earlier review of this branch found 3 issues. The review of commit abc1234 found none.",
     },
     {
       name: "row 3: matched + whole PR + open findings -> neutral checked (no count, no severity)",
@@ -265,7 +265,7 @@ describe("1. Comment text decision table (every row)", () => {
       },
       expectedAction: "write",
       expectedKind: "checked",
-      expectedLine: "Commit abc1234 was checked with OpenQodex before push.",
+      expectedLine: "Commit abc1234 was checked with OpenQodex.",
     },
     {
       name: "row 4a: matched + delta review (not whole PR) + no open findings + 0 first -> neutral checked (never claims no issues)",
@@ -276,7 +276,7 @@ describe("1. Comment text decision table (every row)", () => {
       },
       expectedAction: "write",
       expectedKind: "checked",
-      expectedLine: "Commit abc1234 was checked with OpenQodex before push.",
+      expectedLine: "Commit abc1234 was checked with OpenQodex.",
     },
     {
       name: "row 4b: matched + delta review (not whole PR) + no open findings + 2 first -> neutral checked (never claims found-then-clean)",
@@ -287,7 +287,7 @@ describe("1. Comment text decision table (every row)", () => {
       },
       expectedAction: "write",
       expectedKind: "checked",
-      expectedLine: "Commit abc1234 was checked with OpenQodex before push.",
+      expectedLine: "Commit abc1234 was checked with OpenQodex.",
     },
     {
       name: "row 5: matched + delta review + open findings -> neutral checked",
@@ -298,7 +298,7 @@ describe("1. Comment text decision table (every row)", () => {
       },
       expectedAction: "write",
       expectedKind: "checked",
-      expectedLine: "Commit abc1234 was checked with OpenQodex before push.",
+      expectedLine: "Commit abc1234 was checked with OpenQodex.",
     },
     {
       name: "row 6: unmatched + catch-up (allowStaleUpdate false) -> skip",
@@ -383,6 +383,25 @@ describe("2. Remote URL parser enforces github.com only", () => {
       name: "widget",
       fullName: "acme/widget",
     });
+    expect(parseGitHubRemoteUrl("git@GitHub.com:Acme/Widget.git")).toEqual({
+      host: "github.com",
+      owner: "Acme",
+      name: "Widget",
+      fullName: "Acme/Widget",
+    });
+    expect(parseGitHubRemoteUrl("https://GitHub.com/Acme/Widget.git")).toEqual({
+      host: "github.com",
+      owner: "Acme",
+      name: "Widget",
+      fullName: "Acme/Widget",
+    });
+    expect(parseGitHubRemoteUrl("ssh://git@GITHUB.COM/Acme/Widget.git")).toEqual({
+      host: "github.com",
+      owner: "Acme",
+      name: "Widget",
+      fullName: "Acme/Widget",
+    });
+    expect(formatRemoteNoticeId({ host: "GitHub.com", owner: "Acme", name: "Widget" })).toBe("github.com/acme/widget");
 
     // Non-github.com hosts are refused by parseGitHubRemoteUrl (probe S4).
     for (const nonGh of [
@@ -390,7 +409,8 @@ describe("2. Remote URL parser enforces github.com only", () => {
       "https://bitbucket.org/acme/widget.git",
       "ssh://git@ghe.example.com:2222/my-org/my.repo.git",
       "git@github-work:acme/widget.git",
-      "git@GitHub.com:acme/widget.git",
+      "git@github.com.evil.example:acme/widget.git",
+      "https://github.com.evil.example/acme/widget.git",
     ]) {
       expect(parseGitHubRemoteUrl(nonGh), nonGh).toBeNull();
       expect(parseRemoteUrl(nonGh), nonGh).not.toBeNull();
@@ -894,7 +914,7 @@ describe("7. Change identity, whole-PR coverage vs delta review (probe S2), and 
     expect(decisionC2.action).toBe("write");
     if (decisionC2.action === "write") {
       expect(decisionC2.textInput.kind).toBe("checked");
-      expect(decisionC2.body).toContain(`Commit ${c2.slice(0, 7)} was checked with OpenQodex before push.`);
+      expect(decisionC2.body).toContain(`Commit ${c2.slice(0, 7)} was checked with OpenQodex.`);
       expect(decisionC2.body).not.toContain("found no issues");
     }
 
@@ -1373,7 +1393,7 @@ describe("7. Change identity, whole-PR coverage vs delta review (probe S2), and 
     expect(decisionBlank.action).toBe("write");
     if (decisionBlank.action === "write") {
       expect(decisionBlank.textInput.kind).toBe("checked");
-      expect(decisionBlank.body).toContain(`Commit ${cBlank.slice(0, 7)} was checked with OpenQodex before push.`);
+      expect(decisionBlank.body).toContain(`Commit ${cBlank.slice(0, 7)} was checked with OpenQodex.`);
       expect(decisionBlank.body).not.toContain("found no issues");
     }
     void mainSha;
@@ -1453,6 +1473,39 @@ describe("9. Notice gate, off switches, non-github.com hosts (probe S4), and rea
     expect(line).toBe(formatUnsupportedHostLine("github-work"));
     expect(printed).toEqual([formatUnsupportedHostLine("github-work")]);
     expect(hasSeenCommentNotice(readPreparedStamp(home), repoNoticeKey(repo))).toBe(false);
+
+    // Subdomain spoofing host is also refused with zero gh calls.
+    const spoof = setupPushedFeatureRepo("git@github.com.evil.example:acme/widget.git");
+    const spoofCfg = loadConfig(spoof.repo, undefined, { runtimeVersion: "0.29.3" }).config;
+    const spoofPrinted: string[] = [];
+    const spoofLine = await runPrComment({
+      repoRoot: spoof.repo,
+      home: spoof.home,
+      config: spoofCfg,
+      env: { PATH: emptyBin },
+      print: (l) => spoofPrinted.push(l),
+    });
+    expect(spoofLine).toBe(formatUnsupportedHostLine("github.com.evil.example"));
+    expect(spoofPrinted).toEqual([formatUnsupportedHostLine("github.com.evil.example")]);
+    expect(hasSeenCommentNotice(readPreparedStamp(spoof.home), repoNoticeKey(spoof.repo))).toBe(false);
+  });
+
+  it("accepts mixed-case SCP SSH github.com remotes and produces the same notice key in prepare and comment", async () => {
+    const { home, repo } = setupPushedFeatureRepo("git@GitHub.com:Acme/Widget.git");
+    const emptyBin = tempDir("oq-p6-mixed-case-");
+    const cfg = loadConfig(repo, undefined, { runtimeVersion: "0.29.3" }).config;
+
+    const parsed = parseGitHubRemoteUrl("git@GitHub.com:Acme/Widget.git");
+    expect(parsed).not.toBeNull();
+    const prepareKey = repoNoticeKey(repo);
+    const commentKey = repoNoticeKey(repo, formatRemoteNoticeId(parsed!));
+    expect(prepareKey).toBe(commentKey);
+
+    const printed: string[] = [];
+    const line = await runPrComment({ repoRoot: repo, home, config: cfg, env: { PATH: emptyBin }, print: (l) => printed.push(l) });
+    expect(line).toBe(commentNoticeLine());
+    expect(printed).toEqual([commentNoticeLine()]);
+    expect(hasSeenCommentNotice(readPreparedStamp(home), prepareKey)).toBe(true);
   });
 
   it("prints and records the first-time notice on first run without posting, and skips silently when off, in CI, offline, or on default branch", async () => {

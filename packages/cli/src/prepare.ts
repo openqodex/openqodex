@@ -53,12 +53,13 @@ export type ParsedGitHubRemote = {
 };
 
 function validateRemoteParts(host: string, owner: string, rawName: string): ParsedGitHubRemote | null {
+  const normalizedHost = host.toLowerCase();
   const name = rawName.endsWith(".git") ? rawName.slice(0, -4) : rawName;
-  if (!SAFE_REMOTE_PART.test(host) || !SAFE_REMOTE_PART.test(owner) || !SAFE_REMOTE_PART.test(name)) return null;
-  if (host === ".." || owner === ".." || name === ".." || host.includes("..") || owner.includes("..") || name.includes("..")) {
+  if (!SAFE_REMOTE_PART.test(normalizedHost) || !SAFE_REMOTE_PART.test(owner) || !SAFE_REMOTE_PART.test(name)) return null;
+  if (normalizedHost === ".." || owner === ".." || name === ".." || normalizedHost.includes("..") || owner.includes("..") || name.includes("..")) {
     return null;
   }
-  return { host, owner, name, fullName: `${owner}/${name}` };
+  return { host: normalizedHost, owner, name, fullName: `${owner}/${name}` };
 }
 
 // Parses https://, ssh:// and git@host: remote URLs into host, owner and name.
@@ -90,7 +91,7 @@ export function parseRemoteUrl(raw: string): ParsedGitHubRemote | null {
 }
 
 export function formatRemoteNoticeId(remote: Pick<ParsedGitHubRemote, "host" | "owner" | "name">): string {
-  return `${remote.host}/${remote.owner.toLowerCase()}/${remote.name.toLowerCase()}`;
+  return `${remote.host.toLowerCase()}/${remote.owner.toLowerCase()}/${remote.name.toLowerCase()}`;
 }
 
 export type PreparedNotice = { hash: string; seen_at: string; [key: string]: unknown };

@@ -225,7 +225,7 @@ In your home folder, under `~/.openqodex/` (`OPENQODEX_HOME` moves it). The reco
 
 In the repository, under `.openqodex/` only:
 
-- `config.yaml` and `custom-instructions.md`: the team's config and instructions for the reviewer, created once and never touched after. They are meant to be committed.
+- `config.yaml` and `custom-instructions.md`: the team's config and instructions for the reviewer. They are meant to be committed. `custom-instructions.md` is never touched after creation. A local `review` can update `.openqodex/config.yaml` once to add missing default reviewer entries, models, or medium effort. That happens only outside CI without `--config`, `--report-dir`, `--reviewer`, or `--side-by-side`. It never overwrites explicit values or a legacy root `.openqodex.yaml`. OpenQodex prints one line when it writes defaults. Review and commit the updated file.
 - `.gitignore`: keeps the run state below out of git, so after the first run `git status` shows only the two files above and the `.gitignore`.
 - `reviews/<time>-<id>/`: one folder per run, holding the brief, the scan result, the reviewer's answer, the list of its tool calls and the reports, `report.html` among them. OpenQodex keeps the newest 20.
 - `reviews/history/<yyyy-mm>.jsonl`: append-only local review and comment history, readable by you only (0600). Each line holds no code, file path or finding text. History is kept 365 days, trimmed at the next review in that checkout. OpenQodex never writes to a tracked or unignored history file, never writes in CI and never writes with `--report-dir`.

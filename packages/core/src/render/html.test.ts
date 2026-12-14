@@ -50,7 +50,7 @@ import { makeChange, makeScan } from "../test-fixtures.js";
 import type { Change, CompletionRecord, Report, ReportFinding } from "../types.js";
 import { DISPLAY_MAX_BYTES, DISPLAY_MAX_ROWS, buildDisplay, buildExcerptDisplay, checkDisplay, displayHunks, displayJson } from "./display.js";
 import type { Display, DisplayRow } from "./display.js";
-import { FINDING_CODE_MAX_BYTES, renderHtml } from "./html.js";
+import { FINDING_CODE_MAX_BYTES, renderHtml, renderUnavailableHtml } from "./html.js";
 import { REPORT_JS } from "./html-script.js";
 import { REPORT_CSS } from "./html-style.js";
 import { displayCoverage, summarizeRepoHistory } from "./common.js";
@@ -1071,4 +1071,157 @@ it("keeps supplied and omitted convention notes in Markdown without creating mar
   expect(markdown).not.toContain("<script>");
   expect(markdown).not.toContain("[link](https://example.test)");
   expect(markdown).not.toContain("\n# Heading");
+});
+
+describe("verdict consistency across HTML, receipt, markdown and terminal", () => {
+  const paths = { html: "/r/report.html", md: "/r/report.md", color: false };
+  const candidate = (reviewSeverity: "critical" | "major" | "minor") => ({
+    id: "c1",
+    source: "semgrep" as const,
+    ruleId: "python.sql",
+    token: "semgrep:python.sql",
+    filePath: "app/search.py",
+    lineStart: 14,
+    lineEnd: 14,
+    severity: (reviewSeverity === "critical" ? "critical" : reviewSeverity === "major" ? "high" : "medium") as "critical" | "high" | "medium",
+    message: "SQL query built from input",
+    reference: null,
+    reviewSeverity,
+  });
+
+  it("never tells the developer to push when a complete report is blocked only by unchecked scanner candidates", () => {
+    const change = fixtureChange();
+    const blocked = report(change, {
+      verdict: "blocked",
+      block_on_severity: "major",
+      findings: [],
+      not_reviewed: [candidate("major")],
+    });
+    const html = renderHtml({ report: blocked, display: null, version: "0.0.0-test" });
+    expect(html).toContain("Do not push yet.");
+    expect(html).toContain("One unchecked scanner candidate is at or above major.");
+    expect(html).toContain("Review the unchecked scanner candidates, then run the review again:");
+    expect(html).toContain('id="unchecked"');
+    expect(html).toContain("semgrep:python.sql");
+    expect(html).not.toContain("Nothing to fix");
+    expect(html).not.toContain("git push");
+    expect(html).not.toContain("Zero findings are at or above");
+    expect(html).not.toContain("0 findings are at or above");
+
+    const receipt = renderReceipt(blocked, paths);
+    expect(receipt.split("\n")[0]).toContain("Blocked: 1 finding at or above major");
+    expect(receipt).toContain("Unchecked scanner candidates (1, count toward the verdict):");
+    expect(receipt).toContain("c1 at app/search.py:14");
+    expect(receipt).toContain("Review the unchecked scanner candidates, then run again: openqodex review");
+    expect(receipt).not.toContain("Fix these before you push:");
+
+    const md = renderReview(blocked, { format: "markdown" });
+    expect(md).toContain("## Unchecked scanner candidates (1)");
+    expect(md).toContain("No confirmed findings on the changed lines.");
+    expect(md).toContain("c1 at app/search.py:14");
+
+    const term = renderReview(blocked, { format: "terminal", color: false });
+    expect(term).toContain("Unchecked scanner candidates (1)");
+    expect(term).toContain("c1 at app/search.py:14");
+  });
+
+  it("handles a complete report blocked by unchecked candidates when non-blocking findings are also present", () => {
+    const change = fixtureChange();
+    const blocked = report(change, {
+      verdict: "blocked",
+      block_on_severity: "major",
+      findings: [agentFinding({ severity: "minor", title: "Small issue" })],
+      not_reviewed: [candidate("major")],
+    });
+    const html = renderHtml({ report: blocked, display: null, version: "0.0.0-test" });
+    expect(html).toContain("Do not push yet.");
+    expect(html).not.toContain("git push");
+    expect(html).toContain('id="unchecked"');
+
+    const receipt = renderReceipt(blocked, paths);
+    expect(receipt).not.toContain("Fix these before you push:");
+    expect(receipt).toContain("Below the block level, number 1: 1 minor.");
+    expect(receipt).toContain("Unchecked scanner candidates (1, count toward the verdict):");
+  });
+
+  it("handles a complete report blocked by both findings and unchecked scanner candidates", () => {
+    const change = fixtureChange();
+    const blocked = report(change, {
+      verdict: "blocked",
+      block_on_severity: "major",
+      findings: [agentFinding({ severity: "major", title: "Confirmed issue" })],
+      not_reviewed: [candidate("critical")],
+    });
+    const html = renderHtml({ report: blocked, display: null, version: "0.0.0-test" });
+    expect(html).toContain("One finding and 1 unchecked scanner candidate are at or above major.");
+    expect(html).toContain('id="unchecked"');
+    expect(html).not.toContain("git push");
+  });
+
+  it("never prints git push or Passed on a blocked report with null threshold, incomplete, or unavailable", () => {
+    const change = fixtureChange();
+    const blockedNoThreshold = report(change, {
+      verdict: "blocked",
+      block_on_severity: null,
+      findings: [],
+      not_reviewed: [],
+    });
+    const blockedHtml = renderHtml({ report: blockedNoThreshold, display: null, version: "0.0.0-test" });
+    expect(blockedHtml).toContain("Do not push yet.");
+    expect(blockedHtml).not.toContain("git push");
+    expect(blockedHtml).not.toContain("Nothing to fix");
+    expect(renderReceipt(blockedNoThreshold, paths).split("\n")[0]).toMatch(/^Blocked/);
+    expect(renderMarkdown(blockedNoThreshold)).not.toContain("Passed");
+
+    const incompleteNoRecord = report(change, {
+      verdict: "incomplete",
+      completion: undefined,
+      findings: [],
+    });
+    const incHtml = renderHtml({ report: incompleteNoRecord, display: null, version: "0.0.0-test" });
+    expect(incHtml).toContain("Wait to push.");
+    expect(incHtml).not.toContain("git push");
+    expect(renderReceipt(incompleteNoRecord, paths).split("\n")[0]).toMatch(/^Review incomplete:/);
+    expect(renderMarkdown(incompleteNoRecord)).toContain("Review incomplete:");
+    expect(renderMarkdown(incompleteNoRecord)).not.toContain("Passed");
+
+    const unavailHtml = renderUnavailableHtml({
+      changeId: change.id,
+      reasons: ["claude failed"],
+      candidatesPath: "/r/candidates.json",
+      fallback: "openqodex review --agent",
+      version: "0.0.0-test",
+    });
+    expect(unavailHtml).toContain("No reviewer could start.");
+    expect(unavailHtml).not.toContain("git push");
+  });
+
+  it("keeps clean and warned complete reports clear to push without contradicting unchecked candidates", () => {
+    const change = fixtureChange();
+    const clean = report(change, {
+      verdict: "passed",
+      block_on_severity: "major",
+      findings: [],
+      not_reviewed: [],
+      scanners: report(change).scanners.filter((s) => s.status !== "not_installed"),
+    });
+    const cleanHtml = renderHtml({ report: clean, display: null, version: "0.0.0-test" });
+    expect(cleanHtml).toContain("Clear to push.");
+    expect(cleanHtml).toContain("Nothing to fix. Push when you are ready:");
+    expect(cleanHtml).toContain("git push");
+
+    const warnedUnchecked = report(change, {
+      verdict: "passed",
+      block_on_severity: "major",
+      findings: [],
+      not_reviewed: [candidate("minor")],
+    });
+    const warnedHtml = renderHtml({ report: warnedUnchecked, display: null, version: "0.0.0-test" });
+    expect(warnedHtml).toContain("Passed with warnings");
+    expect(warnedHtml).toContain("One unchecked scanner candidate does not block.");
+    expect(warnedHtml).toContain("No blocking finding. Push when you are ready:");
+    expect(warnedHtml).toContain('id="unchecked"');
+    expect(warnedHtml).not.toContain("Nothing to fix");
+    expect(renderReceipt(warnedUnchecked, paths)).toContain("1 scanner candidate was not checked by the reviewer and counts toward the verdict");
+  });
 });

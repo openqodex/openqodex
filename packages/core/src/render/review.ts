@@ -289,7 +289,7 @@ function colorSeverity(c: ReturnType<typeof pc.createColors>, sev: Severity, tex
 export function renderReceipt(report: Report, opts: { html: string; md: string; color?: boolean }): string {
   const c = pc.createColors(opts.color === true);
   const record = report.completion;
-  const complete = record === undefined || record.status === "complete";
+  const complete = report.verdict !== "incomplete" && (record === undefined || record.status === "complete");
   const { ordered, open, rest, threshold } = openFindings(report);
   const { files, additions, deletions } = report.stats;
   const cause = incompleteCause(record);
@@ -333,7 +333,7 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
   if (ordered.length > 0) {
     if (!complete) {
       blockFindings.push(`Findings so far: ${ordered.length}. More can be missing.`);
-    } else if (report.verdict === "blocked" && threshold !== null) {
+    } else if (report.verdict === "blocked" && threshold !== null && open.length > 0) {
       blockFindings.push("Fix these before you push:");
     } else if (open.length > 0) {
       blockFindings.push("Look at these first:");
@@ -386,16 +386,22 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
   }
 
   const notReviewed = report.not_reviewed ?? [];
-  if (!complete && notReviewed.length > 0) {
-    blockFindings.push(`${UNCHECKED} (${notReviewed.length}):`);
-    for (const cand of notReviewed.slice(0, MAX_RECEIPT_UNCHECKED)) {
-      blockFindings.push(display(`${cand.id} at ${candidateLocation(cand)}: ${cand.source} ${cand.ruleId} (${cand.reviewSeverity}): ${firstLine(cand.message)}`));
+  if (notReviewed.length > 0) {
+    if (!complete || report.verdict === "blocked") {
+      blockFindings.push(
+        !complete
+          ? `${UNCHECKED} (${notReviewed.length}):`
+          : `Unchecked scanner candidates (${notReviewed.length}, count toward the verdict):`,
+      );
+      for (const cand of notReviewed.slice(0, MAX_RECEIPT_UNCHECKED)) {
+        blockFindings.push(display(`${cand.id} at ${candidateLocation(cand)}: ${cand.source} ${cand.ruleId} (${cand.reviewSeverity}): ${firstLine(cand.message)}`));
+      }
+      if (notReviewed.length > MAX_RECEIPT_UNCHECKED) {
+        blockFindings.push(`  and ${notReviewed.length - MAX_RECEIPT_UNCHECKED} more; the report names each one`);
+      }
+    } else {
+      blockFindings.push(`${plural(notReviewed.length, "scanner candidate was", "scanner candidates were")} not checked by the reviewer and ${notReviewed.length === 1 ? "counts" : "count"} toward the verdict; the report lists them.`);
     }
-    if (notReviewed.length > MAX_RECEIPT_UNCHECKED) {
-      blockFindings.push(`  and ${notReviewed.length - MAX_RECEIPT_UNCHECKED} more; the report names each one`);
-    }
-  } else if (notReviewed.length > 0) {
-    blockFindings.push(`${plural(notReviewed.length, "scanner candidate was", "scanner candidates were")} not checked by the reviewer and count toward the verdict; the report lists them.`);
   }
 
   // Block 3: what was examined, usage, refused requests, convention notes.
@@ -422,6 +428,8 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
   const blockNext: string[] = [`Report: ${opts.html}`, `Markdown: ${opts.md}`];
   if (complete && report.verdict === "blocked" && open.length > 0) {
     blockNext.push(`Print findings in full: ${c.bold(`openqodex findings ${open.map((_, i) => i + 1).join(",")}`)}`);
+  } else if (complete && report.verdict === "blocked" && notReviewed.length > 0) {
+    blockNext.push(`Review the unchecked scanner candidates, then run again: ${c.bold("openqodex review")}`);
   }
   blockNext.push(`Review on every pull request: ${CLOSING_URL}`);
 
@@ -526,7 +534,7 @@ function mdFindingBlock(f: ReportFinding, n: number): string[] {
 
 function renderMarkdownReview(report: Report, specs?: readonly ReviewerSpec[]): string {
   const c = report.completion;
-  const complete = c?.status === "complete";
+  const complete = report.verdict !== "incomplete" && c?.status === "complete";
   const { ordered, open, rest, threshold } = openFindings(report);
   const cause = incompleteCause(c);
   const { files, additions, deletions } = report.stats;
@@ -584,7 +592,14 @@ function renderMarkdownReview(report: Report, specs?: readonly ReviewerSpec[]): 
   // Findings.
   if (ordered.length === 0) {
     out.push(complete ? "## Findings (0)" : "## Findings so far (0)", "");
-    out.push(complete ? "No findings on the changed lines." : "None yet. The change was not fully reviewed.", "");
+    out.push(
+      complete
+        ? notReviewed.length > 0
+          ? "No confirmed findings on the changed lines. See the unchecked scanner candidates below."
+          : "No findings on the changed lines."
+        : "None yet. The change was not fully reviewed.",
+      "",
+    );
   } else {
     if (open.length > 0) {
       const heading = !complete
@@ -613,10 +628,15 @@ function renderMarkdownReview(report: Report, specs?: readonly ReviewerSpec[]): 
     }
   }
 
-  // Unchecked scanner candidates (incomplete reviews only, kept visible).
-  if (!complete && notReviewed.length > 0) {
-    out.push(`## ${UNCHECKED} (${notReviewed.length})`, "");
-    out.push("The scanners found these. No reviewer checked them, so each may be a real problem or a false alarm.", "");
+  // Unchecked scanner candidates (kept visible whenever present).
+  if (notReviewed.length > 0) {
+    out.push(`## ${complete ? "Unchecked scanner candidates" : UNCHECKED} (${notReviewed.length})`, "");
+    out.push(
+      complete
+        ? "The scanners found these. No reviewer checked them, so they count toward the verdict."
+        : "The scanners found these. No reviewer checked them, so each may be a real problem or a false alarm.",
+      "",
+    );
     for (const cand of notReviewed) {
       out.push(
         `### ${markdownText(cand.id)} at ${markdownText(candidateLocation(cand))}: ${markdownText(cand.ruleId)}`,
@@ -747,7 +767,7 @@ function renderMarkdownReview(report: Report, specs?: readonly ReviewerSpec[]): 
 function renderTerminalReview(report: Report, opts: { color?: boolean; specs?: readonly ReviewerSpec[] }): string {
   const c = pc.createColors(opts.color === true);
   const record = report.completion;
-  const complete = record?.status === "complete";
+  const complete = report.verdict !== "incomplete" && record?.status === "complete";
   const { ordered } = openFindings(report);
   const cause = incompleteCause(record);
   const { files, additions, deletions } = report.stats;
@@ -770,7 +790,7 @@ function renderTerminalReview(report: Report, opts: { color?: boolean; specs?: r
     const risk = impactLine(report);
     if (risk) out.push(display(risk));
     out.push("", c.bold(`Findings (${ordered.length})`));
-    if (ordered.length === 0) out.push("No findings on the changed lines.");
+    if (ordered.length === 0) out.push(report.not_reviewed.length > 0 ? "No confirmed findings on the changed lines." : "No findings on the changed lines.");
   }
 
   const pushFinding = (f: ReportFinding, n: number) => {
@@ -812,8 +832,8 @@ function renderTerminalReview(report: Report, opts: { color?: boolean; specs?: r
     for (const g of groups) out.push(display(`  ${g.key} (${g.worst}): ${plural(g.count, "result", "results")} in ${plural(g.files, "file", "files")}`));
   }
 
-  if (!complete && report.not_reviewed.length > 0) {
-    out.push("", c.bold(`${UNCHECKED} (${report.not_reviewed.length})`));
+  if (report.not_reviewed.length > 0) {
+    out.push("", c.bold(`${complete ? "Unchecked scanner candidates" : UNCHECKED} (${report.not_reviewed.length})`));
     for (const cand of report.not_reviewed) {
       out.push(display(`${cand.id} at ${candidateLocation(cand)}: ${cand.source} ${cand.ruleId} (${cand.reviewSeverity}): ${firstLine(cand.message)}`));
     }

@@ -289,10 +289,31 @@ describe("hook check: which commands are pushes", () => {
     expect(Date.now() - started).toBeLessThan(8000);
   });
 
-  it("OPENQODEX_SKIP=1 abstains and says so", () => {
+  it("OPENQODEX_SKIP=1 abstains and says so once in an opted-in repo without a git pre-push hook", () => {
     const r = check(s, "git push", { env: { OPENQODEX_SKIP: "1" } });
     expect(r.stdout).toContain("OpenQodex check skipped (OPENQODEX_SKIP is set)");
     expect(r.stdout).not.toContain("permissionDecision");
+  });
+
+  it("OPENQODEX_SKIP=1 prints nothing in a repository with no OpenQodex settings file", () => {
+    const unopted = sandbox();
+    const r = check(unopted, "git push", { env: { OPENQODEX_SKIP: "1" } });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toBe("");
+  });
+
+  it("OPENQODEX_SKIP=1 prints nothing from hook check when a git pre-push hook is active, and speaks when --no-verify bypasses it", () => {
+    const withHook = sandbox({ ".openqodex/config.yaml": "version: 1\n" });
+    const inst = cli(withHook, ["hook", "install", "--yes"]);
+    expect(inst.status, inst.stderr).toBe(0);
+
+    const normal = check(withHook, "git push", { env: { OPENQODEX_SKIP: "1" } });
+    expect(normal.status, normal.stderr).toBe(0);
+    expect(normal.stdout).toBe("");
+
+    const bypass = check(withHook, "git push --no-verify", { env: { OPENQODEX_SKIP: "1" } });
+    expect(bypass.status, bypass.stderr).toBe(0);
+    expect(bypass.stdout).toContain("OpenQodex check skipped (OPENQODEX_SKIP is set)");
   });
 });
 

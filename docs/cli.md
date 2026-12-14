@@ -60,20 +60,19 @@ openqodex review <branch | #number | pull request link> [--base <ref>] [--review
   OpenQodex splits the change into units.
   A unit holds a few small files, one measured part or one structural summary.
   A structural summary is text that code builds from a parsed file instead of its source lines; see [Structural summaries](claude-code-review.md#structural-summaries).
-  Each unit gets two finder sessions in fresh processes.
-  One checks correctness and safety.
-  The other checks interfaces and conventions.
+  Each unit gets one finder session in a fresh process.
+  It checks correctness, safety, interfaces and conventions.
   Each finder gets the unit's changed ranges, nearby code and matching patterns.
   Each changed range shows up to three unchanged lines on each side, for reading only.
   A verifier refutes a defect on an unchanged line that was there before the change.
-  The interfaces finder also gets the callers of each changed declaration in other files.
+  The finder also gets the callers of each changed declaration in other files.
   Callers in code come before callers in test files.
   Then callers in files the change touched come first, then the code graph's callers, then matches by name.
   At most 8 callers per declaration are shown, and the brief says how many were cut.
   Each changed declaration gets a caller before any gets a second, so one declaration cannot use the whole block.
-  When the code graph answered, the finders' work steps first tell them to read the graph's callers and callees.
-  The interfaces finder's steps also name its block of caller code.
-  The finders' steps also name the graph's answer files, for graph results a list in the brief cut short.
+  When the code graph answered, the finder's work steps first tell it to read the graph's callers and callees.
+  Its steps also name its block of caller code.
+  Its steps also name the graph's answer files, for graph results a list in the brief cut short.
   Those files hold only callers the graph found. A finder searches for cut name matches with its tools.
   A verifier starts from the cited lines. It reads the graph only for a claim about callers, callees or overrides.
   Finders name candidate defects with the lines that show them.
@@ -113,6 +112,8 @@ openqodex review <branch | #number | pull request link> [--base <ref>] [--review
 - `--timeout <seconds>`: stop the reviewer after this long, counted from before the scan.
   The default for a change, branch or pull request is 1800 seconds, or 30 minutes.
   `--all` defaults to 7200 seconds, or 2 hours.
+  OpenQodex also stops any reviewer session that prints no output for 5 minutes.
+  It retries that session once when time remains and the review boundary holds.
   The maximum is 2147483 seconds, about 24 days, the longest a timer holds.
   A larger value exits 2 before anything runs.
   A timed-out review is incomplete and exits 2.
@@ -332,7 +333,7 @@ Posts or edits one public comment on your open `github.com` pull request under y
 
 This command supports `github.com` only. It matches the pushed commit to a complete review by base commit and tree. One comment per pull request is edited in place using a hidden marker.
 
-The comment holds the short commit hash and a note that OpenQodex checked it before push. When the review covered the whole pull request with no open findings, it says so. In that case, it can also state an earlier review's issue count. It never says "fixed". It never states open finding counts or severities.
+The comment holds the short commit hash and a note that OpenQodex checked it. When the review covered the whole pull request with no open findings, it says so. In that case, it can also state an earlier review's issue count. It never says "fixed". It never states open finding counts or severities.
 
 OpenQodex calls the GitHub CLI (`gh`) to read your login, open pull requests and comments. When the local default branch pointer is missing, it asks GitHub for the repository's default branch. OpenQodex reads no token.
 

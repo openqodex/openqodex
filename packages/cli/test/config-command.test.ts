@@ -26,11 +26,36 @@ describe("openqodex config and doctor Your settings", () => {
     expect(r.stdout).toMatch(/review\.severity_threshold +major \(project config\)/);
     expect(r.stdout).toMatch(/review\.reviewer_web +off \(machine config: retired reviewer_web\)/);
     expect(r.stdout).toMatch(/review\.stages +true \(default\)/);
+    expect(r.stdout).toMatch(/review\.pr_comment +on \(default\)/);
     expect(r.stdout).toMatch(/update +off \(machine config\)/);
+    expect(r.stdout).toMatch(/pr_comment +on \(default\)/);
     expect(r.stdout).toMatch(/providers +openrouter \(machine config\)/);
     expect(r.stdout).toMatch(/openqodex_telemetry +0 \(environment: OPENQODEX_TELEMETRY\)/);
     expect(r.stdout).not.toContain("(config.yaml)");
     expect(r.stdout).not.toMatch(/\([^)]*\([^)]*\)\)/);
+  });
+
+  it("shows review.pr_comment and machine pr_comment with effective values and sources in config and doctor", () => {
+    const s = sandbox({
+      ".openqodex/config.yaml": "version: 1\nreview:\n  pr_comment: off\n",
+    });
+    mkdirSync(s.oqHome, { recursive: true, mode: 0o700 });
+    writeFileSync(join(s.oqHome, "config.yaml"), "pr_comment: off\n", { mode: 0o600 });
+
+    const cfg = cli(s, ["config"], { env: { OPENQODEX_TELEMETRY: "0", OPENQODEX_AUTO_UPDATE: "" } });
+    expect(cfg.status, cfg.stderr).toBe(0);
+    expect(cfg.stdout).toMatch(/review\.pr_comment +off \(project config\)/);
+    expect(cfg.stdout).toMatch(/pr_comment +off \(machine config\)/);
+
+    const doc = cli(s, ["doctor"], { env: { OPENQODEX_TELEMETRY: "0" } });
+    expect(doc.status, doc.stderr).toBe(0);
+    const yourSettings = doc.stdout.slice(doc.stdout.indexOf("Your settings"), doc.stdout.indexOf("\nUpdates"));
+    expect(yourSettings).toMatch(/pr_comment +off \(machine config\)/);
+
+    const offlineDoc = cli(s, ["doctor"], { env: { OPENQODEX_TELEMETRY: "0", OPENQODEX_OFFLINE: "1" } });
+    expect(offlineDoc.status, offlineDoc.stderr).toBe(0);
+    const offlineSettings = offlineDoc.stdout.slice(offlineDoc.stdout.indexOf("Your settings"), offlineDoc.stdout.indexOf("\nUpdates"));
+    expect(offlineSettings).toMatch(/pr_comment +off \(environment: OPENQODEX_OFFLINE=1\)/);
   });
 
   it("doctor lists providers and openqodex_telemetry under Your settings with machine config source and one pair of brackets", () => {

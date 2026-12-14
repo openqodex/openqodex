@@ -54,7 +54,7 @@ An earlier section written by a previous version is replaced on the next `init` 
 
 The skill tells the agent to run one command, `review`, wait for it, and show you what it prints: a receipt with the verdict, the deciding findings (each with its number, severity, category, title, location and why it matters), counts for any remaining items, and the absolute path of `report.html`. The agent then asks you "Fix all, or tell me which?" and fixes only the findings you name; `findings <numbers>` prints those in full for it. When you already said what to fix, such as "review and fix everything", it does that without asking again. This is an instruction to the agent, not a lock: the agent can open the report files, and the push gate and your own permission prompts still apply. The agent does not review the change itself and starts no subagent. `review` starts a fresh reviewer process with no memory of the agent's session, inside a frozen copy of the change. Claude Code starts with none of your settings or instruction files and read, search and list tools only. Codex starts in a read-only sandbox with none of your config or the repository's instruction files; it still loads your global `~/.codex/AGENTS.md`. The report says which reviewer ran; the tool writes that line, never the model.
 
-A review can take minutes. OpenQodex stops the reviewer after 30 minutes for a change and after 2 hours for `--all`. Agents often stop a command sooner, so the skill tells the agent to run it in the background; `review` prints a line every 15 seconds while the reviewer works.
+A review can take minutes. OpenQodex stops the reviewer after 30 minutes for a change and after 2 hours for `--all`. It also stops a silent reviewer session after 5 minutes and retries once when time remains. Agents often stop a command sooner, so the skill tells the agent to run it in the background; `review` prints a line every 15 seconds while the reviewer works.
 
 The reviewer edits nothing and runs none of the repository's code. Claude Code has no shell. Codex has a shell whose commands can read the copy of the change and the system folders, and cannot write or reach the network.
 
@@ -79,7 +79,7 @@ Inside a repository, `init` creates two files in `.openqodex/`, and so does the 
 
 The brief can also quote [convention files](config.md#convention-files) chosen by the developer. Never add a path on your own. Ask which files the reviewer may use, then set only what they name.
 
-Both are meant to be committed, so the whole team shares them. A file that exists is never touched. `.openqodex/.gitignore` keeps the review reports out of git, so after the first run `git status` shows only these files and the `.gitignore`. A review adds `reviews/history/` to it when that path is not ignored.
+Both are meant to be committed, so the whole team shares them. An existing `custom-instructions.md` is never touched. A local `review` can update `.openqodex/config.yaml` once to add missing default reviewers, models, or medium effort. It prints one line when it does, so you can review and commit the change. `.openqodex/.gitignore` keeps the review reports out of git, so after the first run `git status` shows only these files and the `.gitignore`. A review adds `reviews/history/` to it when that path is not ignored.
 
 ## User scope and project scope
 

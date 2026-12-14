@@ -11,6 +11,7 @@
 // no outside request. Secrets are redacted in the display model and report
 // before this runs.
 import { createHash } from "node:crypto";
+import { atOrAbove } from "../severity.js";
 import type { Candidate, ImpactEdge, ImpactSummary, Report, ReportFinding, ReviewerSessionRecord, Severity } from "../types.js";
 import { findingSource, passedLines } from "../types.js";
 import type { Display, DisplayFile, DisplayRow } from "./display.js";
@@ -569,7 +570,7 @@ export function renderHtml(input: HtmlInput): string {
   const impactData = impactRan ? impactCounts(impact) : null;
 
   // ---------- hero ----------
-  const blockers = threshold !== null ? openCount : 0;
+  const blockingCandidates = threshold !== null ? notReviewed.filter((c) => atOrAbove(c.reviewSeverity, threshold)) : [];
   const cause = incompleteCause(completion);
   const stateWord = verdictShort(report);
   const tone = !complete ? "wait" : report.verdict === "blocked" ? "fail" : "pass";
@@ -580,11 +581,19 @@ export function renderHtml(input: HtmlInput): string {
       : cause.timeout
         ? "The reviewer timed out."
         : "The review did not finish."
-    : report.verdict === "blocked" && threshold !== null
-      ? `${smallWord(blockers)} ${blockers === 1 ? "finding is" : "findings are"} at or above ${threshold}.`
+    : report.verdict === "blocked"
+      ? threshold !== null && openCount > 0 && blockingCandidates.length > 0
+        ? `${smallWord(openCount)} ${openCount === 1 ? "finding" : "findings"} and ${blockingCandidates.length} unchecked scanner ${blockingCandidates.length === 1 ? "candidate" : "candidates"} are at or above ${threshold}.`
+        : threshold !== null && openCount > 0
+          ? `${smallWord(openCount)} ${openCount === 1 ? "finding is" : "findings are"} at or above ${threshold}.`
+          : threshold !== null && blockingCandidates.length > 0
+            ? `${smallWord(blockingCandidates.length)} unchecked scanner ${blockingCandidates.length === 1 ? "candidate is" : "candidates are"} at or above ${threshold}.`
+            : "This review blocked the push."
       : findings.length > 0
         ? `${smallWord(findings.length)} ${findings.length === 1 ? "finding does" : "findings do"} not block.`
-        : "The review found nothing on the changed lines.";
+        : notReviewed.length > 0
+          ? `${smallWord(notReviewed.length)} unchecked scanner ${notReviewed.length === 1 ? "candidate does" : "candidates do"} not block.`
+          : "The review found nothing on the changed lines.";
 
   const vLine = verdictLine(report);
   const noFindingsGap = complete && vLine.startsWith("No findings from ");
@@ -596,11 +605,20 @@ export function renderHtml(input: HtmlInput): string {
         ? `${group(unreadCount)} of ${group(totalRanges)} changed ranges were not examined. An incomplete review does not block a push.`
         : "An incomplete review does not block a push.";
   } else if (report.verdict === "blocked" && threshold !== null) {
-    const below = findings.length - blockers;
+    const below = findings.length - openCount + (notReviewed.length - blockingCandidates.length);
     const baseSub =
-      below > 0
-        ? `The block level is ${threshold}. ${plural(below, "finding is", "findings are")} below it and do not block.`
-        : `The block level is ${threshold}. Every finding stops the push.`;
+      blockingCandidates.length > 0
+        ? below > 0
+          ? `The block level is ${threshold}. Unchecked scanner candidates count toward the verdict. ${plural(below, "item is", "items are")} below it.`
+          : `The block level is ${threshold}. Unchecked scanner candidates count toward the verdict.`
+        : below > 0
+          ? `The block level is ${threshold}. ${plural(below, "finding is", "findings are")} below it and do not block.`
+          : openCount > 0
+            ? `The block level is ${threshold}. Every finding stops the push.`
+            : `The block level is ${threshold}. Check the report before you push.`;
+    sub = hasScannerGap ? `${baseSub} ${vLine}.` : baseSub;
+  } else if (report.verdict === "blocked") {
+    const baseSub = "Check the report before you push.";
     sub = hasScannerGap ? `${baseSub} ${vLine}.` : baseSub;
   } else if (noFindingsGap) {
     sub = `${vLine}.`;
@@ -613,9 +631,15 @@ export function renderHtml(input: HtmlInput): string {
   const blockNumbers = openList.map((_, i) => i + 1);
   const next = !complete
     ? `<div class="next"><span class="next-label">${cause.timeout ? "Run it again with more time, for example one hour:" : "Run the review again:"}</span>${cmdBox(cause.timeout ? "openqodex review --timeout 3600" : "openqodex review")}${findings.length > 0 ? `<a class="jump" href="#findings">See the ${findings.length} findings so far</a>` : ""}</div>`
-    : report.verdict === "blocked" && blockers > 0
-      ? `<div class="next"><span class="next-label">Fix ${blockNumbers.length === 1 ? "finding" : "findings"} ${formatNumberList(blockNumbers)}, then run the review again:</span>${cmdBox("openqodex review")}<button type="button" class="btn btn-primary js-only" data-copy-open>Copy the ${blockers} blocking ${blockers === 1 ? "finding" : "findings"} as a prompt</button><span class="copy-note js-only">${esc(COPY_DATA_NOTE)}</span></div>`
-      : `<div class="next"><span class="next-label">${findings.length > 0 ? "No blocking finding. Push when you are ready:" : "Nothing to fix. Push when you are ready:"}</span>${cmdBox("git push")}</div>`;
+    : report.verdict === "blocked"
+      ? openCount > 0 && blockingCandidates.length > 0
+        ? `<div class="next"><span class="next-label">Fix ${blockNumbers.length === 1 ? "finding" : "findings"} ${formatNumberList(blockNumbers)} and check the unchecked scanner candidates, then run the review again:</span>${cmdBox("openqodex review")}<button type="button" class="btn btn-primary js-only" data-copy-open>Copy the ${openCount} blocking ${openCount === 1 ? "finding" : "findings"} as a prompt</button><a class="jump" href="#unchecked">See the ${notReviewed.length} unchecked ${notReviewed.length === 1 ? "candidate" : "candidates"}</a><span class="copy-note js-only">${esc(COPY_DATA_NOTE)}</span></div>`
+        : openCount > 0
+          ? `<div class="next"><span class="next-label">Fix ${blockNumbers.length === 1 ? "finding" : "findings"} ${formatNumberList(blockNumbers)}, then run the review again:</span>${cmdBox("openqodex review")}<button type="button" class="btn btn-primary js-only" data-copy-open>Copy the ${openCount} blocking ${openCount === 1 ? "finding" : "findings"} as a prompt</button><span class="copy-note js-only">${esc(COPY_DATA_NOTE)}</span></div>`
+          : blockingCandidates.length > 0
+            ? `<div class="next"><span class="next-label">Review the unchecked scanner candidates, then run the review again:</span>${cmdBox("openqodex review")}<a class="jump" href="#unchecked">See the ${notReviewed.length} unchecked ${notReviewed.length === 1 ? "candidate" : "candidates"}</a></div>`
+            : `<div class="next"><span class="next-label">Review the report, then run the review again:</span>${cmdBox("openqodex review")}</div>`
+      : `<div class="next"><span class="next-label">${findings.length > 0 || notReviewed.length > 0 ? "No blocking finding. Push when you are ready:" : "Nothing to fix. Push when you are ready:"}</span>${cmdBox("git push")}</div>`;
 
   const hero = `<section class="hero">
 <p class="state tone-${tone}"><i></i>${esc(stateWord)}</p>
@@ -675,7 +699,9 @@ ${ran.length > 0 ? `<span class="names">${ran.map((s) => `<code>${text(s.scanner
 ${
     findings.length > 0
       ? `${meter(sevParts, severityBreakdown(findings.map((f) => f.severity)))}<ul><li>${fSev.map(([s, n]) => `<b>${n}</b> ${s}`).join(", ")}</li><li><b>${fromReviewer.length}</b> from the reviewer, <b>${fromScanner.length}</b> from scanners</li></ul>`
-      : `<ul><li>Nothing found on the changed lines.</li><li>${keptTotal === 0 ? `${plural(rawTotal, "scanner result")}, none on a changed line.` : `${plural(keptTotal, "scanner result")} on changed lines, all dismissed.`}</li></ul>`
+      : notReviewed.length > 0
+        ? `<ul><li>No confirmed findings on the changed lines.</li><li><b>${group(notReviewed.length)}</b> unchecked scanner ${notReviewed.length === 1 ? "candidate" : "candidates"} on changed lines.</li></ul>`
+        : `<ul><li>Nothing found on the changed lines.</li><li>${keptTotal === 0 ? `${plural(rawTotal, "scanner result")}, none on a changed line.` : `${plural(keptTotal, "scanner result")} on changed lines, all dismissed.`}</li></ul>`
   }</li>`;
 
   // Session bar chart (folded on phone widths per decision 7).
@@ -698,9 +724,11 @@ ${sessionChart(sessions, completedFinders, completedCheckers, timedOutSessions, 
   const candTotal = completion?.candidates.total ?? keptTotal;
   const scannerNote =
     candTotal > 0
-      ? fromScanner.length > 0
-        ? `Scanners raised ${plural(candTotal, "result")} on changed lines. The reviewer confirmed ${fromScanner.length} and dismissed ${dropped.length}.`
-        : `Scanners raised ${plural(candTotal, "result")} on changed lines. The reviewer checked each one and dismissed ${dropped.length === candTotal ? `all ${dropped.length}` : dropped.length}.`
+      ? notReviewed.length > 0
+        ? `Scanners raised ${plural(candTotal, "result")} on changed lines. Confirmed ${fromScanner.length}, dismissed ${dropped.length}, left ${notReviewed.length} unchecked.`
+        : fromScanner.length > 0
+          ? `Scanners raised ${plural(candTotal, "result")} on changed lines. The reviewer confirmed ${fromScanner.length} and dismissed ${dropped.length}.`
+          : `Scanners raised ${plural(candTotal, "result")} on changed lines. The reviewer checked each one and dismissed ${dropped.length === candTotal ? `all ${dropped.length}` : dropped.length}.`
       : `Scanners raised ${plural(rawTotal, "result")}. None is on a changed line.`;
 
   const caughtBy = `<div class="caught-by">
@@ -715,18 +743,26 @@ ${sessionChart(sessions, completedFinders, completedCheckers, timedOutSessions, 
 ${
     topCatch
       ? `<a class="top-catch" href="#f1"><span class="lab">The most serious catch</span>${sevWord(topCatch.severity)}<span class="t">${text(topCatch.title)}</span><span class="w">${text(loc(topCatch))}</span></a>`
-      : `<p>${checkers ? `${plural(checkers, "session")} checked what the first ${finders} raised. None of it held.` : "No finding on the changed lines."}</p>`
+      : notReviewed.length > 0
+        ? `<p>${plural(notReviewed.length, "scanner candidate was", "scanner candidates were")} not checked by the reviewer.</p>`
+        : `<p>${checkers ? `${plural(checkers, "session")} checked what the first ${finders} raised. None of it held.` : "No finding on the changed lines."}</p>`
   }
 </div>`;
 
   // Three plain lines to share in a pull request: no path, no finding text, no code.
   const line1 = !complete
     ? `OpenQodex review: incomplete. ${timedOutSessions > 0 ? `${timedOutSessions} of ${sessions.length} reviewer sessions timed out.` : "The review did not finish."}`
-    : noFindingsGap
-      ? `OpenQodex review: ${vLine}.`
-      : report.verdict === "blocked" && threshold !== null
-        ? `OpenQodex review: blocked. ${plural(blockers, "finding is", "findings are")} at or above ${threshold}.`
-        : `OpenQodex review: passed${findings.length > 0 ? "" : ", no findings"}.`;
+    : report.verdict === "blocked"
+      ? threshold !== null && openCount > 0 && blockingCandidates.length > 0
+        ? `OpenQodex review: blocked. ${plural(openCount, "finding")} and ${plural(blockingCandidates.length, "unchecked scanner candidate")} are at or above ${threshold}.`
+        : threshold !== null && openCount > 0
+          ? `OpenQodex review: blocked. ${plural(openCount, "finding is", "findings are")} at or above ${threshold}.`
+          : threshold !== null && blockingCandidates.length > 0
+            ? `OpenQodex review: blocked. ${plural(blockingCandidates.length, "unchecked scanner candidate is", "unchecked scanner candidates are")} at or above ${threshold}.`
+            : "OpenQodex review: blocked."
+      : noFindingsGap
+        ? `OpenQodex review: ${vLine}.`
+        : `OpenQodex review: passed${findings.length > 0 || notReviewed.length > 0 ? "" : ", no findings"}.`;
   const rangeSummary = !wholeRepo && totalRanges > 0
     ? `${unreadCount > 0 ? `${group(coveredRanges)} of ${group(totalRanges)}` : `all ${group(totalRanges)}`} changed ranges in `
     : "";
@@ -736,7 +772,9 @@ ${
   const line3 =
     findings.length > 0
       ? `${complete ? "Findings" : "Findings so far"}: ${findings.length} (${severityBreakdown(findings.map((f) => f.severity))}).`
-      : `Reviewed before the push${datePart ? ` on ${datePart}` : ""}${input.version ? `, with openqodex ${input.version}` : ""}.`;
+      : notReviewed.length > 0
+        ? `Unchecked scanner candidates: ${notReviewed.length} (${severityBreakdown(notReviewed.map((c) => c.reviewSeverity))}).`
+        : `Reviewed before the push${datePart ? ` on ${datePart}` : ""}${input.version ? `, with openqodex ${input.version}` : ""}.`;
   const summaryLines = [line1, line2, line3];
 
   const share = `<div class="share">
@@ -850,15 +888,15 @@ ${listedCount > 0 ? `<div class="list">\n${findingCards.slice(openCount).join("\
 </section>`
       : `<section class="block" id="findings">
 <h2>${complete ? "Findings" : "Findings so far"} <span class="n">0</span></h2>
-<p class="none-found">${complete ? "No findings on the changed lines. The band above shows what was checked to reach that result." : "None yet. The review did not finish, so findings can be missing."}</p>
+<p class="none-found">${complete ? (notReviewed.length > 0 ? "No confirmed findings on the changed lines. See the unchecked scanner candidates below." : "No findings on the changed lines. The band above shows what was checked to reach that result.") : "None yet. The review did not finish, so findings can be missing."}</p>
 </section>`;
 
-  // ---------- unchecked candidates (only when incomplete and present) ----------
+  // ---------- unchecked candidates (whenever present) ----------
   const uncheckedSection =
-    !complete && notReviewed.length > 0
+    notReviewed.length > 0
       ? `<section class="block" id="unchecked">
-<h2>Unchecked scanner candidates, not a review <span class="n">${notReviewed.length}</span></h2>
-<p class="lead">Scanners raised these results. No reviewer checked them, so each may be a real bug or a false alarm.</p>
+<h2>${complete ? "Unchecked scanner candidates" : "Unchecked scanner candidates, not a review"} <span class="n">${notReviewed.length}</span></h2>
+<p class="lead">${complete ? "Scanners raised these results. No reviewer checked them, so they count toward the verdict." : "Scanners raised these results. No reviewer checked them, so each may be a real bug or a false alarm."}</p>
 <div class="tablewrap"><table class="t stack"><thead><tr><th>Id</th><th>Rule</th><th>Where</th><th>Severity</th><th>Message</th></tr></thead><tbody>${notReviewed
           .map(
             (c) =>

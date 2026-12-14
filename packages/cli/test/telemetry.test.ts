@@ -48,7 +48,7 @@ import { homeEnv } from "../../../tests/home-env.mjs";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 import { run as e2eRun } from "../../../tests/e2e/support.js";
 import { AGENT_ENV, agentFreePath, BIN } from "./init-helpers.js";
-import { checkSubmission, scanReport, type Report } from "@openqodex/core";
+import { ANTIGRAVITY_DEFAULT_MODEL, REVIEWER_SPECS, checkSubmission, scanReport, type Report } from "@openqodex/core";
 import { KEY_CANDIDATE, SQL_CANDIDATE, makeChange, makeConfig, makeManifest, makeScan } from "../../core/src/test-fixtures.js";
 import { canonicalModel, commandProps, commonProps, propertyNames, PUBLIC_MODELS, reviewProps, scanProps, validate, versionOf } from "../src/telemetry/events.js";
 import { telemetryTarget } from "../src/telemetry/config.js";
@@ -1279,6 +1279,18 @@ describe("model names (failure 15)", () => {
     expect(canonicalModel("gemini-3.5-flash")).toBe("gemini-3.5-flash");
     for (const other of ["gpt-42", "claude-opus-9-9", "gemini-4-acme-internal", "google/gemini-private-1", "customerproject", "acme-internal-sonnet", "claude-acme-4-5", "ft:gpt-4o-mini-2024-07-18:acme::abc123", "us.anthropic.claude-acme-4-5-v1:0", "", 42, null]) {
       expect(canonicalModel(other), String(other)).toBe("other");
+    }
+  });
+
+  it("includes every default model from REVIEWER_SPECS and ANTIGRAVITY_DEFAULT_MODEL in PUBLIC_MODELS", () => {
+    const defaults: string[] = [ANTIGRAVITY_DEFAULT_MODEL];
+    for (const spec of REVIEWER_SPECS) {
+      if (spec.initEntry?.model !== undefined) defaults.push(spec.initEntry.model);
+    }
+    expect(defaults.length).toBeGreaterThan(0);
+    for (const model of defaults) {
+      expect(PUBLIC_MODELS, `default model ${model} missing from PUBLIC_MODELS`).toContain(model);
+      expect(canonicalModel(model), `default model ${model} must not log as other`).toBe(model);
     }
   });
 

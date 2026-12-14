@@ -97,7 +97,7 @@ The skill holds the procedure. Run this from the repository, then follow what it
 
 In project scope, the launcher may not exist on this machine. Then run `npx -y openqodex@0.29.3 guide skill`.
 
-A review can take minutes. OpenQodex stops the reviewer after 30 minutes for a change. With `--all`, it stops the reviewer after 2 hours. An agent's shell tool may stop a command sooner. So run the review in the background and wait until it exits.
+A review can take minutes. OpenQodex stops the reviewer after 30 minutes for a change. With `--all`, it stops the reviewer after 2 hours. OpenQodex also stops a reviewer session with no output for 5 minutes and retries once when time remains. An agent's shell tool may stop a command sooner. So run the review in the background and wait until it exits.
 
 To review a pull request, run `~/.openqodex/bin/openqodex review '#42'`. A GitHub pull request link or a branch name works too. A pull request link must name a git remote of this repository, on `github.com`. [GitHub Action](github-action.md) covers pull requests in CI. [Library](library.md) covers a Node server with your own model.
 

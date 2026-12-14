@@ -26,7 +26,7 @@ import type { Config, ReviewerEntry } from "@openqodex/core";
 import { listReadiness } from "../reviewers/list.js";
 import { SWITCHED, allowedReviewers, machineDrivers } from "../reviewers/allowed.js";
 import { personalWebOff, projectFile, retiredReviewerWarning } from "../reviewers/settings.js";
-import { invalidPrCommentWarning, projectKeysWarning, readUserConfig, unknownKeysWarning } from "../user-config.js";
+import { invalidPrCommentWarning, parsePrCommentValue, projectKeysWarning, readUserConfig, unknownKeysWarning } from "../user-config.js";
 import { statusLines } from "./update.js";
 import { machineProviders } from "../providers.js";
 import { CI_MARKERS } from "../telemetry/config.js";
@@ -159,6 +159,23 @@ export function userSettings(home: string, env: NodeJS.ProcessEnv, repo: string 
 
   const skip = !set(v.skip_version) ? { key: "skip_version", value: "none", source: "default" } : { key: "skip_version", value: String(v.skip_version), source: file };
 
+  const ciPrMarker = CI_MARKERS.find((m) => {
+    const val = env[m];
+    return val !== undefined && val !== "" && val !== "0" && val.toLowerCase() !== "false";
+  });
+  let prComment: Setting;
+  if (ciPrMarker !== undefined) prComment = { key: "pr_comment", value: "off", source: `environment: ${ciPrMarker}` };
+  else if (env.OPENQODEX_OFFLINE === "1") prComment = { key: "pr_comment", value: "off", source: "environment: OPENQODEX_OFFLINE=1" };
+  else if (config.error !== null) prComment = { key: "pr_comment", value: "off", source: `${file} cannot be used` };
+  else if (!set(v.pr_comment)) prComment = { key: "pr_comment", value: "on", source: "default" };
+  else {
+    const parsed = parsePrCommentValue(v.pr_comment);
+    prComment =
+      parsed === "on" || parsed === "off"
+        ? { key: "pr_comment", value: parsed, source: file }
+        : { key: "pr_comment", value: "off", source: `${file}: ${String(v.pr_comment)} is neither on nor off` };
+  }
+
   const ciMarker = CI_MARKERS.find((m) => env[m] !== undefined);
   let telemetry: Setting;
   if (env.OPENQODEX_TELEMETRY !== undefined) {
@@ -193,7 +210,7 @@ export function userSettings(home: string, env: NodeJS.ProcessEnv, repo: string 
     providers = { key: "providers", value: "none", source: "default" };
   }
 
-  const values: Setting[] = [update, skip, telemetry, providers];
+  const values: Setting[] = [update, skip, prComment, telemetry, providers];
   if (SWITCHED.length > 0) {
     // The switch as a review reads it: from the trusted home only.
     const allowed = allowedReviewers();

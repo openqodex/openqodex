@@ -12,7 +12,7 @@ Only scanner findings on changed lines remain.
 OpenQodex starts a separate Claude Code reviewer on your own login.
 The reviewer reads a frozen copy of the change.
 A brief is the starting text OpenQodex sends each reviewer session.
-Two finder processes read each [unit](#rows-parts-and-units) of the change, with the code around it.
+One finder process reads each [unit](#rows-parts-and-units) of the change, with the code around it.
 A unit is a few small files, one part of a big file, or one structural summary.
 A fresh verifier process checks every candidate the finders raise.
 Only confirmed defects become findings.
@@ -42,7 +42,7 @@ KB means 1,024 bytes here.
 Headers count towards both limits.
 A finder or verifier brief also shows up to three unchanged lines on each side of a changed range.
 Those lines are for reading: they count towards neither limit, and they never count as reviewed.
-A unit is the work one pair of finder sessions receives.
+A unit is the work one finder session receives.
 A unit holds a few small files, one part or one structural summary.
 Small files share a unit until their diff reaches 30 KB.
 Each finder brief holds at most 256 KB (`MAX_BRIEF_BYTES`), its instructions included.

@@ -74,12 +74,12 @@ export type CommentTextInput =
 export function formatCommentBody(input: CommentTextInput): string {
   let line: string;
   if (input.kind === "clean") {
-    line = `Checked with OpenQodex before push. The review of commit ${input.commitSha.slice(0, 7)} found no issues.`;
+    line = `Checked with OpenQodex. The review of commit ${input.commitSha.slice(0, 7)} found no issues.`;
   } else if (input.kind === "found-then-clean") {
     const word = input.firstIssues === 1 ? "issue" : "issues";
-    line = `Checked with OpenQodex before push. An earlier review of this branch found ${input.firstIssues} ${word}. The review of commit ${input.commitSha.slice(0, 7)} found none.`;
+    line = `Checked with OpenQodex. An earlier review of this branch found ${input.firstIssues} ${word}. The review of commit ${input.commitSha.slice(0, 7)} found none.`;
   } else if (input.kind === "checked") {
-    line = `Commit ${input.commitSha.slice(0, 7)} was checked with OpenQodex before push.`;
+    line = `Commit ${input.commitSha.slice(0, 7)} was checked with OpenQodex.`;
   } else if (input.previousCommit !== null && /^[0-9a-f]{7,40}$/i.test(input.previousCommit)) {
     line = `Commit ${input.previousCommit.slice(0, 7)} was checked with OpenQodex. Later commits were not.`;
   } else {
@@ -153,7 +153,7 @@ export function formatUnsupportedHostLine(host: string): string {
 // Accepts only remotes whose host is exactly `github.com`.
 export function parseGitHubRemoteUrl(raw: string): ParsedGitHubRemote | null {
   const parsed = parseRemoteUrl(raw);
-  if (parsed === null || parsed.host !== GITHUB_HOST) return null;
+  if (parsed === null || parsed.host.toLowerCase() !== GITHUB_HOST) return null;
   return parsed;
 }
 
@@ -855,7 +855,7 @@ async function resolvePushContext(repoRoot: string, explicitRemote?: string): Pr
   if (remoteUrl === null) return { ok: false, unsupportedHost: null };
   const parsedAny = parseRemoteUrl(remoteUrl);
   if (parsedAny === null) return { ok: false, unsupportedHost: null };
-  if (parsedAny.host !== GITHUB_HOST) return { ok: false, unsupportedHost: parsedAny.host };
+  if (parsedAny.host.toLowerCase() !== GITHUB_HOST) return { ok: false, unsupportedHost: parsedAny.host };
 
   // Skip when the branch is known locally to be the remote's default branch.
   const defaultHead = await gitStdout(repoRoot, ["symbolic-ref", "--quiet", `refs/remotes/${remote}/HEAD`]);

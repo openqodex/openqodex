@@ -69,6 +69,7 @@ function projectRows(repoRoot: string, configFlag?: string): { header: string; r
     { key: "review.disabled_rules", value: list(c.disabledRules), source: reviewSrc("disabled_rules") },
     { key: "review.include_fixtures", value: String(c.includeFixtures), source: reviewSrc("include_fixtures") },
     { key: "review.instructions_files", value: list(c.instructionsFiles ?? []), source: reviewSrc("instructions_files") },
+    { key: "review.pr_comment", value: c.prComment === false ? "off" : "on", source: reviewSrc("pr_comment") },
     { key: "scanners.disable", value: list(c.disabledScanners), source: src("scanners", "disable") },
     { key: "scanners.custom", value: c.custom.length === 0 ? "none" : c.custom.map((s) => s.name).join(", "), source: src("scanners", "custom") },
     { key: "graph.enabled", value: String(c.graph.enabled), source: src("graph", "enabled") },
