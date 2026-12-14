@@ -35,10 +35,11 @@ import { scannerList } from "./flags.js";
 import type { GlobalFlags } from "./flags.js";
 import { emptyCounts, readRepoHistorySummary, resolveReviewHistoryLine, severityCounts, type ReviewHistoryDraft } from "./history.js";
 import { INSTALL_BUDGET_MS, emitReview, exitFor, graphStore, isPathInside, loadRepo, ownersInstructions, progress, reportFolderWriter, reviewOutputs, warn, writeReportHtml } from "./pipeline.js";
-import type { ReportFolderWriter } from "./pipeline.js";
+import type { ClearFolderRule, ReportFolderWriter } from "./pipeline.js";
 import { keepRunStateOutOfRepo, noteScan } from "./feedback.js";
 import { directRunner, launcherPath, launcherRunner, launcherStarted, openqodexHomeDir, shQuote } from "./launcher.js";
 import { prepare } from "./prepare.js";
+import { repoPrCommentOff } from "./pr-comment.js";
 import { writeHomeLastReview, writeHomeReceipt } from "./receipts.js";
 import { isCiEnvironment, listReadiness, projectNamesReviewers, sideBySideChoice } from "./reviewers/list.js";
 import { SWITCHED, machineDrivers } from "./reviewers/allowed.js";
@@ -294,6 +295,34 @@ export const RUN_FILES = [
 
 export const RUN_DIRS = ["briefs", "digests", "seats"] as const;
 
+export const SEAT_FILES = [
+  "reviewer.json",
+  "rounds.json",
+  "verdicts.json",
+  "usage.json",
+  "submission.json",
+  "trace.json",
+] as const;
+
+export const RUN_BRIEF_FILE_RE = /^(?:finder|verifier)-[A-Za-z0-9._-]+\.md$/;
+export const RUN_DIGEST_FILE_RE = /^u\d+\.md$/;
+export const RUN_SEAT_DIR_RE = /^\d+(?:-[A-Za-z0-9._-]+)?$/;
+
+const RUN_DIR_RULES: Readonly<Record<(typeof RUN_DIRS)[number], ClearFolderRule>> = {
+  briefs: { filePattern: RUN_BRIEF_FILE_RE },
+  digests: { filePattern: RUN_DIGEST_FILE_RE },
+  seats: {
+    folderPattern: {
+      match: RUN_SEAT_DIR_RE,
+      removeSymlink: true,
+      rule: {
+        files: SEAT_FILES,
+        folders: { briefs: { filePattern: RUN_BRIEF_FILE_RE } },
+      },
+    },
+  },
+};
+
 function isReviewerRecord(raw: Buffer | null): boolean {
   if (raw === null) return false;
   try {
@@ -317,7 +346,7 @@ function clearReusedReportDir(reportWriter: ReportFolderWriter, repoRoot: string
     return;
   }
   if (!isReviewerRecord(raw)) return;
-  reportWriter.clear(RUN_FILES, RUN_DIRS);
+  reportWriter.clear(RUN_FILES, RUN_DIR_RULES);
 }
 
 type RunFolder = { dir: string; shown: string; write: (files: Record<string, string>) => void };
@@ -372,7 +401,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
     autoFill: shouldAutoFill,
     drivers: o.drivers ?? machineDrivers(),
     reportDir: o.reportDir,
-    prCommentOff: loadedConfig.prComment === false,
+    prCommentOff: loadedConfig.prComment === false || (o.reportDir === undefined && o.flags.config !== undefined && repoPrCommentOff(repoRoot)),
     warn,
   });
   if (preparedRepo.configUpdated) {
@@ -679,7 +708,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
         if (o.reportDir !== undefined) {
           const seatDir = join(folder!.dir, under);
           if (lstatSync(seatDir, { throwIfNoEntry: false })?.isDirectory()) {
-            reportFolderWriter(seatDir, repoRoot).clear(["verdicts.json", "rounds.json"], []);
+            reportFolderWriter(seatDir, repoRoot).clear(["verdicts.json", "rounds.json"]);
           }
         }
       } else if (r.ended === "model-reviewed") {

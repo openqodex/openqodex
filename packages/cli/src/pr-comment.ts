@@ -748,20 +748,15 @@ export function reviewStartedAfterNotice(line: ReviewHistoryLine, noticeSeenMs: 
 
 export async function pullRequestMergeBase(
   repoRoot: string,
-  remote: string,
+  _remote: string,
   prHeadSha: string,
-  prBaseRef: string,
+  _prBaseRef: string,
   prBaseSha?: string | null,
 ): Promise<string | null> {
-  if (prBaseSha !== undefined && prBaseSha !== null && /^[0-9a-f]{40}$/i.test(prBaseSha)) {
-    const bySha = await gitStdout(repoRoot, ["merge-base", "--", prHeadSha, prBaseSha]);
-    if (bySha !== null) return bySha;
+  if (prBaseSha === undefined || prBaseSha === null || !/^[0-9a-f]{40}$/i.test(prBaseSha)) {
+    return null;
   }
-  if (prBaseRef !== "") {
-    const byRef = await gitStdout(repoRoot, ["merge-base", "--", prHeadSha, `refs/remotes/${remote}/${prBaseRef}`]);
-    if (byRef !== null) return byRef;
-  }
-  return null;
+  return gitStdout(repoRoot, ["merge-base", "--", prHeadSha, prBaseSha]);
 }
 
 export async function reviewCoversWholePullRequest(opts: {
@@ -1069,6 +1064,19 @@ async function executeGitHubComment(opts: PostFlowOptions): Promise<string | nul
   }
 }
 
+// True when the repository's own settings file turns pull request comments off
+// or cannot be read. Checked alongside --config and machine settings so an
+// alternate config file can never override a repository opt-out.
+export function repoPrCommentOff(repoRoot: string): boolean {
+  try {
+    const runtimeVersion = typeof __OPENQODEX_VERSION__ === "string" ? __OPENQODEX_VERSION__ : undefined;
+    const { config } = core.loadConfig(repoRoot, undefined, runtimeVersion !== undefined ? { runtimeVersion } : {});
+    return config.prComment === false;
+  } catch {
+    return true;
+  }
+}
+
 export type RunCommentOptions = {
   repoRoot: string;
   home?: string;
@@ -1088,6 +1096,7 @@ export async function runPrComment(opts: RunCommentOptions): Promise<string | nu
   if (isCiEnvironment(env)) return null;
   if (opts.offline === true || env.OPENQODEX_OFFLINE === "1") return null;
   if (!prCommentEnabled(opts.config, readUserConfig(home)).enabled) return null;
+  if (repoPrCommentOff(opts.repoRoot)) return null;
 
   const resolved = await resolvePushContext(opts.repoRoot, opts.remote);
   if (!resolved.ok) {
@@ -1180,6 +1189,7 @@ export async function catchUpComment(opts: CatchUpOptions): Promise<string | nul
   if (opts.offline === true || env.OPENQODEX_OFFLINE === "1") return null;
   if (opts.noticeJustShown === true) return null;
   if (!prCommentEnabled(opts.config, readUserConfig(home)).enabled) return null;
+  if (repoPrCommentOff(opts.repoRoot)) return null;
 
   const resolved = await resolvePushContext(opts.repoRoot);
   if (!resolved.ok) return null;

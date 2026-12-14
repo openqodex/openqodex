@@ -1248,8 +1248,35 @@ describe("Piece B7: older Git (< 2.54.0) Husky and foreign hook marked blocks", 
     expect(readFileSync(stdinLog, "utf8")).toContain(`refs/heads/main ${head2}`);
   }, 60_000);
 
-  it("29. detects a pasted v0.29 hook pre-push line without markers in Husky and Lefthook files so only one voice speaks", () => {
-    // Husky repo with pasted v0.29 line (no marker).
+  it("Claim 6: when mktemp fails in the marked block, skips OpenQodex with one stderr line and leaves stdin intact for later hooks", () => {
+    const s = sandbox({ "README.md": "hello\n", [BLOCK]: BLOCK_YAML });
+    const stdinLog = join(s.root, "foreign-stdin-notmp.txt");
+    const foreign = `#!/bin/sh\ncat > '${stdinLog}'\necho foreign-ran >&2\n`;
+    const hookPath = join(s.repo, ".git/hooks/pre-push");
+    writeFileSync(hookPath, foreign, { mode: 0o755 });
+
+    writeFileSync(join(s.repo, "README.md"), "unreviewed-notmp\n");
+    published(s);
+    rmSync(stdinLog, { force: true });
+
+    expect(cli(s, ["hook", "install", "--yes"], { env: oldEnv() }).status).toBe(0);
+
+    // Point TMPDIR at a missing directory so mktemp fails inside the marked block.
+    const res = spawnSync("git", ["push", "origin", "main"], {
+      cwd: s.repo,
+      env: { ...env(s), TMPDIR: join(s.root, "missing-tmp-dir") },
+      encoding: "utf8",
+    });
+    expect(res.status, `${res.stdout}${res.stderr}`).toBe(0);
+    expect(res.stderr).toContain("OpenQodex: skipped pre-push check because a temporary file could not be created.");
+    expect(res.stderr).toContain("foreign-ran");
+    const head = git(s.repo, "rev-parse", "HEAD").trim();
+    expect(readFileSync(stdinLog, "utf8")).toContain(`refs/heads/main ${head}`);
+  }, 60_000);
+
+  it("29 & Claim 3: silences the agent hook only when Husky or Lefthook is actually wired into Git", () => {
+    // Husky v9 repo with pasted v0.29 line, NOT wired into Git (core.hooksPath unset, fresh clone):
+    // Git will never run .husky/pre-push, so the agent hook MUST speak (deny).
     const husky = sandbox({
       "README.md": "hello\n",
       [BLOCK]: BLOCK_YAML,
@@ -1257,13 +1284,35 @@ describe("Piece B7: older Git (< 2.54.0) Husky and foreign hook marked blocks", 
     });
     writeFileSync(join(husky.repo, "README.md"), "changed\n");
     published(husky);
+    expect(decision(check(husky, "git push", { env: oldEnv() }).stdout)).toBe("deny");
+
+    // Setting core.hooksPath=.husky/_ without .husky/_/pre-push and h still does NOT silence the agent hook.
+    git(husky.repo, "config", "core.hooksPath", ".husky/_");
+    expect(decision(check(husky, "git push", { env: oldEnv() }).stdout)).toBe("deny");
+
+    // Once Husky v9's executable .husky/_/pre-push and .husky/_/h are installed, Git runs Husky -> agent stays silent.
+    mkdirSync(join(husky.repo, ".husky/_"), { recursive: true });
+    writeFileSync(join(husky.repo, ".husky/_/pre-push"), '#!/usr/bin/env sh\n. "$(dirname "$0")/h"\n', { mode: 0o755 });
+    writeFileSync(join(husky.repo, ".husky/_/h"), '#!/usr/bin/env sh\nsh -e "$(dirname "$(dirname "$0")")/$(basename "$0")" "$@"\n');
     expect(check(husky, "git push", { env: oldEnv() }).stdout).toBe("");
 
-    // Commented-out pasted line in Husky does NOT silence the agent hook.
+    // HUSKY=0 disables Husky, so the agent hook speaks again.
+    expect(decision(check(husky, "git push", { env: { ...oldEnv(), HUSKY: "0" } }).stdout)).toBe("deny");
+
+    // Commented-out pasted line in wired Husky does NOT silence the agent hook.
     writeFileSync(join(husky.repo, ".husky/pre-push"), '# npx -y openqodex@0.29.3 hook pre-push "$@"\n');
     expect(decision(check(husky, "git push", { env: oldEnv() }).stdout)).toBe("deny");
 
-    // Lefthook repo with pasted v0.29 line under pre-push (no marker).
+    // Husky v8 (core.hooksPath=.husky): non-executable .husky/pre-push does NOT silence; executable DOES.
+    git(husky.repo, "config", "core.hooksPath", ".husky");
+    writeFileSync(join(husky.repo, ".husky/pre-push"), '#!/bin/sh\nnpx -y openqodex@0.29.3 hook pre-push "$@" || [ $? -ne 1 ]\n', { mode: 0o644 });
+    expect(decision(check(husky, "git push", { env: oldEnv() }).stdout)).toBe("deny");
+    chmodSync(join(husky.repo, ".husky/pre-push"), 0o755);
+    expect(check(husky, "git push", { env: oldEnv() }).stdout).toBe("");
+    expect(decision(check(husky, "git push", { env: { ...oldEnv(), HUSKY: "0" } }).stdout)).toBe("deny");
+
+    // Lefthook repo with pasted v0.29 line under pre-push, NOT installed in .git/hooks/pre-push:
+    // Git will never run Lefthook, so the agent hook MUST speak (deny).
     const lefthook = sandbox({
       "README.md": "hello\n",
       [BLOCK]: BLOCK_YAML,
@@ -1271,7 +1320,25 @@ describe("Piece B7: older Git (< 2.54.0) Husky and foreign hook marked blocks", 
     });
     writeFileSync(join(lefthook.repo, "README.md"), "changed\n");
     published(lefthook);
+    expect(decision(check(lefthook, "git push", { env: oldEnv() }).stdout)).toBe("deny");
+
+    // A non-Lefthook .git/hooks/pre-push does NOT silence the agent hook.
+    const lhHookPath = join(lefthook.repo, ".git/hooks/pre-push");
+    writeFileSync(lhHookPath, "#!/bin/sh\necho unrelated\n", { mode: 0o755 });
+    expect(decision(check(lefthook, "git push", { env: oldEnv() }).stdout)).toBe("deny");
+
+    // A non-executable Lefthook hook does NOT silence the agent hook.
+    const lhScript = '#!/bin/sh\ncall_lefthook run "pre-push" "$@"\n';
+    writeFileSync(lhHookPath, lhScript);
+    chmodSync(lhHookPath, 0o644);
+    expect(decision(check(lefthook, "git push", { env: oldEnv() }).stdout)).toBe("deny");
+
+    // Executable Lefthook hook wired into .git/hooks/pre-push silences the agent hook.
+    chmodSync(lhHookPath, 0o755);
     expect(check(lefthook, "git push", { env: oldEnv() }).stdout).toBe("");
+
+    // LEFTHOOK=0 disables Lefthook, so the agent hook speaks again.
+    expect(decision(check(lefthook, "git push", { env: { ...oldEnv(), LEFTHOOK: "0" } }).stdout)).toBe("deny");
 
     // Lefthook with openqodex only under pre-commit does NOT silence the agent hook.
     writeFileSync(

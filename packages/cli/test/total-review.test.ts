@@ -122,7 +122,7 @@ import type { Report } from "@openqodex/core";
 import { parseFlags } from "../src/flags.js";
 import { DEPTH_ENV, DELIVER_LINES, TIMED_OUT, claudeDriver, classify, deliverRanges, killGroup, redactSnapshot, reviewerEnv, spawnGroup } from "@openqodex/review";
 import type { ReviewerDriver, ReviewerSession, ToolCall, Turn } from "@openqodex/review";
-import { RUN_DIRS, RUN_FILES, runReview } from "../src/review-run.js";
+import { RUN_BRIEF_FILE_RE, RUN_DIGEST_FILE_RE, RUN_DIRS, RUN_FILES, RUN_SEAT_DIR_RE, SEAT_FILES, runReview } from "../src/review-run.js";
 import { run as reviewCommand } from "../src/commands/review.js";
 import { readHomeReceipt } from "../src/receipts.js";
 import { cli, sandbox } from "./init-helpers.js";
@@ -1445,7 +1445,66 @@ describe("44. a reused --report-dir", () => {
     expect(readFileSync(outside, "utf8")).toBe("untouched\n");
   });
 
-  it("removes nested symlinks inside briefs/ and seats/ without touching outside targets", async () => {
+  it("keeps developer files inside briefs/, digests/ and seats/ at every depth while clearing OpenQodex files and empty subfolders", async () => {
+    const folder = join(tempDir("oq-report-dir-"), "review");
+    mkdirSync(join(folder, "briefs", "sub"), { recursive: true });
+    mkdirSync(join(folder, "digests", "sub"), { recursive: true });
+    mkdirSync(join(folder, "seats", "sub"), { recursive: true });
+    mkdirSync(join(folder, "seats", "1-claude", "briefs"), { recursive: true });
+    mkdirSync(join(folder, "seats", "1-claude", "sub"), { recursive: true });
+    mkdirSync(join(folder, "seats", "2-codex", "briefs"), { recursive: true });
+
+    // Stale OpenQodex files across top-level and subfolders.
+    writeFileSync(join(folder, "reviewer.json"), "{\"started\":true}\n");
+    writeFileSync(join(folder, "units.json"), "[]\n");
+    writeFileSync(join(folder, "briefs", "finder-u1-all.md"), "stale finder brief\n");
+    writeFileSync(join(folder, "digests", "u1.md"), "stale digest\n");
+    writeFileSync(join(folder, "seats", "1-claude", "reviewer.json"), "{\"started\":true}\n");
+    writeFileSync(join(folder, "seats", "1-claude", "briefs", "verifier-u1-1.md"), "stale seat brief\n");
+    writeFileSync(join(folder, "seats", "2-codex", "reviewer.json"), "{\"started\":true}\n");
+    writeFileSync(join(folder, "seats", "2-codex", "briefs", "finder-u1-all.md"), "stale codex brief\n");
+
+    // Developer's own files at every depth inside RUN_DIRS and top level.
+    const keep: [string, string][] = [
+      ["mynotes.txt", "top-level note\n"],
+      ["briefs/notes.txt", "briefs note\n"],
+      ["briefs/design.md", "briefs design\n"],
+      ["briefs/sub/keep.md", "nested brief\n"],
+      ["digests/summary.md", "developer digest\n"],
+      ["digests/sub/keep.md", "nested digest\n"],
+      ["seats/plan.md", "developer seat plan\n"],
+      ["seats/sub/keep.md", "nested seat folder\n"],
+      ["seats/1-claude/notes.txt", "seat note\n"],
+      ["seats/1-claude/sub/keep.md", "nested seat note\n"],
+      ["seats/1-claude/briefs/my-brief.md", "seat user brief\n"],
+    ];
+    for (const [rel, body] of keep) writeFileSync(join(folder, rel), body);
+
+    const clean = repo();
+    git(clean, "add", "-A");
+    git(clean, "commit", "-qm", "Clean");
+    expect(await runInto(clean, fake([good]), folder)).toBe(0);
+
+    // Every stale OpenQodex file and the now-empty 2-codex seat folder are gone.
+    for (const gone of [
+      "reviewer.json",
+      "units.json",
+      "briefs/finder-u1-all.md",
+      "digests/u1.md",
+      "seats/1-claude/reviewer.json",
+      "seats/1-claude/briefs/verifier-u1-1.md",
+      "seats/2-codex",
+    ]) {
+      expect(existsSync(join(folder, gone)), gone).toBe(false);
+    }
+
+    // Every developer file survived untouched.
+    for (const [rel, body] of keep) {
+      expect(readFileSync(join(folder, rel), "utf8"), rel).toBe(body);
+    }
+  });
+
+  it("removes nested OpenQodex-named symlinks inside briefs/ and seats/ without touching outside targets or unrelated symlinks", async () => {
     const folder = join(tempDir("oq-report-dir-"), "review");
     mkdirSync(join(folder, "briefs"), { recursive: true });
     mkdirSync(join(folder, "seats"), { recursive: true });
@@ -1456,13 +1515,16 @@ describe("44. a reused --report-dir", () => {
     mkdirSync(outsideSub, { recursive: true });
     writeFileSync(outsideFile, "keep file\n");
     writeFileSync(join(outsideSub, "nested.txt"), "keep folder\n");
-    symlinkSync(outsideFile, join(folder, "briefs", "x.md"));
+    symlinkSync(outsideFile, join(folder, "briefs", "finder-u1-all.md"));
+    symlinkSync(outsideFile, join(folder, "briefs", "notes.md"));
     symlinkSync(outsideSub, join(folder, "seats", "1-claude"));
     const clean = repo();
     git(clean, "add", "-A");
     git(clean, "commit", "-qm", "Clean");
     expect(await runInto(clean, fake([good]), folder)).toBe(0);
-    expect(readdirSync(folder)).toEqual([]);
+    expect(existsSync(join(folder, "briefs", "finder-u1-all.md"))).toBe(false);
+    expect(existsSync(join(folder, "briefs", "notes.md"))).toBe(true);
+    expect(existsSync(join(folder, "seats"))).toBe(false);
     expect(readFileSync(outsideFile, "utf8")).toBe("keep file\n");
     expect(readFileSync(join(outsideSub, "nested.txt"), "utf8")).toBe("keep folder\n");
   });
@@ -1522,14 +1584,37 @@ describe("44. a reused --report-dir", () => {
     expect(err).toContain(`could not remove ${join(folder, "units.json")}`);
   });
 
-  it("staged and side-by-side runs write no top-level entry outside RUN_FILES and RUN_DIRS", async () => {
+  it("staged and side-by-side runs write no entry outside RUN_FILES, RUN_DIRS and their clearing patterns", async () => {
     const allowed = new Set<string>([...RUN_FILES, ...RUN_DIRS]);
+    const seatAllowed = new Set<string>([...SEAT_FILES, "briefs"]);
+    const checkSubfolders = (root: string): void => {
+      if (existsSync(join(root, "briefs"))) {
+        for (const f of readdirSync(join(root, "briefs"))) expect(RUN_BRIEF_FILE_RE.test(f), `unexpected brief: ${f}`).toBe(true);
+      }
+      if (existsSync(join(root, "digests"))) {
+        for (const f of readdirSync(join(root, "digests"))) expect(RUN_DIGEST_FILE_RE.test(f), `unexpected digest: ${f}`).toBe(true);
+      }
+      if (existsSync(join(root, "seats"))) {
+        for (const seat of readdirSync(join(root, "seats"))) {
+          expect(RUN_SEAT_DIR_RE.test(seat), `unexpected seat dir: ${seat}`).toBe(true);
+          for (const entry of readdirSync(join(root, "seats", seat))) {
+            expect(seatAllowed.has(entry), `unexpected seat entry: ${seat}/${entry}`).toBe(true);
+            if (entry === "briefs") {
+              for (const f of readdirSync(join(root, "seats", seat, "briefs"))) {
+                expect(RUN_BRIEF_FILE_RE.test(f), `unexpected seat brief: ${seat}/briefs/${f}`).toBe(true);
+              }
+            }
+          }
+        }
+      }
+    };
     // Staged single-reviewer run.
     const stagedFolder = join(tempDir("oq-report-dir-"), "staged");
     expect(await runInto(repo(), fake([noDisposition, good]), stagedFolder)).toBe(0);
     const stagedEntries = readdirSync(stagedFolder);
     expect(stagedEntries.length).toBeGreaterThan(0);
     for (const entry of stagedEntries) expect(allowed.has(entry), `unexpected staged entry: ${entry}`).toBe(true);
+    checkSubfolders(stagedFolder);
     // Side-by-side staged run.
     const sbsFolder = join(tempDir("oq-report-dir-"), "sbs");
     const second: ReviewerDriver = { ...fake([good]), name: "codex" };
@@ -1547,6 +1632,7 @@ describe("44. a reused --report-dir", () => {
     const sbsEntries = readdirSync(sbsFolder);
     expect(sbsEntries).toContain("seats");
     for (const entry of sbsEntries) expect(allowed.has(entry), `unexpected side-by-side entry: ${entry}`).toBe(true);
+    checkSubfolders(sbsFolder);
   });
 });
 

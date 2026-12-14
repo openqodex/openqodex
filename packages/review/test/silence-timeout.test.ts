@@ -41,7 +41,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG } from "@openqodex/core";
 import type { FindAnswer, ReviewUnit, VerifyAnswer, VerifyBatch } from "@openqodex/core";
 import { agyCheck, antigravityDriver } from "../src/agents/antigravity.js";
-import { claudeDriver } from "../src/agents/claude.js";
+import { claudeArgs, claudeDriver } from "../src/agents/claude.js";
 import { codexDriver } from "../src/agents/codex.js";
 import { SILENCE_TIMED_OUT, SILENCE_TIMEOUT_MS, TIMED_OUT, cannotServe, createSilenceWatchdog } from "../src/agents/driver.js";
 import type { ReviewerDriver, ReviewerSession, Turn } from "../src/agents/driver.js";
@@ -282,6 +282,51 @@ describe("Claude driver silence watchdog (2, 3)", () => {
       await session.close();
     });
   }
+
+  it("Claim 7: passes --include-partial-messages and resets the silence watchdog on stream_event deltas without altering turn output", async () => {
+    expect(claudeArgs(false)).toContain("--include-partial-messages");
+    expect(claudeArgs(true, "opus", "medium")).toContain("--include-partial-messages");
+
+    // Stand-in that requires --include-partial-messages to emit stream_event deltas
+    // every 100 ms past silenceTimeoutMs (600 ms) before emitting the final result.
+    const bin = writeScript("oq-claude-partial-watchdog-", "claude", [
+      "const hasPartial = process.argv.includes('--include-partial-messages');",
+      "process.stdin.once('data', () => {",
+      `  process.stdout.write(${JSON.stringify(CLAUDE_INIT + "\n")});`,
+      "  let count = 0;",
+      "  const iv = setInterval(() => {",
+      "    count++;",
+      "    if (hasPartial) {",
+      "      const delta = count <= 6",
+      "        ? { type: 'thinking_delta', thinking: 'step ' + count }",
+      "        : { type: 'text_delta', text: 'chunk ' + count };",
+      "      process.stdout.write(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta } }) + '\\n');",
+      "    }",
+      "    if (count >= 12) {",
+      "      clearInterval(iv);",
+      `      process.stdout.write(${JSON.stringify(CLAUDE_RESULT + "\n")});`,
+      "    }",
+      "  }, 100);",
+      "});",
+      "process.stdin.on('end', () => process.exit(0));",
+    ]);
+
+    const snapshotDir = realpathSync(tempDir("oq-claude-partial-snap-"));
+    const session = claudeDriver.start({ snapshotDir, deadline: Date.now() + 30_000, bin, web: false, silenceTimeoutMs: SILENCE_MS });
+    openSessions.push(session);
+    const turn = await session.send("Review this.");
+    expect(turn.failure).toBeNull();
+    expect(turn.finalText).toBe('{"ok":true}');
+    expect(turn.calls).toEqual([]);
+    expect(turn.usage).toEqual({
+      turns: 1,
+      input_tokens: 10,
+      output_tokens: 5,
+      fresh_input_tokens: 10,
+      cost_usd: 0.001,
+    });
+    await session.close();
+  });
 });
 
 describe("Codex driver silence watchdog (4, 5)", () => {

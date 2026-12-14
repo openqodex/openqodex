@@ -1399,6 +1399,91 @@ describe("7. Change identity, whole-PR coverage vs delta review (probe S2), and 
     void mainSha;
     void mainWithBlank;
   }, 60_000);
+
+  it("Claim 5: makes no whole-PR claim when the live PR base commit is missing locally or absent from GitHub output", async () => {
+    const { home, bare, repo, mainSha } = setupReviewRepo();
+    git(repo, "checkout", "-q", "-b", "feat/missing-base");
+    writeFileSync(join(repo, "app.js"), "export const v = 2;\n");
+
+    vi.stubEnv("OPENQODEX_HOME", home);
+    vi.stubEnv(DEPTH_ENV, "");
+    for (const k of ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS"]) vi.stubEnv(k, "");
+    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+    const { global } = parseFlags(["--cwd", repo, "--no-color", "--no-install", "--format", "json"], {});
+    expect(
+      await runReview({ flags: global, scope: {}, noGraph: true, timeoutMs: 60_000, drivers: [stubReviewer(0)] }),
+    ).toBe(0);
+
+    git(repo, "add", "app.js");
+    git(repo, "commit", "-qm", "clean feat");
+    const headSha = git(repo, "rev-parse", "HEAD").trim();
+    pushToBareThenSetUrl(repo, bare, "feat/missing-base");
+
+    const cfg = loadConfig(repo, undefined, { runtimeVersion: "0.29.3" }).config;
+    const matched = await matchReviewedCommit({ repoRoot: repo, home, config: cfg, remote: "origin", branch: "feat/missing-base", commitSha: headSha });
+    expect(matched).not.toBeNull();
+
+    // Control: when the live base SHA is local and matches the review base, it covers the whole PR.
+    expect(await pullRequestMergeBase(repo, "origin", headSha, "main", mainSha)).toBe(mainSha);
+    expect(
+      await reviewCoversWholePullRequest({
+        repoRoot: repo,
+        remote: "origin",
+        matched: matched!,
+        prHeadSha: headSha,
+        prBaseRef: "main",
+        prBaseSha: mainSha,
+      }),
+    ).toBe(true);
+
+    // Live base SHA missing locally (e.g. rewritten remote main not fetched):
+    // local refs/remotes/origin/main still points at stale mainSha, so a fallback
+    // to refs/remotes/origin/main would falsely return mainSha and claim whole-PR coverage.
+    const missingLiveBaseSha = "deadbeef".repeat(5);
+    expect(await pullRequestMergeBase(repo, "origin", headSha, "main", missingLiveBaseSha)).toBeNull();
+    const coversMissing = await reviewCoversWholePullRequest({
+      repoRoot: repo,
+      remote: "origin",
+      matched: matched!,
+      prHeadSha: headSha,
+      prBaseRef: "main",
+      prBaseSha: missingLiveBaseSha,
+    });
+    expect(coversMissing).toBe(false);
+
+    const decisionMissing = decideCommentText({
+      matched: {
+        commitSha: headSha,
+        coversWholePr: coversMissing,
+        hasOpenFindings: matched!.hasOpenFindings,
+        firstReviewFindings: matched!.firstReviewFindings,
+      },
+      allowStaleUpdate: true,
+      existingMarkerBodies: [],
+    });
+    expect(decisionMissing.action).toBe("write");
+    if (decisionMissing.action === "write") {
+      expect(decisionMissing.textInput.kind).toBe("checked");
+      expect(decisionMissing.body).toContain(`Commit ${headSha.slice(0, 7)} was checked with OpenQodex.`);
+      expect(decisionMissing.body).not.toContain("found no issues");
+    }
+
+    // Also when base.sha is absent from GitHub output: never fall back to local tracking ref.
+    expect(await pullRequestMergeBase(repo, "origin", headSha, "main", null)).toBeNull();
+    expect(await pullRequestMergeBase(repo, "origin", headSha, "main", undefined)).toBeNull();
+    expect(
+      await reviewCoversWholePullRequest({
+        repoRoot: repo,
+        remote: "origin",
+        matched: matched!,
+        prHeadSha: headSha,
+        prBaseRef: "main",
+        prBaseSha: null,
+      }),
+    ).toBe(false);
+  }, 60_000);
 });
 
 describe("8. Post lock", () => {
@@ -1668,5 +1753,115 @@ describe("9. Notice gate, off switches, non-github.com hosts (probe S4), and rea
     const warnsPosted: string[] = [];
     await catchUpComment({ repoRoot: repo, home, config: cfg, env: { PATH: emptyBin }, warn: (l) => warnsPosted.push(l) });
     expect(warnsPosted).toEqual([]);
+  }, 60_000);
+
+  it("Claim 2: off wins across repo config, --config alt.yaml and machine config for both comment and review catch-up", async () => {
+    const { home, bare, repo } = setupPushedFeatureRepo("https://github.com/acme/widget.git");
+    const emptyBin = tempDir("oq-claim2-nogh-");
+    const altDir = tempDir("oq-claim2-alt-");
+    const altOn = join(altDir, "alt-on.yaml");
+    const altOff = join(altDir, "alt-off.yaml");
+    const baseYaml = (prComment: "on" | "off") =>
+      [
+        "version: 1",
+        "scanners:",
+        "  disable: [gitleaks, semgrep, osv-scanner, trivy]",
+        "review:",
+        "  stages: false",
+        `  pr_comment: ${prComment}`,
+        "  reviewers:",
+        "    - tool: claude",
+        "      model: opus",
+        "      effort: medium",
+        "",
+      ].join("\n");
+    writeFileSync(altOn, baseYaml("on"));
+    writeFileSync(altOff, baseYaml("off"));
+
+    // Produce a real reviewed and pushed commit so catchUpComment would reach
+    // the notice/gh path if the repo opt-out were ignored.
+    git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    git(repo, "remote", "set-url", "--push", "origin", bare);
+    git(repo, "checkout", "-q", "-b", "feat-optout", "main");
+    writeFileSync(join(repo, "app.js"), "export const v = 99;\n");
+    git(repo, "add", "app.js");
+    git(repo, "commit", "-qm", "feat optout");
+
+    vi.stubEnv("OPENQODEX_HOME", home);
+    vi.stubEnv(DEPTH_ENV, "");
+    for (const k of ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS"]) vi.stubEnv(k, "");
+    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+    const { global } = parseFlags(["--cwd", repo, "--config", altOn, "--no-color", "--no-install", "--format", "json"], {});
+    // First run a review with repo pr_comment: off and --config alt-on.yaml.
+    writeFileSync(join(repo, ".openqodex", "config.yaml"), baseYaml("off"));
+    expect(await runReview({ flags: global, scope: {}, noGraph: true, timeoutMs: 60_000, drivers: [stubReviewer(0)] })).toBe(0);
+    // Review with --config alt-on.yaml must not record the notice when repo config says off.
+    expect(hasSeenCommentNotice(readPreparedStamp(home), repoNoticeKey(repo))).toBe(false);
+
+    git(repo, "push", "-u", "-q", "origin", "feat-optout");
+    git(repo, "remote", "set-url", "--push", "origin", "https://github.com/acme/widget.git");
+
+    const altOnCfg = loadConfig(repo, altOn, { runtimeVersion: "0.29.3" }).config;
+    const altOffCfg = loadConfig(repo, altOff, { runtimeVersion: "0.29.3" }).config;
+
+    // 1. Repo .openqodex/config.yaml sets off, --config alt-on.yaml sets on: off wins everywhere.
+    vi.stubEnv("PATH", `${emptyBin}:/usr/bin:/bin`);
+    const out1: string[] = [];
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      out1.push(String(chunk));
+      return true;
+    });
+    expect(await runComment(["--cwd", repo, "--config", altOn])).toBe(0);
+    expect(out1.join("")).toBe("");
+    expect(hasSeenCommentNotice(readPreparedStamp(home), repoNoticeKey(repo))).toBe(false);
+
+    const warns1: string[] = [];
+    expect(
+      await catchUpComment({ repoRoot: repo, home, config: altOnCfg, env: { PATH: emptyBin }, warn: (l) => warns1.push(l) }),
+    ).toBeNull();
+    expect(warns1).toEqual([]);
+    expect(hasSeenCommentNotice(readPreparedStamp(home), repoNoticeKey(repo))).toBe(false);
+
+    // Even if the notice were already seen before, runPrComment stops before the
+    // waits-for-next-review check and before any gh call.
+    recordCommentNotice(home, repoNoticeKey(repo), Date.now() + 60_000);
+    const printedAfterNotice: string[] = [];
+    expect(
+      await runPrComment({ repoRoot: repo, home, config: altOnCfg, env: { PATH: emptyBin }, print: (l) => printedAfterNotice.push(l) }),
+    ).toBeNull();
+    expect(printedAfterNotice).toEqual([]);
+    rmSync(join(home, "prepared.json"), { force: true });
+
+    // 2. Legacy .openqodex.yaml sets off (no .openqodex/config.yaml), --config alt-on.yaml sets on: off wins.
+    rmSync(join(repo, ".openqodex", "config.yaml"));
+    writeFileSync(join(repo, ".openqodex.yaml"), baseYaml("off"));
+    const warns2: string[] = [];
+    expect(
+      await catchUpComment({ repoRoot: repo, home, config: altOnCfg, env: { PATH: emptyBin }, warn: (l) => warns2.push(l) }),
+    ).toBeNull();
+    expect(warns2).toEqual([]);
+    expect(await runPrComment({ repoRoot: repo, home, config: altOnCfg, env: { PATH: emptyBin }, print: (l) => warns2.push(l) })).toBeNull();
+    expect(warns2).toEqual([]);
+    rmSync(join(repo, ".openqodex.yaml"));
+
+    // 3. Unparseable repo .openqodex/config.yaml with --config alt-on.yaml: off wins.
+    writeFileSync(join(repo, ".openqodex", "config.yaml"), "version: [broken\n");
+    const warns3: string[] = [];
+    expect(
+      await catchUpComment({ repoRoot: repo, home, config: altOnCfg, env: { PATH: emptyBin }, warn: (l) => warns3.push(l) }),
+    ).toBeNull();
+    expect(await runPrComment({ repoRoot: repo, home, config: altOnCfg, env: { PATH: emptyBin }, print: (l) => warns3.push(l) })).toBeNull();
+    expect(warns3).toEqual([]);
+
+    // 4. Repo .openqodex/config.yaml sets on, --config alt-off.yaml sets off: off still wins.
+    writeFileSync(join(repo, ".openqodex", "config.yaml"), baseYaml("on"));
+    const warns4: string[] = [];
+    expect(
+      await catchUpComment({ repoRoot: repo, home, config: altOffCfg, env: { PATH: emptyBin }, warn: (l) => warns4.push(l) }),
+    ).toBeNull();
+    expect(await runPrComment({ repoRoot: repo, home, config: altOffCfg, env: { PATH: emptyBin }, print: (l) => warns4.push(l) })).toBeNull();
+    expect(warns4).toEqual([]);
   }, 60_000);
 });

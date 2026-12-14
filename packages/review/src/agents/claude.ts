@@ -30,9 +30,13 @@ export function claudeArgs(web: boolean, model: string | null = null, effort: st
     "-p",
     // One JSON event per line out, user messages as JSON lines in: the session
     // stays open between answers, so a correction round goes to the same session.
+    // Partial message events keep the 5-minute silence watchdog alive during
+    // long thinking blocks or replies with no tool calls, and are ignored by
+    // the event parser.
     "--output-format",
     "stream-json",
     "--verbose",
+    "--include-partial-messages",
     "--input-format",
     "stream-json",
     // Reading, searching and listing only (and the web, when allowed): no
@@ -257,6 +261,10 @@ function start(opts: StartOptions): ReviewerSession {
   timer.unref();
 
   const onEvent = (e: Event): void => {
+    // Partial streaming deltas from --include-partial-messages keep the silence
+    // watchdog alive (via stdout data chunks) and carry nothing the trace or
+    // result parser reads.
+    if (e.type === "stream_event") return;
     // A hook can put text into the session: one that runs means the reviewer is not isolated.
     if (e.type === "system" && typeof e.subtype === "string" && e.subtype.startsWith("hook")) {
       return fail(`a hook ran in the reviewer session (${str(e.hook_name) ?? "unnamed"}); the reviewer is not isolated`);

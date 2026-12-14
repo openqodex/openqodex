@@ -6,7 +6,7 @@
 // boundary: it does not know what a push sends. The git pre-push hook, which
 // git hands the exact ranges, is the authoritative check.
 import { execFile, spawn } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -440,6 +440,17 @@ function hasOpenQodexHookContent(text: string): boolean {
   return text.includes(GIT_HOOK_MARKER) || text.includes(HOOK_BLOCK_START) || hasPastedPrePushCommand(text);
 }
 
+function isExecutableFile(path: string): boolean {
+  try {
+    const st = statSync(path);
+    if (!st.isFile()) return false;
+    if (process.platform !== "win32" && (st.mode & 0o111) === 0) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function isHookFileActive(path: string, requireExecutable: boolean): boolean {
   try {
     const st = statSync(path);
@@ -449,6 +460,28 @@ function isHookFileActive(path: string, requireExecutable: boolean): boolean {
     return text !== null && hasOpenQodexHookContent(text);
   } catch {
     return false;
+  }
+}
+
+const LEFTHOOK_HOOK_RE = /\b(?:call_lefthook|lefthook)\b.*\brun\b.*\bpre-push\b/;
+
+function isLefthookHookFile(path: string): boolean {
+  if (!isExecutableFile(path)) return false;
+  const text = readText(path);
+  if (text === null) return false;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line === "" || line.startsWith("#")) continue;
+    if (LEFTHOOK_HOOK_RE.test(line)) return true;
+  }
+  return false;
+}
+
+function realOrResolved(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
   }
 }
 
@@ -516,8 +549,9 @@ async function hasLefthookPrePush(repoRoot: string): Promise<boolean> {
 
 // True when a Git-level OpenQodex pre-push check (the machine-wide Git 2.54.0+
 // config hook, an installed hook file, a marked block, or a pasted v0.29 line
-// in Husky or Lefthook) will run for `repoRoot`. When true, the agent hook
-// stays silent so only one voice speaks.
+// in Husky or Lefthook wired into Git) will run for `repoRoot`. When true, the
+// agent hook stays silent so only one voice speaks. When in doubt, returns
+// false so the agent check runs.
 async function hasActiveGitHook(repoRoot: string, home: string): Promise<boolean> {
   let record: InstallRecord | null = null;
   try {
@@ -528,15 +562,40 @@ async function hasActiveGitHook(repoRoot: string, home: string): Promise<boolean
   if (await isConfigHookActive(repoRoot)) {
     if (record === null || !(await isRepoHookOptedOut(record, repoRoot))) return true;
   }
+  let hooksDir: string;
   try {
-    const hookPath = await gitHookPath(repoRoot);
-    if (isHookFileActive(hookPath, true)) return true;
+    hooksDir = await gitPath(repoRoot, "hooks");
   } catch {
-    // ignore
+    return false;
   }
-  const huskyHook = join(repoRoot, ".husky", "pre-push");
-  if (isHookFileActive(huskyHook, false)) return true;
-  if (await hasLefthookPrePush(repoRoot)) return true;
+  const hookPath = join(hooksDir, "pre-push");
+  const resolvedHooksDir = realOrResolved(hooksDir);
+  const huskyDir = realOrResolved(join(repoRoot, ".husky"));
+  const huskyUnderDir = realOrResolved(join(repoRoot, ".husky", "_"));
+
+  if (isHookFileActive(hookPath, true)) {
+    // Husky v8 points core.hooksPath at .husky; HUSKY=0 skips it.
+    if (process.env.HUSKY === "0" && resolvedHooksDir === huskyDir) return false;
+    return true;
+  }
+
+  // Husky v9 points core.hooksPath at .husky/_ and runs .husky/_/pre-push -> h -> .husky/pre-push.
+  if (
+    process.env.HUSKY !== "0" &&
+    resolvedHooksDir === huskyUnderDir &&
+    (await git(repoRoot, ["config", "--get", "core.hooksPath"])) !== null &&
+    isExecutableFile(hookPath) &&
+    existsSync(join(hooksDir, "h")) &&
+    isHookFileActive(join(repoRoot, ".husky", "pre-push"), false)
+  ) {
+    return true;
+  }
+
+  // Lefthook installs a pre-push script at Git's hooks path that calls lefthook run pre-push.
+  if (process.env.LEFTHOOK !== "0" && isLefthookHookFile(hookPath) && (await hasLefthookPrePush(repoRoot))) {
+    return true;
+  }
+
   return false;
 }
 
@@ -1106,7 +1165,9 @@ export function hookLine(command: string, args = '"$@"'): string {
 // `.git/hooks/pre-push` on Git older than 2.54.0 (Piece B7). Runs first, saves
 // git's ref lines from stdin, runs the OpenQodex check on them (failing open on
 // any exit code other than 1), and replays stdin to the rest of the hook so a
-// foreign hook that reads stdin (such as git lfs) still gets every line.
+// foreign hook that reads stdin (such as git lfs) still gets every line. If
+// `mktemp` fails, it skips OpenQodex with one stderr line so shared stdin passes
+// untouched to later hooks.
 // Safe under `set -e`, `set -u` and `set -o pipefail` in sh, bash, dash, ksh
 // and zsh: checks `command -v` first so a missing launcher never triggers
 // bash 3.2 `-e` turning exit 127 into exit 1, defaults `TMPDIR`, guards `$@`
@@ -1126,8 +1187,7 @@ export function hookMarkedBlock(command: string, probe?: string): string {
     '    if [ -r "$oq_in" ]; then exec < "$oq_in"; fi',
     '    rm -f "$oq_in" 2>/dev/null || true',
     "  else",
-    `    ${command} hook pre-push \${1+"$@"} || oq_s=$?`,
-    '    if [ "$oq_s" -eq 1 ]; then exit 1; fi',
+    '    printf \'%s\\n\' "OpenQodex: skipped pre-push check because a temporary file could not be created." >&2 || true',
     "  fi",
     "  unset oq_in oq_s",
     "fi",

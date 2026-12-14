@@ -53,6 +53,11 @@ const RECORDED = readFileSync(join(here, "fixtures/claude-stream.jsonl"), "utf8"
 // SessionStart hook to the reviewer (recorded before hooks were switched off).
 const RECORDED_HOOK = readFileSync(join(here, "fixtures/claude-stream-hook.jsonl"), "utf8");
 const RECORDED_BAD_MODEL = readFileSync(join(here, "fixtures/claude-stream-bad-model.jsonl"), "utf8");
+// Real stream-json output of `claude -p --include-partial-messages` (Claude Code 2.1.346):
+// includes stream_event chunks (message_start, content_block_start, input_json_delta,
+// text_delta, content_block_stop, message_delta, message_stop) beside the normal
+// assistant, user and result events.
+const RECORDED_PARTIAL = readFileSync(join(here, "fixtures/claude-stream-partial.jsonl"), "utf8");
 
 // A stand-in `claude` that waits for the first message on stdin, then prints
 // `body` (a JavaScript expression of the lines, evaluated in the stand-in),
@@ -126,6 +131,44 @@ describe("the Claude Code stream reader, on a recorded run", () => {
     expect(turn.sessionId).toBe("36382685-600b-4b4a-963e-5930debfca89");
     expect(pids.filter(alive)).toEqual([]);
   });
+
+  it("Claim 7: stream_event partial chunks leave findings, tool calls, reads, usage, turn counts and cost identical", async () => {
+    const allLines = RECORDED_PARTIAL.trim().split("\n");
+    const partialLines = allLines.filter((line) => (JSON.parse(line) as { type?: string }).type === "stream_event");
+    expect(partialLines.length).toBeGreaterThan(0);
+    const stripped = `${allLines.filter((line) => (JSON.parse(line) as { type?: string }).type !== "stream_event").join("\n")}\n`;
+
+    const snapshotDir = realpathSync(tempDir("oq-stream-partial-snap-"));
+    const runWith = async (raw: string) => {
+      const bin = standIn(`${JSON.stringify(raw)}.split('__SNAPSHOT__').join(snapshot)`);
+      const session = claudeDriver.start({ snapshotDir, deadline: Date.now() + 30_000, bin, web: false });
+      const turn = await session.send("Review this.");
+      await session.close();
+      return turn;
+    };
+
+    const [withPartials, withoutPartials] = await Promise.all([
+      runWith(RECORDED_PARTIAL),
+      runWith(stripped),
+    ]);
+
+    expect(withPartials.failure).toBeNull();
+    expect(withPartials.finalText).toBe('{"ok":true}');
+    expect(withPartials.calls).toHaveLength(1);
+    expect(withPartials.calls[0]!.tool).toBe("Read");
+    expect(withPartials.calls[0]!.ok).toBe(true);
+    expect(withPartials.calls[0]!.read).toEqual({ path: join(snapshotDir, "calc.py"), start: 1, lines: 3 });
+    expect(withPartials.usage).toEqual({
+      turns: 2,
+      input_tokens: 1227 + 9110 + 2620,
+      output_tokens: 110,
+      fresh_input_tokens: 1227,
+      cache_read_tokens: 9110,
+      cache_write_tokens: 2620,
+      cost_usd: 0.0007928,
+    });
+    expect(withPartials).toEqual(withoutPartials);
+  }, 15_000);
 
   it("R2.17 a read whose line came back cut records the bytes it returned", async () => {
     const cut = RECORDED.replace('"content":"def add(a, b):\\n    return a + b\\n"', `"content":"${"x".repeat(2000)}\\nshort\\n"`);

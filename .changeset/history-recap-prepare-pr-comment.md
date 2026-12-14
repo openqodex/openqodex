@@ -9,5 +9,7 @@ Local review history, `openqodex recap`, review housekeeping, and pull request c
 - `openqodex recap [--days <n>] [--json] [--forget]` summarizes local review history offline across all work trees of a repository.
 - `openqodex comment [--remote <name>]` posts or edits one public hidden-marker comment on the current branch's open `github.com` pull request under your account, matched by reviewed change identity, starting with the first review after the one-time notice per repository.
 - Turn pull request comments off per repository with `review.pr_comment: off` in `.openqodex/config.yaml`, or per machine with `pr_comment: off` in `~/.openqodex/config.yaml` (version 0.30.0 or newer).
+- Pull request comments stay off whenever the repository config, `--config` file, or machine config sets `off`.
+- When the live base commit is missing locally, the comment uses neutral checked text.
 - Unknown keys in `~/.openqodex/config.yaml` now warn and leave automatic updates on instead of pausing them.
 - `init --uninstall` removes `~/.openqodex/prepared.json` with the rest of what OpenQodex wrote.

@@ -383,10 +383,17 @@ export function isPathInside(target: string, root: string): boolean {
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
+export type ClearFolderRule = {
+  files?: readonly string[];
+  filePattern?: RegExp;
+  folders?: Readonly<Record<string, ClearFolderRule>>;
+  folderPattern?: { match: RegExp; rule: ClearFolderRule; removeSymlink?: boolean };
+};
+
 export type ReportFolderWriter = ((files: Record<string, string>) => void) & {
   readonly dir: string;
   read(name: string, maxBytes?: number): Buffer | null;
-  clear(files: readonly string[], dirs: readonly string[]): void;
+  clear(files: readonly string[], dirs?: Readonly<Record<string, ClearFolderRule>>): void;
 };
 
 export function reportFolderWriter(folder: string, repoRoot: string | null): ReportFolderWriter {
@@ -414,26 +421,68 @@ export function reportFolderWriter(folder: string, repoRoot: string | null): Rep
     plain(name, "file");
     return guard.read(join(dir, name), maxBytes);
   };
-  const clear = (files: readonly string[], dirs: readonly string[]): void => {
-    for (const name of files) {
+  const removeOne = (target: string): void => {
+    try {
+      guard.remove(target);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      warn(`openqodex: could not remove ${target}: ${String((error as Error).message ?? error).split("\n")[0]}`);
+    }
+  };
+  const clearFolder = (folderPath: string, rule: ClearFolderRule): void => {
+    const st = lstatSync(folderPath, { throwIfNoEntry: false });
+    if (st === undefined || !st.isDirectory()) return;
+    for (const name of rule.files ?? []) {
       plain(name, "file");
-      const target = join(dir, name);
+      removeOne(join(folderPath, name));
+    }
+    if (rule.filePattern !== undefined || rule.folderPattern !== undefined) {
+      let entries: string[];
       try {
-        guard.remove(target);
+        entries = readdirSync(folderPath);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-        warn(`openqodex: could not remove ${target}: ${String((error as Error).message ?? error).split("\n")[0]}`);
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+          warn(`openqodex: could not read ${folderPath}: ${String((error as Error).message ?? error).split("\n")[0]}`);
+        }
+        return;
+      }
+      for (const entry of entries) {
+        if (entry.startsWith(".")) continue;
+        const entryPath = join(folderPath, entry);
+        const entryStat = lstatSync(entryPath, { throwIfNoEntry: false });
+        if (entryStat === undefined) continue;
+        if (rule.filePattern?.test(entry) && !entryStat.isDirectory()) {
+          removeOne(entryPath);
+          continue;
+        }
+        if (rule.folderPattern?.match.test(entry)) {
+          if (entryStat.isSymbolicLink()) {
+            if (rule.folderPattern.removeSymlink) removeOne(entryPath);
+          } else if (entryStat.isDirectory()) {
+            clearFolder(entryPath, rule.folderPattern.rule);
+          }
+        }
       }
     }
-    for (const name of dirs) {
+    for (const [subName, subRule] of Object.entries(rule.folders ?? {})) {
+      plain(subName, "folder");
+      clearFolder(join(folderPath, subName), subRule);
+    }
+    try {
+      guard.removeEmptyFolder(folderPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      warn(`openqodex: could not remove ${folderPath}: ${String((error as Error).message ?? error).split("\n")[0]}`);
+    }
+  };
+  const clear = (files: readonly string[], dirs: Readonly<Record<string, ClearFolderRule>> = {}): void => {
+    for (const name of files) {
+      plain(name, "file");
+      removeOne(join(dir, name));
+    }
+    for (const [name, rule] of Object.entries(dirs)) {
       plain(name, "folder");
-      const target = join(dir, name);
-      try {
-        guard.removeTree(target);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-        warn(`openqodex: could not remove ${target}: ${String((error as Error).message ?? error).split("\n")[0]}`);
-      }
+      clearFolder(join(dir, name), rule);
     }
   };
   return Object.assign(write, { dir, read, clear });
