@@ -891,6 +891,35 @@ describe("P2 prepare: reviewer fill-in and the install record", () => {
     expect(existsSync(configPath)).toBe(false);
   });
 
+  it("14e. a config.yaml the developer saves while the reviewers are detected keeps their text, and uninstall keeps it as edited", async () => {
+    const s = sandbox({ "README.md": "hello\n" });
+    const configPath = olderInit(s);
+    const lines: string[] = [];
+    const slow = stubCleanReviewer();
+    const detect = slow.detect;
+    slow.detect = async (root) => {
+      writeFileSync(configPath, "version: 1\n# saved during detection\n");
+      return detect(root);
+    };
+    await prepare({
+      home: s.oqHome,
+      userHome: s.home,
+      repoRoot: s.repo,
+      configPath,
+      autoFill: true,
+      skipMachine: true,
+      drivers: [slow],
+      env: {},
+      warn: (l) => lines.push(l),
+    });
+    expect(lines).toEqual([]);
+    expect(readFileSync(configPath, "utf8")).toBe("version: 1\n# saved during detection\n");
+    const r = cli(s, ["init", "--uninstall", "--yes"]);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toMatch(/keep\s+\S.*\.openqodex\/config\.yaml\s+\(edited after init; left in place\)/);
+    expect(readFileSync(configPath, "utf8")).toContain("# saved during detection\n");
+  });
+
   it("14c. the fill-in with no install record creates no record", async () => {
     const s = sandbox({ "README.md": "hello\n" });
     mkdirSync(join(s.repo, ".openqodex"), { recursive: true });

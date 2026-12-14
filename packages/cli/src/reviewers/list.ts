@@ -324,6 +324,13 @@ export async function autoFillRepoConfig(
   } catch {
     return { updated: false, note: null };
   }
+  // The developer may have saved the file while the reviewers were detected.
+  // Their text stays; the next review fills it in.
+  try {
+    if (readRepoFile(repoRoot, fullPath, CONFIG_MAX_BYTES) !== before) return { updated: false, note: null };
+  } catch {
+    return { updated: false, note: null };
+  }
   try {
     const guard = new Guard({ repoRoot: resolve(repoRoot), gitFolders: [], roots: [] });
     guard.write(fullPath, filled.text, { keepMode: true });

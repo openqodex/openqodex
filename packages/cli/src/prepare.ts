@@ -18,7 +18,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { STATE_DIR, highEffortNote, readRepoFile, repoStat, safeGit, type ReviewerEntry } from "@openqodex/core";
+import { CONFIG_MAX_BYTES, STATE_DIR, highEffortNote, readRepoFile, repoStat, safeGit, type ReviewerEntry } from "@openqodex/core";
 import type { ReviewerDriver } from "@openqodex/review";
 import { AGENTS } from "./agents/detect.js";
 import { readText, sha256 } from "./agents/files.js";
@@ -33,7 +33,7 @@ import { planGitConfigHook } from "./commands/hook.js";
 import { ensureHistoryIgnored, historyMonthPath } from "./history.js";
 import { activeVersion, launcherPath, launcherRunner, launcherStarted, openqodexHomeDir } from "./launcher.js";
 import { machineDrivers } from "./reviewers/allowed.js";
-import { autoFillRepoConfig, isCiEnvironment } from "./reviewers/list.js";
+import { autoFillRepoConfig, isCiEnvironment, needsReviewerFill } from "./reviewers/list.js";
 import { prCommentEnabled, readUserConfig } from "./user-config.js";
 
 export const PR_COMMENT_SINCE = "0.30.0";
@@ -741,20 +741,38 @@ export async function prepare(opts: PrepareOptions = {}): Promise<PrepareResult>
         const repoRoot = opts.repoRoot;
         const fill = () => autoFillRepoConfig(repoRoot, configPath, opts.drivers ?? machineDrivers());
         let filled: Awaited<ReturnType<typeof fill>> | null = null;
-        if (!existsSync(recordPath(home))) {
-          filled = await fill();
-        } else {
-          // The install record may name this file: the rewrite and the record
-          // change together under the install boundary.
+        let current: string | null = null;
+        try {
+          current = readRepoFile(repoRoot, configPath, CONFIG_MAX_BYTES);
+        } catch {
+          // The fill-in refuses this file too and says nothing; so does this.
+        }
+        // A config with nothing to fill takes no lock.
+        if (current !== null && needsReviewerFill(current).needed) {
+          // The install record may name this file, and init may be writing
+          // both: the rewrite and the record change together under the
+          // install boundary.
           try {
             filled = await withBoundary(home, { wait: 0 }, async () => {
               const result = await fill();
-              if (result.written !== undefined) followFilledConfig(home, configPath, result.written);
+              if (result.written !== undefined && existsSync(recordPath(home))) {
+                try {
+                  followFilledConfig(home, configPath, result.written);
+                } catch (error) {
+                  // The file is filled; the review still reads the new settings.
+                  warn(`openqodex: review prepare failed: ${firstLine(error)}.`);
+                }
+              }
               return result;
             });
           } catch (error) {
-            if (!(error instanceof BoundaryError && error.held)) throw error;
-            // Another process holds the install boundary; the fill-in waits for the next review.
+            if (!(error instanceof BoundaryError)) throw error;
+            // Held by another process: the fill-in waits for the next review.
+            // No lock on this machine and no install record: nothing to keep in step.
+            if (!error.held) {
+              if (existsSync(recordPath(home))) throw error;
+              filled = await fill();
+            }
           }
         }
         if (filled !== null) {
