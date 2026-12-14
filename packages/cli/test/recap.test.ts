@@ -28,6 +28,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 import type { ReviewHistoryLine } from "../src/history.js";
+import { CI_MARKERS } from "../src/telemetry/config.js";
 
 afterAll(removeTempDirs);
 
@@ -47,6 +48,8 @@ function git(cwd: string, ...args: string[]): string {
 function cli(args: string[], cwd: string, home: string) {
   const env: NodeJS.ProcessEnv = { ...process.env, OPENQODEX_HOME: home, NO_COLOR: "1", OPENQODEX_AUTO_UPDATE: "0", OPENQODEX_OFFLINE: "1" };
   delete env.FORCE_COLOR;
+  // In CI (CI=true on GitHub's runners) review writes no history to count.
+  for (const key of CI_MARKERS) delete env[key];
   return spawnSync(process.execPath, [BIN, ...args], { cwd, encoding: "utf8", env, timeout: 30_000 });
 }
 

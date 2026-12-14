@@ -7,6 +7,7 @@ import { delimiter, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homeEnv } from "../../../tests/home-env.mjs";
 import { tempDir } from "../../../tests/temp-dirs.mjs";
+import { CI_MARKERS } from "../src/telemetry/config.js";
 
 export const BIN = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "bin.js");
 
@@ -111,6 +112,10 @@ export function env(s: Sandbox, extra: Record<string, string> = {}): NodeJS.Proc
   const e: NodeJS.ProcessEnv = { ...homeEnv(s.home), OPENQODEX_HOME: s.oqHome, OPENQODEX_AUTO_UPDATE: "0", PATH: agentFreePath() };
   delete e.OPENQODEX_SKIP;
   for (const key of AGENT_ENV) delete e[key];
+  // The CI markers of the machine running the tests (CI=true on GitHub's
+  // runners) turn off updates, review history and the pull request notice;
+  // a test that wants CI passes it in `extra`.
+  for (const key of CI_MARKERS) delete e[key];
   return { ...e, ...extra };
 }
 

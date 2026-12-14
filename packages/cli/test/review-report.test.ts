@@ -69,6 +69,7 @@ import { runReview } from "../src/review-run.js";
 import { reportFolderWriter, reviewOutputs, systemAlias } from "../src/pipeline.js";
 import { readHomeLastReview, readHomeReceipt, readHomeRun } from "../src/receipts.js";
 import { run as findings } from "../src/commands/findings.js";
+import { CI_MARKERS } from "../src/telemetry/config.js";
 import { cli, sandbox } from "./init-helpers.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
@@ -166,6 +167,8 @@ beforeEach(() => {
   home = tempDir("oq-receipt-home-");
   vi.stubEnv("OPENQODEX_HOME", home);
   vi.stubEnv(DEPTH_ENV, "");
+  // In CI (CI=true on GitHub's runners) the receipt leaves out the pull request notice.
+  for (const m of CI_MARKERS) vi.stubEnv(m, "");
   vi.spyOn(process.stdout, "write").mockImplementation((s) => {
     const text = String(s);
     const path = /^Report: (.+)$/m.exec(text)?.[1];
