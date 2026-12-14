@@ -34,7 +34,12 @@
 //     and naming the file and fix.
 // 13. A different repository cloned into the same folder inherits the earlier
 //     repository's PR comment notice stamp instead of getting its own notice.
+// 14. After the reviewer fill-in rewrites the config.yaml init created,
+//     uninstall keeps it as "edited after init"; or the fill-in takes over a
+//     config.yaml the developer edited; or it creates an install record where
+//     there was none.
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -802,5 +807,69 @@ describe("P2 prepare: update check on crash and __post-upgrade removal", () => {
         chmodSync(roHome, 0o700);
       }
     }
+  });
+});
+
+describe("P2 prepare: reviewer fill-in and the install record", () => {
+  const fillIn = async (s: Sandbox): Promise<string[]> => {
+    const lines: string[] = [];
+    await prepare({
+      home: s.oqHome,
+      userHome: s.home,
+      repoRoot: s.repo,
+      configPath: join(s.repo, ".openqodex", "config.yaml"),
+      autoFill: true,
+      skipMachine: true,
+      drivers: [stubCleanReviewer()],
+      env: {},
+      warn: (l) => lines.push(l),
+    });
+    expect(lines.some((l) => l.startsWith("openqodex: added default"))).toBe(true);
+    return lines;
+  };
+
+  // init as 0.29.3 left it: a config.yaml with no reviewer list, recorded as
+  // init's own. The fill-in at the first review adds the list.
+  const olderInit = (s: Sandbox): string => {
+    expect(cli(s, ["init", "--yes", "--hook", "none", "--agent", "claude-code"]).status).toBe(0);
+    const configPath = join(s.repo, ".openqodex", "config.yaml");
+    const text = "version: 1\n";
+    writeFileSync(configPath, text);
+    const recPath = join(s.oqHome, "install.json");
+    const rec = JSON.parse(readFileSync(recPath, "utf8")) as { files: { path: string; sha256: string }[] };
+    const entry = rec.files.find((f) => f.path === configPath);
+    expect(entry).toBeDefined();
+    entry!.sha256 = createHash("sha256").update(text).digest("hex");
+    writeFileSync(recPath, `${JSON.stringify(rec, null, 2)}\n`);
+    return configPath;
+  };
+
+  it("14a. uninstall removes the config.yaml init created after the fill-in changed it, with no edited-after-init line", async () => {
+    const s = sandbox({ "README.md": "hello\n" });
+    olderInit(s);
+    await fillIn(s);
+    const r = cli(s, ["init", "--uninstall", "--yes"]);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).not.toContain("edited after init");
+    expect(existsSync(join(s.repo, ".openqodex", "config.yaml"))).toBe(false);
+  });
+
+  it("14b. a config.yaml the developer edited before the fill-in is still kept by uninstall as edited after init", async () => {
+    const s = sandbox({ "README.md": "hello\n" });
+    const configPath = olderInit(s);
+    writeFileSync(configPath, "version: 1\n# ours\n");
+    await fillIn(s);
+    const r = cli(s, ["init", "--uninstall", "--yes"]);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toMatch(/keep\s+\S.*\.openqodex\/config\.yaml\s+\(edited after init; left in place\)/);
+    expect(readFileSync(configPath, "utf8")).toContain("# ours\n");
+  });
+
+  it("14c. the fill-in with no install record creates no record", async () => {
+    const s = sandbox({ "README.md": "hello\n" });
+    mkdirSync(join(s.repo, ".openqodex"), { recursive: true });
+    writeFileSync(join(s.repo, ".openqodex", "config.yaml"), "version: 1\n");
+    await fillIn(s);
+    expect(existsSync(join(s.oqHome, "install.json"))).toBe(false);
   });
 });
