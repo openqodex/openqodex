@@ -827,6 +827,24 @@ it("names the time cap first in missing when a finder session hit it, in the cal
   expect(r.sessions[0]!.failure).toBe(cap);
 });
 
+it("names the finders' half of the cap when only a finder hit its deadline", async () => {
+  const f = setup();
+  const cap = "the reviewer timed out and was stopped at the 1 second cap; pass --timeout <seconds> to allow more";
+  const half = "the reviewer timed out and was stopped at the finders' half of the 1 second cap; pass --timeout <seconds> to allow more";
+  f.args.timedOut = cap;
+  f.args.findTimedOut = half;
+  const open = f.args.openSession;
+  let opened = 0;
+  f.args.openSession = (role) => {
+    if (++opened > 1) return open(role);
+    return { send: async () => ({ finalText: "", calls: [], usage: { turns: 0, input_tokens: null, output_tokens: null, cost_usd: null }, sessionId: null, failure: TIMED_OUT }), kill: () => {}, close: async () => {} };
+  };
+  const r = await runStagedReview(f.args);
+  expect(r.missing[0]).toBe(half);
+  expect(r.missing).not.toContain(cap);
+  expect(r.sessions[0]!.failure).toBe(half);
+});
+
 it("takes the verifier's category for a confirmed scanner finding", async () => {
   const f = setup((answer) => {
     if (answer.version === "find-2") answer.candidates = [];

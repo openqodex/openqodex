@@ -256,6 +256,8 @@ export type ReviewInputs = {
   // The line a review the deadline stopped prints and reports, in place of
   // TIMED_OUT: the CLI names the cap it hit and the flag that raises it.
   timedOut?: string;
+  // The same for a staged finder stopped at its half of the time.
+  findTimedOut?: string;
   // The version the run's manifest names.
   runtimeVersion: string;
   // The lowest confidence a finding may have, in the brief and in the
@@ -1515,7 +1517,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
             }
           : undefined;
         const stagedRun = await runStagedReview({
-          snapshotDir: prep.snapshot.tree, change, citationChange: full, scan, config, manifest: stagedManifest, secrets: p.secrets, deadline, now: deps.now, traced, model: model !== null, timedOut: inputs.timedOut, confidenceFloor: inputs.confidenceFloor, instructions: instructions.text, instructionFiles: instructions.files, ...(inputs.sessionConcurrency !== undefined ? { sessionConcurrency: inputs.sessionConcurrency } : {}), ...(acquireSeatSlot ? { acquireSession: acquireSeatSlot } : {}), ...(stagedCheckpoint ? { checkpoint: stagedCheckpoint } : {}), say, stopped: () => stopped || unserved !== null || unchecked !== null,
+          snapshotDir: prep.snapshot.tree, change, citationChange: full, scan, config, manifest: stagedManifest, secrets: p.secrets, deadline, now: deps.now, traced, model: model !== null, timedOut: inputs.timedOut, findTimedOut: inputs.findTimedOut, confidenceFloor: inputs.confidenceFloor, instructions: instructions.text, instructionFiles: instructions.files, ...(inputs.sessionConcurrency !== undefined ? { sessionConcurrency: inputs.sessionConcurrency } : {}), ...(acquireSeatSlot ? { acquireSession: acquireSeatSlot } : {}), ...(stagedCheckpoint ? { checkpoint: stagedCheckpoint } : {}), say, stopped: () => stopped || unserved !== null || unchecked !== null,
           inventory, units, findBrief,
           onUnits: (units) => ctx.emit({ type: "staged-units", units }),
           // The verifier also gets the code around every changed file its

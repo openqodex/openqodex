@@ -371,6 +371,8 @@ export type StagedArgs = {
   // The line a session stopped at the review's time cap fails with, in place
   // of TIMED_OUT, and the first missing line when any stage ran out of time.
   timedOut?: string;
+  // The same for a finder stopped at the finders' half of the time.
+  findTimedOut?: string;
   confidenceFloor?: number;
   // The owners' instructions text the briefs quoted, if any.
   instructions?: string;
@@ -712,6 +714,8 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
   args.onUnits?.(units);
   const startedAt = args.now();
   const findDeadline = startedAt + (args.deadline - startedAt) / 2;
+  const fullTimedOut = args.timedOut ?? TIMED_OUT;
+  const findTimedOut = args.findTimedOut ?? fullTimedOut;
   const runs: Run[] = [];
   const missing: string[] = [];
   const causes: StagedCause[] = [];
@@ -764,7 +768,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
   // a turn that failed for another reason can still have read outside the snapshot.
   const breached = (talk: Conversation) => talk.boundary === true ? (talk.failure ?? "the reviewer left its boundary") : args.traced && talk.trace.some(leftSnapshot) ? "the reviewer read outside the snapshot" : null;
   // The cause of what `failed` says, read from the same conversation.
-  const failedCause = (talk: Conversation): StagedCause["cause"] => breached(talk) !== null ? "boundary_breach" : talk.failure !== null ? failureCause(talk.failure, args.timedOut) : talk.errors.length > 0 ? "answer_rejected" : "reviewer_failed";
+  const failedCause = (talk: Conversation): StagedCause["cause"] => breached(talk) !== null ? "boundary_breach" : talk.failure !== null ? failureCause(talk.failure, talk.failure === findTimedOut ? findTimedOut : args.timedOut) : talk.errors.length > 0 ? "answer_rejected" : "reviewer_failed";
   // A session that could not start because the review stopped: the budget's
   // refusal, or the host's stop.
   const stoppedCause = (stage: "find" | "verify"): StagedCause["cause"] => (stage === "find" ? finderRefused() : verifierRefused()) ? "budget_refused" : "reviewer_failed";
@@ -800,7 +804,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     if (earlier) return earlier;
     const pending = Promise.resolve().then(async () => {
       try {
-        if (run.talk.failure === TIMED_OUT || (args.timedOut !== undefined && run.talk.failure === args.timedOut)) { if (!isOptionalSessionRole(run.role)) timedOut = true; run.session.kill?.(); }
+        if (run.talk.failure === TIMED_OUT || run.talk.failure === fullTimedOut || run.talk.failure === findTimedOut) { if (!isOptionalSessionRole(run.role)) ranOut("", run.talk.failure === findTimedOut ? findTimedOut : fullTimedOut); run.session.kill?.(); }
         await run.session.close();
         // A breach its driver saw after the last answer, when no turn was
         // left to carry it, stops the review as one in a turn does.
@@ -824,9 +828,10 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     return pending;
   };
   // Set when a session hit the cap or a stage ran out of time: the review
-  // then names the cap first in `missing`, as the single pass does.
-  let timedOut = false;
-  const ranOut = (text: string) => { timedOut = true; return text; };
+  // then names the cap first in `missing`, as the single pass does. A
+  // finders' time line gives way to the full cap's.
+  let timedOut: string | null = null;
+  const ranOut = (text: string, line = fullTimedOut) => { if (timedOut !== fullTimedOut) timedOut = line; return text; };
   const noteRefusal = (run: Run) => {
     if (isDeepFinderRole(run.role) || run.role === RECONCILE_ROLE) return;
     if (run.session.attempts?.some((c) => c.outcome === "refused")) {
@@ -1386,7 +1391,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
             began = true;
             let checked: ReturnType<typeof checkFindAnswer> | null = null;
             const allowedLenses = (brief.lenses ?? args.manifest.lenses).map((lens) => lens.name);
-            run.talk = await converse({ session: run.session, snapshotDir: args.snapshotDir, brief: brief.text, earlier: [...run.briefCarried, ...run.digestCarried], deadline: findDeadline, traced: args.traced, heartbeat: false, staged: true, sessionName: run.name, say, now: args.now, timedOut: args.timedOut, onRound: roundFor(run.role),
+            run.talk = await converse({ session: run.session, snapshotDir: args.snapshotDir, brief: brief.text, earlier: [...run.briefCarried, ...run.digestCarried], deadline: findDeadline, traced: args.traced, heartbeat: false, staged: true, sessionName: run.name, say, now: args.now, timedOut: findTimedOut, onRound: roundFor(run.role),
               check: (value, trace, delivered) => {
                 const result = checkFindAnswer(value, unit, citationChange, read, allowedLenses);
                 checked = result;
@@ -1471,7 +1476,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
         }
         if (answer === null) {
           causes.push({ cause: last !== null ? lastCause : !began && stopped("find") ? stoppedCause("find") : "deadline_timeout", unit: unit.id });
-          missing.push(!began ? `unit ${unit.id} was not started: ${last ?? (stopped("find") ? "the review stopped" : ranOut("the finders' time ran out"))}` : `unit ${unit.id} was not examined by ${pass}: ${last ?? ranOut("the finders' time ran out")}`);
+          missing.push(!began ? `unit ${unit.id} was not started: ${last ?? (stopped("find") ? "the review stopped" : ranOut("the finders' time ran out", findTimedOut))}` : `unit ${unit.id} was not examined by ${pass}: ${last ?? ranOut("the finders' time ran out", findTimedOut)}`);
           for (const h of unit.hunks) if (!h.exempt) missing.push(`hunk ${h.id} of ${h.path}:${h.start}-${h.end} was not examined by the ${pass} pass`);
         }
       } finally {
@@ -2513,7 +2518,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     rounds.sort((a, b) => runs.findIndex((r) => r.role === a.by) - runs.findIndex((r) => r.role === b.by) || a.round - b.round);
     const blocking = config.blockOnSeverity;
     const calls = runs.flatMap((r) => [...(r.session.calls?.() ?? r.session.attempts ?? [])]);
-    if (timedOut) { missing.unshift(args.timedOut ?? TIMED_OUT); causes.unshift({ cause: "deadline_timeout" }); }
+    if (timedOut !== null) { missing.unshift(timedOut); causes.unshift({ cause: "deadline_timeout" }); }
     if (breach !== null) { missing.unshift(breach); causes.unshift({ cause: "boundary_breach" }); }
     // The verdict reads `missing` after the timeout and the breach join it.
     report.verdict =
