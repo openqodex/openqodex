@@ -135,7 +135,8 @@ function review(dir: string, home: string, args: string[] = [], path: string[] =
 // The run folder of the last review.
 function runDir(dir: string): string {
   const reviews = join(dir, ".openqodex/reviews");
-  return readdirSync(reviews).map((d) => join(reviews, d)).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0]!;
+  // `history` beside the runs is the local review history, not a run.
+  return readdirSync(reviews).filter((d) => d !== "history").map((d) => join(reviews, d)).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0]!;
 }
 const json = <T>(path: string): T => JSON.parse(readFileSync(path, "utf8")) as T;
 
@@ -248,7 +249,8 @@ describe("a keyed review through the command", () => {
     const completion = JSON.parse(on.stdout).completion as Record;
     expect(completion.passed?.[0]).toMatchObject({ tool: "claude", outcome: "failed" });
     // The receipt names the takeover; --format json prints none, so read the markdown report.
-    expect(readFileSync(join(runDir(dir), "report.md"), "utf8")).toContain("tried first: claude failed: the reviewer hit its usage or plan limit");
+    // On a developer machine the first review fills in the default model and effort, and the line names them; in CI it does not.
+    expect(readFileSync(join(runDir(dir), "report.md"), "utf8")).toMatch(/tried first: claude(, model \S+, effort \S+)? failed: the reviewer hit its usage or plan limit/);
   });
 
   it("7. a repository file that sets an address is refused before anything is sent", async () => {
