@@ -1,5 +1,85 @@
 # openqodex
 
+## 0.30.0
+
+### Minor Changes
+
+- [#610](https://github.com/openqodex/openqodex/pull/610) [`0d51d69`](https://github.com/openqodex/openqodex/commit/0d51d6952ec07d2f11545762b1c6b62bb5cfc740) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Faster reviews with medium effort by default and a 5-minute silence stop.
+
+  - Default reviewer effort is now medium for Claude Code, Codex, and Antigravity. Explicit effort values in `.openqodex/config.yaml` stay unchanged.
+  - A local review prints a one-time stderr note per repository when settings pin high effort. The note names the edit to switch to medium.
+  - A local review adds missing default reviewers, models, or medium effort to `.openqodex/config.yaml` once. It prints one line when it writes defaults.
+  - Staged reviews now run one finder session per unit instead of two.
+  - OpenQodex stops a reviewer session that prints no output for 5 minutes. It retries that session once when time remains and the review boundary holds.
+  - Claude Code reviews stream partial message events so long replies reset the 5-minute silence timer.
+  - The default review time limit is 30 minutes for a change, branch, or pull request. The default limit for `--all` stays 2 hours.
+  - Review usage data adds `freshInputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `costMicroUsd`, `reviewMode`, and `reviewModeSource`.
+
+- [#610](https://github.com/openqodex/openqodex/pull/610) [`71cffdb`](https://github.com/openqodex/openqodex/commit/71cffdb7139407dfb78d510fb1b7b30282611ee2) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Local review history, `openqodex recap`, review housekeeping, and pull request check comments.
+
+  - Every review runs a fast prepare step for upgrade housekeeping (replacing the background helper, capped at 3 tries) and starts the daily update check early so a broken review can still update itself.
+  - Every review cleans up after itself: appends an append-only local history line to `.openqodex/reviews/history/<yyyy-mm>.jsonl` (no code, paths or finding text; kept 365 days), prunes home records past 30 days, and runs pull request comment catch-up when a reviewed push waits.
+  - `openqodex recap [--days <n>] [--json] [--forget]` summarizes local review history offline across all work trees of a repository.
+  - Rejected `review --finalize` attempts no longer write a failed line to local history. `openqodex recap` now counts that review once.
+  - `openqodex comment [--remote <name>]` posts or edits one public hidden-marker comment on the current branch's open `github.com` pull request under your account, matched by reviewed change identity, starting with the first review after the one-time notice per repository.
+  - Turn pull request comments off per repository with `review.pr_comment: off` in `.openqodex/config.yaml`, or per machine with `pr_comment: off` in `~/.openqodex/config.yaml` (version 0.30.0 or newer).
+  - Pull request comments stay off whenever the repository config, `--config` file, or machine config sets `off`.
+  - When the live base commit is missing locally, the comment uses neutral checked text.
+  - Unknown keys in `~/.openqodex/config.yaml` now warn and leave automatic updates on instead of pausing them.
+  - `init --uninstall` removes `~/.openqodex/prepared.json` with the rest of what OpenQodex wrote.
+
+- [#610](https://github.com/openqodex/openqodex/pull/610) [`bd59d23`](https://github.com/openqodex/openqodex/commit/bd59d2305cc402b99101e6d6746981bb85fddc44) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Streamline repository onboarding, first review edge cases and configuration clarity.
+
+  - `openqodex init` now asks one confirmation question with a compact plan (`--dry-run` keeps the full file list). It writes both reviewer families at medium effort without a wizard and prints a one-line convention hint instead of a picker.
+  - Fresh user-scope installs write nothing into global agent files (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` or `~/.config/goose/.goosehints`). Existing global sections stay untouched on upgrade and are still removed by `init --uninstall`.
+  - The repository section updates existing `CLAUDE.md` or `AGENTS.md` files, or creates only the file for your installed agent when neither exists.
+  - The first review after `init` runs without a second menu, skips an unborn `HEAD` before starting, hints `--base` when no upstream is set, and does not run on a second `init` that wrote nothing.
+  - The review scope line now names untracked files and tracked files matched by `.gitignore`. `openqodex review --tracked-only` leaves untracked files out for one run.
+  - Project config keys placed in `~/.openqodex/config.yaml` now warn with the project config path and keep automatic updates on.
+  - `openqodex config` prints both the project config and the machine config with each value's source. `openqodex doctor` now lists `providers` and `openqodex_telemetry` under Your settings.
+
+- [#610](https://github.com/openqodex/openqodex/pull/610) [`3710b84`](https://github.com/openqodex/openqodex/commit/3710b840f4d58b538edc95a35e83d997afbd3fe4) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Push checks now run once through Git, with a global hook on Git 2.54.0 or newer.
+
+  - On Git 2.54.0 or newer, `init` and `hook install` write a global Git config hook (`hook.openqodex`). It checks pushes in repositories with an OpenQodex settings file without editing repository files.
+  - `hook uninstall` turns the check off for the current repository only. `init --uninstall` and `update --rollback` remove the global config hook.
+  - On Git older than 2.54.0, `init` and `hook install` can add a marked block to plain-text POSIX shell hooks (including husky) and leave hooks in other languages untouched. The block runs first and replays standard input to the rest of the hook. When temporary file creation fails, it skips the check with one stderr line and leaves standard input untouched.
+  - The agent hook stays silent only when Git runs an OpenQodex pre-push hook, including wired husky and lefthook. The agent hook now checks committed push ranges instead of unrelated working tree edits.
+  - The next review refreshes unmodified user-scope agent hooks after an update.
+  - Codex hooks no longer print status text on every shell command.
+  - Anonymous telemetry now records `push.checked` events for checked pushes in opted-in repositories.
+  - Push-check messages print the launcher path when installed. Unblocked pushes state that the push continues, and blocked pushes state plainly that the push stopped.
+  - When the launcher is missing, the global pre-push hook prints one stderr line in opted-in repositories. It names the install command and stays silent in other repositories.
+
+- [#610](https://github.com/openqodex/openqodex/pull/610) [`31d52d9`](https://github.com/openqodex/openqodex/commit/31d52d98f27daaf6d7060dccefbd3cb774e2a012) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Rebuild `report.html`, `report.md` and the terminal receipt around a decision-first layout. Findings at or above the block level start open, while lower findings stay folded. An incomplete review now reports every range it did not examine.
+
+### Patch Changes
+
+- [#610](https://github.com/openqodex/openqodex/pull/610) [`289f39a`](https://github.com/openqodex/openqodex/commit/289f39ab4bb840b739b9e1ddc2e74ff6d5f093f2) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Hardened the Antigravity reviewer on macOS: refuse to start when the managed policy file `/Library/Application Support/Antigravity/admin_settings.json` exists or cannot be checked, and keep Antigravity off in the GitHub Action unless the workflow sets `OPENQODEX_ANTIGRAVITY=1`.
+
+- [#610](https://github.com/openqodex/openqodex/pull/610) [`273ad0a`](https://github.com/openqodex/openqodex/commit/273ad0a4a912800320ac4a854b8404ca16006de1) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - A review into a reused --report-dir clears earlier OpenQodex files before writing new outputs. It clears OpenQodex files inside briefs, digests and seats, then removes empty subfolders. This also runs when the new run ends unavailable or has nothing to review. Clearing runs only outside the repository when an OpenQodex reviewer.json is present. Unrelated files stay at every depth.
+
+- [#610](https://github.com/openqodex/openqodex/pull/610) [`10ef149`](https://github.com/openqodex/openqodex/commit/10ef14903b267e143681392bfea86b896cd39278) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Count review findings confirmed from scanner candidates under `findingsByOrigin.scanner`. Include `findingsByOrigin` on `scan.completed` usage events as well.
+
+- [#610](https://github.com/openqodex/openqodex/pull/610) [`51a1cba`](https://github.com/openqodex/openqodex/commit/51a1cbac7e7dde5de64ba3497a3a9f7db87683c5) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Windows updates now pass bare archive names to `tar` so Git for Windows unpacks releases. Skipped releases now show in `openqodex update --status` and `openqodex doctor`. On Windows, versions up to 0.29.3 cannot update themselves. Run `npx openqodex@latest init` once.
+
+- [#610](https://github.com/openqodex/openqodex/pull/610) [`1c4a16a`](https://github.com/openqodex/openqodex/commit/1c4a16ab0d78f3141e6e14cdf7e4108485ace08e) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Check parent folder ownership and permissions when trusting `OPENQODEX_HOME`, and verify the checked home directory identity in `FolderReader` before reading `config.yaml`.
+
+- [#610](https://github.com/openqodex/openqodex/pull/610) [`84fc83c`](https://github.com/openqodex/openqodex/commit/84fc83c39beacfb6d24e705978d233260bb336e9) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - When the reviewer's reads are not recorded (a Codex review), report.html now also says "Reads outside the snapshot: not recorded", as report.md does.
+
+- [#610](https://github.com/openqodex/openqodex/pull/610) [`1e29b24`](https://github.com/openqodex/openqodex/commit/1e29b249a456c3a3420cd6b3355a800b67500a2a) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - A failed reviewer round that reported no new usage is recorded as unknown, not as zero tokens and zero cost.
+
+- [#610](https://github.com/openqodex/openqodex/pull/610) [`ad57aa3`](https://github.com/openqodex/openqodex/commit/ad57aa3021d2c096e5b4cc6767f22f322b853df6) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Print a compact usage summary line (duration, sessions or turns, tokens, cost, and reviewer) on the terminal receipt, and link local reports to the hosted pull request review sign-up page.
+
+- [#610](https://github.com/openqodex/openqodex/pull/610) [`ba47cd3`](https://github.com/openqodex/openqodex/commit/ba47cd325cabf94fde19a1dbe07d785c50610b1c) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - The reviewer now reports a name spelled differently where it is written and where it is read.
+
+- [#610](https://github.com/openqodex/openqodex/pull/610) [`d32ab65`](https://github.com/openqodex/openqodex/commit/d32ab650feec1f9977c8937c586923fdd47130dc) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - A single-pass review that hits a boundary breach now discards its findings and candidate dispositions. The incomplete report still keeps the candidate total and submission errors.
+
+- [#610](https://github.com/openqodex/openqodex/pull/610) [`e9e1c60`](https://github.com/openqodex/openqodex/commit/e9e1c60279afa19f5552c9f7f487152a39a83e1f) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Record keyed provider destination hosts on single-review reports and show them on the receipt and report even when a login tool finishes after failover.
+
+- [#610](https://github.com/openqodex/openqodex/pull/610) [`ce6b731`](https://github.com/openqodex/openqodex/commit/ce6b731a202aedce2bf0110cb2182b0499ee2370) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Boundary breach checks now read structured flags on turns and completion records instead of scanning failure text. Provider or agent errors that quote breach words no longer mark a review or seat as a breach.
+
+- [#610](https://github.com/openqodex/openqodex/pull/610) [`e428954`](https://github.com/openqodex/openqodex/commit/e4289540c64e7400834679e2bc67f8b4b2251743) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Side-by-side reviews where every seat fails now record `sent_to` and `keyless` in each seat's `reviewer.json`, the top-level `reviewer.json`, and the unavailable `report.html`.
+
 ## 0.29.3
 
 ### Patch Changes
