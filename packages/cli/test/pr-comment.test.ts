@@ -91,6 +91,7 @@ import {
 } from "../src/pr-comment.js";
 import { commentNoticeLine, commentNoticeSeenAt, formatRemoteNoticeId, hasSeenCommentNotice, readPreparedStamp, recordCommentNotice, repoNoticeKey } from "../src/prepare.js";
 import { runReview } from "../src/review-run.js";
+import { CI_MARKERS } from "../src/telemetry/config.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -813,7 +814,7 @@ describe("7. Change identity, whole-PR coverage vs delta review (probe S2), and 
 
     vi.stubEnv("OPENQODEX_HOME", home);
     vi.stubEnv(DEPTH_ENV, "");
-    for (const k of ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS"]) vi.stubEnv(k, "");
+    for (const k of CI_MARKERS) vi.stubEnv(k, "");
     vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
@@ -938,7 +939,7 @@ describe("7. Change identity, whole-PR coverage vs delta review (probe S2), and 
 
     vi.stubEnv("OPENQODEX_HOME", home);
     vi.stubEnv(DEPTH_ENV, "");
-    for (const k of ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS"]) vi.stubEnv(k, "");
+    for (const k of CI_MARKERS) vi.stubEnv(k, "");
     vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
@@ -1004,7 +1005,7 @@ describe("7. Change identity, whole-PR coverage vs delta review (probe S2), and 
 
       vi.stubEnv("OPENQODEX_HOME", home);
       vi.stubEnv(DEPTH_ENV, "");
-      for (const k of ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS"]) vi.stubEnv(k, "");
+      for (const k of CI_MARKERS) vi.stubEnv(k, "");
 
       const outX: string[] = [];
       vi.spyOn(process.stdout, "write").mockImplementation((c) => {
@@ -1097,7 +1098,7 @@ describe("7. Change identity, whole-PR coverage vs delta review (probe S2), and 
 
       vi.stubEnv("OPENQODEX_HOME", home);
       vi.stubEnv(DEPTH_ENV, "");
-      for (const k of ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS"]) vi.stubEnv(k, "");
+      for (const k of CI_MARKERS) vi.stubEnv(k, "");
       vi.spyOn(process.stdout, "write").mockImplementation(() => true);
       vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
@@ -1142,7 +1143,7 @@ describe("7. Change identity, whole-PR coverage vs delta review (probe S2), and 
     const { home, bare, repo } = setupReviewRepo();
     vi.stubEnv("OPENQODEX_HOME", home);
     vi.stubEnv(DEPTH_ENV, "");
-    for (const k of ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS"]) vi.stubEnv(k, "");
+    for (const k of CI_MARKERS) vi.stubEnv(k, "");
     vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
@@ -1261,7 +1262,7 @@ describe("7. Change identity, whole-PR coverage vs delta review (probe S2), and 
     const { home, bare, repo, mainSha } = setupReviewRepo();
     vi.stubEnv("OPENQODEX_HOME", home);
     vi.stubEnv(DEPTH_ENV, "");
-    for (const k of ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS"]) vi.stubEnv(k, "");
+    for (const k of CI_MARKERS) vi.stubEnv(k, "");
     vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
@@ -1407,7 +1408,7 @@ describe("7. Change identity, whole-PR coverage vs delta review (probe S2), and 
 
     vi.stubEnv("OPENQODEX_HOME", home);
     vi.stubEnv(DEPTH_ENV, "");
-    for (const k of ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS"]) vi.stubEnv(k, "");
+    for (const k of CI_MARKERS) vi.stubEnv(k, "");
     vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
@@ -1599,7 +1600,7 @@ describe("9. Notice gate, off switches, non-github.com hosts (probe S4), and rea
 
     vi.stubEnv("OPENQODEX_HOME", home);
     vi.stubEnv("PATH", `${emptyBin}:/usr/bin:/bin`);
-    for (const k of ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS"]) vi.stubEnv(k, "");
+    for (const k of CI_MARKERS) vi.stubEnv(k, "");
 
     const out1: string[] = [];
     vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
@@ -1682,7 +1683,7 @@ describe("9. Notice gate, off switches, non-github.com hosts (probe S4), and rea
 
     vi.stubEnv("OPENQODEX_HOME", home);
     vi.stubEnv(DEPTH_ENV, "");
-    for (const k of ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS"]) vi.stubEnv(k, "");
+    for (const k of CI_MARKERS) vi.stubEnv(k, "");
     vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
@@ -1789,7 +1790,7 @@ describe("9. Notice gate, off switches, non-github.com hosts (probe S4), and rea
 
     vi.stubEnv("OPENQODEX_HOME", home);
     vi.stubEnv(DEPTH_ENV, "");
-    for (const k of ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS"]) vi.stubEnv(k, "");
+    for (const k of CI_MARKERS) vi.stubEnv(k, "");
     vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 

@@ -18,7 +18,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { CONFIG_MAX_BYTES, STATE_DIR, highEffortNote, readRepoFile, repoStat, safeGit, type ReviewerEntry } from "@openqodex/core";
+import { STATE_DIR, highEffortNote, readRepoFile, repoStat, safeGit, type ReviewerEntry } from "@openqodex/core";
 import type { ReviewerDriver } from "@openqodex/review";
 import { AGENTS } from "./agents/detect.js";
 import { readText, sha256 } from "./agents/files.js";
@@ -548,18 +548,15 @@ export async function markPreparedIfSatisfied(
 }
 
 // The fill-in rewrote a config.yaml init recorded as its own and still
-// unchanged: the record follows the new bytes, as init's own fill-in does,
-// so uninstall still removes it. A developer's edit leaves the record as it is.
-async function followFilledConfig(home: string, repoRoot: string, path: string, before: string | null): Promise<void> {
-  if (before === null || !existsSync(recordPath(home))) return;
-  await withBoundary(home, { wait: 0 }, () => {
-    const record = loadRecord(home);
-    const recordBefore = serialize(record);
-    const now = readRepoFile(repoRoot, path, CONFIG_MAX_BYTES);
-    if (now === null || !ownedFile(record, path, before)) return;
-    record.files.find((f) => f.path === path)!.sha256 = sha256(now);
-    saveRecord(home, record, recordBefore);
-  });
+// unchanged: the record follows the text the fill-in wrote, as init's own
+// fill-in does, so uninstall still removes it. A developer's edit leaves the
+// record as it is. The caller holds the install boundary.
+function followFilledConfig(home: string, path: string, written: { before: string; after: string }): void {
+  const record = loadRecord(home);
+  const recordBefore = serialize(record);
+  if (!ownedFile(record, path, written.before)) return;
+  record.files.find((f) => f.path === path)!.sha256 = sha256(written.after);
+  saveRecord(home, record, recordBefore);
 }
 
 async function ensureHistoryIgnoredIfNeeded(repoRoot: string, now: number, warn: (line: string) => void): Promise<void> {
@@ -741,16 +738,29 @@ export async function prepare(opts: PrepareOptions = {}): Promise<PrepareResult>
     if (opts.autoFill === true && opts.configPath !== undefined && opts.configPath !== null) {
       try {
         const configPath = resolve(opts.configPath);
-        let before: string | null = null;
-        try {
-          before = readRepoFile(opts.repoRoot, configPath, CONFIG_MAX_BYTES);
-        } catch {
-          // The fill-in refuses this file too and says nothing; so does this.
+        const repoRoot = opts.repoRoot;
+        const fill = () => autoFillRepoConfig(repoRoot, configPath, opts.drivers ?? machineDrivers());
+        let filled: Awaited<ReturnType<typeof fill>> | null = null;
+        if (!existsSync(recordPath(home))) {
+          filled = await fill();
+        } else {
+          // The install record may name this file: the rewrite and the record
+          // change together under the install boundary.
+          try {
+            filled = await withBoundary(home, { wait: 0 }, async () => {
+              const result = await fill();
+              if (result.written !== undefined) followFilledConfig(home, configPath, result.written);
+              return result;
+            });
+          } catch (error) {
+            if (!(error instanceof BoundaryError && error.held)) throw error;
+            // Another process holds the install boundary; the fill-in waits for the next review.
+          }
         }
-        const filled = await autoFillRepoConfig(opts.repoRoot, opts.configPath, opts.drivers ?? machineDrivers());
-        if (filled.note !== null) warn(filled.note);
-        configUpdated = filled.updated;
-        if (filled.updated) await followFilledConfig(home, opts.repoRoot, configPath, before);
+        if (filled !== null) {
+          if (filled.note !== null) warn(filled.note);
+          configUpdated = filled.updated;
+        }
       } catch (error) {
         warn(`openqodex: review prepare failed: ${firstLine(error)}.`);
       }

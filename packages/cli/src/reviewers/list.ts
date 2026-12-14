@@ -287,12 +287,13 @@ export function formatAutoFillNote(relPath: string, result: Pick<ReviewerFillRes
 // never overwriting explicit values. Legacy root `.openqodex.yaml` is left
 // untouched because git change detection only excludes `.openqodex/`. Never
 // throws: a read-only file or symlink warns once and lets the review continue.
+// `written` holds the exact text it read and the exact text it wrote.
 export async function autoFillRepoConfig(
   repoRoot: string,
   configPath: string | null,
   drivers: readonly ReviewerDriver[],
   specs: readonly ReviewerSpec[] = REVIEWER_SPECS,
-): Promise<{ updated: boolean; note: string | null }> {
+): Promise<{ updated: boolean; note: string | null; written?: { before: string; after: string } }> {
   if (configPath === null) return { updated: false, note: null };
   const fullPath = resolve(configPath);
   if (fullPath !== resolve(repoRoot, CONFIG_FILE)) return { updated: false, note: null };
@@ -330,7 +331,7 @@ export async function autoFillRepoConfig(
     const why = (error instanceof Error ? error.message : String(error)).split("\n")[0];
     return { updated: false, note: `openqodex: could not write default reviewer settings to ${relPath} (${why}); continuing with medium effort` };
   }
-  return { updated: true, note: formatAutoFillNote(relPath, filled) };
+  return { updated: true, note: formatAutoFillNote(relPath, filled), written: { before, after: filled.text } };
 }
 
 // Whether the project's settings file names review.reviewers at all, an

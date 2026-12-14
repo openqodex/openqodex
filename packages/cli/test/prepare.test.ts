@@ -865,6 +865,32 @@ describe("P2 prepare: reviewer fill-in and the install record", () => {
     expect(readFileSync(configPath, "utf8")).toContain("# ours\n");
   });
 
+  it("14d. the fill-in waits while another process holds the install boundary, then uninstall removes the file it filled later", async () => {
+    const s = sandbox({ "README.md": "hello\n" });
+    const configPath = olderInit(s);
+    const lines: string[] = [];
+    await withBoundary(s.oqHome, { wait: 5000 }, async () => {
+      await prepare({
+        home: s.oqHome,
+        userHome: s.home,
+        repoRoot: s.repo,
+        configPath,
+        autoFill: true,
+        skipMachine: true,
+        drivers: [stubCleanReviewer()],
+        env: {},
+        warn: (l) => lines.push(l),
+      });
+    });
+    expect(lines).toEqual([]);
+    expect(readFileSync(configPath, "utf8")).toBe("version: 1\n");
+    await fillIn(s);
+    const r = cli(s, ["init", "--uninstall", "--yes"]);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).not.toContain("edited after init");
+    expect(existsSync(configPath)).toBe(false);
+  });
+
   it("14c. the fill-in with no install record creates no record", async () => {
     const s = sandbox({ "README.md": "hello\n" });
     mkdirSync(join(s.repo, ".openqodex"), { recursive: true });
