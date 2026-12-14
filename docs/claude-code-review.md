@@ -279,7 +279,7 @@ You can open the saved summary file, described below.
 
 Every unexamined range has its own entry in the report.
 The receipt prints no coverage labels.
-It counts the changed ranges on one line:
+When the change has changed ranges, it counts them on one line:
 
 - `Examined: all N changed ranges.` when no range is left unexamined;
 - `Not examined: N of M changed ranges, in K files.` when an incomplete review left ranges unexamined;
@@ -287,8 +287,9 @@ It counts the changed ranges on one line:
 
 When scanners ran, an `Examined` line ends with their count, such as `Examined: all 18 changed ranges. 15 scanners ran.`
 `report.md` prints `Changed ranges: N of M examined.` under "What was reviewed".
-Its "Changed ranges by file" list gives each range with its coverage label, such as `app/server.py: 5-6 read, 8 read`.
+When the review recorded coverage labels, its "Changed ranges by file" list gives each range with its label, such as `app/server.py: 5-6 read, 8 read`.
 `report.html` shows the same list.
+A one-step review records no coverage labels, so its reports have no such list.
 
 The same review is in `.openqodex/reviews/<time>-<id>/` in your repository, as `report.html`, `report.md`, `report.json` and `report.sarif`.
 A staged review also saves `units.json`: every changed range, its measured parts and their units.
