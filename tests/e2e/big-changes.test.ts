@@ -1,4 +1,4 @@
-// 1. A large code file keeps one finder pair and leaves its last lines unseen.
+// 1. A large code file keeps one finder session and leaves its last lines unseen.
 // 2. Repetitive hand-written code loses unsampled defects to a summary.
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -13,7 +13,7 @@ import { fixDemoSecret } from "../golden/fixture-secret.mjs";
 afterAll(removeTempDirs);
 
 for (const repetitive of [false, true]) {
-  it(repetitive ? "reviews repetitive hand-written code in parts and finds an unsampled defect" : "reviews every part of 9000 lines with fresh finder pairs", () => {
+  it(repetitive ? "reviews repetitive hand-written code in parts and finds an unsampled defect" : "reviews every part of 9000 lines with a fresh finder per part", () => {
     const dir = demo(`big-code-${repetitive}`);
     fixDemoSecret(dir);
     const path = "big.ts";
@@ -49,11 +49,11 @@ for (const repetitive of [false, true]) {
       expect(saved.completion!.coverage.given).toContainEqual(expect.objectContaining({ path, start: h.start, end: h.end, by: "brief" }));
     }
     const sessions = saved.completion!.contract === "openqodex-review-2" ? saved.completion!.reviewer!.sessions! : [];
-    for (const unit of units.filter((u) => u.files.includes(path))) expect(sessions.filter((s) => s.unit === unit.id)).toHaveLength(2);
+    for (const unit of units.filter((u) => u.files.includes(path))) expect(sessions.filter((s) => s.unit === unit.id)).toHaveLength(1);
     const briefs = readdirSync(join(out, "briefs")).filter((name) => name.startsWith("finder-")).map((name) => readFileSync(join(out, "briefs", name), "utf8"));
     for (const h of refs) {
       const own = briefs.filter((text) => text.includes(`### ${h.id} ${path} ${h.start}-${h.end}`));
-      expect(own).toHaveLength(2);
+      expect(own).toHaveLength(1);
       for (const text of own) {
         expect(text).toContain(`+${rows[h.start - 1]}`);
         if (h.end < rows.length) expect(text).not.toContain(`+${rows[h.end]}\n`);
@@ -61,13 +61,13 @@ for (const repetitive of [false, true]) {
       }
     }
     // Every finder whose part holds one half of the boundary defect reads the
-    // other half (both parts, both passes), and the verifier reads it again.
+    // other half (both parts), and the verifier reads it again.
     const straddling = readJson<import("@openqodex/core").TraceEntry[]>(join(out, "trace.json")).filter((t) => t.tool === "Read" && t.path === path && t.range && t.range[0] < boundary && t.range[1] >= boundary);
-    // Local sessions for both boundary units receive one half. Contracts
-    // sessions receive the same briefs, so all four must read across the edge.
+    // Each boundary unit has one finder session, and each holds one half, so
+    // both must read across the edge.
     const boundaryUnits = units.filter((u) => u.hunks.some((h) => h.path === path && h.start <= boundary && h.end >= boundary - 1));
     expect(boundaryUnits).toHaveLength(2);
-    const expectedFinders = boundaryUnits.flatMap((u) => ["local", "contracts"].map((pass) => `finder:${u.id}:${pass}`));
+    const expectedFinders = boundaryUnits.map((u) => `finder:${u.id}:all`);
     expect(straddling.filter((t) => t.session?.startsWith("finder")).map((t) => t.session).sort()).toEqual(expectedFinders.sort());
     expect(straddling.filter((t) => t.session?.startsWith("verifier")).length).toBeGreaterThanOrEqual(1);
     // The two other plants sit inside their parts, so no finder reads for them

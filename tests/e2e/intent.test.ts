@@ -67,7 +67,7 @@ for (const stages of [false, true]) {
     expect(result.stderr).toContain("Stated intent: Commit messages");
     const out = reportDir(dir);
     if (stages) {
-      for (const pass of ["local", "contracts"]) expectIntent(readFileSync(join(out, `briefs/finder-u1-${pass}.md`), "utf8"));
+      expectIntent(readFileSync(join(out, "briefs/finder-u1-all.md"), "utf8"));
     } else {
       expectIntent(readFileSync(join(out, "brief.md"), "utf8"));
     }
