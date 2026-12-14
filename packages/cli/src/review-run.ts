@@ -398,6 +398,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
     repoRoot,
     skipMachine: true,
     configPath: loaded.configPath,
+    reviewerEntries: o.flags.config === undefined && !o.fromInit ? [...(loadedConfig.reviewers ?? []), ...(loadedConfig.sideBySide ?? [])] : undefined,
     autoFill: shouldAutoFill,
     drivers: o.drivers ?? machineDrivers(),
     reportDir: o.reportDir,

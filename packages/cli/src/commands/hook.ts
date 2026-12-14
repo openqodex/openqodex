@@ -20,7 +20,7 @@ import { loadRecord, samePinned, saveRecord, serialize, type InstallRecord } fro
 import { EXIT_OK, EXIT_TOOL_FAILED } from "../exit-codes.js";
 import { readHomeReceipt, readHomeReceipts } from "../receipts.js";
 import type { GateReceipt, PushReason } from "@openqodex/core";
-import { launcherPath, openqodexHomeDir, planRuntime, shQuote } from "../launcher.js";
+import { directRunner, launcherPath, launcherRunner, openqodexHomeDir, planRuntime, shQuote } from "../launcher.js";
 import { noteFolder, record as recordEvent, silenceRun } from "../telemetry/dispatch.js";
 import { pushCheckedProps, type PushOutcome, type PushSource } from "../telemetry/events.js";
 
@@ -671,7 +671,14 @@ async function resolveAgentPushTarget(
   return { remote, remoteSha, head, force, multiTarget };
 }
 
-const CANNOT_TELL = "OpenQodex could not tell what this push sends; run openqodex review and push with plain git push";
+function pushReviewRunner(home: string): string {
+  const launcher = launcherPath(home);
+  return existsSync(launcher) ? launcherRunner(launcher) : directRunner();
+}
+
+function cannotTell(runner: string): string {
+  return `OpenQodex could not tell what this push sends. Run ${runner} review and push with plain git push.`;
+}
 
 async function decide(input: HookInput): Promise<void> {
   const started = Date.now();
@@ -684,6 +691,8 @@ async function decide(input: HookInput): Promise<void> {
 
   // Loaded only for a push, so every other shell command stays fast.
   const core = await import("@openqodex/core");
+  const home = openqodexHomeDir();
+  const runner = pushReviewRunner(home);
   const line = plainLine(command);
   const spec = plainPush(command);
   // A recognised line runs in `cwd`, or in the folder its `cd` names; any
@@ -703,10 +712,9 @@ async function decide(input: HookInput): Promise<void> {
     } catch {
       // not a repository: git itself will say so. A `cd` folder that is not
       // a checkout leaves the hook unable to tell where the push runs.
-      if (line !== null && line.folder !== null) notes.add(CANNOT_TELL);
+      if (line !== null && line.folder !== null) notes.add(cannotTell(runner));
     }
   }
-  const home = openqodexHomeDir();
 
   if (process.env.OPENQODEX_SKIP === "1") {
     let anyConfigured = false;
@@ -741,8 +749,8 @@ async function decide(input: HookInput): Promise<void> {
     const branch = spec === null || spec === "" || spec === "HEAD" ? null : await git(repoRoot, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
     if (spec === null || (spec !== "" && spec !== "HEAD" && spec !== branch)) {
       // Not recognised: no record, never reviewed. It denies under a threshold.
-      if (blocking) denials.add(where(CANNOT_TELL));
-      else notes.add(where(CANNOT_TELL));
+      if (blocking) denials.add(where(cannotTell(runner)));
+      else notes.add(where(cannotTell(runner)));
       recordPushChecked({ source: "agent", outcome: blocking ? "stopped" : "noted", reason: "cannot_tell", blocking, started });
       continue;
     }
@@ -781,7 +789,7 @@ async function decide(input: HookInput): Promise<void> {
 
     // Only the record in the developer's own home counts, never one under
     // the repository's .openqodex/, which a branch can carry.
-    const decision = core.checkPush({ currentChangeId: changeId, receipt, config });
+    const decision = core.checkPush({ currentChangeId: changeId, receipt, config, runner });
     recordPushChecked({ source: "agent", outcome: outcomeOf(decision), reason: decision.reason, blocking, started });
     if (decision.decision === "deny") denials.add(where(decision.message ?? "OpenQodex blocks this push"));
     else if (decision.message) {
@@ -865,6 +873,7 @@ async function runGitPrePushCheck(opts: {
     return EXIT_OK;
   }
   const home = openqodexHomeDir();
+  const runner = pushReviewRunner(home);
   // Only the records in the developer's own home count (see hook check).
   const newest = readHomeReceipt(home, repoRoot, "latest");
   const saved = readHomeReceipts(home, repoRoot, CONTAINING_LIMIT);
@@ -880,7 +889,7 @@ async function runGitPrePushCheck(opts: {
       continue;
     }
     if (!("id" in found)) {
-      messages.add(`OpenQodex could not tell what this push sends (${found.unknown}); run openqodex review, then push again.`);
+      messages.add(`OpenQodex could not tell what this push sends (${found.unknown}). Run ${runner} review, then push again.`);
       if (blocking) denied = true;
       summary = worseResult(summary, { outcome: blocking ? "stopped" : "noted", reason: "cannot_tell" });
       continue;
@@ -888,7 +897,7 @@ async function runGitPrePushCheck(opts: {
     const changeId = found.id;
     const exact = readHomeReceipt(home, repoRoot, changeId);
     const receipt = exact ?? (await containingReceipt(core, repoRoot, config, saved, found.base, range.local, changeId)) ?? newest;
-    const decision = core.checkPush({ currentChangeId: changeId, receipt, config });
+    const decision = core.checkPush({ currentChangeId: changeId, receipt, config, runner });
     if (decision.decision === "deny") denied = true;
     summary = worseResult(summary, { outcome: outcomeOf(decision), reason: decision.reason });
     if (decision.message === null) continue;
@@ -898,7 +907,7 @@ async function runGitPrePushCheck(opts: {
     const branch = range.remoteRef.replace(/^refs\/heads\//, "");
     const upstream = range.localRef.startsWith("refs/heads/") ? await git(repoRoot, ["for-each-ref", "--format=%(upstream)", range.localRef]) : null;
     const local = range.localRef.replace(/^refs\/heads\//, "");
-    const fix = unreviewed && range.remoteSha !== null && upstream === null ? ` If you reviewed it already, set the branch's upstream (git branch --set-upstream-to ${shQuote(`${remote}/${branch}`)} ${shQuote(local)}), run openqodex review on that branch, then push.` : "";
+    const fix = unreviewed && range.remoteSha !== null && upstream === null ? ` If you reviewed it already, set upstream with git branch --set-upstream-to ${shQuote(`${remote}/${branch}`)} ${shQuote(local)}. Then run ${runner} review and push.` : "";
     messages.add(`${decision.message}${fix}`);
   }
   if (summary !== null) {
@@ -992,9 +1001,13 @@ async function prePushGlobal(args: string[]): Promise<number> {
 // passes Git's arguments safely, fails open when the launcher is missing or
 // exits non-1 (including downgrade to an older version that lacks
 // `pre-push-global`), and still stops the push on exit 1.
+export const MISSING_LAUNCHER_LINE =
+  "This push was not checked because OpenQodex is not installed. Run npx openqodex init to install it.";
+
 export function configHookCommand(launcher: string): string {
   const q = shQuote(launcher);
-  return `f() { [ -x ${q} ] || return 0; ${q} hook pre-push-global "$@" || [ $? -ne 1 ]; }; f`;
+  const msg = shQuote(MISSING_LAUNCHER_LINE);
+  return `f() { if [ -x ${q} ]; then ${q} hook pre-push-global "$@" || [ $? -ne 1 ]; else if [ -f .openqodex/config.yaml ] || [ -f .openqodex.yaml ]; then echo ${msg} >&2; fi; return 0; fi; }; f`;
 }
 
 // Where `git config --global` writes on this machine.

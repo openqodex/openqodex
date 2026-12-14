@@ -17,8 +17,8 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
-import { STATE_DIR, readRepoFile, repoStat, safeGit } from "@openqodex/core";
+import { isAbsolute, join, relative, resolve } from "node:path";
+import { STATE_DIR, highEffortNote, readRepoFile, repoStat, safeGit, type ReviewerEntry } from "@openqodex/core";
 import type { ReviewerDriver } from "@openqodex/review";
 import { AGENTS } from "./agents/detect.js";
 import { readText } from "./agents/files.js";
@@ -103,6 +103,7 @@ export type PreparedStamp = {
   attempt_version?: string;
   swept_at: string | null;
   notices: PreparedNotice[];
+  high_effort_notices?: PreparedNotice[];
   [key: string]: unknown;
 };
 
@@ -132,6 +133,13 @@ export function readPreparedStamp(home: string): PreparedStamp {
             : [],
         )
       : [];
+    const highEffortNotices: PreparedNotice[] | undefined = Array.isArray(parsed.high_effort_notices)
+      ? parsed.high_effort_notices.filter(isRecord).flatMap((entry) =>
+          typeof entry.hash === "string" && typeof entry.seen_at === "string"
+            ? [{ ...entry, hash: entry.hash, seen_at: entry.seen_at }]
+            : [],
+        )
+      : undefined;
     const attempts =
       typeof parsed.attempts === "number" && Number.isInteger(parsed.attempts) && parsed.attempts >= 0
         ? parsed.attempts
@@ -145,6 +153,8 @@ export function readPreparedStamp(home: string): PreparedStamp {
       swept_at: typeof parsed.swept_at === "string" ? parsed.swept_at : null,
       notices,
     };
+    if (highEffortNotices !== undefined) out.high_effort_notices = highEffortNotices;
+    else delete out.high_effort_notices;
     if (attemptVersion !== undefined) out.attempt_version = attemptVersion;
     else delete out.attempt_version;
     return out;
@@ -376,6 +386,20 @@ export function recordCommentNotice(home: string, key: string, now = Date.now())
   writePreparedStamp(home, { ...stamp, notices: nextNotices });
 }
 
+export function hasSeenHighEffortNotice(stamp: PreparedStamp, key: string): boolean {
+  const entry = stamp.high_effort_notices?.find((item) => item.hash === key);
+  if (entry === undefined) return false;
+  return Number.isFinite(Date.parse(entry.seen_at));
+}
+
+export function recordHighEffortNotice(home: string, key: string, now = Date.now()): void {
+  const stamp = readPreparedStamp(home);
+  const at = new Date(now).toISOString();
+  const nextNotices = (stamp.high_effort_notices ?? []).filter((entry) => entry.hash !== key);
+  nextNotices.push({ hash: key, seen_at: at });
+  writePreparedStamp(home, { ...stamp, high_effort_notices: nextNotices });
+}
+
 // Fast in-memory check of .openqodex/.gitignore: returns true when the file
 // covers reviews/history/ with no later negation line.
 export function gitignoreCoversHistory(text: string): boolean {
@@ -545,6 +569,7 @@ export type PrepareOptions = {
   userHome?: string;
   repoRoot?: string;
   configPath?: string | null;
+  reviewerEntries?: readonly ReviewerEntry[];
   autoFill?: boolean;
   drivers?: readonly ReviewerDriver[];
   reportDir?: string;
@@ -703,6 +728,30 @@ export async function prepare(opts: PrepareOptions = {}): Promise<PrepareResult>
         const filled = await autoFillRepoConfig(opts.repoRoot, opts.configPath, opts.drivers ?? machineDrivers());
         if (filled.note !== null) warn(filled.note);
         configUpdated = filled.updated;
+      } catch (error) {
+        warn(`openqodex: review prepare failed: ${firstLine(error)}.`);
+      }
+    }
+
+    if (opts.reviewerEntries !== undefined) {
+      try {
+        const shownFile =
+          opts.configPath !== undefined && opts.configPath !== null
+            ? relative(opts.repoRoot, opts.configPath).replace(/\\/g, "/")
+            : undefined;
+        const note = highEffortNote(opts.reviewerEntries, shownFile);
+        if (note !== null) {
+          const key = repoNoticeKey(opts.repoRoot);
+          if (!hasSeenHighEffortNotice(stamp, key)) {
+            warn(note);
+            try {
+              recordHighEffortNotice(home, key, opts.now ?? Date.now());
+              stamp = readPreparedStamp(home);
+            } catch {
+              // If the record cannot be saved, the note may repeat on the next review.
+            }
+          }
+        }
       } catch (error) {
         warn(`openqodex: review prepare failed: ${firstLine(error)}.`);
       }

@@ -419,13 +419,30 @@ describe("5. explicit high effort is preserved byte-identically and noted in ini
     expect(initRes.stdout).toContain("claude, model opus, effort high");
     expect(initRes.stdout).toContain("antigravity, model gemini-4-neon-high");
 
-    // Local review also leaves the file byte-identical.
+    // Local review also leaves the file byte-identical, prints the high-effort note once to stderr,
+    // never repeats it on a second review, and keeps it out of JSON stdout and saved reports.
     writeFileSync(join(s.repo, "notes.txt"), "added line\n");
     const claude = fake("claude");
     const { global } = parseFlags(["--cwd", s.repo, "--no-color", "--format", "json"], {});
+    out = "";
+    err = "";
     expect(await runReview({ flags: global, scope: {}, noGraph: true, only: "sqllint", timeoutMs: 60_000, drivers: [claude] })).toBe(0);
     expect(readFileSync(join(s.repo, ".openqodex/config.yaml"), "utf8")).toBe(pinned);
     for (const st of claude.starts) expect(st).toMatchObject({ model: "opus", effort: "high" });
+    expect(err).toContain("Note: .openqodex/config.yaml explicitly pins high effort");
+    expect(err).toContain("Reviews are faster at medium effort.");
+    expect(err).toContain("effort: medium");
+    expect(out).not.toContain("explicitly pins high effort");
+    expect(() => JSON.parse(out)).not.toThrow();
+    const latest = JSON.parse(readFileSync(join(s.repo, ".openqodex/latest.json"), "utf8")) as { dir: string };
+    for (const file of ["report.json", "report.md", "report.html"]) {
+      expect(readFileSync(join(s.repo, latest.dir, file), "utf8")).not.toContain("explicitly pins high effort");
+    }
+
+    // Second review in the same repository does not repeat the high-effort note.
+    err = "";
+    expect(await runReview({ flags: global, scope: {}, noGraph: true, only: "sqllint", timeoutMs: 60_000, drivers: [claude] })).toBe(0);
+    expect(err).not.toContain("explicitly pins high effort");
 
     // doctor prints the quiet informational line as well.
     const rows = await reviewerRows(loadConfig(s.repo).config, [claude], s.repo);

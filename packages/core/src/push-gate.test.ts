@@ -28,6 +28,9 @@
 //     push, so `review --stages one-step` gets past a staged repo's gate (or
 //     a staged review past a one-step repo's); or a receipt written before
 //     modes, or a legacy receipt, no longer gets the decision it got before.
+// 15. Push-check messages print bare `openqodex review` instead of the passed
+//     runner, say "before pushing" while the push continues, or exceed 20 words
+//     per sentence on warn and block lines.
 import { describe, expect, it } from "vitest";
 import { finalizeReview } from "./finalize.js";
 import { checkPush, gateReceipt } from "./push-gate.js";
@@ -205,7 +208,7 @@ describe("checkPush and the review mode", () => {
     const abstained = checkPush({ currentChangeId: change.id, receipt: receipt("one-step", null, quiet), config: quiet });
     expect(abstained.decision).toBe("abstain");
     expect(abstained.message).toContain("under the current review.stages");
-    expect(abstained.message).toContain("Run openqodex review before pushing.");
+    expect(abstained.message).toContain("The push goes on. Run openqodex review to review it.");
   });
 
   it("14. a staged receipt in a repo with review.stages false is refused", () => {
@@ -256,4 +259,31 @@ it("C3 fix 6. an unread-only push message names its heading and first range", ()
   const result = checkPush({ currentChangeId: change.id, receipt, config: makeConfig() });
   expect(result.message).toContain("2 changed ranges were not examined; a.py:4-5 (deletion a.py#0)");
   expect(result.message).not.toContain("b.py:6-7");
+});
+
+it("15. uses the given runner in push-check messages, says the push goes on or stopped, and keeps sentences to 20 words", () => {
+  const runner = "/Users/dev/.openqodex/bin/openqodex";
+  const warnDecision = checkPush({ currentChangeId: change.id, receipt: null, config: makeConfig(), runner });
+  expect(warnDecision.decision).toBe("abstain");
+  expect(warnDecision.message).toContain("The push goes on.");
+  expect(warnDecision.message).toContain(`Run ${runner} review to review it.`);
+  expect(warnDecision.message).not.toContain("before pushing");
+
+  const blockDecision = checkPush({ currentChangeId: change.id, receipt: null, config: makeConfig({ blockOnSeverity: "major" }), runner });
+  expect(blockDecision.decision).toBe("deny");
+  expect(blockDecision.message).toContain("Push stopped (block_on_severity: major).");
+  expect(blockDecision.message).toContain(`Run ${runner} review, then push again.`);
+
+  const blockedFindings = checkPush({ currentChangeId: change.id, receipt: complete("critical"), config: makeConfig({ blockOnSeverity: "critical" }), runner });
+  expect(blockedFindings.message).toContain(`run ${runner} review again`);
+
+  const inc = checkPush({ currentChangeId: change.id, receipt: incomplete(), config: makeConfig(), runner });
+  expect(inc.message).toContain(`run ${runner} review.`);
+
+  for (const msg of [warnDecision.message!, blockDecision.message!]) {
+    for (const sentence of msg.split(/(?<=\.)\s+/).filter(Boolean)) {
+      const words = sentence.trim().split(/\s+/);
+      expect(words.length, sentence).toBeLessThanOrEqual(20);
+    }
+  }
 });

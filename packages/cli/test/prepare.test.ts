@@ -755,4 +755,52 @@ describe("P2 prepare: update check on crash and __post-upgrade removal", () => {
       chmodSync(s.oqHome, 0o700);
     }
   }, 60_000);
+
+  it("13. prints the high-effort note once per repository across linked worktrees and repeats without failing when prepared.json is unwritable", async () => {
+    const root = realpathSync(tempDir("oq-p2-high-"));
+    const mainRepo = join(root, "main");
+    const linked = join(root, "linked");
+    const home = join(root, "home");
+    mkdirSync(mainRepo, { recursive: true });
+    mkdirSync(home, { recursive: true });
+    git(mainRepo, "init", "-q", "-b", "main");
+    writeFileSync(join(mainRepo, "README.md"), "hello\n");
+    git(mainRepo, "add", "-A");
+    git(mainRepo, "commit", "-qm", "base");
+    git(mainRepo, "worktree", "add", "-q", "-b", "feat/wt", linked);
+
+    const pinned = [{ tool: "claude", model: "opus", effort: "high" }];
+    const configPath = join(mainRepo, ".openqodex/config.yaml");
+
+    const firstLines: string[] = [];
+    await prepare({ home, repoRoot: mainRepo, configPath, reviewerEntries: pinned, skipMachine: true, env: {}, warn: (l) => firstLines.push(l) });
+    expect(firstLines.filter((l) => l.includes("explicitly pins high effort"))).toHaveLength(1);
+    expect(firstLines.join("\n")).toContain("Reviews are faster at medium effort.");
+    expect(firstLines.join("\n")).toContain("Change effort: high to effort: medium in .openqodex/config.yaml to switch.");
+
+    const secondLines: string[] = [];
+    await prepare({ home, repoRoot: mainRepo, configPath, reviewerEntries: pinned, skipMachine: true, env: {}, warn: (l) => secondLines.push(l) });
+    expect(secondLines.filter((l) => l.includes("explicitly pins high effort"))).toHaveLength(0);
+
+    const linkedLines: string[] = [];
+    await prepare({ home, repoRoot: linked, configPath: join(linked, ".openqodex/config.yaml"), reviewerEntries: pinned, skipMachine: true, env: {}, warn: (l) => linkedLines.push(l) });
+    expect(linkedLines.filter((l) => l.includes("explicitly pins high effort"))).toHaveLength(0);
+
+    // When prepared.json cannot be saved, prepare still prints the note, does not throw, and may repeat.
+    if (process.getuid?.() !== 0) {
+      const roHome = join(root, "ro-home");
+      mkdirSync(roHome, { recursive: true });
+      chmodSync(roHome, 0o555);
+      try {
+        const ro1: string[] = [];
+        const ro2: string[] = [];
+        await prepare({ home: roHome, repoRoot: mainRepo, configPath, reviewerEntries: pinned, skipMachine: true, env: {}, warn: (l) => ro1.push(l) });
+        await prepare({ home: roHome, repoRoot: mainRepo, configPath, reviewerEntries: pinned, skipMachine: true, env: {}, warn: (l) => ro2.push(l) });
+        expect(ro1.filter((l) => l.includes("explicitly pins high effort"))).toHaveLength(1);
+        expect(ro2.filter((l) => l.includes("explicitly pins high effort"))).toHaveLength(1);
+      } finally {
+        chmodSync(roHome, 0o700);
+      }
+    }
+  });
 });

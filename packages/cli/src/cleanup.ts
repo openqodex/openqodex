@@ -186,6 +186,10 @@ export async function cleanup(opts: CleanupOptions): Promise<void> {
         const at = Date.parse(entry.seen_at);
         return Number.isFinite(at) && now - at <= HISTORY_KEEP_MS;
       });
+      const highEffortNotices = stamp.high_effort_notices?.filter((entry) => {
+        const at = Date.parse(entry.seen_at);
+        return Number.isFinite(at) && now - at <= HISTORY_KEEP_MS;
+      });
       const sourceWarned = nextTrimWarned ?? prevTrimWarned;
       const keptWarned: Record<string, string> = {};
       for (const [k, v] of Object.entries(sourceWarned)) {
@@ -193,6 +197,8 @@ export async function cleanup(opts: CleanupOptions): Promise<void> {
         if (Number.isFinite(at) && now - at <= HISTORY_KEEP_MS) keptWarned[k] = v;
       }
       const next: PreparedStamp = { ...stamp, swept_at: new Date(now).toISOString(), notices };
+      if (highEffortNotices !== undefined && highEffortNotices.length > 0) next.high_effort_notices = highEffortNotices;
+      else delete next.high_effort_notices;
       if (Object.keys(keptWarned).length > 0) next.trim_warned_at = keptWarned;
       else delete next.trim_warned_at;
       writePreparedStamp(home, next);

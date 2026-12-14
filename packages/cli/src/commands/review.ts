@@ -704,11 +704,21 @@ async function runFinalize(flags: GlobalFlags, path: string | undefined, all: bo
     return Number.isFinite(created) && created <= now ? now - created : Math.max(0, now - finalizeStartedAt);
   };
   let finalizeHistoryDraft: ReviewHistoryDraft | null = null;
+  let rejected = false;
   let threw = false;
   try {
+    let finalized: ReturnType<typeof finalizeReview>;
+    try {
+      finalized = finalizeReview({ change, scan, manifest, config, submission, wholeRepo: whole ?? undefined });
+    } catch (error) {
+      // A rejected findings file leaves the run open for the agent to fix and
+      // retry, so do not record it as a failed review in append-only history.
+      if (error instanceof OpenQodexError) rejected = true;
+      throw error;
+    }
     // A whole-repo run has no change to trace, so its report carries no blast radius.
     const report = {
-      ...finalizeReview({ change, scan, manifest, config, submission, wholeRepo: whole ?? undefined }),
+      ...finalized,
       impact: whole ? null : readImpact(repoRoot, dir),
       ...(manifest.instruction_files?.length ? { notes: instructionNotes(manifest.instruction_files) } : {}),
     };
@@ -808,34 +818,36 @@ async function runFinalize(flags: GlobalFlags, path: string | undefined, all: bo
     recordEvent("review.completed", () => reviewProps({ mode: "agent", scope: whole ? "all" : target ? "target" : "change", fromInit: false, ended: "finished", cleanupFailed: false, exitCode, reviewer: hostAgent() ?? (process.env.ANTIGRAVITY_AGENT !== undefined && process.env.ANTIGRAVITY_AGENT !== "" ? "antigravity" : null), report: { ...report, timings: undefined } }));
     return exitCode;
   } catch (error) {
-    threw = true;
+    if (!rejected) threw = true;
     throw error;
   } finally {
     removeDiffs(change);
-    try {
-      const draft: ReviewHistoryDraft | null =
-        finalizeHistoryDraft ??
-        (threw
-          ? {
-              v: 1,
-              type: "review",
-              run: basename(dir),
-              change: change.id,
-              base: whole ? (change.baseSha || null) : change.baseSha,
-              targetHead: target?.head_sha ?? null,
-              scope: whole ? "all" : target ? "target" : "change",
-              status: "failed",
-              verdict: null,
-              counts: null,
-              reviewer: hostAgent(),
-              mode: "one-step",
-              ms: elapsedMs(),
-            }
-          : null);
-      const history = await resolveReviewHistoryLine(repoRoot, draft).catch(() => null);
-      await cleanup({ repoRoot, home: openqodexHomeDir(), history, warn });
-    } catch {
-      // cleanup() already warns once; never replace the original error or exit code.
+    if (!rejected) {
+      try {
+        const draft: ReviewHistoryDraft | null =
+          finalizeHistoryDraft ??
+          (threw
+            ? {
+                v: 1,
+                type: "review",
+                run: basename(dir),
+                change: change.id,
+                base: whole ? (change.baseSha || null) : change.baseSha,
+                targetHead: target?.head_sha ?? null,
+                scope: whole ? "all" : target ? "target" : "change",
+                status: "failed",
+                verdict: null,
+                counts: null,
+                reviewer: hostAgent(),
+                mode: "one-step",
+                ms: elapsedMs(),
+              }
+            : null);
+        const history = await resolveReviewHistoryLine(repoRoot, draft).catch(() => null);
+        await cleanup({ repoRoot, home: openqodexHomeDir(), history, warn });
+      } catch {
+        // cleanup() already warns once; never replace the original error or exit code.
+      }
     }
   }
 }

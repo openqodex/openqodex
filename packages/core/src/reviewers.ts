@@ -272,5 +272,13 @@ export function highEffortNote(entries: readonly ReviewerEntry[] | undefined, fi
   const pinned = pinnedHighEffortEntries(entries);
   if (pinned.length === 0) return null;
   const where = file ?? ".openqodex/config.yaml";
-  return `Note: ${where} explicitly pins high effort (${pinned.map((e) => entryLabel(e)).join("; ")}). OpenQodex left it unchanged.`;
+  const hasEffort = pinned.some((e) => e.effort === "high");
+  const hasAntigravity = pinned.some((e) => e.tool === "antigravity" && e.model === "gemini-4-neon-high");
+  const switchLine =
+    hasEffort && hasAntigravity
+      ? `Set effort: medium or model: ${ANTIGRAVITY_DEFAULT_MODEL} in ${where} to switch.`
+      : hasAntigravity
+        ? `Change model: gemini-4-neon-high to model: ${ANTIGRAVITY_DEFAULT_MODEL} in ${where} to switch.`
+        : `Change effort: high to effort: medium in ${where} to switch.`;
+  return `Note: ${where} explicitly pins high effort (${pinned.map((e) => entryLabel(e)).join("; ")}). Reviews are faster at medium effort. OpenQodex left it unchanged. ${switchLine}`;
 }

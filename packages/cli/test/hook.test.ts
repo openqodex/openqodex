@@ -1029,12 +1029,65 @@ describe.skipIf(!hasGit254)("Piece B5: Git 2.54.0+ machine-wide config hook", ()
     expect(both.status).not.toBe(0);
     expect(both.out.split("\n").filter((l) => l.includes("OpenQodex has not reviewed"))).toHaveLength(1);
 
-    // 5. Trap T2: deleted launcher fails open with exit 0 and zero error.
+    // 5. Trap T2: deleted launcher fails open with exit 0 and zero shell error,
+    //    prints one stderr line in repos with a settings file, and stays silent without one.
     rmSync(join(blocked.repo, ".git/hooks/pre-push"));
     rmSync(join(s.oqHome, "bin/openqodex"));
     const failOpen = push(blocked, "origin", "main");
     expect(failOpen.status, failOpen.out).toBe(0);
     expect(failOpen.out).not.toContain("No such file or directory");
+    expect(failOpen.out).toContain("This push was not checked because OpenQodex is not installed. Run npx openqodex init to install it.");
+
+    const legacyCfg = sandbox({ "README.md": "hello\n", ".openqodex.yaml": BLOCK_YAML });
+    legacyCfg.home = s.home;
+    legacyCfg.oqHome = s.oqHome;
+    writeFileSync(join(legacyCfg.repo, "README.md"), "legacy-unreviewed\n");
+    published(legacyCfg);
+    const legacyMissing = push(legacyCfg, "origin", "main");
+    expect(legacyMissing.status, legacyMissing.out).toBe(0);
+    expect(legacyMissing.out).toContain("This push was not checked because OpenQodex is not installed. Run npx openqodex init to install it.");
+
+    writeFileSync(join(plain.repo, "README.md"), "plain-after-delete\n");
+    commitAll(plain.repo);
+    const plainMissing = push(plain, "origin", "main");
+    expect(plainMissing.status, plainMissing.out).toBe(0);
+    expect(plainMissing.out).not.toContain("OpenQodex");
+  }, 60_000);
+
+  it("prints the pasteable launcher path on warn and block lines, says the push goes on when unblocked, and says stopped when blocked", () => {
+    const s = sandbox({ "README.md": "hello\n", ".openqodex/config.yaml": DEFAULT_CONFIG_YAML });
+    expect(cli(s, ["hook", "install"]).status).toBe(0);
+    // sandbox() puts spaces in its home dir, so launcherRunner() shell-quotes the path.
+    const launcher = `'${join(s.oqHome, "bin/openqodex")}'`;
+
+    writeFileSync(join(s.repo, "README.md"), "unreviewed-warn\n");
+    published(s);
+    const warned = push(s, "origin", "main");
+    expect(warned.status, warned.out).toBe(0);
+    expect(warned.out).toContain("The push goes on.");
+    expect(warned.out).toContain(`Run ${launcher} review to review it.`);
+    expect(warned.out).not.toContain("before pushing");
+
+    const blocked = sandbox({ "README.md": "hello\n", [BLOCK]: BLOCK_YAML });
+    blocked.home = s.home;
+    blocked.oqHome = s.oqHome;
+    writeFileSync(join(blocked.repo, "README.md"), "unreviewed-block\n");
+    published(blocked);
+    const stopped = push(blocked, "origin", "main");
+    expect(stopped.status).not.toBe(0);
+    expect(stopped.out).toContain("Push stopped (block_on_severity: major).");
+    expect(stopped.out).toContain(`Run ${launcher} review, then push again.`);
+
+    // Agent hook (hook check) also prints the pasteable launcher path: on --no-verify (cannotTell) and on plain git push when the Git hook is off for this repo.
+    const agentNoVerify = check(blocked, "git push --no-verify");
+    expect(agentNoVerify.status).toBe(0);
+    expect(agentNoVerify.stdout).toContain(`Run ${launcher} review and push with plain git push.`);
+
+    git(blocked.repo, "config", "--local", "hook.openqodex.enabled", "false");
+    const agentBlocked = check(blocked, "git push");
+    expect(agentBlocked.status).toBe(0);
+    expect(agentBlocked.stdout).toContain(`Run ${launcher} review, then push again.`);
+    expect(agentBlocked.stdout).toContain("Push stopped (block_on_severity: major).");
   }, 60_000);
 
   it("Trap T7: --hook none silences the config hook in both the opted-out repo and a second linked worktree", () => {

@@ -11,3 +11,5 @@ Push checks now run once through Git, with a global hook on Git 2.54.0 or newer.
 - The next review refreshes unmodified user-scope agent hooks after an update.
 - Codex hooks no longer print status text on every shell command.
 - Anonymous telemetry now records `push.checked` events for checked pushes in opted-in repositories.
+- Push-check messages print the launcher path when installed. Unblocked pushes state that the push continues, and blocked pushes state plainly that the push stopped.
+- When the launcher is missing, the global pre-push hook prints one stderr line in opted-in repositories. It names the install command and stays silent in other repositories.

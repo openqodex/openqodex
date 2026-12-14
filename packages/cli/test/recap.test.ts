@@ -19,8 +19,10 @@
 //  7. --forget fails to remove history folders across all work trees, fails
 //     to name each removed folder, or deletes a git-tracked file.
 //  8. Outside a git repository, recap exits other than 2 or prints a stack.
+//  9. A rejected two-step `review --finalize` (malformed findings file) writes
+//     a failed review line so recap counts one review twice after retry.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
@@ -315,4 +317,40 @@ describe("openqodex recap across work trees", () => {
     expect(r.status).toBe(2);
     expect(r.stderr).not.toContain("at ");
   });
+
+  it("counts a two-step review once when an earlier finalize rejects a malformed findings file (failure 9)", () => {
+    const { main, home } = setupTwoWorktrees();
+    writeFileSync(join(main, "note.txt"), "hello world\n");
+
+    const agent = cli(["review", "--agent", "--no-graph", "--no-install", "--only", "sqllint"], main, home);
+    expect(agent.status, agent.stderr).toBe(0);
+    const runMatch = /\/\.openqodex\/reviews\/([^/\s]+)\/agent-findings\.json/.exec(agent.stdout);
+    expect(runMatch, agent.stdout).not.toBeNull();
+    const runDir = join(main, ".openqodex", "reviews", runMatch![1]!);
+    const findingsPath = join(runDir, "agent-findings.json");
+    const manifest = JSON.parse(readFileSync(join(runDir, "manifest.json"), "utf8")) as { change_id: string };
+
+    // First finalize rejects a malformed findings file (valid JSON missing required fields).
+    writeFileSync(findingsPath, JSON.stringify({ version: 1, change_id: manifest.change_id }));
+    const rejected = cli(["review", "--finalize", findingsPath], main, home);
+    expect(rejected.status).toBe(2);
+
+    // Second finalize succeeds with valid findings.
+    writeFileSync(
+      findingsPath,
+      JSON.stringify({ version: 1, change_id: manifest.change_id, summary: "Clean.", findings: [], dropped: [], reviewer: "same-agent" }),
+    );
+    const finalized = cli(["review", "--finalize", findingsPath], main, home);
+    expect(finalized.status, finalized.stderr).toBe(0);
+
+    const text = cli(["recap"], main, home);
+    expect(text.status, text.stderr).toBe(0);
+    expect(text.stdout).toContain("Reviews: 1 (1 complete).");
+
+    const jsonRes = cli(["recap", "--json"], main, home);
+    expect(jsonRes.status, jsonRes.stderr).toBe(0);
+    const parsed = JSON.parse(jsonRes.stdout) as { reviews: number; complete: number };
+    expect(parsed.reviews).toBe(1);
+    expect(parsed.complete).toBe(1);
+  }, 60_000);
 });
