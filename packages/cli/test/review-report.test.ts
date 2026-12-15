@@ -199,10 +199,13 @@ describe("the receipt", () => {
     const lines = out.trimEnd().split("\n");
     expect(lines[0]).toBe("Passed with warnings: 3 findings (1 critical, 1 major, 1 minor)");
     expect(out).not.toContain("Summary:");
-    expect(out).toContain(" 1  critical bug  README line <script>alert(1)</script>");
+    expect(out).toContain(" 1  critical bug    README line <script>alert(1)</script>");
     expect(out).toContain("README.md:2");
     expect(out).toContain("Readers learn nothing.");
-    expect(out).toContain("Other findings, numbers 2 to 3: 1 major, 1 minor.");
+    expect(out).toContain(" 2  major security  Admin function callable by anyone");
+    expect(out).toContain("db/x.sql:1");
+    expect(out).toContain("Any signed in user can call an admin function.");
+    expect(out).toContain("Other findings, number 3: 1 minor.");
     for (const prose of ["Problem:", "Fix:", "Why it matters:", "Revoke execute"]) expect(out).not.toContain(prose);
     const html = pathOf("Report", out);
     const md = pathOf("Markdown", out);
@@ -211,7 +214,7 @@ describe("the receipt", () => {
     expect(html.endsWith("/report.html")).toBe(true);
     expect(md).toBe(html.replace(/report\.html$/, "report.md"));
     expect(existsSync(html) && existsSync(md)).toBe(true);
-    expect(lines.slice(-5, -2)).toEqual([`Report: ${html}`, `Markdown: ${md}`, "Print findings in full: openqodex findings 1"]);
+    expect(lines.slice(-5, -2)).toEqual([`Report: ${html}`, `Markdown: ${md}`, "Print findings in full: openqodex findings 1,2"]);
     expect(lines.at(-2)).toMatch(/^Review on every pull request: https:\/\/agents\.qodex\.ai\//);
     expect(lines.at(-1)).toContain("OpenQodex will comment once on your pull requests");
     // Progress is gone with --quiet; the paths are results, on stdout.

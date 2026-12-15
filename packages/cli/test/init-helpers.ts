@@ -136,6 +136,11 @@ export function env(s: Sandbox, extra: Record<string, string | undefined> = {}):
   // the registry and leave update.json behind. self-update.test.ts turns it on.
   const e: NodeJS.ProcessEnv = { ...homeEnv(s.home), OPENQODEX_HOME: s.oqHome, OPENQODEX_AUTO_UPDATE: "0", PATH: agentFreePath() };
   delete e.OPENQODEX_SKIP;
+  // Clear ambient test-runner telemetry opt-out vars so `init` tests exercise
+  // default setup (local builds send no telemetry anyway); telemetry-opt-out
+  // tests pass OPENQODEX_TELEMETRY or DO_NOT_TRACK explicitly via `extra`.
+  delete e.OPENQODEX_TELEMETRY;
+  delete e.DO_NOT_TRACK;
   for (const key of AGENT_ENV) delete e[key];
   // The CI markers of the machine running the tests (CI=true on GitHub's
   // runners) turn off updates, review history and the pull request notice;
