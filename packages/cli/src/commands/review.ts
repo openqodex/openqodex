@@ -166,6 +166,9 @@ export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<n
   if (finalize && bools.has(COMMITTED)) {
     throw new OpenQodexError("--committed is set when creating the review, not with --finalize");
   }
+  if (agent && bools.has(COMMITTED)) {
+    throw new OpenQodexError("--committed cannot be used with --agent; run openqodex review --committed without --agent");
+  }
   if (bools.has(COMMITTED) && bools.has("--uncommitted")) {
     throw new OpenQodexError("--committed and --uncommitted cannot be used together");
   }

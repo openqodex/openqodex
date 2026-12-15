@@ -139,7 +139,7 @@ import { incompleteDetail, stoppedDetail } from "./outcome.js";
 import type { StagedCause } from "./outcome.js";
 import { disagreementsOf, mergeFindings, mergeSeats, possibleAfterSecond, runSecondReviewer, withSecondReviewer } from "./second.js";
 import type { SecondRun } from "./second.js";
-import { buildGraphRun, buildHotSpots, nothingToReviewLine, reviewScopeLine, ruleCoverage, scanChange, wholeRepoLenses } from "./pipeline.js";
+import { buildGraphRun, buildHotSpots, nothingToReviewLine, reviewScopeCountLine, reviewScopeLine, ruleCoverage, scanChange, wholeRepoLenses } from "./pipeline.js";
 import type { GraphHost, PipelineResult, ScanHost } from "./pipeline.js";
 import { decideIncremental } from "./incremental.js";
 import type { IncrementalDecision, ReviewScope } from "./incremental.js";
@@ -883,11 +883,12 @@ async function prepare(inputs: ReviewInputs, deps: ReviewDeps, scanHost: ScanHos
     noLines();
     return null;
   }
-  // Emit the scope and untracked-file notice immediately before scanning starts
-  // so the developer sees what is in scope without waiting for scanners first.
-  say(reviewScopeLine(change));
+  // Emit only counts before scanning so secret-bearing filenames cannot leak
+  // unredacted to stderr; print the full redacted path list after scanning.
+  if ((change.untrackedPaths?.length ?? 0) > 0) say(reviewScopeCountLine(change));
   clock.enter("scan");
   const p = await scanChange({ repoRoot, workDir: snap.tree, config, change, only, skip, host: scanHost });
+  say(reviewScopeLine(change, p.secrets));
   return { p, snapshot: snap, tree: treeSha };
 }
 

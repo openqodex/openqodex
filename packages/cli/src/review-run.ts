@@ -683,7 +683,11 @@ export async function runReview(o: ReviewOptions): Promise<number> {
             repoRoot,
             gateReceipt(out.report, status, shown, out.paths.html, config, {
               change,
-              policyInstructions: { instructionsHash: resolvedInstructionsHash, only, skip },
+              // Omit policy_hash on incomplete receipts (such as unavailable
+              // runs that returned before instructions were loaded) so push
+              // checks report "the last review was incomplete" instead of a
+              // spurious policy mismatch.
+              ...(status !== "incomplete" ? { policyInstructions: { instructionsHash: resolvedInstructionsHash, only, skip } } : {}),
               toolVersion: __OPENQODEX_VERSION__,
             }),
           );

@@ -131,7 +131,7 @@ export function globalConfigHook(s: Sandbox): string | null {
   return r.status === 0 && r.stdout.trim() !== "" ? r.stdout.trim() : null;
 }
 
-export function env(s: Sandbox, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+export function env(s: Sandbox, extra: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
   // No update worker from a test run through the launcher: it would reach
   // the registry and leave update.json behind. self-update.test.ts turns it on.
   const e: NodeJS.ProcessEnv = { ...homeEnv(s.home), OPENQODEX_HOME: s.oqHome, OPENQODEX_AUTO_UPDATE: "0", PATH: agentFreePath() };
@@ -141,7 +141,12 @@ export function env(s: Sandbox, extra: Record<string, string> = {}): NodeJS.Proc
   // runners) turn off updates, review history and the pull request notice;
   // a test that wants CI passes it in `extra`.
   for (const key of CI_MARKERS) delete e[key];
-  return { ...e, ...extra };
+  const merged: NodeJS.ProcessEnv = { ...e };
+  for (const [k, v] of Object.entries(extra)) {
+    if (v === undefined) delete merged[k];
+    else merged[k] = v;
+  }
+  return merged;
 }
 
 // The CLI run in a real terminal (fixtures/pty-run.py): `steps` are the
@@ -164,7 +169,7 @@ export function promptsAsked(stdout: string): string[] {
 // `init` gets --no-review unless `review` is set: the tests of what init
 // installs compare files before and after, and the review it ends with
 // writes a report folder. init-review.test.ts tests that review.
-export function cli(s: Sandbox, args: string[], opts: { cwd?: string; input?: string; env?: Record<string, string>; review?: boolean } = {}): SpawnSyncReturns<string> {
+export function cli(s: Sandbox, args: string[], opts: { cwd?: string; input?: string; env?: Record<string, string | undefined>; review?: boolean } = {}): SpawnSyncReturns<string> {
   const argv = args[0] === "init" && !opts.review ? [...args, "--no-review"] : args;
   return spawnSync(process.execPath, [BIN, ...argv], {
     cwd: opts.cwd ?? s.repo,

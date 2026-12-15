@@ -261,7 +261,12 @@ export function unchangedUntrackedPaths(args: {
   if (prev?.reviewed_entries === undefined) return new Set();
   const prevUntracked = new Map<string, ReviewedEntry>();
   for (const e of prev.reviewed_entries) {
-    if (e.untracked === true && e.blob !== null) prevUntracked.set(e.path, e);
+    // Only skip clean unchanged untracked files: any file that carried a
+    // finding (max_severity set) must stay in review until fixed, so a second
+    // run never drops its severity and lets an unfixed file pass push check.
+    if (e.untracked === true && e.blob !== null && (e.max_severity === undefined || e.max_severity === null)) {
+      prevUntracked.set(e.path, e);
+    }
   }
   if (prevUntracked.size === 0) return new Set();
   const untrackedSet = new Set(untracked);

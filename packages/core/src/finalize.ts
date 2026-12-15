@@ -633,24 +633,6 @@ function stripQuotedCodeSpans(text: string): string {
         continue;
       }
     }
-    if (ch === "'" && (i === 0 || !WORD_CHAR.test(text[i - 1]!))) {
-      let close = -1;
-      for (let j = i + 1; j < text.length; j++) {
-        if (text[j] === "\\") {
-          j++;
-          continue;
-        }
-        if (text[j] === "'" && (j + 1 >= text.length || !WORD_CHAR.test(text[j + 1]!))) {
-          close = j;
-          break;
-        }
-      }
-      if (close !== -1) {
-        out += " ";
-        i = close + 1;
-        continue;
-      }
-    }
     out += ch;
     i++;
   }
@@ -693,14 +675,15 @@ export function scannerTerms(scan: ScanResult): { term: string; re: RegExp; what
   return terms;
 }
 
-// The rules of a field pasted on one line: no em dash or control character in
-// prose, and no line break anywhere. Quoted/backticked code snippets may quote
-// control-character literals or em dashes from source code.
+// The rules of a field pasted on one line: no em dash in prose, and no control
+// character or line break anywhere. Backticked or double-quoted code snippets
+// may quote an em dash from source code; raw control characters are never
+// allowed anywhere because code quotes use escape text (such as \x00).
 export function plainTextErrors(at: string, text: string): string[] {
   const errors: string[] = [];
   const prose = stripQuotedCodeSpans(text);
   if (prose.includes(EM_DASH)) errors.push(`${at}: has an em dash; use a comma, a colon or a full stop`);
-  if (LINE_BREAK.test(text) || CONTROL_CHAR.test(prose)) errors.push(`${at}: has a control character or a line break; write one line of plain text`);
+  if (LINE_BREAK.test(text) || CONTROL_CHAR.test(text)) errors.push(`${at}: has a control character or a line break; write one line of plain text`);
   return errors;
 }
 

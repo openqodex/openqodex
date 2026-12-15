@@ -2423,16 +2423,14 @@ it("marks the review incomplete when more than 2 scanner candidates get stuck", 
   expect(r.report.not_reviewed.map((c) => c.id).sort()).toEqual(["c1", "c2", "c3"]);
 });
 
-it("accepts a scanner refutation quoting a control-character regex literal without correction rounds", async () => {
-  const nul = String.fromCharCode(0x00);
-  const us = String.fromCharCode(0x1f);
+it("accepts a scanner refutation quoting a backticked em dash or escaped control-char regex without correction rounds", async () => {
   const f = setup((answer) => {
     if (answer.version === "find-2") answer.candidates = [];
     if (answer.version === "verify-1") {
       for (const v of answer.verdicts) {
         if (v.id === "c1") {
           v.verdict = "refuted";
-          v.reason = `Line 1 intentionally strips control bytes using \`/[${nul}-${us}]/\`.`;
+          v.reason = "Line 1 intentionally strips `/[\\x00-\\x1f]/` and replaces `\u2014` in source text.";
         }
       }
     }

@@ -48,7 +48,7 @@
 //     combinations of origin and candidate.
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { describe, expect, it } from "vitest";
-import { checkSubmission, finalizeReview, findingKey, lengthNotes, outsideFromScan, scanReport, sentences, SETTINGS_RULE, SUPPRESSION_RULE } from "./finalize.js";
+import { checkSubmission, finalizeReview, findingKey, lengthNotes, outsideFromScan, plainTextErrors, scanReport, sentences, SETTINGS_RULE, SUPPRESSION_RULE } from "./finalize.js";
 import { findingSource } from "./types.js";
 import {
   KEY_CANDIDATE,
@@ -781,5 +781,15 @@ describe("findingSource (failure 17)", () => {
     const k1Same = findingKey({ ...base, title: "missing null guard!" });
     expect(k1).not.toBe(k2);
     expect(k1).toBe(k1Same);
+  });
+
+  it("rejects raw control characters even inside backticks while allowing backticked em dashes and catching prose em dashes", () => {
+    expect(plainTextErrors("problem", "Replaces `\u2014` in rendered output.")).toEqual([]);
+    expect(plainTextErrors("problem", "Raw `\u001b[31m` escape in backticks.")).toEqual([
+      "problem: has a control character or a line break; write one line of plain text",
+    ]);
+    expect(plainTextErrors("problem", "The 'unclosed quote \u2014 breaks users' flow.")).toEqual([
+      "problem: has an em dash; use a comma, a colon or a full stop",
+    ]);
   });
 });

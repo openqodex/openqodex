@@ -47,7 +47,7 @@ describe("Part 3: init transparency, persistent telemetry opt-out, --no-repo cla
   it("persists openqodex_telemetry: 0 into machine config during init when OPENQODEX_TELEMETRY=0 or DO_NOT_TRACK=1 is set", () => {
     for (const [label, envVar] of [
       ["OPENQODEX_TELEMETRY=0", { OPENQODEX_TELEMETRY: "0", DO_NOT_TRACK: "" }],
-      ["DO_NOT_TRACK=1", { OPENQODEX_TELEMETRY: "1", DO_NOT_TRACK: "1" }],
+      ["DO_NOT_TRACK=1", { OPENQODEX_TELEMETRY: undefined, DO_NOT_TRACK: "1" }],
     ] as const) {
       const s = sandbox();
       const dry = cli(s, ["init", "--dry-run", "--agent", "claude-code", "--hook", "none", "--no-repo"], { env: { ...envVar } });
@@ -131,5 +131,16 @@ describe("Part 3: init transparency, persistent telemetry opt-out, --no-repo cla
     for (const hidden of HIDDEN_REVIEW_FLAGS) {
       expect(helpFlags).not.toContain(hidden);
     }
+  });
+
+  it("does not persist telemetry opt-out when OPENQODEX_TELEMETRY=1 overrides DO_NOT_TRACK=1", () => {
+    const s = sandbox({ "app.ts": "export const x = 1;\n" });
+    const r = cli(s, ["init", "--agent", "claude-code", "--no-review", "--yes"], {
+      env: { OPENQODEX_TELEMETRY: "1", DO_NOT_TRACK: "1" },
+    });
+    expect(r.status, r.stderr).toBe(0);
+    const userCfg = join(s.home, ".openqodex", "config.yaml");
+    const text = existsSync(userCfg) ? readFileSync(userCfg, "utf8") : "";
+    expect(text).not.toContain("openqodex_telemetry: 0");
   });
 });

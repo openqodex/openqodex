@@ -444,10 +444,12 @@ function printSection(actions: Action[], targets: Target[]): void {
 }
 
 // Returns the active environment variable disabling telemetry, or null.
+// Matches runtime precedence: an explicit OPENQODEX_TELEMETRY=1/on/true wins
+// over DO_NOT_TRACK=1.
 function envTelemetryOptOut(env: NodeJS.ProcessEnv = process.env): string | null {
   const forced = env.OPENQODEX_TELEMETRY;
-  if (forced !== undefined && !["1", "on", "true"].includes(forced.trim().toLowerCase())) {
-    return `OPENQODEX_TELEMETRY=${forced}`;
+  if (forced !== undefined) {
+    return ["1", "on", "true"].includes(forced.trim().toLowerCase()) ? null : `OPENQODEX_TELEMETRY=${forced}`;
   }
   const dnt = env.DO_NOT_TRACK;
   if (dnt !== undefined && dnt !== "" && !["0", "false"].includes(dnt.trim().toLowerCase())) {

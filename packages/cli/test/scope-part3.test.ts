@@ -140,17 +140,26 @@ describe("Part 3: unchanged untracked skip, early scope notice, --committed, and
     expect(r1.runBriefs).toHaveLength(1);
     expect(r1.runBriefs[0]).toContain("app.ts");
     expect(r1.runBriefs[0]).toContain("scratch.ts");
-    // Early scope notice must appear BEFORE any Scanners: line.
-    const scopeIdx = r1.runEvents.findIndex((l) => l.startsWith("Reviewing the change against "));
+    // Pre-scan count notice must appear BEFORE any Scanners: line without printing raw file paths,
+    // and the full redacted path notice must appear AFTER scanning finishes.
+    const countIdx = r1.runEvents.findIndex((l) => l.startsWith("Reviewing the change against ") && l.includes("Includes 1 new untracked file"));
     const scannerIdx = r1.runEvents.findIndex((l) => l.startsWith("Scanners:"));
-    expect(scopeIdx).toBeGreaterThanOrEqual(0);
-    if (scannerIdx !== -1) expect(scopeIdx).toBeLessThan(scannerIdx);
-    expect(r1.runEvents[scopeIdx]).toContain("1 new file: scratch.ts.");
-    expect(r1.runEvents[scopeIdx]).toContain("--tracked-only");
-    expect(r1.runEvents[scopeIdx]).toContain("--committed");
-    expect(r1.runEvents[scopeIdx]).toContain(".gitignore");
-    expect(r1.runEvents[scopeIdx]).toContain(".git/info/exclude");
-    expect(r1.runEvents[scopeIdx]).toContain("review.paths.exclude");
+    const pathIdx = r1.runEvents.findIndex((l) => l.startsWith("Reviewing the change against ") && l.includes("1 new file: scratch.ts."));
+    expect(countIdx).toBeGreaterThanOrEqual(0);
+    if (scannerIdx !== -1) {
+      expect(countIdx).toBeLessThan(scannerIdx);
+      expect(pathIdx).toBeGreaterThan(scannerIdx);
+    }
+    expect(r1.runEvents[countIdx]).not.toContain("scratch.ts");
+    expect(r1.runEvents[countIdx]).toContain("--tracked-only");
+    expect(r1.runEvents[countIdx]).toContain("--committed");
+    expect(pathIdx).toBeGreaterThanOrEqual(0);
+    expect(r1.runEvents[pathIdx]).toContain("1 new file: scratch.ts.");
+    expect(r1.runEvents[pathIdx]).toContain("--tracked-only");
+    expect(r1.runEvents[pathIdx]).toContain("--committed");
+    expect(r1.runEvents[pathIdx]).toContain(".gitignore");
+    expect(r1.runEvents[pathIdx]).toContain(".git/info/exclude");
+    expect(r1.runEvents[pathIdx]).toContain("review.paths.exclude");
 
     const savedReceipt = readHomeReceipt(s.oqHome, s.repo, "latest");
     expect(savedReceipt?.tool_version).toBe("0.30.0");
@@ -302,5 +311,12 @@ describe("Part 3: unchanged untracked skip, early scope notice, --committed, and
 
     const committedRes = await ask({ repoRoot: s.repo, baseSha, target: null, pullRequest: null, uncommitted: false, committed: true });
     expect(committedRes.item?.source).toBe("Commit messages");
+  });
+
+  it("refuses combining --committed with --agent", async () => {
+    const s = sandbox({ "a.ts": "export const a = 1;\n" });
+    const r = cli(s, ["review", "--agent", "--committed"]);
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toContain("--committed cannot be used with --agent");
   });
 });

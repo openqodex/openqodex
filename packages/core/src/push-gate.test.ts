@@ -421,5 +421,23 @@ describe("reviewPolicyHash and reviewed_entries push matching", () => {
     // Incomplete receipt alone -> must re-review.
     const inc = { ...receipt, kind: "incomplete" as const };
     expect([...unchangedUntrackedPaths({ change: cur, receipts: [inc], policyHash, toolVersion: "0.30.0" })]).toEqual([]);
+
+    // Untracked file that carried a Major finding in the earlier receipt -> must NOT be skipped
+    // so a second run never drops its severity and lets committing+pushing it bypass block_on_severity.
+    const baseReport = judged("critical");
+    const majorReport: Report = {
+      ...baseReport,
+      verdict: "blocked",
+      block_on_severity: "major",
+      findings: [{ ...baseReport.findings[0]!, file_path: "scratch.ts", severity: "major" }],
+      not_reviewed: [],
+    };
+    const majorReceipt = gateReceipt(majorReport, "complete", DIR, HTML, cfg, {
+      change: { entries: [trackedEntry, untrackedEntry] },
+      policyInstructions: { instructionsHash: "ih1" },
+      toolVersion: "0.30.0",
+    });
+    expect(majorReceipt.reviewed_entries?.find((e) => e.path === "scratch.ts")?.max_severity).toBe("major");
+    expect([...unchangedUntrackedPaths({ change: cur, receipts: [majorReceipt], policyHash, toolVersion: "0.30.0" })]).toEqual([]);
   });
 });
