@@ -311,7 +311,7 @@ export function validateComparison(record, { root = benchRoot, build } = {}) {
     need(sha256(bytes) === r.sha256, `run ${r.runId} no longer matches its hash`);
     const e = JSON.parse(bytes.toString("utf8"));
     need(e.runId === r.runId && entryProblems(e).length === 0, `run ${r.runId} has an invalid index entry`);
-    need(e.purpose !== "diagnostic", `run ${r.runId} is a diagnostic run, which never counts in a comparison`);
+    need(e.purpose !== "diagnostic" && e.seenDiagnostic !== true && e.publishable !== false, `run ${r.runId} is a diagnostic run, which never counts in a comparison`);
     const suite = record.suites[e.suite];
     // A run made before its suite's split file changed keeps the split hash
     // it was made on; the run reference names that hash, or the run must
@@ -440,7 +440,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       // A stopped run lists the cases it planned, not the ones it reviewed, so
       // its unreviewed cases would count as misses under a full case list.
       need(entry.ended?.how === "finished", `run ${runId} ended ${entry.ended?.how ?? "unknown"}; only a finished run attaches`);
-      need(entry.purpose !== "diagnostic", `run ${runId} is a diagnostic run, which never attaches`);
+      need(entry.purpose !== "diagnostic" && entry.seenDiagnostic !== true && entry.publishable !== false, `run ${runId} is a diagnostic run, which never attaches`);
       need(record.suites?.[entry.suite], `run ${runId} differs from the comparison suite`);
       const repeats = repeatRefusal(record, entry);
       need(repeats === null, repeats);

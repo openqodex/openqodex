@@ -71,9 +71,10 @@ import { benchCache, boardFolder, outsideRepo } from "../../lib/board-files.mjs"
 import { benchRoot, repoRoot } from "../../lib/cases.mjs";
 import { heldOutAccessPath } from "../../lib/index.mjs";
 import { martianConversion, readBoardReviews } from "../../lib/board-reviews.mjs";
+import { diagnosticLabel, diagnosticOut } from "../../lib/diagnostic-judge.mjs";
 import * as licence from "../../lib/licence.mjs";
 import { MARTIAN_BOARD, npmRegistryAnswer, REGISTRY, releaseGate } from "../../lib/martian-board.mjs";
-import { PURPOSES, needsPurpose, readSuite } from "../../lib/suites.mjs";
+import { PURPOSES, martianSeenDiagnosticCases, needsPurpose, readSuite } from "../../lib/suites.mjs";
 
 const firstLine = (error) => String(error?.message ?? error).split("\n")[0];
 
@@ -88,8 +89,9 @@ const firstLine = (error) => String(error?.message ?? error).split("\n")[0];
  * `accessLog` the held-out access log; `by` who converts; `registry`
  * answers as the npm registry does (lib/martian-board.mjs releaseGate).
  */
-export async function convertRun(folder, { root = benchRoot, cache = licence.cacheRoot(), accessLog = accessLogPath(), by = null, now = () => new Date().toISOString(), registry = npmRegistryAnswer } = {}) {
+export async function convertRun(folder, { root = benchRoot, cache = licence.cacheRoot(), accessLog = accessLogPath(), by = null, now = () => new Date().toISOString(), registry = npmRegistryAnswer, seenDiagnostic = false, out: customOut = null } = {}) {
   folder = resolve(folder);
+  if (!seenDiagnostic && customOut !== null) throw new Error("--out is for --seen-diagnostic only; a release run writes outside/martian inside the run");
   if (!existsSync(join(folder, "manifest.json"))) throw new Error(`${folder} has no manifest.json; it is not a benchmark run`);
   const manifestBytes = readFileSync(join(folder, "manifest.json"));
   const manifest = JSON.parse(manifestBytes.toString("utf8"));
@@ -97,6 +99,56 @@ export async function convertRun(folder, { root = benchRoot, cache = licence.cac
   if (suite === "greptile") throw new Error("Greptile uses benchmark/outside/boards/greptile-run.mjs, with caught or missed per case against the chosen truth set");
   if (suite !== "martian") throw new Error(`${folder}: the run is of suite ${suite}, not martian; only a run on Martian's cases is converted for its board`);
   if (manifest.mode === "scan") throw new Error(`${folder}: a scanner-only run shows the developer no finding, so it has nothing to convert for the board`);
+  if (seenDiagnostic) {
+    const out = diagnosticOut(customOut, folder);
+    if (manifest.release) throw new Error(`${folder}: --seen-diagnostic converts a diagnostic run only, not a release run (${manifest.release})`);
+    if (manifest.purpose !== "diagnostic" || manifest.seenDiagnostic !== true) throw new Error(`${folder}: --seen-diagnostic requires a run started with --seen-diagnostic (purpose diagnostic)`);
+    const seen = martianSeenDiagnosticCases({ root });
+    if (manifest.splitHash !== seen.splitHash) throw new Error(`${folder}: the run's split hash ${manifest.splitHash} differs from the committed split (${seen.splitHash}), so its exposed cases cannot be trusted`);
+    const run = readBoardReviews(folder, { root, allowedCaseIds: seen.ids, heading: `${folder} is not converted for Martian's seen-diagnostic:` });
+    const cases = new Map(run.cases.map((c) => [c.id, c]));
+    const problems = [];
+    for (const c of cases.values()) {
+      if (!seen.ids.has(c.id)) problems.push(`${c.id}: unexposed or outside the committed exposed Martian set`);
+      const record = c.source?.licence ?? null;
+      const why = record === null ? "its suite entry holds no licence record" : licence.licenceExclusion(record);
+      if (why !== null) problems.push(`${c.name}: ${why}`);
+    }
+    if (problems.length > 0) throw new Error(`${folder} is not converted for Martian's seen-diagnostic:\n${[...new Set(problems)].join("\n")}`);
+    const { data, caseRows, jobs, held, failures, toolRows } = martianConversion(run, { cache });
+    const dataset = [...cases.values()][0].source.dataset;
+    const label = diagnosticLabel("martian-seen-diagnostic", { purpose: "diagnostic", subset: "exposed", cases: cases.size, build: manifest.build ?? null });
+    const record = {
+      version: 1,
+      board: "martian",
+      publishable: false,
+      seenDiagnostic: true,
+      diagnostic: label,
+      repo: MARTIAN_BOARD.repo,
+      commit: MARTIAN_BOARD.commit,
+      golden: { repo: dataset.repo, revision: dataset.revision, files: [...new Set([...cases.values()].map((c) => `${c.source.dataset.file} ${c.source.dataset.sha256}`))].sort() },
+      run: manifest.runId ?? null,
+      release: null,
+      suite,
+      split: manifest.split ?? null,
+      splitHash: manifest.splitHash ?? null,
+      half: { purpose: "diagnostic", subset: "exposed", cases: cases.size },
+      manifestSha256: createHash("sha256").update(manifestBytes).digest("hex"),
+      package: manifest.package ?? null,
+      tool: "openqodex-<config>-r<repeat>",
+      access: null,
+      cases: caseRows,
+      tools: toolRows,
+      failures,
+      held,
+      notRun: jobs.filter((j) => j.status === "not-run").map((j) => ({ tool: j.tool, caseId: j.caseId })),
+    };
+    mkdirSync(out, { recursive: true });
+    writeFileSync(join(out, "benchmark_data.json"), `${JSON.stringify(data, null, 2)}\n`);
+    writeFileSync(join(out, "convert.json"), `${JSON.stringify(record, null, 2)}\n`);
+    return { out, record, data };
+  }
+  if (manifest.seenDiagnostic === true) throw new Error(`${folder}: a seen-diagnostic run converts only with --seen-diagnostic --out <folder outside the run>`);
   // A run on a split with exposure on record names its purpose; only the
   // half it reads is converted (lib/board-reviews.mjs readBoardReviews).
   const suiteNow = readSuite("martian", { root });
@@ -190,14 +242,24 @@ async function main() {
     } else if (command === "paths" && args.length === 0) {
       const p = boardPaths();
       console.log(`${p.checkout}\n${p.venv}`);
-    } else if (command === "convert" && args.length === 1) {
-      const { out, record } = await convertRun(args[0], { by: gitUserName() });
+    } else if (command === "convert" && args.length >= 1) {
+      let folder = null;
+      let seenDiagnostic = false;
+      let out = null;
+      for (let i = 0; i < args.length; i++) {
+        if (args[i] === "--seen-diagnostic") seenDiagnostic = true;
+        else if (args[i] === "--out" && args[i + 1]) out = args[++i];
+        else if (folder === null && !args[i].startsWith("--")) folder = args[i];
+        else throw new Error(`unknown or incomplete option ${args[i]}`);
+      }
+      if (folder === null) throw new Error("usage: node benchmark/outside/convert/martian.mjs convert <run> [--seen-diagnostic --out <dir>] | pin | cache | paths");
+      const { out: writtenOut, record } = await convertRun(folder, { by: gitUserName(), seenDiagnostic, out });
       const sent = record.tools.filter((t) => !t.held);
-      console.log(`Converted ${record.cases.length} pull requests for ${sent.length} tool names (${sent.map((t) => t.tool).join(", ") || "none"}) under ${out}; the access is logged in ${accessLogPath()}.`);
+      console.log(`Converted ${record.cases.length} pull requests for ${sent.length} tool names (${sent.map((t) => t.tool).join(", ") || "none"}) under ${writtenOut}${seenDiagnostic ? " (seen-diagnostic, publishable: false)" : `; the access is logged in ${accessLogPath()}`}.`);
       console.log(`Failed or never-started reviews written as empty: ${record.tools.reduce((n, t) => n + (t.statuses.failed ?? 0) + (t.statuses.unstarted ?? 0), 0)}.`);
       for (const t of record.tools.filter((x) => x.held)) console.log(`Held, not sent: ${t.tool}: ${t.why}`);
     } else {
-      console.error("usage: node benchmark/outside/convert/martian.mjs convert <run> | pin | cache | paths");
+      console.error("usage: node benchmark/outside/convert/martian.mjs convert <run> [--seen-diagnostic --out <dir>] | pin | cache | paths");
       process.exit(2);
     }
   } catch (error) {

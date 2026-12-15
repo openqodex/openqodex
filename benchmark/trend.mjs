@@ -577,6 +577,7 @@ export function acceptRefusals(e) {
   if (e.legacy) out.push("it is a legacy run, scored by its own scorer before score format 3; legacy runs are listed, never accepted");
   if (e.accepted) out.push(`it is already accepted (${e.acceptedAt} by ${e.acceptedBy})`);
   if (e.draft === true) out.push("it is a draft run, whose cases need not match the lock");
+  if (e.seenDiagnostic === true || e.purpose === "diagnostic" || e.publishable === false) out.push("it is a diagnostic run, which is never accepted");
   if (isPackageBuild(e.build)) {
     if (!SHA512_SRI.test(e.build.integrity ?? "")) out.push("its package build does not hold a full sha512 integrity");
     if (!/^[0-9a-f]{40}$/.test(e.build.harness ?? "")) out.push("its package build does not name a full harness commit");

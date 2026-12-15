@@ -511,6 +511,7 @@ export async function publishRun(folder, { dryRun = false, writeIndex = false, o
   const initialManifest = existsSync(join(folder, "manifest.json")) ? readJson(join(folder, "manifest.json")) : null;
   // A smoke run (run.mjs --smoke) checks that the runner works; its numbers are never indexed.
   if (initialManifest?.smoke === true) throw new Error(`refused: ${runId} is a smoke run (run.mjs --smoke), which is never indexed or published`);
+  if (initialManifest?.seenDiagnostic === true) throw new Error(`refused: ${runId} is a seen-diagnostic run (run.mjs --seen-diagnostic), which is never indexed or published`);
   // For a published npm package run, re-check the registry and resolve the
   // harness commit before scoring, packaging or writing any file.
   let resolvedHarness = undefined;

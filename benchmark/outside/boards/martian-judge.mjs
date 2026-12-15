@@ -72,18 +72,22 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { boardFolder, checkoutState, leaksIn, outsideRepo, redactor } from "../../lib/board-files.mjs";
+import { readBoardReviews } from "../../lib/board-reviews.mjs";
+import { costOfUsage } from "../../lib/calibration.mjs";
+import { relayClient } from "../../lib/calibration-relay.mjs";
+import { diagnosticLabel } from "../../lib/diagnostic-judge.mjs";
 import { MARTIAN_BETA, MARTIAN_BOARD, MARTIAN_CITED, MARTIAN_PROFILES, MARTIAN_STEPS, martianEvaluations, martianSideBySide, releaseGate } from "../../lib/martian-board.mjs";
 import { endpointSecrets, loadModelEnv, modelEnvPath, probedDeployment } from "../../lib/model-env.mjs";
 import { benchRoot } from "../../lib/cases.mjs";
 import { validateComparison, validateRunManifest } from "../../lib/comparison.mjs";
-import { canonicalJson, readSuite } from "../../lib/suites.mjs";
+import { canonicalJson, martianSeenDiagnosticCases, readSuite } from "../../lib/suites.mjs";
 import { accessLogPath } from "../convert/martian.mjs";
 import { withoutCore } from "./aacr-judge.mjs";
-import { openWave, reserve, settle } from "../../lib/wave.mjs";
+import { openWave, releaseLock, reserve, settle, waveState } from "../../lib/wave.mjs";
 
 const BOARDS = JSON.parse(readFileSync(new URL("../boards.json", import.meta.url), "utf8"));
 const shown = (p) => (p.startsWith(`${homedir()}/`) ? `~${p.slice(homedir().length)}` : p);
@@ -161,82 +165,178 @@ function runStep(command, args, { cwd, env, emit, secrets, keepStdout, signal })
   });
 }
 
+function outsideRunFolder(out, folder) {
+  if (typeof out !== "string" || out === "") throw new Error("--out <folder> is required: a seen diagnostic is written only outside the run");
+  const run = realpathSync(folder);
+  let parent = resolve(out);
+  while (!existsSync(parent)) parent = dirname(parent);
+  const real = join(realpathSync(parent), resolve(out).slice(parent.length));
+  if (real === run || real.startsWith(`${run}${sep}`)) throw new Error(`--out ${out} is inside the run ${run}; a seen diagnostic is written only outside the run`);
+  return real;
+}
+
 export async function main(argv = process.argv.slice(2), { root = benchRoot } = {}) {
   let folder = null;
   let dry = false;
   let checkout = null;
   let python = null;
   let waveId = null;
+  let seenDiagnostic = false;
+  let customOut = null;
+  let maxUsd = null;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--dry-run") dry = true;
+    else if (argv[i] === "--seen-diagnostic") seenDiagnostic = true;
+    else if (argv[i] === "--out") customOut = argv[++i];
     else if (argv[i] === "--wave") waveId = argv[++i];
     else if (argv[i] === "--checkout") checkout = argv[++i];
     else if (argv[i] === "--python") python = argv[++i];
-    else if (folder === null && !argv[i].startsWith("--")) folder = resolve(argv[i]);
+    else if (argv[i] === "--max-usd") {
+      maxUsd = Number(argv[++i]);
+      if (!Number.isFinite(maxUsd) || maxUsd < 0) throw new Error("--max-usd must be a nonnegative dollar amount");
+    } else if (folder === null && !argv[i].startsWith("--")) folder = resolve(argv[i]);
     else throw new Error(`unknown argument ${argv[i]}`);
   }
-  if (folder === null || checkout === null || python === null) throw new Error("usage: martian-judge.mjs <run> --checkout <their offline folder> --python <path> (--wave <id> | --dry-run)");
+  if (folder === null || checkout === null || python === null) throw new Error("usage: martian-judge.mjs <run> --checkout <their offline folder> --python <path> [--seen-diagnostic --out <dir>] [--max-usd <n>] (--wave <id> | --dry-run)");
+  if (!seenDiagnostic && customOut !== null) throw new Error("--out is for --seen-diagnostic only; a release run writes outside/martian inside the run");
   checkout = resolve(checkout);
-  const out = boardFolder(folder, "martian");
-  if (!existsSync(join(out, "convert.json"))) throw new Error(`${out} holds no convert.json; martian.sh converts the run first`);
+  const out = seenDiagnostic ? outsideRunFolder(customOut, folder) : boardFolder(folder, "martian");
+  if (!existsSync(join(out, "convert.json"))) throw new Error(`${out} holds no convert.json; ${seenDiagnostic ? "convert with convert/martian.mjs convert <run> --seen-diagnostic --out <dir> first" : "martian.sh converts the run first"}`);
   const convert = JSON.parse(readFileSync(join(out, "convert.json"), "utf8"));
   if (convert.commit !== MARTIAN_BOARD.commit) throw new Error(`${out}/convert.json was written for Martian's board at ${convert.commit}, and boards.json now pins ${MARTIAN_BOARD.commit}; convert the run again`);
   // The conversion is the one the gate let through, of this very manifest (failure 7).
   const manifestBytes = readFileSync(join(folder, "manifest.json"));
   if (createHash("sha256").update(manifestBytes).digest("hex") !== convert.manifestSha256) throw new Error(`refused: the run's manifest is not the one ${out}/convert.json was written for (its sha256 differs); convert the run again`);
   const manifest = JSON.parse(manifestBytes.toString("utf8"));
-  if (manifest.package?.spec === "local") {
-    const record = JSON.parse(readFileSync(join(root, "index/comparisons", `${manifest.release}.json`), "utf8"));
-    validateRunManifest(manifest, record);
-    if (!validateComparison(record, { root, build: record.build }).accepted) throw new Error("the comparison record is not accepted");
-  }
-  const accessLog = accessLogPath();
-  const logged = existsSync(accessLog) ? readFileSync(accessLog, "utf8").split("\n").filter((l) => l.trim() !== "") : [];
-  const same = (line) => {
-    try {
-      return canonicalJson(JSON.parse(line)) === canonicalJson(convert.access);
-    } catch {
-      return false;
+  let seen = null;
+  let accessLog = null;
+  if (seenDiagnostic) {
+    if (manifest.suite !== "martian") throw new Error(`--seen-diagnostic judges martian runs only, not ${manifest.suite}`);
+    if (manifest.release) throw new Error(`--seen-diagnostic judges a diagnostic run only, not a release run (${manifest.release})`);
+    if (manifest.purpose !== "diagnostic" || manifest.seenDiagnostic !== true) throw new Error("--seen-diagnostic requires a run started with --seen-diagnostic (purpose diagnostic)");
+    if (convert.seenDiagnostic !== true || convert.publishable !== false) throw new Error(`${out}/convert.json is not a seen-diagnostic conversion (publishable: false)`);
+    seen = martianSeenDiagnosticCases({ root });
+    if (manifest.splitHash !== seen.splitHash || convert.splitHash !== seen.splitHash) throw new Error("the run or conversion split hash differs from the committed martian split, so its exposed cases cannot be trusted");
+    readBoardReviews(folder, { root, allowedCaseIds: seen.ids, heading: `${folder} is not a seen-diagnostic run Martian's judge can read:` });
+    for (const row of convert.cases ?? []) {
+      if (!seen.ids.has(row.caseId)) throw new Error(`${row.caseId}: unexposed or outside the committed exposed Martian set`);
     }
-  };
-  if (!convert.access || !logged.some(same)) throw new Error(`refused: the held-out access the conversion recorded is not in ${accessLog}; a conversion is judged only when its access is logged`);
+    const benchDataPath = join(out, "benchmark_data.json");
+    if (!existsSync(benchDataPath)) throw new Error(`${out} holds no benchmark_data.json; convert the run first`);
+    const benchData = JSON.parse(readFileSync(benchDataPath, "utf8"));
+    const allowedUrls = new Set(seen.cases.map((c) => c.source.prUrl));
+    for (const [url, entry] of Object.entries(benchData)) {
+      if (!seen.ids.has(entry?.openqodex?.caseId) || !allowedUrls.has(url)) {
+        throw new Error(`${entry?.openqodex?.caseId ?? url}: benchmark_data.json contains an unexposed or unauthorized Martian PR`);
+      }
+    }
+  } else {
+    if (manifest.seenDiagnostic === true || convert.seenDiagnostic === true || convert.publishable === false) {
+      throw new Error("refused: a seen-diagnostic conversion is judged only with --seen-diagnostic --out <folder outside the run>");
+    }
+    if (manifest.package?.spec === "local") {
+      const record = JSON.parse(readFileSync(join(root, "index/comparisons", `${manifest.release}.json`), "utf8"));
+      validateRunManifest(manifest, record);
+      if (!validateComparison(record, { root, build: record.build }).accepted) throw new Error("the comparison record is not accepted");
+    }
+    accessLog = accessLogPath();
+    const logged = existsSync(accessLog) ? readFileSync(accessLog, "utf8").split("\n").filter((l) => l.trim() !== "") : [];
+    const same = (line) => {
+      try {
+        return canonicalJson(JSON.parse(line)) === canonicalJson(convert.access);
+      } catch {
+        return false;
+      }
+    };
+    if (!convert.access || !logged.some(same)) throw new Error(`refused: the held-out access the conversion recorded is not in ${accessLog}; a conversion is judged only when its access is logged`);
+  }
   outsideRepo(checkout, "Martian's checkout");
   outsideRepo(dirname(dirname(resolve(python))), "the venv of Martian's pipeline");
   // The wave, before the judge's settings are read.
   if (!dry && !waveId) throw new Error("--wave <id> is required: the judging pays a model, so its forecast is reserved in the wave's journal first (node benchmark/lib/wave.mjs --wave-new <id> starts one)");
   const wave = dry ? null : openWave(waveId, { root });
   const judge = martianJudge();
-  // Refuses, naming the file or the field and never a value, when the settings are missing.
-  const settings = loadModelEnv();
   const plan = steps(judge.id);
   const work = join(out, "work");
   const sent = convert.tools.filter((t) => !t.held);
   const held = convert.tools.filter((t) => t.held);
 
   if (dry) {
-    console.log(`Dry run: Martian's pipeline at ${MARTIAN_BOARD.commit.slice(0, 12)} would run in ${shown(work)} on ${sent.length} tool names (${sent.map((t) => t.tool).join(", ") || "none"}), from ${shown(checkout)}${existsSync(join(checkout, "code_review_benchmark")) ? "" : " (not fetched yet; martian.sh fetches it)"}:`);
+    // Refuses, naming the file or the field and never a value, when the settings are missing.
+    loadModelEnv();
+    console.log(`Dry run${seenDiagnostic ? " (seen-diagnostic, publishable: false)" : ""}: Martian's pipeline at ${MARTIAN_BOARD.commit.slice(0, 12)} would run in ${shown(work)} on ${sent.length} tool names (${sent.map((t) => t.tool).join(", ") || "none"}), from ${shown(checkout)}${existsSync(join(checkout, "code_review_benchmark")) ? "" : " (not fetched yet; martian.sh fetches it)"}:`);
     for (const s of plan) console.log(`  ${shown(python)} ${(s.shownArgs ?? s.args).join(" ")}${s.stdout ? ` > ${s.stdout}` : ""}`);
-    console.log(`with MARTIAN_MODEL=${judge.id} (the deployment boards.json names "${judge.key}", probed ${judge.probed}), and MARTIAN_BASE_URL and MARTIAN_API_KEY from ${shown(modelEnvPath())} (values hidden), set for the first three steps only.`);
+    console.log(`with MARTIAN_MODEL=${judge.id} (the deployment boards.json names "${judge.key}", probed ${judge.probed}), routed through the uncached loopback usage relay with MARTIAN_BASE_URL and MARTIAN_API_KEY from ${shown(modelEnvPath())} (values hidden), set for the first three steps only.`);
     for (const t of held) console.log(`Held by the converter, not judged: ${t.tool}: ${t.why}`);
-    console.log(`The run's manifest is the one converted, and its access line is in ${shown(accessLog)}. Before judging, the release gate runs again: the npm registry is asked for ${convert.package?.spec ?? "the run's package"}.`);
+    if (seenDiagnostic) console.log(`Seen-diagnostic mode: ${convert.cases.length} exposed Martian cases only, written outside the run to ${shown(out)} with publishable: false.`);
+    else console.log(`The run's manifest is the one converted, and its access line is in ${shown(accessLog)}. Before judging, the release gate runs again: the npm registry is asked for ${convert.package?.spec ?? "the run's package"}.`);
     const [sh, probe] = withoutCore("/bin/sh", ["-c", "ulimit -c"]);
     console.log(`core file limit for the pipeline: ${spawnSync(sh, probe, { encoding: "utf8" }).stdout.trim()}. Nothing was started.`);
     return 0;
   }
 
-  await releaseGate(JSON.parse(manifestBytes.toString("utf8")));
+  if (!seenDiagnostic) await releaseGate(JSON.parse(manifestBytes.toString("utf8")));
   if (!existsSync(join(checkout, "code_review_benchmark", "step3_judge_comments.py")) || !existsSync(python)) throw new Error(`their pipeline or its python is not in ${shown(checkout)}; run benchmark/outside/boards/martian.sh --prepare`);
   const state = checkoutState(dirname(checkout));
   if (state.commit !== MARTIAN_BOARD.commit) throw new Error(`their checkout is at ${state.commit || "no commit"}, not the commit boards.json pins (${MARTIAN_BOARD.commit})`);
   if (state.problems.length > 0) throw new Error(`their checkout ${shown(dirname(checkout))} is not the pinned commit as it stands: ${state.problems.join("; ")}. Their code is never patched: move the checkout to the Trash and run martian.sh --prepare`);
+  if (existsSync(join(out, "eval.json")) || existsSync(join(out, "diagnostic.json")) || existsSync(work)) throw new Error(`${out} holds eval.json, diagnostic.json or a work folder: the run was judged before. Move that folder to the Trash to judge it anew.`);
   const forecastUsd = martianForecast(join(out, "benchmark_data.json"), sent, { root });
-  const id = `${manifest.runId ?? basename(folder)}:judge-martian`;
-  reserve(wave, { id, path: "judge-martian", forecastUsd });
-  // Their pipeline reports no cost: settled at the forecast, estimated. A kill leaves it standing.
+  if (maxUsd !== null && forecastUsd > maxUsd) throw new Error(`forecast USD ${forecastUsd.toFixed(6)} exceeds --max-usd ${maxUsd}`);
+  const roomUsd = waveState(wave).roomUsd;
+  const capUsd = maxUsd !== null ? maxUsd : (forecastUsd > roomUsd ? forecastUsd : Math.min(roomUsd, Math.max(forecastUsd * 2, 1)));
+  const id = `${manifest.runId ?? basename(folder)}:${seenDiagnostic ? "judge-martian-seen-diagnostic" : "judge-martian"}`;
+  reserve(wave, { id, path: "judge-martian", forecastUsd: capUsd });
+  let relay = null;
+  let sentUpstream = true;
+  const meta = { stepsExitedNormally: false };
   try {
-    return await runPipeline({ out, convert, checkout, python, state, judge, settings, split: readSuite("martian", { root }).split });
+    try {
+      relay = await relayClient({
+        maxUsd: capUsd,
+        maxTransientRetries: 3,
+        expectedModel: judge.served ?? judge.id,
+        ...(process.env.OPENQODEX_RELAY_RETRY_BASE_MS ? { retryBaseMs: Number(process.env.OPENQODEX_RELAY_RETRY_BASE_MS) } : {}),
+      });
+    } catch (error) {
+      sentUpstream = error.probed !== false;
+      throw error;
+    }
+    if (relay.model !== judge.id) throw new Error(`the judge relay model ${relay.model} differs from Martian's judge pin ${judge.id}; nothing was judged`);
+    const diagnostic = seenDiagnostic ? diagnosticLabel("martian-seen-diagnostic", { purpose: "diagnostic", subset: "exposed", cases: convert.cases.length, build: manifest.build ?? null }) : null;
+    const code = await runPipeline({
+      out,
+      convert,
+      checkout,
+      python,
+      state,
+      judge,
+      settings: relay.settings,
+      signal: relay.signal,
+      split: seen ? seen.split : readSuite("martian", { root }).split,
+      diagnostic,
+      relay,
+      resultMeta: meta,
+    });
+    if (relay.signal.aborted) {
+      throw relay.signal.reason instanceof Error ? relay.signal.reason : new Error(String(relay.signal.reason ?? "judge relay aborted"));
+    }
+    return code;
   } finally {
-    settle(wave, id, forecastUsd, { estimated: true });
+    try {
+      if (!relay) {
+        if (!sentUpstream) settle(wave, id, 0);
+      } else {
+        const counters = await relay.counts().catch(() => null);
+        if (meta.stepsExitedNormally && !relay.signal.aborted && counters?.usage) {
+          let spent = null;
+          try { spent = costOfUsage(counters.usage, relay.model); } catch { spent = null; }
+          if (spent !== null) settle(wave, id, spent);
+        }
+      }
+    } finally {
+      try { await relay?.close(); } finally { releaseLock(wave); }
+    }
   }
 }
 
@@ -265,13 +365,13 @@ export function martianForecast(dataFile, sent, { root = benchRoot } = {}) {
  * returns 0, or 1 with the problems printed. main() verifies the checkout
  * first.
  */
-export async function runPipeline({ out, convert, checkout, python, state, judge, settings, calibration = false, signal, beforeStep, split = null }) {
+export async function runPipeline({ out, convert, checkout, python, state, judge, settings, calibration = false, signal, beforeStep, split = null, diagnostic = null, relay = null, resultMeta = null }) {
   const secrets = endpointSecrets(settings.baseUrl, settings.apiKey);
   const plan = calibration ? calibrationSteps(judge.id) : steps(judge.id);
   const work = join(out, "work");
   const sent = convert.tools.filter((t) => !t.held);
   const held = convert.tools.filter((t) => t.held);
-  if (existsSync(join(out, "eval.json")) || existsSync(work)) throw new Error(`${out} holds eval.json or a work folder: the run was judged before. Move outside/martian to the Trash and run martian.sh again to judge it anew.`);
+  if (existsSync(join(out, "eval.json")) || existsSync(join(out, "diagnostic.json")) || existsSync(work)) throw new Error(`${out} holds eval.json, diagnostic.json or a work folder: the run was judged before. Move outside/martian to the Trash and run martian.sh again to judge it anew.`);
   if (sent.length === 0) throw new Error(`${out}/convert.json sends no tool name to the judge (every one is held); nothing to judge`);
 
   // The steps' environment: ours without any judge, OpenAI or Python setting, plus what their code reads.
@@ -305,11 +405,16 @@ export async function runPipeline({ out, convert, checkout, python, state, judge
     if (s.stdout) writeFileSync(join(work, s.stdout), r.stdout);
     if (s.step === MARTIAN_STEPS.dedup) dedupFallbacks = Number(/Fallbacks\s*:\s*(\d+)/.exec(r.text)?.[1] ?? NaN);
     ran.push({ step: s.step, exit: r.code, signal: r.signal });
-    if (r.code !== 0) {
+    if (r.code !== 0 || r.signal !== null) {
       problems.push(`${s.step} exited ${r.code ?? r.signal}; the steps after it did not run`);
       break;
     }
+    if (signal?.aborted) {
+      problems.push(String(signal.reason?.message ?? signal.reason ?? "judge relay aborted"));
+      break;
+    }
   }
+  if (resultMeta) resultMeta.stepsExitedNormally = ran.length === plan.length && ran.every((s) => s.exit === 0 && s.signal === null);
   await new Promise((done) => log.end(done));
   if (ran.length === plan.length && dedupFallbacks !== 0) problems.push(Number.isNaN(dedupFallbacks) ? `${MARTIAN_STEPS.dedup} printed no count of fallbacks, so whether every review was grouped is unknown` : `${MARTIAN_STEPS.dedup} fell back to no grouping for ${dedupFallbacks} reviews after three failed model calls, and names none, so no tool name is scored`);
 
@@ -331,13 +436,14 @@ export async function runPipeline({ out, convert, checkout, python, state, judge
     const ok = t.evaluation !== null && problems.length === 0;
     if (ok) {
       mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, `${JSON.stringify(t.evaluation, null, 2)}\n`);
+      const evalDoc = diagnostic ? { ...t.evaluation, publishable: false, diagnostic } : t.evaluation;
+      writeFileSync(path, `${JSON.stringify(evalDoc, null, 2)}\n`);
     }
     tools.push({ tool: t.tool, evaluation: ok ? relative(out, path) : null, problems: t.problems, core: t.evaluation?.totals?.core ?? null });
   }
   // The Core score on the cases no reader saw, beside the one on all cases
   // (the exposure block of the Martian split).
-  const sideBySide = split?.exposure && Object.values(data).some((e) => split.exposure.cases[e.openqodex?.case]) ? martianSideBySide(read.tools, data, split) : [];
+  const sideBySide = !diagnostic && split?.exposure && Object.values(data).some((e) => split.exposure.cases[e.openqodex?.case]) ? martianSideBySide(read.tools, data, split) : [];
   for (const row of tools) {
     const side = sideBySide.find((r) => r.tool === row.tool);
     if (side) row.unexposed = side.unexposed;
@@ -345,9 +451,15 @@ export async function runPipeline({ out, convert, checkout, python, state, judge
   for (const t of held) tools.push({ tool: t.tool, evaluation: null, problems: [`held by the converter: ${t.why}`], core: null });
   const leaks = filesUnder(out).filter((p) => leaksIn(readFileSync(p, "latin1"), secrets));
   problems.push(...read.tools.flatMap((t) => t.problems), ...leaks.map((p) => `${relative(out, p)} holds the judge's key or base URL; move outside/martian to the Trash`));
+  const relayCounts = relay ? await relay.counts().catch(() => null) : null;
+  let costUsd = null;
+  if (relayCounts?.usage && relay?.model) {
+    try { costUsd = costOfUsage(relayCounts.usage, relay.model); } catch { costUsd = null; }
+  }
   const record = {
     version: 1,
     board: "martian",
+    ...(diagnostic ? { publishable: false, seenDiagnostic: true, diagnostic } : {}),
     repo: MARTIAN_BOARD.repo,
     commit: MARTIAN_BOARD.commit,
     checkout: { commit: state.commit, tree: state.tree },
@@ -360,18 +472,20 @@ export async function runPipeline({ out, convert, checkout, python, state, judge
     extraction: { reviews: reviews.length, findings, extracted: extracted.length, candidates: extracted.reduce((a, b) => a + b, 0), perFinding: findings === 0 ? null : Math.round((extracted.reduce((a, b) => a + b, 0) / findings) * 1000) / 1000 },
     dedup: { fallbacks: dedupFallbacks },
     judging: { reviews: judged.length, errorsCount: judged.reduce((n, ev) => n + (ev.errors_count ?? 0), 0) },
+    ...(relayCounts !== null ? { relay: relayCounts, costUsd } : {}),
     tools,
     problems,
     log: "work/pipeline.log",
   };
-  writeFileSync(join(out, "eval.json"), `${JSON.stringify(record, null, 2)}\n`);
+  const recordFile = diagnostic ? "diagnostic.json" : "eval.json";
+  writeFileSync(join(out, recordFile), `${JSON.stringify(record, null, 2)}\n`);
   console.log(`\nMartian's ${MARTIAN_PROFILES.join(", ")} totals are in each tool name's evaluation.json; the Core profile${convert.half ? ` over the ${convert.half.subset} cases of a ${convert.half.purpose} run, ${convert.half.cases} cases` : ""}:`);
   for (const t of tools) console.log(`  ${t.tool}: ${t.core ? `precision ${t.core.precision.toFixed(3)}, recall ${t.core.recall.toFixed(3)}, F1 ${t.core.f1.toFixed(3)}` : "not scored"}`);
   if (sideBySide.length > 0) {
     console.log("The Core profile on all cases and on the cases no reader saw (unexposed), side by side:");
     for (const r of sideBySide) console.log(r.line);
   }
-  console.log(`eval.json written: ${join(out, "eval.json")}.`);
+  console.log(`${recordFile} written: ${join(out, recordFile)}.`);
   if (problems.length > 0) {
     console.error([...new Set(problems)].join("\n"));
     return 1;
