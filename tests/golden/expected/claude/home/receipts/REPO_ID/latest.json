@@ -15,7 +15,7 @@
   "written_at": "<TIMESTAMP>",
   "reviewer_policy": "a3f30843ee5388d319ec1829ea020ddeebd43f522312faf6e42e8a5269afdf95",
   "policy_hash": "2064483c4031a8f569b9df6281636e2e6914748c4f8685f8380e5fe7da20e686",
-  "tool_version": "0.30.0",
+  "tool_version": "<VERSION>",
   "mode": "staged",
   "reviewed_entries": [
     {

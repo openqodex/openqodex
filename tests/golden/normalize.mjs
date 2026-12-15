@@ -87,7 +87,7 @@ export function normalize(name, raw, context) {
   // recording must hold across releases, or the version pull request's gate
   // fails on every release. Only the exact version the package declares is
   // masked, so a manifest that names a stale or unknown runtime still differs.
-  text = text.replace(new RegExp(String.raw`("runtime_version"\s*:\s*)"${escapeRe(PACKAGE_VERSION)}"`, "g"), '$1"<VERSION>"');
+  text = text.replace(new RegExp(String.raw`("(?:runtime_version|tool_version)"\s*:\s*)"${escapeRe(PACKAGE_VERSION)}"`, "g"), '$1"<VERSION>"');
   text = text.split(`by openqodex ${PACKAGE_VERSION}`).join("by openqodex <VERSION>");
   if (name.endsWith(".json") || name.endsWith(".sarif")) {
     text = text.replace(new RegExp(String.raw`("(?:${CLOCK_KEYS})"\s*:\s*)("\d{4}-\d{2}-\d{2}T[^"\n]+"|\d{13})`, "g"), '$1"<TIMESTAMP>"');
