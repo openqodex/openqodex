@@ -213,12 +213,21 @@ function checkInRepo(sub: AgentSubmission, lines: Map<string, number>, clean: (t
   });
 }
 
+const normalKeyTitle = (title: string) => title.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "") || title;
+
 // What makes two findings the same finding, for merging two reviewers'
 // findings, and for dedup here beside sameDefect: the file, the range, the
-// category, and the candidate, or the source when no candidate is cited, or
-// the title when neither is.
+// category, and the candidate, or the source (with normalized title when the
+// source is an uncited lens name so two distinct defects under one lens at
+// the same range stay apart), or the title when neither is cited.
 export function findingKey(f: Pick<ReportFinding, "file_path" | "line_number" | "line_end" | "category" | "candidate" | "source" | "title">): string {
-  const what = f.candidate ? `candidate\0${f.candidate}` : f.source ? `source\0${f.source}` : `title\0${f.title}`;
+  const what = f.candidate
+    ? `candidate\0${f.candidate}`
+    : f.source?.startsWith("lens:")
+      ? `source\0${f.source}\0title\0${normalKeyTitle(f.title)}`
+      : f.source
+        ? `source\0${f.source}`
+        : `title\0${f.title}`;
   return [f.file_path, f.line_number, f.line_end, f.category, what].join("\0");
 }
 
@@ -834,8 +843,21 @@ export function checkSubmission(args: {
     return false;
   });
   // An observation that is one defect with a finding or a possible issue is
-  // that item, never also an observation.
-  const ranked = uncounted(dedup(observations, same), [...deduped, ...keptPossible], same)
+  // that item, never also an observation. Scanner-origin observations below
+  // the severity threshold (without an explicit repo rule) go to
+  // below_threshold instead of surfacing as observations.
+  const isScannerOrigin = (f: Pick<ReportFinding, "origin" | "candidate" | "source">): boolean =>
+    f.origin === "scanner" ||
+    (f.candidate !== null && f.candidate.trim() !== "") ||
+    (f.source !== null && !f.source.startsWith("lens:"));
+  const uncountedObs = uncounted(dedup(observations, same), [...deduped, ...keptPossible], same);
+  const visibleObs: ReportFinding[] = [];
+  let hiddenObs = 0;
+  for (const obs of uncountedObs) {
+    if (isScannerOrigin(obs) && !obs.rule && !shown(obs, config, own)) hiddenObs++;
+    else visibleObs.push(obs);
+  }
+  const ranked = visibleObs
     .sort((a, b) => severityRank(b.severity) - severityRank(a.severity) || (b.confidence ?? 0) - (a.confidence ?? 0));
   const report: Report = {
     version: 1,
@@ -849,7 +871,7 @@ export function checkSubmission(args: {
     summary: sub.summary,
     findings: kept,
     possible: keptPossible,
-    below_threshold: deduped.length - kept.length,
+    below_threshold: deduped.length - kept.length + hiddenObs,
     outside_change: outsideFromScan(scan, change),
     low_confidence: lowConfidence,
     not_reviewed: [],

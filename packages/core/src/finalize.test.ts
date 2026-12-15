@@ -48,7 +48,7 @@
 //     combinations of origin and candidate.
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { describe, expect, it } from "vitest";
-import { checkSubmission, finalizeReview, lengthNotes, outsideFromScan, scanReport, sentences, SETTINGS_RULE, SUPPRESSION_RULE } from "./finalize.js";
+import { checkSubmission, finalizeReview, findingKey, lengthNotes, outsideFromScan, scanReport, sentences, SETTINGS_RULE, SUPPRESSION_RULE } from "./finalize.js";
 import { findingSource } from "./types.js";
 import {
   KEY_CANDIDATE,
@@ -772,5 +772,14 @@ describe("findingSource (failure 17)", () => {
     if (!checked.ok) return;
     expect(checked.report.findings.map((f) => f.origin)).toEqual(["agent", "agent"]);
     expect(checked.report.findings.map((f) => findingSource(f))).toEqual(["scanner", "agent"]);
+  });
+
+  it("keeps distinct uncited lens findings at the same range apart in findingKey", () => {
+    const base = { file_path: "app/search.py", line_number: 14, line_end: 14, category: "bug" as const, candidate: null, source: "lens:correctness" };
+    const k1 = findingKey({ ...base, title: "Missing null guard" });
+    const k2 = findingKey({ ...base, title: "Off-by-one slice end" });
+    const k1Same = findingKey({ ...base, title: "missing null guard!" });
+    expect(k1).not.toBe(k2);
+    expect(k1).toBe(k1Same);
   });
 });

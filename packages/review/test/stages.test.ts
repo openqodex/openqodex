@@ -853,6 +853,38 @@ it("drops one unmatched evidence candidate and keeps the other with a complete r
   expect(r.sessions[0]!.dropped).toContainEqual(expect.objectContaining({ title: "Unproved defect", line_number: 1, reason: "evidence not found" }));
   expect(r.report.low_confidence).toContainEqual(expect.objectContaining({ title: "Unproved defect", reason: "evidence not found" }));
 });
+it("preserves distinct checkFindAnswer rejection causes in dropped and low_confidence records", async () => {
+  const em = String.fromCharCode(0x2014);
+  const f = setup((answer) => {
+    if (answer.version === "find-2" && answer.candidates.length) {
+      const path = answer.candidates[0]!.file_path;
+      answer.candidates.push(
+        { ...candidate(path, `Bad ${em} title`) },
+        { ...candidate(path, "Bad claim"), claim: `Line one\nline two` },
+        { ...candidate(path, "Bad location"), line_number: 99, evidence: [{ file_path: path, line_number: 1, quote: "unsafe operation" }] },
+        { ...candidate(path, "Reversed range"), line_number: 2, line_end: 1, evidence: [{ file_path: path, line_number: 1, quote: "unsafe operation" }] },
+        { ...candidate(path, "Bad quote"), evidence: [{ file_path: path, line_number: 1, quote: "not in snapshot" }] },
+      );
+    }
+    return answer;
+  }, ["a.txt"]);
+  writeFileSync(join(f.dir, "a.txt"), "unsafe operation\nunsafe operation\n");
+  f.change.coverage.set("a.txt", makeLineSet([1, 2]));
+  const r = await runStagedReview(f.args);
+  expect(r.missing).toEqual([]);
+  expect(r.report.findings).toHaveLength(1);
+  const dropped = r.sessions[0]!.dropped ?? [];
+  expect(dropped).toEqual([
+    expect.objectContaining({ title: `Bad ${em} title`, reason: "invalid title" }),
+    expect.objectContaining({ title: "Bad claim", reason: "invalid claim" }),
+    expect.objectContaining({ title: "Bad location", reason: "invalid location" }),
+    expect.objectContaining({ title: "Reversed range", reason: "reversed line range" }),
+    expect.objectContaining({ title: "Bad quote", reason: "evidence not found" }),
+  ]);
+  for (const item of dropped) {
+    expect(r.report.low_confidence).toContainEqual(expect.objectContaining({ title: item.title, reason: item.reason }));
+  }
+});
 it("reviews a 130 KB hunk in two parts without an indivisible note", async () => {
   const f = setup((answer) => { if (answer.version === "find-2") answer.candidates = []; return answer; }, ["a.txt"]);
   f.change.coverage.set("a.txt", makeLineSet(Array.from({ length: 2000 }, (_, i) => i + 1)));
@@ -1841,14 +1873,15 @@ describe("Piece 4: shared unit pipeline, checked refutations, and unresolved -> 
   });
 });
 
-describe("Piece 6: near-duplicate finder candidate folding", () => {
-  it("folds same-file candidates within 3 lines and same category, keeping higher confidence and evidence union", () => {
+describe("Issue #612: exact-location finder folding and nearby co-location", () => {
+  it("folds only exact same file, exact line/range, same category, and equivalent title or claim", () => {
     const first = {
       candidate: {
-        ...candidate("a.txt", "Weak bug"),
+        ...candidate("a.txt", "Missing null check"),
         line_number: 10,
         confidence: 0.6,
         severity: "minor" as const,
+        claim: "User is dereferenced without a null check.",
         evidence: [
           { file_path: "a.txt", line_number: 10, quote: "line 10" },
           { file_path: "a.txt", line_number: 11, quote: "shared line" },
@@ -1856,164 +1889,306 @@ describe("Piece 6: near-duplicate finder candidate folding", () => {
       },
       foundBy: ["finder:u1:all"],
     };
-    const nearHigher = {
+    const exactHigher = {
       candidate: {
-        ...candidate("a.txt", "Strong bug"),
-        line_number: 13,
+        ...candidate("a.txt", "missing null check!"),
+        line_number: 10,
         confidence: 0.9,
         severity: "major" as const,
+        claim: "User object can be null here.",
         evidence: [
           { file_path: "a.txt", line_number: 11, quote: "shared line" },
-          { file_path: "a.txt", line_number: 13, quote: "line 13" },
+          { file_path: "a.txt", line_number: 12, quote: "line 12" },
         ],
       },
       foundBy: ["finder:u1:all", "finder:u1:contracts"],
     };
-    const diffCategory = {
-      candidate: { ...candidate("a.txt", "Security note"), line_number: 11, category: "security" as const, confidence: 0.7 },
+    const distinctSameLine = {
+      candidate: {
+        ...candidate("a.txt", "Integer overflow"),
+        line_number: 10,
+        confidence: 0.8,
+        claim: "Multiplication overflows 32-bit integer.",
+      },
       foundBy: ["finder:u1:all"],
     };
-    const fourLinesAway = {
-      candidate: { ...candidate("a.txt", "Distant bug"), line_number: 18, confidence: 0.8 },
+    const distinctThreeLinesAway = {
+      candidate: {
+        ...candidate("a.txt", "Off-by-one loop bound"),
+        line_number: 13,
+        confidence: 0.85,
+        claim: "Loop uses <= instead of <.",
+      },
+      foundBy: ["finder:u1:all"],
+    };
+    const diffRange = {
+      candidate: {
+        ...candidate("a.txt", "Missing null check"),
+        line_number: 10,
+        line_end: 12,
+        confidence: 0.8,
+        claim: "User is dereferenced without a null check.",
+      },
       foundBy: ["finder:u1:all"],
     };
     const diffFile = {
-      candidate: { ...candidate("b.txt", "Other file bug"), line_number: 10, confidence: 0.8 },
+      candidate: { ...candidate("b.txt", "Missing null check"), line_number: 10, confidence: 0.8 },
       foundBy: ["finder:u2:all"],
     };
 
-    const folded = foldNearDuplicateCandidates([first, nearHigher, diffCategory, fourLinesAway, diffFile]);
-    expect(folded).toHaveLength(4);
-    expect(folded[0]!.candidate.title).toBe("Strong bug");
+    const folded = foldNearDuplicateCandidates([first, exactHigher, distinctSameLine, distinctThreeLinesAway, diffRange, diffFile]);
+    expect(folded).toHaveLength(5);
+    expect(folded[0]!.candidate.title).toBe("missing null check!");
     expect(folded[0]!.candidate.confidence).toBe(0.9);
     expect(folded[0]!.candidate.evidence).toEqual([
       { file_path: "a.txt", line_number: 11, quote: "shared line" },
-      { file_path: "a.txt", line_number: 13, quote: "line 13" },
+      { file_path: "a.txt", line_number: 12, quote: "line 12" },
       { file_path: "a.txt", line_number: 10, quote: "line 10" },
     ]);
     expect(folded[0]!.foundBy).toEqual(["finder:u1:all", "finder:u1:contracts"]);
-    expect(folded.slice(1).map((x) => x.candidate.title)).toEqual(["Security note", "Distant bug", "Other file bug"]);
+    expect(folded[0]!.folded).toHaveLength(1);
+    expect(folded.slice(1).map((x) => x.candidate.title)).toEqual([
+      "Integer overflow",
+      "Off-by-one loop bound",
+      "Missing null check",
+      "Missing null check",
+    ]);
   });
 
-  it("folds near-duplicate finder candidates before verification inside runStagedReview", async () => {
-    const f = setup((answer) => {
-      if (answer.version === "find-2") {
-        answer.candidates = [
-          {
-            ...candidate("a.txt", "Missing null check"),
-            line_number: 1,
-            confidence: 0.65,
-            evidence: [{ file_path: "a.txt", line_number: 1, quote: "unsafe operation" }],
-          },
-          {
-            ...candidate("a.txt", "Null dereference on user"),
-            line_number: 4,
-            confidence: 0.9,
-            evidence: [{ file_path: "a.txt", line_number: 4, quote: "unsafe operation" }],
-          },
-          {
-            ...candidate("a.txt", "Distinct bug further down"),
-            line_number: 9,
-            confidence: 0.8,
-            evidence: [{ file_path: "a.txt", line_number: 9, quote: "unsafe operation" }],
-          },
-        ];
-      }
-      return answer;
-    }, ["a.txt"]);
-    writeFileSync(join(f.dir, "a.txt"), "unsafe operation\n".repeat(9));
-    f.change.coverage.set("a.txt", makeLineSet([1, 4, 9]));
-    const r = await runStagedReview(f.args);
-    expect(r.missing).toEqual([]);
-    const batches = f.requests.filter((req) => req.purpose === "verify").map((req) => JSON.parse(req.messages[1]!.text).batch as VerifyBatch);
-    expect(batches).toHaveLength(1);
-    const sent = batches[0]!.candidates.map((c) => c.kind === "finder" ? c.candidate : null).filter((x): x is NonNullable<typeof x> => x !== null);
-    expect(sent).toHaveLength(2);
-    expect(sent[0]!.title).toBe("Null dereference on user");
-    expect(sent[0]!.confidence).toBe(0.9);
-    expect(sent[0]!.evidence.map((e) => e.line_number)).toEqual([4, 1]);
-    expect(sent[1]!.title).toBe("Distinct bug further down");
-  });
-
-  it("carries a folded distinct bug's title and claim into the verifier brief and records it as folded into the survivor", async () => {
-    const f = setup((answer) => {
+  it("produces 2 findings for two distinct bugs 3 lines apart instead of blindly folding them", async () => {
+    const f = setup((answer, _request, brief) => {
       if (answer.version === "find-2") {
         answer.candidates = [
           {
             ...candidate("a.txt", "Off-by-one loop bound"),
             line_number: 10,
             category: "bug",
-            confidence: 0.7,
+            confidence: 0.75,
             claim: "Loop uses <= instead of < and reads past the array end.",
             evidence: [{ file_path: "a.txt", line_number: 10, quote: "unsafe operation" }],
           },
           {
             ...candidate("a.txt", "Missing null check"),
-            line_number: 12,
+            line_number: 13,
             category: "bug",
             confidence: 0.9,
             claim: "User object is dereferenced without checking for null.",
-            evidence: [{ file_path: "a.txt", line_number: 12, quote: "unsafe operation" }],
-          },
-          {
-            ...candidate("a.txt", "Unclosed file handle"),
-            line_number: 20,
-            category: "bug",
-            confidence: 0.8,
-            claim: "File handle leaks when an exception is thrown.",
-            evidence: [{ file_path: "a.txt", line_number: 20, quote: "unsafe operation" }],
+            evidence: [{ file_path: "a.txt", line_number: 13, quote: "unsafe operation" }],
           },
         ];
       }
       if (answer.version === "verify-1") {
         for (const v of answer.verdicts) {
-          if (v.id === "k1") v.line_number = 12;
-          else if (v.id === "k2") v.line_number = 20;
-          else if (v.id === "c1") v.line_number = 10;
+          const c = brief.batch!.candidates.find((item) => item.id === v.id)!;
+          v.line_number = c.kind === "finder" ? c.candidate.line_number : 1;
+          v.title = c.kind === "finder" ? c.candidate.title : v.title;
         }
       }
       return answer;
     }, ["a.txt"]);
-    writeFileSync(join(f.dir, "a.txt"), "unsafe operation\n".repeat(22));
-    f.change.coverage.set("a.txt", makeLineSet([10, 12, 20]));
-    f.change.diffs = [{
-      path: "a.txt",
-      text: "diff --git a/a.txt b/a.txt\n@@ -1,20 +1,20 @@\n" + Array.from({ length: 20 }, () => "+unsafe operation").join("\n") + "\n",
-    }];
-    f.scan.candidates.push({ ...scanner("a.txt", "c1"), lineStart: 10, lineEnd: 10 });
-    const shared = { change: f.change, scan: f.scan, config: f.config, lenses: [], secrets: [] };
-    f.args.verifyBrief = (batch) => {
-      const b = buildVerifyBrief(shared, batch);
-      f.realBriefs.set(b.text, { batch });
-      return b;
-    };
+    writeFileSync(join(f.dir, "a.txt"), "unsafe operation\n".repeat(15));
+    f.change.coverage.set("a.txt", makeLineSet([10, 13]));
     const r = await runStagedReview(f.args);
     expect(r.missing).toEqual([]);
-    const verifyBriefs = f.requests.filter((req) => req.purpose === "verify").map((req) => req.messages[1]!.text);
-    expect(verifyBriefs).toHaveLength(1);
-    const briefText = verifyBriefs[0]!;
-    // Both titles and claims reach the verifier brief under survivor k1, while k2 keeps its sequential id and c1 is never folded.
-    expect(briefText).toContain("### k1 (finder)");
-    expect(briefText).toContain("### k2 (finder)");
-    expect(briefText).toContain("### c1 (scanner)");
-    expect(briefText).toContain("Missing null check");
-    expect(briefText).toContain("Off-by-one loop bound");
-    expect(briefText).toContain("User object is dereferenced without checking for null.");
-    expect(briefText).toContain("Loop uses <= instead of < and reads past the array end.");
-    // The folded suspect is recorded in verdicts with folded_into pointing to the survivor.
+    const batches = f.requests.filter((req) => req.purpose === "verify").map((req) => JSON.parse(req.messages[1]!.text).batch as VerifyBatch);
+    expect(batches).toHaveLength(1);
+    expect(batches[0]!.candidates).toHaveLength(2);
+    expect(r.report.findings.map((item) => [item.title, item.line_number])).toEqual([
+      ["Off-by-one loop bound", 10],
+      ["Missing null check", 13],
+    ]);
+  });
+
+  it("folds an exact duplicate raised twice into 1 finding and records the folded entry", async () => {
+    const f = setup((answer) => {
+      if (answer.version === "find-2") {
+        answer.candidates = [
+          {
+            ...candidate("a.txt", "Missing null check"),
+            line_number: 10,
+            category: "bug",
+            confidence: 0.7,
+            claim: "User object is dereferenced without checking for null.",
+            evidence: [{ file_path: "a.txt", line_number: 10, quote: "unsafe operation" }],
+          },
+          {
+            ...candidate("a.txt", "missing null check!"),
+            line_number: 10,
+            category: "bug",
+            confidence: 0.92,
+            claim: "User dereference crashes when null.",
+            evidence: [{ file_path: "a.txt", line_number: 10, quote: "unsafe operation" }],
+          },
+        ];
+      }
+      if (answer.version === "verify-1") {
+        for (const v of answer.verdicts) v.line_number = 10;
+      }
+      return answer;
+    }, ["a.txt"]);
+    writeFileSync(join(f.dir, "a.txt"), "unsafe operation\n".repeat(12));
+    f.change.coverage.set("a.txt", makeLineSet([10]));
+    const r = await runStagedReview(f.args);
+    expect(r.missing).toEqual([]);
+    expect(r.report.findings).toHaveLength(1);
     expect(r.verdicts).toContainEqual(expect.objectContaining({
+      id: "k1:folded1",
       kind: "finder",
-      raised_by: ["finder:u1:all"],
-      title: "Off-by-one loop bound",
-      file_path: "a.txt",
-      line_number: 10,
-      by: null,
-      verdict: null,
       folded_into: "k1",
       outcome: "duplicate",
     }));
-    expect(r.verdicts.find((v) => v.title === "Off-by-one loop bound")?.reason).toContain("k1");
-    expect(r.verdicts.map((v) => v.id)).toEqual(["k1", "k1:folded1", "k2", "c1"]);
+  });
+
+  it("co-locates distinct nearby finder candidates in the same verifier batch across a batch boundary", async () => {
+    const lines = [1, 5, 9, 13, 17, 21, 23];
+    const f = setup((answer, _request, brief) => {
+      if (answer.version === "find-2") {
+        answer.candidates = lines.map((line, i) => ({
+          ...candidate("a.txt", `Defect ${i + 1}`),
+          line_number: line,
+          claim: `Distinct claim ${i + 1}.`,
+          evidence: [{ file_path: "a.txt", line_number: line, quote: "unsafe operation" }],
+        }));
+      }
+      if (answer.version === "verify-1") {
+        for (const v of answer.verdicts) {
+          const c = brief.batch!.candidates.find((item) => item.id === v.id)!;
+          v.line_number = c.kind === "finder" ? c.candidate.line_number : 1;
+          v.title = c.kind === "finder" ? c.candidate.title : v.title;
+        }
+      }
+      return answer;
+    }, ["a.txt"]);
+    writeFileSync(join(f.dir, "a.txt"), "unsafe operation\n".repeat(25));
+    f.change.coverage.set("a.txt", makeLineSet(lines));
+    const r = await runStagedReview(f.args);
+    expect(r.missing).toEqual([]);
+    const batches = f.requests.filter((req) => req.purpose === "verify").map((req) => JSON.parse(req.messages[1]!.text).batch as VerifyBatch);
+    // Lines 21 and 23 (2 lines apart across the 6-item boundary) must land in the same batch.
+    const batchWith21 = batches.find((b) => b.candidates.some((c) => c.kind === "finder" && c.candidate.line_number === 21));
+    expect(batchWith21?.candidates.some((c) => c.kind === "finder" && c.candidate.line_number === 23)).toBe(true);
+    expect(r.report.findings).toHaveLength(7);
+  });
+
+  it("keeps two distinct uncited lens findings at the same line range apart instead of colliding on findingKey", async () => {
+    const f = setup((answer, _request, brief) => {
+      if (answer.version === "find-2") {
+        answer.candidates = [
+          {
+            ...candidate("a.txt", "Missing null guard"),
+            line_number: 5,
+            category: "bug",
+            lens: "correctness",
+            claim: "Value may be null before dereference.",
+            evidence: [{ file_path: "a.txt", line_number: 5, quote: "unsafe operation" }],
+          },
+          {
+            ...candidate("a.txt", "Off-by-one slice end"),
+            line_number: 5,
+            category: "bug",
+            lens: "correctness",
+            claim: "Slice drops the final element.",
+            evidence: [{ file_path: "a.txt", line_number: 5, quote: "unsafe operation" }],
+          },
+        ];
+      }
+      if (answer.version === "verify-1") {
+        for (const v of answer.verdicts) {
+          const c = brief.batch!.candidates.find((item) => item.id === v.id)!;
+          v.line_number = 5;
+          v.title = c.kind === "finder" ? c.candidate.title : v.title;
+        }
+      }
+      return answer;
+    }, ["a.txt"]);
+    writeFileSync(join(f.dir, "a.txt"), "unsafe operation\n".repeat(6));
+    f.change.coverage.set("a.txt", makeLineSet([5]));
+    f.manifest.lenses.push({ name: "correctness", confidenceFloor: 0.7 });
+    const r = await runStagedReview(f.args);
+    expect(r.missing).toEqual([]);
+    expect(r.report.findings.map((item) => item.title)).toEqual(["Missing null guard", "Off-by-one slice end"]);
+  });
+
+  it("hides scanner-origin observations below severityThreshold into below_threshold while preserving scanner >= threshold, finder observations, and repo-rule findings", async () => {
+    const styleFile = { path: "STYLE.md", text: "Require explicit query parameters in all search functions." };
+    const f = setup((answer, _request, brief) => {
+      if (answer.version === "find-2") {
+        answer.candidates = [
+          {
+            ...candidate("a.txt", "Finder info note"),
+            line_number: 1,
+            severity: "info",
+            category: "style",
+            claim: "Variable name could be clearer.",
+            evidence: [{ file_path: "a.txt", line_number: 1, quote: "unsafe operation" }],
+          },
+          {
+            ...candidate("a.txt", "Repo rule break"),
+            line_number: 5,
+            severity: "major",
+            category: "maintainability",
+            claim: "Query omits explicit parameters.",
+            evidence: [{ file_path: "a.txt", line_number: 5, quote: "unsafe operation" }],
+          },
+        ];
+      }
+      if (answer.version === "verify-1") {
+        for (const v of answer.verdicts) {
+          const c = brief.batch!.candidates.find((item) => item.id === v.id)!;
+          if (c.id === "c1") {
+            v.line_number = 2;
+            v.severity = "info";
+            v.category = "maintainability";
+            v.tier = "observation";
+            v.title = "Scanner info lint";
+          } else if (c.id === "c2") {
+            v.line_number = 3;
+            v.severity = "minor";
+            v.category = "maintainability";
+            v.tier = "observation";
+            v.title = "Scanner minor lint";
+          } else if (c.id === "c3") {
+            v.line_number = 4;
+            v.severity = "major";
+            v.category = "maintainability";
+            v.tier = "observation";
+            v.title = "Scanner major observation";
+          } else if (c.kind === "finder" && c.candidate.title === "Finder info note") {
+            v.line_number = 1;
+            v.severity = "info";
+            v.category = "style";
+            v.tier = "observation";
+            v.title = "Finder info note";
+          } else if (c.kind === "finder" && c.candidate.title === "Repo rule break") {
+            v.line_number = 5;
+            v.severity = "major";
+            v.category = "maintainability";
+            v.tier = "finding";
+            v.title = "Repo rule break";
+            v.rule = { file: "STYLE.md", heading: null, quote: "Require explicit query parameters in all search functions" };
+          }
+        }
+      }
+      return answer;
+    }, ["a.txt"]);
+    writeFileSync(join(f.dir, "a.txt"), "unsafe operation\n".repeat(6));
+    f.change.coverage.set("a.txt", makeLineSet([1, 2, 3, 4, 5]));
+    f.scan.candidates.push(
+      { ...scanner("a.txt", "c1"), source: "ruff", ruleId: "F401", token: "ruff:F401", reviewSeverity: "info", lineStart: 2, lineEnd: 2 },
+      { ...scanner("a.txt", "c2"), source: "ruff", ruleId: "F841", token: "ruff:F841", reviewSeverity: "minor", lineStart: 3, lineEnd: 3 },
+      { ...scanner("a.txt", "c3"), source: "ruff", ruleId: "E711", token: "ruff:E711", reviewSeverity: "major", lineStart: 4, lineEnd: 4 },
+    );
+    f.config.severityThreshold = "major";
+    f.config.blockOnSeverity = "major";
+    f.args.instructionFiles = [styleFile];
+    const r = await runStagedReview(f.args);
+    expect(r.missing).toEqual([]);
+    expect(r.report.findings.map((item) => item.title)).toEqual(["Repo rule break"]);
+    expect(r.report.observations?.map((item) => item.title)).toEqual(["Scanner major observation", "Finder info note"]);
+    expect(r.report.below_threshold).toBe(2);
+    expect(r.verdicts.find((v) => v.id === "c1")?.outcome).toBe("below_threshold");
+    expect(r.verdicts.find((v) => v.id === "c2")?.outcome).toBe("below_threshold");
+    expect(r.verdicts.find((v) => v.id === "c3")?.outcome).toBe("observation");
   });
 });
 

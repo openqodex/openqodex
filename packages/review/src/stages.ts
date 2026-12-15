@@ -31,6 +31,9 @@ export type StagedArgs = {
   // Shared pool cap across live finder and verifier sessions. Defaults to
   // REVIEW_SESSIONS_CONCURRENCY (4); the CLI scales down to 3 on <= 8.5 GB laptops.
   sessionConcurrency?: number;
+  // Optional shared slot gate across parallel side-by-side seats so all seats
+  // share one global live-session cap and schedule fairly without starvation.
+  acquireSession?: () => Promise<() => void>;
   openSession: (role: ReviewerRole) => StagedSession;
   findBrief: (unit: ReviewUnit, pass: FindPass) => { text: string; diffFiles: Set<string>; carried: HunkRef[]; lenses?: SelectedLens[] };
   verifyBrief: (batch: VerifyBatch) => { text: string };
@@ -53,6 +56,8 @@ export type StagedArgs = {
   // of TIMED_OUT, and the first missing line when any stage ran out of time.
   timedOut?: string;
   confidenceFloor?: number;
+  // The owners' instructions text the briefs quoted, if any.
+  instructions?: string;
   // The instruction files the briefs quoted: a finding's rule must quote one.
   instructionFiles?: readonly InstructionFile[];
   say: (line: string) => void;
@@ -134,19 +139,30 @@ export type FoldedCandidateGroup = {
 };
 
 const formatMergedClaim = (base: string, folded: readonly { candidate: FindCandidate }[]): string => {
-  if (folded.length === 0) return base;
+  const baseNorm = normalTitle(base);
+  const distinct = folded.filter(({ candidate: f }) => {
+    const norm = normalTitle(f.claim);
+    return norm.length > 0 && norm !== baseNorm;
+  });
+  if (distinct.length === 0) return base;
   const trimmed = base.trim();
   const lead = trimmed.length === 0 ? "" : /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
-  const extras = folded.map(({ candidate: f }) => `Also raised at line ${f.line_number} (${f.title}): ${f.claim.trim()}`);
+  const extras = distinct.map(({ candidate: f }) => `Also raised at line ${f.line_number} (${f.title}): ${f.claim.trim()}`);
   return lead ? `${lead} ${extras.join(" ")}` : extras.join(" ");
 };
 
-// Folds near-duplicate finder candidates before verification: two candidates
-// on the same file, within 3 lines, and with the same category merge into one
-// candidate retaining the higher confidence (breaking ties by severity, then
-// earlier order), the union of evidence citations, and each folded candidate's
-// title and claim so the verifier sees every raised defect and the run record
-// keeps an entry for every folded candidate.
+const sameNormalizedText = (a: string, b: string): boolean => {
+  const na = normalTitle(a);
+  return na.length > 0 && na === normalTitle(b);
+};
+
+// Folds only exact-location duplicate finder candidates before verification:
+// two candidates on the same file, exact same line and line_end range, same
+// category, and equivalent normalized title or claim merge into one candidate
+// retaining the higher confidence (breaking ties by severity, then earlier
+// order) and the union of evidence citations. Distinct nearby defects stay
+// separate and are co-located in the same verifier batch so the verifier's
+// `duplicate_of` decides true duplicates.
 export function foldNearDuplicateCandidates(
   candidates: readonly { candidate: FindCandidate; foundBy: readonly string[] }[],
 ): FoldedCandidateGroup[] {
@@ -160,11 +176,14 @@ export function foldNearDuplicateCandidates(
   for (const item of candidates) {
     const copy = { candidate: { ...item.candidate, evidence: [...item.candidate.evidence] }, foundBy: [...item.foundBy] };
     const c = copy.candidate;
+    const cEnd = c.line_end ?? c.line_number;
     const match = groups.find(
       (existing) =>
         existing.primary.candidate.file_path === c.file_path &&
+        existing.primary.candidate.line_number === c.line_number &&
+        (existing.primary.candidate.line_end ?? existing.primary.candidate.line_number) === cEnd &&
         existing.primary.candidate.category === c.category &&
-        Math.abs(existing.primary.candidate.line_number - c.line_number) <= NEAR_DUPLICATE_LINE_WINDOW,
+        (sameNormalizedText(existing.primary.candidate.title, c.title) || sameNormalizedText(existing.primary.candidate.claim, c.claim)),
     );
     if (!match) {
       groups.push({ primary: copy, foundBy: [...copy.foundBy], folded: [] });
@@ -545,17 +564,8 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
 
     const foldedBySurvivorId = new Map<string, { candidate: FindCandidate; foundBy: string[] }[]>();
     const buildUnitFinderCandidates = (finding: { answer: FindAnswer; passRole: string }, unitIndex: number): Extract<VerifyCandidate, { kind: "finder" }>[] => {
-      const exact = new Map<string, { candidate: FindCandidate; foundBy: string[] }>();
-      const unique: { candidate: FindCandidate; foundBy: string[] }[] = [];
-      for (const c of finding.answer.candidates) {
-        const key = [c.file_path, c.line_number, c.line_end ?? c.line_number, c.category, normalTitle(c.title)].join("\0");
-        const prior = exact.get(key);
-        if (prior) { if (!prior.foundBy.includes(finding.passRole)) prior.foundBy.push(finding.passRole); continue; }
-        const entry = { candidate: c, foundBy: [finding.passRole] };
-        exact.set(key, entry);
-        unique.push(entry);
-      }
-      return foldNearDuplicateCandidates(unique).map((entry, idx) => {
+      const raised = finding.answer.candidates.map((candidate) => ({ candidate, foundBy: [finding.passRole] }));
+      return foldNearDuplicateCandidates(raised).map((entry, idx) => {
         const id = `k${unitIndex * UNIT_CANDIDATE_STRIDE + idx + 1}`;
         if (entry.folded.length > 0) foldedBySurvivorId.set(id, entry.folded);
         return {
@@ -657,17 +667,32 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
             }
             return [...(regular.length ? [regular] : []), ...byDigest.values()];
           })();
+      const nearby = (a: VerifyCandidate, b: VerifyCandidate) =>
+        candidateFile(a) === candidateFile(b) &&
+        Math.abs(candidateLine(b) - candidateLine(a)) <= NEAR_DUPLICATE_LINE_WINDOW;
       for (const group of groups) {
         for (let i = 0; i < group.length;) {
           let end = Math.min(i + VERIFY_BATCH_SIZE, group.length);
           // A scanner and a finder claim on one file and line need one verifier to
-          // decide which is the duplicate. Claims of one kind on one line cut normally.
-          if (end < group.length && candidateFile(group[end - 1]!) === candidateFile(group[end]!) && candidateLine(group[end - 1]!) === candidateLine(group[end]!)) {
-            let first = end - 1;
-            let last = end + 1;
-            while (first > i && candidateFile(group[first - 1]!) === candidateFile(group[end]!) && candidateLine(group[first - 1]!) === candidateLine(group[end]!)) first--;
-            while (last < group.length && candidateFile(group[last]!) === candidateFile(group[end]!) && candidateLine(group[last]!) === candidateLine(group[end]!)) last++;
-            if (group.slice(first, last).some((c) => c.kind !== group[first]!.kind)) end = last;
+          // decide which is the duplicate. Nearby finder candidates (within 3 lines)
+          // also stay in one batch so the verifier can mark true duplicates via
+          // duplicate_of. Same-kind scanner claims on one line cut normally.
+          if (end < group.length && candidateFile(group[end - 1]!) === candidateFile(group[end]!)) {
+            if (candidateLine(group[end - 1]!) === candidateLine(group[end]!)) {
+              let first = end - 1;
+              let last = end + 1;
+              while (first > i && candidateFile(group[first - 1]!) === candidateFile(group[end]!) && candidateLine(group[first - 1]!) === candidateLine(group[end]!)) first--;
+              while (last < group.length && candidateFile(group[last]!) === candidateFile(group[end]!) && candidateLine(group[last]!) === candidateLine(group[end]!)) last++;
+              if (group.slice(first, last).some((c) => c.kind !== group[first]!.kind)) end = last;
+            }
+            if (end < group.length && nearby(group[end - 1]!, group[end]!) && (group[end - 1]!.kind === "finder" || group[end]!.kind === "finder")) {
+              let first = end - 1;
+              let last = end + 1;
+              while (first > i && nearby(group[first - 1]!, group[first]!) && (group[first - 1]!.kind === "finder" || group[first]!.kind === "finder")) first--;
+              while (last < group.length && nearby(group[last - 1]!, group[last]!) && (group[last - 1]!.kind === "finder" || group[last]!.kind === "finder")) last++;
+              if (last - i <= VERIFY_BATCH_SIZE + 2 || first === i) end = last;
+              else end = first;
+            }
           }
           addBatch(group.slice(i, end));
           i = end;
@@ -677,7 +702,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     };
 
     const verifyCheck = (batch: VerifyBatch, accept: (answer: VerifyAnswer | null) => void): Parameters<typeof converse>[0]["check"] => (value) => {
-      const result = checkVerifyAnswer(value, batch, citationChange, read, lineCount, scan);
+      const result = checkVerifyAnswer(value, batch, citationChange, read, lineCount, scan, { instructions: args.instructions, instructionFiles: args.instructionFiles });
       accept(result.answer);
       return { report: null, errors: result.errors, notes: result.notes, unread: [], required: batch.candidates.length, disposed: result.errors.length === 0 ? batch.candidates.length : 0 };
     };
@@ -719,18 +744,20 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       const passRole = `finder:${unit.id}:${pass}` as const;
       try {
         for (let attempt = 0; attempt < 2 && !stopped("find") && args.now() < findDeadline; attempt++) {
+          const brief = args.findBrief(unit, pass);
+          for (const lens of brief.lenses ?? []) {
+            if (!unitLenses.has(lens.name)) unitLenses.set(lens.name, { name: lens.name, confidenceFloor: lens.confidenceFloor });
+          }
+          if (Buffer.byteLength(brief.text, "utf8") > MAX_BRIEF_BYTES) {
+            last = "its finder brief exceeds MAX_BRIEF_BYTES";
+            lastCause = "brief_too_big";
+            for (const h of unit.hunks) { h.note = last; notes.push(noteLine(h, last)); }
+            break;
+          }
           let run: Run | null = null;
+          const release = args.acquireSession ? await args.acquireSession() : null;
           try {
-            const brief = args.findBrief(unit, pass);
-            for (const lens of brief.lenses ?? []) {
-              if (!unitLenses.has(lens.name)) unitLenses.set(lens.name, { name: lens.name, confidenceFloor: lens.confidenceFloor });
-            }
-            if (Buffer.byteLength(brief.text, "utf8") > MAX_BRIEF_BYTES) {
-              last = "its finder brief exceeds MAX_BRIEF_BYTES";
-              lastCause = "brief_too_big";
-              for (const h of unit.hunks) { h.note = last; notes.push(noteLine(h, last)); }
-              break;
-            }
+            if (stopped("find") || args.now() >= findDeadline) break;
             run = start(attempt === 0 ? passRole : `${passRole}:retry1`, [0, index, 0, attempt, 0, 0], `Finder for unit ${unit.id}`, brief.text, unit.id);
             run.briefCarried = unit.digest ? [] : brief.carried;
             run.digestCarried = unit.digest ? unit.hunks.filter((h) => unit.digest!.processed.includes(h.id)) : [];
@@ -758,7 +785,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
             if (result && result.answerErrors.length === 0 && run.talk.errors.every((error) => result.errors.includes(error)) && run.talk.failure === null && (!args.traced || !run.talk.trace.some(leftSnapshot))) {
               const rejected = new Set(result.rejected.map((r) => r.candidate));
               answer = { ...result.answer, candidates: result.answer.candidates.filter((c) => !rejected.has(c)) };
-              run.dropped = result.rejected.map(({ candidate: c }) => ({ title: c.title, file_path: c.file_path, line_number: c.line_number, confidence: c.confidence, reason: "evidence not found" }));
+              run.dropped = result.rejected.map(({ candidate: c, reasons }) => ({ title: c.title, file_path: c.file_path, line_number: c.line_number, confidence: c.confidence, reason: reasons.length > 0 ? reasons.join("; ") : "evidence not found" }));
               run.talk.errors = [];
               findings.push({ run, answer, passRole });
               break;
@@ -770,6 +797,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
             if (run) run.talk.failure = last;
           } finally {
             if (run) await close(run);
+            release?.();
           }
         }
         if (answer === null) {
@@ -803,7 +831,9 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       let lastCause: StagedCause["cause"] = "reviewer_failed";
       for (let attempt = 0; attempt < 2 && !stopped("verify") && args.now() < args.deadline; attempt++) {
         let run: Run | null = null;
+        const release = args.acquireSession ? await args.acquireSession() : null;
         try {
+          if (stopped("verify") || args.now() >= args.deadline) break;
           run = start((attempt ? `${roleBase}:retry1` : roleBase) as ReviewerRole, [group, unitIndex, batchIndex, attempt, 0, 0], label, briefText);
           let answer: VerifyAnswer | null = null;
           run.talk = await converse({ session: run.session, snapshotDir: args.snapshotDir, brief: briefText, deadline: args.deadline, traced: args.traced, heartbeat: false, staged: true, sessionName: run.name, say, now: args.now, timedOut: args.timedOut, onRound: roundFor(run.role), check: verifyCheck(batch, (a) => { answer = a; }), deliver: noDelivery });
@@ -823,6 +853,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           if (run) run.talk.failure = failure;
         } finally {
           if (run) await close(run);
+          release?.();
         }
       }
       if (!accepted) abandon(batch, stopped("verify") ? "the review stopped" : args.now() >= args.deadline ? ranOut("the verifier did not finish in time") : `the verifier session failed twice (${failures.map((failure, i) => `attempt ${i + 1}: ${failure}`).join("; ")})`, stopped("verify") ? stoppedCause("verify") : args.now() >= args.deadline ? "deadline_timeout" : lastCause);
@@ -942,8 +973,11 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
         let lastFailure: string | null = null;
         let lastCause: StagedCause["cause"] = "answer_rejected";
         for (let attempt = 0; attempt < 2 && !stopped("verify") && args.now() < args.deadline; attempt++) {
-          const run = start(`${owner.roleBase}:assembly${owner.corrections}${attempt ? ":retry1" : ""}` as ReviewerRole, [group, unitIndex, batchIndex, verifyAttempt, owner.corrections, attempt], owner.run.name, owner.brief);
+          let run: Run | null = null;
+          const release = args.acquireSession ? await args.acquireSession() : null;
           try {
+            if (stopped("verify") || args.now() >= args.deadline) break;
+            run = start(`${owner.roleBase}:assembly${owner.corrections}${attempt ? ":retry1" : ""}` as ReviewerRole, [group, unitIndex, batchIndex, verifyAttempt, owner.corrections, attempt], owner.run.name, owner.brief);
             let answer: VerifyAnswer | null = null;
             const saved = { ...run.talk, rounds: 1, submission: owner.answer };
             run.talk = await converse({ session: run.session, snapshotDir: args.snapshotDir, brief: owner.brief, continuation: { conversation: saved, errors: problems }, deadline: args.deadline, traced: args.traced, heartbeat: false, staged: true, sessionName: run.name, now: args.now, timedOut: args.timedOut, say, check: verifyCheck(owner.batch, (a) => { answer = a; }), deliver: noDelivery, onRound: roundFor(run.role) });
@@ -961,10 +995,13 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
             lastCause = run.talk.failure !== null ? failedCause(run.talk) : "answer_rejected";
             if (run.talk.failure !== SILENCE_TIMED_OUT) break;
           } finally {
-            await close(run);
-            // A correction whose session breached after its answer is not
-            // taken: the answer before it stands, as after a breach in a turn.
-            if (breached(run.talk) !== null) owner.answer = prior;
+            if (run) {
+              await close(run);
+              // A correction whose session breached after its answer is not
+              // taken: the answer before it stands, as after a breach in a turn.
+              if (breached(run.talk) !== null) owner.answer = prior;
+            }
+            release?.();
           }
         }
         if (!corrected && verified.includes(owner)) {
@@ -998,10 +1035,16 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       const best = countedSeverity.get(key);
       if (best === undefined || severityRank(item.finding.severity) > severityRank(best)) countedSeverity.set(key, item.finding.severity);
     }
+    const isScannerOrigin = (f: Pick<ReportFinding, "origin" | "candidate" | "source">): boolean =>
+      f.origin === "scanner" ||
+      (f.candidate !== null && f.candidate.trim() !== "") ||
+      (f.source !== null && !f.source.startsWith("lens:"));
+    const keepObservation = (f: ReportFinding): boolean =>
+      shownKeys.has(findingKey(f)) || !isScannerOrigin(f) || Boolean(f.rule);
     const shownFindingTierKeys = new Set(countedSeverity.keys());
     const observationKeys = new Set(built.items.filter((item) => item.v.tier === "observation").map(keyOf).filter((key) => !shownFindingTierKeys.has(key)));
     const shownObservationKeys = new Set((built.visible?.ok ? built.visible.report.findings : report.findings)
-      .filter((f) => observationKeys.has(findingKey(f)))
+      .filter((f) => observationKeys.has(findingKey(f)) && keepObservation(f))
       .sort((a, b) => severityRank(b.severity) - severityRank(a.severity) || (b.confidence ?? 0) - (a.confidence ?? 0)).slice(0, 12).map(findingKey));
     const duplicateKeys = new Set<string>();
     // Survivors that are only observations while a kept duplicate is shown as a finding.
@@ -1072,9 +1115,12 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       if (observationKeys.has(key)) { if (!supersededKeys.has(key)) observations.push(entry); return []; }
       return [entry];
     });
+    const hiddenScannerObservationKeys = new Set<string>();
     if (built.visible?.ok) for (const f of built.visible.report.findings) {
       const key = findingKey(f);
-      if (observationKeys.has(key) && !duplicateKeys.has(key) && !supersededKeys.has(key) && !observations.some((o) => findingKey(o) === key)) observations.push({ ...f });
+      if (!observationKeys.has(key) || duplicateKeys.has(key) || supersededKeys.has(key)) continue;
+      if (!keepObservation(f)) { hiddenScannerObservationKeys.add(key); continue; }
+      if (!observations.some((o) => findingKey(o) === key)) observations.push({ ...f });
     }
     observations.sort((a, b) => severityRank(b.severity) - severityRank(a.severity) || (b.confidence ?? 0) - (a.confidence ?? 0));
     report.below_threshold = Math.max(0, report.below_threshold - observations.filter((o) => !shownKeys.has(findingKey(o))).length);
@@ -1233,7 +1279,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       const f = item.finding;
       if (report.low_confidence.some((low) => low.title === f.title && low.file_path === f.file_path && low.confidence === f.confidence)) return ["low_confidence", null];
       if (f.source && config.disabledRules.some((glob) => matchesGlob(f.source!, glob))) return ["rule_disabled", null];
-      if (observationKeys.has(key)) return [supersededKeys.has(key) ? "duplicate" : "observation_omitted", null];
+      if (observationKeys.has(key)) return [supersededKeys.has(key) ? "duplicate" : hiddenScannerObservationKeys.has(key) ? "below_threshold" : "observation_omitted", null];
       if (!listed(f.severity)) return ["below_threshold", null];
       // A shown finding with the same key, or one defect beside it, took its place.
       return ["duplicate", null];

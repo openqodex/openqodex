@@ -19,7 +19,7 @@
 // never opens markdown in it. As the framework lines do
 // (frameworks/render.ts).
 import { display, escapeMarkdown } from "@openqodex/core";
-import type { ImpactEdge, ImpactSite, ImpactSummary, ImpactSymbol } from "@openqodex/core";
+import type { ImpactEdge, ImpactFrameworks, ImpactSite, ImpactSummary, ImpactSymbol } from "@openqodex/core";
 import { renderFrameworkLines } from "./frameworks/render.js";
 import { INLINE_POSSIBLE, INLINE_SITES } from "./impact.js";
 import { TIER_RANK, weakest } from "./model/records.js";
@@ -109,16 +109,138 @@ function siteTier(site: ImpactSite): string {
   return site.note ? `${site.tier}: ${prose(site.note)}` : site.tier;
 }
 
+// Scopes an ImpactSummary to `files` for staged unit and batch briefs, keeping
+// only symbols, callers, references, callees, exports, importers, unknowns and
+// framework entries belonging to those files, and returning how many other
+// changed files in the summary were omitted.
+function scopeImpact(raw: ImpactSummary, files: readonly string[]): { impact: ImpactSummary; omittedFiles: number } {
+  const fileSet = new Set(files);
+  const goDirs = new Set(files.map((f) => {
+    const slash = f.lastIndexOf("/");
+    return slash === -1 ? "." : f.slice(0, slash);
+  }));
+  const inScopeTarget = (to: string) => (to.startsWith("go:") ? goDirs.has(to.slice(3)) : fileSet.has(to));
+  const sym = new Map<string, ImpactSymbol>(raw.symbols.map((s) => [s.id, s]));
+
+  const otherFiles = new Set<string>();
+  const noteFile = (file: string | null | undefined) => {
+    if (file && !fileSet.has(file)) otherFiles.add(file);
+  };
+  for (const id of raw.touched) noteFile(sym.get(id)?.file);
+  for (const id of raw.removed) {
+    const s = sym.get(id);
+    if (!s) continue;
+    const inMoved = s.movedTo !== undefined && fileSet.has(s.movedTo.file);
+    if (!inMoved) noteFile(s.file);
+  }
+  for (const e of raw.exports) noteFile(e.file);
+  for (const imp of raw.importers) {
+    if (!imp.to.startsWith("go:")) noteFile(imp.to);
+    else if (!goDirs.has(imp.to.slice(3))) otherFiles.add(imp.to);
+  }
+  if (raw.frameworks) {
+    for (const f of raw.frameworks.changedFiles ?? []) noteFile(f);
+    for (const m of raw.frameworks.migrations) noteFile(m.file);
+  }
+
+  const touched = raw.touched.filter((id) => {
+    const s = sym.get(id);
+    return s !== undefined && fileSet.has(s.file);
+  });
+  const removed = raw.removed.filter((id) => {
+    const s = sym.get(id);
+    return s !== undefined && (fileSet.has(s.file) || (s.movedTo !== undefined && fileSet.has(s.movedTo.file)));
+  });
+  const seeds = new Set([...touched, ...removed]);
+  const callers = raw.callers.filter((p) => seeds.has(p.seed));
+  const possible = (raw.possible ?? []).filter((p) => seeds.has(p.seed));
+  const references = (raw.references ?? []).filter((r) => seeds.has(r.seed));
+  const callees = raw.callees.filter((p) => seeds.has(p.seed));
+  const importers = raw.importers.filter((e) => inScopeTarget(e.to));
+  const hubs = raw.hubs.filter((h) => seeds.has(h.symbol));
+  const exports = raw.exports.filter((e) => fileSet.has(e.file));
+  const cuts = raw.cuts.filter((c) => c.at === null || seeds.has(c.at));
+
+  const callerFiles = new Set<string>();
+  for (const p of [...callers, ...possible]) {
+    const last = p.edges[p.edges.length - 1] as ImpactEdge;
+    for (const site of last.sites) callerFiles.add(site.file);
+  }
+  const unknownSeeds = raw.unknown.seeds.filter((s) => seeds.has(s.seed));
+  const unknownNear = raw.unknown.near.filter((u) => u.file !== null && (fileSet.has(u.file) || callerFiles.has(u.file)));
+  const unknown = {
+    ...raw.unknown,
+    floor: unknownSeeds.some((s) => s.floor),
+    seeds: unknownSeeds,
+    near: unknownNear,
+    nearTotal: otherFiles.size > 0 ? unknownNear.length : raw.unknown.nearTotal,
+    causes: otherFiles.size > 0
+      ? unknownNear.reduce<Record<string, number>>((acc, u) => { acc[u.cause] = (acc[u.cause] ?? 0) + 1; return acc; }, {})
+      : raw.unknown.causes,
+  };
+
+  let frameworks: ImpactFrameworks | undefined;
+  if (raw.frameworks) {
+    const fw = raw.frameworks;
+    const routes = fw.routes.filter((r) => fileSet.has(r.site.file) || (r.reach !== null && seeds.has(r.reach.seed)));
+    const renders = fw.renders.filter((r) => seeds.has(r.from) || fileSet.has(r.site.file) || (r.file !== null && fileSet.has(r.file)));
+    const renderedBy = fw.renderedBy.filter((r) => fileSet.has(r.template) || fileSet.has(r.site.file) || seeds.has(r.by));
+    const models = fw.models.filter((m) => seeds.has(m.model));
+    const migrations = fw.migrations.filter((m) => fileSet.has(m.file));
+    const tests = fw.tests.filter((t) => seeds.has(t.target) || fileSet.has(t.site.file));
+    const roles = fw.roles.filter((r) => seeds.has(r.target));
+    const fwUnknown = fw.unknown.filter((u) => u.file === null || fileSet.has(u.file));
+    frameworks = {
+      ...fw,
+      routes,
+      routesTotal: otherFiles.size > 0 ? routes.length : fw.routesTotal,
+      renders,
+      renderedBy,
+      models,
+      migrations,
+      tests,
+      testsTotal: otherFiles.size > 0 ? tests.length : fw.testsTotal,
+      roles,
+      unknown: fwUnknown,
+      unknownTotal: otherFiles.size > 0 ? fwUnknown.length : fw.unknownTotal,
+    };
+  }
+
+  return {
+    impact: {
+      ...raw,
+      touched,
+      removed,
+      callers,
+      possible,
+      references,
+      callees,
+      importers,
+      hubs,
+      exports,
+      cuts,
+      unknown,
+      ...(frameworks ? { frameworks } : {}),
+    },
+    omittedFiles: otherFiles.size,
+  };
+}
+
 // `overflow`: where the rest is when there is no packet (the agent-led
 // review keeps impact.json beside its brief, in a folder that agent reads).
-export function renderImpactBlock(impact: ImpactSummary, opts: { overflow?: string } = {}): string {
+// `files`: when given (staged finder units and verifier batches), scopes the
+// rendered block to those files and adds a one-line omitted count for any
+// other changed files in the summary.
+export function renderImpactBlock(rawImpact: ImpactSummary, opts: { overflow?: string; files?: readonly string[] } = {}): string {
   const out = ["## What this change reaches", ""];
-  if (impact.status === "off" || impact.status === "skipped" || impact.status === "failed") {
-    const why = prose(impact.reasons.join("; ")) || impact.status;
-    const lead = impact.status === "off" ? "The code graph is off" : impact.status === "skipped" ? "The code graph was skipped" : "The code graph could not be built";
+  if (rawImpact.status === "off" || rawImpact.status === "skipped" || rawImpact.status === "failed") {
+    const why = prose(rawImpact.reasons.join("; ")) || rawImpact.status;
+    const lead = rawImpact.status === "off" ? "The code graph is off" : rawImpact.status === "skipped" ? "The code graph was skipped" : "The code graph could not be built";
     out.push(`${lead}: ${why}. Find the callers of changed code with your own tools.`);
     return out.join("\n");
   }
+  const scoped = opts.files ? scopeImpact(rawImpact, opts.files) : { impact: rawImpact, omittedFiles: 0 };
+  const impact = scoped.impact;
   const b = impact.build;
   const packet = impact.packet;
   const at = (rel: string, lead = ", in") => (packet ? `${lead} \`${packet}${rel}\`` : opts.overflow ? `, listed in ${opts.overflow}` : "");
@@ -128,6 +250,9 @@ export function renderImpactBlock(impact: ImpactSummary, opts: { overflow?: stri
   out.push(`Built on this machine from ${n(b.parsedFiles, "file")} of ${n(b.eligibleFiles, "eligible file")} in ${seconds(b.durationMs)}${b.mode ? `, ${b.mode === "fresh" ? "fresh from cached facts" : "from the retained index"}` : ""}${counted}.`);
   if (impact.status === "partial") {
     out.push(`The graph is partial: ${prose(impact.reasons.join("; "))}. Callers in the files left out are missing, so check the ones that matter with your own tools.`);
+  }
+  if (scoped.omittedFiles > 0) {
+    out.push(`Scoped to these files (${n(scoped.omittedFiles, "other changed file")} omitted${packet ? `; full graph in \`${packet}index.md\`` : ""}).`);
   }
 
   const sym = new Map<string, ImpactSymbol>(impact.symbols.map((s) => [s.id, s]));
