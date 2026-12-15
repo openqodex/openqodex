@@ -231,7 +231,10 @@ export function gateReceipt(
     missing: kind === "incomplete" ? firstMissing : null,
     written_at: new Date().toISOString(),
     ...(rp !== undefined ? { reviewer_policy: rp } : {}),
-    ...(config !== undefined ? { policy_hash: reviewPolicyHash(config, opts?.policyInstructions, rp) } : {}),
+    // Omit policy_hash on incomplete receipts (which may stop before
+    // instructions are loaded or run with partial flags) so push checks
+    // report "the last review was incomplete" instead of a policy mismatch.
+    ...(config !== undefined && kind !== "incomplete" ? { policy_hash: reviewPolicyHash(config, opts?.policyInstructions, rp) } : {}),
     ...(opts?.toolVersion !== undefined ? { tool_version: opts.toolVersion } : {}),
     ...(finished < asked ? { seats_finished: finished, seats_asked: asked } : {}),
     ...(report.review_mode !== undefined ? { mode: report.review_mode.mode } : {}),
@@ -353,7 +356,7 @@ export function checkPush(args: {
   const canMatchEntries =
     !sameId &&
     receipt !== null &&
-    receipt.kind === "complete" &&
+    (receipt.kind === "complete" || receipt.kind === "incomplete") &&
     receipt.reviewed_entries !== undefined &&
     pushedEntries !== undefined &&
     (containingMatch === true || (pushedBaseSha !== undefined && receipt.base.sha === pushedBaseSha));
@@ -368,7 +371,7 @@ export function checkPush(args: {
   const fullPolicyOff = receipt !== null && contentMatches && policyHash !== undefined && receipt.policy_hash !== undefined && receipt.policy_hash !== policyHash;
   const policyOff = reviewerPolicyOff || fullPolicyOff;
 
-  if (receipt !== null && sameId && receipt.kind === "incomplete" && !policyOff) {
+  if (receipt !== null && contentMatches && receipt.kind === "incomplete" && !policyOff) {
     return {
       decision: "abstain",
       reason: "incomplete",

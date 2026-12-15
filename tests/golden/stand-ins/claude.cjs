@@ -134,7 +134,7 @@ function answerForPrompt(prompt) {
   }
   if (!candidates.size) throw new Error("verify brief has no candidate ids");
   // OPENQODEX_STANDIN_FAIL_VERIFIER names a file whose verifier fails in every session.
-  const verifyFiles = /^## The file\n\n(.+)$/m.exec(brief)?.[1] ? [/^## The file\n\n(.+)$/m.exec(brief)[1]] : ([...(/^## The files\n\n([\s\S]*?)(?:\n\n|$)/m.exec(brief)?.[1] ?? "").matchAll(/^- (.+)$/gm)].map((m) => m[1]));
+  const verifyFiles = /^## The file\n\n(.+)$/m.exec(brief)?.[1] ? [/^## The file\n\n(.+)$/m.exec(brief)[1]] : ([...(/^## The files\n\n((?:- .+\n?)+)/m.exec(brief)?.[1] ?? "").matchAll(/^- (.+)$/gm)].map((m) => m[1]));
   if (process.env.OPENQODEX_STANDIN_FAIL_VERIFIER && verifyFiles.includes(process.env.OPENQODEX_STANDIN_FAIL_VERIFIER)) throw new Error("selected verifier fails in every session");
   const unresolved = process.env.OPENQODEX_STANDIN_UNRESOLVED_SCANNER === "1" && answerRound === 1;
   const verdicts = [...candidates].map(([id, c]) => {

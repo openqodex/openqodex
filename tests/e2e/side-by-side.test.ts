@@ -157,8 +157,8 @@ describe("two reviewers side by side, through the command", () => {
     // Each finding's names follow its title; its place is on the next line.
     expect(r.stdout).toMatch(new RegExp(`${SHARED.title} \\[alpha:alpha-model, beta:beta-model\\]\\n\\s+src/math\\.ts:2\\n`));
     expect(r.stdout).toMatch(new RegExp(`${ALONE.title} \\[alpha:alpha-model\\]\\n\\s+src/math\\.ts:8\\n`));
-    // Time and cost per reviewer in the text report.
-    expect(readFileSync(join(run, "report.md"), "utf8")).toMatch(/alpha:alpha-model finished\. 2 findings, 1 only it found\. \d+(\.\d+)?s, (cost not reported|[\d.]+ USD)/);
+    // Time and token usage per reviewer in the text report (no dollar cost).
+    expect(readFileSync(join(run, "report.md"), "utf8")).toMatch(/alpha:alpha-model finished\. 2 findings, 1 only it found\. \d+(\.\d+)?s, (tokens not reported|[\d.,]+M? tokens)/);
     expect(homeReceipt(home)).not.toHaveProperty("seats_finished");
   });
 
