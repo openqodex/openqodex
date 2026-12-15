@@ -175,7 +175,19 @@ function outsideRunFolder(out, folder) {
   return real;
 }
 
-export async function main(argv = process.argv.slice(2), { root = benchRoot } = {}) {
+// Martian's pipeline omits max_tokens on almost every call (1 of 961 in the
+// 2026-10-27 calibration) and emits compact JSON verdicts. Bounding the
+// per-call reservation output ceiling to 2,048 tokens (~$0.029/call on
+// GPT-5.2) plus $1.50 of in-flight headroom prevents concurrent calls on small
+// runs from tripping the default cap prematurely while keeping spend bounded.
+export const MARTIAN_RELAY_DEFAULT_MAX_OUTPUT_TOKENS = 2048;
+
+export function defaultMartianCapUsd(forecastUsd, roomUsd) {
+  if (forecastUsd > roomUsd) return forecastUsd;
+  return Math.min(roomUsd, Math.max(forecastUsd * 2, forecastUsd + 1.5));
+}
+
+export async function main(argv = process.argv.slice(2), { root = benchRoot, retryBaseMs = null } = {}) {
   let folder = null;
   let dry = false;
   let checkout = null;
@@ -284,7 +296,7 @@ export async function main(argv = process.argv.slice(2), { root = benchRoot } = 
   const forecastUsd = martianForecast(join(out, "benchmark_data.json"), sent, { root });
   if (maxUsd !== null && forecastUsd > maxUsd) throw new Error(`forecast USD ${forecastUsd.toFixed(6)} exceeds --max-usd ${maxUsd}`);
   const roomUsd = waveState(wave).roomUsd;
-  const capUsd = maxUsd !== null ? maxUsd : (forecastUsd > roomUsd ? forecastUsd : Math.min(roomUsd, Math.max(forecastUsd * 2, 1)));
+  const capUsd = maxUsd !== null ? maxUsd : defaultMartianCapUsd(forecastUsd, roomUsd);
   const id = `${manifest.runId ?? basename(folder)}:${seenDiagnostic ? "judge-martian-seen-diagnostic" : "judge-martian"}`;
   reserve(wave, { id, path: "judge-martian", forecastUsd: capUsd });
   let relay = null;
@@ -295,8 +307,9 @@ export async function main(argv = process.argv.slice(2), { root = benchRoot } = 
       relay = await relayClient({
         maxUsd: capUsd,
         maxTransientRetries: 3,
+        defaultMaxOutputTokens: MARTIAN_RELAY_DEFAULT_MAX_OUTPUT_TOKENS,
         expectedModel: judge.served ?? judge.id,
-        ...(process.env.OPENQODEX_RELAY_RETRY_BASE_MS ? { retryBaseMs: Number(process.env.OPENQODEX_RELAY_RETRY_BASE_MS) } : {}),
+        ...(retryBaseMs !== null ? { retryBaseMs } : {}),
       });
     } catch (error) {
       sentUpstream = error.probed !== false;

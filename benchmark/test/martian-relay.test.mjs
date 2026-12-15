@@ -21,7 +21,7 @@ import { relayClient } from "../lib/calibration-relay.mjs";
 import { diagnosticLabel } from "../lib/diagnostic-judge.mjs";
 import { MARTIAN_BOARD } from "../lib/martian-board.mjs";
 import { lockHolder, newWave, openWave, releaseLock, reserve, settle, waveState } from "../lib/wave.mjs";
-import { martianJudge, runPipeline } from "../outside/boards/martian-judge.mjs";
+import { defaultMartianCapUsd, MARTIAN_RELAY_DEFAULT_MAX_OUTPUT_TOKENS, martianJudge, runPipeline } from "../outside/boards/martian-judge.mjs";
 import { removeTempDirs, tempDir } from "../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -220,6 +220,39 @@ describe("in-relay transient retries, budget cap admission, served-model pin, an
       releaseLock(wave);
       expect(waveState(openWave("relay-unknown", { root: waveRoot })).outstanding.map((x) => x.id)).toEqual([runId]);
       expect(lockHolder(openWave("relay-unknown", { root: waveRoot }))).toBeNull();
+    } finally {
+      await relay.close();
+      await upstream.close();
+    }
+  });
+
+  it("completes 16 concurrent calls without max_tokens under Martian's default cap and output ceiling", async () => {
+    const failures = [];
+    const upstream = await startUpstream((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        setTimeout(() => {
+          res.writeHead(200, { "content-type": "application/json" }).end(completionJson({ usage: { prompt_tokens: 500, completion_tokens: 200 } }));
+        }, 30);
+      });
+    });
+    const capUsd = defaultMartianCapUsd(0.18, 10);
+    const relay = await startRelay(upstream.settings, {
+      trackUsage: true,
+      maxTransientRetries: 2,
+      retryBaseMs: 5,
+      maxUsd: capUsd,
+      price: GPT52_PRICE,
+      defaultMaxOutputTokens: MARTIAN_RELAY_DEFAULT_MAX_OUTPUT_TOKENS,
+      expectedModel: "gpt-5.2",
+      onFailure: (msg) => failures.push(msg),
+    });
+    try {
+      const body = { model: "gpt-5.2", messages: [{ role: "user", content: "judge this comment" }] };
+      const results = await Promise.all(Array.from({ length: 16 }, () => chatReq(relay, body)));
+      expect(results.every((r) => r.status === 200)).toBe(true);
+      expect(failures).toEqual([]);
+      expect(relay.counts().usage.responses).toBe(16);
     } finally {
       await relay.close();
       await upstream.close();

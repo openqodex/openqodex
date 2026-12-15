@@ -172,10 +172,11 @@ const makeFinding = (title, extra = {}) => ({
 });
 
 describe("benchmark/diagnostics.mjs", () => {
-  it("classifies role prefixes cleanly with assembly before verifier", () => {
+  it("classifies role prefixes cleanly with assembly (including retries) before verifier", () => {
     expect(roleBucket("finder:u1:local")).toBe("finder");
     expect(roleBucket("verifier:1")).toBe("verifier");
     expect(roleBucket("verifier:1:assembly1")).toBe("assembly");
+    expect(roleBucket("verifier:1:assembly1:retry1")).toBe("assembly");
     expect(roleBucket("primary")).toBe("other");
   });
 
@@ -406,5 +407,45 @@ describe("benchmark/diagnostics.mjs", () => {
     expect(paired.pairs).toHaveLength(0);
     expect(paired.missing).toHaveLength(1);
     expect(paired.missing[0].reason).toMatch(/model-mismatch/);
+  });
+
+  it("marks partial role cost with unknown calls and tolerates truncated JSON files without crashing", () => {
+    const partial = buildSyntheticRun({
+      runId: "2026-12-15-partial",
+      cases: [
+        {
+          name: "pr-partial",
+          caseId: "martian/pr-partial@cccccccc",
+          hash: "c".repeat(64),
+          findings: [],
+          verdicts: [],
+          sessions: [{ role: "finder:u1:all", rounds: 1, usage: { turns: 2, input_tokens: 100, output_tokens: 50, cost_usd: 0.05 }, failure: null }],
+          calls: [
+            { callId: "c1", reviewer: "finder:u1:all", purpose: "find", inputTokens: 100, outputTokens: 50, costUsd: 0.05, outcome: "ok", durationMs: 1000 },
+            { callId: "c2", reviewer: "finder:u1:all", purpose: "find", inputTokens: 200, outputTokens: 60, costUsd: null, outcome: "ok", durationMs: 1200 },
+          ],
+        },
+        {
+          name: "pr-truncated",
+          caseId: "martian/pr-truncated@dddddddd",
+          hash: "d".repeat(64),
+          findings: [],
+          verdicts: [],
+          sessions: [],
+          calls: [],
+        },
+      ],
+    });
+    // Truncate report.json on pr-truncated as a killed run can leave behind.
+    writeFileSync(join(partial.dir, "samples", "pr-truncated", "claude-graph-on", "1", "report", "report.json"), "{\"findings\":[");
+    const loaded = loadRunDiagnostics(partial.dir);
+    expect(loaded.unreadable.length).toBe(1);
+    const roleCosts = computeRoleCosts(loaded);
+    const finder = roleCosts.roles.find((r) => r.role === "finder");
+    expect(finder.costUsd).toBeNull();
+    expect(finder.costPartialUsd).toBeCloseTo(0.05, 6);
+    expect(finder.costUnknown).toBe(1);
+    const rendered = renderDiagnostics({ run: loaded, funnel: computeFunnel(loaded), roleCosts, martian: null, paired: null });
+    expect(rendered).toContain(">= $0.0500 (1 unknown)");
   });
 });

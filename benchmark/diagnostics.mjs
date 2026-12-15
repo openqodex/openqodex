@@ -17,13 +17,27 @@ import { fileURLToPath } from "node:url";
 import { boardToolName } from "./lib/martian-board.mjs";
 import { attemptOf, findingId, reviewPopulation, shownFindings } from "./lib/score.mjs";
 
-const readJsonOr = (path, fallback = null) => (existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : fallback);
+const readJsonOr = (path, fallback = null, onError = null) => {
+  if (!existsSync(path)) return fallback;
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    onError?.(path, error);
+    return fallback;
+  }
+};
 const subdirs = (dir) => (existsSync(dir) ? readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort() : []);
 const reviewerOf = (config) => String(config ?? "").replace(/-graph-(on|off)$/, "");
 
 const fmtInt = (n) => (Number.isFinite(n) ? String(n) : "-");
 const fmtMs = (ms) => (Number.isFinite(ms) ? `${(ms / 1000).toFixed(1)}s` : "-");
 const fmtUsd = (usd) => (Number.isFinite(usd) ? `$${usd.toFixed(4)}` : "unknown");
+const fmtRoleCost = (r) => {
+  if (Number.isFinite(r.costUsd)) return fmtUsd(r.costUsd);
+  if (Number.isFinite(r.costPartialUsd) && r.costUnknown > 0) return `>= ${fmtUsd(r.costPartialUsd)} (${r.costUnknown} unknown)`;
+  if (r.costUnknown > 0) return `unknown (${r.costUnknown})`;
+  return "unknown";
+};
 const fmtRatio = (r) => (Number.isFinite(r) ? r.toFixed(2) : "-");
 const fmtSigned = (n) => (!Number.isFinite(n) ? "-" : n > 0 ? `+${n}` : String(n));
 
@@ -37,7 +51,7 @@ function renderTable(headers, rows) {
 /** Classifies a staged reviewer role or usage call into finder, verifier, assembly, or other. */
 export function roleBucket(role, purpose = null) {
   const r = typeof role === "string" ? role : "";
-  if (/:assembly\d+$/.test(r) || r.startsWith("assembly")) return "assembly";
+  if (/:assembly\d+(?::retry\d+)?$/.test(r) || r.startsWith("assembly")) return "assembly";
   if (r.startsWith("finder") || purpose === "find") return "finder";
   if (r.startsWith("verifier") || purpose === "verify") return "verifier";
   return "other";
@@ -58,6 +72,8 @@ export function loadRunDiagnostics(folder) {
   const manifestPath = join(dir, "manifest.json");
   if (!existsSync(manifestPath)) throw new Error(`${dir} has no manifest.json; it is not a benchmark run`);
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  const unreadable = [];
+  const noteUnreadable = (filePath) => unreadable.push(filePath);
   const attempts = [];
   for (const c of subdirs(join(dir, "samples"))) {
     for (const config of subdirs(join(dir, "samples", c))) {
@@ -71,12 +87,12 @@ export function loadRunDiagnostics(folder) {
           config,
           ...which,
           dir: attemptDir,
-          row: readJsonOr(join(attemptDir, "sample.json")),
-          report: readJsonOr(join(reportDir, "report.json")),
-          verdicts: readJsonOr(join(reportDir, "verdicts.json")),
-          reviewer: readJsonOr(join(reportDir, "reviewer.json")),
-          usage: readJsonOr(join(reportDir, "usage.json")) ?? readJsonOr(join(attemptDir, "usage.json")),
-          scan: readJsonOr(join(reportDir, "scan.json")),
+          row: readJsonOr(join(attemptDir, "sample.json"), null, noteUnreadable),
+          report: readJsonOr(join(reportDir, "report.json"), null, noteUnreadable),
+          verdicts: readJsonOr(join(reportDir, "verdicts.json"), null, noteUnreadable),
+          reviewer: readJsonOr(join(reportDir, "reviewer.json"), null, noteUnreadable),
+          usage: readJsonOr(join(reportDir, "usage.json"), null, noteUnreadable) ?? readJsonOr(join(attemptDir, "usage.json"), null, noteUnreadable),
+          scan: readJsonOr(join(reportDir, "scan.json"), null, noteUnreadable),
         });
       }
     }
@@ -109,7 +125,7 @@ export function loadRunDiagnostics(folder) {
       findings,
     };
   });
-  return { dir, runId: manifest.runId ?? basename(dir), manifest, jobs, problems: pop.problems };
+  return { dir, runId: manifest.runId ?? basename(dir), manifest, jobs, problems: pop.problems, unreadable };
 }
 
 /** Table 1: per-stage attrition funnel grouped by configuration. */
@@ -274,7 +290,8 @@ export function computeRoleCosts(run) {
       calls: b.calls,
       inputTokens: b.inputTokens,
       outputTokens: b.outputTokens,
-      costUsd: b.costKnown && b.costUnknown === 0 ? b.costUsd : (b.costKnown ? b.costUsd : null),
+      costUsd: b.costKnown && b.costUnknown === 0 ? b.costUsd : null,
+      costPartialUsd: b.costKnown && b.costUnknown > 0 ? b.costUsd : null,
       costUnknown: b.costUnknown,
       modelWorkMs: b.modelWorkMs,
     }));
@@ -541,7 +558,7 @@ export function renderDiagnostics({ run, funnel, roleCosts, martian, paired }) {
     fmtInt(r.calls),
     fmtInt(r.inputTokens),
     fmtInt(r.outputTokens),
-    fmtUsd(r.costUsd),
+    fmtRoleCost(r),
     fmtMs(r.modelWorkMs),
   ]);
   const t = roleCosts.timings;

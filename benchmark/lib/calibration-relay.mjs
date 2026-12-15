@@ -84,12 +84,13 @@ const startFailure = (message, probed) => Object.assign(new Error(message), { pr
 /** The longest one judge call may take, its answer's body included. */
 export const JUDGE_CALL_MS = 300_000;
 
-export async function relayClient({ cacheDir, callMs = JUDGE_CALL_MS, maxUsd = null, maxTransientRetries = 0, retryBaseMs = null, expectedModel = null } = {}) {
+export async function relayClient({ cacheDir, callMs = JUDGE_CALL_MS, maxUsd = null, maxTransientRetries = 0, retryBaseMs = null, defaultMaxOutputTokens = null, expectedModel = null } = {}) {
   const serveOpts = {
     ...(cacheDir ? { cacheDir } : {}),
     ...(maxUsd !== null ? { maxUsd } : {}),
     ...(maxTransientRetries > 0 ? { maxTransientRetries } : {}),
     ...(retryBaseMs !== null ? { retryBaseMs } : {}),
+    ...(defaultMaxOutputTokens !== null ? { defaultMaxOutputTokens } : {}),
     ...(expectedModel !== null ? { expectedModel } : {}),
   };
   const extraArgs = Object.keys(serveOpts).length > 0 ? ["--opts", JSON.stringify(serveOpts)] : [];
@@ -170,6 +171,7 @@ async function serve() {
     ...(opts.maxUsd !== undefined ? { maxUsd: opts.maxUsd, price } : {}),
     ...(opts.maxTransientRetries ? { maxTransientRetries: opts.maxTransientRetries } : {}),
     ...(opts.retryBaseMs !== undefined ? { retryBaseMs: opts.retryBaseMs } : {}),
+    ...(opts.defaultMaxOutputTokens !== undefined ? { defaultMaxOutputTokens: opts.defaultMaxOutputTokens } : {}),
     ...(opts.expectedModel !== undefined ? { expectedModel: opts.expectedModel } : {}),
     ...(cacheDir ? { cacheDir, maxConnectionDrops: 3, items: () => items } : {}),
     onFailure: (error) => process.send({ error }),
