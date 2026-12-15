@@ -8,10 +8,12 @@
 // developer: { path, line, body, created_at }, the body one paragraph
 // "{title}. {problem} {consequence} Fix: {fix}". Martian's code ignores the
 // rest, so each entry and review also says which of our cases and reviews it
-// is (`openqodex`). Files go only under <run>/outside/martian/:
+// is (`openqodex`). For a release run, files go only under <run>/outside/martian/:
 // benchmark_data.json and convert.json (what was written, held or refused).
+// In --seen-diagnostic mode (26 exposed cases only), files go to --out <dir>
+// outside the run folder with publishable: false.
 //
-//   node benchmark/outside/convert/martian.mjs convert <run>
+//   node benchmark/outside/convert/martian.mjs convert <run> [--seen-diagnostic --out <dir>]
 //   node benchmark/outside/convert/martian.mjs pin     (the board's repository and commit)
 //   node benchmark/outside/convert/martian.mjs cache   (the bench cache, refused inside the repository)
 //   node benchmark/outside/convert/martian.mjs paths   (their checkout and its venv in the cache, each
@@ -79,15 +81,18 @@ import { PURPOSES, martianSeenDiagnosticCases, needsPurpose, readSuite } from ".
 const firstLine = (error) => String(error?.message ?? error).split("\n")[0];
 
 /**
- * Converts the release run in `folder`: writes <folder>/outside/martian/
- * and returns { out, record, data } (record is convert.json, data
- * benchmark_data.json). Throws, writing and logging nothing, on a run that
- * is not a release run, a run of another suite, a case with an excluded
- * licence class, a sample the run did not plan, a configuration the board
- * cannot name, or a run converted before. `root` and `cache` are the suite
- * root and the bench cache the cases and golden files are read from;
- * `accessLog` the held-out access log; `by` who converts; `registry`
- * answers as the npm registry does (lib/martian-board.mjs releaseGate).
+ * Converts a Martian run in `folder`: for a release run, writes
+ * <folder>/outside/martian/; in `seenDiagnostic` mode, converts a diagnostic
+ * run restricted to the 26 exposed cases and writes to `out` outside the run
+ * folder with publishable: false. Returns { out, record, data } (record is
+ * convert.json, data benchmark_data.json). Throws, writing and logging
+ * nothing, on an unauthorized run, a run of another suite, an unexposed case
+ * in seen-diagnostic mode, a case with an excluded licence class, a sample
+ * the run did not plan, a configuration the board cannot name, or a run
+ * converted before. `root` and `cache` are the suite root and the bench cache
+ * the cases and golden files are read from; `accessLog` the held-out access
+ * log; `by` who converts; `registry` answers as the npm registry does
+ * (lib/martian-board.mjs releaseGate).
  */
 export async function convertRun(folder, { root = benchRoot, cache = licence.cacheRoot(), accessLog = accessLogPath(), by = null, now = () => new Date().toISOString(), registry = npmRegistryAnswer, seenDiagnostic = false, out: customOut = null } = {}) {
   folder = resolve(folder);

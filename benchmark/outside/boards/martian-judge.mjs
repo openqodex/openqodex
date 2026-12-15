@@ -6,15 +6,17 @@
 // readMartianEvaluation reads.
 //
 //   node benchmark/outside/boards/martian-judge.mjs <run> --checkout <their offline folder>
-//        --python <their venv python> (--wave <id> | --dry-run)
+//        --python <their venv python> [--seen-diagnostic --out <dir>] [--max-usd <n>] (--wave <id> | --dry-run)
 //
 // The judging pays a model, so it names its wave (lib/wave.mjs) and
-// reserves a forecast before the pipeline starts: the newest complete
-// Martian calibration's cost per review it judged, times the reviews sent
-// here. Their pipeline calls the judge itself and reports no cost, so the
-// reservation is settled at the forecast, marked estimated.
+// reserves a cap before the pipeline starts (--max-usd, or the default cap
+// derived from the newest Martian calibration and bounded by wave room).
+// Steps 1 to 3 route through the uncached loopback usage relay so the
+// reservation settles at actual measured token spend (or stays standing if
+// usage is unknown or a step fails).
 //
-// In <run>/outside/martian/work/, a folder of its own, it writes
+// In <out>/work/ (where <out> is <run>/outside/martian for a release run, or
+// --out outside the run for --seen-diagnostic), it writes
 // results/benchmark_data.json (the converter's entries) and runs, with that
 // folder as the working folder and their package on PYTHONPATH:
 //   1. code_review_benchmark.step2_extract_comments
@@ -22,12 +24,10 @@
 //   3. code_review_benchmark.step3_judge_comments --dedup-groups results/<model>/dedup_groups.json
 //   4. analysis.score_profiles --all-profiles (its table, into pipeline.log)
 //   5. score_profiles' own score_tools for each profile, as JSON (totals.json)
-// Steps 1 to 3 read the judge's settings from the environment variables
-// their code reads, MARTIAN_BASE_URL, MARTIAN_API_KEY and MARTIAN_MODEL:
-// the base URL and key from lib/model-env.mjs, MARTIAN_MODEL the deployment
-// boards.json names as Martian's judge (boards.martian.judge.deployment),
-// which must be probed. Steps 4 and 5 get neither the key nor the URL.
-// Then it writes <tool>/evaluation.json for each tool name and eval.json.
+// Steps 1 to 3 read the loopback relay's MARTIAN_BASE_URL, MARTIAN_API_KEY
+// and MARTIAN_MODEL (boards.martian.judge.deployment, probed). Steps 4 and 5
+// get neither the key nor the URL. Then it writes <tool>/evaluation.json and
+// eval.json (or diagnostic.json with publishable: false in diagnostic mode).
 //
 // Failure list, written before the code:
 // 1. The key or base URL is echoed (their code prints the base URL at every
@@ -374,9 +374,9 @@ export function martianForecast(dataFile, sent, { root = benchRoot } = {}) {
  * (convert.json read as `convert`) with their code in `checkout` (the
  * offline folder, `state` its checkoutState) and `python`, the judge
  * deployment `judge` (martianJudge) and the endpoint `settings`
- * (lib/model-env.mjs). Writes work/, <tool>/evaluation.json and eval.json;
- * returns 0, or 1 with the problems printed. main() verifies the checkout
- * first.
+ * (lib/model-env.mjs or loopback relay). Writes work/, <tool>/evaluation.json
+ * and eval.json (or diagnostic.json when `diagnostic` is set); returns 0, or 1
+ * with the problems printed. main() verifies the checkout first.
  */
 export async function runPipeline({ out, convert, checkout, python, state, judge, settings, calibration = false, signal, beforeStep, split = null, diagnostic = null, relay = null, resultMeta = null }) {
   const secrets = endpointSecrets(settings.baseUrl, settings.apiKey);

@@ -258,6 +258,47 @@ describe("in-relay transient retries, budget cap admission, served-model pin, an
       await upstream.close();
     }
   });
+
+  it("does not fail the relay for concurrent requests when one client disconnects mid-request", async () => {
+    const failures = [];
+    const upstream = await startUpstream((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        setTimeout(() => {
+          if (!res.destroyed) res.writeHead(200, { "content-type": "application/json" }).end(completionJson({ usage: { prompt_tokens: 100, completion_tokens: 50 } }));
+        }, 80);
+      });
+    });
+    const relay = await startRelay(upstream.settings, {
+      trackUsage: true,
+      maxTransientRetries: 2,
+      retryBaseMs: 5,
+      maxUsd: 1,
+      price: GPT52_PRICE,
+      defaultMaxOutputTokens: MARTIAN_RELAY_DEFAULT_MAX_OUTPUT_TOKENS,
+      expectedModel: "gpt-5.2",
+      onFailure: (msg) => failures.push(msg),
+    });
+    try {
+      const ac = new AbortController();
+      const body = { model: "gpt-5.2", messages: [{ role: "user", content: "disconnect test" }] };
+      const cancelled = fetch(`${relay.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${relay.apiKey}` },
+        body: JSON.stringify(body),
+        signal: ac.signal,
+      }).catch(() => "aborted");
+      setTimeout(() => ac.abort(), 20);
+      expect(await cancelled).toBe("aborted");
+      // A follow-up request after the client disconnect must still succeed cleanly.
+      const followUp = await chatReq(relay, body);
+      expect(followUp.status).toBe(200);
+      expect(failures).toEqual([]);
+    } finally {
+      await relay.close();
+      await upstream.close();
+    }
+  });
 });
 
 /** Writes a minimal Python Martian stub checkout that exercises HTTP calls to MARTIAN_BASE_URL. */

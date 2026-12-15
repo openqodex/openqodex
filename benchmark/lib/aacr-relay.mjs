@@ -312,7 +312,7 @@ export async function startRelay(settings, { trackUsage = false, onFailure, cach
               currentUpstream = null;
               unmeasured();
               if (capNano !== null) spentNano += ceilingNano;
-              if (onFailure && !failed) stop("judge relay: upstream connection failed; stopped");
+              if (!clientClosed && onFailure && !failed) stop("judge relay: upstream connection failed; stopped");
               if (!res.headersSent && !res.writableEnded) res.writeHead(502, { "content-type": "text/plain" }).end("Judge relay: upstream connection failed");
               else res.destroy();
               break;
@@ -321,7 +321,7 @@ export async function startRelay(settings, { trackUsage = false, onFailure, cach
             if (!result.complete) {
               unmeasured();
               if (capNano !== null) spentNano += ceilingNano;
-              if (onFailure && !failed) stop("judge relay: upstream response truncated; stopped");
+              if (!clientClosed && onFailure && !failed) stop("judge relay: upstream response truncated; stopped");
               if (!res.headersSent && !res.writableEnded) res.destroy();
               break;
             }
