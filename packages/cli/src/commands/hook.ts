@@ -18,8 +18,9 @@ import { pushCommands } from "../agents/push-command.js";
 import { withBoundary } from "../agents/lock.js";
 import { loadRecord, samePinned, saveRecord, serialize, type InstallRecord } from "../agents/record.js";
 import { EXIT_OK, EXIT_TOOL_FAILED } from "../exit-codes.js";
+import { readInstructions } from "../instructions.js";
 import { readHomeReceipt, readHomeReceipts } from "../receipts.js";
-import type { GateReceipt, PushReason } from "@openqodex/core";
+import type { ChangeEntry, GateReceipt, PushReason, PushedEntry } from "@openqodex/core";
 import { directRunner, launcherPath, launcherRunner, openqodexHomeDir, planRuntime, shQuote } from "../launcher.js";
 import { noteFolder, record as recordEvent, silenceRun } from "../telemetry/dispatch.js";
 import { pushCheckedProps, type PushOutcome, type PushSource } from "../telemetry/events.js";
@@ -130,7 +131,7 @@ const commitOf = (repoRoot: string, rev: string) => git(repoRoot, ["rev-parse", 
 // the change id hashes the base commit and the diff between them. So a
 // review of base B to H does not cover a push of H over a remote commit R
 // that is not B, such as a force push over work the review never saw.
-export async function rangeChangeId(core: Core, repoRoot: string, config: Config, remote: string, localSha: string, remoteSha: string | null): Promise<{ id: string; base: string } | { unknown: string }> {
+export async function rangeChangeId(core: Core, repoRoot: string, config: Config, remote: string, localSha: string, remoteSha: string | null): Promise<{ id: string; base: string; entries: ChangeEntry[] } | { unknown: string }> {
   let base: string | null = null;
   if (remoteSha !== null) {
     base = await commitOf(repoRoot, remoteSha);
@@ -145,7 +146,23 @@ export async function rangeChangeId(core: Core, repoRoot: string, config: Config
     if (base === null) return { unknown: "this push starts a new branch and no base to measure it from was found (review.default_base, or the remote's default branch)" };
   }
   const change = await core.getTreeChange({ repoRoot, baseRef: base, baseSha: base, headSha: localSha, exclude: config.exclude, idOnly: true });
-  return { id: change.id, base };
+  return { id: change.id, base, entries: change.entries ?? [] };
+}
+
+async function repoPolicyHash(core: Core, repoRoot: string, config: Config): Promise<string> {
+  let owners = "";
+  try {
+    owners = readInstructions(repoRoot);
+  } catch {
+    return core.reviewPolicyHash(config, { instructionsHash: "unreadable" });
+  }
+  const set = await core.resolveInstructionFiles({
+    repoRoot,
+    paths: config.instructionsFiles ?? [],
+    owners,
+    source: "work tree",
+  });
+  return core.reviewPolicyHash(config, { instructionsHash: set.hash });
 }
 
 // The block_on_severity the config sets in commit `base`, read from git as
@@ -245,32 +262,96 @@ async function brokenConfig(core: Core, repoRoot: string, remote: string, error:
 // push stays fast however many reviews are saved.
 const CONTAINING_LIMIT = 20;
 
-// The newest complete review whose range contains the pushed one, among the
-// newest saved reviews (CONTAINING_LIMIT), so a later review of other work
-// does not hide it. A review contains the push when its base is the push's
-// base or an ancestor of it, the push's base is an
-// ancestor of the pushed commit (so a force push over a commit the review
-// never saw is not contained), and the change from its base to the pushed
-// commit is the very change it reviewed (the change id hashes the base and
-// the diff, so any other content gives another id). A branch
-// reviewed with no upstream is measured from the merge base with the default
-// branch, while its push is measured from the remote branch's tip; this
-// lets that review count. Returned under the pushed range's id; else null.
-async function containingReceipt(core: Core, repoRoot: string, config: Config, saved: GateReceipt[], pushBase: string, localSha: string, pushedId: string): Promise<GateReceipt | null> {
-  if (!(await isAncestor(repoRoot, pushBase, localSha))) return null;
+type MatchedReceipt = { receipt: GateReceipt; containingMatch: boolean };
+
+function entriesContainAll(container: readonly PushedEntry[], subset: readonly PushedEntry[]): boolean {
+  const byPath = new Map(container.map((e) => [e.path, e]));
+  for (const p of subset) {
+    const c = byPath.get(p.path);
+    if (c === undefined || c.mode !== p.mode || c.blob !== p.blob) return false;
+  }
+  return true;
+}
+
+// The newest complete review whose reviewed entries or containing range cover
+// the pushed change, among the newest saved reviews (CONTAINING_LIMIT).
+// Matches same-base receipts via reviewed_entries (allowing leftover untracked
+// or excluded files from the review) and containing-ancestor receipts only when
+// every pushed entry appears identically in the reviewed change (blocking
+// canceled intermediate edits from sneaking through). Prefers a receipt that
+// matches the current policy; falls back to a content-matching receipt with
+// mismatched policy so checkPush reports policy mismatch accurately.
+async function containingReceipt(
+  core: Core,
+  repoRoot: string,
+  config: Config,
+  saved: GateReceipt[],
+  pushBase: string,
+  localSha: string,
+  pushedId: string,
+  pushedEntries: readonly PushedEntry[],
+  policyHash: string,
+): Promise<MatchedReceipt | null> {
+  let checkedPushBaseAncestor: boolean | null = null;
+  const pushBaseIsAncestor = async (): Promise<boolean> => {
+    if (checkedPushBaseAncestor === null) checkedPushBaseAncestor = await isAncestor(repoRoot, pushBase, localSha);
+    return checkedPushBaseAncestor;
+  };
   // The change from one base to the pushed commit, worked out once per base.
-  const fromBase = new Map<string, string | null>();
+  const fromBase = new Map<string, { id: string; entries: ChangeEntry[] } | null>();
+  let policyMismatchFallback: MatchedReceipt | null = null;
+
+  const consider = (match: MatchedReceipt): MatchedReceipt | null => {
+    const probe = core.checkPush({
+      currentChangeId: pushedId,
+      receipt: match.receipt,
+      config,
+      policyHash,
+      pushedBaseSha: pushBase,
+      pushedEntries,
+      containingMatch: match.containingMatch,
+    });
+    if (probe.reason !== "other_settings") return match;
+    policyMismatchFallback ??= match;
+    return null;
+  };
+
   for (const receipt of saved) {
     if (receipt.kind !== "complete") continue;
-    let id = fromBase.get(receipt.base.sha);
-    if (id === undefined) {
-      const base = await commitOf(repoRoot, receipt.base.sha);
-      id = base !== null && (await isAncestor(repoRoot, base, pushBase)) ? (await core.getTreeChange({ repoRoot, baseRef: base, baseSha: base, headSha: localSha, exclude: config.exclude, idOnly: true })).id : null;
-      fromBase.set(receipt.base.sha, id);
+    if (receipt.base.sha === pushBase) {
+      if (receipt.reviewed_entries !== undefined && core.matchesReviewedEntries(receipt, pushedEntries, false) !== null) {
+        const accepted = consider({ receipt, containingMatch: false });
+        if (accepted !== null) return accepted;
+      }
+      continue;
     }
-    if (id === receipt.change_id) return { ...receipt, change_id: pushedId };
+    if (!(await pushBaseIsAncestor())) continue;
+    let span = fromBase.get(receipt.base.sha);
+    if (span === undefined) {
+      const base = await commitOf(repoRoot, receipt.base.sha);
+      if (base !== null && (await isAncestor(repoRoot, base, pushBase))) {
+        const c = await core.getTreeChange({ repoRoot, baseRef: base, baseSha: base, headSha: localSha, exclude: config.exclude, idOnly: true });
+        span = { id: c.id, entries: c.entries ?? [] };
+      } else {
+        span = null;
+      }
+      fromBase.set(receipt.base.sha, span);
+    }
+    if (span === null) continue;
+    if (receipt.reviewed_entries !== undefined) {
+      if (
+        core.matchesReviewedEntries(receipt, span.entries, false) !== null &&
+        core.matchesReviewedEntries(receipt, pushedEntries, true) !== null
+      ) {
+        const accepted = consider({ receipt, containingMatch: true });
+        if (accepted !== null) return accepted;
+      }
+    } else if (span.id === receipt.change_id && entriesContainAll(span.entries, pushedEntries)) {
+      const accepted = consider({ receipt: { ...receipt, change_id: pushedId }, containingMatch: false });
+      if (accepted !== null) return accepted;
+    }
   }
-  return null;
+  return policyMismatchFallback;
 }
 
 async function isAncestor(repoRoot: string, older: string, newer: string, env: Readonly<Record<string, string>> = {}): Promise<boolean> {
@@ -759,9 +840,13 @@ async function decide(input: HookInput): Promise<void> {
     // the work tree never trigger a false "not reviewed" warning (Trap T14).
     const target = await resolveAgentPushTarget(repoRoot, line!.push);
     const found = target.head !== null ? await rangeChangeId(core, repoRoot, config, target.remote, target.head, target.remoteSha) : null;
+    const policyHash = await repoPolicyHash(core, repoRoot, config);
 
     let changeId: string;
     let receipt: GateReceipt | null;
+    let pushedBaseSha: string | undefined;
+    let pushedEntries: PushedEntry[] | undefined;
+    let containingMatch = false;
     if (found !== null && "id" in found && target.head !== null) {
       const canSkipState =
         !target.force &&
@@ -772,9 +857,26 @@ async function decide(input: HookInput): Promise<void> {
         continue;
       }
       changeId = found.id;
+      pushedBaseSha = found.base;
+      pushedEntries = found.entries;
       const exact = readHomeReceipt(home, repoRoot, changeId);
-      const saved = exact !== null ? [] : readHomeReceipts(home, repoRoot, CONTAINING_LIMIT);
-      receipt = exact ?? (await containingReceipt(core, repoRoot, config, saved, found.base, target.head, changeId)) ?? readHomeReceipt(home, repoRoot, "latest");
+      let matched: MatchedReceipt | null = exact !== null ? { receipt: exact, containingMatch: false } : null;
+      const exactPolicyOff =
+        matched !== null &&
+        core.checkPush({ currentChangeId: changeId, receipt: matched.receipt, config, policyHash, pushedBaseSha, pushedEntries }).reason === "other_settings";
+      if (matched === null || exactPolicyOff) {
+        const saved = readHomeReceipts(home, repoRoot, CONTAINING_LIMIT);
+        const alt = await containingReceipt(core, repoRoot, config, saved, found.base, target.head, changeId, found.entries, policyHash);
+        if (
+          alt !== null &&
+          (matched === null ||
+            core.checkPush({ currentChangeId: changeId, receipt: alt.receipt, config, policyHash, pushedBaseSha, pushedEntries, containingMatch: alt.containingMatch }).reason !== "other_settings")
+        ) {
+          matched = alt;
+        }
+      }
+      receipt = matched?.receipt ?? readHomeReceipt(home, repoRoot, "latest");
+      containingMatch = matched?.containingMatch ?? false;
     } else {
       // No remote or base ref could be resolved (for example a new repo with
       // no remote yet): fall back to the work-tree change lookup.
@@ -784,12 +886,14 @@ async function decide(input: HookInput): Promise<void> {
         continue;
       }
       changeId = change.id;
+      pushedBaseSha = change.baseSha;
+      pushedEntries = change.entries;
       receipt = readHomeReceipt(home, repoRoot, changeId) ?? readHomeReceipt(home, repoRoot, "latest");
     }
 
     // Only the record in the developer's own home counts, never one under
     // the repository's .openqodex/, which a branch can carry.
-    const decision = core.checkPush({ currentChangeId: changeId, receipt, config, runner });
+    const decision = core.checkPush({ currentChangeId: changeId, receipt, config, runner, policyHash, pushedBaseSha, pushedEntries, containingMatch });
     recordPushChecked({ source: "agent", outcome: outcomeOf(decision), reason: decision.reason, blocking, started });
     if (decision.decision === "deny") denials.add(where(decision.message ?? "OpenQodex blocks this push"));
     else if (decision.message) {
@@ -874,6 +978,7 @@ async function runGitPrePushCheck(opts: {
   }
   const home = openqodexHomeDir();
   const runner = pushReviewRunner(home);
+  const policyHash = await repoPolicyHash(core, repoRoot, config);
   // Only the records in the developer's own home count (see hook check).
   const newest = readHomeReceipt(home, repoRoot, "latest");
   const saved = readHomeReceipts(home, repoRoot, CONTAINING_LIMIT);
@@ -896,8 +1001,31 @@ async function runGitPrePushCheck(opts: {
     }
     const changeId = found.id;
     const exact = readHomeReceipt(home, repoRoot, changeId);
-    const receipt = exact ?? (await containingReceipt(core, repoRoot, config, saved, found.base, range.local, changeId)) ?? newest;
-    const decision = core.checkPush({ currentChangeId: changeId, receipt, config, runner });
+    let matched: MatchedReceipt | null = exact !== null ? { receipt: exact, containingMatch: false } : null;
+    const exactPolicyOff =
+      matched !== null &&
+      core.checkPush({ currentChangeId: changeId, receipt: matched.receipt, config, policyHash, pushedBaseSha: found.base, pushedEntries: found.entries }).reason === "other_settings";
+    if (matched === null || exactPolicyOff) {
+      const alt = await containingReceipt(core, repoRoot, config, saved, found.base, range.local, changeId, found.entries, policyHash);
+      if (
+        alt !== null &&
+        (matched === null ||
+          core.checkPush({ currentChangeId: changeId, receipt: alt.receipt, config, policyHash, pushedBaseSha: found.base, pushedEntries: found.entries, containingMatch: alt.containingMatch }).reason !== "other_settings")
+      ) {
+        matched = alt;
+      }
+    }
+    const receipt = matched?.receipt ?? newest;
+    const decision = core.checkPush({
+      currentChangeId: changeId,
+      receipt,
+      config,
+      runner,
+      policyHash,
+      pushedBaseSha: found.base,
+      pushedEntries: found.entries,
+      containingMatch: matched?.containingMatch ?? false,
+    });
     if (decision.decision === "deny") denied = true;
     summary = worseResult(summary, { outcome: outcomeOf(decision), reason: decision.reason });
     if (decision.message === null) continue;

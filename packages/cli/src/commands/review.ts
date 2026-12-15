@@ -782,7 +782,7 @@ async function runFinalize(flags: GlobalFlags, path: string | undefined, all: bo
       // It carries no policy: the agent reviewed, not the project's side by
       // side set, so under a set the push hooks do not count it.
       try {
-        if (verified) writeHomeReceipt(openqodexHomeDir(), repoRoot, gateReceipt(out.report, "legacy", relative(repoRoot, dir), paths.html));
+        if (verified) writeHomeReceipt(openqodexHomeDir(), repoRoot, gateReceipt(out.report, "legacy", relative(repoRoot, dir), paths.html, undefined, { change }));
         else warn("openqodex: this review is not recorded for the push hooks: its scan was not run by review --agent on this machine, or its files changed since; run openqodex review");
       } catch (error) {
         warn(`openqodex: could not record this review for the push hooks: ${(error as Error).message.split("\n")[0]}`);

@@ -33,7 +33,7 @@
 //     per sentence on warn and block lines.
 import { describe, expect, it } from "vitest";
 import { finalizeReview } from "./finalize.js";
-import { checkPush, gateReceipt } from "./push-gate.js";
+import { checkPush, gateReceipt, reviewPolicyHash } from "./push-gate.js";
 import { makeChange, makeConfig, makeManifest, makeScan, makeSubmission } from "./test-fixtures.js";
 import type { GateReceipt } from "./push-gate.js";
 import type { Report } from "./types.js";
@@ -286,4 +286,109 @@ it("15. uses the given runner in push-check messages, says the push goes on or s
       expect(words.length, sentence).toBeLessThanOrEqual(20);
     }
   }
+});
+
+describe("reviewPolicyHash and reviewed_entries push matching", () => {
+  it("reviewPolicyHash binds exclude, disabledRules, severityThreshold, scanners, custom scanners, and instructions", () => {
+    const base = makeConfig();
+    const h0 = reviewPolicyHash(base);
+    expect(h0).toBe(reviewPolicyHash(makeConfig()));
+    expect(reviewPolicyHash(makeConfig({ exclude: ["dist/**"] }))).not.toBe(h0);
+    expect(reviewPolicyHash(makeConfig({ disabledRules: ["ruff:E501"] }))).not.toBe(h0);
+    expect(reviewPolicyHash(makeConfig({ severityThreshold: "major" }))).not.toBe(h0);
+    expect(reviewPolicyHash(makeConfig({ disabledScanners: ["semgrep"] }))).not.toBe(h0);
+    expect(reviewPolicyHash(makeConfig({ instructionsFiles: ["AGENTS.md"] }))).not.toBe(h0);
+    expect(reviewPolicyHash(base, { instructionsHash: "abc123" })).not.toBe(h0);
+    expect(reviewPolicyHash(base, { skip: ["semgrep"] })).not.toBe(h0);
+    expect(reviewPolicyHash(base, { only: ["oxlint"] })).not.toBe(h0);
+  });
+
+  it("matches a commit push despite leftover untracked or excluded files, notes untracked leftovers, and scopes blocking to pushed files", () => {
+    const cfg = makeConfig({ blockOnSeverity: "major" });
+    const policyHash = reviewPolicyHash(cfg);
+    const baseSha = change.baseSha;
+    const pushedEntry = { path: "app/search.py", mode: "100644", blob: "a".repeat(40) };
+    const untrackedScratch = { path: "scratch.py", mode: "100644", blob: "b".repeat(40), untracked: true };
+    const excludedGen = { path: "dist/bundle.js", mode: "100644", blob: "c".repeat(40), excluded: true };
+    const cleanReport: Report = {
+      ...judged(null),
+      verdict: "blocked",
+      block_on_severity: "major",
+      findings: [
+        {
+          origin: "agent",
+          severity: "major",
+          category: "bug",
+          confidence: 0.9,
+          file_path: "scratch.py",
+          line_number: 1,
+          line_end: 1,
+          title: "Scratch bug",
+          description: "Scratch bug.",
+          suggested_change: null,
+          source: null,
+          candidate: null,
+          notes: [],
+        },
+      ],
+      not_reviewed: [],
+    };
+    const receipt = gateReceipt(cleanReport, "complete", DIR, HTML, cfg, {
+      change: { entries: [pushedEntry, untrackedScratch, excludedGen] },
+    });
+    expect(receipt.policy_hash).toBe(policyHash);
+    expect(receipt.reviewed_entries).toHaveLength(3);
+
+    // Pushing only app/search.py: Major in untracked scratch.py must NOT block.
+    const pass = checkPush({
+      currentChangeId: "f".repeat(64),
+      receipt,
+      config: cfg,
+      policyHash,
+      pushedBaseSha: baseSha,
+      pushedEntries: [pushedEntry],
+    });
+    expect(pass.decision).toBe("abstain");
+    expect(pass.reason).toBe("reviewed");
+    expect(pass.message).toContain("0 findings on pushed files");
+    expect(pass.message).toContain("1 untracked file left out of this push");
+
+    // Once scratch.py IS committed and pushed, its Major finding MUST block.
+    const blocked = checkPush({
+      currentChangeId: "f".repeat(64),
+      receipt,
+      config: cfg,
+      policyHash,
+      pushedBaseSha: baseSha,
+      pushedEntries: [pushedEntry, { path: "scratch.py", mode: "100644", blob: "b".repeat(40) }],
+    });
+    expect(blocked.decision).toBe("deny");
+    expect(blocked.reason).toBe("blocked_findings");
+
+    // Later edit to tracked app/search.py (different blob) must NOT match.
+    const edited = checkPush({
+      currentChangeId: "f".repeat(64),
+      receipt,
+      config: cfg,
+      policyHash,
+      pushedBaseSha: baseSha,
+      pushedEntries: [{ path: "app/search.py", mode: "100644", blob: "d".repeat(40) }],
+    });
+    expect(edited.decision).toBe("deny");
+    expect(edited.reason).toBe("earlier_version");
+
+    // Policy mismatch on matching entries reports other_settings clearly.
+    const stricter = makeConfig({ blockOnSeverity: "major", disabledRules: [] });
+    const policyMismatch = checkPush({
+      currentChangeId: "f".repeat(64),
+      receipt,
+      config: stricter,
+      policyHash: reviewPolicyHash(stricter, { instructionsHash: "changed" }),
+      pushedBaseSha: baseSha,
+      pushedEntries: [pushedEntry],
+    });
+    expect(policyMismatch.decision).toBe("deny");
+    expect(policyMismatch.reason).toBe("other_settings");
+    expect(policyMismatch.message).toContain("under the current review policy");
+  });
 });

@@ -82,6 +82,9 @@ export type StagedResult = {
   causes: StagedCause[];
   required: number;
   disposed: number;
+  // Count of isolated stuck scanner candidates (<= 2 across the review) that
+  // exhausted candidate-local correction rounds and degraded gracefully.
+  isolatedUnchecked: number;
   obligations: HunkRef[];
   briefCarried: HunkRef[];
   digestCarried: HunkRef[];
@@ -131,6 +134,10 @@ const candidateFile = (c: VerifyCandidate) => c.kind === "finder" ? c.candidate.
 const candidateLine = (c: VerifyCandidate) => c.kind === "finder" ? c.candidate.line_number : c.candidate.lineStart;
 
 const NEAR_DUPLICATE_LINE_WINDOW = 3;
+// At most this many scanner candidates may degrade into isolated unchecked
+// items after exhausting candidate-local correction rounds; more than this
+// indicates systemic verifier breakdown and still marks the review incomplete.
+const MAX_ISOLATED_STUCK_SCANNERS = 2;
 
 export type FoldedCandidateGroup = {
   candidate: FindCandidate;
@@ -525,9 +532,14 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
   const findings: { run: Run; answer: FindAnswer; passRole: string }[] = [];
   const verified: Verified[] = [];
   const unverified = new Set<string>();
+  const isolatedStuckScanners = new Map<string, { batch: VerifyBatch; candidate: VerifyCandidate; reason: string }>();
+  let isolatedOverflow = false;
   const abandon = (batch: VerifyBatch, reason: string, cause: StagedCause["cause"]) => {
     causes.push({ cause });
-    batch.candidates.forEach((c) => unverified.add(c.id));
+    batch.candidates.forEach((c) => {
+      unverified.add(c.id);
+      isolatedStuckScanners.delete(c.id);
+    });
     missing.push(`candidates ${batch.candidates.map((c) => c.id).join(", ")} were not verified: ${reason}`);
   };
   const concurrency = Math.max(1, Math.floor(args.sessionConcurrency ?? REVIEW_SESSIONS_CONCURRENCY));
@@ -707,16 +719,43 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       return { report: null, errors: result.errors, notes: result.notes, unread: [], required: batch.candidates.length, disposed: result.errors.length === 0 ? batch.candidates.length : 0 };
     };
     // Only item errors can be isolated. A malformed or incomplete batch is retried.
-    const isolate = (batch: VerifyBatch, answer: VerifyAnswer | null, errors: string[]): answer is VerifyAnswer => {
+    const isolate = (
+      batch: VerifyBatch,
+      answer: VerifyAnswer | null,
+      errors: string[],
+      opts: { allowDegradedScanner?: boolean; abandonCause?: StagedCause["cause"] } = {},
+    ): answer is VerifyAnswer => {
       if (!answer || answer.verdicts.length !== batch.candidates.length || batch.candidates.some((c) => answer.verdicts.filter((v) => v.id === c.id).length !== 1)) return false;
       const ids = errors.map((e) => /^candidate ([^.: ]+)/.exec(e)?.[1]);
       if (ids.some((id) => !id || !batch.candidates.some((c) => c.id === id))) return false;
-      for (const id of new Set(ids)) {
+      const reason = "the verifier exhausted its correction rounds";
+      const stuckScanners: VerifyCandidate[] = [];
+      for (const id of new Set(ids as string[])) {
         const v = answer.verdicts.find((v) => v.id === id)!;
         v.verdict = "unresolved";
-        v.reason = "the verifier exhausted its correction rounds";
+        v.reason = reason;
         v.duplicate_of = null;
-        if (batch.candidates.find((c) => c.id === id)!.kind === "scanner") abandon({ ...batch, candidates: batch.candidates.filter((c) => c.id === id) }, v.reason, "answer_rejected");
+        const cand = batch.candidates.find((c) => c.id === id)!;
+        if (cand.kind === "scanner") stuckScanners.push(cand);
+      }
+      if (stuckScanners.length > 0) {
+        const allowDegraded = opts.allowDegradedScanner === true;
+        const cause = opts.abandonCause ?? "answer_rejected";
+        const added = stuckScanners.filter((c) => !isolatedStuckScanners.has(c.id)).length;
+        if (!allowDegraded || isolatedOverflow) {
+          abandon({ ...batch, candidates: stuckScanners }, reason, cause);
+        } else if (isolatedStuckScanners.size + added > MAX_ISOLATED_STUCK_SCANNERS) {
+          isolatedOverflow = true;
+          const previous = [...isolatedStuckScanners.values()];
+          isolatedStuckScanners.clear();
+          for (const prev of previous) abandon({ ...prev.batch, candidates: [prev.candidate] }, prev.reason, "answer_rejected");
+          abandon({ ...batch, candidates: stuckScanners }, reason, "answer_rejected");
+        } else {
+          for (const cand of stuckScanners) {
+            unverified.add(cand.id);
+            isolatedStuckScanners.set(cand.id, { batch, candidate: cand, reason });
+          }
+        }
       }
       for (const v of answer.verdicts) if (v.duplicate_of && answer.verdicts.find((target) => target.id === v.duplicate_of)?.verdict !== "confirmed") v.duplicate_of = null;
       return true;
@@ -848,7 +887,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           noteRefusal(run);
           const crossed = breached(run.talk);
           if (crossed !== null) halt(crossed);
-          if (run.talk.failure === null && (!args.traced || !run.talk.trace.some(leftSnapshot)) && answer !== null && (failed(run.talk) === null || isolate(batch, answer, run.talk.errors))) {
+          if (run.talk.failure === null && (!args.traced || !run.talk.trace.some(leftSnapshot)) && answer !== null && (failed(run.talk) === null || isolate(batch, answer, run.talk.errors, { allowDegradedScanner: true }))) {
             verified.push({ batch, run, answer, brief: briefText, roleBase, order, corrections: 0 }); accepted = true; break;
           }
           failures.push(failed(run.talk) ?? "the verifier gave no answer that could be checked");
@@ -968,8 +1007,10 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       if (errors.size === 0) break;
       await pool([...errors], concurrency, async ([owner, problems]) => {
         if (owner.corrections >= MAX_CORRECTIONS || args.now() >= args.deadline || stopped("verify")) {
-          if (!isolate(owner.batch, owner.answer, problems)) {
-            abandon(owner.batch, "the verifier exhausted its correction rounds", owner.corrections < MAX_CORRECTIONS && args.now() >= args.deadline ? "deadline_timeout" : owner.corrections < MAX_CORRECTIONS && stopped("verify") ? stoppedCause("verify") : "answer_rejected");
+          const exhaustedCause: StagedCause["cause"] = owner.corrections < MAX_CORRECTIONS && args.now() >= args.deadline ? "deadline_timeout" : owner.corrections < MAX_CORRECTIONS && stopped("verify") ? stoppedCause("verify") : "answer_rejected";
+          const canDegrade = owner.corrections >= MAX_CORRECTIONS && args.now() < args.deadline && !stopped("verify");
+          if (!isolate(owner.batch, owner.answer, problems, { allowDegradedScanner: canDegrade, abandonCause: exhaustedCause })) {
+            abandon(owner.batch, "the verifier exhausted its correction rounds", exhaustedCause);
             verified.splice(verified.indexOf(owner), 1);
           }
           return;
@@ -994,7 +1035,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
             noteRefusal(run);
             const crossed = breached(run.talk);
             if (crossed !== null) halt(crossed);
-            if (answer !== null && run.talk.failure === null && (!args.traced || !run.talk.trace.some(leftSnapshot)) && (failed(run.talk) === null || isolate(owner.batch, answer, run.talk.errors))) {
+            if (answer !== null && run.talk.failure === null && (!args.traced || !run.talk.trace.some(leftSnapshot)) && (failed(run.talk) === null || isolate(owner.batch, answer, run.talk.errors, { allowDegradedScanner: true }))) {
               owner.answer = answer;
               corrected = true;
               break;
@@ -1013,8 +1054,10 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           }
         }
         if (!corrected && verified.includes(owner)) {
-          if (!isolate(owner.batch, owner.answer, problems)) {
-            abandon(owner.batch, "the verifier did not correct its answer", lastFailure !== null ? lastCause : args.now() >= args.deadline ? "deadline_timeout" : stopped("verify") ? stoppedCause("verify") : lastCause);
+          const failCause = lastFailure !== null ? lastCause : args.now() >= args.deadline ? "deadline_timeout" : stopped("verify") ? stoppedCause("verify") : lastCause;
+          const canDegrade = lastFailure === null && args.now() < args.deadline && !stopped("verify");
+          if (!isolate(owner.batch, owner.answer, problems, { allowDegradedScanner: canDegrade, abandonCause: failCause })) {
+            abandon(owner.batch, "the verifier did not correct its answer", failCause);
             verified.splice(verified.indexOf(owner), 1);
           }
         }
@@ -1211,7 +1254,20 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     report.findings = report.findings.map(withEvidence);
     report.possible = report.possible.map(withEvidence);
     report.observations = report.observations?.map(withEvidence);
-    report.not_reviewed = requiredCandidates(scan, config).filter((c) => unverified.has(c.id));
+    const hiddenIsolatedScanners = new Set<string>();
+    report.not_reviewed = [];
+    for (const c of requiredCandidates(scan, config)) {
+      if (!unverified.has(c.id)) continue;
+      if (isolatedStuckScanners.has(c.id)) {
+        if (!listed(c.reviewSeverity)) {
+          hiddenIsolatedScanners.add(c.id);
+          report.below_threshold++;
+          continue;
+        }
+        notes.push(`Unchecked scanner candidate ${c.id} (${c.filePath}:${c.lineStart}): the verifier exhausted its correction rounds.`);
+      }
+      report.not_reviewed.push(c);
+    }
     const unresolvedPossibleIds = new Set<string>();
     const allVerdictsById = new Map(verified.flatMap((o) => o.answer.verdicts.map((v) => [v.id, v] as const)));
     for (const c of allCandidates) {
@@ -1270,6 +1326,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     const keysOf = (list: readonly ReportFinding[] | undefined) => new Set((list ?? []).map(findingKey));
     const [findingKeys, possibleKeys, observationShown] = [keysOf(report.findings), keysOf(report.possible), keysOf(report.observations)];
     const outcomeOf = (c: VerifyCandidate, v: VerifyVerdict | undefined): [VerdictOutcome, string | null] => {
+      if (hiddenIsolatedScanners.has(c.id)) return ["below_threshold", null];
       if (!v || unverified.has(c.id)) return ["not_verified", null];
       if (v.verdict === "unresolved" && unresolvedPossibleIds.has(c.id)) return ["possible", null];
       if (v.verdict !== "confirmed") return [v.verdict, null];
@@ -1333,7 +1390,14 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     if (timedOut) { missing.unshift(args.timedOut ?? TIMED_OUT); causes.unshift({ cause: "deadline_timeout" }); }
     if (breach !== null) { missing.unshift(breach); causes.unshift({ cause: "boundary_breach" }); }
     // The verdict reads `missing` after the timeout and the breach join it.
-    report.verdict = missing.length > 0 ? "incomplete" : blocking && report.findings.some((f) => severityRank(f.severity) >= severityRank(blocking)) ? "blocked" : "passed";
+    report.verdict =
+      missing.length > 0
+        ? "incomplete"
+        : blocking &&
+            (report.findings.some((f) => severityRank(f.severity) >= severityRank(blocking)) ||
+              report.not_reviewed.some((c) => severityRank(c.reviewSeverity) >= severityRank(blocking)))
+          ? "blocked"
+          : "passed";
     const trace = runs.flatMap((r) => r.talk.trace.map((t) => ({ ...t, session: r.role })));
     const sessions = runs.map(recordOf);
     const submission = { ...built.submission, findings: built.submission.findings.filter((_, i) => {
@@ -1356,10 +1420,10 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     for (const unit of units) if (unit.digest && digested.has(unit.id)) {
       (report.notes ??= []).push(`structural summary coverage (${unit.digest.kind}): ${unit.hunks.filter((h) => unit.digest!.processed.includes(h.id)).map((h) => `${h.path}:${h.start}-${h.end}`).join(", ")}`);
     }
-    return { report, submission, sessions, trace, usage: { calls, totals: usageTotals(calls) }, rounds, verdicts, missing: [...new Set(missing)], causes, required: requiredCandidates(scan, config).length, disposed: requiredCandidates(scan, config).filter((c) => !unverified.has(c.id)).length, obligations: hunks, briefCarried: sent.flatMap((r) => r.briefCarried), digestCarried: sent.flatMap((r) => r.digestCarried), delivered: sent.flatMap((r) => r.talk.carried.slice(0, Math.max(0, (r.session.sentRounds ?? r.talk.rounds) - 1)).flat()),
+    return { report, submission, sessions, trace, usage: { calls, totals: usageTotals(calls) }, rounds, verdicts, missing: [...new Set(missing)], causes, required: requiredCandidates(scan, config).length, disposed: requiredCandidates(scan, config).filter((c) => !unverified.has(c.id)).length, isolatedUnchecked: isolatedStuckScanners.size, obligations: hunks, briefCarried: sent.flatMap((r) => r.briefCarried), digestCarried: sent.flatMap((r) => r.digestCarried), delivered: sent.flatMap((r) => r.talk.carried.slice(0, Math.max(0, (r.session.sentRounds ?? r.talk.rounds) - 1)).flat()),
       answered: findings.length > 0 || verified.length > 0,
       finishedUnits: [...finished],
-      unverifiedFiles: [...new Set(allCandidates.filter((c) => unverified.has(c.id)).flatMap((c) => [candidateFile(c), ...(c.kind === "finder" ? units.filter((u) => c.foundBy.some((role) => role.startsWith(`finder:${u.id}:`))).flatMap((u) => [...u.files, ...u.hunks.map((h) => h.path)]) : [])]))] };
+      unverifiedFiles: [...new Set(allCandidates.filter((c) => unverified.has(c.id) && !isolatedStuckScanners.has(c.id)).flatMap((c) => [candidateFile(c), ...(c.kind === "finder" ? units.filter((u) => c.foundBy.some((role) => role.startsWith(`finder:${u.id}:`))).flatMap((u) => [...u.files, ...u.hunks.map((h) => h.path)]) : [])]))] };
   } finally {
     clearInterval(heartbeat);
     await Promise.all(runs.map(close));

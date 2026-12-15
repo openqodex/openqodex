@@ -577,10 +577,85 @@ const MAX_OBSERVATIONS = 12;
 export const MAX_SENTENCE_WORDS = 20;
 export const FIELD_SENTENCE_LIMITS = { problem: 3, consequence: 2, fix: 2 } as const;
 const EM_DASH = String.fromCharCode(0x2014);
+const LINE_BREAK = /[\r\n]/;
 // Every C0 and C1 control character, line breaks and tabs included: a prose
 // field is one line of plain text.
 // oxlint-disable-next-line no-control-regex
 const CONTROL_CHAR = /[\u0000-\u001f\u007f-\u009f]/;
+
+// Strip inline backtick spans (`...`), double-quoted snippets ("..."), and
+// boundary-bounded single-quoted snippets ('...') before checking prose rules,
+// so quoting code (such as a control-character regex literal or a string with
+// an em dash) does not trigger false prose rejections while apostrophes in
+// contractions like "don't" or "users'" never hide prose outside quotes.
+function stripQuotedCodeSpans(text: string): string {
+  let out = "";
+  for (let i = 0; i < text.length; ) {
+    const ch = text[i]!;
+    if (ch === "`") {
+      let ticks = 1;
+      while (i + ticks < text.length && text[i + ticks] === "`") ticks++;
+      let close = -1;
+      for (let j = i + ticks; j <= text.length - ticks; j++) {
+        if (text[j] !== "`") continue;
+        let run = 1;
+        while (j + run < text.length && text[j + run] === "`") run++;
+        if (run === ticks) {
+          close = j;
+          break;
+        }
+        j += run - 1;
+      }
+      if (close !== -1) {
+        out += " ";
+        i = close + ticks;
+        continue;
+      }
+      out += text.slice(i, i + ticks);
+      i += ticks;
+      continue;
+    }
+    if (ch === '"') {
+      let close = -1;
+      for (let j = i + 1; j < text.length; j++) {
+        if (text[j] === "\\") {
+          j++;
+          continue;
+        }
+        if (text[j] === '"') {
+          close = j;
+          break;
+        }
+      }
+      if (close !== -1) {
+        out += " ";
+        i = close + 1;
+        continue;
+      }
+    }
+    if (ch === "'" && (i === 0 || !WORD_CHAR.test(text[i - 1]!))) {
+      let close = -1;
+      for (let j = i + 1; j < text.length; j++) {
+        if (text[j] === "\\") {
+          j++;
+          continue;
+        }
+        if (text[j] === "'" && (j + 1 >= text.length || !WORD_CHAR.test(text[j + 1]!))) {
+          close = j;
+          break;
+        }
+      }
+      if (close !== -1) {
+        out += " ";
+        i = close + 1;
+        continue;
+      }
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
 
 const BUILTIN_SCANNERS = ["semgrep", "gitleaks", "sqllint", "osv-scanner", "actionlint", "hadolint", "shellcheck", "ruff", "brakeman", "rubocop", "bandit", "oxlint", "golangci", "zizmor", "trivy", "squawk", "kube-linter", "tflint", "kubeconform", "cargo-deny", "checkov", "sqlfluff"];
 
@@ -618,11 +693,14 @@ export function scannerTerms(scan: ScanResult): { term: string; re: RegExp; what
   return terms;
 }
 
-// The rules of a field pasted on one line: no em dash, no control character.
+// The rules of a field pasted on one line: no em dash or control character in
+// prose, and no line break anywhere. Quoted/backticked code snippets may quote
+// control-character literals or em dashes from source code.
 export function plainTextErrors(at: string, text: string): string[] {
   const errors: string[] = [];
-  if (text.includes(EM_DASH)) errors.push(`${at}: has an em dash; use a comma, a colon or a full stop`);
-  if (CONTROL_CHAR.test(text)) errors.push(`${at}: has a control character or a line break; write one line of plain text`);
+  const prose = stripQuotedCodeSpans(text);
+  if (prose.includes(EM_DASH)) errors.push(`${at}: has an em dash; use a comma, a colon or a full stop`);
+  if (LINE_BREAK.test(text) || CONTROL_CHAR.test(prose)) errors.push(`${at}: has a control character or a line break; write one line of plain text`);
   return errors;
 }
 

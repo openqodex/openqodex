@@ -128,3 +128,70 @@ it("C3 fix 5. files without changed lines keep their status in report.md and HTM
   }
   expect(md).toContain("- **Changed ranges:** 0 of 0 examined.");
 });
+
+it("uses a custom runner in every printed receipt command and prints the findings hint on warn-only reviews", () => {
+  const runner = "~/.openqodex/bin/openqodex";
+  const change = makeChange();
+  const baseCompletion = completionRecord({
+    change,
+    reviewer,
+    coverage: { hunks: 1, covered: 1, unread: [], files_read: [], files_not_read: [] },
+    snapshot: { tree: null, before: "same", after: "same" },
+    candidates: { total: 0, disposed: 0 },
+    trace: [],
+    submissionErrors: [],
+    wholeRepo: false,
+  });
+  const finding = {
+    origin: "agent" as const,
+    severity: "minor" as const,
+    category: "bug" as const,
+    confidence: 0.9,
+    file_path: "app/search.py",
+    line_number: 14,
+    line_end: 14,
+    title: "Warn-only defect",
+    description: "Problem.",
+    problem: "Problem.",
+    consequence: "Consequence.",
+    fix: "Fix.",
+    suggested_change: null,
+    source: null,
+    candidate: null,
+    notes: [],
+  };
+  const warnOnly: Report = {
+    ...finalizeReview({ change, manifest: makeManifest(change), submission: makeSubmission({ findings: [], dropped: [] }), scan: makeScan({ candidates: [], scanners: [] }), config: makeConfig({ blockOnSeverity: null }) }),
+    completion: baseCompletion,
+    verdict: "passed",
+    block_on_severity: null,
+    findings: [finding],
+  };
+  const warnReceipt = renderReceipt(warnOnly, { ...paths, runner });
+  expect(warnReceipt).toContain(`Print findings in full: ${runner} findings 1`);
+  expect(warnReceipt).not.toMatch(/(?<!\/)openqodex (?:findings|review|comment)/);
+
+  const passedBelowBlock: Report = {
+    ...warnOnly,
+    block_on_severity: "major",
+    verdict: "passed",
+  };
+  const passedReceipt = renderReceipt(passedBelowBlock, { ...paths, runner });
+  expect(passedReceipt).toContain(`Print findings in full: ${runner} findings 1`);
+
+  const incompleteTimeout: Report = {
+    ...warnOnly,
+    verdict: "incomplete",
+    findings: [],
+    completion: { ...baseCompletion, status: "incomplete", missing: ["the reviewer timed out and was stopped at the 30 minute cap"] },
+  };
+  expect(renderReceipt(incompleteTimeout, { ...paths, runner })).toContain(`Run again with more time: ${runner} review --timeout 3600`);
+
+  const incompleteOther: Report = {
+    ...warnOnly,
+    verdict: "incomplete",
+    findings: [],
+    completion: { ...baseCompletion, status: "incomplete", missing: ["the reviewer failed"] },
+  };
+  expect(renderReceipt(incompleteOther, { ...paths, runner })).toContain(`Run again: ${runner} review`);
+});

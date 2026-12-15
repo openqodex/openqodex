@@ -1501,7 +1501,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           (model ? modelToolBreached(modelLog) : traced && crossedBoundary(stagedRun.trace, tools));
         if (model) {
           const evidence: ModelReviewEvidence = redactStored({
-            reviewer: "primary", model: model.reviewer.model, changeId: change.id, snapshot: { tree: prep.tree, before, after }, candidates: { total: stagedRun.required, disposed: stagedRun.disposed }, coverage, briefSent: modelSessions.some((s) => s.sentRounds > 0), toolLog: modelLog, attempts: stagedRun.usage.calls, rounds: stagedRun.sessions.reduce((n, s) => n + s.rounds, 0), submissionErrors: [], failure: null, tools: [...TOOL_NAMES], startedAt: startedIso, endedAt: new Date(deps.now()).toISOString(), durationMs: deps.now() - started, sessions: stagedRun.sessions, missing: stagedRun.missing, ...(stagedBreached ? { boundary: true as const } : {}),
+            reviewer: "primary", model: model.reviewer.model, changeId: change.id, snapshot: { tree: prep.tree, before, after }, candidates: { total: stagedRun.required, disposed: stagedRun.disposed }, ...(stagedRun.isolatedUnchecked ? { isolatedUnchecked: stagedRun.isolatedUnchecked } : {}), coverage, briefSent: modelSessions.some((s) => s.sentRounds > 0), toolLog: modelLog, attempts: stagedRun.usage.calls, rounds: stagedRun.sessions.reduce((n, s) => n + s.rounds, 0), submissionErrors: [], failure: null, tools: [...TOOL_NAMES], startedAt: startedIso, endedAt: new Date(deps.now()).toISOString(), durationMs: deps.now() - started, sessions: stagedRun.sessions, missing: stagedRun.missing, ...(stagedBreached ? { boundary: true as const } : {}),
           }, p.secrets);
           // The optional second reviewer retains its existing single pass.
           let second: SecondRun | null = null;
@@ -1550,7 +1550,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           },
           sessions: stagedRun.sessions,
         };
-        const completion = redactStored(completionRecord({ change, reviewer, snapshot: { tree: prep.tree, before, after }, candidates: { total: stagedRun.required, disposed: stagedRun.disposed }, coverage, trace: stagedRun.trace, submissionErrors: [], wholeRepo: false, missing: stagedRun.missing, traced, tools, ...(stagedBreached ? { boundary: true } : {}) }), p.secrets);
+        const completion = redactStored(completionRecord({ change, reviewer, snapshot: { tree: prep.tree, before, after }, candidates: { total: stagedRun.required, disposed: stagedRun.disposed }, ...(stagedRun.isolatedUnchecked ? { isolatedUnchecked: stagedRun.isolatedUnchecked } : {}), coverage, trace: stagedRun.trace, submissionErrors: [], wholeRepo: false, missing: stagedRun.missing, traced, tools, ...(stagedBreached ? { boundary: true } : {}) }), p.secrets);
         report.completion = completion;
         if (completion.status !== "complete") report.verdict = "incomplete";
         return { ended: "reviewed", report, completion, display: buildDisplay({ change: full, secrets: p.secrets }), submission: stagedRun.submission, trace: redactStored(stagedRun.trace, p.secrets), change: full, secrets: p.secrets, whole: false, target: prep.target ?? null, usage: redactStored(withEarlier(ctx, stagedRun.usage), p.secrets), rounds: redactStored(stagedRun.rounds, p.secrets), verdicts: redactStored(stagedRun.verdicts, p.secrets), ...(context ? { context: context.manifest } : {}), ...(stagedRun.answered ? {} : { unanswered: true as const }) };

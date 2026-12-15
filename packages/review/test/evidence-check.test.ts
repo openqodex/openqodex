@@ -125,9 +125,43 @@ it("rejects a refuted scanner reason with an em dash during verification, and no
   const batch = { file: "a.txt", hunks: hunkRefs(change), candidates: [c] };
   const check = (reason: string) => checkVerifyAnswer({ version: "verify-1", change_id: change.id, verdicts: [{ ...verdict(c, "refuted"), reason }] }, batch, change, snapshotText(dir), lineCounter(dir));
   expect(check(`The input is checked ${String.fromCharCode(0x2014)} it is safe.`).errors).toContain("candidate c1.reason: has an em dash; use a comma, a colon or a full stop");
+  expect(check(`It's unsafe ${String.fromCharCode(0x2014)} don't ship it.`).errors).toContain("candidate c1.reason: has an em dash; use a comma, a colon or a full stop");
   const three = check("The input is checked. The operation is safe. The caller is trusted.");
   expect(three.errors).toEqual([]);
   expect(three.notes).toContain("candidate c1.reason: has 3 sentences; the limit is 2");
+});
+
+it("exempts control characters and em dashes inside backticked or quoted code snippets while still rejecting prose violations and line breaks", () => {
+  const { change, dir } = fixture();
+  const em = String.fromCharCode(0x2014);
+  const nul = String.fromCharCode(0x00);
+  const us = String.fromCharCode(0x1f);
+  const c = { kind: "scanner" as const, id: "c1", candidate: scanner("a.txt") };
+  const batch = { file: "a.txt", hunks: hunkRefs(change), candidates: [c] };
+  const check = (reason: string) => checkVerifyAnswer({ version: "verify-1", change_id: change.id, verdicts: [{ ...verdict(c, "refuted"), reason }] }, batch, change, snapshotText(dir), lineCounter(dir));
+  expect(check(`Line 1 intentionally matches \`/[${nul}-${us}]/\` to strip control chars.`).errors).toEqual([]);
+  expect(check(`Line 1 intentionally matches "/[${nul}-${us}]/" to strip control chars.`).errors).toEqual([]);
+  expect(check(`Line 1 intentionally matches '/[${nul}-${us}]/' to strip control chars.`).errors).toEqual([]);
+  expect(check(`Line 1 checks the literal \`const EM = "${em}"\`.`).errors).toEqual([]);
+  expect(check(`Line 1 checks the literal "${em}" in prose.`).errors).toEqual([]);
+  expect(check(`Line 1 checks \`a\nb\` with a newline.`).errors).toContain("candidate c1.reason: has a control character or a line break; write one line of plain text");
+  expect(check(`Line 1 has an unquoted ${nul} control byte.`).errors).toContain("candidate c1.reason: has a control character or a line break; write one line of plain text");
+
+  // declared design: still requires a verified quote from a doc or comment line.
+  const k = { kind: "finder" as const, id: "k1", candidate: candidate("a.txt"), foundBy: [] };
+  const kBatch = { file: "a.txt", hunks: hunkRefs(change), candidates: [k] };
+  const unverifiedDesign = checkVerifyAnswer(
+    {
+      version: "verify-1",
+      change_id: change.id,
+      verdicts: [{ ...verdict(k), tier: "observation", reason: `declared design: "intentional ${em} behavior"` }],
+    },
+    kBatch,
+    change,
+    snapshotText(dir),
+    lineCounter(dir),
+  );
+  expect(unverifiedDesign.errors).toContain("candidate k1.reason: declared design must cite a verified quote from a doc file or comment line in the snapshot");
 });
 
 // Failure cases: a finder's title or claim that breaks the one line it is

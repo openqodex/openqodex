@@ -34,7 +34,7 @@ const commands: Record<string, { summary: string; usage?: string; hidden?: true;
   doctor: { summary: "Show which scanners are installed", hidden: true, load: () => import("./commands/doctor.js") },
   hook: { summary: "Run as a git hook", hidden: true, load: () => import("./commands/hook.js") },
   guide: { summary: "Print the docs", hidden: true, load: () => import("./commands/guide.js") },
-  findings: { summary: "Print the named findings of the last review in full", usage: "<numbers | all>", hidden: true, load: () => import("./commands/findings.js") },
+  findings: { summary: "Print items from the last review in full (all prints counted findings; numbered IDs such as 1,2 also select observations and possible issues)", usage: "<numbers | all>", hidden: true, load: () => import("./commands/findings.js") },
   demo: { summary: "Build the demo repo with planted bugs", hidden: true, load: () => import("./commands/demo.js") },
   report: { summary: "Report a problem with OpenQodex as a GitHub issue", hidden: true, load: () => import("./commands/report.js") },
   config: { summary: "Show the project and machine config, or migrate the project config", usage: "[migrate [--write]]", hidden: true, load: () => import("./commands/config.js") },

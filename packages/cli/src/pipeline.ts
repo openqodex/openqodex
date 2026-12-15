@@ -36,6 +36,7 @@ import { Guard } from "./agents/guarded-fs.js";
 import { instructionsTemplate } from "./agents/repo-folder.js";
 import { EXIT_FINDINGS, EXIT_OK, EXIT_TOOL_FAILED } from "./exit-codes.js";
 import { readInstructions, readInstructionsAt } from "./instructions.js";
+import { cliRunner } from "./launcher.js";
 import { noteScan } from "./feedback.js";
 import type { GlobalFlags } from "./flags.js";
 
@@ -251,14 +252,14 @@ export function emitReport(report: Report, flags: GlobalFlags, repoRoot: string)
 // report in that format, as before (the Action and scripts read it), and the
 // two paths go to stderr, where --quiet keeps them: they are results, not
 // progress. --output writes the chosen text to a file instead of stdout.
-export function emitReview(report: Report, flags: GlobalFlags, repoRoot: string, paths: { html: string; md: string }): void {
+export function emitReview(report: Report, flags: GlobalFlags, repoRoot: string, paths: { html: string; md: string }, runner: string = cliRunner()): void {
   if (flags.format !== "terminal") {
     emitReport(report, flags, repoRoot);
     warn(`Report: ${paths.html}`);
     warn(`Markdown: ${paths.md}`);
     return;
   }
-  const text = renderReceipt(report, { ...paths, color: flags.color && flags.output === undefined });
+  const text = renderReceipt(report, { ...paths, color: flags.color && flags.output === undefined, runner });
   if (flags.output !== undefined) writeOutFile(resolve(flags.output), repoRoot, text);
   else process.stdout.write(text);
 }

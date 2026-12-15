@@ -45,7 +45,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { buildFindBrief, buildVerifyBrief, completionRecord, getChange, readCoverage, renderReceipt } from "@openqodex/core";
+import { buildFindBrief, buildVerifyBrief, checkPush, completionRecord, gateReceipt, getChange, readCoverage, renderReceipt } from "@openqodex/core";
 import type { FindAnswer, ReviewUnit, VerifyAnswer, VerifyBatch, VerifyVerdict } from "@openqodex/core";
 import { deliverRanges } from "../src/conversation.js";
 import { foldNearDuplicateCandidates, runStagedReview } from "../src/stages.js";
@@ -250,7 +250,10 @@ it("keeps findings from other batches when one verifier cannot fix its prose", a
   const r = await runStagedReview(f.args);
   expect(r.report.not_reviewed.map((c) => c.id)).toEqual(["c1"]);
   expect(r.report.findings.map((f) => f.file_path)).toEqual(["b.txt"]);
-  expect(r.missing.join(" ")).toContain("correction rounds");
+  expect(r.missing).toEqual([]);
+  expect(r.isolatedUnchecked).toBe(1);
+  expect(r.verdicts.find((v) => v.id === "c1")?.reason).toContain("correction rounds");
+  expect((r.report.notes ?? []).join(" ")).toContain("correction rounds");
 });
 it("keeps a duplicate finding when its confirmed survivor is only an observation", async () => {
   const f = setup((answer, _request, brief) => {
@@ -966,7 +969,9 @@ it("drops only the offending scanner when its assembly corrections are exhausted
   const r = await runStagedReview(f.args);
   expect(r.report.findings).toHaveLength(1);
   expect(r.report.not_reviewed.map((c) => c.id)).toEqual(["c1"]);
-  expect(r.missing.join(" ")).toContain("candidates c1 were not verified");
+  expect(r.missing).toEqual([]);
+  expect(r.isolatedUnchecked).toBe(1);
+  expect(r.verdicts.find((v) => v.id === "c1")?.reason).toContain("correction rounds");
 });
 it("keeps candidate ids and session records stable when finders finish in reverse order", async () => {
   const run = async (reverse: boolean) => {
@@ -2280,4 +2285,164 @@ it("long chain of nearby finder candidates does not exceed the verifier batch si
   expect(sizes.length).toBeGreaterThanOrEqual(2);
   expect(sizes.reduce((a, b) => a + b, 0)).toBe(14);
   for (const size of sizes) expect(size).toBeLessThanOrEqual(8);
+});
+
+it("completes cleanly when 1 isolated minor or below-threshold scanner lint item exhausts correction rounds", async () => {
+  const em = String.fromCharCode(0x2014);
+  const fMinor = setup((answer, _request, brief) => {
+    if (answer.version === "find-2") answer.candidates = [];
+    if (answer.version === "verify-1" && brief.batch?.file === "a.txt") {
+      for (const v of answer.verdicts) {
+        if (v.id === "c1") v.problem = `Lint ${em} still stuck.`;
+      }
+    }
+    return answer;
+  }, ["a.txt"]);
+  fMinor.config.blockOnSeverity = "major";
+  fMinor.config.severityThreshold = "minor";
+  fMinor.scan.candidates.push({ ...scanner("a.txt", "c1"), reviewSeverity: "minor" });
+  const rMinor = await runStagedReview(fMinor.args);
+  expect(rMinor.missing).toEqual([]);
+  expect(rMinor.isolatedUnchecked).toBe(1);
+  expect(rMinor.report.verdict).toBe("passed");
+  expect(rMinor.report.not_reviewed.map((c) => c.id)).toEqual(["c1"]);
+  const compMinor = completionRecord({
+    change: fMinor.change,
+    reviewer: null as never,
+    snapshot: { tree: null, before: "same", after: "same" },
+    candidates: { total: rMinor.required, disposed: rMinor.disposed },
+    isolatedUnchecked: rMinor.isolatedUnchecked,
+    coverage: { hunks: 1, covered: 1, unread: [], files_read: [], files_not_read: [] },
+    trace: [],
+    submissionErrors: [],
+    wholeRepo: false,
+    missing: rMinor.missing,
+  });
+  expect(compMinor.missing.filter((m) => m.includes("disposition"))).toEqual([]);
+
+  // Below config.severityThreshold (nitpick < minor): hidden into below_threshold, not not_reviewed.
+  const fNit = setup((answer, _request, brief) => {
+    if (answer.version === "find-2") answer.candidates = [];
+    if (answer.version === "verify-1" && brief.batch?.file === "a.txt") {
+      for (const v of answer.verdicts) {
+        if (v.id === "c1") v.problem = `Nitpick ${em} still stuck.`;
+      }
+    }
+    return answer;
+  }, ["a.txt"]);
+  fNit.config.blockOnSeverity = "major";
+  fNit.config.severityThreshold = "minor";
+  fNit.scan.candidates.push({ ...scanner("a.txt", "c1"), reviewSeverity: "nitpick" });
+  const rNit = await runStagedReview(fNit.args);
+  expect(rNit.missing).toEqual([]);
+  expect(rNit.isolatedUnchecked).toBe(1);
+  expect(rNit.report.verdict).toBe("passed");
+  expect(rNit.report.not_reviewed).toEqual([]);
+  expect(rNit.report.below_threshold).toBe(1);
+  expect(rNit.verdicts.find((v) => v.id === "c1")?.outcome).toBe("below_threshold");
+});
+
+it("blocks when 1 isolated critical scanner item exhausts correction rounds", async () => {
+  const em = String.fromCharCode(0x2014);
+  const f = setup((answer, _request, brief) => {
+    if (answer.version === "find-2") answer.candidates = [];
+    if (answer.version === "verify-1" && brief.batch?.file === "a.txt") {
+      for (const v of answer.verdicts) {
+        if (v.id === "c1") v.problem = `Critical ${em} still stuck.`;
+      }
+    }
+    return answer;
+  }, ["a.txt"]);
+  f.config.blockOnSeverity = "major";
+  f.scan.candidates.push({ ...scanner("a.txt", "c1"), reviewSeverity: "critical" });
+  const r = await runStagedReview(f.args);
+  expect(r.missing).toEqual([]);
+  expect(r.isolatedUnchecked).toBe(1);
+  expect(r.report.not_reviewed.map((c) => c.id)).toEqual(["c1"]);
+  expect(r.report.verdict).toBe("blocked");
+});
+
+it("blocks (never incomplete) when a confirmed critical finding sits beside 1 stuck minor scanner item", async () => {
+  const em = String.fromCharCode(0x2014);
+  const f = setup((answer) => {
+    if (answer.version === "verify-1") {
+      for (const v of answer.verdicts) {
+        if (v.id === "c1") v.problem = `Minor lint ${em} stuck.`;
+        if (v.id.startsWith("k")) v.severity = "critical";
+      }
+    }
+    return answer;
+  }, ["a.txt", "b.txt"]);
+  f.config.blockOnSeverity = "major";
+  f.scan.candidates.push({ ...scanner("a.txt", "c1"), reviewSeverity: "minor" });
+  const r = await runStagedReview(f.args);
+  expect(r.missing).toEqual([]);
+  expect(r.isolatedUnchecked).toBe(1);
+  expect(r.report.findings.some((x) => x.severity === "critical")).toBe(true);
+  expect(r.report.verdict).toBe("blocked");
+  const comp = completionRecord({
+    change: f.change,
+    reviewer: { driver: "claude", version: "test", pid: null, started_at: "now", ended_at: "now", duration_ms: 0, rounds: 1, usage: { turns: 1, input_tokens: null, output_tokens: null, cost_usd: null } },
+    snapshot: { tree: null, before: "same", after: "same" },
+    candidates: { total: r.required, disposed: r.disposed },
+    isolatedUnchecked: r.isolatedUnchecked,
+    coverage: { hunks: 2, covered: 2, unread: [], files_read: [], files_not_read: [] },
+    trace: [],
+    submissionErrors: [],
+    wholeRepo: false,
+    missing: r.missing,
+  });
+  expect(comp.status).toBe("complete");
+  const receipt = gateReceipt({ ...r.report, completion: comp }, "complete", ".openqodex/reviews/x", "/r/report.html", f.config);
+  const decision = checkPush({ currentChangeId: f.change.id, receipt, config: f.config });
+  expect(decision.decision).toBe("deny");
+  expect(decision.reason).toBe("blocked_findings");
+});
+
+it("marks the review incomplete when more than 2 scanner candidates get stuck", async () => {
+  const em = String.fromCharCode(0x2014);
+  const f = setup((answer) => {
+    if (answer.version === "find-2") answer.candidates = [];
+    if (answer.version === "verify-1") {
+      for (const v of answer.verdicts) {
+        if (v.id.startsWith("c")) v.problem = `Stuck ${em} scanner.`;
+      }
+    }
+    return answer;
+  }, ["a.txt", "b.txt", "c.txt"]);
+  f.config.blockOnSeverity = "major";
+  f.scan.candidates.push(
+    { ...scanner("a.txt", "c1"), reviewSeverity: "minor" },
+    { ...scanner("b.txt", "c2"), reviewSeverity: "minor" },
+    { ...scanner("c.txt", "c3"), reviewSeverity: "minor" },
+  );
+  const r = await runStagedReview(f.args);
+  expect(r.isolatedUnchecked).toBe(0);
+  expect(r.missing.length).toBeGreaterThanOrEqual(3);
+  expect(r.report.verdict).toBe("incomplete");
+  expect(r.report.not_reviewed.map((c) => c.id).sort()).toEqual(["c1", "c2", "c3"]);
+});
+
+it("accepts a scanner refutation quoting a control-character regex literal without correction rounds", async () => {
+  const nul = String.fromCharCode(0x00);
+  const us = String.fromCharCode(0x1f);
+  const f = setup((answer) => {
+    if (answer.version === "find-2") answer.candidates = [];
+    if (answer.version === "verify-1") {
+      for (const v of answer.verdicts) {
+        if (v.id === "c1") {
+          v.verdict = "refuted";
+          v.reason = `Line 1 intentionally strips control bytes using \`/[${nul}-${us}]/\`.`;
+        }
+      }
+    }
+    return answer;
+  }, ["a.txt"]);
+  f.scan.candidates.push({ ...scanner("a.txt", "c1"), reviewSeverity: "minor" });
+  const r = await runStagedReview(f.args);
+  expect(r.missing).toEqual([]);
+  expect(r.rounds).toEqual([]);
+  expect(r.report.not_reviewed).toEqual([]);
+  expect(r.report.dropped.map((d) => d.candidate.id)).toEqual(["c1"]);
+  expect(r.report.verdict).toBe("passed");
 });

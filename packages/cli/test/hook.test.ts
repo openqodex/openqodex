@@ -97,10 +97,12 @@ import {
   getChange,
   loadConfig,
   openReportDir,
+  resolveInstructionFiles,
   scanReport,
   writeLatest,
   writeReportFiles,
   type Report,
+  type ReportFinding,
 } from "@openqodex/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { BIN, cli, env, git, globalConfigHook, lockTools, oldGitPath, sandbox, type Sandbox } from "./init-helpers.js";
@@ -1624,5 +1626,260 @@ describe("Piece B7: older Git (< 2.54.0) Husky and foreign hook marked blocks", 
 
   it.each(interpreterCases)("35. interpreter check: %s", (_name, content, expected) => {
     expect(isPosixShellHookContent(content)).toBe(expected);
+  });
+});
+
+describe("trustworthy push receipts: scratch files, excluded files, policy binding, and canceled intermediate edits", () => {
+  async function writeReviewedReceipt(
+    s: Sandbox,
+    opts: { findings?: ReportFinding[]; base?: string; only?: ("semgrep" | "oxlint")[]; skip?: ("semgrep" | "oxlint")[] } = {},
+  ): Promise<void> {
+    const cfg = loadConfig(s.repo).config;
+    const change = await getChange({ repoRoot: s.repo, scope: opts.base ? { base: opts.base } : {}, exclude: cfg.exclude, defaultBase: cfg.defaultBase });
+    const ownersPath = join(s.repo, ".openqodex", "custom-instructions.md");
+    const owners = existsSync(ownersPath) ? readFileSync(ownersPath, "utf8") : "";
+    const instructions = await resolveInstructionFiles({ repoRoot: s.repo, paths: cfg.instructionsFiles ?? [], owners, source: "work tree" });
+    const findings = opts.findings ?? [];
+    const blocked =
+      cfg.blockOnSeverity !== null &&
+      findings.some((f) => {
+        const order = ["info", "nitpick", "minor", "major", "critical"];
+        return order.indexOf(f.severity) >= order.indexOf(cfg.blockOnSeverity!);
+      });
+    const report: Report = {
+      ...scanReport({
+        change,
+        scan: { candidates: [], scanners: [], fixturesDropped: 0, secretFingerprints: [] },
+        config: cfg,
+      }),
+      kind: "review",
+      verdict: blocked ? "blocked" : "passed",
+      block_on_severity: cfg.blockOnSeverity,
+      findings,
+      completion: { status: "complete", missing: [] } as unknown as Report["completion"],
+    };
+    const dir = openReportDir(s.repo, change.shortId);
+    writeReportFiles(s.repo, dir, { "report.json": JSON.stringify(report) });
+    const html = join(dir, "report.html");
+    writeHomeReceipt(
+      s.oqHome,
+      s.repo,
+      gateReceipt(report, "complete", relative(s.repo, dir), html, cfg, {
+        change,
+        policyInstructions: { instructionsHash: instructions.hash, only: opts.only, skip: opts.skip },
+      }),
+    );
+  }
+
+  function makeFinding(filePath: string, severity: ReportFinding["severity"] = "major"): ReportFinding {
+    return {
+      origin: "agent",
+      severity,
+      category: "bug",
+      confidence: 0.9,
+      file_path: filePath,
+      line_number: 1,
+      line_end: 1,
+      title: `Defect in ${filePath}`,
+      description: "Defect.",
+      suggested_change: null,
+      source: null,
+      candidate: null,
+      notes: [],
+    };
+  }
+
+  function setupRemoteRepo(configYaml = BLOCK_YAML, files: Record<string, string> = { "app.ts": "export const x = 1;\n" }): Sandbox {
+    const s = sandbox({ ...files, [BLOCK]: configYaml });
+    const remote = tempDir("oq-hook-remote-");
+    git(s.repo, "init", "-q", "--bare", remote);
+    git(s.repo, "remote", "add", "origin", remote);
+    const branch = git(s.repo, "symbolic-ref", "--short", "HEAD").trim();
+    git(s.repo, "push", "-q", "-u", "origin", branch);
+    return s;
+  }
+
+  function prePush(s: Sandbox, localRef: string, localSha: string, remoteRef: string, remoteSha: string) {
+    return cli(s, ["hook", "pre-push", "origin"], { input: `${localRef} ${localSha} ${remoteRef} ${remoteSha}\n` });
+  }
+
+  it("handles clean tree, untracked scratch files, paths.exclude files, and newly committed source files", async () => {
+    // 1. Clean tree -> reviewed
+    const s = setupRemoteRepo("review:\n  block_on_severity: major\n  paths:\n    exclude:\n      - 'generated/**'\n");
+    const remoteSha = git(s.repo, "rev-parse", "HEAD").trim();
+    const branch = git(s.repo, "symbolic-ref", "--short", "HEAD").trim();
+    writeFileSync(join(s.repo, "app.ts"), "export const x = 2;\n");
+    commitAll(s.repo);
+    const commitSha = git(s.repo, "rev-parse", "HEAD").trim();
+    await writeReviewedReceipt(s);
+    const cleanPush = prePush(s, `refs/heads/${branch}`, commitSha, `refs/heads/${branch}`, remoteSha);
+    expect(cleanPush.status, cleanPush.stderr).toBe(0);
+    expect(cleanPush.stderr).toContain("Reviewed, 0 findings.");
+
+    // 2. 1 untracked scratch file during review, then push commits -> reviewed with untracked note
+    const s2 = setupRemoteRepo();
+    const base2 = git(s2.repo, "rev-parse", "HEAD").trim();
+    writeFileSync(join(s2.repo, "app.ts"), "export const x = 3;\n");
+    commitAll(s2.repo);
+    const head2 = git(s2.repo, "rev-parse", "HEAD").trim();
+    writeFileSync(join(s2.repo, "scratch.tmp.md"), "wip notes\n");
+    await writeReviewedReceipt(s2);
+    const scratchPush = prePush(s2, `refs/heads/${branch}`, head2, `refs/heads/${branch}`, base2);
+    expect(scratchPush.status, scratchPush.stderr).toBe(0);
+    expect(scratchPush.stderr).toContain("Reviewed, 0 findings on pushed files (1 untracked file left out of this push).");
+
+    // 3. 1 paths.exclude file during review, then push commits -> reviewed
+    const s3 = setupRemoteRepo("review:\n  block_on_severity: major\n  paths:\n    exclude:\n      - 'generated/**'\n");
+    const base3 = git(s3.repo, "rev-parse", "HEAD").trim();
+    writeFileSync(join(s3.repo, "app.ts"), "export const x = 4;\n");
+    commitAll(s3.repo);
+    const head3 = git(s3.repo, "rev-parse", "HEAD").trim();
+    mkdirSync(join(s3.repo, "generated"), { recursive: true });
+    writeFileSync(join(s3.repo, "generated/out.js"), "console.log(1);\n");
+    await writeReviewedReceipt(s3);
+    const exclPush = prePush(s3, `refs/heads/${branch}`, head3, `refs/heads/${branch}`, base3);
+    expect(exclPush.status, exclPush.stderr).toBe(0);
+    expect(exclPush.stderr).toContain("Reviewed");
+
+    // 4. New source file untracked during review, then git add && git commit and push -> reviewed!
+    const s4 = setupRemoteRepo();
+    const base4 = git(s4.repo, "rev-parse", "HEAD").trim();
+    writeFileSync(join(s4.repo, "new-feature.ts"), "export const y = 42;\n");
+    await writeReviewedReceipt(s4);
+    commitAll(s4.repo);
+    const head4 = git(s4.repo, "rev-parse", "HEAD").trim();
+    const newFilePush = prePush(s4, `refs/heads/${branch}`, head4, `refs/heads/${branch}`, base4);
+    expect(newFilePush.status, newFilePush.stderr).toBe(0);
+    expect(newFilePush.stderr).toContain("Reviewed");
+  });
+
+  it("scopes blocking to pushed files (untracked Major does not block; pushed Major still blocks) and rejects later tracked edits", async () => {
+    const s = setupRemoteRepo();
+    const branch = git(s.repo, "symbolic-ref", "--short", "HEAD").trim();
+    const base = git(s.repo, "rev-parse", "HEAD").trim();
+    writeFileSync(join(s.repo, "app.ts"), "export const x = 10;\n");
+    commitAll(s.repo);
+    const head = git(s.repo, "rev-parse", "HEAD").trim();
+    writeFileSync(join(s.repo, "scratch.ts"), "eval(userInput);\n");
+
+    // 5. Major finding in untracked scratch.ts does NOT block push of app.ts
+    await writeReviewedReceipt(s, { findings: [makeFinding("scratch.ts", "major")] });
+    const pass = prePush(s, `refs/heads/${branch}`, head, `refs/heads/${branch}`, base);
+    expect(pass.status, pass.stderr).toBe(0);
+    expect(pass.stderr).toContain("0 findings on pushed files");
+    expect(pass.stderr).toContain("1 untracked file left out of this push");
+
+    // 6. Major finding in pushed app.ts STILL blocks
+    await writeReviewedReceipt(s, { findings: [makeFinding("app.ts", "major")] });
+    const blocked = prePush(s, `refs/heads/${branch}`, head, `refs/heads/${branch}`, base);
+    expect(blocked.status).toBe(1);
+    expect(blocked.stderr).toContain("OpenQodex blocks this push");
+
+    // 7. Later edit to tracked app.ts after clean review -> NOT reviewed (edited content)
+    const s2 = setupRemoteRepo();
+    const base2 = git(s2.repo, "rev-parse", "HEAD").trim();
+    writeFileSync(join(s2.repo, "app.ts"), "export const x = 20;\n");
+    commitAll(s2.repo);
+    await writeReviewedReceipt(s2);
+    writeFileSync(join(s2.repo, "app.ts"), "export const x = 21;\n");
+    commitAll(s2.repo);
+    const editedHead = git(s2.repo, "rev-parse", "HEAD").trim();
+    const editedPush = prePush(s2, `refs/heads/${branch}`, editedHead, `refs/heads/${branch}`, base2);
+    expect(editedPush.status).toBe(1);
+    expect(editedPush.stderr).toContain("the last review was of an earlier version");
+  });
+
+  it("rejects stricter policy changes (paths.exclude removed, disabledRules changed, instruction file changed) with policy mismatch message", async () => {
+    const s = setupRemoteRepo(
+      "review:\n  block_on_severity: major\n  paths:\n    exclude:\n      - 'vendor/**'\n  disabled_rules:\n    - 'ruff:E501'\n  instructions_files:\n    - 'AGENTS.md'\n",
+      { "app.ts": "export const x = 1;\n", "AGENTS.md": "Rule 1: keep code clean.\n" },
+    );
+    const branch = git(s.repo, "symbolic-ref", "--short", "HEAD").trim();
+    const base = git(s.repo, "rev-parse", "HEAD").trim();
+    writeFileSync(join(s.repo, "app.ts"), "export const x = 2;\n");
+    commitAll(s.repo);
+    const head = git(s.repo, "rev-parse", "HEAD").trim();
+    writeFileSync(join(s.repo, "scratch.md"), "untracked\n");
+    await writeReviewedReceipt(s);
+
+    // Same policy passes even with scratch.md present
+    const ok = prePush(s, `refs/heads/${branch}`, head, `refs/heads/${branch}`, base);
+    expect(ok.status, ok.stderr).toBe(0);
+
+    // Removing paths.exclude -> policy mismatch
+    writeFileSync(join(s.repo, BLOCK), "review:\n  block_on_severity: major\n  disabled_rules:\n    - 'ruff:E501'\n  instructions_files:\n    - 'AGENTS.md'\n");
+    const exclRemoved = prePush(s, `refs/heads/${branch}`, head, `refs/heads/${branch}`, base);
+    expect(exclRemoved.status).toBe(1);
+    expect(exclRemoved.stderr).toContain("under the current review policy");
+
+    // Changing disabled_rules -> policy mismatch
+    writeFileSync(join(s.repo, BLOCK), "review:\n  block_on_severity: major\n  paths:\n    exclude:\n      - 'vendor/**'\n  instructions_files:\n    - 'AGENTS.md'\n");
+    const rulesChanged = prePush(s, `refs/heads/${branch}`, head, `refs/heads/${branch}`, base);
+    expect(rulesChanged.status).toBe(1);
+    expect(rulesChanged.stderr).toContain("under the current review policy");
+
+    // Restoring config but editing AGENTS.md -> policy mismatch
+    writeFileSync(
+      join(s.repo, BLOCK),
+      "review:\n  block_on_severity: major\n  paths:\n    exclude:\n      - 'vendor/**'\n  disabled_rules:\n    - 'ruff:E501'\n  instructions_files:\n    - 'AGENTS.md'\n",
+    );
+    writeFileSync(join(s.repo, "AGENTS.md"), "Rule 1: keep code clean.\nRule 2: no raw SQL.\n");
+    const instrChanged = prePush(s, `refs/heads/${branch}`, head, `refs/heads/${branch}`, base);
+    expect(instrChanged.status).toBe(1);
+    expect(instrChanged.stderr).toContain("under the current review policy");
+  });
+
+  it("refuses to credit a containing receipt when an intermediate remote commit edit was canceled", async () => {
+    // Commit A: foo=v1, bar=v1
+    const s = setupRemoteRepo(BLOCK_YAML, { "foo.ts": "v1\n", "bar.ts": "v1\n" });
+    const branch = git(s.repo, "symbolic-ref", "--short", "HEAD").trim();
+    const commitA = git(s.repo, "rev-parse", "HEAD").trim();
+
+    // Commit B (pushed to remote): foo=v2
+    writeFileSync(join(s.repo, "foo.ts"), "v2\n");
+    commitAll(s.repo);
+    const commitB = git(s.repo, "rev-parse", "HEAD").trim();
+    git(s.repo, "push", "-q", "origin", branch);
+
+    // Commit C: reverts foo back to v1 (canceling A->B!) and modifies bar=v2
+    writeFileSync(join(s.repo, "foo.ts"), "v1\n");
+    writeFileSync(join(s.repo, "bar.ts"), "v2\n");
+    commitAll(s.repo);
+    const commitC = git(s.repo, "rev-parse", "HEAD").trim();
+
+    // Review measured from commit A to commit C never sees foo.ts!
+    await writeReviewedReceipt(s, { base: commitA });
+
+    // Pushing B..C includes reverting foo.ts (v2 -> v1), so A..C must NOT satisfy B..C!
+    const pushBC = prePush(s, `refs/heads/${branch}`, commitC, `refs/heads/${branch}`, commitB);
+    expect(pushBC.status).toBe(1);
+    expect(pushBC.stderr).toContain(UNREVIEWED);
+  });
+
+  it("omits reviewed_entries gracefully when serializing it would exceed the 64 KB receipt cap", () => {
+    const s = sandbox({ [BLOCK]: BLOCK_YAML });
+    const hugeEntries = Array.from({ length: 600 }, (_, i) => ({
+      path: `packages/very/long/nested/directory/structure/file-${String(i).padStart(4, "0")}.ts`,
+      mode: "100644",
+      blob: "a".repeat(40),
+    }));
+    const changeId = "b".repeat(64);
+    writeHomeReceipt(s.oqHome, s.repo, {
+      version: 1,
+      change_id: changeId,
+      kind: "complete",
+      verdict: "passed",
+      block_on_severity: "major",
+      base: { ref: "main", sha: "c".repeat(40) },
+      report: ".openqodex/reviews/x/report.md",
+      counts: null,
+      missing: null,
+      written_at: new Date().toISOString(),
+      reviewed_entries: hugeEntries,
+    });
+    const read = readHomeReceipt(s.oqHome, s.repo, changeId);
+    expect(read).not.toBeNull();
+    expect(read?.change_id).toBe(changeId);
+    expect(read?.reviewed_entries).toBeUndefined();
   });
 });

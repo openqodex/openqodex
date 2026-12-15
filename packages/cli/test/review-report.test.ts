@@ -67,6 +67,7 @@ import { DEPTH_ENV, redactStored } from "@openqodex/review";
 import type { ReviewerDriver, ReviewerSession, Turn } from "@openqodex/review";
 import { runReview } from "../src/review-run.js";
 import { reportFolderWriter, reviewOutputs, systemAlias } from "../src/pipeline.js";
+import { cliRunner, launcherPath } from "../src/launcher.js";
 import { readHomeLastReview, readHomeReceipt, readHomeRun } from "../src/receipts.js";
 import { run as findings } from "../src/commands/findings.js";
 import { CI_MARKERS } from "../src/telemetry/config.js";
@@ -210,7 +211,7 @@ describe("the receipt", () => {
     expect(html.endsWith("/report.html")).toBe(true);
     expect(md).toBe(html.replace(/report\.html$/, "report.md"));
     expect(existsSync(html) && existsSync(md)).toBe(true);
-    expect(lines.slice(-4, -2)).toEqual([`Report: ${html}`, `Markdown: ${md}`]);
+    expect(lines.slice(-5, -2)).toEqual([`Report: ${html}`, `Markdown: ${md}`, "Print findings in full: openqodex findings 1"]);
     expect(lines.at(-2)).toMatch(/^Review on every pull request: https:\/\/agents\.qodex\.ai\//);
     expect(lines.at(-1)).toContain("OpenQodex will comment once on your pull requests");
     // Progress is gone with --quiet; the paths are results, on stdout.
@@ -360,7 +361,7 @@ describe("findings <numbers>", () => {
     expect(out).toContain("2. Major security: Admin function callable by anyone");
     expect(out).toContain("Source: sqllint:function-default-public-execute");
     await expect(findings(["99", "--cwd", dir])).rejects.toThrow(/99 is not a finding of the last review/);
-    await expect(findings(["--cwd", dir])).rejects.toThrow(/name the findings/);
+    await expect(findings(["--cwd", dir])).rejects.toThrow(/name the findings.*observations and possible issues.*findings all/);
     await expect(findings(["1,x", "--cwd", dir])).rejects.toThrow(/not a finding number/);
   });
 
@@ -581,4 +582,17 @@ it("findings resolves possible issues after observations without changing all", 
   out = "";
   expect(await findings(["all", "--cwd", dir])).toBe(0);
   expect(out).not.toContain("Possible operation");
+});
+
+it("cliRunner uses the installed launcher when openqodex is not on PATH or when started via the launcher", () => {
+  const home = tempDir("oq-runner-");
+  expect(cliRunner(home, { PATH: "" }, "/tmp/bin.js")).toBe("openqodex");
+
+  const launcher = launcherPath(home);
+  mkdirSync(join(home, "bin"), { recursive: true });
+  writeFileSync(launcher, "#!/bin/sh\n");
+  // Launcher exists and openqodex is not on PATH -> returns launcher path
+  expect(cliRunner(home, { PATH: "" }, "/tmp/bin.js")).toBe(launcher);
+  // Started through the launcher -> returns launcher path even if PATH were populated
+  expect(cliRunner(home, { PATH: "/usr/bin", OPENQODEX_LAUNCHER: "/tmp/runtime/dist/bin.js" }, "/tmp/runtime/dist/bin.js")).toBe(launcher);
 });

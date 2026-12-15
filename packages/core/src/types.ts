@@ -250,6 +250,17 @@ export type ChangedFile = {
   binary: boolean;
 };
 
+// One canonical path entry from git's raw diff output, used by push receipts
+// to match committed pushes even when untracked or excluded files sat in the
+// work tree during the review.
+export type ChangeEntry = {
+  path: string;
+  mode: string;
+  blob: string | null;
+  untracked?: boolean;
+  excluded?: boolean;
+};
+
 // Exactly one representation of a file's retained patch. Read through diffText.
 export type DiffEntry = { path: string } & ({ text: string; file?: never } | { text?: never; file: string });
 
@@ -266,6 +277,9 @@ export type Change = {
   diff: string; // the in-memory portion of the three-lines-of-context diff
   // The same diff split per file, in the same order; absent where a caller built a Change by hand.
   diffs?: DiffEntry[];
+  // Canonical path entries (path, mode, blob) from git's raw diff, including
+  // untracked/excluded flags; absent where a caller built a Change by hand.
+  entries?: ChangeEntry[];
   notReviewed: string[]; // empty for changes; whole-repo scope keeps its listing rule
   // Hand-built changes may name text files whose changed lines are not
   // known: a review counts one as read only when the reviewer read all of it.

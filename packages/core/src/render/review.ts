@@ -286,8 +286,9 @@ function colorSeverity(c: ReturnType<typeof pc.createColors>, sev: Severity, tex
 //    scanner candidates.
 // 3. Reviewed line and Usage line (plus refused requests and convention notes).
 // 4. Report paths, findings command when blocked, and the hosted PR review URL.
-export function renderReceipt(report: Report, opts: { html: string; md: string; color?: boolean }): string {
+export function renderReceipt(report: Report, opts: { html: string; md: string; color?: boolean; runner?: string }): string {
   const c = pc.createColors(opts.color === true);
+  const runner = opts.runner ?? "openqodex";
   const record = report.completion;
   const complete = report.verdict !== "incomplete" && (record === undefined || record.status === "complete");
   const { ordered, open, rest, threshold } = openFindings(report);
@@ -321,8 +322,8 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
     }
     blockIncomplete.push(
       cause.timeout
-        ? `Run again with more time: ${c.bold("openqodex review --timeout 3600")}`
-        : `Run again: ${c.bold("openqodex review")}`,
+        ? `Run again with more time: ${c.bold(`${runner} review --timeout 3600`)}`
+        : `Run again: ${c.bold(`${runner} review`)}`,
     );
     blockIncomplete.push("An incomplete review does not block a push.");
   }
@@ -426,10 +427,13 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
 
   // Block 4: report paths and next commands.
   const blockNext: string[] = [`Report: ${opts.html}`, `Markdown: ${opts.md}`];
-  if (complete && report.verdict === "blocked" && open.length > 0) {
-    blockNext.push(`Print findings in full: ${c.bold(`openqodex findings ${open.map((_, i) => i + 1).join(",")}`)}`);
-  } else if (complete && report.verdict === "blocked" && notReviewed.length > 0) {
-    blockNext.push(`Review the unchecked scanner candidates, then run again: ${c.bold("openqodex review")}`);
+  if (complete && ordered.length > 0) {
+    const shown = open.length > 0 ? open : ordered;
+    const target = shown.length <= 10 ? shown.map((_, i) => i + 1).join(",") : "all";
+    blockNext.push(`Print findings in full: ${c.bold(`${runner} findings ${target}`)}`);
+  }
+  if (complete && report.verdict === "blocked" && open.length === 0 && notReviewed.length > 0) {
+    blockNext.push(`Review the unchecked scanner candidates, then run again: ${c.bold(`${runner} review`)}`);
   }
   blockNext.push(`Review on every pull request: ${CLOSING_URL}`);
 
