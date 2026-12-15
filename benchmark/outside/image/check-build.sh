@@ -19,7 +19,7 @@ context=$(dirname "$here")
 dockerfile="$here/Dockerfile"
 tag=${IMAGE_TAG:-openqodex-outside:local}
 # The built-in scanners of the openqodex version image/package.json pins
-# (0.23.0): 21 in toolchain.json beside uv, and sqllint, which runs inside it.
+# (0.30.0): 21 in toolchain.json beside uv, and sqllint, which runs inside it.
 expected=${EXPECTED_SCANNERS:-22}
 
 skip() {

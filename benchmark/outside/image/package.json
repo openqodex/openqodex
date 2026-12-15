@@ -5,6 +5,6 @@
   "description": "The outside benchmark's image: openqodex at one exact version, installed as users install it, and the Claude Code the ReviewBench entrypoint reviews with.",
   "dependencies": {
     "@anthropic-ai/claude-code": "2.1.331",
-    "openqodex": "0.23.0"
+    "openqodex": "0.30.0"
   }
 }
