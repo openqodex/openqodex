@@ -5,42 +5,44 @@ import { join } from "node:path";
 import { afterAll, expect, it } from "vitest";
 import { hunkRows } from "../../packages/core/src/index.js";
 import type { Change, ReviewUnit } from "@openqodex/core";
-import "./global-setup.js";
 import { demo, readJson, report, reportDir, run, stagedProviderEnv, writeConfig } from "./support.js";
 import { removeTempDirs } from "../temp-dirs.mjs";
 import { fixDemoSecret } from "../golden/fixture-secret.mjs";
 
 afterAll(removeTempDirs);
 
+// The documented part cap is 4,000 rendered rows (6 unified diff header rows
+// for a new file + 3,994 added lines) and 120 KB of rendered diff. Keeping
+// each line short keeps 3,994 rendered rows well under 120 KB, so the row cap
+// places the boundary between part 1 and part 2 at line 3,995 without needing
+// a prior measure run.
+const BOUNDARY = 3995;
+
 for (const repetitive of [false, true]) {
   it(repetitive ? "reviews repetitive hand-written code in parts and finds an unsampled defect" : "reviews every part of 9000 lines with a fresh finder per part", () => {
     const dir = demo(`big-code-${repetitive}`);
     fixDemoSecret(dir);
     const path = "big.ts";
-    const rows = Array.from({ length: 9000 }, (_, i) => repetitive ? `const n${i + 1} = unsafe(${i + 1});` : `export const distinct${i + 1} = ${i + 1};`);
+    const rows = Array.from({ length: 9000 }, (_, i) => repetitive ? `n = unsafe(${i + 1});` : `export let d${i + 1}=${i + 1};`);
+    rows[BOUNDARY - 2] = "if (value < 0) {";
+    rows[BOUNDARY - 1] = "  unsafe(value); }";
     writeFileSync(join(dir, path), rows.join("\n") + "\n");
     writeConfig(dir, "review:\n  stages: true\n");
-    const inspect = run(`big-parts-${repetitive}-measure`, dir, ["review", "--reviewer", "claude", "--skip", "semgrep,osv-scanner", "--no-color"], { env: stagedProviderEnv() });
-    expect(inspect.status, inspect.stderr).toBe(0);
-    const units = readJson<ReviewUnit[]>(join(reportDir(dir), "units.json"));
-    const parts = units.flatMap((u) => u.hunks).filter((h) => h.path === path);
-    expect(parts.length).toBeGreaterThanOrEqual(3);
-    const boundary = parts[1]!.start;
-    rows[boundary - 2] = "if (value < 0) {".padEnd(rows[boundary - 2]!.length);
-    rows[boundary - 1] = "  unsafe(value); }".padEnd(rows[boundary - 1]!.length);
-    writeFileSync(join(dir, path), rows.join("\n") + "\n");
-    // The boundary defect spans the last line of part 1 and the first of part 2,
-    // so no part's brief holds both halves: a finder raises it only after it
-    // reads the other half with its tool, and the verifier confirms it only
-    // after its own read. Both reads are asserted below.
-    const plants = [[`${40}`, "First part defect"], [`${8900}`, "Last part defect"], [`${boundary - 1}-${boundary}`, "Boundary defect"]] as const;
+    // The boundary defect spans the last line of part 1 (3994) and the first
+    // of part 2 (3995), so no part's brief holds both halves: a finder raises
+    // it only after it reads the other half with its tool, and the verifier
+    // confirms it only after its own read. Both reads are asserted below.
+    const plants = [[`${40}`, "First part defect"], [`${8900}`, "Last part defect"], [`${BOUNDARY - 1}-${BOUNDARY}`, "Boundary defect"]] as const;
     const result = run(`big-parts-${repetitive}`, dir, ["review", "--reviewer", "claude", "--skip", "semgrep,osv-scanner", "--no-color"], { env: stagedProviderEnv("claude", { OPENQODEX_STANDIN_PLANT: plants.map(([lines, title]) => `${path}:${lines}:${title}`).join(";") }) });
     expect(result.status, result.stderr).toBe(0);
     const saved = report(dir);
     expect(saved.completion!.status, JSON.stringify(saved.completion!.missing)).toBe("complete");
     for (const [, title] of plants) expect(saved.findings.some((f) => f.title === title)).toBe(true);
     const out = reportDir(dir);
-    const refs = readJson<ReviewUnit[]>(join(out, "units.json")).flatMap((u) => u.hunks).filter((h) => h.path === path);
+    const units = readJson<ReviewUnit[]>(join(out, "units.json"));
+    const refs = units.flatMap((u) => u.hunks).filter((h) => h.path === path);
+    expect(refs.length).toBeGreaterThanOrEqual(3);
+    expect(refs[1]!.start).toBe(BOUNDARY);
     const change = { files: [], diffs: [{ path, text: "@@ -0,0 +1,9000 @@\n" + rows.map((r) => `+${r}`).join("\n") + "\n" }], deletionPoints: new Map() } as Change;
     for (const h of refs) {
       const rendered = hunkRows(change, h);
@@ -62,17 +64,17 @@ for (const repetitive of [false, true]) {
     }
     // Every finder whose part holds one half of the boundary defect reads the
     // other half (both parts), and the verifier reads it again.
-    const straddling = readJson<import("@openqodex/core").TraceEntry[]>(join(out, "trace.json")).filter((t) => t.tool === "Read" && t.path === path && t.range && t.range[0] < boundary && t.range[1] >= boundary);
+    const straddling = readJson<import("@openqodex/core").TraceEntry[]>(join(out, "trace.json")).filter((t) => t.tool === "Read" && t.path === path && t.range && t.range[0] < BOUNDARY && t.range[1] >= BOUNDARY);
     // Each boundary unit has one finder session, and each holds one half, so
     // both must read across the edge.
-    const boundaryUnits = units.filter((u) => u.hunks.some((h) => h.path === path && h.start <= boundary && h.end >= boundary - 1));
+    const boundaryUnits = units.filter((u) => u.hunks.some((h) => h.path === path && h.start <= BOUNDARY && h.end >= BOUNDARY - 1));
     expect(boundaryUnits).toHaveLength(2);
     const expectedFinders = boundaryUnits.map((u) => `finder:${u.id}:all`);
     expect(straddling.filter((t) => t.session?.startsWith("finder")).map((t) => t.session).sort()).toEqual(expectedFinders.sort());
     expect(straddling.filter((t) => t.session?.startsWith("verifier")).length).toBeGreaterThanOrEqual(1);
     // The two other plants sit inside their parts, so no finder reads for them
     // (the stand-in verifier still reads near a part edge, as a real one may).
-    const elsewhere = readJson<import("@openqodex/core").TraceEntry[]>(join(out, "trace.json")).filter((t) => t.tool === "Read" && t.path === path && t.session?.startsWith("finder") && t.range && (t.range[1] < boundary - 1 || t.range[0] > boundary));
+    const elsewhere = readJson<import("@openqodex/core").TraceEntry[]>(join(out, "trace.json")).filter((t) => t.tool === "Read" && t.path === path && t.session?.startsWith("finder") && t.range && (t.range[1] < BOUNDARY - 1 || t.range[0] > BOUNDARY));
     expect(elsewhere, JSON.stringify(elsewhere)).toEqual([]);
     expect(readJson<{ delivered: { path: string }[] }[]>(join(out, "rounds.json")).flatMap((r) => r.delivered).filter((h) => h.path === path)).toEqual([]);
   });

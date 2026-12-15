@@ -20,7 +20,6 @@ import { chmodSync, cpSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Report } from "@openqodex/core";
-import "./global-setup.js";
 import { demo, readJson, reportDir, root, run } from "./support.js";
 import type { Result } from "./support.js";
 import { fixDemoSecret } from "../golden/fixture-secret.mjs";

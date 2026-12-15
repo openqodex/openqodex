@@ -14,7 +14,6 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import type { Report } from "@openqodex/core";
-import "./global-setup.js";
 import { git, modelTestsOff, readJson, reportDir, requireReviewer, reviewerMissing, run, writeConfig } from "./support.js";
 import { removeTempDirs, tempDir } from "../temp-dirs.mjs";
 

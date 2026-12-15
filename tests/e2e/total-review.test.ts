@@ -29,15 +29,14 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSy
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Candidate, Report } from "@openqodex/core";
-import "./global-setup.js";
-import { baseline, codexMissing, demo, generatedSecret, git, modelTestsOff, readJson, reportDir, requireReviewer, reviewerMissing, root, run, noReviewerEnv, snapshot, toolsHome } from "./support.js";
+import { baseline, codexMissing, demo, fileOqHome, generatedSecret, git, modelTestsOff, readJson, reportDir, requireReviewer, reviewerMissing, root, run, noReviewerEnv, snapshot } from "./support.js";
 import { removeTempDirs, tempDir } from "../temp-dirs.mjs";
 
 afterAll(removeTempDirs);
 
 type Bug = { id: string; file: string; lines: [number, number] };
 const expected = readJson<{ bugs: Bug[] }>(join(root, "examples/demo-repo/expected.json"));
-const ours = () => (existsSync(join(toolsHome, "checkouts")) ? readdirSync(join(toolsHome, "checkouts")).filter((n) => n.startsWith("work-")) : []);
+const ours = () => (existsSync(join(fileOqHome(), "checkouts")) ? readdirSync(join(fileOqHome(), "checkouts")).filter((n) => n.startsWith("work-")) : []);
 
 describe("without a reviewer", () => {
   it("4, 6. exits 2 with Full review unavailable, prints no finding and leaves no snapshot", () => {

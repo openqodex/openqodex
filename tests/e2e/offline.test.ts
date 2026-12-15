@@ -1,18 +1,29 @@
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Report } from "@openqodex/core";
-import { demo, listing, report, run, toolsHome } from "./support.js";
+import { demo, isolatedOqHome, listing, report, run, toolsHome } from "./support.js";
 import { removeTempDirs } from "../temp-dirs.mjs";
 
 afterAll(removeTempDirs);
 
 describe("scan --offline", () => {
-  let status: number | null; let found: Report; let before: Record<string, string>; let after: Record<string, string>;
+  let status: number | null;
+  let found: Report;
+  let beforePhysical: Record<string, string>;
+  let afterPhysical: Record<string, string>;
+  let beforeHome: Record<string, string>;
+  let afterHome: Record<string, string>;
   beforeAll(() => {
-    const dir = demo("offline"); mkdirSync(toolsHome, { recursive: true });
-    before = listing(toolsHome);
-    status = run("offline-scan", dir, ["scan", "--offline", "--format", "json"]).status;
-    after = listing(toolsHome);
+    const dir = demo("offline");
+    const physicalTools = join(toolsHome, "tools");
+    mkdirSync(physicalTools, { recursive: true });
+    const oqHome = isolatedOqHome("oq-offline-home-");
+    beforePhysical = existsSync(physicalTools) ? listing(physicalTools) : {};
+    beforeHome = listing(oqHome);
+    status = run("offline-scan", dir, ["scan", "--offline", "--format", "json"], { tools: oqHome }).status;
+    afterPhysical = existsSync(physicalTools) ? listing(physicalTools) : {};
+    afterHome = listing(oqHome);
     found = report(dir);
   }, 300_000);
 
@@ -24,7 +35,8 @@ describe("scan --offline", () => {
       ["kubeconform", "offline, schema downloads are off"],
     ]);
   });
-  it("downloads or writes nothing in the tools folder", () => {
-    expect(after).toEqual(before);
+  it("downloads or writes nothing in the tools folder or the scenario home", () => {
+    expect(afterPhysical).toEqual(beforePhysical);
+    expect(afterHome).toEqual(beforeHome);
   });
 });

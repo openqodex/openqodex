@@ -29,6 +29,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, 
 import { delimiter, dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { removeTempDirs, tempDir } from "../temp-dirs.mjs";
+import { developerEnv, latestReviewDir } from "./support.js";
 
 afterAll(removeTempDirs);
 
@@ -74,17 +75,13 @@ function home(): string {
 }
 
 function review(dir: string, oqHome: string, path: string, extraArgs: string[] = []): { status: number | null; stdout: string; stderr: string } {
-  const env: NodeJS.ProcessEnv = { ...process.env, HOME: tempDir("oq-agy-e2e-user-"), OPENQODEX_HOME: oqHome, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", OPENQODEX_AUTO_UPDATE: "0", PATH: [path, dirname(process.execPath), process.env.PATH].join(delimiter) };
+  const userHome = tempDir("oq-agy-e2e-user-");
+  const env: NodeJS.ProcessEnv = { ...developerEnv(process.env), HOME: userHome, USERPROFILE: userHome, OPENQODEX_HOME: oqHome, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(userHome, ".gitconfig"), PATH: [path, dirname(process.execPath), process.env.PATH].join(delimiter) };
   for (const k of ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CURSOR_AGENT", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "NODE_OPTIONS", "OPENQODEX_REVIEW_DEPTH", "OPENQODEX_ANTIGRAVITY"]) delete env[k];
   const p = spawnSync(process.execPath, [bin, "review", "--no-install", "--only", "sqllint", "--no-color", ...extraArgs], { cwd: dir, env, encoding: "utf8", timeout: 240_000 });
   return { status: p.status, stdout: p.stdout ?? "", stderr: p.stderr ?? String(p.error ?? "") };
 }
 
-function runDir(dir: string): string {
-  const reviews = join(dir, ".openqodex/reviews");
-  // `history` beside the runs is the local review history, not a run.
-  return readdirSync(reviews).filter((d) => d !== "history").map((d) => join(reviews, d)).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0]!;
-}
 const json = <T>(path: string): T => JSON.parse(readFileSync(path, "utf8")) as T;
 const receipts = (oqHome: string): { kind: string }[] => {
   const dir = join(oqHome, "receipts");
@@ -100,7 +97,7 @@ describe.skipIf(process.platform !== "darwin")("an Antigravity review through th
     const oqHome = home();
     const r = review(dir, oqHome, agy({}));
     expect([0, 1], r.stderr).toContain(r.status);
-    const run = runDir(dir);
+    const run = latestReviewDir(dir);
     const report = json<{ completion: Completion; findings: { title: string; file_path: string; line_number: number }[]; notes?: string[] }>(join(run, "report.json"));
     expect(report.completion.status).toBe("complete");
     expect(report.completion.reviewer.driver).toBe("antigravity");
@@ -120,7 +117,7 @@ describe.skipIf(process.platform !== "darwin")("an Antigravity review through th
     const first = { events: [{ sessionUpdate: "tool_call", toolCallId: "w1", name: "search_web", args: { query: "x" }, status: "completed", kind: "fetch" }], answer: "{}" };
     const r = review(dir, oqHome, agy({ first }));
     expect(r.status, r.stderr).not.toBe(0);
-    const report = json<{ completion: Completion }>(join(runDir(dir), "report.json"));
+    const report = json<{ completion: Completion }>(join(latestReviewDir(dir), "report.json"));
     expect(report.completion.status).toBe("incomplete");
     expect(report.completion.missing[0]).toBe("the reviewer used a tool it was not given (search_web)");
     expect(receipts(oqHome).filter((x) => x.kind === "complete")).toEqual([]);
@@ -131,7 +128,7 @@ describe.skipIf(process.platform !== "darwin")("an Antigravity review through th
     const oqHome = home();
     const r = review(dir, oqHome, agy({ lateWrite: "late.txt" }));
     expect(r.status, r.stderr).not.toBe(0);
-    const report = json<{ completion: Completion }>(join(runDir(dir), "report.json"));
+    const report = json<{ completion: Completion }>(join(latestReviewDir(dir), "report.json"));
     expect(report.completion.status).toBe("incomplete");
     expect(report.completion.missing).toContain("the snapshot changed while the reviewer read it");
     expect(receipts(oqHome).filter((x) => x.kind === "complete")).toEqual([]);
@@ -147,7 +144,7 @@ describe.skipIf(process.platform !== "darwin")("an Antigravity review through th
       const oqHome = home();
       const r = review(dir, oqHome, agy(kase));
       expect(r.status, r.stderr).not.toBe(0);
-      const report = json<{ completion: Completion }>(join(runDir(dir), "report.json"));
+      const report = json<{ completion: Completion }>(join(latestReviewDir(dir), "report.json"));
       expect(report.completion.status).toBe("incomplete");
       expect(report.completion.missing).toContain("the reviewer used a tool it was not given (run_command)");
       expect(receipts(oqHome).filter((x) => x.kind === "complete")).toEqual([]);
@@ -159,7 +156,7 @@ describe.skipIf(process.platform !== "darwin")("an Antigravity review through th
     const oqHome = home();
     const r = review(dir, oqHome, agy({ crash: { stderr: "fatal: dev@example.com token ya29.A0ARrdaM-secret-token\n", code: 3 } }));
     expect(r.status, r.stderr).not.toBe(0);
-    const run = runDir(dir);
+    const run = latestReviewDir(dir);
     expect(readFileSync(join(run, "report.json"), "utf8")).toContain("the reviewer exited (exit 3) before it answered");
     const kept = [...readdirSync(run, { recursive: true }).map(String).map((f) => join(run, f)), ...readdirSync(oqHome, { recursive: true }).map(String).map((f) => join(oqHome, f))].filter((f) => statSync(f).isFile());
     expect(kept.some((f) => f.includes("receipts"))).toBe(true);
@@ -176,7 +173,7 @@ describe.skipIf(process.platform !== "darwin")("an Antigravity review through th
     const oqHome = home();
     const r = review(dir, oqHome, agy({ version: "1.10.0" }), ["--reviewer", "antigravity"]);
     expect([0, 1], r.stderr).toContain(r.status);
-    const report = json<{ completion: Completion & { reviewer: { version: string } } }>(join(runDir(dir), "report.json"));
+    const report = json<{ completion: Completion & { reviewer: { version: string } } }>(join(latestReviewDir(dir), "report.json"));
     expect(report.completion.status).toBe("complete");
     expect(report.completion.reviewer.driver).toBe("antigravity");
     expect(report.completion.reviewer.version).toBe("1.10.0");
@@ -197,7 +194,7 @@ describe.skipIf(process.platform !== "darwin")("an Antigravity review through th
     const r = review(dir, oqHome, agy({ version: "1.5.23" }));
     expect([0, 1], r.stderr).toContain(r.status);
     expect(r.stderr).not.toMatch(/unknown key/i);
-    const report = json<{ completion: Completion }>(join(runDir(dir), "report.json"));
+    const report = json<{ completion: Completion }>(join(latestReviewDir(dir), "report.json"));
     expect(report.completion.status).toBe("complete");
   });
 });

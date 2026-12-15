@@ -8,8 +8,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import "./global-setup.js";
-import { root, rustHome, skipNetwork, toolsHome } from "./support.js";
+import { developerEnv, fileOqHome, root, rustHome, skipNetwork, verifyBuildProvenance } from "./support.js";
 import { removeTempDirs, tempDir } from "../temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -21,12 +20,13 @@ type Result = { status: number | null; stdout: string; stderr: string };
 // this file's own for the case repositories and the run's own home, which
 // run.mjs keeps for inspection.
 function bench(args: string[], env: NodeJS.ProcessEnv = {}): Result {
+  const userHome = tempDir("oq-bench-user-");
   const p = spawnSync(process.execPath, [join(root, "benchmark/run.mjs"), ...args], {
     cwd: root,
     encoding: "utf8",
     timeout: 600_000,
     maxBuffer: 16 * 1024 * 1024,
-    env: { ...process.env, HOME: tempDir("oq-bench-user-"), TMPDIR: tempDir("oq-bench-tmp-"), OPENQODEX_HOME: toolsHome, OPENQODEX_AUTO_UPDATE: "0", ...rustHome(), ...env },
+    env: { ...developerEnv(process.env), HOME: userHome, USERPROFILE: userHome, TMPDIR: tempDir("oq-bench-tmp-"), OPENQODEX_HOME: fileOqHome(), ...rustHome(), ...env },
   });
   return { status: p.status, stdout: p.stdout ?? "", stderr: p.stderr ?? String(p.error ?? "") };
 }
@@ -46,10 +46,9 @@ function overlay(name: string, body: string): { config: string; bin: string } {
 }
 
 beforeAll(() => {
-  // The run refuses a bundle benchmark/build-cli.mjs did not record.
-  const p = spawnSync(process.execPath, [join(root, "benchmark/build-cli.mjs")], { cwd: root, encoding: "utf8", timeout: 600_000 });
-  if (p.status !== 0) throw new Error(`benchmark/build-cli.mjs exited ${p.status}: ${p.stderr}`);
-}, 600_000);
+  // Reuse the CLI build and provenance recorded once by globalSetup.
+  verifyBuildProvenance();
+});
 
 describe.skipIf(skipNetwork("scanner-only benchmark (semgrep rule packs, osv.dev)"))("two scanner-only runs differ and nobody notices", () => {
   it("scans the planted cases twice on one build, with identical scores and samples, and records the inputs and the time of each pass", () => {
@@ -96,7 +95,7 @@ describe.skipIf(skipNetwork("scanner-only benchmark (semgrep rule packs, osv.dev
 describe("an overlay scanner runs without the trust step", () => {
   it("runs the overlay's scanner after the run's own trust step, in the run's own home, and records what was approved", () => {
     const { config, bin } = overlay("overlay-check", ["cat <<'EOF'", sarif("overlay finding"), "EOF"].join("\n"));
-    const trustFile = join(toolsHome, "trust.json");
+    const trustFile = join(fileOqHome(), "trust.json");
     const before = existsSync(trustFile) ? readFileSync(trustFile, "utf8") : null;
     const out = join(tempDir("oq-bench-scan-"), "run");
     const r = bench(["--mode", "scan", "--cases", "flask-path-traversal", "--allow-missing-scanners", "--scanner-config", config, "--out", out], { PATH: `${bin}:${process.env.PATH}` });

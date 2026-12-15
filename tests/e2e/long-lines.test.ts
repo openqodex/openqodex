@@ -8,7 +8,6 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, expect, it } from "vitest";
 import type { ReviewUnit, TraceEntry } from "@openqodex/core";
-import "./global-setup.js";
 import { baseline, demo, git, readJson, report, reportDir, run, stagedProviderEnv, writeConfig } from "./support.js";
 import { fixDemoSecret } from "../golden/fixture-secret.mjs";
 import { removeTempDirs } from "../temp-dirs.mjs";

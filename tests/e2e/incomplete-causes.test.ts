@@ -7,8 +7,7 @@ import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, expect, it } from "vitest";
 import type { CompletionRecord, GateReceipt, TraceEntry } from "@openqodex/core";
-import "./global-setup.js";
-import { demo, readJson, report, reportDir, root, run, stagedProviderEnv, toolsHome, writeConfig } from "./support.js";
+import { demo, isolatedOqHome, readJson, report, reportDir, root, run, stagedProviderEnv, writeConfig } from "./support.js";
 import { fixDemoSecret } from "../golden/fixture-secret.mjs";
 import { removeTempDirs, tempDir } from "../temp-dirs.mjs";
 
@@ -19,7 +18,7 @@ function review(label: string, session: string, tool: string, path: string, refu
   // The project lists the reviewer --reviewer names, so the run writes the
   // push record read below.
   writeConfig(dir, `review:\n  stages: ${stages}\n  reviewers:\n    - tool: claude\n`);
-  const tools = toolsHome;
+  const tools = isolatedOqHome("oq-incomplete-home-");
   const env = stagedProviderEnv("claude", {
     OPENQODEX_STANDIN_TOOL_SESSION: session,
     OPENQODEX_STANDIN_TOOL_NAME: tool,

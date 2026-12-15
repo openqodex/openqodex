@@ -2,7 +2,6 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import "./global-setup.js";
 import type { RulePack, ScannerRunSummary } from "@openqodex/core";
 import { createToolResolver, readRulePack, rulePackHash } from "../../packages/scanners/dist/index.js";
 import { demo, git, report, run, toolsHome } from "./support.js";

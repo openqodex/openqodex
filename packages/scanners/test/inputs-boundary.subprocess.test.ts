@@ -6,7 +6,7 @@
 // case plants such a link to a sentinel outside the repository that no one
 // can read, so a scanner that followed it fails with a permission error,
 // and asserts the scanner neither failed on it nor reported anything there.
-// Run by the end-to-end config (tests/e2e/adapters.test.ts).
+// Run by the end-to-end config (vitest.e2e.config.ts).
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";

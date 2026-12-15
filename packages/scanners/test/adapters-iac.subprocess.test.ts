@@ -3,7 +3,7 @@
 // invocation, its output parser, where its findings are anchored, the
 // changed-line filter and tool resolution together; the proxy cases hold
 // what each one sends, and the planted settings what each one never loads.
-// Run by the end-to-end config (tests/e2e/adapters.test.ts).
+// Run by the end-to-end config (vitest.e2e.config.ts).
 //
 // The tools are installed beforehand with `openqodex doctor --install` (the
 // end-to-end setup does it); these cases never install one themselves, and

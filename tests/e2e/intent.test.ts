@@ -7,7 +7,6 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { afterAll, expect, it } from "vitest";
-import "./global-setup.js";
 import { demo, git, readJson, reportDir, run, stagedProviderEnv, writeConfig } from "./support.js";
 import { fixDemoSecret } from "../golden/fixture-secret.mjs";
 import { removeTempDirs } from "../temp-dirs.mjs";

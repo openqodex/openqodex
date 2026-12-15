@@ -8,8 +8,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Report, RunManifest } from "@openqodex/core";
-import "./global-setup.js";
-import { bin, git, readJson, run, toolsHome, writeConfig } from "./support.js";
+import { bin, developerEnv, fileOqHome, git, readJson, run, writeConfig } from "./support.js";
 import type { Result } from "./support.js";
 import { removeTempDirs, tempDir } from "../temp-dirs.mjs";
 
@@ -255,7 +254,7 @@ describe("review <target>: settings and what runs", () => {
     const cwd = readFileSync(where, "utf8").trim();
     expect(cwd).not.toBe(r.dev);
     expect(cwd.endsWith("/tree")).toBe(true);
-    expect(cwd).toContain(`${realpathSync(toolsHome).replace(/^\/private/, "")}/checkouts/`);
+    expect(cwd).toContain(`${realpathSync(fileOqHome()).replace(/^\/private/, "")}/checkouts/`);
   });
 
   it("runs no hook and no filter from the repo's config while checking out the target", () => {
@@ -534,7 +533,9 @@ describe("a change that only deletes code", () => {
 // The CLI as a child that runs alongside another, with the same environment as `run`.
 function runAsync(cwd: string, args: string[]): Promise<string> {
   const home = tempDir("oq-e2e-user-");
-  const env = { ...process.env, HOME: home, OPENQODEX_HOME: toolsHome, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", OPENQODEX_AUTO_UPDATE: "0" };
+  const env: NodeJS.ProcessEnv = { ...developerEnv(process.env), HOME: home, USERPROFILE: home, OPENQODEX_HOME: fileOqHome(), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(home, ".gitconfig") };
+  delete env.CLAUDE_CONFIG_DIR;
+  delete env.CODEX_HOME;
   return new Promise((done, fail) => {
     const child = spawn(process.execPath, [bin, ...args], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
     let out = "";

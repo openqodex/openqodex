@@ -6,32 +6,30 @@
 // Exhausting the aggregate line-mapping budget loses the remaining advisories.
 // Adding a sibling to package-lock.json edits the root dependency comma or adds
 // a superstring package at the same version, falsely counting an untouched advisory.
-import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import type { Report, ScanResult } from "@openqodex/core";
+import { git as runGit, run } from "./support.js";
+import { removeTempDirs, tempDir } from "../temp-dirs.mjs";
 
-const bin = new URL("../../packages/cli/dist/bin.js", import.meta.url).pathname;
-const roots: string[] = [];
-afterAll(() => { for (const root of roots) rmSync(root, { recursive: true, force: true }); });
+afterAll(removeTempDirs);
+let runSeq = 0;
 const lock = (version: string) => JSON.stringify({ name: "tiny", version: "1.0.0", lockfileVersion: 3, packages: { "": { name: "tiny", version: "1.0.0" }, "node_modules/lodash": { version } } }, null, 2) + "\n";
 function repo(file = "package-lock.json", version = "4.17.15", paddingMb = 0) {
-  const root = mkdtempSync(join(tmpdir(), "oq-dependency-tree-")); roots.push(root);
+  const root = tempDir("oq-dependency-tree-");
   mkdirSync(join(root, "src")); mkdirSync(dirname(join(root, file)), { recursive: true });
   writeFileSync(join(root, file), lock(version));
   for (let i = 0; i < paddingMb; i++) appendFileSync(join(root, file), " ".repeat(1024 * 1024));
   writeFileSync(join(root, "src/app.js"), "export const value = 1;\n");
   writeFileSync(join(root, ".gitignore"), "output/\n.openqodex/\n");
   writeFileSync(join(root, ".openqodex.yaml"), "version: 1\ngraph:\n  enabled: false\n");
-  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@openqodex.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: root });
-  git("init", "-q"); git("add", "."); git("commit", "-qm", "Baseline");
+  runGit(root, "init", "-q"); runGit(root, "add", "."); runGit(root, "commit", "-qm", "Baseline");
   writeFileSync(join(root, "src/app.js"), "export const value = 2;\n");
   return root;
 }
 function command(root: string, args: string[]) {
-  return spawnSync(process.execPath, [bin, ...args], { cwd: root, encoding: "utf8", timeout: 180_000, env: { ...process.env, OPENQODEX_HOME: process.env.OPENQODEX_E2E_HOME ?? process.env.OPENQODEX_HOME, OPENQODEX_AUTO_UPDATE: "0" } });
+  return run(`dep-tree-${++runSeq}`, root, args, { timeout: 180_000 });
 }
 function scan(root: string, extra: string[] = []) {
   const output = join(root, "output");
@@ -62,7 +60,7 @@ describe("dependency tree", () => {
       join(root, "package-lock.json"),
       JSON.stringify({ name: "tiny", version: "1.0.0", lockfileVersion: 3, packages: { "": { name: "tiny", version: "1.0.0" } } }, null, 2) + "\n",
     );
-    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@openqodex.invalid", "-c", "commit.gpgsign=false", "commit", "-aqm", "Drop lodash"], { cwd: root });
+    runGit(root, "commit", "-aqm", "Drop lodash");
     writeFileSync(join(root, "package-lock.json"), lock("4.17.15"));
     const { report, scan: result } = scan(root);
     expect(result.candidates.some((c) => c.ruleId === "GHSA-35jh-r3h4-6jhm")).toBe(true);
@@ -106,9 +104,8 @@ describe("dependency tree", () => {
       writeFileSync(join(root, file), lock("4.17.15"));
       for (let i = 0; i < 24; i++) appendFileSync(join(root, file), " ".repeat(1024 * 1024));
     }
-    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@openqodex.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: root });
-    git("add", "--", ...paths);
-    git("commit", "-qm", "Add tree lockfiles");
+    runGit(root, "add", "--", ...paths);
+    runGit(root, "commit", "-qm", "Add tree lockfiles");
     const { report, scan: result } = scan(root);
     expect(result.candidates).toEqual([]);
     for (const file of paths) expect(report.outside_change).toContainEqual(expect.objectContaining({ file_path: file, title: "GHSA-35jh-r3h4-6jhm" }));
@@ -144,7 +141,7 @@ describe("dependency tree", () => {
   });
 
   it("keeps an untouched vulnerable dependency outside the change when adding a sibling edits its root dependency comma", () => {
-    const root = mkdtempSync(join(tmpdir(), "oq-dependency-tree-")); roots.push(root);
+    const root = tempDir("oq-dependency-tree-");
     const baselineLock = JSON.stringify({
       name: "tiny",
       version: "1.0.0",
@@ -180,8 +177,7 @@ describe("dependency tree", () => {
     writeFileSync(join(root, "package-lock.json"), baselineLock);
     writeFileSync(join(root, ".gitignore"), "output/\n.openqodex/\n");
     writeFileSync(join(root, ".openqodex.yaml"), "version: 1\ngraph:\n  enabled: false\n");
-    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@openqodex.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: root });
-    git("init", "-q"); git("add", "."); git("commit", "-qm", "Baseline");
+    runGit(root, "init", "-q"); runGit(root, "add", "."); runGit(root, "commit", "-qm", "Baseline");
     writeFileSync(join(root, "package-lock.json"), updatedLock);
 
     const { report, scan: result } = scan(root, ["--block-on-severity", "minor"]);
@@ -204,7 +200,7 @@ describe("dependency tree", () => {
   });
 
   it("keeps an untouched vulnerable dependency outside the change when an added superstring package shares its version", () => {
-    const root = mkdtempSync(join(tmpdir(), "oq-dependency-tree-")); roots.push(root);
+    const root = tempDir("oq-dependency-tree-");
     const baselineLock = JSON.stringify({
       name: "tiny",
       version: "1.0.0",
@@ -229,8 +225,7 @@ describe("dependency tree", () => {
     writeFileSync(join(root, "package-lock.json"), baselineLock);
     writeFileSync(join(root, ".gitignore"), "output/\n.openqodex/\n");
     writeFileSync(join(root, ".openqodex.yaml"), "version: 1\ngraph:\n  enabled: false\n");
-    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@openqodex.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: root });
-    git("init", "-q"); git("add", "."); git("commit", "-qm", "Baseline");
+    runGit(root, "init", "-q"); runGit(root, "add", "."); runGit(root, "commit", "-qm", "Baseline");
     writeFileSync(join(root, "package-lock.json"), updatedLock);
 
     const { report, scan: result } = scan(root, ["--block-on-severity", "minor"]);

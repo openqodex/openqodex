@@ -1,5 +1,4 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import "./global-setup.js";
 import { demo, report, run, writeConfig } from "./support.js";
 import { removeTempDirs } from "../temp-dirs.mjs";
 
