@@ -583,11 +583,10 @@ const LINE_BREAK = /[\r\n]/;
 // oxlint-disable-next-line no-control-regex
 const CONTROL_CHAR = /[\u0000-\u001f\u007f-\u009f]/;
 
-// Strip inline backtick spans (`...`), double-quoted snippets ("..."), and
-// boundary-bounded single-quoted snippets ('...') before checking prose rules,
-// so quoting code (such as a control-character regex literal or a string with
-// an em dash) does not trigger false prose rejections while apostrophes in
-// contractions like "don't" or "users'" never hide prose outside quotes.
+// Strip inline backtick spans (`...`) and double-quoted snippets ("...")
+// before checking prose em dashes, so quoting source code that contains an em
+// dash does not trigger a false prose rejection while apostrophes and raw
+// control characters never bypass plain-text checks.
 function stripQuotedCodeSpans(text: string): string {
   let out = "";
   for (let i = 0; i < text.length; ) {

@@ -278,7 +278,9 @@ function colorSeverity(c: ReturnType<typeof pc.createColors>, sev: Severity, tex
 //    findings, observations, possible issues, outside results, and unchecked
 //    scanner candidates.
 // 3. Reviewed line and Usage line (plus refused requests and convention notes).
-// 4. Report paths, findings command when blocked, and the hosted PR review URL.
+// 4. Report paths, findings command when a complete review has findings (or
+//    re-run hint when blocked solely by unchecked candidates), and the hosted
+//    PR review URL.
 export function renderReceipt(report: Report, opts: { html: string; md: string; color?: boolean; runner?: string }): string {
   const c = pc.createColors(opts.color === true);
   const runner = opts.runner ?? "openqodex";
