@@ -296,7 +296,7 @@ const full = expression(jobs.gate?.steps?.find((s) => s.uses === "./.github/acti
 const label = /contains\(github\.event\.pull_request\.labels\.\*\.name, '([^']+)'\)/.exec(full ?? "")?.[1];
 const releaseBranch = /github\.head_ref == '([^']+)'/.exec(full ?? "")?.[1];
 const pushBranches = ci.on?.push?.branches ?? [];
-const shape = `inputs.full == true || (github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, '${label}') || github.head_ref == '${releaseBranch}'))`;
+const shape = `inputs.full == true || (github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, '${label}') || (github.head_ref == '${releaseBranch}' && github.event.pull_request.head.repo.full_name == github.repository)))`;
 const events = Object.keys(ci.on ?? {}).sort().join(", ");
 if (full === null) fail(CI, "the Gate job's action step has no full condition");
 else if (full !== shape) fail(CI, "the full condition is not the input full, the label or the release branch; update AGENTS.md and this check");

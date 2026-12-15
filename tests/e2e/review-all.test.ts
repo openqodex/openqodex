@@ -151,7 +151,7 @@ it("review --all survives a file of 400,000 short lines and still finds a patter
 });
 
 it("review --all on a clean repo says the scanners found nothing", () => {
-  const r = run("all-clean", baseline(), ["review", "--all", "--agent", "--skip", "semgrep,osv-scanner"]);
+  const r = run("all-clean", baseline(), ["review", "--all", "--agent"]);
   expect(r.status).toBe(0);
   expect(r.stdout).toContain("Nothing from the scanners: no scanner reported anything in this repository.");
   expect(r.stdout).toContain("None: the scanners reported nothing.");

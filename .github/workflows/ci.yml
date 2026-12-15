@@ -86,11 +86,11 @@ jobs:
         with:
           # The full gate's condition. The two jobs below carry the same
           # expression: a job's if cannot read a shared value.
-          full: ${{ inputs.full == true || (github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'full-ci') || github.head_ref == 'changeset-release/main')) }}
+          full: ${{ inputs.full == true || (github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'full-ci') || (github.head_ref == 'changeset-release/main' && github.event.pull_request.head.repo.full_name == github.repository))) }}
 
   gate-macos:
     name: Gate (macos-latest)
-    if: ${{ inputs.full == true || (github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'full-ci') || github.head_ref == 'changeset-release/main')) }}
+    if: ${{ inputs.full == true || (github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'full-ci') || (github.head_ref == 'changeset-release/main' && github.event.pull_request.head.repo.full_name == github.repository))) }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -107,7 +107,7 @@ jobs:
   # scripts/gate.sh does not run it: it needs Ruby and Go.
   bench-scan:
     name: Scanner-only benchmark
-    if: ${{ inputs.full == true || (github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'full-ci') || github.head_ref == 'changeset-release/main')) }}
+    if: ${{ inputs.full == true || (github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'full-ci') || (github.head_ref == 'changeset-release/main' && github.event.pull_request.head.repo.full_name == github.repository))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

@@ -28,8 +28,8 @@ for (const repetitive of [false, true]) {
     rows[BOUNDARY - 1] = "  unsafe(value); }";
     writeFileSync(join(dir, path), rows.join("\n") + "\n");
     writeConfig(dir, "review:\n  stages: true\n");
-    // The boundary defect spans the last line of part 1 (3999) and the first
-    // of part 2 (4000), so no part's brief holds both halves: a finder raises
+    // The boundary defect spans the last line of part 1 (3994) and the first
+    // of part 2 (3995), so no part's brief holds both halves: a finder raises
     // it only after it reads the other half with its tool, and the verifier
     // confirms it only after its own read. Both reads are asserted below.
     const plants = [[`${40}`, "First part defect"], [`${8900}`, "Last part defect"], [`${BOUNDARY - 1}-${BOUNDARY}`, "Boundary defect"]] as const;

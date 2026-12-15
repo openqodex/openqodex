@@ -30,10 +30,24 @@ export function developerEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.Proc
   return out;
 }
 
-// A private OpenQodex home whose `tools/` directory links only to immutable
-// built-in scanner directories inside `toolsHome/tools` (mirroring
-// benchmark/run.mjs), keeping trust.json, custom scanners, config.yaml,
-// receipts/, checkouts/, reviews/, graph/, prepared.json and caches private.
+const WARM_CACHES = ["cargo-deny", "golangci", "kubeconform"] as const;
+
+function hasInstalledVersion(toolDir: string): boolean {
+  if (existsSync(join(toolDir, ".error"))) return false;
+  try {
+    return readdirSync(toolDir, { withFileTypes: true }).some(
+      (v) => (v.isDirectory() || v.isSymbolicLink()) && existsSync(join(toolDir, v.name, ".installed")),
+    );
+  } catch {
+    return false;
+  }
+}
+
+// A private OpenQodex home whose `tools/` directory links only to finished,
+// immutable built-in scanner directories inside `toolsHome/tools` (mirroring
+// benchmark/run.mjs) and copies warm scanner caches (never symlinking them),
+// keeping trust.json, custom scanners, config.yaml, receipts/, checkouts/,
+// reviews/, graph/, prepared.json and cache writes completely private.
 export function isolatedOqHome(prefix = "oq-e2e-oqhome-"): string {
   const dir = tempDir(prefix);
   const dstTools = join(dir, "tools");
@@ -42,8 +56,14 @@ export function isolatedOqHome(prefix = "oq-e2e-oqhome-"): string {
   if (existsSync(warmTools)) {
     for (const e of readdirSync(warmTools, { withFileTypes: true })) {
       if ((!e.isDirectory() && !e.isSymbolicLink()) || e.name === "custom" || e.name === "_trust") continue;
-      symlinkSync(join(warmTools, e.name), join(dstTools, e.name));
+      const srcTool = join(warmTools, e.name);
+      if (e.name !== "uv-python" && !hasInstalledVersion(srcTool)) continue;
+      symlinkSync(srcTool, join(dstTools, e.name));
     }
+  }
+  for (const name of WARM_CACHES) {
+    const srcCache = join(toolsHome, "cache", name);
+    if (existsSync(srcCache)) cpSync(srcCache, join(dir, "cache", name), { recursive: true });
   }
   return dir;
 }
@@ -253,8 +273,6 @@ export function skipNetwork(name: string): boolean {
   process.stdout.write(`${name}: skipped because OPENQODEX_E2E_OFFLINE=1\n`);
   return true;
 }
-export function printReceipt(): void { process.stdout.write(`Receipt: ${receipt}\n`); }
-export function installed(): boolean { return existsSync(join(receipt, "doctor-install", "exit-code.txt")); }
 
 // Rust's folders under the real home, as a developer's shell names them,
 // when the environment does not name them already. Each command runs with
