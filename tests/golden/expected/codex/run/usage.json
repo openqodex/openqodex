@@ -83,16 +83,30 @@
       "costUsd": null,
       "outcome": "ok",
       "durationMs": "<DURATION_MS>"
+    },
+    {
+      "callId": "verifier:u1:6-1",
+      "reviewer": "verifier:u1:6",
+      "purpose": "verify",
+      "attempt": 1,
+      "model": null,
+      "inputTokens": 1000,
+      "outputTokens": 500,
+      "freshInputTokens": 1000,
+      "cacheReadTokens": 0,
+      "costUsd": null,
+      "outcome": "ok",
+      "durationMs": "<DURATION_MS>"
     }
   ],
   "totals": {
-    "attempts": 6,
-    "invoked": 6,
+    "attempts": 7,
+    "invoked": 7,
     "failed": 0,
     "refused": 0,
-    "inputTokens": 6000,
-    "outputTokens": 3000,
-    "freshInputTokens": 6000,
+    "inputTokens": 7000,
+    "outputTokens": 3500,
+    "freshInputTokens": 7000,
     "cacheReadTokens": 0,
     "cacheWriteTokens": null,
     "costUsd": null

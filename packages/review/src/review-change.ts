@@ -87,6 +87,8 @@ import type {
   ReviewerEntry,
   ChangeScope,
   CompletionRecord,
+  DeletionPoint,
+  DiffCoverage,
   ModelCompletionRecord,
   Config,
   Display,
@@ -199,6 +201,8 @@ export type IntentQuery = {
   target: RunTarget | null;
   pullRequest: PullRequestText | null;
   uncommitted: boolean;
+  trackedOnly?: boolean;
+  committed?: boolean;
   only?: ScannerSource[];
   skip?: ScannerSource[];
 };
@@ -397,6 +401,11 @@ export type ReviewDeps = {
   // Off-thread prep runner for the server profile (prep-thread.ts). Left out
   // on the laptop, where graph build, packet writing and neighbourhood run inline.
   serverPrep?: ServerPrepRunner;
+  // Optional hook returning paths of currently untracked files already reviewed
+  // unchanged under the same policy and OpenQodex version. Those files are still
+  // scanned by deterministic scanners and recorded in the receipt, but omitted
+  // from AI finder units and model briefs.
+  unchangedUntracked?: (args: { change: Change; instructionsHash: string | null }) => ReadonlySet<string> | Promise<ReadonlySet<string>>;
 };
 
 export type ReviewCoreResult =
@@ -874,22 +883,58 @@ async function prepare(inputs: ReviewInputs, deps: ReviewDeps, scanHost: ScanHos
     noLines();
     return null;
   }
+  // Emit the scope and untracked-file notice immediately before scanning starts
+  // so the developer sees what is in scope without waiting for scanners first.
+  say(reviewScopeLine(change));
   clock.enter("scan");
-  // Hold the final Scanners: summary until reviewScopeLine has printed with
-  // secrets redacted, so a secret in a file name is never printed to stderr
-  // while keeping the progress line order unchanged.
-  let stage: string | null = null;
-  const scopedHost: ScanHost = {
-    ...scanHost,
-    onProgress: (line) => {
-      if (line.startsWith("Scanners:")) stage = line;
-      else scanHost.onProgress(line);
+  const p = await scanChange({ repoRoot, workDir: snap.tree, config, change, only, skip, host: scanHost });
+  return { p, snapshot: snap, tree: treeSha };
+}
+
+// Filters excluded file paths (such as unchanged untracked files already
+// reviewed under the same policy and version) out of the Change handed to
+// AI finders, briefs, and coverage, while the full Change remains intact for
+// deterministic scanners, citations, display, and gate receipts.
+function filterChangePaths(full: Change, excluded: ReadonlySet<string>): Change {
+  if (excluded.size === 0) return full;
+  const files = full.files.filter((f) => !excluded.has(f.path));
+  const changedPaths = full.changedPaths.filter((p) => !excluded.has(p));
+  const coverage: DiffCoverage = new Map();
+  let additions = 0;
+  for (const [path, set] of full.coverage) {
+    if (excluded.has(path)) continue;
+    coverage.set(path, set);
+    additions += set.size;
+  }
+  const deletionPoints = new Map<string, DeletionPoint[]>();
+  let deletions = 0;
+  for (const [path, pts] of full.deletionPoints) {
+    if (excluded.has(path)) continue;
+    deletionPoints.set(path, pts);
+    for (const pt of pts) deletions += pt.lines;
+  }
+  const diffs = full.diffs?.filter((d) => !excluded.has(d.path));
+  const diff = diffs ? diffs.map((d) => (d.text !== undefined ? d.text : "")).join("") : full.diff;
+  const notReviewed = full.notReviewed.filter((p) => !excluded.has(p));
+  const uncovered = full.uncovered?.filter((p) => !excluded.has(p));
+  const untrackedPaths = full.untrackedPaths?.filter((p) => !excluded.has(p));
+  return {
+    ...full,
+    files,
+    changedPaths,
+    coverage,
+    deletionPoints,
+    diff,
+    ...(diffs !== undefined ? { diffs } : {}),
+    notReviewed,
+    ...(uncovered !== undefined ? { uncovered } : {}),
+    untrackedPaths: untrackedPaths && untrackedPaths.length > 0 ? untrackedPaths : undefined,
+    stats: {
+      files: files.length,
+      additions,
+      deletions: full.files.length === files.length ? full.stats.deletions : deletions,
     },
   };
-  const p = await scanChange({ repoRoot, workDir: snap.tree, config, change, only, skip, host: scopedHost });
-  say(reviewScopeLine(change, p.secrets));
-  if (stage !== null) say(stage);
-  return { p, snapshot: snap, tree: treeSha };
 }
 
 // Raised internally when deps.onEvent throws so runSeats propagates it instead
@@ -1003,22 +1048,39 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     clock.enter("brief");
     const { p } = prep;
     const scan = p.scan as ScanResult;
-    const change = p.change;
+    let change = p.change;
     // What findings anchor on and are checked against.
-    const full = prep.full ?? change;
-    emitEvent({ type: "prepared", change, scan, secrets: p.secrets });
+    const full = prep.full ?? p.change;
+    let instructionsPromise: ReturnType<ReviewDeps["instructions"]> | null = null;
+    const loadInstructions = () => (instructionsPromise ??= deps.instructions(p.secrets));
+    if (!prep.whole && (full.untrackedPaths?.length ?? 0) > 0 && deps.unchangedUntracked !== undefined) {
+      const resolvedInstructions = await loadInstructions();
+      const unchangedCandidates = await deps.unchangedUntracked({ change: full, instructionsHash: resolvedInstructions.hash });
+      const untrackedSet = new Set(full.untrackedPaths);
+      const skippedUntracked = new Set([...unchangedCandidates].filter((path) => untrackedSet.has(path)));
+      if (skippedUntracked.size > 0) {
+        say(`${skippedUntracked.size} unchanged untracked ${skippedUntracked.size === 1 ? "file" : "files"} scanned only (already reviewed)`);
+        const modelChange = filterChangePaths(full, skippedUntracked);
+        if (modelChange.files.length === 0 && requiredCandidates(scan, config).length === 0) {
+          return await finish({ ended: "nothing" });
+        }
+        change = modelChange;
+      }
+    }
+    const modelP: PipelineResult = change === p.change ? p : { ...p, change };
+    emitEvent({ type: "prepared", change: full, scan, secrets: p.secrets });
     // No reviewer can start: the scanner candidates stay unchecked, never a review.
-    if (chosen !== null && "unavailable" in chosen) return await finish({ ended: "unavailable", reasons: chosen.unavailable, change, scan, secrets: p.secrets });
+    if (chosen !== null && "unavailable" in chosen) return await finish({ ended: "unavailable", reasons: chosen.unavailable, change: full, scan, secrets: p.secrets });
 
     // The one redaction every output of this run goes through (redact.ts:
     // each matched secret and each line of a multi-line one).
     const redact = (text: string): string => redactSecrets(text, p.secrets);
     const redaction = redactSnapshot(prep.snapshot.tree, p.secrets);
     if (redaction.redacted > 0) say(`Redacted secrets in ${redaction.redacted} ${redaction.redacted === 1 ? "file" : "files"} of the snapshot`);
-    const instructions = await deps.instructions(p.secrets);
+    const instructions = await loadInstructions();
     // The author's stated intent, quoted first among the context items. An
     // item the context limits refuse is left out with a note, never the review.
-    const stated = deps.intent && !prep.whole ? await deps.intent({ repoRoot, baseSha: change.baseSha, target: prep.target ?? null, pullRequest: prep.pullRequest ?? null, uncommitted: inputs.scope.uncommitted === true, only: inputs.only, skip: inputs.skip }) : null;
+    const stated = deps.intent && !prep.whole ? await deps.intent({ repoRoot, baseSha: change.baseSha, target: prep.target ?? null, pullRequest: prep.pullRequest ?? null, uncommitted: inputs.scope.uncommitted === true, trackedOnly: inputs.scope.trackedOnly === true, committed: inputs.scope.committed === true, only: inputs.only, skip: inputs.skip }) : null;
     const intentNotes = [...(stated?.notes ?? [])];
     let items = contextItems;
     if (stated?.item) {
@@ -1094,7 +1156,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       clock.enter("graph");
       if (deps.serverPrep) {
         const out = await deps.serverPrep({
-          p,
+          p: modelP,
           host: graphHost,
           noGraph: inputs.noGraph,
           snapshotDir: prep.snapshot.tree,
@@ -1113,7 +1175,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         neighbourhood = out.neighbourhood;
         prepNotes.push(...out.notes);
       } else {
-        const run = await buildGraphRun(p, graphHost, inputs.noGraph);
+        const run = await buildGraphRun(modelP, graphHost, inputs.noGraph);
         if (hostError !== null) throw hostError;
         graphLease = run.lease;
         impact = run.impact;

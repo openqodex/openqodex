@@ -185,7 +185,8 @@ describe("1, 2. the agent record and its report", () => {
     expect(md).toContain("# Blocked: 1 finding at or above major (1 critical); 1 of 4 scanners did not run");
     expect(md).toContain("## Fix before you push (1)");
     expect(md).toContain("### 1. Critical security: Query built from request input");
-    expect(md).toContain("Reviewer: claude 2.1.289, 72 s, 10 turns, 1 correction round, 45,000 tokens in, 3,000 out, $0.31");
+    expect(md).toContain("Reviewer: claude 2.1.289, 72 s, 10 turns, 1 correction round, 0.05M tokens \\(45,000 in, 3,000 out\\)");
+    expect(md).not.toContain("$0.31");
 
     const term = renderReview(report, { format: "terminal", color: false });
     expect(term).toContain("Blocked: 1 finding at or above major (1 critical); 1 of 4 scanners did not run");
@@ -203,7 +204,8 @@ describe("1, 2. the agent record and its report", () => {
     expect(receipt).toContain("Fix these before you push:");
     expect(receipt).toContain(" 1  critical security  Query built from request input");
     expect(receipt).toContain("Examined: all 2 changed ranges. 3 of 4 scanners ran.");
-    expect(receipt).toContain("Usage: 1m 12s, 10 turns, 45,000 tokens in, 3,000 out, $0.31 (claude)");
+    expect(receipt).toContain("Usage: 1m 12s, 10 turns, 0.05M tokens (45,000 in, 3,000 out) (claude)");
+    expect(receipt).not.toContain("$");
     expect(receipt).toContain("Print findings in full: openqodex findings 1");
   });
   it("2. the SARIF is unchanged and the HTML renders both complete and incomplete agent reviews", () => {
@@ -395,13 +397,17 @@ function modelReport(over: Partial<Parameters<typeof modelCompletionRecord>[0]> 
 }
 
 describe("the model review's report", () => {
-  it("10. prints the model reviewer line, with unknown values as not reported", () => {
+  it("10. prints the model reviewer line in tokens only, with unknown tokens as not reported", () => {
     const known = renderReview(modelReport(), { format: "terminal", color: false });
-    expect(known).toContain("Reviewed by a model reviewer, m-1, 2 calls, tokens in 5,000, out 600, cost $0.02");
+    expect(known).toContain("Reviewed by a model reviewer, m-1, 2 calls, 5,600 tokens (5,000 in, 600 out)");
+    expect(known).not.toContain("$");
+    expect(known).not.toContain("cost");
     const unknownCost = renderReview(modelReport({ attempts: [answered("call-1", "brief", 2000, 100, 0.01), answered("call-2", "brief", 3000, 500, null)] }), { format: "terminal", color: false });
-    expect(unknownCost).toContain("Reviewed by a model reviewer, m-1, 2 calls, tokens in 5,000, out 600, cost not reported");
+    expect(unknownCost).toContain("Reviewed by a model reviewer, m-1, 2 calls, 5,600 tokens (5,000 in, 600 out)");
+    expect(unknownCost).not.toContain("cost");
     const none = renderReview(modelReport({ briefSent: false, attempts: [refused("call-1", "brief")] }), { format: "terminal", color: false });
-    expect(none).toContain("Reviewed by a model reviewer, m-1, 0 calls, tokens in not reported, out not reported, cost not reported");
+    expect(none).toContain("Reviewed by a model reviewer, m-1, 0 calls, tokens not reported");
+    expect(none).not.toContain("cost");
   });
 
   it("10. names the served model when another one answered", () => {
@@ -412,11 +418,14 @@ describe("the model review's report", () => {
   it("11. markdown and HTML print the model line and never the agent's", () => {
     const report = modelReport();
     const md = renderReview(report, { format: "markdown" });
-    expect(md).toContain("Reviewed by a model reviewer, m-1, 2 calls, tokens in 5,000, out 600, cost $0.02");
+    expect(md).toContain("Reviewed by a model reviewer, m-1, 2 calls, 5,600 tokens \\(5,000 in, 600 out\\)");
+    expect(md).not.toContain("$");
     expect(md).not.toContain("Reviewer: none started");
     expect(md).toContain("**Files the reviewer opened:** app/search.py, app/settings.py");
     const html = renderHtml({ report, display: buildDisplay({ change: makeChange(), secrets: [] }), version: "0.0.0", reportMd: "/r/report.md" });
-    expect(html).toContain("Reviewed by a model reviewer, m-1, 2 calls, tokens in 5,000, out 600, cost $0.02");
+    expect(html).toContain("Reviewed by a model reviewer, m-1, 2 calls, 5,600 tokens (5,000 in, 600 out)");
+    expect(html).not.toContain("$0.02");
+    expect(html).not.toContain("Cost was not reported");
     expect(html).not.toContain("not recorded in this report");
   });
 

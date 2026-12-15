@@ -559,7 +559,7 @@ function planUpdateFilesRemoval(home: string, guard: Guard): Action[] {
   const configText = readText(config);
   const state = readState(home);
   if (configText !== null && state.userConfig !== null && state.userConfig === sha256(configText)) {
-    actions.push({ verb: "remove", path: config, note: "the update switch openqodex update wrote", guard: { path: config, before: configText }, apply: () => guard.remove(config) });
+    actions.push({ verb: "remove", path: config, note: "the machine config openqodex wrote", guard: { path: config, before: configText }, apply: () => guard.remove(config) });
   }
   const path = statePath(home);
   if (existsSync(path)) actions.push({ verb: "remove", path, note: "the update check's state", apply: () => guard.remove(path) });

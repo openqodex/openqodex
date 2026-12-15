@@ -33,7 +33,7 @@
 //     per sentence on warn and block lines.
 import { describe, expect, it } from "vitest";
 import { finalizeReview } from "./finalize.js";
-import { checkPush, gateReceipt, reviewPolicyHash } from "./push-gate.js";
+import { checkPush, gateReceipt, reviewPolicyHash, unchangedUntrackedPaths } from "./push-gate.js";
 import { makeChange, makeConfig, makeManifest, makeScan, makeSubmission } from "./test-fixtures.js";
 import type { GateReceipt } from "./push-gate.js";
 import type { Report } from "./types.js";
@@ -390,5 +390,36 @@ describe("reviewPolicyHash and reviewed_entries push matching", () => {
     expect(policyMismatch.decision).toBe("deny");
     expect(policyMismatch.reason).toBe("other_settings");
     expect(policyMismatch.message).toContain("under the current review policy");
+  });
+
+  it("unchangedUntrackedPaths matches only complete receipts with identical policy, tool version, and blob", () => {
+    const cfg = makeConfig({ blockOnSeverity: "major" });
+    const policyHash = reviewPolicyHash(cfg, { instructionsHash: "ih1" });
+    const untrackedEntry = { path: "scratch.ts", mode: "100644", blob: "a".repeat(40), untracked: true };
+    const trackedEntry = { path: "app/search.py", mode: "100644", blob: "b".repeat(40) };
+    const cleanReport: Report = { ...judged("critical"), verdict: "passed", findings: [], not_reviewed: [] };
+    const receipt = gateReceipt(cleanReport, "complete", DIR, HTML, cfg, {
+      change: { entries: [trackedEntry, untrackedEntry] },
+      policyInstructions: { instructionsHash: "ih1" },
+      toolVersion: "0.30.0",
+    });
+    expect(receipt.tool_version).toBe("0.30.0");
+
+    const cur = { untrackedPaths: ["scratch.ts"], entries: [trackedEntry, untrackedEntry] };
+    expect([...unchangedUntrackedPaths({ change: cur, receipts: [receipt], policyHash, toolVersion: "0.30.0" })]).toEqual(["scratch.ts"]);
+
+    // 1 byte changed -> different blob -> must re-review.
+    const edited = { untrackedPaths: ["scratch.ts"], entries: [trackedEntry, { ...untrackedEntry, blob: "c".repeat(40) }] };
+    expect([...unchangedUntrackedPaths({ change: edited, receipts: [receipt], policyHash, toolVersion: "0.30.0" })]).toEqual([]);
+
+    // Different policy hash -> must re-review.
+    expect([...unchangedUntrackedPaths({ change: cur, receipts: [receipt], policyHash: "other-policy", toolVersion: "0.30.0" })]).toEqual([]);
+
+    // Different OpenQodex version -> must re-review.
+    expect([...unchangedUntrackedPaths({ change: cur, receipts: [receipt], policyHash, toolVersion: "0.31.0" })]).toEqual([]);
+
+    // Incomplete receipt alone -> must re-review.
+    const inc = { ...receipt, kind: "incomplete" as const };
+    expect([...unchangedUntrackedPaths({ change: cur, receipts: [inc], policyHash, toolVersion: "0.30.0" })]).toEqual([]);
   });
 });

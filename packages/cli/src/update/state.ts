@@ -138,7 +138,7 @@ export function skipVersion(home: string): string | null {
 // rather than overwrite it. A file this created, and changed only by this
 // since, is remembered in update.json so uninstall removes it; a file the
 // developer wrote is never remembered.
-export function setUserKeys(home: string, set: { update?: "on" | "off"; skip_version?: string }): void {
+export function setUserKeys(home: string, set: { update?: "on" | "off"; skip_version?: string; openqodex_telemetry?: 0 | 1 }): void {
   const config = readUserConfig(home);
   if (config.error !== null) throw new Error(`${config.error}; fix or remove it first`);
   const ours = config.raw === null || readState(home).userConfig === sha256(config.raw);

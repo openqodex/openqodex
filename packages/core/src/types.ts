@@ -235,6 +235,9 @@ export type DeletionPoint = { after: number; lines: number; anchors: number[] };
 export type ChangeScope = {
   base?: string; // explicit ref
   uncommitted?: boolean; // diff against HEAD only
+  // Review only committed changes against the base (base..HEAD), ignoring
+  // uncommitted working-tree edits and untracked files (--committed).
+  committed?: boolean;
   // Leave untracked files out of the change for one run (--tracked-only).
   trackedOnly?: boolean;
   // Compare the tree to `base` itself, never its merge base with HEAD: the

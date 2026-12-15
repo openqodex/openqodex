@@ -74,6 +74,8 @@ export type GateReceipt = {
   // reviewPolicyHash() binding reviewer policy, paths.exclude, disabledRules,
   // severityThreshold, scanner selection/config, and instruction files.
   policy_hash?: string;
+  // OpenQodex runtime version that wrote this receipt; absent in older receipts.
+  tool_version?: string;
   // Side by side, when not every reviewer finished: how many did, of how
   // many asked. The push goes on, with a note.
   seats_finished?: number;
@@ -207,7 +209,7 @@ export function gateReceipt(
   dir: string,
   html?: string,
   config?: Config,
-  opts?: { change?: Pick<Change, "entries">; policyInstructions?: ReviewPolicyInstructions },
+  opts?: { change?: Pick<Change, "entries">; policyInstructions?: ReviewPolicyInstructions; toolVersion?: string },
 ): GateReceipt {
   const severities = countedSeverities(report);
   const missing = report.completion?.missing ?? [];
@@ -230,10 +232,48 @@ export function gateReceipt(
     written_at: new Date().toISOString(),
     ...(rp !== undefined ? { reviewer_policy: rp } : {}),
     ...(config !== undefined ? { policy_hash: reviewPolicyHash(config, opts?.policyInstructions, rp) } : {}),
+    ...(opts?.toolVersion !== undefined ? { tool_version: opts.toolVersion } : {}),
     ...(finished < asked ? { seats_finished: finished, seats_asked: asked } : {}),
     ...(report.review_mode !== undefined ? { mode: report.review_mode.mode } : {}),
     ...(reviewedEntries !== undefined ? { reviewed_entries: reviewedEntries } : {}),
   };
+}
+
+// Returns the paths of currently untracked files in `change` that were already
+// reviewed unchanged under the exact same review policy and OpenQodex version
+// in the repository's most recent complete receipt matching both.
+export function unchangedUntrackedPaths(args: {
+  change: Pick<Change, "untrackedPaths" | "entries">;
+  receipts: readonly GateReceipt[];
+  policyHash: string;
+  toolVersion: string;
+}): Set<string> {
+  const untracked = args.change.untrackedPaths ?? [];
+  const entries = args.change.entries ?? [];
+  if (untracked.length === 0 || entries.length === 0) return new Set();
+  const prev = args.receipts.find(
+    (r) =>
+      r.kind === "complete" &&
+      r.policy_hash === args.policyHash &&
+      r.tool_version === args.toolVersion &&
+      r.reviewed_entries !== undefined,
+  );
+  if (prev?.reviewed_entries === undefined) return new Set();
+  const prevUntracked = new Map<string, ReviewedEntry>();
+  for (const e of prev.reviewed_entries) {
+    if (e.untracked === true && e.blob !== null) prevUntracked.set(e.path, e);
+  }
+  if (prevUntracked.size === 0) return new Set();
+  const untrackedSet = new Set(untracked);
+  const unchanged = new Set<string>();
+  for (const entry of entries) {
+    if (!entry.untracked || entry.blob === null || !untrackedSet.has(entry.path)) continue;
+    const match = prevUntracked.get(entry.path);
+    if (match !== undefined && match.mode === entry.mode && match.blob === entry.blob) {
+      unchanged.add(entry.path);
+    }
+  }
+  return unchanged;
 }
 
 export type EntryMatchResult = {

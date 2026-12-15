@@ -163,10 +163,53 @@ export function verdictLine(report: Report): string {
 }
 
 // The coverage label for files the reviewer did not open. With every changed
-// range given to the reviewer, their changed lines were in front of it
-// without opening them, which "not read" would hide.
-export function notOpenedLabel(cov: { covered: number; hunks: number }): string {
-  return cov.covered === cov.hunks ? "Files not opened (their changed lines were in the brief)" : "Files not opened";
+// range given to the reviewer on a diff review (hunks > 0), their changed lines
+// were in front of it without opening them, which "not read" would hide. Never
+// claim changed lines were in the brief when hunks === 0 or for a whole-repo
+// (--all) review.
+export function notOpenedLabel(cov: { covered: number; hunks: number }, wholeRepo = false): string {
+  return !wholeRepo && cov.hunks > 0 && cov.covered === cov.hunks
+    ? "Files not opened (their changed lines were in the brief)"
+    : "Files not opened";
+}
+
+const isFiniteTokenCount = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0;
+
+// Formats token usage without dollar cost:
+// - both known, total >= 10,000: "0.43M tokens (412,000 in, 18,400 out)"
+// - both known, total < 10,000: "3,300 tokens (3,000 in, 300 out)"
+// - one known: "18,500 tokens in" or "2,400 tokens out"
+// - neither known: null
+export function formatTokenUsage(input: number | null | undefined, output: number | null | undefined): string | null {
+  const inp = isFiniteTokenCount(input) ? input : null;
+  const out = isFiniteTokenCount(output) ? output : null;
+  if (inp !== null && out !== null) {
+    const total = inp + out;
+    const head = total >= 10_000
+      ? `${(total / 1_000_000).toFixed(2)}M tokens`
+      : `${total.toLocaleString("en-US")} tokens`;
+    return `${head} (${inp.toLocaleString("en-US")} in, ${out.toLocaleString("en-US")} out)`;
+  }
+  if (inp !== null) return `${inp.toLocaleString("en-US")} tokens in`;
+  if (out !== null) return `${out.toLocaleString("en-US")} tokens out`;
+  return null;
+}
+
+export const MAX_WHOLE_REPO_UNOPENED_LISTED = 20;
+
+export function formatWholeRepoUnopened(files: readonly string[], limit = MAX_WHOLE_REPO_UNOPENED_LISTED): string {
+  if (files.length === 0) return "none";
+  if (files.length <= limit) return files.join(", ");
+  return `${files.slice(0, limit).join(", ")} and ${files.length - limit} more`;
+}
+
+export function wholeRepoCoverageSummary(record: AnyCompletionRecord): string {
+  if (record.trace_complete === false) {
+    return "Risk-prioritized repository review; file reads were not recorded by this reviewer";
+  }
+  const opened = record.coverage.files_read.length;
+  const total = opened + record.coverage.files_not_read.length;
+  return `Opened ${opened} of ${total} ${total === 1 ? "file" : "files"} (risk-prioritized repository review)`;
 }
 
 export function location(f: { file_path: string; line_number: number; line_end: number }): string {
@@ -251,11 +294,12 @@ function seatOutcome(s: SeatRecord): string {
   }
 }
 
-// The same line with the reviewer's time and cost, for the text and HTML
-// reports: "... 1 only it found. 4m 10s, 0.42 USD", then a keyed
-// reviewer's address.
+// The same line with the reviewer's time and token usage, for the text and HTML
+// reports: "... 1 only it found. 4m 10s, 0.43M tokens (412,000 in, 18,400 out)",
+// then a keyed reviewer's address.
 export function seatDetailLine(s: SeatRecord): string {
-  const line = `${seatOutcome(s)} ${seatDuration(s.duration_ms)}, ${s.usage.cost_usd === null ? "cost not reported" : `${s.usage.cost_usd.toFixed(2)} USD`}`;
+  const tokens = formatTokenUsage(s.usage.input_tokens, s.usage.output_tokens);
+  const line = `${seatOutcome(s)} ${seatDuration(s.duration_ms)}, ${tokens ?? "tokens not reported"}`;
   const keyed = keyedSeat(s);
   return keyed ? `${line}.${keyed}` : line;
 }
@@ -285,7 +329,8 @@ export type OpenFindingsResult = {
 };
 
 // Every finding at or above the block level starts open. With no block level
-// set, every finding at the highest severity found starts open. No cap.
+// set, every critical and major finding starts open when any exist, else every
+// finding at the highest severity found starts open. No cap.
 export function openFindings(report: Report): OpenFindingsResult {
   const ordered = orderFindings(report.findings ?? []);
   const threshold = report.block_on_severity !== null && SEVERITIES_DESC.includes(report.block_on_severity) ? report.block_on_severity : null;
@@ -299,6 +344,14 @@ export function openFindings(report: Report): OpenFindingsResult {
     };
   }
   const highest = ordered[0]!.severity;
+  if (highest === "critical" || highest === "major") {
+    return {
+      ordered,
+      open: ordered.filter((f) => f.severity === "critical" || f.severity === "major"),
+      rest: ordered.filter((f) => f.severity !== "critical" && f.severity !== "major"),
+      threshold: null,
+    };
+  }
   return {
     ordered,
     open: ordered.filter((f) => f.severity === highest),

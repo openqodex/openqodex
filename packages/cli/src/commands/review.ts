@@ -115,12 +115,13 @@ const OWN_REVIEW_FLAGS = ["--reviewer", "--timeout", "--block-on-severity", "--i
 // no mode, as before.
 const STAGES = "--stages";
 const TRACKED_ONLY = "--tracked-only";
+const COMMITTED = "--committed";
 const STAGE_MODES = ["one-step", "staged", "auto"] as const;
 
 // `drivers`: the reviewers to choose from; tests pass a model provider stand-in.
 export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<number> {
   const { global, bools, values, positionals } = parseFlags(args, {
-    bools: [...SCOPE_BOOLS, TRACKED_ONLY, "--agent", "--finalize", ALL, NO_GRAPH, HANDED_OFF],
+    bools: [...SCOPE_BOOLS, TRACKED_ONLY, COMMITTED, "--agent", "--finalize", ALL, NO_GRAPH, HANDED_OFF],
     values: [...SCOPE_VALUES, "--only", "--skip", "--run", STAGES, ...OWN_REVIEW_FLAGS],
     positionals: 1,
   });
@@ -156,14 +157,23 @@ export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<n
   if (target !== undefined && bools.has(TRACKED_ONLY)) {
     throw new OpenQodexError("--tracked-only is about your own work and cannot be used with a branch or pull request");
   }
+  if (target !== undefined && bools.has(COMMITTED)) {
+    throw new OpenQodexError("--committed is about your own work and cannot be used with a branch or pull request");
+  }
   if (finalize && bools.has(TRACKED_ONLY)) {
     throw new OpenQodexError("--tracked-only is set when creating the review, not with --finalize");
+  }
+  if (finalize && bools.has(COMMITTED)) {
+    throw new OpenQodexError("--committed is set when creating the review, not with --finalize");
+  }
+  if (bools.has(COMMITTED) && bools.has("--uncommitted")) {
+    throw new OpenQodexError("--committed and --uncommitted cannot be used together");
   }
   if (bools.has(ALL) && values.has("--intent-file")) {
     throw new OpenQodexError("--intent-file says what a change is for, and --all reviews the whole repository, not a change");
   }
-  if (bools.has(ALL) && (values.has("--base") || bools.has("--uncommitted") || bools.has(TRACKED_ONLY))) {
-    throw new OpenQodexError("--all reviews the whole repository and cannot be used with --base, --uncommitted or --tracked-only");
+  if (bools.has(ALL) && (values.has("--base") || bools.has("--uncommitted") || bools.has(TRACKED_ONLY) || bools.has(COMMITTED))) {
+    throw new OpenQodexError("--all reviews the whole repository and cannot be used with --base, --uncommitted, --tracked-only or --committed");
   }
   if (bools.has(ALL) && stages === "staged") {
     throw new OpenQodexError("--all always reviews the whole repository in one pass, so it cannot be used with --stages staged");
@@ -180,6 +190,7 @@ export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<n
   if (root !== null) await Promise.all([sweepCheckouts(), sweepTempRefs(root), trimGolangciCaches(laptopScratch())]);
   const scope = scopeFrom(bools, values);
   if (bools.has(TRACKED_ONLY)) scope.trackedOnly = true;
+  if (bools.has(COMMITTED)) scope.committed = true;
   if (!agent) {
     return runReview({
       flags: global,

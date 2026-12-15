@@ -23,8 +23,11 @@ import {
   disagreementsOf,
   displayCoverage,
   formatDuration,
+  formatTokenUsage,
+  formatWholeRepoUnopened,
   incompleteCause,
   lowConfidenceReason,
+  notOpenedLabel,
   observationsOmittedLine,
   openFindings,
   orderObservations,
@@ -38,6 +41,7 @@ import {
   sentToPhrase,
   severityBreakdown,
   verdictLine,
+  wholeRepoCoverageSummary,
 } from "./common.js";
 import type { RepoHistorySummary } from "./common.js";
 import { REPORT_JS } from "./html-script.js";
@@ -292,9 +296,8 @@ function reviewerSentence(report: Report): string {
   parts.push(`${fixed((r.duration_ms ?? 0) / 1000, 0)} s`, plural(usage.turns ?? 0, "turn"));
   const corrections = correctionRounds(r);
   if (corrections > 0) parts.push(plural(corrections, "correction round"));
-  if (usage.input_tokens !== null) parts.push(`${group(usage.input_tokens)} tokens in`);
-  if (usage.output_tokens !== null) parts.push(`${group(usage.output_tokens)} out`);
-  if (usage.cost_usd !== null) parts.push(`$${fixed(usage.cost_usd, 2)}`);
+  const tokens = formatTokenUsage(usage.input_tokens, usage.output_tokens);
+  if (tokens !== null) parts.push(tokens);
   const passed = passedLines(r.passed);
   return withExtra(`${parts.join(", ")}${passed.length > 0 ? `; tried first: ${passed.join("; ")}` : ""}`);
 }
@@ -1038,15 +1041,19 @@ ${
   const coverageDetailItems: string[] = [];
   if (modeText) coverageDetailItems.push(`<p>Review mode: ${esc(modeText)}</p>`);
   if (completion) {
+    if (wholeRepo) {
+      coverageDetailItems.push(`<p>Scope: ${esc(wholeRepoCoverageSummary(completion))}.</p>`);
+    }
     if (completion.trace_complete === false) {
       const who = completion.reviewer ? reviewerLabel(completion.reviewer.driver, input.specs) : "the reviewer";
-      coverageDetailItems.push(`<p>Files the reviewer opened: not recorded by ${text(who)}.</p>`);
+      coverageDetailItems.push(`<p>Files the reviewer opened: ${wholeRepo ? "File reads were not recorded by this reviewer" : `not recorded by ${text(who)}`}.</p>`);
       coverageDetailItems.push(`<p>Reads outside the snapshot: not recorded by ${text(who)}.</p>`);
     } else if (cov) {
       coverageDetailItems.push(`<p>Files the reviewer opened: ${cov.files_read.length > 0 ? cov.files_read.map((p) => text(p)).join(", ") : "none"}.</p>`);
       if (cov.files_not_read.length > 0) {
-        const label = cov.covered === cov.hunks ? "Files not opened (their changed lines were in the brief)" : "Files not opened";
-        coverageDetailItems.push(`<p>${label}: ${cov.files_not_read.map((p) => text(p)).join(", ")}.</p>`);
+        const label = notOpenedLabel(cov, wholeRepo);
+        const notRead = wholeRepo ? text(formatWholeRepoUnopened(cov.files_not_read)) : cov.files_not_read.map((p) => text(p)).join(", ");
+        coverageDetailItems.push(`<p>${label}: ${notRead}.</p>`);
       }
     }
     if (completion.refused?.length) {
@@ -1060,7 +1067,13 @@ ${
     coverageDetailItems.push(`<p>Not reviewed: ${plural(report.not_reviewed_paths.length, "file")}, over 5 MB, links or unreadable: ${report.not_reviewed_paths.map((p) => text(p)).join(", ")}.</p>`);
   }
 
-  const reviewedHeadingCount = !wholeRepo && totalRanges > 0 ? ` <span class="n">${group(coveredRanges)} of ${group(totalRanges)} changed ranges</span>` : "";
+  const reviewedHeadingCount = !wholeRepo && totalRanges > 0
+    ? ` <span class="n">${group(coveredRanges)} of ${group(totalRanges)} changed ranges</span>`
+    : wholeRepo && completion
+      ? completion.trace_complete === false
+        ? ' <span class="n">risk-prioritized repository review</span>'
+        : ` <span class="n">Opened ${group(cov!.files_read.length)} of ${group(cov!.files_read.length + cov!.files_not_read.length)} ${cov!.files_read.length + cov!.files_not_read.length === 1 ? "file" : "files"}</span>`
+      : "";
   const mapBlock =
     !wholeRepo && inventory.length > 0
       ? `<p class="lead">A changed range is one run of changed lines in a file. Each square is one range, in file order.</p>
@@ -1109,11 +1122,9 @@ ${
 
   let inputTokens: number | null = null;
   let outputTokens: number | null = null;
-  let costUsd: number | null = null;
   if (completion?.contract === "openqodex-review-2" && completion.reviewer) {
     inputTokens = completion.reviewer.usage.input_tokens;
     outputTokens = completion.reviewer.usage.output_tokens;
-    costUsd = completion.reviewer.usage.cost_usd;
   } else if (completion?.contract === "openqodex-model-review-1") {
     const answered = completion.attempts.filter((a) => a.usage !== null);
     if (answered.length > 0 && answered.every((a) => typeof a.usage?.inputTokens === "number")) {
@@ -1121,9 +1132,6 @@ ${
     }
     if (answered.length > 0 && answered.every((a) => typeof a.usage?.outputTokens === "number")) {
       outputTokens = answered.reduce((n, a) => n + (a.usage?.outputTokens ?? 0), 0);
-    }
-    if (answered.length > 0 && answered.every((a) => typeof a.usage?.costUsd === "number")) {
-      costUsd = answered.reduce((n, a) => n + (a.usage?.costUsd ?? 0), 0);
     }
   }
   if (inputTokens !== null) kvItems.push(["Tokens in", group(inputTokens)]);
@@ -1147,10 +1155,9 @@ ${
     : "";
 
   const revSentence = reviewerSentence(report);
-  const revWithCostNote = costUsd === null ? `${revSentence.replace(/\.+$/, "")}. Cost was not reported.` : revSentence;
   const usageGroup =
     usageRows.length > 0
-      ? `<details class="group"><summary><span class="g-title">Usage by step<small>${text(revWithCostNote)}</small></span><span class="g-n">${plural(input.usage?.totals?.attempts ?? usageCalls.length, "call")}</span></summary><div class="group-body"><div class="tablewrap"><table class="t stack"><thead><tr><th>Step</th><th class="r">Calls</th><th class="r">Failed</th><th class="r">Tokens in</th><th class="r">Tokens out</th></tr></thead><tbody>${usageRows}</tbody></table></div>${timingsNote}</div></details>`
+      ? `<details class="group"><summary><span class="g-title">Usage by step<small>${text(revSentence)}</small></span><span class="g-n">${plural(input.usage?.totals?.attempts ?? usageCalls.length, "call")}</span></summary><div class="group-body"><div class="tablewrap"><table class="t stack"><thead><tr><th>Step</th><th class="r">Calls</th><th class="r">Failed</th><th class="r">Tokens in</th><th class="r">Tokens out</th></tr></thead><tbody>${usageRows}</tbody></table></div>${timingsNote}</div></details>`
       : `<details class="group"><summary><span class="g-title">Reviewer<small>${text(revSentence)}</small></span><span class="g-n">details</span></summary><div class="group-body"><p>${text(revSentence)}</p>${timingsNote}</div></details>`;
 
   const summaryGroup =

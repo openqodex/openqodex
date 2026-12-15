@@ -20,7 +20,7 @@
 import { lstatSync } from "node:fs";
 import { totalmem } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
-import { OpenQodexError, STATE_DIR, buildDisplay, gateReceipt, openReportDir, reviewerPolicy, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, writeLatest, writeReportFiles } from "@openqodex/core";
+import { OpenQodexError, STATE_DIR, buildDisplay, gateReceipt, openReportDir, reviewPolicyHash, reviewerPolicy, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, unchangedUntrackedPaths, writeLatest, writeReportFiles } from "@openqodex/core";
 import type { Change, ChangeScope, Config, Display, HtmlUsage, Latest, ModelCompletionRecord, Report, ReviewerEntry, ReviewerSessionRecord, RunTarget, Severity } from "@openqodex/core";
 import { AUTO_LIMITS, DEPTH_ENV, TIMED_OUT, closeModelReview, openaiChatReviewer, redactStored, reviewerOrder, runReviewCore } from "@openqodex/review";
 import { ANTIGRAVITY_DEFAULT_MODEL, REVIEWER_NAMES, defaultReviewerEffort, entryName, loadConfig, passedLines, reviewerLabel, reviewerSpec, seatNames } from "@openqodex/core";
@@ -40,7 +40,7 @@ import { keepRunStateOutOfRepo, noteScan } from "./feedback.js";
 import { directRunner, launcherPath, launcherRunner, launcherStarted, openqodexHomeDir, shQuote } from "./launcher.js";
 import { prepare } from "./prepare.js";
 import { repoPrCommentOff } from "./pr-comment.js";
-import { writeHomeLastReview, writeHomeReceipt } from "./receipts.js";
+import { readHomeReceipts, writeHomeLastReview, writeHomeReceipt } from "./receipts.js";
 import { isCiEnvironment, listReadiness, projectNamesReviewers, sideBySideChoice } from "./reviewers/list.js";
 import { SWITCHED, machineDrivers } from "./reviewers/allowed.js";
 import { personalWebOff, userConfigNotes } from "./reviewers/settings.js";
@@ -258,7 +258,7 @@ function fallbackCommand(o: ReviewOptions): string {
   const base = o.base ?? o.scope.base;
   const scope = o.all
     ? ["--all"]
-    : [...(o.target !== undefined ? [shQuote(o.target)] : []), ...(base !== undefined ? ["--base", shQuote(base)] : []), ...(o.scope.uncommitted ? ["--uncommitted"] : []), ...(o.scope.trackedOnly ? ["--tracked-only"] : [])];
+    : [...(o.target !== undefined ? [shQuote(o.target)] : []), ...(base !== undefined ? ["--base", shQuote(base)] : []), ...(o.scope.uncommitted ? ["--uncommitted"] : []), ...(o.scope.trackedOnly ? ["--tracked-only"] : []), ...(o.scope.committed ? ["--committed"] : [])];
   const f = o.flags;
   const kept = [
     ...(f.cwd !== process.cwd() ? ["--cwd", shQuote(f.cwd)] : []),
@@ -474,6 +474,8 @@ export async function runReview(o: ReviewOptions): Promise<number> {
   const web = o.web ?? (config.reviewerWeb === false || personalOff ? false : true);
   let resolvedInstructionsHash: string | null = null;
   const baseParts = laptopParts({ ...o, instructionsRef }, repoRoot, config);
+  const only = scannerList("--only", o.only);
+  const skip = scannerList("--skip", o.skip);
   const parts: Omit<ReviewDeps, "onEvent" | "onStop"> = {
     ...baseParts,
     instructions: async (s) => {
@@ -483,8 +485,6 @@ export async function runReview(o: ReviewOptions): Promise<number> {
     },
   };
   if (typeof choice === "string") reviewerOrder(choice, parts.drivers);
-  const only = scannerList("--only", o.only);
-  const skip = scannerList("--skip", o.skip);
 
   // Set as the core goes: the run folder once the change is known, and the
   // raw matched secrets, for every redaction done here.
@@ -684,6 +684,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
             gateReceipt(out.report, status, shown, out.paths.html, config, {
               change,
               policyInstructions: { instructionsHash: resolvedInstructionsHash, only, skip },
+              toolVersion: __OPENQODEX_VERSION__,
             }),
           );
         } catch (error) {
@@ -932,6 +933,13 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       { repoRoot, config, scope: o.scope, all: o.all, target: o.target, overlay: o.overlay, only, skip, noGraph: o.noGraph, reviewer: choice, ...(seatSet ? { sideBySide: seatSet } : {}), web, timeoutMs: o.timeoutMs, timedOut: timedOutLine(o.timeoutMs), runtimeVersion: __OPENQODEX_VERSION__, mode: reviewMode(o.stages, config), sessionConcurrency: sessionConcurrencyForMemory(totalmem()) },
       {
         ...parts,
+        unchangedUntracked: ({ change, instructionsHash }) => {
+          if (o.reportDir !== undefined || o.all || o.target !== undefined) return new Set();
+          if (!underPolicy) return new Set();
+          const policyHash = reviewPolicyHash(config, { instructionsHash, only, skip });
+          const receipts = readHomeReceipts(openqodexHomeDir(), repoRoot, 20);
+          return unchangedUntrackedPaths({ change, receipts, policyHash, toolVersion: __OPENQODEX_VERSION__ });
+        },
         clock,
         onEvent: (e) => {
           if (e.type === "progress") say(e.line);

@@ -43,10 +43,19 @@ function listedPaths(paths: readonly string[], limit = 5): string {
   return paths.length <= limit ? paths.join(", ") : `${paths.slice(0, limit).join(", ")} (+${paths.length - limit} more)`;
 }
 
+// Defensive redaction for common secret-shaped tokens in file names when the
+// scope notice prints before secret scanners have finished.
+const PATH_SECRET_TOKEN_RE = /\b(?:sk_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b/g;
+
+function sanitizePathTokens(text: string): string {
+  return text.replace(PATH_SECRET_TOKEN_RE, "[redacted]");
+}
+
 // The scope line printed before a change review: counts, any new untracked
-// files included, any tracked files matching .gitignore, and the --tracked-only
-// flag hint when untracked files are present. Redacts any detected secrets so
-// a secret inside a file name is never printed.
+// files included, any tracked files matching .gitignore, and tips for
+// excluding scratch files or reviewing committed changes only. Redacts any
+// detected secrets (and obvious secret-shaped tokens before scanning) so a
+// secret inside a file name is never printed.
 export function reviewScopeLine(change: Change, secrets: string[] = []): string {
   const base = `Reviewing the change against ${change.baseRef}: ${change.stats.files} ${change.stats.files === 1 ? "file" : "files"}, +${change.stats.additions} -${change.stats.deletions}`;
   const parts: string[] = [];
@@ -60,10 +69,11 @@ export function reviewScopeLine(change: Change, secrets: string[] = []): string 
     parts.push(`${trackedIgnored.length} ${noun}: ${listedPaths(trackedIgnored)}.`);
   }
   if (untracked.length > 0) {
-    parts.push("Leave new files out: --tracked-only.");
+    parts.push("Leave new files out: --tracked-only. Review committed changes only: --committed. Ignore files permanently in .gitignore, .git/info/exclude, or review.paths.exclude.");
   }
   const line = parts.length === 0 ? base : `${base}. ${parts.join(" ")}`;
-  return secrets.length > 0 ? redactStored(line, secrets) : line;
+  const redacted = secrets.length > 0 ? redactStored(line, secrets) : line;
+  return sanitizePathTokens(redacted);
 }
 
 // What the host gives the scan: where each scanner's binary comes from (and

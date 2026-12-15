@@ -14,6 +14,7 @@ import type { Hunk } from "../../src/completion.js";
 import { finalizeReview } from "../../src/finalize.js";
 import { renderHtml } from "../../src/render/html.js";
 import { renderJson } from "../../src/render/json.js";
+import { formatTokenUsage, notOpenedLabel } from "../../src/render/common.js";
 import { renderReceipt, renderReview } from "../../src/render/review.js";
 import { renderSarif } from "../../src/render/sarif.js";
 import { makeChange, makeConfig, makeManifest, makeScan, makeSubmission } from "../../src/test-fixtures.js";
@@ -194,4 +195,148 @@ it("uses a custom runner in every printed receipt command and prints the finding
     completion: { ...baseCompletion, status: "incomplete", missing: ["the reviewer failed"] },
   };
   expect(renderReceipt(incompleteOther, { ...paths, runner })).toContain(`Run again: ${runner} review`);
+});
+
+it("formatTokenUsage reports tokens only in millions or exact counts without dollar signs", () => {
+  expect(formatTokenUsage(412_000, 18_400)).toBe("0.43M tokens (412,000 in, 18,400 out)");
+  expect(formatTokenUsage(1_350_000, 70_000)).toBe("1.42M tokens (1,350,000 in, 70,000 out)");
+  expect(formatTokenUsage(3_000, 300)).toBe("3,300 tokens (3,000 in, 300 out)");
+  expect(formatTokenUsage(500, null)).toBe("500 tokens in");
+  expect(formatTokenUsage(null, 200)).toBe("200 tokens out");
+  expect(formatTokenUsage(null, null)).toBeNull();
+});
+
+it("whole-repo (--all) coverage never claims lines were in the brief and reports opened count honestly", () => {
+  expect(notOpenedLabel({ covered: 0, hunks: 0 })).toBe("Files not opened");
+  expect(notOpenedLabel({ covered: 2, hunks: 2 }, true)).toBe("Files not opened");
+  expect(notOpenedLabel({ covered: 2, hunks: 2 }, false)).toBe("Files not opened (their changed lines were in the brief)");
+
+  const change = makeChange({ baseRef: "all", coverage: new Map(), deletionPoints: new Map() });
+  const tracedCompletion = completionRecord({
+    change,
+    reviewer: { ...reviewer, usage: { turns: 3, input_tokens: 25_000, output_tokens: 2_500, cost_usd: 0.42 } },
+    coverage: {
+      hunks: 0,
+      covered: 0,
+      unread: [],
+      files_read: ["src/auth.ts", "src/db.ts"],
+      files_not_read: ["src/a.ts", "src/b.ts", "src/c.ts"],
+    },
+    snapshot: { tree: null, before: "same", after: "same" },
+    candidates: { total: 0, disposed: 0 },
+    trace: [],
+    submissionErrors: [],
+    wholeRepo: true,
+    traced: true,
+  });
+  const baseReport: Report = {
+    ...finalizeReview({ change, manifest: makeManifest(change), submission: makeSubmission({ findings: [], dropped: [] }), scan: makeScan({ candidates: [], scanners: [] }), config: makeConfig() }),
+    base: { ref: "all", sha: "" },
+    completion: tracedCompletion,
+    verdict: "passed",
+  };
+  const receipt = renderReceipt(baseReport, paths);
+  const md = renderReview(baseReport, { format: "markdown" });
+  const term = renderReview(baseReport, { format: "terminal", color: false });
+  const html = renderHtml({ report: baseReport, display: null });
+  for (const out of [receipt, md, term, html]) {
+    expect(out).not.toContain("their changed lines were in the brief");
+    expect(out).not.toMatch(/\$\d/);
+    expect(out).not.toContain("USD");
+    expect(out).not.toContain("Cost was not reported");
+    expect(out).toContain("Opened 2 of 5 files");
+  }
+  expect(md).toContain("src/a.ts, src/b.ts, src/c.ts");
+  expect(html).toContain("Files not opened: src/a.ts, src/b.ts, src/c.ts.");
+
+  const untracedCompletion = completionRecord({
+    change,
+    reviewer: { ...reviewer, driver: "codex", usage: { turns: 2, input_tokens: 1_000, output_tokens: 200, cost_usd: null } },
+    coverage: { hunks: 0, covered: 0, unread: [], files_read: [], files_not_read: [] },
+    snapshot: { tree: null, before: "same", after: "same" },
+    candidates: { total: 0, disposed: 0 },
+    trace: [],
+    submissionErrors: [],
+    wholeRepo: true,
+    traced: false,
+  });
+  const untracedReport: Report = { ...baseReport, completion: untracedCompletion };
+  for (const out of [
+    renderReceipt(untracedReport, paths),
+    renderReview(untracedReport, { format: "markdown" }),
+    renderReview(untracedReport, { format: "terminal", color: false }),
+    renderHtml({ report: untracedReport, display: null }),
+  ]) {
+    expect(out).not.toContain("their changed lines were in the brief");
+    expect(out).not.toContain("Cost was not reported");
+    expect(out.toLowerCase()).toContain("file reads were not recorded by this reviewer");
+  }
+});
+
+it("receipt shows all Critical and Major finding titles and locations while folding minors", () => {
+  const change = makeChange();
+  const makeFinding = (severity: "critical" | "major" | "minor", idx: number) => ({
+    origin: "agent" as const,
+    severity,
+    category: "bug" as const,
+    confidence: 0.9,
+    file_path: `src/f${idx}.ts`,
+    line_number: idx * 10,
+    line_end: idx * 10,
+    title: `${severity} issue ${idx}`,
+    description: `Desc ${idx}.`,
+    problem: `Problem ${idx}.`,
+    consequence: `Impact ${idx}.`,
+    fix: `Fix ${idx}.`,
+    suggested_change: null,
+    source: null,
+    candidate: null,
+    notes: [],
+  });
+  const findings = [
+    makeFinding("critical", 1),
+    makeFinding("major", 2),
+    makeFinding("major", 3),
+    makeFinding("major", 4),
+    makeFinding("major", 5),
+    makeFinding("major", 6),
+    makeFinding("minor", 7),
+    makeFinding("minor", 8),
+  ];
+  const comp = completionRecord({
+    change,
+    reviewer,
+    coverage: { hunks: 1, covered: 1, unread: [], files_read: [], files_not_read: [] },
+    snapshot: { tree: null, before: "same", after: "same" },
+    candidates: { total: 0, disposed: 0 },
+    trace: [],
+    submissionErrors: [],
+    wholeRepo: false,
+  });
+  const warnOnly: Report = {
+    ...finalizeReview({ change, manifest: makeManifest(change), submission: makeSubmission({ findings: [], dropped: [] }), scan: makeScan({ candidates: [], scanners: [] }), config: makeConfig({ blockOnSeverity: null }) }),
+    completion: comp,
+    verdict: "passed",
+    block_on_severity: null,
+    findings,
+  };
+  const warnReceipt = renderReceipt(warnOnly, paths);
+  for (let i = 1; i <= 6; i++) {
+    expect(warnReceipt).toContain(`${i === 1 ? "critical" : "major"} issue ${i}`);
+    expect(warnReceipt).toContain(`src/f${i}.ts:${i * 10}`);
+  }
+  expect(warnReceipt).not.toContain("minor issue 7");
+  expect(warnReceipt).toContain("Other findings, numbers 7 to 8: 2 minor.");
+
+  // Even when block_on_severity is "critical", major titles and locations still show in the receipt.
+  const critBlock: Report = { ...warnOnly, block_on_severity: "critical", verdict: "blocked" };
+  const critReceipt = renderReceipt(critBlock, paths);
+  expect(critReceipt).toContain("Fix these before you push:");
+  expect(critReceipt).toContain("critical issue 1");
+  expect(critReceipt).toContain("Below the block level, numbers 2 to 8: 5 major, 2 minor.");
+  for (let i = 2; i <= 6; i++) {
+    expect(critReceipt).toContain(`major issue ${i}`);
+    expect(critReceipt).toContain(`src/f${i}.ts:${i * 10}`);
+  }
+  expect(critReceipt).not.toContain("minor issue 7");
 });

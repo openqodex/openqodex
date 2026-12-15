@@ -526,6 +526,26 @@ export async function getChange(args: {
   };
   const indexPath = await absGitPath("index");
   const objectsPath = await absGitPath("objects");
+
+  if (scope.committed) {
+    const head = await gitLine(repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+    if (args.onTree) {
+      const tmp = await mkdtemp(join(tmpdir(), "openqodex-change-"));
+      try {
+        const tmpObjects = join(tmp, "objects");
+        await mkdir(tmpObjects);
+        const treeSha = head !== null
+          ? (await gitOk(repoRoot, ["rev-parse", `${head}^{tree}`])).toString("utf8").trim()
+          : (await gitOk(repoRoot, ["hash-object", "-t", "tree", "--stdin"])).toString("utf8").trim();
+        await args.onTree({ sha: treeSha, objects: tmpObjects, alternates: objectsPath });
+      } finally {
+        await rm(tmp, { recursive: true, force: true });
+      }
+    }
+    const targetRef = head ?? base.sha;
+    return diffChange({ repoRoot, baseRef: base.ref, baseSha: base.sha, range: [base.sha, targetRef], env: process.env, exclude, tempRoot: args.tempRoot, idOnly: args.idOnly });
+  }
+
   const noFilters = await filtersOff(repoRoot);
 
   const tmp = await mkdtemp(join(tmpdir(), "openqodex-change-"));

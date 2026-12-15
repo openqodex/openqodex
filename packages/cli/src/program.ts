@@ -1,9 +1,52 @@
 import { resolve } from "node:path";
-import { Command, CommanderError } from "commander";
+import { Command, CommanderError, Option } from "commander";
 import { OpenQodexError } from "@openqodex/core";
 import { EXIT_TOOL_FAILED } from "./exit-codes.js";
 import { noteInternalError, offer, takePending } from "./feedback.js";
 import { begin, dispatch, recordCommand } from "./telemetry/dispatch.js";
+
+// Public options shown by `openqodex review --help`. Kept in sync with
+// flags.ts, commands/scan.ts, and commands/review.ts (checked by unit test).
+export const REVIEW_HELP_OPTIONS: readonly { flags: string; description: string }[] = [
+  { flags: "--base <ref>", description: "Compare the current change against <ref> instead of upstream or default base" },
+  { flags: "--uncommitted", description: "Review only uncommitted working-tree changes against HEAD" },
+  { flags: "--tracked-only", description: "Leave untracked files out of the review" },
+  { flags: "--committed", description: "Review only committed changes against the base (base..HEAD), ignoring uncommitted edits and untracked files" },
+  { flags: "--all", description: "Review the entire repository instead of a diff" },
+  { flags: "--reviewer <spec>", description: "Reviewer to run: auto, <tool>[:<model>], or comma-separated side-by-side entries" },
+  { flags: "--reviewer-effort <level>", description: "Reasoning effort for the selected reviewer (minimal, low, medium, high, xhigh, max)" },
+  { flags: "--reviewer-web <on|off>", description: "Enable or disable the reviewer's web tools for this run" },
+  { flags: "--stages <mode>", description: "Review mode for this run: one-step, staged, or auto" },
+  { flags: "--timeout <seconds>", description: "Stop the review after <seconds> (default: 1800 for a change, 7200 for --all)" },
+  { flags: "--block-on-severity <level>", description: "Block at or above critical, major, minor, nitpick, or info" },
+  { flags: "--only <scanners>", description: "Run only the named comma-separated scanners" },
+  { flags: "--skip <scanners>", description: "Skip the named comma-separated scanners" },
+  { flags: "--no-graph", description: "Disable the code graph for this run" },
+  { flags: "--no-install", description: "Do not auto-install missing scanner binaries" },
+  { flags: "--offline", description: "Skip network scanners and scanner downloads" },
+  { flags: "--instructions <path>", description: "Read owner review instructions from <path>" },
+  { flags: "--instructions-ref <ref>", description: "Read owner review instructions from git ref <ref>" },
+  { flags: "--intent-file <path>", description: "Read the author's stated intent from <path>" },
+  { flags: "--report-dir <dir>", description: "Write all run files into <dir> without reading or writing .openqodex/ in the repo" },
+  { flags: "--cwd <dir>", description: "Run as if started in <dir>" },
+  { flags: "--config <path>", description: "Use a specific config file instead of .openqodex/config.yaml" },
+  { flags: "--format <format>", description: "Output format: terminal, markdown, json, or sarif (default: terminal)" },
+  { flags: "--output <path>", description: "Write the rendered report to <path> instead of stdout" },
+  { flags: "--no-color", description: "Disable terminal colors" },
+  { flags: "--quiet", description: "Suppress progress lines on stderr" },
+  { flags: "--verbose", description: "Print full error stacks on internal failures" },
+];
+
+const REVIEW_HELP_EXAMPLES = [
+  "",
+  "Examples:",
+  "  openqodex review                          Review your current branch and working tree",
+  "  openqodex review --committed              Review only committed changes since the base",
+  "  openqodex review --tracked-only           Ignore untracked files for this run",
+  "  openqodex review --base main              Compare against main instead of upstream",
+  "  openqodex review '#42'                    Review pull request #42",
+  "  openqodex review --all                    Risk-prioritized review of the whole repository",
+].join("\n");
 
 type CommandModule = { run: (args: string[]) => Promise<number> };
 
@@ -81,6 +124,15 @@ export async function main(argv: string[]): Promise<void> {
   for (const [name, entry] of Object.entries(commands)) {
     const command = program.command(name, { hidden: entry.hidden === true });
     if (entry.usage !== undefined) command.usage(entry.usage);
+    if (name === "review") {
+      // Display all public review flags in `openqodex review --help` without
+      // letting Commander consume them before flags.ts parses command.args.
+      const helpOptions = [
+        ...REVIEW_HELP_OPTIONS.map((o) => new Option(o.flags, o.description)),
+        new Option("-h, --help", "display help for command"),
+      ];
+      command.configureHelp({ visibleOptions: () => helpOptions }).addHelpText("after", REVIEW_HELP_EXAMPLES);
+    }
     command
       .description(entry.summary)
       .allowUnknownOption()
