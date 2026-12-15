@@ -1,4 +1,4 @@
-import { FINDER_CONFIDENCE_FLOOR, GLOBAL_CONFIDENCE_FLOOR, hunkFragmentLabel, matchesGlob, oldPathOf, redactByFingerprint, redactSecrets, VERIFY_BATCH_SIZE, verifyPartDistance, hunksBlock, checkSubmission, findingKey, modelCoverage, leftSnapshot, readCoverage, requiredCandidates, severityRank, stagedDiffCache } from "@openqodex/core";
+import { FINDER_CONFIDENCE_FLOOR, GLOBAL_CONFIDENCE_FLOOR, hunkFragmentLabel, isScannerOrigin, matchesGlob, oldPathOf, redactByFingerprint, redactSecrets, VERIFY_BATCH_SIZE, verifyPartDistance, hunksBlock, checkSubmission, findingKey, modelCoverage, leftSnapshot, readCoverage, requiredCandidates, severityRank, stagedDiffCache } from "@openqodex/core";
 import type { Candidate, Change, Config, FindAnswer, FindCandidate, FindPass, FindingV2, Hunk, HunkRef, InstructionFile, Report, ReportFinding, ReviewerSessionRecord, ReviewerUsage, ReviewUnit, RunManifest, ScanResult, SelectedLens, SubmissionV2, TraceEntry, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
 import { MAX_CORRECTIONS, converse, deliverRanges } from "./conversation.js";
 import { SILENCE_TIMED_OUT, TIMED_OUT } from "./agents/driver.js";
@@ -690,8 +690,8 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
               let last = end + 1;
               while (first > i && nearby(group[first - 1]!, group[first]!) && (group[first - 1]!.kind === "finder" || group[first]!.kind === "finder")) first--;
               while (last < group.length && nearby(group[last - 1]!, group[last]!) && (group[last - 1]!.kind === "finder" || group[last]!.kind === "finder")) last++;
-              if (last - i <= VERIFY_BATCH_SIZE + 2 || first === i) end = last;
-              else end = first;
+              if (last - i <= VERIFY_BATCH_SIZE + 2) end = last;
+              else if (first > i) end = first;
             }
           }
           addBatch(group.slice(i, end));
@@ -744,7 +744,15 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       const passRole = `finder:${unit.id}:${pass}` as const;
       try {
         for (let attempt = 0; attempt < 2 && !stopped("find") && args.now() < findDeadline; attempt++) {
-          const brief = args.findBrief(unit, pass);
+          let brief: ReturnType<StagedArgs["findBrief"]>;
+          try {
+            brief = args.findBrief(unit, pass);
+          } catch (error) {
+            if (hostFailure !== null) throw hostFailure;
+            last = (error instanceof Error ? error.message : String(error)).split("\n")[0]!;
+            lastCause = stopped("find") ? stoppedCause("find") : "reviewer_failed";
+            continue;
+          }
           for (const lens of brief.lenses ?? []) {
             if (!unitLenses.has(lens.name)) unitLenses.set(lens.name, { name: lens.name, confidenceFloor: lens.confidenceFloor });
           }
@@ -1035,10 +1043,6 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       const best = countedSeverity.get(key);
       if (best === undefined || severityRank(item.finding.severity) > severityRank(best)) countedSeverity.set(key, item.finding.severity);
     }
-    const isScannerOrigin = (f: Pick<ReportFinding, "origin" | "candidate" | "source">): boolean =>
-      f.origin === "scanner" ||
-      (f.candidate !== null && f.candidate.trim() !== "") ||
-      (f.source !== null && !f.source.startsWith("lens:"));
     const keepObservation = (f: ReportFinding): boolean =>
       shownKeys.has(findingKey(f)) || !isScannerOrigin(f) || Boolean(f.rule);
     const shownFindingTierKeys = new Set(countedSeverity.keys());

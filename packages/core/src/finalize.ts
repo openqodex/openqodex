@@ -26,7 +26,7 @@ import type {
   Severity,
   Verdict,
 } from "./types.js";
-import { OpenQodexError } from "./types.js";
+import { isScannerOrigin, OpenQodexError } from "./types.js";
 
 // The lowest confidence a finding may have unless the caller sets its own
 // floor (checkSubmission's confidenceFloor); a lens's higher floor still wins.
@@ -846,10 +846,6 @@ export function checkSubmission(args: {
   // that item, never also an observation. Scanner-origin observations below
   // the severity threshold (without an explicit repo rule) go to
   // below_threshold instead of surfacing as observations.
-  const isScannerOrigin = (f: Pick<ReportFinding, "origin" | "candidate" | "source">): boolean =>
-    f.origin === "scanner" ||
-    (f.candidate !== null && f.candidate.trim() !== "") ||
-    (f.source !== null && !f.source.startsWith("lens:"));
   const uncountedObs = uncounted(dedup(observations, same), [...deduped, ...keptPossible], same);
   const visibleObs: ReportFinding[] = [];
   let hiddenObs = 0;

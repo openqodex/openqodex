@@ -1562,7 +1562,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       let pid: number | null = null;
       const attemptCalls: CallRecord[] = [];
       clock.enter("reviewer");
-      const notStarted = refused ?? (stopped ? "the review stopped before the reviewer was started" : null);
+      let notStarted = refused ?? (stopped ? "the review stopped before the reviewer was started" : null);
       const acquireSeatSlot = sharedSessionPool !== null && ctx.seat !== null ? () => sharedSessionPool.acquire(`seat:${ctx.seat}`) : null;
       const startAgent = () => {
         const nextMetered = meterSession(agentReviewer(agent!.driver, { snapshotDir: prep.snapshot.tree, deadline, bin: agent!.bin, web: inputs.web, ...tuned, secrets: p.secrets }), { driver: agent!.driver.name, now: deps.now });
@@ -1575,27 +1575,33 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       let releaseOneStepSlot: (() => void) | null = null;
       if (notStarted === null && (model || agent)) {
         releaseOneStepSlot = acquireSeatSlot ? await acquireSeatSlot() : null;
-        try {
-          if (model) {
-            modelTalk = modelSession({
-              reviewer: model.reviewer,
-              role: "primary",
-              budget: model.budget,
-              box,
-              now: deps.now,
-              deadline,
-              ...paced,
-            });
-            session = register(modelTalk, ctx);
-            ctx.emit({ type: "started", driver: keyed?.provider ?? "model", version: model.reviewer.model, pid: null, ...(keyed ? { kind: "keyed" as const } : {}) });
-            say(`Reviewer: ${label} started; this takes several minutes`);
-          } else if (agent) {
-            ({ metered, session, pid } = startAgent());
-          }
-        } catch (error) {
+        if (stopped || deps.now() >= deadline) {
           releaseOneStepSlot?.();
           releaseOneStepSlot = null;
-          throw error;
+          notStarted = stopped ? "the review stopped before the reviewer was started" : (inputs.timedOut ?? TIMED_OUT);
+        } else {
+          try {
+            if (model) {
+              modelTalk = modelSession({
+                reviewer: model.reviewer,
+                role: "primary",
+                budget: model.budget,
+                box,
+                now: deps.now,
+                deadline,
+                ...paced,
+              });
+              session = register(modelTalk, ctx);
+              ctx.emit({ type: "started", driver: keyed?.provider ?? "model", version: model.reviewer.model, pid: null, ...(keyed ? { kind: "keyed" as const } : {}) });
+              say(`Reviewer: ${label} started; this takes several minutes`);
+            } else if (agent) {
+              ({ metered, session, pid } = startAgent());
+            }
+          } catch (error) {
+            releaseOneStepSlot?.();
+            releaseOneStepSlot = null;
+            throw error;
+          }
         }
       }
       let startedIso = new Date(deps.now()).toISOString();
@@ -1629,22 +1635,31 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         // Never after a breach: a turn that crossed its boundary, or a
         // snapshot that changed under the primary.
         if (!m.second || primary === null || first.attempts.some((a) => a.outcome === "refused") || breached || first.snapshot.after !== first.snapshot.before || modelToolBreached(first.toolLog)) return null;
+        const releaseSecond = acquireSeatSlot ? await acquireSeatSlot() : null;
+        if (stopped || deps.now() >= deadline) {
+          releaseSecond?.();
+          return null;
+        }
         const reviewer = m.second;
-        return runSecondReviewer({
-          reviewer,
-          budget: m.budget,
-          box,
-          earlier: first.attempts,
-          now: deps.now,
-          deadline,
-          ...secondPaced,
-          started: (s) => {
-            session = register(s, ctx);
-            say(`Second reviewer: model ${reviewer.model} started`);
-          },
-          converse: (s) => converse({ session: s, snapshotDir: prep.snapshot.tree, brief: brief.text, deadline, traced: true, say, now: deps.now, check, deliver, onRound: onRound("second"), timedOut: inputs.timedOut }),
-          evidence: async (s, t, startedAt) => modelEvidence({ role: "second", model: reviewer.model, session: s, talk: t, change, snapshot: { tree: prep.tree, before: first.snapshot.after ?? first.snapshot.before, after: await hashTree(prep.snapshot.tree) }, diffFiles: brief.diffFiles, lineCount, secrets: p.secrets, startedAt }),
-        });
+        try {
+          return await runSecondReviewer({
+            reviewer,
+            budget: m.budget,
+            box,
+            earlier: first.attempts,
+            now: deps.now,
+            deadline,
+            ...secondPaced,
+            started: (s) => {
+              session = register(s, ctx);
+              say(`Second reviewer: model ${reviewer.model} started`);
+            },
+            converse: (s) => converse({ session: s, snapshotDir: prep.snapshot.tree, brief: brief.text, deadline, traced: true, say, now: deps.now, check, deliver, onRound: onRound("second"), timedOut: inputs.timedOut }),
+            evidence: async (s, t, startedAt) => modelEvidence({ role: "second", model: reviewer.model, session: s, talk: t, change, snapshot: { tree: prep.tree, before: first.snapshot.after ?? first.snapshot.before, after: await hashTree(prep.snapshot.tree) }, diffFiles: brief.diffFiles, lineCount, secrets: p.secrets, startedAt }),
+          });
+        } finally {
+          releaseSecond?.();
+        }
       };
       const runOneStep = async (): Promise<Conversation> => {
         if (session === null) {
@@ -1687,21 +1702,26 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         attemptCalls.push(...(metered?.calls() ?? []));
         say(`Reviewer: ${label} produced no output for 5 minutes and was stopped; retrying once`);
         releaseOneStepSlot = acquireSeatSlot ? await acquireSeatSlot() : null;
-        try {
-          ({ metered, session, pid } = startAgent());
-        } catch (error) {
+        if (stopped || deps.now() >= deadline) {
           releaseOneStepSlot?.();
           releaseOneStepSlot = null;
-          throw error;
+        } else {
+          try {
+            ({ metered, session, pid } = startAgent());
+          } catch (error) {
+            releaseOneStepSlot?.();
+            releaseOneStepSlot = null;
+            throw error;
+          }
+          startedIso = new Date(deps.now()).toISOString();
+          talk = await runOneStep();
+          late = metered?.session.breach?.() ?? null;
+          if (late !== null) {
+            if (talk.boundary !== true) talk.failure = late;
+            talk.boundary = true;
+          }
+          if (talk.boundary === true) breached = true;
         }
-        startedIso = new Date(deps.now()).toISOString();
-        talk = await runOneStep();
-        late = metered?.session.breach?.() ?? null;
-        if (late !== null) {
-          if (talk.boundary !== true) talk.failure = late;
-          talk.boundary = true;
-        }
-        if (talk.boundary === true) breached = true;
       }
       if (ctx.canRestart && seat !== null && cannotServe(talk.failure) && (await keptBoundary(talk.trace, modelTalk?.log ?? []))) return { restart: "failed", reason: talk.failure!, calls: [...attemptCalls, ...(metered?.calls() ?? modelTalk?.attempts ?? [])] };
       clock.enter("finalize");

@@ -2228,3 +2228,56 @@ it("does not credit briefCarried for a finder that started and timed out, so unr
   const receipt = renderReceipt({ ...r.report, completion: record }, { html: "/r/report.html", md: "/r/report.md", color: false });
   expect(receipt).toContain("Not examined: 2 of 3 changed ranges, in 2 files.");
 });
+
+it("throwing findBrief fails only that unit instead of aborting the whole review", async () => {
+  const f = setup((answer) => {
+    if (answer.version === "find-2") answer.candidates = [];
+    return answer;
+  }, ["a.txt", "b.txt"]);
+  const origFindBrief = f.args.findBrief;
+  let unitsReady = false;
+  f.args.onUnits = () => { unitsReady = true; };
+  f.args.findBrief = (unit, pass) => {
+    if (unitsReady && unit.files.includes("a.txt")) throw new Error("brief generation failed for a.txt");
+    return origFindBrief(unit, pass);
+  };
+  const r = await runStagedReview(f.args);
+  expect(r.finishedUnits).toHaveLength(1);
+  expect(r.missing.some((m) => m.includes("a.txt"))).toBe(true);
+  expect(r.missing.some((m) => m.includes("b.txt"))).toBe(false);
+});
+
+it("long chain of nearby finder candidates does not exceed the verifier batch size cap", async () => {
+  const lines = Array.from({ length: 50 }, (_, i) => `const value${i + 1} = computeUnsafe(${i + 1});`).join("\n") + "\n";
+  const f = setup((answer) => {
+    if (answer.version === "find-2") {
+      answer.candidates = Array.from({ length: 14 }, (_, idx) => {
+        const line = 10 + idx * 2;
+        return {
+          ...candidate("a.txt", `Distinct defect ${idx + 1}`),
+          line_number: line,
+          line_end: line,
+          category: "bug",
+          severity: "major",
+          claim: `Concrete failure path ${idx + 1} on line ${line}.`,
+          evidence: [{ file_path: "a.txt", line_number: line, quote: `const value${line} = computeUnsafe(${line});` }],
+        };
+      });
+    }
+    return answer;
+  }, ["a.txt"]);
+  writeFileSync(join(f.dir, "a.txt"), lines);
+  f.change.coverage.set("a.txt", makeLineSet(Array.from({ length: 50 }, (_, i) => i + 1)));
+  const batchSizes = new Map<string, number>();
+  const origVerifyBrief = f.args.verifyBrief;
+  f.args.verifyBrief = (batch) => {
+    const key = batch.candidates.map((c) => c.id).join(",");
+    batchSizes.set(key, batch.candidates.length);
+    return origVerifyBrief(batch);
+  };
+  await runStagedReview(f.args);
+  const sizes = [...batchSizes.values()];
+  expect(sizes.length).toBeGreaterThanOrEqual(2);
+  expect(sizes.reduce((a, b) => a + b, 0)).toBe(14);
+  for (const size of sizes) expect(size).toBeLessThanOrEqual(8);
+});

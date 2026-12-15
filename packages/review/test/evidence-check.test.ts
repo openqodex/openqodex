@@ -1109,7 +1109,7 @@ describe("checked refutation citation rules", () => {
 
     // Supplied convention file with matching quote -> refuted
     const fromFile = check(
-      { reason: 'repo instructions: STYLE.md says "except in tests"' },
+      { reason: 'repo instructions: STYLE.md says "Require permission checks on all queries, except in tests"' },
       { instructionFiles: [{ path: "STYLE.md", text: "Require permission checks on all queries, except in tests." }] },
     );
     expect(fromFile.errors).toEqual([]);
@@ -1117,7 +1117,7 @@ describe("checked refutation citation rules", () => {
 
     // Supplied convention file cited via verified rule field -> refuted
     const fromRule = check(
-      { reason: "repo instructions: excluded by convention", rule: { file: "STYLE.md", heading: null, quote: "except in tests" } },
+      { reason: "repo instructions: excluded by convention", rule: { file: "STYLE.md", heading: null, quote: "Require permission checks on all queries, except in tests" } },
       { instructionFiles: [{ path: "STYLE.md", text: "Require permission checks on all queries, except in tests." }] },
     );
     expect(fromRule.errors).toEqual([]);
@@ -1202,5 +1202,60 @@ describe("checked refutation citation rules", () => {
     );
     expect(out.errors).toEqual([]);
     expect(out.answer.verdicts[0]!.verdict).toBe("refuted");
+  });
+
+  it("rejects short 3-word repo instructions fragments while accepting substantive 5-word quotes", () => {
+    const { change, dir } = fixture(["a.txt"]);
+    const item = { id: "k1", kind: "finder" as const, candidate: candidate("a.txt"), foundBy: ["finder:u1:all"] };
+    const batch = { file: "a.txt", hunks: hunkRefs(change), candidates: [item] };
+    const ctx = { instructions: "Do not use sync I/O in request handlers; legacy admin scripts may keep sync file reads." };
+
+    const weak = checkVerifyAnswer(
+      { version: "verify-1", change_id: change.id, verdicts: [{ ...verdict(item, "refuted"), reason: 'repo instructions: "do not use" allows this.' }] },
+      batch,
+      change,
+      snapshotText(dir),
+      lineCounter(dir),
+      undefined,
+      ctx,
+    );
+    expect(weak.answer.verdicts[0]!.verdict).toBe("unresolved");
+
+    const strong = checkVerifyAnswer(
+      { version: "verify-1", change_id: change.id, verdicts: [{ ...verdict(item, "refuted"), reason: 'repo instructions: "legacy admin scripts may keep sync file reads" covers this script.' }] },
+      batch,
+      change,
+      snapshotText(dir),
+      lineCounter(dir),
+      undefined,
+      ctx,
+    );
+    expect(strong.answer.verdicts[0]!.verdict).toBe("refuted");
+  });
+
+  it("allows citing a guard line inside a multi-line candidate range while rejecting the candidate primary line", () => {
+    const { change, dir } = fixture(["a.txt"]);
+    writeFileSync(join(dir, "a.txt"), "function f(x) {\n  if (!x) return;\n  return x.y;\n}\n");
+    const c = { ...candidate("a.txt"), line_number: 1, line_end: 4 };
+    const item = { id: "k1", kind: "finder" as const, candidate: c, foundBy: ["finder:u1:all"] };
+    const batch = { file: "a.txt", hunks: hunkRefs(change), candidates: [item] };
+
+    const samePrimary = checkVerifyAnswer(
+      { version: "verify-1", change_id: change.id, verdicts: [{ ...verdict(item, "refuted"), file_path: "a.txt", line_number: 1, reason: "a.txt:1 is fine." }] },
+      batch,
+      change,
+      snapshotText(dir),
+      lineCounter(dir),
+    );
+    expect(samePrimary.answer.verdicts[0]!.verdict).toBe("unresolved");
+
+    const guardInside = checkVerifyAnswer(
+      { version: "verify-1", change_id: change.id, verdicts: [{ ...verdict(item, "refuted"), file_path: "a.txt", line_number: 2, reason: "a.txt:2 guards null input." }] },
+      batch,
+      change,
+      snapshotText(dir),
+      lineCounter(dir),
+    );
+    expect(guardInside.answer.verdicts[0]!.verdict).toBe("refuted");
   });
 });

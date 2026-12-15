@@ -711,7 +711,11 @@ function hasInstructionWords(text: string, quote: string): boolean {
 function matchesInstructionSource(quote: string, sourceText: string): boolean {
   const normQuote = normalizeInstructionText(quote);
   if (normQuote === "" || wordCount(normQuote) === 0) return false;
-  if (isSubstantiveQuote(normQuote)) {
+  // Require a longer phrase than code quotes (5+ words or 24+ non-space chars)
+  // so generic 3-word fragments like "do not use" cannot pass against a large
+  // AGENTS/CLAUDE file; shorter citations must match a whole instruction line.
+  const nonSpaceLen = normQuote.replace(/\s+/g, "").length;
+  if (wordCount(normQuote) >= 5 || nonSpaceLen >= 24) {
     return hasInstructionWords(normalizeInstructionText(sourceText), normQuote);
   }
   return sourceText.split(/\r?\n/).some((row) => normalizeInstructionText(row) === normQuote);
@@ -791,6 +795,8 @@ export function hasCheckedRefutationCitation(
   if (hasCheckedRepoInstructionsCitation(v, instructionContext)) return true;
   if (hasRedactedDisproof(v, snapshotText)) return true;
   const candidatePath = c.candidate.file_path.replace(/^\.\//, "");
+  // Match only the candidate's primary line_number (not its full line_end
+  // span) so a verifier can still cite a real guard inside a multi-line body.
   const isSameAsCandidate = (filePath: string, lineNum: number) =>
     filePath.replace(/^\.\//, "") === candidatePath && lineNum === c.candidate.line_number;
   for (const match of v.reason.matchAll(REASON_REF)) {

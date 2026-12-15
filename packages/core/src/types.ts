@@ -1023,6 +1023,12 @@ export function findingSource(f: Pick<ReportFinding, "origin" | "candidate">): "
   return f.origin === "scanner" || (typeof f.candidate === "string" && f.candidate.trim().length > 0) ? "scanner" : "agent";
 }
 
+// Whether an observation originated from a static scanner (extending
+// findingSource to also catch non-lens scanner sources).
+export function isScannerOrigin(f: Pick<ReportFinding, "origin" | "candidate" | "source">): boolean {
+  return findingSource(f) === "scanner" || (f.source !== null && !f.source.startsWith("lens:"));
+}
+
 // "incomplete": a review `review` ran whose completion record is incomplete.
 // It has no findings, judges nothing and is never finalized.
 export type Verdict = "passed" | "blocked" | "incomplete";

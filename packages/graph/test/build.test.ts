@@ -333,5 +333,9 @@ describe("scoped renderImpactBlock", () => {
     expect(docsOnly).toContain("Scoped to these files (2 other changed files omitted).");
     expect(docsOnly).not.toContain("`alphaFn`");
     expect(docsOnly).not.toContain("`betaFn`");
+
+    // Partial graph status keeps the floor qualifier when scoped to a subset of files.
+    const partial = renderImpactBlock({ ...impact, status: "partial", unknown: { ...impact.unknown, floor: true } }, { files: ["src/alpha.ts"] });
+    expect(partial).toContain("a floor");
   });
 });

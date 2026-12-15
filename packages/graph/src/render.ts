@@ -136,7 +136,6 @@ function scopeImpact(raw: ImpactSummary, files: readonly string[]): { impact: Im
   for (const e of raw.exports) noteFile(e.file);
   for (const imp of raw.importers) {
     if (!imp.to.startsWith("go:")) noteFile(imp.to);
-    else if (!goDirs.has(imp.to.slice(3))) otherFiles.add(imp.to);
   }
   if (raw.frameworks) {
     for (const f of raw.frameworks.changedFiles ?? []) noteFile(f);
@@ -170,7 +169,7 @@ function scopeImpact(raw: ImpactSummary, files: readonly string[]): { impact: Im
   const unknownNear = raw.unknown.near.filter((u) => u.file !== null && (fileSet.has(u.file) || callerFiles.has(u.file)));
   const unknown = {
     ...raw.unknown,
-    floor: unknownSeeds.some((s) => s.floor),
+    floor: unknownSeeds.some((s) => s.floor) || raw.status === "partial",
     seeds: unknownSeeds,
     near: unknownNear,
     nearTotal: otherFiles.size > 0 ? unknownNear.length : raw.unknown.nearTotal,
