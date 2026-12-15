@@ -266,4 +266,42 @@ describe("cross-file evidence in the staged review", () => {
     expect(a).not.toMatch(/at src\/z\.ts:3 /);
     expect(b).not.toMatch(/at src\/a-callers\/c\d\.ts:3 /);
   }, 180_000);
+
+  it("10. never repeats a contracts caller snippet in neighbourhood and scopes impactBlock per unit", async () => {
+    const { result, model } = await review([CROSS]);
+    expect(result.status, result.reason).toMatch(/^complete/);
+    const findBrief = model.finds.get("all")!;
+    const contracts = block(findBrief, "## Callers of the changed declarations");
+    const around = block(findBrief, "## Code around the change");
+    // The caller snippet rendered in contracts must not be repeated in neighbourhood.
+    expect(contracts).toContain("src/greet.ts:4");
+    expect(around).not.toContain("src/greet.ts:4");
+
+    // Multi-unit PR: force two separate units via two large changed files and verify each unit's impactBlock is scoped.
+    const filler = (tag: string) => Array.from({ length: 1800 }, (_, i) => `export const ${tag}_${i} = "${"x".repeat(70)}";`).join("\n");
+    const base: Record<string, string> = {
+      "src/alpha.ts": `export function alphaFn(): number { return 1; }\n${filler("a")}\n`,
+      "src/beta.ts": `export function betaFn(): number { return 2; }\n${filler("b")}\n`,
+      "src/use-alpha.ts": 'import { alphaFn } from "./alpha";\nexport const callAlpha = () => alphaFn();\n',
+      "src/use-beta.ts": 'import { betaFn } from "./beta";\nexport const callBeta = () => betaFn();\n',
+    };
+    const r = commits(base, {
+      "src/alpha.ts": `export function alphaFn(): number { return 10; }\n${filler("a2")}\n`,
+      "src/beta.ts": `export function betaFn(): number { return 20; }\n${filler("b2")}\n`,
+    });
+    const multi = await review([], 0, r);
+    expect(multi.result.status, multi.result.reason).toMatch(/^complete/);
+    const alphaBrief = multi.model.contracts.find((b) => b.includes("src/alpha.ts") && !b.includes("### h1 src/beta.ts"));
+    const betaBrief = multi.model.contracts.find((b) => b.includes("src/beta.ts") && !b.includes("### h1 src/alpha.ts"));
+    expect(alphaBrief).toBeDefined();
+    expect(betaBrief).toBeDefined();
+    const alphaImpact = block(alphaBrief!, "## What this change reaches");
+    const betaImpact = block(betaBrief!, "## What this change reaches");
+    expect(alphaImpact).toContain("`alphaFn`");
+    expect(alphaImpact).not.toContain("`betaFn`");
+    expect(alphaImpact).toContain("1 other changed file omitted");
+    expect(betaImpact).toContain("`betaFn`");
+    expect(betaImpact).not.toContain("`alphaFn`");
+    expect(betaImpact).toContain("1 other changed file omitted");
+  }, 180_000);
 });

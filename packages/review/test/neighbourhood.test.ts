@@ -51,7 +51,7 @@ import type { Change, ImpactSummary } from "@openqodex/core";
 import { afterAll, expect, it, vi } from "vitest";
 import { makeChange } from "../../core/src/test-fixtures.js";
 import {
-  buildNeighbourhood, renderContractsBlock, renderNeighbourhoodBlock, NEIGHBOURHOOD_BLOCK_BYTES,
+  buildNeighbourhood, contractsBlock, renderContractsBlock, renderNeighbourhoodBlock, NEIGHBOURHOOD_BLOCK_BYTES,
   NEIGHBOURHOOD_MAX_BYTES, NEIGHBOURHOOD_SITES_PER_SYMBOL,
   NEIGHBOURHOOD_SYMBOLS_PER_FILE, NEIGHBOURHOOD_TIME_MS,
 } from "../src/neighbourhood.js";
@@ -574,4 +574,57 @@ it("keeps the contracts block within its byte budget when callers are cut at the
   // From the smallest budget that holds the header and the notes.
   for (let max = 600; max <= 2000; max++) if (Buffer.byteLength(renderContractsBlock(packet, ["changed.ts"], max)) > max) over.push(max);
   expect(over).toEqual([]);
+});
+
+it("deduplicates a symbol changed across multiple files so a previously crowded-out symbol survives under the cap", () => {
+  const bigContext = `1\t${"x".repeat(700)}`;
+  const packet: Neighbourhood = {
+    symbols: [
+      {
+        name: "sharedHelper",
+        changedIn: ["a.ts", "b.ts", "c.ts", "d.ts"],
+        files: 5,
+        sites: [{ path: "caller.ts", line: 10, kind: "used", from: "graph", context: bigContext }],
+      },
+      {
+        name: "laterSymbol",
+        changedIn: ["e.ts"],
+        files: 2,
+        sites: [{ path: "other.ts", line: 20, kind: "used", from: "text", context: "20\tlaterSymbol();" }],
+      },
+    ],
+    packetPath: ".openqodex-review/neighbourhood.md",
+    partial: null,
+    durationMs: 1,
+  };
+  // Budget fits header + sharedHelper once + laterSymbol (~1400 bytes), but would have
+  // overflowed if sharedHelper (~800 bytes) were repeated under all 4 headings (~3200 bytes).
+  const text = renderNeighbourhoodBlock(packet, undefined, 1600);
+  expect(Buffer.byteLength(text)).toBeLessThanOrEqual(1600);
+  expect(text.match(/#### sharedHelper:/g)).toHaveLength(1);
+  expect(text).toContain("#### laterSymbol:");
+});
+
+it("tracks only rendered sites in contractsBlock.shown and omits them from renderNeighbourhoodBlock", () => {
+  const dir = snapshot({
+    "changed.ts": "export function reprice(n: number) {\n  return n * 2;\n}\n",
+    "caller1.ts": "import { reprice } from './changed';\nexport const a = reprice(1);\n",
+    "caller2.ts": "import { reprice } from './changed';\nexport const b = reprice(2);\n",
+  });
+  const packet = build(dir, change(dir, { "changed.ts": [1] }));
+  const full = contractsBlock(packet, ["changed.ts"]);
+  expect(full.shown.has("caller1.ts:2")).toBe(true);
+  expect(full.shown.has("caller2.ts:2")).toBe(true);
+  const around = renderNeighbourhoodBlock(packet, ["changed.ts"], NEIGHBOURHOOD_BLOCK_BYTES, full.shown);
+  expect(around).not.toContain("caller1.ts:2");
+  expect(around).not.toContain("caller2.ts:2");
+
+  // With a tight cap that fits the first caller and drops the second, shown must NOT contain the dropped site.
+  const tightCap = Buffer.byteLength(full.text, "utf8") - 10;
+  const tight = contractsBlock(packet, ["changed.ts"], tightCap);
+  expect(tight.shown.has("caller1.ts:2")).toBe(true);
+  expect(tight.shown.has("caller2.ts:2")).toBe(false);
+  const aroundTight = renderNeighbourhoodBlock(packet, ["changed.ts"], NEIGHBOURHOOD_BLOCK_BYTES, tight.shown);
+  expect(aroundTight).not.toContain("caller1.ts:2");
+  expect(aroundTight).toContain("caller2.ts:2");
 });

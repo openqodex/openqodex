@@ -354,121 +354,50 @@ declared at app/server.py:21 (by name, unverified: the same name may be another 
 23	    offset = page * PAGE_SIZE
 ```
 
-#### app: 5 snapshot files
+#### PAGE\_SIZE: 1 snapshot files
 
-used at .github/workflows/ci.yml:22 (by name, unverified: the same name may be another thing)
-
-```
-20	          python-version: "3.12"
-21	      - run: pip install -r requirements.txt
-22	      - run: python -m compileall app
-```
-
-used at Dockerfile:8 (by name, unverified: the same name may be another thing)
-
-```
-6	ADD requirements.txt .
-7	RUN pip install -r requirements.txt
-8	COPY app ./app
-9	
-10	EXPOSE 5000
-```
-
-used at Dockerfile:11 (by name, unverified: the same name may be another thing)
+used at app/server.py:11 (by name, unverified: the same name may be another thing)
 
 ```
 9	
-10	EXPOSE 5000
-11	CMD ["python", "-m", "flask", "--app", "app.server", "run", "--host", "0.0.0.0"]
+10	DATABASE = "items.db"
+11	PAGE_SIZE = 20
+12	
+13	
 ```
 
-used at app/server.py:7 (by name, unverified: the same name may be another thing)
+used at app/server.py:27 (by name, unverified: the same name may be another thing)
 
 ```
-5	from app.search import search
-6	
-7	app = Flask(__name__)
-8	app.register_blueprint(search)
-9	
+25	        rows = conn.execute(
+26	            "SELECT id, name, price FROM items ORDER BY id LIMIT ? OFFSET ?",
+27	            (PAGE_SIZE, offset),
+28	        ).fetchall()
+29	    return jsonify([dict(row) for row in rows])
 ```
 
-used at app/server.py:20 (by name, unverified: the same name may be another thing)
+#### offset: 1 snapshot files
+
+used at app/server.py:27 (by name, unverified: the same name may be another thing)
 
 ```
-18	
-19	
+25	        rows = conn.execute(
+26	            "SELECT id, name, price FROM items ORDER BY id LIMIT ? OFFSET ?",
+27	            (PAGE_SIZE, offset),
+28	        ).fetchall()
+29	    return jsonify([dict(row) for row in rows])
+```
+
+#### page: 1 snapshot files
+
+used at app/server.py:22 (by name, unverified: the same name may be another thing)
+
+```
 20	@app.get("/items")
 21	def list_items():
 22	    page = max(int(request.args.get("page", "1")), 1)
-```
-
-used at app/server.py:32 (by name, unverified: the same name may be another thing)
-
-```
-30	
-31	
-32	@app.get("/items/<int:item_id>")
-33	def get_item(item_id):
-34	    with get_db() as conn:
-```
-
-used at deploy/deployment.yaml:7 (by name, unverified: the same name may be another thing)
-
-```
-5	  namespace: shop
-6	  labels:
-7	    app: shop-api
-8	spec:
-9	  replicas: 2
-```
-
-used at deploy/deployment.yaml:12 (by name, unverified: the same name may be another thing)
-
-```
-10	  selector:
-11	    matchLabels:
-12	      app: shop-api
-13	  template:
-14	    metadata:
-```
-
-used at deploy/deployment.yaml:16 (by name, unverified: the same name may be another thing)
-
-```
-14	    metadata:
-15	      labels:
-16	        app: shop-api
-17	    spec:
-18	      automountServiceAccountToken: false
-```
-
-used at deploy/deployment.yaml:33 (by name, unverified: the same name may be another thing)
-
-```
-31	                labelSelector:
-32	                  matchLabels:
-33	                    app: shop-api
-34	      containers:
-35	        - name: api
-```
-
-used at deploy/deployment.yaml:72 (by name, unverified: the same name may be another thing)
-
-```
-70	  podSelector:
-71	    matchLabels:
-72	      app: shop-api
-73	  policyTypes:
-74	    - Ingress
-```
-
-used at scripts/deploy.sh:2 (by name, unverified: the same name may be another thing)
-
-```
-1	#!/usr/bin/env bash
-2	# Copies the app to the deploy folder and lists what was deployed.
-3	set -euo pipefail
-4	
+23	    offset = page * PAGE_SIZE
+24	    with get_db() as conn:
 ```
 
 ### .github/workflows/ci.yml
@@ -509,116 +438,6 @@ used at infra/main.tf:42 (by name, unverified: the same name may be another thin
 43	}
 44	
 ```
-
-#### name: 9 snapshot files
-
-used at .github/workflows/ci.yml:1 (by name, unverified: the same name may be another thing)
-
-```
-1	name: ci
-2	
-3	on:
-```
-
-used at app/server.py:26 (by name, unverified: the same name may be another thing)
-
-```
-24	    with get_db() as conn:
-25	        rows = conn.execute(
-26	            "SELECT id, name, price FROM items ORDER BY id LIMIT ? OFFSET ?",
-27	            (PAGE_SIZE, offset),
-28	        ).fetchall()
-```
-
-used at app/server.py:36 (by name, unverified: the same name may be another thing)
-
-```
-34	    with get_db() as conn:
-35	        row = conn.execute(
-36	            "SELECT id, name, price FROM items WHERE id = ?", (item_id,)
-37	        ).fetchone()
-38	    if row is None:
-```
-
-used at db/migrations/001\_create\_items.sql:4 (by name, unverified: the same name may be another thing)
-
-```
-2	CREATE TABLE IF NOT EXISTS items (
-3	    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-4	    name text NOT NULL,
-5	    price numeric(10, 2) NOT NULL,
-6	    created_at timestamptz NOT NULL DEFAULT now()
-```
-
-used at deploy/deployment.yaml:4 (by name, unverified: the same name may be another thing)
-
-```
-2	kind: Deployment
-3	metadata:
-4	  name: shop-api
-5	  namespace: shop
-6	  labels:
-```
-
-used at deploy/deployment.yaml:35 (by name, unverified: the same name may be another thing)
-
-```
-33	                    app: shop-api
-34	      containers:
-35	        - name: api
-36	          image: 123456789012.dkr.ecr.us-east-1.amazonaws.com/shop-api:1.4.2@sha256:9b1d3c5e7f2a4b6c8d0e1f3a5b7c9d1e3f5a7b9c1d3e5f7a9b1c3d5e7f9a1b3c
-37	          imagePullPolicy: Always
-```
-
-used at deploy/deployment.yaml:67 (by name, unverified: the same name may be another thing)
-
-```
-65	kind: NetworkPolicy
-66	metadata:
-67	  name: shop-api
-68	  namespace: shop
-69	spec:
-```
-
-used at infra/main.tf:18 (by name, unverified: the same name may be another thing)
-
-```
-16	
-17	resource "aws_security_group" "api" {
-18	  name        = "shop-api"
-19	  description = "Traffic to the shop API hosts"
-20	  vpc_id      = var.vpc_id
-```
-
-used at package-lock.json:2 (by name, unverified: the same name may be another thing)
-
-```
-1	{
-2	  "name": "demo-shop",
-3	  "version": "1.0.0",
-4	  "lockfileVersion": 3,
-```
-
-used at package-lock.json:8 (by name, unverified: the same name may be another thing)
-
-```
-6	  "packages": {
-7	    "": {
-8	      "name": "demo-shop",
-9	      "version": "1.0.0",
-10	      "dependencies": {
-```
-
-used at package.json:2 (by name, unverified: the same name may be another thing)
-
-```
-1	{
-2	  "name": "demo-shop",
-3	  "version": "1.0.0",
-4	  "private": true,
-```
-
-### db/migrations/002\_index\_item\_names.sql
 
 #### name: 9 snapshot files
 
@@ -1029,38 +848,6 @@ used at scripts/deploy.sh:2 (by name, unverified: the same name may be another t
 
 ### app/search.py
 
-#### get: 3 snapshot files
-
-used at app/server.py:20 (by name, unverified: the same name may be another thing)
-
-```
-18	
-19	
-20	@app.get("/items")
-21	def list_items():
-22	    page = max(int(request.args.get("page", "1")), 1)
-```
-
-used at app/server.py:22 (by name, unverified: the same name may be another thing)
-
-```
-20	@app.get("/items")
-21	def list_items():
-22	    page = max(int(request.args.get("page", "1")), 1)
-23	    offset = page * PAGE_SIZE
-24	    with get_db() as conn:
-```
-
-used at app/server.py:32 (by name, unverified: the same name may be another thing)
-
-```
-30	
-31	
-32	@app.get("/items/<int:item_id>")
-33	def get_item(item_id):
-34	    with get_db() as conn:
-```
-
 #### Row: 2 snapshot files
 
 used at app/server.py:16 (by name, unverified: the same name may be another thing)
@@ -1378,7 +1165,210 @@ used at app/server.py:16 (by name, unverified: the same name may be another thin
 18	
 ```
 
-Read .openqodex-review/neighbourhood.md for the remaining 13 symbols.
+#### request: 3 snapshot files
+
+used at app/server.py:3 (by name, unverified: the same name may be another thing)
+
+```
+1	import sqlite3
+2	
+3	from flask import Flask, jsonify, request
+4	
+5	from app.search import search
+```
+
+used at app/server.py:22 (by name, unverified: the same name may be another thing)
+
+```
+20	@app.get("/items")
+21	def list_items():
+22	    page = max(int(request.args.get("page", "1")), 1)
+23	    offset = page * PAGE_SIZE
+24	    with get_db() as conn:
+```
+
+#### flask: 4 snapshot files
+
+used at Dockerfile:11 (by name, unverified: the same name may be another thing)
+
+```
+9	
+10	EXPOSE 5000
+11	CMD ["python", "-m", "flask", "--app", "app.server", "run", "--host", "0.0.0.0"]
+```
+
+used at app/server.py:3 (by name, unverified: the same name may be another thing)
+
+```
+1	import sqlite3
+2	
+3	from flask import Flask, jsonify, request
+4	
+5	from app.search import search
+```
+
+used at requirements.txt:1 (by name, unverified: the same name may be another thing)
+
+```
+1	flask==3.1.3
+```
+
+### db/migrations/002\_index\_item\_names.sql
+
+#### CREATE: 2 snapshot files
+
+used at db/migrations/001\_create\_items.sql:2 (by name, unverified: the same name may be another thing)
+
+```
+1	-- The items table of the production Postgres database.
+2	CREATE TABLE IF NOT EXISTS items (
+3	    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+4	    name text NOT NULL,
+```
+
+#### items: 5 snapshot files
+
+used at app/server.py:10 (by name, unverified: the same name may be another thing)
+
+```
+8	app.register_blueprint(search)
+9	
+10	DATABASE = "items.db"
+11	PAGE_SIZE = 20
+12	
+```
+
+used at app/server.py:20 (by name, unverified: the same name may be another thing)
+
+```
+18	
+19	
+20	@app.get("/items")
+21	def list_items():
+22	    page = max(int(request.args.get("page", "1")), 1)
+```
+
+used at app/server.py:26 (by name, unverified: the same name may be another thing)
+
+```
+24	    with get_db() as conn:
+25	        rows = conn.execute(
+26	            "SELECT id, name, price FROM items ORDER BY id LIMIT ? OFFSET ?",
+27	            (PAGE_SIZE, offset),
+28	        ).fetchall()
+```
+
+used at app/server.py:32 (by name, unverified: the same name may be another thing)
+
+```
+30	
+31	
+32	@app.get("/items/<int:item_id>")
+33	def get_item(item_id):
+34	    with get_db() as conn:
+```
+
+used at app/server.py:36 (by name, unverified: the same name may be another thing)
+
+```
+34	    with get_db() as conn:
+35	        row = conn.execute(
+36	            "SELECT id, name, price FROM items WHERE id = ?", (item_id,)
+37	        ).fetchone()
+38	    if row is None:
+```
+
+used at db/migrations/001\_create\_items.sql:1 (by name, unverified: the same name may be another thing)
+
+```
+1	-- The items table of the production Postgres database.
+2	CREATE TABLE IF NOT EXISTS items (
+3	    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+```
+
+used at db/migrations/001\_create\_items.sql:2 (by name, unverified: the same name may be another thing)
+
+```
+1	-- The items table of the production Postgres database.
+2	CREATE TABLE IF NOT EXISTS items (
+3	    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+4	    name text NOT NULL,
+```
+
+used at deploy/deployment.yaml:56 (by name, unverified: the same name may be another thing)
+
+```
+54	          readinessProbe:
+55	            httpGet:
+56	              path: /items
+57	              port: 5000
+58	          livenessProbe:
+```
+
+used at deploy/deployment.yaml:60 (by name, unverified: the same name may be another thing)
+
+```
+58	          livenessProbe:
+59	            httpGet:
+60	              path: /items
+61	              port: 5000
+62	---
+```
+
+### infra/main.tf
+
+#### cidr\_blocks: 1 snapshot files
+
+used at infra/main.tf:36 (by name, unverified: the same name may be another thing)
+
+```
+34	    to_port     = 443
+35	    protocol    = "tcp"
+36	    cidr_blocks = ["10.0.0.0/16"]
+37	  }
+38	}
+```
+
+#### office: 1 snapshot files
+
+used at infra/main.tf:23 (by name, unverified: the same name may be another thing)
+
+```
+21	
+22	  ingress {
+23	    description = "SSH from the office"
+24	    from_port   = 22
+25	    to_port     = 22
+```
+
+### package.json
+
+#### lodash: 2 snapshot files
+
+used at package-lock.json:14 (by name, unverified: the same name may be another thing)
+
+```
+12	      }
+13	    },
+14	    "node_modules/lodash": {
+15	      "version": "4.17.15",
+16	      "resolved": "https://registry.npmjs.org/lodash/-/lodash-4.17.15.tgz",
+```
+
+### scripts/deploy.sh
+
+#### file: 1 snapshot files
+
+used at scripts/deploy.sh:12 (by name, unverified: the same name may be another thing)
+
+```
+10	
+11	for file in $(ls $DEPLOY_DIR); do
+12	  echo "deployed: $file"
+13	done
+```
+
+Read .openqodex-review/neighbourhood.md for the remaining 2 symbols.
 
 
 ## Docs and surfaces this change touches

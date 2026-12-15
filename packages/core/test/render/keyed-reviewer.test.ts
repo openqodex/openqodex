@@ -32,7 +32,7 @@ describe("the reviewer line", () => {
     const r = record();
     expect(r.reviewer).toEqual({ kind: "model", model: "deepseek-chat", servedModels: [], calls: 2 });
     expect("passed" in r).toBe(false);
-    expect(modelReviewerLine(r)).toBe("Reviewed by a model reviewer, deepseek-chat, 2 calls, tokens in 1,500, out 300, cost $0.02");
+    expect(modelReviewerLine(r)).toBe("Reviewed by a model reviewer, deepseek-chat, 2 calls, 1,800 tokens (1,500 in, 300 out)");
   });
 
   it("1. a keyed review names the provider, the address and the key, and what was tried first", () => {
@@ -40,13 +40,13 @@ describe("the reviewer line", () => {
     const r = record({ provider: "deepseek", host: "api.deepseek.com" }, passed);
     expect(r.reviewer).toMatchObject({ provider: "deepseek", host: "api.deepseek.com" });
     expect(r.passed).toEqual(passed);
-    expect(modelReviewerLine(r)).toBe("Reviewer: deepseek-chat through deepseek (api.deepseek.com), by key, 2 calls, tokens in 1,500, out 300, cost $0.02; tried first: claude, model opus failed: the reviewer hit its usage or plan limit (limit)");
+    expect(modelReviewerLine(r)).toBe("Reviewer: deepseek-chat through deepseek (api.deepseek.com), by key, 2 calls, 1,800 tokens (1,500 in, 300 out); tried first: claude, model opus failed: the reviewer hit its usage or plan limit (limit)");
   });
 
   it("1b. a provider that was sent no key is not said to be reached by key (review finding 32)", () => {
     const r = record({ provider: "work-llm", host: "localhost:4999", keyless: true });
     expect(r.reviewer).toMatchObject({ provider: "work-llm", host: "localhost:4999", keyless: true });
-    expect(modelReviewerLine(r)).toBe("Reviewer: deepseek-chat through work-llm (localhost:4999), 2 calls, tokens in 1,500, out 300, cost $0.02");
+    expect(modelReviewerLine(r)).toBe("Reviewer: deepseek-chat through work-llm (localhost:4999), 2 calls, 1,800 tokens (1,500 in, 300 out)");
     expect(record({ provider: "deepseek", host: "api.deepseek.com" }).reviewer).not.toHaveProperty("keyless");
   });
 });
@@ -94,14 +94,14 @@ describe("the receipt", () => {
       keyless: ["localhost:4999"],
     };
     const receipt = renderReceipt(r, paths);
-    expect(receipt).toContain("Reviewer: codex 1.0.0, 5 s, 1 turn, 100 tokens in, 50 out; tried first: deepseek, model deepseek-chat failed: the reviewer hit a rate limit");
+    expect(receipt).toContain("Reviewer: codex 1.0.0, 5 s, 1 turn, 150 tokens (100 in, 50 out); tried first: deepseek, model deepseek-chat failed: the reviewer hit a rate limit");
     expect(receipt).toContain("The change was also sent by key to api.deepseek.com and with no key to localhost:4999.");
     expect(receipt).toContain("It took over from deepseek, model deepseek-chat: the reviewer hit a rate limit.");
     const md = renderReview(r, { format: "markdown" });
-    expect(md).toContain("Reviewer: codex 1.0.0, 5 s, 1 turn, 100 tokens in, 50 out; tried first: deepseek, model deepseek-chat failed: the reviewer hit a rate limit. The change was also sent by key to api.deepseek.com and with no key to localhost:4999.");
+    expect(md).toContain("Reviewer: codex 1.0.0, 5 s, 1 turn, 150 tokens \\(100 in, 50 out\\); tried first: deepseek, model deepseek-chat failed: the reviewer hit a rate limit. The change was also sent by key to api.deepseek.com and with no key to localhost:4999.");
     expect(md).not.toContain("..");
     const html = renderHtml({ report: r, display: null, version: "0.0.0" });
-    expect(html).toContain("codex 1.0.0, 5 s, 1 turn, 100 tokens in, 50 out; tried first: deepseek, model deepseek-chat failed: the reviewer hit a rate limit. The change was also sent by key to api.deepseek.com and with no key to localhost:4999.");
+    expect(html).toContain("codex 1.0.0, 5 s, 1 turn, 150 tokens (100 in, 50 out); tried first: deepseek, model deepseek-chat failed: the reviewer hit a rate limit. The change was also sent by key to api.deepseek.com and with no key to localhost:4999.");
     expect(html).not.toContain("..");
 
     // A passed reason that already ends with a full stop still joins with one full stop.

@@ -64,7 +64,7 @@ export function incompleteDetail(args: { evidence: ModelReviewEvidence; calls: r
   // The tool calls a model completion record fails a review for: a served
   // call outside the snapshot or the scopes, or to a tool never defined.
   if (e.toolLog.some((t) => t.ok && (!e.tools.includes(t.tool) || t.inside !== true || t.inScope === false))) found.add("boundary_breach");
-  if (e.candidates.total > e.candidates.disposed) found.add("candidates_not_disposed");
+  if (e.candidates.total > e.candidates.disposed + (e.isolatedUnchecked ?? 0)) found.add("candidates_not_disposed");
   if (e.submissionErrors.length > 0) found.add("answer_rejected");
   // A range the units noted (no brief could hold it) is too big; any other
   // unread range was neither shown nor read.

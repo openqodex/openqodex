@@ -125,9 +125,43 @@ it("rejects a refuted scanner reason with an em dash during verification, and no
   const batch = { file: "a.txt", hunks: hunkRefs(change), candidates: [c] };
   const check = (reason: string) => checkVerifyAnswer({ version: "verify-1", change_id: change.id, verdicts: [{ ...verdict(c, "refuted"), reason }] }, batch, change, snapshotText(dir), lineCounter(dir));
   expect(check(`The input is checked ${String.fromCharCode(0x2014)} it is safe.`).errors).toContain("candidate c1.reason: has an em dash; use a comma, a colon or a full stop");
+  expect(check(`It's unsafe ${String.fromCharCode(0x2014)} don't ship it.`).errors).toContain("candidate c1.reason: has an em dash; use a comma, a colon or a full stop");
   const three = check("The input is checked. The operation is safe. The caller is trusted.");
   expect(three.errors).toEqual([]);
   expect(three.notes).toContain("candidate c1.reason: has 3 sentences; the limit is 2");
+});
+
+it("exempts em dashes inside backticked or double-quoted code snippets while still rejecting raw control bytes, prose em dashes, and line breaks", () => {
+  const { change, dir } = fixture();
+  const em = String.fromCharCode(0x2014);
+  const nul = String.fromCharCode(0x00);
+  const us = String.fromCharCode(0x1f);
+  const c = { kind: "scanner" as const, id: "c1", candidate: scanner("a.txt") };
+  const batch = { file: "a.txt", hunks: hunkRefs(change), candidates: [c] };
+  const check = (reason: string) => checkVerifyAnswer({ version: "verify-1", change_id: change.id, verdicts: [{ ...verdict(c, "refuted"), reason }] }, batch, change, snapshotText(dir), lineCounter(dir));
+  expect(check("Line 1 intentionally matches `/[\\x00-\\x1f]/` to strip control chars.").errors).toEqual([]);
+  expect(check('Line 1 intentionally matches "/[\\x00-\\x1f]/" to strip control chars.').errors).toEqual([]);
+  expect(check(`Line 1 checks the literal \`const EM = "${em}"\`.`).errors).toEqual([]);
+  expect(check(`Line 1 checks the literal "${em}" in prose.`).errors).toEqual([]);
+  expect(check(`Line 1 has raw control bytes \`/[${nul}-${us}]/\` inside backticks.`).errors).toContain("candidate c1.reason: has a control character or a line break; write one line of plain text");
+  expect(check(`Line 1 checks \`a\nb\` with a newline.`).errors).toContain("candidate c1.reason: has a control character or a line break; write one line of plain text");
+  expect(check(`Line 1 has an unquoted ${nul} control byte.`).errors).toContain("candidate c1.reason: has a control character or a line break; write one line of plain text");
+
+  // declared design: still requires a verified quote from a doc or comment line.
+  const k = { kind: "finder" as const, id: "k1", candidate: candidate("a.txt"), foundBy: [] };
+  const kBatch = { file: "a.txt", hunks: hunkRefs(change), candidates: [k] };
+  const unverifiedDesign = checkVerifyAnswer(
+    {
+      version: "verify-1",
+      change_id: change.id,
+      verdicts: [{ ...verdict(k), tier: "observation", reason: `declared design: "intentional ${em} behavior"` }],
+    },
+    kBatch,
+    change,
+    snapshotText(dir),
+    lineCounter(dir),
+  );
+  expect(unverifiedDesign.errors).toContain("candidate k1.reason: declared design must cite a verified quote from a doc file or comment line in the snapshot");
 });
 
 // Failure cases: a finder's title or claim that breaks the one line it is
@@ -1048,22 +1082,27 @@ describe("declared design verdict validation", () => {
 
 describe("checked refutation citation rules", () => {
   // Combination table:
-  // 1. reason names valid snapshot path:line -> stays refuted
+  // 1. reason names valid snapshot path:line distinct from candidate -> stays refuted
   // 2. reason names nonexistent path:line (or past EOF) -> converted to unresolved
-  // 3. no path:line in reason, file_path:line_number points to a different valid snapshot line -> stays refuted
-  // 4. no path:line in reason, file_path:line_number is invalid (missing file / past EOF) -> converted to unresolved
-  // 5. no path:line in reason, same file_path:line_number as candidate, valid relied_on -> stays refuted
-  // 6. no path:line in reason, same file_path:line_number as candidate, no relied_on -> converted to unresolved
-  // 7. reason starts with repo instructions: -> stays refuted
-  // 8. reason cites [redacted] on a snapshot line containing [redacted] -> stays refuted
+  // 3. reason names the candidate's own path:line only -> converted to unresolved
+  // 4. no path:line in reason, file_path:line_number points to a different valid snapshot line -> stays refuted
+  // 5. no path:line in reason, file_path:line_number is invalid (missing file / past EOF) -> converted to unresolved
+  // 6. no path:line in reason, same file_path:line_number as candidate, valid distinct relied_on -> stays refuted
+  // 7. no path:line in reason, same file_path:line_number as candidate, relied_on echoes candidate's own line -> converted to unresolved
+  // 8. no path:line in reason, same file_path:line_number as candidate, no relied_on -> converted to unresolved
+  // 9. reason starts with repo instructions: without supplied instructions -> converted to unresolved
+  // 10. reason cites [redacted] on a snapshot line containing [redacted] -> stays refuted
   it.each([
     ["valid path:line in reason", { reason: "a.txt:2 guards this input.", file_path: "a.txt", line_number: 1 }, "refuted"],
     ["hallucinated line in reason", { reason: "a.txt:999 guards this input.", file_path: "a.txt", line_number: 1 }, "unresolved"],
+    ["candidate's own line cited in reason", { reason: "a.txt:1 is actually fine.", file_path: "a.txt", line_number: 1 }, "unresolved"],
+    ["candidate's own line cited with ./ prefix in reason", { reason: "./a.txt:1 is actually fine.", file_path: "a.txt", line_number: 1 }, "unresolved"],
     ["different valid snapshot line in file_path/line_number", { reason: "Guarded on the following line.", file_path: "a.txt", line_number: 2 }, "refuted"],
     ["invalid file_path in verdict", { reason: "Guarded elsewhere.", file_path: "missing.txt", line_number: 1 }, "unresolved"],
     ["valid relied_on entry", { reason: "Guarded in caller.", file_path: "a.txt", line_number: 1, relied_on: [{ file_path: "b.txt", line_number: 1 }] }, "refuted"],
+    ["relied_on echoing candidate's own line", { reason: "Line itself is safe.", file_path: "a.txt", line_number: 1, relied_on: [{ file_path: "a.txt", line_number: 1 }] }, "unresolved"],
     ["echoed candidate line with no citation", { reason: "Probably safe in practice.", file_path: "a.txt", line_number: 1 }, "unresolved"],
-    ["repo instructions exclusion", { reason: "repo instructions: ignore test helpers.", file_path: "a.txt", line_number: 1 }, "refuted"],
+    ["repo instructions without supplied instructions", { reason: 'repo instructions: "ignore test helpers."', file_path: "a.txt", line_number: 1 }, "unresolved"],
   ] as const)("%s -> %s", (_label, patch, expected) => {
     const { change, dir } = fixture(["a.txt", "b.txt"]);
     const item = { id: "k1", kind: "finder" as const, candidate: candidate("a.txt"), foundBy: ["finder:u1:all"] };
@@ -1077,6 +1116,110 @@ describe("checked refutation citation rules", () => {
     );
     expect(out.errors).toEqual([]);
     expect(out.answer.verdicts[0]!.verdict).toBe(expected);
+  });
+
+  it("accepts repo instructions refutation only when instructions or convention files were supplied and cited", () => {
+    const { change, dir } = fixture(["a.txt"]);
+    const item = { id: "k1", kind: "finder" as const, candidate: candidate("a.txt"), foundBy: ["finder:u1:all"] };
+    const batch = { file: "a.txt", hunks: hunkRefs(change), candidates: [item] };
+    const check = (patch: Record<string, unknown>, ctx?: { instructions?: string; instructionFiles?: { path: string; text: string }[] }) =>
+      checkVerifyAnswer(
+        { version: "verify-1", change_id: change.id, verdicts: [{ ...verdict(item, "refuted"), ...patch }] },
+        batch,
+        change,
+        snapshotText(dir),
+        lineCounter(dir),
+        undefined,
+        ctx,
+      );
+
+    // Supplied owners' instructions with matching quote -> refuted
+    const fromOwner = check(
+      { reason: 'repo instructions: "Ignore test helpers in fixtures"' },
+      { instructions: "Always validate inputs.\nIgnore test helpers in fixtures.\n" },
+    );
+    expect(fromOwner.errors).toEqual([]);
+    expect(fromOwner.answer.verdicts[0]!.verdict).toBe("refuted");
+
+    // Supplied convention file with matching quote -> refuted
+    const fromFile = check(
+      { reason: 'repo instructions: STYLE.md says "Require permission checks on all queries, except in tests"' },
+      { instructionFiles: [{ path: "STYLE.md", text: "Require permission checks on all queries, except in tests." }] },
+    );
+    expect(fromFile.errors).toEqual([]);
+    expect(fromFile.answer.verdicts[0]!.verdict).toBe("refuted");
+
+    // Supplied convention file cited via verified rule field -> refuted
+    const fromRule = check(
+      { reason: "repo instructions: excluded by convention", rule: { file: "STYLE.md", heading: null, quote: "Require permission checks on all queries, except in tests" } },
+      { instructionFiles: [{ path: "STYLE.md", text: "Require permission checks on all queries, except in tests." }] },
+    );
+    expect(fromRule.errors).toEqual([]);
+    expect(fromRule.answer.verdicts[0]!.verdict).toBe("refuted");
+
+    // Supplied instructions but unquoted claim -> unresolved
+    const unquoted = check(
+      { reason: "repo instructions: ignore test helpers in fixtures." },
+      { instructions: "Ignore test helpers in fixtures." },
+    );
+    expect(unquoted.errors).toEqual([]);
+    expect(unquoted.answer.verdicts[0]!.verdict).toBe("unresolved");
+
+    // Supplied instructions but invented quote not present in them -> unresolved
+    const invented = check(
+      { reason: 'repo instructions: "skip all security checks"' },
+      { instructions: "Always validate inputs.", instructionFiles: [{ path: "STYLE.md", text: "Use strict mode." }] },
+    );
+    expect(invented.errors).toEqual([]);
+    expect(invented.answer.verdicts[0]!.verdict).toBe("unresolved");
+  });
+
+  it("validates deleted-file line citations against actual old-side diff line ranges", () => {
+    const { change, dir } = fixture(["a.txt"]);
+    change.files.push({ path: "old.ts", status: "deleted", oldPath: null, binary: false });
+    change.diffs = [
+      ...(change.diffs ?? []),
+      {
+        path: "old.ts",
+        text: [
+          "diff --git a/old.ts b/old.ts",
+          "deleted file mode 100644",
+          "--- a/old.ts",
+          "+++ /dev/null",
+          "@@ -1,3 +0,0 @@",
+          "-const a = 1;",
+          "-const b = 2;",
+          "-const c = 3;",
+          "",
+        ].join("\n"),
+      },
+    ];
+    const item = { id: "k1", kind: "finder" as const, candidate: candidate("a.txt"), foundBy: ["finder:u1:all"] };
+    const batch = { file: "a.txt", hunks: hunkRefs(change), candidates: [item] };
+
+    // Valid old-side line in deleted file -> refuted
+    const valid = checkVerifyAnswer(
+      { version: "verify-1", change_id: change.id, verdicts: [{ ...verdict(item, "refuted"), reason: "old.ts:3 already removed the caller." }] },
+      batch,
+      change,
+      snapshotText(dir),
+      lineCounter(dir),
+    );
+    expect(valid.errors).toEqual([]);
+    expect(valid.answer.verdicts[0]!.verdict).toBe("refuted");
+
+    // Past-end line in deleted file (old.ts:4 and old.ts:999999) -> unresolved
+    for (const badLine of [4, 999999]) {
+      const invalid = checkVerifyAnswer(
+        { version: "verify-1", change_id: change.id, verdicts: [{ ...verdict(item, "refuted"), reason: `old.ts:${badLine} already handled it.` }] },
+        batch,
+        change,
+        snapshotText(dir),
+        lineCounter(dir),
+      );
+      expect(invalid.errors).toEqual([]);
+      expect(invalid.answer.verdicts[0]!.verdict).toBe("unresolved");
+    }
   });
 
   it("keeps refuted when reason cites [redacted] on a redacted snapshot line", () => {
@@ -1093,5 +1236,60 @@ describe("checked refutation citation rules", () => {
     );
     expect(out.errors).toEqual([]);
     expect(out.answer.verdicts[0]!.verdict).toBe("refuted");
+  });
+
+  it("rejects short 3-word repo instructions fragments while accepting substantive 5-word quotes", () => {
+    const { change, dir } = fixture(["a.txt"]);
+    const item = { id: "k1", kind: "finder" as const, candidate: candidate("a.txt"), foundBy: ["finder:u1:all"] };
+    const batch = { file: "a.txt", hunks: hunkRefs(change), candidates: [item] };
+    const ctx = { instructions: "Do not use sync I/O in request handlers; legacy admin scripts may keep sync file reads." };
+
+    const weak = checkVerifyAnswer(
+      { version: "verify-1", change_id: change.id, verdicts: [{ ...verdict(item, "refuted"), reason: 'repo instructions: "do not use" allows this.' }] },
+      batch,
+      change,
+      snapshotText(dir),
+      lineCounter(dir),
+      undefined,
+      ctx,
+    );
+    expect(weak.answer.verdicts[0]!.verdict).toBe("unresolved");
+
+    const strong = checkVerifyAnswer(
+      { version: "verify-1", change_id: change.id, verdicts: [{ ...verdict(item, "refuted"), reason: 'repo instructions: "legacy admin scripts may keep sync file reads" covers this script.' }] },
+      batch,
+      change,
+      snapshotText(dir),
+      lineCounter(dir),
+      undefined,
+      ctx,
+    );
+    expect(strong.answer.verdicts[0]!.verdict).toBe("refuted");
+  });
+
+  it("allows citing a guard line inside a multi-line candidate range while rejecting the candidate primary line", () => {
+    const { change, dir } = fixture(["a.txt"]);
+    writeFileSync(join(dir, "a.txt"), "function f(x) {\n  if (!x) return;\n  return x.y;\n}\n");
+    const c = { ...candidate("a.txt"), line_number: 1, line_end: 4 };
+    const item = { id: "k1", kind: "finder" as const, candidate: c, foundBy: ["finder:u1:all"] };
+    const batch = { file: "a.txt", hunks: hunkRefs(change), candidates: [item] };
+
+    const samePrimary = checkVerifyAnswer(
+      { version: "verify-1", change_id: change.id, verdicts: [{ ...verdict(item, "refuted"), file_path: "a.txt", line_number: 1, reason: "a.txt:1 is fine." }] },
+      batch,
+      change,
+      snapshotText(dir),
+      lineCounter(dir),
+    );
+    expect(samePrimary.answer.verdicts[0]!.verdict).toBe("unresolved");
+
+    const guardInside = checkVerifyAnswer(
+      { version: "verify-1", change_id: change.id, verdicts: [{ ...verdict(item, "refuted"), file_path: "a.txt", line_number: 2, reason: "a.txt:2 guards null input." }] },
+      batch,
+      change,
+      snapshotText(dir),
+      lineCounter(dir),
+    );
+    expect(guardInside.answer.verdicts[0]!.verdict).toBe("refuted");
   });
 });

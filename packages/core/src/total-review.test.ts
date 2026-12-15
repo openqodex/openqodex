@@ -311,7 +311,7 @@ describe("the standard report", () => {
       "Files the reviewer opened: none",
       "Files not opened (their changed lines were in the brief): app/search.py, app/settings.py",
       "Scanners: 3 scanners ran, 1 had nothing to check, 1 not included (brakeman: needs Ruby 2.7 or newer)",
-      "Reviewer: claude 2.1.289, 72 s, 10 turns, 45,000 tokens in, 3,000 out, $0.31",
+      "Reviewer: claude 2.1.289, 72 s, 10 turns, 0.05M tokens (45,000 in, 3,000 out)",
       "Made by Qodex: review on every pull request at https://agents.qodex.ai/login/pr-review?utm_source=openqodex&utm_medium=local-report",
     ];
     for (const [label, text] of [["markdown", mdWords], ["terminal", termWords]] as const) {

@@ -129,4 +129,42 @@ describe("the one-step tier", () => {
     expect("observations" in r).toBe(false);
     expect("observations_omitted" in r).toBe(false);
   });
+
+  it("11. hides scanner-origin observations below severityThreshold into below_threshold while preserving scanner >= threshold, finder observations, and explicit repo-rule findings", () => {
+    const lintCandidate = { ...SQL_CANDIDATE, id: "c2", source: "ruff" as const, ruleId: "F401", token: "ruff:F401", reviewSeverity: "info" as const, lineStart: 15, lineEnd: 15 };
+    const scan = makeScan({ candidates: [SQL_CANDIDATE, lintCandidate] });
+    const change = makeChange();
+    const instructionFiles = [{ path: "STYLE.md", text: "Require explicit query parameters in all search functions." }];
+    const checked = checkSubmission({
+      change,
+      scan,
+      manifest: makeManifest(change),
+      config: makeConfig({ severityThreshold: "major", blockOnSeverity: "major" }),
+      lineCount: () => 100,
+      instructionFiles,
+      tier: true,
+      submission: {
+        version: 2,
+        change_id: change.id,
+        summary: "Checked.",
+        findings: [
+          // Scanner observation below threshold (minor < major) -> hidden in below_threshold
+          { ...NITPICK, file_path: "app/search.py", line_number: 15, severity: "minor", category: "maintainability", confidence: 0.9, title: "Unused import", source: lintCandidate.token, candidate: lintCandidate.id, tier: "observation" },
+          // Scanner observation at threshold (major >= major) -> visible in observations
+          { ...NITPICK, file_path: "app/search.py", line_number: 14, severity: "major", category: "maintainability", confidence: 0.9, title: "SQL style note", source: SQL_CANDIDATE.token, candidate: SQL_CANDIDATE.id, tier: "observation" },
+          // Finder observation below threshold (info < major) -> preserved in observations
+          { ...NITPICK, file_path: "app/search.py", line_number: 14, severity: "info", category: "style", confidence: 0.9, title: "Finder naming note", source: null, candidate: null, tier: "observation" },
+          // Explicit repo-rule finding -> preserved in findings
+          { ...NITPICK, file_path: "app/search.py", line_number: 14, severity: "major", category: "maintainability", confidence: 0.9, title: "Missing explicit parameters", source: null, candidate: null, tier: "finding", rule: { file: "STYLE.md", heading: null, quote: "Require explicit query parameters in all search functions" } },
+        ],
+        dropped: [],
+      },
+    });
+    expect(checked.ok).toBe(true);
+    if (!checked.ok) return;
+    expect(checked.report.findings.map((f) => f.title)).toEqual(["Missing explicit parameters"]);
+    expect(checked.report.observations?.map((o) => o.title)).toEqual(["SQL style note", "Finder naming note"]);
+    expect(checked.report.below_threshold).toBe(1);
+    expect(checked.report.not_reviewed).toEqual([]);
+  });
 });

@@ -12,7 +12,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { CONFIG_FILE, CONFIG_MAX_BYTES, DEFAULT_CONFIG_YAML, REVIEWERS_SINCE, readRepoFile, FOLDER_CONFIG, INSTRUCTIONS_FILE, STATE_DIR, entryLabel, highEffortNote, loadConfig, orList, parseConfig, proposedLabels, repoStat, reviewerLabel } from "@openqodex/core";
+import { CONFIG_FILE, CONFIG_MAX_BYTES, DEFAULT_CONFIG_YAML, REVIEWERS_SINCE, getChange, readRepoFile, FOLDER_CONFIG, INSTRUCTIONS_FILE, STATE_DIR, entryLabel, highEffortNote, loadConfig, orList, parseConfig, proposedLabels, repoStat, reviewerLabel, safeGit, telemetryValue } from "@openqodex/core";
 import type { BuiltinScanner, Config } from "@openqodex/core";
 import { AGENT_NAMES, AGENTS, detectAgents, type AgentId } from "../agents/detect.js";
 import { readText, sha256 } from "../agents/files.js";
@@ -36,8 +36,10 @@ import { conventionHint } from "../instructions.js";
 import { firstReviewLine, reviewAfterInit } from "./init-review.js";
 import type { FirstReview } from "./init-review.js";
 import { dispatch, permitId, record as recordEvent } from "../telemetry/dispatch.js";
-import { reviewerReadiness, type Readiness } from "../review-run.js";
+import { reviewerReadiness, type Readiness, type ReadyReviewer } from "../review-run.js";
 import { pruneHomeReceipts, staleReceipts } from "../receipts.js";
+import { readUserConfig, userConfigPath } from "../user-config.js";
+import { setUserKeys } from "../update/state.js";
 
 type HookChoice = "pre-push" | "none";
 
@@ -441,8 +443,96 @@ function printSection(actions: Action[], targets: Target[]): void {
   for (const line of sections[0].section.split("\n")) out(`    ${line}`);
 }
 
+// Returns the active environment variable disabling telemetry, or null.
+// Matches runtime precedence: an explicit OPENQODEX_TELEMETRY=1/on/true wins
+// over DO_NOT_TRACK=1.
+function envTelemetryOptOut(env: NodeJS.ProcessEnv = process.env): string | null {
+  const forced = env.OPENQODEX_TELEMETRY;
+  if (forced !== undefined) {
+    return ["1", "on", "true"].includes(forced.trim().toLowerCase()) ? null : `OPENQODEX_TELEMETRY=${forced}`;
+  }
+  const dnt = env.DO_NOT_TRACK;
+  if (dnt !== undefined && dnt !== "" && !["0", "false"].includes(dnt.trim().toLowerCase())) {
+    return `DO_NOT_TRACK=${dnt}`;
+  }
+  return null;
+}
+
+// When OPENQODEX_TELEMETRY=0 or DO_NOT_TRACK=1 is set during init, persist
+// openqodex_telemetry: 0 into ~/.openqodex/config.yaml so the opt-out survives
+// new shells. Skips if already opted out or if the config cannot be parsed.
+function planTelemetryOptOut(s: Setup): Action | null {
+  const envReason = envTelemetryOptOut();
+  if (envReason === null) return null;
+  const user = readUserConfig(s.oqHome);
+  if (user.error !== null) return null;
+  if (user.values.openqodex_telemetry !== undefined && telemetryValue(user.values.openqodex_telemetry) !== "on") {
+    return null;
+  }
+  const path = userConfigPath(s.oqHome);
+  return {
+    verb: user.raw === null ? "create" : "update",
+    path,
+    note: `persist telemetry opt-out (openqodex_telemetry: 0) from ${envReason}`,
+    guard: { path, before: user.raw },
+    apply: () => setUserKeys(s.oqHome, { openqodex_telemetry: 0 }),
+  };
+}
+
+function formatPlanReviewer(r: ReadyReviewer): string {
+  const details = [
+    ...(r.model !== undefined ? [r.model] : []),
+    ...(r.effort !== undefined ? [`effort ${r.effort}`] : []),
+    ...(r.keyed !== undefined ? [`at ${r.keyed.host}`] : []),
+  ];
+  const base = r.keyed !== undefined ? r.name : reviewerLabel(r.name);
+  return details.length > 0 ? `${base} (${details.join(", ")})` : base;
+}
+
+// Discloses the post-setup AI model review in the install plan (both normal
+// init before the confirmation prompt and --dry-run) so the developer knows
+// before confirming that a review will run and how to skip it.
+async function firstReviewPlanLine(s: Setup): Promise<string | null> {
+  if (s.flags.uninstall) return null;
+  if (s.flags.noReview) return "First review: skipped (--no-review).";
+  if (s.repoRoot === null) return null;
+  let reviewerDesc = "your detected AI reviewer";
+  let ready = true;
+  try {
+    const found = await reviewerReadiness(s.repoRoot);
+    if (found.ready !== null) {
+      const list = [found.ready, ...(found.also ?? [])].map(formatPlanReviewer);
+      reviewerDesc = list.join(", ");
+    } else {
+      ready = false;
+    }
+  } catch {
+    // Keep generic description if readiness check fails.
+  }
+  let scopeDesc = "the current change";
+  try {
+    const head = await safeGit(s.repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+    if (head.code !== 0 || head.stdout.toString("utf8").trim() === "") {
+      scopeDesc = "no commits yet (will skip until the first commit)";
+    } else {
+      const { config } = loadConfig(s.repoRoot, undefined, { runtimeVersion: s.version });
+      const change = await getChange({ repoRoot: s.repoRoot, scope: {}, exclude: config.exclude, defaultBase: config.defaultBase, idOnly: true });
+      const count = (change.entries ?? []).filter((e) => !e.excluded).length;
+      scopeDesc = count > 0
+        ? `${count} changed ${count === 1 ? "file" : "files"} against ${change.baseRef}`
+        : `no current change against ${change.baseRef} (will skip and show next commands)`;
+    }
+  } catch {
+    // Keep default scope description on git/config errors.
+  }
+  if (!ready) {
+    return `First review: after setup, init checks for a ready AI reviewer on ${scopeDesc} (none ready right now; skip with --no-review).`;
+  }
+  return `First review: after setup, init runs an AI model review on ${scopeDesc} using ${reviewerDesc}. Skip with --no-review.`;
+}
+
 // Short noun phrases for what `mine` will write, in one line for the compact plan.
-function summarizeMachineWork(work: Action[], runtimeActions: Set<Action>, targets: Target[], gitHook: Action | null): string[] {
+function summarizeMachineWork(work: Action[], runtimeActions: Set<Action>, targets: Target[], gitHook: Action | null, telemetryAction: Action | null): string[] {
   const byPath = new Map<string, Target[]>();
   for (const t of targets) byPath.set(t.path, [...(byPath.get(t.path) ?? []), t]);
   const parts: string[] = [];
@@ -452,6 +542,7 @@ function summarizeMachineWork(work: Action[], runtimeActions: Set<Action>, targe
   for (const a of work) {
     if (runtimeActions.has(a)) { add("launcher"); continue; }
     if (gitHook !== null && a === gitHook) { add("git pre-push hook"); continue; }
+    if (telemetryAction !== null && a === telemetryAction) { add("telemetry opt-out"); continue; }
     const matching = byPath.get(a.path) ?? [];
     for (const t of matching) {
       if (t.kind === "file" && t.skillRunner !== undefined) add("skills");
@@ -479,6 +570,7 @@ function printInstallPlan(
   teamActions: Action[],
   runtimeActions: Set<Action>,
   gitHook: Action | null,
+  telemetryAction: Action | null,
   hookChoice: HookChoice | null,
   mcpOn: boolean,
   extraLines: string[],
@@ -505,8 +597,9 @@ function printInstallPlan(
     // The opt-outs of what this plan adds by default.
     const optOuts = [
       ...(hookChoice === "pre-push" ? ["To leave out the git pre-push hook: --hook none."] : []),
-      ...(teamActions.length > 0 ? ["To leave out the team review section: --no-repo."] : []),
+      ...(teamActions.length > 0 ? ["To leave out the team review section in CLAUDE.md/AGENTS.md (keeps .openqodex/ files): --no-repo."] : []),
       ...(mcpOn && targets.some(isMcp) ? ["To leave out the code graph's MCP server for your agents: --no-mcp."] : []),
+      ...(!s.flags.noReview && s.repoRoot !== null ? ["To skip the first AI review after setup: --no-review."] : []),
     ];
     if (optOuts.length > 0) out(optOuts.join(" "));
     return;
@@ -517,7 +610,7 @@ function printInstallPlan(
   if (mine.length > 0) {
     const agentList = s.agents.map((a) => AGENT_NAMES[a]).join(", ");
     if (workMine.length > 0) {
-      const summary = summarizeMachineWork(workMine, runtimeActions, targets, gitHook);
+      const summary = summarizeMachineWork(workMine, runtimeActions, targets, gitHook, telemetryAction);
       out(`For you, on this machine (${agentList}): ${summary.length > 0 ? summary.join(", ") : `${workMine.length} files`}.`);
     } else if (issuesMine.length === 0) {
       out("For you, on this machine: already installed.");
@@ -550,6 +643,7 @@ function printInstallPlan(
     ...(hookChoice === "pre-push" ? ["--hook none"] : []),
     ...(teamActions.length > 0 ? ["--no-repo"] : []),
     ...(mcpOn && targets.some(isMcp) ? ["--no-mcp"] : []),
+    ...(!s.flags.noReview && s.repoRoot !== null ? ["--no-review"] : []),
   ];
   if (optOuts.length > 0) out(`Skip parts with ${optOuts.join(", ")}. Run --dry-run to see every file.`);
   else out("Run --dry-run to see every file.");
@@ -583,6 +677,7 @@ async function runLocked(s: Setup): Promise<Outcome> {
   let hookChoice: HookChoice | null = null;
   // The git pre-push hook action, when the plan holds one.
   let gitHook: Action | null = null;
+  let telemetryAction: Action | null = null;
   if (s.flags.uninstall) {
     actions.push(...agentActions);
     // While an agent stays set up, what it uses stays, and so do the choices
@@ -634,6 +729,8 @@ async function runLocked(s: Setup): Promise<Outcome> {
     mine.push(...runtime);
     // Project-scope agent files are committed: the team's.
     (s.flags.project ? team : mine).push(...agentActions);
+    telemetryAction = planTelemetryOptOut(s);
+    if (telemetryAction !== null) mine.push(telemetryAction);
     if (!s.flags.dryRun && s.flags.mcp !== null) setMcpChoice(record, mcpKey(s), s.flags.mcp);
     if (!mcp.on) notes.push(`the code graph's MCP server: left out${mcp.earlier ? ", as chosen before" : ""} (--no-mcp); --mcp adds it`);
     if (s.repoRoot !== null) {
@@ -671,12 +768,14 @@ async function runLocked(s: Setup): Promise<Outcome> {
         if (choice.write) {
           teamActions.push(...planTeam(s, record));
           team.push(...teamActions);
-        } else notes.push(choice.earlier ? "team review section: left out, as this repo chose before (--no-repo)" : "team review section: left out (--no-repo), and recorded for this repo");
+        } else notes.push(choice.earlier ? "team review section: left out, as this repo chose before (--no-repo; skips CLAUDE.md/AGENTS.md only, keeps .openqodex/ files)" : "team review section: left out (--no-repo; skips CLAUDE.md/AGENTS.md only, keeps .openqodex/ files), and recorded for this repo");
       }
     }
+    const reviewLine = await firstReviewPlanLine(s);
+    if (reviewLine !== null) extraLines.push(reviewLine);
     actions.push(...mine, ...team);
     if ([...runtimeActions].some((a) => a.failed)) {
-      printInstallPlan(s, mine, team, notes, targets, teamActions, runtimeActions, gitHook, hookChoice, mcp.on, extraLines);
+      printInstallPlan(s, mine, team, notes, targets, teamActions, runtimeActions, gitHook, telemetryAction, hookChoice, mcp.on, extraLines);
       process.stderr.write("openqodex init: nothing was written; the launcher hooks call cannot be set up (see above)\n");
       return { code: EXIT_TOOL_FAILED, ended: "stopped" };
     }
@@ -693,7 +792,7 @@ async function runLocked(s: Setup): Promise<Outcome> {
   if (s.flags.uninstall) {
     out("OpenQodex uninstall plan:");
     printPlan(actions, notes);
-  } else printInstallPlan(s, mine, team, notes, targets, teamActions, runtimeActions, gitHook, hookChoice, mcp.on, extraLines);
+  } else printInstallPlan(s, mine, team, notes, targets, teamActions, runtimeActions, gitHook, telemetryAction, hookChoice, mcp.on, extraLines);
 
   if (actions.some((a) => a.failed)) failed = true;
   const work = actions.filter((a) => a.apply !== undefined);
@@ -757,7 +856,7 @@ async function runLocked(s: Setup): Promise<Outcome> {
         s.flags.uninstall
           ? "openqodex init: no terminal to confirm in; run again with --yes\n"
           : "openqodex init: no terminal to confirm in, and no agent to act for; nothing was written.\n" +
-              "Run it again with --yes to write the plan above. To change the plan: --hook none (no git pre-push hook), --no-repo (no team review section), --no-mcp (no code graph MCP server), --project (the agent files inside the repo, for the team to commit), --agent <name> (only that agent).\n",
+              "Run it again with --yes to write the plan above. To change the plan: --hook none (no git pre-push hook), --no-repo (no team review section in CLAUDE.md/AGENTS.md; keeps .openqodex/ files), --no-mcp (no code graph MCP server), --no-review (skip the first AI review), --project (the agent files inside the repo, for the team to commit), --agent <name> (only that agent).\n",
       );
       return { code: EXIT_TOOL_FAILED, ended: "stopped" };
     }

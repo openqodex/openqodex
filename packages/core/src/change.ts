@@ -21,7 +21,7 @@ import { DiffStore } from "./diff-store.js";
 import { matchesGlob } from "./glob.js";
 import { STATE_DIR } from "./report-files.js";
 import { SERVER_GIT_ENV, safeGitEnv } from "./safe-git.js";
-import type { Change, ChangedFile, ChangeScope, DeletionPoint } from "./types.js";
+import type { Change, ChangeEntry, ChangedFile, ChangeScope, DeletionPoint } from "./types.js";
 import { OpenQodexError } from "./types.js";
 
 // The whole-repo listing keeps its own file-size rule.
@@ -526,6 +526,26 @@ export async function getChange(args: {
   };
   const indexPath = await absGitPath("index");
   const objectsPath = await absGitPath("objects");
+
+  if (scope.committed) {
+    const head = await gitLine(repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+    if (args.onTree) {
+      const tmp = await mkdtemp(join(tmpdir(), "openqodex-change-"));
+      try {
+        const tmpObjects = join(tmp, "objects");
+        await mkdir(tmpObjects);
+        const treeSha = head !== null
+          ? (await gitOk(repoRoot, ["rev-parse", `${head}^{tree}`])).toString("utf8").trim()
+          : (await gitOk(repoRoot, ["hash-object", "-t", "tree", "--stdin"])).toString("utf8").trim();
+        await args.onTree({ sha: treeSha, objects: tmpObjects, alternates: objectsPath });
+      } finally {
+        await rm(tmp, { recursive: true, force: true });
+      }
+    }
+    const targetRef = head ?? base.sha;
+    return diffChange({ repoRoot, baseRef: base.ref, baseSha: base.sha, range: [base.sha, targetRef], env: process.env, exclude, tempRoot: args.tempRoot, idOnly: args.idOnly });
+  }
+
   const noFilters = await filtersOff(repoRoot);
 
   const tmp = await mkdtemp(join(tmpdir(), "openqodex-change-"));
@@ -577,6 +597,12 @@ export async function getChange(args: {
 
     const change = await diffChange({ repoRoot, baseRef: base.ref, baseSha: base.sha, range: ["--cached", base.sha], env, exclude, tempRoot: args.tempRoot, idOnly: args.idOnly });
     if (!args.idOnly) {
+      const untrackedAll = new Set(untrackedRaw);
+      if (change.entries && untrackedAll.size > 0) {
+        for (const entry of change.entries) {
+          if (entry.blob !== null && untrackedAll.has(entry.path)) entry.untracked = true;
+        }
+      }
       const admitted = new Set(change.files.map((f) => f.path));
       const untrackedSet = new Set(untrackedRaw.filter((p) => admitted.has(p)));
       if (untrackedSet.size > 0) change.untrackedPaths = [...untrackedSet];
@@ -818,6 +844,43 @@ function newSideIds(buf: Buffer): Map<string, string> {
   return out;
 }
 
+// `--raw -z --no-abbrev`: ":<oldMode> <newMode> <oldId> <newId> <status>\0<path>\0",
+// with the old path first for a rename or a copy. Normalizes renames into a
+// deletion at the old path plus the new path entry so canonical entry matching
+// does not depend on rename detection heuristics.
+function parseRawEntries(buf: Buffer, excludePatterns: string[]): ChangeEntry[] {
+  const parts = splitNul(buf);
+  const byPath = new Map<string, ChangeEntry>();
+  const add = (path: string, mode: string, blob: string | null) => {
+    const entry: ChangeEntry = {
+      path,
+      mode,
+      blob,
+      ...(excluded(path, excludePatterns) ? { excluded: true } : {}),
+    };
+    byPath.set(path, entry);
+  };
+  for (let i = 0; i < parts.length; ) {
+    const header = parts[i++] as string;
+    const [, newMode = "000000", , newId = "", status = ""] = header.split(" ");
+    const blob = newMode === "000000" || /^0+$/.test(newId) ? null : newId;
+    if (status.startsWith("R")) {
+      const oldPath = parts[i++] as string;
+      const newPath = parts[i++] as string;
+      add(oldPath, "000000", null);
+      add(newPath, newMode, blob);
+    } else if (status.startsWith("C")) {
+      i++;
+      const newPath = parts[i++] as string;
+      add(newPath, newMode, blob);
+    } else {
+      const path = parts[i++] as string;
+      add(path, newMode, blob);
+    }
+  }
+  return [...byPath.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
 // Change.id: the base and git's raw listing of the change, our own run
 // state left out.
 function changeId(baseSha: string, raw: Buffer): string {
@@ -877,9 +940,10 @@ async function diffChange(args: {
 
   // The id stays the first listing's, excluded files included.
   const id = changeId(args.baseSha, raw);
+  const entries = parseRawEntries(raw, exclude);
   if (args.idOnly) return {
     repoRoot, baseRef: args.baseRef, baseSha: args.baseSha, id, shortId: id.slice(0, 12),
-    files: [], changedPaths: [], coverage: new Map(), deletionPoints: new Map(), diff: "", diffs: [], notReviewed: [], uncovered: [], stats: { files: 0, additions: 0, deletions: 0 },
+    files: [], changedPaths: [], coverage: new Map(), deletionPoints: new Map(), diff: "", diffs: [], entries, notReviewed: [], uncovered: [], stats: { files: 0, additions: 0, deletions: 0 },
   };
   const crossing = renameSplit(parseNameStatus(nameStatus), exclude);
   if (crossing !== null) {
@@ -980,6 +1044,7 @@ async function diffChange(args: {
     deletionPoints,
     diff,
     diffs,
+    entries,
     notReviewed: [],
     uncovered: [],
     stats: { files: files.length, additions, deletions },

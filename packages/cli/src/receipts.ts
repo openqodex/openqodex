@@ -96,7 +96,12 @@ function readRecord(home: string, path: string): unknown {
 
 export function writeHomeReceipt(home: string, repoRoot: string, receipt: GateReceipt): void {
   if (!ID.test(receipt.change_id)) throw new Error("a receipt needs a full change id");
-  writeRecord(home, "receipts", repoRoot, [`${receipt.change_id}.json`, "latest.json"], receipt);
+  let toWrite = receipt;
+  if (toWrite.reviewed_entries !== undefined && Buffer.byteLength(`${JSON.stringify(toWrite, null, 2)}\n`, "utf8") > MAX_BYTES) {
+    const { reviewed_entries: _omitted, ...trimmed } = toWrite;
+    toWrite = trimmed;
+  }
+  writeRecord(home, "receipts", repoRoot, [`${toWrite.change_id}.json`, "latest.json"], toWrite);
 }
 
 // The last review of a repository run on this machine, of any kind (the
@@ -148,6 +153,21 @@ export function readHomeRun(home: string, repoRoot: string, runId: string): RunR
   return ok ? (value as RunRecord) : null;
 }
 
+const SEVERITIES = new Set(["critical", "major", "minor", "nitpick", "info"]);
+
+function isReviewedEntry(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const e = value as Record<string, unknown>;
+  return (
+    typeof e.path === "string" &&
+    typeof e.mode === "string" &&
+    (e.blob === null || typeof e.blob === "string") &&
+    (e.untracked === undefined || typeof e.untracked === "boolean") &&
+    (e.excluded === undefined || typeof e.excluded === "boolean") &&
+    (e.max_severity === undefined || e.max_severity === null || (typeof e.max_severity === "string" && SEVERITIES.has(e.max_severity)))
+  );
+}
+
 // The receipt of `changeId` ("latest" for the newest), or null.
 export function readHomeReceipt(home: string, repoRoot: string, changeId: string): GateReceipt | null {
   if (!ID.test(changeId)) return null;
@@ -161,6 +181,9 @@ export function readHomeReceipt(home: string, repoRoot: string, changeId: string
     typeof value.report === "string" &&
     (value.html === undefined || typeof value.html === "string") &&
     (value.mode === undefined || value.mode === "one-step" || value.mode === "staged") &&
+    (value.policy_hash === undefined || typeof value.policy_hash === "string") &&
+    (value.tool_version === undefined || typeof value.tool_version === "string") &&
+    (value.reviewed_entries === undefined || (Array.isArray(value.reviewed_entries) && value.reviewed_entries.every(isReviewedEntry))) &&
     typeof value.base?.sha === "string" &&
     typeof value.base?.ref === "string";
   return ok ? (value as GateReceipt) : null;

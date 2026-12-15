@@ -9,8 +9,8 @@
 // never replaced; switching versions is one rename of the record.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { accessSync, constants, existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { delimiter, dirname, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { openqodexHome } from "@openqodex/scanners";
 import { assetPath } from "./assets.js";
@@ -92,6 +92,40 @@ export function shQuote(value: string): string {
 // text the agent runs character for character; quoted otherwise.
 export function launcherRunner(path: string): string {
   return /^[A-Za-z0-9_./@+-]+$/.test(path) ? path : shQuote(path);
+}
+
+// True when `name` exists as an executable on PATH.
+export function isCommandOnPath(name: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const pathEnv = env.PATH ?? "";
+  if (pathEnv === "") return false;
+  const exts = process.platform === "win32" ? (env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM").split(";") : [""];
+  for (const dir of pathEnv.split(delimiter)) {
+    if (dir === "") continue;
+    for (const ext of exts) {
+      try {
+        accessSync(join(dir, `${name}${ext}`), constants.X_OK);
+        return true;
+      } catch {
+        // not here
+      }
+    }
+  }
+  return false;
+}
+
+// The command name to print in CLI hints (findings, review): uses the installed
+// launcher when it exists and either started this process or `openqodex` is not
+// on PATH (such as after `npx openqodex init`), otherwise plain `openqodex`.
+export function cliRunner(
+  home: string = openqodexHomeDir(),
+  env: NodeJS.ProcessEnv = process.env,
+  entry: string | undefined = process.argv[1],
+): string {
+  const launcher = launcherPath(home);
+  if (existsSync(launcher) && (launcherStarted(env, entry) || !isCommandOnPath("openqodex", env))) {
+    return launcherRunner(launcher);
+  }
+  return "openqodex";
 }
 
 // `hook check` must never fail a push by accident, so for that command the
@@ -525,7 +559,7 @@ function planUpdateFilesRemoval(home: string, guard: Guard): Action[] {
   const configText = readText(config);
   const state = readState(home);
   if (configText !== null && state.userConfig !== null && state.userConfig === sha256(configText)) {
-    actions.push({ verb: "remove", path: config, note: "the update switch openqodex update wrote", guard: { path: config, before: configText }, apply: () => guard.remove(config) });
+    actions.push({ verb: "remove", path: config, note: "the machine config openqodex wrote", guard: { path: config, before: configText }, apply: () => guard.remove(config) });
   }
   const path = statePath(home);
   if (existsSync(path)) actions.push({ verb: "remove", path, note: "the update check's state", apply: () => guard.remove(path) });

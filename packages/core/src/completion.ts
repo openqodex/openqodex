@@ -474,6 +474,10 @@ export function completionRecord(args: {
   missing?: string[];
   // Set when a driver or staged run flagged a boundary breach structurally.
   boundary?: boolean;
+  // Isolated scanner candidates that exhausted candidate-local correction
+  // rounds and are carried in report.not_reviewed (or below_threshold) rather
+  // than marking the whole review incomplete.
+  isolatedUnchecked?: number;
 }): CompletionRecord {
   const traced = args.traced ?? true;
   const missing: string[] = [...(args.missing ?? [])];
@@ -495,7 +499,7 @@ export function completionRecord(args: {
     ...args.trace.filter(refusedOutside).map((t) => t.path ?? "(no path)"),
     ...args.trace.filter((t) => !t.ok && !given.includes(t.tool)).map((t) => t.tool),
   ])] : [];
-  const open = args.candidates.total - args.candidates.disposed;
+  const open = Math.max(0, args.candidates.total - args.candidates.disposed - Math.max(0, args.isolatedUnchecked ?? 0));
   if (open > 0) missing.push(`${open} scanner ${open === 1 ? "candidate has" : "candidates have"} no disposition`);
   if (args.submissionErrors.length > 0) {
     const n = args.submissionErrors.length;
@@ -582,6 +586,9 @@ export function modelCompletionRecord(args: {
   passed?: PassedReviewer[];
   // Set when a staged run or turn flagged a boundary breach structurally.
   boundary?: boolean;
+  // Isolated scanner candidates that exhausted candidate-local correction
+  // rounds and are accounted for outside missing.
+  isolatedUnchecked?: number;
 }): ModelCompletionRecord {
   const missing: string[] = [...(args.missing ?? [])];
   const add = (line: string) => {
@@ -612,7 +619,7 @@ export function modelCompletionRecord(args: {
   const boundary = primaryBoundary || args.second?.boundary === true;
   const refused = [...new Set(args.toolLog.filter((t) => !t.ok && (!defined(t) || t.inside !== true || t.in_scope === false))
     .map((t) => defined(t) ? t.path ?? "(no path)" : t.tool))];
-  const open = args.candidates.total - args.candidates.disposed;
+  const open = Math.max(0, args.candidates.total - args.candidates.disposed - Math.max(0, args.isolatedUnchecked ?? 0));
   if (open > 0) add(`${open} scanner ${open === 1 ? "candidate has" : "candidates have"} no disposition`);
   if (args.submissionErrors.length > 0) {
     const n = args.submissionErrors.length;

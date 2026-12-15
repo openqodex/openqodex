@@ -48,6 +48,7 @@ function build(e: ModelReviewEvidence, second?: ModelCompletionRecord, deletionP
     model: e.model,
     snapshot: e.snapshot,
     candidates: e.candidates,
+    ...(e.isolatedUnchecked ? { isolatedUnchecked: e.isolatedUnchecked } : {}),
     coverage: e.coverage,
     toolLog: e.toolLog.map(toolEntry),
     attempts: e.attempts.filter((c) => e.sessions ? c.reviewer !== "second" : c.reviewer === e.reviewer).map((c) => attempt(c, e.model)),

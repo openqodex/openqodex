@@ -1,4 +1,4 @@
-import { FINDER_CONFIDENCE_FLOOR, GLOBAL_CONFIDENCE_FLOOR, hunkFragmentLabel, matchesGlob, oldPathOf, redactByFingerprint, redactSecrets, VERIFY_BATCH_SIZE, verifyPartDistance, hunksBlock, checkSubmission, findingKey, modelCoverage, leftSnapshot, readCoverage, requiredCandidates, severityRank, stagedDiffCache } from "@openqodex/core";
+import { FINDER_CONFIDENCE_FLOOR, GLOBAL_CONFIDENCE_FLOOR, hunkFragmentLabel, isScannerOrigin, matchesGlob, oldPathOf, redactByFingerprint, redactSecrets, VERIFY_BATCH_SIZE, verifyPartDistance, hunksBlock, checkSubmission, findingKey, modelCoverage, leftSnapshot, readCoverage, requiredCandidates, severityRank, stagedDiffCache } from "@openqodex/core";
 import type { Candidate, Change, Config, FindAnswer, FindCandidate, FindPass, FindingV2, Hunk, HunkRef, InstructionFile, Report, ReportFinding, ReviewerSessionRecord, ReviewerUsage, ReviewUnit, RunManifest, ScanResult, SelectedLens, SubmissionV2, TraceEntry, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
 import { MAX_CORRECTIONS, converse, deliverRanges } from "./conversation.js";
 import { SILENCE_TIMED_OUT, TIMED_OUT } from "./agents/driver.js";
@@ -31,6 +31,9 @@ export type StagedArgs = {
   // Shared pool cap across live finder and verifier sessions. Defaults to
   // REVIEW_SESSIONS_CONCURRENCY (4); the CLI scales down to 3 on <= 8.5 GB laptops.
   sessionConcurrency?: number;
+  // Optional shared slot gate across parallel side-by-side seats so all seats
+  // share one global live-session cap and schedule fairly without starvation.
+  acquireSession?: () => Promise<() => void>;
   openSession: (role: ReviewerRole) => StagedSession;
   findBrief: (unit: ReviewUnit, pass: FindPass) => { text: string; diffFiles: Set<string>; carried: HunkRef[]; lenses?: SelectedLens[] };
   verifyBrief: (batch: VerifyBatch) => { text: string };
@@ -53,6 +56,8 @@ export type StagedArgs = {
   // of TIMED_OUT, and the first missing line when any stage ran out of time.
   timedOut?: string;
   confidenceFloor?: number;
+  // The owners' instructions text the briefs quoted, if any.
+  instructions?: string;
   // The instruction files the briefs quoted: a finding's rule must quote one.
   instructionFiles?: readonly InstructionFile[];
   say: (line: string) => void;
@@ -77,6 +82,9 @@ export type StagedResult = {
   causes: StagedCause[];
   required: number;
   disposed: number;
+  // Count of isolated stuck scanner candidates (<= 2 across the review) that
+  // exhausted candidate-local correction rounds and degraded gracefully.
+  isolatedUnchecked: number;
   obligations: HunkRef[];
   briefCarried: HunkRef[];
   digestCarried: HunkRef[];
@@ -126,6 +134,10 @@ const candidateFile = (c: VerifyCandidate) => c.kind === "finder" ? c.candidate.
 const candidateLine = (c: VerifyCandidate) => c.kind === "finder" ? c.candidate.line_number : c.candidate.lineStart;
 
 const NEAR_DUPLICATE_LINE_WINDOW = 3;
+// At most this many scanner candidates may degrade into isolated unchecked
+// items after exhausting candidate-local correction rounds; more than this
+// indicates systemic verifier breakdown and still marks the review incomplete.
+const MAX_ISOLATED_STUCK_SCANNERS = 2;
 
 export type FoldedCandidateGroup = {
   candidate: FindCandidate;
@@ -134,19 +146,30 @@ export type FoldedCandidateGroup = {
 };
 
 const formatMergedClaim = (base: string, folded: readonly { candidate: FindCandidate }[]): string => {
-  if (folded.length === 0) return base;
+  const baseNorm = normalTitle(base);
+  const distinct = folded.filter(({ candidate: f }) => {
+    const norm = normalTitle(f.claim);
+    return norm.length > 0 && norm !== baseNorm;
+  });
+  if (distinct.length === 0) return base;
   const trimmed = base.trim();
   const lead = trimmed.length === 0 ? "" : /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
-  const extras = folded.map(({ candidate: f }) => `Also raised at line ${f.line_number} (${f.title}): ${f.claim.trim()}`);
+  const extras = distinct.map(({ candidate: f }) => `Also raised at line ${f.line_number} (${f.title}): ${f.claim.trim()}`);
   return lead ? `${lead} ${extras.join(" ")}` : extras.join(" ");
 };
 
-// Folds near-duplicate finder candidates before verification: two candidates
-// on the same file, within 3 lines, and with the same category merge into one
-// candidate retaining the higher confidence (breaking ties by severity, then
-// earlier order), the union of evidence citations, and each folded candidate's
-// title and claim so the verifier sees every raised defect and the run record
-// keeps an entry for every folded candidate.
+const sameNormalizedText = (a: string, b: string): boolean => {
+  const na = normalTitle(a);
+  return na.length > 0 && na === normalTitle(b);
+};
+
+// Folds only exact-location duplicate finder candidates before verification:
+// two candidates on the same file, exact same line and line_end range, same
+// category, and equivalent normalized title or claim merge into one candidate
+// retaining the higher confidence (breaking ties by severity, then earlier
+// order) and the union of evidence citations. Distinct nearby defects stay
+// separate and are co-located in the same verifier batch so the verifier's
+// `duplicate_of` decides true duplicates.
 export function foldNearDuplicateCandidates(
   candidates: readonly { candidate: FindCandidate; foundBy: readonly string[] }[],
 ): FoldedCandidateGroup[] {
@@ -160,11 +183,14 @@ export function foldNearDuplicateCandidates(
   for (const item of candidates) {
     const copy = { candidate: { ...item.candidate, evidence: [...item.candidate.evidence] }, foundBy: [...item.foundBy] };
     const c = copy.candidate;
+    const cEnd = c.line_end ?? c.line_number;
     const match = groups.find(
       (existing) =>
         existing.primary.candidate.file_path === c.file_path &&
+        existing.primary.candidate.line_number === c.line_number &&
+        (existing.primary.candidate.line_end ?? existing.primary.candidate.line_number) === cEnd &&
         existing.primary.candidate.category === c.category &&
-        Math.abs(existing.primary.candidate.line_number - c.line_number) <= NEAR_DUPLICATE_LINE_WINDOW,
+        (sameNormalizedText(existing.primary.candidate.title, c.title) || sameNormalizedText(existing.primary.candidate.claim, c.claim)),
     );
     if (!match) {
       groups.push({ primary: copy, foundBy: [...copy.foundBy], folded: [] });
@@ -506,9 +532,14 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
   const findings: { run: Run; answer: FindAnswer; passRole: string }[] = [];
   const verified: Verified[] = [];
   const unverified = new Set<string>();
+  const isolatedStuckScanners = new Map<string, { batch: VerifyBatch; candidate: VerifyCandidate; reason: string }>();
+  let isolatedOverflow = false;
   const abandon = (batch: VerifyBatch, reason: string, cause: StagedCause["cause"]) => {
     causes.push({ cause });
-    batch.candidates.forEach((c) => unverified.add(c.id));
+    batch.candidates.forEach((c) => {
+      unverified.add(c.id);
+      isolatedStuckScanners.delete(c.id);
+    });
     missing.push(`candidates ${batch.candidates.map((c) => c.id).join(", ")} were not verified: ${reason}`);
   };
   const concurrency = Math.max(1, Math.floor(args.sessionConcurrency ?? REVIEW_SESSIONS_CONCURRENCY));
@@ -545,17 +576,8 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
 
     const foldedBySurvivorId = new Map<string, { candidate: FindCandidate; foundBy: string[] }[]>();
     const buildUnitFinderCandidates = (finding: { answer: FindAnswer; passRole: string }, unitIndex: number): Extract<VerifyCandidate, { kind: "finder" }>[] => {
-      const exact = new Map<string, { candidate: FindCandidate; foundBy: string[] }>();
-      const unique: { candidate: FindCandidate; foundBy: string[] }[] = [];
-      for (const c of finding.answer.candidates) {
-        const key = [c.file_path, c.line_number, c.line_end ?? c.line_number, c.category, normalTitle(c.title)].join("\0");
-        const prior = exact.get(key);
-        if (prior) { if (!prior.foundBy.includes(finding.passRole)) prior.foundBy.push(finding.passRole); continue; }
-        const entry = { candidate: c, foundBy: [finding.passRole] };
-        exact.set(key, entry);
-        unique.push(entry);
-      }
-      return foldNearDuplicateCandidates(unique).map((entry, idx) => {
+      const raised = finding.answer.candidates.map((candidate) => ({ candidate, foundBy: [finding.passRole] }));
+      return foldNearDuplicateCandidates(raised).map((entry, idx) => {
         const id = `k${unitIndex * UNIT_CANDIDATE_STRIDE + idx + 1}`;
         if (entry.folded.length > 0) foldedBySurvivorId.set(id, entry.folded);
         return {
@@ -657,17 +679,32 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
             }
             return [...(regular.length ? [regular] : []), ...byDigest.values()];
           })();
+      const nearby = (a: VerifyCandidate, b: VerifyCandidate) =>
+        candidateFile(a) === candidateFile(b) &&
+        Math.abs(candidateLine(b) - candidateLine(a)) <= NEAR_DUPLICATE_LINE_WINDOW;
       for (const group of groups) {
         for (let i = 0; i < group.length;) {
           let end = Math.min(i + VERIFY_BATCH_SIZE, group.length);
           // A scanner and a finder claim on one file and line need one verifier to
-          // decide which is the duplicate. Claims of one kind on one line cut normally.
-          if (end < group.length && candidateFile(group[end - 1]!) === candidateFile(group[end]!) && candidateLine(group[end - 1]!) === candidateLine(group[end]!)) {
-            let first = end - 1;
-            let last = end + 1;
-            while (first > i && candidateFile(group[first - 1]!) === candidateFile(group[end]!) && candidateLine(group[first - 1]!) === candidateLine(group[end]!)) first--;
-            while (last < group.length && candidateFile(group[last]!) === candidateFile(group[end]!) && candidateLine(group[last]!) === candidateLine(group[end]!)) last++;
-            if (group.slice(first, last).some((c) => c.kind !== group[first]!.kind)) end = last;
+          // decide which is the duplicate. Nearby finder candidates (within 3 lines)
+          // also stay in one batch so the verifier can mark true duplicates via
+          // duplicate_of. Same-kind scanner claims on one line cut normally.
+          if (end < group.length && candidateFile(group[end - 1]!) === candidateFile(group[end]!)) {
+            if (candidateLine(group[end - 1]!) === candidateLine(group[end]!)) {
+              let first = end - 1;
+              let last = end + 1;
+              while (first > i && candidateFile(group[first - 1]!) === candidateFile(group[end]!) && candidateLine(group[first - 1]!) === candidateLine(group[end]!)) first--;
+              while (last < group.length && candidateFile(group[last]!) === candidateFile(group[end]!) && candidateLine(group[last]!) === candidateLine(group[end]!)) last++;
+              if (group.slice(first, last).some((c) => c.kind !== group[first]!.kind)) end = last;
+            }
+            if (end < group.length && nearby(group[end - 1]!, group[end]!) && (group[end - 1]!.kind === "finder" || group[end]!.kind === "finder")) {
+              let first = end - 1;
+              let last = end + 1;
+              while (first > i && nearby(group[first - 1]!, group[first]!) && (group[first - 1]!.kind === "finder" || group[first]!.kind === "finder")) first--;
+              while (last < group.length && nearby(group[last - 1]!, group[last]!) && (group[last - 1]!.kind === "finder" || group[last]!.kind === "finder")) last++;
+              if (last - i <= VERIFY_BATCH_SIZE + 2) end = last;
+              else if (first > i) end = first;
+            }
           }
           addBatch(group.slice(i, end));
           i = end;
@@ -677,21 +714,48 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     };
 
     const verifyCheck = (batch: VerifyBatch, accept: (answer: VerifyAnswer | null) => void): Parameters<typeof converse>[0]["check"] => (value) => {
-      const result = checkVerifyAnswer(value, batch, citationChange, read, lineCount, scan);
+      const result = checkVerifyAnswer(value, batch, citationChange, read, lineCount, scan, { instructions: args.instructions, instructionFiles: args.instructionFiles });
       accept(result.answer);
       return { report: null, errors: result.errors, notes: result.notes, unread: [], required: batch.candidates.length, disposed: result.errors.length === 0 ? batch.candidates.length : 0 };
     };
     // Only item errors can be isolated. A malformed or incomplete batch is retried.
-    const isolate = (batch: VerifyBatch, answer: VerifyAnswer | null, errors: string[]): answer is VerifyAnswer => {
+    const isolate = (
+      batch: VerifyBatch,
+      answer: VerifyAnswer | null,
+      errors: string[],
+      opts: { allowDegradedScanner?: boolean; abandonCause?: StagedCause["cause"] } = {},
+    ): answer is VerifyAnswer => {
       if (!answer || answer.verdicts.length !== batch.candidates.length || batch.candidates.some((c) => answer.verdicts.filter((v) => v.id === c.id).length !== 1)) return false;
       const ids = errors.map((e) => /^candidate ([^.: ]+)/.exec(e)?.[1]);
       if (ids.some((id) => !id || !batch.candidates.some((c) => c.id === id))) return false;
-      for (const id of new Set(ids)) {
+      const reason = "the verifier exhausted its correction rounds";
+      const stuckScanners: VerifyCandidate[] = [];
+      for (const id of new Set(ids as string[])) {
         const v = answer.verdicts.find((v) => v.id === id)!;
         v.verdict = "unresolved";
-        v.reason = "the verifier exhausted its correction rounds";
+        v.reason = reason;
         v.duplicate_of = null;
-        if (batch.candidates.find((c) => c.id === id)!.kind === "scanner") abandon({ ...batch, candidates: batch.candidates.filter((c) => c.id === id) }, v.reason, "answer_rejected");
+        const cand = batch.candidates.find((c) => c.id === id)!;
+        if (cand.kind === "scanner") stuckScanners.push(cand);
+      }
+      if (stuckScanners.length > 0) {
+        const allowDegraded = opts.allowDegradedScanner === true;
+        const cause = opts.abandonCause ?? "answer_rejected";
+        const added = stuckScanners.filter((c) => !isolatedStuckScanners.has(c.id)).length;
+        if (!allowDegraded || isolatedOverflow) {
+          abandon({ ...batch, candidates: stuckScanners }, reason, cause);
+        } else if (isolatedStuckScanners.size + added > MAX_ISOLATED_STUCK_SCANNERS) {
+          isolatedOverflow = true;
+          const previous = [...isolatedStuckScanners.values()];
+          isolatedStuckScanners.clear();
+          for (const prev of previous) abandon({ ...prev.batch, candidates: [prev.candidate] }, prev.reason, "answer_rejected");
+          abandon({ ...batch, candidates: stuckScanners }, reason, "answer_rejected");
+        } else {
+          for (const cand of stuckScanners) {
+            unverified.add(cand.id);
+            isolatedStuckScanners.set(cand.id, { batch, candidate: cand, reason });
+          }
+        }
       }
       for (const v of answer.verdicts) if (v.duplicate_of && answer.verdicts.find((target) => target.id === v.duplicate_of)?.verdict !== "confirmed") v.duplicate_of = null;
       return true;
@@ -719,18 +783,28 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       const passRole = `finder:${unit.id}:${pass}` as const;
       try {
         for (let attempt = 0; attempt < 2 && !stopped("find") && args.now() < findDeadline; attempt++) {
-          let run: Run | null = null;
+          let brief: ReturnType<StagedArgs["findBrief"]>;
           try {
-            const brief = args.findBrief(unit, pass);
-            for (const lens of brief.lenses ?? []) {
-              if (!unitLenses.has(lens.name)) unitLenses.set(lens.name, { name: lens.name, confidenceFloor: lens.confidenceFloor });
-            }
-            if (Buffer.byteLength(brief.text, "utf8") > MAX_BRIEF_BYTES) {
-              last = "its finder brief exceeds MAX_BRIEF_BYTES";
-              lastCause = "brief_too_big";
-              for (const h of unit.hunks) { h.note = last; notes.push(noteLine(h, last)); }
-              break;
-            }
+            brief = args.findBrief(unit, pass);
+          } catch (error) {
+            if (hostFailure !== null) throw hostFailure;
+            last = (error instanceof Error ? error.message : String(error)).split("\n")[0]!;
+            lastCause = stopped("find") ? stoppedCause("find") : "reviewer_failed";
+            continue;
+          }
+          for (const lens of brief.lenses ?? []) {
+            if (!unitLenses.has(lens.name)) unitLenses.set(lens.name, { name: lens.name, confidenceFloor: lens.confidenceFloor });
+          }
+          if (Buffer.byteLength(brief.text, "utf8") > MAX_BRIEF_BYTES) {
+            last = "its finder brief exceeds MAX_BRIEF_BYTES";
+            lastCause = "brief_too_big";
+            for (const h of unit.hunks) { h.note = last; notes.push(noteLine(h, last)); }
+            break;
+          }
+          let run: Run | null = null;
+          const release = args.acquireSession ? await args.acquireSession() : null;
+          try {
+            if (stopped("find") || args.now() >= findDeadline) break;
             run = start(attempt === 0 ? passRole : `${passRole}:retry1`, [0, index, 0, attempt, 0, 0], `Finder for unit ${unit.id}`, brief.text, unit.id);
             run.briefCarried = unit.digest ? [] : brief.carried;
             run.digestCarried = unit.digest ? unit.hunks.filter((h) => unit.digest!.processed.includes(h.id)) : [];
@@ -758,7 +832,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
             if (result && result.answerErrors.length === 0 && run.talk.errors.every((error) => result.errors.includes(error)) && run.talk.failure === null && (!args.traced || !run.talk.trace.some(leftSnapshot))) {
               const rejected = new Set(result.rejected.map((r) => r.candidate));
               answer = { ...result.answer, candidates: result.answer.candidates.filter((c) => !rejected.has(c)) };
-              run.dropped = result.rejected.map(({ candidate: c }) => ({ title: c.title, file_path: c.file_path, line_number: c.line_number, confidence: c.confidence, reason: "evidence not found" }));
+              run.dropped = result.rejected.map(({ candidate: c, reasons }) => ({ title: c.title, file_path: c.file_path, line_number: c.line_number, confidence: c.confidence, reason: reasons.length > 0 ? reasons.join("; ") : "evidence not found" }));
               run.talk.errors = [];
               findings.push({ run, answer, passRole });
               break;
@@ -770,6 +844,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
             if (run) run.talk.failure = last;
           } finally {
             if (run) await close(run);
+            release?.();
           }
         }
         if (answer === null) {
@@ -803,14 +878,16 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       let lastCause: StagedCause["cause"] = "reviewer_failed";
       for (let attempt = 0; attempt < 2 && !stopped("verify") && args.now() < args.deadline; attempt++) {
         let run: Run | null = null;
+        const release = args.acquireSession ? await args.acquireSession() : null;
         try {
+          if (stopped("verify") || args.now() >= args.deadline) break;
           run = start((attempt ? `${roleBase}:retry1` : roleBase) as ReviewerRole, [group, unitIndex, batchIndex, attempt, 0, 0], label, briefText);
           let answer: VerifyAnswer | null = null;
           run.talk = await converse({ session: run.session, snapshotDir: args.snapshotDir, brief: briefText, deadline: args.deadline, traced: args.traced, heartbeat: false, staged: true, sessionName: run.name, say, now: args.now, timedOut: args.timedOut, onRound: roundFor(run.role), check: verifyCheck(batch, (a) => { answer = a; }), deliver: noDelivery });
           noteRefusal(run);
           const crossed = breached(run.talk);
           if (crossed !== null) halt(crossed);
-          if (run.talk.failure === null && (!args.traced || !run.talk.trace.some(leftSnapshot)) && answer !== null && (failed(run.talk) === null || isolate(batch, answer, run.talk.errors))) {
+          if (run.talk.failure === null && (!args.traced || !run.talk.trace.some(leftSnapshot)) && answer !== null && (failed(run.talk) === null || isolate(batch, answer, run.talk.errors, { allowDegradedScanner: true }))) {
             verified.push({ batch, run, answer, brief: briefText, roleBase, order, corrections: 0 }); accepted = true; break;
           }
           failures.push(failed(run.talk) ?? "the verifier gave no answer that could be checked");
@@ -823,6 +900,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           if (run) run.talk.failure = failure;
         } finally {
           if (run) await close(run);
+          release?.();
         }
       }
       if (!accepted) abandon(batch, stopped("verify") ? "the review stopped" : args.now() >= args.deadline ? ranOut("the verifier did not finish in time") : `the verifier session failed twice (${failures.map((failure, i) => `attempt ${i + 1}: ${failure}`).join("; ")})`, stopped("verify") ? stoppedCause("verify") : args.now() >= args.deadline ? "deadline_timeout" : lastCause);
@@ -929,8 +1007,10 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       if (errors.size === 0) break;
       await pool([...errors], concurrency, async ([owner, problems]) => {
         if (owner.corrections >= MAX_CORRECTIONS || args.now() >= args.deadline || stopped("verify")) {
-          if (!isolate(owner.batch, owner.answer, problems)) {
-            abandon(owner.batch, "the verifier exhausted its correction rounds", owner.corrections < MAX_CORRECTIONS && args.now() >= args.deadline ? "deadline_timeout" : owner.corrections < MAX_CORRECTIONS && stopped("verify") ? stoppedCause("verify") : "answer_rejected");
+          const exhaustedCause: StagedCause["cause"] = owner.corrections < MAX_CORRECTIONS && args.now() >= args.deadline ? "deadline_timeout" : owner.corrections < MAX_CORRECTIONS && stopped("verify") ? stoppedCause("verify") : "answer_rejected";
+          const canDegrade = owner.corrections >= MAX_CORRECTIONS && args.now() < args.deadline && !stopped("verify");
+          if (!isolate(owner.batch, owner.answer, problems, { allowDegradedScanner: canDegrade, abandonCause: exhaustedCause })) {
+            abandon(owner.batch, "the verifier exhausted its correction rounds", exhaustedCause);
             verified.splice(verified.indexOf(owner), 1);
           }
           return;
@@ -942,8 +1022,11 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
         let lastFailure: string | null = null;
         let lastCause: StagedCause["cause"] = "answer_rejected";
         for (let attempt = 0; attempt < 2 && !stopped("verify") && args.now() < args.deadline; attempt++) {
-          const run = start(`${owner.roleBase}:assembly${owner.corrections}${attempt ? ":retry1" : ""}` as ReviewerRole, [group, unitIndex, batchIndex, verifyAttempt, owner.corrections, attempt], owner.run.name, owner.brief);
+          let run: Run | null = null;
+          const release = args.acquireSession ? await args.acquireSession() : null;
           try {
+            if (stopped("verify") || args.now() >= args.deadline) break;
+            run = start(`${owner.roleBase}:assembly${owner.corrections}${attempt ? ":retry1" : ""}` as ReviewerRole, [group, unitIndex, batchIndex, verifyAttempt, owner.corrections, attempt], owner.run.name, owner.brief);
             let answer: VerifyAnswer | null = null;
             const saved = { ...run.talk, rounds: 1, submission: owner.answer };
             run.talk = await converse({ session: run.session, snapshotDir: args.snapshotDir, brief: owner.brief, continuation: { conversation: saved, errors: problems }, deadline: args.deadline, traced: args.traced, heartbeat: false, staged: true, sessionName: run.name, now: args.now, timedOut: args.timedOut, say, check: verifyCheck(owner.batch, (a) => { answer = a; }), deliver: noDelivery, onRound: roundFor(run.role) });
@@ -952,7 +1035,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
             noteRefusal(run);
             const crossed = breached(run.talk);
             if (crossed !== null) halt(crossed);
-            if (answer !== null && run.talk.failure === null && (!args.traced || !run.talk.trace.some(leftSnapshot)) && (failed(run.talk) === null || isolate(owner.batch, answer, run.talk.errors))) {
+            if (answer !== null && run.talk.failure === null && (!args.traced || !run.talk.trace.some(leftSnapshot)) && (failed(run.talk) === null || isolate(owner.batch, answer, run.talk.errors, { allowDegradedScanner: true }))) {
               owner.answer = answer;
               corrected = true;
               break;
@@ -961,15 +1044,20 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
             lastCause = run.talk.failure !== null ? failedCause(run.talk) : "answer_rejected";
             if (run.talk.failure !== SILENCE_TIMED_OUT) break;
           } finally {
-            await close(run);
-            // A correction whose session breached after its answer is not
-            // taken: the answer before it stands, as after a breach in a turn.
-            if (breached(run.talk) !== null) owner.answer = prior;
+            if (run) {
+              await close(run);
+              // A correction whose session breached after its answer is not
+              // taken: the answer before it stands, as after a breach in a turn.
+              if (breached(run.talk) !== null) owner.answer = prior;
+            }
+            release?.();
           }
         }
         if (!corrected && verified.includes(owner)) {
-          if (!isolate(owner.batch, owner.answer, problems)) {
-            abandon(owner.batch, "the verifier did not correct its answer", lastFailure !== null ? lastCause : args.now() >= args.deadline ? "deadline_timeout" : stopped("verify") ? stoppedCause("verify") : lastCause);
+          const failCause = lastFailure !== null ? lastCause : args.now() >= args.deadline ? "deadline_timeout" : stopped("verify") ? stoppedCause("verify") : lastCause;
+          const canDegrade = lastFailure === null && args.now() < args.deadline && !stopped("verify");
+          if (!isolate(owner.batch, owner.answer, problems, { allowDegradedScanner: canDegrade, abandonCause: failCause })) {
+            abandon(owner.batch, "the verifier did not correct its answer", failCause);
             verified.splice(verified.indexOf(owner), 1);
           }
         }
@@ -998,10 +1086,12 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       const best = countedSeverity.get(key);
       if (best === undefined || severityRank(item.finding.severity) > severityRank(best)) countedSeverity.set(key, item.finding.severity);
     }
+    const keepObservation = (f: ReportFinding): boolean =>
+      shownKeys.has(findingKey(f)) || !isScannerOrigin(f) || Boolean(f.rule);
     const shownFindingTierKeys = new Set(countedSeverity.keys());
     const observationKeys = new Set(built.items.filter((item) => item.v.tier === "observation").map(keyOf).filter((key) => !shownFindingTierKeys.has(key)));
     const shownObservationKeys = new Set((built.visible?.ok ? built.visible.report.findings : report.findings)
-      .filter((f) => observationKeys.has(findingKey(f)))
+      .filter((f) => observationKeys.has(findingKey(f)) && keepObservation(f))
       .sort((a, b) => severityRank(b.severity) - severityRank(a.severity) || (b.confidence ?? 0) - (a.confidence ?? 0)).slice(0, 12).map(findingKey));
     const duplicateKeys = new Set<string>();
     // Survivors that are only observations while a kept duplicate is shown as a finding.
@@ -1072,9 +1162,12 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       if (observationKeys.has(key)) { if (!supersededKeys.has(key)) observations.push(entry); return []; }
       return [entry];
     });
+    const hiddenScannerObservationKeys = new Set<string>();
     if (built.visible?.ok) for (const f of built.visible.report.findings) {
       const key = findingKey(f);
-      if (observationKeys.has(key) && !duplicateKeys.has(key) && !supersededKeys.has(key) && !observations.some((o) => findingKey(o) === key)) observations.push({ ...f });
+      if (!observationKeys.has(key) || duplicateKeys.has(key) || supersededKeys.has(key)) continue;
+      if (!keepObservation(f)) { hiddenScannerObservationKeys.add(key); continue; }
+      if (!observations.some((o) => findingKey(o) === key)) observations.push({ ...f });
     }
     observations.sort((a, b) => severityRank(b.severity) - severityRank(a.severity) || (b.confidence ?? 0) - (a.confidence ?? 0));
     report.below_threshold = Math.max(0, report.below_threshold - observations.filter((o) => !shownKeys.has(findingKey(o))).length);
@@ -1161,7 +1254,20 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     report.findings = report.findings.map(withEvidence);
     report.possible = report.possible.map(withEvidence);
     report.observations = report.observations?.map(withEvidence);
-    report.not_reviewed = requiredCandidates(scan, config).filter((c) => unverified.has(c.id));
+    const hiddenIsolatedScanners = new Set<string>();
+    report.not_reviewed = [];
+    for (const c of requiredCandidates(scan, config)) {
+      if (!unverified.has(c.id)) continue;
+      if (isolatedStuckScanners.has(c.id)) {
+        if (!listed(c.reviewSeverity)) {
+          hiddenIsolatedScanners.add(c.id);
+          report.below_threshold++;
+          continue;
+        }
+        notes.push(`Unchecked scanner candidate ${c.id} (${c.filePath}:${c.lineStart}): the verifier exhausted its correction rounds.`);
+      }
+      report.not_reviewed.push(c);
+    }
     const unresolvedPossibleIds = new Set<string>();
     const allVerdictsById = new Map(verified.flatMap((o) => o.answer.verdicts.map((v) => [v.id, v] as const)));
     for (const c of allCandidates) {
@@ -1220,6 +1326,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     const keysOf = (list: readonly ReportFinding[] | undefined) => new Set((list ?? []).map(findingKey));
     const [findingKeys, possibleKeys, observationShown] = [keysOf(report.findings), keysOf(report.possible), keysOf(report.observations)];
     const outcomeOf = (c: VerifyCandidate, v: VerifyVerdict | undefined): [VerdictOutcome, string | null] => {
+      if (hiddenIsolatedScanners.has(c.id)) return ["below_threshold", null];
       if (!v || unverified.has(c.id)) return ["not_verified", null];
       if (v.verdict === "unresolved" && unresolvedPossibleIds.has(c.id)) return ["possible", null];
       if (v.verdict !== "confirmed") return [v.verdict, null];
@@ -1233,7 +1340,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       const f = item.finding;
       if (report.low_confidence.some((low) => low.title === f.title && low.file_path === f.file_path && low.confidence === f.confidence)) return ["low_confidence", null];
       if (f.source && config.disabledRules.some((glob) => matchesGlob(f.source!, glob))) return ["rule_disabled", null];
-      if (observationKeys.has(key)) return [supersededKeys.has(key) ? "duplicate" : "observation_omitted", null];
+      if (observationKeys.has(key)) return [supersededKeys.has(key) ? "duplicate" : hiddenScannerObservationKeys.has(key) ? "below_threshold" : "observation_omitted", null];
       if (!listed(f.severity)) return ["below_threshold", null];
       // A shown finding with the same key, or one defect beside it, took its place.
       return ["duplicate", null];
@@ -1283,7 +1390,14 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     if (timedOut) { missing.unshift(args.timedOut ?? TIMED_OUT); causes.unshift({ cause: "deadline_timeout" }); }
     if (breach !== null) { missing.unshift(breach); causes.unshift({ cause: "boundary_breach" }); }
     // The verdict reads `missing` after the timeout and the breach join it.
-    report.verdict = missing.length > 0 ? "incomplete" : blocking && report.findings.some((f) => severityRank(f.severity) >= severityRank(blocking)) ? "blocked" : "passed";
+    report.verdict =
+      missing.length > 0
+        ? "incomplete"
+        : blocking &&
+            (report.findings.some((f) => severityRank(f.severity) >= severityRank(blocking)) ||
+              report.not_reviewed.some((c) => severityRank(c.reviewSeverity) >= severityRank(blocking)))
+          ? "blocked"
+          : "passed";
     const trace = runs.flatMap((r) => r.talk.trace.map((t) => ({ ...t, session: r.role })));
     const sessions = runs.map(recordOf);
     const submission = { ...built.submission, findings: built.submission.findings.filter((_, i) => {
@@ -1306,10 +1420,10 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     for (const unit of units) if (unit.digest && digested.has(unit.id)) {
       (report.notes ??= []).push(`structural summary coverage (${unit.digest.kind}): ${unit.hunks.filter((h) => unit.digest!.processed.includes(h.id)).map((h) => `${h.path}:${h.start}-${h.end}`).join(", ")}`);
     }
-    return { report, submission, sessions, trace, usage: { calls, totals: usageTotals(calls) }, rounds, verdicts, missing: [...new Set(missing)], causes, required: requiredCandidates(scan, config).length, disposed: requiredCandidates(scan, config).filter((c) => !unverified.has(c.id)).length, obligations: hunks, briefCarried: sent.flatMap((r) => r.briefCarried), digestCarried: sent.flatMap((r) => r.digestCarried), delivered: sent.flatMap((r) => r.talk.carried.slice(0, Math.max(0, (r.session.sentRounds ?? r.talk.rounds) - 1)).flat()),
+    return { report, submission, sessions, trace, usage: { calls, totals: usageTotals(calls) }, rounds, verdicts, missing: [...new Set(missing)], causes, required: requiredCandidates(scan, config).length, disposed: requiredCandidates(scan, config).filter((c) => !unverified.has(c.id)).length, isolatedUnchecked: isolatedStuckScanners.size, obligations: hunks, briefCarried: sent.flatMap((r) => r.briefCarried), digestCarried: sent.flatMap((r) => r.digestCarried), delivered: sent.flatMap((r) => r.talk.carried.slice(0, Math.max(0, (r.session.sentRounds ?? r.talk.rounds) - 1)).flat()),
       answered: findings.length > 0 || verified.length > 0,
       finishedUnits: [...finished],
-      unverifiedFiles: [...new Set(allCandidates.filter((c) => unverified.has(c.id)).flatMap((c) => [candidateFile(c), ...(c.kind === "finder" ? units.filter((u) => c.foundBy.some((role) => role.startsWith(`finder:${u.id}:`))).flatMap((u) => [...u.files, ...u.hunks.map((h) => h.path)]) : [])]))] };
+      unverifiedFiles: [...new Set(allCandidates.filter((c) => unverified.has(c.id) && !isolatedStuckScanners.has(c.id)).flatMap((c) => [candidateFile(c), ...(c.kind === "finder" ? units.filter((u) => c.foundBy.some((role) => role.startsWith(`finder:${u.id}:`))).flatMap((u) => [...u.files, ...u.hunks.map((h) => h.path)]) : [])]))] };
   } finally {
     clearInterval(heartbeat);
     await Promise.all(runs.map(close));

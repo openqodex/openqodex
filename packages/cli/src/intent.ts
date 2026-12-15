@@ -116,9 +116,14 @@ async function source(q: IntentQuery, file: IntentFile | null): Promise<{ text: 
   if (q.uncommitted) return null;
   const text = await commitMessages(q.repoRoot, q.baseSha, "HEAD");
   if (text === "") return null;
+  // --committed reviews base..HEAD only, so uncommitted edits and untracked
+  // files are never part of the review.
+  if (q.committed) return { text, source: "Commit messages" };
   // Edits or new files git does not ignore, outside .openqodex/, which the
-  // change leaves out as it does here.
-  const status = await git(q.repoRoot, ["status", "--porcelain", "-z", "--untracked-files=all", "--", ".", `:(top,exclude)${STATE_DIR}`]);
+  // change leaves out as it does here. With --tracked-only, untracked files
+  // are excluded from the review so they must not trigger the uncommitted note.
+  const untrackedArg = q.trackedOnly ? "--untracked-files=no" : "--untracked-files=all";
+  const status = await git(q.repoRoot, ["status", "--porcelain", "-z", untrackedArg, "--", ".", `:(top,exclude)${STATE_DIR}`]);
   const more = status !== null && status !== "";
   return { text, source: more ? "Commit messages. Uncommitted changes are also in this review." : "Commit messages" };
 }

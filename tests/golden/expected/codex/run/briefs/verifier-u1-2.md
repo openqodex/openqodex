@@ -67,25 +67,9 @@ Removed lines use the old file's line numbers. Cite deletion anchor 9 or 10.
 ## What this change reaches
 
 Built on this machine from 4 files of 4 eligible files in <SECONDS> s, fresh from cached facts; 6 call sites in the repository could not be bound.
+Scoped to these files (10 other changed files omitted; full graph in `.openqodex-review/graph/index.md`).
 
-How to read this block. A change in behaviour to a touched symbol (its signature, return shape, errors, side effects or ordering) can break a caller outside the diff. Open the call sites that matter for this change and read them. Raise a finding only when a caller actually breaks, and anchor it on the changed line that breaks it. "certain" means an import, a definition in the same scope or a known receiver type proves the call, and every step it rests on is proved. "likely" means a stated convention picked the one target; its note says which, and it is a lead to check, not a fact. "possible" means the call may run this code and nothing proves it does: a call through an interface or a base type that one of several implementations or overrides answers, or a function used as a value that a callee, an alias, a table or a returned value may call. A possible caller is a lead to check, never proof that the code runs, and never proof that nothing else does. A caller list marked as a floor may be short: the graph could not bind some calls (a value of unknown type, a callback, a computed member), a call may reach the symbol only possibly, or some files were not read. Zero callers on a floor never means unused. Everything this block leaves out is in `.openqodex-review/graph/`, inside the folder you read: `index.md` lists the files, `callers/<key>.json` holds each caller the graph found for a symbol, with its tier, `implementers/<key>.json` what implements or overrides it, `references/<key>.json` where it is used as a value or a type, `unknowns.json` what the graph could not see. Reading them does not count as reading the changed lines.
-
-Risk: low (2 symbols touched, 0 callers in 0 files)
-
-Touched symbols:
-- app/search.py:8 `search_items` (function)
-- app/server.py:20 `list_items` (function)
-
-No caller of the touched code was found in the graph.
-
-Called by the touched code:
-- app/server.py:14 `get_db` (function)
-
-Files that import a changed file:
-- app/server.py:5 imports app/search.py
-
-What the graph could not see:
-- In the changed files and their callers' files, 6 call sites could not be bound to one definition (6 no-receiver-type), listed in `.openqodex-review/graph/unknowns.json`.
+The change touches no function, method, class or type in a TypeScript, JavaScript, Python, Go, Ruby or Java file, so there is no caller to trace.
 
 ## Code around the change
 
@@ -393,14 +377,6 @@ used at scripts/deploy.sh:2 (by name, unverified: the same name may be another t
 
 ## Candidates to verify
 
-### c21 (scanner)
-
-- Token: hadolint:DL3009
-- Message: Delete the apt lists (/var/lib/apt/lists) after installing something
-- Location: Dockerfile:3
-- Severity: nitpick
-- Category: maintainability
-
 ### c22 (scanner)
 
 - Token: hadolint:DL3015
@@ -408,6 +384,21 @@ used at scripts/deploy.sh:2 (by name, unverified: the same name may be another t
 - Location: Dockerfile:3
 - Severity: nitpick
 - Category: maintainability
+
+### k5 (finder)
+
+- Raised by: finder:u1:all
+- Severity: minor
+- Category: bug
+- Confidence: 0.8
+- Location: Dockerfile:3-3
+- Title: Planted problem number 10
+- Claim: This changed line introduces an unsafe operation.
+
+Dockerfile:3
+```
+RUN apt-get update && apt-get install curl
+```
 
 ### c3 (scanner)
 
@@ -425,21 +416,11 @@ used at scripts/deploy.sh:2 (by name, unverified: the same name may be another t
 - Confidence: 0.8
 - Location: Dockerfile:6-6
 - Title: Planted problem number 3
-- Claim: This changed line introduces an unsafe operation. Also raised at line 3 (Planted problem number 10): This changed line introduces an unsafe operation. Also raised at line 7 (Planted problem number 12): This changed line introduces an unsafe operation.
+- Claim: This changed line introduces an unsafe operation.
 
 Dockerfile:6
 ```
 ADD requirements.txt .
-```
-
-Dockerfile:3
-```
-RUN apt-get update && apt-get install curl
-```
-
-Dockerfile:7
-```
-RUN pip install -r requirements.txt
 ```
 
 ### c12 (scanner)
@@ -450,7 +431,22 @@ RUN pip install -r requirements.txt
 - Severity: minor
 - Category: maintainability
 
-### k5 (finder)
+### k6 (finder)
+
+- Raised by: finder:u1:all
+- Severity: minor
+- Category: bug
+- Confidence: 0.8
+- Location: Dockerfile:7-7
+- Title: Planted problem number 12
+- Claim: This changed line introduces an unsafe operation.
+
+Dockerfile:7
+```
+RUN pip install -r requirements.txt
+```
+
+### k7 (finder)
 
 - Raised by: finder:u1:all
 - Severity: major
@@ -524,7 +520,7 @@ The example's code and claims are illustrations. Use the candidates and code fro
   "change_id": "597352237e51",
   "verdicts": [
     {
-      "id": "c21",
+      "id": "c22",
       "verdict": "confirmed",
       "reason": "Dockerfile:3 builds SQL from request input without a bound parameter.",
       "duplicate_of": null,

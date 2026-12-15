@@ -235,6 +235,9 @@ export type DeletionPoint = { after: number; lines: number; anchors: number[] };
 export type ChangeScope = {
   base?: string; // explicit ref
   uncommitted?: boolean; // diff against HEAD only
+  // Review only committed changes against the base (base..HEAD), ignoring
+  // uncommitted working-tree edits and untracked files (--committed).
+  committed?: boolean;
   // Leave untracked files out of the change for one run (--tracked-only).
   trackedOnly?: boolean;
   // Compare the tree to `base` itself, never its merge base with HEAD: the
@@ -248,6 +251,17 @@ export type ChangedFile = {
   status: "added" | "modified" | "deleted" | "renamed";
   oldPath: string | null;
   binary: boolean;
+};
+
+// One canonical path entry from git's raw diff output, used by push receipts
+// to match committed pushes even when untracked or excluded files sat in the
+// work tree during the review.
+export type ChangeEntry = {
+  path: string;
+  mode: string;
+  blob: string | null;
+  untracked?: boolean;
+  excluded?: boolean;
 };
 
 // Exactly one representation of a file's retained patch. Read through diffText.
@@ -266,6 +280,9 @@ export type Change = {
   diff: string; // the in-memory portion of the three-lines-of-context diff
   // The same diff split per file, in the same order; absent where a caller built a Change by hand.
   diffs?: DiffEntry[];
+  // Canonical path entries (path, mode, blob) from git's raw diff, including
+  // untracked/excluded flags; absent where a caller built a Change by hand.
+  entries?: ChangeEntry[];
   notReviewed: string[]; // empty for changes; whole-repo scope keeps its listing rule
   // Hand-built changes may name text files whose changed lines are not
   // known: a review counts one as read only when the reviewer read all of it.
@@ -1021,6 +1038,12 @@ export type ReportFinding = {
 // or when the reviewer confirmed a scanner candidate, else "agent".
 export function findingSource(f: Pick<ReportFinding, "origin" | "candidate">): "agent" | "scanner" {
   return f.origin === "scanner" || (typeof f.candidate === "string" && f.candidate.trim().length > 0) ? "scanner" : "agent";
+}
+
+// Whether an observation originated from a static scanner (extending
+// findingSource to also catch non-lens scanner sources).
+export function isScannerOrigin(f: Pick<ReportFinding, "origin" | "candidate" | "source">): boolean {
+  return findingSource(f) === "scanner" || (f.source !== null && !f.source.startsWith("lens:"));
 }
 
 // "incomplete": a review `review` ran whose completion record is incomplete.

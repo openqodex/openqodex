@@ -299,3 +299,43 @@ describe("removed symbols", () => {
     expect(sites).toEqual([at(files, "src/b.ts", "GONE"), at(files, "src/b.ts", "KEPT")].sort());
   });
 });
+
+describe("scoped renderImpactBlock", () => {
+  it("scopes touched symbols, callers, and importers to the requested files with a one-line omitted count", async () => {
+    const root = repo({
+      "src/alpha.ts": "export function alphaFn(): number {\n  return 1;\n}\n",
+      "src/beta.ts": "export function betaFn(): number {\n  return 2;\n}\n",
+      "src/use-alpha.ts": 'import { alphaFn } from "./alpha.js";\nexport const a = () => alphaFn();\n',
+      "src/use-beta.ts": 'import { betaFn } from "./beta.js";\nexport const b = () => betaFn();\n',
+    });
+    commitAll(root);
+    writeFiles(root, {
+      "src/alpha.ts": "export function alphaFn(): number {\n  return 10;\n}\n",
+      "src/beta.ts": "export function betaFn(): number {\n  return 20;\n}\n",
+    });
+    const change = await getChange({ repoRoot: root, scope: { uncommitted: true }, exclude: [] });
+    const g = await buildGraph({ repoRoot: root, store: null, files: change.changedPaths, base: { sha: change.baseSha, files: change.files } });
+    const impact = detectImpact(g, change);
+
+    const full = renderImpactBlock(impact);
+    expect(full).toContain("`alphaFn`");
+    expect(full).toContain("`betaFn`");
+    expect(full).not.toContain("Scoped to these files");
+
+    const alphaOnly = renderImpactBlock(impact, { files: ["src/alpha.ts"] });
+    expect(alphaOnly).toContain("Scoped to these files (1 other changed file omitted).");
+    expect(alphaOnly).toContain("`alphaFn`");
+    expect(alphaOnly).toContain("src/use-alpha.ts");
+    expect(alphaOnly).not.toContain("`betaFn`");
+    expect(alphaOnly).not.toContain("src/use-beta.ts");
+
+    const docsOnly = renderImpactBlock(impact, { files: ["README.md"] });
+    expect(docsOnly).toContain("Scoped to these files (2 other changed files omitted).");
+    expect(docsOnly).not.toContain("`alphaFn`");
+    expect(docsOnly).not.toContain("`betaFn`");
+
+    // Partial graph status keeps the floor qualifier when scoped to a subset of files.
+    const partial = renderImpactBlock({ ...impact, status: "partial", unknown: { ...impact.unknown, floor: true } }, { files: ["src/alpha.ts"] });
+    expect(partial).toContain("a floor");
+  });
+});
