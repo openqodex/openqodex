@@ -144,7 +144,14 @@ async function main(configPath) {
   const stub = await startChatStub((request, n) => {
     appendFileSync(config.log, `${JSON.stringify({ n, method: request.method, path: request.path, authorization: request.headers.authorization ?? null, model: request.body?.model ?? null, brief: (request.body?.messages ?? []).find((m) => m.role === "user")?.content?.slice(0, 60) ?? null })}\n`);
     const status = n <= fail.length ? fail[n - 1] : config.always;
-    if (status !== undefined && status !== null) return { status, headers: status === 429 ? { "retry-after": "1" } : {}, body: { error: { message: `stub status ${status}` } } };
+    if (status !== undefined && status !== null) {
+      const headers = config.retryAfter !== undefined && [429, 502, 503, 504, 529].includes(status)
+        ? { "retry-after": String(config.retryAfter) }
+        : status === 429
+          ? { "retry-after": "1" }
+          : {};
+      return { status, headers, body: { error: { message: `stub status ${status}` } } };
+    }
     const brief = (request.body?.messages ?? []).find((m) => m.role === "user")?.content ?? "";
     return { body: chatReply({ text: reviewAnswer(brief, config.plant ?? null, read), model: request.body?.model ?? "stub-model" }) };
   });

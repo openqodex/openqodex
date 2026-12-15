@@ -2,7 +2,6 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import type { Report } from "@openqodex/core";
-import "./global-setup.js";
 import { demo, offline, report, root, run, toolsHome, writeConfig } from "./support.js";
 import { removeTempDirs } from "../temp-dirs.mjs";
 

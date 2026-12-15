@@ -7,7 +7,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, expect, it } from "vitest";
-import "./global-setup.js";
 import { demo, git, reportDir, run, stagedProviderEnv, writeConfig } from "./support.js";
 import { fixDemoSecret } from "../golden/fixture-secret.mjs";
 import { removeTempDirs, tempDir } from "../temp-dirs.mjs";

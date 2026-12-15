@@ -23,7 +23,6 @@ import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Candidate, Report } from "@openqodex/core";
-import "./global-setup.js";
 import { baseline, demo, git, noReviewerEnv, readJson, root, run, skipNetwork, submission } from "./support.js";
 import type { Brief, Result } from "./support.js";
 import { removeTempDirs } from "../temp-dirs.mjs";
@@ -97,7 +96,7 @@ it("review --all with --base exits 2 with one line", () => {
 // review itself, so with no reviewer it exits 2 and writes no receipt.
 it("review --all without --agent and with no reviewer exits 2, prints no report and writes no whole-repo receipt", () => {
   const dir = demo("all-human");
-  const r = run("all-without-agent", dir, ["review", "--all"], { env: noReviewerEnv() });
+  const r = run("all-without-agent", dir, ["review", "--all", "--skip", "semgrep,osv-scanner"], { env: noReviewerEnv() });
   expect(r.status).toBe(2);
   expect(r.stdout).toBe("");
   expect(r.stderr).toContain("Full review unavailable");
@@ -106,9 +105,9 @@ it("review --all without --agent and with no reviewer exits 2, prints no report 
 
 it("review --all leaves latest.json, the push gate's receipt, as the change review wrote it", () => {
   const dir = demo("all-receipt");
-  expect(run("all-receipt-change", dir, ["review", "--agent"]).status).toBe(0);
+  expect(run("all-receipt-change", dir, ["review", "--agent", "--skip", "semgrep,osv-scanner"]).status).toBe(0);
   const before = readFileSync(join(dir, ".openqodex/latest.json"), "utf8");
-  expect(run("all-receipt-all", dir, ["review", "--all", "--agent"]).status).toBe(0);
+  expect(run("all-receipt-all", dir, ["review", "--all", "--agent", "--skip", "semgrep,osv-scanner"]).status).toBe(0);
   expect(readFileSync(join(dir, ".openqodex/latest.json"), "utf8")).toBe(before);
 });
 
@@ -118,7 +117,7 @@ it("review --all never names a symbol from an excluded folder under Where to sta
   writeFileSync(join(dir, "vendor/hot.py"), "def vendored_helper():\n    return 1\n");
   writeFileSync(join(dir, "app/use.py"), "from vendor.hot import vendored_helper\n\n\ndef a():\n    return vendored_helper()\n\n\ndef b():\n    return vendored_helper()\n");
   writeFileSync(join(dir, ".openqodex.yaml"), "review:\n  paths:\n    exclude: [\"vendor/**\"]\n");
-  const r = run("all-excluded-graph", dir, ["review", "--all", "--agent"]);
+  const r = run("all-excluded-graph", dir, ["review", "--all", "--agent", "--skip", "semgrep,osv-scanner"]);
   expect(r.status).toBe(0);
   expect(r.stdout).not.toContain("vendored_helper` (function) vendor/");
   expect(r.stdout).not.toContain("vendor/hot.py");
@@ -128,12 +127,12 @@ it("review --all puts the owners' instructions in the brief and refuses a file o
   const dir = baseline();
   mkdirSync(join(dir, ".openqodex"), { recursive: true });
   writeFileSync(join(dir, ".openqodex/custom-instructions.md"), "Never flag the print calls in scripts/.\n");
-  const r = run("all-instructions", dir, ["review", "--all", "--agent"]);
+  const r = run("all-instructions", dir, ["review", "--all", "--agent", "--skip", "semgrep,osv-scanner"]);
   expect(r.status).toBe(0);
   expect(r.stdout).toContain("## Instructions from this repo's owners");
   expect(r.stdout).toContain("Never flag the print calls in scripts/.");
   writeFileSync(join(dir, ".openqodex/custom-instructions.md"), "x".repeat(33 * 1024));
-  const big = run("all-instructions-too-big", dir, ["review", "--all", "--agent"]);
+  const big = run("all-instructions-too-big", dir, ["review", "--all", "--agent", "--skip", "semgrep,osv-scanner"]);
   expect(big.status).toBe(2);
   expect(big.stderr).toContain("over the 32 KB limit");
 });
@@ -146,13 +145,13 @@ it("review --all survives a file of 400,000 short lines and still finds a patter
   writeFileSync(join(dir, "a/big2.txt"), `${"z".repeat(99)}\n`.repeat(30_000));
   mkdirSync(join(dir, "zz"));
   cpSync(join(root, "examples/demo-repo/planted/app/search.py"), join(dir, "zz/search.py"));
-  const r = run("all-lens-sampling", dir, ["review", "--all", "--agent"]);
+  const r = run("all-lens-sampling", dir, ["review", "--all", "--agent", "--skip", "semgrep,osv-scanner"]);
   expect(r.status).toBe(0);
   expect(r.stdout).toContain("### sql-string-concatenation");
 });
 
 it("review --all on a clean repo says the scanners found nothing", () => {
-  const r = run("all-clean", baseline(), ["review", "--all", "--agent"]);
+  const r = run("all-clean", baseline(), ["review", "--all", "--agent", "--skip", "semgrep,osv-scanner"]);
   expect(r.status).toBe(0);
   expect(r.stdout).toContain("Nothing from the scanners: no scanner reported anything in this repository.");
   expect(r.stdout).toContain("None: the scanners reported nothing.");

@@ -1,8 +1,8 @@
 // Two server runs of the scanners at once, through the real binaries: each
 // with its own scratch root, both reading one install root with installs
 // off; and the strict check and the server's resolver on a preinstalled
-// root. Run by the end-to-end config (tests/e2e/adapters.test.ts), after the
-// end-to-end setup filled the install root with `doctor --install`.
+// root. Run by the end-to-end config, after globalSetup filled the install
+// root with `doctor --install`.
 //
 // Ways it could fail, written before the code:
 // 1. A server run writes outside its scratch root: in the system temp
@@ -42,9 +42,10 @@ import { parseConfig } from "@openqodex/core";
 import type { BuiltinScanner } from "@openqodex/core";
 import { ADAPTERS, CHECK_CASES, IN_PROCESS, checkCase, checkScanners, createToolResolver, loadToolchain, preinstallScanners, runScanners } from "@openqodex/scanners";
 import { adoptTempDir, removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
-// Points OPENQODEX_HOME at the end-to-end setup's home, whose tools folder
-// is the install root here.
-import { withLoggingProxy } from "./subprocess-support.js";
+// Points OPENQODEX_HOME at a per-file isolated home and exposes the shared
+// preinstalled tools folder (`installRoot`) directly so `shape(installRoot)`
+// inspects every physical file inside it.
+import { installRoot, withLoggingProxy } from "./subprocess-support.js";
 
 afterAll(removeTempDirs);
 
@@ -59,7 +60,6 @@ function shortParent(): string {
   adoptTempDir(dir);
   return dir;
 }
-const installRoot = join(process.env.OPENQODEX_HOME!, "tools");
 
 // Every entry under `dir`, with its kind, size and modification time, and
 // for a file its device and inode.

@@ -15,9 +15,10 @@ name: CI
 #   that fails, runs the gate.
 # - The full gate (the Linux gate with the required-scanners check, the
 #   growth tests and the end-to-end tests, the macOS gate and the
-#   scanner-only benchmark) runs in three cases:
+#   scanner-only benchmark) runs in four cases:
 #   the nightly run on main and its button (.github/workflows/nightly.yml);
 #   the release, on the commit it publishes (.github/workflows/release.yml);
+#   the "Version packages" pull request (the branch changeset-release/main);
 #   a pull request with the label full-ci. The first two call this workflow
 #   with the input full set to true.
 # - The cost: a break that only the full gate catches lands on main and shows
@@ -85,11 +86,11 @@ jobs:
         with:
           # The full gate's condition. The two jobs below carry the same
           # expression: a job's if cannot read a shared value.
-          full: ${{ inputs.full == true || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
+          full: ${{ inputs.full == true || (github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'full-ci') || github.head_ref == 'changeset-release/main')) }}
 
   gate-macos:
     name: Gate (macos-latest)
-    if: ${{ inputs.full == true || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
+    if: ${{ inputs.full == true || (github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'full-ci') || github.head_ref == 'changeset-release/main')) }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -106,7 +107,7 @@ jobs:
   # scripts/gate.sh does not run it: it needs Ruby and Go.
   bench-scan:
     name: Scanner-only benchmark
-    if: ${{ inputs.full == true || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
+    if: ${{ inputs.full == true || (github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'full-ci') || github.head_ref == 'changeset-release/main')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

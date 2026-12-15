@@ -6,7 +6,6 @@ import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Report } from "@openqodex/core";
-import "./global-setup.js";
 import { changedFiles, demo, generatedSecret, git, inventory, readBrief, readJson, receipt, report, reportDir, root, run, skipNetwork, snapshot, submission, writeConfig } from "./support.js";
 import type { Brief, Result, Snapshot } from "./support.js";
 import { removeTempDirs, tempDir } from "../temp-dirs.mjs";
@@ -41,7 +40,7 @@ beforeAll(() => {
   homeAfterSecondInit = inventory(home, true);
   const settings = readJson<{ hooks: { PreToolUse: { hooks: { command: string }[] }[] } }>(join(home, ".claude/settings.json"));
   hookCommand = settings.hooks.PreToolUse.flatMap((h) => h.hooks)[0]!.command;
-  hookBefore = run("flow-hook-unreviewed", dir, [hookCommand], { shell: true, home, input: pushInput(dir) });
+  hookBefore = run("flow-hook-unreviewed", dir, [hookCommand], { shell: true, home, input: pushInput(dir), env: { GIT_CONFIG_GLOBAL: "/dev/null" } });
 
   scan = run("flow-scan", dir, ["scan"], { home });
   snaps.scan = snapshot(dir);
@@ -58,10 +57,10 @@ beforeAll(() => {
   finalize = run("flow-review-finalize", dir, ["review", "--finalize", "--format", "json"], { home });
   snaps.finalize = snapshot(dir);
   finalReport = report(dir);
-  hookAfter = run("flow-hook-reviewed", dir, [hookCommand], { shell: true, home, input: pushInput(dir) });
+  hookAfter = run("flow-hook-reviewed", dir, [hookCommand], { shell: true, home, input: pushInput(dir), env: { GIT_CONFIG_GLOBAL: "/dev/null" } });
 
   writeConfig(dir, "review:\n  block_on_severity: major\n");
-  hookBlocked = run("flow-hook-blocked", dir, [hookCommand], { shell: true, home, input: pushInput(dir) });
+  hookBlocked = run("flow-hook-blocked", dir, [hookCommand], { shell: true, home, input: pushInput(dir), env: { GIT_CONFIG_GLOBAL: "/dev/null" } });
 }, 900_000);
 
 describe("init", () => {

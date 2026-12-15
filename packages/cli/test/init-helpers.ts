@@ -2,7 +2,7 @@
 // contain a space, and runs of the built CLI as a real subprocess.
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homeEnv } from "../../../tests/home-env.mjs";
@@ -20,6 +20,36 @@ export function git(cwd: string, ...args: string[]): string {
   return r.stdout;
 }
 
+// One base template repository per worker, copied (never hardlinked) for each
+// sandbox() call: avoids 8 sync git spawns per empty sandbox and 6 per seeded
+// sandbox while keeping every repository's .git folder completely independent.
+let baseRepo: string | null = null;
+function baseTemplate(): string {
+  if (baseRepo !== null && existsSync(baseRepo)) return baseRepo;
+  const dir = realpathSync(tempDir("oq-base-repo-"));
+  git(dir, "init", "-q", "-b", "main");
+  // Git may start background maintenance after a commit and leave a lock file
+  // for a moment; the snapshot tests compare every file, so switch it off.
+  appendFileSync(
+    join(dir, ".git", "config"),
+    [
+      "[maintenance]",
+      "\tauto = false",
+      "[gc]",
+      "\tauto = 0",
+      "[user]",
+      "\temail = test@example.com",
+      "\tname = Test",
+      "[commit]",
+      "\tgpgsign = false",
+      "",
+    ].join("\n"),
+  );
+  git(dir, "commit", "-q", "--allow-empty", "-m", "start");
+  baseRepo = dir;
+  return dir;
+}
+
 // A temp home and a temp repo with one commit holding `files`. The default
 // repo tracks no file, so `init` starts no scanner install from a test.
 export function sandbox(files: Record<string, string> = {}, rootName = "oq test "): Sandbox {
@@ -27,21 +57,16 @@ export function sandbox(files: Record<string, string> = {}, rootName = "oq test 
   const home = join(root, "home dir");
   const repo = join(root, "the repo");
   mkdirSync(home, { recursive: true });
-  mkdirSync(repo, { recursive: true });
-  git(repo, "init", "-q", "-b", "main");
-  // Git may start background maintenance after a commit and leave a lock file
-  // for a moment; the snapshot tests compare every file, so switch it off.
-  git(repo, "config", "maintenance.auto", "false");
-  git(repo, "config", "gc.auto", "0");
-  git(repo, "config", "user.email", "test@example.com");
-  git(repo, "config", "user.name", "Test");
-  git(repo, "config", "commit.gpgsign", "false");
-  for (const [path, content] of Object.entries(files)) {
-    mkdirSync(dirname(join(repo, path)), { recursive: true });
-    writeFileSync(join(repo, path), content);
+  cpSync(baseTemplate(), repo, { recursive: true });
+  const entries = Object.entries(files);
+  if (entries.length > 0) {
+    for (const [path, content] of entries) {
+      mkdirSync(dirname(join(repo, path)), { recursive: true });
+      writeFileSync(join(repo, path), content);
+    }
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "--amend", "-m", "start");
   }
-  git(repo, "add", "-A");
-  git(repo, "commit", "-q", "--allow-empty", "-m", "start");
   return { root, home, oqHome: join(home, ".openqodex"), repo };
 }
 

@@ -28,11 +28,12 @@
 //     repository may write each reads as "not set up on this machine".
 import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { delimiter, dirname, join } from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { removeTempDirs, tempDir } from "../temp-dirs.mjs";
+import { developerEnv, latestReviewDir } from "./support.js";
 
 afterAll(removeTempDirs);
 
@@ -73,11 +74,11 @@ afterEach(() => {
 
 // A stand-in provider in its own process (the command runs with spawnSync,
 // which blocks this process's own event loop).
-async function stub(dir: string, opts: { fail?: number[]; always?: number } = {}): Promise<Stub> {
+async function stub(dir: string, opts: { fail?: number[]; always?: number; retryAfter?: number } = {}): Promise<Stub> {
   const folder = tempDir("oq-keyed-stub-");
   const log = join(folder, "requests.jsonl");
   writeFileSync(log, "");
-  writeFileSync(join(folder, "config.json"), JSON.stringify({ repo: dir, log, fail: opts.fail ?? [], always: opts.always ?? null, plant: PLANT }));
+  writeFileSync(join(folder, "config.json"), JSON.stringify({ repo: dir, log, fail: opts.fail ?? [], always: opts.always ?? null, ...(opts.retryAfter !== undefined ? { retryAfter: opts.retryAfter } : {}), plant: PLANT }));
   const p = spawn(process.execPath, [join(root, "tests/chat-stub.mjs"), join(folder, "config.json")], { stdio: ["ignore", "pipe", "inherit"] });
   running.push(p);
   const port = await new Promise<number>((resolve, reject) => {
@@ -125,19 +126,14 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", ()
 
 type Run = { status: number | null; stdout: string; stderr: string };
 function review(dir: string, home: string, args: string[] = [], path: string[] = [], extra: NodeJS.ProcessEnv = {}): Run {
-  const env: NodeJS.ProcessEnv = { ...process.env, HOME: tempDir("oq-keyed-user-"), OPENQODEX_HOME: home, STUB_KEY: KEY, OTHER_KEY: KEY, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", OPENQODEX_AUTO_UPDATE: "0", PATH: [...path, dirname(process.execPath), process.env.PATH].join(delimiter) };
+  const userHome = tempDir("oq-keyed-user-");
+  const env: NodeJS.ProcessEnv = { ...developerEnv(process.env), HOME: userHome, USERPROFILE: userHome, OPENQODEX_HOME: home, STUB_KEY: KEY, OTHER_KEY: KEY, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(userHome, ".gitconfig"), PATH: [...path, dirname(process.execPath), process.env.PATH].join(delimiter) };
   for (const k of ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CURSOR_AGENT", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "NODE_OPTIONS", "NODE_USE_ENV_PROXY", "NODE_TLS_REJECT_UNAUTHORIZED", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "OPENQODEX_PROVIDERS", "OPENROUTER_API_KEY", "DEEPSEEK_API_KEY"]) delete env[k];
   Object.assign(env, extra);
   const p = spawnSync(process.execPath, [bin, "review", "--no-install", "--only", "sqllint", "--no-color", ...args], { cwd: dir, env, encoding: "utf8", timeout: 240_000 });
   return { status: p.status, stdout: p.stdout ?? "", stderr: p.stderr ?? String(p.error ?? "") };
 }
 
-// The run folder of the last review.
-function runDir(dir: string): string {
-  const reviews = join(dir, ".openqodex/reviews");
-  // `history` beside the runs is the local review history, not a run.
-  return readdirSync(reviews).filter((d) => d !== "history").map((d) => join(reviews, d)).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0]!;
-}
 const json = <T>(path: string): T => JSON.parse(readFileSync(path, "utf8")) as T;
 
 // Every file under `dir`, for a search.
@@ -163,7 +159,7 @@ describe("a keyed review through the command", () => {
     expect(new Set(reqs.map((q) => q.authorization))).toEqual(new Set([`Bearer ${KEY}`]));
     expect(reqs.some((q) => q.brief?.startsWith("# OpenQodex review brief: find"))).toBe(true);
     expect(reqs.some((q) => q.brief?.startsWith("# OpenQodex review brief: verify"))).toBe(true);
-    const run = runDir(dir);
+    const run = latestReviewDir(dir);
     const report = json<{ completion: Record; findings: { title: string; file_path: string; line_number: number }[]; verdict: string }>(join(run, "report.json"));
     expect(report.completion.contract).toBe("openqodex-model-review-1");
     expect(report.completion.status).toBe("complete");
@@ -192,7 +188,7 @@ describe("a keyed review through the command", () => {
     expect([0, 1], r.stderr).toContain(r.status);
     const report = JSON.parse(r.stdout) as { completion: Record };
     expect(report.completion.status).toBe("complete");
-    const calls = json<{ calls: { callId: string; outcome: string; retryOf?: string; failureKind?: string }[] }>(join(runDir(dir), "usage.json")).calls;
+    const calls = json<{ calls: { callId: string; outcome: string; retryOf?: string; failureKind?: string }[] }>(join(latestReviewDir(dir), "usage.json")).calls;
     const failed = calls.filter((c) => c.failureKind === "rate-limit");
     expect(failed).toHaveLength(2);
     // Each first request that failed was answered by a retry of its own.
@@ -203,7 +199,7 @@ describe("a keyed review through the command", () => {
 
   it("5. a provider that always fails hands the review to the login tool below it", async () => {
     const dir = repo(listing("provider: stub\n      model: stub-model", "tool: claude"));
-    const s = await stub(dir, { always: 429 });
+    const s = await stub(dir, { always: 429, retryAfter: 0 });
     const home = machine(`  stub:\n    base_url: ${s.url}\n    key_env: STUB_KEY\n`);
     const r = review(dir, home, ["--format", "json"], [claude()]);
     expect([0, 1], r.stderr).toContain(r.status);
@@ -215,7 +211,7 @@ describe("a keyed review through the command", () => {
 
   it("5. a provider that always fails hands the review to a second provider only when the machine allows it", async () => {
     const dir = repo(listing("provider: stub\n      model: stub-model", "provider: other\n      model: other-model"));
-    const s = await stub(dir, { always: 503 });
+    const s = await stub(dir, { always: 503, retryAfter: 0 });
     const o = await stub(dir);
     for (const allowed of [false, true]) {
       const home = machine(`  stub:\n    base_url: ${s.url}\n    key_env: STUB_KEY\n  other:\n    base_url: ${o.url}\n    key_env: OTHER_KEY\n${allowed ? "    fallback: true\n" : ""}`);
@@ -250,7 +246,7 @@ describe("a keyed review through the command", () => {
     expect(completion.passed?.[0]).toMatchObject({ tool: "claude", outcome: "failed" });
     // The receipt names the takeover; --format json prints none, so read the markdown report.
     // On a developer machine the first review fills in the default model and effort, and the line names them; in CI it does not.
-    expect(readFileSync(join(runDir(dir), "report.md"), "utf8")).toMatch(/tried first: claude(, model \S+, effort \S+)? failed: the reviewer hit its usage or plan limit/);
+    expect(readFileSync(join(latestReviewDir(dir), "report.md"), "utf8")).toMatch(/tried first: claude(, model \S+, effort \S+)? failed: the reviewer hit its usage or plan limit/);
   });
 
   it("7. a repository file that sets an address is refused before anything is sent", async () => {

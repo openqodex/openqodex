@@ -20,11 +20,12 @@
 //     findings 1, 6; third review findings 6, 7, 9).
 import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { delimiter, dirname, join } from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { removeTempDirs, tempDir } from "../temp-dirs.mjs";
+import { developerEnv, latestReviewDir } from "./support.js";
 
 afterAll(removeTempDirs);
 
@@ -99,18 +100,13 @@ function machine(a: Stub, b: Stub): string {
 
 type Run = { status: number | null; stdout: string; stderr: string };
 function review(dir: string, home: string, args: string[] = []): Run {
-  const env: NodeJS.ProcessEnv = { ...process.env, HOME: tempDir("oq-sbs-user-"), OPENQODEX_HOME: home, STUB_KEY: KEY, OTHER_KEY: KEY, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", OPENQODEX_AUTO_UPDATE: "0", PATH: [dirname(process.execPath), process.env.PATH].join(delimiter) };
+  const userHome = tempDir("oq-sbs-user-");
+  const env: NodeJS.ProcessEnv = { ...developerEnv(process.env), HOME: userHome, USERPROFILE: userHome, OPENQODEX_HOME: home, STUB_KEY: KEY, OTHER_KEY: KEY, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(userHome, ".gitconfig"), PATH: [dirname(process.execPath), process.env.PATH].join(delimiter) };
   for (const k of ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CURSOR_AGENT", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "NODE_OPTIONS", "NODE_USE_ENV_PROXY", "NODE_TLS_REJECT_UNAUTHORIZED", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "OPENQODEX_PROVIDERS"]) delete env[k];
   const p = spawnSync(process.execPath, [bin, "review", "--no-install", "--only", "sqllint", "--no-color", ...args], { cwd: dir, env, encoding: "utf8", timeout: 240_000 });
   return { status: p.status, stdout: p.stdout ?? "", stderr: p.stderr ?? String(p.error ?? "") };
 }
 
-// The newest run folder. `history` beside the runs is the local review
-// history, not a run.
-function runDir(dir: string): string {
-  const reviews = join(dir, ".openqodex/reviews");
-  return readdirSync(reviews).filter((d) => d !== "history").map((d) => join(reviews, d)).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0]!;
-}
 const json = <T>(path: string): T => JSON.parse(readFileSync(path, "utf8")) as T;
 
 // The push hooks' record of the last review of the repository, in the home.
@@ -136,7 +132,7 @@ describe("two reviewers side by side, through the command", () => {
     expect(r.stderr).toContain(`openqodex: this review sends the change to beta at ${b.url}. It uses the key in OTHER_KEY.`);
     expect(a.requests().length).toBeGreaterThan(1);
     expect(b.requests().length).toBeGreaterThan(1);
-    const run = runDir(dir);
+    const run = latestReviewDir(dir);
     const report = json<Report>(join(run, "report.json"));
     expect(report.verdict).toBe("blocked");
     expect(Object.fromEntries(report.findings.map((f) => [f.title, f.found_by]))).toEqual({ [SHARED.title]: ["alpha:alpha-model", "beta:beta-model"], [ALONE.title]: ["alpha:alpha-model"] });
@@ -174,7 +170,7 @@ describe("two reviewers side by side, through the command", () => {
     const r = review(dir, home);
     // The surviving reviewer's major finding blocks.
     expect(r.status, r.stderr).toBe(1);
-    const report = json<Report>(join(runDir(dir), "report.json"));
+    const report = json<Report>(join(latestReviewDir(dir), "report.json"));
     expect(report.findings.map((f) => [f.title, f.found_by])).toEqual([[SHARED.title, ["alpha:alpha-model"]]]);
     expect(report.seats?.map((s) => [s.name, s.status])).toEqual([
       ["alpha:alpha-model", "complete"],
@@ -193,7 +189,7 @@ describe("two reviewers side by side, through the command", () => {
     const home = machine(a, b);
     const r = review(dir, home);
     expect(r.status, r.stderr).toBe(1);
-    const report = json<Report>(join(runDir(dir), "report.json"));
+    const report = json<Report>(join(latestReviewDir(dir), "report.json"));
     expect(report.verdict).toBe("blocked");
     expect(report.findings.map((f) => [f.title, f.found_by])).toEqual([[SHARED.title, ["alpha:alpha-model"]]]);
     expect(report.seats?.map((s) => [s.name, s.status, s.findings])).toEqual([["alpha:alpha-model", "complete", 1], ["beta:beta-model", "complete", 0]]);
@@ -210,7 +206,7 @@ describe("two reviewers side by side, through the command", () => {
     const r = review(dir, home);
     expect(r.status, r.stderr).toBe(1);
     expect(b.requests()).toHaveLength(0);
-    const run = runDir(dir);
+    const run = latestReviewDir(dir);
     expect(existsSync(join(run, "seats"))).toBe(false);
     const report = json<Report & Record<string, unknown>>(join(run, "report.json"));
     expect(report.seats).toBeUndefined();

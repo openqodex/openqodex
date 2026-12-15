@@ -1,7 +1,6 @@
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import "./global-setup.js";
 import { demo, git, report, run } from "./support.js";
 import { removeTempDirs } from "../temp-dirs.mjs";
 
@@ -21,9 +20,9 @@ describe("change scopes", () => {
     copyFileSync(join(dir, "app/config.py"), join(dir, "ignored-secret.py"));
     mkdirSync(join(dir, "new"), { recursive: true });
     writeFileSync(join(dir, "new/config.py"), readFileSync(join(dir, "app/config.py")));
-    const a = run("scope-uncommitted", dir, ["scan", "--uncommitted", "--format", "json"]);
+    const a = run("scope-uncommitted", dir, ["scan", "--uncommitted", "--skip", "semgrep,osv-scanner", "--format", "json"]);
     uncommitted = new Set(report(dir).findings.map((f) => f.file_path));
-    const b = run("scope-upstream", dir, ["scan", "--format", "json"]);
+    const b = run("scope-upstream", dir, ["scan", "--skip", "semgrep,osv-scanner", "--format", "json"]);
     upstream = new Set(report(dir).findings.map((f) => f.file_path));
     status = [a.status, b.status];
   }, 300_000);

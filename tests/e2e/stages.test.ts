@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { afterAll, expect, it } from "vitest";
 import { findingSource } from "../../packages/core/src/index.js";
 import type { CompletionRecord, ReviewerSessionRecord, ReviewUnit } from "@openqodex/core";
-import "./global-setup.js";
 import { demo, readJson, report, reportDir, root, run, stagedProviderEnv, writeConfig } from "./support.js";
 import { fixDemoSecret } from "../golden/fixture-secret.mjs";
 import { removeTempDirs } from "../temp-dirs.mjs";

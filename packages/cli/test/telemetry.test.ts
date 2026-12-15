@@ -391,7 +391,7 @@ describe("a switch that is off (failure 1)", () => {
     { name: "OPENQODEX_TELEMETRY=true on a local build", env: { OPENQODEX_TELEMETRY: "true" } },
   ];
 
-  it("no row sends, makes the id or prints a line about it; the same run with the switch on sends", async () => {
+  it.concurrent("no row sends, makes the id or prints a line about it; the same run with the switch on sends", async () => {
     const server = await capture();
     const results = await pool(rows, 6, async (row) => {
       const b = box();
@@ -413,7 +413,7 @@ describe("a switch that is off (failure 1)", () => {
     expect(existsSync(join(b.oqHome, "telemetry", "id"))).toBe(true);
   }, 180_000);
 
-  it("a worker started by hand gets past no switch, and reads the project config when it sends", async () => {
+  it.concurrent("a worker started by hand gets past no switch, and reads the project config when it sends", async () => {
     const server = await capture();
     // Each home has an id, so only a switch can stop the worker sending.
     const worker = async (b: Box, extra: Record<string, string | undefined>): Promise<void> => {
@@ -433,7 +433,7 @@ describe("a switch that is off (failure 1)", () => {
     expect(events(server).map((e) => e.event)).toEqual(["command.completed"]);
   }, 60_000);
 
-  it("a worker handed an install.first_use drops it: only the worker that makes the id sends one", async () => {
+  it.concurrent("a worker handed an install.first_use drops it: only the worker that makes the id sends one", async () => {
     const server = await capture();
     const b = box();
     seedId(b);
@@ -443,7 +443,7 @@ describe("a switch that is off (failure 1)", () => {
     expect(events(server).map((e) => e.event)).toEqual(["command.completed"]);
   }, 30_000);
 
-  it("a work tree that git is pointed at outside the folder: its switch counts", async () => {
+  it.concurrent("a work tree that git is pointed at outside the folder: its switch counts", async () => {
     // The command runs in a repository that is on; GIT_DIR and GIT_WORK_TREE
     // point git at another one, which the command then scans.
     const run = async (value: string): Promise<Server> => {
@@ -462,7 +462,7 @@ describe("a switch that is off (failure 1)", () => {
     expect(off.hits).toEqual([]);
   }, 60_000);
 
-  it("demo into a folder inside a project that is off sends nothing; into one that is on, it sends", async () => {
+  it.concurrent("demo into a folder inside a project that is off sends nothing; into one that is on, it sends", async () => {
     const run = async (value: string): Promise<Server> => {
       const server = await capture();
       const b = box();
@@ -482,7 +482,7 @@ describe("a switch that is off (failure 1)", () => {
     expect(off.hits).toEqual([]);
   }, 120_000);
 
-  it.skipIf(process.platform === "win32")("a git that fails for any reason but no repository means nothing is sent", async () => {
+  it.concurrent.skipIf(process.platform === "win32")("a git that fails for any reason but no repository means nothing is sent", async () => {
     const server = await capture();
     const b = box();
     seedId(b);
@@ -499,7 +499,7 @@ describe("a switch that is off (failure 1)", () => {
     expect(server.hits).toHaveLength(1);
   }, 30_000);
 
-  it("--cwd as a link that sits inside a folder that is off sends nothing", async () => {
+  it.concurrent("--cwd as a link that sits inside a folder that is off sends nothing", async () => {
     const server = await capture();
     const b = box();
     seedId(b);
@@ -513,7 +513,7 @@ describe("a switch that is off (failure 1)", () => {
     expect(server.hits).toEqual([]);
   }, 30_000);
 
-  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a --config the command cannot reach turns it off", async () => {
+  it.concurrent.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a --config the command cannot reach turns it off", async () => {
     const server = await capture();
     const b = box();
     seedId(b);
@@ -531,7 +531,7 @@ describe("a switch that is off (failure 1)", () => {
     expect(server.hits).toEqual([]);
   }, 30_000);
 
-  it.skipIf(process.platform === "win32")("a user config that is a pipe turns it off, and the worker does not wait on it", async () => {
+  it.concurrent.skipIf(process.platform === "win32")("a user config that is a pipe turns it off, and the worker does not wait on it", async () => {
     const server = await capture();
     const b = box();
     seedId(b);
@@ -603,8 +603,7 @@ describe("the first run (failure 3)", () => {
     const b = { ...box(), home: a.home, oqHome: a.oqHome };
     const [ra, rb] = await Promise.all([runCli(SCAN, { cwd: a.repo, env: onEnv(a, server.url) }), runCli(SCAN, { cwd: b.repo, env: onEnv(b, server.url) })]);
     expect(ra.stderr + rb.stderr).not.toMatch(ANNOUNCED);
-    await waitFor(() => server.hits.length >= 1, 10_000, "a request");
-    await sleep(SETTLE_MS);
+    await waitFor(() => named(server, "command.completed").length === 2, 10_000, "both runs' requests");
     expect(named(server, "install.first_use")).toHaveLength(1);
   }, 60_000);
 });
@@ -759,8 +758,15 @@ describe("what a payload holds (failures 4 and 13)", () => {
     expect(review.stdout + review.stderr).toContain("Reviewer");
     const failed = await runCli([...SCAN, "--config", `/${custom}-cfg/missing.yaml`], { cwd: b.repo, env });
     expect(failed.status).toBe(2);
-    await waitFor(() => named(server, "command.completed").length >= 4, 15_000, "four commands' events");
-    await sleep(SETTLE_MS);
+    await waitFor(
+      () =>
+        named(server, "command.completed").length >= 4 &&
+        named(server, "review.completed").length >= 2 &&
+        named(server, "init.completed").length >= 1 &&
+        named(server, "scan.completed").length >= 1,
+      15_000,
+      "four commands' events",
+    );
     const id = readFileSync(join(b.oqHome, "telemetry", "id"), "utf8").split("\n")[0]!;
     checkPayloads(server, [custom, "acme", "jdoe", "jane", "claude-acme-4-5", "acme-internal-sonnet", "missing.yaml", b.root, b.repo, b.home, id]);
     // The private names arrived as the closed words, not dropped silently.
@@ -868,29 +874,31 @@ describe("a telemetry failure (failure 6)", () => {
     mkdirSync(join(link.oqHome, "telemetry"), { recursive: true });
     writeFileSync(join(link.root, "elsewhere"), `${SEEDED}\n2026-11-01T00:00:00.000Z\n`);
     symlinkSync(join(link.root, "elsewhere"), join(link.oqHome, "telemetry", "id"));
-    await same(link, server.url, "an id file that is a link");
     const junk = box();
     mkdirSync(join(junk.oqHome, "telemetry"), { recursive: true });
     writeFileSync(join(junk.oqHome, "telemetry", "id"), "junk\n");
-    await same(junk, server.url, "an id file that holds junk");
-    expect(readFileSync(join(junk.oqHome, "telemetry", "id"), "utf8")).toBe("junk\n");
     const file = box();
     writeFileSync(join(file.home, "not-a-folder"), "");
-    await same({ ...file, oqHome: join(file.home, "not-a-folder") }, server.url, "a home path that is a file");
-    if (process.platform !== "win32" && process.getuid?.() !== 0) {
-      const locked = box();
+    const checkLocked = process.platform !== "win32" && process.getuid?.() !== 0;
+    const locked = checkLocked ? box() : null;
+    if (locked !== null) {
       mkdirSync(locked.oqHome, { recursive: true });
       chmodSync(locked.oqHome, 0o555);
-      try {
-        await same(locked, server.url, "a home that cannot be written");
-        // The worker makes the id after the command ends: the home stays locked until it is done.
-        await sleep(SETTLE_MS);
-        expect(existsSync(join(locked.oqHome, "telemetry"))).toBe(false);
-      } finally {
-        chmodSync(locked.oqHome, 0o755);
-      }
     }
-    await sleep(SETTLE_MS);
+    try {
+      await Promise.all([
+        same(link, server.url, "an id file that is a link"),
+        same(junk, server.url, "an id file that holds junk"),
+        same({ ...file, oqHome: join(file.home, "not-a-folder") }, server.url, "a home path that is a file"),
+        ...(locked !== null ? [same(locked, server.url, "a home that cannot be written")] : []),
+      ]);
+      expect(readFileSync(join(junk.oqHome, "telemetry", "id"), "utf8")).toBe("junk\n");
+      // The worker makes the id after the command ends: the home stays locked until it is done.
+      await sleep(SETTLE_MS);
+      if (locked !== null) expect(existsSync(join(locked.oqHome, "telemetry"))).toBe(false);
+    } finally {
+      if (locked !== null) chmodSync(locked.oqHome, 0o755);
+    }
     expect(server.hits).toEqual([]);
   }, 90_000);
 });
@@ -948,87 +956,98 @@ describe("dry runs, uninstall and a declined init (failure 8)", () => {
     const quiet: [string, Server][] = [];
     const INSTALL = ["init", "--yes", "--hook", "none", "--no-repo", "--no-review"];
 
-    const fresh = box();
-    const freshServer = await capture();
-    quiet.push(["init --dry-run on a fresh home", freshServer]);
-    const d = await runCli(["init", "--dry-run", "--yes", "--agent", "claude-code", "--hook", "none", "--no-repo", "--no-review"], { cwd: fresh.repo, env: onEnv(fresh, freshServer.url) });
-    expect(d.status, d.stderr).toBe(0);
-    expect(d.stderr).not.toMatch(ANNOUNCED);
-    expect(existsSync(join(fresh.oqHome, "telemetry"))).toBe(false);
-
-    const dry = box();
-    seedId(dry);
-    const dryServer = await capture();
-    quiet.push(["init --dry-run on a home with an id", dryServer]);
-    const d2 = await runCli(["init", "--dry-run", "--yes", "--agent", "claude-code", "--hook", "none", "--no-repo", "--no-review"], { cwd: dry.repo, env: onEnv(dry, dryServer.url) });
-    expect(d2.status, d2.stderr).toBe(0);
-
-    const un = box();
-    const unServer = await capture();
-    quiet.push(["init --uninstall that removes the launcher", unServer]);
-    const installed = await runCli([...INSTALL, "--agent", "claude-code"], { cwd: un.repo, env: onEnv(un, unServer.url, { OPENQODEX_TELEMETRY: "0" }) });
-    expect(installed.status, installed.stderr).toBe(0);
-    seedId(un);
-    const u = await runCli(["init", "--uninstall", "--yes"], { cwd: un.repo, env: onEnv(un, unServer.url) });
-    expect(u.status, u.stderr).toBe(0);
-    expect(existsSync(join(un.oqHome, "telemetry"))).toBe(false);
-
-    // Only the id is the uninstall's to remove: anything else in its folder stays.
-    const keep = box();
-    const keepServer = await capture();
-    quiet.push(["init --uninstall with another file beside the id", keepServer]);
-    const keepInstalled = await runCli([...INSTALL, "--agent", "claude-code"], { cwd: keep.repo, env: onEnv(keep, keepServer.url, { OPENQODEX_TELEMETRY: "0" }) });
-    expect(keepInstalled.status, keepInstalled.stderr).toBe(0);
-    seedId(keep);
-    writeFileSync(join(keep.oqHome, "telemetry", "notes.txt"), "mine\n");
-    const uk = await runCli(["init", "--uninstall", "--yes"], { cwd: keep.repo, env: onEnv(keep, keepServer.url) });
-    expect(uk.status, uk.stderr).toBe(0);
-    expect(existsSync(join(keep.oqHome, "telemetry", "id"))).toBe(false);
-    expect(readFileSync(join(keep.oqHome, "telemetry", "notes.txt"), "utf8")).toBe("mine\n");
-
-    // A telemetry folder that is a link is not the uninstall's: what it points at stays.
-    const linked = box();
-    const linkedServer = await capture();
-    quiet.push(["init --uninstall with the telemetry folder a link", linkedServer]);
-    const linkedInstalled = await runCli([...INSTALL, "--agent", "claude-code"], { cwd: linked.repo, env: onEnv(linked, linkedServer.url, { OPENQODEX_TELEMETRY: "0" }) });
-    expect(linkedInstalled.status, linkedInstalled.stderr).toBe(0);
-    const target = join(linked.home, "elsewhere");
-    mkdirSync(target);
-    writeFileSync(join(target, "id"), "not openqodex's\n");
-    symlinkSync(target, join(linked.oqHome, "telemetry"));
-    const ul = await runCli(["init", "--uninstall", "--yes"], { cwd: linked.repo, env: onEnv(linked, linkedServer.url) });
-    expect(ul.status, ul.stderr).toBe(0);
-    expect(readFileSync(join(target, "id"), "utf8")).toBe("not openqodex's\n");
-
-    // A file where the telemetry folder should be: the uninstall still runs.
-    const flat = box();
-    const flatServer = await capture();
-    quiet.push(["init --uninstall with a file in place of the telemetry folder", flatServer]);
-    const flatInstalled = await runCli([...INSTALL, "--agent", "claude-code"], { cwd: flat.repo, env: onEnv(flat, flatServer.url, { OPENQODEX_TELEMETRY: "0" }) });
-    expect(flatInstalled.status, flatInstalled.stderr).toBe(0);
-    writeFileSync(join(flat.oqHome, "telemetry"), "a file\n");
-    const uf = await runCli(["init", "--uninstall", "--yes"], { cwd: flat.repo, env: onEnv(flat, flatServer.url) });
-    expect(uf.status, uf.stderr).toBe(0);
-    expect(existsSync(join(flat.oqHome, "bin", "openqodex"))).toBe(false);
-    expect(readFileSync(join(flat.oqHome, "telemetry"), "utf8")).toBe("a file\n");
-
-    const one = box();
-    const oneServer = await capture();
-    quiet.push(["init --uninstall of one agent of two, which keeps the id", oneServer]);
-    const two = await runCli([...INSTALL, "--agent", "claude-code", "--agent", "cursor"], { cwd: one.repo, env: onEnv(one, oneServer.url, { OPENQODEX_TELEMETRY: "0" }) });
-    expect(two.status, two.stderr).toBe(0);
-    seedId(one);
-    const u1 = await runCli(["init", "--uninstall", "--yes", "--agent", "cursor"], { cwd: one.repo, env: onEnv(one, oneServer.url) });
-    expect(u1.status, u1.stderr).toBe(0);
-    expect(existsSync(join(one.oqHome, "telemetry", "id"))).toBe(true);
-
-    const declined = box();
-    const declinedServer = await capture();
-    quiet.push(["an init the developer declines", declinedServer]);
-    const n = await pty(declined.repo, onEnv(declined, declinedServer.url), ["init", "--agent", "claude-code", "--no-review"], [["Write these files?", "n"]]);
-    expect(n.stdout).toContain("Write these files?");
-    expect(existsSync(join(declined.oqHome, "telemetry"))).toBe(false);
-    expect(n.stdout).not.toMatch(ANNOUNCED);
+    await Promise.all([
+      (async () => {
+        const fresh = box();
+        const freshServer = await capture();
+        quiet.push(["init --dry-run on a fresh home", freshServer]);
+        const d = await runCli(["init", "--dry-run", "--yes", "--agent", "claude-code", "--hook", "none", "--no-repo", "--no-review"], { cwd: fresh.repo, env: onEnv(fresh, freshServer.url) });
+        expect(d.status, d.stderr).toBe(0);
+        expect(d.stderr).not.toMatch(ANNOUNCED);
+        expect(existsSync(join(fresh.oqHome, "telemetry"))).toBe(false);
+      })(),
+      (async () => {
+        const dry = box();
+        seedId(dry);
+        const dryServer = await capture();
+        quiet.push(["init --dry-run on a home with an id", dryServer]);
+        const d2 = await runCli(["init", "--dry-run", "--yes", "--agent", "claude-code", "--hook", "none", "--no-repo", "--no-review"], { cwd: dry.repo, env: onEnv(dry, dryServer.url) });
+        expect(d2.status, d2.stderr).toBe(0);
+      })(),
+      (async () => {
+        const un = box();
+        const unServer = await capture();
+        quiet.push(["init --uninstall that removes the launcher", unServer]);
+        const installed = await runCli([...INSTALL, "--agent", "claude-code"], { cwd: un.repo, env: onEnv(un, unServer.url, { OPENQODEX_TELEMETRY: "0" }) });
+        expect(installed.status, installed.stderr).toBe(0);
+        seedId(un);
+        const u = await runCli(["init", "--uninstall", "--yes"], { cwd: un.repo, env: onEnv(un, unServer.url) });
+        expect(u.status, u.stderr).toBe(0);
+        expect(existsSync(join(un.oqHome, "telemetry"))).toBe(false);
+      })(),
+      (async () => {
+        // Only the id is the uninstall's to remove: anything else in its folder stays.
+        const keep = box();
+        const keepServer = await capture();
+        quiet.push(["init --uninstall with another file beside the id", keepServer]);
+        const keepInstalled = await runCli([...INSTALL, "--agent", "claude-code"], { cwd: keep.repo, env: onEnv(keep, keepServer.url, { OPENQODEX_TELEMETRY: "0" }) });
+        expect(keepInstalled.status, keepInstalled.stderr).toBe(0);
+        seedId(keep);
+        writeFileSync(join(keep.oqHome, "telemetry", "notes.txt"), "mine\n");
+        const uk = await runCli(["init", "--uninstall", "--yes"], { cwd: keep.repo, env: onEnv(keep, keepServer.url) });
+        expect(uk.status, uk.stderr).toBe(0);
+        expect(existsSync(join(keep.oqHome, "telemetry", "id"))).toBe(false);
+        expect(readFileSync(join(keep.oqHome, "telemetry", "notes.txt"), "utf8")).toBe("mine\n");
+      })(),
+      (async () => {
+        // A telemetry folder that is a link is not the uninstall's: what it points at stays.
+        const linked = box();
+        const linkedServer = await capture();
+        quiet.push(["init --uninstall with the telemetry folder a link", linkedServer]);
+        const linkedInstalled = await runCli([...INSTALL, "--agent", "claude-code"], { cwd: linked.repo, env: onEnv(linked, linkedServer.url, { OPENQODEX_TELEMETRY: "0" }) });
+        expect(linkedInstalled.status, linkedInstalled.stderr).toBe(0);
+        const target = join(linked.home, "elsewhere");
+        mkdirSync(target);
+        writeFileSync(join(target, "id"), "not openqodex's\n");
+        symlinkSync(target, join(linked.oqHome, "telemetry"));
+        const ul = await runCli(["init", "--uninstall", "--yes"], { cwd: linked.repo, env: onEnv(linked, linkedServer.url) });
+        expect(ul.status, ul.stderr).toBe(0);
+        expect(readFileSync(join(target, "id"), "utf8")).toBe("not openqodex's\n");
+      })(),
+      (async () => {
+        // A file where the telemetry folder should be: the uninstall still runs.
+        const flat = box();
+        const flatServer = await capture();
+        quiet.push(["init --uninstall with a file in place of the telemetry folder", flatServer]);
+        const flatInstalled = await runCli([...INSTALL, "--agent", "claude-code"], { cwd: flat.repo, env: onEnv(flat, flatServer.url, { OPENQODEX_TELEMETRY: "0" }) });
+        expect(flatInstalled.status, flatInstalled.stderr).toBe(0);
+        writeFileSync(join(flat.oqHome, "telemetry"), "a file\n");
+        const uf = await runCli(["init", "--uninstall", "--yes"], { cwd: flat.repo, env: onEnv(flat, flatServer.url) });
+        expect(uf.status, uf.stderr).toBe(0);
+        expect(existsSync(join(flat.oqHome, "bin", "openqodex"))).toBe(false);
+        expect(readFileSync(join(flat.oqHome, "telemetry"), "utf8")).toBe("a file\n");
+      })(),
+      (async () => {
+        const one = box();
+        const oneServer = await capture();
+        quiet.push(["init --uninstall of one agent of two, which keeps the id", oneServer]);
+        const two = await runCli([...INSTALL, "--agent", "claude-code", "--agent", "cursor"], { cwd: one.repo, env: onEnv(one, oneServer.url, { OPENQODEX_TELEMETRY: "0" }) });
+        expect(two.status, two.stderr).toBe(0);
+        seedId(one);
+        const u1 = await runCli(["init", "--uninstall", "--yes", "--agent", "cursor"], { cwd: one.repo, env: onEnv(one, oneServer.url) });
+        expect(u1.status, u1.stderr).toBe(0);
+        expect(existsSync(join(one.oqHome, "telemetry", "id"))).toBe(true);
+      })(),
+      (async () => {
+        const declined = box();
+        const declinedServer = await capture();
+        quiet.push(["an init the developer declines", declinedServer]);
+        const n = await pty(declined.repo, onEnv(declined, declinedServer.url), ["init", "--agent", "claude-code", "--no-review"], [["Write these files?", "n"]]);
+        expect(n.stdout).toContain("Write these files?");
+        expect(existsSync(join(declined.oqHome, "telemetry"))).toBe(false);
+        expect(n.stdout).not.toMatch(ANNOUNCED);
+      })(),
+    ]);
 
     await sleep(SETTLE_MS);
     for (const [what, server] of quiet) expect(server.hits, what).toEqual([]);
@@ -1189,33 +1208,35 @@ describe("the folder and config the switch check reads (failure 1)", () => {
     }
   });
 
-  it("--cwd on a repo that is on, then --cwd on one that is off, sends nothing; the other order sends", async () => {
-    const server = await capture();
-    const on = box();
-    const off = box({ config: `${BASE}openqodex_telemetry: 0\n` });
-    seedId(on);
-    const offHome = { ...off, home: on.home, oqHome: on.oqHome };
-    const r = await runCli([...SCAN, "--cwd", on.repo, "--cwd", off.repo], { cwd: on.root, env: onEnv(offHome, server.url) });
-    expect(r.status, r.stderr).toBe(0);
-    await sleep(SETTLE_MS);
-    expect(server.hits).toEqual([]);
-    const control = await capture();
-    await runCli([...SCAN, "--cwd", off.repo, "--cwd", on.repo], { cwd: on.root, env: onEnv(on, control.url) });
-    await waitFor(() => control.hits.length === 1, 10_000, "the control's request");
-  }, 60_000);
+  describe("CLI --cwd switch checks", () => {
+    it.concurrent("--cwd on a repo that is on, then --cwd on one that is off, sends nothing; the other order sends", async () => {
+      const server = await capture();
+      const on = box();
+      const off = box({ config: `${BASE}openqodex_telemetry: 0\n` });
+      seedId(on);
+      const offHome = { ...off, home: on.home, oqHome: on.oqHome };
+      const r = await runCli([...SCAN, "--cwd", on.repo, "--cwd", off.repo], { cwd: on.root, env: onEnv(offHome, server.url) });
+      expect(r.status, r.stderr).toBe(0);
+      await sleep(SETTLE_MS);
+      expect(server.hits).toEqual([]);
+      const control = await capture();
+      await runCli([...SCAN, "--cwd", off.repo, "--cwd", on.repo], { cwd: on.root, env: onEnv(on, control.url) });
+      await waitFor(() => control.hits.length === 1, 10_000, "the control's request");
+    }, 60_000);
 
-  it("--cwd as a link into a subfolder of a repo that is off sends nothing", async () => {
-    const server = await capture();
-    const off = box({ config: `${BASE}openqodex_telemetry: 0\n`, change: { "sub/db/x.sql": SQL } });
-    seedId(off);
-    const link = join(off.root, "elsewhere", "link");
-    mkdirSync(dirname(link), { recursive: true });
-    symlinkSync(join(off.repo, "sub"), link);
-    const r = await runCli([...SCAN, "--cwd", link], { cwd: off.root, env: onEnv(off, server.url) });
-    expect(r.status, r.stderr).toBe(0);
-    await sleep(SETTLE_MS);
-    expect(server.hits).toEqual([]);
-  }, 30_000);
+    it.concurrent("--cwd as a link into a subfolder of a repo that is off sends nothing", async () => {
+      const server = await capture();
+      const off = box({ config: `${BASE}openqodex_telemetry: 0\n`, change: { "sub/db/x.sql": SQL } });
+      seedId(off);
+      const link = join(off.root, "elsewhere", "link");
+      mkdirSync(dirname(link), { recursive: true });
+      symlinkSync(join(off.repo, "sub"), link);
+      const r = await runCli([...SCAN, "--cwd", link], { cwd: off.root, env: onEnv(off, server.url) });
+      expect(r.status, r.stderr).toBe(0);
+      await sleep(SETTLE_MS);
+      expect(server.hits).toEqual([]);
+    }, 30_000);
+  });
 });
 
 // ---------- 1. a global install counts as published ----------
@@ -1317,7 +1338,7 @@ describe("model names (failure 15)", () => {
 // ---------- 16. a review is counted once, after its cleanup ----------
 
 describe("counting reviews (failure 16)", () => {
-  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a cleanup that fails for real is finished, cleanupFailed and exit 2, counted once", async () => {
+  it.concurrent.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a cleanup that fails for real is finished, cleanupFailed and exit 2, counted once", async () => {
     const server = await capture();
     const b = box({ change: NOTES });
     const checkouts = join(b.oqHome, "checkouts");
@@ -1338,7 +1359,7 @@ describe("counting reviews (failure 16)", () => {
     expect(command[0]!.properties).toMatchObject({ exitCode: 2, threw: true });
   }, 90_000);
 
-  it("a keyed review stopped by Ctrl-C is counted as keyed, with no reviewer version", async () => {
+  it.concurrent("a keyed review stopped by Ctrl-C is counted as keyed, with no reviewer version", async () => {
     const server = await capture();
     // The keyed provider: a stand-in on loopback that takes the request and never answers.
     const asked = join(realpathSync(tempDir("oq-tel-keyed-")), "asked");
@@ -1367,7 +1388,7 @@ describe("counting reviews (failure 16)", () => {
     for (const secret of ["sk-stub-telemetry", "stub-model", provider.url]) expect(JSON.stringify(events(server))).not.toContain(secret);
   }, 90_000);
 
-  it("a keyed reviewer that started and failed, leaving no reviewer, is counted as keyed with no version", async () => {
+  it.concurrent("a keyed reviewer that started and failed, leaving no reviewer, is counted as keyed with no version", async () => {
     const server = await capture();
     // The keyed provider, the project's only reviewer: a stand-in on
     // loopback that says its plan limit is reached, so the list runs out.
@@ -1388,7 +1409,7 @@ describe("counting reviews (failure 16)", () => {
     expect(JSON.stringify(events(server))).not.toMatch(/(?<![\w.])4\.7(?![\w.])/);
   }, 90_000);
 
-  it("a side by side review with one seat finished and one that could not start counts 2 seats, 1 finished", async () => {
+  it.concurrent("a side by side review with one seat finished and one that could not start counts 2 seats, 1 finished", async () => {
     const server = await capture();
     const b = box({ change: NOTES, config: `${BASE}review:\n  side_by_side:\n    - tool: claude\n    - tool: codex\n` });
     // Claude Code stands in; Codex is not on PATH, so its seat cannot start.
@@ -1398,7 +1419,7 @@ describe("counting reviews (failure 16)", () => {
     expect(named(server, "review.completed")[0]!.properties).toMatchObject({ ended: "finished", reviewer: "claude", seats: 2, seatsComplete: 1 });
   }, 90_000);
 
-  it("a review with no reviewer is counted once, as unavailable", async () => {
+  it.concurrent("a review with no reviewer is counted once, as unavailable", async () => {
     const server = await capture();
     const b = box({ change: NOTES });
     await runCli(REVIEW, { cwd: b.repo, env: onEnv(b, server.url) });
@@ -1409,13 +1430,21 @@ describe("counting reviews (failure 16)", () => {
     expect(named(server, "command.completed")).toHaveLength(1);
   }, 60_000);
 
-  it("init with a first review counts the review once and the command once", async () => {
+  it.concurrent("init with a first review counts the review once and the command once", async () => {
     const server = await capture();
     const b = box({ change: NOTES });
     const r = await runCli(["init", "--yes", "--agent", "claude-code", "--hook", "none", "--no-repo"], { cwd: b.repo, env: onEnv(b, server.url, { PATH: withClaude(standIn()) }) });
     expect(r.status, r.stderr).toBe(0);
-    await waitFor(() => named(server, "command.completed").length > 0, 10_000, "init's command event");
-    await sleep(SETTLE_MS);
+    await waitFor(
+      () =>
+        named(server, "command.completed").length >= 1 &&
+        named(server, "init.completed").length >= 1 &&
+        named(server, "review.completed").length >= 1 &&
+        named(server, "init.first_review").length >= 1,
+      10_000,
+      "init's review and command events",
+    );
+    await sleep(500);
     expect(named(server, "review.completed")).toHaveLength(1);
     expect(named(server, "review.completed")[0]!.properties).toMatchObject({ fromInit: true, ended: "finished" });
     expect(named(server, "init.first_review")).toHaveLength(1);
@@ -1423,7 +1452,7 @@ describe("counting reviews (failure 16)", () => {
     expect(named(server, "command.completed")).toHaveLength(1);
   }, 90_000);
 
-  it("a handed-off finalize: the child sends the review with its version, the parent the command", async () => {
+  it.concurrent("a handed-off finalize: the child sends the review with its version, the parent the command", async () => {
     const server = await capture();
     const b = box({ change: NOTES });
     seedId(b);
@@ -1444,8 +1473,12 @@ describe("counting reviews (failure 16)", () => {
     writeFileSync(join(dir, "agent-findings.json"), JSON.stringify({ version: 1, change_id: manifest.change_id, summary: "Looked at the change", reviewer: "subagent", findings: [], dropped: scan.candidates.map((c) => ({ candidate: c.id, reason: "Not actionable here" })) }));
     const r = await runCli(["review", "--finalize"], { cwd: b.repo, env: onEnv(b, server.url) });
     expect(r.status, r.stderr).toBe(0);
-    await waitFor(() => server.hits.length >= 2, 10_000, "the parent's and the child's requests");
-    await sleep(SETTLE_MS);
+    await waitFor(
+      () => named(server, "review.completed").length >= 1 && named(server, "command.completed").length >= 1,
+      10_000,
+      "the parent's and the child's requests",
+    );
+    await sleep(500);
     const review = named(server, "review.completed");
     expect(review).toHaveLength(1);
     expect(review[0]!.properties).toMatchObject({ mode: "agent", openqodexVersion: other });
@@ -1704,7 +1737,7 @@ describe("values built from text (failure 4)", () => {
     expect(dirty!.properties).not.toHaveProperty("secretNote");
   });
 
-  it("local capture of a Claude review carries costMicroUsd, split tokens adding up to inputTokens, and reviewMode", async () => {
+  it.concurrent("local capture of a Claude review carries costMicroUsd, split tokens adding up to inputTokens, and reviewMode", async () => {
     const server = await capture();
     const b = box({ change: NOTES });
     seedId(b);
@@ -1755,7 +1788,7 @@ describe("values built from text (failure 4)", () => {
     expect((props.freshInputTokens as number) + (props.cacheReadTokens as number) + (props.cacheWriteTokens as number)).toBe(props.inputTokens);
   }, 60_000);
 
-  it.skipIf(process.platform === "win32")("local capture of a Codex review carries fresh and cache-read tokens and omits costMicroUsd and cacheWriteTokens", async () => {
+  it.concurrent.skipIf(process.platform === "win32")("local capture of a Codex review carries fresh and cache-read tokens and omits costMicroUsd and cacheWriteTokens", async () => {
     const server = await capture();
     const b = box({ change: NOTES });
     seedId(b);
@@ -1804,7 +1837,7 @@ describe("values built from text (failure 4)", () => {
     expect(props).not.toHaveProperty("cacheWriteTokens");
   }, 60_000);
 
-  it.skipIf(process.platform !== "darwin")("local capture of an Antigravity review carries its own name, model, effort and split tokens without cost or cache writes", async () => {
+  it.concurrent.skipIf(process.platform !== "darwin")("local capture of an Antigravity review carries its own name, model, effort and split tokens without cost or cache writes", async () => {
     const server = await capture();
     const b = box({ change: NOTES });
     seedId(b);

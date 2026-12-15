@@ -2,7 +2,6 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import "./global-setup.js";
 import { git, report, reportDir, run, skipNetwork, writeConfig } from "./support.js";
 import { removeTempDirs, tempDir } from "../temp-dirs.mjs";
 

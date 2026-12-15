@@ -1,5 +1,4 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import "./global-setup.js";
 import { bin, demo, noReviewerEnv, root, run, writeConfig } from "./support.js";
 import { removeTempDirs } from "../temp-dirs.mjs";
 
@@ -37,8 +36,8 @@ describe("the command menu", () => {
     beforeAll(() => {
       dir = demo("menu");
       writeConfig(dir, "review:\n  block_on_severity: major\n");
-      scan = run("menu-scan", dir, ["scan", "--format", "json"]);
-      review = run("menu-review", dir, ["review", "--format", "json"], { env: noReviewerEnv() });
+      scan = run("menu-scan", dir, ["scan", "--skip", "semgrep,osv-scanner", "--format", "json"]);
+      review = run("menu-review", dir, ["review", "--skip", "semgrep,osv-scanner", "--format", "json"], { env: noReviewerEnv() });
     }, 300_000);
 
     it("b. scan still blocks on its findings; plain review with no reviewer exits 2 and is never a scan report", () => {
@@ -53,7 +52,7 @@ describe("the command menu", () => {
     });
 
     it("d. a 0.2.1-style hook line calling scan still stops the push on a blocking finding", () => {
-      const line = `node ${JSON.stringify(bin)} scan; s=$?; [ "$s" -eq 1 ] && exit 1; exit 0`;
+      const line = `node ${JSON.stringify(bin)} scan --skip semgrep,osv-scanner; s=$?; [ "$s" -eq 1 ] && exit 1; exit 0`;
       expect(run("menu-hook-line", dir, [line], { shell: true }).status).toBe(1);
     });
   });

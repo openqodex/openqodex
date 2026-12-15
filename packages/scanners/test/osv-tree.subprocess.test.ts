@@ -23,6 +23,7 @@ import { isUnanchoredFinding, runOsvScanner } from "../src/adapters/osv-scanner.
 import { runScanners } from "../src/run.js";
 import { ARG_BUDGET_BYTES } from "../src/exec.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
+import "./subprocess-support.js";
 
 // CRC-32 of the stored zip entry. node:zlib has crc32 only from Node 22.2,
 // and the package allows Node 22.0.

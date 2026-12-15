@@ -21,8 +21,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync,
 import { delimiter, dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Report } from "@openqodex/core";
-import "./global-setup.js";
-import { bin, demo, generatedSecret, git, modelTestsOff, offline, receipt, requireReviewer, reviewerMissing, root, toolsHome } from "./support.js";
+import { bin, demo, fileOqHome, generatedSecret, git, modelTestsOff, offline, receipt, requireReviewer, reviewerMissing, root } from "./support.js";
 import { removeTempDirs, tempDir } from "../temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -67,8 +66,10 @@ function runAction(label: string, dir: string, env: Record<string, string>): Run
     maxBuffer: 64 * 1024 * 1024,
     env: {
       ...process.env,
-      OPENQODEX_HOME: toolsHome,
+      CI: "true",
+      OPENQODEX_HOME: fileOqHome(),
       OPENQODEX_AUTO_UPDATE: "0",
+      OPENQODEX_TELEMETRY: "0",
       RUNNER_TEMP: runnerTemp,
       GITHUB_OUTPUT: files.outputs,
       GITHUB_STEP_SUMMARY: files.summary,
@@ -190,7 +191,7 @@ const linkReviews = (target: string) => (d: string): void => {
 
 // The user config of the OpenQodex home folder, or null: the review mode
 // must leave it as it found it.
-const homeConfig = (): string | null => (existsSync(join(toolsHome, "config.yaml")) ? readFileSync(join(toolsHome, "config.yaml"), "utf8") : null);
+const homeConfig = (): string | null => (existsSync(join(fileOqHome(), "config.yaml")) ? readFileSync(join(fileOqHome(), "config.yaml"), "utf8") : null);
 const isReportDirFile = (path: string | undefined, name: string): boolean => path !== undefined && path.startsWith(`${runnerTemp}/openqodex-`) && path.endsWith(`/review/${name}`);
 const isScanSarif = (path: string | undefined): boolean => path !== undefined && path.startsWith(`${runnerTemp}/openqodex-`) && path.endsWith("/openqodex.sarif");
 const SEPARATE_SCAN = "The scanner findings below come from a separate scan, because the review did not complete.";
@@ -268,7 +269,7 @@ describe("the Action's review mode with no login", () => {
     // appending a line to it would make invalid YAML and stop the review.
     const before = homeConfig();
     const flow = "{reviewer_web: on}\n";
-    writeFileSync(join(toolsHome, "config.yaml"), flow);
+    writeFileSync(join(fileOqHome(), "config.yaml"), flow);
     let after: string | null = null;
     const r = ((): Run => {
       try {
@@ -277,8 +278,8 @@ describe("the Action's review mode with no login", () => {
         after = homeConfig();
         return run;
       } finally {
-        if (before === null) rmSync(join(toolsHome, "config.yaml"), { force: true });
-        else writeFileSync(join(toolsHome, "config.yaml"), before);
+        if (before === null) rmSync(join(fileOqHome(), "config.yaml"), { force: true });
+        else writeFileSync(join(fileOqHome(), "config.yaml"), before);
       }
     })();
     expect(after).toBe(flow);

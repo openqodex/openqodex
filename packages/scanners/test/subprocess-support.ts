@@ -1,9 +1,9 @@
-// What the real-binary adapter checks share: the scanner home they install
-// into, one scan of a tiny planted repo, and a proxy that logs every host a
-// scanner opens a connection to. Run by the end-to-end config, not the unit
-// config: tests/e2e/adapters.test.ts imports every *.subprocess.test.ts here.
+// What the real-binary adapter checks share: the per-file isolated scanner
+// home linked to the shared built-in tools, one scan of a tiny planted repo,
+// and a proxy that logs every host a scanner opens a connection to. Run by
+// the end-to-end config, not the unit config.
 import { makeLineSet } from "../../../tests/line-set.mjs";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { dirname, join } from "node:path";
@@ -12,12 +12,27 @@ import type { BuiltinScanner } from "@openqodex/core";
 import { createToolResolver, runScanners } from "@openqodex/scanners";
 import { cacheFolder, tempDir } from "../../../tests/temp-dirs.mjs";
 
-// The scanner home the end-to-end setup filled with this build's
-// `doctor --install --all-scanners`, kept between runs outside the run's own
-// temp folder; OPENQODEX_E2E_HOME names another one so filled. Each file
-// that imports this one removes the temp folders it made, the user home
-// below included, with afterAll(removeTempDirs) (tests/temp-dirs.mjs).
-process.env.OPENQODEX_HOME = process.env.OPENQODEX_E2E_HOME ?? cacheFolder("openqodex-e2e-home");
+// The shared scanner install root the end-to-end globalSetup filled with this
+// build's `doctor --install --all-scanners`, kept between runs outside the
+// run's own temp folder; OPENQODEX_E2E_HOME names another one so filled.
+export const toolsHome = process.env.OPENQODEX_E2E_HOME ?? cacheFolder("openqodex-e2e-home");
+export const installRoot = join(toolsHome, "tools");
+
+// Each subprocess test file gets its own OpenQodex home whose `tools/` folder
+// links only to the immutable built-in scanner folders inside `installRoot`,
+// keeping caches (golangci, kubeconform, cargo-deny), checkouts, trust.json
+// and custom scanners completely private to the file. Each file removes the
+// temp folders it made with afterAll(removeTempDirs) (tests/temp-dirs.mjs).
+const fileHome = tempDir("oq-adapter-oqhome-");
+const linkedTools = join(fileHome, "tools");
+mkdirSync(linkedTools, { recursive: true });
+if (existsSync(installRoot)) {
+  for (const e of readdirSync(installRoot, { withFileTypes: true })) {
+    if ((!e.isDirectory() && !e.isSymbolicLink()) || e.name === "custom" || e.name === "_trust") continue;
+    symlinkSync(join(installRoot, e.name), join(linkedTools, e.name));
+  }
+}
+process.env.OPENQODEX_HOME = fileHome;
 process.env.HOME = tempDir("oq-adapter-user-");
 
 // runtime: the language runtime a scanner needs that this machine may lack,
