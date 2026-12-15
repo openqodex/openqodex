@@ -2,7 +2,7 @@
 
 This page is for an AI coding agent that installs or configures OpenQodex for a developer. A person reads the README instead.
 
-This page describes `openqodex@0.30.0`. The same page ships in the package. After the install, `~/.openqodex/bin/openqodex guide for-agents` prints the copy for the installed version.
+This page describes `openqodex@0.30.1`. The same page ships in the package. After the install, `~/.openqodex/bin/openqodex guide for-agents` prints the copy for the installed version.
 
 The review procedure is not on this page. The openqodex skill holds it. `init` installs that skill. Run `guide skill` to read it (see "Review a change").
 
@@ -46,7 +46,7 @@ CI tests OpenQodex on Node 22, on macOS and on Ubuntu Linux. No test runs on Win
 1. Run this command from the repository. Put the agent you are in place of `<host>`: `claude-code`, `codex`, `cursor`, `cline` or `goose`.
 
    ```
-   npx -y openqodex@0.30.0 init --yes --agent <host>
+   npx -y openqodex@0.30.1 init --yes --agent <host>
    ```
 
 2. Run it in the background. Wait until it exits. It downloads the scanners that the repository needs. Then it reviews the change. The two steps can take several minutes.
@@ -95,7 +95,7 @@ The skill holds the procedure. Run this from the repository, then follow what it
 ~/.openqodex/bin/openqodex guide skill
 ```
 
-In project scope, the launcher may not exist on this machine. Then run `npx -y openqodex@0.30.0 guide skill`.
+In project scope, the launcher may not exist on this machine. Then run `npx -y openqodex@0.30.1 guide skill`.
 
 A review can take minutes. OpenQodex stops the reviewer after 30 minutes for a change. With `--all`, it stops the reviewer after 2 hours. OpenQodex also stops a reviewer session with no output for 5 minutes and retries once when time remains. An agent's shell tool may stop a command sooner. So run the review in the background and wait until it exits.
 
@@ -174,7 +174,7 @@ Write what a reviewer of this repository must know in `.openqodex/custom-instruc
 | `OpenQodex will comment ...` | Show this first-time notice to the developer word for word. |
 | `OpenQodex commented ...` | Show this line to the developer word for word. |
 
-In a sandbox that cannot download, a scanner that is not installed yet cannot install. Ask the developer to run `npx -y openqodex@0.30.0 doctor --install` in their own terminal, inside the repository.
+In a sandbox that cannot download, a scanner that is not installed yet cannot install. Ask the developer to run `npx -y openqodex@0.30.1 doctor --install` in their own terminal, inside the repository.
 
 ## What leaves the machine
 
