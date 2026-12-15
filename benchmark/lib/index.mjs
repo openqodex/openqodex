@@ -444,6 +444,7 @@ export function entryProblems(e) {
   need(e.splitHash === null || HEX64.test(e.splitHash ?? ""), "splitHash must be a sha256 or null");
   need(e.subset === undefined || (typeof e.subset === "string" && e.subset !== "" && e.subset !== "all"), "subset must name the split file's subset the run used, or be absent");
   need(e.purpose === undefined || PURPOSES.includes(e.purpose), `purpose must be ${PURPOSES.join(", ")}, or absent`);
+  need(e.seenDiagnostic !== true && e.publishable !== false && e.diagnostic === undefined, "a diagnostic artifact is never indexed");
   need(e.tunedOn === undefined || e.tunedOn === true, "tunedOn must be true, or absent: the reviewer was tuned on these cases");
   need(e.mode === "review" || e.mode === "scan", "mode must be review or scan");
   need(e.path === "laptop" || e.path === "server", "path must be laptop or server");

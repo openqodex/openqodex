@@ -63,7 +63,7 @@ export function boardReview(job) {
  * A run's suite cases and one review per suite case per tool name. No truth
  * is read here, so Martian can log its held-out access before reading it.
  */
-export function readBoardReviews(folder, { root = benchRoot, heading = `${folder} is not converted for the board:` } = {}) {
+export function readBoardReviews(folder, { root = benchRoot, heading = `${folder} is not converted for the board:`, allowedCaseIds = null } = {}) {
   const manifestBytes = readFileSync(join(folder, "manifest.json"));
   const manifest = JSON.parse(manifestBytes.toString("utf8"));
   const suite = readSuite(manifest.suite, { root });
@@ -75,14 +75,27 @@ export function readBoardReviews(folder, { root = benchRoot, heading = `${folder
   // diagnostic run's half is every case, so its denominator is the cases it
   // planned: it is never judged over cases it never meant to run.
   const half = purposeHalf(manifest.purpose ?? null, every, new Set(pop.jobs.map((j) => j.caseId)));
-  const cases = half.cases;
+  const cases = allowedCaseIds === null ? half.cases : half.cases.filter((c) => allowedCaseIds.has(c.id));
   const byId = new Map(cases.map((c) => [c.id, c]));
   const outside = new Set(every.filter((c) => !byId.has(c.id)).map((c) => c.id));
   const problems = [...pop.problems];
   if (pop.jobs.length === 0) problems.push("the run plans no review");
-  if (cases.length === 0) problems.push(`a ${manifest.purpose} run reads the ${half.subset} cases, and the ${manifest.suite} split holds none`);
+  if (cases.length === 0) problems.push(allowedCaseIds !== null ? "the run plans no allowed exposed case" : `a ${manifest.purpose} run reads the ${half.subset} cases, and the ${manifest.suite} split holds none`);
+  if (allowedCaseIds !== null) {
+    for (const id of manifest.caseIds ?? []) {
+      if (!allowedCaseIds.has(id)) problems.push(`${id}: unexposed or outside the committed exposed Martian set`);
+    }
+    const allowedNames = new Set(every.filter((c) => allowedCaseIds.has(c.id)).map((c) => c.name));
+    for (const name of manifest.cases ?? []) {
+      if (!allowedNames.has(name)) problems.push(`${manifest.suite}/${name}: unexposed or outside the committed exposed Martian set`);
+    }
+    for (const a of attempts) {
+      if (!allowedNames.has(a.case)) problems.push(`samples/${a.case}/${a.config}: unexposed or outside the committed exposed Martian set`);
+    }
+  }
   for (const j of pop.jobs) {
-    if (outside.has(j.caseId)) problems.push(`${j.caseId}: a ${manifest.purpose} run reads ${half.subset} cases only, and this case is outside them`);
+    if (allowedCaseIds !== null && !allowedCaseIds.has(j.caseId)) problems.push(`${j.caseId}: unexposed or outside the committed exposed Martian set`);
+    else if (outside.has(j.caseId)) problems.push(`${j.caseId}: a ${manifest.purpose} run reads ${half.subset} cases only, and this case is outside them`);
     else if (!byId.has(j.caseId)) problems.push(`${j.caseId}: not in the frozen ${manifest.suite} suite`);
     else if (manifest.caseHashes?.[j.case] !== byId.get(j.caseId).hash) problems.push(`${j.caseId}: the run's case hash differs from the frozen suite`);
   }

@@ -45,12 +45,26 @@ die() {
 
 dry=0
 prepare_only=0
+seen_diagnostic=0
 run=""
 wave=""
+custom_out=""
+max_usd=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --prepare) prepare_only=1 ;;
     --dry-run) dry=1 ;;
+    --seen-diagnostic) seen_diagnostic=1 ;;
+    --out)
+      [ $# -ge 2 ] || die "--out needs a folder outside the run"
+      custom_out=$2
+      shift
+      ;;
+    --max-usd)
+      [ $# -ge 2 ] || die "--max-usd needs a dollar amount"
+      max_usd=$2
+      shift
+      ;;
     --wave)
       [ $# -ge 2 ] || die "--wave needs a wave id"
       wave=$2
@@ -101,21 +115,38 @@ if [ "$prepare_only" = 1 ]; then
   exit 0
 fi
 
-[ -n "$run" ] || die "usage: martian.sh --prepare | martian.sh <run folder> (--wave <id> | --dry-run)"
+[ -n "$run" ] || die "usage: martian.sh --prepare | martian.sh <run folder> [--seen-diagnostic --out <dir>] [--max-usd <n>] (--wave <id> | --dry-run)"
 [ "$dry" = 1 ] || [ -n "$wave" ] || die "--wave <id> is required: the judging pays a model (node benchmark/lib/wave.mjs --wave-new <id> starts one)"
 [ -f "$run/manifest.json" ] || die "$run holds no manifest.json; it is not a benchmark run"
 run=$(cd "$run" && pwd)
-out="$run/outside/martian"
 
-if [ -f "$out/convert.json" ]; then
-  echo "martian.sh: $out holds a conversion already; martian-judge.mjs checks it against the run's manifest and the access log"
+extra_judge_args=()
+if [ -n "$max_usd" ]; then
+  extra_judge_args+=(--max-usd "$max_usd")
+fi
+
+if [ "$seen_diagnostic" = 1 ]; then
+  [ -n "$custom_out" ] || die "--out <dir> is required with --seen-diagnostic (must be outside the run folder)"
+  out="$custom_out"
+  if [ -f "$out/convert.json" ]; then
+    echo "martian.sh: $out holds a seen-diagnostic conversion already; martian-judge.mjs checks it against the run's manifest and the committed split"
+  else
+    node "$convert" convert "$run" --seen-diagnostic --out "$out"
+  fi
+  extra_judge_args+=(--seen-diagnostic --out "$out")
 else
-  node "$convert" convert "$run"
+  [ -z "$custom_out" ] || die "--out is for --seen-diagnostic only; a release run writes outside/martian inside the run"
+  out="$run/outside/martian"
+  if [ -f "$out/convert.json" ]; then
+    echo "martian.sh: $out holds a conversion already; martian-judge.mjs checks it against the run's manifest and the access log"
+  else
+    node "$convert" convert "$run"
+  fi
 fi
 
 if [ "$dry" = 1 ]; then
-  exec node "$judge" "$run" --dry-run --checkout "$offline" --python "$python"
+  exec node "$judge" "$run" --dry-run --checkout "$offline" --python "$python" ${extra_judge_args[@]+"${extra_judge_args[@]}"}
 fi
 
 prepare
-exec node "$judge" "$run" --checkout "$offline" --python "$python" --wave "$wave"
+exec node "$judge" "$run" --checkout "$offline" --python "$python" --wave "$wave" ${extra_judge_args[@]+"${extra_judge_args[@]}"}

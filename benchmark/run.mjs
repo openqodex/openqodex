@@ -325,7 +325,7 @@ import { attemptDir, attemptIntentFile, bundleHash, CLAUDE_MODEL_FROM, claudeRun
 import { SCAN_CONFIG, SCAN_RULES_VERSION } from "./lib/scan-score.mjs";
 import { createModelReviewer, isModelReviewer, makeWorkRoot, recordServed, resolveModelReviewer, SCRIPTED, serverAttempt } from "./lib/server-review.mjs";
 import { DEFAULT_SCRIPT } from "./lib/scripted-model.mjs";
-import { SUITES, materialise, selectCases, specCopy, truthOf } from "./lib/suites.mjs";
+import { SUITES, martianSeenDiagnosticCases, materialise, selectCases, specCopy, truthOf } from "./lib/suites.mjs";
 import { BOARD_REPEATS } from "./lib/noise.mjs";
 import { openWave, reserve, settle, waveState } from "./lib/wave.mjs";
 import { renderScan, saveScore } from "./score.mjs";
@@ -345,7 +345,7 @@ const REVIEW_ONLY = ["--reviewers", "--graph", "--web", "--intent", "--stages", 
 const SCAN_ONLY = ["--scanner-config", "--check-identical"];
 const MODEL_ONLY = ["--model-effort", "--max-output-tokens", "--model-script", "--install-root"];
 // The flags --materialise-only reads: which cases, in which shape, and where the proof goes.
-const MATERIALISE_FLAGS = ["--materialise-only", "--mode", "--suite", "--split", "--subset", "--cases", "--reviewers", "--out", "--draft", "--allow-retired", "--cli", "--purpose"];
+const MATERIALISE_FLAGS = ["--materialise-only", "--mode", "--suite", "--split", "--subset", "--cases", "--reviewers", "--out", "--draft", "--allow-retired", "--cli", "--purpose", "--seen-diagnostic"];
 // The most reviews a smoke run makes per configuration (P4-10's smoke: 5 pull requests per configuration).
 const SMOKE_MAX_REVIEWS = 5;
 
@@ -360,7 +360,7 @@ const positive = (flag, value, whole = false) => {
 };
 
 function parseArgs(argv) {
-  const o = { mode: "review", suite: null, split: null, subset: null, purpose: null, repeat: null, repeatGiven: false, cases: null, graph: null, reviewers: ["claude"], concurrency: null, timeout: null, out: null, resume: false, addRepeats: null, change: null, model: null, web: "off", intent: "off", stages: null, dryRun: false, allowMore: false, draft: false, allowRetired: false, allowMissingScanners: false, allowOver: false, maxUsd: null, maxMinutes: null, maxTokens: null, maxReviews: null, reviewMaxUsd: null, scannerConfig: null, checkIdentical: false, modelEffort: undefined, maxOutputTokens: 32000, modelScript: DEFAULT_SCRIPT, installRoot: null, package: "local", smoke: false, materialiseOnly: false, cli: join(repoRoot, "packages/cli/dist/bin.js") };
+  const o = { mode: "review", suite: null, split: null, subset: null, purpose: null, seenDiagnostic: false, repeat: null, repeatGiven: false, cases: null, graph: null, reviewers: ["claude"], concurrency: null, timeout: null, out: null, resume: false, addRepeats: null, change: null, model: null, web: "off", intent: "off", stages: null, dryRun: false, allowMore: false, draft: false, allowRetired: false, allowMissingScanners: false, allowOver: false, maxUsd: null, maxMinutes: null, maxTokens: null, maxReviews: null, reviewMaxUsd: null, scannerConfig: null, checkIdentical: false, modelEffort: undefined, maxOutputTokens: 32000, modelScript: DEFAULT_SCRIPT, installRoot: null, package: "local", smoke: false, materialiseOnly: false, cli: join(repoRoot, "packages/cli/dist/bin.js") };
   const given = new Set();
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -377,6 +377,7 @@ function parseArgs(argv) {
     else if (a === "--split") o.split = next();
     else if (a === "--subset") o.subset = next();
     else if (a === "--purpose") o.purpose = next();
+    else if (a === "--seen-diagnostic") o.seenDiagnostic = true;
     else if (a === "--scanner-config") o.scannerConfig = resolve(next());
     else if (a === "--check-identical") o.checkIdentical = true;
     else if (a === "--repeat") {
@@ -431,8 +432,19 @@ function parseArgs(argv) {
   const named = [...new Set(real.map((r) => r.slice(0, r.indexOf("/"))))];
   if (named.length > 1) throw new Error(`--cases names cases of ${named.join(" and ")}; one run reviews one suite`);
   if (o.suite !== null && named.length === 1 && named[0] !== o.suite) throw new Error(`--cases names cases of ${named[0]}, and --suite names ${o.suite}`);
-  o.suite ??= named[0] ?? "planted";
+  o.suite ??= named[0] ?? (o.seenDiagnostic ? "martian" : "planted");
   if (!AUTHORED_SUITES[o.suite] && !SUITES[o.suite]) throw new Error(`--suite takes ${Object.keys(AUTHORED_SUITES).join(", ")} or ${Object.keys(SUITES).join(", ")}, not ${o.suite}`);
+  if (o.seenDiagnostic) {
+    if (o.suite !== "martian") throw new Error(`--seen-diagnostic is for the martian suite only, not ${o.suite}`);
+    if (o.release) throw new Error("--seen-diagnostic is a diagnostic on exposed Martian cases and takes no --release");
+    if (o.smoke) throw new Error("--seen-diagnostic cannot be combined with --smoke");
+    if (o.subset !== null) throw new Error("--seen-diagnostic selects only the committed exposed Martian cases and takes no --subset");
+    if (o.split !== null && o.split !== "test") throw new Error(`--seen-diagnostic reads exposed Martian cases on the test split, not ${o.split}`);
+    if (o.purpose !== null && o.purpose !== "diagnostic") throw new Error(`--seen-diagnostic requires --purpose diagnostic, not ${o.purpose}`);
+    if (o.change !== null) throw new Error("--seen-diagnostic takes no --change");
+    o.split = "test";
+    o.purpose = "diagnostic";
+  }
   o.real = !AUTHORED_SUITES[o.suite];
   // Authored cases live directly under the suite root. Resolve the suite
   // first, then remove its qualifier before validating or snapshotting names.
@@ -444,7 +456,7 @@ function parseArgs(argv) {
   if (!o.real && o.subset !== null) throw new Error(`--subset ${o.subset}: the planted suite has no subsets`);
   if (o.materialiseOnly) return materialiseArgs(o, given, real);
   if (o.smoke && o.split === "test") throw new Error("--smoke runs development cases only: the test split is held out, and no held-out case runs before a release");
-  if (o.split === "test" && !o.release) throw new Error(`the ${o.suite} test split is held out: no held-out case runs before a release; use --release with an accepted comparison`);
+  if (o.split === "test" && !o.release && !o.seenDiagnostic) throw new Error(`the ${o.suite} test split is held out: no held-out case runs before a release; use --release with an accepted comparison`);
   if (o.smoke && o.addRepeats !== null) throw new Error("--add-repeats grows a run into a measurement, and a smoke run is never one: it stays at most 5 reviews per configuration");
   o.split ??= "dev";
   // --subset all is the whole split, which a run with no subset names.
@@ -563,7 +575,7 @@ function realCases(o, { build, packageRecord, out, registryAnswer } = {}) {
   };
   let picked = [];
   try {
-    picked = selectCases({ suite: o.suite, split: o.split, subset: o.subset, refs: o.realRefs, release: o.release ?? null, build, packageRecord, runId: out ? basename(out) : null, by: gitUserName(), purpose: o.purpose, change: o.change, registryAnswer, ...(o.purpose !== null ? { accessLog: heldOutAccessPath() } : {}) });
+    picked = selectCases({ suite: o.suite, split: o.split, subset: o.subset, refs: o.realRefs, release: o.release ?? null, build, packageRecord, runId: out ? basename(out) : null, by: gitUserName(), purpose: o.purpose, change: o.change, registryAnswer, seenDiagnostic: o.seenDiagnostic, ...(o.purpose !== null ? { accessLog: heldOutAccessPath() } : {}) });
   } catch (error) {
     refuse(error.message.split("\n"));
   }
@@ -967,6 +979,7 @@ async function scanMain(o, { cases, snap, hashes, tempRoot, build, leave, real, 
     subset: o.subset,
     // Why the run reads its cases: tune, score or diagnostic (failure 36).
     ...(o.purpose !== null ? { purpose: o.purpose } : {}),
+    ...(o.seenDiagnostic ? { seenDiagnostic: true } : {}),
     board,
     package: packageRecord,
     build,
@@ -1136,7 +1149,7 @@ function materialiseMain(o) {
   let casesDir;
   if (o.real) {
     try {
-      cases = selectCases({ suite: o.suite, split: o.split, subset: o.subset, refs: o.realRefs, heldOut: true, purpose: o.purpose });
+      cases = selectCases({ suite: o.suite, split: o.split, subset: o.subset, refs: o.realRefs, heldOut: !o.seenDiagnostic, purpose: o.purpose, seenDiagnostic: o.seenDiagnostic });
     } catch (error) {
       refuse(error.message.split("\n"));
     }
@@ -1400,6 +1413,7 @@ async function main() {
     subset: o.subset,
     // Why the run reads its cases: tune, score or diagnostic (failure 36).
     ...(o.purpose !== null ? { purpose: o.purpose } : {}),
+    ...(o.seenDiagnostic ? { seenDiagnostic: true } : {}),
     path: o.path,
     // A smoke run checks the runner and is never indexed (failure 33).
     smoke: o.smoke,
@@ -1436,6 +1450,16 @@ async function main() {
   // differs from the run's; adding repeats changes only the repeats.
   const checkResume = (earlier) => {
     const differ = resumeProblems(earlier, o.addRepeats !== null ? { ...settings, repeat: earlier.repeat } : settings);
+    if (o.seenDiagnostic || earlier.seenDiagnostic) {
+      try {
+        const seen = martianSeenDiagnosticCases();
+        for (const id of earlier.caseIds ?? []) {
+          if (!seen.ids.has(id)) differ.push(`case ${id}: unexposed or outside the committed exposed Martian set`);
+        }
+      } catch (error) {
+        differ.push(error.message);
+      }
+    }
     for (const c of o.cases) {
       const copy = join(out, "cases", `${c}.json`);
       if (existsSync(copy) && readFileSync(copy, "utf8") !== readFileSync(specFile(c), "utf8")) differ.push(`case ${c}: its spec differs from the copy the run saved`);

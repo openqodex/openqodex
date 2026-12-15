@@ -1449,11 +1449,17 @@ export const MARTIAN_LABEL = "Martian's offline board, read back. official, cand
 export const MARTIAN_VERDICTS = ["match", "no-match"];
 // What Martian's judge reads of a finding.
 export const JUDGE_FIELDS = ["title", "problem", "consequence", "fix"];
+export const UNRESOLVED_POSSIBLE_NOTE = "verifier could not disprove or confirm";
+const UNRESOLVED_POSSIBLE_JUDGE_FIELDS = ["title", "problem"];
+
+// Unresolved possible items (verifier could not disprove or confirm) leave
+// consequence and fix blank by design (packages/review/src/stages.ts).
+export const isUnresolvedPossible = (f) => f?.tier === "possible" && Array.isArray(f?.notes) && f.notes.includes(UNRESOLVED_POSSIBLE_NOTE);
 
 // Re-exported by board-reviews for converters and native readback alike.
 export const nativeFindingId = (caseId, config, repeat, nativeBody) => createHash("sha256").update(JSON.stringify({ caseId, config, repeat, attempt: 1, nativeBody })).digest("hex");
 
-export const judgeFieldsMissing = (f) => JUDGE_FIELDS.filter((k) => typeof f?.[k] !== "string" || f[k].trim() === "");
+export const judgeFieldsMissing = (f) => (isUnresolvedPossible(f) ? UNRESOLVED_POSSIBLE_JUDGE_FIELDS : JUDGE_FIELDS).filter((k) => typeof f?.[k] !== "string" || f[k].trim() === "");
 const lackingLines = (findings) =>
   findings
     .map((f) => ({ f, missing: judgeFieldsMissing(f) }))
@@ -1462,9 +1468,22 @@ const lackingLines = (findings) =>
 
 // One saved review's findings as Martian's judge reads them, in report
 // order, each with its identity and severity. A finding without a title,
-// problem, consequence or fix is refused, never sent.
+// problem, consequence or fix is refused, never sent, except an unresolved
+// possible item, which requires title and problem only.
 export function martianFindings(caseId, report) {
-  const out = shownFindings(report).map((f, index) => ({ findingId: findingId(caseId, f), caseId, index, severity: f.severity ?? null, category: f.category ?? null, tier: f.tier ?? "finding", title: f.title, problem: f.problem, consequence: f.consequence, fix: f.fix }));
+  const out = shownFindings(report).map((f, index) => ({
+    findingId: findingId(caseId, f),
+    caseId,
+    index,
+    severity: f.severity ?? null,
+    category: f.category ?? null,
+    tier: f.tier ?? "finding",
+    title: f.title,
+    problem: f.problem,
+    consequence: f.consequence,
+    fix: f.fix,
+    ...(Array.isArray(f.notes) && f.notes.length > 0 ? { notes: [...f.notes] } : {}),
+  }));
   const lacking = lackingLines(out);
   if (lacking.length > 0) throw new Error(`these findings cannot be saved for Martian's judge, which reads title, problem, consequence and fix:\n${lacking.join("\n")}`);
   return out;

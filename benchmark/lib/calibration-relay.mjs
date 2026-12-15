@@ -84,8 +84,17 @@ const startFailure = (message, probed) => Object.assign(new Error(message), { pr
 /** The longest one judge call may take, its answer's body included. */
 export const JUDGE_CALL_MS = 300_000;
 
-export async function relayClient({ cacheDir, callMs = JUDGE_CALL_MS } = {}) {
-  const child = spawn("/bin/sh", ["-c", 'ulimit -c 0 && exec "$0" "$@"', process.execPath, fileURLToPath(import.meta.url), "--serve", ...(cacheDir ? [cacheDir] : [])], { stdio: ["ignore", "ignore", "ignore", "ipc"], env: process.env });
+export async function relayClient({ cacheDir, callMs = JUDGE_CALL_MS, maxUsd = null, maxTransientRetries = 0, retryBaseMs = null, defaultMaxOutputTokens = null, expectedModel = null } = {}) {
+  const serveOpts = {
+    ...(cacheDir ? { cacheDir } : {}),
+    ...(maxUsd !== null ? { maxUsd } : {}),
+    ...(maxTransientRetries > 0 ? { maxTransientRetries } : {}),
+    ...(retryBaseMs !== null ? { retryBaseMs } : {}),
+    ...(defaultMaxOutputTokens !== null ? { defaultMaxOutputTokens } : {}),
+    ...(expectedModel !== null ? { expectedModel } : {}),
+  };
+  const extraArgs = Object.keys(serveOpts).length > 0 ? ["--opts", JSON.stringify(serveOpts)] : [];
+  const child = spawn("/bin/sh", ["-c", 'ulimit -c 0 && exec "$0" "$@"', process.execPath, fileURLToPath(import.meta.url), "--serve", ...extraArgs], { stdio: ["ignore", "ignore", "ignore", "ipc"], env: process.env });
   const controller = new AbortController();
   let next = 0;
   const pending = new Map();
@@ -142,6 +151,7 @@ export async function relayClient({ cacheDir, callMs = JUDGE_CALL_MS } = {}) {
 // Set once the connection probe may have reached the provider.
 let probed = false;
 async function serve() {
+  const { readFileSync } = await import("node:fs");
   const { loadModelEnv, probedDeployment, endpointSecrets } = await import("./model-env.mjs");
   const { redactor } = await import("./board-files.mjs");
   const settings = loadModelEnv();
@@ -150,9 +160,22 @@ async function serve() {
     let safe = ""; const filter = redactor(endpointSecrets(settings.baseUrl, settings.apiKey), (s) => { safe += s; });
     filter.write(error.message); filter.end(); process.send({ error: safe, probed });
   };
-  const cacheDir = process.argv[3];
+  let opts = {};
+  if (process.argv[3] === "--opts" && process.argv[4]) opts = JSON.parse(process.argv[4]);
+  else if (process.argv[3]) opts = { cacheDir: process.argv[3] };
+  const cacheDir = opts.cacheDir;
+  const price = opts.maxUsd !== undefined && opts.maxUsd !== null ? JSON.parse(readFileSync(new URL("../outside/prices.json", import.meta.url), "utf8")).models?.[model] ?? null : null;
   let items = {};
-  const relay = await (cacheDir ? startCalibrationRelay : startRelay)(settings, { trackUsage: true, ...(cacheDir ? { cacheDir, maxConnectionDrops: 3, items: () => items } : {}), onFailure: (error) => process.send({ error }) });
+  const relay = await (cacheDir ? startCalibrationRelay : startRelay)(settings, {
+    trackUsage: true,
+    ...(opts.maxUsd !== undefined ? { maxUsd: opts.maxUsd, price } : {}),
+    ...(opts.maxTransientRetries ? { maxTransientRetries: opts.maxTransientRetries } : {}),
+    ...(opts.retryBaseMs !== undefined ? { retryBaseMs: opts.retryBaseMs } : {}),
+    ...(opts.defaultMaxOutputTokens !== undefined ? { defaultMaxOutputTokens: opts.defaultMaxOutputTokens } : {}),
+    ...(opts.expectedModel !== undefined ? { expectedModel: opts.expectedModel } : {}),
+    ...(cacheDir ? { cacheDir, maxConnectionDrops: 3, items: () => items } : {}),
+    onFailure: (error) => process.send({ error }),
+  });
   process.on("disconnect", () => { relay.close().finally(() => process.exit()); });
   process.on("message", async (m) => {
     if (m.op === "counts") process.send({ id: m.id, counts: relay.counts() });
