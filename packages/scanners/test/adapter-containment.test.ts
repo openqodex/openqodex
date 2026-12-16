@@ -20,20 +20,32 @@ describe("gitleaks repository containment", () => {
     const linkRepo = tempDir("oq-gl-link-");
     symlinkSync(outsideFile, join(linkRepo, ".gitleaks.toml"));
     writeFileSync(join(linkRepo, "gitleaks.toml"), "[extend]\nuseDefault = true\n");
-    expect(await readSafeGitleaksConfig(linkRepo)).toBeNull();
+    const linkRes = await readSafeGitleaksConfig(linkRepo);
+    expect(linkRes.config).toBeNull();
+    expect(linkRes.note).toMatch(/\.gitleaks\.toml ignored/);
 
     const bigRepo = tempDir("oq-gl-big-");
     writeFileSync(join(bigRepo, ".gitleaks.toml"), "# " + "a".repeat(1024 * 1024 + 16));
-    expect(await readSafeGitleaksConfig(bigRepo)).toBeNull();
+    const bigRes = await readSafeGitleaksConfig(bigRepo);
+    expect(bigRes.config).toBeNull();
+    expect(bigRes.note).toMatch(/\.gitleaks\.toml ignored/);
 
     const extendRepo = tempDir("oq-gl-extend-");
     writeFileSync(join(extendRepo, ".gitleaks.toml"), `[extend]\npath = "${outsideFile}"\n`);
-    expect(await readSafeGitleaksConfig(extendRepo)).toBeNull();
+    const extendRes = await readSafeGitleaksConfig(extendRepo);
+    expect(extendRes.config).toBeNull();
+    expect(extendRes.note).toMatch(/uses \[extend\] path/);
+
+    const dottedExtendRepo = tempDir("oq-gl-dotted-extend-");
+    writeFileSync(join(dottedExtendRepo, ".gitleaks.toml"), `"extend.path" = "${outsideFile}"\n`);
+    const dottedRes = await readSafeGitleaksConfig(dottedExtendRepo);
+    expect(dottedRes.config).toBeNull();
+    expect(dottedRes.note).toMatch(/uses \[extend\] path/);
 
     const validRepo = tempDir("oq-gl-valid-");
     const validToml = "[extend]\nuseDefault = true\n";
     writeFileSync(join(validRepo, ".gitleaks.toml"), validToml);
-    expect(await readSafeGitleaksConfig(validRepo)).toBe(validToml);
+    expect(await readSafeGitleaksConfig(validRepo)).toEqual({ config: validToml, note: null });
   });
 
   it("never stages a symlinked or oversized .gitleaksignore and copies regular ones safely", async () => {
@@ -50,7 +62,7 @@ describe("gitleaks repository containment", () => {
     const bigRepo = tempDir("oq-gl-ign-big-");
     writeFileSync(join(bigRepo, "app.py"), "x = 1\n");
     writeFileSync(join(bigRepo, ".gitleaksignore"), "x".repeat(1024 * 1024 + 16));
-    const stagedBig = await stageChangedFiles(bigRepo, ["app.py"], tempDir("oq-gl-tmp-"));
+    const stagedBig = await stageChangedFiles(bigRepo, ["app.py", ".gitleaksignore"], tempDir("oq-gl-tmp-"));
     expect(existsSync(join(stagedBig.dir, ".gitleaksignore"))).toBe(false);
 
     const okRepo = tempDir("oq-gl-ign-ok-");
@@ -96,6 +108,7 @@ exit 0
       scratch: scratchAt(tempDir("oq-gl-scratch-")),
     });
     expect(res.error).toBeNull();
+    expect(res.note).toMatch(/\.gitleaks\.toml ignored/);
     expect(readFileSync(capture, "utf8")).toBe("[extend]\nuseDefault = true\n");
   });
 });

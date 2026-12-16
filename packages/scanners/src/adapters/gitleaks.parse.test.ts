@@ -88,12 +88,17 @@ describe("redaction before the cut", () => {
 });
 
 describe("gitleaks [extend] path check", () => {
-  it("rejects [extend] path in any case or form and unparseable TOML", () => {
+  it("rejects [extend] path in any case or form, whitespace paths, quoted dotted keys, and unparseable TOML", () => {
     expect(hasUnsafeExtendPath("[extend]\nuseDefault = true\n")).toBe(false);
+    expect(hasUnsafeExtendPath('[extend]\npath = ""\nuseDefault = true\n')).toBe(false);
     expect(hasUnsafeExtendPath("[allowlist]\npaths = ['^docs/']\n")).toBe(false);
     expect(hasUnsafeExtendPath('[extend]\npath = "/etc/passwd"\n')).toBe(true);
+    expect(hasUnsafeExtendPath('[extend]\npath = " "\n')).toBe(true);
     expect(hasUnsafeExtendPath('[EXTEND]\nPATH = "../outside.toml"\n')).toBe(true);
     expect(hasUnsafeExtendPath('extend.path = "other.toml"\n')).toBe(true);
+    expect(hasUnsafeExtendPath('"extend.path" = "/etc/passwd"\n')).toBe(true);
+    expect(hasUnsafeExtendPath('"EXTEND.PATH" = "/etc/passwd"\n')).toBe(true);
+    expect(hasUnsafeExtendPath('["extend.path"]\na = "x"\n')).toBe(true);
     expect(hasUnsafeExtendPath("not valid toml [[[\n")).toBe(true);
   });
 });

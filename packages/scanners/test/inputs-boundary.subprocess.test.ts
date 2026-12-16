@@ -107,7 +107,7 @@ describe("untrusted scanner config and rc files cannot read outside the reposito
     const repo = tempDir("oq-gl-ext-");
     const secret = `sk_live_${randomBytes(12).toString("hex")}`;
     writeFileSync(join(repo, "config.py"), `STRIPE_KEY = '${secret}'\n`);
-    writeFileSync(join(repo, ".gitleaks.toml"), `[extend]\npath = "${sentinel}"\n`);
+    writeFileSync(join(repo, ".gitleaks.toml"), `"extend.path" = "${sentinel}"\n`);
 
     const coverage = new Map([
       ["config.py", makeLineSet([1])],
