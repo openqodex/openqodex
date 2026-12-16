@@ -45,6 +45,7 @@ export type SavedVerifyBatch = {
 };
 export type CheckpointReviewer = {
   driver: string;
+  version?: string | null;
   model?: string | null;
   effort?: string | null;
 };
@@ -874,6 +875,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
         if (
           !data.reviewer ||
           data.reviewer.driver !== activeReviewer.driver ||
+          (data.reviewer.version ?? null) !== (activeReviewer.version ?? null) ||
           (data.reviewer.model ?? null) !== (activeReviewer.model ?? null) ||
           (data.reviewer.effort ?? null) !== (activeReviewer.effort ?? null)
         ) {

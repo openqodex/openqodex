@@ -621,6 +621,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
           toolVersion: __OPENQODEX_VERSION__,
           reviewer: {
             driver: ctx.reviewer.driver,
+            version: ctx.reviewer.version ?? null,
             model: ctx.reviewer.model ?? null,
             effort: ctx.reviewer.effort ?? null,
           },
@@ -1092,6 +1093,7 @@ export async function runReview(o: ReviewOptions): Promise<number> {
             loadedCp !== null &&
             loadedCp.changeId === ctx.changeId &&
             loadedCp.reviewer?.driver === ctx.reviewer.driver &&
+            (loadedCp.reviewer.version ?? null) === (ctx.reviewer.version ?? null) &&
             (loadedCp.reviewer.model ?? null) === (ctx.reviewer.model ?? null) &&
             (loadedCp.reviewer.effort ?? null) === (ctx.reviewer.effort ?? null)
           ) {
@@ -1106,8 +1108,6 @@ export async function runReview(o: ReviewOptions): Promise<number> {
           const written = writeHomeCheckpoint(openqodexHomeDir(), repoRoot, key, data);
           if (written) {
             savedCheckpointSteps = { finders: data.finders.length, verifiers: data.verifiers.length };
-          } else {
-            savedCheckpointSteps = { finders: 0, verifiers: 0 };
           }
           return written;
         },

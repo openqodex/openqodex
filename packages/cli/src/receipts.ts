@@ -238,6 +238,7 @@ function isValidCheckpointReviewer(value: unknown): boolean {
   const r = value as Record<string, unknown>;
   return (
     typeof r.driver === "string" &&
+    (r.version === undefined || r.version === null || typeof r.version === "string") &&
     (r.model === undefined || r.model === null || typeof r.model === "string") &&
     (r.effort === undefined || r.effort === null || typeof r.effort === "string")
   );

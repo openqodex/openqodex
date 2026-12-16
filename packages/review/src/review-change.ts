@@ -1501,8 +1501,8 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         say(`Reviewer: ${label}; staged review, ${activeUnitCount} ${activeUnitCount === 1 ? "unit" : "units"}, ${activeUnitCount} finder ${activeUnitCount === 1 ? "session" : "sessions"}, then verifiers; this takes several minutes`);
         const acquireSeatSlot = sharedSessionPool !== null && ctx.seat !== null ? () => sharedSessionPool.acquire(`seat:${ctx.seat}`) : null;
         const checkpointReviewer: CheckpointReviewer = agent
-          ? { driver: agent.driver.name, model: tuned.model ?? null, effort: tuned.effort ?? null }
-          : { driver: keyed?.provider ?? "model", model: model!.reviewer.model, effort: null };
+          ? { driver: agent.driver.name, version: agent.version, model: tuned.model ?? null, effort: tuned.effort ?? null }
+          : { driver: keyed?.provider ?? "model", version: null, model: model!.reviewer.model, effort: null };
         const stagedCheckpoint: StagedCheckpoint | undefined = inputs.checkpoint
           ? {
               ...inputs.checkpoint,
