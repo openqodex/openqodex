@@ -49,7 +49,7 @@ Progress goes to stderr. A scan's report goes to stdout; a review prints its rec
 ## review
 
 ```
-openqodex review [--all | --base <ref> | --uncommitted | --committed] [--tracked-only] [--reviewer auto|claude|codex|antigravity|cursor|<tool>:<model>|<provider>:<model>] [--reviewer-web on|off] [--timeout <seconds>] [--block-on-severity <severity>] [--instructions <file>] [--instructions-ref <commit|none>] [--intent-file <file>] [--stages one-step|staged|auto] [--report-dir <folder>] [--no-graph] [--only <list>] [--skip <list>]
+openqodex review [--all | --base <ref> | --uncommitted | --committed] [--tracked-only] [--reuse | --fresh] [--reviewer auto|claude|codex|antigravity|cursor|<tool>:<model>|<provider>:<model>] [--reviewer-web on|off] [--timeout <seconds>] [--block-on-severity <severity>] [--instructions <file>] [--instructions-ref <commit|none>] [--intent-file <file>] [--stages one-step|staged|auto] [--report-dir <folder>] [--no-graph] [--only <list>] [--skip <list>]
 openqodex review <branch | #number | pull request link> [--base <ref>] [--reviewer auto|claude|codex|antigravity|cursor|<tool>:<model>|<provider>:<model>] [--reviewer-web on|off] [--timeout <seconds>] [--block-on-severity <severity>] [--instructions <file>] [--instructions-ref <commit|none>] [--intent-file <file>] [--stages one-step|staged|auto] [--report-dir <folder>] [--no-graph] [--only <list>] [--skip <list>]
 ```
 
@@ -139,6 +139,8 @@ openqodex review <branch | #number | pull request link> [--base <ref>] [--review
 - `--base`, `--uncommitted`: see "Which change is checked".
 - `--tracked-only`: leave new untracked files out of this review. It is a flag on `review` only and cannot combine with `--all`, a target or `--finalize`. Before scanning starts, a count line notes any new untracked files; after secret scanning finishes, the redacted scope line names up to five new untracked files and any tracked files matched by `.gitignore`.
 - `--committed`: review only the committed push range against the base ref (`base..HEAD`), ignoring uncommitted working-tree edits and untracked files. Cannot combine with `--all`, a target, `--uncommitted`, `--agent` or `--finalize`.
+- `--reuse`: reopen the last verified report for this repository with 0 tokens when the change, review policy, block threshold, mode and OpenQodex version still match. When no verified report matches, `review` says so and runs a fresh review. Cannot combine with `--fresh`, `--all`, a target, `--report-dir`, `--agent` or `--finalize`.
+- `--fresh`: ignore any saved mid-review checkpoint from an incomplete staged run and start a fresh review from scratch. When an incomplete staged review finishes one or more units or verifier batches before timing out, OpenQodex saves that progress in `~/.openqodex/checkpoints/` and reuses validated units on the next matching run unless `--fresh` is passed. Cannot combine with `--reuse`, `--agent` or `--finalize`.
 - `--all`: review the whole repository instead of the change. See "Reviewing the whole repository".
 - `--no-graph`: do not build the code graph for this run.
 - `--only <list>`: run only these scanners, comma separated.

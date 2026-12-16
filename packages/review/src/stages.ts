@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { FINDER_CONFIDENCE_FLOOR, GLOBAL_CONFIDENCE_FLOOR, hunkFragmentLabel, isScannerOrigin, matchesGlob, oldPathOf, redactByFingerprint, redactSecrets, VERIFY_BATCH_SIZE, verifyPartDistance, hunksBlock, checkSubmission, findingKey, modelCoverage, leftSnapshot, readCoverage, requiredCandidates, severityRank, stagedDiffCache } from "@openqodex/core";
 import type { Candidate, Change, Config, FindAnswer, FindCandidate, FindPass, FindingV2, Hunk, HunkRef, InstructionFile, Report, ReportFinding, ReviewerSessionRecord, ReviewerUsage, ReviewUnit, RunManifest, ScanResult, SelectedLens, SubmissionV2, TraceEntry, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
 import { MAX_CORRECTIONS, converse, deliverRanges } from "./conversation.js";
@@ -11,6 +12,7 @@ import { MAX_BRIEF_BYTES, longestBrief, obligations, unitsOf, citedDigest } from
 import { modelToolEntry } from "./model-loop.js";
 import { failureCause } from "./outcome.js";
 import type { StagedCause } from "./outcome.js";
+import { redactStored } from "./redact.js";
 import { usageTotals } from "./usage.js";
 import type { CallRecord, ReviewerRole, ToolLogEntry } from "./usage.js";
 
@@ -20,6 +22,77 @@ export const VERIFIERS_CONCURRENCY = 3;
 // Unresolved finder candidates at or above this confidence are surfaced in
 // report.possible (non-blocking) instead of low_confidence.
 export const UNRESOLVED_POSSIBLE_FLOOR = 0.6;
+// Verifier hunk trimming bounds: unrelated non-own hunks farther than this
+// many lines from every candidate in the batch, or past this extra byte
+// budget, are omitted from batch.shown and listed by range for tool-read.
+export const VERIFY_NEARBY_HUNK_LINES = 120;
+export const VERIFY_EXTRA_HUNK_BYTES = 12 * 1024;
+
+export type SavedFinderPass = {
+  unitId: string;
+  passRole: string;
+  hunkIds: string[];
+  answer: FindAnswer;
+  briefCarried: HunkRef[];
+  digestCarried: HunkRef[];
+  delivered: HunkRef[];
+  dropped?: { title: string; file_path: string; line_number?: number; confidence: number; reason: string }[];
+};
+export type SavedVerifyBatch = {
+  key: string;
+  roleBase: string;
+  answer: VerifyAnswer;
+};
+export type CheckpointReviewer = {
+  driver: string;
+  version?: string | null;
+  model?: string | null;
+  effort?: string | null;
+};
+export type StagedCheckpointData = {
+  version: 1;
+  changeId?: string;
+  reviewer?: CheckpointReviewer;
+  finders: SavedFinderPass[];
+  verifiers: SavedVerifyBatch[];
+};
+export type StagedCheckpoint = {
+  initial?: StagedCheckpointData | null;
+  load?: (ctx: { changeId: string; reviewer: CheckpointReviewer }) => StagedCheckpointData | null;
+  save?: (data: StagedCheckpointData, ctx: { changeId: string; reviewer: CheckpointReviewer }) => boolean | void;
+  reviewer?: CheckpointReviewer;
+};
+
+export function verifyBatchCheckpointKey(batch: VerifyBatch, roleBase: string): string {
+  const canonical = {
+    roleBase,
+    candidates: batch.candidates.map((c) =>
+      c.kind === "finder"
+        ? {
+            id: c.id,
+            kind: c.kind,
+            file: c.candidate.file_path,
+            line: c.candidate.line_number,
+            lineEnd: c.candidate.line_end ?? c.candidate.line_number,
+            title: c.candidate.title,
+            claim: c.candidate.claim,
+            severity: c.candidate.severity,
+            evidence: c.candidate.evidence,
+          }
+        : {
+            id: c.id,
+            kind: c.kind,
+            file: c.candidate.filePath,
+            line: c.candidate.lineStart,
+            lineEnd: c.candidate.lineEnd,
+            message: c.candidate.message,
+            severity: c.candidate.reviewSeverity,
+            token: c.candidate.token,
+          },
+    ),
+  };
+  return createHash("sha256").update(JSON.stringify(canonical), "utf8").digest("hex");
+}
 // Per-unit candidate id stride: u1 gets k1.., u2 gets k1001.., u3 gets k2001..
 // so candidate ids are deterministic regardless of finder completion order.
 const UNIT_CANDIDATE_STRIDE = 1000;
@@ -66,6 +139,7 @@ export type StagedArgs = {
   onEnded?: (session: StagedSessionRecord) => void;
   onBrief?: (role: ReviewerRole, text: string) => void;
   stopped?: () => boolean;
+  checkpoint?: StagedCheckpoint;
 };
 export type StagedResult = {
   report: Report;
@@ -124,7 +198,7 @@ const compareRunOrder = (a: RunOrder | number, b: RunOrder | number): number => 
   }
   return 0;
 };
-type Run = { order: RunOrder; name: string; dropped?: StagedSessionRecord["dropped"]; role: ReviewerRole; unit?: string; session: StagedSession; talk: Conversation; briefCarried: HunkRef[]; digestCarried: HunkRef[]; examined?: string[] };
+type Run = { order: RunOrder; name: string; dropped?: StagedSessionRecord["dropped"]; role: ReviewerRole; unit?: string; resumed?: boolean; session: StagedSession; talk: Conversation; briefCarried: HunkRef[]; digestCarried: HunkRef[]; examined?: string[] };
 type Verified = { batch: VerifyBatch; run: Run; answer: VerifyAnswer; brief: string; roleBase: string; order: RunOrder; corrections: number };
 type QueuedVerifyBatch = { batch: VerifyBatch; brief: string; roleBase: string; label: string; order: RunOrder };
 const emptyUsage = (): ReviewerUsage => ({ turns: 0, input_tokens: null, output_tokens: null, cost_usd: null });
@@ -634,7 +708,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           } : {}),
         };
         let bytes = Buffer.byteLength(args.verifyBrief(batch).text, "utf8");
-        const own = parts.filter((p) => p.distance === 0);
+        const own = parts.filter((p) => p.distance <= 0);
         if (bytes + own.reduce((n, p) => n + sizes.get(p.h.id)!, 0) > MAX_BRIEF_BYTES) {
           if (selected.length === 1) {
             abandon(batch, "its candidate part and fixed blocks exceed MAX_BRIEF_BYTES", "brief_too_big");
@@ -645,10 +719,20 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           addBatch(selected.slice(middle));
           return;
         }
-        for (const { h } of parts) {
+        let extraBytes = 0;
+        for (const { h, distance } of parts) {
           const size = sizes.get(h.id)!;
+          if (distance <= 0) {
+            if (bytes + size > MAX_BRIEF_BYTES) continue;
+            bytes += size;
+            batch.shown!.push(h.id);
+            continue;
+          }
+          if (distance > VERIFY_NEARBY_HUNK_LINES) continue;
+          if (extraBytes + size > VERIFY_EXTRA_HUNK_BYTES) continue;
           if (bytes + size > MAX_BRIEF_BYTES) continue;
           bytes += size;
+          extraBytes += size;
           batch.shown!.push(h.id);
         }
         const brief = args.verifyBrief(batch).text;
@@ -774,15 +858,207 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     const waiters: (() => void)[] = [];
     const wake = () => { while (waiters.length > 0) waiters.shift()!(); };
 
+    const activeReviewer = args.checkpoint?.reviewer;
+    let rawLoadedCheckpoint: StagedCheckpointData | null = null;
+    try {
+      rawLoadedCheckpoint =
+        args.checkpoint?.load && activeReviewer
+          ? args.checkpoint.load({ changeId: args.change.id, reviewer: activeReviewer })
+          : args.checkpoint?.initial ?? null;
+    } catch {
+      rawLoadedCheckpoint = null;
+    }
+    const checkpointMatches = (data: StagedCheckpointData | null): data is StagedCheckpointData => {
+      if (data === null || data.version !== 1) return false;
+      if (activeReviewer !== undefined) {
+        if (data.changeId !== args.change.id) return false;
+        if (
+          !data.reviewer ||
+          data.reviewer.driver !== activeReviewer.driver ||
+          (data.reviewer.version ?? null) !== (activeReviewer.version ?? null) ||
+          (data.reviewer.model ?? null) !== (activeReviewer.model ?? null) ||
+          (data.reviewer.effort ?? null) !== (activeReviewer.effort ?? null)
+        ) {
+          return false;
+        }
+      } else if (data.changeId !== undefined && data.changeId !== args.change.id) {
+        return false;
+      }
+      return true;
+    };
+    const loadedCheckpoint = checkpointMatches(rawLoadedCheckpoint) ? rawLoadedCheckpoint : null;
+    const savedFinders = new Map<string, SavedFinderPass>();
+    const savedVerifiers = new Map<string, SavedVerifyBatch>();
+    let resumedFinders = 0;
+    let resumedVerifiers = 0;
+    const arraysEqual = (a: readonly string[], b: readonly string[]): boolean =>
+      a.length === b.length && a.every((v, i) => v === b[i]);
+    const noopSession = (sentRounds: number): StagedSession => ({
+      send: async () => { throw new Error("resumed session cannot send"); },
+      close: () => {},
+      attempts: [],
+      sentRounds,
+    });
+    const persistCheckpoint = () => {
+      if (breach !== null || !args.checkpoint?.save) return;
+      try {
+        const payload: StagedCheckpointData = {
+          version: 1,
+          changeId: args.change.id,
+          ...(activeReviewer ? { reviewer: activeReviewer } : {}),
+          finders: [...savedFinders.values()],
+          verifiers: [...savedVerifiers.values()],
+        };
+        args.checkpoint.save(
+          redactStored(structuredClone(payload), args.secrets),
+          { changeId: args.change.id, reviewer: activeReviewer ?? { driver: "unknown" } },
+        );
+      } catch {
+        // Checkpoint saving is best-effort and never breaks the review.
+      }
+    };
+
     const runFinderUnit = async (unit: ReviewUnit, index: number): Promise<void> => {
       let answer: FindAnswer | null = null;
       let last: string | null = null;
       let lastCause: StagedCause["cause"] = "reviewer_failed";
       let began = false;
+      let resumedUnit = false;
       const pass = "all" as const;
       const passRole = `finder:${unit.id}:${pass}` as const;
+      const expectedHunkIds = unit.digest ? [unit.digest.id] : unit.hunks.map((h) => h.id);
+      const unitHasFragments = unit.hunks.some((h) => h.fragment !== undefined);
       try {
-        for (let attempt = 0; attempt < 2 && !stopped("find") && args.now() < findDeadline; attempt++) {
+        const savedCandidate = !unitHasFragments
+          ? loadedCheckpoint?.finders?.find(
+              (entry) =>
+                entry.unitId === unit.id &&
+                entry.passRole === passRole &&
+                Array.isArray(entry.hunkIds) &&
+                arraysEqual(entry.hunkIds, expectedHunkIds),
+            )
+          : undefined;
+        if (savedCandidate !== undefined && !stopped("find")) {
+          let allowedLenses = args.manifest.lenses.map((lens) => lens.name);
+          try {
+            const brief = args.findBrief(unit, pass);
+            for (const lens of brief.lenses ?? []) {
+              if (!unitLenses.has(lens.name)) unitLenses.set(lens.name, { name: lens.name, confidenceFloor: lens.confidenceFloor });
+            }
+            allowedLenses = (brief.lenses ?? args.manifest.lenses).map((lens) => lens.name);
+          } catch {
+            // Fall through to validation with manifest lenses; fail-closed if lenses mismatch.
+          }
+          const unitHunkById = new Map(unit.hunks.map((h) => [h.id, h]));
+          const resolveSavedHunks = (list: unknown): HunkRef[] | null => {
+            if (!Array.isArray(list)) return null;
+            const resolved: HunkRef[] = [];
+            for (const item of list) {
+              if (typeof item !== "object" || item === null || typeof (item as { id?: unknown }).id !== "string") return null;
+              const match = unitHunkById.get((item as { id: string }).id);
+              if (match === undefined) return null;
+              resolved.push(match);
+            }
+            return resolved;
+          };
+          const resolvedBriefCarried = resolveSavedHunks(savedCandidate.briefCarried);
+          const resolvedDigestCarried = resolveSavedHunks(savedCandidate.digestCarried);
+          const resolvedDelivered = resolveSavedHunks(savedCandidate.delivered);
+          const validDropped =
+            savedCandidate.dropped === undefined ||
+            (Array.isArray(savedCandidate.dropped) &&
+              savedCandidate.dropped.every(
+                (d) =>
+                  typeof d === "object" &&
+                  d !== null &&
+                  typeof d.title === "string" &&
+                  typeof d.file_path === "string" &&
+                  (d.line_number === undefined || typeof d.line_number === "number") &&
+                  typeof d.confidence === "number" &&
+                  typeof d.reason === "string",
+              ));
+          const checked =
+            resolvedBriefCarried !== null && resolvedDigestCarried !== null && resolvedDelivered !== null && validDropped
+              ? checkFindAnswer(savedCandidate.answer, unit, citationChange, read, allowedLenses)
+              : null;
+          const allHunksExamined =
+            checked !== null &&
+            (Boolean(unit.digest) || unit.hunks.every((h) => h.exempt || checked.answer.examined.includes(h.id)));
+          const coverageOk =
+            checked !== null &&
+            resolvedBriefCarried !== null &&
+            resolvedDelivered !== null &&
+            (Boolean(unit.digest) || undelivered(unit, resolvedBriefCarried, [], resolvedDelivered).length === 0);
+          if (
+            checked !== null &&
+            checked.parsed &&
+            checked.answerErrors.length === 0 &&
+            checked.errors.length === 0 &&
+            allHunksExamined &&
+            coverageOk &&
+            resolvedBriefCarried !== null &&
+            resolvedDigestCarried !== null &&
+            resolvedDelivered !== null
+          ) {
+            const talk: Conversation = {
+              rounds: 0,
+              trace: [],
+              usage: emptyUsage(),
+              report: null,
+              checked: null,
+              errors: [],
+              required: 0,
+              disposed: 0,
+              failure: null,
+              submission: null,
+              delivered: [],
+              carried: resolvedDelivered.length > 0 ? [resolvedDelivered] : [],
+              startedAt: args.now(),
+              endedAt: args.now(),
+            };
+            const run: Run = {
+              role: passRole,
+              order: [0, index, 0, 0, 0, 0],
+              name: `Finder for unit ${unit.id}`,
+              unit: unit.id,
+              resumed: true,
+              session: noopSession(resolvedDelivered.length > 0 ? 2 : 1),
+              talk,
+              briefCarried: resolvedBriefCarried,
+              digestCarried: resolvedDigestCarried,
+              examined: checked.answer.examined,
+              ...(savedCandidate.dropped?.length
+                ? {
+                    dropped: savedCandidate.dropped.map((d) => ({
+                      title: d.title,
+                      file_path: d.file_path,
+                      line_number: d.line_number ?? 1,
+                      confidence: d.confidence,
+                      reason: d.reason,
+                    })),
+                  }
+                : {}),
+            };
+            closedRuns.set(run, Promise.resolve());
+            runs.push(run);
+            answer = checked.answer;
+            findings.push({ run, answer, passRole });
+            savedFinders.set(`${unit.id}\0${passRole}`, {
+              unitId: unit.id,
+              passRole,
+              hunkIds: expectedHunkIds,
+              answer,
+              briefCarried: resolvedBriefCarried,
+              digestCarried: resolvedDigestCarried,
+              delivered: resolvedDelivered,
+              ...(savedCandidate.dropped?.length ? { dropped: savedCandidate.dropped } : {}),
+            });
+            resumedFinders++;
+            resumedUnit = true;
+          }
+        }
+        let acceptedRun: Run | null = null;
+        for (let attempt = 0; !resumedUnit && attempt < 2 && !stopped("find") && args.now() < findDeadline; attempt++) {
           let brief: ReturnType<StagedArgs["findBrief"]>;
           try {
             brief = args.findBrief(unit, pass);
@@ -835,6 +1111,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
               run.dropped = result.rejected.map(({ candidate: c, reasons }) => ({ title: c.title, file_path: c.file_path, line_number: c.line_number, confidence: c.confidence, reason: reasons.length > 0 ? reasons.join("; ") : "evidence not found" }));
               run.talk.errors = [];
               findings.push({ run, answer, passRole });
+              acceptedRun = run;
               break;
             }
           } catch (error) {
@@ -845,6 +1122,52 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           } finally {
             if (run) await close(run);
             release?.();
+          }
+        }
+        if (answer !== null && !resumedUnit && acceptedRun !== null && breach === null && findings.some((f) => f.run === acceptedRun)) {
+          const carriedDelivered = acceptedRun.talk.carried
+            .slice(0, Math.max(0, (acceptedRun.session.sentRounds ?? acceptedRun.talk.rounds) - 1))
+            .flat();
+          const allExamined = Boolean(unit.digest) || unit.hunks.every((h) => h.exempt || answer!.examined.includes(h.id));
+          const remainingUndelivered = undelivered(unit, acceptedRun.briefCarried, acceptedRun.talk.trace, carriedDelivered);
+          if (!unitHasFragments && allExamined && remainingUndelivered.length === 0) {
+            const coveredIds = new Set([
+              ...acceptedRun.briefCarried.map((h) => h.id),
+              ...acceptedRun.digestCarried.map((h) => h.id),
+            ]);
+            const deliveredRefs: HunkRef[] = [];
+            const seenDelivered = new Set<string>();
+            for (const h of carriedDelivered) {
+              const ref = unit.hunks.find(
+                (u) =>
+                  u.path === h.path &&
+                  u.start === h.start &&
+                  u.end === h.end &&
+                  JSON.stringify(u.deletion) === JSON.stringify(h.deletion),
+              );
+              if (ref && !seenDelivered.has(ref.id)) {
+                seenDelivered.add(ref.id);
+                deliveredRefs.push(ref);
+              }
+            }
+            if (!unit.digest) {
+              for (const u of unit.hunks) {
+                if (u.exempt || coveredIds.has(u.id) || seenDelivered.has(u.id)) continue;
+                seenDelivered.add(u.id);
+                deliveredRefs.push(u);
+              }
+            }
+            savedFinders.set(`${unit.id}\0${passRole}`, {
+              unitId: unit.id,
+              passRole,
+              hunkIds: expectedHunkIds,
+              answer,
+              briefCarried: acceptedRun.briefCarried,
+              digestCarried: acceptedRun.digestCarried,
+              delivered: deliveredRefs,
+              ...(acceptedRun.dropped?.length ? { dropped: acceptedRun.dropped } : {}),
+            });
+            persistCheckpoint();
           }
         }
         if (answer === null) {
@@ -873,7 +1196,51 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     const runVerifierBatch = async (job: QueuedVerifyBatch): Promise<void> => {
       const { batch, brief: briefText, roleBase, label, order } = job;
       const [group, unitIndex, batchIndex] = order;
+      const checkpointKey = verifyBatchCheckpointKey(batch, roleBase);
+      const savedBatch = loadedCheckpoint?.verifiers?.find((entry) => entry.key === checkpointKey);
+      if (savedBatch !== undefined && !stopped("verify")) {
+        const checked = checkVerifyAnswer(savedBatch.answer, batch, citationChange, read, lineCount, scan, {
+          instructions: args.instructions,
+          instructionFiles: args.instructionFiles,
+        });
+        if (checked.errors.length === 0) {
+          const talk: Conversation = {
+            rounds: 0,
+            trace: [],
+            usage: emptyUsage(),
+            report: null,
+            checked: null,
+            errors: [],
+            required: batch.candidates.length,
+            disposed: batch.candidates.length,
+            failure: null,
+            submission: null,
+            delivered: [],
+            carried: [],
+            startedAt: args.now(),
+            endedAt: args.now(),
+          };
+          const run: Run = {
+            role: roleBase as ReviewerRole,
+            order,
+            name: label,
+            resumed: true,
+            session: noopSession(0),
+            talk,
+            briefCarried: [],
+            digestCarried: [],
+          };
+          closedRuns.set(run, Promise.resolve());
+          runs.push(run);
+          verified.push({ batch, run, answer: checked.answer, brief: briefText, roleBase, order, corrections: 0 });
+          savedVerifiers.set(checkpointKey, { key: checkpointKey, roleBase, answer: checked.answer });
+          resumedVerifiers++;
+          return;
+        }
+      }
       let accepted = false;
+      let cleanAnswer: VerifyAnswer | null = null;
+      let acceptedRun: Run | null = null;
       const failures: string[] = [];
       let lastCause: StagedCause["cause"] = "reviewer_failed";
       for (let attempt = 0; attempt < 2 && !stopped("verify") && args.now() < args.deadline; attempt++) {
@@ -887,11 +1254,16 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           noteRefusal(run);
           const crossed = breached(run.talk);
           if (crossed !== null) halt(crossed);
-          if (run.talk.failure === null && (!args.traced || !run.talk.trace.some(leftSnapshot)) && answer !== null && (failed(run.talk) === null || isolate(batch, answer, run.talk.errors, { allowDegradedScanner: true }))) {
-            verified.push({ batch, run, answer, brief: briefText, roleBase, order, corrections: 0 }); accepted = true; break;
+          const talkFailed = failed(run.talk);
+          if (run.talk.failure === null && (!args.traced || !run.talk.trace.some(leftSnapshot)) && answer !== null && (talkFailed === null || isolate(batch, answer, run.talk.errors, { allowDegradedScanner: true }))) {
+            verified.push({ batch, run, answer, brief: briefText, roleBase, order, corrections: 0 });
+            accepted = true;
+            acceptedRun = run;
+            if (talkFailed === null) cleanAnswer = answer;
+            break;
           }
-          failures.push(failed(run.talk) ?? "the verifier gave no answer that could be checked");
-          lastCause = failed(run.talk) === null ? "answer_rejected" : failedCause(run.talk);
+          failures.push(talkFailed ?? "the verifier gave no answer that could be checked");
+          lastCause = talkFailed === null ? "answer_rejected" : failedCause(run.talk);
         } catch (error) {
           if (hostFailure !== null) throw hostFailure;
           const failure = (error instanceof Error ? error.message : String(error)).split("\n")[0]!;
@@ -902,6 +1274,10 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           if (run) await close(run);
           release?.();
         }
+      }
+      if (accepted && cleanAnswer !== null && acceptedRun !== null && breach === null && verified.some((v) => v.run === acceptedRun)) {
+        savedVerifiers.set(checkpointKey, { key: checkpointKey, roleBase, answer: cleanAnswer });
+        persistCheckpoint();
       }
       if (!accepted) abandon(batch, stopped("verify") ? "the review stopped" : args.now() >= args.deadline ? ranOut("the verifier did not finish in time") : `the verifier session failed twice (${failures.map((failure, i) => `attempt ${i + 1}: ${failure}`).join("; ")})`, stopped("verify") ? stoppedCause("verify") : args.now() >= args.deadline ? "deadline_timeout" : lastCause);
     };
@@ -940,6 +1316,12 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     }));
     if (fatalError !== null) throw fatalError;
     if (hostFailure !== null) throw hostFailure;
+    if (resumedFinders > 0) {
+      say(`Resumed ${resumedFinders} completed finder ${resumedFinders === 1 ? "pass" : "passes"} from checkpoint`);
+    }
+    if (resumedVerifiers > 0) {
+      say(`Resumed ${resumedVerifiers} completed verifier ${resumedVerifiers === 1 ? "batch" : "batches"} from checkpoint`);
+    }
 
     // Deterministic planned order for findings, candidates, and verdicts.
     findings.sort((a, b) => compareRunOrder(a.run.order, b.run.order));

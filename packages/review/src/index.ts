@@ -55,6 +55,6 @@ export type { ScopedParts, ServerScope } from "./scoped.js";
 
 export { GROUP_DIFF_BYTES, MAX_UNIT_DIFF_BYTES, MAX_BRIEF_BYTES, obligations, hunkRefs, unitsOf } from "./units.js";
 export { checkEvidence, checkFindAnswer, checkVerifyAnswer } from "./evidence-check.js";
-export { FINDERS_CONCURRENCY, REVIEW_SESSIONS_CONCURRENCY, UNRESOLVED_POSSIBLE_FLOOR, VERIFIERS_CONCURRENCY, foldNearDuplicateCandidates, runStagedReview } from "./stages.js";
-export type { StagedArgs, StagedResult, StagedSession, StagedSessionRecord } from "./stages.js";
+export { FINDERS_CONCURRENCY, REVIEW_SESSIONS_CONCURRENCY, UNRESOLVED_POSSIBLE_FLOOR, VERIFIERS_CONCURRENCY, VERIFY_EXTRA_HUNK_BYTES, VERIFY_NEARBY_HUNK_LINES, foldNearDuplicateCandidates, runStagedReview, verifyBatchCheckpointKey } from "./stages.js";
+export type { CheckpointReviewer, SavedFinderPass, SavedVerifyBatch, StagedArgs, StagedCheckpoint, StagedCheckpointData, StagedResult, StagedSession, StagedSessionRecord } from "./stages.js";
 export { INTENT_LEFT_OUT, textSecrets } from "./context.js";

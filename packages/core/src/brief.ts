@@ -807,7 +807,10 @@ export function writingRules(fields: string[], namedFields = ["title", ...fields
     // wording: session
     "- At most 20 words per sentence.",
     // wording: session
-    ...fields.map((field) => `- At most ${field === "claim" ? FIELD_SENTENCE_LIMITS.problem : FIELD_SENTENCE_LIMITS[field as keyof typeof FIELD_SENTENCE_LIMITS] ?? 2} sentences in ${list([field])}.`),
+    ...fields.map((field) => {
+      const limit = field === "claim" ? FIELD_SENTENCE_LIMITS.problem : FIELD_SENTENCE_LIMITS[field as keyof typeof FIELD_SENTENCE_LIMITS] ?? 2;
+      return `- At most ${limit} ${limit === 1 ? "sentence" : "sentences"} in ${list([field])}.`;
+    }),
     "- Use the active voice and name the actor. Say one fact per sentence. Use the same word for the same thing every time.",
     "A script checks the next two rules and sends back every break:",
     "- Plain text on one line: no line break, no em dash.",
@@ -882,7 +885,7 @@ function answerBlock(change: Change, whole: boolean, floor: number = GLOBAL_CONF
       ? "- `file_path` and `line_number` point at the exact line of code with the problem; the line must exist in the file."
       : "- `file_path` and `line_number` point at the exact line of code with the problem, on a line this change added or modified or next to a deletion. `line_end` (optional) closes a range.",
     "- `title`: a short noun phrase naming the problem.",
-    "- `problem`: what is wrong. `consequence`: why it matters, and to whom. `fix`: what to change.",
+    "- `problem`: what is wrong on this one concrete failure path. `consequence`: one concise sentence on why it matters and to whom, without restating `problem`. `fix`: one concise sentence on what to change, without restating `problem`.",
     "- `suggested_change`: the literal replacement for the cited lines when the fix fits in them, else null.",
     "- `source`: null for your own finding, the candidate's token when raising a candidate, or `lens:<name>`.",
     "- `candidate`: the candidate id when the finding raises one; its token must equal `source`.",
@@ -900,7 +903,8 @@ function answerBlock(change: Change, whole: boolean, floor: number = GLOBAL_CONF
     // wording: session
     `- Raise every defect you can show from the code with confidence ${Math.min(floor, POSSIBLE_CONFIDENCE_FLOOR)} or higher. Set confidence honestly.${floor > POSSIBLE_CONFIDENCE_FLOOR ? ` Findings under ${floor} are shown as possible issues and never counted.` : " A finding under its cited lens's floor is shown as a possible issue and never counted."}${tier ? " Raise a style, naming, wording, clarity, convention or test coverage item with `tier` `observation`." : ""} When you are not sure, read more code first.`,
     "- When the change adds several parallel pieces (similar queries, sibling branches, a set of guards), compare them: the one that differs from its siblings without a reason is often the bug.",
-    "- One finding per problem.",
+    "- Each finding covers one concrete failure path. Do not bundle unrelated defects into one finding, and do not split one defect into multiple findings.",
+    "- Keep real bugs in test code (broken assertions, skipped or broken fixtures, test setup masking real regressions); only skip test-coverage nits asking for extra tests.",
   ].join("\n");
 }
 

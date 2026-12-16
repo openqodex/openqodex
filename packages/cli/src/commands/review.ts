@@ -116,19 +116,26 @@ const OWN_REVIEW_FLAGS = ["--reviewer", "--timeout", "--block-on-severity", "--i
 const STAGES = "--stages";
 const TRACKED_ONLY = "--tracked-only";
 const COMMITTED = "--committed";
+const REUSE = "--reuse";
+const FRESH = "--fresh";
 const STAGE_MODES = ["one-step", "staged", "auto"] as const;
 
 // `drivers`: the reviewers to choose from; tests pass a model provider stand-in.
 export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<number> {
   const { global, bools, values, positionals } = parseFlags(args, {
-    bools: [...SCOPE_BOOLS, TRACKED_ONLY, COMMITTED, "--agent", "--finalize", ALL, NO_GRAPH, HANDED_OFF],
+    bools: [...SCOPE_BOOLS, TRACKED_ONLY, COMMITTED, REUSE, FRESH, "--agent", "--finalize", ALL, NO_GRAPH, HANDED_OFF],
     values: [...SCOPE_VALUES, "--only", "--skip", "--run", STAGES, ...OWN_REVIEW_FLAGS],
     positionals: 1,
   });
   const agent = bools.has("--agent");
   const finalize = bools.has("--finalize");
+  const reuse = bools.has(REUSE);
+  const fresh = bools.has(FRESH);
   const noGraph = bools.has(NO_GRAPH);
   if (agent && finalize) throw new OpenQodexError("--agent and --finalize cannot be used together");
+  if (reuse && fresh) throw new OpenQodexError("--reuse and --fresh cannot be used together");
+  if (reuse && (agent || finalize)) throw new OpenQodexError("--reuse is for the review openqodex runs itself, not --agent or --finalize");
+  if (fresh && (agent || finalize)) throw new OpenQodexError("--fresh is for the review openqodex runs itself, not --agent or --finalize");
   if (values.has("--run") && !finalize) throw new OpenQodexError("--run names the run to finalize and needs --finalize");
   const own = OWN_REVIEW_FLAGS.filter((f) => values.has(f));
   if (own.length > 0 && (agent || finalize)) {
@@ -181,6 +188,15 @@ export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<n
   if (bools.has(ALL) && stages === "staged") {
     throw new OpenQodexError("--all always reviews the whole repository in one pass, so it cannot be used with --stages staged");
   }
+  if (reuse && bools.has(ALL)) {
+    throw new OpenQodexError("--reuse cannot be used with --all");
+  }
+  if (reuse && values.has("--report-dir")) {
+    throw new OpenQodexError("--reuse cannot be used with --report-dir");
+  }
+  if (reuse && target !== undefined) {
+    throw new OpenQodexError("--reuse cannot be used with a branch or pull request target");
+  }
 
   // Finalize reads the scope from the run; --all only picks the newest
   // whole-repo run when no findings path is given.
@@ -214,6 +230,8 @@ export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<n
       reviewerEffort,
       intentFile: values.get("--intent-file"),
       stages: stages as ReviewOptions["stages"],
+      reuse,
+      fresh,
       drivers,
     });
   }

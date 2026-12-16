@@ -26,7 +26,7 @@ import {
   renderTerminal,
   writeRepoFile,
 } from "@openqodex/core";
-import type { Change, ChangeScope, Config, Display, HotSpot, HtmlUsage, ImpactSummary, PhaseClock, RepoHistorySummary, Report, ScannerSource } from "@openqodex/core";
+import type { Change, ChangeScope, Config, Display, FindingDiffSummary, HotSpot, HtmlUsage, ImpactSummary, PhaseClock, RepoHistorySummary, Report, ScannerSource } from "@openqodex/core";
 import { openStore } from "@openqodex/graph";
 import type { GraphStore } from "@openqodex/graph";
 import { buildGraphRun as reviewGraphRun, buildHotSpots as reviewHotSpots, nothingToReviewLine, redactWith, scanChange as reviewScan } from "@openqodex/review";
@@ -252,14 +252,14 @@ export function emitReport(report: Report, flags: GlobalFlags, repoRoot: string)
 // report in that format, as before (the Action and scripts read it), and the
 // two paths go to stderr, where --quiet keeps them: they are results, not
 // progress. --output writes the chosen text to a file instead of stdout.
-export function emitReview(report: Report, flags: GlobalFlags, repoRoot: string, paths: { html: string; md: string }, runner: string = cliRunner()): void {
+export function emitReview(report: Report, flags: GlobalFlags, repoRoot: string, paths: { html: string; md: string }, runner: string = cliRunner(), findingDiff?: FindingDiffSummary | null): void {
   if (flags.format !== "terminal") {
     emitReport(report, flags, repoRoot);
     warn(`Report: ${paths.html}`);
     warn(`Markdown: ${paths.md}`);
     return;
   }
-  const text = renderReceipt(report, { ...paths, color: flags.color && flags.output === undefined, runner });
+  const text = renderReceipt(report, { ...paths, color: flags.color && flags.output === undefined, runner, ...(findingDiff ? { findingDiff } : {}) });
   if (flags.output !== undefined) writeOutFile(resolve(flags.output), repoRoot, text);
   else process.stdout.write(text);
 }

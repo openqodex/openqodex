@@ -48,7 +48,7 @@
 //     combinations of origin and candidate.
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { describe, expect, it } from "vitest";
-import { checkSubmission, finalizeReview, findingKey, lengthNotes, outsideFromScan, plainTextErrors, scanReport, sentences, SETTINGS_RULE, SUPPRESSION_RULE } from "./finalize.js";
+import { checkSubmission, FIELD_SENTENCE_LIMITS, finalizeReview, findingKey, lengthNotes, outsideFromScan, plainTextErrors, scanReport, sentences, SETTINGS_RULE, SUPPRESSION_RULE } from "./finalize.js";
 import { findingSource } from "./types.js";
 import {
   KEY_CANDIDATE,
@@ -790,6 +790,19 @@ describe("findingSource (failure 17)", () => {
     ]);
     expect(plainTextErrors("problem", "The 'unclosed quote \u2014 breaks users' flow.")).toEqual([
       "problem: has an em dash; use a comma, a colon or a full stop",
+    ]);
+  });
+
+  it("enforces 3/1/1 sentence limits for problem, consequence and fix", () => {
+    expect(FIELD_SENTENCE_LIMITS).toEqual({ problem: 3, consequence: 1, fix: 1 });
+    expect(lengthNotes("problem", "One. Two. Three.", FIELD_SENTENCE_LIMITS.problem)).toEqual([]);
+    expect(lengthNotes("consequence", "One impact sentence.", FIELD_SENTENCE_LIMITS.consequence)).toEqual([]);
+    expect(lengthNotes("fix", "One fix sentence.", FIELD_SENTENCE_LIMITS.fix)).toEqual([]);
+    expect(lengthNotes("consequence", "First impact. Second impact.", FIELD_SENTENCE_LIMITS.consequence)).toEqual([
+      "consequence: has 2 sentences; the limit is 1",
+    ]);
+    expect(lengthNotes("fix", "First fix. Second fix.", FIELD_SENTENCE_LIMITS.fix)).toEqual([
+      "fix: has 2 sentences; the limit is 1",
     ]);
   });
 });

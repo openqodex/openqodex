@@ -112,6 +112,8 @@ describe("Part 3: init transparency, persistent telemetry opt-out, --no-repo cla
       "--only",
       "--skip",
       "--stages",
+      "--reuse",
+      "--fresh",
       "--tracked-only",
       "--committed",
       "--agent",

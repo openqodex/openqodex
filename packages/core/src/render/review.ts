@@ -281,7 +281,67 @@ function colorSeverity(c: ReturnType<typeof pc.createColors>, sev: Severity, tex
 // 4. Report paths, findings command when a complete review has findings (or
 //    re-run hint when blocked solely by unchecked candidates), and the hosted
 //    PR review URL.
-export function renderReceipt(report: Report, opts: { html: string; md: string; color?: boolean; runner?: string }): string {
+export type FindingDiffSummary = {
+  newCount: number;
+  recurringCount: number;
+  absentCount: number;
+};
+
+function normalizedFindingTitle(title: string): string {
+  return title.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+function findingRangesNear(a: ReportFinding, b: ReportFinding, margin = 5): boolean {
+  const aStart = a.line_number;
+  const aEnd = a.line_end ?? a.line_number;
+  const bStart = b.line_number;
+  const bEnd = b.line_end ?? b.line_number;
+  return aStart <= bEnd + margin && bStart <= aEnd + margin;
+}
+
+function findingsMatch(prev: ReportFinding, curr: ReportFinding): boolean {
+  if (prev.file_path !== curr.file_path) return false;
+  if (
+    prev.category === curr.category &&
+    normalizedFindingTitle(prev.title) !== "" &&
+    normalizedFindingTitle(prev.title) === normalizedFindingTitle(curr.title)
+  ) {
+    return true;
+  }
+  if (
+    prev.source !== null &&
+    prev.source !== undefined &&
+    prev.source === curr.source &&
+    findingRangesNear(prev, curr, 5)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+// 1-to-1 greedy comparison of findings between the previous verified review
+// and the current review. Each finding in `previous` matches at most one in `current`.
+export function diffReportFindings(
+  previous: readonly ReportFinding[],
+  current: readonly ReportFinding[],
+): FindingDiffSummary {
+  const used = new Set<number>();
+  let recurringCount = 0;
+  for (const curr of current) {
+    const idx = previous.findIndex((prev, i) => !used.has(i) && findingsMatch(prev, curr));
+    if (idx !== -1) {
+      used.add(idx);
+      recurringCount++;
+    }
+  }
+  return {
+    newCount: current.length - recurringCount,
+    recurringCount,
+    absentCount: previous.length - recurringCount,
+  };
+}
+
+export function renderReceipt(report: Report, opts: { html: string; md: string; color?: boolean; runner?: string; findingDiff?: FindingDiffSummary | null }): string {
   const c = pc.createColors(opts.color === true);
   const runner = opts.runner ?? "openqodex";
   const record = report.completion;
@@ -415,6 +475,12 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
     } else {
       blockFindings.push(`${plural(notReviewed.length, "scanner candidate was", "scanner candidates were")} not checked by the reviewer and ${notReviewed.length === 1 ? "counts" : "count"} toward the verdict; the report lists them.`);
     }
+  }
+
+  if (opts.findingDiff && opts.findingDiff.newCount + opts.findingDiff.recurringCount + opts.findingDiff.absentCount > 0) {
+    blockFindings.push(
+      `Compared to previous review: ${opts.findingDiff.newCount} new, ${opts.findingDiff.recurringCount} recurring, ${opts.findingDiff.absentCount} not seen again.`,
+    );
   }
 
   // Block 3: what was examined, usage, refused requests, convention notes.
