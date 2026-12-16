@@ -575,7 +575,7 @@ const submissionV2TieredSchema = submissionV2Schema.extend({ findings: z.array(f
 const MAX_OBSERVATIONS = 12;
 
 export const MAX_SENTENCE_WORDS = 20;
-export const FIELD_SENTENCE_LIMITS = { problem: 3, consequence: 1, fix: 1 } as const;
+export const FIELD_SENTENCE_LIMITS = { problem: 2, consequence: 1, fix: 1 } as const;
 const EM_DASH = String.fromCharCode(0x2014);
 const LINE_BREAK = /[\r\n]/;
 // Every C0 and C1 control character, line breaks and tabs included: a prose

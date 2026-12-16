@@ -111,7 +111,7 @@ def query():
   },
   "osv-scanner": {
     scanner: "osv-scanner",
-    rule: "GHSA-p6mc-m468-83gw",
+    rule: "GHSA-35jh-r3h4-6jhm",
     anchor: "package-lock.json",
     network: true,
     files: fixed({

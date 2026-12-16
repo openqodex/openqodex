@@ -315,6 +315,7 @@ export function callModel(args: { reviewer: ModelReviewer; role: ReviewerRole; b
         // Reserve the call before another session asks against shared usage.
         let yes = false;
         const finder = role.startsWith("finder:");
+        const optionalRole = role === "verifier:reconcile" || role.endsWith(":deep");
         if (!budgetState.refused && !(finder && budgetState.findRefused === true)) try {
           const requestChars = JSON.stringify(request.messages).length + JSON.stringify(request.tools).length;
           yes = (await Promise.race([budget.authorize({ callId, attempt: 1, reviewer: role, purpose, model: reviewer.model, maxOutputTokens: reviewer.maxOutputTokens, requestChars, usageSoFar: usageTotals(args.shared ?? [...(args.earlier ?? []), ...attempts]), ...(retryOf !== null ? { retryOf } : {}) }), stopReply])) === true;
@@ -323,8 +324,10 @@ export function callModel(args: { reviewer: ModelReviewer; role: ReviewerRole; b
         }
         if (stopped !== null) return { failure: stopped };
         if (!yes) {
-          if (finder) budgetState.findRefused = true;
-          else budgetState.refused = true;
+          if (!optionalRole) {
+            if (finder) budgetState.findRefused = true;
+            else budgetState.refused = true;
+          }
           keep({ ...record, outcome: "refused" });
           return { failure: budgetRefusedLine(purpose, n) };
         }

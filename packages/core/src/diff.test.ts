@@ -19,7 +19,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { parseDiffCoverage, unquoteDiffPath } from "./diff.js";
+import { createCoverageParser, parseDiffCoverage, unquoteDiffPath } from "./diff.js";
 import { patchIndex, reconstructOldText } from "./diff-index.js";
 import { DiffStore, cleanupDiffs } from "./diff-store.js";
 import type { DiffEntry } from "./types.js";
@@ -91,6 +91,52 @@ describe("parseDiffCoverage", () => {
     const diff = "diff --git a/sp  b/sp \nindex 7898192..422c2b7 100644\n--- a/sp \t\n+++ b/sp \t\n@@ -1,0 +2 @@ a\n+b\n";
     expect([...parseDiffCoverage(diff).keys()]).toEqual(["sp "]);
     expect(Array.from(parseDiffCoverage(diff).get("sp ") ?? [])).toEqual(Array.from([2]));
+  });
+
+  it("captures oldStart on pure deletion points in createCoverageParser", () => {
+    const diff =
+      "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n" +
+      "@@ -1,2 +0,0 @@\n-top1\n-top2\n" +
+      "@@ -6 +4,0 @@\n-single\n" +
+      "@@ -12,3 +9,0 @@\n-x\n-y\n-z\n" +
+      "@@ -20,2 +17,2 @@\n-old1\n-old2\n+new1\n+new2\n";
+    const parser = createCoverageParser();
+    for (const line of diff.split("\n")) parser.push(line);
+    expect(parser.deletionPoints().get("a.ts")).toEqual([
+      { after: 0, lines: 2, oldStart: 1 },
+      { after: 4, lines: 1, oldStart: 6 },
+      { after: 9, lines: 3, oldStart: 12 },
+    ]);
+  });
+});
+
+describe("patchIndex removed runs", () => {
+  it("tracks multiple pure deletions in one -U3 hunk and excludes replacements", () => {
+    const entry: DiffEntry = {
+      path: "a.ts",
+      text:
+        "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n" +
+        "@@ -1,10 +1,6 @@\n" +
+        " line1\n" +
+        "-del1\n" +
+        "-del2\n" +
+        " line4\n" +
+        "-old5\n" +
+        "+new5\n" +
+        " line6\n" +
+        "-del7\n" +
+        "-del8\n" +
+        " line9\n" +
+        " line10\n",
+    };
+    const index = patchIndex(entry);
+    expect(index.removed).toEqual([
+      { after: 1, oldStart: 2, count: 2 },
+      { after: 4, oldStart: 7, count: 2 },
+    ]);
+    expect(index.replacements).toEqual([
+      { start: 3, end: 3, oldStart: 5, oldEnd: 5 },
+    ]);
   });
 });
 

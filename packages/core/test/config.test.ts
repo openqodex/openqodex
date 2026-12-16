@@ -512,3 +512,30 @@ describe("review.pr_comment", () => {
     expect(entry!.description.trim().split(/\s+/).length).toBeLessThanOrEqual(20);
   });
 });
+
+describe("review.deep", () => {
+  it("preserves default config and configHash when absent or false, changes configHash when true, and rejects non-booleans", () => {
+    const before = configHash(DEFAULT_CONFIG);
+    for (const yaml of ["", "review:\n  deep: false\n"]) {
+      const { config, warnings } = parseConfig(yaml);
+      expect(warnings, yaml).toEqual([]);
+      expect(config.deep).toBeUndefined();
+      expect("deep" in config).toBe(false);
+      expect(config).toEqual(DEFAULT_CONFIG);
+      expect(configHash(config)).toBe(before);
+    }
+
+    const on = parseConfig("review:\n  deep: true\n");
+    expect(on.warnings).toEqual([]);
+    expect(on.config.deep).toBe(true);
+    expect(configHash(on.config)).not.toBe(before);
+
+    const hostedAlias = parseConfig("pr_review:\n  deep: true\n");
+    expect(hostedAlias.config.deep).toBe(true);
+    expect(hostedAlias.warnings).toEqual(["pr_review is the hosted name of the review block; it is read as review"]);
+
+    for (const bad of ['"true"', "yes", "1", "0", "null", "[]", "{}"]) {
+      expect(error(`review:\n  deep: ${bad}\n`), bad).toMatch(/^\.openqodex\/config\.yaml: review\.deep: /);
+    }
+  });
+});

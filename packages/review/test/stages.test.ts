@@ -75,6 +75,9 @@ function setup(answerer?: Answerer, files?: string[]) {
   const model: ModelReviewer = { kind: "model", model: "fixture", maxOutputTokens: 4096, async complete(request) {
     requests.push(structuredClone(request));
     const briefText = request.messages.find((m) => m.role === "user")!.text;
+    if (briefText.startsWith("# OpenQodex post-verification reconciliation")) {
+      return reply({ version: "reconcile-1", change_id: f.change.shortId, merges: [] });
+    }
     const brief = (realBriefs.get(briefText) ?? JSON.parse(briefText.split("\nPrevious answer:")[0]!)) as { unit?: ReviewUnit; batch?: VerifyBatch; pass?: string };
     const answer: FindAnswer | VerifyAnswer = brief.unit
       ? { version: "find-2", change_id: f.change.id, unit: brief.unit.id, examined: brief.unit.hunks.map((h) => h.id), analysis: (brief.unit.hunks.length ? [{ hunks: brief.unit.hunks.map((h) => h.id), changed: "The operation changed.", could_break: "Inputs can be unsafe.", outcome: "ruled_out" as const, why: "No defect here." }] : []), candidates: brief.pass === "all" || brief.pass === "local" ? [candidate(brief.unit.files[0]!)] : [] }
@@ -199,7 +202,7 @@ it("a verifier that fails after starting loses both attempt failures in its aban
 it("delivers two distinct same-line candidates to the same verifier", async () => {
   const f = setup((answer) => { if (answer.version === "find-2" && answer.candidates.length) answer.candidates.push({ ...candidate(answer.candidates[0]!.file_path, "A different defect"), category: "security" }); return answer; });
   await runStagedReview(f.args);
-  const briefs = f.requests.filter((r) => r.purpose === "verify").map((r) => JSON.parse(r.messages[1]!.text).batch as VerifyBatch);
+  const briefs = f.requests.filter((r) => r.purpose === "verify" && !r.callId.startsWith("verifier:reconcile")).map((r) => JSON.parse(r.messages[1]!.text).batch as VerifyBatch);
   expect(briefs[0]!.candidates.map((c) => c.id)).toEqual(["k1", "k2"]);
 });
 it("gives four finders and their verifier sessions unique call ids and merged usage", async () => {
@@ -928,7 +931,7 @@ it("preserves a good item in the same batch when another item exhausts prose cor
   const r = await runStagedReview(f.args);
   expect(r.report.findings.map((f) => f.title)).toEqual(["Another defect"]);
   // Isolated high-confidence (>= 0.6) unresolved item lands in report.possible (non-blocking).
-  expect(r.report.possible).toContainEqual(expect.objectContaining({ title: "Unsafe operation", notes: ["verifier could not disprove or confirm"] }));
+  expect(r.report.possible).toContainEqual(expect.objectContaining({ title: "Unsafe operation", notes: ["verifier could not disprove or confirm: the verifier exhausted its correction rounds"] }));
 });
 
 // Failure cases: accepted sessions accumulate, assembly errors expose array
@@ -980,7 +983,7 @@ it("keeps candidate ids and session records stable when finders finish in revers
       return answer;
     }, ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"]);
     const r = await runStagedReview(f.args);
-    return { roles: r.sessions.map((s) => s.role), candidates: f.requests.filter((r) => r.purpose === "verify").flatMap((r) => (JSON.parse(r.messages[1]!.text).batch as VerifyBatch).candidates.map((c) => [c.id, c.kind === "finder" ? c.candidate.file_path : c.candidate.filePath])) };
+    return { roles: r.sessions.map((s) => s.role), candidates: f.requests.filter((r) => r.purpose === "verify" && !r.callId.startsWith("verifier:reconcile")).flatMap((r) => (JSON.parse(r.messages[1]!.text).batch as VerifyBatch).candidates.map((c) => [c.id, c.kind === "finder" ? c.candidate.file_path : c.candidate.filePath])) };
   };
   expect(await run(true)).toEqual(await run(false));
 });
@@ -1685,7 +1688,7 @@ describe("Piece 4: shared unit pipeline, checked refutations, and unresolved -> 
     expect(reverse).toEqual(forward);
     expect(mixed).toEqual(forward);
     expect(forward.verdicts.map((v) => v.id)).toEqual(["k1", "k1001", "k2001", "k3001"]);
-    expect(forward.sessions).toEqual(["finder:u1:all", "finder:u2:all", "finder:u3:all", "finder:u4:all", "verifier:u1:1", "verifier:u2:1", "verifier:u3:1", "verifier:u4:1"]);
+    expect(forward.sessions).toEqual(["finder:u1:all", "finder:u2:all", "finder:u3:all", "finder:u4:all", "verifier:u1:1", "verifier:u2:1", "verifier:u3:1", "verifier:u4:1", "verifier:reconcile"]);
   });
 
   it("keeps deterministic session and finding order at 12 units plus out-of-unit scanner suspects under shuffled completion (Trap T6)", async () => {
@@ -1730,6 +1733,7 @@ describe("Piece 4: shared unit pipeline, checked refutations, and unresolved -> 
       ...Array.from({ length: 12 }, (_, i) => `finder:u${i + 1}:all`),
       ...Array.from({ length: 12 }, (_, i) => `verifier:u${i + 1}:1`),
       "verifier:scan:1",
+      "verifier:reconcile",
     ]);
   });
 
@@ -1803,7 +1807,7 @@ describe("Piece 4: shared unit pipeline, checked refutations, and unresolved -> 
     expect(r.report.possible[0]).toMatchObject({
       title: "Uncited refutation high",
       confidence: 0.75,
-      notes: ["verifier could not disprove or confirm"],
+      notes: ["verifier could not disprove or confirm: This probably does not happen in practice."],
     });
     expect(r.report.low_confidence).toEqual([
       expect.objectContaining({ title: "Unresolved low", confidence: 0.55, reason: "unresolved by the verifier" }),

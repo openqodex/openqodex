@@ -97,16 +97,30 @@
       "costUsd": null,
       "outcome": "ok",
       "durationMs": "<DURATION_MS>"
+    },
+    {
+      "callId": "verifier:reconcile-1",
+      "reviewer": "verifier:reconcile",
+      "purpose": "verify",
+      "attempt": 1,
+      "model": null,
+      "inputTokens": 1000,
+      "outputTokens": 500,
+      "freshInputTokens": 1000,
+      "cacheReadTokens": 0,
+      "costUsd": null,
+      "outcome": "ok",
+      "durationMs": "<DURATION_MS>"
     }
   ],
   "totals": {
-    "attempts": 7,
-    "invoked": 7,
+    "attempts": 8,
+    "invoked": 8,
     "failed": 0,
     "refused": 0,
-    "inputTokens": 7000,
-    "outputTokens": 3500,
-    "freshInputTokens": 7000,
+    "inputTokens": 8000,
+    "outputTokens": 4000,
+    "freshInputTokens": 8000,
     "cacheReadTokens": 0,
     "cacheWriteTokens": null,
     "costUsd": null

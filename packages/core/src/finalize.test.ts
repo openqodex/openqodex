@@ -793,9 +793,12 @@ describe("findingSource (failure 17)", () => {
     ]);
   });
 
-  it("enforces 3/1/1 sentence limits for problem, consequence and fix", () => {
-    expect(FIELD_SENTENCE_LIMITS).toEqual({ problem: 3, consequence: 1, fix: 1 });
-    expect(lengthNotes("problem", "One. Two. Three.", FIELD_SENTENCE_LIMITS.problem)).toEqual([]);
+  it("enforces 2/1/1 sentence limits for problem, consequence and fix", () => {
+    expect(FIELD_SENTENCE_LIMITS).toEqual({ problem: 2, consequence: 1, fix: 1 });
+    expect(lengthNotes("problem", "One. Two.", FIELD_SENTENCE_LIMITS.problem)).toEqual([]);
+    expect(lengthNotes("problem", "One. Two. Three.", FIELD_SENTENCE_LIMITS.problem)).toEqual([
+      "problem: has 3 sentences; the limit is 2",
+    ]);
     expect(lengthNotes("consequence", "One impact sentence.", FIELD_SENTENCE_LIMITS.consequence)).toEqual([]);
     expect(lengthNotes("fix", "One fix sentence.", FIELD_SENTENCE_LIMITS.fix)).toEqual([]);
     expect(lengthNotes("consequence", "First impact. Second impact.", FIELD_SENTENCE_LIMITS.consequence)).toEqual([

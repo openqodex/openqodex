@@ -98,8 +98,8 @@ export function normalize(name, raw, context) {
   }
   if (name === "stderr.txt") {
     text = text.replace(/(Reviewer: (?:claude|codex) [\d.]+ started \(process )\d+(\))/g, "$1<REVIEWER_PID>$2");
-    // The staged review's sessions: "Finder for unit u1 (...) started (process N)" and "Verifier 2 for app/x.py started (process N)".
-    text = text.replace(/^((?:Finder for unit|Verifier) [^\n]*? started \(process )\d+(\))/gm, "$1<REVIEWER_PID>$2");
+    // The staged review's sessions: "Finder for unit u1 (...) started (process N)", "Verifier 2 for app/x.py started (process N)", and "Reconciler started (process N)".
+    text = text.replace(/^((?:(?:Finder for unit|Verifier) [^\n]*?|Reconciler) started \(process )\d+(\))/gm, "$1<REVIEWER_PID>$2");
     text = text.replace(/^Reviewers still working: \d+ sessions live, \d+ done\n/gm, "");
     // Concurrent sessions print their lines in completion order. The lines
     // are put back in their own slots, sorted, so the recording holds.

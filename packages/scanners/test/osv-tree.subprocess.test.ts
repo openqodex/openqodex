@@ -250,7 +250,8 @@ it("keeps untouched lodash outside across package-lock Case B and Case C, pnpm, 
   expect(pnpmOutside.candidates).toEqual([]);
   expect(pnpmOutside.outside?.map((c) => c.ruleId).sort()).toEqual(ADVISORIES);
   const pnpmBumped = await scanFile("pnpm-lock.yaml", pnpm, [8, 14, 15]);
-  expect(pnpmBumped.candidates.map((c) => c.ruleId).sort()).toEqual(ADVISORIES);
+  expect(pnpmBumped.candidates.map((c) => c.ruleId)).toEqual([ADVISORIES[0]]);
+  expect(pnpmBumped.candidates[0]!.message).toContain(ADVISORIES[1]!);
   expect(pnpmBumped.outside).toBeUndefined();
 
   // yarn.lock: lodash-es added before untouched lodash, then lodash's own version line bumped.
@@ -271,7 +272,8 @@ it("keeps untouched lodash outside across package-lock Case B and Case C, pnpm, 
   expect(yarnOutside.outside?.map((c) => c.ruleId).sort()).toEqual(ADVISORIES);
   // Only the version line (line 8) inside lodash's entry changed, while header line 7 already carries 4.17.15.
   const yarnBumped = await scanFile("yarn.lock", yarn, [8]);
-  expect(yarnBumped.candidates.map((c) => c.ruleId).sort()).toEqual(ADVISORIES);
+  expect(yarnBumped.candidates.map((c) => c.ruleId)).toEqual([ADVISORIES[0]]);
+  expect(yarnBumped.candidates[0]!.message).toContain(ADVISORIES[1]!);
   expect(yarnBumped.outside).toBeUndefined();
 
   // bun.lock: untouched lodash beside added lodash-es, then lodash bumped.
@@ -297,7 +299,8 @@ it("keeps untouched lodash outside across package-lock Case B and Case C, pnpm, 
   expect(bunOutside.candidates).toEqual([]);
   expect(bunOutside.outside?.map((c) => c.ruleId).sort()).toEqual(ADVISORIES);
   const bunBumped = await scanFile("bun.lock", bun, [12]);
-  expect(bunBumped.candidates.map((c) => c.ruleId).sort()).toEqual(ADVISORIES);
+  expect(bunBumped.candidates.map((c) => c.ruleId)).toEqual([ADVISORIES[0]]);
+  expect(bunBumped.candidates[0]!.message).toContain(ADVISORIES[1]!);
   expect(bunBumped.outside).toBeUndefined();
 });
 

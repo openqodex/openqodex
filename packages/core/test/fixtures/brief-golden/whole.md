@@ -98,7 +98,7 @@ Fields:
 - `confidence`: 0 to 1, set honestly. Findings at 0.7 or higher, and at a cited lens's floor, count toward the verdict. Findings from 0.5 up to the floor are shown as possible issues and never counted. Findings under 0.5 are dropped.
 - `file_path` and `line_number` point at the exact line of code with the problem; the line must exist in the file.
 - `title`: a short noun phrase naming the problem.
-- `problem`: what is wrong on this one concrete failure path. `consequence`: one concise sentence on why it matters and to whom, without restating `problem`. `fix`: one concise sentence on what to change, without restating `problem`.
+- `problem`: at most 2 concise sentences on the mechanism for this one violated invariant, trigger and causal path (never list secondary unrelated symptoms or speculative side effects). `consequence`: 1 concise sentence on the single observable impact, without restating `problem`. `fix`: 1 concise sentence on the single minimal edit, without restating `problem`.
 - `suggested_change`: the literal replacement for the cited lines when the fix fits in them, else null.
 - `source`: null for your own finding, the candidate's token when raising a candidate, or `lens:<name>`.
 - `candidate`: the candidate id when the finding raises one; its token must equal `source`.
@@ -106,7 +106,7 @@ Fields:
 
 Writing rules:
 - At most 20 words per sentence.
-- At most 3 sentences in `problem`.
+- At most 2 sentences in `problem`.
 - At most 1 sentence in `consequence`.
 - At most 1 sentence in `fix`.
 - At most 2 sentences in `reason`.
@@ -117,6 +117,7 @@ A script checks the next two rules and sends back every break:
 
 Judgement rules:
 - Raise every defect you can show from the code with confidence 0.5 or higher. Set confidence honestly. Findings under 0.7 are shown as possible issues and never counted. When you are not sure, read more code first.
+- Before raising any finding claiming an imported module, symbol or file does not exist, check the snapshot with your tools to confirm it is actually absent; never infer absence because a file was omitted from the brief.
 - When the change adds several parallel pieces (similar queries, sibling branches, a set of guards), compare them: the one that differs from its siblings without a reason is often the bug.
-- Each finding covers one concrete failure path. Do not bundle unrelated defects into one finding, and do not split one defect into multiple findings.
+- Each finding covers one atomic claim (one violated invariant, one trigger, one causal path and one minimal repair) on one concrete failure path. Do not bundle unrelated defects into one finding, and do not split one defect into multiple findings.
 - Keep real bugs in test code (broken assertions, skipped or broken fixtures, test setup masking real regressions); only skip test-coverage nits asking for extra tests.

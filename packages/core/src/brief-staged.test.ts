@@ -399,18 +399,18 @@ describe("staged brief redaction and framing", () => {
 });
 
 // Failure cases: the briefs omit the causal chain or advertise stale limits.
-it("asks both sessions to name each causal step and allows three claim and problem sentences", () => {
+it("asks both sessions to name each causal step and enforces 2/1/1 sentence limits", () => {
   const finder = buildFindBrief(args(), unit, "local").text;
   const verifier = buildVerifyBrief(args(), batch).text;
   expect(finder).toContain("Name the code that makes it happen at each step");
   expect(finder).toContain("a bare `pass`, an empty handler");
-  expect(finder).toContain("At most 3 sentences in `claim`");
+  expect(finder).toContain("At most 2 sentences in `claim`");
   expect(verifier.match(/keep the candidate's cause and consequence/g)).toHaveLength(2);
   expect(verifier).toContain("Correct a detail only when you cite the line that refutes it");
-  expect(verifier).toContain("At most 3 sentences in `problem`");
+  expect(verifier).toContain("At most 2 sentences in `problem`");
   expect(verifier).toContain("At most 1 sentence in `consequence`");
   expect(verifier).toContain("At most 1 sentence in `fix`");
-  expect(buildReviewerBrief(args()).text).toContain("At most 3 sentences in `problem`");
+  expect(buildReviewerBrief(args()).text).toContain("At most 2 sentences in `problem`");
   expect(buildReviewerBrief(args()).text).toContain("At most 1 sentence in `consequence`");
   expect(buildReviewerBrief(args()).text).toContain("At most 1 sentence in `fix`");
 });
@@ -599,6 +599,7 @@ describe("graph work steps", () => {
       "Look across the other hunks of this unit and the code around the change.",
       "Rows that start with a space are unchanged code. They are there for reading.",
       "Before judging a changed call, contract, default or fallback, read the other side in the other file.",
+      "Before raising any candidate claiming an imported module, symbol or file does not exist, check the snapshot with your tools to confirm it is actually absent; never infer absence because a file was omitted from the brief.",
       "When the change fixes one of several similar pieces, check the others. Raise the gap on the changed line and cite the unchanged sibling as evidence.",
       'Use "Code around the change" first, then your tools. Name the question you are answering before each read.',
     ].join("\n");
@@ -703,12 +704,26 @@ it("puts reason before verdict in verify brief JSON and Fields, sets materiality
 
 it("gives find briefs one-finding-one-defect guidance and protects real test bugs", () => {
   const finder = buildFindBrief(args(), unit, "all").text;
-  expect(finder).toContain("One candidate per concrete failure path: do not split one defect across multiple candidates, and do not bundle unrelated defects into one candidate.");
+  expect(finder).toContain("One candidate per atomic claim (one violated invariant, one trigger, one causal path and one minimal repair): do not split one defect across multiple candidates, and do not bundle unrelated defects into one candidate.");
   expect(finder).toContain("Keep real defects in test code (wrong assertions, broken fixtures, test setup masking real regressions); only skip test-coverage nits asking for extra tests.");
 
   const reviewer = buildReviewerBrief(args()).text;
-  expect(reviewer).toContain("Each finding covers one concrete failure path. Do not bundle unrelated defects into one finding, and do not split one defect into multiple findings.");
+  expect(reviewer).toContain("Each finding covers one atomic claim (one violated invariant, one trigger, one causal path and one minimal repair) on one concrete failure path. Do not bundle unrelated defects into one finding, and do not split one defect into multiple findings.");
   expect(reviewer).toContain("Keep real bugs in test code (broken assertions, skipped or broken fixtures, test setup masking real regressions); only skip test-coverage nits asking for extra tests.");
+});
+
+it("hides finder severity and confidence from verifier candidates while keeping scanner severity, and stops over-refutation of public-API/contract/feature-flag/test-double defects", () => {
+  const verifier = buildVerifyBrief(args(), batch).text;
+  const finderBlock = verifier.slice(verifier.indexOf("### k1 (finder)"), verifier.indexOf("### c1 (scanner)"));
+  const scannerBlock = verifier.slice(verifier.indexOf("### c1 (scanner)"), verifier.indexOf("## How to verify"));
+  expect(finderBlock).not.toContain("- Severity:");
+  expect(finderBlock).not.toContain("- Confidence:");
+  expect(finderBlock).toContain(`- Category: ${candidate.category}`);
+  expect(scannerBlock).toContain(`- Severity: ${SQL_CANDIDATE.reviewSeverity}`);
+  expect(verifier).toContain("Never refute a real defect in a public API, exported symbol, interface contract, feature-flag branch or test double solely because no in-snapshot caller triggers it today.");
+  expect(verifier).toContain("For a real but currently untriggered internal latent defect, confirm with `tier` `observation` instead of `refuted`.");
+  expect(verifier).toContain("Use `unresolved` only when one specific named open fact the code in this snapshot could not settle decides whether the defect happens, and state that exact open question in `reason`.");
+  expect(verifier).toContain("Wrong commands, flags, defaults, paths, broken examples or missing blocking prerequisites are `tier` `finding`; purely editorial wording or phrasing precision tweaks are `tier` `observation`.");
 });
 
 it("keeps same-file cited evidence hunks and line_end overlaps at distance 0 in verifyPartDistance", () => {

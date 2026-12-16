@@ -547,11 +547,12 @@ export function renderHtml(input: HtmlInput): string {
       callMs.set(call.reviewer, (callMs.get(call.reviewer) ?? 0) + call.durationMs);
     }
   }
+  const isOptionalSession = (role: string) => role === "verifier:reconcile" || (role.startsWith("finder:") && role.endsWith(":deep"));
   const sessions: SessionBar[] = rawSessions.map((s) => ({
     kind: s.role.startsWith("verifier") ? "check" : "find",
     ms: callMs.get(s.role) ?? 0,
-    stop: Boolean(s.failure),
-    timeout: /timed out/i.test(s.failure ?? ""),
+    stop: isOptionalSession(s.role) ? false : Boolean(s.failure),
+    timeout: isOptionalSession(s.role) ? false : /timed out/i.test(s.failure ?? ""),
   }));
   const finders = sessions.filter((s) => s.kind === "find").length;
   const checkers = sessions.filter((s) => s.kind === "check").length;

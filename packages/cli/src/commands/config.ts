@@ -64,6 +64,7 @@ function projectRows(repoRoot: string, configFlag?: string): { header: string; r
     { key: "review.severity_threshold", value: c.severityThreshold, source: reviewSrc("severity_threshold") },
     { key: "review.block_on_severity", value: c.blockOnSeverity ?? "null", source: reviewSrc("block_on_severity") },
     { key: "review.stages", value: String(c.stages), source: reviewSrc("stages") },
+    { key: "review.deep", value: String(c.deep === true), source: reviewSrc("deep") },
     { key: "review.default_base", value: c.defaultBase ?? "null", source: reviewSrc("default_base") },
     { key: "review.paths.exclude", value: list(c.exclude), source: reviewSrc("paths", "exclude") },
     { key: "review.disabled_rules", value: list(c.disabledRules), source: reviewSrc("disabled_rules") },

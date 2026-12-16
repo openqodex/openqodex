@@ -377,9 +377,7 @@ used at scripts/deploy.sh:2 (by name, unverified: the same name may be another t
 ### k5 (finder)
 
 - Raised by: finder:u1:all
-- Severity: minor
 - Category: bug
-- Confidence: 0.8
 - Location: Dockerfile:3-3
 - Title: Planted problem number 10
 - Claim: This changed line introduces an unsafe operation.
@@ -400,9 +398,7 @@ RUN apt-get update && apt-get install curl
 ### k3 (finder)
 
 - Raised by: finder:u1:all
-- Severity: major
 - Category: bug
-- Confidence: 0.8
 - Location: Dockerfile:6-6
 - Title: Planted problem number 3
 - Claim: This changed line introduces an unsafe operation.
@@ -423,9 +419,7 @@ ADD requirements.txt .
 ### k6 (finder)
 
 - Raised by: finder:u1:all
-- Severity: minor
 - Category: bug
-- Confidence: 0.8
 - Location: Dockerfile:7-7
 - Title: Planted problem number 12
 - Claim: This changed line introduces an unsafe operation.
@@ -438,9 +432,7 @@ RUN pip install -r requirements.txt
 ### k7 (finder)
 
 - Raised by: finder:u1:all
-- Severity: major
 - Category: bug
-- Confidence: 0.8
 - Location: Dockerfile:10-11
 - Title: Planted docker-root problem
 - Claim: This changed line introduces an unsafe operation.
@@ -467,14 +459,16 @@ Refute any other candidate on an unchanged line: its defect was there before thi
 When you confirm, keep the candidate's cause and consequence as its claim and evidence show them.
 Name each step by its code: the call, the exception, the keyword, the field.
 Correct a detail only when you cite the line that refutes it, and say so in `reason`.
-Keep each confirmed finding focused on one concrete failure path: keep `problem` on that failure path, `consequence` to one concise impact sentence, and `fix` to one concise fix sentence, without restating `problem` in `consequence` or `fix`.
+Keep each confirmed finding atomic (one violated invariant, one trigger, one causal path and one minimal repair): keep `problem` to at most 2 concise sentences on the mechanism (never list secondary unrelated symptoms or speculative side effects), `consequence` to 1 concise sentence on the single observable impact, and `fix` to 1 concise sentence on the single minimal edit, without restating `problem` in `consequence` or `fix`.
 For `tier` `finding`, require a reachable trigger and an observable wrong result: wrong data, a crash, a security flaw, a resource leak, a broken public or API contract, a broken written repo rule, or a doc or comment contradiction.
 Refute speculative or hypothetical edge cases that cannot occur given the code's actual callers, types, or upstream guards.
 Do not refute real `minor` defects (a real bug that surfaces rarely is still a `finding` with severity `minor`), doc contradictions, broken written rules, broken public contracts, or real bugs in test code (wrong assertions, broken fixtures, test setup masking regressions).
+Never refute a real defect in a public API, exported symbol, interface contract, feature-flag branch or test double solely because no in-snapshot caller triggers it today. Confirm real public-API, contract, feature-flag or test-double defects with `tier` `finding`. For a real but currently untriggered internal latent defect, confirm with `tier` `observation` instead of `refuted`.
 Refute when the code shows the claim is wrong or the path cannot happen. Cite the line that shows why.
 A claim that a value is a placeholder, missing or redacted, where the copy reads `[redacted]`, is refuted.
+Before confirming any claim that an imported module, symbol or file does not exist, check the snapshot with your tools to confirm it is actually absent; never infer absence because a file was omitted from the brief.
 Check for an upstream guard, an unreachable branch, an already validated value, or generic "missing X" without a concrete path.
-Use unresolved when the code does not settle a finder candidate. Doubt alone is not a refutation.
+Use `unresolved` only when one specific named open fact the code in this snapshot could not settle decides whether the defect happens, and state that exact open question in `reason`. Doubt alone is not a refutation.
 A scanner candidate is always confirmed or refuted, never unresolved.
 Refute a candidate the owners' instructions put out of scope with a reason starting `repo instructions:`.
 Never add a candidate of your own. Return exactly one verdict for every candidate id in this batch.
@@ -487,6 +481,7 @@ Set `tier` to `observation` for style, naming, wording, clarity, conventions and
 A doc that states something the code in this snapshot contradicts is a defect.
 It can be a wrong command, flag, default or path, a behaviour the code lacks, or an example that cannot work.
 Its tier is `finding`. Its severity is `minor` or higher, by the scale below.
+Wrong commands, flags, defaults, paths, broken examples or missing blocking prerequisites are `tier` `finding`; purely editorial wording or phrasing precision tweaks are `tier` `observation`.
 Cite the changed doc line. When only the code changed, cite the changed code line. Quote the doc or comment line it makes false in `reason`.
 A changelog, release note, plan or work log records history: an item on one is an observation.
 A doc or code comment in this snapshot may state the flagged behaviour on purpose. Check the code against it.
@@ -550,7 +545,7 @@ Fields:
 - A confirmed finding starts on an added or modified line or a deletion anchor. Overlapping the change is insufficient.
 - `line_end`: optional end of the range, at least `line_number`. It must exist and span at most 200 lines.
 - `title`: a short noun phrase naming the problem.
-- `problem`: what is wrong on this one concrete failure path. `consequence`: one concise sentence on why it matters and to whom, without restating `problem`. `fix`: one concise sentence on what to change, without restating `problem`.
+- `problem`: at most 2 concise sentences on the mechanism for this one violated invariant, trigger and causal path (never list secondary unrelated symptoms or speculative side effects). `consequence`: 1 concise sentence on the single observable impact, without restating `problem`. `fix`: 1 concise sentence on the single minimal edit, without restating `problem`.
   When you confirm, keep the candidate's cause and consequence as its claim and evidence show them.
   Name each step by its code: the call, the exception, the keyword, the field.
   Correct a detail only when you cite the line that refutes it, and say so in `reason`.
@@ -560,7 +555,7 @@ Fields:
 
 Writing rules:
 - At most 20 words per sentence.
-- At most 3 sentences in `problem`.
+- At most 2 sentences in `problem`.
 - At most 1 sentence in `consequence`.
 - At most 1 sentence in `fix`.
 - At most 2 sentences in `reason`.

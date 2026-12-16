@@ -830,6 +830,7 @@ function docRule(tier: boolean): string[] {
     "- A doc that states something the code in this snapshot contradicts is a defect.",
     "  It can be a wrong command, flag, default or path, a behaviour the code lacks, or an example that cannot work.",
     tier ? "  Its tier is `finding`. Its severity is `minor` or higher, by the scale above." : "  Its severity is `minor` or higher, by the scale above.",
+    `  Wrong commands, flags, defaults, paths, broken examples or missing blocking prerequisites are ${tier ? "`tier` `finding`; purely editorial wording or phrasing precision tweaks are `tier` `observation`." : "defects; purely editorial wording or phrasing precision tweaks are not defects."}`,
     "  Cite the changed doc line. When only the code changed, cite the changed code line. Name the doc or comment it makes false.",
     `  A changelog, release note, plan or work log records history: an item on one is ${tier ? "an observation" : "not a defect"}.`,
   ];
@@ -885,7 +886,7 @@ function answerBlock(change: Change, whole: boolean, floor: number = GLOBAL_CONF
       ? "- `file_path` and `line_number` point at the exact line of code with the problem; the line must exist in the file."
       : "- `file_path` and `line_number` point at the exact line of code with the problem, on a line this change added or modified or next to a deletion. `line_end` (optional) closes a range.",
     "- `title`: a short noun phrase naming the problem.",
-    "- `problem`: what is wrong on this one concrete failure path. `consequence`: one concise sentence on why it matters and to whom, without restating `problem`. `fix`: one concise sentence on what to change, without restating `problem`.",
+    "- `problem`: at most 2 concise sentences on the mechanism for this one violated invariant, trigger and causal path (never list secondary unrelated symptoms or speculative side effects). `consequence`: 1 concise sentence on the single observable impact, without restating `problem`. `fix`: 1 concise sentence on the single minimal edit, without restating `problem`.",
     "- `suggested_change`: the literal replacement for the cited lines when the fix fits in them, else null.",
     "- `source`: null for your own finding, the candidate's token when raising a candidate, or `lens:<name>`.",
     "- `candidate`: the candidate id when the finding raises one; its token must equal `source`.",
@@ -902,8 +903,9 @@ function answerBlock(change: Change, whole: boolean, floor: number = GLOBAL_CONF
     "Judgement rules:",
     // wording: session
     `- Raise every defect you can show from the code with confidence ${Math.min(floor, POSSIBLE_CONFIDENCE_FLOOR)} or higher. Set confidence honestly.${floor > POSSIBLE_CONFIDENCE_FLOOR ? ` Findings under ${floor} are shown as possible issues and never counted.` : " A finding under its cited lens's floor is shown as a possible issue and never counted."}${tier ? " Raise a style, naming, wording, clarity, convention or test coverage item with `tier` `observation`." : ""} When you are not sure, read more code first.`,
+    "- Before raising any finding claiming an imported module, symbol or file does not exist, check the snapshot with your tools to confirm it is actually absent; never infer absence because a file was omitted from the brief.",
     "- When the change adds several parallel pieces (similar queries, sibling branches, a set of guards), compare them: the one that differs from its siblings without a reason is often the bug.",
-    "- Each finding covers one concrete failure path. Do not bundle unrelated defects into one finding, and do not split one defect into multiple findings.",
+    "- Each finding covers one atomic claim (one violated invariant, one trigger, one causal path and one minimal repair) on one concrete failure path. Do not bundle unrelated defects into one finding, and do not split one defect into multiple findings.",
     "- Keep real bugs in test code (broken assertions, skipped or broken fixtures, test setup masking real regressions); only skip test-coverage nits asking for extra tests.",
   ].join("\n");
 }

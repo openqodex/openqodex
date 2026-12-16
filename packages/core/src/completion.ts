@@ -594,13 +594,14 @@ export function modelCompletionRecord(args: {
   const add = (line: string) => {
     if (!missing.includes(line)) missing.push(line);
   };
-  // A refusal anywhere ends the review as incomplete; the attempts before
-  // it keep their usage.
+  // A refusal on a required pass ends the review as incomplete; the attempts
+  // before it keep their usage. Optional passes (:deep and verifier:reconcile)
+  // fail open and never void a complete review.
   args.attempts.forEach((a, i) => {
-    if (a.outcome === "refused") add(budgetRefusedLine(a.purpose, i + 1));
+    if (a.outcome === "refused" && !a.optional) add(budgetRefusedLine(a.purpose, i + 1));
   });
   args.second?.attempts.forEach((a, i) => {
-    if (a.outcome === "refused") add(`the second reviewer: ${budgetRefusedLine(a.purpose, i + 1)}`);
+    if (a.outcome === "refused" && !a.optional) add(`the second reviewer: ${budgetRefusedLine(a.purpose, i + 1)}`);
   });
   if (args.failure) add(args.failure);
   if (args.attempts.length === 0 && !(args.coverage.exempt && args.coverage.hunks === 0 && args.candidates.total === 0)) add("no model call was made");
