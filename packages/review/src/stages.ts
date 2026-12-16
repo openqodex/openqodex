@@ -12,6 +12,7 @@ import { MAX_BRIEF_BYTES, longestBrief, obligations, unitsOf, citedDigest } from
 import { modelToolEntry } from "./model-loop.js";
 import { failureCause } from "./outcome.js";
 import type { StagedCause } from "./outcome.js";
+import { redactStored } from "./redact.js";
 import { usageTotals } from "./usage.js";
 import type { CallRecord, ReviewerRole, ToolLogEntry } from "./usage.js";
 
@@ -42,14 +43,23 @@ export type SavedVerifyBatch = {
   roleBase: string;
   answer: VerifyAnswer;
 };
+export type CheckpointReviewer = {
+  driver: string;
+  model?: string | null;
+  effort?: string | null;
+};
 export type StagedCheckpointData = {
   version: 1;
+  changeId?: string;
+  reviewer?: CheckpointReviewer;
   finders: SavedFinderPass[];
   verifiers: SavedVerifyBatch[];
 };
 export type StagedCheckpoint = {
   initial?: StagedCheckpointData | null;
-  save?: (data: StagedCheckpointData) => void;
+  load?: (ctx: { changeId: string; reviewer: CheckpointReviewer }) => StagedCheckpointData | null;
+  save?: (data: StagedCheckpointData, ctx: { changeId: string; reviewer: CheckpointReviewer }) => boolean | void;
+  reviewer?: CheckpointReviewer;
 };
 
 export function verifyBatchCheckpointKey(batch: VerifyBatch, roleBase: string): string {
@@ -847,6 +857,34 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     const waiters: (() => void)[] = [];
     const wake = () => { while (waiters.length > 0) waiters.shift()!(); };
 
+    const activeReviewer = args.checkpoint?.reviewer;
+    let rawLoadedCheckpoint: StagedCheckpointData | null = null;
+    try {
+      rawLoadedCheckpoint =
+        args.checkpoint?.load && activeReviewer
+          ? args.checkpoint.load({ changeId: args.change.id, reviewer: activeReviewer })
+          : args.checkpoint?.initial ?? null;
+    } catch {
+      rawLoadedCheckpoint = null;
+    }
+    const checkpointMatches = (data: StagedCheckpointData | null): data is StagedCheckpointData => {
+      if (data === null || data.version !== 1) return false;
+      if (activeReviewer !== undefined) {
+        if (data.changeId !== args.change.id) return false;
+        if (
+          !data.reviewer ||
+          data.reviewer.driver !== activeReviewer.driver ||
+          (data.reviewer.model ?? null) !== (activeReviewer.model ?? null) ||
+          (data.reviewer.effort ?? null) !== (activeReviewer.effort ?? null)
+        ) {
+          return false;
+        }
+      } else if (data.changeId !== undefined && data.changeId !== args.change.id) {
+        return false;
+      }
+      return true;
+    };
+    const loadedCheckpoint = checkpointMatches(rawLoadedCheckpoint) ? rawLoadedCheckpoint : null;
     const savedFinders = new Map<string, SavedFinderPass>();
     const savedVerifiers = new Map<string, SavedVerifyBatch>();
     let resumedFinders = 0;
@@ -862,12 +900,16 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     const persistCheckpoint = () => {
       if (breach !== null || !args.checkpoint?.save) return;
       try {
+        const payload: StagedCheckpointData = {
+          version: 1,
+          changeId: args.change.id,
+          ...(activeReviewer ? { reviewer: activeReviewer } : {}),
+          finders: [...savedFinders.values()],
+          verifiers: [...savedVerifiers.values()],
+        };
         args.checkpoint.save(
-          structuredClone({
-            version: 1,
-            finders: [...savedFinders.values()],
-            verifiers: [...savedVerifiers.values()],
-          }),
+          redactStored(structuredClone(payload), args.secrets),
+          { changeId: args.change.id, reviewer: activeReviewer ?? { driver: "unknown" } },
         );
       } catch {
         // Checkpoint saving is best-effort and never breaks the review.
@@ -883,14 +925,17 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       const pass = "all" as const;
       const passRole = `finder:${unit.id}:${pass}` as const;
       const expectedHunkIds = unit.digest ? [unit.digest.id] : unit.hunks.map((h) => h.id);
+      const unitHasFragments = unit.hunks.some((h) => h.fragment !== undefined);
       try {
-        const savedCandidate = args.checkpoint?.initial?.finders?.find(
-          (entry) =>
-            entry.unitId === unit.id &&
-            entry.passRole === passRole &&
-            Array.isArray(entry.hunkIds) &&
-            arraysEqual(entry.hunkIds, expectedHunkIds),
-        );
+        const savedCandidate = !unitHasFragments
+          ? loadedCheckpoint?.finders?.find(
+              (entry) =>
+                entry.unitId === unit.id &&
+                entry.passRole === passRole &&
+                Array.isArray(entry.hunkIds) &&
+                arraysEqual(entry.hunkIds, expectedHunkIds),
+            )
+          : undefined;
         if (savedCandidate !== undefined && !stopped("find")) {
           let allowedLenses = args.manifest.lenses.map((lens) => lens.name);
           try {
@@ -1081,43 +1126,47 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           const carriedDelivered = acceptedRun.talk.carried
             .slice(0, Math.max(0, (acceptedRun.session.sentRounds ?? acceptedRun.talk.rounds) - 1))
             .flat();
-          const coveredIds = new Set([
-            ...acceptedRun.briefCarried.map((h) => h.id),
-            ...acceptedRun.digestCarried.map((h) => h.id),
-          ]);
-          const deliveredRefs: HunkRef[] = [];
-          const seenDelivered = new Set<string>();
-          for (const h of carriedDelivered) {
-            const ref = unit.hunks.find(
-              (u) =>
-                u.path === h.path &&
-                u.start === h.start &&
-                u.end === h.end &&
-                JSON.stringify(u.deletion) === JSON.stringify(h.deletion),
-            );
-            if (ref && !seenDelivered.has(ref.id)) {
-              seenDelivered.add(ref.id);
-              deliveredRefs.push(ref);
+          const allExamined = Boolean(unit.digest) || unit.hunks.every((h) => h.exempt || answer!.examined.includes(h.id));
+          const remainingUndelivered = undelivered(unit, acceptedRun.briefCarried, acceptedRun.talk.trace, carriedDelivered);
+          if (!unitHasFragments && allExamined && remainingUndelivered.length === 0) {
+            const coveredIds = new Set([
+              ...acceptedRun.briefCarried.map((h) => h.id),
+              ...acceptedRun.digestCarried.map((h) => h.id),
+            ]);
+            const deliveredRefs: HunkRef[] = [];
+            const seenDelivered = new Set<string>();
+            for (const h of carriedDelivered) {
+              const ref = unit.hunks.find(
+                (u) =>
+                  u.path === h.path &&
+                  u.start === h.start &&
+                  u.end === h.end &&
+                  JSON.stringify(u.deletion) === JSON.stringify(h.deletion),
+              );
+              if (ref && !seenDelivered.has(ref.id)) {
+                seenDelivered.add(ref.id);
+                deliveredRefs.push(ref);
+              }
             }
-          }
-          if (!unit.digest) {
-            for (const u of unit.hunks) {
-              if (u.exempt || coveredIds.has(u.id) || seenDelivered.has(u.id)) continue;
-              seenDelivered.add(u.id);
-              deliveredRefs.push(u);
+            if (!unit.digest) {
+              for (const u of unit.hunks) {
+                if (u.exempt || coveredIds.has(u.id) || seenDelivered.has(u.id)) continue;
+                seenDelivered.add(u.id);
+                deliveredRefs.push(u);
+              }
             }
+            savedFinders.set(`${unit.id}\0${passRole}`, {
+              unitId: unit.id,
+              passRole,
+              hunkIds: expectedHunkIds,
+              answer,
+              briefCarried: acceptedRun.briefCarried,
+              digestCarried: acceptedRun.digestCarried,
+              delivered: deliveredRefs,
+              ...(acceptedRun.dropped?.length ? { dropped: acceptedRun.dropped } : {}),
+            });
+            persistCheckpoint();
           }
-          savedFinders.set(`${unit.id}\0${passRole}`, {
-            unitId: unit.id,
-            passRole,
-            hunkIds: expectedHunkIds,
-            answer,
-            briefCarried: acceptedRun.briefCarried,
-            digestCarried: acceptedRun.digestCarried,
-            delivered: deliveredRefs,
-            ...(acceptedRun.dropped?.length ? { dropped: acceptedRun.dropped } : {}),
-          });
-          persistCheckpoint();
         }
         if (answer === null) {
           causes.push({ cause: last !== null ? lastCause : !began && stopped("find") ? stoppedCause("find") : "deadline_timeout", unit: unit.id });
@@ -1146,7 +1195,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       const { batch, brief: briefText, roleBase, label, order } = job;
       const [group, unitIndex, batchIndex] = order;
       const checkpointKey = verifyBatchCheckpointKey(batch, roleBase);
-      const savedBatch = args.checkpoint?.initial?.verifiers?.find((entry) => entry.key === checkpointKey);
+      const savedBatch = loadedCheckpoint?.verifiers?.find((entry) => entry.key === checkpointKey);
       if (savedBatch !== undefined && !stopped("verify")) {
         const checked = checkVerifyAnswer(savedBatch.answer, batch, citationChange, read, lineCount, scan, {
           instructions: args.instructions,

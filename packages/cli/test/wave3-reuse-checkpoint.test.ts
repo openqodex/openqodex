@@ -16,7 +16,7 @@ import {
   writeHomeCheckpoint,
 } from "../src/receipts.js";
 import { runReview } from "../src/review-run.js";
-import { cli, sandbox, type Sandbox } from "./init-helpers.js";
+import { cli, git, sandbox, type Sandbox } from "./init-helpers.js";
 import { removeTempDirs } from "../../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -53,6 +53,7 @@ afterEach(() => {
 });
 
 function makeCountingDriver(opts: {
+  name?: string;
   failUnitMatch?: RegExp;
   raiseFinding?: boolean;
   onStart?: (count: number) => void;
@@ -61,7 +62,7 @@ function makeCountingDriver(opts: {
   let findCalls = 0;
   const seenFindBriefs: string[] = [];
   const driver: ReviewerDriver = {
-    name: "claude",
+    name: opts.name ?? "claude",
     traced: true,
     detect: async () => ({ ok: true, version: "9.9.9", bin: "/fake/claude" }),
     start({ snapshotDir }): ReviewerSession {
@@ -148,15 +149,21 @@ function makeCountingDriver(opts: {
 describe("Wave 3.2: home checkpoint storage", () => {
   it("reads, writes, deletes, refuses invalid/symlink/oversized checkpoints, and prunes stale checkpoints", () => {
     const key = "a".repeat(64);
-    const data = { version: 1 as const, finders: [], verifiers: [] };
-    writeHomeCheckpoint(s.oqHome, s.repo, key, data);
+    const data = {
+      version: 1 as const,
+      changeId: "e".repeat(64),
+      reviewer: { driver: "claude", model: "opus", effort: "medium" },
+      finders: [],
+      verifiers: [],
+    };
+    expect(writeHomeCheckpoint(s.oqHome, s.repo, key, data)).toBe(true);
     expect(readHomeCheckpoint(s.oqHome, s.repo, key)).toEqual(data);
 
     // Invalid keys refused.
     expect(readHomeCheckpoint(s.oqHome, s.repo, "not-hex")).toBeNull();
     expect(() => writeHomeCheckpoint(s.oqHome, s.repo, "../escape", data)).toThrow();
 
-    // Oversized checkpoint (> 2 MB) is refused on write without overwriting.
+    // Oversized checkpoint (> 2 MB) returns false and is not written.
     const bigData = {
       version: 1 as const,
       finders: [
@@ -174,7 +181,7 @@ describe("Wave 3.2: home checkpoint storage", () => {
       verifiers: [],
     };
     const keyBig = "b".repeat(64);
-    writeHomeCheckpoint(s.oqHome, s.repo, keyBig, bigData);
+    expect(writeHomeCheckpoint(s.oqHome, s.repo, keyBig, bigData)).toBe(false);
     expect(readHomeCheckpoint(s.oqHome, s.repo, keyBig)).toBeNull();
 
     // Delete removes checkpoint.
@@ -192,7 +199,7 @@ describe("Wave 3.2: home checkpoint storage", () => {
 
     // Pruning removes checkpoints older than 30 days.
     const oldKey = "d".repeat(64);
-    writeHomeCheckpoint(s.oqHome, s.repo, oldKey, data);
+    expect(writeHomeCheckpoint(s.oqHome, s.repo, oldKey, data)).toBe(true);
     const oldPath = homeCheckpointPath(s.oqHome, s.repo, oldKey);
     const past = new Date(Date.now() - 35 * 24 * 3600_000);
     utimesSync(oldPath, past, past);
@@ -319,10 +326,11 @@ describe("Wave 3.2b: --reuse, --fresh, and cross-run finding diffs", () => {
     expect(fifth.starts).toBe(1);
     expect(stderrText).toContain("No verified report matches this change and policy; running a fresh review.");
     // Cross-run finding diff printed because previous had 0 findings and new review has 1.
-    expect(stdoutText).toContain("Compared to previous review: 1 new, 0 recurring, 0 resolved.");
+    expect(stdoutText).toContain("Compared to previous review: 1 new, 0 recurring, 0 not seen again.");
+    expect(stdoutText).not.toContain("resolved.");
   }, 60_000);
 
-  it("saves mid-review checkpoint on incomplete staged run, resumes on re-run, deletes on complete, and bypasses with --fresh", async () => {
+  it("saves mid-review checkpoint on incomplete staged run, resumes on re-run, deletes on complete, and resets+re-saves with --fresh", async () => {
     // Make two large-enough files (~45 KB each) so staged review splits them into 2 units (u1 and u2).
     writeFileSync(join(s.repo, "a.ts"), `${Array.from({ length: 700 }, (_, i) => `export const a_${i} = "${"x".repeat(55)}";`).join("\n")}\n`);
     writeFileSync(join(s.repo, "b.ts"), `${Array.from({ length: 700 }, (_, i) => `export const b_${i} = "${"y".repeat(55)}";`).join("\n")}\n`);
@@ -340,16 +348,34 @@ describe("Wave 3.2b: --reuse, --fresh, and cross-run finding diffs", () => {
       drivers: [run1.driver],
     });
     expect(code1).toBe(2);
-    expect(stderrText).toContain("Saved progress for 1 completed unit; re-run the same command to resume, or pass --fresh to start over.");
+    expect(stderrText).toContain("Saved progress (1 finder pass); re-run the same command to resume, or pass --fresh to start over.");
 
     // Verify a checkpoint file exists under <home>/checkpoints/.
     const cpRoot = join(s.oqHome, "checkpoints");
     const repoFolders = readdirSync(cpRoot);
     expect(repoFolders).toHaveLength(1);
-    const cpFiles = readdirSync(join(cpRoot, repoFolders[0]!));
+    const cpRepoDir = join(cpRoot, repoFolders[0]!);
+    const cpFiles = readdirSync(cpRepoDir);
     expect(cpFiles).toHaveLength(1);
 
-    // Run with --fresh ignores the saved checkpoint and runs both units (fails b.ts again, keeps fresh behavior).
+    // Run with --fresh when ALL units fail: deletes existing checkpoint and does NOT print "Saved progress".
+    stderrText = "";
+    const freshFailAll = makeCountingDriver({ failUnitMatch: /### h\d+ [ab]\.ts/ });
+    const codeFreshFailAll = await runReview({
+      flags: global,
+      scope: {},
+      noGraph: true,
+      timeoutMs: 60_000,
+      stages: "staged",
+      fresh: true,
+      drivers: [freshFailAll.driver],
+    });
+    expect(codeFreshFailAll).toBe(2);
+    expect(stderrText).not.toContain("Resumed");
+    expect(stderrText).not.toContain("Saved progress");
+    expect(existsSync(cpRepoDir) ? readdirSync(cpRepoDir) : []).toEqual([]);
+
+    // Run with --fresh when a.ts succeeds and b.ts fails: starts fresh AND saves the fresh run's progress.
     stderrText = "";
     const freshRun = makeCountingDriver({ failUnitMatch: /### h\d+ b\.ts/ });
     const codeFresh = await runReview({
@@ -364,8 +390,26 @@ describe("Wave 3.2b: --reuse, --fresh, and cross-run finding diffs", () => {
     expect(codeFresh).toBe(2);
     expect(freshRun.seenFindBriefs.some((t) => /### h\d+ a\.ts/.test(t))).toBe(true);
     expect(stderrText).not.toContain("Resumed");
+    expect(stderrText).toContain("Saved progress (1 finder pass); re-run the same command to resume, or pass --fresh to start over.");
+    expect(readdirSync(cpRepoDir)).toHaveLength(1);
 
-    // Run 2 without --fresh resumes u1 (a.ts) without spawning a finder for a.ts, finishes b.ts, and deletes the checkpoint.
+    // Mixed-model refusal: running with codex must NOT resume claude's checkpoint.
+    stderrText = "";
+    const codexRun = makeCountingDriver({ name: "codex", failUnitMatch: /### h\d+ b\.ts/ });
+    const codeCodex = await runReview({
+      flags: global,
+      scope: {},
+      noGraph: true,
+      timeoutMs: 60_000,
+      stages: "staged",
+      reviewer: "codex",
+      drivers: [codexRun.driver],
+    });
+    expect(codeCodex).toBe(2);
+    expect(codexRun.seenFindBriefs.some((t) => /### h\d+ a\.ts/.test(t))).toBe(true);
+    expect(stderrText).not.toContain("Resumed");
+
+    // Run 2 without --fresh on claude resumes u1 (a.ts) without spawning a finder for a.ts, finishes b.ts, and deletes the checkpoint.
     stderrText = "";
     const run2 = makeCountingDriver();
     const code2 = await runReview({
@@ -380,8 +424,102 @@ describe("Wave 3.2b: --reuse, --fresh, and cross-run finding diffs", () => {
     expect(run2.seenFindBriefs.some((t) => /### h\d+ a\.ts/.test(t))).toBe(false);
     expect(run2.seenFindBriefs.some((t) => /### h\d+ b\.ts/.test(t))).toBe(true);
     expect(stderrText).toContain("Resumed 1 completed finder pass from checkpoint");
-    // Checkpoint deleted on completion (and empty folder may also be pruned by cleanup).
-    const cpRepoDir = join(cpRoot, repoFolders[0]!);
-    expect(existsSync(cpRepoDir) ? readdirSync(cpRepoDir) : []).toEqual([]);
+    // Checkpoint for claude deleted on completion.
+    const remainingFiles = existsSync(cpRepoDir) ? readdirSync(cpRepoDir) : [];
+    expect(remainingFiles).not.toContain(cpFiles[0]);
+  }, 60_000);
+
+  it("skips cross-run finding diff when base branch differs", async () => {
+    writeFileSync(join(s.repo, "a.ts"), "export const a = 10;\n");
+    const { global } = parseFlags(["--cwd", s.repo, "--no-color", "--no-install"], {});
+
+    // Run 1 against initial commit (base SHA A) with a finding.
+    const first = makeCountingDriver({ raiseFinding: true });
+    const code1 = await runReview({
+      flags: global,
+      scope: {},
+      noGraph: true,
+      timeoutMs: 60_000,
+      stages: "one-step",
+      drivers: [first.driver],
+    });
+    expect(code1).toBe(0);
+
+    // Advance main with a new commit so base SHA changes to B, then edit a.ts on top of B.
+    git(s.repo, "add", "a.ts");
+    git(s.repo, "commit", "-q", "-m", "advance base");
+    writeFileSync(join(s.repo, "a.ts"), "export const a = 20;\n");
+
+    stdoutText = "";
+    stderrText = "";
+    const second = makeCountingDriver({ raiseFinding: false });
+    const code2 = await runReview({
+      flags: global,
+      scope: {},
+      noGraph: true,
+      timeoutMs: 60_000,
+      stages: "one-step",
+      drivers: [second.driver],
+    });
+    expect(code2).toBe(0);
+    expect(stdoutText).not.toContain("Compared to previous review:");
+  }, 60_000);
+
+  it("does not reopen a verified report under --reuse when --intent-file content differs", async () => {
+    writeFileSync(join(s.repo, "a.ts"), "export const a = 42;\n");
+    const intentA = join(s.root, "intent-a.md");
+    const intentB = join(s.root, "intent-b.md");
+    writeFileSync(intentA, "Refactor constant a for latency.\n");
+    writeFileSync(intentB, "Change constant a for billing.\n");
+
+    const { global } = parseFlags(["--cwd", s.repo, "--no-color", "--no-install"], {});
+
+    // Run 1 with intentA.
+    const first = makeCountingDriver();
+    const code1 = await runReview({
+      flags: global,
+      scope: {},
+      noGraph: true,
+      timeoutMs: 60_000,
+      stages: "one-step",
+      intentFile: intentA,
+      drivers: [first.driver],
+    });
+    expect(code1).toBe(0);
+    expect(first.starts).toBe(1);
+
+    // Run 2 with --reuse and same intentA reopens with 0 sessions.
+    stderrText = "";
+    const second = makeCountingDriver();
+    const code2 = await runReview({
+      flags: global,
+      scope: {},
+      noGraph: true,
+      timeoutMs: 60_000,
+      stages: "one-step",
+      intentFile: intentA,
+      reuse: true,
+      drivers: [second.driver],
+    });
+    expect(code2).toBe(0);
+    expect(second.starts).toBe(0);
+    expect(stderrText).toContain("Reopened verified report from");
+
+    // Run 3 with --reuse and different intentB must NOT reopen; runs fresh.
+    stderrText = "";
+    const third = makeCountingDriver();
+    const code3 = await runReview({
+      flags: global,
+      scope: {},
+      noGraph: true,
+      timeoutMs: 60_000,
+      stages: "one-step",
+      intentFile: intentB,
+      reuse: true,
+      drivers: [third.driver],
+    });
+    expect(code3).toBe(0);
+    expect(third.starts).toBe(1);
+    expect(stderrText).toContain("No verified report matches this change and policy; running a fresh review.");
   }, 60_000);
 });

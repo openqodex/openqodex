@@ -27,10 +27,11 @@
 //     buries real bugs in notes, or the finder is not told how to group,
 //     raise or rule out a change, or to check the siblings of a fixed piece.
 import { describe, expect, it } from "vitest";
-import { buildFindBrief, buildVerifyBrief, FINDER_CONFIDENCE_FLOOR, hunkRows, verifyPartDistance } from "./brief-staged.js";
+import { buildFindBrief, buildVerifyBrief, FINDER_CONFIDENCE_FLOOR, hunkRows, setFragmentSource, verifyPartDistance } from "./brief-staged.js";
 import type { StagedBriefArgs, VerifyBatch } from "./brief-staged.js";
 import { buildReviewerBrief } from "./brief.js";
 import { readCoverage, singlePassCoverage } from "./completion.js";
+import { textByteLine } from "./delivery.js";
 import { checkSubmission } from "./finalize.js";
 import { redactSecrets } from "./redact.js";
 import { makeChange, makeConfig, makeManifest, makeScan, SECRET, SQL_CANDIDATE } from "./test-fixtures.js";
@@ -744,4 +745,60 @@ it("keeps same-file cited evidence hunks and line_end overlaps at distance 0 in 
   const otherDeletion = { id: "h6", path: "app/search.py", start: 40, end: 41, deletion: { id: "app/search.py#1", oldStart: 400, oldEnd: 410 } };
   expect(verifyPartDistance(matchingDeletion, [finderCandidate])).toBe(-1);
   expect(verifyPartDistance(otherDeletion, [finderCandidate])).toBe(Infinity);
+});
+
+it("computes minimum distance across multiple evidence citations for fragment hunks", () => {
+  const line10 = "const earlierHelper = 10;";
+  const line20 = `${"const pad = 1; ".repeat(2)}const fragmentBug = runUnsafe();${" // pad".repeat(40)}`;
+  const line20Bytes = Buffer.byteLength(line20, "utf8");
+  const fragChange = makeChange({
+    diffs: [
+      {
+        path: "app/big.ts",
+        text: `diff --git a/app/big.ts b/app/big.ts\n--- a/app/big.ts\n+++ b/app/big.ts\n@@ -10 +10 @@\n-old10\n+${line10}\n@@ -20 +20 @@\n-old20\n+${line20}\n`,
+      },
+    ],
+  });
+  setFragmentSource(
+    fragChange,
+    (_path, from, to) => {
+      const entries: [number, string][] = [
+        [10, line10],
+        [20, line20],
+      ];
+      return entries
+        .filter(([line]) => line >= from && line <= to)
+        .map(([line, text]) => ({ line, source: textByteLine(text) }));
+    },
+    [],
+  );
+
+  const fragmentHunk = {
+    id: "h2",
+    path: "app/big.ts",
+    start: 20,
+    end: 20,
+    deletion: false as const,
+    fragment: { from: 1, to: 120 },
+    lineBytes: line20Bytes,
+  };
+  const finderCandidate: VerifyBatch["candidates"][number] = {
+    id: "k1",
+    kind: "finder",
+    foundBy: ["all"],
+    candidate: {
+      ...candidate,
+      file_path: "app/big.ts",
+      line_number: 10,
+      line_end: 10,
+      evidence: [
+        // Evidence 1 matches line 10 (distance 10 from line 20 via fragment.from === 1).
+        { file_path: "app/big.ts", line_number: 10, quote: "const earlierHelper = 10;" },
+        // Evidence 2 matches inside fragment bytes 1..120 on line 20 (distance 0).
+        { file_path: "app/big.ts", line_number: 20, quote: "const fragmentBug = runUnsafe();" },
+      ],
+    },
+  };
+
+  expect(verifyPartDistance(fragmentHunk, [finderCandidate], fragChange)).toBe(0);
 });

@@ -128,6 +128,9 @@ export type LastReview = {
   policy_hash?: string;
   tool_version?: string;
   verdict?: "passed" | "blocked" | "incomplete";
+  base?: string | null;
+  scope?: string;
+  intent_hash?: string | null;
 };
 
 const LAST_REVIEW_KIND = "last-review";
@@ -147,6 +150,9 @@ export function writeHomeLastReview(
     policyHash?: string;
     toolVersion?: string;
     verdict?: "passed" | "blocked" | "incomplete";
+    base?: string | null;
+    scope?: string;
+    intentHash?: string | null;
   },
 ): void {
   const record: LastReview = {
@@ -159,6 +165,9 @@ export function writeHomeLastReview(
     ...(run.policyHash !== undefined ? { policy_hash: run.policyHash } : {}),
     ...(run.toolVersion !== undefined ? { tool_version: run.toolVersion } : {}),
     ...(run.verdict !== undefined ? { verdict: run.verdict } : {}),
+    ...(run.base !== undefined ? { base: run.base } : {}),
+    ...(run.scope !== undefined ? { scope: run.scope } : {}),
+    ...(run.intentHash !== undefined ? { intent_hash: run.intentHash } : {}),
   };
   writeRecord(home, LAST_REVIEW_KIND, repoRoot, [LAST_REVIEW], record);
 }
@@ -177,7 +186,10 @@ export function readHomeLastReview(home: string, repoRoot: string): LastReview |
     HEX_KEY.test(value.report_sha256) &&
     (value.policy_hash === undefined || typeof value.policy_hash === "string") &&
     (value.tool_version === undefined || typeof value.tool_version === "string") &&
-    (value.verdict === undefined || value.verdict === "passed" || value.verdict === "blocked" || value.verdict === "incomplete");
+    (value.verdict === undefined || value.verdict === "passed" || value.verdict === "blocked" || value.verdict === "incomplete") &&
+    (value.base === undefined || value.base === null || typeof value.base === "string") &&
+    (value.scope === undefined || typeof value.scope === "string") &&
+    (value.intent_hash === undefined || value.intent_hash === null || typeof value.intent_hash === "string");
   return ok ? (value as LastReview) : "unverified";
 }
 
@@ -221,6 +233,16 @@ export function homeCheckpointPath(home: string, repoRoot: string, key: string):
   return join(home, CHECKPOINT_KIND, repoId(repoRoot), `${key}.json`);
 }
 
+function isValidCheckpointReviewer(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const r = value as Record<string, unknown>;
+  return (
+    typeof r.driver === "string" &&
+    (r.model === undefined || r.model === null || typeof r.model === "string") &&
+    (r.effort === undefined || r.effort === null || typeof r.effort === "string")
+  );
+}
+
 export function readHomeCheckpoint(home: string, repoRoot: string, key: string): StagedCheckpointData | null {
   if (!HEX_KEY.test(key)) return null;
   try {
@@ -231,6 +253,8 @@ export function readHomeCheckpoint(home: string, repoRoot: string, key: string):
       value === null ||
       typeof value !== "object" ||
       value.version !== 1 ||
+      (value.changeId !== undefined && typeof value.changeId !== "string") ||
+      (value.reviewer !== undefined && !isValidCheckpointReviewer(value.reviewer)) ||
       !Array.isArray(value.finders) ||
       !Array.isArray(value.verifiers)
     ) {
@@ -242,16 +266,21 @@ export function readHomeCheckpoint(home: string, repoRoot: string, key: string):
   }
 }
 
-export function writeHomeCheckpoint(home: string, repoRoot: string, key: string, data: StagedCheckpointData): void {
+export function writeHomeCheckpoint(home: string, repoRoot: string, key: string, data: StagedCheckpointData): boolean {
   if (!HEX_KEY.test(key)) throw new Error("a checkpoint needs a 64-hex key");
   const text = `${JSON.stringify(data)}\n`;
-  if (Buffer.byteLength(text, "utf8") > MAX_CHECKPOINT_BYTES) return;
-  const guard = homeGuard(home, true);
-  guard.write(homeCheckpointPath(home, repoRoot, key), text, {
-    mode: 0o600,
-    folderMode: 0o700,
-    wider: closeWider(guard, home),
-  });
+  if (Buffer.byteLength(text, "utf8") > MAX_CHECKPOINT_BYTES) return false;
+  try {
+    const guard = homeGuard(home, true);
+    guard.write(homeCheckpointPath(home, repoRoot, key), text, {
+      mode: 0o600,
+      folderMode: 0o700,
+      wider: closeWider(guard, home),
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function deleteHomeCheckpoint(home: string, repoRoot: string, key: string): void {

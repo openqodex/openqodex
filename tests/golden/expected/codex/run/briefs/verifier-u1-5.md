@@ -140,14 +140,6 @@ used at infra/main.tf:23 (by name, unverified: the same name may be another thin
 
 #### the: 7 snapshot files
 
-used at db/migrations/001\_create\_items.sql:1 (by name, unverified: the same name may be another thing)
-
-```
-1	-- The items table of the production Postgres database.
-2	CREATE TABLE IF NOT EXISTS items (
-3	    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-```
-
 used at deploy/deployment.yaml:63 (by name, unverified: the same name may be another thing)
 
 ```
@@ -225,6 +217,14 @@ used at scripts/deploy.sh:2 (by name, unverified: the same name may be another t
 2	# Copies the app to the deploy folder and lists what was deployed.
 3	set -euo pipefail
 4	
+```
+
+used at db/migrations/001\_create\_items.sql:1 (by name, unverified: the same name may be another thing)
+
+```
+1	-- The items table of the production Postgres database.
+2	CREATE TABLE IF NOT EXISTS items (
+3	    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
 ```
 
 ### scripts/deploy.sh
@@ -381,6 +381,10 @@ Refute any other candidate on an unchanged line: its defect was there before thi
 When you confirm, keep the candidate's cause and consequence as its claim and evidence show them.
 Name each step by its code: the call, the exception, the keyword, the field.
 Correct a detail only when you cite the line that refutes it, and say so in `reason`.
+Keep each confirmed finding focused on one concrete failure path: keep `problem` on that failure path, `consequence` to one concise impact sentence, and `fix` to one concise fix sentence, without restating `problem` in `consequence` or `fix`.
+For `tier` `finding`, require a reachable trigger and an observable wrong result: wrong data, a crash, a security flaw, a resource leak, a broken public or API contract, a broken written repo rule, or a doc or comment contradiction.
+Refute speculative or hypothetical edge cases that cannot occur given the code's actual callers, types, or upstream guards.
+Do not refute real `minor` defects (a real bug that surfaces rarely is still a `finding` with severity `minor`), doc contradictions, broken written rules, broken public contracts, or real bugs in test code (wrong assertions, broken fixtures, test setup masking regressions).
 Refute when the code shows the claim is wrong or the path cannot happen. Cite the line that shows why.
 A claim that a value is a placeholder, missing or redacted, where the copy reads `[redacted]`, is refuted.
 Check for an upstream guard, an unreachable branch, an already validated value, or generic "missing X" without a concrete path.
@@ -424,8 +428,8 @@ The example's code and claims are illustrations. Use the candidates and code fro
   "verdicts": [
     {
       "id": "c15",
-      "verdict": "confirmed",
       "reason": "infra/main.tf:28 builds SQL from request input without a bound parameter.",
+      "verdict": "confirmed",
       "duplicate_of": null,
       "severity": "critical",
       "category": "security",
@@ -449,8 +453,8 @@ Fields:
 - `change_id`: `597352237e51`.
 - `verdicts`: exactly one entry per candidate id in this batch.
 - `id`: the candidate's id, unchanged.
-- `verdict`: `confirmed`, `refuted` or `unresolved`. Scanner candidates allow only `confirmed` or `refuted`.
-- `reason`: one or two sentences explaining the verdict, with the file and line that show it.
+- `reason`: write this first, before choosing `verdict`. Use one or two sentences explaining the evidence (with file and line) that supports the verdict.
+- `verdict`: `confirmed`, `refuted` or `unresolved`, chosen from `reason`. Scanner candidates allow only `confirmed` or `refuted`.
 - `duplicate_of`: another confirmed id in this batch for the same problem. Otherwise omit it or set null.
 - `severity`: impact according to the scale above.
 - `category`: `bug`, `security`, `performance`, `maintainability` or `style`: the kind of the problem as the code shows it, whatever the candidate said.
@@ -460,7 +464,7 @@ Fields:
 - A confirmed finding starts on an added or modified line or a deletion anchor. Overlapping the change is insufficient.
 - `line_end`: optional end of the range, at least `line_number`. It must exist and span at most 200 lines.
 - `title`: a short noun phrase naming the problem.
-- `problem`: what is wrong. `consequence`: why it matters, and to whom. `fix`: what to change.
+- `problem`: what is wrong on this one concrete failure path. `consequence`: one concise sentence on why it matters and to whom, without restating `problem`. `fix`: one concise sentence on what to change, without restating `problem`.
   When you confirm, keep the candidate's cause and consequence as its claim and evidence show them.
   Name each step by its code: the call, the exception, the keyword, the field.
   Correct a detail only when you cite the line that refutes it, and say so in `reason`.
@@ -471,8 +475,8 @@ Fields:
 Writing rules:
 - At most 20 words per sentence.
 - At most 3 sentences in `problem`.
-- At most 2 sentences in `consequence`.
-- At most 2 sentences in `fix`.
+- At most 1 sentence in `consequence`.
+- At most 1 sentence in `fix`.
 - At most 2 sentences in `reason`.
 - Use the active voice and name the actor. Say one fact per sentence. Use the same word for the same thing every time.
 A script checks the next two rules and sends back every break:

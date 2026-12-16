@@ -479,7 +479,7 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
 
   if (opts.findingDiff && opts.findingDiff.newCount + opts.findingDiff.recurringCount + opts.findingDiff.absentCount > 0) {
     blockFindings.push(
-      `Compared to previous review: ${opts.findingDiff.newCount} new, ${opts.findingDiff.recurringCount} recurring, ${opts.findingDiff.absentCount} resolved.`,
+      `Compared to previous review: ${opts.findingDiff.newCount} new, ${opts.findingDiff.recurringCount} recurring, ${opts.findingDiff.absentCount} not seen again.`,
     );
   }
 

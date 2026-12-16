@@ -175,14 +175,15 @@ function changesOutsideRuntime(before, after) {
 }
 
 // What a developer edits after installing, in every agent's files, both scopes.
-// Legacy global instruction files (home/.claude/CLAUDE.md, home/.codex/AGENTS.md)
-// and project-level user-repo/AGENTS.md are optional: 0.30.0+ moved user-scope
-// instructions into the repo's CLAUDE.md and AGENTS.md instead of writing the
-// global files.
+// 0.30.0+ moved user-scope instructions into the repo's CLAUDE.md and AGENTS.md
+// instead of writing global instruction files (home/.claude/CLAUDE.md and
+// home/.codex/AGENTS.md). Keep required/optional checks version-aware.
+const [fromMajor, fromMinor] = from.split(".").map(Number);
+const is030Plus = fromMajor > 0 || (fromMajor === 0 && fromMinor >= 30);
 const EDITS = [
   { path: "home/.openqodex/config.yaml", edit: (p) => writeFileSync(p, "# my laptop\nupdate: on # keep me current\nreviewer_web: off\n") },
-  { path: "home/.claude/CLAUDE.md", edit: (p) => appendFileSync(p, "\nMy own rule for Claude.\n"), optional: true, marker: "My own rule for Claude." },
-  { path: "home/.codex/AGENTS.md", edit: (p) => appendFileSync(p, "\nMy own rule for Codex.\n"), optional: true, marker: "My own rule for Codex." },
+  { path: "home/.claude/CLAUDE.md", edit: (p) => appendFileSync(p, "\nMy own rule for Claude.\n"), optional: is030Plus, marker: "My own rule for Claude." },
+  { path: "home/.codex/AGENTS.md", edit: (p) => appendFileSync(p, "\nMy own rule for Codex.\n"), optional: is030Plus, marker: "My own rule for Codex." },
   { path: "home/.cursor/skills/openqodex/SKILL.md", edit: (p) => appendFileSync(p, "\nMy own note for Cursor.\n") },
   { path: "home/Documents/Cline/Rules/openqodex.md", edit: (p) => appendFileSync(p, "\nMy own note for Cline.\n") },
   {
@@ -196,7 +197,7 @@ const EDITS = [
     },
   },
   { path: "user-repo/CLAUDE.md", edit: (p) => appendFileSync(p, "\nThe team's own rule.\n"), marker: "The team's own rule." },
-  { path: "user-repo/AGENTS.md", edit: (p) => appendFileSync(p, "\nThe team's own Codex rule.\n"), optional: true, marker: "The team's own Codex rule." },
+  { path: "user-repo/AGENTS.md", edit: (p) => appendFileSync(p, "\nThe team's own Codex rule.\n"), optional: !is030Plus, marker: "The team's own Codex rule." },
   { path: "user-repo/.openqodex/config.yaml", edit: (p) => appendFileSync(p, "\n# chosen by the team\n") },
   { path: "user-repo/.openqodex/custom-instructions.md", edit: (p) => appendFileSync(p, "\nPayments code needs a second look.\n") },
   { path: "project-repo/.claude/skills/openqodex/SKILL.md", edit: (p) => appendFileSync(p, "\nThe team's note for Claude.\n") },

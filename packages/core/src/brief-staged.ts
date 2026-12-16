@@ -802,12 +802,17 @@ export function verifyPartDistance(h: HunkRef, candidates: VerifyCandidate[], ch
       const quotes = item.candidate.evidence.filter((e) => e.file_path === h.path && !e.removed);
       if (quotes.length) {
         const all = candidates.flatMap((c) => c.kind === "finder" ? c.candidate.evidence.filter((e) => e.file_path === h.path && !e.removed) : []);
+        let bestDist = Infinity;
         for (const evidence of quotes) for (const match of bestMatch(matchingQuote(change, h.path, evidence, all), evidence)) {
-          if (match.line === h.start && match.from <= h.fragment.to && match.to >= h.fragment.from) return Math.abs(match.line - evidence.line_number);
-          if (match.line > h.end && h.fragment.to === h.lineBytes) return match.line - h.end;
-          if (match.line < h.start && h.fragment.from === 1) return h.start - match.line;
+          if (match.line === h.start && match.from <= h.fragment.to && match.to >= h.fragment.from) {
+            bestDist = Math.min(bestDist, Math.abs(match.line - evidence.line_number));
+          } else if (match.line > h.end && h.fragment.to === h.lineBytes) {
+            bestDist = Math.min(bestDist, match.line - h.end);
+          } else if (match.line < h.start && h.fragment.from === 1) {
+            bestDist = Math.min(bestDist, h.start - match.line);
+          }
         }
-        return Infinity;
+        return bestDist;
       }
     }
     if (typeof deletion === "object") return item.kind === "finder" && item.candidate.evidence.some((e) => e.removed && e.file_path === h.path && e.line_number >= deletion.oldStart && e.line_number <= deletion.oldEnd) ? -1 : Infinity;

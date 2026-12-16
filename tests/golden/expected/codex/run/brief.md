@@ -181,14 +181,6 @@ used at infra/main.tf:42 (by name, unverified: the same name may be another thin
 
 #### name: 9 snapshot files
 
-used at .github/workflows/ci.yml:1 (by name, unverified: the same name may be another thing)
-
-```
-1	name: ci
-2	
-3	on:
-```
-
 used at app/server.py:26 (by name, unverified: the same name may be another thing)
 
 ```
@@ -209,14 +201,12 @@ used at app/server.py:36 (by name, unverified: the same name may be another thin
 38	    if row is None:
 ```
 
-used at db/migrations/001\_create\_items.sql:4 (by name, unverified: the same name may be another thing)
+used at .github/workflows/ci.yml:1 (by name, unverified: the same name may be another thing)
 
 ```
-2	CREATE TABLE IF NOT EXISTS items (
-3	    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-4	    name text NOT NULL,
-5	    price numeric(10, 2) NOT NULL,
-6	    created_at timestamptz NOT NULL DEFAULT now()
+1	name: ci
+2	
+3	on:
 ```
 
 used at deploy/deployment.yaml:4 (by name, unverified: the same name may be another thing)
@@ -285,6 +275,16 @@ used at package.json:2 (by name, unverified: the same name may be another thing)
 2	  "name": "demo-shop",
 3	  "version": "1.0.0",
 4	  "private": true,
+```
+
+used at db/migrations/001\_create\_items.sql:4 (by name, unverified: the same name may be another thing)
+
+```
+2	CREATE TABLE IF NOT EXISTS items (
+3	    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+4	    name text NOT NULL,
+5	    price numeric(10, 2) NOT NULL,
+6	    created_at timestamptz NOT NULL DEFAULT now()
 ```
 
 ### Dockerfile
@@ -471,32 +471,6 @@ used at scripts/deploy.sh:9 (by name, unverified: the same name may be another t
 
 #### app: 5 snapshot files
 
-used at .github/workflows/ci.yml:22 (by name, unverified: the same name may be another thing)
-
-```
-20	          python-version: "3.12"
-21	      - run: pip install -r requirements.txt
-22	      - run: python -m compileall app
-```
-
-used at Dockerfile:8 (by name, unverified: the same name may be another thing)
-
-```
-6	ADD requirements.txt .
-7	RUN pip install -r requirements.txt
-8	COPY app ./app
-9	
-10	EXPOSE 5000
-```
-
-used at Dockerfile:11 (by name, unverified: the same name may be another thing)
-
-```
-9	
-10	EXPOSE 5000
-11	CMD ["python", "-m", "flask", "--app", "app.server", "run", "--host", "0.0.0.0"]
-```
-
 used at app/server.py:7 (by name, unverified: the same name may be another thing)
 
 ```
@@ -525,6 +499,32 @@ used at app/server.py:32 (by name, unverified: the same name may be another thin
 32	@app.get("/items/<int:item_id>")
 33	def get_item(item_id):
 34	    with get_db() as conn:
+```
+
+used at .github/workflows/ci.yml:22 (by name, unverified: the same name may be another thing)
+
+```
+20	          python-version: "3.12"
+21	      - run: pip install -r requirements.txt
+22	      - run: python -m compileall app
+```
+
+used at Dockerfile:8 (by name, unverified: the same name may be another thing)
+
+```
+6	ADD requirements.txt .
+7	RUN pip install -r requirements.txt
+8	COPY app ./app
+9	
+10	EXPOSE 5000
+```
+
+used at Dockerfile:11 (by name, unverified: the same name may be another thing)
+
+```
+9	
+10	EXPOSE 5000
+11	CMD ["python", "-m", "flask", "--app", "app.server", "run", "--host", "0.0.0.0"]
 ```
 
 used at deploy/deployment.yaml:7 (by name, unverified: the same name may be another thing)
@@ -929,14 +929,6 @@ used at app/server.py:22 (by name, unverified: the same name may be another thin
 
 #### flask: 4 snapshot files
 
-used at Dockerfile:11 (by name, unverified: the same name may be another thing)
-
-```
-9	
-10	EXPOSE 5000
-11	CMD ["python", "-m", "flask", "--app", "app.server", "run", "--host", "0.0.0.0"]
-```
-
 used at app/server.py:3 (by name, unverified: the same name may be another thing)
 
 ```
@@ -945,6 +937,14 @@ used at app/server.py:3 (by name, unverified: the same name may be another thing
 3	from flask import Flask, jsonify, request
 4	
 5	from app.search import search
+```
+
+used at Dockerfile:11 (by name, unverified: the same name may be another thing)
+
+```
+9	
+10	EXPOSE 5000
+11	CMD ["python", "-m", "flask", "--app", "app.server", "run", "--host", "0.0.0.0"]
 ```
 
 used at requirements.txt:1 (by name, unverified: the same name may be another thing)
@@ -1018,23 +1018,6 @@ used at app/server.py:36 (by name, unverified: the same name may be another thin
 38	    if row is None:
 ```
 
-used at db/migrations/001\_create\_items.sql:1 (by name, unverified: the same name may be another thing)
-
-```
-1	-- The items table of the production Postgres database.
-2	CREATE TABLE IF NOT EXISTS items (
-3	    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-```
-
-used at db/migrations/001\_create\_items.sql:2 (by name, unverified: the same name may be another thing)
-
-```
-1	-- The items table of the production Postgres database.
-2	CREATE TABLE IF NOT EXISTS items (
-3	    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-4	    name text NOT NULL,
-```
-
 used at deploy/deployment.yaml:56 (by name, unverified: the same name may be another thing)
 
 ```
@@ -1053,6 +1036,23 @@ used at deploy/deployment.yaml:60 (by name, unverified: the same name may be ano
 60	              path: /items
 61	              port: 5000
 62	---
+```
+
+used at db/migrations/001\_create\_items.sql:1 (by name, unverified: the same name may be another thing)
+
+```
+1	-- The items table of the production Postgres database.
+2	CREATE TABLE IF NOT EXISTS items (
+3	    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+```
+
+used at db/migrations/001\_create\_items.sql:2 (by name, unverified: the same name may be another thing)
+
+```
+1	-- The items table of the production Postgres database.
+2	CREATE TABLE IF NOT EXISTS items (
+3	    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+4	    name text NOT NULL,
 ```
 
 ### infra/main.tf
@@ -1530,7 +1530,7 @@ Fields:
 - `confidence`: 0 to 1, set honestly. Findings at 0.7 or higher, and at a cited lens's floor, count toward the verdict. Findings from 0.5 up to the floor are shown as possible issues and never counted. Findings under 0.5 are dropped.
 - `file_path` and `line_number` point at the exact line of code with the problem, on a line this change added or modified or next to a deletion. `line_end` (optional) closes a range.
 - `title`: a short noun phrase naming the problem.
-- `problem`: what is wrong. `consequence`: why it matters, and to whom. `fix`: what to change.
+- `problem`: what is wrong on this one concrete failure path. `consequence`: one concise sentence on why it matters and to whom, without restating `problem`. `fix`: one concise sentence on what to change, without restating `problem`.
 - `suggested_change`: the literal replacement for the cited lines when the fix fits in them, else null.
 - `source`: null for your own finding, the candidate's token when raising a candidate, or `lens:<name>`.
 - `candidate`: the candidate id when the finding raises one; its token must equal `source`.
@@ -1539,8 +1539,8 @@ Fields:
 Writing rules:
 - At most 20 words per sentence.
 - At most 3 sentences in `problem`.
-- At most 2 sentences in `consequence`.
-- At most 2 sentences in `fix`.
+- At most 1 sentence in `consequence`.
+- At most 1 sentence in `fix`.
 - At most 2 sentences in `reason`.
 - Use the active voice and name the actor. Say one fact per sentence. Use the same word for the same thing every time.
 A script checks the next two rules and sends back every break:
@@ -1550,4 +1550,5 @@ A script checks the next two rules and sends back every break:
 Judgement rules:
 - Raise every defect you can show from the code with confidence 0.5 or higher. Set confidence honestly. Findings under 0.7 are shown as possible issues and never counted. When you are not sure, read more code first.
 - When the change adds several parallel pieces (similar queries, sibling branches, a set of guards), compare them: the one that differs from its siblings without a reason is often the bug.
-- One finding per problem.
+- Each finding covers one concrete failure path. Do not bundle unrelated defects into one finding, and do not split one defect into multiple findings.
+- Keep real bugs in test code (broken assertions, skipped or broken fixtures, test setup masking real regressions); only skip test-coverage nits asking for extra tests.

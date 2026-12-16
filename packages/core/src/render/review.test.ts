@@ -91,7 +91,8 @@ describe("diffReportFindings and receipt diff line", () => {
       md: "/tmp/report.md",
       findingDiff: { newCount: 1, recurringCount: 2, absentCount: 3 },
     });
-    expect(withDiff).toContain("Compared to previous review: 1 new, 2 recurring, 3 resolved.");
+    expect(withDiff).toContain("Compared to previous review: 1 new, 2 recurring, 3 not seen again.");
+    expect(withDiff).not.toContain("resolved");
 
     const withZeroDiff = renderReceipt(baseReport([]), {
       html: "/tmp/report.html",

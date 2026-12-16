@@ -128,7 +128,7 @@ import type { Neighbourhood } from "./neighbourhood.js";
 import { SURFACE_BLOCK_BYTES, renderSurfaceBlock } from "./surfaces.js";
 import { longestBrief, obligations, partBudget, unitsOf } from "./units.js";
 import { fileProgress, REVIEW_SESSIONS_CONCURRENCY, runStagedReview } from "./stages.js";
-import type { StagedCheckpoint, VerdictRecord } from "./stages.js";
+import type { CheckpointReviewer, StagedCheckpoint, VerdictRecord } from "./stages.js";
 import { createSessionPool } from "./session-pool.js";
 import type { SessionPool } from "./session-pool.js";
 import { modelEvidence } from "./evidence.js";
@@ -1500,8 +1500,22 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         const activeUnitCount = units.filter((u) => !(u.hunks.length > 0 && u.hunks.every((h) => h.exempt))).length;
         say(`Reviewer: ${label}; staged review, ${activeUnitCount} ${activeUnitCount === 1 ? "unit" : "units"}, ${activeUnitCount} finder ${activeUnitCount === 1 ? "session" : "sessions"}, then verifiers; this takes several minutes`);
         const acquireSeatSlot = sharedSessionPool !== null && ctx.seat !== null ? () => sharedSessionPool.acquire(`seat:${ctx.seat}`) : null;
+        const checkpointReviewer: CheckpointReviewer = agent
+          ? { driver: agent.driver.name, model: tuned.model ?? null, effort: tuned.effort ?? null }
+          : { driver: keyed?.provider ?? "model", model: model!.reviewer.model, effort: null };
+        const stagedCheckpoint: StagedCheckpoint | undefined = inputs.checkpoint
+          ? {
+              ...inputs.checkpoint,
+              reviewer: checkpointReviewer,
+              ...(inputs.checkpoint.save
+                ? {
+                    save: (data, ctx) => inputs.checkpoint!.save!(redactStored(data, p.secrets), ctx),
+                  }
+                : {}),
+            }
+          : undefined;
         const stagedRun = await runStagedReview({
-          snapshotDir: prep.snapshot.tree, change, citationChange: full, scan, config, manifest: stagedManifest, secrets: p.secrets, deadline, now: deps.now, traced, model: model !== null, timedOut: inputs.timedOut, confidenceFloor: inputs.confidenceFloor, instructions: instructions.text, instructionFiles: instructions.files, ...(inputs.sessionConcurrency !== undefined ? { sessionConcurrency: inputs.sessionConcurrency } : {}), ...(acquireSeatSlot ? { acquireSession: acquireSeatSlot } : {}), ...(inputs.checkpoint ? { checkpoint: inputs.checkpoint } : {}), say, stopped: () => stopped || unserved !== null || unchecked !== null,
+          snapshotDir: prep.snapshot.tree, change, citationChange: full, scan, config, manifest: stagedManifest, secrets: p.secrets, deadline, now: deps.now, traced, model: model !== null, timedOut: inputs.timedOut, confidenceFloor: inputs.confidenceFloor, instructions: instructions.text, instructionFiles: instructions.files, ...(inputs.sessionConcurrency !== undefined ? { sessionConcurrency: inputs.sessionConcurrency } : {}), ...(acquireSeatSlot ? { acquireSession: acquireSeatSlot } : {}), ...(stagedCheckpoint ? { checkpoint: stagedCheckpoint } : {}), say, stopped: () => stopped || unserved !== null || unchecked !== null,
           inventory, units, findBrief,
           onUnits: (units) => ctx.emit({ type: "staged-units", units }),
           // The verifier also gets the code around every changed file its

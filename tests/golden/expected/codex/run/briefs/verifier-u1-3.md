@@ -156,32 +156,6 @@ declared at app/server.py:21 (by name, unverified: the same name may be another 
 
 #### app: 5 snapshot files
 
-used at .github/workflows/ci.yml:22 (by name, unverified: the same name may be another thing)
-
-```
-20	          python-version: "3.12"
-21	      - run: pip install -r requirements.txt
-22	      - run: python -m compileall app
-```
-
-used at Dockerfile:8 (by name, unverified: the same name may be another thing)
-
-```
-6	ADD requirements.txt .
-7	RUN pip install -r requirements.txt
-8	COPY app ./app
-9	
-10	EXPOSE 5000
-```
-
-used at Dockerfile:11 (by name, unverified: the same name may be another thing)
-
-```
-9	
-10	EXPOSE 5000
-11	CMD ["python", "-m", "flask", "--app", "app.server", "run", "--host", "0.0.0.0"]
-```
-
 used at app/server.py:7 (by name, unverified: the same name may be another thing)
 
 ```
@@ -210,6 +184,32 @@ used at app/server.py:32 (by name, unverified: the same name may be another thin
 32	@app.get("/items/<int:item_id>")
 33	def get_item(item_id):
 34	    with get_db() as conn:
+```
+
+used at .github/workflows/ci.yml:22 (by name, unverified: the same name may be another thing)
+
+```
+20	          python-version: "3.12"
+21	      - run: pip install -r requirements.txt
+22	      - run: python -m compileall app
+```
+
+used at Dockerfile:8 (by name, unverified: the same name may be another thing)
+
+```
+6	ADD requirements.txt .
+7	RUN pip install -r requirements.txt
+8	COPY app ./app
+9	
+10	EXPOSE 5000
+```
+
+used at Dockerfile:11 (by name, unverified: the same name may be another thing)
+
+```
+9	
+10	EXPOSE 5000
+11	CMD ["python", "-m", "flask", "--app", "app.server", "run", "--host", "0.0.0.0"]
 ```
 
 used at deploy/deployment.yaml:7 (by name, unverified: the same name may be another thing)
@@ -321,14 +321,6 @@ used at app/server.py:22 (by name, unverified: the same name may be another thin
 
 #### name: 9 snapshot files
 
-used at .github/workflows/ci.yml:1 (by name, unverified: the same name may be another thing)
-
-```
-1	name: ci
-2	
-3	on:
-```
-
 used at app/server.py:26 (by name, unverified: the same name may be another thing)
 
 ```
@@ -349,14 +341,12 @@ used at app/server.py:36 (by name, unverified: the same name may be another thin
 38	    if row is None:
 ```
 
-used at db/migrations/001\_create\_items.sql:4 (by name, unverified: the same name may be another thing)
+used at .github/workflows/ci.yml:1 (by name, unverified: the same name may be another thing)
 
 ```
-2	CREATE TABLE IF NOT EXISTS items (
-3	    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-4	    name text NOT NULL,
-5	    price numeric(10, 2) NOT NULL,
-6	    created_at timestamptz NOT NULL DEFAULT now()
+1	name: ci
+2	
+3	on:
 ```
 
 used at deploy/deployment.yaml:4 (by name, unverified: the same name may be another thing)
@@ -427,6 +417,16 @@ used at package.json:2 (by name, unverified: the same name may be another thing)
 4	  "private": true,
 ```
 
+used at db/migrations/001\_create\_items.sql:4 (by name, unverified: the same name may be another thing)
+
+```
+2	CREATE TABLE IF NOT EXISTS items (
+3	    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+4	    name text NOT NULL,
+5	    price numeric(10, 2) NOT NULL,
+6	    created_at timestamptz NOT NULL DEFAULT now()
+```
+
 #### CREATE: 2 snapshot files
 
 used at db/migrations/001\_create\_items.sql:2 (by name, unverified: the same name may be another thing)
@@ -490,23 +490,6 @@ used at app/server.py:36 (by name, unverified: the same name may be another thin
 38	    if row is None:
 ```
 
-used at db/migrations/001\_create\_items.sql:1 (by name, unverified: the same name may be another thing)
-
-```
-1	-- The items table of the production Postgres database.
-2	CREATE TABLE IF NOT EXISTS items (
-3	    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-```
-
-used at db/migrations/001\_create\_items.sql:2 (by name, unverified: the same name may be another thing)
-
-```
-1	-- The items table of the production Postgres database.
-2	CREATE TABLE IF NOT EXISTS items (
-3	    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-4	    name text NOT NULL,
-```
-
 used at deploy/deployment.yaml:56 (by name, unverified: the same name may be another thing)
 
 ```
@@ -525,6 +508,23 @@ used at deploy/deployment.yaml:60 (by name, unverified: the same name may be ano
 60	              path: /items
 61	              port: 5000
 62	---
+```
+
+used at db/migrations/001\_create\_items.sql:1 (by name, unverified: the same name may be another thing)
+
+```
+1	-- The items table of the production Postgres database.
+2	CREATE TABLE IF NOT EXISTS items (
+3	    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+```
+
+used at db/migrations/001\_create\_items.sql:2 (by name, unverified: the same name may be another thing)
+
+```
+1	-- The items table of the production Postgres database.
+2	CREATE TABLE IF NOT EXISTS items (
+3	    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+4	    name text NOT NULL,
 ```
 
 ### app/search.py
@@ -902,14 +902,6 @@ used at app/server.py:22 (by name, unverified: the same name may be another thin
 
 #### flask: 4 snapshot files
 
-used at Dockerfile:11 (by name, unverified: the same name may be another thing)
-
-```
-9	
-10	EXPOSE 5000
-11	CMD ["python", "-m", "flask", "--app", "app.server", "run", "--host", "0.0.0.0"]
-```
-
 used at app/server.py:3 (by name, unverified: the same name may be another thing)
 
 ```
@@ -918,6 +910,14 @@ used at app/server.py:3 (by name, unverified: the same name may be another thing
 3	from flask import Flask, jsonify, request
 4	
 5	from app.search import search
+```
+
+used at Dockerfile:11 (by name, unverified: the same name may be another thing)
+
+```
+9	
+10	EXPOSE 5000
+11	CMD ["python", "-m", "flask", "--app", "app.server", "run", "--host", "0.0.0.0"]
 ```
 
 used at requirements.txt:1 (by name, unverified: the same name may be another thing)
@@ -1062,6 +1062,10 @@ Refute any other candidate on an unchanged line: its defect was there before thi
 When you confirm, keep the candidate's cause and consequence as its claim and evidence show them.
 Name each step by its code: the call, the exception, the keyword, the field.
 Correct a detail only when you cite the line that refutes it, and say so in `reason`.
+Keep each confirmed finding focused on one concrete failure path: keep `problem` on that failure path, `consequence` to one concise impact sentence, and `fix` to one concise fix sentence, without restating `problem` in `consequence` or `fix`.
+For `tier` `finding`, require a reachable trigger and an observable wrong result: wrong data, a crash, a security flaw, a resource leak, a broken public or API contract, a broken written repo rule, or a doc or comment contradiction.
+Refute speculative or hypothetical edge cases that cannot occur given the code's actual callers, types, or upstream guards.
+Do not refute real `minor` defects (a real bug that surfaces rarely is still a `finding` with severity `minor`), doc contradictions, broken written rules, broken public contracts, or real bugs in test code (wrong assertions, broken fixtures, test setup masking regressions).
 Refute when the code shows the claim is wrong or the path cannot happen. Cite the line that shows why.
 A claim that a value is a placeholder, missing or redacted, where the copy reads `[redacted]`, is refuted.
 Check for an upstream guard, an unreachable branch, an already validated value, or generic "missing X" without a concrete path.
@@ -1105,8 +1109,8 @@ The example's code and claims are illustrations. Use the candidates and code fro
   "verdicts": [
     {
       "id": "c1",
-      "verdict": "confirmed",
       "reason": "app/config.py:2 builds SQL from request input without a bound parameter.",
+      "verdict": "confirmed",
       "duplicate_of": null,
       "severity": "critical",
       "category": "security",
@@ -1130,8 +1134,8 @@ Fields:
 - `change_id`: `597352237e51`.
 - `verdicts`: exactly one entry per candidate id in this batch.
 - `id`: the candidate's id, unchanged.
-- `verdict`: `confirmed`, `refuted` or `unresolved`. Scanner candidates allow only `confirmed` or `refuted`.
-- `reason`: one or two sentences explaining the verdict, with the file and line that show it.
+- `reason`: write this first, before choosing `verdict`. Use one or two sentences explaining the evidence (with file and line) that supports the verdict.
+- `verdict`: `confirmed`, `refuted` or `unresolved`, chosen from `reason`. Scanner candidates allow only `confirmed` or `refuted`.
 - `duplicate_of`: another confirmed id in this batch for the same problem. Otherwise omit it or set null.
 - `severity`: impact according to the scale above.
 - `category`: `bug`, `security`, `performance`, `maintainability` or `style`: the kind of the problem as the code shows it, whatever the candidate said.
@@ -1141,7 +1145,7 @@ Fields:
 - A confirmed finding starts on an added or modified line or a deletion anchor. Overlapping the change is insufficient.
 - `line_end`: optional end of the range, at least `line_number`. It must exist and span at most 200 lines.
 - `title`: a short noun phrase naming the problem.
-- `problem`: what is wrong. `consequence`: why it matters, and to whom. `fix`: what to change.
+- `problem`: what is wrong on this one concrete failure path. `consequence`: one concise sentence on why it matters and to whom, without restating `problem`. `fix`: one concise sentence on what to change, without restating `problem`.
   When you confirm, keep the candidate's cause and consequence as its claim and evidence show them.
   Name each step by its code: the call, the exception, the keyword, the field.
   Correct a detail only when you cite the line that refutes it, and say so in `reason`.
@@ -1152,8 +1156,8 @@ Fields:
 Writing rules:
 - At most 20 words per sentence.
 - At most 3 sentences in `problem`.
-- At most 2 sentences in `consequence`.
-- At most 2 sentences in `fix`.
+- At most 1 sentence in `consequence`.
+- At most 1 sentence in `fix`.
 - At most 2 sentences in `reason`.
 - Use the active voice and name the actor. Say one fact per sentence. Use the same word for the same thing every time.
 A script checks the next two rules and sends back every break:

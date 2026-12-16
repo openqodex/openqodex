@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { buildVerifyBrief, completionRecord, readCoverage, stagedDiffCache } from "@openqodex/core";
@@ -537,5 +537,196 @@ describe("Wave 3.2a: Issue #571 mid-review checkpoint and resume", () => {
     expect(verifyBatchCheckpointKey(batchA, "verifier:u1:1")).toBe(verifyBatchCheckpointKey(batchA, "verifier:u1:1"));
     expect(verifyBatchCheckpointKey(batchA, "verifier:u1:1")).not.toBe(verifyBatchCheckpointKey(batchB, "verifier:u1:1"));
     expect(verifyBatchCheckpointKey(batchA, "verifier:u1:1")).not.toBe(verifyBatchCheckpointKey(batchA, "verifier:u1:2"));
+  });
+
+  it("refuses to save a finder pass when hunks remain undelivered or when the unit has byte fragments", async () => {
+    // Case A: finder brief carries nothing and deliverRanges cannot deliver h1 (snapshot lacks a.txt),
+    // so h1 remains undelivered when the finder finishes. It must NOT be saved to the checkpoint.
+    const f1 = makeSetup(undefined, ["a.txt"]);
+    rmSync(join(f1.dir, "a.txt"), { force: true });
+    const units1: ReviewUnit[] = [
+      { id: "u1", files: ["a.txt"], hunks: [{ id: "h1", path: "a.txt", start: 1, end: 1, deletion: false }], diffBytes: 20 },
+    ];
+    f1.args.inventory = units1[0]!.hunks;
+    f1.args.units = units1;
+    f1.args.findBrief = (unit, pass) => ({ text: JSON.stringify({ unit, pass }), diffFiles: new Set(), carried: [] });
+    f1.change.diffs = [];
+    f1.args.model = false;
+    f1.args.traced = false;
+    f1.args.openSession = () => ({
+      send: async () => ({
+        finalText: JSON.stringify({
+          version: "find-2",
+          change_id: f1.change.id,
+          unit: "u1",
+          examined: ["h1"],
+          analysis: [{ hunks: ["h1"], changed: "Changed.", could_break: "None.", outcome: "ruled_out", why: "Ok." }],
+          candidates: [],
+        }),
+        calls: [],
+        usage: { turns: 1, input_tokens: 1, output_tokens: 1, cost_usd: null },
+        sessionId: "s1",
+        failure: null,
+      }),
+      close: () => {},
+    });
+    const saved1: StagedCheckpointData[] = [];
+    f1.args.checkpoint = {
+      initial: null,
+      save: (data) => {
+        saved1.push(structuredClone(data));
+      },
+    };
+    const res1 = await runStagedReview(f1.args);
+    const cov1 = readCoverage({
+      change: f1.change,
+      trace: [],
+      obligations: res1.obligations,
+      briefCarried: res1.briefCarried,
+      delivered: res1.delivered,
+    });
+    expect(cov1.unread.length).toBeGreaterThan(0);
+    expect(saved1.every((d) => d.finders.length === 0)).toBe(true);
+
+    // Case B: unit containing a byte-fragment hunk must neither be saved nor resumed.
+    const f2 = makeSetup(undefined, ["a.txt"]);
+    const fragHunk = {
+      id: "h1",
+      path: "a.txt",
+      start: 1,
+      end: 1,
+      deletion: false as const,
+      fragment: { from: 1, to: 10 },
+      lineBytes: 50,
+    };
+    const units2: ReviewUnit[] = [{ id: "u1", files: ["a.txt"], hunks: [fragHunk], diffBytes: 20 }];
+    f2.args.inventory = [fragHunk];
+    f2.args.units = units2;
+    const saved2: StagedCheckpointData[] = [];
+    f2.args.checkpoint = {
+      initial: null,
+      save: (data) => {
+        saved2.push(structuredClone(data));
+      },
+    };
+    await runStagedReview(f2.args);
+    expect(saved2.every((d) => d.finders.length === 0)).toBe(true);
+  });
+
+  it("refuses to resume a checkpoint saved by a different reviewer driver/model/effort (mixed-model refusal)", async () => {
+    const files = ["a.txt", "b.txt"];
+    let savedCheckpoint: StagedCheckpointData | null = null;
+    const units: ReviewUnit[] = [
+      { id: "u1", files: ["a.txt"], hunks: [{ id: "h1", path: "a.txt", start: 1, end: 1, deletion: false }], diffBytes: 20 },
+      { id: "u2", files: ["b.txt"], hunks: [{ id: "h2", path: "b.txt", start: 1, end: 1, deletion: false }], diffBytes: 20 },
+    ];
+
+    const run1 = makeSetup((answer, _req, brief) => {
+      if (answer.version === "find-2" && brief.unit?.files.includes("b.txt")) {
+        throw new Error("simulated timeout on unit 2");
+      }
+      return answer;
+    }, files);
+    run1.args.inventory = [...units[0]!.hunks, ...units[1]!.hunks];
+    run1.args.units = units;
+    run1.args.sessionConcurrency = 1;
+    run1.args.checkpoint = {
+      reviewer: { driver: "claude", model: "opus", effort: "medium" },
+      load: () => null,
+      save: (data) => {
+        savedCheckpoint = structuredClone(data);
+      },
+    };
+    await runStagedReview(run1.args);
+    expect(savedCheckpoint).not.toBeNull();
+    expect(savedCheckpoint!.reviewer).toEqual({ driver: "claude", model: "opus", effort: "medium" });
+    expect(savedCheckpoint!.changeId).toBe(run1.change.id);
+
+    // Run 2 serves with codex: even if load returns claude's checkpoint, runStagedReview fails closed and re-runs u1 live.
+    const run2 = makeSetup(undefined, files);
+    run2.change.id = run1.change.id;
+    run2.change.shortId = run1.change.shortId;
+    run2.args.inventory = [...units[0]!.hunks, ...units[1]!.hunks];
+    run2.args.units = units;
+    run2.args.sessionConcurrency = 1;
+    run2.args.checkpoint = {
+      reviewer: { driver: "codex", model: "gpt-5", effort: "medium" },
+      load: () => savedCheckpoint,
+    };
+    const res2 = await runStagedReview(run2.args);
+    expect(res2.missing).toEqual([]);
+    expect(run2.openedRoles.filter((r) => r.startsWith("finder:u1:"))).toHaveLength(1);
+    expect(run2.says.some((s) => s.includes("Resumed"))).toBe(false);
+  });
+
+  it("refuses to resume a checkpoint saved for a different changeId even when unit and hunk IDs match", async () => {
+    const files = ["a.txt"];
+    let savedCheckpoint: StagedCheckpointData | null = null;
+    const units: ReviewUnit[] = [
+      { id: "u1", files: ["a.txt"], hunks: [{ id: "h1", path: "a.txt", start: 1, end: 1, deletion: false }], diffBytes: 20 },
+    ];
+    const run1 = makeSetup(undefined, files);
+    run1.args.inventory = units[0]!.hunks;
+    run1.args.units = units;
+    run1.args.checkpoint = {
+      initial: null,
+      save: (data) => {
+        savedCheckpoint = structuredClone(data);
+      },
+    };
+    await runStagedReview(run1.args);
+    expect(savedCheckpoint!.changeId).toBe(run1.change.id);
+
+    const run2 = makeSetup(undefined, files);
+    run2.change.id = "f".repeat(64);
+    run2.change.shortId = "ffffffffffff";
+    run2.args.inventory = units[0]!.hunks;
+    run2.args.units = units;
+    run2.args.checkpoint = {
+      initial: savedCheckpoint,
+    };
+    const res2 = await runStagedReview(run2.args);
+    expect(res2.missing).toEqual([]);
+    expect(run2.openedRoles.filter((r) => r.startsWith("finder:u1:"))).toHaveLength(1);
+    expect(run2.says.some((s) => s.includes("Resumed"))).toBe(false);
+  });
+
+  it("redacts raw secrets from checkpoint data before calling checkpoint.save", async () => {
+    const rawSecret = "sk-live-secret-token-987654321";
+    const f = makeSetup((answer, _req, brief) => {
+      if (answer.version === "find-2" && brief.unit) {
+        return {
+          ...answer,
+          candidates: [
+            {
+              ...candidate("a.txt", `Secret leak ${rawSecret}`),
+              claim: `Leaks ${rawSecret} in log.`,
+              evidence: [{ file_path: "a.txt", line_number: 1, quote: `const k = "${rawSecret}";` }],
+            },
+          ],
+        };
+      }
+      return answer;
+    }, ["a.txt"]);
+    writeFileSync(join(f.dir, "a.txt"), `const k = "${rawSecret}";\n`);
+    const units: ReviewUnit[] = [
+      { id: "u1", files: ["a.txt"], hunks: [{ id: "h1", path: "a.txt", start: 1, end: 1, deletion: false }], diffBytes: 40 },
+    ];
+    f.args.inventory = units[0]!.hunks;
+    f.args.units = units;
+    f.args.secrets = [rawSecret];
+    const savedSnapshots: string[] = [];
+    f.args.checkpoint = {
+      initial: null,
+      save: (data) => {
+        savedSnapshots.push(JSON.stringify(data));
+      },
+    };
+    await runStagedReview(f.args);
+    expect(savedSnapshots.length).toBeGreaterThan(0);
+    for (const json of savedSnapshots) {
+      expect(json).not.toContain(rawSecret);
+      expect(json).toContain("[redacted]");
+    }
   });
 });
