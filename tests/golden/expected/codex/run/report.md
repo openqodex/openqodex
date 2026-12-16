@@ -9,7 +9,7 @@ Summary: Reviewed units u1. The planted operation changes here.
 | Blocks at | none set, warnings only |
 | Examined | all 18 changed ranges |
 | Scanners | 15 scanners ran, 5 had nothing to check |
-| Usage | <SECONDS>, 7 sessions, 0.01M tokens \(7,000 in, 3,500 out\) \(codex, effort medium\) |
+| Usage | <SECONDS>, 8 sessions, 0.01M tokens \(8,000 in, 4,000 out\) \(codex, effort medium\) |
 
 ## Highest severity findings (14)
 
@@ -285,9 +285,9 @@ scripts/deploy.sh: 7 brief, 11 brief
 
 ## Usage
 
-<SECONDS>, 7 sessions, 0.01M tokens \(7,000 in, 3,500 out\) \(codex, effort medium\)
+<SECONDS>, 8 sessions, 0.01M tokens \(8,000 in, 4,000 out\) \(codex, effort medium\)
 
-Reviewer: codex 0.160.0, effort medium, <SECONDS> s, 7 turns, 0.01M tokens \(7,000 in, 3,500 out\)
+Reviewer: codex 0.160.0, effort medium, <SECONDS> s, 8 turns, 0.01M tokens \(8,000 in, 4,000 out\)
 
 ---
 

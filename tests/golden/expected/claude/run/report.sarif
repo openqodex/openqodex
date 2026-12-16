@@ -780,12 +780,12 @@
             "started_at": "<TIMESTAMP>",
             "ended_at": "<TIMESTAMP>",
             "duration_ms": "<DURATION_MS>",
-            "rounds": 7,
+            "rounds": 8,
             "usage": {
-              "turns": 7,
+              "turns": 8,
               "input_tokens": null,
               "output_tokens": null,
-              "cost_usd": 0.07
+              "cost_usd": 0.08
             },
             "sessions": [
               {
@@ -877,6 +877,17 @@
               },
               {
                 "role": "verifier:u1:6",
+                "rounds": 1,
+                "usage": {
+                  "turns": 1,
+                  "input_tokens": null,
+                  "output_tokens": null,
+                  "cost_usd": 0.01
+                },
+                "failure": null
+              },
+              {
+                "role": "verifier:reconcile",
                 "rounds": 1,
                 "usage": {
                   "turns": 1,

@@ -1531,7 +1531,7 @@ Pass: all
 - Safety: check security, secrets, injection, auth, resources, concurrency, unbounded work and performance.
 - Interfaces: check callers and callees, compatibility, removed or changed behaviour, schema, config and API surface.
 - Conventions: skip naming, wording, style and test-coverage nits; focus on behaviour and contracts.
-- Docs: check each changed doc line against the code it describes. Check each doc under "Docs and surfaces this change touches" against the changed code too.
+- Docs: check each changed doc line against the code it describes. Check each doc under "Docs and surfaces this change touches" against the changed code too. Flag wrong commands, flags, defaults, paths, broken examples or missing blocking prerequisites; skip purely editorial wording or phrasing precision tweaks.
 
 ## How to work
 
@@ -1543,11 +1543,12 @@ Then follow each changed condition, mutation, async completion and cleanup throu
 Look across the other hunks of this unit and the code around the change.
 Rows that start with a space are unchanged code. They are there for reading.
 Before judging a changed call, contract, default or fallback, read the other side in the other file.
+Before raising any candidate claiming an imported module, symbol or file does not exist, check the snapshot with your tools to confirm it is actually absent; never infer absence because a file was omitted from the brief.
 When the change fixes one of several similar pieces, check the others. Raise the gap on the changed line and cite the unchanged sibling as evidence.
 Then use "Code around the change", then your tools. Name the question you are answering before each read.
 Raise every defect you can show with a line of code at confidence 0.5 or higher.
 For every defect candidate, state the concrete failure path from the changed code to the broken outcome.
-One candidate per concrete failure path: do not split one defect across multiple candidates, and do not bundle unrelated defects into one candidate.
+One candidate per atomic claim (one violated invariant, one trigger, one causal path and one minimal repair): do not split one defect across multiple candidates, and do not bundle unrelated defects into one candidate.
 Skip naming, wording, style and test-coverage nits.
 Keep real defects in test code (wrong assertions, broken fixtures, test setup masking real regressions); only skip test-coverage nits asking for extra tests.
 A name that does not match its counterpart is a defect, not a nit: report a key, tag, field, flag, route or identifier spelled differently where it is written and where it is read.
@@ -1621,7 +1622,7 @@ Fields:
 - `file_path` and `line_number`: the file and line showing the problem.
 - `line_end`: optional end of the range, at least `line_number`.
 - `title`: a short noun phrase naming the problem.
-- `claim`: what is wrong and why it matters. Name the code that makes it happen at each step, from the changed line to the effect.
+- `claim`: at most 2 concise sentences on the mechanism for this one violated invariant, trigger and causal path. Name the code that makes it happen at each step, from the changed line to the effect; never list secondary unrelated symptoms or speculative side effects.
   When the evidence line itself is the defect, quote its words (a bare `pass`, an empty handler).
 - `evidence`: one to three citations. Each has `file_path`, `line_number` and `quote`.
 - `quote`: the line's text, copied exactly without the diff marker. Set `removed: true` when the change removed it.
@@ -1631,7 +1632,7 @@ Writing rules:
 - At most 20 words per sentence.
 - At most 2 sentences in `changed`.
 - At most 2 sentences in `could_break`.
-- At most 3 sentences in `claim`.
+- At most 2 sentences in `claim`.
 - Use the active voice and name the actor. Say one fact per sentence. Use the same word for the same thing every time.
 A script checks the next two rules and sends back every break:
 - Plain text on one line: no line break, no em dash.

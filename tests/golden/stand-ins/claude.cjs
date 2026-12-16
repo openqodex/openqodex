@@ -94,17 +94,19 @@ function answerForPrompt(prompt) {
   initialBrief ??= prompt.split("## Your answer so far")[0];
   const brief = initialBrief;
   const first = brief.split("\n")[0];
-  const kind = /verif/i.test(first) ? "verify" : /find/i.test(first) ? "find" : "single";
+  const kind = /reconcil/i.test(first) ? "reconcile" : /verif/i.test(first) ? "verify" : /find/i.test(first) ? "find" : "single";
   const change_id = /`change_id`:\s*`([0-9a-f]+)`/.exec(brief)?.[1] ?? /["`]?change_id["`]?\s*[:=]\s*["`]?([0-9a-f]{12,64})/.exec(brief)?.[1] ?? frozen.change_id;
   if (kind === "single") return JSON.stringify({ ...frozen, change_id });
+  if (kind === "reconcile") return JSON.stringify({ version: "reconcile-1", change_id, merges: [] });
   const hunks = [...brief.matchAll(/^###\s+(h\d+)\s+(.+?)\s+(\d+)-(\d+)/gm)].map((m) => ({ id: m[1], file: m[2], start: Number(m[3]), end: Number(m[4]) }));
   const digests = [...brief.matchAll(/^###\s+(d\d+)\s+(.+?) \(structural summary: (json|store)\)/gm)].map((m) => ({ id: m[1], file: m[2] }));
   if (kind === "find") {
     const unit = /\b(u\d+)\b/.exec(first)?.[1] ?? /(?:unit|review unit)[`"\s:*]+(u\d+)/i.exec(brief)?.[1];
     if (!unit) throw new Error("find brief has no unit id");
-    const pass = /\b(all|local|contracts)\b/.exec(first)?.[1] ?? /(?:pass)[`"\s:*]+(all|local|contracts)/i.exec(brief)?.[1];
+    const pass = /\b(all|local|contracts|deep)\b/.exec(first)?.[1] ?? /(?:pass)[`"\s:*]+(all|local|contracts|deep)/i.exec(brief)?.[1];
     if (!pass) throw new Error("find brief has no pass");
     if (process.env.OPENQODEX_STANDIN_FAIL_FINDER === `${unit}:${pass}`) throw new Error("selected finder fails in both sessions");
+    if (pass === "deep") return JSON.stringify({ version: "find-2", change_id, unit, examined: [], analysis: [], candidates: [] });
     const candidates = [];
     const seen = new Set();
     const list = existsSync(join(folder, "find-answers.json")) ? Object.values(JSON.parse(readFileSync(join(folder, "find-answers.json"), "utf8"))).flat() : frozen.findings;
