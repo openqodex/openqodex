@@ -196,9 +196,10 @@ it("accepts a verifier field past its sentence or word limit and only notes it",
   const batch = { file: "a.txt", hunks: hunkRefs(change), candidates: [c] };
   const three = "close shuts down the pool. put raises ShutDown. submit catches it and commits.";
   const check = (fields: object) => checkVerifyAnswer({ version: "verify-1", change_id: change.id, verdicts: [{ ...verdict(c), ...fields }] }, batch, change, snapshotText(dir), lineCounter(dir));
-  expect(check({ problem: three })).toMatchObject({ errors: [], notes: [] });
+  expect(check({ problem: three, consequence: "One impact sentence.", fix: "One fix sentence." })).toMatchObject({ errors: [], notes: [] });
   expect(check({ problem: `${three} Results disappear.` })).toMatchObject({ errors: [], notes: ["candidate k1.problem: has 4 sentences; the limit is 3"] });
-  expect(check({ consequence: three })).toMatchObject({ errors: [], notes: ["candidate k1.consequence: has 3 sentences; the limit is 2"] });
+  expect(check({ consequence: "First impact. Second impact." })).toMatchObject({ errors: [], notes: ["candidate k1.consequence: has 2 sentences; the limit is 1"] });
+  expect(check({ fix: "First fix. Second fix." })).toMatchObject({ errors: [], notes: ["candidate k1.fix: has 2 sentences; the limit is 1"] });
   expect(check({ title: Array(21).fill("word").join(" ") })).toMatchObject({ errors: [], notes: ["candidate k1.title: sentence 1 has 21 words; the limit is 20"] });
 });
 

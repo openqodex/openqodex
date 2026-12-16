@@ -161,7 +161,7 @@ Fields:
 - `confidence`: 0 to 1, set honestly. Findings at 0.7 or higher, and at a cited lens's floor, count toward the verdict. Findings from 0.5 up to the floor are shown as possible issues and never counted. Findings under 0.5 are dropped.
 - `file_path` and `line_number` point at the exact line of code with the problem, on a line this change added or modified or next to a deletion. `line_end` (optional) closes a range.
 - `title`: a short noun phrase naming the problem.
-- `problem`: what is wrong. `consequence`: why it matters, and to whom. `fix`: what to change.
+- `problem`: what is wrong on this one concrete failure path. `consequence`: one concise sentence on why it matters and to whom, without restating `problem`. `fix`: one concise sentence on what to change, without restating `problem`.
 - `suggested_change`: the literal replacement for the cited lines when the fix fits in them, else null.
 - `source`: null for your own finding, the candidate's token when raising a candidate, or `lens:<name>`.
 - `candidate`: the candidate id when the finding raises one; its token must equal `source`.
@@ -171,8 +171,8 @@ Fields:
 Writing rules:
 - At most 20 words per sentence.
 - At most 3 sentences in `problem`.
-- At most 2 sentences in `consequence`.
-- At most 2 sentences in `fix`.
+- At most 1 sentence in `consequence`.
+- At most 1 sentence in `fix`.
 - At most 2 sentences in `reason`.
 - Use the active voice and name the actor. Say one fact per sentence. Use the same word for the same thing every time.
 A script checks the next two rules and sends back every break:
@@ -182,4 +182,5 @@ A script checks the next two rules and sends back every break:
 Judgement rules:
 - Raise every defect you can show from the code with confidence 0.5 or higher. Set confidence honestly. Findings under 0.7 are shown as possible issues and never counted. When you are not sure, read more code first.
 - When the change adds several parallel pieces (similar queries, sibling branches, a set of guards), compare them: the one that differs from its siblings without a reason is often the bug.
-- One finding per problem.
+- Each finding covers one concrete failure path. Do not bundle unrelated defects into one finding, and do not split one defect into multiple findings.
+- Keep real bugs in test code (broken assertions, skipped or broken fixtures, test setup masking real regressions); only skip test-coverage nits asking for extra tests.

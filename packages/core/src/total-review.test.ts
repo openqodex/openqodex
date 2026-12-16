@@ -422,5 +422,5 @@ it("accepts four problem sentences and three consequence sentences, and notes th
   expect(check(withFinding({ problem: `${three} Results disappear.`, consequence: three })).ok).toBe(true);
   const both = check(withFinding({ problem: `${three} Results disappear.`, consequence: three, title: `Pool ${EM} closed` }));
   expect(both.ok ? [] : both.notes.join(" ")).toContain("problem: has 4 sentences; the limit is 3");
-  expect(both.ok ? [] : both.notes.join(" ")).toContain("consequence: has 3 sentences; the limit is 2");
+  expect(both.ok ? [] : both.notes.join(" ")).toContain("consequence: has 3 sentences; the limit is 1");
 });

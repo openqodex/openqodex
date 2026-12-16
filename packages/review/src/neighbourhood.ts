@@ -1,7 +1,7 @@
 // Identifiers on the changed lines, ranked by rarity, with their other
 // declarations and uses. The snapshot is plain files, not a git database.
 import { lstatSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { changedHunks, diffHunks, display, escapeMarkdown, isGeneratedLockfilePath, isTestFile, redactSecrets, secretTexts } from "@openqodex/core";
 import type { Change, ImpactSummary, VerifyCandidate } from "@openqodex/core";
 import { PACKET_DIR, PACKET_ROOT } from "@openqodex/graph";
@@ -527,6 +527,43 @@ export function buildNeighbourhood(args: { change: Change; snapshotDir: string; 
     const flow = { ...(flowBridges.length ? { flowBridges } : {}), ...(flowCallers.length ? { flowCallers } : {}) };
     const graphDeclarations: GraphSites = new Map();
     const graph = graphSites(args.impact, names, graphDeclarations);
+    // Ordering leads from the graph (including likely/possible callers, callees,
+    // references and importers). They prioritize scan order only and never
+    // upgrade a site's certainty or `from` label.
+    const graphLeadFiles = new Set<string>();
+    if (args.impact) {
+      for (const path of [...args.impact.callers, ...(args.impact.possible ?? [])]) {
+        if (!touched.has(path.seed)) continue;
+        for (const site of path.edges[0]?.sites ?? []) graphLeadFiles.add(site.file);
+      }
+      for (const path of args.impact.callees) {
+        if (!touched.has(path.seed)) continue;
+        const edge = path.edges[0];
+        if (!edge) continue;
+        const callee = impactSymbols.get(edge.to);
+        if (callee) graphLeadFiles.add(callee.file);
+        for (const site of edge.sites) graphLeadFiles.add(site.file);
+      }
+      for (const ref of args.impact.references ?? []) {
+        if (!touched.has(ref.seed)) continue;
+        for (const site of ref.edge.sites) graphLeadFiles.add(site.file);
+      }
+      for (const edge of args.impact.importers) {
+        const importer = impactSymbols.get(edge.from);
+        if (importer) graphLeadFiles.add(importer.file);
+        for (const site of edge.sites) graphLeadFiles.add(site.file);
+      }
+    }
+    const touchedDirs = new Set([...touchedFiles].map((f) => posix.dirname(f)));
+    const scanPathRank = (path: string): number => {
+      const testOffset = isTestFile(path) ? 5 : 0;
+      if (graph.has(path) || graphDeclarations.has(path)) return testOffset;
+      if (graphLeadFiles.has(path)) return testOffset + 1;
+      if (touchedFiles.has(path)) return testOffset + 2;
+      if (touchedDirs.has(posix.dirname(path))) return testOffset + 3;
+      return testOffset + 4;
+    };
+    paths.sort((a, b) => scanPathRank(a) - scanPathRank(b) || (a < b ? -1 : a > b ? 1 : 0));
     const maxFiles = args.maxFilesPerSymbol ?? NEIGHBOURHOOD_MAX_FILES_PER_SYMBOL;
     for (const path of paths) {
       if (expired()) break;

@@ -27,7 +27,7 @@
 //     buries real bugs in notes, or the finder is not told how to group,
 //     raise or rule out a change, or to check the siblings of a fixed piece.
 import { describe, expect, it } from "vitest";
-import { buildFindBrief, buildVerifyBrief, FINDER_CONFIDENCE_FLOOR, hunkRows } from "./brief-staged.js";
+import { buildFindBrief, buildVerifyBrief, FINDER_CONFIDENCE_FLOOR, hunkRows, verifyPartDistance } from "./brief-staged.js";
 import type { StagedBriefArgs, VerifyBatch } from "./brief-staged.js";
 import { buildReviewerBrief } from "./brief.js";
 import { readCoverage, singlePassCoverage } from "./completion.js";
@@ -407,8 +407,11 @@ it("asks both sessions to name each causal step and allows three claim and probl
   expect(verifier.match(/keep the candidate's cause and consequence/g)).toHaveLength(2);
   expect(verifier).toContain("Correct a detail only when you cite the line that refutes it");
   expect(verifier).toContain("At most 3 sentences in `problem`");
-  expect(verifier).toContain("At most 2 sentences in `consequence`");
+  expect(verifier).toContain("At most 1 sentence in `consequence`");
+  expect(verifier).toContain("At most 1 sentence in `fix`");
   expect(buildReviewerBrief(args()).text).toContain("At most 3 sentences in `problem`");
+  expect(buildReviewerBrief(args()).text).toContain("At most 1 sentence in `consequence`");
+  expect(buildReviewerBrief(args()).text).toContain("At most 1 sentence in `fix`");
 });
 
 // Failure case: the finder examines hunks without following their combined flow.
@@ -671,4 +674,74 @@ it("skips naming, wording, style and test-coverage nits unless repo rules ask fo
   const withFiles = buildFindBrief(args({ instructionFiles: [{ path: "STYLE.md", text: "Require JSDoc on exports." }] }), unit, "all").text;
   expect(withFiles).toContain("check explicit rules from the repository instructions and convention files. Skip naming, wording, style and test-coverage nits unless those files ask for them.");
   expect(withFiles).toContain("Skip naming, wording, style and test-coverage nits unless the repository instructions or convention files explicitly ask for them.");
+});
+
+it("puts reason before verdict in verify brief JSON and Fields, sets materiality criteria, and protects minor, doc, contract and test bugs", () => {
+  const verifier = buildVerifyBrief(args(), batch).text;
+  const example = answer(verifier);
+  const keys = Object.keys(example.verdicts[0]!);
+  expect(keys.indexOf("reason")).toBeGreaterThan(-1);
+  expect(keys.indexOf("verdict")).toBeGreaterThan(-1);
+  expect(keys.indexOf("reason")).toBeLessThan(keys.indexOf("verdict"));
+  expect(keys.slice(0, 3)).toEqual(["id", "reason", "verdict"]);
+
+  const fieldsSection = verifier.slice(verifier.indexOf("\nFields:\n"));
+  const reasonBullet = fieldsSection.indexOf("\n- `reason`:");
+  const verdictBullet = fieldsSection.indexOf("\n- `verdict`:");
+  expect(reasonBullet).toBeGreaterThan(-1);
+  expect(verdictBullet).toBeGreaterThan(-1);
+  expect(reasonBullet).toBeLessThan(verdictBullet);
+  expect(fieldsSection).toContain("write this first, before choosing `verdict`");
+
+  expect(verifier).toContain("require a reachable trigger and an observable wrong result");
+  expect(verifier).toContain("Refute speculative or hypothetical edge cases");
+  expect(verifier).toContain("Do not refute real `minor` defects");
+  expect(verifier).toContain("doc contradictions, broken written rules, broken public contracts, or real bugs in test code");
+  expect(verifier).toContain("without restating `problem` in `consequence` or `fix`");
+});
+
+it("gives find briefs one-finding-one-defect guidance and protects real test bugs", () => {
+  const finder = buildFindBrief(args(), unit, "all").text;
+  expect(finder).toContain("One candidate per concrete failure path: do not split one defect across multiple candidates, and do not bundle unrelated defects into one candidate.");
+  expect(finder).toContain("Keep real defects in test code (wrong assertions, broken fixtures, test setup masking real regressions); only skip test-coverage nits asking for extra tests.");
+
+  const reviewer = buildReviewerBrief(args()).text;
+  expect(reviewer).toContain("Each finding covers one concrete failure path. Do not bundle unrelated defects into one finding, and do not split one defect into multiple findings.");
+  expect(reviewer).toContain("Keep real bugs in test code (broken assertions, skipped or broken fixtures, test setup masking real regressions); only skip test-coverage nits asking for extra tests.");
+});
+
+it("keeps same-file cited evidence hunks and line_end overlaps at distance 0 in verifyPartDistance", () => {
+  const finderCandidate: VerifyBatch["candidates"][number] = {
+    id: "k1",
+    kind: "finder",
+    foundBy: ["all"],
+    candidate: {
+      ...candidate,
+      file_path: "app/search.py",
+      line_number: 10,
+      line_end: 25,
+      evidence: [
+        { file_path: "app/search.py", line_number: 10, quote: "cur.execute(sql)" },
+        { file_path: "app/search.py", line_number: 210, quote: "cleanup_guard()" },
+        { file_path: "app/search.py", line_number: 310, quote: "old_removed_line()", removed: true },
+      ],
+    },
+  };
+  // Far same-file hunk containing cited non-removed evidence (200 lines away from line_number).
+  const evidenceHunk = { id: "h2", path: "app/search.py", start: 205, end: 215, deletion: false };
+  expect(verifyPartDistance(evidenceHunk, [finderCandidate])).toBe(0);
+
+  // Hunk overlapping line_end (lines 22-30 overlaps candidate range 10-25).
+  const endOverlapHunk = { id: "h3", path: "app/search.py", start: 22, end: 30, deletion: false };
+  expect(verifyPartDistance(endOverlapHunk, [finderCandidate])).toBe(0);
+
+  // Non-deletion hunk at line 310 must NOT match a removed evidence line (old line 310).
+  const nonDeletionAtRemovedLine = { id: "h4", path: "app/search.py", start: 308, end: 312, deletion: false };
+  expect(verifyPartDistance(nonDeletionAtRemovedLine, [finderCandidate])).toBe(308 - 210);
+
+  // Deletion hunk still returns -1 when a removed evidence line falls in [oldStart, oldEnd], else Infinity.
+  const matchingDeletion = { id: "h5", path: "app/search.py", start: 40, end: 41, deletion: { id: "app/search.py#0", oldStart: 305, oldEnd: 315 } };
+  const otherDeletion = { id: "h6", path: "app/search.py", start: 40, end: 41, deletion: { id: "app/search.py#1", oldStart: 400, oldEnd: 410 } };
+  expect(verifyPartDistance(matchingDeletion, [finderCandidate])).toBe(-1);
+  expect(verifyPartDistance(otherDeletion, [finderCandidate])).toBe(Infinity);
 });
