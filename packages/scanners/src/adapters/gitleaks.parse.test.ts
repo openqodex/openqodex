@@ -11,7 +11,7 @@
 //      the first part of the secret survives the cut.
 
 import { describe, expect, it } from "vitest";
-import { parseGitleaksJson, parseGitleaksSecrets } from "./gitleaks.js";
+import { hasUnsafeExtendPath, parseGitleaksJson, parseGitleaksSecrets } from "./gitleaks.js";
 
 const STAGE = "/tmp/openqodex-gitleaks-src-abc";
 const AWS = ["AKIA", "QWERTYUIOPASDFGH"].join("");
@@ -84,5 +84,16 @@ describe("redaction before the cut", () => {
     ]);
     const [finding] = parseGitleaksJson(json, STAGE, parseGitleaksSecrets(json));
     expect(finding.message).toBe("found [redacted]");
+  });
+});
+
+describe("gitleaks [extend] path check", () => {
+  it("rejects [extend] path in any case or form and unparseable TOML", () => {
+    expect(hasUnsafeExtendPath("[extend]\nuseDefault = true\n")).toBe(false);
+    expect(hasUnsafeExtendPath("[allowlist]\npaths = ['^docs/']\n")).toBe(false);
+    expect(hasUnsafeExtendPath('[extend]\npath = "/etc/passwd"\n')).toBe(true);
+    expect(hasUnsafeExtendPath('[EXTEND]\nPATH = "../outside.toml"\n')).toBe(true);
+    expect(hasUnsafeExtendPath('extend.path = "other.toml"\n')).toBe(true);
+    expect(hasUnsafeExtendPath("not valid toml [[[\n")).toBe(true);
   });
 });
