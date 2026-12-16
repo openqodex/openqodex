@@ -509,7 +509,7 @@ describe("Lever 3: end-to-end post-verification causal reconciliation in runStag
     expect(r.report.findings).toHaveLength(4);
   });
 
-  it("preserves same-file different-line merged locations in survivor evidence", async () => {
+  it("preserves same-file different-line merged locations in notes without violating cross-file evidence contract", async () => {
     const f = setup({
       files: ["a.ts", "b.ts", "c.ts", "d.ts"],
       onFind: (answer, unit) => {
@@ -543,6 +543,65 @@ describe("Lever 3: end-to-end post-verification causal reconciliation in runStag
     const r = await runStagedReview(f.args);
     expect(r.missing).toEqual([]);
     const survivor = r.report.findings.find((item) => item.file_path === "a.ts" && item.line_number === 1)!;
-    expect(survivor.evidence).toContainEqual({ file_path: "a.ts", line_number: 10 });
+    expect(survivor.evidence).toBeUndefined();
+    expect(survivor.notes).toContain("Also at line 10");
+  });
+
+  it("preserves the valid round-1 verifier answer when the optional length-tightening round fails or regresses", async () => {
+    const f = setup({
+      files: ["a.ts"],
+      onVerify: (answer, _batch, _req, round) => {
+        if (round === 1) {
+          answer.verdicts[0]!.problem = "First sentence. Second sentence. Third sentence triggers tightening.";
+          return answer;
+        }
+        // Round 2 regresses with unparseable JSON; round 1's valid answer must stand.
+        return "not json at all";
+      },
+    });
+    const r = await runStagedReview(f.args);
+    expect(f.openedRoles.filter((role) => role.startsWith("verifier:"))).toEqual(["verifier:u1:1"]);
+    expect(r.missing).toEqual([]);
+    expect(r.causes).toEqual([]);
+    expect(r.report.findings).toHaveLength(1);
+    expect(r.report.findings[0]!.problem).toBe("First sentence. Second sentence. Third sentence triggers tightening.");
+  });
+
+  it("preserves the valid round-1 verifier answer when the optional length-tightening round times out", async () => {
+    const f = setup({
+      files: ["a.ts"],
+      onVerify: (answer) => {
+        answer.verdicts[0]!.problem = "Sentence one. Sentence two. Sentence three.";
+        return answer;
+      },
+    });
+    const baseOpen = f.args.openSession;
+    f.args.openSession = (role) => {
+      const sess = baseOpen(role);
+      if (!role.startsWith("verifier:")) return sess;
+      let sends = 0;
+      return {
+        ...sess,
+        send: async (msg) => {
+          sends++;
+          if (sends === 2) {
+            return {
+              finalText: "",
+              calls: [],
+              usage: { turns: 1, input_tokens: 0, output_tokens: 0, cost_usd: null },
+              sessionId: null,
+              failure: TIMED_OUT,
+            };
+          }
+          return sess.send(msg);
+        },
+      };
+    };
+    const r = await runStagedReview(f.args);
+    expect(f.openedRoles.filter((role) => role.startsWith("verifier:"))).toEqual(["verifier:u1:1"]);
+    expect(r.missing).toEqual([]);
+    expect(r.causes).toEqual([]);
+    expect(r.report.findings).toHaveLength(1);
+    expect(r.report.findings[0]!.problem).toBe("Sentence one. Sentence two. Sentence three.");
   });
 });

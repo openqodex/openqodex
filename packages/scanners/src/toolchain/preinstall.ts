@@ -196,7 +196,12 @@ async function runCheckCase(c: CheckCase, root: string): Promise<{ ok: boolean; 
     });
     const summary = scan.scanners.find((s) => s.scanner === c.scanner);
     const ran = summary?.status === "ran";
-    const found = c.rule === null || scan.candidates.some((x) => x.source === c.scanner && x.ruleId === c.rule && x.filePath === c.anchor);
+    const expectedToken = c.rule === null ? null : `${c.scanner}:${c.rule}`;
+    const found =
+      c.rule === null ||
+      scan.candidates.some((x) => x.source === c.scanner && x.ruleId === c.rule && x.filePath === c.anchor) ||
+      (expectedToken !== null &&
+        (scan.trail ?? []).some((t) => t.token === expectedToken && t.file === c.anchor && (t.stage === "kept" || t.stage === "merged")));
     if (ran && found) return { ok: true, detail: c.rule === null ? "ran its check case" : `reported ${c.rule} on ${c.anchor}` };
     const state = summary === undefined ? "no result" : `${summary.status}${summary.reason ? `: ${summary.reason}` : ""}`;
     const others = ran ? `ran, ${scan.candidates.length} other finding${scan.candidates.length === 1 ? "" : "s"}` : state;

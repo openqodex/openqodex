@@ -202,18 +202,44 @@ export function validateReconcileMerges(
 }
 
 export function applyReconcileMerges(
-  batches: readonly { answer: VerifyAnswer; batch: VerifyBatch }[],
+  batches: readonly { answer: VerifyAnswer; batch: VerifyBatch; roleBase?: string }[],
   merges: readonly ReconcileMerge[],
+  opts: { confidenceFloor?: number } = {},
 ): Map<string, { keep: string; reason: string; file_path: string; line_number: number }> {
   const verdictById = new Map<string, { verdict: VerifyVerdict; candidate: VerifyCandidate }>();
-  for (const owner of batches) {
+  const currentItems: ReconcileItem[] = [];
+  for (let i = 0; i < batches.length; i++) {
+    const owner = batches[i]!;
+    const batchIds = new Set(owner.batch.candidates.map((cand) => cand.id));
     for (const v of owner.answer.verdicts) {
+      // Clear any previous cross-batch duplicate_of before re-validating so
+      // skipped merges never leave stale duplicate pointers in verdicts.json.
+      if (v.duplicate_of && !batchIds.has(v.duplicate_of)) v.duplicate_of = null;
       const c = owner.batch.candidates.find((cand) => cand.id === v.id);
-      if (c) verdictById.set(v.id, { verdict: v, candidate: c });
+      if (!c) continue;
+      verdictById.set(v.id, { verdict: v, candidate: c });
+      if (v.verdict === "confirmed" && !v.duplicate_of) {
+        currentItems.push({
+          id: v.id,
+          kind: c.kind,
+          batchId: owner.roleBase ?? `b${i}`,
+          file_path: v.file_path,
+          line_number: v.line_number,
+          line_end: v.line_end ?? v.line_number,
+          severity: v.severity,
+          category: v.category,
+          confidence: v.confidence,
+          tier: v.tier,
+          title: v.title,
+          problem: v.problem,
+          fix: v.fix,
+        });
+      }
     }
   }
+  const validated = validateReconcileMerges(merges, currentItems, opts);
   const applied = new Map<string, { keep: string; reason: string; file_path: string; line_number: number }>();
-  for (const merge of merges) {
+  for (const merge of validated) {
     const keepEntry = verdictById.get(merge.keep);
     const dropEntry = verdictById.get(merge.drop);
     if (!keepEntry || !dropEntry) continue;
@@ -999,7 +1025,11 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       return out;
     };
 
-    const verifyCheck = (batch: VerifyBatch, accept: (answer: VerifyAnswer | null) => void, opts: { allowLengthCorrection?: boolean } = {}): Parameters<typeof converse>[0]["check"] => {
+    const verifyCheck = (
+      batch: VerifyBatch,
+      accept: (answer: VerifyAnswer | null) => void,
+      opts: { allowLengthCorrection?: boolean; onCleanBeforeLength?: (answer: VerifyAnswer) => void } = {},
+    ): Parameters<typeof converse>[0]["check"] => {
       let callCount = 0;
       let lengthCorrectionUsed = false;
       const allowLengthCorrection = opts.allowLengthCorrection !== false;
@@ -1010,12 +1040,14 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
         if (
           allowLengthCorrection &&
           result.errors.length === 0 &&
+          result.answer !== null &&
           !lengthCorrectionUsed &&
-          callCount <= MAX_CORRECTIONS &&
+          callCount === 1 &&
           args.now() < args.deadline &&
           result.lengthErrors.length > 0
         ) {
           lengthCorrectionUsed = true;
+          opts.onCleanBeforeLength?.(result.answer);
           return { report: null, errors: result.lengthErrors, notes: [], unread: [], required: batch.candidates.length, disposed: 0 };
         }
         return { report: null, errors: result.errors, notes: result.notes, unread: [], required: batch.candidates.length, disposed: result.errors.length === 0 ? batch.candidates.length : 0 };
@@ -1469,11 +1501,42 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           if (stopped("verify") || args.now() >= args.deadline) break;
           run = start((attempt ? `${roleBase}:retry1` : roleBase) as ReviewerRole, [group, unitIndex, batchIndex, attempt, 0, 0], label, briefText);
           let answer: VerifyAnswer | null = null;
-          run.talk = await converse({ session: run.session, snapshotDir: args.snapshotDir, brief: briefText, deadline: args.deadline, traced: args.traced, heartbeat: false, staged: true, sessionName: run.name, say, now: args.now, timedOut: args.timedOut, onRound: roundFor(run.role), check: verifyCheck(batch, (a) => { answer = a; }), deliver: noDelivery });
+          let cleanBeforeLength: VerifyAnswer | null = null;
+          run.talk = await converse({
+            session: run.session,
+            snapshotDir: args.snapshotDir,
+            brief: briefText,
+            deadline: args.deadline,
+            traced: args.traced,
+            heartbeat: false,
+            staged: true,
+            sessionName: run.name,
+            say,
+            now: args.now,
+            timedOut: args.timedOut,
+            onRound: roundFor(run.role),
+            check: verifyCheck(batch, (a) => { answer = a; }, { onCleanBeforeLength: (a) => { cleanBeforeLength = a; } }),
+            deliver: noDelivery,
+          });
           noteRefusal(run);
           const crossed = breached(run.talk);
           if (crossed !== null) halt(crossed);
-          const talkFailed = failed(run.talk);
+          let talkFailed = failed(run.talk);
+          // A review must never be voided or degraded because an optional
+          // round-1 length-tightening turn timed out, crashed, or regressed.
+          // Preserve the valid round-1 answer whenever nothing breached the snapshot.
+          if (
+            cleanBeforeLength !== null &&
+            crossed === null &&
+            (!args.traced || !run.talk.trace.some(leftSnapshot)) &&
+            (run.talk.failure !== null || talkFailed !== null || answer === null)
+          ) {
+            answer = cleanBeforeLength;
+            run.talk.failure = null;
+            run.talk.errors = [];
+            run.talk.disposed = batch.candidates.length;
+            talkFailed = null;
+          }
           if (run.talk.failure === null && (!args.traced || !run.talk.trace.some(leftSnapshot)) && answer !== null && (talkFailed === null || isolate(batch, answer, run.talk.errors, { allowDegradedScanner: true }))) {
             verified.push({ batch, run, answer, brief: briefText, roleBase, order, corrections: 0 });
             accepted = true;
@@ -1576,20 +1639,24 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
         });
       }
     }
+    const RECONCILE_TIMEOUT_MS = 90_000;
+    const RECONCILE_HEADROOM_MS = 15_000;
     const runReconcilePass = async (items: readonly ReconcileItem[]): Promise<ReconcileMerge[]> => {
-      if (!shouldRunReconciliation(items) || stopped("verify") || breach !== null || args.now() >= args.deadline) return [];
+      if (!shouldRunReconciliation(items) || stopped("verify") || breach !== null || args.deadline - args.now() <= RECONCILE_HEADROOM_MS) return [];
       const bounded = items.slice(0, RECONCILE_MAX_ITEMS);
       const brief = buildReconcileBrief(citationChange.shortId, bounded, args.secrets);
       let run: Run | null = null;
       const release = args.acquireSession ? await args.acquireSession() : null;
       try {
-        if (stopped("verify") || breach !== null || args.now() >= args.deadline) return [];
+        const remaining = args.deadline - args.now();
+        if (stopped("verify") || breach !== null || remaining <= RECONCILE_HEADROOM_MS) return [];
+        const budgetMs = Math.min(RECONCILE_TIMEOUT_MS, remaining - RECONCILE_HEADROOM_MS);
         run = start(RECONCILE_ROLE, [3, 0, 0, 0, 0, 0], "Reconciler", brief);
         run.talk.startedAt = args.now();
         run.talk.rounds = 1;
         let timer: NodeJS.Timeout | undefined;
         const late = new Promise<Turn>((done) => {
-          timer = setTimeout(() => done({ finalText: "", calls: [], usage: run!.talk.usage, sessionId: null, failure: TIMED_OUT }), Math.max(0, args.deadline - args.now()));
+          timer = setTimeout(() => done({ finalText: "", calls: [], usage: run!.talk.usage, sessionId: null, failure: TIMED_OUT }), budgetMs);
         });
         let turn: Turn;
         try {
@@ -1646,8 +1713,9 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
         release?.();
       }
     };
+    const reconcileFloor = { confidenceFloor: args.confidenceFloor ?? GLOBAL_CONFIDENCE_FLOOR };
     const reconciledMerges = await runReconcilePass(reconcileItems);
-    let reconciledDrops = breach === null && reconciledMerges.length > 0 ? applyReconcileMerges(verified, reconciledMerges) : new Map<string, { keep: string; reason: string; file_path: string; line_number: number }>();
+    let reconciledDrops = breach === null && reconciledMerges.length > 0 ? applyReconcileMerges(verified, reconciledMerges, reconcileFloor) : new Map<string, { keep: string; reason: string; file_path: string; line_number: number }>();
     const sourceOf = (c: VerifyCandidate) => c.kind === "scanner" ? c.candidate.token : c.candidate.lens ? `lens:${c.candidate.lens}` : null;
     const findingOf = (v: VerifyVerdict, c: VerifyCandidate): FindingV2 => {
       return { severity: v.severity, category: v.category, confidence: v.confidence, file_path: v.file_path, line_number: v.line_number, ...(v.line_end !== undefined ? { line_end: v.line_end } : {}), title: v.title, problem: v.problem, consequence: v.consequence, fix: v.fix, suggested_change: v.suggested_change ?? null, source: sourceOf(c), candidate: c.kind === "scanner" ? c.id : null, ...(v.rule ? { rule: v.rule } : {}) };
@@ -1764,7 +1832,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
         }
       });
       if (breach === null && reconciledMerges.length > 0) {
-        reconciledDrops = applyReconcileMerges(verified, reconciledMerges);
+        reconciledDrops = applyReconcileMerges(verified, reconciledMerges, reconcileFloor);
       }
       built = assemble();
     }
@@ -1946,6 +2014,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     // evidence is all in its own file, or on removed lines, is left as it was.
     // A folded duplicate's lines go to the shown item it was folded into.
     const crossFile = new Map<string, NonNullable<ReportFinding["evidence"]>>();
+    const sameFileMerged = new Map<string, Set<number>>();
     const rootOwnerOf = (item: typeof built.items[number]) => {
       let owner = item;
       const seen = new Set<string>();
@@ -1965,16 +2034,32 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       const reconciled = reconciledDrops.get(item.c.id);
       if (reconciled && owner !== item) {
         const loc = { file_path: redactByFingerprint(item.v.file_path, scan.secretFingerprints), line_number: item.v.line_number };
-        if (
-          !(loc.file_path === owner.finding.file_path && loc.line_number === owner.finding.line_number) &&
-          !kept.some((k) => k.file_path === loc.file_path && k.line_number === loc.line_number)
-        ) {
-          kept.push(loc);
+        if (loc.file_path !== owner.finding.file_path) {
+          if (!kept.some((k) => k.file_path === loc.file_path && k.line_number === loc.line_number)) {
+            kept.push(loc);
+          }
+        } else if (loc.line_number !== owner.finding.line_number) {
+          const lines = sameFileMerged.get(keyOf(owner)) ?? new Set<number>();
+          lines.add(loc.line_number);
+          sameFileMerged.set(keyOf(owner), lines);
         }
       }
       if (kept.length) crossFile.set(keyOf(owner), kept);
     }
-    const withEvidence = (f: ReportFinding): ReportFinding => { const evidence = crossFile.get(findingKey(f)); return evidence ? { ...f, evidence } : f; };
+    const withEvidence = (f: ReportFinding): ReportFinding => {
+      const key = findingKey(f);
+      const evidence = crossFile.get(key);
+      const sameLines = sameFileMerged.get(key);
+      const extraNotes = sameLines && sameLines.size > 0
+        ? [`Also at ${sameLines.size === 1 ? "line" : "lines"} ${[...sameLines].sort((a, b) => a - b).join(", ")}`]
+        : [];
+      if (!evidence && extraNotes.length === 0) return f;
+      return {
+        ...f,
+        ...(evidence ? { evidence } : {}),
+        ...(extraNotes.length > 0 ? { notes: [...(f.notes ?? []), ...extraNotes] } : {}),
+      };
+    };
     report.findings = report.findings.map(withEvidence);
     report.possible = report.possible.map(withEvidence);
     report.observations = report.observations?.map(withEvidence);

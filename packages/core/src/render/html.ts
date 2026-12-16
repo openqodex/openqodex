@@ -550,8 +550,8 @@ export function renderHtml(input: HtmlInput): string {
   const sessions: SessionBar[] = rawSessions.map((s) => ({
     kind: s.role.startsWith("verifier") ? "check" : "find",
     ms: callMs.get(s.role) ?? 0,
-    stop: Boolean(s.failure),
-    timeout: /timed out/i.test(s.failure ?? ""),
+    stop: s.role === "verifier:reconcile" ? false : Boolean(s.failure),
+    timeout: s.role === "verifier:reconcile" ? false : /timed out/i.test(s.failure ?? ""),
   }));
   const finders = sessions.filter((s) => s.kind === "find").length;
   const checkers = sessions.filter((s) => s.kind === "check").length;
