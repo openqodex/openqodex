@@ -26,13 +26,17 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import type { GateReceipt } from "@openqodex/core";
-import { closeWider } from "@openqodex/core";
+import type { GateReceipt, Report } from "@openqodex/core";
+import { closeWider, isRepoState, readFileBounded, readRepoFile } from "@openqodex/core";
+import type { StagedCheckpointData } from "@openqodex/review";
 import { homeGuard, type Guard } from "./agents/guarded-fs.js";
 
 const MAX_BYTES = 64 * 1024;
+const MAX_CHECKPOINT_BYTES = 2 * 1024 * 1024;
+const MAX_REPORT_BYTES = 32 * 1024 * 1024;
 const KEEP_MS = 30 * 24 * 3600_000;
 const ID = /^([0-9a-f]{64}|latest)$/;
+const HEX_KEY = /^[0-9a-f]{64}$/;
 const RUN_ID = /^\d{8}-\d{6}-[0-9a-f]{12}(?:-\d+)?$/;
 
 export type RunRecord = {
@@ -114,15 +118,48 @@ export function writeHomeReceipt(home: string, repoRoot: string, receipt: GateRe
 // folder under .openqodex/reviews/, which a branch can plant with any name.
 //
 //   <home>/last-review/<repo id>/last-review.json
-export type LastReview = { version: 2; dir: string; shown: string; change_id: string; report_sha256: string; written_at: string };
+export type LastReview = {
+  version: 2;
+  dir: string;
+  shown: string;
+  change_id: string;
+  report_sha256: string;
+  written_at: string;
+  policy_hash?: string;
+  tool_version?: string;
+  verdict?: "passed" | "blocked" | "incomplete";
+};
 
 const LAST_REVIEW_KIND = "last-review";
 const LAST_REVIEW = "last-review.json";
+const CHECKPOINT_KIND = "checkpoints";
 // The record folders pruning keeps to 30 days.
-const PRUNED = ["receipts", "runs", LAST_REVIEW_KIND];
+const PRUNED = ["receipts", "runs", LAST_REVIEW_KIND, CHECKPOINT_KIND];
 
-export function writeHomeLastReview(home: string, repoRoot: string, run: { dir: string; shown: string; changeId: string; reportSha256: string }): void {
-  const record: LastReview = { version: 2, dir: run.dir, shown: run.shown, change_id: run.changeId, report_sha256: run.reportSha256, written_at: new Date().toISOString() };
+export function writeHomeLastReview(
+  home: string,
+  repoRoot: string,
+  run: {
+    dir: string;
+    shown: string;
+    changeId: string;
+    reportSha256: string;
+    policyHash?: string;
+    toolVersion?: string;
+    verdict?: "passed" | "blocked" | "incomplete";
+  },
+): void {
+  const record: LastReview = {
+    version: 2,
+    dir: run.dir,
+    shown: run.shown,
+    change_id: run.changeId,
+    report_sha256: run.reportSha256,
+    written_at: new Date().toISOString(),
+    ...(run.policyHash !== undefined ? { policy_hash: run.policyHash } : {}),
+    ...(run.toolVersion !== undefined ? { tool_version: run.toolVersion } : {}),
+    ...(run.verdict !== undefined ? { verdict: run.verdict } : {}),
+  };
   writeRecord(home, LAST_REVIEW_KIND, repoRoot, [LAST_REVIEW], record);
 }
 
@@ -131,8 +168,99 @@ export function writeHomeLastReview(home: string, repoRoot: string, run: { dir: 
 export function readHomeLastReview(home: string, repoRoot: string): LastReview | "unverified" | null {
   const value = readRecord(home, join(home, LAST_REVIEW_KIND, repoId(repoRoot), LAST_REVIEW)) as Partial<LastReview> | null;
   if (value === null) return null;
-  const ok = value.version === 2 && typeof value.dir === "string" && typeof value.shown === "string" && typeof value.change_id === "string" && typeof value.report_sha256 === "string" && /^[0-9a-f]{64}$/.test(value.report_sha256);
+  const ok =
+    value.version === 2 &&
+    typeof value.dir === "string" &&
+    typeof value.shown === "string" &&
+    typeof value.change_id === "string" &&
+    typeof value.report_sha256 === "string" &&
+    HEX_KEY.test(value.report_sha256) &&
+    (value.policy_hash === undefined || typeof value.policy_hash === "string") &&
+    (value.tool_version === undefined || typeof value.tool_version === "string") &&
+    (value.verdict === undefined || value.verdict === "passed" || value.verdict === "blocked" || value.verdict === "incomplete");
   return ok ? (value as LastReview) : "unverified";
+}
+
+// Reads the last review's report.json only when the home record is verified,
+// the file is read without symlink traversal within the byte cap, its sha256
+// matches the recorded hash, and its parsed shape matches a review report.
+export function readVerifiedLastReport(home: string, repoRoot: string): { last: LastReview; report: Report } | null {
+  const last = readHomeLastReview(home, repoRoot);
+  if (last === null || last === "unverified") return null;
+  const path = join(last.dir, "report.json");
+  let text: string | null = null;
+  try {
+    text = isRepoState(repoRoot, path) !== null
+      ? readRepoFile(repoRoot, path, MAX_REPORT_BYTES)
+      : readFileBounded(path, MAX_REPORT_BYTES, "", path, true);
+  } catch {
+    return null;
+  }
+  if (text === null) return null;
+  if (createHash("sha256").update(text, "utf8").digest("hex") !== last.report_sha256) return null;
+  try {
+    const report = JSON.parse(text) as Report;
+    if (
+      report === null ||
+      typeof report !== "object" ||
+      report.kind !== "review" ||
+      report.change_id !== last.change_id ||
+      !Array.isArray(report.findings) ||
+      (report.observations !== undefined && !Array.isArray(report.observations)) ||
+      (report.possible !== undefined && !Array.isArray(report.possible))
+    ) {
+      return null;
+    }
+    return { last, report };
+  } catch {
+    return null;
+  }
+}
+
+export function homeCheckpointPath(home: string, repoRoot: string, key: string): string {
+  return join(home, CHECKPOINT_KIND, repoId(repoRoot), `${key}.json`);
+}
+
+export function readHomeCheckpoint(home: string, repoRoot: string, key: string): StagedCheckpointData | null {
+  if (!HEX_KEY.test(key)) return null;
+  try {
+    const buf = homeGuard(home, true).read(homeCheckpointPath(home, repoRoot, key), MAX_CHECKPOINT_BYTES);
+    if (buf === null) return null;
+    const value = JSON.parse(buf.toString("utf8")) as Partial<StagedCheckpointData> | null;
+    if (
+      value === null ||
+      typeof value !== "object" ||
+      value.version !== 1 ||
+      !Array.isArray(value.finders) ||
+      !Array.isArray(value.verifiers)
+    ) {
+      return null;
+    }
+    return value as StagedCheckpointData;
+  } catch {
+    return null;
+  }
+}
+
+export function writeHomeCheckpoint(home: string, repoRoot: string, key: string, data: StagedCheckpointData): void {
+  if (!HEX_KEY.test(key)) throw new Error("a checkpoint needs a 64-hex key");
+  const text = `${JSON.stringify(data)}\n`;
+  if (Buffer.byteLength(text, "utf8") > MAX_CHECKPOINT_BYTES) return;
+  const guard = homeGuard(home, true);
+  guard.write(homeCheckpointPath(home, repoRoot, key), text, {
+    mode: 0o600,
+    folderMode: 0o700,
+    wider: closeWider(guard, home),
+  });
+}
+
+export function deleteHomeCheckpoint(home: string, repoRoot: string, key: string): void {
+  if (!HEX_KEY.test(key)) return;
+  try {
+    homeGuard(home, true).remove(homeCheckpointPath(home, repoRoot, key));
+  } catch {
+    // Missing or unreadable checkpoint is ignored on cleanup.
+  }
 }
 
 export function homeRunPath(home: string, repoRoot: string, runId: string): string {

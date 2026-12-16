@@ -128,7 +128,7 @@ import type { Neighbourhood } from "./neighbourhood.js";
 import { SURFACE_BLOCK_BYTES, renderSurfaceBlock } from "./surfaces.js";
 import { longestBrief, obligations, partBudget, unitsOf } from "./units.js";
 import { fileProgress, REVIEW_SESSIONS_CONCURRENCY, runStagedReview } from "./stages.js";
-import type { VerdictRecord } from "./stages.js";
+import type { StagedCheckpoint, VerdictRecord } from "./stages.js";
 import { createSessionPool } from "./session-pool.js";
 import type { SessionPool } from "./session-pool.js";
 import { modelEvidence } from "./evidence.js";
@@ -274,6 +274,8 @@ export type ReviewInputs = {
   // Shared pool cap for live staged reviewer sessions. Left unset in library
   // calls (defaults to 4); the CLI sets 3 on <= 8.5 GB laptops and 4 above.
   sessionConcurrency?: number;
+  // Optional mid-review staged checkpoint for resuming completed units/batches.
+  checkpoint?: StagedCheckpoint;
 };
 
 // The limits `auto` holds a change to before it picks one-step: changed
@@ -1499,7 +1501,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         say(`Reviewer: ${label}; staged review, ${activeUnitCount} ${activeUnitCount === 1 ? "unit" : "units"}, ${activeUnitCount} finder ${activeUnitCount === 1 ? "session" : "sessions"}, then verifiers; this takes several minutes`);
         const acquireSeatSlot = sharedSessionPool !== null && ctx.seat !== null ? () => sharedSessionPool.acquire(`seat:${ctx.seat}`) : null;
         const stagedRun = await runStagedReview({
-          snapshotDir: prep.snapshot.tree, change, citationChange: full, scan, config, manifest: stagedManifest, secrets: p.secrets, deadline, now: deps.now, traced, model: model !== null, timedOut: inputs.timedOut, confidenceFloor: inputs.confidenceFloor, instructions: instructions.text, instructionFiles: instructions.files, ...(inputs.sessionConcurrency !== undefined ? { sessionConcurrency: inputs.sessionConcurrency } : {}), ...(acquireSeatSlot ? { acquireSession: acquireSeatSlot } : {}), say, stopped: () => stopped || unserved !== null || unchecked !== null,
+          snapshotDir: prep.snapshot.tree, change, citationChange: full, scan, config, manifest: stagedManifest, secrets: p.secrets, deadline, now: deps.now, traced, model: model !== null, timedOut: inputs.timedOut, confidenceFloor: inputs.confidenceFloor, instructions: instructions.text, instructionFiles: instructions.files, ...(inputs.sessionConcurrency !== undefined ? { sessionConcurrency: inputs.sessionConcurrency } : {}), ...(acquireSeatSlot ? { acquireSession: acquireSeatSlot } : {}), ...(inputs.checkpoint ? { checkpoint: inputs.checkpoint } : {}), say, stopped: () => stopped || unserved !== null || unchecked !== null,
           inventory, units, findBrief,
           onUnits: (units) => ctx.emit({ type: "staged-units", units }),
           // The verifier also gets the code around every changed file its
@@ -1564,7 +1566,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           (model ? modelToolBreached(modelLog) : traced && crossedBoundary(stagedRun.trace, tools));
         if (model) {
           const evidence: ModelReviewEvidence = redactStored({
-            reviewer: "primary", model: model.reviewer.model, changeId: change.id, snapshot: { tree: prep.tree, before, after }, candidates: { total: stagedRun.required, disposed: stagedRun.disposed }, ...(stagedRun.isolatedUnchecked ? { isolatedUnchecked: stagedRun.isolatedUnchecked } : {}), coverage, briefSent: modelSessions.some((s) => s.sentRounds > 0), toolLog: modelLog, attempts: stagedRun.usage.calls, rounds: stagedRun.sessions.reduce((n, s) => n + s.rounds, 0), submissionErrors: [], failure: null, tools: [...TOOL_NAMES], startedAt: startedIso, endedAt: new Date(deps.now()).toISOString(), durationMs: deps.now() - started, sessions: stagedRun.sessions, missing: stagedRun.missing, ...(stagedBreached ? { boundary: true as const } : {}),
+            reviewer: "primary", model: model.reviewer.model, changeId: change.id, snapshot: { tree: prep.tree, before, after }, candidates: { total: stagedRun.required, disposed: stagedRun.disposed }, ...(stagedRun.isolatedUnchecked ? { isolatedUnchecked: stagedRun.isolatedUnchecked } : {}), coverage, briefSent: modelSessions.some((s) => s.sentRounds > 0) || stagedRun.answered, toolLog: modelLog, attempts: stagedRun.usage.calls, rounds: stagedRun.sessions.reduce((n, s) => n + s.rounds, 0), submissionErrors: [], failure: null, tools: [...TOOL_NAMES], startedAt: startedIso, endedAt: new Date(deps.now()).toISOString(), durationMs: deps.now() - started, sessions: stagedRun.sessions, missing: stagedRun.missing, ...(stagedBreached ? { boundary: true as const } : {}),
           }, p.secrets);
           // The optional second reviewer retains its existing single pass.
           let second: SecondRun | null = null;
@@ -2429,6 +2431,7 @@ async function reviewInScope(
         ...(options.confidenceFloor !== undefined ? { confidenceFloor: options.confidenceFloor } : {}),
         ...(intent !== null ? { context: intent.items } : {}),
         ...(options.mode !== undefined ? { mode: serverMode(options.mode) } : {}),
+        ...(options.checkpoint !== undefined ? { checkpoint: options.checkpoint } : {}),
       },
       {
         drivers: [],

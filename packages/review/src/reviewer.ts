@@ -16,6 +16,7 @@ import type { ReviewerDriver, Turn } from "./agents/driver.js";
 import type { CorrectionRound } from "./conversation.js";
 import type { ReviewScope } from "./incremental.js";
 import type { CallRecord, ModelPurpose, ModelReviewEvidence, ReviewerRole, ToolLogEntry, UsageTotals } from "./usage.js";
+import type { StagedCheckpoint } from "./stages.js";
 
 // Version 2 (2026-10-21) widened ReviewerRole with `finder:<unit>:<pass>` and
 // `verifier:<n>` and ModelPurpose with `find` and `verify`, for the staged
@@ -241,6 +242,7 @@ export type ReviewChangeOptions = {
   secondReviewer?: Reviewer;
   mode?: "one-step" | "staged" | "auto";
   retry?: HostRetryOptions;
+  checkpoint?: StagedCheckpoint;
   onProgress?: (line: string) => void;
 };
 

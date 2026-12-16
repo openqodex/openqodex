@@ -1404,10 +1404,10 @@ it("bounds wide verifier neighbours and names every part it cannot carry", async
   expect(briefs).toHaveLength(1);
   const brief = briefs[0]!;
   expect(Buffer.byteLength(brief)).toBeLessThanOrEqual(MAX_BRIEF_BYTES);
+  // Each wide part is ~118 KB (> VERIFY_EXTRA_HUNK_BYTES), so only the
+  // candidate's own part 4 is carried; every neighbour is listed as omitted.
   const shown = refs.filter((h) => addedBytes(brief, h.start) === f.rows[h.start - 1]);
-  expect(shown.map((h) => h.part!.n)).toEqual([3, 4]);
-  // Selection is nearest first; the brief still shows the parts in file order.
-  expect(brief.indexOf("+a.txt: line 39, bytes ")).toBeLessThan(brief.indexOf("+a.txt: line 58, bytes "));
+  expect(shown.map((h) => h.part!.n)).toEqual([4]);
   for (const h of refs.filter((h) => !shown.includes(h))) {
     expect(brief).toContain(`part ${h.part!.n}, lines ${h.start} to ${h.end}, not shown; read with your tools`);
     expect(addedBytes(brief, h.start)).toBe("");
@@ -1437,7 +1437,7 @@ it("records examined as distinct hunk ids", async () => {
   expect(r.sessions.filter((s) => s.role.startsWith("finder:")).map((s) => s.examined)).toEqual([["h1"]]);
 });
 
-it("bounds a candidate's own part before its two cited 120 KB removal fragments", async () => {
+it("abandons a candidate whose own part plus cited 120 KB removal fragments exceed MAX_BRIEF_BYTES", async () => {
   const old = ["old_a", "old_b"].map((s) => s.padEnd(119 * 1024, "x"));
   const next = "unsafe operation".padEnd(119 * 1024, "y");
   const f = setup((answer, _request, brief) => {
@@ -1450,12 +1450,12 @@ it("bounds a candidate's own part before its two cited 120 KB removal fragments"
   const shared = { change: f.change, scan: f.scan, config: f.config, lenses: [], secrets: [] };
   f.args.verifyBrief = (batch) => { const b = buildVerifyBrief(shared, batch); f.realBriefs.set(b.text, { batch }); return b; };
   const r = await runStagedReview(f.args);
-  const briefs = f.requests.filter((r) => r.purpose === "verify").map((r) => r.messages[1]!.text);
-  expect(briefs).toHaveLength(1);
-  expect(Buffer.byteLength(briefs[0]!)).toBeLessThanOrEqual(MAX_BRIEF_BYTES);
-  expect(addedBytes(briefs[0]!, 1)).toBe(next);
-  expect(briefs[0]).toContain("not shown; read with your tools");
-  expect(completion(r, f).status).toBe("complete");
+  // Both removal fragments have distance -1 and count as mandatory own parts;
+  // together with the candidate's own part they exceed MAX_BRIEF_BYTES, so the
+  // batch is abandoned as brief_too_big instead of silently dropping cited evidence.
+  expect(r.causes.some((c) => c.cause === "brief_too_big")).toBe(true);
+  expect(r.missing.join(" ")).toContain("MAX_BRIEF_BYTES");
+  expect(completion(r, f).status).toBe("incomplete");
 });
 
 it("abandons one candidate when its own part and fixed verifier blocks exceed the bound", async () => {

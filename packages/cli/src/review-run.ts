@@ -17,15 +17,16 @@
 //
 // The developer's files are never written. A tool failure, an incomplete
 // review and a missing reviewer all exit 2.
+import { createHash } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { totalmem } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
-import { OpenQodexError, STATE_DIR, buildDisplay, gateReceipt, openReportDir, reviewPolicyHash, reviewerPolicy, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, unchangedUntrackedPaths, writeLatest, writeReportFiles } from "@openqodex/core";
+import { OpenQodexError, STATE_DIR, buildDisplay, diffReportFindings, gateReceipt, getChange, openReportDir, reviewPolicyHash, reviewerPolicy, phaseClock, redactSecrets, renderUnavailableHtml, resolveInstructionRef, unchangedUntrackedPaths, writeLatest, writeReportFiles } from "@openqodex/core";
 import type { Change, ChangeScope, Config, Display, HtmlUsage, Latest, ModelCompletionRecord, Report, ReviewerEntry, ReviewerSessionRecord, RunTarget, Severity } from "@openqodex/core";
 import { AUTO_LIMITS, DEPTH_ENV, TIMED_OUT, closeModelReview, openaiChatReviewer, redactStored, reviewerOrder, runReviewCore } from "@openqodex/review";
 import { ANTIGRAVITY_DEFAULT_MODEL, REVIEWER_NAMES, defaultReviewerEffort, entryName, loadConfig, passedLines, reviewerLabel, reviewerSpec, seatNames } from "@openqodex/core";
 import { machineProviders, resolveProvider, untrustedHomeLines } from "./providers.js";
-import type { CorrectionRound, ReviewCoreResult, ReviewDeps, ReviewerDriver, ReviewModeInput } from "@openqodex/review";
+import type { CorrectionRound, ReviewCoreResult, ReviewDeps, ReviewerDriver, ReviewModeInput, StagedCheckpoint } from "@openqodex/review";
 import { createToolResolver } from "@openqodex/scanners";
 import { announceRepoFiles } from "./agents/repo-folder.js";
 import { checkoutOwner, laptopSnapshots } from "./checkout.js";
@@ -34,13 +35,13 @@ import { EXIT_OK, EXIT_TOOL_FAILED } from "./exit-codes.js";
 import { scannerList } from "./flags.js";
 import type { GlobalFlags } from "./flags.js";
 import { emptyCounts, readRepoHistorySummary, resolveReviewHistoryLine, severityCounts, type ReviewHistoryDraft } from "./history.js";
-import { INSTALL_BUDGET_MS, emitReview, exitFor, graphStore, isPathInside, loadRepo, ownersInstructions, progress, reportFolderWriter, reviewOutputs, warn, writeReportHtml } from "./pipeline.js";
+import { INSTALL_BUDGET_MS, emitReview, exitFor, graphStore, isPathInside, loadRepo, ownersInstructions, progress, removeDiffs, reportFolderWriter, reviewOutputs, warn, writeReportHtml } from "./pipeline.js";
 import type { ClearFolderRule, ReportFolderWriter } from "./pipeline.js";
 import { keepRunStateOutOfRepo, noteScan } from "./feedback.js";
 import { directRunner, launcherPath, launcherRunner, launcherStarted, openqodexHomeDir, shQuote } from "./launcher.js";
 import { prepare } from "./prepare.js";
 import { repoPrCommentOff } from "./pr-comment.js";
-import { readHomeReceipts, writeHomeLastReview, writeHomeReceipt } from "./receipts.js";
+import { deleteHomeCheckpoint, readHomeCheckpoint, readHomeReceipts, readVerifiedLastReport, writeHomeCheckpoint, writeHomeLastReview, writeHomeReceipt } from "./receipts.js";
 import { isCiEnvironment, listReadiness, projectNamesReviewers, sideBySideChoice } from "./reviewers/list.js";
 import { SWITCHED, machineDrivers } from "./reviewers/allowed.js";
 import { personalWebOff, userConfigNotes } from "./reviewers/settings.js";
@@ -132,6 +133,10 @@ export type ReviewOptions = {
   // a small change (AUTO_LIMITS). The push gate still requires the mode
   // review.stages sets.
   stages?: "one-step" | "staged" | "auto";
+  // --reuse: reopen the last verified report with 0 tokens when change and policy match.
+  reuse?: boolean;
+  // --fresh: ignore any saved mid-review checkpoint and start fresh.
+  fresh?: boolean;
 };
 
 // `keyed`: the first entry that can start is a keyed provider, reached at
@@ -530,8 +535,90 @@ export async function runReview(o: ReviewOptions): Promise<number> {
     }
   }
   const ran = typeof choice === "string" ? (choice === "auto" ? [] : [{ tool: choice }]) : [...choice];
+  const effectiveReviewerPolicy = reviewerPolicy({ ...config, reviewers: ran, reviewerWeb: web, sideBySide: seatSet ?? undefined });
+  const currentPolicyHashFor = (instHash: string | null): string =>
+    reviewPolicyHash(config, { instructionsHash: instHash, only, skip }, effectiveReviewerPolicy);
   const underPolicy = checkout !== null && reviewerPolicy({ ...checkout, reviewers: ran, reviewerWeb: web, sideBySide: seatSet ?? undefined }) === reviewerPolicy(checkout);
   const personalWebOnly = !underPolicy && checkout !== null && o.web === undefined && personalOff && config.reviewerWeb !== false && reviewerPolicy({ ...checkout, reviewers: ran, reviewerWeb: true, sideBySide: seatSet ?? undefined }) === reviewerPolicy(checkout);
+
+  // Pre-scan check for zero-cost --reuse, identical-review note, cross-run
+  // finding diffs, and mid-review checkpoint resume.
+  const canCheckPrevious = o.reportDir === undefined && !o.all && o.target === undefined && !seatSet;
+  const verifiedLast = canCheckPrevious ? readVerifiedLastReport(openqodexHomeDir(), repoRoot) : null;
+  const previousReport = verifiedLast !== null && verifiedLast.report.verdict !== "incomplete" ? verifiedLast.report : null;
+  let preChangeId: string | null = null;
+  let preInstructionsHash: string | null = null;
+  if (canCheckPrevious) {
+    try {
+      const preChange = await getChange({ repoRoot, scope: o.scope, exclude: config.exclude, defaultBase: config.defaultBase, overlay: o.overlay });
+      try {
+        if (preChange.files.length > 0) preChangeId = preChange.id;
+      } finally {
+        removeDiffs(preChange);
+      }
+      if (preChangeId !== null) {
+        const preInst = await baseParts.instructions!([]);
+        preInstructionsHash = preInst.hash;
+      }
+    } catch {
+      // Let runReviewCore report git or instruction errors on the normal path.
+    }
+  }
+  const prePolicyHash = preChangeId !== null ? currentPolicyHashFor(preInstructionsHash) : null;
+  const expectedReuseMode =
+    o.stages === "one-step" || o.stages === "staged"
+      ? o.stages
+      : o.stages === "auto"
+        ? null
+        : config.stages
+          ? "staged"
+          : "one-step";
+  const exactVerifiedMatch =
+    verifiedLast !== null &&
+    preChangeId !== null &&
+    prePolicyHash !== null &&
+    verifiedLast.last.change_id === preChangeId &&
+    verifiedLast.last.policy_hash === prePolicyHash &&
+    verifiedLast.last.tool_version === __OPENQODEX_VERSION__ &&
+    verifiedLast.last.verdict !== undefined &&
+    verifiedLast.last.verdict !== "incomplete" &&
+    verifiedLast.report.verdict !== "incomplete" &&
+    verifiedLast.report.block_on_severity === config.blockOnSeverity &&
+    (expectedReuseMode === null ||
+      verifiedLast.report.review_mode === undefined ||
+      verifiedLast.report.review_mode.mode === expectedReuseMode);
+  if (o.reuse) {
+    if (exactVerifiedMatch && verifiedLast !== null) {
+      warn(`Reopened verified report from ${verifiedLast.last.shown} (0 tokens used).`);
+      emitReview(verifiedLast.report, o.flags, repoRoot, {
+        html: join(verifiedLast.last.dir, "report.html"),
+        md: join(verifiedLast.last.dir, "report.md"),
+      });
+      emitCommentNoticeOnce();
+      if (o.end) o.end.ended = "finished";
+      return exitFor(verifiedLast.report);
+    }
+    warn("No verified report matches this change and policy; running a fresh review.");
+  } else if (!o.fresh && exactVerifiedMatch) {
+    say("Note: an identical verified review already exists for this change; pass --reuse to reopen it with 0 tokens.");
+  }
+  const checkpointKey =
+    canCheckPrevious && !o.fresh && preChangeId !== null && prePolicyHash !== null
+      ? createHash("sha256")
+          .update(
+            JSON.stringify({
+              v: 1,
+              changeId: preChangeId,
+              policyHash: prePolicyHash,
+              toolVersion: __OPENQODEX_VERSION__,
+              reviewer: effectiveReviewerPolicy,
+              mode: "staged",
+            }),
+          )
+          .digest("hex")
+      : null;
+  const initialCheckpoint = checkpointKey !== null ? readHomeCheckpoint(openqodexHomeDir(), repoRoot, checkpointKey) : null;
+  let checkpointSavedCount = (initialCheckpoint?.finders.length ?? 0) + (initialCheckpoint?.verifiers.length ?? 0);
   const seatFolderNames = seatSet ? seatNames(seatSet).map((n, i) => `${i + 1}-${n.replace(/[^A-Za-z0-9._-]+/g, "-")}`) : [];
   type SeatLive = { sessions: ReviewerSessionRecord[]; rounds: CorrectionRound[]; reviewer: { driver: string; version: string; kind?: "keyed" } | null; under: string };
   const seatLive = new Map<number, SeatLive>();
@@ -699,7 +786,16 @@ export async function runReview(o: ReviewOptions): Promise<number> {
     // The review `openqodex findings` reads, whatever kind it was, with the
     // hash of the report.json it may print.
     try {
-      writeHomeLastReview(openqodexHomeDir(), repoRoot, { dir, shown: redact(dir), changeId: change.id, reportSha256: out.reportSha256 });
+      const savedPolicyHash = status !== "incomplete" ? currentPolicyHashFor(resolvedInstructionsHash) : undefined;
+      writeHomeLastReview(openqodexHomeDir(), repoRoot, {
+        dir,
+        shown: redact(dir),
+        changeId: change.id,
+        reportSha256: out.reportSha256,
+        ...(savedPolicyHash !== undefined ? { policyHash: savedPolicyHash } : {}),
+        toolVersion: __OPENQODEX_VERSION__,
+        verdict: status === "incomplete" ? "incomplete" : out.report.verdict,
+      });
     } catch (error) {
       warn(`openqodex: could not record this review for openqodex findings: ${(error as Error).message.split("\n")[0]}`);
     }
@@ -881,7 +977,24 @@ export async function runReview(o: ReviewOptions): Promise<number> {
     }, change, whole, target, redactedUsage);
     if (!written.ok) return EXIT_TOOL_FAILED;
     const { out } = written;
-    emitReview(out.report, o.flags, repoRoot, out.paths);
+    const breachedRun =
+      result.ended === "model-reviewed"
+        ? result.evidence.boundary === true || result.causes.some((c) => c.cause === "boundary_breach")
+        : result.completion.boundary === true;
+    if (checkpointKey !== null) {
+      if (status === "complete" || breachedRun) {
+        deleteHomeCheckpoint(openqodexHomeDir(), repoRoot, checkpointKey);
+      } else if (checkpointSavedCount > 0) {
+        warn(
+          `Saved progress for ${checkpointSavedCount} completed ${checkpointSavedCount === 1 ? "unit" : "units"}; re-run the same command to resume, or pass --fresh to start over.`,
+        );
+      }
+    }
+    const findingDiff =
+      status === "complete" && previousReport !== null
+        ? diffReportFindings(previousReport.findings, out.report.findings)
+        : null;
+    emitReview(out.report, o.flags, repoRoot, out.paths, undefined, findingDiff);
     emitCommentNoticeOnce();
     if (o.end) o.end.ended = status === "complete" ? "finished" : "incomplete";
     return exitFor(report);
@@ -931,10 +1044,21 @@ export async function runReview(o: ReviewOptions): Promise<number> {
       // never a reason to fail
     }
   };
+  const checkpoint: StagedCheckpoint | undefined =
+    checkpointKey !== null
+      ? {
+          initial: initialCheckpoint,
+          save: (data) => {
+            if (preparedChange !== null && preChangeId !== null && preparedChange.id !== preChangeId) return;
+            checkpointSavedCount = data.finders.length + data.verifiers.length;
+            writeHomeCheckpoint(openqodexHomeDir(), repoRoot, checkpointKey, data);
+          },
+        }
+      : undefined;
   let threw = false;
   try {
     await runReviewCore(
-      { repoRoot, config, scope: o.scope, all: o.all, target: o.target, overlay: o.overlay, only, skip, noGraph: o.noGraph, reviewer: choice, ...(seatSet ? { sideBySide: seatSet } : {}), web, timeoutMs: o.timeoutMs, timedOut: timedOutLine(o.timeoutMs), runtimeVersion: __OPENQODEX_VERSION__, mode: reviewMode(o.stages, config), sessionConcurrency: sessionConcurrencyForMemory(totalmem()) },
+      { repoRoot, config, scope: o.scope, all: o.all, target: o.target, overlay: o.overlay, only, skip, noGraph: o.noGraph, reviewer: choice, ...(seatSet ? { sideBySide: seatSet } : {}), web, timeoutMs: o.timeoutMs, timedOut: timedOutLine(o.timeoutMs), runtimeVersion: __OPENQODEX_VERSION__, mode: reviewMode(o.stages, config), sessionConcurrency: sessionConcurrencyForMemory(totalmem()), ...(checkpoint ? { checkpoint } : {}) },
       {
         ...parts,
         unchangedUntracked: ({ change, instructionsHash }) => {
