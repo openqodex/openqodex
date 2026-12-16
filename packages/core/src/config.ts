@@ -98,7 +98,7 @@ export const CONFIG_KEYS: readonly ConfigKey[] = [
     key: "review.deep",
     default: "false",
     description:
-      "Run a selective second finder pass on code units during staged review. It adds extra time and token usage. It has no effect when `review.stages` is `false`, with `--stages one-step`, with `--stages auto` when it selects one-step, with `--all`, or with `--agent`.",
+      "Run a second, selective finder pass on each unit that holds code. It adds time and token usage. It applies only when the review runs staged. A one-step review, `--all` and `--agent` ignore it.",
   },
   {
     key: "review.reviewers",

@@ -2,7 +2,7 @@
 "openqodex": minor
 ---
 
-Add opt-in `review.deep` setting and keep optional reconciliation refusals non-fatal:
+Add the opt-in `review.deep` setting. A refused optional reconciliation pass no longer makes the review incomplete:
 
-- Add `review.deep: true` (default `false`) to run a selective second finder pass on code units during staged reviews only, with extra time and token usage.
+- `review.deep: true` runs a second, selective finder pass on each unit that holds code. It is off by default. It runs only in a staged review. It adds time and token usage.
 - A budget refusal of the optional reconciliation pass no longer makes the review incomplete.
