@@ -341,6 +341,9 @@ export type Config = {
   // fresh verifier) when the tool starts its own reviewer; false runs one
   // pass as before. Always one pass for --agent and --all.
   stages: boolean;
+  // review.deep: opt-in selective second finder pass on code units during
+  // staged review; absent when omitted or false so default hashes stay unchanged.
+  deep?: true;
   // review.reviewers: the reviewers to try, top to bottom; absent when the
   // file lists none (the agent running the command first, then Claude Code,
   // then Codex). Part of the config hash, so a run briefed under another
@@ -748,9 +751,17 @@ export type ReviewUnit = {
   digest?: { id: string; kind: "json" | "store"; text: string; processed: string[]; omitted: { path: string; lines: [number, number]; why: string }[] };
 };
 
-// The finder pass run on each unit ("all"). The older "local" and
-// "contracts" names stay valid so saved reports and readers still parse them.
-export type FindPass = "all" | "local" | "contracts";
+// The finder pass run on each unit ("all"), plus the optional targeted second
+// pass ("deep"). The older "local" and "contracts" names stay valid so saved
+// reports and readers still parse them.
+export type FindPass = "all" | "local" | "contracts" | "deep";
+
+// Compact Pass 1 summary handed to the optional Pass 2 ("deep") brief so it
+// avoids repeating candidates or ruled-out items from Pass 1.
+export type FindPrior = {
+  candidates: readonly { file_path: string; line_number: number; title: string; claim: string }[];
+  ruledOut: readonly { changed: string; why: string }[];
+};
 
 // One line of code a finder or the verifier cites as proof. `quote` is the
 // line's text; the tool checks it against the snapshot file within two lines
@@ -919,6 +930,9 @@ export type ModelAttempt = {
   // repeats, and why a failed request failed.
   retryOf?: string;
   failureKind?: string;
+  // Set for optional fail-open passes (:deep and verifier:reconcile), whose
+  // budget refusal never voids a complete review.
+  optional?: true;
 };
 
 // The completion record of a review by a model reviewer: the brain built

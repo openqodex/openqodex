@@ -36,6 +36,7 @@ function attempt(c: CallRecord, model: string): ModelAttempt {
     durationMs: c.durationMs,
     ...(c.retryOf !== undefined ? { retryOf: c.retryOf } : {}),
     ...(c.failureKind !== undefined ? { failureKind: c.failureKind } : {}),
+    ...(c.reviewer === "verifier:reconcile" || c.reviewer.endsWith(":deep") ? { optional: true as const } : {}),
   };
 }
 

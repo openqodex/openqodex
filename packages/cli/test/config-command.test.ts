@@ -26,6 +26,7 @@ describe("openqodex config and doctor Your settings", () => {
     expect(r.stdout).toMatch(/review\.severity_threshold +major \(project config\)/);
     expect(r.stdout).toMatch(/review\.reviewer_web +off \(machine config: retired reviewer_web\)/);
     expect(r.stdout).toMatch(/review\.stages +true \(default\)/);
+    expect(r.stdout).toMatch(/review\.deep +false \(default\)/);
     expect(r.stdout).toMatch(/review\.pr_comment +on \(default\)/);
     expect(r.stdout).toMatch(/update +off \(machine config\)/);
     expect(r.stdout).toMatch(/pr_comment +on \(default\)/);

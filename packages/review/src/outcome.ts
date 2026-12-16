@@ -57,7 +57,8 @@ export function stoppedDetail(cause: IncompleteCause): IncompleteDetail {
 export function incompleteDetail(args: { evidence: ModelReviewEvidence; calls: readonly CallRecord[]; staged: readonly StagedCause[] }): IncompleteDetail {
   const { evidence: e } = args;
   const found = new Set<IncompleteCause>(args.staged.map((s) => s.cause));
-  if (args.calls.some((c) => c.outcome === "refused")) found.add("budget_refused");
+  const isOptionalReviewer = (reviewer?: string) => reviewer === "verifier:reconcile" || Boolean(reviewer?.endsWith(":deep"));
+  if (args.calls.some((c) => c.outcome === "refused" && !isOptionalReviewer(c.reviewer))) found.add("budget_refused");
   if (e.failure) found.add(failureCause(e.failure));
   if (e.boundary === true) found.add("boundary_breach");
   if (e.snapshot.after === null || e.snapshot.after !== e.snapshot.before) found.add("boundary_breach");

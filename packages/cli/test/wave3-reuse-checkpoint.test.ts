@@ -1,17 +1,20 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { checkPush, cleanupDiffs, getChange, loadConfig, resolveInstructionFiles, reviewPolicyHash } from "@openqodex/core";
 import { DEPTH_ENV } from "@openqodex/review";
 import type { ReviewerDriver, ReviewerSession, Turn } from "@openqodex/review";
 import { stagedFake } from "../../review/test/staged-fake.js";
 import { run as runReviewCommand } from "../src/commands/review.js";
 import { parseFlags } from "../src/flags.js";
+import { readInstructions } from "../src/instructions.js";
 import {
   deleteHomeCheckpoint,
   homeCheckpointPath,
   pruneHomeReceipts,
   readHomeCheckpoint,
   readHomeLastReview,
+  readHomeReceipt,
   readVerifiedLastReport,
   writeHomeCheckpoint,
 } from "../src/receipts.js";
@@ -521,5 +524,169 @@ describe("Wave 3.2b: --reuse, --fresh, and cross-run finding diffs", () => {
     expect(code3).toBe(0);
     expect(third.starts).toBe(1);
     expect(stderrText).toContain("No verified report matches this change and policy; running a fresh review.");
+  }, 60_000);
+
+  it("toggling review.deep off->on and on->off invalidates --reuse and push receipts", async () => {
+    const configPath = join(s.repo, ".openqodex/config.yaml");
+    const writeDeep = (deep: boolean | null) => {
+      const deepLine = deep === null ? "" : `  deep: ${deep}\n`;
+      writeFileSync(
+        configPath,
+        `version: 1\nreview:\n  block_on_severity: major\n${deepLine}  reviewers:\n    - tool: claude\n      model: opus\n      effort: medium\n`,
+      );
+    };
+    writeDeep(null);
+    writeFileSync(join(s.repo, "a.ts"), "export const a = 99;\n");
+
+    const { global } = parseFlags(["--cwd", s.repo, "--no-color", "--no-install"], {});
+    const stdChange = await getChange({ repoRoot: s.repo, scope: {}, exclude: [], defaultBase: null });
+    const changeId = stdChange.id;
+    cleanupDiffs(stdChange);
+    const policyHashFor = async (cfg: ReturnType<typeof loadConfig>["config"]) => {
+      const set = await resolveInstructionFiles({ repoRoot: s.repo, paths: cfg.instructionsFiles ?? [], owners: readInstructions(s.repo), source: "work tree" });
+      return reviewPolicyHash(cfg, { instructionsHash: set.hash });
+    };
+
+    // 1. Standard mode complete run (0 deep passes).
+    const r1 = makeCountingDriver();
+    expect(
+      await runReview({ flags: global, scope: {}, noGraph: true, timeoutMs: 240_000, stages: "staged", drivers: [r1.driver] }),
+    ).toBe(0);
+    expect(r1.seenFindBriefs.some((t) => /^Pass: deep$/m.test(t))).toBe(false);
+
+    // --reuse succeeds in standard mode with 0 sessions.
+    stderrText = "";
+    const r1Reuse = makeCountingDriver();
+    expect(
+      await runReview({ flags: global, scope: {}, noGraph: true, timeoutMs: 240_000, stages: "staged", reuse: true, drivers: [r1Reuse.driver] }),
+    ).toBe(0);
+    expect(r1Reuse.starts).toBe(0);
+    expect(stderrText).toContain("Reopened verified report from");
+
+    // Push receipt satisfies standard config.
+    const stdConfig = loadConfig(s.repo).config;
+    const stdReceipt = readHomeReceipt(s.oqHome, s.repo, changeId);
+    expect(stdReceipt).not.toBeNull();
+    expect(
+      checkPush({ currentChangeId: changeId, receipt: stdReceipt, config: stdConfig, policyHash: await policyHashFor(stdConfig) }),
+    ).toMatchObject({ decision: "abstain", reason: "reviewed" });
+
+    // 2. Switch review.deep off -> on: invalidates push receipt AND invalidates --reuse.
+    writeDeep(true);
+    const deepConfig = loadConfig(s.repo).config;
+    expect(deepConfig.deep).toBe(true);
+    expect(
+      checkPush({ currentChangeId: changeId, receipt: stdReceipt, config: deepConfig, policyHash: await policyHashFor(deepConfig) }),
+    ).toMatchObject({ decision: "deny", reason: "other_settings" });
+
+    stderrText = "";
+    const r2 = makeCountingDriver();
+    expect(
+      await runReview({ flags: global, scope: {}, noGraph: true, timeoutMs: 240_000, stages: "staged", reuse: true, drivers: [r2.driver] }),
+    ).toBe(0);
+    expect(stderrText).toContain("No verified report matches this change and policy; running a fresh review.");
+    expect(r2.seenFindBriefs.some((t) => /^Pass: deep$/m.test(t))).toBe(true);
+
+    // --reuse succeeds in deep mode with 0 sessions; push receipt satisfies deep config.
+    stderrText = "";
+    const r2Reuse = makeCountingDriver();
+    expect(
+      await runReview({ flags: global, scope: {}, noGraph: true, timeoutMs: 240_000, stages: "staged", reuse: true, drivers: [r2Reuse.driver] }),
+    ).toBe(0);
+    expect(r2Reuse.starts).toBe(0);
+    expect(stderrText).toContain("Reopened verified report from");
+
+    const deepReceipt = readHomeReceipt(s.oqHome, s.repo, changeId);
+    expect(deepReceipt).not.toBeNull();
+    expect(
+      checkPush({ currentChangeId: changeId, receipt: deepReceipt, config: deepConfig, policyHash: await policyHashFor(deepConfig) }),
+    ).toMatchObject({ decision: "abstain", reason: "reviewed" });
+
+    // 3. Switch review.deep on -> off: invalidates deep push receipt AND invalidates --reuse.
+    writeDeep(false);
+    const stdOffConfig = loadConfig(s.repo).config;
+    expect(stdOffConfig.deep).toBeUndefined();
+    expect(
+      checkPush({ currentChangeId: changeId, receipt: deepReceipt, config: stdOffConfig, policyHash: await policyHashFor(stdOffConfig) }),
+    ).toMatchObject({ decision: "deny", reason: "other_settings" });
+
+    stderrText = "";
+    const r3 = makeCountingDriver();
+    expect(
+      await runReview({ flags: global, scope: {}, noGraph: true, timeoutMs: 240_000, stages: "staged", reuse: true, drivers: [r3.driver] }),
+    ).toBe(0);
+    expect(stderrText).toContain("No verified report matches this change and policy; running a fresh review.");
+    expect(r3.seenFindBriefs.some((t) => /^Pass: deep$/m.test(t))).toBe(false);
+  }, 60_000);
+
+  it("toggling review.deep starts a fresh CLI checkpoint, resumes incomplete mode checkpoints on switch-back, and does not resume after completion", async () => {
+    const configPath = join(s.repo, ".openqodex/config.yaml");
+    const writeDeep = (deep: boolean) => {
+      writeFileSync(
+        configPath,
+        `version: 1\nreview:\n  deep: ${deep}\n  reviewers:\n    - tool: claude\n      model: opus\n      effort: medium\n`,
+      );
+    };
+    writeFileSync(join(s.repo, "a.ts"), `${Array.from({ length: 700 }, (_, i) => `export const a_${i} = "${"x".repeat(55)}";`).join("\n")}\n`);
+    writeFileSync(join(s.repo, "b.ts"), `${Array.from({ length: 700 }, (_, i) => `export const b_${i} = "${"y".repeat(55)}";`).join("\n")}\n`);
+
+    const { global } = parseFlags(["--cwd", s.repo, "--no-color", "--no-install"], {});
+
+    // 1. Standard mode (deep: false) incomplete: a.ts succeeds and checkpoints, b.ts fails.
+    writeDeep(false);
+    stderrText = "";
+    const stdPartial = makeCountingDriver({ failUnitMatch: /### h\d+ b\.ts/ });
+    expect(
+      await runReview({ flags: global, scope: {}, noGraph: true, timeoutMs: 240_000, stages: "staged", drivers: [stdPartial.driver] }),
+    ).toBe(2);
+    expect(stderrText).toContain("Saved progress (1 finder pass)");
+    expect(stdPartial.seenFindBriefs.some((t) => /^Pass: deep$/m.test(t))).toBe(false);
+
+    // 2. Switch off -> on (deep: true): starts fresh (resumes 0 steps), runs a.ts Pass 1 + Pass 2, fails b.ts, saves deep checkpoint.
+    writeDeep(true);
+    stderrText = "";
+    const deepPartial = makeCountingDriver({ failUnitMatch: /### h\d+ b\.ts/ });
+    expect(
+      await runReview({ flags: global, scope: {}, noGraph: true, timeoutMs: 240_000, stages: "staged", drivers: [deepPartial.driver] }),
+    ).toBe(2);
+    expect(stderrText).not.toContain("Resumed");
+    expect(deepPartial.seenFindBriefs.some((t) => /### h\d+ a\.ts/.test(t) && /^Pass: all$/m.test(t))).toBe(true);
+    expect(deepPartial.seenFindBriefs.some((t) => /### h\d+ a\.ts/.test(t) && /^Pass: deep$/m.test(t))).toBe(true);
+    expect(stderrText).toContain("Saved progress (2 finder passes)");
+
+    // 3. Switch back on -> off (deep: false): resumes earlier incomplete standard checkpoint for a.ts, finishes b.ts, and deletes standard checkpoint.
+    writeDeep(false);
+    stderrText = "";
+    const stdComplete = makeCountingDriver();
+    expect(
+      await runReview({ flags: global, scope: {}, noGraph: true, timeoutMs: 240_000, stages: "staged", drivers: [stdComplete.driver] }),
+    ).toBe(0);
+    expect(stderrText).toContain("Resumed 1 completed finder pass from checkpoint");
+    expect(stdComplete.seenFindBriefs.some((t) => /### h\d+ a\.ts/.test(t))).toBe(false);
+    expect(stdComplete.seenFindBriefs.some((t) => /### h\d+ b\.ts/.test(t))).toBe(true);
+    expect(stdComplete.seenFindBriefs.some((t) => /^Pass: deep$/m.test(t))).toBe(false);
+
+    // 4. Switch back off -> on (deep: true): resumes earlier incomplete deep checkpoint (a.ts all + deep), finishes b.ts, and deletes deep checkpoint.
+    writeDeep(true);
+    stderrText = "";
+    const deepComplete = makeCountingDriver();
+    expect(
+      await runReview({ flags: global, scope: {}, noGraph: true, timeoutMs: 240_000, stages: "staged", drivers: [deepComplete.driver] }),
+    ).toBe(0);
+    expect(stderrText).toContain("Resumed 2 completed finder passes from checkpoint");
+    expect(deepComplete.seenFindBriefs.some((t) => /### h\d+ a\.ts/.test(t))).toBe(false);
+    expect(deepComplete.seenFindBriefs.some((t) => /### h\d+ b\.ts/.test(t) && /^Pass: all$/m.test(t))).toBe(true);
+    expect(deepComplete.seenFindBriefs.some((t) => /### h\d+ b\.ts/.test(t) && /^Pass: deep$/m.test(t))).toBe(true);
+
+    // 5. Switch back to standard (deep: false) after step 3's complete run: resumes 0 steps because complete run deleted its checkpoint.
+    writeDeep(false);
+    stderrText = "";
+    const stdAfterComplete = makeCountingDriver();
+    expect(
+      await runReview({ flags: global, scope: {}, noGraph: true, timeoutMs: 240_000, stages: "staged", drivers: [stdAfterComplete.driver] }),
+    ).toBe(0);
+    expect(stderrText).not.toContain("Resumed");
+    expect(stdAfterComplete.seenFindBriefs.some((t) => /### h\d+ a\.ts/.test(t))).toBe(true);
+    expect(stdAfterComplete.seenFindBriefs.some((t) => /### h\d+ b\.ts/.test(t))).toBe(true);
   }, 60_000);
 });

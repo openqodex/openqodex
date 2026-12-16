@@ -141,6 +141,7 @@ export function reviewPolicyHash(config: Config, instructions?: ReviewPolicyInst
         custom_scanners: config.custom,
         instructions_files: [...(config.instructionsFiles ?? [])].sort(),
         instructions_hash: norm.instructionsHash,
+        ...(config.deep === true ? { deep: true } : {}),
         ...(norm.only.length > 0 ? { only: norm.only } : {}),
         ...(norm.skip.length > 0 ? { skip: norm.skip } : {}),
       }),

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { lineFragments, FIELD_SENTENCE_LIMITS, FINDER_CONFIDENCE_FLOOR, HUNK_CONTEXT_ROWS, diffEntry, diffHunks, diffIndex, lengthNotes, plainTextErrors, proseErrors, scannerCategory, scannerTerms, sentences } from "@openqodex/core";
-import type { Change, EvidenceCitation, FindAnswer, FindCandidate, HunkRef, InstructionFile, ReviewUnit, ScanResult, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
+import type { Change, EvidenceCitation, FindAnswer, FindCandidate, FindPass, HunkRef, InstructionFile, ReviewUnit, ScanResult, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
 
 import type { FragmentRead as SnapshotText } from "./line-fragments.js";
 
@@ -239,10 +239,11 @@ function namesHunk(c: FindCandidate, id: string, unit: ReviewUnit, change: Chang
 
 export type RejectedEvidence = { candidate: FindCandidate; errors: string[]; reasons: string[] };
 // `notes`: the claims' length notes (lengthNotes), never a reason to reject.
-export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change, snapshotText: SnapshotText, lenses: readonly string[] = []): { answer: FindAnswer; errors: string[]; notes: string[]; answerErrors: string[]; rejected: RejectedEvidence[]; parsed: boolean } {
+export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change, snapshotText: SnapshotText, lenses: readonly string[] = [], opts?: { pass?: FindPass }): { answer: FindAnswer; errors: string[]; notes: string[]; answerErrors: string[]; rejected: RejectedEvidence[]; parsed: boolean } {
   const parsed = findSchema.safeParse(value);
   if (!parsed.success) return { answer: { version: "find-2", change_id: change.id, unit: unit.id, examined: [], analysis: [], candidates: [] }, errors: shapeErrors(parsed.error), notes: [], answerErrors: shapeErrors(parsed.error), rejected: [], parsed: false };
   const answer = parsed.data;
+  const deep = opts?.pass === "deep";
   const errors: string[] = [];
   const notes: string[] = [];
   if (!sameChange(answer.change_id, change)) errors.push(`change_id: use ${change.shortId}`);
@@ -254,7 +255,11 @@ export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change
   // `examined` is the finder's account of every required hunk; the delivery check
   // proves each one reached it. Membership checks run against all unit hunks so
   // a diligent finder that lists an exempt hunk passes with zero errors.
-  for (const h of required) if (!answer.examined.includes(h.id)) errors.push(`hunk ${h.id} of ${h.path}:${h.start}-${h.end} was not examined`);
+  // The optional deep pass skips the full-coverage examined check because Pass 1
+  // already proved complete hunk coverage for this unit.
+  if (!deep) {
+    for (const h of required) if (!answer.examined.includes(h.id)) errors.push(`hunk ${h.id} of ${h.path}:${h.start}-${h.end} was not examined`);
+  }
   for (const id of new Set(answer.examined.filter((id, i) => answer.examined.indexOf(id) !== i))) errors.push(`examined: hunk ${id} is listed more than once`);
   for (const id of [...answer.examined, ...answer.analysis.flatMap((a) => a.hunks)]) if (!all.some((h) => h.id === id)) errors.push(`hunk ${id} is not in unit ${unit.id}`);
   for (const a of answer.analysis) {

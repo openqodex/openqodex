@@ -360,6 +360,19 @@ describe("the model record", () => {
     expect(r.reviewer.calls).toBe(1);
   });
 
+  it("7b. a refused optional pass (:deep or verifier:reconcile) does not make the review incomplete", () => {
+    const first = answered("call-1", "brief", 2000, 100, 0.01);
+    const deepRefused: ModelAttempt = { ...refused("call-2", "brief"), optional: true };
+    const reconcileRefused: ModelAttempt = { ...refused("call-3", "brief"), optional: true };
+    const r = modelCompletionRecord(
+      modelArgs({
+        attempts: [first, deepRefused, reconcileRefused],
+      }),
+    );
+    expect(r.status).toBe("complete");
+    expect(r.missing).toEqual([]);
+  });
+
   it("8. a refused tool the brain did not define fails the review", () => {
     const unknown: ModelToolEntry = { tool: "run_shell", path: null, range: null, inside: null, in_scope: null, ok: false, served: true, delivered: false, reason: "not a tool the brain defined" };
     const r = modelCompletionRecord(modelArgs({ toolLog: [...modelArgs().toolLog, unknown] }));

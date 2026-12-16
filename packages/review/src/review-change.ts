@@ -1415,10 +1415,10 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       };
       const changedFiles = new Set(change.files.map((f) => f.path));
       const makeFindBrief = (otherFilesOf: (unit: ReviewUnit) => ReadonlySet<string> | undefined) =>
-        (unit: ReviewUnit, pass: import("@openqodex/core").FindPass) => {
+        (unit: ReviewUnit, pass: import("@openqodex/core").FindPass, prior?: import("@openqodex/core").FindPrior) => {
           const others = otherFilesOf(unit);
           const unitLenses = lensesForUnit(unit.files);
-          const includeContracts = pass === "all" || pass === "contracts";
+          const includeContracts = pass === "all" || pass === "contracts" || pass === "deep";
           return {
             ...buildFindBrief({
               ...briefArgs,
@@ -1428,7 +1428,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
                 ? withCrossFile(() => contractsBlock(neighbourhood, unit.files), unit.files, others)
                 : withCrossFile(null, unit.files, others),
               ...(includeContracts ? { surfaceBlock: surfaceBlock(unit.files) } : {}),
-            }, unit, pass),
+            }, unit, pass, prior),
             lenses: unitLenses,
           };
         };
@@ -1587,7 +1587,9 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           const secondModel = model.second;
           // Never after a breach: one the stages halted on, or a snapshot
           // that changed under the primary.
-          if (secondModel && !evidence.attempts.some((a) => a.outcome === "refused") && !stopped && !primaryCrossed) {
+          const isRequiredRefusal = (a: { outcome: string; reviewer?: string }) =>
+            a.outcome === "refused" && a.reviewer !== "verifier:reconcile" && !a.reviewer?.endsWith(":deep");
+          if (secondModel && !evidence.attempts.some(isRequiredRefusal) && !stopped && !primaryCrossed) {
             clock.enter("reviewer");
             second = await runSecondReviewer({ reviewer: secondModel, budget: model.budget, box, earlier: evidence.attempts, now: deps.now, deadline, ...secondPaced,
               started: (s) => { session = register(s, ctx); say(`Second reviewer: model ${secondModel.model} started`); },
@@ -1713,7 +1715,9 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       const secondReview = async (m: NonNullable<ReviewDeps["model"]>, primary: ModelSession | null, first: ModelReviewEvidence): Promise<SecondRun | null> => {
         // Never after a breach: a turn that crossed its boundary, or a
         // snapshot that changed under the primary.
-        if (!m.second || primary === null || first.attempts.some((a) => a.outcome === "refused") || breached || first.snapshot.after !== first.snapshot.before || modelToolBreached(first.toolLog)) return null;
+        const isRequiredRefusal = (a: { outcome: string; reviewer?: string }) =>
+          a.outcome === "refused" && a.reviewer !== "verifier:reconcile" && !a.reviewer?.endsWith(":deep");
+        if (!m.second || primary === null || first.attempts.some(isRequiredRefusal) || breached || first.snapshot.after !== first.snapshot.before || modelToolBreached(first.toolLog)) return null;
         const releaseSecond = acquireSeatSlot ? await acquireSeatSlot() : null;
         if (stopped || deps.now() >= deadline) {
           releaseSecond?.();

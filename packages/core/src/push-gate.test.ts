@@ -32,6 +32,7 @@
 //     runner, say "before pushing" while the push continues, or exceed 20 words
 //     per sentence on warn and block lines.
 import { describe, expect, it } from "vitest";
+import { DEFAULT_CONFIG, parseConfig } from "./config.js";
 import { finalizeReview } from "./finalize.js";
 import { checkPush, gateReceipt, reviewPolicyHash, unchangedUntrackedPaths } from "./push-gate.js";
 import { makeChange, makeConfig, makeManifest, makeScan, makeSubmission } from "./test-fixtures.js";
@@ -301,6 +302,36 @@ describe("reviewPolicyHash and reviewed_entries push matching", () => {
     expect(reviewPolicyHash(base, { instructionsHash: "abc123" })).not.toBe(h0);
     expect(reviewPolicyHash(base, { skip: ["semgrep"] })).not.toBe(h0);
     expect(reviewPolicyHash(base, { only: ["oxlint"] })).not.toBe(h0);
+    expect(reviewPolicyHash(makeConfig({ deep: true }))).not.toBe(h0);
+    const defaultHash = reviewPolicyHash(DEFAULT_CONFIG);
+    expect(reviewPolicyHash(parseConfig("").config)).toBe(defaultHash);
+    expect(reviewPolicyHash(parseConfig("review:\n  deep: false\n").config)).toBe(defaultHash);
+    expect(reviewPolicyHash(parseConfig("review:\n  deep: true\n").config)).not.toBe(defaultHash);
+  });
+
+  it("toggling review.deep invalidates push receipts in both directions", () => {
+    const standard = makeConfig({ blockOnSeverity: "major" });
+    const deep = makeConfig({ blockOnSeverity: "major", deep: true });
+    const passing = { ...judged(null), verdict: "passed" as const, block_on_severity: "major" as const, review_mode: { mode: "staged" as const, source: "config" as const, reason: null } };
+    const standardReceipt = gateReceipt(passing, "complete", DIR, HTML, standard);
+    const deepReceipt = gateReceipt(passing, "complete", DIR, HTML, deep);
+
+    expect(
+      checkPush({ currentChangeId: change.id, receipt: standardReceipt, config: standard, policyHash: reviewPolicyHash(standard) }),
+    ).toMatchObject({ decision: "abstain", reason: "reviewed" });
+    expect(
+      checkPush({ currentChangeId: change.id, receipt: deepReceipt, config: deep, policyHash: reviewPolicyHash(deep) }),
+    ).toMatchObject({ decision: "abstain", reason: "reviewed" });
+
+    const offToOn = checkPush({ currentChangeId: change.id, receipt: standardReceipt, config: deep, policyHash: reviewPolicyHash(deep) });
+    expect(offToOn.decision).toBe("deny");
+    expect(offToOn.reason).toBe("other_settings");
+    expect(offToOn.message).toContain("under the current review policy");
+
+    const onToOff = checkPush({ currentChangeId: change.id, receipt: deepReceipt, config: standard, policyHash: reviewPolicyHash(standard) });
+    expect(onToOff.decision).toBe("deny");
+    expect(onToOff.reason).toBe("other_settings");
+    expect(onToOff.message).toContain("under the current review policy");
   });
 
   it("matches a commit push despite leftover untracked or excluded files, notes untracked leftovers, and scopes blocking to pushed files", () => {

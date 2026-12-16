@@ -95,6 +95,12 @@ export const CONFIG_KEYS: readonly ConfigKey[] = [
     description: "Staged review, the default, splits the change into units. A unit holds a few small files, one measured part or one [structural summary](claude-code-review.md#structural-summaries). One fresh finder session reads each unit. A fresh verifier then checks the candidates on each changed file. `false` selects the legacy single pass, without parts, structural summaries or coverage labels. The single pass brief carries at most 200 KB of diff text. Only the single pass has that cap. Its delivery pages hold at most 4,000 rows and 512 KB, as in the staged review. Both routes cut a line over 2,000 bytes into fragments. The single pass does not require a replaced line's old text; its pages still carry pure deletions in fragments. `--agent` and `--all` always run one pass.",
   },
   {
+    key: "review.deep",
+    default: "false",
+    description:
+      "Run a selective second finder pass on code units during staged review. It adds extra time and token usage. It has no effect when `review.stages` is `false`, with `--stages one-step`, with `--stages auto` when it selects one-step, with `--all`, or with `--agent`.",
+  },
+  {
     key: "review.reviewers",
     default: "[]",
     description: `The reviewers to try, top to bottom, each a \`tool\` (${orList(LISTED_REVIEWERS)}) with an optional \`model\` and \`effort\`, or a keyed \`provider\` with a \`model\`. A provider reviews only when the developer set it up in their own ~/.openqodex/config.yaml; this file never holds its address or key. One that cannot start here is passed over with its reason; one whose model hits a limit or cannot serve stops the review, which starts again on the next entry. Empty: ${autoOrderText()}. \`openqodex guide config\` lists the values each tool takes.`,
@@ -348,6 +354,7 @@ function schemas(strict: boolean, listed: readonly string[] = LISTED_REVIEWERS) 
       include_fixtures: z.boolean().optional(),
       instructions_files: strings.optional(),
       stages: z.boolean().optional(),
+      deep: z.boolean().optional(),
       reviewers: z.array(reviewer).nullish(),
       side_by_side: z.array(reviewer).nullish(),
       reviewer_web: z.union([z.enum(["on", "off"]), z.boolean()]).optional(),
@@ -674,6 +681,7 @@ export function parseConfig(source: string, file: string = CONFIG_FILE, opts: Pa
       stages: yaml.review?.stages ?? DEFAULT_CONFIG.stages,
       // Set only when they differ from the defaults, so a file that leaves
       // them out, or writes the defaults, hashes as before.
+      ...(yaml.review?.deep === true ? { deep: true as const } : {}),
       ...(reviewers.length > 0 ? { reviewers } : {}),
       ...(sideBySide.length > 0 ? { sideBySide } : {}),
       ...(web === "off" || web === false ? { reviewerWeb: false } : {}),

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { FINDER_CONFIDENCE_FLOOR, GLOBAL_CONFIDENCE_FLOOR, hunkFragmentLabel, isScannerOrigin, matchesGlob, oldPathOf, redactByFingerprint, redactSecrets, VERIFY_BATCH_SIZE, verifyPartDistance, hunksBlock, checkSubmission, findingKey, modelCoverage, leftSnapshot, readCoverage, requiredCandidates, severityRank, stagedDiffCache } from "@openqodex/core";
-import type { Candidate, Change, Config, FindAnswer, FindCandidate, FindPass, FindingV2, Hunk, HunkRef, InstructionFile, Report, ReportFinding, ReviewerSessionRecord, ReviewerUsage, ReviewUnit, RunManifest, ScanResult, SelectedLens, SubmissionV2, TraceEntry, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
+import type { Candidate, Change, Config, FindAnswer, FindCandidate, FindPass, FindPrior, FindingV2, Hunk, HunkRef, InstructionFile, Report, ReportFinding, ReviewerSessionRecord, ReviewerUsage, ReviewUnit, RunManifest, ScanResult, SelectedLens, SubmissionV2, TraceEntry, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
 import { MAX_CORRECTIONS, converse, deliverRanges, parseAnswer } from "./conversation.js";
 import { SILENCE_TIMED_OUT, TIMED_OUT } from "./agents/driver.js";
 import type { Turn } from "./agents/driver.js";
@@ -34,6 +34,21 @@ export const RECONCILE_ROLE: ReviewerRole = "verifier:reconcile";
 export const RECONCILE_MIN_BATCHES = 2;
 export const RECONCILE_MIN_CONFIRMED = 4;
 export const RECONCILE_MAX_ITEMS = 80;
+export const DEEP_PASS_MIN_REMAINING_MS = 45_000;
+export const DEEP_PASS_TIMEOUT_MS = 180_000;
+
+const DEEP_PASS_NON_CODE =
+  /\.(?:md|markdown|mdx|txt|text|rst|adoc|asciidoc|org|json|jsonc|json5|ya?ml|toml|ini|cfg|conf|properties|lock|svg|css|scss|sass|less|html?|xml|csv|tsv|env)$|(?:^|\/)(?:LICEN[CS]E|COPYING|NOTICE|AUTHORS|CHANGELOG|README|\.(?:gitignore|gitattributes|gitmodules|editorconfig|dockerignore|npmignore|prettierignore|eslintignore|env))(?:\.[^/]*)?$/i;
+
+export function shouldRunDeepPass(unit: ReviewUnit): boolean {
+  if (unit.digest) return false;
+  if (unit.hunks.every((h) => h.exempt)) return false;
+  if (unit.files.length === 0) return false;
+  return unit.files.some((file) => !isNonCodePath(file) && !DEEP_PASS_NON_CODE.test(file));
+}
+
+const isDeepFinderRole = (role: string): boolean => role.startsWith("finder:") && role.endsWith(":deep");
+const isOptionalSessionRole = (role: string): boolean => role === RECONCILE_ROLE || isDeepFinderRole(role);
 
 export type ReconcileItem = {
   id: string;
@@ -336,7 +351,7 @@ export type StagedArgs = {
   // share one global live-session cap and schedule fairly without starvation.
   acquireSession?: () => Promise<() => void>;
   openSession: (role: ReviewerRole) => StagedSession;
-  findBrief: (unit: ReviewUnit, pass: FindPass) => { text: string; diffFiles: Set<string>; carried: HunkRef[]; lenses?: SelectedLens[] };
+  findBrief: (unit: ReviewUnit, pass: FindPass, prior?: FindPrior) => { text: string; diffFiles: Set<string>; carried: HunkRef[]; lenses?: SelectedLens[] };
   verifyBrief: (batch: VerifyBatch) => { text: string };
   snapshotDir: string;
   change: Change;
@@ -559,7 +574,7 @@ export function synthesizeSummary(args: {
   const { units, findings, changedFiles } = args;
   const unitOrder = new Map(units.map((u, i) => [u.id, i]));
   const unitById = new Map(units.map((u) => [u.id, u]));
-  const passOrder = (role: string) => (role.endsWith(":all") ? 0 : role.endsWith(":local") ? 1 : 2);
+  const passOrder = (role: string) => (role.endsWith(":all") ? 0 : role.endsWith(":local") ? 1 : role.endsWith(":contracts") ? 2 : 3);
   const ordered = [...findings].sort(
     (a, b) =>
       (unitOrder.get(a.answer.unit) ?? Infinity) - (unitOrder.get(b.answer.unit) ?? Infinity) ||
@@ -722,7 +737,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
   let breach: string | null = null;
   // A session refused while its turn still runs counts at once, read from the
   // attempts its session records, so no further session in that stage opens.
-  const finderRefused = () => findRefused || runs.some((r) => r.role.startsWith("finder:") && r.session.attempts?.some((c) => c.outcome === "refused") === true);
+  const finderRefused = () => findRefused || runs.some((r) => r.role.startsWith("finder:") && !isDeepFinderRole(r.role) && r.session.attempts?.some((c) => c.outcome === "refused") === true);
   const verifierRefused = () => verifyRefused || runs.some((r) => !r.role.startsWith("finder:") && r.role !== RECONCILE_ROLE && r.session.attempts?.some((c) => c.outcome === "refused") === true);
   const stopped = (stage: "find" | "verify") => args.stopped?.() === true || (stage === "find" ? finderRefused() : verifierRefused()) || hostFailure !== null || breach !== null;
   const emit = (send: () => void) => {
@@ -785,7 +800,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     if (earlier) return earlier;
     const pending = Promise.resolve().then(async () => {
       try {
-        if (run.talk.failure === TIMED_OUT || (args.timedOut !== undefined && run.talk.failure === args.timedOut)) { if (run.role !== RECONCILE_ROLE) timedOut = true; run.session.kill?.(); }
+        if (run.talk.failure === TIMED_OUT || (args.timedOut !== undefined && run.talk.failure === args.timedOut)) { if (!isOptionalSessionRole(run.role)) timedOut = true; run.session.kill?.(); }
         await run.session.close();
         // A breach its driver saw after the last answer, when no turn was
         // left to carry it, stops the review as one in a turn does.
@@ -813,6 +828,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
   let timedOut = false;
   const ranOut = (text: string) => { timedOut = true; return text; };
   const noteRefusal = (run: Run) => {
+    if (isDeepFinderRole(run.role) || run.role === RECONCILE_ROLE) return;
     if (run.session.attempts?.some((c) => c.outcome === "refused")) {
       if (run.role.startsWith("finder:")) findRefused = true;
       else verifyRefused = true;
@@ -877,8 +893,10 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     }
 
     const foldedBySurvivorId = new Map<string, { candidate: FindCandidate; foundBy: string[] }[]>();
-    const buildUnitFinderCandidates = (finding: { answer: FindAnswer; passRole: string }, unitIndex: number): Extract<VerifyCandidate, { kind: "finder" }>[] => {
-      const raised = finding.answer.candidates.map((candidate) => ({ candidate, foundBy: [finding.passRole] }));
+    const buildUnitFinderCandidates = (unitFindings: readonly { answer: FindAnswer; passRole: string }[], unitIndex: number): Extract<VerifyCandidate, { kind: "finder" }>[] => {
+      const raised = unitFindings.flatMap((finding) =>
+        finding.answer.candidates.map((candidate) => ({ candidate, foundBy: [finding.passRole] })),
+      );
       return foldNearDuplicateCandidates(raised).map((entry, idx) => {
         const id = `k${unitIndex * UNIT_CANDIDATE_STRIDE + idx + 1}`;
         if (entry.folded.length > 0) foldedBySurvivorId.set(id, entry.folded);
@@ -1098,6 +1116,15 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
 
     const unitFinderCandidatesByIndex = new Map<number, Extract<VerifyCandidate, { kind: "finder" }>[]>();
     const pendingFinders = activeUnits.map((unit, index) => ({ unit, index }));
+    type QueuedDeepFinder = {
+      unit: ReviewUnit;
+      index: number;
+      answer: FindAnswer;
+      resumedUnit: boolean;
+      expectedHunkIds: string[];
+      unitHasFragments: boolean;
+    };
+    const pendingDeepFinders: QueuedDeepFinder[] = [];
     const pendingVerifiers: QueuedVerifyBatch[] = [];
     // Trap T8: scanner suspects outside every active unit start at time zero.
     if (outOfUnitScanners.length > 0) {
@@ -1166,6 +1193,27 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
         );
       } catch {
         // Checkpoint saving is best-effort and never breaks the review.
+      }
+    };
+
+    const queueUnitVerifyBatches = (
+      unit: ReviewUnit,
+      index: number,
+      pass1Answer: FindAnswer | null,
+      deepAnswer: FindAnswer | null,
+    ): void => {
+      if (hostFailure !== null) return;
+      const unitFindings = findings.filter(
+        (f) => (pass1Answer !== null && f.answer === pass1Answer) || (deepAnswer !== null && f.answer === deepAnswer),
+      );
+      const unitFinderCandidates = unitFindings.length > 0 ? buildUnitFinderCandidates(unitFindings, index) : [];
+      unitFinderCandidatesByIndex.set(index, unitFinderCandidates);
+      const unitScannerCandidates = (unitScanners.get(unit.id) ?? []).map((c) => ({ id: c.id, kind: "scanner" as const, candidate: c }));
+      const combined: VerifyCandidate[] = [...unitFinderCandidates, ...unitScannerCandidates];
+      if (combined.length > 0) {
+        const unitBatches = buildScopeVerifyBatches(unit.id, 1, index, combined, unit.digest ? unit : undefined);
+        pendingVerifiers.push(...unitBatches);
+        wake();
       }
     };
 
@@ -1427,20 +1475,240 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           for (const h of unit.hunks) if (!h.exempt) missing.push(`hunk ${h.id} of ${h.path}:${h.start}-${h.end} was not examined by the ${pass} pass`);
         }
       } finally {
-        // Trap T8: always queue this unit's verify batches (finder candidates if any
-        // plus unit scanner suspects), even if the finder failed or timed out.
+        // Trap T8 + T11: queue Pass 2 on its own lower-priority queue so waiting
+        // Pass 1 units always start first; units that do not run Pass 2 queue
+        // their verifier batches immediately.
         if (hostFailure === null) {
-          const unitFinding = answer !== null ? findings.find((f) => f.answer === answer) : undefined;
-          const unitFinderCandidates = unitFinding ? buildUnitFinderCandidates(unitFinding, index) : [];
-          unitFinderCandidatesByIndex.set(index, unitFinderCandidates);
-          const unitScannerCandidates = (unitScanners.get(unit.id) ?? []).map((c) => ({ id: c.id, kind: "scanner" as const, candidate: c }));
-          const combined: VerifyCandidate[] = [...unitFinderCandidates, ...unitScannerCandidates];
-          if (combined.length > 0) {
-            const unitBatches = buildScopeVerifyBatches(unit.id, 1, index, combined, unit.digest ? unit : undefined);
-            pendingVerifiers.push(...unitBatches);
+          if (args.config.deep === true && answer !== null && shouldRunDeepPass(unit) && !stopped("find") && breach === null) {
+            pendingDeepFinders.push({ unit, index, answer, resumedUnit, expectedHunkIds, unitHasFragments });
             wake();
+          } else {
+            queueUnitVerifyBatches(unit, index, answer, null);
           }
         }
+      }
+    };
+
+    const runDeepFinderUnit = async (job: QueuedDeepFinder): Promise<void> => {
+      const { unit, index, answer, resumedUnit, expectedHunkIds, unitHasFragments } = job;
+      let deepAnswer: FindAnswer | null = null;
+      try {
+        if (!stopped("find") && breach === null) {
+          const deepRole = `finder:${unit.id}:deep` as const;
+          let resumedDeep = false;
+          const prior: FindPrior = {
+            candidates: answer.candidates.map((c) => ({
+              file_path: c.file_path,
+              line_number: c.line_number,
+              title: c.title,
+              claim: c.claim,
+            })),
+            ruledOut: answer.analysis
+              .filter((a) => a.outcome === "ruled_out" && Boolean(a.why?.trim()))
+              .map((a) => ({ changed: a.changed, why: a.why!.trim() })),
+          };
+          // Only reuse a saved Pass 2 answer when Pass 1 itself resumed from the
+          // same checkpoint, so the Pass 2 "do not repeat" list matches Pass 1.
+          const savedDeep =
+            resumedUnit && !unitHasFragments
+              ? loadedCheckpoint?.finders?.find(
+                  (entry) =>
+                    entry.unitId === unit.id &&
+                    entry.passRole === deepRole &&
+                    Array.isArray(entry.hunkIds) &&
+                    arraysEqual(entry.hunkIds, expectedHunkIds),
+                )
+              : undefined;
+          if (savedDeep !== undefined) {
+            let deepAllowedLenses = args.manifest.lenses.map((lens) => lens.name);
+            try {
+              const brief = args.findBrief(unit, "deep", prior);
+              for (const lens of brief.lenses ?? []) {
+                if (!unitLenses.has(lens.name)) unitLenses.set(lens.name, { name: lens.name, confidenceFloor: lens.confidenceFloor });
+              }
+              deepAllowedLenses = (brief.lenses ?? args.manifest.lenses).map((lens) => lens.name);
+            } catch {
+              // Fall through to validation with manifest lenses.
+            }
+            const validDropped =
+              savedDeep.dropped === undefined ||
+              (Array.isArray(savedDeep.dropped) &&
+                savedDeep.dropped.every(
+                  (d) =>
+                    typeof d === "object" &&
+                    d !== null &&
+                    typeof d.title === "string" &&
+                    typeof d.file_path === "string" &&
+                    (d.line_number === undefined || typeof d.line_number === "number") &&
+                    typeof d.confidence === "number" &&
+                    typeof d.reason === "string",
+                ));
+            const checkedDeep = validDropped
+              ? checkFindAnswer(savedDeep.answer, unit, citationChange, read, deepAllowedLenses, { pass: "deep" })
+              : null;
+            if (
+              checkedDeep !== null &&
+              checkedDeep.parsed &&
+              checkedDeep.answerErrors.length === 0 &&
+              checkedDeep.errors.length === 0
+            ) {
+              const talk: Conversation = {
+                rounds: 0,
+                trace: [],
+                usage: emptyUsage(),
+                report: null,
+                checked: null,
+                errors: [],
+                required: 0,
+                disposed: 0,
+                failure: null,
+                submission: null,
+                delivered: [],
+                carried: [],
+                startedAt: args.now(),
+                endedAt: args.now(),
+              };
+              const deepRun: Run = {
+                role: deepRole,
+                order: [0, index, 1, 0, 0, 0],
+                name: `Deep finder for unit ${unit.id}`,
+                unit: unit.id,
+                resumed: true,
+                session: noopSession(0),
+                talk,
+                briefCarried: [],
+                digestCarried: [],
+                ...(savedDeep.dropped?.length
+                  ? {
+                      dropped: savedDeep.dropped.map((d) => ({
+                        title: d.title,
+                        file_path: d.file_path,
+                        line_number: d.line_number ?? 1,
+                        confidence: d.confidence,
+                        reason: d.reason,
+                      })),
+                    }
+                  : {}),
+              };
+              closedRuns.set(deepRun, Promise.resolve());
+              runs.push(deepRun);
+              deepAnswer = checkedDeep.answer;
+              findings.push({ run: deepRun, answer: deepAnswer, passRole: deepRole });
+              savedFinders.set(`${unit.id}\0${deepRole}`, {
+                unitId: unit.id,
+                passRole: deepRole,
+                hunkIds: expectedHunkIds,
+                answer: deepAnswer,
+                briefCarried: [],
+                digestCarried: [],
+                delivered: [],
+                ...(savedDeep.dropped?.length ? { dropped: savedDeep.dropped } : {}),
+              });
+              resumedFinders++;
+              resumedDeep = true;
+            }
+          }
+          if (!resumedDeep && findDeadline - args.now() >= DEEP_PASS_MIN_REMAINING_MS) {
+            let deepBrief: ReturnType<StagedArgs["findBrief"]> | null = null;
+            try {
+              deepBrief = args.findBrief(unit, "deep", prior);
+            } catch (error) {
+              if (hostFailure !== null) throw hostFailure;
+              const reason = (error instanceof Error ? error.message : String(error)).split("\n")[0]!;
+              say(`Deep finder for unit ${unit.id} skipped: ${reason}`);
+            }
+            if (deepBrief !== null) {
+              for (const lens of deepBrief.lenses ?? []) {
+                if (!unitLenses.has(lens.name)) unitLenses.set(lens.name, { name: lens.name, confidenceFloor: lens.confidenceFloor });
+              }
+              if (Buffer.byteLength(deepBrief.text, "utf8") > MAX_BRIEF_BYTES) {
+                say(`Deep finder for unit ${unit.id} skipped: its finder brief exceeds MAX_BRIEF_BYTES`);
+              } else {
+                let deepRun: Run | null = null;
+                let acceptedDeepRun: Run | null = null;
+                const release = args.acquireSession ? await args.acquireSession() : null;
+                try {
+                  if (!stopped("find") && breach === null && findDeadline - args.now() >= DEEP_PASS_MIN_REMAINING_MS) {
+                    const deepDeadline = Math.min(findDeadline, args.now() + DEEP_PASS_TIMEOUT_MS);
+                    deepRun = start(deepRole, [0, index, 1, 0, 0, 0], `Deep finder for unit ${unit.id}`, deepBrief.text, unit.id);
+                    let checkedDeep: ReturnType<typeof checkFindAnswer> | null = null;
+                    const deepAllowedLenses = (deepBrief.lenses ?? args.manifest.lenses).map((lens) => lens.name);
+                    deepRun.talk = await converse({
+                      session: deepRun.session,
+                      snapshotDir: args.snapshotDir,
+                      brief: deepBrief.text,
+                      deadline: deepDeadline,
+                      traced: args.traced,
+                      heartbeat: false,
+                      staged: true,
+                      sessionName: deepRun.name,
+                      say,
+                      now: args.now,
+                      timedOut: args.timedOut,
+                      onRound: roundFor(deepRun.role),
+                      check: (value) => {
+                        const result = checkFindAnswer(value, unit, citationChange, read, deepAllowedLenses, { pass: "deep" });
+                        checkedDeep = result;
+                        return { report: null, errors: result.errors, notes: result.notes, unread: [], required: 0, disposed: 0 };
+                      },
+                      deliver: noDelivery,
+                    });
+                    const crossed = breached(deepRun.talk);
+                    if (crossed !== null) halt(crossed);
+                    const result = checkedDeep as ReturnType<typeof checkFindAnswer> | null;
+                    if (
+                      crossed === null &&
+                      result &&
+                      result.parsed &&
+                      result.answerErrors.length === 0 &&
+                      deepRun.talk.errors.every((error) => result.errors.includes(error)) &&
+                      deepRun.talk.failure === null &&
+                      (!args.traced || !deepRun.talk.trace.some(leftSnapshot))
+                    ) {
+                      const rejected = new Set(result.rejected.map((r) => r.candidate));
+                      deepAnswer = { ...result.answer, candidates: result.answer.candidates.filter((c) => !rejected.has(c)) };
+                      deepRun.dropped = result.rejected.map(({ candidate: c, reasons }) => ({ title: c.title, file_path: c.file_path, line_number: c.line_number, confidence: c.confidence, reason: reasons.length > 0 ? reasons.join("; ") : "evidence not found" }));
+                      deepRun.talk.errors = [];
+                      findings.push({ run: deepRun, answer: deepAnswer, passRole: deepRole });
+                      acceptedDeepRun = deepRun;
+                    } else if (crossed === null) {
+                      say(`Deep finder for unit ${unit.id} skipped: ${failed(deepRun.talk) ?? "no valid answer"}`);
+                    }
+                  }
+                } catch (error) {
+                  if (hostFailure !== null) throw hostFailure;
+                  const reason = (error instanceof Error ? error.message : String(error)).split("\n")[0]!;
+                  if (deepRun) deepRun.talk.failure = reason;
+                  say(`Deep finder for unit ${unit.id} skipped: ${reason}`);
+                } finally {
+                  if (deepRun) await close(deepRun);
+                  release?.();
+                }
+                if (
+                  deepAnswer !== null &&
+                  acceptedDeepRun !== null &&
+                  breach === null &&
+                  !unitHasFragments &&
+                  findings.some((f) => f.run === acceptedDeepRun)
+                ) {
+                  savedFinders.set(`${unit.id}\0${deepRole}`, {
+                    unitId: unit.id,
+                    passRole: deepRole,
+                    hunkIds: expectedHunkIds,
+                    answer: deepAnswer,
+                    briefCarried: [],
+                    digestCarried: [],
+                    delivered: [],
+                    ...(acceptedDeepRun.dropped?.length ? { dropped: acceptedDeepRun.dropped } : {}),
+                  });
+                  persistCheckpoint();
+                }
+              }
+            }
+          }
+        }
+      } finally {
+        queueUnitVerifyBatches(unit, index, answer, deepAnswer);
       }
     };
 
@@ -1564,11 +1832,12 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       if (!accepted) abandon(batch, stopped("verify") ? "the review stopped" : args.now() >= args.deadline ? ranOut("the verifier did not finish in time") : `the verifier session failed twice (${failures.map((failure, i) => `attempt ${i + 1}: ${failure}`).join("; ")})`, stopped("verify") ? stoppedCause("verify") : args.now() >= args.deadline ? "deadline_timeout" : lastCause);
     };
 
-    // Single shared pool: prioritizes starting pending finders so late units
-    // never starve past findDeadline (Trap T11), while starting verifiers as
-    // soon as a slot is free and no pending finder waits.
+    // Single shared pool: prioritizes starting pending Pass 1 finders so late
+    // units never starve past findDeadline (Trap T11), then optional Pass 2 deep
+    // finders, then verifier batches.
     const nextTask = () => {
       if (pendingFinders.length > 0) return { kind: "find" as const, job: pendingFinders.shift()! };
+      if (pendingDeepFinders.length > 0) return { kind: "deep" as const, job: pendingDeepFinders.shift()! };
       if (pendingVerifiers.length > 0) return { kind: "verify" as const, job: pendingVerifiers.shift()! };
       return null;
     };
@@ -1585,6 +1854,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
         inFlight++;
         try {
           if (task.kind === "find") await runFinderUnit(task.job.unit, task.job.index);
+          else if (task.kind === "deep") await runDeepFinderUnit(task.job);
           else await runVerifierBatch(task.job);
         } catch (error) {
           fatalError ??= error;
