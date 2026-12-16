@@ -1,5 +1,39 @@
 # openqodex
 
+## 0.31.0
+
+### Minor Changes
+
+- [#624](https://github.com/openqodex/openqodex/pull/624) [`b844ef3`](https://github.com/openqodex/openqodex/commit/b844ef36bfafb41dfddd856ced785b580d6c5cab) Thanks [@thinking-bot-01](https://github.com/thinking-bot-01)! - Raise review precision and token efficiency with staged review refinements, mid-review checkpoint resume, zero-token report reuse, and cross-run finding diffs:
+
+  - Tighten finder materiality and precision guidance, require reason-first verifier judgments, and prefer caller-first neighbourhood context.
+  - Trim distant unrelated hunks (> 120 lines away or past 12 KB of extra hunks) from verifier briefs while treating deleted-line evidence hunks as mandatory own context.
+  - Save completed finder units and verifier batches to guarded mid-review checkpoints under `~/.openqodex/checkpoints/` so an incomplete staged review resumes completed work automatically (bypass with `--fresh`).
+  - Add `openqodex review --reuse` to reopen the last verified report with 0 tokens when the change, policy, block threshold, mode, and version still match, and report new, recurring, and resolved finding counts compared to the previous verified review.
+  - Fix `scripts/check-self-update.mjs` for 0.30.0+ user-scope repo instruction files and add offline verifier-replay and prefix-cache probe helpers under `benchmark/lib/`.
+
+- [#627](https://github.com/openqodex/openqodex/pull/627) [`d27ebc1`](https://github.com/openqodex/openqodex/commit/d27ebc18c76a1df9dc5bcacacf07ce4964c55f9a) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Add the opt-in `review.deep` setting:
+
+  - `review.deep: true` runs a second, selective finder pass on each unit that holds code. It is off by default. It runs only in a staged review. It adds time and token usage.
+  - A budget refusal of an optional pass leaves a complete review complete. The optional passes are the reconciliation pass and the `review.deep` pass.
+
+- [#627](https://github.com/openqodex/openqodex/pull/627) [`b96e7cd`](https://github.com/openqodex/openqodex/commit/b96e7cd4a68261c47d25e4ce13b480912999ff7d) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Improve review precision, correctness, and signal-to-noise across deletion delivery, lockfile advisories, verifier calibration, and review-wide reconciliation:
+
+  - Derive deletion points from the same diff retained for review briefs and carry exact old-side line coordinates through review planning and delivery, preventing shifted pure deletions from failing delivery and leaving a review incomplete.
+  - Consolidate surviving `osv-scanner` advisories sharing a lockfile, package, version, line range, and compatible upgrade bucket into one remediation finding listing all advisory IDs, highest severity, and minimum compatible fix version (after base-advisory diffing, disabled-rule filtering, and `cargo-deny` cross-scanner deduplication).
+  - Tighten confirmed finding prose to atomic one-claim `2/1/1` sentence limits (`problem` <= 2, `consequence` <= 1, `fix` <= 1) with one active verifier tightening round that preserves the valid first answer if the tightening turn fails.
+  - Remove raw finder `severity` and `confidence` from verifier briefs for independent calibration, stop refuting real public-API, contract, feature-flag, or test-double defects solely for lacking an in-snapshot caller, verify missing-file claims against the head snapshot, and include the verifier's specific open question on unresolved `possible` items.
+  - Add bounded review-wide post-verification causal reconciliation across verifier batches and doc-to-code duplicates, merging only findings that share the exact same root cause and minimal fix while keeping merged cross-file locations in `evidence` and same-file lines in finding notes.
+  - Omit empty code-graph sections and zero-omitted cut lines from review briefs while keeping partial-graph, floor, hub, and unknown-site disclosures intact.
+  - Require finders and one-step reviewers to confirm missing-file or missing-import claims against the snapshot before raising them, and clarify failover timeout wording in config docs.
+
+### Patch Changes
+
+- [#626](https://github.com/openqodex/openqodex/pull/626) [`5021438`](https://github.com/openqodex/openqodex/commit/502143825a5530ecd9f43406763f743b03c94491) Thanks [@thinking-bot-01](https://github.com/thinking-bot-01)! - Harden repository containment in the gitleaks and shellcheck scanner adapters:
+
+  - Gate `.gitleaks.toml`, `gitleaks.toml`, and `.gitleaksignore` through safe regular-file in-repo reads (`O_NOFOLLOW`, `O_NONBLOCK`, 1 MiB cap), refuse `[extend] path` in any TOML spelling (including quoted dotted keys such as `"extend.path"`), report a status note when an untrusted root config is ignored, and always pass an explicit temporary `--config` snapshot so gitleaks cannot follow links or implicitly load an untrusted staged config.
+  - Pass `--norc` to `shellcheck` so untrusted `.shellcheckrc` files cannot enable `external-sources=true` or set `source-path=/` to read files outside the repository, and update scanner settings documentation accordingly.
+
 ## 0.30.1
 
 ### Patch Changes
