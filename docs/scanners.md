@@ -220,7 +220,6 @@ Several scanners read settings or an ignore list from the repository, as OpenQod
 | squawk | `.squawk.toml` | the repository root only |
 | trivy | `.trivyignore` | the repository root only |
 | ruff | `ruff.toml`, `.ruff.toml`; `pyproject.toml` when the change alters its `[tool.ruff]` table or its `requires-python`, which ruff reads as its target version | any folder |
-| shellcheck | `.shellcheckrc`, `shellcheckrc` | any folder |
 | osv-scanner | `osv-scanner.toml` | any folder |
 | SQLFluff | `.sqlfluff`, `.sqlfluffignore`; `setup.cfg`, `tox.ini` and `pep8.ini` when the change alters their `[sqlfluff]` and `[sqlfluff:...]` sections, with their `[DEFAULT]` keys; `pyproject.toml` when the change alters its `[tool.sqlfluff]` table | any folder |
 | cargo-deny | `deny.exceptions.toml`, `.deny.exceptions.toml` | any folder |
@@ -326,7 +325,7 @@ These are the known misses, where OpenQodex reads less than the scanner:
 - Runs when: any file changed.
 - Needs: nothing.
 - Writes: OpenQodex links the changed files into a temporary folder outside the repository. Then gitleaks scans that folder. It writes its raw report to a temporary file outside the repository. That file holds the matched secrets. OpenQodex deletes it when the run ends.
-- Settings: gitleaks reads the repository's `.gitleaks.toml` or `gitleaks.toml` when one is there.
+- Settings: gitleaks reads the repository's `.gitleaks.toml` or `gitleaks.toml` when it is a regular file at the repository root and does not set `[extend] path`.
 - Network: OpenQodex starts it with no network option. It needs none.
 - Redaction: OpenQodex redacts the secrets that gitleaks finds. It redacts them in the review brief that the reviewer reads, in each report file and in the terminal. In this version, no file that OpenQodex keeps holds such a secret.
 
@@ -421,6 +420,7 @@ Every reviewer brief explains that OpenQodex replaced matched values with `[reda
 - Version: 0.10.0.
 - Runs when: a `.sh` or `.bash` file changed. It also runs for a file with no extension whose first line (`#!`) names sh, bash, dash or ksh. An example is `bin/deploy` that starts with `#!/usr/bin/env bash`.
 - Needs: `xz` to unpack the download.
+- Settings: OpenQodex runs shellcheck with `--norc`, so it does not load a `.shellcheckrc` or `shellcheckrc` from the repository.
 - Network: OpenQodex starts it with no network option. It needs none.
 
 ## golangci-lint
