@@ -338,4 +338,42 @@ describe("scoped renderImpactBlock", () => {
     const partial = renderImpactBlock({ ...impact, status: "partial", unknown: { ...impact.unknown, floor: true } }, { files: ["src/alpha.ts"] });
     expect(partial).toContain("a floor");
   });
+
+  it("omits empty sections and zero-omitted cuts while preserving meaningful disclosures", async () => {
+    const root = repo({
+      "src/alpha.ts": "export function alphaFn(): number {\n  return 1;\n}\n",
+    });
+    commitAll(root);
+    writeFiles(root, {
+      "src/alpha.ts": "export function alphaFn(): number {\n  return 2;\n}\n",
+    });
+    const change = await getChange({ repoRoot: root, scope: { uncommitted: true }, exclude: [] });
+    const g = await buildGraph({ repoRoot: root, store: null, files: change.changedPaths, base: { sha: change.baseSha, files: change.files } });
+    const impact = detectImpact(g, change);
+    const block = renderImpactBlock({
+      ...impact,
+      callees: [{ seed: impact.touched[0]!, edges: [{ from: impact.touched[0]!, to: "missing-symbol-id", kind: "calls", sites: [] }] }],
+      cuts: [{ by: "second-hop", at: impact.touched[0]!, omitted: 0, exact: true, unit: "callers", note: "" }],
+      unknown: { ...impact.unknown, nearTotal: 2, causes: { dynamic: 0 }, near: [] },
+    });
+    expect(block).not.toContain("Called by the touched code:");
+    expect(block).not.toContain("The second hop left out 0");
+    expect(block).not.toContain("What the graph could not see:");
+    expect(block).toContain("No caller of the touched code was found in the graph.");
+
+    // When a hub absorbs all callers (callerRows empty, impact.callers non-empty),
+    // do not emit the contradictory "No caller..." line.
+    const hubBlock = renderImpactBlock({
+      ...impact,
+      callers: [
+        {
+          seed: impact.touched[0]!,
+          edges: [{ from: "caller-sym", to: impact.touched[0]!, kind: "calls", sites: [{ file: "src/use.ts", line: 1 }] }],
+        },
+      ],
+      hubs: [{ symbol: impact.touched[0]!, callers: 45, sites: 50, files: 12 }],
+    });
+    expect(hubBlock).not.toContain("No caller of the touched code was found in the graph.");
+    expect(hubBlock).toContain("is a hub:");
+  });
 });

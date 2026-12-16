@@ -903,6 +903,7 @@ function answerBlock(change: Change, whole: boolean, floor: number = GLOBAL_CONF
     "Judgement rules:",
     // wording: session
     `- Raise every defect you can show from the code with confidence ${Math.min(floor, POSSIBLE_CONFIDENCE_FLOOR)} or higher. Set confidence honestly.${floor > POSSIBLE_CONFIDENCE_FLOOR ? ` Findings under ${floor} are shown as possible issues and never counted.` : " A finding under its cited lens's floor is shown as a possible issue and never counted."}${tier ? " Raise a style, naming, wording, clarity, convention or test coverage item with `tier` `observation`." : ""} When you are not sure, read more code first.`,
+    "- Before raising any finding claiming an imported module, symbol or file does not exist, check the snapshot with your tools to confirm it is actually absent; never infer absence because a file was omitted from the brief.",
     "- When the change adds several parallel pieces (similar queries, sibling branches, a set of guards), compare them: the one that differs from its siblings without a reason is often the bug.",
     "- Each finding covers one atomic claim (one violated invariant, one trigger, one causal path and one minimal repair) on one concrete failure path. Do not bundle unrelated defects into one finding, and do not split one defect into multiple findings.",
     "- Keep real bugs in test code (broken assertions, skipped or broken fixtures, test setup masking real regressions); only skip test-coverage nits asking for extra tests.",

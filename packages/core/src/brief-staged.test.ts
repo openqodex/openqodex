@@ -599,6 +599,7 @@ describe("graph work steps", () => {
       "Look across the other hunks of this unit and the code around the change.",
       "Rows that start with a space are unchanged code. They are there for reading.",
       "Before judging a changed call, contract, default or fallback, read the other side in the other file.",
+      "Before raising any candidate claiming an imported module, symbol or file does not exist, check the snapshot with your tools to confirm it is actually absent; never infer absence because a file was omitted from the brief.",
       "When the change fixes one of several similar pieces, check the others. Raise the gap on the changed line and cite the unchanged sibling as evidence.",
       'Use "Code around the change" first, then your tools. Name the question you are answering before each read.',
     ].join("\n");

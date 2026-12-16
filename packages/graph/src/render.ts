@@ -282,12 +282,15 @@ export function renderImpactBlock(rawImpact: ImpactSummary, opts: { overflow?: s
 
   // 3. Touched, removed and moved symbols, and the export surface diff.
   if (impact.touched.length > 0) {
-    out.push("", "Touched symbols:");
+    const touchedRows: string[] = [];
     for (const id of impact.touched.slice(0, MAX_TOUCHED)) {
       const s = sym.get(id);
-      if (s) out.push(`- ${where(s)} ${code(s.name)} (${s.kind})`);
+      if (s) touchedRows.push(`- ${where(s)} ${code(s.name)} (${s.kind})`);
     }
-    if (impact.touched.length > MAX_TOUCHED) out.push(`- and ${impact.touched.length - MAX_TOUCHED} more`);
+    if (touchedRows.length > 0) {
+      out.push("", "Touched symbols:", ...touchedRows);
+      if (impact.touched.length > MAX_TOUCHED) out.push(`- and ${impact.touched.length - MAX_TOUCHED} more`);
+    }
   }
   if (removed.length > 0) {
     const called = new Map<string, number>();
@@ -297,24 +300,30 @@ export function renderImpactBlock(rawImpact: ImpactSummary, opts: { overflow?: s
     }
     // A hub's list was cut to its nearest callers; its count was taken before the cut.
     for (const h of impact.hubs) if (removed.includes(h.symbol)) called.set(h.symbol, h.sites);
-    out.push("", "Removed by this change (from the base version):");
+    const removedRows: string[] = [];
     for (const id of removed.slice(0, MAX_TOUCHED)) {
       const s = sym.get(id);
       if (!s) continue;
       const c = called.get(id) ?? 0;
-      out.push(`- ${where(s)} ${code(s.name)} (${s.kind})${c > 0 ? `, still called from ${n(c, "site")}` : ""}`);
+      removedRows.push(`- ${where(s)} ${code(s.name)} (${s.kind})${c > 0 ? `, still called from ${n(c, "site")}` : ""}`);
     }
-    if (removed.length > MAX_TOUCHED) out.push(`- and ${removed.length - MAX_TOUCHED} more`);
+    if (removedRows.length > 0) {
+      out.push("", "Removed by this change (from the base version):", ...removedRows);
+      if (removed.length > MAX_TOUCHED) out.push(`- and ${removed.length - MAX_TOUCHED} more`);
+    }
   }
   if (moved.length > 0) {
-    out.push("", "Moved to another file by this change:");
+    const movedRows: string[] = [];
     for (const id of moved.slice(0, MAX_TOUCHED)) {
       const s = sym.get(id);
       if (!s?.movedTo) continue;
       const to = s.movedTo.renamed ? `moved and renamed to ${name(s.movedTo.id)} at ${path(s.movedTo.file)}:${s.movedTo.line} (the same body)` : `moved to ${path(s.movedTo.file)}:${s.movedTo.line}`;
-      out.push(`- ${where(s)} ${code(s.name)} (${s.kind}), ${to}`);
+      movedRows.push(`- ${where(s)} ${code(s.name)} (${s.kind}), ${to}`);
     }
-    if (moved.length > MAX_TOUCHED) out.push(`- and ${moved.length - MAX_TOUCHED} more`);
+    if (movedRows.length > 0) {
+      out.push("", "Moved to another file by this change:", ...movedRows);
+      if (moved.length > MAX_TOUCHED) out.push(`- and ${moved.length - MAX_TOUCHED} more`);
+    }
   }
   if (impact.exports.length > 0) {
     out.push("", "Public names this change removed or bound to another definition (compared in the base and the changed version):");
@@ -353,25 +362,25 @@ export function renderImpactBlock(rawImpact: ImpactSummary, opts: { overflow?: s
     }
     return rows.sort((a, b) => a.tier - b.tier);
   };
-  if (impact.callers.length > 0) {
+  const callerRows = impact.callers.length > 0 ? rowsOf(impact.callers, false) : [];
+  if (callerRows.length > 0) {
     out.push("", "Call sites of the touched and removed code, certain first:");
-    const rows = rowsOf(impact.callers, false);
-    for (const r of rows.slice(0, INLINE_SITES)) out.push(r.text);
-    if (rows.length > INLINE_SITES) out.push(`- and ${n(rows.length - INLINE_SITES, "more call site")}${at("callers/", ", every one in")}`);
-  } else {
+    for (const r of callerRows.slice(0, INLINE_SITES)) out.push(r.text);
+    if (callerRows.length > INLINE_SITES) out.push(`- and ${n(callerRows.length - INLINE_SITES, "more call site")}${at("callers/", ", every one in")}`);
+  } else if (impact.callers.length === 0) {
     out.push("", impact.unknown.floor ? "No certain or likely caller of the touched code was found in the graph; the list is a floor (below), so callers may exist." : "No caller of the touched code was found in the graph.");
   }
-  if (possible.length > 0) {
+  const possibleRows = possible.length > 0 ? rowsOf(possible, true) : [];
+  if (possibleRows.length > 0) {
     out.push("", "Possible call sites, which may run the touched code and are not proved to (through an interface or a base type, or a function used as a value):");
-    const rows = rowsOf(possible, true);
-    for (const r of rows.slice(0, INLINE_POSSIBLE)) out.push(r.text);
-    if (rows.length > INLINE_POSSIBLE) out.push(`- and ${n(rows.length - INLINE_POSSIBLE, "more possible call site")}${at("callers/", ", every one in")}`);
+    for (const r of possibleRows.slice(0, INLINE_POSSIBLE)) out.push(r.text);
+    if (possibleRows.length > INLINE_POSSIBLE) out.push(`- and ${n(possibleRows.length - INLINE_POSSIBLE, "more possible call site")}${at("callers/", ", every one in")}`);
   }
   for (const h of impact.hubs) {
     out.push(`- ${name(h.symbol)} is a hub: called by ${n(h.callers, "symbol")} from ${n(h.sites, "site")} in ${n(h.files, "file")}; the 20 nearest callers are listed${at(`callers/${symbolKey(h.symbol)}.json`, ", the rest in")}.`);
   }
   for (const c of impact.cuts) {
-    if (c.by === "second-hop") out.push(`- The second hop left out ${n(c.omitted ?? 0, "caller")} of ${name(c.at ?? "")}${at(`second-hop/${symbolKey(c.at ?? "")}.json`, "; every one is in")}.`);
+    if (c.by === "second-hop" && (c.omitted ?? 0) > 0) out.push(`- The second hop left out ${n(c.omitted!, "caller")} of ${name(c.at ?? "")}${at(`second-hop/${symbolKey(c.at ?? "")}.json`, "; every one is in")}.`);
     if (c.by === "walk-limit") out.push(`- ${prose(c.note)}.`);
     if (c.by === "hub" && c.note.includes("possible callers")) out.push(`- ${name(c.at ?? "")} has ${prose(c.note)}${at(`callers/${symbolKey(c.at ?? "")}.json`, ", the rest in")}.`);
     if (c.by === "fan-out") out.push(`- ${prose(`${c.note.charAt(0).toUpperCase()}${c.note.slice(1)}`)} (the fan-out cap).`);
@@ -380,35 +389,42 @@ export function renderImpactBlock(rawImpact: ImpactSummary, opts: { overflow?: s
   // Other uses of the touched code: as a value, as a type, implemented or overridden.
   const refs = impact.references ?? [];
   if (refs.length > 0) {
-    out.push("", "Other uses of the touched and removed code, not calls:");
     const ORDER: Record<string, number> = { overrides: 0, uses_value: 1, uses_type: 2 };
     const rows = [...refs]
       .flatMap((r) => r.edge.sites.map((s) => ({ r, s })))
       .sort((a, b) => (ORDER[a.r.edge.kind] ?? 3) - (ORDER[b.r.edge.kind] ?? 3) || TIER_RANK[b.s.tier] - TIER_RANK[a.s.tier] || a.s.file.localeCompare(b.s.file) || a.s.line - b.s.line);
-    for (const { r, s } of rows.slice(0, MAX_REFERENCES)) {
-      const from = code(qualifiedOf(r.edge.from, sym.get(r.edge.from)?.name ?? r.edge.from));
-      const to = code(qualifiedOf(r.seed, sym.get(r.seed)?.name ?? r.seed));
-      const what = r.edge.kind === "overrides" ? `${from} overrides or implements ${to}` : r.edge.kind === "uses_value" ? `in ${name(r.edge.from)} uses ${to} as a value` : `in ${name(r.edge.from)} names ${to} as a type`;
-      out.push(`- ${path(s.file)}:${s.line} ${what} (${siteTier(s)})`);
+    const refCuts = impact.cuts.filter((c) => c.by === "references");
+    if (rows.length > 0 || refCuts.length > 0) {
+      out.push("", "Other uses of the touched and removed code, not calls:");
+      for (const { r, s } of rows.slice(0, MAX_REFERENCES)) {
+        const from = code(qualifiedOf(r.edge.from, sym.get(r.edge.from)?.name ?? r.edge.from));
+        const to = code(qualifiedOf(r.seed, sym.get(r.seed)?.name ?? r.seed));
+        const what = r.edge.kind === "overrides" ? `${from} overrides or implements ${to}` : r.edge.kind === "uses_value" ? `in ${name(r.edge.from)} uses ${to} as a value` : `in ${name(r.edge.from)} names ${to} as a type`;
+        out.push(`- ${path(s.file)}:${s.line} ${what} (${siteTier(s)})`);
+      }
+      const seeds = [...new Set(refs.map((r) => r.seed))];
+      const pages = seeds.length === 1 ? at(`references/${symbolKey(seeds[0] as string)}.json`, ", every one in") : at("references/", ", every one in");
+      if (rows.length > MAX_REFERENCES) out.push(`- and ${n(rows.length - MAX_REFERENCES, "more use")}${pages}`);
+      for (const c of refCuts) out.push(`- ${prose(c.note)}.`);
     }
-    const seeds = [...new Set(refs.map((r) => r.seed))];
-    const pages = seeds.length === 1 ? at(`references/${symbolKey(seeds[0] as string)}.json`, ", every one in") : at("references/", ", every one in");
-    if (rows.length > MAX_REFERENCES) out.push(`- and ${n(rows.length - MAX_REFERENCES, "more use")}${pages}`);
-    for (const c of impact.cuts) if (c.by === "references") out.push(`- ${prose(c.note)}.`);
   }
 
   if (impact.callees.length > 0) {
-    out.push("", "Called by the touched code:");
     const seen = new Set<string>();
+    const calleeRows: string[] = [];
     for (const p of impact.callees) {
       const e = p.edges[0] as ImpactEdge;
       if (seen.has(e.to)) continue;
+      const s = sym.get(e.to);
+      if (!s) continue;
       seen.add(e.to);
       if (seen.size > MAX_CALLEES) continue;
-      const s = sym.get(e.to);
-      if (s) out.push(`- ${where(s)} ${code(s.name)} (${s.kind})`);
+      calleeRows.push(`- ${where(s)} ${code(s.name)} (${s.kind})`);
     }
-    if (seen.size > MAX_CALLEES) out.push(`- and ${seen.size - MAX_CALLEES} more`);
+    if (calleeRows.length > 0) {
+      out.push("", "Called by the touched code:", ...calleeRows);
+      if (seen.size > MAX_CALLEES) out.push(`- and ${seen.size - MAX_CALLEES} more`);
+    }
   }
   pushImporters(out, impact, at);
   out.push(...renderFrameworkLines(impact.frameworks, packet));
@@ -416,33 +432,34 @@ export function renderImpactBlock(rawImpact: ImpactSummary, opts: { overflow?: s
   // 9. What the graph could not see near the change.
   const floors = impact.unknown.seeds.filter((s) => s.floor);
   const near = impact.unknown.near;
-  if (floors.length > 0 || near.length > 0 || impact.unknown.nearTotal > 0 || impact.unknown.notReadTotal > 0) {
-    out.push("", "What the graph could not see:");
-    for (const s of floors.slice(0, MAX_FLOOR_SEEDS)) out.push(`- The callers of ${name(s.seed)} are a floor: ${prose(s.reasons.join("; "))}.`);
-    if (floors.length > MAX_FLOOR_SEEDS) out.push(`- and ${floors.length - MAX_FLOOR_SEEDS} more symbols with a floor`);
-    const byCause = Object.entries(impact.unknown.causes)
-      .filter(([, v]) => v !== null && v > 0)
-      .map(([k, v]) => `${v} ${k}`);
-    // One count line, never a row per site: the rows crowded the callers out of the brief.
-    if (byCause.length > 0) out.push(`- In the changed files and their callers' files, ${n(impact.unknown.nearTotal, "call site")} could not be bound to one definition (${byCause.join(", ")})${at("unknowns.json", ", listed in")}.`);
-    // A call to a name that does not exist now may be the bug itself: a few
-    // rows, the changed files' first (the summary sorts them first). With
-    // no row to show, the count says where the list is.
-    const misses = near.filter((u) => u.cause === "miss");
-    const missTotal = Math.max(impact.unknown.causes.miss ?? 0, misses.length);
-    const shown = Math.min(misses.length, MAX_MISSES);
-    if (missTotal > 0) {
-      out.push(`- ${n(missTotal, "call names", "calls name")} a definition that does not exist now${shown > 0 ? ":" : `${at("unknowns.json", ", listed in")}.`}`);
-      for (const u of misses.slice(0, MAX_MISSES)) {
-        const where = u.file && u.line ? `${path(u.file)}:${u.line}` : u.file ? path(u.file) : "the repository";
-        out.push(`  - ${where}${u.name ? ` ${code(u.name)}` : ""}${u.note ? `: ${prose(u.note)}` : ""}`);
-      }
-      if (shown > 0 && missTotal > shown) out.push(`  - and ${missTotal - shown} more${at("unknowns.json", ", listed in")}`);
+  const unknownLines: string[] = [];
+  for (const s of floors.slice(0, MAX_FLOOR_SEEDS)) unknownLines.push(`- The callers of ${name(s.seed)} are a floor: ${prose(s.reasons.join("; "))}.`);
+  if (floors.length > MAX_FLOOR_SEEDS) unknownLines.push(`- and ${floors.length - MAX_FLOOR_SEEDS} more symbols with a floor`);
+  const byCause = Object.entries(impact.unknown.causes)
+    .filter(([, v]) => v !== null && v > 0)
+    .map(([k, v]) => `${v} ${k}`);
+  // One count line, never a row per site: the rows crowded the callers out of the brief.
+  if (byCause.length > 0) unknownLines.push(`- In the changed files and their callers' files, ${n(impact.unknown.nearTotal, "call site")} could not be bound to one definition (${byCause.join(", ")})${at("unknowns.json", ", listed in")}.`);
+  // A call to a name that does not exist now may be the bug itself: a few
+  // rows, the changed files' first (the summary sorts them first). With
+  // no row to show, the count says where the list is.
+  const misses = near.filter((u) => u.cause === "miss");
+  const missTotal = Math.max(impact.unknown.causes.miss ?? 0, misses.length);
+  const shown = Math.min(misses.length, MAX_MISSES);
+  if (missTotal > 0) {
+    unknownLines.push(`- ${n(missTotal, "call names", "calls name")} a definition that does not exist now${shown > 0 ? ":" : `${at("unknowns.json", ", listed in")}.`}`);
+    for (const u of misses.slice(0, MAX_MISSES)) {
+      const where = u.file && u.line ? `${path(u.file)}:${u.line}` : u.file ? path(u.file) : "the repository";
+      unknownLines.push(`  - ${where}${u.name ? ` ${code(u.name)}` : ""}${u.note ? `: ${prose(u.note)}` : ""}`);
     }
-    if (impact.unknown.notReadTotal > 0) {
-      const sample = impact.unknown.notRead.slice(0, 5).map((f) => `${path(f.file)} (${f.reason})`);
-      out.push(`- ${n(impact.unknown.notReadTotal, "eligible file")} ${impact.unknown.notReadTotal === 1 ? "was" : "were"} not read: ${sample.join(", ")}${impact.unknown.notReadTotal > sample.length ? ", ..." : ""}`);
-    }
+    if (shown > 0 && missTotal > shown) unknownLines.push(`  - and ${missTotal - shown} more${at("unknowns.json", ", listed in")}`);
+  }
+  if (impact.unknown.notReadTotal > 0) {
+    const sample = impact.unknown.notRead.slice(0, 5).map((f) => `${path(f.file)} (${f.reason})`);
+    unknownLines.push(`- ${n(impact.unknown.notReadTotal, "eligible file")} ${impact.unknown.notReadTotal === 1 ? "was" : "were"} not read: ${sample.join(", ")}${impact.unknown.notReadTotal > sample.length ? ", ..." : ""}`);
+  }
+  if (unknownLines.length > 0) {
+    out.push("", "What the graph could not see:", ...unknownLines);
   }
   return out.join("\n");
 }

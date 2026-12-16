@@ -147,6 +147,7 @@ A script checks the next two rules and sends back every break:
 
 Judgement rules:
 - Raise every defect you can show from the code with confidence 0.5 or higher. Set confidence honestly. A finding under its cited lens's floor is shown as a possible issue and never counted. When you are not sure, read more code first.
+- Before raising any finding claiming an imported module, symbol or file does not exist, check the snapshot with your tools to confirm it is actually absent; never infer absence because a file was omitted from the brief.
 - When the change adds several parallel pieces (similar queries, sibling branches, a set of guards), compare them: the one that differs from its siblings without a reason is often the bug.
 - Each finding covers one atomic claim (one violated invariant, one trigger, one causal path and one minimal repair) on one concrete failure path. Do not bundle unrelated defects into one finding, and do not split one defect into multiple findings.
 - Keep real bugs in test code (broken assertions, skipped or broken fixtures, test setup masking real regressions); only skip test-coverage nits asking for extra tests.
