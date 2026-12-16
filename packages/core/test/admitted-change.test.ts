@@ -150,7 +150,7 @@ describe("the change over the admitted paths", () => {
     const head = git(dir, "rev-parse", "HEAD");
     const { change } = await getAdmittedTreeChange({ repoRoot: dir, baseRef: "main", baseSha: base, headSha: head, exclude: [], admit: scoped([]) });
     expect(change.files.map((f) => f.path)).toEqual([name]);
-    expect(change.deletionPoints.get(name)).toEqual([{ after: 2, lines: 1, anchors: [2, 3] }]);
+    expect(change.deletionPoints.get(name)).toEqual([{ after: 2, lines: 1, oldStart: 3, anchors: [2, 3] }]);
   });
 
   it("5. no .gitattributes decides how an admitted file is diffed: not the clone's work tree or info/attributes, and not either commit's", async () => {

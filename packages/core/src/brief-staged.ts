@@ -922,14 +922,14 @@ function passBlock(pass: FindPass, hasRepoRules = false): string {
       ? [
           "- Interfaces: check callers and callees, compatibility, removed or changed behaviour, schema, config and API surface.",
           conventionsLine,
-          "- Docs: check each changed doc line against the code it describes. Check each doc under \"Docs and surfaces this change touches\" against the changed code too.",
+          "- Docs: check each changed doc line against the code it describes. Check each doc under \"Docs and surfaces this change touches\" against the changed code too. Flag wrong commands, flags, defaults, paths, broken examples or missing blocking prerequisites; skip purely editorial wording or phrasing precision tweaks.",
         ]
       : [
           "- Correctness: does the logic handle edge cases, error paths, data flow and defaults?",
           "- Safety: check security, secrets, injection, auth, resources, concurrency, unbounded work and performance.",
           "- Interfaces: check callers and callees, compatibility, removed or changed behaviour, schema, config and API surface.",
           conventionsLine,
-          "- Docs: check each changed doc line against the code it describes. Check each doc under \"Docs and surfaces this change touches\" against the changed code too.",
+          "- Docs: check each changed doc line against the code it describes. Check each doc under \"Docs and surfaces this change touches\" against the changed code too. Flag wrong commands, flags, defaults, paths, broken examples or missing blocking prerequisites; skip purely editorial wording or phrasing precision tweaks.",
         ];
   return [
     "## Your pass",
@@ -970,7 +970,7 @@ const findWork = (graph: boolean, callers: boolean, hasRepoRules = false) => [
   graph ? AROUND_THEN : AROUND_FIRST,
   `Raise every defect you can show with a line of code at confidence ${FINDER_CONFIDENCE_FLOOR} or higher.`,
   "For every defect candidate, state the concrete failure path from the changed code to the broken outcome.",
-  "One candidate per concrete failure path: do not split one defect across multiple candidates, and do not bundle unrelated defects into one candidate.",
+  "One candidate per atomic claim (one violated invariant, one trigger, one causal path and one minimal repair): do not split one defect across multiple candidates, and do not bundle unrelated defects into one candidate.",
   hasRepoRules
     ? "Skip naming, wording, style and test-coverage nits unless the repository instructions or convention files explicitly ask for them."
     : "Skip naming, wording, style and test-coverage nits.",
@@ -1021,7 +1021,7 @@ function findAnswerBlock(change: Change, unit: ReviewUnit): string {
     "- `line_end`: optional end of the range, at least `line_number`.",
     "- `title`: a short noun phrase naming the problem.",
     // wording: session
-    "- `claim`: what is wrong and why it matters. Name the code that makes it happen at each step, from the changed line to the effect.",
+    "- `claim`: at most 2 concise sentences on the mechanism for this one violated invariant, trigger and causal path. Name the code that makes it happen at each step, from the changed line to the effect; never list secondary unrelated symptoms or speculative side effects.",
     "  When the evidence line itself is the defect, quote its words (a bare `pass`, an empty handler).",
     "- `evidence`: one to three citations. Each has `file_path`, `line_number` and `quote`.",
     "- `quote`: the line's text, copied exactly without the diff marker. Set `removed: true` when the change removed it.",
@@ -1037,7 +1037,7 @@ function verifyCandidatesBlock(batch: VerifyBatch, lenses: SelectedLens[]): stri
     lines.push(`### ${item.id} (${item.kind})`, "");
     if (item.kind === "finder") {
       const c = item.candidate;
-      lines.push(`- Raised by: ${item.foundBy.join(", ")}`, `- Severity: ${c.severity}`, `- Category: ${c.category}`, `- Confidence: ${c.confidence}`, `- Location: ${c.file_path}:${c.line_number}${c.line_end === undefined ? "" : `-${c.line_end}`}`, `- Title: ${c.title}`, `- Claim: ${c.claim}`);
+      lines.push(`- Raised by: ${item.foundBy.join(", ")}`, `- Category: ${c.category}`, `- Location: ${c.file_path}:${c.line_number}${c.line_end === undefined ? "" : `-${c.line_end}`}`, `- Title: ${c.title}`, `- Claim: ${c.claim}`);
       if (c.lens) {
         const lens = lenses.find((lens) => lens.name === c.lens);
         lines.push(`- Lens: ${c.lens} (${lens ? `floor ${lens.confidenceFloor}` : "not listed in this brief"})`);
@@ -1072,14 +1072,16 @@ const verifyWork = (rules: boolean, graph = false) => [
   "When you confirm, keep the candidate's cause and consequence as its claim and evidence show them.",
   "Name each step by its code: the call, the exception, the keyword, the field.",
   "Correct a detail only when you cite the line that refutes it, and say so in `reason`.",
-  "Keep each confirmed finding focused on one concrete failure path: keep `problem` on that failure path, `consequence` to one concise impact sentence, and `fix` to one concise fix sentence, without restating `problem` in `consequence` or `fix`.",
+  "Keep each confirmed finding atomic (one violated invariant, one trigger, one causal path and one minimal repair): keep `problem` to at most 2 concise sentences on the mechanism (never list secondary unrelated symptoms or speculative side effects), `consequence` to 1 concise sentence on the single observable impact, and `fix` to 1 concise sentence on the single minimal edit, without restating `problem` in `consequence` or `fix`.",
   "For `tier` `finding`, require a reachable trigger and an observable wrong result: wrong data, a crash, a security flaw, a resource leak, a broken public or API contract, a broken written repo rule, or a doc or comment contradiction.",
   "Refute speculative or hypothetical edge cases that cannot occur given the code's actual callers, types, or upstream guards.",
   "Do not refute real `minor` defects (a real bug that surfaces rarely is still a `finding` with severity `minor`), doc contradictions, broken written rules, broken public contracts, or real bugs in test code (wrong assertions, broken fixtures, test setup masking regressions).",
+  "Never refute a real defect in a public API, exported symbol, interface contract, feature-flag branch or test double solely because no in-snapshot caller triggers it today. Confirm real public-API, contract, feature-flag or test-double defects with `tier` `finding`. For a real but currently untriggered internal latent defect, confirm with `tier` `observation` instead of `refuted`.",
   "Refute when the code shows the claim is wrong or the path cannot happen. Cite the line that shows why.",
   "A claim that a value is a placeholder, missing or redacted, where the copy reads `[redacted]`, is refuted.",
+  "Before confirming any claim that an imported module, symbol or file does not exist, check the snapshot with your tools to confirm it is actually absent; never infer absence because a file was omitted from the brief.",
   'Check for an upstream guard, an unreachable branch, an already validated value, or generic "missing X" without a concrete path.',
-  "Use unresolved when the code does not settle a finder candidate. Doubt alone is not a refutation.",
+  "Use `unresolved` only when one specific named open fact the code in this snapshot could not settle decides whether the defect happens, and state that exact open question in `reason`. Doubt alone is not a refutation.",
   "A scanner candidate is always confirmed or refuted, never unresolved.",
   "Refute a candidate the owners' instructions put out of scope with a reason starting `repo instructions:`.",
   "Never add a candidate of your own. Return exactly one verdict for every candidate id in this batch.",
@@ -1094,6 +1096,7 @@ const verifyWork = (rules: boolean, graph = false) => [
   "A doc that states something the code in this snapshot contradicts is a defect.",
   "It can be a wrong command, flag, default or path, a behaviour the code lacks, or an example that cannot work.",
   "Its tier is `finding`. Its severity is `minor` or higher, by the scale below.",
+  "Wrong commands, flags, defaults, paths, broken examples or missing blocking prerequisites are `tier` `finding`; purely editorial wording or phrasing precision tweaks are `tier` `observation`.",
   "Cite the changed doc line. When only the code changed, cite the changed code line. Quote the doc or comment line it makes false in `reason`.",
   "A changelog, release note, plan or work log records history: an item on one is an observation.",
   "A doc or code comment in this snapshot may state the flagged behaviour on purpose. Check the code against it.",
@@ -1148,7 +1151,7 @@ function verifyAnswerBlock(change: Change, batch: VerifyBatch, floor = GLOBAL_CO
     "- A confirmed finding starts on an added or modified line or a deletion anchor. Overlapping the change is insufficient.",
     "- `line_end`: optional end of the range, at least `line_number`. It must exist and span at most 200 lines.",
     "- `title`: a short noun phrase naming the problem.",
-    "- `problem`: what is wrong on this one concrete failure path. `consequence`: one concise sentence on why it matters and to whom, without restating `problem`. `fix`: one concise sentence on what to change, without restating `problem`.",
+    "- `problem`: at most 2 concise sentences on the mechanism for this one violated invariant, trigger and causal path (never list secondary unrelated symptoms or speculative side effects). `consequence`: 1 concise sentence on the single observable impact, without restating `problem`. `fix`: 1 concise sentence on the single minimal edit, without restating `problem`.",
     // wording: session
     "  When you confirm, keep the candidate's cause and consequence as its claim and evidence show them.",
     "  Name each step by its code: the call, the exception, the keyword, the field.",

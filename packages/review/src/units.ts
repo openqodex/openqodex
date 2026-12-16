@@ -104,8 +104,15 @@ function inventoryOf(change: Change, read: Read, cache: ReturnType<typeof staged
     points.set(h.path, point + 1);
     const p = change.deletionPoints.get(h.path)![point]!;
     const entry = diffEntry(change, h.path);
-    const run = cache.info(h.path)?.removed.find((r) => r.after === p.after && r.count === p.lines);
-    const first = run?.oldStart ?? 1;
+    const removed = cache.info(h.path)?.removed;
+    const run = removed
+      ? (p.oldStart !== undefined
+          ? removed.find((r) => r.oldStart === p.oldStart && r.after === p.after && r.count === p.lines)
+            ?? removed.find((r) => r.oldStart === p.oldStart && r.count === p.lines)
+          : undefined)
+        ?? removed.find((r) => r.after === p.after && r.count === p.lines)
+      : undefined;
+    const first = run?.oldStart ?? p.oldStart ?? 1;
     const last = first + p.lines - 1;
     const file = filesByPath.get(h.path);
     // Exempt only deletion-only hunks with known, non-empty diff rows that

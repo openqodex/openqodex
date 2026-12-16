@@ -17,11 +17,12 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { endInput } from "./child-input.js";
 import { createCoverageParser, unquoteDiffPath } from "./diff.js";
+import { patchIndex } from "./diff-index.js";
 import { DiffStore } from "./diff-store.js";
 import { matchesGlob } from "./glob.js";
 import { STATE_DIR } from "./report-files.js";
 import { SERVER_GIT_ENV, safeGitEnv } from "./safe-git.js";
-import type { Change, ChangeEntry, ChangedFile, ChangeScope, DeletionPoint } from "./types.js";
+import type { Change, ChangeEntry, ChangedFile, ChangeScope, DeletionPoint, DiffEntry } from "./types.js";
 import { OpenQodexError } from "./types.js";
 
 // The whole-repo listing keeps its own file-size rule.
@@ -996,35 +997,74 @@ async function diffChange(args: {
   );
   const coverage = parser.result();
   for (const path of coverage.keys()) if (!covered.has(path)) coverage.delete(path);
-  // Each deletion's anchors are the new file's lines on either side of it
-  // that exist: one past the end is none, and an emptied file has line 1.
-  // A deleted file keeps line 1 of its path as its one anchor.
-  const deletionPoints = new Map<string, DeletionPoint[]>();
-  const withPoints = [...parser.deletionPoints()].filter(([path]) => covered.has(path));
-  const ids = newSideIds(raw);
-  const counts = await lineCounts(cwd, withPoints.map(([path]) => ids.get(path) ?? null), env);
-  for (const [i, [path, points]] of withPoints.entries()) {
-    const count = counts[i] as number;
-    deletionPoints.set(
-      path,
-      points.map((p) => ({
-        ...p,
-        anchors: count === 0 ? [1] : [p.after, p.after + 1].filter((n) => n >= 1 && n <= count),
-      })),
-    );
-  }
-  for (const f of files) {
-    if (f.status === "deleted") deletionPoints.set(f.path, [{ after: 0, lines: numstat.get(f.path)?.deletions ?? 0, anchors: [1] }]);
-  }
+  const parsedDeletionPoints = parser.deletionPoints();
 
   const store = new DiffStore(id, args.tempRoot);
   const admitted = new Set(files.map((f) => f.path));
   let diffs: Change["diffs"];
+  const deletionPoints = new Map<string, DeletionPoint[]>();
   try {
     await streamPatchBytes(cwd, diffArgs(["-U3", ...textArgs], skipPathspecs(skipped, listed)), opts,
       (path, bytes) => { if (path !== null && admitted.has(path)) store.push(path, bytes); });
-    const retained = new Map(store.finish().map((d) => [d.path, d]));
+    const retained = new Map<string, DiffEntry>(store.finish().map((d) => [d.path, d]));
     diffs = files.flatMap((f) => retained.has(f.path) ? [retained.get(f.path)!] : []);
+
+    // Derive deletionPoints for covered files from the same -U3 retained diff
+    // so coordinates (`after`, `oldStart`, `lines`) always agree with
+    // `patchIndex(entry).removed` even when git's indent heuristic shifts a
+    // pure deletion differently between -U0 and -U3. Fall back to the -U0
+    // parser only when no retained diff entry exists for a covered file.
+    // Each deletion's anchors are the new file's lines on either side of it
+    // that exist: one past the end is none, and an emptied file has line 1.
+    // A deleted file keeps line 1 of its path as its one anchor.
+    const withPoints: [string, Omit<DeletionPoint, "anchors">[]][] = [];
+    for (const f of files) {
+      if (f.status === "deleted" || f.binary) continue;
+      const stat = numstat.get(f.path);
+      if ((stat?.deletions ?? 0) === 0) continue;
+      const entry = retained.get(f.path);
+      if (entry !== undefined) {
+        const index = patchIndex(entry);
+        // A type change (symlink <-> regular file) emits a `+++ /dev/null`
+        // deletion section before the new file section; the surviving file has
+        // no in-file deletion point from that removed section.
+        if (/(?:^|\n)\+\+\+ \/dev\/null\n/.test(index.header)) continue;
+        if (index.removed.length > 0) {
+          withPoints.push([
+            f.path,
+            index.removed.map((r) => ({ after: r.after, lines: r.count, oldStart: r.oldStart })),
+          ]);
+        }
+      } else {
+        const fallback = parsedDeletionPoints.get(f.path);
+        if (fallback && fallback.length > 0) withPoints.push([f.path, fallback]);
+      }
+    }
+    const ids = newSideIds(raw);
+    const counts = await lineCounts(cwd, withPoints.map(([path]) => ids.get(path) ?? null), env);
+    for (const [i, [path, points]] of withPoints.entries()) {
+      const count = counts[i] as number;
+      deletionPoints.set(
+        path,
+        points.map((p) => ({
+          ...p,
+          anchors: count === 0 ? [1] : [p.after, p.after + 1].filter((n) => n >= 1 && n <= count),
+        })),
+      );
+    }
+    for (const f of files) {
+      if (f.status === "deleted") {
+        const deletedLines = numstat.get(f.path)?.deletions ?? 0;
+        const entry = !f.binary && deletedLines > 0 ? retained.get(f.path) : undefined;
+        const run = entry !== undefined ? patchIndex(entry).removed[0] : undefined;
+        deletionPoints.set(f.path, [{
+          after: 0,
+          lines: deletedLines,
+          anchors: [1],
+          ...(run !== undefined ? { oldStart: run.oldStart } : deletedLines > 0 && !f.binary ? { oldStart: 1 } : {}),
+        }]);
+      }
+    }
   } catch (error) {
     store.dispose();
     throw error;

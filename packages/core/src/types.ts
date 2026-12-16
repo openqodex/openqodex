@@ -226,11 +226,12 @@ export type ResolveTool = (scanner: BuiltinScanner, call?: { probeHome?: string 
 export type DiffCoverage = Map<string, LineSet>;
 
 // A place where the change only removed lines: `lines` lines were deleted
-// after new-side line `after` (0: at the top of the file). Its `anchors`, the
-// new file's lines on either side of it that exist (line 1 for an emptied or
-// deleted file), count as changed when a finding is cited, so a change that
-// only deletes a check can carry a finding.
-export type DeletionPoint = { after: number; lines: number; anchors: number[] };
+// after new-side line `after` (0: at the top of the file), starting at old-side
+// line `oldStart` when known from the diff. Its `anchors`, the new file's lines
+// on either side of it that exist (line 1 for an emptied or deleted file),
+// count as changed when a finding is cited, so a change that only deletes a
+// check can carry a finding.
+export type DeletionPoint = { after: number; lines: number; anchors: number[]; oldStart?: number };
 
 export type ChangeScope = {
   base?: string; // explicit ref
@@ -276,7 +277,7 @@ export type Change = {
   files: ChangedFile[]; // everything in the change, exclusions already applied
   changedPaths: string[]; // files that still exist (not deleted), what scanners receive
   coverage: DiffCoverage; // from the zero-context diff
-  deletionPoints: Map<string, DeletionPoint[]>; // from the same diff, per file that still exists
+  deletionPoints: Map<string, DeletionPoint[]>; // from the retained diff, per file with pure deletions (and deleted files)
   diff: string; // the in-memory portion of the three-lines-of-context diff
   // The same diff split per file, in the same order; absent where a caller built a Change by hand.
   diffs?: DiffEntry[];

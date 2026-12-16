@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { lineFragments, FIELD_SENTENCE_LIMITS, FINDER_CONFIDENCE_FLOOR, HUNK_CONTEXT_ROWS, diffEntry, diffHunks, diffIndex, lengthNotes, plainTextErrors, proseErrors, scannerCategory, scannerTerms } from "@openqodex/core";
+import { lineFragments, FIELD_SENTENCE_LIMITS, FINDER_CONFIDENCE_FLOOR, HUNK_CONTEXT_ROWS, diffEntry, diffHunks, diffIndex, lengthNotes, plainTextErrors, proseErrors, scannerCategory, scannerTerms, sentences } from "@openqodex/core";
 import type { Change, EvidenceCitation, FindAnswer, FindCandidate, HunkRef, InstructionFile, ReviewUnit, ScanResult, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
 
 import type { FragmentRead as SnapshotText } from "./line-fragments.js";
@@ -825,12 +825,16 @@ function citesChange(path: string, start: number, end: number, change: Change, l
 }
 
 // `notes`: the length notes (lengthNotes), never a reason to reject.
-export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Change, snapshotText: SnapshotText, lineCount: (path: string) => number | null, scan?: ScanResult, instructionContext?: VerifyInstructionContext): { answer: VerifyAnswer; errors: string[]; notes: string[] } {
+// `lengthErrors`: sentence-count violations on confirmed problem/consequence/fix
+// fields (FIELD_SENTENCE_LIMITS), used by stages.ts to trigger at most 1 active
+// tightening round on the verifier's first answer.
+export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Change, snapshotText: SnapshotText, lineCount: (path: string) => number | null, scan?: ScanResult, instructionContext?: VerifyInstructionContext): { answer: VerifyAnswer; errors: string[]; notes: string[]; lengthErrors: string[] } {
   const parsed = verifySchema.safeParse(value);
-  if (!parsed.success) return { answer: { version: "verify-1", change_id: change.id, verdicts: [] }, errors: shapeErrors(parsed.error), notes: [] };
+  if (!parsed.success) return { answer: { version: "verify-1", change_id: change.id, verdicts: [] }, errors: shapeErrors(parsed.error), notes: [], lengthErrors: [] };
   const answer = parsed.data;
   const errors: string[] = [];
   const notes: string[] = [];
+  const lengthErrors: string[] = [];
   if (!sameChange(answer.change_id, change)) errors.push(`change_id: use ${change.shortId}`);
   const ids = new Set(batch.candidates.map((c) => c.id));
   const banned = scannerTerms(scan ?? { candidates: batch.candidates.flatMap((c) => c.kind === "scanner" ? [c.candidate] : []), scanners: [] } as unknown as ScanResult);
@@ -880,6 +884,15 @@ export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Ch
         errors.push(...proseErrors(`${at}.${field}`, v[field], banned));
         notes.push(...lengthNotes(`${at}.${field}`, v[field], field === "title" ? null : FIELD_SENTENCE_LIMITS[field]));
       }
+      if (!v.duplicate_of) {
+        for (const field of ["problem", "consequence", "fix"] as const) {
+          const limit = FIELD_SENTENCE_LIMITS[field];
+          const count = sentences(v[field]).length;
+          if (count > limit) {
+            lengthErrors.push(`${at}.${field}: has ${count} sentences; the limit is ${limit}. Tighten to at most ${limit} concise ${limit === 1 ? "sentence" : "sentences"} while keeping the exact same verdict and evidence.`);
+          }
+        }
+      }
       if (!change.files.some((f) => f.path === v.file_path && f.status === "deleted")) {
         const error = citedLineError(snapshotText, v.file_path, v.line_number);
         if (error) errors.push(`${at}: ${v.file_path}: ${error}`);
@@ -903,5 +916,5 @@ export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Ch
       next = links.get(next);
     }
   }
-  return { answer, errors, notes };
+  return { answer, errors, notes, lengthErrors };
 }

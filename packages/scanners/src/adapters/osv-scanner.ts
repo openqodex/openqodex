@@ -34,7 +34,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Guard } from "@openqodex/core";
+import { Guard, isOwnCandidate } from "@openqodex/core";
 import type {
   AdapterResult,
   DiffCoverage,
@@ -74,6 +74,9 @@ export type DependencyFact = {
 // Dependency package, version and advisory aliases attached to lockfile
 // findings (osv-scanner and cargo-deny) without altering StaticFinding.
 const dependencyFacts = new WeakMap<StaticFinding, DependencyFact>();
+// Short advisory summary attached alongside DependencyFact so per-package
+// consolidation can build a clean remediation message without reparsing.
+const advisorySummaries = new WeakMap<StaticFinding, string>();
 
 export function setDependencyFact(finding: StaticFinding, fact: DependencyFact): void {
   dependencyFacts.set(finding, fact);
@@ -86,6 +89,8 @@ export function getDependencyFact(finding: StaticFinding): DependencyFact | unde
 export function copyDependencyFact(from: StaticFinding, to: StaticFinding): void {
   const fact = dependencyFacts.get(from);
   if (fact !== undefined) dependencyFacts.set(to, fact);
+  const summary = advisorySummaries.get(from);
+  if (summary !== undefined) advisorySummaries.set(to, summary);
 }
 
 export type BaseAdvisoryEntry = {
@@ -552,6 +557,7 @@ export function parseOsvScannerJson(
         if (leader !== undefined && leader !== id) continue;
         const severity = severityForVuln(vuln, maxSeverityByVulnId.get(id));
         const fixedIn = fixedVersions(vuln.affected, pkgName, pkg.package?.ecosystem);
+        const rawSummary = vulnSummary(vuln);
         const finding: StaticFinding = {
           source: "osv-scanner",
           ruleId: id,
@@ -566,6 +572,8 @@ export function parseOsvScannerJson(
             : `https://osv.dev/vulnerability/${id}`,
         };
         if (anchored === null) unanchoredFindings.add(finding);
+        const cleanSummary = rawSummary.replace(/\s+/g, " ").trim();
+        if (cleanSummary) advisorySummaries.set(finding, cleanSummary);
         if (pkgName) {
           const aliases = aliasesByLeader.get(id);
           setDependencyFact(finding, {
@@ -772,18 +780,21 @@ function fixedVersions(affected: unknown, name: string, ecosystem: unknown): str
   return fixed;
 }
 
+function vulnSummary(vuln: OsvVulnerability): string {
+  return typeof vuln.summary === "string" && vuln.summary.trim()
+    ? vuln.summary
+    : typeof vuln.details === "string"
+      ? vuln.details
+      : "Known vulnerability";
+}
+
 function vulnMessage(pkgName: string, pkgVersion: string, vuln: OsvVulnerability, fixedIn: string[]): string {
   const id = typeof vuln.id === "string" ? vuln.id : "advisory";
   const aliases = Array.isArray(vuln.aliases)
     ? (vuln.aliases as unknown[]).filter((a): a is string => typeof a === "string")
     : [];
   const aliasStr = aliases.length > 0 ? ` (${aliases.slice(0, 3).join(", ")})` : "";
-  const summary =
-    typeof vuln.summary === "string" && vuln.summary.trim()
-      ? vuln.summary
-      : typeof vuln.details === "string"
-        ? vuln.details
-        : "Known vulnerability";
+  const summary = vulnSummary(vuln);
   const where = pkgVersion ? `${pkgName}@${pkgVersion}` : pkgName || "dependency";
   const suffix = fixedIn.length > 0 ? `. Fixed in ${fixedIn.join(", ")}` : ". No fixed version published";
   return trimMessage(`${where}: ${id}${aliasStr}. ${summary}`, Math.max(0, 500 - suffix.length)) + suffix;
@@ -792,4 +803,319 @@ function vulnMessage(pkgName: string, pkgVersion: string, vuln: OsvVulnerability
 function trimMessage(m: string, limit: number): string {
   const collapsed = m.replace(/\s+/g, " ").trim();
   return collapsed.length > limit ? collapsed.slice(0, Math.max(0, limit - 3)) + "..." : collapsed;
+}
+
+type ParsedVersion = {
+  major: number;
+  nums: number[];
+  prerelease: string[] | null;
+};
+
+type FixSelection = {
+  bucket: string;
+  minFix: string | null;
+  minParsed: ParsedVersion | null;
+};
+
+const MAX_LISTED_ADVISORIES = 6;
+
+// Parses common semver-like version strings ("4.17.21", "v1.2.4", "2.0.0-rc.1",
+// "1.2.3.4", "2.0"). Rejects git commit SHAs and non-version strings.
+function parseSemverLike(raw: string): ParsedVersion | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const withoutV = trimmed.startsWith("v") || trimmed.startsWith("V") ? trimmed.slice(1) : trimmed;
+  const plusIdx = withoutV.indexOf("+");
+  const coreAndPre = plusIdx >= 0 ? withoutV.slice(0, plusIdx) : withoutV;
+  const dashIdx = coreAndPre.indexOf("-");
+  const core = dashIdx >= 0 ? coreAndPre.slice(0, dashIdx) : coreAndPre;
+  const preRaw = dashIdx >= 0 ? coreAndPre.slice(dashIdx + 1) : null;
+  if (!core) return null;
+  // Reject bare long integers with no dots (such as date stamps or numeric hashes).
+  if (!core.includes(".") && core.length >= 7) return null;
+  if (!/^\d+(?:\.\d+)*$/.test(core)) return null;
+  const nums = core.split(".").map((part) => Number(part));
+  if (nums.some((n) => !Number.isSafeInteger(n))) return null;
+  if (preRaw !== null && (!preRaw || !/^[0-9A-Za-z.-]+$/.test(preRaw))) return null;
+  return {
+    major: nums[0]!,
+    nums,
+    prerelease: preRaw !== null ? preRaw.split(".") : null,
+  };
+}
+
+function compareSemverLike(a: ParsedVersion, b: ParsedVersion): number {
+  const len = Math.max(a.nums.length, b.nums.length);
+  for (let i = 0; i < len; i++) {
+    const av = a.nums[i] ?? 0;
+    const bv = b.nums[i] ?? 0;
+    if (av !== bv) return av - bv;
+  }
+  if (a.prerelease === null && b.prerelease === null) return 0;
+  if (a.prerelease === null) return 1;
+  if (b.prerelease === null) return -1;
+  const preLen = Math.max(a.prerelease.length, b.prerelease.length);
+  for (let i = 0; i < preLen; i++) {
+    const ai = a.prerelease[i];
+    const bi = b.prerelease[i];
+    if (ai === undefined) return -1;
+    if (bi === undefined) return 1;
+    const aNum = /^\d+$/.test(ai);
+    const bNum = /^\d+$/.test(bi);
+    if (aNum && bNum) {
+      const diff = Number(ai) - Number(bi);
+      if (diff !== 0) return diff;
+    } else if (aNum !== bNum) {
+      return aNum ? -1 : 1;
+    } else if (ai !== bi) {
+      return ai < bi ? -1 : 1;
+    }
+  }
+  return 0;
+}
+
+function compareText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function selectFix(fixedIn: readonly string[] | undefined, pkgVersion: string): FixSelection {
+  if (!fixedIn || fixedIn.length === 0) {
+    return { bucket: "no-fix", minFix: null, minParsed: null };
+  }
+  const parsedList: { raw: string; parsed: ParsedVersion }[] = [];
+  for (const raw of fixedIn) {
+    const parsed = parseSemverLike(raw);
+    if (parsed) parsedList.push({ raw, parsed });
+  }
+  if (parsedList.length === 0) {
+    return { bucket: "fixed", minFix: null, minParsed: null };
+  }
+  const current = parseSemverLike(pkgVersion);
+  const aboveCurrent = current
+    ? parsedList.filter((item) => compareSemverLike(item.parsed, current) > 0)
+    : [];
+  const pool = aboveCurrent.length > 0 ? aboveCurrent : parsedList;
+  pool.sort((a, b) => compareSemverLike(a.parsed, b.parsed) || compareText(a.raw, b.raw));
+  const best = pool[0]!;
+  return {
+    bucket: `major:${best.parsed.major}`,
+    minFix: best.raw,
+    minParsed: best.parsed,
+  };
+}
+
+// Compatible upgrade bucket for OSV per-package consolidation:
+// "no-fix" when no fixed version is published, "major:<N>" for semver-like
+// fixing versions (picking the minimum applicable fix above pkgVersion when
+// multiple release branches carry fixes), or "fixed" for non-semver fixes.
+export function osvUpgradeBucket(fixedIn: readonly string[] | undefined, pkgVersion = ""): string {
+  return selectFix(fixedIn, pkgVersion).bucket;
+}
+
+function advisoryIdPriority(id: string): number {
+  if (RUSTSEC_ID.test(id) || id.startsWith("RUSTSEC-")) return 0;
+  if (id.startsWith("GHSA-")) return 1;
+  if (id.startsWith("CVE-")) return 2;
+  return 3;
+}
+
+function comparePrimaryAdvisory(a: StaticFinding, b: StaticFinding): number {
+  return (
+    severityRank(b.severity) - severityRank(a.severity) ||
+    advisoryIdPriority(a.ruleId) - advisoryIdPriority(b.ruleId) ||
+    compareText(a.ruleId, b.ruleId) ||
+    compareText(a.message, b.message)
+  );
+}
+
+function summaryForFinding(finding: StaticFinding, where: string): string {
+  const stored = advisorySummaries.get(finding);
+  if (stored) return stored;
+  let text = finding.message.replace(/\s+/g, " ").trim();
+  const prefix = `${where}: ${finding.ruleId}`;
+  if (text.startsWith(prefix)) {
+    text = text.slice(prefix.length).trim();
+    if (text.startsWith("(")) {
+      const close = text.indexOf(")");
+      if (close >= 0) text = text.slice(close + 1).trim();
+    }
+    if (text.startsWith(".")) text = text.slice(1).trim();
+  }
+  text = text.replace(/\.\s*(?:Fixed in .*|No fixed version published)$/, "").trim();
+  return text || "Known vulnerability";
+}
+
+function sortFixedVersions(allFixed: string[], targetFix: string | null): string[] {
+  const rest = targetFix === null ? allFixed.slice() : allFixed.filter((v) => v !== targetFix);
+  rest.sort((a, b) => {
+    const pa = parseSemverLike(a);
+    const pb = parseSemverLike(b);
+    if (pa && pb) return compareSemverLike(pb, pa) || compareText(a, b);
+    if (pa && !pb) return -1;
+    if (!pa && pb) return 1;
+    return compareText(a, b);
+  });
+  return targetFix === null ? rest : [targetFix, ...rest];
+}
+
+function consolidatedMessage(
+  pkgName: string,
+  pkgVersion: string,
+  sortedFindings: StaticFinding[],
+  primary: StaticFinding,
+  targetFix: string | null,
+  fixedIn: string[],
+): string {
+  const where = pkgVersion ? `${pkgName}@${pkgVersion}` : pkgName || "dependency";
+  const ids = sortedFindings.map((f) => f.ruleId);
+  const listed = ids.slice(0, MAX_LISTED_ADVISORIES).join(", ");
+  const overflow = ids.length > MAX_LISTED_ADVISORIES ? `, +${ids.length - MAX_LISTED_ADVISORIES} more` : "";
+  const summary = summaryForFinding(primary, where).replace(/\.+$/, "");
+  const suffix =
+    fixedIn.length === 0
+      ? ". No fixed version published"
+      : targetFix !== null
+        ? `. Upgrade to >= ${targetFix}`
+        : `. Fixed in ${fixedIn.slice(0, 4).join(", ")}${fixedIn.length > 4 ? ` (+${fixedIn.length - 4} more)` : ""}`;
+  const head = `${where}: ${ids.length} advisories (${listed}${overflow}; highest: ${primary.severity}). ${summary}`;
+  return trimMessage(head, Math.max(0, 500 - suffix.length)) + suffix;
+}
+
+// Consolidate surviving osv-scanner findings that share a lockfile span,
+// package name, version and compatible upgrade bucket into one remediation
+// finding per bucket. Single-advisory groups pass through untouched.
+// Secondary advisories are recorded in `absorbed` pointing at the primary
+// finding (and any earlier cross-scanner absorptions into a secondary are
+// re-pointed to the primary, with their `merged` tokens combined) so the
+// scan trail and scanner stage counts stay exact.
+export function consolidateOsvFindings(
+  findings: StaticFinding[],
+  merged?: Map<StaticFinding, string[]>,
+  absorbed?: Map<StaticFinding, StaticFinding>,
+  originalOf?: Map<StaticFinding, StaticFinding>,
+): StaticFinding[] {
+  type Entry = { finding: StaticFinding; fact: DependencyFact; fix: FixSelection };
+  const groups = new Map<string, Entry[]>();
+  for (const f of findings) {
+    if (f.source !== "osv-scanner" || isOwnCandidate(f)) continue;
+    const fact = getDependencyFact(f);
+    if (!fact || !fact.name) continue;
+    const fix = selectFix(f.fixedIn, fact.version);
+    const key = `${f.filePath}\0${fact.name}\0${fact.version}\0${f.lineStart}\0${f.lineEnd}\0${fix.bucket}`;
+    const bucket = groups.get(key);
+    if (bucket) bucket.push({ finding: f, fact, fix });
+    else groups.set(key, [{ finding: f, fact, fix }]);
+  }
+
+  const replacement = new Map<StaticFinding, StaticFinding>();
+  const dropped = new Set<StaticFinding>();
+
+  for (const group of groups.values()) {
+    if (group.length <= 1) continue;
+    const sorted = [...group].sort((a, b) => comparePrimaryAdvisory(a.finding, b.finding));
+    const primaryEntry = sorted[0]!;
+    const primary = primaryEntry.finding;
+    const primaryFact = primaryEntry.fact;
+
+    let targetFix: string | null = null;
+    let targetParsed: ParsedVersion | null = null;
+    const allFixed: string[] = [];
+    const seenFixed = new Set<string>();
+    const aliasSet = new Set<string>();
+
+    for (const member of sorted) {
+      if (member.fix.minFix && member.fix.minParsed) {
+        if (
+          targetParsed === null ||
+          compareSemverLike(member.fix.minParsed, targetParsed) > 0 ||
+          (compareSemverLike(member.fix.minParsed, targetParsed) === 0 &&
+            compareText(member.fix.minFix, targetFix!) < 0)
+        ) {
+          targetFix = member.fix.minFix;
+          targetParsed = member.fix.minParsed;
+        }
+      }
+      for (const v of member.finding.fixedIn ?? []) {
+        if (v && !seenFixed.has(v)) {
+          seenFixed.add(v);
+          allFixed.push(v);
+        }
+      }
+      if (member.finding.ruleId && member.finding.ruleId !== primary.ruleId) {
+        aliasSet.add(member.finding.ruleId);
+      }
+      for (const alias of member.fact.aliases ?? []) {
+        if (alias && alias !== primary.ruleId) aliasSet.add(alias);
+      }
+    }
+
+    const mergedFixedIn = sortFixedVersions(allFixed, targetFix);
+    const allAliases = [...aliasSet].sort(compareText);
+    const where = primaryFact.version ? `${primaryFact.name}@${primaryFact.version}` : primaryFact.name;
+    const primarySummary = summaryForFinding(primary, where);
+
+    const consolidated: StaticFinding = {
+      source: "osv-scanner",
+      ruleId: primary.ruleId,
+      filePath: primary.filePath,
+      lineStart: primary.lineStart,
+      lineEnd: primary.lineEnd,
+      severity: primary.severity,
+      message: consolidatedMessage(
+        primaryFact.name,
+        primaryFact.version,
+        sorted.map((m) => m.finding),
+        primary,
+        targetFix,
+        mergedFixedIn,
+      ),
+      fixedIn: mergedFixedIn,
+      reference: primary.reference,
+    };
+
+    copyUnanchoredFlag(primary, consolidated);
+    advisorySummaries.set(consolidated, primarySummary);
+    setDependencyFact(consolidated, {
+      name: primaryFact.name,
+      version: primaryFact.version,
+      ...(allAliases.length > 0 ? { aliases: allAliases } : {}),
+    });
+
+    originalOf?.set(consolidated, primary);
+    replacement.set(primary, consolidated);
+
+    const secondaries = new Set<StaticFinding>();
+    for (const member of sorted.slice(1)) {
+      dropped.add(member.finding);
+      secondaries.add(member.finding);
+      absorbed?.set(member.finding, primary);
+    }
+
+    if (absorbed && secondaries.size > 0) {
+      for (const [loser, target] of absorbed) {
+        if (secondaries.has(target)) absorbed.set(loser, primary);
+      }
+    }
+
+    if (merged) {
+      const combined: string[] = [];
+      for (const member of sorted) {
+        const tokens = merged.get(member.finding);
+        if (!tokens) continue;
+        for (const token of tokens) {
+          if (!combined.includes(token)) combined.push(token);
+        }
+        merged.delete(member.finding);
+      }
+      if (combined.length > 0) merged.set(consolidated, combined);
+    }
+  }
+
+  if (replacement.size === 0) return findings;
+  const out: StaticFinding[] = [];
+  for (const f of findings) {
+    if (dropped.has(f)) continue;
+    out.push(replacement.get(f) ?? f);
+  }
+  return out;
 }

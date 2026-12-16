@@ -180,7 +180,7 @@ it.each([
   expect(out.rejected[0]?.errors.join(" ")).toContain(error);
 });
 it.each([
-  ["four sentences", "One. Two. Three. Four.", "candidates[0].claim: has 4 sentences; the limit is 3"],
+  ["three sentences", "One. Two. Three.", "candidates[0].claim: has 3 sentences; the limit is 2"],
   ["long sentence", Array(21).fill("word").join(" "), "candidates[0].claim: sentence 1 has 21 words; the limit is 20"],
 ])("accepts a finder claim with %s and only notes it", (_name, claim, note) => {
   const { change, dir } = fixture();
@@ -190,17 +190,32 @@ it.each([
   expect(out.rejected).toEqual([]);
   expect(out.notes).toEqual([note]);
 });
-it("accepts a verifier field past its sentence or word limit and only notes it", () => {
+it("accepts a verifier field past its sentence or word limit, notes it, and reports sentence violations in lengthErrors", () => {
   const { change, dir } = fixture();
   const c = { kind: "finder" as const, id: "k1", candidate: candidate("a.txt"), foundBy: [] };
   const batch = { file: "a.txt", hunks: hunkRefs(change), candidates: [c] };
-  const three = "close shuts down the pool. put raises ShutDown. submit catches it and commits.";
+  const two = "close shuts down the pool. put raises ShutDown.";
+  const three = `${two} submit catches it and commits.`;
   const check = (fields: object) => checkVerifyAnswer({ version: "verify-1", change_id: change.id, verdicts: [{ ...verdict(c), ...fields }] }, batch, change, snapshotText(dir), lineCounter(dir));
-  expect(check({ problem: three, consequence: "One impact sentence.", fix: "One fix sentence." })).toMatchObject({ errors: [], notes: [] });
-  expect(check({ problem: `${three} Results disappear.` })).toMatchObject({ errors: [], notes: ["candidate k1.problem: has 4 sentences; the limit is 3"] });
-  expect(check({ consequence: "First impact. Second impact." })).toMatchObject({ errors: [], notes: ["candidate k1.consequence: has 2 sentences; the limit is 1"] });
-  expect(check({ fix: "First fix. Second fix." })).toMatchObject({ errors: [], notes: ["candidate k1.fix: has 2 sentences; the limit is 1"] });
-  expect(check({ title: Array(21).fill("word").join(" ") })).toMatchObject({ errors: [], notes: ["candidate k1.title: sentence 1 has 21 words; the limit is 20"] });
+  expect(check({ problem: two, consequence: "One impact sentence.", fix: "One fix sentence." })).toMatchObject({ errors: [], notes: [], lengthErrors: [] });
+  const overProblem = check({ problem: three });
+  expect(overProblem).toMatchObject({ errors: [], notes: ["candidate k1.problem: has 3 sentences; the limit is 2"] });
+  expect(overProblem.lengthErrors).toHaveLength(1);
+  expect(overProblem.lengthErrors[0]).toContain("candidate k1.problem: has 3 sentences; the limit is 2");
+  const overConsequence = check({ consequence: "First impact. Second impact." });
+  expect(overConsequence).toMatchObject({ errors: [], notes: ["candidate k1.consequence: has 2 sentences; the limit is 1"] });
+  expect(overConsequence.lengthErrors).toHaveLength(1);
+  expect(overConsequence.lengthErrors[0]).toContain("candidate k1.consequence: has 2 sentences; the limit is 1");
+  const overFix = check({ fix: "First fix. Second fix." });
+  expect(overFix).toMatchObject({ errors: [], notes: ["candidate k1.fix: has 2 sentences; the limit is 1"] });
+  expect(overFix.lengthErrors).toHaveLength(1);
+  expect(overFix.lengthErrors[0]).toContain("candidate k1.fix: has 2 sentences; the limit is 1");
+  // Word-count notes on title never populate lengthErrors.
+  expect(check({ title: Array(21).fill("word").join(" ") })).toMatchObject({
+    errors: [],
+    notes: ["candidate k1.title: sentence 1 has 21 words; the limit is 20"],
+    lengthErrors: [],
+  });
 });
 
 // 7i. Digest units must examine the digest id and still cite snapshot text.
