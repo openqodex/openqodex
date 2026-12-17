@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { lineFragments, FIELD_SENTENCE_LIMITS, FINDER_CONFIDENCE_FLOOR, HUNK_CONTEXT_ROWS, diffEntry, diffHunks, lengthNotes, plainTextErrors, proseErrors, scannerCategory, scannerTerms } from "@openqodex/core";
-import type { Change, EvidenceCitation, FindAnswer, FindCandidate, HunkRef, ReviewUnit, ScanResult, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
+import { lineFragments, FIELD_SENTENCE_LIMITS, FINDER_CONFIDENCE_FLOOR, HUNK_CONTEXT_ROWS, diffEntry, diffHunks, diffIndex, lengthNotes, plainTextErrors, proseErrors, scannerCategory, scannerTerms, sentences } from "@openqodex/core";
+import type { Change, EvidenceCitation, FindAnswer, FindCandidate, FindPass, HunkRef, InstructionFile, ReviewUnit, ScanResult, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
 
 import type { FragmentRead as SnapshotText } from "./line-fragments.js";
 
@@ -237,12 +237,13 @@ function namesHunk(c: FindCandidate, id: string, unit: ReviewUnit, change: Chang
     : e.file_path === h.path && near(e.line_number, e.line_number));
 }
 
-export type RejectedEvidence = { candidate: FindCandidate; errors: string[] };
+export type RejectedEvidence = { candidate: FindCandidate; errors: string[]; reasons: string[] };
 // `notes`: the claims' length notes (lengthNotes), never a reason to reject.
-export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change, snapshotText: SnapshotText, lenses: readonly string[] = []): { answer: FindAnswer; errors: string[]; notes: string[]; answerErrors: string[]; rejected: RejectedEvidence[]; parsed: boolean } {
+export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change, snapshotText: SnapshotText, lenses: readonly string[] = [], opts?: { pass?: FindPass }): { answer: FindAnswer; errors: string[]; notes: string[]; answerErrors: string[]; rejected: RejectedEvidence[]; parsed: boolean } {
   const parsed = findSchema.safeParse(value);
   if (!parsed.success) return { answer: { version: "find-2", change_id: change.id, unit: unit.id, examined: [], analysis: [], candidates: [] }, errors: shapeErrors(parsed.error), notes: [], answerErrors: shapeErrors(parsed.error), rejected: [], parsed: false };
   const answer = parsed.data;
+  const deep = opts?.pass === "deep";
   const errors: string[] = [];
   const notes: string[] = [];
   if (!sameChange(answer.change_id, change)) errors.push(`change_id: use ${change.shortId}`);
@@ -254,7 +255,11 @@ export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change
   // `examined` is the finder's account of every required hunk; the delivery check
   // proves each one reached it. Membership checks run against all unit hunks so
   // a diligent finder that lists an exempt hunk passes with zero errors.
-  for (const h of required) if (!answer.examined.includes(h.id)) errors.push(`hunk ${h.id} of ${h.path}:${h.start}-${h.end} was not examined`);
+  // The optional deep pass skips the full-coverage examined check because Pass 1
+  // already proved complete hunk coverage for this unit.
+  if (!deep) {
+    for (const h of required) if (!answer.examined.includes(h.id)) errors.push(`hunk ${h.id} of ${h.path}:${h.start}-${h.end} was not examined`);
+  }
   for (const id of new Set(answer.examined.filter((id, i) => answer.examined.indexOf(id) !== i))) errors.push(`examined: hunk ${id} is listed more than once`);
   for (const id of [...answer.examined, ...answer.analysis.flatMap((a) => a.hunks)]) if (!all.some((h) => h.id === id)) errors.push(`hunk ${id} is not in unit ${unit.id}`);
   for (const a of answer.analysis) {
@@ -268,18 +273,34 @@ export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change
   answer.candidates.forEach((c, i) => {
     if (c.lens && !lenses.includes(c.lens)) c.lens = null;
     // The verifier's brief pastes the title and the claim on one line each.
-    const candidateErrors = [...plainTextErrors(`candidates[${i}].title`, c.title), ...plainTextErrors(`candidates[${i}].claim`, c.claim)];
+    const titleErrors = plainTextErrors(`candidates[${i}].title`, c.title);
+    const claimErrors = plainTextErrors(`candidates[${i}].claim`, c.claim);
+    const candidateErrors = [...titleErrors, ...claimErrors];
+    const reasons: string[] = [];
+    if (titleErrors.length) reasons.push("invalid title");
+    if (claimErrors.length) reasons.push("invalid claim");
     notes.push(...lengthNotes(`candidates[${i}].claim`, c.claim, FIELD_SENTENCE_LIMITS.problem));
     if (!change.files.some((f) => f.path === c.file_path && f.status === "deleted")) {
       const error = citedLineError(snapshotText, c.file_path, c.line_number);
-      if (error) candidateErrors.push(`candidates[${i}].file_path: ${c.file_path}: ${error}`);
+      if (error) {
+        candidateErrors.push(`candidates[${i}].file_path: ${c.file_path}: ${error}`);
+        reasons.push("invalid location");
+      }
     }
-    if (c.line_end !== undefined && c.line_end < c.line_number) candidateErrors.push(`candidates[${i}].line_end: it is before line_number`);
+    if (c.line_end !== undefined && c.line_end < c.line_number) {
+      candidateErrors.push(`candidates[${i}].line_end: it is before line_number`);
+      reasons.push("reversed line range");
+    }
+    let badEvidence = false;
     for (const e of c.evidence) {
       const error = checkEvidence(e, snapshotText, change);
-      if (error) candidateErrors.push(`candidates[${i}]: ${error}`);
+      if (error) {
+        candidateErrors.push(`candidates[${i}]: ${error}`);
+        badEvidence = true;
+      }
     }
-    if (candidateErrors.length) rejected.push({ candidate: c, errors: candidateErrors });
+    if (badEvidence) reasons.push("evidence not found");
+    if (candidateErrors.length) rejected.push({ candidate: c, errors: candidateErrors, reasons });
   });
   return { answer, errors: [...errors, ...rejected.flatMap((r) => r.errors)], notes, answerErrors: errors, rejected, parsed: true };
 }
@@ -665,11 +686,91 @@ function hasDeclaredDesignQuote(v: VerifyVerdict, c: VerifyCandidate | undefined
   return false;
 }
 
+export type VerifyInstructionContext = {
+  instructions?: string;
+  instructionFiles?: readonly InstructionFile[];
+};
+
 const REPO_INSTRUCTIONS_REF = /^repo instructions:/i;
+const WORD_CHAR = /[\p{L}\p{N}]/u;
+
+const normalizeInstructionText = (text: string): string =>
+  text
+    .replace(/^[ \t]*>[ \t]?/gm, "")
+    .replace(/[\u2018\u2019\u201a\u201b]/g, "'")
+    .replace(/[\u201c\u201d\u201e\u201f]/g, '"')
+    .replace(/[*_`]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+
+function hasInstructionWords(text: string, quote: string): boolean {
+  for (let at = text.indexOf(quote); at !== -1; at = text.indexOf(quote, at + 1)) {
+    const opens = !(WORD_CHAR.test(text[at - 1] ?? "") && WORD_CHAR.test(quote[0]!));
+    const closes = !(WORD_CHAR.test(text[at + quote.length] ?? "") && WORD_CHAR.test(quote[quote.length - 1]!));
+    if (opens && closes) return true;
+  }
+  return false;
+}
+
+function matchesInstructionSource(quote: string, sourceText: string): boolean {
+  const normQuote = normalizeInstructionText(quote);
+  if (normQuote === "" || wordCount(normQuote) === 0) return false;
+  // Require a longer phrase than code quotes (5+ words or 24+ non-space chars)
+  // so generic 3-word fragments like "do not use" cannot pass against a large
+  // AGENTS/CLAUDE file; shorter citations must match a whole instruction line.
+  const nonSpaceLen = normQuote.replace(/\s+/g, "").length;
+  if (wordCount(normQuote) >= 5 || nonSpaceLen >= 24) {
+    return hasInstructionWords(normalizeInstructionText(sourceText), normQuote);
+  }
+  return sourceText.split(/\r?\n/).some((row) => normalizeInstructionText(row) === normQuote);
+}
+
+function hasCheckedRepoInstructionsCitation(v: VerifyVerdict, ctx?: VerifyInstructionContext): boolean {
+  if (!REPO_INSTRUCTIONS_REF.test(v.reason.trim())) return false;
+  const ownerText = ctx?.instructions?.trim() ?? "";
+  const files = (ctx?.instructionFiles ?? []).filter((f) => f.text.trim() !== "");
+  if (ownerText === "" && files.length === 0) return false;
+
+  if (v.rule && v.rule.quote.trim() !== "") {
+    const ruleFile = v.rule.file.replace(/^\.\//, "");
+    const matchFile = files.find((f) => f.path.replace(/^\.\//, "") === ruleFile);
+    if (matchFile && matchesInstructionSource(v.rule.quote, matchFile.text)) return true;
+  }
+
+  const quotes: string[] = [];
+  for (const match of v.reason.matchAll(REASON_QUOTES)) {
+    const q = (match[1] ?? match[2] ?? match[3] ?? "").trim();
+    if (normal(q).length >= 3 && /[\p{L}\p{N}]/u.test(q)) quotes.push(q);
+  }
+  if (quotes.length === 0) return false;
+
+  const sources = [
+    ...(ownerText !== "" ? [ownerText] : []),
+    ...files.map((f) => f.text),
+  ];
+  return quotes.some((q) => sources.some((src) => matchesInstructionSource(q, src)));
+}
+
+function isValidDeletedFileLine(path: string, lineNum: number, change: Change): boolean {
+  if (lineNum < 1) return false;
+  const index = diffIndex(change, path);
+  if (index) {
+    return index.wholeHunks.some((h) => lineNum >= h.old && lineNum < h.oldEnd);
+  }
+  const points = change.deletionPoints.get(path);
+  if (points && points.length > 0) {
+    const total = points.reduce((n, p) => n + p.lines, 0);
+    return total > 0 && lineNum <= total;
+  }
+  return false;
+}
 
 function isValidSnapshotLine(path: string, lineNum: number, snapshotText: SnapshotText, change: Change): boolean {
   if (lineNum < 1) return false;
-  if (change.files.some((f) => f.path === path && f.status === "deleted")) return true;
+  if (change.files.some((f) => f.path === path && f.status === "deleted")) {
+    return isValidDeletedFileLine(path, lineNum, change);
+  }
   return citedLineError(snapshotText, path, lineNum) === null;
 }
 
@@ -683,28 +784,36 @@ function hasRedactedDisproof(v: VerifyVerdict, snapshotText: SnapshotText): bool
 }
 
 // To refute a finder candidate, the verifier must cite at least one checked
-// snapshot line that disproves it (an explicit path:line in `reason` that
-// exists in the snapshot, a valid `v.file_path:v.line_number` distinct from
-// the candidate's own line, a valid `relied_on` entry, a verified `[redacted]`
-// line, or an explicit `repo instructions:` scope exclusion).
+// snapshot line distinct from the candidate's own line that disproves it (an
+// explicit path:line in `reason` that exists in the snapshot or in a deleted
+// file's old-side diff range, a valid `v.file_path:v.line_number` distinct
+// from the candidate's own line, a valid `relied_on` entry distinct from the
+// candidate's own line, a verified `[redacted]` line, or a checked quote from
+// supplied repo instructions / convention files under `repo instructions:`).
 export function hasCheckedRefutationCitation(
   v: VerifyVerdict,
   c: Extract<VerifyCandidate, { kind: "finder" }>,
   snapshotText: SnapshotText,
   change: Change,
+  instructionContext?: VerifyInstructionContext,
 ): boolean {
-  if (REPO_INSTRUCTIONS_REF.test(v.reason.trim())) return true;
+  if (hasCheckedRepoInstructionsCitation(v, instructionContext)) return true;
   if (hasRedactedDisproof(v, snapshotText)) return true;
+  const candidatePath = c.candidate.file_path.replace(/^\.\//, "");
+  // Match only the candidate's primary line_number (not its full line_end
+  // span) so a verifier can still cite a real guard inside a multi-line body.
+  const isSameAsCandidate = (filePath: string, lineNum: number) =>
+    filePath.replace(/^\.\//, "") === candidatePath && lineNum === c.candidate.line_number;
   for (const match of v.reason.matchAll(REASON_REF)) {
     const filePath = match[1]!.replace(/^\.\//, "");
     const lineNum = Number(match[2]);
-    if (isValidSnapshotLine(filePath, lineNum, snapshotText, change)) return true;
+    if (!isSameAsCandidate(filePath, lineNum) && isValidSnapshotLine(filePath, lineNum, snapshotText, change)) return true;
   }
   for (const ref of v.relied_on ?? []) {
-    if (isValidSnapshotLine(ref.file_path, ref.line_number, snapshotText, change)) return true;
+    const filePath = ref.file_path.replace(/^\.\//, "");
+    if (!isSameAsCandidate(filePath, ref.line_number) && isValidSnapshotLine(filePath, ref.line_number, snapshotText, change)) return true;
   }
-  const sameAsCandidate = v.file_path === c.candidate.file_path && v.line_number === c.candidate.line_number;
-  if (!sameAsCandidate && isValidSnapshotLine(v.file_path, v.line_number, snapshotText, change)) return true;
+  if (!isSameAsCandidate(v.file_path, v.line_number) && isValidSnapshotLine(v.file_path, v.line_number, snapshotText, change)) return true;
   return false;
 }
 
@@ -721,12 +830,16 @@ function citesChange(path: string, start: number, end: number, change: Change, l
 }
 
 // `notes`: the length notes (lengthNotes), never a reason to reject.
-export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Change, snapshotText: SnapshotText, lineCount: (path: string) => number | null, scan?: ScanResult): { answer: VerifyAnswer; errors: string[]; notes: string[] } {
+// `lengthErrors`: sentence-count violations on confirmed problem/consequence/fix
+// fields (FIELD_SENTENCE_LIMITS), used by stages.ts to trigger at most 1 active
+// tightening round on the verifier's first answer.
+export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Change, snapshotText: SnapshotText, lineCount: (path: string) => number | null, scan?: ScanResult, instructionContext?: VerifyInstructionContext): { answer: VerifyAnswer; errors: string[]; notes: string[]; lengthErrors: string[] } {
   const parsed = verifySchema.safeParse(value);
-  if (!parsed.success) return { answer: { version: "verify-1", change_id: change.id, verdicts: [] }, errors: shapeErrors(parsed.error), notes: [] };
+  if (!parsed.success) return { answer: { version: "verify-1", change_id: change.id, verdicts: [] }, errors: shapeErrors(parsed.error), notes: [], lengthErrors: [] };
   const answer = parsed.data;
   const errors: string[] = [];
   const notes: string[] = [];
+  const lengthErrors: string[] = [];
   if (!sameChange(answer.change_id, change)) errors.push(`change_id: use ${change.shortId}`);
   const ids = new Set(batch.candidates.map((c) => c.id));
   const banned = scannerTerms(scan ?? { candidates: batch.candidates.flatMap((c) => c.kind === "scanner" ? [c.candidate] : []), scanners: [] } as unknown as ScanResult);
@@ -766,7 +879,7 @@ export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Ch
     // A finder refutation without a checked snapshot citation becomes unresolved
     // instead of silently deleting the candidate.
     if (c?.kind === "finder" && v.verdict === "refuted" && !isDeclaredDesign && !v.duplicate_of) {
-      if (!hasCheckedRefutationCitation(v, c, snapshotText, change)) {
+      if (!hasCheckedRefutationCitation(v, c, snapshotText, change, instructionContext)) {
         v.verdict = "unresolved";
       }
     }
@@ -775,6 +888,15 @@ export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Ch
         if (v[field].trim() === "") errors.push(`${at}.${field}: must not be empty`);
         errors.push(...proseErrors(`${at}.${field}`, v[field], banned));
         notes.push(...lengthNotes(`${at}.${field}`, v[field], field === "title" ? null : FIELD_SENTENCE_LIMITS[field]));
+      }
+      if (!v.duplicate_of) {
+        for (const field of ["problem", "consequence", "fix"] as const) {
+          const limit = FIELD_SENTENCE_LIMITS[field];
+          const count = sentences(v[field]).length;
+          if (count > limit) {
+            lengthErrors.push(`${at}.${field}: has ${count} sentences; the limit is ${limit}. Tighten to at most ${limit} concise ${limit === 1 ? "sentence" : "sentences"} while keeping the exact same verdict and evidence.`);
+          }
+        }
       }
       if (!change.files.some((f) => f.path === v.file_path && f.status === "deleted")) {
         const error = citedLineError(snapshotText, v.file_path, v.line_number);
@@ -799,5 +921,5 @@ export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Ch
       next = links.get(next);
     }
   }
-  return { answer, errors, notes };
+  return { answer, errors, notes, lengthErrors };
 }

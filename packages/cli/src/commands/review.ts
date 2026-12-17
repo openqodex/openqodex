@@ -115,19 +115,27 @@ const OWN_REVIEW_FLAGS = ["--reviewer", "--timeout", "--block-on-severity", "--i
 // no mode, as before.
 const STAGES = "--stages";
 const TRACKED_ONLY = "--tracked-only";
+const COMMITTED = "--committed";
+const REUSE = "--reuse";
+const FRESH = "--fresh";
 const STAGE_MODES = ["one-step", "staged", "auto"] as const;
 
 // `drivers`: the reviewers to choose from; tests pass a model provider stand-in.
 export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<number> {
   const { global, bools, values, positionals } = parseFlags(args, {
-    bools: [...SCOPE_BOOLS, TRACKED_ONLY, "--agent", "--finalize", ALL, NO_GRAPH, HANDED_OFF],
+    bools: [...SCOPE_BOOLS, TRACKED_ONLY, COMMITTED, REUSE, FRESH, "--agent", "--finalize", ALL, NO_GRAPH, HANDED_OFF],
     values: [...SCOPE_VALUES, "--only", "--skip", "--run", STAGES, ...OWN_REVIEW_FLAGS],
     positionals: 1,
   });
   const agent = bools.has("--agent");
   const finalize = bools.has("--finalize");
+  const reuse = bools.has(REUSE);
+  const fresh = bools.has(FRESH);
   const noGraph = bools.has(NO_GRAPH);
   if (agent && finalize) throw new OpenQodexError("--agent and --finalize cannot be used together");
+  if (reuse && fresh) throw new OpenQodexError("--reuse and --fresh cannot be used together");
+  if (reuse && (agent || finalize)) throw new OpenQodexError("--reuse is for the review openqodex runs itself, not --agent or --finalize");
+  if (fresh && (agent || finalize)) throw new OpenQodexError("--fresh is for the review openqodex runs itself, not --agent or --finalize");
   if (values.has("--run") && !finalize) throw new OpenQodexError("--run names the run to finalize and needs --finalize");
   const own = OWN_REVIEW_FLAGS.filter((f) => values.has(f));
   if (own.length > 0 && (agent || finalize)) {
@@ -156,17 +164,38 @@ export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<n
   if (target !== undefined && bools.has(TRACKED_ONLY)) {
     throw new OpenQodexError("--tracked-only is about your own work and cannot be used with a branch or pull request");
   }
+  if (target !== undefined && bools.has(COMMITTED)) {
+    throw new OpenQodexError("--committed is about your own work and cannot be used with a branch or pull request");
+  }
   if (finalize && bools.has(TRACKED_ONLY)) {
     throw new OpenQodexError("--tracked-only is set when creating the review, not with --finalize");
+  }
+  if (finalize && bools.has(COMMITTED)) {
+    throw new OpenQodexError("--committed is set when creating the review, not with --finalize");
+  }
+  if (agent && bools.has(COMMITTED)) {
+    throw new OpenQodexError("--committed cannot be used with --agent; run openqodex review --committed without --agent");
+  }
+  if (bools.has(COMMITTED) && bools.has("--uncommitted")) {
+    throw new OpenQodexError("--committed and --uncommitted cannot be used together");
   }
   if (bools.has(ALL) && values.has("--intent-file")) {
     throw new OpenQodexError("--intent-file says what a change is for, and --all reviews the whole repository, not a change");
   }
-  if (bools.has(ALL) && (values.has("--base") || bools.has("--uncommitted") || bools.has(TRACKED_ONLY))) {
-    throw new OpenQodexError("--all reviews the whole repository and cannot be used with --base, --uncommitted or --tracked-only");
+  if (bools.has(ALL) && (values.has("--base") || bools.has("--uncommitted") || bools.has(TRACKED_ONLY) || bools.has(COMMITTED))) {
+    throw new OpenQodexError("--all reviews the whole repository and cannot be used with --base, --uncommitted, --tracked-only or --committed");
   }
   if (bools.has(ALL) && stages === "staged") {
     throw new OpenQodexError("--all always reviews the whole repository in one pass, so it cannot be used with --stages staged");
+  }
+  if (reuse && bools.has(ALL)) {
+    throw new OpenQodexError("--reuse cannot be used with --all");
+  }
+  if (reuse && values.has("--report-dir")) {
+    throw new OpenQodexError("--reuse cannot be used with --report-dir");
+  }
+  if (reuse && target !== undefined) {
+    throw new OpenQodexError("--reuse cannot be used with a branch or pull request target");
   }
 
   // Finalize reads the scope from the run; --all only picks the newest
@@ -180,6 +209,7 @@ export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<n
   if (root !== null) await Promise.all([sweepCheckouts(), sweepTempRefs(root), trimGolangciCaches(laptopScratch())]);
   const scope = scopeFrom(bools, values);
   if (bools.has(TRACKED_ONLY)) scope.trackedOnly = true;
+  if (bools.has(COMMITTED)) scope.committed = true;
   if (!agent) {
     return runReview({
       flags: global,
@@ -200,6 +230,8 @@ export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<n
       reviewerEffort,
       intentFile: values.get("--intent-file"),
       stages: stages as ReviewOptions["stages"],
+      reuse,
+      fresh,
       drivers,
     });
   }
@@ -782,7 +814,7 @@ async function runFinalize(flags: GlobalFlags, path: string | undefined, all: bo
       // It carries no policy: the agent reviewed, not the project's side by
       // side set, so under a set the push hooks do not count it.
       try {
-        if (verified) writeHomeReceipt(openqodexHomeDir(), repoRoot, gateReceipt(out.report, "legacy", relative(repoRoot, dir), paths.html));
+        if (verified) writeHomeReceipt(openqodexHomeDir(), repoRoot, gateReceipt(out.report, "legacy", relative(repoRoot, dir), paths.html, undefined, { change }));
         else warn("openqodex: this review is not recorded for the push hooks: its scan was not run by review --agent on this machine, or its files changed since; run openqodex review");
       } catch (error) {
         warn(`openqodex: could not record this review for the push hooks: ${(error as Error).message.split("\n")[0]}`);

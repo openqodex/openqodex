@@ -26,7 +26,7 @@ import type {
   Severity,
   Verdict,
 } from "./types.js";
-import { OpenQodexError } from "./types.js";
+import { isScannerOrigin, OpenQodexError } from "./types.js";
 
 // The lowest confidence a finding may have unless the caller sets its own
 // floor (checkSubmission's confidenceFloor); a lens's higher floor still wins.
@@ -213,12 +213,21 @@ function checkInRepo(sub: AgentSubmission, lines: Map<string, number>, clean: (t
   });
 }
 
+const normalKeyTitle = (title: string) => title.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "") || title;
+
 // What makes two findings the same finding, for merging two reviewers'
 // findings, and for dedup here beside sameDefect: the file, the range, the
-// category, and the candidate, or the source when no candidate is cited, or
-// the title when neither is.
+// category, and the candidate, or the source (with normalized title when the
+// source is an uncited lens name so two distinct defects under one lens at
+// the same range stay apart), or the title when neither is cited.
 export function findingKey(f: Pick<ReportFinding, "file_path" | "line_number" | "line_end" | "category" | "candidate" | "source" | "title">): string {
-  const what = f.candidate ? `candidate\0${f.candidate}` : f.source ? `source\0${f.source}` : `title\0${f.title}`;
+  const what = f.candidate
+    ? `candidate\0${f.candidate}`
+    : f.source?.startsWith("lens:")
+      ? `source\0${f.source}\0title\0${normalKeyTitle(f.title)}`
+      : f.source
+        ? `source\0${f.source}`
+        : `title\0${f.title}`;
   return [f.file_path, f.line_number, f.line_end, f.category, what].join("\0");
 }
 
@@ -566,12 +575,68 @@ const submissionV2TieredSchema = submissionV2Schema.extend({ findings: z.array(f
 const MAX_OBSERVATIONS = 12;
 
 export const MAX_SENTENCE_WORDS = 20;
-export const FIELD_SENTENCE_LIMITS = { problem: 3, consequence: 2, fix: 2 } as const;
+export const FIELD_SENTENCE_LIMITS = { problem: 2, consequence: 1, fix: 1 } as const;
 const EM_DASH = String.fromCharCode(0x2014);
+const LINE_BREAK = /[\r\n]/;
 // Every C0 and C1 control character, line breaks and tabs included: a prose
 // field is one line of plain text.
 // oxlint-disable-next-line no-control-regex
 const CONTROL_CHAR = /[\u0000-\u001f\u007f-\u009f]/;
+
+// Strip inline backtick spans (`...`) and double-quoted snippets ("...")
+// before checking prose em dashes, so quoting source code that contains an em
+// dash does not trigger a false prose rejection while apostrophes and raw
+// control characters never bypass plain-text checks.
+function stripQuotedCodeSpans(text: string): string {
+  let out = "";
+  for (let i = 0; i < text.length; ) {
+    const ch = text[i]!;
+    if (ch === "`") {
+      let ticks = 1;
+      while (i + ticks < text.length && text[i + ticks] === "`") ticks++;
+      let close = -1;
+      for (let j = i + ticks; j <= text.length - ticks; j++) {
+        if (text[j] !== "`") continue;
+        let run = 1;
+        while (j + run < text.length && text[j + run] === "`") run++;
+        if (run === ticks) {
+          close = j;
+          break;
+        }
+        j += run - 1;
+      }
+      if (close !== -1) {
+        out += " ";
+        i = close + ticks;
+        continue;
+      }
+      out += text.slice(i, i + ticks);
+      i += ticks;
+      continue;
+    }
+    if (ch === '"') {
+      let close = -1;
+      for (let j = i + 1; j < text.length; j++) {
+        if (text[j] === "\\") {
+          j++;
+          continue;
+        }
+        if (text[j] === '"') {
+          close = j;
+          break;
+        }
+      }
+      if (close !== -1) {
+        out += " ";
+        i = close + 1;
+        continue;
+      }
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
 
 const BUILTIN_SCANNERS = ["semgrep", "gitleaks", "sqllint", "osv-scanner", "actionlint", "hadolint", "shellcheck", "ruff", "brakeman", "rubocop", "bandit", "oxlint", "golangci", "zizmor", "trivy", "squawk", "kube-linter", "tflint", "kubeconform", "cargo-deny", "checkov", "sqlfluff"];
 
@@ -609,11 +674,15 @@ export function scannerTerms(scan: ScanResult): { term: string; re: RegExp; what
   return terms;
 }
 
-// The rules of a field pasted on one line: no em dash, no control character.
+// The rules of a field pasted on one line: no em dash in prose, and no control
+// character or line break anywhere. Backticked or double-quoted code snippets
+// may quote an em dash from source code; raw control characters are never
+// allowed anywhere because code quotes use escape text (such as \x00).
 export function plainTextErrors(at: string, text: string): string[] {
   const errors: string[] = [];
-  if (text.includes(EM_DASH)) errors.push(`${at}: has an em dash; use a comma, a colon or a full stop`);
-  if (CONTROL_CHAR.test(text)) errors.push(`${at}: has a control character or a line break; write one line of plain text`);
+  const prose = stripQuotedCodeSpans(text);
+  if (prose.includes(EM_DASH)) errors.push(`${at}: has an em dash; use a comma, a colon or a full stop`);
+  if (LINE_BREAK.test(text) || CONTROL_CHAR.test(text)) errors.push(`${at}: has a control character or a line break; write one line of plain text`);
   return errors;
 }
 
@@ -834,8 +903,17 @@ export function checkSubmission(args: {
     return false;
   });
   // An observation that is one defect with a finding or a possible issue is
-  // that item, never also an observation.
-  const ranked = uncounted(dedup(observations, same), [...deduped, ...keptPossible], same)
+  // that item, never also an observation. Scanner-origin observations below
+  // the severity threshold (without an explicit repo rule) go to
+  // below_threshold instead of surfacing as observations.
+  const uncountedObs = uncounted(dedup(observations, same), [...deduped, ...keptPossible], same);
+  const visibleObs: ReportFinding[] = [];
+  let hiddenObs = 0;
+  for (const obs of uncountedObs) {
+    if (isScannerOrigin(obs) && !obs.rule && !shown(obs, config, own)) hiddenObs++;
+    else visibleObs.push(obs);
+  }
+  const ranked = visibleObs
     .sort((a, b) => severityRank(b.severity) - severityRank(a.severity) || (b.confidence ?? 0) - (a.confidence ?? 0));
   const report: Report = {
     version: 1,
@@ -849,7 +927,7 @@ export function checkSubmission(args: {
     summary: sub.summary,
     findings: kept,
     possible: keptPossible,
-    below_threshold: deduped.length - kept.length,
+    below_threshold: deduped.length - kept.length + hiddenObs,
     outside_change: outsideFromScan(scan, change),
     low_confidence: lowConfidence,
     not_reviewed: [],

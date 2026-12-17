@@ -60,7 +60,7 @@ describe("review --all on the demo repo", () => {
       if (bug.detectors === null) continue;
       const detectors = bug.detectors.filter((d) => !(["semgrep", "osv-scanner"].includes(d.scanner) && skipNetwork(`${bug.id} by ${d.scanner}`)));
       if (detectors.length === 0) continue;
-      const hit = brief.candidates.some((c) => detectors.some((d) => c.token === `${d.scanner}:${d.rule_id}`) && c.filePath === bug.file && c.lineStart <= bug.lines[1] && Math.max(c.lineStart, c.lineEnd) >= bug.lines[0]);
+      const hit = brief.candidates.some((c) => detectors.some((d) => c.token === `${d.scanner}:${d.rule_id}` || (d.scanner === "osv-scanner" && c.token.startsWith("osv-scanner:") && c.message.includes(d.rule_id))) && c.filePath === bug.file && c.lineStart <= bug.lines[1] && Math.max(c.lineStart, c.lineEnd) >= bug.lines[0]);
       expect(hit, `${bug.id} in ${bug.file}`).toBe(true);
     }
   });

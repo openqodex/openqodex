@@ -43,10 +43,19 @@ function listedPaths(paths: readonly string[], limit = 5): string {
   return paths.length <= limit ? paths.join(", ") : `${paths.slice(0, limit).join(", ")} (+${paths.length - limit} more)`;
 }
 
-// The scope line printed before a change review: counts, any new untracked
-// files included, any tracked files matching .gitignore, and the --tracked-only
-// flag hint when untracked files are present. Redacts any detected secrets so
-// a secret inside a file name is never printed.
+// Pre-scan scope count notice: never prints file paths before secret scanners
+// have finished so secret-bearing filenames cannot leak unredacted to stderr.
+export function reviewScopeCountLine(change: Change): string {
+  const base = `Reviewing the change against ${change.baseRef}: ${change.stats.files} ${change.stats.files === 1 ? "file" : "files"}, +${change.stats.additions} -${change.stats.deletions}`;
+  const untracked = change.untrackedPaths ?? [];
+  if (untracked.length === 0) return base;
+  return `${base}. Includes ${untracked.length} new untracked ${untracked.length === 1 ? "file" : "files"} (pass --tracked-only or --committed to skip them).`;
+}
+
+// The scope line printed once scanning finishes and secrets are known: counts,
+// any new untracked files included, any tracked files matching .gitignore, and
+// tips for excluding scratch files or reviewing committed changes only. Redacts
+// any detected secrets so a secret inside a file name is never printed.
 export function reviewScopeLine(change: Change, secrets: string[] = []): string {
   const base = `Reviewing the change against ${change.baseRef}: ${change.stats.files} ${change.stats.files === 1 ? "file" : "files"}, +${change.stats.additions} -${change.stats.deletions}`;
   const parts: string[] = [];
@@ -60,7 +69,7 @@ export function reviewScopeLine(change: Change, secrets: string[] = []): string 
     parts.push(`${trackedIgnored.length} ${noun}: ${listedPaths(trackedIgnored)}.`);
   }
   if (untracked.length > 0) {
-    parts.push("Leave new files out: --tracked-only.");
+    parts.push("Leave new files out: --tracked-only. Review committed changes only: --committed. Ignore files permanently in .gitignore, .git/info/exclude, or review.paths.exclude.");
   }
   const line = parts.length === 0 ? base : `${base}. ${parts.join(" ")}`;
   return secrets.length > 0 ? redactStored(line, secrets) : line;

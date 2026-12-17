@@ -59,6 +59,7 @@ import { laptopScratch, scratchAt, type Scratch } from "./scratch.js";
 import { SEMGREP_MAX_TARGET_BYTES } from "./adapters/semgrep.js";
 import {
   baseAdvisoryKey,
+  consolidateOsvFindings,
   copyDependencyFact,
   copyUnanchoredFlag,
   getBaseAdvisoryMap,
@@ -368,16 +369,25 @@ export async function runScanners(args: {
   const outsideFindings = postRules.filter((f) => informational.has(f)).sort(order);
   const mergedInto = new Map<StaticFinding, string[]>();
   const absorbed = new Map<StaticFinding, StaticFinding>();
-  const deduped = dedupByRuleClass(ordered, mergedInto, absorbed);
+  const originalOf = new Map<StaticFinding, StaticFinding>();
+  const deduped = consolidateOsvFindings(
+    dedupByRuleClass(ordered, mergedInto, absorbed),
+    mergedInto,
+    absorbed,
+    originalOf,
+  );
   deduped.sort((a, b) => severityRank(b.severity) - severityRank(a.severity));
 
   const ids = new Map<StaticFinding, string>();
   const candidates: Candidate[] = deduped.map((f, i) => {
-    ids.set(f, `c${i + 1}`);
+    const id = `c${i + 1}`;
+    ids.set(f, id);
+    const orig = originalOf.get(f);
+    if (orig) ids.set(orig, id);
     return {
       ...f,
       message: redactCut(f.message, secrets),
-      id: `c${i + 1}`,
+      id,
       token: `${f.source}:${f.ruleId}`,
       reviewSeverity: mapScannerSeverity(f.severity),
       ...(mergedInto.has(f) ? { alsoReportedBy: mergedInto.get(f) } : {}),

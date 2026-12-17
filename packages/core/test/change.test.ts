@@ -46,6 +46,7 @@ import { join, relative } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { findRepoRoot, getChange } from "../src/change.js";
 import { diffText } from "../src/diff.js";
+import { patchIndex } from "../src/diff-index.js";
 import { cleanupDiffs } from "../src/diff-store.js";
 import { OpenQodexError } from "../src/types.js";
 
@@ -377,7 +378,7 @@ describe("getChange", () => {
       expect(relative(tempRoot, entry.file!)).not.toMatch(/^\.\./);
     }
     expect(readFileSync(first.diffs!.at(-1)!.file!, "utf8")).toContain("-removed tail\n");
-    expect(first.deletionPoints.get("zz-last.txt")).toEqual([{ after: 1, lines: 1, anchors: [1, 2] }]);
+    expect(first.deletionPoints.get("zz-last.txt")).toEqual([{ after: 1, lines: 1, oldStart: 2, anchors: [1, 2] }]);
     write(repo, "zz-last.txt", "before\nafter\n" + content + "one more line\n");
     const second = await getChange({ repoRoot: repo, scope: {}, exclude: [], tempRoot });
     expect(second.id).not.toBe(first.id);
@@ -568,5 +569,92 @@ describe("getChange", () => {
     utimesSync(join(repo, ".git/index"), second, second);
     const change = await getChange({ repoRoot: repo, scope: { uncommitted: true }, exclude: [] });
     expect(paths(change)).toEqual(["core.ts"]);
+  });
+
+  it("derives deletionPoints from the -U3 retained diff when -U0 and -U3 shift a deletion differently", async () => {
+    const repo = newRepo();
+    const pre = [
+      'describe("auth", () => {',
+      `  const banner = "${"a".repeat(7400)}";`,
+      '  it("keeps first", () => {',
+      "    expect(banner.length).toBeGreaterThan(0);",
+      "  });",
+    ];
+    const deleted = [
+      "",
+      '  it("removed auth check", () => {',
+      "    const token = getToken();",
+      '    if (!token) throw new Error("unauthorized");',
+      "    expect(token).toBeTruthy();",
+      "  });",
+    ];
+    const post = [
+      '  it("keeps next", () => {',
+      "    expect(true).toBe(true);",
+      "  });",
+      `  const footer = "${"b".repeat(4000)}";`,
+      "});",
+      "",
+    ];
+    write(repo, "auth.test.ts", [...pre, ...deleted, ...post].join("\n"));
+    commitAll(repo, "base");
+    write(repo, "auth.test.ts", [...pre, ...post].join("\n"));
+
+    // Confirm git itself shifts the pure deletion differently between -U0 and -U3.
+    const u0 = git(repo, "diff", "--inter-hunk-context=0", "-U0", "--", "auth.test.ts");
+    const u0Match = /^@@ -(\d+)(?:,(\d+))? \+(\d+),0 @@/m.exec(u0);
+    expect(u0Match).not.toBeNull();
+    const u0After = Number(u0Match![3]);
+
+    const c = await getChange({ repoRoot: repo, scope: {}, exclude: [] });
+    const entry = c.diffs!.find((d) => d.path === "auth.test.ts")!;
+    const removed = patchIndex(entry).removed;
+    expect(removed).toHaveLength(1);
+    expect(removed[0]!.after).not.toBe(u0After);
+    expect(c.deletionPoints.get("auth.test.ts")).toEqual([
+      {
+        after: removed[0]!.after,
+        lines: removed[0]!.count,
+        oldStart: removed[0]!.oldStart,
+        anchors: [removed[0]!.after, removed[0]!.after + 1],
+      },
+    ]);
+  });
+
+  it("handles emptied files, deleted files, renames with deletions, and multi-deletion hunks", async () => {
+    const repo = newRepo();
+    write(repo, "emptied.ts", "one\ntwo\nthree\n");
+    write(repo, "gone-text.ts", "a\nb\n");
+    write(repo, "gone-empty.ts", "");
+    write(repo, "gone-bin.dat", Buffer.from([0, 1, 2, 3, 0]));
+    write(repo, "old-rename.ts", Array.from({ length: 20 }, (_, i) => `row ${i + 1}`).join("\n") + "\n");
+    write(repo, "multi.ts", "k1\nd1\nk2\nr_old\nk3\nd2\nd3\nk4\n");
+    commitAll(repo, "base");
+
+    write(repo, "emptied.ts", "");
+    rmSync(join(repo, "gone-text.ts"));
+    rmSync(join(repo, "gone-empty.ts"));
+    rmSync(join(repo, "gone-bin.dat"));
+    git(repo, "mv", "old-rename.ts", "new-rename.ts");
+    write(
+      repo,
+      "new-rename.ts",
+      Array.from({ length: 20 }, (_, i) => `row ${i + 1}`)
+        .filter((_, i) => i !== 9)
+        .join("\n") + "\n",
+    );
+    write(repo, "multi.ts", "k1\nk2\nr_new\nk3\nk4\n");
+
+    const c = await getChange({ repoRoot: repo, scope: {}, exclude: [] });
+    expect(c.deletionPoints.get("emptied.ts")).toEqual([{ after: 0, lines: 3, oldStart: 1, anchors: [1] }]);
+    expect(c.deletionPoints.get("gone-text.ts")).toEqual([{ after: 0, lines: 2, oldStart: 1, anchors: [1] }]);
+    expect(c.deletionPoints.get("gone-empty.ts")).toEqual([{ after: 0, lines: 0, anchors: [1] }]);
+    expect(c.deletionPoints.get("gone-bin.dat")).toEqual([{ after: 0, lines: 0, anchors: [1] }]);
+    expect(c.deletionPoints.get("new-rename.ts")).toEqual([{ after: 9, lines: 1, oldStart: 10, anchors: [9, 10] }]);
+    // Replacement at r_old -> r_new must NOT produce a deletion point; both pure deletions must.
+    expect(c.deletionPoints.get("multi.ts")).toEqual([
+      { after: 1, lines: 1, oldStart: 2, anchors: [1, 2] },
+      { after: 4, lines: 2, oldStart: 6, anchors: [4, 5] },
+    ]);
   });
 });

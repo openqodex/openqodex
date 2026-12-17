@@ -87,7 +87,7 @@ export function normalize(name, raw, context) {
   // recording must hold across releases, or the version pull request's gate
   // fails on every release. Only the exact version the package declares is
   // masked, so a manifest that names a stale or unknown runtime still differs.
-  text = text.replace(new RegExp(String.raw`("runtime_version"\s*:\s*)"${escapeRe(PACKAGE_VERSION)}"`, "g"), '$1"<VERSION>"');
+  text = text.replace(new RegExp(String.raw`("(?:runtime_version|tool_version)"\s*:\s*)"${escapeRe(PACKAGE_VERSION)}"`, "g"), '$1"<VERSION>"');
   text = text.split(`by openqodex ${PACKAGE_VERSION}`).join("by openqodex <VERSION>");
   if (name.endsWith(".json") || name.endsWith(".sarif")) {
     text = text.replace(new RegExp(String.raw`("(?:${CLOCK_KEYS})"\s*:\s*)("\d{4}-\d{2}-\d{2}T[^"\n]+"|\d{13})`, "g"), '$1"<TIMESTAMP>"');
@@ -98,8 +98,8 @@ export function normalize(name, raw, context) {
   }
   if (name === "stderr.txt") {
     text = text.replace(/(Reviewer: (?:claude|codex) [\d.]+ started \(process )\d+(\))/g, "$1<REVIEWER_PID>$2");
-    // The staged review's sessions: "Finder for unit u1 (...) started (process N)" and "Verifier 2 for app/x.py started (process N)".
-    text = text.replace(/^((?:Finder for unit|Verifier) [^\n]*? started \(process )\d+(\))/gm, "$1<REVIEWER_PID>$2");
+    // The staged review's sessions: "Finder for unit u1 (...) started (process N)", "Verifier 2 for app/x.py started (process N)", and "Reconciler started (process N)".
+    text = text.replace(/^((?:(?:Finder for unit|Verifier) [^\n]*?|Reconciler) started \(process )\d+(\))/gm, "$1<REVIEWER_PID>$2");
     text = text.replace(/^Reviewers still working: \d+ sessions live, \d+ done\n/gm, "");
     // Concurrent sessions print their lines in completion order. The lines
     // are put back in their own slots, sorted, so the recording holds.

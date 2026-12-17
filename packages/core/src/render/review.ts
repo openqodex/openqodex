@@ -24,6 +24,8 @@ import {
   findingTitle,
   firstLine,
   formatDuration,
+  formatTokenUsage,
+  formatWholeRepoUnopened,
   incompleteCause,
   location,
   lowConfidenceReason,
@@ -44,6 +46,7 @@ import {
   sentToPhrase,
   severityBreakdown,
   verdictLine,
+  wholeRepoCoverageSummary,
 } from "./common.js";
 import { impactLine } from "./terminal.js";
 
@@ -63,16 +66,15 @@ export function reviewerLine(r: ReviewerRecord | null): string {
   parts.push(`${Math.round(r.duration_ms / 1000)} s`, plural(r.usage.turns, "turn", "turns"));
   const corrections = correctionRounds(r);
   if (corrections > 0) parts.push(plural(corrections, "correction round", "correction rounds"));
-  if (r.usage.input_tokens !== null) parts.push(`${r.usage.input_tokens.toLocaleString("en-US")} tokens in`);
-  if (r.usage.output_tokens !== null) parts.push(`${r.usage.output_tokens.toLocaleString("en-US")} out`);
-  if (r.usage.cost_usd !== null) parts.push(`$${r.usage.cost_usd.toFixed(2)}`);
+  const tokens = formatTokenUsage(r.usage.input_tokens, r.usage.output_tokens);
+  if (tokens !== null) parts.push(tokens);
   const passed = passedLines(r.passed);
   return `Reviewer: ${parts.join(", ")}${passed.length > 0 ? `; tried first: ${passed.join("; ")}` : ""}`;
 }
 
 // The reviewer line of a model review, from the brain's own record of every
 // attempt: the requested model (and the models that answered, when another
-// one did), the calls made, and the tokens and cost the responses reported.
+// one did), the calls made, and the tokens the responses reported.
 // A value no response reported is "not reported", never a zero.
 export function modelReviewerLine(record: ModelCompletionRecord): string {
   const r = record.reviewer;
@@ -81,10 +83,9 @@ export function modelReviewerLine(record: ModelCompletionRecord): string {
   const sum = (values: (number | null | undefined)[]): number | null => (values.length > 0 && values.every((v) => typeof v === "number") ? (values as number[]).reduce((n, v) => n + v, 0) : null);
   const input = sum(answered.map((a) => a.usage?.inputTokens));
   const output = sum(answered.map((a) => a.usage?.outputTokens));
-  const cost = sum(answered.map((a) => a.usage?.costUsd));
   const served = r.servedModels.length > 0 && (r.servedModels.length !== 1 || r.servedModels[0] !== r.model) ? ` (served by ${r.servedModels.join(", ")})` : "";
-  const shown = (n: number | null) => (n === null ? "not reported" : n.toLocaleString("en-US"));
-  const usage = `${plural(r.calls, "call", "calls")}, tokens in ${shown(input)}, out ${shown(output)}, cost ${cost === null ? "not reported" : `$${cost.toFixed(2)}`}`;
+  const tokens = formatTokenUsage(input, output);
+  const usage = `${plural(r.calls, "call", "calls")}, ${tokens ?? "tokens not reported"}`;
   if (r.provider !== undefined) {
     const passed = passedLines(record.passed);
     return `Reviewer: ${r.model}${served} through ${r.provider} (${r.host}),${r.keyless ? "" : " by key,"} ${usage}${passed.length > 0 ? `; tried first: ${passed.join("; ")}` : ""}`;
@@ -175,23 +176,18 @@ function formatUsageParts(args: {
   count: string | null;
   inputTokens: number | null;
   outputTokens: number | null;
-  costUsd: number | null;
 }): string[] {
   const parts: string[] = [];
   if (args.durationMs !== null && isFiniteNumber(args.durationMs) && args.durationMs >= 0) parts.push(seatDuration(args.durationMs));
   if (args.count !== null) parts.push(args.count);
-  const input = isFiniteNumber(args.inputTokens) ? args.inputTokens : null;
-  const output = isFiniteNumber(args.outputTokens) ? args.outputTokens : null;
-  const cost = isFiniteNumber(args.costUsd) ? args.costUsd : null;
-  if (input !== null) parts.push(`${input.toLocaleString("en-US")} tokens in`);
-  if (output !== null) parts.push(`${output.toLocaleString("en-US")} ${input !== null ? "out" : "tokens out"}`);
-  if (cost !== null) parts.push(`$${cost.toFixed(2)}`);
+  const tokens = formatTokenUsage(args.inputTokens, args.outputTokens);
+  if (tokens !== null) parts.push(tokens);
   return parts;
 }
 
 // One compact usage line for the terminal receipt: wall time, sessions (or
-// turns/calls), tokens when reported, cost when reported, and who reviewed.
-// Unknown values are omitted, never printed as null or $NaN.
+// turns/calls), tokens when reported, and who reviewed.
+// Unknown values are omitted, never printed as null or dollar cost.
 export function receiptUsage(report: Report): string | null {
   if (report.seats && report.seats.length > 0) {
     const active = report.seats.filter((s) => s.status !== "unavailable");
@@ -204,7 +200,6 @@ export function receiptUsage(report: Report): string | null {
       count: calls !== null ? plural(calls, "call", "calls") : null,
       inputTokens: sumKnown(active.map((s) => s.usage?.input_tokens)),
       outputTokens: sumKnown(active.map((s) => s.usage?.output_tokens)),
-      costUsd: sumKnown(active.map((s) => s.usage?.cost_usd)),
     });
     if (parts.length === 0) return null;
     return `Usage: ${parts.join(", ")} (${active.map((s) => s.name).join(", ")})`;
@@ -231,7 +226,6 @@ export function receiptUsage(report: Report): string | null {
       count,
       inputTokens: sumKnown(answered.map((a) => a.usage?.inputTokens)),
       outputTokens: sumKnown(answered.map((a) => a.usage?.outputTokens)),
-      costUsd: sumKnown(answered.map((a) => a.usage?.costUsd)),
     });
     if (parts.length === 0) return null;
     const who = r.provider ? `${r.provider} ${r.model}` : r.model;
@@ -247,7 +241,6 @@ export function receiptUsage(report: Report): string | null {
     count,
     inputTokens: r.usage?.input_tokens ?? null,
     outputTokens: r.usage?.output_tokens ?? null,
-    costUsd: r.usage?.cost_usd ?? null,
   });
   if (parts.length === 0) return null;
   const who = [
@@ -285,9 +278,72 @@ function colorSeverity(c: ReturnType<typeof pc.createColors>, sev: Severity, tex
 //    findings, observations, possible issues, outside results, and unchecked
 //    scanner candidates.
 // 3. Reviewed line and Usage line (plus refused requests and convention notes).
-// 4. Report paths, findings command when blocked, and the hosted PR review URL.
-export function renderReceipt(report: Report, opts: { html: string; md: string; color?: boolean }): string {
+// 4. Report paths, findings command when a complete review has findings (or
+//    re-run hint when blocked solely by unchecked candidates), and the hosted
+//    PR review URL.
+export type FindingDiffSummary = {
+  newCount: number;
+  recurringCount: number;
+  absentCount: number;
+};
+
+function normalizedFindingTitle(title: string): string {
+  return title.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+function findingRangesNear(a: ReportFinding, b: ReportFinding, margin = 5): boolean {
+  const aStart = a.line_number;
+  const aEnd = a.line_end ?? a.line_number;
+  const bStart = b.line_number;
+  const bEnd = b.line_end ?? b.line_number;
+  return aStart <= bEnd + margin && bStart <= aEnd + margin;
+}
+
+function findingsMatch(prev: ReportFinding, curr: ReportFinding): boolean {
+  if (prev.file_path !== curr.file_path) return false;
+  if (
+    prev.category === curr.category &&
+    normalizedFindingTitle(prev.title) !== "" &&
+    normalizedFindingTitle(prev.title) === normalizedFindingTitle(curr.title)
+  ) {
+    return true;
+  }
+  if (
+    prev.source !== null &&
+    prev.source !== undefined &&
+    prev.source === curr.source &&
+    findingRangesNear(prev, curr, 5)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+// 1-to-1 greedy comparison of findings between the previous verified review
+// and the current review. Each finding in `previous` matches at most one in `current`.
+export function diffReportFindings(
+  previous: readonly ReportFinding[],
+  current: readonly ReportFinding[],
+): FindingDiffSummary {
+  const used = new Set<number>();
+  let recurringCount = 0;
+  for (const curr of current) {
+    const idx = previous.findIndex((prev, i) => !used.has(i) && findingsMatch(prev, curr));
+    if (idx !== -1) {
+      used.add(idx);
+      recurringCount++;
+    }
+  }
+  return {
+    newCount: current.length - recurringCount,
+    recurringCount,
+    absentCount: previous.length - recurringCount,
+  };
+}
+
+export function renderReceipt(report: Report, opts: { html: string; md: string; color?: boolean; runner?: string; findingDiff?: FindingDiffSummary | null }): string {
   const c = pc.createColors(opts.color === true);
+  const runner = opts.runner ?? "openqodex";
   const record = report.completion;
   const complete = report.verdict !== "incomplete" && (record === undefined || record.status === "complete");
   const { ordered, open, rest, threshold } = openFindings(report);
@@ -321,8 +377,8 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
     }
     blockIncomplete.push(
       cause.timeout
-        ? `Run again with more time: ${c.bold("openqodex review --timeout 3600")}`
-        : `Run again: ${c.bold("openqodex review")}`,
+        ? `Run again with more time: ${c.bold(`${runner} review --timeout 3600`)}`
+        : `Run again: ${c.bold(`${runner} review`)}`,
     );
     blockIncomplete.push("An incomplete review does not block a push.");
   }
@@ -360,6 +416,23 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
       const lastRest = ordered.length;
       const prefix = threshold !== null ? "Below the block level" : "Other findings";
       blockFindings.push(`${prefix}, ${numberRangeText(firstRest, lastRest)}: ${severityBreakdown(rest.map((f) => f.severity))}.`);
+      // Never hide major or critical findings behind a higher block threshold.
+      const restImportant = rest
+        .map((f, idx) => ({ f, n: firstRest + idx }))
+        .filter(({ f }) => f.severity === "critical" || f.severity === "major");
+      if (restImportant.length > 0) {
+        const numWidth = Math.max(2, String(ordered.length).length);
+        const tagWidth = Math.max(...restImportant.map(({ f }) => `${f.severity} ${f.category}`.length));
+        const indent = " ".repeat(numWidth + 2 + tagWidth + 2);
+        for (const { f, n } of restImportant) {
+          const nStr = String(n).padStart(numWidth, " ");
+          const rawTag = `${f.severity} ${f.category}`;
+          const padTag = rawTag.padEnd(tagWidth, " ");
+          const coloredTag = colorSeverity(c, f.severity, padTag);
+          blockFindings.push(`${nStr}  ${coloredTag}  ${display(f.title)}${display(by(f))}`);
+          blockFindings.push(`${indent}${c.dim(display(location(f)))}`);
+        }
+      }
     }
   }
 
@@ -404,11 +477,20 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
     }
   }
 
+  if (opts.findingDiff && opts.findingDiff.newCount + opts.findingDiff.recurringCount + opts.findingDiff.absentCount > 0) {
+    blockFindings.push(
+      `Compared to previous review: ${opts.findingDiff.newCount} new, ${opts.findingDiff.recurringCount} recurring, ${opts.findingDiff.absentCount} not seen again.`,
+    );
+  }
+
   // Block 3: what was examined, usage, refused requests, convention notes.
   const blockRun: string[] = [];
   const scanSummary = scannerShortSummary(report.scanners ?? []);
+  const wholeRepo = report.base.ref === "all";
   if (complete || cov.unexamined === 0) {
-    if (record && cov.total > 0) {
+    if (wholeRepo && record) {
+      blockRun.push(`Examined: ${wholeRepoCoverageSummary(record)}.${scanSummary ? ` ${scanSummary}` : ""}`);
+    } else if (record && cov.total > 0) {
       const rangeText = cov.unexamined === 0
         ? `all ${cov.total} changed ${cov.total === 1 ? "range" : "ranges"}.`
         : `${cov.examined} of ${cov.total} changed ranges.`;
@@ -426,10 +508,13 @@ export function renderReceipt(report: Report, opts: { html: string; md: string; 
 
   // Block 4: report paths and next commands.
   const blockNext: string[] = [`Report: ${opts.html}`, `Markdown: ${opts.md}`];
-  if (complete && report.verdict === "blocked" && open.length > 0) {
-    blockNext.push(`Print findings in full: ${c.bold(`openqodex findings ${open.map((_, i) => i + 1).join(",")}`)}`);
-  } else if (complete && report.verdict === "blocked" && notReviewed.length > 0) {
-    blockNext.push(`Review the unchecked scanner candidates, then run again: ${c.bold("openqodex review")}`);
+  if (complete && ordered.length > 0) {
+    const shown = open.length > 0 ? open : ordered;
+    const target = shown.length <= 10 ? shown.map((_, i) => i + 1).join(",") : "all";
+    blockNext.push(`Print findings in full: ${c.bold(`${runner} findings ${target}`)}`);
+  }
+  if (complete && report.verdict === "blocked" && open.length === 0 && notReviewed.length > 0) {
+    blockNext.push(`Review the unchecked scanner candidates, then run again: ${c.bold(`${runner} review`)}`);
   }
   blockNext.push(`Review on every pull request: ${CLOSING_URL}`);
 
@@ -550,13 +635,16 @@ function renderMarkdownReview(report: Report, specs?: readonly ReviewerSpec[]): 
   }
 
   // Overview table.
+  const wholeRepo = report.base.ref === "all";
   const cov = displayCoverage(c);
   const examinedCell = c
-    ? cov.total > 0
-      ? cov.unexamined === 0
-        ? `all ${cov.total} changed ${cov.total === 1 ? "range" : "ranges"}`
-        : `${cov.examined} of ${cov.total} changed ranges`
-      : "0 changed ranges"
+    ? wholeRepo
+      ? wholeRepoCoverageSummary(c)
+      : cov.total > 0
+        ? cov.unexamined === 0
+          ? `all ${cov.total} changed ${cov.total === 1 ? "range" : "ranges"}`
+          : `${cov.examined} of ${cov.total} changed ranges`
+        : "0 changed ranges"
     : "not recorded";
   const notReviewed = report.not_reviewed ?? [];
   const lowConfidence = report.low_confidence ?? [];
@@ -724,15 +812,20 @@ function renderMarkdownReview(report: Report, specs?: readonly ReviewerSpec[]): 
   // What was reviewed.
   out.push("## What was reviewed", "");
   if (c) {
-    out.push(`- **Changed ranges:** ${cov.examined} of ${cov.total} examined.`);
+    if (wholeRepo) {
+      out.push(`- **Scope:** ${wholeRepoCoverageSummary(c)}.`);
+    } else {
+      out.push(`- **Changed ranges:** ${cov.examined} of ${cov.total} examined.`);
+    }
     if (c.refused?.length) out.push(`- **These requests were refused and were not served:** ${markdownText(c.refused.join(", "))}`);
     if (c.trace_complete === false) {
       const by = `not recorded by ${c.reviewer ? reviewerLabel(c.reviewer.driver, specs) : "the reviewer"}`;
-      out.push(`- **Files the reviewer opened:** ${markdownText(by)}`);
+      out.push(`- **Files the reviewer opened:** ${wholeRepo ? "File reads were not recorded by this reviewer" : markdownText(by)}`);
       out.push(`- **Reads outside the snapshot:** ${markdownText(by)}`);
     } else {
       out.push(`- **Files the reviewer opened:** ${c.coverage.files_read.length > 0 ? markdownText(c.coverage.files_read.join(", ")) : "none"}`);
-      out.push(`- **${notOpenedLabel(c.coverage)}:** ${c.coverage.files_not_read.length > 0 ? markdownText(c.coverage.files_not_read.join(", ")) : "none"}`);
+      const notRead = wholeRepo ? formatWholeRepoUnopened(c.coverage.files_not_read) : (c.coverage.files_not_read.length > 0 ? c.coverage.files_not_read.join(", ") : "none");
+      out.push(`- **${notOpenedLabel(c.coverage, wholeRepo)}:** ${markdownText(notRead)}`);
     }
   }
   const mode = reviewModeText(report);
@@ -861,17 +954,24 @@ function renderTerminalReview(report: Report, opts: { color?: boolean; specs?: r
   }
 
   if (record) {
+    const wholeRepo = report.base.ref === "all";
     out.push("", c.bold("Coverage"));
     if (record.refused?.length) out.push(display(`These requests were refused and were not served: ${record.refused.join(", ")}`));
+    if (wholeRepo) {
+      out.push(`   ${c.dim("Scope:")} ${display(wholeRepoCoverageSummary(record))}`);
+    }
     if (record.trace_complete === false) {
       const by = `not recorded by ${record.reviewer ? reviewerLabel(record.reviewer.driver, opts.specs) : "the reviewer"}`;
-      out.push(`   ${c.dim("Files the reviewer opened:")} ${display(by)}`);
+      out.push(`   ${c.dim("Files the reviewer opened:")} ${display(wholeRepo ? "File reads were not recorded by this reviewer" : by)}`);
       out.push(`   ${c.dim("Reads outside the snapshot:")} ${display(by)}`);
     } else {
       out.push(`   ${c.dim("Files the reviewer opened:")} ${display(record.coverage.files_read.length > 0 ? record.coverage.files_read.join(", ") : "none")}`);
-      out.push(`   ${c.dim(`${notOpenedLabel(record.coverage)}:`)} ${display(record.coverage.files_not_read.length > 0 ? record.coverage.files_not_read.join(", ") : "none")}`);
+      const notRead = wholeRepo ? formatWholeRepoUnopened(record.coverage.files_not_read) : (record.coverage.files_not_read.length > 0 ? record.coverage.files_not_read.join(", ") : "none");
+      out.push(`   ${c.dim(`${notOpenedLabel(record.coverage, wholeRepo)}:`)} ${display(notRead)}`);
     }
-    out.push(`   ${c.dim("Changed ranges given to the reviewer:")} ${record.coverage.covered} of ${record.coverage.hunks}`);
+    if (!wholeRepo) {
+      out.push(`   ${c.dim("Changed ranges given to the reviewer:")} ${record.coverage.covered} of ${record.coverage.hunks}`);
+    }
     const fileLines = fileCoverageLines(record.coverage);
     if (fileLines.length > 0) out.push("", ...fileLines.map(display));
   }

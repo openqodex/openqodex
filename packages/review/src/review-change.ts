@@ -87,6 +87,8 @@ import type {
   ReviewerEntry,
   ChangeScope,
   CompletionRecord,
+  DeletionPoint,
+  DiffCoverage,
   ModelCompletionRecord,
   Config,
   Display,
@@ -121,12 +123,14 @@ import { converse, deliverRanges, redactSnapshot } from "./conversation.js";
 import type { Conversation, CorrectionRound, Speaker } from "./conversation.js";
 import { DEFAULT_RETRY, modelSession, modelToolEntry, seatPace } from "./model-loop.js";
 import type { ModelSession, RetryClassifier, RetryPolicy } from "./model-loop.js";
-import { FLOW_BLOCK_BYTES, NEIGHBOURHOOD_BLOCK_BYTES, buildNeighbourhood, contractsBlock, renderCitedBlock, renderContractsBlock, renderFlowBlock, renderNeighbourhoodBlock } from "./neighbourhood.js";
+import { FLOW_BLOCK_BYTES, NEIGHBOURHOOD_BLOCK_BYTES, buildNeighbourhood, citedBlock, contractsBlock, renderFlowBlock, renderNeighbourhoodBlock } from "./neighbourhood.js";
 import type { Neighbourhood } from "./neighbourhood.js";
 import { SURFACE_BLOCK_BYTES, renderSurfaceBlock } from "./surfaces.js";
 import { longestBrief, obligations, partBudget, unitsOf } from "./units.js";
-import { fileProgress, runStagedReview } from "./stages.js";
-import type { VerdictRecord } from "./stages.js";
+import { fileProgress, REVIEW_SESSIONS_CONCURRENCY, runStagedReview } from "./stages.js";
+import type { CheckpointReviewer, StagedCheckpoint, VerdictRecord } from "./stages.js";
+import { createSessionPool } from "./session-pool.js";
+import type { SessionPool } from "./session-pool.js";
 import { modelEvidence } from "./evidence.js";
 import { modelRecord, modelReport, reviewRender } from "./model-record.js";
 import { agentReviewer } from "./reviewer.js";
@@ -135,7 +139,7 @@ import { incompleteDetail, stoppedDetail } from "./outcome.js";
 import type { StagedCause } from "./outcome.js";
 import { disagreementsOf, mergeFindings, mergeSeats, possibleAfterSecond, runSecondReviewer, withSecondReviewer } from "./second.js";
 import type { SecondRun } from "./second.js";
-import { buildGraphRun, buildHotSpots, nothingToReviewLine, reviewScopeLine, ruleCoverage, scanChange, wholeRepoLenses } from "./pipeline.js";
+import { buildGraphRun, buildHotSpots, nothingToReviewLine, reviewScopeCountLine, reviewScopeLine, ruleCoverage, scanChange, wholeRepoLenses } from "./pipeline.js";
 import type { GraphHost, PipelineResult, ScanHost } from "./pipeline.js";
 import { decideIncremental } from "./incremental.js";
 import type { IncrementalDecision, ReviewScope } from "./incremental.js";
@@ -197,6 +201,8 @@ export type IntentQuery = {
   target: RunTarget | null;
   pullRequest: PullRequestText | null;
   uncommitted: boolean;
+  trackedOnly?: boolean;
+  committed?: boolean;
   only?: ScannerSource[];
   skip?: ScannerSource[];
 };
@@ -268,6 +274,8 @@ export type ReviewInputs = {
   // Shared pool cap for live staged reviewer sessions. Left unset in library
   // calls (defaults to 4); the CLI sets 3 on <= 8.5 GB laptops and 4 above.
   sessionConcurrency?: number;
+  // Optional mid-review staged checkpoint for resuming completed units/batches.
+  checkpoint?: StagedCheckpoint;
 };
 
 // The limits `auto` holds a change to before it picks one-step: changed
@@ -395,6 +403,11 @@ export type ReviewDeps = {
   // Off-thread prep runner for the server profile (prep-thread.ts). Left out
   // on the laptop, where graph build, packet writing and neighbourhood run inline.
   serverPrep?: ServerPrepRunner;
+  // Optional hook returning paths of currently untracked files already reviewed
+  // unchanged under the same policy and OpenQodex version. Those files are still
+  // scanned by deterministic scanners and recorded in the receipt, but omitted
+  // from AI finder units and model briefs.
+  unchangedUntracked?: (args: { change: Change; instructionsHash: string | null }) => ReadonlySet<string> | Promise<ReadonlySet<string>>;
 };
 
 export type ReviewCoreResult =
@@ -872,22 +885,59 @@ async function prepare(inputs: ReviewInputs, deps: ReviewDeps, scanHost: ScanHos
     noLines();
     return null;
   }
+  // Emit only counts before scanning so secret-bearing filenames cannot leak
+  // unredacted to stderr; print the full redacted path list after scanning.
+  if ((change.untrackedPaths?.length ?? 0) > 0) say(reviewScopeCountLine(change));
   clock.enter("scan");
-  // Hold the final Scanners: summary until reviewScopeLine has printed with
-  // secrets redacted, so a secret in a file name is never printed to stderr
-  // while keeping the progress line order unchanged.
-  let stage: string | null = null;
-  const scopedHost: ScanHost = {
-    ...scanHost,
-    onProgress: (line) => {
-      if (line.startsWith("Scanners:")) stage = line;
-      else scanHost.onProgress(line);
+  const p = await scanChange({ repoRoot, workDir: snap.tree, config, change, only, skip, host: scanHost });
+  say(reviewScopeLine(change, p.secrets));
+  return { p, snapshot: snap, tree: treeSha };
+}
+
+// Filters excluded file paths (such as unchanged untracked files already
+// reviewed under the same policy and version) out of the Change handed to
+// AI finders, briefs, and coverage, while the full Change remains intact for
+// deterministic scanners, citations, display, and gate receipts.
+function filterChangePaths(full: Change, excluded: ReadonlySet<string>): Change {
+  if (excluded.size === 0) return full;
+  const files = full.files.filter((f) => !excluded.has(f.path));
+  const changedPaths = full.changedPaths.filter((p) => !excluded.has(p));
+  const coverage: DiffCoverage = new Map();
+  let additions = 0;
+  for (const [path, set] of full.coverage) {
+    if (excluded.has(path)) continue;
+    coverage.set(path, set);
+    additions += set.size;
+  }
+  const deletionPoints = new Map<string, DeletionPoint[]>();
+  let deletions = 0;
+  for (const [path, pts] of full.deletionPoints) {
+    if (excluded.has(path)) continue;
+    deletionPoints.set(path, pts);
+    for (const pt of pts) deletions += pt.lines;
+  }
+  const diffs = full.diffs?.filter((d) => !excluded.has(d.path));
+  const diff = diffs ? diffs.map((d) => (d.text !== undefined ? d.text : "")).join("") : full.diff;
+  const notReviewed = full.notReviewed.filter((p) => !excluded.has(p));
+  const uncovered = full.uncovered?.filter((p) => !excluded.has(p));
+  const untrackedPaths = full.untrackedPaths?.filter((p) => !excluded.has(p));
+  return {
+    ...full,
+    files,
+    changedPaths,
+    coverage,
+    deletionPoints,
+    diff,
+    ...(diffs !== undefined ? { diffs } : {}),
+    notReviewed,
+    ...(uncovered !== undefined ? { uncovered } : {}),
+    untrackedPaths: untrackedPaths && untrackedPaths.length > 0 ? untrackedPaths : undefined,
+    stats: {
+      files: files.length,
+      additions,
+      deletions: full.files.length === files.length ? full.stats.deletions : deletions,
     },
   };
-  const p = await scanChange({ repoRoot, workDir: snap.tree, config, change, only, skip, host: scopedHost });
-  say(reviewScopeLine(change, p.secrets));
-  if (stage !== null) say(stage);
-  return { p, snapshot: snap, tree: treeSha };
 }
 
 // Raised internally when deps.onEvent throws so runSeats propagates it instead
@@ -1001,22 +1051,39 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     clock.enter("brief");
     const { p } = prep;
     const scan = p.scan as ScanResult;
-    const change = p.change;
+    let change = p.change;
     // What findings anchor on and are checked against.
-    const full = prep.full ?? change;
-    emitEvent({ type: "prepared", change, scan, secrets: p.secrets });
+    const full = prep.full ?? p.change;
+    let instructionsPromise: ReturnType<ReviewDeps["instructions"]> | null = null;
+    const loadInstructions = () => (instructionsPromise ??= deps.instructions(p.secrets));
+    if (!prep.whole && (full.untrackedPaths?.length ?? 0) > 0 && deps.unchangedUntracked !== undefined) {
+      const resolvedInstructions = await loadInstructions();
+      const unchangedCandidates = await deps.unchangedUntracked({ change: full, instructionsHash: resolvedInstructions.hash });
+      const untrackedSet = new Set(full.untrackedPaths);
+      const skippedUntracked = new Set([...unchangedCandidates].filter((path) => untrackedSet.has(path)));
+      if (skippedUntracked.size > 0) {
+        say(`${skippedUntracked.size} unchanged untracked ${skippedUntracked.size === 1 ? "file" : "files"} scanned only (already reviewed)`);
+        const modelChange = filterChangePaths(full, skippedUntracked);
+        if (modelChange.files.length === 0 && requiredCandidates(scan, config).length === 0) {
+          return await finish({ ended: "nothing" });
+        }
+        change = modelChange;
+      }
+    }
+    const modelP: PipelineResult = change === p.change ? p : { ...p, change };
+    emitEvent({ type: "prepared", change: full, scan, secrets: p.secrets });
     // No reviewer can start: the scanner candidates stay unchecked, never a review.
-    if (chosen !== null && "unavailable" in chosen) return await finish({ ended: "unavailable", reasons: chosen.unavailable, change, scan, secrets: p.secrets });
+    if (chosen !== null && "unavailable" in chosen) return await finish({ ended: "unavailable", reasons: chosen.unavailable, change: full, scan, secrets: p.secrets });
 
     // The one redaction every output of this run goes through (redact.ts:
     // each matched secret and each line of a multi-line one).
     const redact = (text: string): string => redactSecrets(text, p.secrets);
     const redaction = redactSnapshot(prep.snapshot.tree, p.secrets);
     if (redaction.redacted > 0) say(`Redacted secrets in ${redaction.redacted} ${redaction.redacted === 1 ? "file" : "files"} of the snapshot`);
-    const instructions = await deps.instructions(p.secrets);
+    const instructions = await loadInstructions();
     // The author's stated intent, quoted first among the context items. An
     // item the context limits refuse is left out with a note, never the review.
-    const stated = deps.intent && !prep.whole ? await deps.intent({ repoRoot, baseSha: change.baseSha, target: prep.target ?? null, pullRequest: prep.pullRequest ?? null, uncommitted: inputs.scope.uncommitted === true, only: inputs.only, skip: inputs.skip }) : null;
+    const stated = deps.intent && !prep.whole ? await deps.intent({ repoRoot, baseSha: change.baseSha, target: prep.target ?? null, pullRequest: prep.pullRequest ?? null, uncommitted: inputs.scope.uncommitted === true, trackedOnly: inputs.scope.trackedOnly === true, committed: inputs.scope.committed === true, only: inputs.only, skip: inputs.skip }) : null;
     const intentNotes = [...(stated?.notes ?? [])];
     let items = contextItems;
     if (stated?.item) {
@@ -1056,18 +1123,25 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     // A staged brief's cross-file block (the callers of the changed
     // declarations, or the code a candidate cites in other files) and flow
     // context share the neighbourhood's byte budget, so no brief grows past
-    // what units allow. A block that cannot be rendered is left out.
-    const withCrossFile = (render: (() => string) | null, files: readonly string[], otherUnitFiles?: ReadonlySet<string>) => {
+    // what units allow. Sites rendered into the cross-file block are omitted
+    // from the following neighbourhood block so snippets are never repeated.
+    // A block that cannot be rendered is left out.
+    const withCrossFile = (render: (() => { text: string; shown?: ReadonlySet<string> }) | null, files: readonly string[], otherUnitFiles?: ReadonlySet<string>) => {
       let block = "";
+      let shown: ReadonlySet<string> | undefined;
       if (render) {
-        try { block = render(); } catch { /* The brief keeps the remaining blocks. */ }
+        try {
+          const rendered = render();
+          block = rendered.text;
+          shown = rendered.shown;
+        } catch { /* The brief keeps the remaining blocks. */ }
       }
       let used = block ? Buffer.byteLength(block, "utf8") : 0;
       const flowCap = Math.min(FLOW_BLOCK_BYTES, NEIGHBOURHOOD_BLOCK_BYTES - used - (used > 0 ? 2 : 0));
       const flow = flowCap > 0 ? flowBlock(files, flowCap, otherUnitFiles) : "";
       if (flow) used += (used > 0 ? 2 : 0) + Buffer.byteLength(flow, "utf8");
       const aroundCap = NEIGHBOURHOOD_BLOCK_BYTES - used - (used > 0 ? 2 : 0);
-      const around = aroundCap > 0 ? neighbourhoodBlock(files, aroundCap) : "";
+      const around = aroundCap > 0 ? neighbourhoodBlock(files, aroundCap, shown) : "";
       return [block, flow, around].filter(Boolean).join("\n\n");
     };
     const covered = ruleCoverage(p);
@@ -1085,7 +1159,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       clock.enter("graph");
       if (deps.serverPrep) {
         const out = await deps.serverPrep({
-          p,
+          p: modelP,
           host: graphHost,
           noGraph: inputs.noGraph,
           snapshotDir: prep.snapshot.tree,
@@ -1104,7 +1178,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         neighbourhood = out.neighbourhood;
         prepNotes.push(...out.notes);
       } else {
-        const run = await buildGraphRun(p, graphHost, inputs.noGraph);
+        const run = await buildGraphRun(modelP, graphHost, inputs.noGraph);
         if (hostError !== null) throw hostError;
         graphLease = run.lease;
         impact = run.impact;
@@ -1199,6 +1273,9 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       };
       return state;
     };
+    // Side by side seats share one fair concurrency pool so parallel seats
+    // never exceed the global laptop live-session limit.
+    const sharedSessionPool: SessionPool | null = set !== null ? createSessionPool(inputs.sessionConcurrency ?? REVIEW_SESSIONS_CONCURRENCY) : null;
     // The reviewer phase with one reviewer, from its boundary check to the
     // result: a fresh conversation, coverage counted from nothing, the
     // driver's own `traced`, and `deadline`. The snapshot, the scan and the
@@ -1324,6 +1401,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         ...(queryCallers !== null ? { queryCallers } : {}),
         ...(deps.scoped?.folderScopes ? { admit: deps.scoped.admit } : {}),
       };
+      const impactBlockFor = (files?: readonly string[]) => (files && files.length > 0 ? renderImpactBlock(impact, { files }) : renderImpactBlock(impact));
       const briefArgs = { change, scan, lenses, config, secrets: p.secrets, impactBlock: renderImpactBlock(impact), hasGraph: impact.status === "ok" || impact.status === "partial", instructions: instructions.text, instructionFiles: instructions.files, ...(instructions.from ? { instructionsFrom: instructions.from } : {}), target: prep.target, confidenceFloor: inputs.confidenceFloor, context: context?.shown };
       const unitLensCache = new Map<string, SelectedLens[]>();
       const lensesForUnit = (files: readonly string[]): SelectedLens[] => {
@@ -1337,19 +1415,20 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       };
       const changedFiles = new Set(change.files.map((f) => f.path));
       const makeFindBrief = (otherFilesOf: (unit: ReviewUnit) => ReadonlySet<string> | undefined) =>
-        (unit: ReviewUnit, pass: import("@openqodex/core").FindPass) => {
+        (unit: ReviewUnit, pass: import("@openqodex/core").FindPass, prior?: import("@openqodex/core").FindPrior) => {
           const others = otherFilesOf(unit);
           const unitLenses = lensesForUnit(unit.files);
-          const includeContracts = pass === "all" || pass === "contracts";
+          const includeContracts = pass === "all" || pass === "contracts" || pass === "deep";
           return {
             ...buildFindBrief({
               ...briefArgs,
+              impactBlock: impactBlockFor(unit.files),
               lenses: unitLenses,
               neighbourhoodBlock: includeContracts
-                ? withCrossFile(() => renderContractsBlock(neighbourhood, unit.files), unit.files, others)
+                ? withCrossFile(() => contractsBlock(neighbourhood, unit.files), unit.files, others)
                 : withCrossFile(null, unit.files, others),
               ...(includeContracts ? { surfaceBlock: surfaceBlock(unit.files) } : {}),
-            }, unit, pass),
+            }, unit, pass, prior),
             lenses: unitLenses,
           };
         };
@@ -1420,8 +1499,23 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         clock.enter("reviewer");
         const activeUnitCount = units.filter((u) => !(u.hunks.length > 0 && u.hunks.every((h) => h.exempt))).length;
         say(`Reviewer: ${label}; staged review, ${activeUnitCount} ${activeUnitCount === 1 ? "unit" : "units"}, ${activeUnitCount} finder ${activeUnitCount === 1 ? "session" : "sessions"}, then verifiers; this takes several minutes`);
+        const acquireSeatSlot = sharedSessionPool !== null && ctx.seat !== null ? () => sharedSessionPool.acquire(`seat:${ctx.seat}`) : null;
+        const checkpointReviewer: CheckpointReviewer = agent
+          ? { driver: agent.driver.name, version: agent.version, model: tuned.model ?? null, effort: tuned.effort ?? null }
+          : { driver: keyed?.provider ?? "model", version: null, model: model!.reviewer.model, effort: null };
+        const stagedCheckpoint: StagedCheckpoint | undefined = inputs.checkpoint
+          ? {
+              ...inputs.checkpoint,
+              reviewer: checkpointReviewer,
+              ...(inputs.checkpoint.save
+                ? {
+                    save: (data, ctx) => inputs.checkpoint!.save!(redactStored(data, p.secrets), ctx),
+                  }
+                : {}),
+            }
+          : undefined;
         const stagedRun = await runStagedReview({
-          snapshotDir: prep.snapshot.tree, change, citationChange: full, scan, config, manifest: stagedManifest, secrets: p.secrets, deadline, now: deps.now, traced, model: model !== null, timedOut: inputs.timedOut, confidenceFloor: inputs.confidenceFloor, instructionFiles: instructions.files, ...(inputs.sessionConcurrency !== undefined ? { sessionConcurrency: inputs.sessionConcurrency } : {}), say, stopped: () => stopped || unserved !== null || unchecked !== null,
+          snapshotDir: prep.snapshot.tree, change, citationChange: full, scan, config, manifest: stagedManifest, secrets: p.secrets, deadline, now: deps.now, traced, model: model !== null, timedOut: inputs.timedOut, confidenceFloor: inputs.confidenceFloor, instructions: instructions.text, instructionFiles: instructions.files, ...(inputs.sessionConcurrency !== undefined ? { sessionConcurrency: inputs.sessionConcurrency } : {}), ...(acquireSeatSlot ? { acquireSession: acquireSeatSlot } : {}), ...(stagedCheckpoint ? { checkpoint: stagedCheckpoint } : {}), say, stopped: () => stopped || unserved !== null || unchecked !== null,
           inventory, units, findBrief,
           onUnits: (units) => ctx.emit({ type: "staged-units", units }),
           // The verifier also gets the code around every changed file its
@@ -1430,7 +1524,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           verifyBrief: (batch) => {
             const ownFiles = batch.files?.length ? batch.files : [batch.file];
             const files = [...new Set([...ownFiles, ...batch.candidates.flatMap((c) => c.kind === "finder" ? c.candidate.evidence.filter((e) => !e.removed).map((e) => e.file_path) : [])])];
-            return buildVerifyBrief({ ...briefArgs, lenses: stagedLenses, neighbourhoodBlock: withCrossFile(() => renderCitedBlock(prep.snapshot.tree, batch, p.secrets), files), surfaceBlock: surfaceBlock(files) }, batch);
+            return buildVerifyBrief({ ...briefArgs, impactBlock: impactBlockFor(files), lenses: stagedLenses, neighbourhoodBlock: withCrossFile(() => citedBlock(prep.snapshot.tree, batch, p.secrets), files), surfaceBlock: surfaceBlock(files) }, batch);
           },
           openSession: (role) => {
             if (stopped) throw new Error("the review stopped");
@@ -1486,14 +1580,16 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           (model ? modelToolBreached(modelLog) : traced && crossedBoundary(stagedRun.trace, tools));
         if (model) {
           const evidence: ModelReviewEvidence = redactStored({
-            reviewer: "primary", model: model.reviewer.model, changeId: change.id, snapshot: { tree: prep.tree, before, after }, candidates: { total: stagedRun.required, disposed: stagedRun.disposed }, coverage, briefSent: modelSessions.some((s) => s.sentRounds > 0), toolLog: modelLog, attempts: stagedRun.usage.calls, rounds: stagedRun.sessions.reduce((n, s) => n + s.rounds, 0), submissionErrors: [], failure: null, tools: [...TOOL_NAMES], startedAt: startedIso, endedAt: new Date(deps.now()).toISOString(), durationMs: deps.now() - started, sessions: stagedRun.sessions, missing: stagedRun.missing, ...(stagedBreached ? { boundary: true as const } : {}),
+            reviewer: "primary", model: model.reviewer.model, changeId: change.id, snapshot: { tree: prep.tree, before, after }, candidates: { total: stagedRun.required, disposed: stagedRun.disposed }, ...(stagedRun.isolatedUnchecked ? { isolatedUnchecked: stagedRun.isolatedUnchecked } : {}), coverage, briefSent: modelSessions.some((s) => s.sentRounds > 0) || stagedRun.answered, toolLog: modelLog, attempts: stagedRun.usage.calls, rounds: stagedRun.sessions.reduce((n, s) => n + s.rounds, 0), submissionErrors: [], failure: null, tools: [...TOOL_NAMES], startedAt: startedIso, endedAt: new Date(deps.now()).toISOString(), durationMs: deps.now() - started, sessions: stagedRun.sessions, missing: stagedRun.missing, ...(stagedBreached ? { boundary: true as const } : {}),
           }, p.secrets);
           // The optional second reviewer retains its existing single pass.
           let second: SecondRun | null = null;
           const secondModel = model.second;
           // Never after a breach: one the stages halted on, or a snapshot
           // that changed under the primary.
-          if (secondModel && !evidence.attempts.some((a) => a.outcome === "refused") && !stopped && !primaryCrossed) {
+          const isRequiredRefusal = (a: { outcome: string; reviewer?: string }) =>
+            a.outcome === "refused" && a.reviewer !== "verifier:reconcile" && !a.reviewer?.endsWith(":deep");
+          if (secondModel && !evidence.attempts.some(isRequiredRefusal) && !stopped && !primaryCrossed) {
             clock.enter("reviewer");
             second = await runSecondReviewer({ reviewer: secondModel, budget: model.budget, box, earlier: evidence.attempts, now: deps.now, deadline, ...secondPaced,
               started: (s) => { session = register(s, ctx); say(`Second reviewer: model ${secondModel.model} started`); },
@@ -1535,7 +1631,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           },
           sessions: stagedRun.sessions,
         };
-        const completion = redactStored(completionRecord({ change, reviewer, snapshot: { tree: prep.tree, before, after }, candidates: { total: stagedRun.required, disposed: stagedRun.disposed }, coverage, trace: stagedRun.trace, submissionErrors: [], wholeRepo: false, missing: stagedRun.missing, traced, tools, ...(stagedBreached ? { boundary: true } : {}) }), p.secrets);
+        const completion = redactStored(completionRecord({ change, reviewer, snapshot: { tree: prep.tree, before, after }, candidates: { total: stagedRun.required, disposed: stagedRun.disposed }, ...(stagedRun.isolatedUnchecked ? { isolatedUnchecked: stagedRun.isolatedUnchecked } : {}), coverage, trace: stagedRun.trace, submissionErrors: [], wholeRepo: false, missing: stagedRun.missing, traced, tools, ...(stagedBreached ? { boundary: true } : {}) }), p.secrets);
         report.completion = completion;
         if (completion.status !== "complete") report.verdict = "incomplete";
         return { ended: "reviewed", report, completion, display: buildDisplay({ change: full, secrets: p.secrets }), submission: stagedRun.submission, trace: redactStored(stagedRun.trace, p.secrets), change: full, secrets: p.secrets, whole: false, target: prep.target ?? null, usage: redactStored(withEarlier(ctx, stagedRun.usage), p.secrets), rounds: redactStored(stagedRun.rounds, p.secrets), verdicts: redactStored(stagedRun.verdicts, p.secrets), ...(context ? { context: context.manifest } : {}), ...(stagedRun.answered ? {} : { unanswered: true as const }) };
@@ -1547,7 +1643,8 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       let pid: number | null = null;
       const attemptCalls: CallRecord[] = [];
       clock.enter("reviewer");
-      const notStarted = refused ?? (stopped ? "the review stopped before the reviewer was started" : null);
+      let notStarted = refused ?? (stopped ? "the review stopped before the reviewer was started" : null);
+      const acquireSeatSlot = sharedSessionPool !== null && ctx.seat !== null ? () => sharedSessionPool.acquire(`seat:${ctx.seat}`) : null;
       const startAgent = () => {
         const nextMetered = meterSession(agentReviewer(agent!.driver, { snapshotDir: prep.snapshot.tree, deadline, bin: agent!.bin, web: inputs.web, ...tuned, secrets: p.secrets }), { driver: agent!.driver.name, now: deps.now });
         const nextSession = register(nextMetered.session, ctx);
@@ -1556,21 +1653,37 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         say(`Reviewer: ${label} started${nextPid !== null ? ` (process ${nextPid})` : ""}; this takes several minutes`);
         return { metered: nextMetered, session: nextSession, pid: nextPid };
       };
-      if (notStarted === null && model) {
-        modelTalk = modelSession({
-          reviewer: model.reviewer,
-          role: "primary",
-          budget: model.budget,
-          box,
-          now: deps.now,
-          deadline,
-          ...paced,
-        });
-        session = register(modelTalk, ctx);
-        ctx.emit({ type: "started", driver: keyed?.provider ?? "model", version: model.reviewer.model, pid: null, ...(keyed ? { kind: "keyed" as const } : {}) });
-        say(`Reviewer: ${label} started; this takes several minutes`);
-      } else if (notStarted === null && agent) {
-        ({ metered, session, pid } = startAgent());
+      let releaseOneStepSlot: (() => void) | null = null;
+      if (notStarted === null && (model || agent)) {
+        releaseOneStepSlot = acquireSeatSlot ? await acquireSeatSlot() : null;
+        if (stopped || deps.now() >= deadline) {
+          releaseOneStepSlot?.();
+          releaseOneStepSlot = null;
+          notStarted = stopped ? "the review stopped before the reviewer was started" : (inputs.timedOut ?? TIMED_OUT);
+        } else {
+          try {
+            if (model) {
+              modelTalk = modelSession({
+                reviewer: model.reviewer,
+                role: "primary",
+                budget: model.budget,
+                box,
+                now: deps.now,
+                deadline,
+                ...paced,
+              });
+              session = register(modelTalk, ctx);
+              ctx.emit({ type: "started", driver: keyed?.provider ?? "model", version: model.reviewer.model, pid: null, ...(keyed ? { kind: "keyed" as const } : {}) });
+              say(`Reviewer: ${label} started; this takes several minutes`);
+            } else if (agent) {
+              ({ metered, session, pid } = startAgent());
+            }
+          } catch (error) {
+            releaseOneStepSlot?.();
+            releaseOneStepSlot = null;
+            throw error;
+          }
+        }
       }
       let startedIso = new Date(deps.now()).toISOString();
       const now = deps.now();
@@ -1602,26 +1715,39 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       const secondReview = async (m: NonNullable<ReviewDeps["model"]>, primary: ModelSession | null, first: ModelReviewEvidence): Promise<SecondRun | null> => {
         // Never after a breach: a turn that crossed its boundary, or a
         // snapshot that changed under the primary.
-        if (!m.second || primary === null || first.attempts.some((a) => a.outcome === "refused") || breached || first.snapshot.after !== first.snapshot.before || modelToolBreached(first.toolLog)) return null;
+        const isRequiredRefusal = (a: { outcome: string; reviewer?: string }) =>
+          a.outcome === "refused" && a.reviewer !== "verifier:reconcile" && !a.reviewer?.endsWith(":deep");
+        if (!m.second || primary === null || first.attempts.some(isRequiredRefusal) || breached || first.snapshot.after !== first.snapshot.before || modelToolBreached(first.toolLog)) return null;
+        const releaseSecond = acquireSeatSlot ? await acquireSeatSlot() : null;
+        if (stopped || deps.now() >= deadline) {
+          releaseSecond?.();
+          return null;
+        }
         const reviewer = m.second;
-        return runSecondReviewer({
-          reviewer,
-          budget: m.budget,
-          box,
-          earlier: first.attempts,
-          now: deps.now,
-          deadline,
-          ...secondPaced,
-          started: (s) => {
-            session = register(s, ctx);
-            say(`Second reviewer: model ${reviewer.model} started`);
-          },
-          converse: (s) => converse({ session: s, snapshotDir: prep.snapshot.tree, brief: brief.text, deadline, traced: true, say, now: deps.now, check, deliver, onRound: onRound("second"), timedOut: inputs.timedOut }),
-          evidence: async (s, t, startedAt) => modelEvidence({ role: "second", model: reviewer.model, session: s, talk: t, change, snapshot: { tree: prep.tree, before: first.snapshot.after ?? first.snapshot.before, after: await hashTree(prep.snapshot.tree) }, diffFiles: brief.diffFiles, lineCount, secrets: p.secrets, startedAt }),
-        });
+        try {
+          return await runSecondReviewer({
+            reviewer,
+            budget: m.budget,
+            box,
+            earlier: first.attempts,
+            now: deps.now,
+            deadline,
+            ...secondPaced,
+            started: (s) => {
+              session = register(s, ctx);
+              say(`Second reviewer: model ${reviewer.model} started`);
+            },
+            converse: (s) => converse({ session: s, snapshotDir: prep.snapshot.tree, brief: brief.text, deadline, traced: true, say, now: deps.now, check, deliver, onRound: onRound("second"), timedOut: inputs.timedOut }),
+            evidence: async (s, t, startedAt) => modelEvidence({ role: "second", model: reviewer.model, session: s, talk: t, change, snapshot: { tree: prep.tree, before: first.snapshot.after ?? first.snapshot.before, after: await hashTree(prep.snapshot.tree) }, diffFiles: brief.diffFiles, lineCount, secrets: p.secrets, startedAt }),
+          });
+        } finally {
+          releaseSecond?.();
+        }
       };
       const runOneStep = async (): Promise<Conversation> => {
         if (session === null) {
+          releaseOneStepSlot?.();
+          releaseOneStepSlot = null;
           return { rounds: 0, trace: [], usage: { turns: 0, input_tokens: null, output_tokens: null, cost_usd: null }, report: null, checked: null, errors: [], required: 0, disposed: 0, failure: notStarted, submission: null, delivered: [], carried: [], startedAt: now, endedAt: now };
         }
         const active = session;
@@ -1638,7 +1764,11 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
           onRound: onRound("primary"),
           timedOut: inputs.timedOut,
         }).finally(async () => {
-          await active.close();
+          try { await active.close(); }
+          finally {
+            releaseOneStepSlot?.();
+            releaseOneStepSlot = null;
+          }
         });
       };
       let talk = await runOneStep();
@@ -1654,15 +1784,27 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       if (agent && talk.failure === SILENCE_TIMED_OUT && !stopped && !breached && deps.now() < deadline && (await keptBoundary(talk.trace, [])) && !stopped) {
         attemptCalls.push(...(metered?.calls() ?? []));
         say(`Reviewer: ${label} produced no output for 5 minutes and was stopped; retrying once`);
-        ({ metered, session, pid } = startAgent());
-        startedIso = new Date(deps.now()).toISOString();
-        talk = await runOneStep();
-        late = metered?.session.breach?.() ?? null;
-        if (late !== null) {
-          if (talk.boundary !== true) talk.failure = late;
-          talk.boundary = true;
+        releaseOneStepSlot = acquireSeatSlot ? await acquireSeatSlot() : null;
+        if (stopped || deps.now() >= deadline) {
+          releaseOneStepSlot?.();
+          releaseOneStepSlot = null;
+        } else {
+          try {
+            ({ metered, session, pid } = startAgent());
+          } catch (error) {
+            releaseOneStepSlot?.();
+            releaseOneStepSlot = null;
+            throw error;
+          }
+          startedIso = new Date(deps.now()).toISOString();
+          talk = await runOneStep();
+          late = metered?.session.breach?.() ?? null;
+          if (late !== null) {
+            if (talk.boundary !== true) talk.failure = late;
+            talk.boundary = true;
+          }
+          if (talk.boundary === true) breached = true;
         }
-        if (talk.boundary === true) breached = true;
       }
       if (ctx.canRestart && seat !== null && cannotServe(talk.failure) && (await keptBoundary(talk.trace, modelTalk?.log ?? []))) return { restart: "failed", reason: talk.failure!, calls: [...attemptCalls, ...(metered?.calls() ?? modelTalk?.attempts ?? [])] };
       clock.enter("finalize");
@@ -1766,10 +1908,10 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
       }, p.secrets);
     // One seat from its first entry to its result: an entry that cannot
     // serve hands over to `next`, which picks the entry that takes its place
-    // (the list's next one, or side by side a stand-in). `fresh`: the entry
-    // that takes over gets a fresh time budget (one reviewer); side by side
-    // the seats share one deadline.
-    const seatLoop = async (ctx: SeatState, first: Seat | null, until: number, next: (failed: Seat) => Promise<{ picked: Seat | null; passed: PassedReviewer[] }>, fresh: boolean): Promise<SeatResult> => {
+    // (the list's next one, or side by side a stand-in). Every failover
+    // attempt shares the run's one absolute deadline (`until`) so failing
+    // over never resets the time budget.
+    const seatLoop = async (ctx: SeatState, first: Seat | null, until: number, next: (failed: Seat) => Promise<{ picked: Seat | null; passed: PassedReviewer[] }>): Promise<SeatResult> => {
       let seat = first;
       for (;;) {
         const outcome = await reviewWith(seat, until, ctx);
@@ -1779,6 +1921,12 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         ctx.earlierCalls.push(...outcome.calls);
         // A boundary check that failed (`skipped`) started no reviewer.
         if (outcome.restart === "failed") ctx.anyStarted = true;
+        if (deps.now() >= until) {
+          const timeoutReason = inputs.timedOut ?? TIMED_OUT;
+          ctx.warn(redact(`openqodex: ${passedReason(failed)}; ${timeoutReason}`));
+          const reasons = [...ctx.passed.map(passedReason), timeoutReason].map(redact);
+          return { ended: "unavailable", reasons, change, scan, secrets: p.secrets, ...(ctx.anyStarted ? { started: true as const } : {}), ...(ctx.earlierCalls.length > 0 ? { usage: { calls: ctx.earlierCalls, totals: usageTotals(ctx.earlierCalls) } } : {}), ...hostMeta(ctx.sentTo, ctx.keyless) };
+        }
         const after = stopped ? { picked: null, passed: [] } : await next(seat!);
         ctx.passed.push(...after.passed);
         // Every line here goes through the run's redaction, the entries'
@@ -1791,8 +1939,6 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         seat = after.picked;
         if (ctx.seat !== null) ctx.name = liveName(seat.entry!);
         ctx.emit({ type: "reviewer-restarted", line: redact(`openqodex: ${passedReason(failed)}; the review starts again with ${entryLabel(seat.entry!)}`) });
-        // A fresh time budget: the first reviewer's time is not taken from it.
-        if (fresh) until = deps.now() + inputs.timeoutMs;
       }
     };
 
@@ -1874,7 +2020,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
         const started = deps.now();
         const result: SeatResult = s.first === null
           ? { ended: "unavailable", reasons: s.ctx.passed.map(passedReason).map(redact), change, scan, secrets: p.secrets, ...hostMeta(s.ctx.sentTo, s.ctx.keyless) }
-          : await seatLoop(s.ctx, s.first, deadline, () => standIn(), false).catch((error: unknown): SeatResult => {
+          : await seatLoop(s.ctx, s.first, deadline, () => standIn()).catch((error: unknown): SeatResult => {
               if (error instanceof HostEventError) throw error;
               return { ended: "unavailable", reasons: [redact(`the reviewer stopped on an error: ${(error instanceof Error ? error.message : String(error)).split("\n")[0]}`)], change, scan, secrets: p.secrets, started: true, ...hostMeta(s.ctx.sentTo, s.ctx.keyless) };
             });
@@ -2001,7 +2147,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     if (set !== null) return await finish(await runSeats(set));
     const only: Seat | null = chosen !== null && ("driver" in chosen || "keyed" in chosen) ? chosen : null;
     const one = seatState(null, only?.entry ? entryName(only.entry) : "", chosen !== null && "passed" in chosen ? [...chosen.passed] : [], clock);
-    return await finish(await seatLoop(one, only, deadline, (failed) => pickFrom(list!, failed.index + 1, deps.drivers, repoRoot, readiness, keyedPick), true));
+    return await finish(await seatLoop(one, only, deadline, (failed) => pickFrom(list!, failed.index + 1, deps.drivers, repoRoot, readiness, keyedPick)));
   } catch (error) {
     if (error instanceof HostEventError) throw error.thrown;
     throw error;
@@ -2303,6 +2449,7 @@ async function reviewInScope(
         ...(options.confidenceFloor !== undefined ? { confidenceFloor: options.confidenceFloor } : {}),
         ...(intent !== null ? { context: intent.items } : {}),
         ...(options.mode !== undefined ? { mode: serverMode(options.mode) } : {}),
+        ...(options.checkpoint !== undefined ? { checkpoint: options.checkpoint } : {}),
       },
       {
         drivers: [],

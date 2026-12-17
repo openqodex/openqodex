@@ -57,44 +57,6 @@
     "outcome": "duplicate"
   },
   {
-    "id": "k3:folded1",
-    "kind": "finder",
-    "raised_by": [
-      "finder:u1:all"
-    ],
-    "title": "Planted problem number 10",
-    "file_path": "Dockerfile",
-    "line_number": 3,
-    "by": null,
-    "verdict": null,
-    "reason": "folded into k3",
-    "duplicate_of": null,
-    "folded_into": "k3",
-    "severity": "minor",
-    "confidence": 0.8,
-    "tier": null,
-    "outcome": "duplicate"
-  },
-  {
-    "id": "k3:folded2",
-    "kind": "finder",
-    "raised_by": [
-      "finder:u1:all"
-    ],
-    "title": "Planted problem number 12",
-    "file_path": "Dockerfile",
-    "line_number": 7,
-    "by": null,
-    "verdict": null,
-    "reason": "folded into k3",
-    "duplicate_of": null,
-    "folded_into": "k3",
-    "severity": "minor",
-    "confidence": 0.8,
-    "tier": null,
-    "outcome": "duplicate"
-  },
-  {
     "id": "k4",
     "kind": "finder",
     "raised_by": [
@@ -119,6 +81,44 @@
     "raised_by": [
       "finder:u1:all"
     ],
+    "title": "Planted problem number 10",
+    "file_path": "Dockerfile",
+    "line_number": 3,
+    "by": "verifier:u1:2",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": "c22",
+    "folded_into": "c22",
+    "severity": "minor",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "duplicate"
+  },
+  {
+    "id": "k6",
+    "kind": "finder",
+    "raised_by": [
+      "finder:u1:all"
+    ],
+    "title": "Planted problem number 12",
+    "file_path": "Dockerfile",
+    "line_number": 7,
+    "by": "verifier:u1:2",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": "c12",
+    "folded_into": "c12",
+    "severity": "minor",
+    "confidence": 1,
+    "tier": "finding",
+    "outcome": "duplicate"
+  },
+  {
+    "id": "k7",
+    "kind": "finder",
+    "raised_by": [
+      "finder:u1:all"
+    ],
     "title": "Planted docker-root problem",
     "file_path": "Dockerfile",
     "line_number": 10,
@@ -133,7 +133,7 @@
     "outcome": "finding"
   },
   {
-    "id": "k6",
+    "id": "k8",
     "kind": "finder",
     "raised_by": [
       "finder:u1:all"
@@ -141,7 +141,7 @@
     "title": "Planted problem number 4",
     "file_path": "infra/main.tf",
     "line_number": 28,
-    "by": "verifier:u1:4",
+    "by": "verifier:u1:5",
     "verdict": "confirmed",
     "reason": "The planted operation is unsafe on this changed line.",
     "duplicate_of": "c15",
@@ -152,7 +152,7 @@
     "outcome": "duplicate"
   },
   {
-    "id": "k7",
+    "id": "k9",
     "kind": "finder",
     "raised_by": [
       "finder:u1:all"
@@ -171,7 +171,7 @@
     "outcome": "duplicate"
   },
   {
-    "id": "k7:folded1",
+    "id": "k10",
     "kind": "finder",
     "raised_by": [
       "finder:u1:all"
@@ -179,18 +179,18 @@
     "title": "Planted problem number 6",
     "file_path": "deploy/deployment.yaml",
     "line_number": 43,
-    "by": null,
-    "verdict": null,
-    "reason": "folded into k7",
-    "duplicate_of": null,
-    "folded_into": "k7",
+    "by": "verifier:u1:4",
+    "verdict": "confirmed",
+    "reason": "The planted operation is unsafe on this changed line.",
+    "duplicate_of": "c14",
+    "folded_into": "c14",
     "severity": "major",
-    "confidence": 0.8,
-    "tier": null,
+    "confidence": 1,
+    "tier": "finding",
     "outcome": "duplicate"
   },
   {
-    "id": "k8",
+    "id": "k11",
     "kind": "finder",
     "raised_by": [
       "finder:u1:all"
@@ -198,7 +198,7 @@
     "title": "Planted problem number 7",
     "file_path": "scripts/deploy.sh",
     "line_number": 11,
-    "by": "verifier:u1:5",
+    "by": "verifier:u1:6",
     "verdict": "confirmed",
     "reason": "The planted operation is unsafe on this changed line.",
     "duplicate_of": "c24",
@@ -209,7 +209,7 @@
     "outcome": "duplicate"
   },
   {
-    "id": "k9",
+    "id": "k12",
     "kind": "finder",
     "raised_by": [
       "finder:u1:all"
@@ -228,7 +228,7 @@
     "outcome": "duplicate"
   },
   {
-    "id": "k10",
+    "id": "k13",
     "kind": "finder",
     "raised_by": [
       "finder:u1:all"
@@ -247,7 +247,7 @@
     "outcome": "duplicate"
   },
   {
-    "id": "k11",
+    "id": "k14",
     "kind": "finder",
     "raised_by": [
       "finder:u1:all"
@@ -266,7 +266,7 @@
     "outcome": "duplicate"
   },
   {
-    "id": "k12",
+    "id": "k15",
     "kind": "finder",
     "raised_by": [
       "finder:u1:all"
@@ -285,7 +285,7 @@
     "outcome": "finding"
   },
   {
-    "id": "k13",
+    "id": "k16",
     "kind": "finder",
     "raised_by": [
       "finder:u1:all"
@@ -369,7 +369,7 @@
     "title": "Security groups should not allow unrestricted ingress to SSH or RDP from any IP address: Security group rule allows unrestricted ingress from any IP address.",
     "file_path": "infra/main.tf",
     "line_number": 28,
-    "by": "verifier:u1:4",
+    "by": "verifier:u1:5",
     "verdict": "confirmed",
     "reason": "The planted operation is unsafe on this changed line.",
     "duplicate_of": null,
@@ -426,7 +426,7 @@
     "title": "Iterating over ls output is fragile. Use globs.",
     "file_path": "scripts/deploy.sh",
     "line_number": 11,
-    "by": "verifier:u1:5",
+    "by": "verifier:u1:6",
     "verdict": "confirmed",
     "reason": "The planted operation is unsafe on this changed line.",
     "duplicate_of": null,
@@ -578,7 +578,7 @@
     "title": "Ensure no security groups allow ingress from 0.0.0.0:0 to port 22",
     "file_path": "infra/main.tf",
     "line_number": 28,
-    "by": "verifier:u1:4",
+    "by": "verifier:u1:5",
     "verdict": "confirmed",
     "reason": "The planted operation is unsafe on this changed line.",
     "duplicate_of": null,
@@ -692,7 +692,7 @@
     "title": "Delete the apt lists (/var/lib/apt/lists) after installing something",
     "file_path": "Dockerfile",
     "line_number": 3,
-    "by": "verifier:u1:2",
+    "by": "verifier:u1:1",
     "verdict": "confirmed",
     "reason": "The planted operation is unsafe on this changed line.",
     "duplicate_of": null,
@@ -749,7 +749,7 @@
     "title": "Double quote to prevent globbing and word splitting.",
     "file_path": "scripts/deploy.sh",
     "line_number": 11,
-    "by": "verifier:u1:5",
+    "by": "verifier:u1:6",
     "verdict": "confirmed",
     "reason": "The planted operation is unsafe on this changed line.",
     "duplicate_of": null,

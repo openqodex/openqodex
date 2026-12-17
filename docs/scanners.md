@@ -35,7 +35,7 @@ A selected scanner reads the whole changed file, except where its section below 
 | cargo-deny | the Rust project |
 | trivy, Checkov and TFLint | the folder of each changed Terraform file |
 
-OpenQodex keeps scanner findings on changed lines as candidates. For osv-scanner, each advisory matches a bounded lockfile entry by package name and version. An unmatched advisory in a newly added lockfile still counts at line 1. In a modified lockfile, an advisory that matches no changed line appears under "Outside the changed lines". Its note explains that no changed line matched. Advisories from untouched lockfiles appear there too. Outside advisories are shown for information, never counted toward the verdict, and never in the reviewer's brief. Each osv-scanner advisory names its fixed versions or says "No fixed version published". The fixture and disabled-rule filters also apply to these advisories. The severity threshold does not hide them. SARIF includes only findings and unreviewed candidates, so it carries no outside advisories.
+OpenQodex keeps scanner findings on changed lines as candidates. For osv-scanner, each advisory matches a bounded lockfile entry by package name and version. An unmatched advisory in a newly added lockfile still counts at line 1. In a modified lockfile, an advisory that matches no changed line appears under "Outside the changed lines". Its note explains that no changed line matched. Advisories from untouched lockfiles appear there too. Outside advisories are shown for information, never counted toward the verdict, and never in the reviewer's brief. Each osv-scanner advisory names its fixed versions or says "No fixed version published". When multiple changed-line advisories affect the same package version and compatible upgrade line on the same lockfile range, OpenQodex consolidates them into one finding that lists the advisory ids and the upgrade version. The fixture and disabled-rule filters also apply to these advisories. The severity threshold does not hide them. SARIF includes only findings and unreviewed candidates, so it carries no outside advisories.
 
 OpenQodex keeps the scanner findings on changed lines. Then it drops findings in fixture files, unless `review.include_fixtures` is on. It also drops findings of the rules that `review.disabled_rules` names. Then it merges findings that name the same problem on the same lines. "What scan.json records" below lists these steps.
 
@@ -220,7 +220,6 @@ Several scanners read settings or an ignore list from the repository, as OpenQod
 | squawk | `.squawk.toml` | the repository root only |
 | trivy | `.trivyignore` | the repository root only |
 | ruff | `ruff.toml`, `.ruff.toml`; `pyproject.toml` when the change alters its `[tool.ruff]` table or its `requires-python`, which ruff reads as its target version | any folder |
-| shellcheck | `.shellcheckrc`, `shellcheckrc` | any folder |
 | osv-scanner | `osv-scanner.toml` | any folder |
 | SQLFluff | `.sqlfluff`, `.sqlfluffignore`; `setup.cfg`, `tox.ini` and `pep8.ini` when the change alters their `[sqlfluff]` and `[sqlfluff:...]` sections, with their `[DEFAULT]` keys; `pyproject.toml` when the change alters its `[tool.sqlfluff]` table | any folder |
 | cargo-deny | `deny.exceptions.toml`, `.deny.exceptions.toml` | any folder |
@@ -326,7 +325,7 @@ These are the known misses, where OpenQodex reads less than the scanner:
 - Runs when: any file changed.
 - Needs: nothing.
 - Writes: OpenQodex links the changed files into a temporary folder outside the repository. Then gitleaks scans that folder. It writes its raw report to a temporary file outside the repository. That file holds the matched secrets. OpenQodex deletes it when the run ends.
-- Settings: gitleaks reads the repository's `.gitleaks.toml` or `gitleaks.toml` when one is there.
+- Settings: gitleaks reads the repository's `.gitleaks.toml` or `gitleaks.toml` when it is a regular file at the repository root and does not set `[extend] path`.
 - Network: OpenQodex starts it with no network option. It needs none.
 - Redaction: OpenQodex redacts the secrets that gitleaks finds. It redacts them in the review brief that the reviewer reads, in each report file and in the terminal. In this version, no file that OpenQodex keeps holds such a secret.
 
@@ -383,7 +382,7 @@ Every reviewer brief explains that OpenQodex replaced matched values with `[reda
   - `--no-resolve`: no transitive resolution of a `pom.xml` through deps.dev.
   - `--experimental-disable-plugins directory`: no file hashes of vendored C and C++ code.
   - `--no-call-analysis all`: no reachability analysis.
-- Aliases: osv-scanner can group advisories as aliases of one another. OpenQodex reports such a group as one finding. The finding uses the group's RustSec id when it has one, and otherwise its first id.
+- Aliases and consolidation: osv-scanner can group advisories as aliases of one another. OpenQodex reports each alias group as one finding, using its RustSec id when it has one and otherwise its first id. When multiple changed-line advisories affect the same lockfile, package, version, line range, and compatible upgrade bucket, OpenQodex consolidates them into one finding under the highest-severity primary id (preferring RustSec, then GHSA, then CVE, then alphabetical order) and lists the remaining ids and upgrade target in the message. Secondary advisories appear as `merged` in the scan trail.
 - `--offline`: OpenQodex does not run it. The report lists it as disabled.
 
 | Ecosystem | Supported lockfiles |
@@ -421,6 +420,7 @@ Every reviewer brief explains that OpenQodex replaced matched values with `[reda
 - Version: 0.10.0.
 - Runs when: a `.sh` or `.bash` file changed. It also runs for a file with no extension whose first line (`#!`) names sh, bash, dash or ksh. An example is `bin/deploy` that starts with `#!/usr/bin/env bash`.
 - Needs: `xz` to unpack the download.
+- Settings: OpenQodex runs shellcheck with `--norc`, so it does not load a `.shellcheckrc` or `shellcheckrc` from the repository.
 - Network: OpenQodex starts it with no network option. It needs none.
 
 ## golangci-lint

@@ -52,5 +52,23 @@
     "ok": true,
     "detail": "{\"command\":\"/bin/cat app/server.py\"}",
     "session": "verifier:u1:5"
+  },
+  {
+    "tool": "shell",
+    "path": null,
+    "inside": null,
+    "range": null,
+    "ok": true,
+    "detail": "{\"command\":\"/bin/cat app/server.py\"}",
+    "session": "verifier:u1:6"
+  },
+  {
+    "tool": "shell",
+    "path": null,
+    "inside": null,
+    "range": null,
+    "ok": true,
+    "detail": "{\"command\":\"/bin/cat app/server.py\"}",
+    "session": "verifier:reconcile"
   }
 ]

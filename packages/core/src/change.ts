@@ -17,11 +17,12 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { endInput } from "./child-input.js";
 import { createCoverageParser, unquoteDiffPath } from "./diff.js";
+import { patchIndex } from "./diff-index.js";
 import { DiffStore } from "./diff-store.js";
 import { matchesGlob } from "./glob.js";
 import { STATE_DIR } from "./report-files.js";
 import { SERVER_GIT_ENV, safeGitEnv } from "./safe-git.js";
-import type { Change, ChangedFile, ChangeScope, DeletionPoint } from "./types.js";
+import type { Change, ChangeEntry, ChangedFile, ChangeScope, DeletionPoint, DiffEntry } from "./types.js";
 import { OpenQodexError } from "./types.js";
 
 // The whole-repo listing keeps its own file-size rule.
@@ -526,6 +527,26 @@ export async function getChange(args: {
   };
   const indexPath = await absGitPath("index");
   const objectsPath = await absGitPath("objects");
+
+  if (scope.committed) {
+    const head = await gitLine(repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+    if (args.onTree) {
+      const tmp = await mkdtemp(join(tmpdir(), "openqodex-change-"));
+      try {
+        const tmpObjects = join(tmp, "objects");
+        await mkdir(tmpObjects);
+        const treeSha = head !== null
+          ? (await gitOk(repoRoot, ["rev-parse", `${head}^{tree}`])).toString("utf8").trim()
+          : (await gitOk(repoRoot, ["hash-object", "-t", "tree", "--stdin"])).toString("utf8").trim();
+        await args.onTree({ sha: treeSha, objects: tmpObjects, alternates: objectsPath });
+      } finally {
+        await rm(tmp, { recursive: true, force: true });
+      }
+    }
+    const targetRef = head ?? base.sha;
+    return diffChange({ repoRoot, baseRef: base.ref, baseSha: base.sha, range: [base.sha, targetRef], env: process.env, exclude, tempRoot: args.tempRoot, idOnly: args.idOnly });
+  }
+
   const noFilters = await filtersOff(repoRoot);
 
   const tmp = await mkdtemp(join(tmpdir(), "openqodex-change-"));
@@ -577,6 +598,12 @@ export async function getChange(args: {
 
     const change = await diffChange({ repoRoot, baseRef: base.ref, baseSha: base.sha, range: ["--cached", base.sha], env, exclude, tempRoot: args.tempRoot, idOnly: args.idOnly });
     if (!args.idOnly) {
+      const untrackedAll = new Set(untrackedRaw);
+      if (change.entries && untrackedAll.size > 0) {
+        for (const entry of change.entries) {
+          if (entry.blob !== null && untrackedAll.has(entry.path)) entry.untracked = true;
+        }
+      }
       const admitted = new Set(change.files.map((f) => f.path));
       const untrackedSet = new Set(untrackedRaw.filter((p) => admitted.has(p)));
       if (untrackedSet.size > 0) change.untrackedPaths = [...untrackedSet];
@@ -818,6 +845,43 @@ function newSideIds(buf: Buffer): Map<string, string> {
   return out;
 }
 
+// `--raw -z --no-abbrev`: ":<oldMode> <newMode> <oldId> <newId> <status>\0<path>\0",
+// with the old path first for a rename or a copy. Normalizes renames into a
+// deletion at the old path plus the new path entry so canonical entry matching
+// does not depend on rename detection heuristics.
+function parseRawEntries(buf: Buffer, excludePatterns: string[]): ChangeEntry[] {
+  const parts = splitNul(buf);
+  const byPath = new Map<string, ChangeEntry>();
+  const add = (path: string, mode: string, blob: string | null) => {
+    const entry: ChangeEntry = {
+      path,
+      mode,
+      blob,
+      ...(excluded(path, excludePatterns) ? { excluded: true } : {}),
+    };
+    byPath.set(path, entry);
+  };
+  for (let i = 0; i < parts.length; ) {
+    const header = parts[i++] as string;
+    const [, newMode = "000000", , newId = "", status = ""] = header.split(" ");
+    const blob = newMode === "000000" || /^0+$/.test(newId) ? null : newId;
+    if (status.startsWith("R")) {
+      const oldPath = parts[i++] as string;
+      const newPath = parts[i++] as string;
+      add(oldPath, "000000", null);
+      add(newPath, newMode, blob);
+    } else if (status.startsWith("C")) {
+      i++;
+      const newPath = parts[i++] as string;
+      add(newPath, newMode, blob);
+    } else {
+      const path = parts[i++] as string;
+      add(path, newMode, blob);
+    }
+  }
+  return [...byPath.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
 // Change.id: the base and git's raw listing of the change, our own run
 // state left out.
 function changeId(baseSha: string, raw: Buffer): string {
@@ -877,9 +941,10 @@ async function diffChange(args: {
 
   // The id stays the first listing's, excluded files included.
   const id = changeId(args.baseSha, raw);
+  const entries = parseRawEntries(raw, exclude);
   if (args.idOnly) return {
     repoRoot, baseRef: args.baseRef, baseSha: args.baseSha, id, shortId: id.slice(0, 12),
-    files: [], changedPaths: [], coverage: new Map(), deletionPoints: new Map(), diff: "", diffs: [], notReviewed: [], uncovered: [], stats: { files: 0, additions: 0, deletions: 0 },
+    files: [], changedPaths: [], coverage: new Map(), deletionPoints: new Map(), diff: "", diffs: [], entries, notReviewed: [], uncovered: [], stats: { files: 0, additions: 0, deletions: 0 },
   };
   const crossing = renameSplit(parseNameStatus(nameStatus), exclude);
   if (crossing !== null) {
@@ -932,35 +997,74 @@ async function diffChange(args: {
   );
   const coverage = parser.result();
   for (const path of coverage.keys()) if (!covered.has(path)) coverage.delete(path);
-  // Each deletion's anchors are the new file's lines on either side of it
-  // that exist: one past the end is none, and an emptied file has line 1.
-  // A deleted file keeps line 1 of its path as its one anchor.
-  const deletionPoints = new Map<string, DeletionPoint[]>();
-  const withPoints = [...parser.deletionPoints()].filter(([path]) => covered.has(path));
-  const ids = newSideIds(raw);
-  const counts = await lineCounts(cwd, withPoints.map(([path]) => ids.get(path) ?? null), env);
-  for (const [i, [path, points]] of withPoints.entries()) {
-    const count = counts[i] as number;
-    deletionPoints.set(
-      path,
-      points.map((p) => ({
-        ...p,
-        anchors: count === 0 ? [1] : [p.after, p.after + 1].filter((n) => n >= 1 && n <= count),
-      })),
-    );
-  }
-  for (const f of files) {
-    if (f.status === "deleted") deletionPoints.set(f.path, [{ after: 0, lines: numstat.get(f.path)?.deletions ?? 0, anchors: [1] }]);
-  }
+  const parsedDeletionPoints = parser.deletionPoints();
 
   const store = new DiffStore(id, args.tempRoot);
   const admitted = new Set(files.map((f) => f.path));
   let diffs: Change["diffs"];
+  const deletionPoints = new Map<string, DeletionPoint[]>();
   try {
     await streamPatchBytes(cwd, diffArgs(["-U3", ...textArgs], skipPathspecs(skipped, listed)), opts,
       (path, bytes) => { if (path !== null && admitted.has(path)) store.push(path, bytes); });
-    const retained = new Map(store.finish().map((d) => [d.path, d]));
+    const retained = new Map<string, DiffEntry>(store.finish().map((d) => [d.path, d]));
     diffs = files.flatMap((f) => retained.has(f.path) ? [retained.get(f.path)!] : []);
+
+    // Derive deletionPoints for covered files from the same -U3 retained diff
+    // so coordinates (`after`, `oldStart`, `lines`) always agree with
+    // `patchIndex(entry).removed` even when git's indent heuristic shifts a
+    // pure deletion differently between -U0 and -U3. Fall back to the -U0
+    // parser only when no retained diff entry exists for a covered file.
+    // Each deletion's anchors are the new file's lines on either side of it
+    // that exist: one past the end is none, and an emptied file has line 1.
+    // A deleted file keeps line 1 of its path as its one anchor.
+    const withPoints: [string, Omit<DeletionPoint, "anchors">[]][] = [];
+    for (const f of files) {
+      if (f.status === "deleted" || f.binary) continue;
+      const stat = numstat.get(f.path);
+      if ((stat?.deletions ?? 0) === 0) continue;
+      const entry = retained.get(f.path);
+      if (entry !== undefined) {
+        const index = patchIndex(entry);
+        // A type change (symlink <-> regular file) emits a `+++ /dev/null`
+        // deletion section before the new file section; the surviving file has
+        // no in-file deletion point from that removed section.
+        if (/(?:^|\n)\+\+\+ \/dev\/null\n/.test(index.header)) continue;
+        if (index.removed.length > 0) {
+          withPoints.push([
+            f.path,
+            index.removed.map((r) => ({ after: r.after, lines: r.count, oldStart: r.oldStart })),
+          ]);
+        }
+      } else {
+        const fallback = parsedDeletionPoints.get(f.path);
+        if (fallback && fallback.length > 0) withPoints.push([f.path, fallback]);
+      }
+    }
+    const ids = newSideIds(raw);
+    const counts = await lineCounts(cwd, withPoints.map(([path]) => ids.get(path) ?? null), env);
+    for (const [i, [path, points]] of withPoints.entries()) {
+      const count = counts[i] as number;
+      deletionPoints.set(
+        path,
+        points.map((p) => ({
+          ...p,
+          anchors: count === 0 ? [1] : [p.after, p.after + 1].filter((n) => n >= 1 && n <= count),
+        })),
+      );
+    }
+    for (const f of files) {
+      if (f.status === "deleted") {
+        const deletedLines = numstat.get(f.path)?.deletions ?? 0;
+        const entry = !f.binary && deletedLines > 0 ? retained.get(f.path) : undefined;
+        const run = entry !== undefined ? patchIndex(entry).removed[0] : undefined;
+        deletionPoints.set(f.path, [{
+          after: 0,
+          lines: deletedLines,
+          anchors: [1],
+          ...(run !== undefined ? { oldStart: run.oldStart } : deletedLines > 0 && !f.binary ? { oldStart: 1 } : {}),
+        }]);
+      }
+    }
   } catch (error) {
     store.dispose();
     throw error;
@@ -980,6 +1084,7 @@ async function diffChange(args: {
     deletionPoints,
     diff,
     diffs,
+    entries,
     notReviewed: [],
     uncovered: [],
     stats: { files: files.length, additions, deletions },

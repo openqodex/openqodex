@@ -6,7 +6,7 @@ import { closeSync, fchmodSync, fstatSync, openSync, readSync, renameSync, rmSyn
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { DELIVERY_ROW_BYTES, lineHeading, fragmentSources, lineFragments, fragmentLabel, OpenQodexError, deliveryRow, diffHunks, diffIndex, leftSnapshot, redactSecrets, redactSecretsKeepingLines, removedRuns, secretTexts } from "@openqodex/core";
-import type { ByteLine, Change, Hunk, HunkRef, Report, TraceEntry } from "@openqodex/core";
+import type { ByteLine, Change, DeletionPoint, Hunk, HunkRef, Report, TraceEntry } from "@openqodex/core";
 import { TIMED_OUT } from "./agents/driver.js";
 import type { Turn } from "./agents/driver.js";
 import { classify } from "./agents/trace.js";
@@ -253,17 +253,48 @@ export function deliverRanges(args: { snapshotDir: string; unread: Hunk[]; earli
   // The lines that show deletion `h`, or null when the change does not hold
   // what it removed. A deleted file has no snapshot copy, so no context.
   const removedBlock = (h: Hunk): string[] | { first: number; last: number } | null => {
-    const points = (args.change?.deletionPoints.get(h.path) ?? []).filter((p) => Math.min(...p.anchors) === h.start && Math.max(...p.anchors) === h.end);
+    if (typeof h.deletion === "object" && h.deletion.id.includes("#replacement")) return null;
+    const allPoints = args.change?.deletionPoints.get(h.path) ?? [];
+    let points: DeletionPoint[];
+    if (h.point !== undefined) {
+      const target = allPoints[h.point];
+      points = target !== undefined ? [target] : [];
+    } else if (typeof h.deletion === "object") {
+      const del = h.deletion;
+      const byAnchor = allPoints.filter((p) => Math.min(...p.anchors) === h.start && Math.max(...p.anchors) === h.end);
+      const byOld = byAnchor.filter((p) => p.oldStart !== undefined && del.oldStart >= p.oldStart && del.oldEnd <= p.oldStart + p.lines - 1);
+      if (byOld.length > 0) {
+        points = byOld;
+      } else {
+        const prefix = `${h.path}#`;
+        const idx = del.id.startsWith(prefix) ? Number(del.id.slice(prefix.length)) : NaN;
+        points = Number.isInteger(idx) && idx >= 0 && idx < allPoints.length ? [allPoints[idx]!] : byAnchor;
+      }
+    } else {
+      points = allPoints.filter((p) => Math.min(...p.anchors) === h.start && Math.max(...p.anchors) === h.end);
+    }
     if (points.length === 0) return null;
     const file = args.change?.files.find((f) => f.path === h.path);
     const gone = file?.status === "deleted";
     const lines = gone ? { length: 0, read: () => [] } : fileLines(h.path);
     if (lines === null) return null;
     const count = lines.length;
+    const removedList = args.change ? diffIndex(args.change, h.path)?.removed : undefined;
     const block: string[] = [];
     for (const p of points) {
       // A deleted empty text file removed no line, and git shows it no hunk.
-      const run = p.lines === 0 && gone && !file.binary ? { after: p.after, oldStart: 1, lines: [] } : args.change && diffIndex(args.change, h.path)?.removed.find((r) => r.after === p.after && r.count === p.lines);
+      const run = p.lines === 0 && gone && !file.binary
+        ? { after: p.after, oldStart: 1, lines: [] }
+        : removedList && (
+            (p.oldStart !== undefined
+              ? removedList.find((r) => r.oldStart === p.oldStart && r.after === p.after && r.count === p.lines)
+                ?? removedList.find((r) => r.oldStart === p.oldStart && r.count === p.lines)
+              : undefined)
+            ?? (typeof h.deletion === "object"
+              ? removedList.find((r) => r.count === p.lines && h.deletion !== true && typeof h.deletion === "object" && h.deletion.oldStart >= r.oldStart && h.deletion.oldEnd <= r.oldStart + r.count - 1)
+              : undefined)
+            ?? removedList.find((r) => r.after === p.after && r.count === p.lines)
+          );
       if (!run) return null;
       const n = typeof h.deletion === "object" ? h.deletion.oldEnd - h.deletion.oldStart + 1 : "count" in run ? run.count : run.lines.length;
       if (n > DELIVER_LINES) return null;
@@ -271,16 +302,17 @@ export function deliverRanges(args: { snapshotDir: string; unread: Hunk[]; earli
         block.push(`${h.path}: the file was deleted; it held no lines.`);
         continue;
       }
-      const from = Math.max(1, p.after - CONTEXT + 1);
-      const to = Math.min(count, p.after + CONTEXT);
+      const after = run.after;
+      const from = Math.max(1, after - CONTEXT + 1);
+      const to = Math.min(count, after + CONTEXT);
       let rows: (string | null)[];
       try { rows = [...lines.read(from, to)].map((row) => row.text); }
       catch { return null; }
-      const where = gone ? "with the file, which was deleted" : count === 0 ? "and the file is now empty" : p.after === 0 ? "above line 1" : p.after < count ? `between lines ${p.after} and ${p.after + 1}` : `below line ${p.after}`;
+      const where = gone ? "with the file, which was deleted" : count === 0 ? "and the file is now empty" : after === 0 ? "above line 1" : after < count ? `between lines ${after} and ${after + 1}` : `below line ${after}`;
       // A renamed file's old lines are named by its old path, as its rows are.
       const renamed = file?.oldPath && file.oldPath !== h.path ? ` of ${file.oldPath}` : "";
       block.push(`${h.path}: ${n} ${n === 1 ? "line" : "lines"} removed ${where}${typeof h.deletion === "object" ? ` (old lines ${h.deletion.oldStart} to ${h.deletion.oldEnd}${renamed})` : renamed ? ` (from ${file!.oldPath})` : ""}${to >= from ? ` (with context ${from} to ${to})` : ""}:`);
-      for (let i = from; i <= Math.min(p.after, to); i++) block.push(...context(h.path, i, rows[i - from] ?? null));
+      for (let i = from; i <= Math.min(after, to); i++) block.push(...context(h.path, i, rows[i - from] ?? null));
       // Redacted as the brief redacts its diff: the snapshot never held these lines.
       const first = typeof h.deletion === "object" ? h.deletion.oldStart : run.oldStart;
       const last = typeof h.deletion === "object" ? h.deletion.oldEnd : run.oldStart + ("count" in run ? run.count : run.lines.length) - 1;
@@ -290,7 +322,7 @@ export function deliverRanges(args: { snapshotDir: string; unread: Hunk[]; earli
       for (let i = 0; i < removed.length; i++) {
         block.push(...deliveryRow(args.change?.files.find((f) => f.path === h.path)?.oldPath ?? h.path, first + i, removed[i]!, "-\t", true));
       }
-      for (let i = Math.max(from, p.after + 1); i <= to; i++) block.push(...context(h.path, i, rows[i - from] ?? null));
+      for (let i = Math.max(from, after + 1); i <= to; i++) block.push(...context(h.path, i, rows[i - from] ?? null));
     }
     return block;
   };

@@ -226,15 +226,19 @@ export type ResolveTool = (scanner: BuiltinScanner, call?: { probeHome?: string 
 export type DiffCoverage = Map<string, LineSet>;
 
 // A place where the change only removed lines: `lines` lines were deleted
-// after new-side line `after` (0: at the top of the file). Its `anchors`, the
-// new file's lines on either side of it that exist (line 1 for an emptied or
-// deleted file), count as changed when a finding is cited, so a change that
-// only deletes a check can carry a finding.
-export type DeletionPoint = { after: number; lines: number; anchors: number[] };
+// after new-side line `after` (0: at the top of the file), starting at old-side
+// line `oldStart` when known from the diff. Its `anchors`, the new file's lines
+// on either side of it that exist (line 1 for an emptied or deleted file),
+// count as changed when a finding is cited, so a change that only deletes a
+// check can carry a finding.
+export type DeletionPoint = { after: number; lines: number; anchors: number[]; oldStart?: number };
 
 export type ChangeScope = {
   base?: string; // explicit ref
   uncommitted?: boolean; // diff against HEAD only
+  // Review only committed changes against the base (base..HEAD), ignoring
+  // uncommitted working-tree edits and untracked files (--committed).
+  committed?: boolean;
   // Leave untracked files out of the change for one run (--tracked-only).
   trackedOnly?: boolean;
   // Compare the tree to `base` itself, never its merge base with HEAD: the
@@ -250,6 +254,17 @@ export type ChangedFile = {
   binary: boolean;
 };
 
+// One canonical path entry from git's raw diff output, used by push receipts
+// to match committed pushes even when untracked or excluded files sat in the
+// work tree during the review.
+export type ChangeEntry = {
+  path: string;
+  mode: string;
+  blob: string | null;
+  untracked?: boolean;
+  excluded?: boolean;
+};
+
 // Exactly one representation of a file's retained patch. Read through diffText.
 export type DiffEntry = { path: string } & ({ text: string; file?: never } | { text?: never; file: string });
 
@@ -262,10 +277,13 @@ export type Change = {
   files: ChangedFile[]; // everything in the change, exclusions already applied
   changedPaths: string[]; // files that still exist (not deleted), what scanners receive
   coverage: DiffCoverage; // from the zero-context diff
-  deletionPoints: Map<string, DeletionPoint[]>; // from the same diff, per file that still exists
+  deletionPoints: Map<string, DeletionPoint[]>; // from the retained diff, per file with pure deletions (and deleted files)
   diff: string; // the in-memory portion of the three-lines-of-context diff
   // The same diff split per file, in the same order; absent where a caller built a Change by hand.
   diffs?: DiffEntry[];
+  // Canonical path entries (path, mode, blob) from git's raw diff, including
+  // untracked/excluded flags; absent where a caller built a Change by hand.
+  entries?: ChangeEntry[];
   notReviewed: string[]; // empty for changes; whole-repo scope keeps its listing rule
   // Hand-built changes may name text files whose changed lines are not
   // known: a review counts one as read only when the reviewer read all of it.
@@ -323,6 +341,9 @@ export type Config = {
   // fresh verifier) when the tool starts its own reviewer; false runs one
   // pass as before. Always one pass for --agent and --all.
   stages: boolean;
+  // review.deep: opt-in selective second finder pass on code units during
+  // staged review; absent when omitted or false so default hashes stay unchanged.
+  deep?: true;
   // review.reviewers: the reviewers to try, top to bottom; absent when the
   // file lists none (the agent running the command first, then Claude Code,
   // then Codex). Part of the config hash, so a run briefed under another
@@ -730,9 +751,17 @@ export type ReviewUnit = {
   digest?: { id: string; kind: "json" | "store"; text: string; processed: string[]; omitted: { path: string; lines: [number, number]; why: string }[] };
 };
 
-// The finder pass run on each unit ("all"). The older "local" and
-// "contracts" names stay valid so saved reports and readers still parse them.
-export type FindPass = "all" | "local" | "contracts";
+// The finder pass run on each unit ("all"), plus the optional targeted second
+// pass ("deep"). The older "local" and "contracts" names stay valid so saved
+// reports and readers still parse them.
+export type FindPass = "all" | "local" | "contracts" | "deep";
+
+// Compact Pass 1 summary handed to the optional Pass 2 ("deep") brief so it
+// avoids repeating candidates or ruled-out items from Pass 1.
+export type FindPrior = {
+  candidates: readonly { file_path: string; line_number: number; title: string; claim: string }[];
+  ruledOut: readonly { changed: string; why: string }[];
+};
 
 // One line of code a finder or the verifier cites as proof. `quote` is the
 // line's text; the tool checks it against the snapshot file within two lines
@@ -901,6 +930,9 @@ export type ModelAttempt = {
   // repeats, and why a failed request failed.
   retryOf?: string;
   failureKind?: string;
+  // Set for optional fail-open passes (:deep and verifier:reconcile), whose
+  // budget refusal never voids a complete review.
+  optional?: true;
 };
 
 // The completion record of a review by a model reviewer: the brain built
@@ -1021,6 +1053,12 @@ export type ReportFinding = {
 // or when the reviewer confirmed a scanner candidate, else "agent".
 export function findingSource(f: Pick<ReportFinding, "origin" | "candidate">): "agent" | "scanner" {
   return f.origin === "scanner" || (typeof f.candidate === "string" && f.candidate.trim().length > 0) ? "scanner" : "agent";
+}
+
+// Whether an observation originated from a static scanner (extending
+// findingSource to also catch non-lens scanner sources).
+export function isScannerOrigin(f: Pick<ReportFinding, "origin" | "candidate" | "source">): boolean {
+  return findingSource(f) === "scanner" || (f.source !== null && !f.source.startsWith("lens:"));
 }
 
 // "incomplete": a review `review` ran whose completion record is incomplete.

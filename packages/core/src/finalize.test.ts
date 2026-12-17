@@ -48,7 +48,7 @@
 //     combinations of origin and candidate.
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { describe, expect, it } from "vitest";
-import { checkSubmission, finalizeReview, lengthNotes, outsideFromScan, scanReport, sentences, SETTINGS_RULE, SUPPRESSION_RULE } from "./finalize.js";
+import { checkSubmission, FIELD_SENTENCE_LIMITS, finalizeReview, findingKey, lengthNotes, outsideFromScan, plainTextErrors, scanReport, sentences, SETTINGS_RULE, SUPPRESSION_RULE } from "./finalize.js";
 import { findingSource } from "./types.js";
 import {
   KEY_CANDIDATE,
@@ -772,5 +772,40 @@ describe("findingSource (failure 17)", () => {
     if (!checked.ok) return;
     expect(checked.report.findings.map((f) => f.origin)).toEqual(["agent", "agent"]);
     expect(checked.report.findings.map((f) => findingSource(f))).toEqual(["scanner", "agent"]);
+  });
+
+  it("keeps distinct uncited lens findings at the same range apart in findingKey", () => {
+    const base = { file_path: "app/search.py", line_number: 14, line_end: 14, category: "bug" as const, candidate: null, source: "lens:correctness" };
+    const k1 = findingKey({ ...base, title: "Missing null guard" });
+    const k2 = findingKey({ ...base, title: "Off-by-one slice end" });
+    const k1Same = findingKey({ ...base, title: "missing null guard!" });
+    expect(k1).not.toBe(k2);
+    expect(k1).toBe(k1Same);
+  });
+
+  it("rejects raw control characters even inside backticks while allowing backticked em dashes and catching prose em dashes", () => {
+    expect(plainTextErrors("problem", "Replaces `\u2014` in rendered output.")).toEqual([]);
+    expect(plainTextErrors("problem", "Raw `\u001b[31m` escape in backticks.")).toEqual([
+      "problem: has a control character or a line break; write one line of plain text",
+    ]);
+    expect(plainTextErrors("problem", "The 'unclosed quote \u2014 breaks users' flow.")).toEqual([
+      "problem: has an em dash; use a comma, a colon or a full stop",
+    ]);
+  });
+
+  it("enforces 2/1/1 sentence limits for problem, consequence and fix", () => {
+    expect(FIELD_SENTENCE_LIMITS).toEqual({ problem: 2, consequence: 1, fix: 1 });
+    expect(lengthNotes("problem", "One. Two.", FIELD_SENTENCE_LIMITS.problem)).toEqual([]);
+    expect(lengthNotes("problem", "One. Two. Three.", FIELD_SENTENCE_LIMITS.problem)).toEqual([
+      "problem: has 3 sentences; the limit is 2",
+    ]);
+    expect(lengthNotes("consequence", "One impact sentence.", FIELD_SENTENCE_LIMITS.consequence)).toEqual([]);
+    expect(lengthNotes("fix", "One fix sentence.", FIELD_SENTENCE_LIMITS.fix)).toEqual([]);
+    expect(lengthNotes("consequence", "First impact. Second impact.", FIELD_SENTENCE_LIMITS.consequence)).toEqual([
+      "consequence: has 2 sentences; the limit is 1",
+    ]);
+    expect(lengthNotes("fix", "First fix. Second fix.", FIELD_SENTENCE_LIMITS.fix)).toEqual([
+      "fix: has 2 sentences; the limit is 1",
+    ]);
   });
 });

@@ -123,13 +123,14 @@ export function createCoverageParser(): {
     if (rawLine.startsWith("@@")) {
       inHunk = true;
       // Hunk header: @@ -<oldStart>,<oldLen> +<newStart>,<newLen> @@ <ctx>
-      const m = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(rawLine);
+      const m = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(rawLine);
       if (m) {
-        rightLine = parseInt(m[2], 10);
+        rightLine = parseInt(m[3], 10);
         // An empty new side: git names the line before the deletion.
-        if (m[3] === "0" && currentFile) {
+        if (m[4] === "0" && currentFile) {
+          const lines = m[2] === undefined ? 1 : parseInt(m[2], 10);
           const points = deleted.get(currentFile) ?? [];
-          points.push({ after: rightLine, lines: m[1] === undefined ? 1 : parseInt(m[1], 10) });
+          points.push({ after: rightLine, lines, ...(lines > 0 ? { oldStart: parseInt(m[1], 10) } : {}) });
           deleted.set(currentFile, points);
         }
       }

@@ -97,7 +97,7 @@ function limited(name: string): ModelReviewer & { sent: number } {
 // `keyEnv` null: an address that takes no key.
 type Keyed = { reviewer: ModelReviewer & { requests?: unknown[]; sent?: number }; fallback: boolean; keyEnv?: null };
 
-async function review(list: ReviewerEntry[], drivers: ReviewerDriver[], keyed: Record<string, Keyed>, more: { all?: boolean; noModels?: boolean; model?: ReviewDeps["model"]; onWork?: (work: string) => void } = {}) {
+async function review(list: ReviewerEntry[], drivers: ReviewerDriver[], keyed: Record<string, Keyed>, more: { all?: boolean; noModels?: boolean; model?: ReviewDeps["model"]; onWork?: (work: string) => void; now?: () => number; timeoutMs?: number } = {}) {
   const dir = tempDir("oq-keyed-repo-");
   const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@openqodex.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: dir, encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main");
@@ -129,7 +129,7 @@ async function review(list: ReviewerEntry[], drivers: ReviewerDriver[], keyed: R
         return { ok: true, reviewer, host: `${entry.provider}.example`, baseUrl: `https://${entry.provider}.example/v1`, keyEnv: k.keyEnv === null ? null : `${entry.provider.toUpperCase()}_KEY`, fallback: k.fallback };
       };
   const result: ReviewCoreResult = await runReviewCore(
-    { repoRoot: dir, config: makeConfig({ stages: false }), scope: {}, target: head, only: ["osv-scanner"], noGraph: true, reviewer: list, web: false, timeoutMs: 30_000, runtimeVersion: "0.0.0-test", ...(more.all ? { all: true } : {}) },
+    { repoRoot: dir, config: makeConfig({ stages: false }), scope: {}, target: head, only: ["osv-scanner"], noGraph: true, reviewer: list, web: false, timeoutMs: more.timeoutMs ?? 30_000, runtimeVersion: "0.0.0-test", ...(more.all ? { all: true } : {}) },
     {
       drivers,
       snapshots: server.snapshots,
@@ -141,7 +141,7 @@ async function review(list: ReviewerEntry[], drivers: ReviewerDriver[], keyed: R
         events.push(e);
         if (e.type === "warning" || e.type === "progress" || e.type === "reviewer-restarted") order.push(`${e.type} ${e.line}`);
       },
-      now: Date.now,
+      now: more.now ?? Date.now,
       ...(models ? { models } : {}),
       // Short waits, so a rate limit is retried within the test's time.
       retry: { delaysMs: [5, 5, 5], perSeat: 16, maxRetryAfterMs: 60_000, staggerMs: 0, jitter: () => 0 },
@@ -365,5 +365,50 @@ describe("the edges of a keyed seat", () => {
     expect(events.some((e) => e.type === "reviewer-restarted")).toBe(false);
     expect(result.usage.calls.filter((c) => c.failureKind === "limit-field")).toHaveLength(1);
     expect(result.usage.calls.some((c) => c.outcome === "ok" && c.retryOf !== undefined)).toBe(true);
+  });
+
+  it("10. Issue #608: CLI failover shares one absolute deadline instead of resetting timeoutMs", async () => {
+    let clock = 1_000_000;
+    const seenDeadlines: { driver: string; deadline: number }[] = [];
+    const mkDriver = (name: string, failWithLimit: boolean, advanceMs: number): ReviewerDriver => ({
+      name,
+      traced: false,
+      async detect() { return { ok: true as const, version: "1.0.0", bin: `/fake/${name}` }; },
+      start(opts) {
+        seenDeadlines.push({ driver: name, deadline: opts.deadline });
+        return {
+          pid: null,
+          async send(text: string) {
+            clock += advanceMs;
+            if (failWithLimit) {
+              return { finalText: "", calls: [], usage: { turns: 1, input_tokens: 1, output_tokens: 1, cost_usd: null }, sessionId: null, failure: LIMIT };
+            }
+            const id = /`change_id`: `([0-9a-f]{12})`/.exec(text)?.[1] ?? "missing";
+            return { finalText: JSON.stringify({ version: 2, change_id: id, summary: "Ok.", findings: [], dropped: [] }), calls: [], usage: { turns: 1, input_tokens: 1, output_tokens: 1, cost_usd: null }, sessionId: null, failure: null };
+          },
+          kill() {},
+          async close() {},
+        };
+      },
+    });
+
+    // Reviewer 1 advances clock by 15s of a 30s timeout and hits usage limit -> Reviewer 2 must receive the exact same deadline.
+    const d1 = mkDriver("claude", true, 15_000);
+    const d2 = mkDriver("codex", false, 1_000);
+    const res1 = await review([{ tool: "claude" }, { tool: "codex" }], [d1, d2], {}, { now: () => clock, timeoutMs: 30_000 });
+    expect(res1.result.ended).toBe("reviewed");
+    expect(seenDeadlines).toHaveLength(2);
+    expect(seenDeadlines[0]).toEqual({ driver: "claude", deadline: 1_030_000 });
+    expect(seenDeadlines[1]).toEqual({ driver: "codex", deadline: 1_030_000 });
+
+    // Reviewer 1 advances clock past the 30s deadline and fails -> failover stops instead of spawning Reviewer 2 past deadline.
+    seenDeadlines.length = 0;
+    clock = 2_000_000;
+    const late1 = mkDriver("claude", true, 35_000);
+    const late2 = mkDriver("codex", false, 1_000);
+    const res2 = await review([{ tool: "claude" }, { tool: "codex" }], [late1, late2], {}, { now: () => clock, timeoutMs: 30_000 });
+    expect(res2.result.ended).toBe("unavailable");
+    expect(seenDeadlines).toEqual([{ driver: "claude", deadline: 2_030_000 }]);
+    expect(reasons(res2.result).join(" ")).toContain("timed out");
   });
 });

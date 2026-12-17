@@ -51,7 +51,7 @@ import type { Change, ImpactSummary } from "@openqodex/core";
 import { afterAll, expect, it, vi } from "vitest";
 import { makeChange } from "../../core/src/test-fixtures.js";
 import {
-  buildNeighbourhood, renderContractsBlock, renderNeighbourhoodBlock, NEIGHBOURHOOD_BLOCK_BYTES,
+  buildNeighbourhood, contractsBlock, renderContractsBlock, renderNeighbourhoodBlock, NEIGHBOURHOOD_BLOCK_BYTES,
   NEIGHBOURHOOD_MAX_BYTES, NEIGHBOURHOOD_SITES_PER_SYMBOL,
   NEIGHBOURHOOD_SYMBOLS_PER_FILE, NEIGHBOURHOOD_TIME_MS,
 } from "../src/neighbourhood.js";
@@ -574,4 +574,135 @@ it("keeps the contracts block within its byte budget when callers are cut at the
   // From the smallest budget that holds the header and the notes.
   for (let max = 600; max <= 2000; max++) if (Buffer.byteLength(renderContractsBlock(packet, ["changed.ts"], max)) > max) over.push(max);
   expect(over).toEqual([]);
+});
+
+it("deduplicates a symbol changed across multiple files so a previously crowded-out symbol survives under the cap", () => {
+  const bigContext = `1\t${"x".repeat(700)}`;
+  const packet: Neighbourhood = {
+    symbols: [
+      {
+        name: "sharedHelper",
+        changedIn: ["a.ts", "b.ts", "c.ts", "d.ts"],
+        files: 5,
+        sites: [{ path: "caller.ts", line: 10, kind: "used", from: "graph", context: bigContext }],
+      },
+      {
+        name: "laterSymbol",
+        changedIn: ["e.ts"],
+        files: 2,
+        sites: [{ path: "other.ts", line: 20, kind: "used", from: "text", context: "20\tlaterSymbol();" }],
+      },
+    ],
+    packetPath: ".openqodex-review/neighbourhood.md",
+    partial: null,
+    durationMs: 1,
+  };
+  // Budget fits header + sharedHelper once + laterSymbol (~1400 bytes), but would have
+  // overflowed if sharedHelper (~800 bytes) were repeated under all 4 headings (~3200 bytes).
+  const text = renderNeighbourhoodBlock(packet, undefined, 1600);
+  expect(Buffer.byteLength(text)).toBeLessThanOrEqual(1600);
+  expect(text.match(/#### sharedHelper:/g)).toHaveLength(1);
+  expect(text).toContain("#### laterSymbol:");
+});
+
+it("tracks only rendered sites in contractsBlock.shown and omits them from renderNeighbourhoodBlock", () => {
+  const dir = snapshot({
+    "changed.ts": "export function reprice(n: number) {\n  return n * 2;\n}\n",
+    "caller1.ts": "import { reprice } from './changed';\nexport const a = reprice(1);\n",
+    "caller2.ts": "import { reprice } from './changed';\nexport const b = reprice(2);\n",
+  });
+  const packet = build(dir, change(dir, { "changed.ts": [1] }));
+  const full = contractsBlock(packet, ["changed.ts"]);
+  expect(full.shown.has("caller1.ts:2")).toBe(true);
+  expect(full.shown.has("caller2.ts:2")).toBe(true);
+  const around = renderNeighbourhoodBlock(packet, ["changed.ts"], NEIGHBOURHOOD_BLOCK_BYTES, full.shown);
+  expect(around).not.toContain("caller1.ts:2");
+  expect(around).not.toContain("caller2.ts:2");
+
+  // With a tight cap that fits the first caller and drops the second, shown must NOT contain the dropped site.
+  const tightCap = Buffer.byteLength(full.text, "utf8") - 10;
+  const tight = contractsBlock(packet, ["changed.ts"], tightCap);
+  expect(tight.shown.has("caller1.ts:2")).toBe(true);
+  expect(tight.shown.has("caller2.ts:2")).toBe(false);
+  const aroundTight = renderNeighbourhoodBlock(packet, ["changed.ts"], NEIGHBOURHOOD_BLOCK_BYTES, tight.shown);
+  expect(aroundTight).not.toContain("caller1.ts:2");
+  expect(aroundTight).toContain("caller2.ts:2");
+});
+
+it("scans graph callers, leads, touched and sibling files before alphabetically earlier unrelated files under a tight time cap without upgrading likely or possible certainty", () => {
+  const dir = snapshot({
+    "a/unrelated-1.ts": "export const u1 = reprice();\n",
+    "a/unrelated-2.ts": "export const u2 = reprice();\n",
+    "b/reprice.test.ts": "export const t = reprice();\n",
+    "m/changed.ts": "export function reprice() {\n  return 1;\n}\n",
+    "m/sibling.ts": "export const s = reprice();\n",
+    "z/certain-caller.ts": "export const c = aliasPrice();\n",
+    "z/likely-caller.ts": "export const l = reprice();\n",
+    "z/possible-caller.ts": "export const p = reprice();\n",
+  });
+  const graph: ImpactSummary = {
+    ...impact([{
+      seed: "seed",
+      edges: [{
+        from: "caller",
+        to: "seed",
+        kind: "calls",
+        sites: [
+          { file: "z/certain-caller.ts", line: 1, column: 18, tier: "certain", evidence: "import", via: null, note: null, rule: "import" },
+          { file: "z/likely-caller.ts", line: 1, column: 18, tier: "likely", evidence: "convention", via: null, note: null, rule: "convention" },
+        ],
+      }],
+    }]),
+    symbols: [{ id: "seed", file: "m/changed.ts", name: "reprice", kind: "function", startLine: 1, endLine: 3, snapshot: "current" }],
+    possible: [{
+      seed: "seed",
+      edges: [{
+        from: "dispatch",
+        to: "seed",
+        kind: "calls",
+        sites: [
+          { file: "z/possible-caller.ts", line: 1, column: 18, tier: "possible", evidence: "dispatch", via: null, note: null, rule: "dispatch" },
+        ],
+      }],
+    }],
+  };
+
+  let expireTicksLeft: number | null = null;
+  const realOpenSync = fs.openSync;
+  const opens: string[] = [];
+  const spy = vi.spyOn(fs, "openSync").mockImplementation((...callArgs: Parameters<typeof fs.openSync>) => {
+    const filePath = String(callArgs[0]);
+    opens.push(relative(dir, filePath));
+    if (filePath.endsWith("/m/sibling.ts")) expireTicksLeft = 1;
+    return realOpenSync(...callArgs);
+  });
+  syncBuiltinESMExports();
+  try {
+    const packet = build(dir, change(dir, { "m/changed.ts": [1] }), {
+      impact: graph,
+      now: () => {
+        if (expireTicksLeft === null) return 0;
+        if (expireTicksLeft > 0) {
+          expireTicksLeft--;
+          return 0;
+        }
+        return NEIGHBOURHOOD_TIME_MS + 1;
+      },
+    });
+    expect(packet.cause).toBe("time");
+    expect(packet.partial).toMatch(/^Time cap reached after 5 of 8 files;/);
+    const symbol = packet.symbols.find((s) => s.name === "reprice")!;
+    expect(symbol.sites.find((s) => s.path === "z/certain-caller.ts")).toMatchObject({ from: "graph" });
+    expect(symbol.sites.find((s) => s.path === "z/likely-caller.ts")).toMatchObject({ from: "text" });
+    expect(symbol.sites.find((s) => s.path === "z/possible-caller.ts")).toMatchObject({ from: "text" });
+    expect(symbol.sites.find((s) => s.path === "m/sibling.ts")).toMatchObject({ from: "text" });
+    expect(symbol.sites.some((s) => s.path === "a/unrelated-1.ts" || s.path === "a/unrelated-2.ts" || s.path === "b/reprice.test.ts")).toBe(false);
+    // m/changed.ts is read during changed-file seeding; the scan loop then opens
+    // certain caller, likely/possible leads, and sibling before unrelated a/* files.
+    const uniqueReads = [...new Set(opens.filter((p) => !p.startsWith(".openqodex-review/")))];
+    expect(uniqueReads).toEqual(["m/changed.ts", "z/certain-caller.ts", "z/likely-caller.ts", "z/possible-caller.ts", "m/sibling.ts"]);
+  } finally {
+    spy.mockRestore();
+    syncBuiltinESMExports();
+  }
 });

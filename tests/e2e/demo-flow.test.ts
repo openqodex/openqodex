@@ -111,7 +111,7 @@ describe("scan", () => {
       // dedup keeps one finding per secret on a line.
       const detectors = bug.detectors.filter((d) => !(["semgrep", "osv-scanner"].includes(d.scanner) && skipNetwork(`${bug.id} by ${d.scanner}`)));
       if (detectors.length === 0) continue;
-      const hit = scanReport.findings.some((f) => detectors.some((d) => f.source === `${d.scanner}:${d.rule_id}`) && f.file_path === bug.file && f.line_number <= bug.lines[1] && f.line_end >= bug.lines[0]);
+      const hit = scanReport.findings.some((f) => detectors.some((d) => f.source === `${d.scanner}:${d.rule_id}` || (d.scanner === "osv-scanner" && f.source?.startsWith("osv-scanner:") && f.description.includes(d.rule_id))) && f.file_path === bug.file && f.line_number <= bug.lines[1] && f.line_end >= bug.lines[0]);
       expect(hit, bug.id).toBe(true);
     }
   });

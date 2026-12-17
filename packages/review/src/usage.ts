@@ -145,6 +145,7 @@ export type ModelReviewEvidence = {
   changeId: string;
   snapshot: { tree: string | null; before: string; after: string | null };
   candidates: { total: number; disposed: number };
+  isolatedUnchecked?: number;
   coverage: Coverage;
   briefSent: boolean;
   toolLog: ToolLogEntry[];

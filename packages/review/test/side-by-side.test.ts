@@ -65,6 +65,7 @@ import type { ReviewerEntry } from "@openqodex/core";
 import { makeConfig } from "../../core/src/test-fixtures.js";
 import { runReviewCore } from "../src/review-change.js";
 import type { ReviewCoreResult, ReviewDeps, ReviewEvent, ReviewModeInput } from "../src/review-change.js";
+import { createSessionPool } from "../src/session-pool.js";
 import { serverScope } from "../src/scoped.js";
 import { decideIncremental } from "../src/incremental.js";
 import { reviewerError } from "../src/agents/driver.js";
@@ -141,7 +142,7 @@ function tool(name: string, log: Log, how: { findings?: Found[]; limit?: boolean
   return driver;
 }
 
-async function review(opts: { sql?: boolean; wide?: boolean; seats: ReviewerEntry[]; standIns?: ReviewerEntry[]; drivers: ReviewerDriver[]; keyed?: Record<string, ModelReviewer>; blockOn?: "major"; log?: Log; stages?: boolean; timeoutMs?: number; fallback?: boolean; noKey?: string[]; host?: string; mode?: ReviewModeInput; onEvent?: (event: ReviewEvent) => void; intent?: ReviewDeps["intent"] }) {
+async function review(opts: { sql?: boolean; wide?: boolean; seats: ReviewerEntry[]; standIns?: ReviewerEntry[]; drivers: ReviewerDriver[]; keyed?: Record<string, ModelReviewer>; blockOn?: "major"; log?: Log; stages?: boolean; timeoutMs?: number; sessionConcurrency?: number; fallback?: boolean; noKey?: string[]; host?: string; mode?: ReviewModeInput; onEvent?: (event: ReviewEvent) => void; intent?: ReviewDeps["intent"] }) {
   const dir = tempDir("oq-sbs-repo-");
   const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@openqodex.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: dir, encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main");
@@ -172,7 +173,7 @@ async function review(opts: { sql?: boolean; wide?: boolean; seats: ReviewerEntr
     return { ok: true, reviewer, host, baseUrl: `https://${host}/v1`, keyEnv: opts.noKey?.includes(entry.provider) ? null : `${entry.provider.toUpperCase()}_KEY`, fallback: opts.fallback ?? false };
   };
   const result: ReviewCoreResult = await runReviewCore(
-    { repoRoot: dir, config: makeConfig({ stages: opts.stages ?? false, ...(opts.blockOn ? { blockOnSeverity: opts.blockOn } : {}) }), scope: {}, target: head, only: [opts.sql ? "sqllint" : "osv-scanner"], noGraph: true, reviewer: opts.standIns ?? "auto", sideBySide: opts.seats, web: false, timeoutMs: opts.timeoutMs ?? 30_000, runtimeVersion: "0.0.0-test", ...(opts.mode ? { mode: opts.mode } : {}) },
+    { repoRoot: dir, config: makeConfig({ stages: opts.stages ?? false, ...(opts.blockOn ? { blockOnSeverity: opts.blockOn } : {}) }), scope: {}, target: head, only: [opts.sql ? "sqllint" : "osv-scanner"], noGraph: true, reviewer: opts.standIns ?? "auto", sideBySide: opts.seats, web: false, timeoutMs: opts.timeoutMs ?? 30_000, ...(opts.sessionConcurrency !== undefined ? { sessionConcurrency: opts.sessionConcurrency } : {}), runtimeVersion: "0.0.0-test", ...(opts.mode ? { mode: opts.mode } : {}) },
     {
       drivers: opts.drivers,
       snapshots: server.snapshots,
@@ -780,4 +781,103 @@ describe("reviewers side by side in the review core", () => {
       expect(r.report.findings.map((f) => f.title)).toEqual(["Claude kept"]);
     }
   });
+
+  it("23. createSessionPool enforces a strict live cap and schedules lanes fairly without starvation", async () => {
+    const pool = createSessionPool(2);
+    let live = 0;
+    let peak = 0;
+    const grants: string[] = [];
+    const runTask = async (lane: string, idx: number) => {
+      const release = await pool.acquire(lane);
+      live++;
+      peak = Math.max(peak, live);
+      grants.push(`${lane}:${idx}`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      live--;
+      release();
+    };
+    await Promise.all([
+      runTask("seat:1", 1),
+      runTask("seat:1", 2),
+      runTask("seat:1", 3),
+      runTask("seat:2", 1),
+      runTask("seat:2", 2),
+      runTask("seat:3", 1),
+      runTask("seat:3", 2),
+    ]);
+    expect(peak).toBeLessThanOrEqual(2);
+    // Every seat gets its first slot before any seat takes a second slot.
+    expect(grants.slice(0, 3)).toEqual(["seat:1:1", "seat:2:1", "seat:3:1"]);
+    expect(grants).toHaveLength(7);
+  });
+
+  it.each([3, 2])("24. 3-seat staged side-by-side shares one global live-session cap (%i) and completes all seats fairly without starvation", async (cap) => {
+    let live = 0;
+    let peak = 0;
+    let starts = 0;
+    const firstStarts: string[] = [];
+    const startedSeats = new Set<string>();
+    const makeTimedStagedDriver = (name: string, line: number): ReviewerDriver => ({
+      name,
+      traced: false,
+      async detect() { return { ok: true as const, version: "9.9.9", bin: `/fake/${name}` }; },
+      start(opts) {
+        live++;
+        starts++;
+        peak = Math.max(peak, live);
+        if (!startedSeats.has(name)) {
+          startedSeats.add(name);
+          firstStarts.push(name);
+        }
+        let closed = false;
+        return {
+          pid: null,
+          async send(text: string) {
+            await new Promise((resolve) => setTimeout(resolve, 15));
+            const read = (file: string, ln: number) => readFileSync(join(opts.snapshotDir, file), "utf8").split("\n")[ln - 1] ?? "";
+            return {
+              finalText: reviewAnswer(text, [{ file: "code.txt", line, title: `Finding by ${name}` }], read),
+              calls: [],
+              usage: { turns: 1, input_tokens: 10, output_tokens: 5, cost_usd: 0.01 },
+              sessionId: null,
+              failure: null,
+            };
+          },
+          kill() {},
+          async close() {
+            if (!closed) {
+              closed = true;
+              live--;
+            }
+          },
+        };
+      },
+    });
+
+    const d1 = makeTimedStagedDriver("claude", 3);
+    const d2 = makeTimedStagedDriver("codex", 10);
+    const d3 = makeTimedStagedDriver("cursor", 20);
+    const { result } = await review({
+      wide: true,
+      stages: true,
+      sessionConcurrency: cap,
+      seats: [{ tool: "claude" }, { tool: "codex" }, { tool: "cursor" }],
+      drivers: [d1, d2, d3],
+    });
+    const r = sideBySide(result);
+    expect(live).toBe(0);
+    expect(starts).toBeGreaterThanOrEqual(6);
+    expect(peak).toBeLessThanOrEqual(cap);
+    expect(firstStarts).toHaveLength(3);
+    expect(r.report.seats?.map((s) => [s.name, s.status])).toEqual([
+      ["claude", "complete"],
+      ["codex", "complete"],
+      ["cursor", "complete"],
+    ]);
+    expect(r.report.findings.map((f) => f.title).sort()).toEqual([
+      "Finding by claude",
+      "Finding by codex",
+      "Finding by cursor",
+    ]);
+  }, 60_000);
 });

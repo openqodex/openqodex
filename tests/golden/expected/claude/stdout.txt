@@ -1107,12 +1107,12 @@
       "started_at": "<TIMESTAMP>",
       "ended_at": "<TIMESTAMP>",
       "duration_ms": "<DURATION_MS>",
-      "rounds": 6,
+      "rounds": 8,
       "usage": {
-        "turns": 6,
+        "turns": 8,
         "input_tokens": null,
         "output_tokens": null,
-        "cost_usd": 0.060000000000000005
+        "cost_usd": 0.08
       },
       "sessions": [
         {
@@ -1201,14 +1201,36 @@
             "cost_usd": 0.01
           },
           "failure": null
+        },
+        {
+          "role": "verifier:u1:6",
+          "rounds": 1,
+          "usage": {
+            "turns": 1,
+            "input_tokens": null,
+            "output_tokens": null,
+            "cost_usd": 0.01
+          },
+          "failure": null
+        },
+        {
+          "role": "verifier:reconcile",
+          "rounds": 1,
+          "usage": {
+            "turns": 1,
+            "input_tokens": null,
+            "output_tokens": null,
+            "cost_usd": 0.01
+          },
+          "failure": null
         }
       ]
     },
     "snapshot": {
       "change_id": "597352237e5136f4462a792835c483d3224a4216fa84bbfbf2a9761a490605de",
       "tree": "933a16d2c5b24b7bf3a6482b16757008fc7e7cd8",
-      "before": "26d5cfbed70c8885cef394c05a4666ce64163d56e4a22b4cf82d0ba8bf4a620b",
-      "after": "26d5cfbed70c8885cef394c05a4666ce64163d56e4a22b4cf82d0ba8bf4a620b"
+      "before": "c8521e922661821d43183acec95eb2b2e3ea48e730a826eb40dc77e386f1d551",
+      "after": "c8521e922661821d43183acec95eb2b2e3ea48e730a826eb40dc77e386f1d551"
     },
     "candidates": {
       "total": 24,

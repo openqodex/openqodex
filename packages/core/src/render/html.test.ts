@@ -1224,4 +1224,35 @@ describe("verdict consistency across HTML, receipt, markdown and terminal", () =
     expect(warnedHtml).not.toContain("Nothing to fix");
     expect(renderReceipt(warnedUnchecked, paths)).toContain("1 scanner candidate was not checked by the reviewer and counts toward the verdict");
   });
+
+  it("treats failed or timed-out optional finder:*:deep sessions as non-failing in the session bar", () => {
+    const change = fixtureChange();
+    const sessionUsage = { turns: 1, input_tokens: null, output_tokens: null, cost_usd: null };
+    const completion: CompletionRecord = {
+      ...COMPLETE,
+      status: "complete",
+      reviewer: {
+        ...COMPLETE.reviewer!,
+        sessions: [
+          { role: "finder:u1:all", unit: "u1", rounds: 1, usage: sessionUsage, failure: null },
+          { role: "finder:u1:deep", unit: "u1", rounds: 1, usage: sessionUsage, failure: "the reviewer timed out" },
+          { role: "verifier:u1:1", rounds: 1, usage: sessionUsage, failure: null },
+        ],
+      },
+    };
+    const html = renderHtml({
+      report: report(change, { verdict: "passed", completion }),
+      display: null,
+      usage: {
+        calls: [
+          { reviewer: "finder:u1:all", purpose: "find", outcome: "ok", durationMs: 10_000 },
+          { reviewer: "finder:u1:deep", purpose: "find", outcome: "timeout", durationMs: 180_000 },
+          { reviewer: "verifier:u1:1", purpose: "verify", outcome: "ok", durationMs: 5_000 },
+        ],
+      },
+      version: "0.0.0-test",
+    });
+    expect(html).not.toContain("Timed out, 1");
+    expect(html).not.toContain("Stopped before finishing");
+  });
 });

@@ -1694,17 +1694,17 @@ describe("37, 38, 39. the review's time cap", () => {
     }
   });
 
-  it("4, 39. a reviewer that never answers is stopped at --timeout 1, exits 2, says so on the terminal and in the report and leaves no snapshot", async () => {
+  it("4, 39. a reviewer that never answers is stopped at --timeout 5, exits 2, says so on the terminal and in the report and leaves no snapshot", async () => {
     const driver = fake([() => new Promise(() => {})]);
-    const r = await typed(driver, ["--timeout", "1"]);
+    const r = await typed(driver, ["--timeout", "5"]);
     expect(r.code).toBe(2);
     expect(driver.closed).toBe(1);
     expect(checkouts()).toEqual([]);
-    expect(err).toContain(`openqodex: ${capLine("1 second")}`);
+    expect(err).toContain(`openqodex: ${capLine("5 second")}`);
     const report = JSON.parse(readFileSync(join(r.folder, "report.json"), "utf8")) as Report;
     expect(report.verdict).toBe("incomplete");
-    expect(report.completion?.missing).toContain(capLine("1 second"));
-    expect(out).toContain("Review incomplete: the reviewer timed out at the 1 second cap");
+    expect(report.completion?.missing).toContain(capLine("5 second"));
+    expect(out).toContain("Review incomplete: the reviewer timed out at the 5 second cap");
     expect(out).toContain("Run again with more time: openqodex review --timeout 3600");
   });
 });

@@ -200,7 +200,7 @@ function flagsOf(command) {
 }
 // Each command in a code example: commands joined by &&, ||, | or ; and
 // continued lines are taken apart first.
-const PIN = String.raw`openqodex(?:@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)?`;
+const PIN = String.raw`openqodex(?:@(?:latest|\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?))?`;
 const INVOCATION = new RegExp(String.raw`(?:^|[\s(])(?:npx (?:-y )?)?(?:~\/\.openqodex\/bin\/)?${PIN} ([a-z][a-z-]*)(.*)$`);
 function invocations(code) {
   return code
@@ -227,8 +227,17 @@ for (const rel of [README, "docs/for-agents.md"]) {
 
 // 5. Version pins.
 for (const rel of AGENT_PAGES) {
-  for (const pin of new Set(read(rel).match(/openqodex@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/g) ?? [])) {
+  const text = read(rel);
+  for (const pin of new Set(text.match(/openqodex@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/g) ?? [])) {
     if (pin !== `openqodex@${version}`) fail(rel, `pins ${pin}; the package is ${version}`);
+  }
+}
+// Public install commands in README and agent docs must use openqodex@latest,
+// never a pinned version that breaks on main before npm publish finishes.
+for (const rel of [README, "docs/quickstart.md", "docs/for-agents.md"]) {
+  const text = read(rel);
+  for (const bad of new Set(text.match(/npx (?:-y )?openqodex@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/g) ?? [])) {
+    fail(rel, `pins command "${bad}"; use openqodex@latest so main stays installable before publish`);
   }
 }
 

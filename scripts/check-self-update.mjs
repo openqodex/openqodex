@@ -175,30 +175,36 @@ function changesOutsideRuntime(before, after) {
 }
 
 // What a developer edits after installing, in every agent's files, both scopes.
+// 0.30.0+ moved user-scope instructions into the repo's CLAUDE.md and AGENTS.md
+// instead of writing global instruction files (home/.claude/CLAUDE.md and
+// home/.codex/AGENTS.md). Keep required/optional checks version-aware.
+const [fromMajor, fromMinor] = from.split(".").map(Number);
+const is030Plus = fromMajor > 0 || (fromMajor === 0 && fromMinor >= 30);
 const EDITS = [
-  ["home/.openqodex/config.yaml", (p) => writeFileSync(p, "# my laptop\nupdate: on # keep me current\nreviewer_web: off\n")],
-  ["home/.claude/CLAUDE.md", (p) => appendFileSync(p, "\nMy own rule for Claude.\n")],
-  ["home/.codex/AGENTS.md", (p) => appendFileSync(p, "\nMy own rule for Codex.\n")],
-  ["home/.cursor/skills/openqodex/SKILL.md", (p) => appendFileSync(p, "\nMy own note for Cursor.\n")],
-  ["home/Documents/Cline/Rules/openqodex.md", (p) => appendFileSync(p, "\nMy own note for Cline.\n")],
-  [
-    "home/.claude/settings.json",
-    (p) => {
+  { path: "home/.openqodex/config.yaml", edit: (p) => writeFileSync(p, "# my laptop\nupdate: on # keep me current\nreviewer_web: off\n") },
+  { path: "home/.claude/CLAUDE.md", edit: (p) => appendFileSync(p, "\nMy own rule for Claude.\n"), optional: is030Plus, marker: "My own rule for Claude." },
+  { path: "home/.codex/AGENTS.md", edit: (p) => appendFileSync(p, "\nMy own rule for Codex.\n"), optional: is030Plus, marker: "My own rule for Codex." },
+  { path: "home/.cursor/skills/openqodex/SKILL.md", edit: (p) => appendFileSync(p, "\nMy own note for Cursor.\n") },
+  { path: "home/Documents/Cline/Rules/openqodex.md", edit: (p) => appendFileSync(p, "\nMy own note for Cline.\n") },
+  {
+    path: "home/.claude/settings.json",
+    edit: (p) => {
       const s = JSON.parse(readFileSync(p, "utf8"));
       s.model = "opus";
       s.permissions = { ...s.permissions, allow: [...(s.permissions?.allow ?? []), "Bash(ls)"], deny: ["Bash(rm -rf *)"] };
       s.hooks = { ...s.hooks, PostToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "true" }] }] };
       writeFileSync(p, `${JSON.stringify(s, null, 2)}\n`);
     },
-  ],
-  ["user-repo/CLAUDE.md", (p) => appendFileSync(p, "\nThe team's own rule.\n")],
-  ["user-repo/.openqodex/config.yaml", (p) => appendFileSync(p, "\n# chosen by the team\n")],
-  ["user-repo/.openqodex/custom-instructions.md", (p) => appendFileSync(p, "\nPayments code needs a second look.\n")],
-  ["project-repo/.claude/skills/openqodex/SKILL.md", (p) => appendFileSync(p, "\nThe team's note for Claude.\n")],
-  ["project-repo/.agents/skills/openqodex/SKILL.md", (p) => appendFileSync(p, "\nThe team's note for Codex and Cursor.\n")],
-  ["project-repo/.cursor/rules/openqodex.mdc", (p) => appendFileSync(p, "\nThe team's Cursor rule.\n")],
-  ["project-repo/.clinerules/openqodex.md", (p) => appendFileSync(p, "\nThe team's Cline rule.\n")],
-  ["project-repo/AGENTS.md", (p) => appendFileSync(p, "\nThe team's own rule.\n")],
+  },
+  { path: "user-repo/CLAUDE.md", edit: (p) => appendFileSync(p, "\nThe team's own rule.\n"), marker: "The team's own rule." },
+  { path: "user-repo/AGENTS.md", edit: (p) => appendFileSync(p, "\nThe team's own Codex rule.\n"), optional: !is030Plus, marker: "The team's own Codex rule." },
+  { path: "user-repo/.openqodex/config.yaml", edit: (p) => appendFileSync(p, "\n# chosen by the team\n") },
+  { path: "user-repo/.openqodex/custom-instructions.md", edit: (p) => appendFileSync(p, "\nPayments code needs a second look.\n") },
+  { path: "project-repo/.claude/skills/openqodex/SKILL.md", edit: (p) => appendFileSync(p, "\nThe team's note for Claude.\n") },
+  { path: "project-repo/.agents/skills/openqodex/SKILL.md", edit: (p) => appendFileSync(p, "\nThe team's note for Codex and Cursor.\n") },
+  { path: "project-repo/.cursor/rules/openqodex.mdc", edit: (p) => appendFileSync(p, "\nThe team's Cursor rule.\n") },
+  { path: "project-repo/.clinerules/openqodex.md", edit: (p) => appendFileSync(p, "\nThe team's Cline rule.\n") },
+  { path: "project-repo/AGENTS.md", edit: (p) => appendFileSync(p, "\nThe team's own rule.\n") },
 ];
 
 const current = (b) => (existsSync(join(b.oqHome, "runtime/current")) ? readFileSync(join(b.oqHome, "runtime/current"), "utf8").split("\n")[0] : null);
@@ -248,14 +254,19 @@ async function check(name) {
   initFrom(b.user, ["--hook", "pre-push"]);
   initFrom(b.project, ["--project", "--hook", "none"]);
   if (current(b) !== from) fail(`after init the launcher points at ${current(b)}, not ${from}`);
-  for (const [path, edit] of EDITS) {
-    const full = join(b.top, path);
-    if (!existsSync(full) && !path.endsWith("config.yaml")) fail(`${path} was not written by openqodex@${from} init`);
-    edit(full);
+  const applied = [];
+  for (const entry of EDITS) {
+    const full = join(b.top, entry.path);
+    if (!existsSync(full)) {
+      if (entry.optional) continue;
+      if (!entry.path.endsWith("config.yaml")) fail(`${entry.path} was not written by openqodex@${from} init`);
+    }
+    entry.edit(full);
+    applied.push(entry);
   }
   rmSync(join(b.oqHome, "update.json"), { force: true });
   const before = inventory(b);
-  const edited = new Map(EDITS.map(([path]) => [path, before.get(path)]));
+  const edited = new Map(applied.map((entry) => [entry.path, before.get(entry.path)]));
 
   let expect = to;
   if (name === "now") {
@@ -302,8 +313,10 @@ async function check(name) {
   const lost = [...edited.keys()].filter((path) => !after.has(path));
   const keptBytes = ["home/.cursor/skills/openqodex/SKILL.md", "home/Documents/Cline/Rules/openqodex.md", "home/.openqodex/config.yaml", "user-repo/.openqodex/config.yaml", "user-repo/.openqodex/custom-instructions.md"].filter((p) => after.get(p) !== edited.get(p));
   if (lost.length + keptBytes.length > 0) fail(`init lost an edit:\n  ${[...lost, ...keptBytes].join("\n  ")}`);
-  for (const [path, mark] of [["home/.claude/CLAUDE.md", "My own rule for Claude."], ["home/.codex/AGENTS.md", "My own rule for Codex."], ["user-repo/CLAUDE.md", "The team's own rule."]]) {
-    if (!readFileSync(join(b.top, path), "utf8").includes(mark)) fail(`init lost the developer's text in ${path}`);
+  for (const entry of applied) {
+    if (entry.marker && !readFileSync(join(b.top, entry.path), "utf8").includes(entry.marker)) {
+      fail(`init lost the developer's text in ${entry.path}`);
+    }
   }
   const settings = JSON.parse(readFileSync(join(b.home, ".claude/settings.json"), "utf8"));
   if (settings.model !== "opus" || !settings.permissions?.deny?.includes("Bash(rm -rf *)") || !settings.permissions?.allow?.includes("Bash(ls)") || !settings.hooks?.PostToolUse) {

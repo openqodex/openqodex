@@ -299,3 +299,81 @@ describe("removed symbols", () => {
     expect(sites).toEqual([at(files, "src/b.ts", "GONE"), at(files, "src/b.ts", "KEPT")].sort());
   });
 });
+
+describe("scoped renderImpactBlock", () => {
+  it("scopes touched symbols, callers, and importers to the requested files with a one-line omitted count", async () => {
+    const root = repo({
+      "src/alpha.ts": "export function alphaFn(): number {\n  return 1;\n}\n",
+      "src/beta.ts": "export function betaFn(): number {\n  return 2;\n}\n",
+      "src/use-alpha.ts": 'import { alphaFn } from "./alpha.js";\nexport const a = () => alphaFn();\n',
+      "src/use-beta.ts": 'import { betaFn } from "./beta.js";\nexport const b = () => betaFn();\n',
+    });
+    commitAll(root);
+    writeFiles(root, {
+      "src/alpha.ts": "export function alphaFn(): number {\n  return 10;\n}\n",
+      "src/beta.ts": "export function betaFn(): number {\n  return 20;\n}\n",
+    });
+    const change = await getChange({ repoRoot: root, scope: { uncommitted: true }, exclude: [] });
+    const g = await buildGraph({ repoRoot: root, store: null, files: change.changedPaths, base: { sha: change.baseSha, files: change.files } });
+    const impact = detectImpact(g, change);
+
+    const full = renderImpactBlock(impact);
+    expect(full).toContain("`alphaFn`");
+    expect(full).toContain("`betaFn`");
+    expect(full).not.toContain("Scoped to these files");
+
+    const alphaOnly = renderImpactBlock(impact, { files: ["src/alpha.ts"] });
+    expect(alphaOnly).toContain("Scoped to these files (1 other changed file omitted).");
+    expect(alphaOnly).toContain("`alphaFn`");
+    expect(alphaOnly).toContain("src/use-alpha.ts");
+    expect(alphaOnly).not.toContain("`betaFn`");
+    expect(alphaOnly).not.toContain("src/use-beta.ts");
+
+    const docsOnly = renderImpactBlock(impact, { files: ["README.md"] });
+    expect(docsOnly).toContain("Scoped to these files (2 other changed files omitted).");
+    expect(docsOnly).not.toContain("`alphaFn`");
+    expect(docsOnly).not.toContain("`betaFn`");
+
+    // Partial graph status keeps the floor qualifier when scoped to a subset of files.
+    const partial = renderImpactBlock({ ...impact, status: "partial", unknown: { ...impact.unknown, floor: true } }, { files: ["src/alpha.ts"] });
+    expect(partial).toContain("a floor");
+  });
+
+  it("omits empty sections and zero-omitted cuts while preserving meaningful disclosures", async () => {
+    const root = repo({
+      "src/alpha.ts": "export function alphaFn(): number {\n  return 1;\n}\n",
+    });
+    commitAll(root);
+    writeFiles(root, {
+      "src/alpha.ts": "export function alphaFn(): number {\n  return 2;\n}\n",
+    });
+    const change = await getChange({ repoRoot: root, scope: { uncommitted: true }, exclude: [] });
+    const g = await buildGraph({ repoRoot: root, store: null, files: change.changedPaths, base: { sha: change.baseSha, files: change.files } });
+    const impact = detectImpact(g, change);
+    const block = renderImpactBlock({
+      ...impact,
+      callees: [{ seed: impact.touched[0]!, edges: [{ from: impact.touched[0]!, to: "missing-symbol-id", kind: "calls", sites: [] }] }],
+      cuts: [{ by: "second-hop", at: impact.touched[0]!, omitted: 0, exact: true, unit: "callers", note: "" }],
+      unknown: { ...impact.unknown, nearTotal: 2, causes: { dynamic: 0 }, near: [] },
+    });
+    expect(block).not.toContain("Called by the touched code:");
+    expect(block).not.toContain("The second hop left out 0");
+    expect(block).not.toContain("What the graph could not see:");
+    expect(block).toContain("No caller of the touched code was found in the graph.");
+
+    // When a hub absorbs all callers (callerRows empty, impact.callers non-empty),
+    // do not emit the contradictory "No caller..." line.
+    const hubBlock = renderImpactBlock({
+      ...impact,
+      callers: [
+        {
+          seed: impact.touched[0]!,
+          edges: [{ from: "caller-sym", to: impact.touched[0]!, kind: "calls", sites: [{ file: "src/use.ts", line: 1 }] }],
+        },
+      ],
+      hubs: [{ symbol: impact.touched[0]!, callers: 45, sites: 50, files: 12 }],
+    });
+    expect(hubBlock).not.toContain("No caller of the touched code was found in the graph.");
+    expect(hubBlock).toContain("is a hub:");
+  });
+});

@@ -1,7 +1,7 @@
 // Identifiers on the changed lines, ranked by rarity, with their other
 // declarations and uses. The snapshot is plain files, not a git database.
 import { lstatSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { changedHunks, diffHunks, display, escapeMarkdown, isGeneratedLockfilePath, isTestFile, redactSecrets, secretTexts } from "@openqodex/core";
 import type { Change, ImpactSummary, VerifyCandidate } from "@openqodex/core";
 import { PACKET_DIR, PACKET_ROOT } from "@openqodex/graph";
@@ -246,7 +246,9 @@ function renderSymbol(symbol: NeighbourhoodSymbol): string {
   return out.join("\n\n");
 }
 
-// Both budgets keep whole symbols, including all their changed-file headings.
+// Both budgets keep whole symbols, printing each symbol once under its
+// primary changed-file heading so a symbol touched in multiple files never
+// repeats its rendered block across headings and crowds out other symbols.
 // `tail` is given the symbols kept.
 function capped(symbols: NeighbourhoodSymbol[], maxBytes: number, tail: (kept: readonly NeighbourhoodSymbol[]) => string[], forFiles?: ReadonlySet<string>): { symbols: NeighbourhoodSymbol[]; text: string } {
   const kept: NeighbourhoodSymbol[] = [];
@@ -259,18 +261,17 @@ function capped(symbols: NeighbourhoodSymbol[], maxBytes: number, tail: (kept: r
   for (const symbol of symbols) {
     const paths = symbol.changedIn.filter((file) => !forFiles || forFiles.has(file));
     if (paths.length === 0) continue;
+    const primary = paths[0]!;
     const text = renderSymbol(symbol);
     const entryBytes = Buffer.byteLength(text) + 2;
-    const headings = paths.map((file) => files.get(file)?.heading ?? `### ${escapeMarkdown(display(file))}`);
-    const extra = paths.reduce((size, file, i) => size + entryBytes + (files.has(file) ? 0 : Buffer.byteLength(headings[i]) + 2), 0);
+    const heading = files.get(primary)?.heading ?? `### ${escapeMarkdown(display(primary))}`;
+    const extra = entryBytes + (files.has(primary) ? 0 : Buffer.byteLength(heading) + 2);
     if (bytes + extra > maxBytes) continue;
     bytes += extra;
     kept.push(symbol);
-    for (const [i, file] of paths.entries()) {
-      let group = files.get(file);
-      if (!group) files.set(file, (group = { heading: headings[i], entries: [] }));
-      group.entries.push(text);
-    }
+    let group = files.get(primary);
+    if (!group) files.set(primary, (group = { heading, entries: [] }));
+    group.entries.push(text);
   }
   const out = [HEADER];
   for (const group of files.values()) out.push(group.heading, ...group.entries);
@@ -526,6 +527,43 @@ export function buildNeighbourhood(args: { change: Change; snapshotDir: string; 
     const flow = { ...(flowBridges.length ? { flowBridges } : {}), ...(flowCallers.length ? { flowCallers } : {}) };
     const graphDeclarations: GraphSites = new Map();
     const graph = graphSites(args.impact, names, graphDeclarations);
+    // Ordering leads from the graph (including likely/possible callers, callees,
+    // references and importers). They prioritize scan order only and never
+    // upgrade a site's certainty or `from` label.
+    const graphLeadFiles = new Set<string>();
+    if (args.impact) {
+      for (const path of [...args.impact.callers, ...(args.impact.possible ?? [])]) {
+        if (!touched.has(path.seed)) continue;
+        for (const site of path.edges[0]?.sites ?? []) graphLeadFiles.add(site.file);
+      }
+      for (const path of args.impact.callees) {
+        if (!touched.has(path.seed)) continue;
+        const edge = path.edges[0];
+        if (!edge) continue;
+        const callee = impactSymbols.get(edge.to);
+        if (callee) graphLeadFiles.add(callee.file);
+        for (const site of edge.sites) graphLeadFiles.add(site.file);
+      }
+      for (const ref of args.impact.references ?? []) {
+        if (!touched.has(ref.seed)) continue;
+        for (const site of ref.edge.sites) graphLeadFiles.add(site.file);
+      }
+      for (const edge of args.impact.importers) {
+        const importer = impactSymbols.get(edge.from);
+        if (importer) graphLeadFiles.add(importer.file);
+        for (const site of edge.sites) graphLeadFiles.add(site.file);
+      }
+    }
+    const touchedDirs = new Set([...touchedFiles].map((f) => posix.dirname(f)));
+    const scanPathRank = (path: string): number => {
+      const testOffset = isTestFile(path) ? 5 : 0;
+      if (graph.has(path) || graphDeclarations.has(path)) return testOffset;
+      if (graphLeadFiles.has(path)) return testOffset + 1;
+      if (touchedFiles.has(path)) return testOffset + 2;
+      if (touchedDirs.has(posix.dirname(path))) return testOffset + 3;
+      return testOffset + 4;
+    };
+    paths.sort((a, b) => scanPathRank(a) - scanPathRank(b) || (a < b ? -1 : a > b ? 1 : 0));
     const maxFiles = args.maxFilesPerSymbol ?? NEIGHBOURHOOD_MAX_FILES_PER_SYMBOL;
     for (const path of paths) {
       if (expired()) break;
@@ -780,13 +818,20 @@ const CITED_CONTEXT = 6;
 // not hold as a text file inside it (outside the folder, under .git, a
 // link, missing), is never read: it is named as not shown.
 export function renderCitedBlock(snapshotDir: string, batch: { file: string; files?: string[]; candidates: VerifyCandidate[] }, secrets: string[], maxBytes = CITED_BLOCK_BYTES): string {
+  return citedBlock(snapshotDir, batch, secrets, maxBytes).text;
+}
+
+// The cited-code block and the sites actually rendered into it ("path:line"),
+// so a following neighbourhood block can omit those sites without duplicating them.
+export function citedBlock(snapshotDir: string, batch: { file: string; files?: string[]; candidates: VerifyCandidate[] }, secrets: string[], maxBytes = CITED_BLOCK_BYTES): { text: string; shown: Set<string> } {
+  const shown = new Set<string>();
   const ownFiles = new Set(batch.files?.length ? batch.files : [batch.file]);
   const cited = new Map<string, { id: string; path: string; line: number }>();
   for (const c of batch.candidates) {
     if (c.kind !== "finder") continue;
     for (const e of c.candidate.evidence) if (!e.removed && !ownFiles.has(e.file_path) && !cited.has(`${e.file_path}\0${e.line_number}`)) cited.set(`${e.file_path}\0${e.line_number}`, { id: c.id, path: e.file_path, line: e.line_number });
   }
-  if (cited.size === 0) return "";
+  if (cited.size === 0) return { text: "", shown };
   const where = ownFiles.size === 1 ? escapeMarkdown(display(batch.file)) : "this batch's files";
   const header = `## Cited code in other files\n\nThe lines the candidates cite outside ${where}, as the snapshot holds them. Read them before you confirm or refute: a caller, a guard or a check there can prove or disprove the claim.`;
   const out = [header];
@@ -807,7 +852,8 @@ export function renderCitedBlock(snapshotDir: string, batch: { file: string; fil
     if (bytes + Buffer.byteLength(entry) + 2 > maxBytes) { notShown.push(`${label} (over this brief's size budget; read it with your tools)`); continue; }
     bytes += Buffer.byteLength(entry) + 2;
     out.push(entry);
+    shown.add(`${path}:${line}`);
   }
   if (notShown.length > 0) out.push(`Not shown: ${notShown.slice(0, 5).map((label) => label.length > 200 ? `${label.slice(0, 200)} [cut]` : label).join("; ")}${notShown.length > 5 ? `; and ${notShown.length - 5} more` : ""}.`);
-  return redactSecrets(out.join("\n\n") + "\n", secrets);
+  return { text: redactSecrets(out.join("\n\n") + "\n", secrets), shown };
 }

@@ -496,16 +496,16 @@ footer code { font-size: 0.8125rem; color: var(--ink-2); overflow-wrap: anywhere
 <li class="step"><span class="k">Scanned</span><span class="v">15 <small>scanners</small></span>
 <ul><li><b>27</b> results, <b>24</b> on changed lines</li><li><b>5</b> had nothing to check</li></ul>
 <span class="names"><code>gitleaks</code><code>sqllint</code><code>squawk</code><code>sqlfluff</code><code>actionlint</code><code>zizmor</code><code>hadolint</code><code>trivy</code><code>checkov</code><code>tflint</code><code>kube-linter</code><code>kubeconform</code><code>shellcheck</code><code>ruff</code><code>bandit</code></span></li>
-<li class="step"><span class="k">Reviewed</span><span class="v">6 <small>reviewer sessions</small></span>
-<ul><li><b>1</b> looked for problems</li><li><b>5</b> checked what was raised</li><li>All 6 finished</li></ul></li>
+<li class="step"><span class="k">Reviewed</span><span class="v">8 <small>reviewer sessions</small></span>
+<ul><li><b>1</b> looked for problems</li><li><b>7</b> checked what was raised</li><li>All 8 finished</li></ul></li>
 <li class="step caught"><span class="k">Caught before the push</span><span class="v">27 <small>findings</small></span>
 <svg class="meter" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label="14 major, 13 minor"><rect class="sev-major" x="0.00" y="0" width="51.25" height="6"/><rect class="sev-minor" x="51.85" y="0" width="47.55" height="6"/></svg><ul><li><b>14</b> major, <b>13</b> minor</li><li><b>3</b> from the reviewer, <b>24</b> from scanners</li></ul></li>
 </ol>
 <details class="sessions fold-mobile">
-<summary>Session timeline (6 sessions, <SECONDS>)</summary>
+<summary>Session timeline (8 sessions, <SECONDS>)</summary>
 <div class="fold-mobile-body">
-<div class="sessions-head"><p><b>The sessions ran side by side for <SECONDS>.</b> Their time adds up to <SECONDS>. Each bar is one session.</p><p class="legend"><span><i class="find"></i>Looked for problems, 1</span><span><i class="check"></i>Checked what was raised, 5</span></p></div>
-<svg viewBox="0 0 600 48" preserveAspectRatio="none" role="img" aria-label="6 reviewer sessions: 1 looked for problems, 5 checked what was raised"><rect class="find" x="0" y="<Y>" width="7" height="<H>" rx="1.5"><title>Looked for problems, <SECONDS></title></rect><rect class="check" x="24" y="<Y>" width="7" height="<H>" rx="1.5"><title>Checked what was raised, <SECONDS></title></rect><rect class="check" x="34" y="<Y>" width="7" height="<H>" rx="1.5"><title>Checked what was raised, <SECONDS></title></rect><rect class="check" x="44" y="<Y>" width="7" height="<H>" rx="1.5"><title>Checked what was raised, <SECONDS></title></rect><rect class="check" x="54" y="<Y>" width="7" height="<H>" rx="1.5"><title>Checked what was raised, <SECONDS></title></rect><rect class="check" x="64" y="<Y>" width="7" height="<H>" rx="1.5"><title>Checked what was raised, <SECONDS></title></rect><rect class="base" x="0" y="47" width="600" height="1"/></svg>
+<div class="sessions-head"><p><b>The sessions ran side by side for <SECONDS>.</b> Their time adds up to <SECONDS>. Each bar is one session.</p><p class="legend"><span><i class="find"></i>Looked for problems, 1</span><span><i class="check"></i>Checked what was raised, 7</span></p></div>
+<svg viewBox="0 0 600 48" preserveAspectRatio="none" role="img" aria-label="8 reviewer sessions: 1 looked for problems, 7 checked what was raised"><rect class="find" x="0" y="<Y>" width="7" height="<H>" rx="1.5"><title>Looked for problems, <SECONDS></title></rect><rect class="check" x="24" y="<Y>" width="7" height="<H>" rx="1.5"><title>Checked what was raised, <SECONDS></title></rect><rect class="check" x="34" y="<Y>" width="7" height="<H>" rx="1.5"><title>Checked what was raised, <SECONDS></title></rect><rect class="check" x="44" y="<Y>" width="7" height="<H>" rx="1.5"><title>Checked what was raised, <SECONDS></title></rect><rect class="check" x="54" y="<Y>" width="7" height="<H>" rx="1.5"><title>Checked what was raised, <SECONDS></title></rect><rect class="check" x="64" y="<Y>" width="7" height="<H>" rx="1.5"><title>Checked what was raised, <SECONDS></title></rect><rect class="check" x="74" y="<Y>" width="7" height="<H>" rx="1.5"><title>Checked what was raised, <SECONDS></title></rect><rect class="check" x="84" y="<Y>" width="7" height="<H>" rx="1.5"><title>Checked what was raised, <SECONDS></title></rect><rect class="base" x="0" y="47" width="600" height="1"/></svg>
 </div>
 </details>
 <div class="value-foot">
@@ -523,7 +523,7 @@ footer code { font-size: 0.8125rem; color: var(--ink-2); overflow-wrap: anywhere
 <div class="share">
 <h3>Summary to share</h3>
 <pre id="summary-text">OpenQodex review: passed.
-It examined all 18 changed ranges in 11 files, with 15 scanners and 6 reviewer sessions.
+It examined all 18 changed ranges in 11 files, with 15 scanners and 8 reviewer sessions.
 Findings: 27 (14 major, 13 minor).</pre>
 <div class="row"><button type="button" class="btn js-only" data-copy-from="summary-text">Copy summary</button><span class="hint">Three plain lines for a pull request. No path, no finding text, no code.</span></div>
 </div>
@@ -929,9 +929,9 @@ Fix: Correct the flagged operation before using this change.</textarea>
 </section>
 <section class="block" id="run">
 <h2>The run</h2>
-<dl class="kv"><div><dt>Reviewer time</dt><dd><SECONDS></dd></div><div><dt>Sessions</dt><dd>6</dd></div></dl>
+<dl class="kv"><div><dt>Reviewer time</dt><dd><SECONDS></dd></div><div><dt>Sessions</dt><dd>8</dd></div></dl>
 <div class="groups">
-<details class="group"><summary><span class="g-title">Usage by step<small>claude 2.1.289, effort medium, <SECONDS> s, 6 turns, $0.06</small></span><span class="g-n">6 calls</span></summary><div class="group-body"><div class="tablewrap"><table class="t stack"><thead><tr><th>Step</th><th class="r">Calls</th><th class="r">Failed</th><th class="r">Tokens in</th><th class="r">Tokens out</th></tr></thead><tbody><tr><td>Look for problems</td><td class="r" data-h="Calls">1</td><td class="r" data-h="Failed">0</td><td class="r" data-h="Tokens in">0</td><td class="r" data-h="Tokens out">0</td></tr><tr><td>Check what was raised</td><td class="r" data-h="Calls">5</td><td class="r" data-h="Failed">0</td><td class="r" data-h="Tokens in">0</td><td class="r" data-h="Tokens out">0</td></tr></tbody></table></div><p>Before the reviewer: scanners <SECONDS> s, code graph <SECONDS> s. The whole run took <SECONDS>.</p></div></details>
+<details class="group"><summary><span class="g-title">Usage by step<small>claude 2.1.289, effort medium, <SECONDS> s, 8 turns</small></span><span class="g-n">8 calls</span></summary><div class="group-body"><div class="tablewrap"><table class="t stack"><thead><tr><th>Step</th><th class="r">Calls</th><th class="r">Failed</th><th class="r">Tokens in</th><th class="r">Tokens out</th></tr></thead><tbody><tr><td>Look for problems</td><td class="r" data-h="Calls">1</td><td class="r" data-h="Failed">0</td><td class="r" data-h="Tokens in">0</td><td class="r" data-h="Tokens out">0</td></tr><tr><td>Check what was raised</td><td class="r" data-h="Calls">7</td><td class="r" data-h="Failed">0</td><td class="r" data-h="Tokens in">0</td><td class="r" data-h="Tokens out">0</td></tr></tbody></table></div><p>Before the reviewer: scanners <SECONDS> s, code graph <SECONDS> s. The whole run took <SECONDS>.</p></div></details>
 <details class="group" id="summary"><summary><span class="g-title">Reviewer summary<small>Written by the reviewer about this change.</small></span><span class="g-n">summary</span></summary><div class="group-body"><p>Reviewed units u1. The planted operation changes here.</p></div></details>
 
 

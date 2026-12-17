@@ -400,18 +400,21 @@ describe("11. the reviewer line's correction rounds", () => {
     for (const line of lines(1)) expect(line).not.toContain("correction round");
   });
   it("a single pass with three answers prints 2 correction rounds", () => {
-    for (const line of lines(3)) expect(line).toContain(", 2 correction rounds,");
+    for (const line of lines(3)) {
+      expect(line).toContain(", 2 correction rounds");
+      expect(line).not.toContain("$");
+    }
   });
   it("a staged review of three sessions with one answer each prints no correction round", () => {
     for (const line of lines(3, [session("finder:u1:local", 1), session("finder:u2:local", 1), session("verifier:1", 1)])) expect(line).not.toContain("correction round");
   });
   it("a staged review with one corrected finder prints 1 correction round", () => {
-    for (const line of lines(4, [session("finder:u1:local", 2), session("finder:u2:local", 1), session("verifier:1", 1)])) expect(line).toContain(", 1 correction round,");
+    for (const line of lines(4, [session("finder:u1:local", 2), session("finder:u2:local", 1), session("verifier:1", 1)])) expect(line).toContain(", 1 correction round");
   });
   it("an assembly session's one answer is 1 correction round", () => {
     // Three answers: the stored total less one would print 2, and every
     // session less its first answer would print none.
-    for (const line of lines(3, [session("finder:u1:local", 1), session("verifier:1", 1), session("verifier:1:assembly1", 1)])) expect(line).toContain(", 1 correction round,");
+    for (const line of lines(3, [session("finder:u1:local", 1), session("verifier:1", 1), session("verifier:1:assembly1", 1)])) expect(line).toContain(", 1 correction round");
   });
 });
 
@@ -440,14 +443,16 @@ describe("12. the receipt's usage summary line", () => {
     trace_complete: true,
   };
 
-  it("prints compact usage for an agent single-pass review under 60s", () => {
+  it("prints compact tokens-only usage for an agent single-pass review under 60s", () => {
     const out = renderReceipt({ ...review(), completion: baseCompletion }, paths);
-    expect(out).toContain("Usage: 42s, 6 turns, 18,500 tokens in, 2,400 out, $0.19 (claude)");
+    expect(out).toContain("Usage: 42s, 6 turns, 0.02M tokens (18,500 in, 2,400 out) (claude)");
+    expect(out).not.toContain("$");
+    expect(out).not.toContain("USD");
     expect(out).not.toContain("null");
     expect(out).not.toContain("NaN");
   });
 
-  it("prints minutes, session count, tokens, cost, model and effort for a staged multi-session review", () => {
+  it("prints minutes, session count, tokens, model and effort for a staged multi-session review without dollar cost", () => {
     const sess = (role: string): ReviewerSessionRecord => ({
       role,
       rounds: 1,
@@ -476,10 +481,11 @@ describe("12. the receipt's usage summary line", () => {
       },
     };
     const out = renderReceipt({ ...review(), completion }, paths);
-    expect(out).toContain("Usage: 1m 44s, 7 sessions, 412,000 tokens in, 18,400 out, $2.24 (claude opus, effort high)");
+    expect(out).toContain("Usage: 1m 44s, 7 sessions, 0.43M tokens (412,000 in, 18,400 out) (claude opus, effort high)");
+    expect(out).not.toContain("$");
   });
 
-  it("omits null cost and null tokens without printing null or $NaN (Codex)", () => {
+  it("omits null tokens and never renders dollar cost (Codex)", () => {
     const codexCostNull: CompletionRecord = {
       ...baseCompletion,
       reviewer: {
@@ -491,7 +497,7 @@ describe("12. the receipt's usage summary line", () => {
       },
     };
     const out = renderReceipt({ ...review(), completion: codexCostNull }, paths);
-    expect(out).toContain("Usage: 35s, 3 turns, 12,000 tokens in, 4,500 out (codex)");
+    expect(out).toContain("Usage: 35s, 3 turns, 0.02M tokens (12,000 in, 4,500 out) (codex)");
     expect(out).not.toContain("$");
     expect(out).not.toContain("null");
     expect(out).not.toContain("NaN");
@@ -505,8 +511,9 @@ describe("12. the receipt's usage summary line", () => {
       },
     };
     const outNoTokens = renderReceipt({ ...review(), completion: tokensNull }, paths);
-    expect(outNoTokens).toContain("Usage: 15s, 2 turns, $0.13 (claude)");
+    expect(outNoTokens).toContain("Usage: 15s, 2 turns (claude)");
     expect(outNoTokens).not.toContain("tokens");
+    expect(outNoTokens).not.toContain("$");
   });
 
   it("prints usage for a keyed model review and keeps the closing link unescaped in markdown", () => {
@@ -527,7 +534,8 @@ describe("12. the receipt's usage summary line", () => {
       trace_complete: true,
     };
     const out = renderReceipt({ ...review(), completion: modelCompletion }, paths);
-    expect(out).toContain("Usage: 1m 10s, 2 calls, 35,000 tokens in, 2,000 out, $0.05 (deepseek deepseek-chat)");
+    expect(out).toContain("Usage: 1m 10s, 2 calls, 0.04M tokens (35,000 in, 2,000 out) (deepseek deepseek-chat)");
+    expect(out).not.toContain("$");
     const md = renderReview({ ...review(), completion: modelCompletion }, { format: "markdown" });
     expect(md).toContain("Made by Qodex: review on every pull request at https://agents.qodex.ai/login/pr-review?utm_source=openqodex&utm_medium=local-report");
     expect(md).not.toContain("utm\\_source");
@@ -578,7 +586,7 @@ describe("12. the receipt's usage summary line", () => {
     ];
     const out = renderReceipt({ ...review(), seats }, paths);
     const usageLine = out.split("\n").find((l) => l.startsWith("Usage:"));
-    expect(usageLine).toBe("Usage: 1m 22s, 6 calls, 120,000 tokens in, 8,500 out (claude:opus, codex)");
+    expect(usageLine).toBe("Usage: 1m 22s, 6 calls, 0.13M tokens (120,000 in, 8,500 out) (claude:opus, codex)");
     expect(usageLine).not.toContain("antigravity");
     expect(usageLine).not.toContain("$");
   });
@@ -609,11 +617,11 @@ describe("12. the receipt's usage summary line", () => {
       paths,
     );
     expect(withTimings.split("\n").find((l) => l.startsWith("Usage:"))).toBe(
-      "Usage: 48s, 2 sessions, 35,000 tokens in, 2,000 out, $0.05 (deepseek deepseek-chat)",
+      "Usage: 48s, 2 sessions, 0.04M tokens (35,000 in, 2,000 out) (deepseek deepseek-chat)",
     );
     const withoutTimings = renderReceipt({ ...review(), completion: stagedModelCompletion }, paths);
     expect(withoutTimings.split("\n").find((l) => l.startsWith("Usage:"))).toBe(
-      "Usage: 2 sessions, 35,000 tokens in, 2,000 out, $0.05 (deepseek deepseek-chat)",
+      "Usage: 2 sessions, 0.04M tokens (35,000 in, 2,000 out) (deepseek deepseek-chat)",
     );
   });
 });
