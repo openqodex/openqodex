@@ -168,16 +168,12 @@ export function cannotSettle(
   s: Asked,
   names: ReadonlySet<string>,
   defaultExports: ReadonlyMap<string, string>,
-  structuralTypes?: ReadonlySet<string>,
+  structuralReasons?: ReadonlyMap<string, string>,
 ): string | null {
-  if (structuralTypes?.has(s.id)) {
-    if (s.lang === "java") {
-      return "it is a Java interface, so a lambda can implement it without writing its name";
-    }
-    return "it is a structural interface, so a type can implement it without writing its name";
-  }
+  const structural = structuralReasons?.get(s.id);
+  if (structural) return structural;
   const family = s.lang ? familyOf(s.lang) : null;
-  if (family === "js" && (defaultExports.get(defaultExportKey(s.file, s.snapshot)) === s.name || names.has("default"))) {
+  if (family === "js" && (defaultExports.get(defaultExportKey(s.file, s.snapshot)) === s.name || (s.name !== "default" && names.has("default")))) {
     return "it is a default export, so a file can import it under any name";
   }
   const ownerLeaf = ownerLeafOf(s.id);
@@ -209,7 +205,7 @@ export function searchUnread(args: {
   asked: readonly Asked[];
   facts: Iterable<FileFacts>;
   defaultExports: ReadonlyMap<string, string>;
-  structuralTypes?: ReadonlySet<string>;
+  structuralReasons?: ReadonlyMap<string, string>;
   reader: RepoReader;
   now: () => number;
   limitMs: number;
@@ -227,11 +223,11 @@ export function searchUnread(args: {
 
   for (const s of args.asked) {
     const names = namesOf(s, renames);
-    const reason = cannotSettle(s, names, args.defaultExports, args.structuralTypes);
+    const reason = cannotSettle(s, names, args.defaultExports, args.structuralReasons);
     asked.set(s.id, reason);
-    const skipDefault = s.lang !== null && familyOf(s.lang) === "js";
     for (const n of names) {
-      const parts = wordParts(n, skipDefault);
+      // Never search the alias "default" (from JS `export { X as default }`) unless the symbol itself is named "default".
+      const parts = wordParts(n, n !== s.name);
       if (!parts) continue;
       const pattern = { symId: s.id, parts };
       for (const w of parts) {

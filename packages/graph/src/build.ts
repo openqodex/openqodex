@@ -859,12 +859,21 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       const changedFiles = new Set<string>([...firstSet, ...(args.base?.files.map((f) => f.path) ?? [])]);
       const asked = symbolsToAsk(changedFiles, resolved, removed, graphIn);
       const defaultExports = new Map<string, string>();
-      const structuralTypes = new Set<string>();
+      const structuralReasons = new Map<string, string>();
+      const askedIds = new Set(asked.map((a) => a.id));
+      const javaDefById = new Map<string, { file: string; def: DefFact; facts: FileFacts; prefix: string }>();
       const noteStructural = (file: string, facts: FileFacts, prefix: string) => {
         for (const d of facts.defs) {
+          const id = `${prefix}${symbolId(file, d)}`;
+          if (facts.lang === "java" && d.iface) {
+            javaDefById.set(id, { file, def: d, facts, prefix });
+            continue;
+          }
           const isProto = facts.lang === "python" && d.kind === "class" && ((d.bases ?? []).some((b) => b.name === "Protocol") || (d.dynamicBases ?? []).some((b) => b.head?.name === "Protocol"));
           const isTsObjAlias = (facts.lang === "typescript" || facts.lang === "tsx") && d.kind === "type" && (d.alias?.name === "{}" || d.alias?.name === "&" || Object.keys(d.fields).length > 0);
-          if (d.iface || isProto || isTsObjAlias) structuralTypes.add(`${prefix}${symbolId(file, d)}`);
+          if (d.iface || isProto || isTsObjAlias) {
+            structuralReasons.set(id, "it is a structural interface, so a type can implement it without writing its name");
+          }
         }
       };
       for (const i of inputs) {
@@ -875,10 +884,63 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
         if (b.facts.defaultExport) defaultExports.set(defaultExportKey(b.file, "base"), b.facts.defaultExport);
         noteStructural(b.file, b.facts, "base:");
       }
+      if (javaDefById.size > 0) {
+        const JAVA_OBJECT_METHODS = new Set(["equals", "hashCode", "toString"]);
+        const fileLinesCache = new Map<string, string[] | null>();
+        const isJavaAnnotation = (file: string, line: number, prefix: string): boolean => {
+          if (prefix !== "") return false;
+          let lines = fileLinesCache.get(file);
+          if (lines === undefined) {
+            const buf = reader.readBytes(file, maxFileBytes);
+            lines = buf ? buf.toString("utf8").split("\n") : null;
+            fileLinesCache.set(file, lines);
+          }
+          const src = lines?.[line - 1] ?? "";
+          return /@interface\b/.test(src);
+        };
+        for (const [id, entry] of javaDefById) {
+          if (!askedIds.has(id)) continue;
+          if (isJavaAnnotation(entry.file, entry.def.line, entry.prefix)) continue;
+          const visited = new Set<string>();
+          const queue: string[] = [id];
+          const abstractMethods = new Set<string>();
+          const concreteMethods = new Set<string>();
+          let hasUnresolvedBase = entry.prefix !== "" && entry.def.bases.length > 0;
+          while (queue.length > 0) {
+            const cur = queue.shift() as string;
+            if (visited.has(cur)) continue;
+            visited.add(cur);
+            const info = javaDefById.get(cur);
+            if (!info) {
+              hasUnresolvedBase = true;
+              continue;
+            }
+            const fullOwner = info.def.owner ? `${info.def.owner}.${info.def.name}` : info.def.name;
+            for (const m of info.facts.defs) {
+              if (m.owner !== fullOwner || m.kind !== "method") continue;
+              if (JAVA_OBJECT_METHODS.has(m.name)) continue;
+              const sig = `${m.name}/${m.params?.length ?? 0}`;
+              if (m.abstract) abstractMethods.add(sig);
+              else if (!m.static) concreteMethods.add(sig);
+            }
+            if (info.prefix === "") {
+              const extEdges = (graphOut.get(cur) ?? []).filter((e) => e.kind === "inherits");
+              if (info.def.bases.length > extEdges.length) hasUnresolvedBase = true;
+              for (const e of extEdges) if (!visited.has(e.to)) queue.push(e.to);
+            }
+          }
+          const remaining = [...abstractMethods].filter((sig) => !concreteMethods.has(sig)).length;
+          if (!hasUnresolvedBase && remaining === 1) {
+            structuralReasons.set(id, "it is a Java functional interface, so a lambda or method reference can implement it without writing its name");
+          } else if (hasUnresolvedBase && remaining <= 1) {
+            structuralReasons.set(id, "it is a Java interface whose super-interfaces could not all be checked, so a lambda may implement it without writing its name");
+          }
+        }
+      }
       const allFacts: FileFacts[] = [...inputs.map((i) => i.facts), ...[...baseFacts.values()].map((b) => b.facts)];
       const limitMs = Math.min(args.maxSearchMs ?? MAX_SEARCH_MS, deadline - now());
       if (asked.length > 0) {
-        unreadSearch = searchUnread({ files: unreadFiles, asked, facts: allFacts, defaultExports, structuralTypes, reader, now, limitMs });
+        unreadSearch = searchUnread({ files: unreadFiles, asked, facts: allFacts, defaultExports, structuralReasons, reader, now, limitMs });
       }
       stage("unread");
     }

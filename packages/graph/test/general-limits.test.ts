@@ -199,7 +199,7 @@ describe("general limits said once", () => {
       "src/z_unread.ts": "export function other() { return saveRecord(99); }\n",
     });
     commitAll(root);
-    const graph = await buildGraph({ repoRoot: root, store: null, files: ["src/a.ts"], maxFiles: 3 });
+    const graph = await buildGraph({ repoRoot: root, store: null, files: ["src/a.ts"], maxFiles: 2, maxOrderMs: 0 });
     const imp = detectImpact(graph, changeFor([["src/a.ts", [1]]]));
     const seed = imp.unknown.seeds.find((s) => s.seed.includes("#saveRecord@"))!;
     expect(seed.unread?.files).toContain("src/z_unread.ts");

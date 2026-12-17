@@ -45,7 +45,7 @@ const suiteLabel = (e) => `${suiteName(e.suite)}, ${e.split} split${e.subset ? `
 // The scoring rules a run was scored under; an entry from before the rules had versions is legacy.
 const rulesLabel = (e) => `scoring rules ${e.rulesVersion ?? "legacy"}`;
 // A README row names its scoring rules, so two runs that differ only there read apart (issue #280).
-// Rows that still read alike also name the rest of their group key: mode, path, unknown reviewer model, split hash and purpose.
+// Rows that still read alike also name the rest of their group key: mode, path, unknown reviewer model, split hash, purpose and effort.
 const casesCells = (rows) => {
   const short = ({ e }) => `${suiteLabel(e)}, ${rulesLabel(e)}`;
   const seen = (r) => [reviewer(r.g), r.g.config, modelName(r.e, r.g), short(r)].join("\n");

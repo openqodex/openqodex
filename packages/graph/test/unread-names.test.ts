@@ -490,15 +490,44 @@ describe("per-symbol unread-file name search", () => {
 
     const javaCase = await buildChanged(
       {
-        "src/Greeter.java": "package app;\npublic interface Greeter {\n  String greet(String name);\n}\n",
+        "src/Types.java": [
+          "package app;",
+          "public interface Greeter { String greet(String name); }",
+          "public interface TwoMethods { void a(); void b(); }",
+          "public interface Marker {}",
+          "public @interface Tag { String value(); }",
+          "public interface ExtSub extends Runnable {}",
+        ].join("\n") + "\n",
         "src/ZUse.java": "package app;\npublic class ZUse {\n  void run() {}\n}\n",
       },
-      { "src/Greeter.java": "package app;\npublic interface Greeter { // changed\n  String greet(String name);\n}\n" },
+      {
+        "src/Types.java": [
+          "package app;",
+          "public interface Greeter { String greet(String name); } // 1",
+          "public interface TwoMethods { void a(); void b(); } // 2",
+          "public interface Marker {} // 3",
+          "public @interface Tag { String value(); } // 4",
+          "public interface ExtSub extends Runnable {} // 5",
+        ].join("\n") + "\n",
+      },
       { maxFiles: 1 },
     );
-    const javaSeed = javaCase.impact.unknown.seeds.find((s) => s.seed.includes("#Greeter@"))!;
-    expect(javaSeed.floor).toBe(true);
-    expect(javaSeed.reasons[0]).toContain("a lambda can implement it");
+    const greeterSeed = javaCase.impact.unknown.seeds.find((s) => s.seed.includes("#Greeter@"))!;
+    expect(greeterSeed.floor).toBe(true);
+    expect(greeterSeed.reasons[0]).toContain("Java functional interface");
+
+    const twoSeed = javaCase.impact.unknown.seeds.find((s) => s.seed.includes("#TwoMethods@"))!;
+    expect(twoSeed.reasons.some((r) => r.includes("lambda"))).toBe(false);
+
+    const markerSeed = javaCase.impact.unknown.seeds.find((s) => s.seed.includes("#Marker@"))!;
+    expect(markerSeed.reasons.some((r) => r.includes("lambda"))).toBe(false);
+
+    const tagSeed = javaCase.impact.unknown.seeds.find((s) => s.seed.includes("#Tag@"))!;
+    expect(tagSeed.reasons.some((r) => r.includes("lambda"))).toBe(false);
+
+    const extSeed = javaCase.impact.unknown.seeds.find((s) => s.seed.includes("#ExtSub@"))!;
+    expect(extSeed.floor).toBe(true);
+    expect(extSeed.reasons[0]).toContain("super-interfaces could not all be checked");
   });
 
   it("searches non-JS methods named default instead of dropping them (20)", async () => {
@@ -529,5 +558,25 @@ describe("per-symbol unread-file name search", () => {
     const seed = impact.unknown.seeds.find((s) => s.seed.includes("#queryItem@"))!;
     expect(seed.floor).toBe(true);
     expect(seed.reasons[0]).toContain("cannot rule");
+  });
+
+  it("does not leak a JS default export alias onto a same-named non-JS symbol (22)", async () => {
+    const { graph, impact } = await buildChanged(
+      {
+        "go.mod": "module example.com/app\n\ngo 1.22\n",
+        "package.json": '{"name":"app","type":"module"}\n',
+        "a/cfg.go": "package a\n\nfunc Config() int { return 1 }\n",
+        "b_web/index.ts": "const Config = 1;\nexport { Config as default };\n",
+        "z/other.go": "package z\n\nfunc Pick(n int) int {\n\tswitch n {\n\tdefault:\n\t\treturn 0\n\t}\n}\n",
+      },
+      { "a/cfg.go": "package a\n\nfunc Config() int { return 2 }\n" },
+      { maxFiles: 3, maxOrderMs: 0 },
+    );
+    expect(graph.status.notRead.map((n) => n.file)).toEqual(["z/other.go"]);
+    const seed = impact.unknown.seeds.find((s) => s.seed.includes("#Config@"))!;
+    expect(seed.floor).toBe(true);
+    expect(seed.unread).toBeUndefined();
+    const seedGen = (seed.general ?? []).map((i) => impact.unknown.general?.[i] ?? "");
+    expect(seedGen.some((g) => g.includes("does not contain") || g.includes("none of the"))).toBe(true);
   });
 });
