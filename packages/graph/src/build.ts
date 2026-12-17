@@ -52,7 +52,8 @@ import { RepoReader } from "./safe-fs.js";
 import { NEXT, gap, namesReached } from "./gap.js";
 import { INDEX_FORMAT, readIndex, serializeModel, writeIndex } from "./store/graph-files.js";
 import type { GraphStore } from "./store/types.js";
-import type { DefFact, FileFacts, Graph, GraphEdge, GraphNode, Lang, NotRead, UnknownSite } from "./types.js";
+import type { DefFact, FileFacts, Graph, GraphEdge, GraphNode, Lang, NotRead, UnknownSite, UnreadSearch } from "./types.js";
+import { MAX_SEARCH_MS, SEARCH_MS, defaultExportKey, searchUnread, symbolsToAsk } from "./unread.js";
 
 export { langOf };
 
@@ -97,6 +98,8 @@ export type BuildArgs = {
   // set. A test sets it, so where the search ends does not depend on the
   // machine.
   maxOrderMs?: number;
+  // The longest the per-symbol text search of unread files may take, in ms.
+  maxSearchMs?: number;
   maxFiles?: number;
   maxFileBytes?: number;
   maxHeapMb?: number;
@@ -434,8 +437,11 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
   };
   const overBudget = () => now() > deadline;
   // Reading files stops at this deadline; resolution and the stages after it run to the budget's.
+  const hasChange = (args.files?.length ?? 0) > 0 || args.base !== undefined;
+  let eligible = 0;
   let filesRead = 0;
-  const readDeadline = () => deadline - Math.max(filesRead * RESOLVE_MS, budgetMs * RESOLVE_SHARE);
+  const searchReserve = () => (hasChange ? Math.min(MAX_SEARCH_MS, budgetMs * 0.1, SEARCH_MS * Math.max(0, eligible - filesRead)) : 0);
+  const readDeadline = () => deadline - Math.max(filesRead * RESOLVE_MS, budgetMs * RESOLVE_SHARE) - searchReserve();
   const overRead = () => now() > readDeadline();
   const reasons: string[] = [];
   if (!store && args.storeRefused) reasons.push(`the graph folder is not used: ${args.storeRefused}`);
@@ -456,7 +462,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
   for (const f of inv.all) if (f.endsWith("__init__.py") && langOf(f) !== null) known.add(f);
   for (const f of inv.tooBig) notRead.push({ file: f, reason: "size" });
   for (const f of inv.unreadable) notRead.push({ file: f, reason: "unreadable" });
-  const eligible = inv.entries.length + inv.tooBig.length + inv.unreadable.length;
+  eligible = inv.entries.length + inv.tooBig.length + inv.unreadable.length;
   const unreadLanguages = unreadList(inv.unread);
   // The change first, then everything else in git's order. When the parse
   // cap or the time budget may stop reading the rest, the files that name
@@ -847,6 +853,24 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       }
     }
 
+    let unreadSearch: UnreadSearch | undefined;
+    if (notRead.length > 0 && hasChange) {
+      const unreadFiles = notRead.map((n) => n.file).filter((f) => !gone.has(f));
+      const changedFiles = new Set<string>([...firstSet, ...(args.base?.files.map((f) => f.path) ?? [])]);
+      const asked = symbolsToAsk(changedFiles, resolved, removed, graphIn);
+      const defaultExports = new Map<string, string>();
+      for (const i of inputs) {
+        if (i.facts.defaultExport) defaultExports.set(defaultExportKey(i.path, "current"), i.facts.defaultExport);
+      }
+      for (const b of baseFacts.values()) {
+        if (b.facts.defaultExport) defaultExports.set(defaultExportKey(b.file, "base"), b.facts.defaultExport);
+      }
+      const allFacts: FileFacts[] = [...inputs.map((i) => i.facts), ...[...baseFacts.values()].map((b) => b.facts)];
+      const limitMs = Math.min(args.maxSearchMs ?? MAX_SEARCH_MS, deadline - now());
+      unreadSearch = searchUnread({ files: unreadFiles, asked, facts: allFacts, defaultExports, reader, now, limitMs });
+      stage("unread");
+    }
+
     const tooBig = inv.tooBig.length;
     const skipped = notRead.length;
     if (removalUnchecked > 0) reasons.push(`removed symbols were not checked in ${plural(removalUnchecked, "changed file")}`);
@@ -931,6 +955,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       projectOf,
       exportChanges: exportsDiff,
       frameworks,
+      ...(unreadSearch ? { unreadSearch } : {}),
       digest,
       status: {
         status: skipped > 0 || removalUnchecked > 0 || resolved.budgetFiles.length > 0 || resolved.escapesCut || budgetStopped || heapStopped || hidingGaps.length > 0 ? "partial" : "ok",

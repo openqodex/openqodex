@@ -20,7 +20,7 @@ import { dirname } from "node:path";
 import type { Change, ImpactCut, ImpactEdge, ImpactKind, ImpactPath, ImpactSummary, ImpactSymbol, ImpactUnknown } from "@openqodex/core";
 import { langOf } from "./capture/inventory.js";
 import { frameworkImpact } from "./frameworks/impact.js";
-import type { DispatchSite, Family, Graph, GraphEdge, GraphNode, HotSymbol, Miss, Place, UnknownSite } from "./types.js";
+import type { DispatchSite, Family, Graph, GraphEdge, GraphNode, HotSymbol, Miss, Place, UnknownSite, UnreadSkipReason } from "./types.js";
 import { ESCAPES_CUT, ESCAPES_CUT_MEMORY, NO_ESCAPES, familyOf } from "./types.js";
 import { NEXT, gapPlace, namesReached } from "./gap.js";
 import type { GapPlace } from "./gap.js";
@@ -430,9 +430,31 @@ export type Floor = {
 export const GAPS_SHOWN = 20;
 export const WALK_CUT = "the walk was cut at it";
 
+const UNREAD_SUMMARY_FILES = 20;
+const UNREAD_INLINE_FILES = 5;
+
+const SKIP_CAUSE_LABEL: Record<UnreadSkipReason, string> = {
+  time: "over the search's time limit",
+  size: "over 16 MB",
+  unreadable: "not readable",
+  encoding: "not plain text",
+};
+
+// Order unread files mentioning a symbol: same family first, production before tests, nearest folder, then path.
+export function orderUnreadFiles(graph: Graph, seedFile: string, family: Family | null, files: readonly string[]): string[] {
+  return [...files].sort((a, b) => {
+    const aSame = family !== null && familyAt(graph, a) === family ? 0 : 1;
+    const bSame = family !== null && familyAt(graph, b) === family ? 0 : 1;
+    return aSame - bSame || Number(isTestPath(a)) - Number(isTestPath(b)) || distance(seedFile, a) - distance(seedFile, b) || a.localeCompare(b);
+  });
+}
+
+const fmtCount = (n: number): string => n.toLocaleString("en-US");
+
 export function floorOf(graph: Graph, seed: { id: string; name: string; file: string; kind?: ImpactKind | undefined }, cutAt: ReadonlySet<string>): Floor {
   const reasons: string[] = [];
   const general = new Set<string>();
+  let unreadResult: { files: string[]; total: number } | null = null;
   let places: Floor["places"] = [];
   const gaps: GapPlace[] = [];
   const seen = new Set<string>();
@@ -451,6 +473,10 @@ export function floorOf(graph: Graph, seed: { id: string; name: string; file: st
     reasons.push(reason);
     if (isGeneral) general.add(reason);
     places = places && at ? [...places, ...at.map((p) => ({ file: p.file, line: p.line }))] : null;
+  };
+  const whyFirst = (reason: string) => {
+    reasons.unshift(reason);
+    places = null;
   };
   // A count of calls with its first place knows every place only when it is one.
   const only = (p: Place & { count: number }) => (p.count === 1 ? [p] : null);
@@ -537,15 +563,61 @@ export function floorOf(graph: Graph, seed: { id: string; name: string; file: st
     }
   }
   const unread = graph.status.notRead.filter((n) => graph.projectOf(n.file) === project);
-  const notRead = unread.length;
-  // A file not read, or whose calls were not resolved, may pass the function to any code too.
-  for (const n of unread) sayAt("file-not-parsed", { file: n.file, line: 0 }, NEXT.notRead);
-  if (notRead > 0) why(`${notRead} ${notRead === 1 ? "file" : "files"} of its project ${notRead === 1 ? "was" : "were"} not read`, null, true);
-  // A file of its language in another project may import it (a workspace
-  // package, a relative path): what a file not read imports is not known.
   const elsewhere = graph.status.notRead.filter((n) => graph.projectOf(n.file) !== project && (family === null || familyAt(graph, n.file) === family));
-  for (const n of elsewhere) sayAt("file-not-parsed", { file: n.file, line: 0 }, NEXT.notRead);
-  if (elsewhere.length > 0) why(`${elsewhere.length} ${elsewhere.length === 1 ? "file" : "files"} of its language in another project ${elsewhere.length === 1 ? "was" : "were"} not read`, null, true);
+  const relevantUnread = [...unread, ...elsewhere];
+  const relevantTotal = relevantUnread.length;
+  const search = graph.unreadSearch;
+  if (relevantTotal > 0) {
+    if (!search || !search.asked.has(seed.id)) {
+      const notRead = unread.length;
+      for (const n of unread) sayAt("file-not-parsed", { file: n.file, line: 0 }, NEXT.notRead);
+      if (notRead > 0) why(`${notRead} ${notRead === 1 ? "file" : "files"} of its project ${notRead === 1 ? "was" : "were"} not read`, null, true);
+      for (const n of elsewhere) sayAt("file-not-parsed", { file: n.file, line: 0 }, NEXT.notRead);
+      if (elsewhere.length > 0) why(`${elsewhere.length} ${elsewhere.length === 1 ? "file" : "files"} of its language in another project ${elsewhere.length === 1 ? "was" : "were"} not read`, null, true);
+    } else {
+      const relevantSet = new Set(relevantUnread.map((n) => n.file));
+      const skippedByCause = new Map<UnreadSkipReason, string[]>();
+      let skippedCount = 0;
+      for (const n of relevantUnread) {
+        const sk = search.skipped.get(n.file);
+        if (sk) {
+          skippedCount++;
+          const list = skippedByCause.get(sk);
+          if (list) list.push(n.file);
+          else skippedByCause.set(sk, [n.file]);
+        }
+      }
+      const searchedCount = relevantTotal - skippedCount;
+      const rawFound = (search.found.get(seed.id) ?? []).filter((f) => relevantSet.has(f));
+      const ordered = rawFound.length > 0 ? orderUnreadFiles(graph, seed.file, family, rawFound) : [];
+      if (ordered.length > 0) unreadResult = { files: ordered.slice(0, UNREAD_SUMMARY_FILES), total: ordered.length };
+
+      const unsettle = search.asked.get(seed.id) ?? null;
+      if (unsettle !== null) {
+        for (const n of relevantUnread) sayAt("file-not-parsed", { file: n.file, line: 0 }, NEXT.notRead);
+        whyFirst(`${fmtCount(relevantTotal)} ${relevantTotal === 1 ? "file was" : "files were"} not read, and a text search cannot rule ${relevantTotal === 1 ? "it" : "them"} out: ${unsettle}`);
+      } else {
+        if (ordered.length > 0) {
+          for (const f of ordered) sayAt("file-not-parsed", { file: f, line: 0 }, NEXT.notRead);
+          const k = ordered.length;
+          const shownList = k > UNREAD_INLINE_FILES ? `the nearest: ${ordered.slice(0, UNREAD_INLINE_FILES).join(", ")}` : ordered.join(", ");
+          const verb = k === 1 ? "contains" : "contain";
+          const pron = k === 1 ? "it" : "them";
+          const ofSearched = searchedCount === 1 ? "1 file the graph did not read" : `${fmtCount(k)} of the ${fmtCount(searchedCount)} files the graph did not read`;
+          whyFirst(`${ofSearched} ${verb} the name \`${seed.name}\` (${shownList}), so open ${pron} for a call or a renamed export`);
+        } else if (searchedCount > 0) {
+          const lead = searchedCount === 1 ? "the 1 unread file searched does not contain" : `none of the ${fmtCount(searchedCount)} unread files searched contains`;
+          why(`${lead} the symbol's name, so a call there would be one that does not write it (computed, reflected, run by a library or a framework, or under a name the graph did not see)`, null, true);
+        }
+        for (const [cause, files] of skippedByCause) {
+          for (const f of files) sayAt("file-not-parsed", { file: f, line: 0 }, NEXT.notRead);
+          const m = files.length;
+          why(`${fmtCount(m)} ${m === 1 ? "file was" : "files were"} not read and not searched for the symbol's name (${SKIP_CAUSE_LABEL[cause]})`, null, true);
+        }
+        places = null;
+      }
+    }
+  }
   const unresolvedFiles = unresolvedFilesOf(graph);
   const importers = graph.importers.get(seed.file) ?? [];
   const unresolvedBudget = importers.filter((e) => unresolvedFiles.get(e.from) === "budget");
@@ -587,7 +659,7 @@ export function floorOf(graph: Graph, seed: { id: string; name: string; file: st
     sayAt(byMemory ? "memory" : "budget", self, byMemory ? NEXT.escapesCutMemory : NEXT.escapesCut);
     why(byMemory ? ESCAPES_CUT_MEMORY : ESCAPES_CUT, null, true);
   }
-  return { reasons, general, unread: null, places, gaps };
+  return { reasons, general, unread: unreadResult, places, gaps };
 }
 
 const gapKey = (g: GapPlace): string => `${g.cause}\u0000${g.file}\u0000${g.line}\u0000${g.next}`;

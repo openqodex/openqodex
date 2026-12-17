@@ -1,0 +1,449 @@
+import { readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import { getChange } from "@openqodex/core";
+import { buildGraph, detectImpact, floorOf, renderImpactBlock } from "../src/index.js";
+import { PACKET_DIR, writePacket } from "../src/review/packet.js";
+import { symbolKey } from "../src/render.js";
+import { openStore } from "../src/store/store.js";
+import { blobId } from "../src/capture/inventory.js";
+import { RepoReader } from "../src/safe-fs.js";
+import { searchUnread } from "../src/unread.js";
+import { commitAll, makeRepo, writeFiles } from "./helpers.js";
+import { removeTempDirs } from "../../../tests/temp-dirs.mjs";
+
+afterAll(removeTempDirs);
+
+const buildChanged = async (
+  files: Record<string, string>,
+  edits: Record<string, string>,
+  opts: Partial<Parameters<typeof buildGraph>[0]> = {},
+) => {
+  const root = makeRepo(files);
+  commitAll(root);
+  writeFiles(root, edits);
+  const change = await getChange({ repoRoot: root, scope: { uncommitted: true }, exclude: [] });
+  const graph = await buildGraph({
+    repoRoot: root,
+    store: null,
+    maxOrderMs: 0,
+    files: change.changedPaths,
+    base: { sha: change.baseSha, files: change.files },
+    ...opts,
+  });
+  const impact = detectImpact(graph, change);
+  return { root, change, graph, impact };
+};
+
+describe("per-symbol unread-file name search", () => {
+  it("names an unread file that writes the changed symbol's name in reason, unread.files and gaps (1)", async () => {
+    const { graph, impact } = await buildChanged(
+      {
+        "package.json": '{"name":"app","type":"module"}\n',
+        "src/lib.ts": "export function computeTax(x: number) { return x * 0.1; }\n",
+        "src/caller.ts": 'import { computeTax } from "./lib";\nexport const out = computeTax(10);\n',
+      },
+      { "src/lib.ts": "export function computeTax(x: number) { return x * 0.2; }\n" },
+      { maxFiles: 2 },
+    );
+    expect(graph.status.notRead.map((n) => n.file)).toContain("src/caller.ts");
+    const seed = impact.unknown.seeds.find((s) => s.seed.includes("#computeTax@"))!;
+    expect(seed.floor).toBe(true);
+    expect(seed.reasons[0]).toContain("contains the name `computeTax`");
+    expect(seed.reasons[0]).toContain("src/caller.ts");
+    expect(seed.unread).toEqual({ files: ["src/caller.ts"], total: 1 });
+    const sym = impact.symbols.find((s) => s.id === seed.seed)!;
+    const fl = floorOf(graph, { id: sym.id, name: sym.name, file: sym.file, kind: sym.kind }, new Set());
+    expect(fl.gaps.some((g) => g.file === "src/caller.ts")).toBe(true);
+  });
+
+  it("drops per-symbol unread warning when unread file does not contain the symbol's name (2)", async () => {
+    const { impact } = await buildChanged(
+      {
+        "package.json": '{"name":"app","type":"module"}\n',
+        "src/lib.ts": "export function computeTax(x: number) { return x * 0.1; }\n",
+        "src/other.ts": "export function unrelated() { return 42; }\n",
+      },
+      { "src/lib.ts": "export function computeTax(x: number) { return x * 0.2; }\n" },
+      { maxFiles: 2 },
+    );
+    const seed = impact.unknown.seeds.find((s) => s.seed.includes("#computeTax@"))!;
+    expect(seed.floor).toBe(true);
+    expect(seed.reasons).toEqual([]);
+    expect(seed.unread).toBeUndefined();
+    expect(impact.unknown.general?.some((g) => g.includes("does not contain the symbol's name"))).toBe(true);
+    const md = renderImpactBlock(impact);
+    expect(md).not.toContain("- The callers of `computeTax` are a floor:");
+    expect(md).toContain("- General limits, each said once for every symbol it holds for:");
+  });
+
+  it("searches an oversize file even when nothing else was cut (3)", async () => {
+    const pad = `// ${"x".repeat(3000)}\n`;
+    const withName = await buildChanged(
+      {
+        "package.json": '{"name":"app","type":"module"}\n',
+        "src/lib.ts": "export function formatPrice(n: number) { return String(n); }\n",
+        "src/big.ts": `${pad}export const a = formatPrice(1);\n`,
+      },
+      { "src/lib.ts": "export function formatPrice(n: number) { return `$${n}`; }\n" },
+      { maxFileBytes: 2048 },
+    );
+    const s1 = withName.impact.unknown.seeds.find((s) => s.seed.includes("#formatPrice@"))!;
+    expect(s1.reasons[0]).toContain("src/big.ts");
+    expect(s1.unread).toEqual({ files: ["src/big.ts"], total: 1 });
+
+    const withoutName = await buildChanged(
+      {
+        "package.json": '{"name":"app","type":"module"}\n',
+        "src/lib.ts": "export function formatPrice(n: number) { return String(n); }\n",
+        "src/big.ts": `${pad}export const a = 123;\n`,
+      },
+      { "src/lib.ts": "export function formatPrice(n: number) { return `$${n}`; }\n" },
+      { maxFileBytes: 2048 },
+    );
+    const s2 = withoutName.impact.unknown.seeds.find((s) => s.seed.includes("#formatPrice@"))!;
+    expect(s2.floor).toBe(true);
+    expect(s2.reasons).toEqual([]);
+    expect(withoutName.impact.unknown.general?.some((g) => g.includes("does not contain the symbol's name"))).toBe(true);
+  });
+
+  it("marks unread files skipped by time when maxSearchMs is 0 or clock expires midway (4)", async () => {
+    const zero = await buildChanged(
+      {
+        "package.json": '{"name":"app","type":"module"}\n',
+        "src/lib.ts": "export function calcScore(x: number) { return x; }\n",
+        "src/a.ts": "export const x = calcScore(1);\n",
+        "src/b.ts": "export const y = 2;\n",
+      },
+      { "src/lib.ts": "export function calcScore(x: number) { return x + 1; }\n" },
+      { maxFiles: 2, maxSearchMs: 0 },
+    );
+    expect(zero.impact.unknown.general?.some((g) => g.includes("over the search's time limit"))).toBe(true);
+
+    // Step clock stops midway after the first 64 files
+    const many: Record<string, string> = { "package.json": '{"name":"app","type":"module"}\n', "src/lib.ts": "export function needleSym() { return 1; }\n" };
+    for (let i = 0; i < 70; i++) {
+      const name = `src/f_${String(i).padStart(3, "0")}.ts`;
+      many[name] = i === 0 ? "export const hit = needleSym();\n" : `export const v${i} = ${i};\n`;
+    }
+    const root = makeRepo(many);
+    commitAll(root);
+    const reader = new RepoReader(root);
+    let ticks = 0;
+    const files = Array.from({ length: 70 }, (_, i) => `src/f_${String(i).padStart(3, "0")}.ts`);
+    const res = searchUnread({
+      files,
+      asked: [{ id: "src/lib.ts#needleSym@1:1", name: "needleSym", kind: "function", file: "src/lib.ts", lang: "typescript", snapshot: "current" }],
+      facts: [],
+      defaultExports: new Map(),
+      reader,
+      now: () => {
+        ticks++;
+        return ticks <= 2 ? 0 : 100;
+      },
+      limitMs: 50,
+    });
+    expect(res.found.get("src/lib.ts#needleSym@1:1")).toEqual(["src/f_000.ts"]);
+    expect(res.skipped.get("src/f_064.ts")).toBe("time");
+    expect(res.skipped.size).toBe(6);
+  });
+
+  it("marks files over maxBytes, containing a NUL byte, or replaced by a symlink as skipped (5)", async () => {
+    const root = makeRepo({
+      "src/big.ts": "x".repeat(200),
+      "src/bin.ts": "hello",
+      "src/link.ts": "export const a = 1;\n",
+      "src/target.ts": "export const target = 1;\n",
+    });
+    commitAll(root);
+    writeFileSync(join(root, "src/bin.ts"), Buffer.from([0x61, 0x00, 0x62]));
+    unlinkSync(join(root, "src/link.ts"));
+    symlinkSync(join(root, "src/target.ts"), join(root, "src/link.ts"));
+    const res = searchUnread({
+      files: ["src/big.ts", "src/bin.ts", "src/link.ts"],
+      asked: [{ id: "src/lib.ts#foo@1:1", name: "foo", kind: "function", file: "src/lib.ts", lang: "typescript", snapshot: "current" }],
+      facts: [],
+      defaultExports: new Map(),
+      reader: new RepoReader(root),
+      now: () => 0,
+      limitMs: 1000,
+      maxBytes: 100,
+    });
+    expect(res.skipped.get("src/big.ts")).toBe("size");
+    expect(res.skipped.get("src/bin.ts")).toBe("encoding");
+    expect(res.skipped.get("src/link.ts")).toBe("unreadable");
+  });
+
+  it("searches two-letter names, common names like save, and the 250th changed name (6)", async () => {
+    const fns = [
+      "export function ok() { return 1; }",
+      "export function save() { return 2; }",
+      ...Array.from({ length: 255 }, (_, i) => `export function fn_${i}() { return ${i}; }`),
+    ].join("\n") + "\n";
+    const edited = fns.replace("return 1;", "return 10;").replace("return 2;", "return 20;").replace("return 249;", "return 999;");
+    const { impact } = await buildChanged(
+      {
+        "package.json": '{"name":"app","type":"module"}\n',
+        "src/lib.ts": fns,
+        "src/u1.ts": 'import { ok } from "./lib";\nexport const a = ok();\n',
+        "src/u2.ts": 'import { save } from "./lib";\nexport const b = save();\n',
+        "src/u3.ts": 'import { fn_249 } from "./lib";\nexport const c = fn_249();\n',
+      },
+      { "src/lib.ts": edited },
+      { maxFiles: 2 },
+    );
+    expect(impact.unknown.seeds.find((s) => s.seed.includes("#ok@"))?.unread?.files).toContain("src/u1.ts");
+    expect(impact.unknown.seeds.find((s) => s.seed.includes("#save@"))?.unread?.files).toContain("src/u2.ts");
+    expect(impact.unknown.seeds.find((s) => s.seed.includes("#fn_249@"))?.unread?.files).toContain("src/u3.ts");
+  });
+
+  it("finds Ruby ?, !, = and JS #private names, while marking <=> and non-ASCII unsearchable (7)", async () => {
+    const root = makeRepo({
+      "app/a.rb": "def active?; true; end\ndef save!; true; end\ndef name=(v); @n = v; end\ndef <=>(o); 0; end\n",
+      "app/u.rb": "puts active?\nsave!\nobj.name = 1\n",
+      "src/b.ts": "export class Box { #secret() { return 1; } }\nexport function café() { return 2; }\n",
+      "src/u.ts": "class X { run(b: any) { return b.#secret(); } }\n",
+    });
+    commitAll(root);
+    const res = searchUnread({
+      files: ["app/u.rb", "src/u.ts"],
+      asked: [
+        { id: "app/a.rb#active?@1:1", name: "active?", kind: "method", file: "app/a.rb", lang: "ruby", snapshot: "current" },
+        { id: "app/a.rb#save!@2:1", name: "save!", kind: "method", file: "app/a.rb", lang: "ruby", snapshot: "current" },
+        { id: "app/a.rb#name=@3:1", name: "name=", kind: "method", file: "app/a.rb", lang: "ruby", snapshot: "current" },
+        { id: "src/b.ts#Box.#secret@1:20", name: "#secret", kind: "method", file: "src/b.ts", lang: "typescript", snapshot: "current" },
+        { id: "app/a.rb#<=>@4:1", name: "<=>", kind: "method", file: "app/a.rb", lang: "ruby", snapshot: "current" },
+        { id: "src/b.ts#café@2:1", name: "café", kind: "function", file: "src/b.ts", lang: "typescript", snapshot: "current" },
+      ],
+      facts: [],
+      defaultExports: new Map(),
+      reader: new RepoReader(root),
+      now: () => 0,
+      limitMs: 1000,
+    });
+    expect(res.asked.get("app/a.rb#active?@1:1")).toBeNull();
+    expect(res.found.get("app/a.rb#active?@1:1")).toEqual(["app/u.rb"]);
+    expect(res.asked.get("app/a.rb#save!@2:1")).toBeNull();
+    expect(res.found.get("app/a.rb#save!@2:1")).toEqual(["app/u.rb"]);
+    expect(res.asked.get("app/a.rb#name=@3:1")).toBeNull();
+    expect(res.found.get("app/a.rb#name=@3:1")).toEqual(["app/u.rb"]);
+    expect(res.asked.get("src/b.ts#Box.#secret@1:20")).toBeNull();
+    expect(res.found.get("src/b.ts#Box.#secret@1:20")).toEqual(["src/u.ts"]);
+    expect(res.asked.get("app/a.rb#<=>@4:1")).toContain("not one a text search can settle");
+    expect(res.asked.get("src/b.ts#café@2:1")).toContain("not one a text search can settle");
+  });
+
+  it("keeps the cannot-settle warning for a JS/TS default export (8)", async () => {
+    const { impact } = await buildChanged(
+      {
+        "package.json": '{"name":"app","type":"module"}\n',
+        "src/lib.ts": "export default function greetUser() { return 1; }\n",
+        "src/other.ts": 'import somethingElse from "./lib";\nexport const r = somethingElse();\n',
+      },
+      { "src/lib.ts": "export default function greetUser() { return 2; }\n" },
+      { maxFiles: 2 },
+    );
+    const seed = impact.unknown.seeds.find((s) => s.seed.includes("#greetUser@"))!;
+    expect(seed.floor).toBe(true);
+    expect(seed.reasons[0]).toContain("default export");
+  });
+
+  it("follows export { a as b } and import { a as b }; export { b } into unread callers (9)", async () => {
+    const case1 = await buildChanged(
+      {
+        "package.json": '{"name":"app","type":"module"}\n',
+        "src/a.ts": "export function origAlpha() { return 1; }\n",
+        "src/barrel.ts": 'export { origAlpha as aliasBeta } from "./a";\n',
+        "src/z_unread.ts": 'import { aliasBeta } from "./barrel";\nexport const x = aliasBeta();\n',
+      },
+      { "src/a.ts": "export function origAlpha() { return 2; }\n" },
+      { maxFiles: 3 },
+    );
+    const s1 = case1.impact.unknown.seeds.find((s) => s.seed.includes("#origAlpha@"))!;
+    expect(s1.unread?.files).toContain("src/z_unread.ts");
+
+    const case2 = await buildChanged(
+      {
+        "package.json": '{"name":"app","type":"module"}\n',
+        "src/a.ts": "export function origGamma() { return 1; }\n",
+        "src/barrel.ts": 'import { origGamma as localDelta } from "./a";\nexport { localDelta };\n',
+        "src/z_unread.ts": 'import { localDelta } from "./barrel";\nexport const x = localDelta();\n',
+      },
+      { "src/a.ts": "export function origGamma() { return 2; }\n" },
+      { maxFiles: 3 },
+    );
+    const s2 = case2.impact.unknown.seeds.find((s) => s.seed.includes("#origGamma@"))!;
+    expect(s2.unread?.files).toContain("src/z_unread.ts");
+  });
+
+  it("names an unread barrel that renames a to b (10)", async () => {
+    const { impact } = await buildChanged(
+      {
+        "package.json": '{"name":"app","type":"module"}\n',
+        "src/a.ts": "export function origSym() { return 1; }\n",
+        "src/z_barrel.ts": 'export { origSym as renamedSym } from "./a";\n',
+        "src/z_caller.ts": 'import { renamedSym } from "./z_barrel";\nexport const x = renamedSym();\n',
+      },
+      { "src/a.ts": "export function origSym() { return 2; }\n" },
+      { maxFiles: 2 },
+    );
+    const seed = impact.unknown.seeds.find((s) => s.seed.includes("#origSym@"))!;
+    expect(seed.unread?.files).toContain("src/z_barrel.ts");
+    expect(seed.reasons[0]).toContain("renamed export");
+  });
+
+  it("cannot settle constructors and language-implicit methods across languages (11)", async () => {
+    const root = makeRepo({ "src/u.ts": "export const x = 1;\n" });
+    commitAll(root);
+    const res = searchUnread({
+      files: ["src/u.ts"],
+      asked: [
+        { id: "src/a.ts#Box.constructor@2:3", name: "constructor", kind: "method", file: "src/a.ts", lang: "typescript", snapshot: "current" },
+        { id: "pkg/a.py#Box.__eq__@2:5", name: "__eq__", kind: "method", file: "pkg/a.py", lang: "python", snapshot: "current" },
+        { id: "app/a.rb#Box.to_s@2:3", name: "to_s", kind: "method", file: "app/a.rb", lang: "ruby", snapshot: "current" },
+        { id: "src/A.java#A.close@2:3", name: "close", kind: "method", file: "src/A.java", lang: "java", snapshot: "current" },
+        { id: "pkg/a.go#T.MarshalJSON@2:1", name: "MarshalJSON", kind: "method", file: "pkg/a.go", lang: "go", snapshot: "current" },
+        { id: "src/A.java#A.A@2:3", name: "A", kind: "method", file: "src/A.java", lang: "java", snapshot: "current" },
+      ],
+      facts: [],
+      defaultExports: new Map(),
+      reader: new RepoReader(root),
+      now: () => 0,
+      limitMs: 1000,
+    });
+    expect(res.asked.get("src/a.ts#Box.constructor@2:3")).toContain("constructor");
+    expect(res.asked.get("src/A.java#A.A@2:3")).toContain("constructor");
+    expect(res.asked.get("pkg/a.py#Box.__eq__@2:5")).toContain("language can run it");
+    expect(res.asked.get("app/a.rb#Box.to_s@2:3")).toContain("language can run it");
+    expect(res.asked.get("src/A.java#A.close@2:3")).toContain("language can run it");
+    expect(res.asked.get("pkg/a.go#T.MarshalJSON@2:1")).toContain("language can run it");
+  });
+
+  it("finds Python private __save called as _Repo__save in an unread file (12)", async () => {
+    const { impact } = await buildChanged(
+      {
+        "pkg/repo.py": "class Repo:\n    def __save(self):\n        return 1\n",
+        "pkg/z_use.py": "def run(r):\n    return r._Repo__save()\n",
+      },
+      { "pkg/repo.py": "class Repo:\n    def __save(self):\n        return 2\n" },
+      { maxFiles: 2 },
+    );
+    const seed = impact.unknown.seeds.find((s) => s.seed.includes("#Repo.__save@"))!;
+    expect(seed.unread?.files).toContain("pkg/z_use.py");
+  });
+
+  it("names an unread caller of a removed function under its base name (13)", async () => {
+    const { impact } = await buildChanged(
+      {
+        "package.json": '{"name":"app","type":"module"}\n',
+        "src/lib.ts": "export function goneHelper() { return 1; }\nexport function keepHelper() { return 2; }\n",
+        "src/z_caller.ts": 'import { goneHelper } from "./lib";\nexport const x = goneHelper();\n',
+      },
+      { "src/lib.ts": "export function keepHelper() { return 2; }\n" },
+      { maxFiles: 2 },
+    );
+    const seed = impact.unknown.seeds.find((s) => s.seed.includes("base:src/lib.ts#goneHelper@"))!;
+    expect(seed.floor).toBe(true);
+    expect(seed.unread?.files).toContain("src/z_caller.ts");
+    expect(seed.reasons[0]).toContain("src/z_caller.ts");
+  });
+
+  it("names an unread caller of a first-hop caller in walked-through reasons without general text (14)", async () => {
+    const { impact } = await buildChanged(
+      {
+        "package.json": '{"name":"app","type":"module"}\n',
+        "src/leaf.ts": "export function leafWork() { return 1; }\n",
+        "src/mid.ts": 'import { leafWork } from "./leaf";\nexport function midCaller() { return leafWork(); }\n',
+        "src/z_top.ts": 'import { midCaller } from "./mid";\nexport const x = midCaller();\n',
+      },
+      { "src/leaf.ts": "export function leafWork() { return 2; }\n" },
+      { maxFiles: 3 },
+    );
+    const seed = impact.unknown.seeds.find((s) => s.seed.includes("#leafWork@"))!;
+    expect(seed.reasons.some((r) => r.includes("callers of `midCaller`") && r.includes("src/z_top.ts"))).toBe(true);
+    expect(seed.reasons.some((r) => r.includes("does not contain the symbol's name"))).toBe(false);
+  });
+
+  it("produces identical seeds and general texts in inventory mode without .git (15)", async () => {
+    const files = {
+      "package.json": '{"name":"app","type":"module"}\n',
+      "src/lib.ts": "export function invHelper() { return 1; }\n",
+      "src/z_use.ts": 'import { invHelper } from "./lib";\nexport const x = invHelper();\n',
+      "src/z_other.ts": "export const y = 2;\n",
+    };
+    const { root, change, impact: gitImpact } = await buildChanged(
+      files,
+      { "src/lib.ts": "export function invHelper() { return 2; }\n" },
+      { maxFiles: 2 },
+    );
+    // Without `base`, the changed file uses 1 parse instead of 2; cap at 1 so both builds leave the exact same 2 files unread.
+    const invGraph = await buildGraph({
+      repoRoot: root,
+      store: null,
+      maxFiles: 1,
+      maxOrderMs: 0,
+      files: change.changedPaths,
+      inventory: Object.entries(files).map(([p, content]) => ({
+        path: p,
+        blob: blobId(Buffer.from(p === "src/lib.ts" ? "export function invHelper() { return 2; }\n" : content)),
+      })),
+    });
+    const invImpact = detectImpact(invGraph, change);
+    expect(invImpact.unknown.seeds).toEqual(gitImpact.unknown.seeds);
+    expect(invImpact.unknown.general).toEqual(gitImpact.unknown.general);
+  });
+
+  it("never opens or names a file left out by only (16)", async () => {
+    const { graph, impact } = await buildChanged(
+      {
+        "package.json": '{"name":"app","type":"module"}\n',
+        "src/lib.ts": "export function scopedFn() { return 1; }\n",
+        "src/included_unread.ts": "export const y = 2;\n",
+        "excluded/secret_use.ts": "export const x = scopedFn();\n",
+      },
+      { "src/lib.ts": "export function scopedFn() { return 2; }\n" },
+      { only: ["package.json", "src/lib.ts", "src/included_unread.ts"], maxFiles: 2 },
+    );
+    expect(graph.unreadSearch?.found.get(impact.touched[0]!)).toBeUndefined();
+    const seed = impact.unknown.seeds.find((s) => s.seed.includes("#scopedFn@"))!;
+    expect(seed.unread).toBeUndefined();
+    expect(JSON.stringify(impact)).not.toContain("secret_use.ts");
+  });
+
+  it("redacts a secret-shaped unread path in the review packet (17)", async () => {
+    const secret = "sk_live_secretTokenValue123456";
+    const secretPath = `src/${secret}.ts`;
+    const { root, change, graph, impact } = await buildChanged(
+      {
+        "package.json": '{"name":"app","type":"module"}\n',
+        "src/lib.ts": "export function secretCheckFn() { return 1; }\n",
+        [secretPath]: 'import { secretCheckFn } from "./lib";\nexport const x = secretCheckFn();\n',
+      },
+      { "src/lib.ts": "export function secretCheckFn() { return 2; }\n" },
+      { maxFiles: 2 },
+    );
+    const seed = impact.touched.find((id) => id.includes("secretCheckFn"))!;
+    await writePacket({ root, repoRoot: root, graph, impact, baseSha: change.baseSha, secrets: [secret] });
+    const raw = readFileSync(join(root, PACKET_DIR, `callers/${symbolKey(seed)}.json`), "utf8");
+    expect(raw).not.toContain(secret);
+  });
+
+  it("skips unreadSearch on a build with no change and when loading a kept index (18)", async () => {
+    const root = makeRepo({
+      "package.json": '{"name":"app","type":"module"}\n',
+      "src/a.ts": "export function alpha() { return 1; }\n",
+      "src/b.ts": "export const b = 2;\n",
+    });
+    commitAll(root);
+    const noChange = await buildGraph({ repoRoot: root, store: null, maxFiles: 1 });
+    expect(noChange.unreadSearch).toBeUndefined();
+    const fl = floorOf(noChange, { id: noChange.defsByFile.get("src/a.ts")![0]!.id, name: "alpha", file: "src/a.ts", kind: "function" }, new Set());
+    expect(fl.reasons.some((r) => r.includes("of its project was not read"))).toBe(true);
+
+    const opened = await openStore(root, { home: join(root, ".openqodex-test-home") });
+    expect(opened.store).not.toBeNull();
+    await buildGraph({ repoRoot: root, store: opened.store, mode: "fresh" });
+    const loaded = await buildGraph({ repoRoot: root, store: opened.store });
+    expect(loaded.unreadSearch).toBeUndefined();
+  });
+});

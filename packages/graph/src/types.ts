@@ -514,6 +514,18 @@ export const ESCAPES_CUT_MEMORY = "the memory bound was reached before every way
 // An eligible file the graph did not read, and why.
 export type NotRead = { file: string; reason: "size" | "budget" | "parse-cap" | "memory" | "parse-error" | "slow-parse" | "unreadable" };
 
+export type UnreadSkipReason = "time" | "size" | "unreadable" | "encoding";
+
+// Which unread files name which symbols (unread.ts). In memory only.
+export type UnreadSearch = {
+  // Symbol id to why a text search cannot settle it, or null when it can.
+  asked: Map<string, string | null>;
+  // Symbol id to the unread files that contain a name of it. No entry: none.
+  found: Map<string, string[]>;
+  // Unread files whose text was not searched, and why.
+  skipped: Map<string, UnreadSkipReason>;
+};
+
 export type GraphStatus = {
   status: "ok" | "partial";
   reason: string | null;
@@ -574,6 +586,8 @@ export type Graph = {
   // What the framework plugins found (frameworks/stage.ts); absent when the
   // framework stage did not run. Read through frameworks/layer.ts.
   frameworks?: FrameworkData;
+  // Per-symbol text search of unread files (unread.ts). In memory only.
+  unreadSearch?: UnreadSearch;
 };
 
 export type HotSymbol = { symbol: GraphNode; callers: number; sites: number; files: number };

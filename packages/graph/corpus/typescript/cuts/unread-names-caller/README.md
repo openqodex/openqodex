@@ -1,0 +1,1 @@
+src/generated/catalog.ts is over the 2 KB size cap and calls formatOrder. The unread-file text search locates formatOrder in src/generated/catalog.ts while keeping formatOrder on a floor and disclosing the size cut.

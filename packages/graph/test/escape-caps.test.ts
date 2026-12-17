@@ -127,6 +127,7 @@ const EXCUSED: Record<string, Excuse> = {
   "review/packet.ts#MAX_BASE_BYTES": { kind: "no-caller", why: "what the review packet writes beside the callers it lists; no caller is dropped" },
   "review/packet.ts#MAX_BASE_LINES": { kind: "no-caller", why: "what the review packet writes beside the callers it lists; no caller is dropped" },
   "review/packet.ts#MAX_UNKNOWNS": { kind: "no-caller", why: "what the review packet writes beside the callers it lists; no caller is dropped" },
+  "review/packet.ts#MAX_UNREAD_PACKET_FILES": { kind: "no-caller", why: "what the review packet lists for unread files naming a symbol; the total count is kept and no caller is dropped" },
   "safe-fs.ts#MAX_ITEMS": { kind: "no-caller", why: "saved facts past it fail their check and the file is parsed again" },
   "store/leases.ts#LEASE_MAX_BYTES": { kind: "no-caller", why: "the largest file of the graph's folder kept or read back; a larger one is not kept or reads as absent, and the graph is built again" },
   "store/lock.ts#MAX_PID": { kind: "no-caller", why: "the largest process id a lock file may name; no call is read through it" },
@@ -143,6 +144,7 @@ const EXCUSED: Record<string, Excuse> = {
   "test-timing.ts#MAX_REPEATS": { kind: "no-caller", why: "a helper of the speed tests, not code the graph runs" },
   "types.ts#MAX_AMBIENT_NAMES": { kind: "no-caller", why: "a global name past it is not vouched for as plain data, which can only add a floor" },
   "types.ts#MAX_FACT_STRING": { kind: "no-caller", why: "saved facts with a longer string fail their check and are parsed again; a longer global name is not vouched for, which only adds a floor" },
+  "unread.ts#MAX_SEARCH_MS": { kind: "elsewhere", why: "unread-names.test.ts (4): stops the unread-file text search and counts the remaining files as not searched" },
 };
 
 // A cap's name: a word of it is MAX, CAP, BUDGET, LIMIT or STEPS.
