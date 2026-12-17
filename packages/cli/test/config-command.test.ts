@@ -86,11 +86,18 @@ describe("openqodex config and doctor Your settings", () => {
     expect(r.stdout).not.toMatch(/\([^)]*\([^)]*\)\)/);
   });
 
-  it("doctor reports openqodex_telemetry 0 when a test-runner marker is set, even with OPENQODEX_TELEMETRY=1", () => {
+  it("doctor reports openqodex_telemetry 0 when a test-runner marker or machine config disables it, even with OPENQODEX_TELEMETRY=1", () => {
     const s = sandbox({ ".openqodex/config.yaml": "version: 1\n" });
     const r = cli(s, ["doctor"], { env: { VITEST: "true", JEST_WORKER_ID: undefined, OPENQODEX_TEST_OWNER: undefined, OPENQODEX_TELEMETRY: "1" } });
     expect(r.status, r.stderr).toBe(0);
     const yourSettings = r.stdout.slice(r.stdout.indexOf("Your settings"), r.stdout.indexOf("\nUpdates"));
     expect(yourSettings).toMatch(/openqodex_telemetry +0 \(environment: VITEST\)/);
+
+    mkdirSync(s.oqHome, { recursive: true, mode: 0o700 });
+    writeFileSync(join(s.oqHome, "config.yaml"), "openqodex_telemetry: 0\n", { mode: 0o600 });
+    const cfgOff = cli(s, ["doctor"], { env: { VITEST: undefined, JEST_WORKER_ID: undefined, OPENQODEX_TEST_OWNER: undefined, OPENQODEX_TELEMETRY: "1" } });
+    expect(cfgOff.status, cfgOff.stderr).toBe(0);
+    const cfgSettings = cfgOff.stdout.slice(cfgOff.stdout.indexOf("Your settings"), cfgOff.stdout.indexOf("\nUpdates"));
+    expect(cfgSettings).toMatch(/openqodex_telemetry +0 \(machine config\)/);
   });
 });

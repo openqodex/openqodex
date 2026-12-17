@@ -191,12 +191,12 @@ export function userSettings(home: string, env: NodeJS.ProcessEnv, repo: string 
     telemetry = { key: "openqodex_telemetry", value: "0", source: `environment: ${ciMarker}` };
   } else if (testMarker !== undefined) {
     telemetry = { key: "openqodex_telemetry", value: "0", source: `environment: ${testMarker}` };
-  } else if (envTelemetryOn) {
-    telemetry = { key: "openqodex_telemetry", value: "1", source: "environment: OPENQODEX_TELEMETRY" };
   } else if (config.error !== null) {
     telemetry = { key: "openqodex_telemetry", value: "0", source: `${file} cannot be used` };
   } else if (set(v.openqodex_telemetry)) {
     telemetry = { key: "openqodex_telemetry", value: telemetryValue(v.openqodex_telemetry) === "on" ? "1" : "0", source: file };
+  } else if (envTelemetryOn) {
+    telemetry = { key: "openqodex_telemetry", value: "1", source: "environment: OPENQODEX_TELEMETRY" };
   } else {
     telemetry = { key: "openqodex_telemetry", value: "1", source: "default" };
   }
