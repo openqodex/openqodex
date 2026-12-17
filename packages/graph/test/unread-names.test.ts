@@ -494,8 +494,15 @@ describe("per-symbol unread-file name search", () => {
           "package app;",
           "public interface Greeter { String greet(String name); }",
           "public interface TwoMethods { void a(); void b(); }",
+          "public interface Visitor { void visit(String a); void visit(Integer b); }",
+          "public interface Printer<T> { String toString(T t); }",
+          "public interface BaseDefault { default void run() {} }",
+          "public interface ReAbstract extends BaseDefault { void run(); }",
           "public interface Marker {}",
-          "public @interface Tag { String value(); }",
+          "@Retention(RetentionPolicy.RUNTIME)",
+          "public @interface Tag {",
+          "  String value();",
+          "}",
           "public interface ExtSub extends Runnable {}",
         ].join("\n") + "\n",
         "src/ZUse.java": "package app;\npublic class ZUse {\n  void run() {}\n}\n",
@@ -505,9 +512,16 @@ describe("per-symbol unread-file name search", () => {
           "package app;",
           "public interface Greeter { String greet(String name); } // 1",
           "public interface TwoMethods { void a(); void b(); } // 2",
-          "public interface Marker {} // 3",
-          "public @interface Tag { String value(); } // 4",
-          "public interface ExtSub extends Runnable {} // 5",
+          "public interface Visitor { void visit(String a); void visit(Integer b); } // 3",
+          "public interface Printer<T> { String toString(T t); } // 4",
+          "public interface BaseDefault { default void run() {} } // 5",
+          "public interface ReAbstract extends BaseDefault { void run(); } // 6",
+          "public interface Marker {} // 7",
+          "@Retention(RetentionPolicy.RUNTIME) // 8",
+          "public @interface Tag {",
+          "  String value();",
+          "}",
+          "public interface ExtSub extends Runnable {} // 9",
         ].join("\n") + "\n",
       },
       { maxFiles: 1 },
@@ -518,6 +532,17 @@ describe("per-symbol unread-file name search", () => {
 
     const twoSeed = javaCase.impact.unknown.seeds.find((s) => s.seed.includes("#TwoMethods@"))!;
     expect(twoSeed.reasons.some((r) => r.includes("lambda"))).toBe(false);
+
+    const visitorSeed = javaCase.impact.unknown.seeds.find((s) => s.seed.includes("#Visitor@"))!;
+    expect(visitorSeed.reasons.some((r) => r.includes("lambda"))).toBe(false);
+
+    const printerSeed = javaCase.impact.unknown.seeds.find((s) => s.seed.includes("#Printer@"))!;
+    expect(printerSeed.floor).toBe(true);
+    expect(printerSeed.reasons[0]).toContain("Java functional interface");
+
+    const reAbsSeed = javaCase.impact.unknown.seeds.find((s) => s.seed.includes("#ReAbstract@"))!;
+    expect(reAbsSeed.floor).toBe(true);
+    expect(reAbsSeed.reasons[0]).toContain("Java functional interface");
 
     const markerSeed = javaCase.impact.unknown.seeds.find((s) => s.seed.includes("#Marker@"))!;
     expect(markerSeed.reasons.some((r) => r.includes("lambda"))).toBe(false);
@@ -560,14 +585,14 @@ describe("per-symbol unread-file name search", () => {
     expect(seed.reasons[0]).toContain("cannot rule");
   });
 
-  it("does not leak a JS default export alias onto a same-named non-JS symbol (22)", async () => {
+  it("does not leak JS export aliases (default or renamed) onto same-named non-JS symbols (22)", async () => {
     const { graph, impact } = await buildChanged(
       {
         "go.mod": "module example.com/app\n\ngo 1.22\n",
         "package.json": '{"name":"app","type":"module"}\n',
         "a/cfg.go": "package a\n\nfunc Config() int { return 1 }\n",
-        "b_web/index.ts": "const Config = 1;\nexport { Config as default };\n",
-        "z/other.go": "package z\n\nfunc Pick(n int) int {\n\tswitch n {\n\tdefault:\n\t\treturn 0\n\t}\n}\n",
+        "b_web/index.ts": "const Config = 1;\nexport { Config as default, Config as Settings };\n",
+        "z/other.go": "package z\n\nfunc Pick(n int) int {\n\tSettings := n\n\tswitch Settings {\n\tdefault:\n\t\treturn 0\n\t}\n}\n",
       },
       { "a/cfg.go": "package a\n\nfunc Config() int { return 2 }\n" },
       { maxFiles: 3, maxOrderMs: 0 },

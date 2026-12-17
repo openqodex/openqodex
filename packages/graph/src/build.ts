@@ -866,7 +866,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
         for (const d of facts.defs) {
           const id = `${prefix}${symbolId(file, d)}`;
           if (facts.lang === "java" && d.iface) {
-            javaDefById.set(id, { file, def: d, facts, prefix });
+            if (!d.annotation) javaDefById.set(id, { file, def: d, facts, prefix });
             continue;
           }
           const isProto = facts.lang === "python" && d.kind === "class" && ((d.bases ?? []).some((b) => b.name === "Protocol") || (d.dynamicBases ?? []).some((b) => b.head?.name === "Protocol"));
@@ -885,26 +885,13 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
         noteStructural(b.file, b.facts, "base:");
       }
       if (javaDefById.size > 0) {
-        const JAVA_OBJECT_METHODS = new Set(["equals", "hashCode", "toString"]);
-        const fileLinesCache = new Map<string, string[] | null>();
-        const isJavaAnnotation = (file: string, line: number, prefix: string): boolean => {
-          if (prefix !== "") return false;
-          let lines = fileLinesCache.get(file);
-          if (lines === undefined) {
-            const buf = reader.readBytes(file, maxFileBytes);
-            lines = buf ? buf.toString("utf8").split("\n") : null;
-            fileLinesCache.set(file, lines);
-          }
-          const src = lines?.[line - 1] ?? "";
-          return /@interface\b/.test(src);
-        };
+        const JAVA_OBJECT_SIGS = new Set(["equals/1", "hashCode/0", "toString/0"]);
         for (const [id, entry] of javaDefById) {
           if (!askedIds.has(id)) continue;
-          if (isJavaAnnotation(entry.file, entry.def.line, entry.prefix)) continue;
           const visited = new Set<string>();
           const queue: string[] = [id];
-          const abstractMethods = new Set<string>();
-          const concreteMethods = new Set<string>();
+          const decided = new Map<string, { kind: "abstract" | "concrete"; count: number }>();
+          let totalAbstract = 0;
           let hasUnresolvedBase = entry.prefix !== "" && entry.def.bases.length > 0;
           while (queue.length > 0) {
             const cur = queue.shift() as string;
@@ -916,12 +903,29 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
               continue;
             }
             const fullOwner = info.def.owner ? `${info.def.owner}.${info.def.name}` : info.def.name;
+            const ownAbs = new Map<string, number>();
+            const ownConc = new Set<string>();
             for (const m of info.facts.defs) {
               if (m.owner !== fullOwner || m.kind !== "method") continue;
-              if (JAVA_OBJECT_METHODS.has(m.name)) continue;
               const sig = `${m.name}/${m.params?.length ?? 0}`;
-              if (m.abstract) abstractMethods.add(sig);
-              else if (!m.static) concreteMethods.add(sig);
+              if (JAVA_OBJECT_SIGS.has(sig)) continue;
+              if (m.abstract) ownAbs.set(sig, (ownAbs.get(sig) ?? 0) + 1);
+              else if (!m.static) ownConc.add(sig);
+            }
+            for (const [sig, count] of ownAbs) {
+              const prev = decided.get(sig);
+              if (prev === undefined) {
+                totalAbstract += count;
+                decided.set(sig, { kind: "abstract", count });
+              } else if (prev.kind === "abstract" && count > prev.count) {
+                totalAbstract += count - prev.count;
+                decided.set(sig, { kind: "abstract", count });
+              } else if (prev.kind === "concrete" && count > 1) {
+                hasUnresolvedBase = true;
+              }
+            }
+            for (const sig of ownConc) {
+              if (!decided.has(sig)) decided.set(sig, { kind: "concrete", count: 1 });
             }
             if (info.prefix === "") {
               const extEdges = (graphOut.get(cur) ?? []).filter((e) => e.kind === "inherits");
@@ -929,10 +933,9 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
               for (const e of extEdges) if (!visited.has(e.to)) queue.push(e.to);
             }
           }
-          const remaining = [...abstractMethods].filter((sig) => !concreteMethods.has(sig)).length;
-          if (!hasUnresolvedBase && remaining === 1) {
+          if (!hasUnresolvedBase && totalAbstract === 1) {
             structuralReasons.set(id, "it is a Java functional interface, so a lambda or method reference can implement it without writing its name");
-          } else if (hasUnresolvedBase && remaining <= 1) {
+          } else if (hasUnresolvedBase && totalAbstract <= 1) {
             structuralReasons.set(id, "it is a Java interface whose super-interfaces could not all be checked, so a lambda may implement it without writing its name");
           }
         }

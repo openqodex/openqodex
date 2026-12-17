@@ -6,7 +6,7 @@
 // were not searched.
 import type { ImpactKind } from "@openqodex/core";
 import type { RepoReader } from "./safe-fs.js";
-import type { FileFacts, GraphEdge, GraphNode, Lang, Miss, UnreadSearch, UnreadSkipReason } from "./types.js";
+import type { Family, FileFacts, GraphEdge, GraphNode, Lang, Miss, UnreadSearch, UnreadSkipReason } from "./types.js";
 import { familyOf } from "./types.js";
 
 export const SEARCH_MS = 0.1; // ms kept per unread file
@@ -103,11 +103,16 @@ export function symbolsToAsk(
   return [...out.values()];
 }
 
-// Name-to-renamed-names map across every read file and base version.
-export function renamesOf(facts: Iterable<FileFacts>): Map<string, Set<string>> {
-  const map = new Map<string, Set<string>>();
-  const link = (from: string, to: string) => {
+// Name-to-renamed-names map across every read file and base version, partitioned by language family.
+export function renamesOf(facts: Iterable<FileFacts>): Map<Family, Map<string, Set<string>>> {
+  const byFamily = new Map<Family, Map<string, Set<string>>>();
+  const link = (family: Family, from: string, to: string) => {
     if (from === "" || to === "" || from === to || from === "default") return;
+    let map = byFamily.get(family);
+    if (!map) {
+      map = new Map<string, Set<string>>();
+      byFamily.set(family, map);
+    }
     let set = map.get(from);
     if (!set) {
       set = new Set();
@@ -117,10 +122,11 @@ export function renamesOf(facts: Iterable<FileFacts>): Map<string, Set<string>> 
   };
 
   for (const f of facts) {
+    const family = familyOf(f.lang);
     const exportedLocals = new Set<string>();
     for (const e of f.exportsLocal) {
       exportedLocals.add(e.local);
-      link(e.local, e.exported);
+      link(family, e.local, e.exported);
     }
     const importedLocals = new Set<string>();
     for (const imp of f.imports) {
@@ -128,16 +134,16 @@ export function renamesOf(facts: Iterable<FileFacts>): Map<string, Set<string>> 
         if (pair.imported === "default") continue;
         importedLocals.add(pair.local);
         if (pair.imported !== pair.local && (imp.reexport || f.lang === "python" || exportedLocals.has(pair.local) || f.defaultExport === pair.local)) {
-          link(pair.imported, pair.local);
+          link(family, pair.imported, pair.local);
         }
       }
     }
     // An imported name re-exported as the file's default export reaches `default`.
     if (f.defaultExport && importedLocals.has(f.defaultExport)) {
-      link(f.defaultExport, "default");
+      link(family, f.defaultExport, "default");
     }
   }
-  return map;
+  return byFamily;
 }
 
 // Every name a symbol can be referenced under in read files, including Python private name mangling.
@@ -221,8 +227,10 @@ export function searchUnread(args: {
   const wantedWords = new Set<string>();
   const wordToPatterns = new Map<string, { symId: string; parts: string[] }[]>();
 
+  const emptyRenames: ReadonlyMap<string, ReadonlySet<string>> = new Map();
   for (const s of args.asked) {
-    const names = namesOf(s, renames);
+    const famRenames = s.lang ? (renames.get(familyOf(s.lang)) ?? emptyRenames) : emptyRenames;
+    const names = namesOf(s, famRenames);
     const reason = cannotSettle(s, names, args.defaultExports, args.structuralReasons);
     asked.set(s.id, reason);
     for (const n of names) {
