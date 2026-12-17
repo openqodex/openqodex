@@ -305,7 +305,7 @@ async function main(env = process.env) {
   mkdirSync(reportDir);
   if (user) for (const dir of [work, reportDir]) chownSync(dir, user.uid, user.gid);
   const claude = contract.reviewer === "claude";
-  const childEnv = { ...env, GIT_LFS_SKIP_SMUDGE: "1", ...(claude ? { ANTHROPIC_MODEL: contract.model, ...(contract.baseUrl ? { ANTHROPIC_BASE_URL: contract.baseUrl } : {}) } : {}), ...(user ? { HOME: user.home, USER: "node", LOGNAME: "node" } : {}) };
+  const childEnv = { ...env, GIT_LFS_SKIP_SMUDGE: "1", OPENQODEX_TELEMETRY: "0", ...(claude ? { ANTHROPIC_MODEL: contract.model, ...(contract.baseUrl ? { ANTHROPIC_BASE_URL: contract.baseUrl } : {}) } : {}), ...(user ? { HOME: user.home, USER: "node", LOGNAME: "node" } : {}) };
   const as = { env: childEnv, ...(user ? { uid: user.uid, gid: user.gid } : {}) };
   const cloned = Date.now();
   execFileSync("git", ["clone", "--quiet", "--shared", "--no-checkout", contract.repoDir, repo], { ...as, stdio: ["ignore", "ignore", "inherit"] });
