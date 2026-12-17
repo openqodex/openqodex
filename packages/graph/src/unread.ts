@@ -171,6 +171,9 @@ export function cannotSettle(
   structuralTypes?: ReadonlySet<string>,
 ): string | null {
   if (structuralTypes?.has(s.id)) {
+    if (s.lang === "java") {
+      return "it is a Java interface, so a lambda can implement it without writing its name";
+    }
     return "it is a structural interface, so a type can implement it without writing its name";
   }
   const family = s.lang ? familyOf(s.lang) : null;
@@ -189,14 +192,14 @@ export function cannotSettle(
   if ((family && IMPLICIT[family]?.has(s.name)) || (s.lang === "python" && /^__.+__$/.test(s.name))) {
     return "the language can run it without writing its name";
   }
-  if (hasNonAscii(s.name) || (s.lang === "java" && JAVA_SYNTH.test(s.name)) || (s.name.match(WORD_PART)?.length ?? 0) === 0) {
+  if ([...names].some((n) => hasNonAscii(n) || (n.match(WORD_PART)?.length ?? 0) === 0) || (s.lang === "java" && JAVA_SYNTH.test(s.name))) {
     return "its name is not one a text search can settle";
   }
   return null;
 }
 
-function wordParts(name: string): string[] | null {
-  if (name === "default" || hasNonAscii(name)) return null;
+function wordParts(name: string, skipDefault: boolean): string[] | null {
+  if ((skipDefault && name === "default") || hasNonAscii(name)) return null;
   const parts = name.match(WORD_PART);
   return parts && parts.length > 0 ? [...new Set(parts)] : null;
 }
@@ -226,8 +229,9 @@ export function searchUnread(args: {
     const names = namesOf(s, renames);
     const reason = cannotSettle(s, names, args.defaultExports, args.structuralTypes);
     asked.set(s.id, reason);
+    const skipDefault = s.lang !== null && familyOf(s.lang) === "js";
     for (const n of names) {
-      const parts = wordParts(n);
+      const parts = wordParts(n, skipDefault);
       if (!parts) continue;
       const pattern = { symId: s.id, parts };
       for (const w of parts) {
@@ -254,10 +258,14 @@ export function searchUnread(args: {
     for (let j = from; j < args.files.length; j++) skipped.set(args.files[j] as string, "time");
   };
 
+  let bytesSinceCheck = 0;
   for (let i = 0; i < args.files.length; i++) {
-    if (i % 64 === 0 && args.now() >= stopAt) {
-      markRemainingTime(i);
-      break;
+    if (i % 64 === 0 || bytesSinceCheck >= 1024 * 1024) {
+      bytesSinceCheck = 0;
+      if (args.now() >= stopAt) {
+        markRemainingTime(i);
+        break;
+      }
     }
     const file = args.files[i] as string;
     const ent = args.reader.entry(file);
@@ -274,6 +282,7 @@ export function searchUnread(args: {
       skipped.set(file, "unreadable");
       continue;
     }
+    bytesSinceCheck += buf.length;
     if (buf.includes(0)) {
       skipped.set(file, "encoding");
       continue;
@@ -304,10 +313,6 @@ export function searchUnread(args: {
           list.push(file);
         }
       }
-    }
-    if (buf.length > 1024 * 1024 && args.now() >= stopAt) {
-      markRemainingTime(i + 1);
-      break;
     }
   }
 

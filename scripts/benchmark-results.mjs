@@ -52,10 +52,10 @@ const casesCells = (rows) => {
   const count = new Map();
   for (const r of rows) count.set(seen(r), (count.get(seen(r)) ?? 0) + 1);
   return new Map(rows.map((r) => [r, count.get(seen(r)) > 1
-    ? `${short(r)}, ${r.e.mode} mode, ${r.e.path} path${r.g.model === "unknown" && r.g.model !== modelName(r.e, r.g) ? `, reviewer model ${r.g.model}` : ""}${r.e.splitHash ? `, split hash ${r.e.splitHash.slice(0, 12)}` : ""}${r.e.purpose ? `, ${r.e.purpose} purpose` : ""}`
+    ? `${short(r)}, ${r.e.mode} mode, ${r.e.path} path${r.g.model === "unknown" && r.g.model !== modelName(r.e, r.g) ? `, reviewer model ${r.g.model}` : ""}${r.e.splitHash ? `, split hash ${r.e.splitHash.slice(0, 12)}` : ""}${r.e.purpose ? `, ${r.e.purpose} purpose` : ""}${r.e.effort ? `, effort ${r.e.effort}` : ""}`
     : short(r)]));
 };
-const groupLabel = (e, g) => [g.config, `${e.split} split`, ...(e.subset ? [`${e.subset} subset`] : []), `${e.mode} mode`, `${e.path} path`, rulesLabel(e), ...(e.splitHash ? [`split hash ${e.splitHash.slice(0, 12)}`] : []), ...(e.purpose ? [`${e.purpose} purpose`] : [])].join(", ");
+const groupLabel = (e, g) => [g.config, `${e.split} split`, ...(e.subset ? [`${e.subset} subset`] : []), `${e.mode} mode`, `${e.path} path`, rulesLabel(e), ...(e.splitHash ? [`split hash ${e.splitHash.slice(0, 12)}`] : []), ...(e.purpose ? [`${e.purpose} purpose`] : []), ...(e.effort ? [`effort ${e.effort}`] : [])].join(", ");
 // A Greptile or Martian row's repeat range: the mean, never the best repeat, with the lowest and highest.
 const repeatRange = (e, g) => e.outside?.[SUITES[e.suite]?.board]?.range?.[boardConfigOf(g.config)];
 export function rangeLine(e, g) {

@@ -564,7 +564,8 @@ const reviewerOf = (config) => config.replace(/-graph-(on|off)$/, "");
 // entry, and "legacy" for the rules of a run its own scorer scored. A run
 // whose OpenQodex reviewer got the case's title and body ends its key with
 // "intent-on", so it is never compared with a run that did not. A run made
-// with --stages ends it with "stages-<mode>" in the same way.
+// with --stages ends it with "stages-<mode>" in the same way, and a run made
+// with --reviewer-effort ends it with "effort-<level>".
 export function groupKeys(e) {
   return e.configs.map((config) => {
     const scan = e.mode === "scan";

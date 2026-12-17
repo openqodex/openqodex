@@ -120,7 +120,7 @@ describe("general limits said once", () => {
     const callers = query(s, { apiVersion: 1, kind: "callers", target: { file: "pkg/a.py", name: "leaf" }, depth: 2, limit: 500 } as Request) as Answer;
     expect(callers.unknown.floor).toBe(true);
     expect(callers.unknown.reasons.some((r) => r.includes("call goes through a value"))).toBe(true);
-    expect(callers.unknown.reasons.some((r) => r.includes("which this answer walks through"))).toBe(false);
+    expect(callers.unknown.reasons.some((r) => r.includes("this answer walks through"))).toBe(false);
   });
 
   it("renders a saved summary without unknown.general exactly as before (6)", () => {
@@ -189,5 +189,24 @@ describe("general limits said once", () => {
     expect(useA).toBeTruthy();
     expect(fa.general.has(useA!)).toBe(false);
     expect(fb.reasons.some((r) => r.includes("used as a value"))).toBe(false);
+  });
+
+  it("prefixes a caller's general limit on a seed instead of contradicting the seed's own unread hits (8)", async () => {
+    const root = makeRepo({
+      "package.json": '{"name":"app","type":"module"}\n',
+      "src/a.ts": "export function saveRecord(x: number) { return x + 1; }\n",
+      "src/mid.ts": 'import { saveRecord } from "./a";\nexport function runMid(x: number) { return saveRecord(x); }\n',
+      "src/z_unread.ts": "export function other() { return saveRecord(99); }\n",
+    });
+    commitAll(root);
+    const graph = await buildGraph({ repoRoot: root, store: null, files: ["src/a.ts"], maxFiles: 3 });
+    const imp = detectImpact(graph, changeFor([["src/a.ts", [1]]]));
+    const seed = imp.unknown.seeds.find((s) => s.seed.includes("#saveRecord@"))!;
+    expect(seed.unread?.files).toContain("src/z_unread.ts");
+    const seedGen = (seed.general ?? []).map((i) => imp.unknown.general?.[i] ?? "");
+    // Must not claim saveRecord itself is absent from unread files
+    expect(seedGen.some((g) => g.startsWith("the 1 unread file searched does not contain") || g.startsWith("none of the"))).toBe(false);
+    // Caller runMid's absent-from-unread limit must carry the caller-through prefix
+    expect(seedGen.some((g) => g.startsWith("callers of a caller this answer walks through may be missing:") && g.includes("does not contain"))).toBe(true);
   });
 });

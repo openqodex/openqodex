@@ -261,6 +261,7 @@ describe("per-symbol unread-file name search", () => {
     );
     const s1 = case1.impact.unknown.seeds.find((s) => s.seed.includes("#origAlpha@"))!;
     expect(s1.unread?.files).toContain("src/z_unread.ts");
+    expect(s1.reasons[0]).toContain("or a name it is exported under");
 
     const case2 = await buildChanged(
       {
@@ -441,13 +442,14 @@ describe("per-symbol unread-file name search", () => {
     expect(fl.reasons.some((r) => r.includes("of its project was not read"))).toBe(true);
 
     const opened = await openStore(root, { home: join(root, ".openqodex-test-home") });
-    expect(opened.store).not.toBeNull();
-    await buildGraph({ repoRoot: root, store: opened.store, mode: "fresh" });
+    if (!opened.ok) throw new Error(opened.reason);
+    await buildGraph({ repoRoot: root, store: opened.store });
     const loaded = await buildGraph({ repoRoot: root, store: opened.store });
+    expect("load-index" in loaded.status.stages).toBe(true);
     expect(loaded.unreadSearch).toBeUndefined();
   });
 
-  it("cannot settle structural interfaces (Go interface, TS interface, Python Protocol) whose implementers never write the name (19)", async () => {
+  it("cannot settle structural interfaces (Go interface, TS interface, TS object type alias, Python Protocol) and Java interfaces (19)", async () => {
     const goCase = await buildChanged(
       {
         "go.mod": "module example.com/app\n\ngo 1.22\n",
@@ -472,5 +474,60 @@ describe("per-symbol unread-file name search", () => {
     const pySeed = pyCase.impact.unknown.seeds.find((s) => s.seed.includes("#Runner@"))!;
     expect(pySeed.floor).toBe(true);
     expect(pySeed.reasons[0]).toContain("structural interface");
+
+    const tsObjCase = await buildChanged(
+      {
+        "package.json": '{"name":"app","type":"module"}\n',
+        "src/types.ts": "export type LoggerShape = { log(msg: string): void };\n",
+        "src/z_impl.ts": "export const impl = { log(msg: string) { return msg; } };\n",
+      },
+      { "src/types.ts": "export type LoggerShape = { log(msg: string): void; }; // changed\n" },
+      { maxFiles: 2 },
+    );
+    const tsObjSeed = tsObjCase.impact.unknown.seeds.find((s) => s.seed.includes("#LoggerShape@"))!;
+    expect(tsObjSeed.floor).toBe(true);
+    expect(tsObjSeed.reasons[0]).toContain("structural interface");
+
+    const javaCase = await buildChanged(
+      {
+        "src/Greeter.java": "package app;\npublic interface Greeter {\n  String greet(String name);\n}\n",
+        "src/ZUse.java": "package app;\npublic class ZUse {\n  void run() {}\n}\n",
+      },
+      { "src/Greeter.java": "package app;\npublic interface Greeter { // changed\n  String greet(String name);\n}\n" },
+      { maxFiles: 1 },
+    );
+    const javaSeed = javaCase.impact.unknown.seeds.find((s) => s.seed.includes("#Greeter@"))!;
+    expect(javaSeed.floor).toBe(true);
+    expect(javaSeed.reasons[0]).toContain("a lambda can implement it");
+  });
+
+  it("searches non-JS methods named default instead of dropping them (20)", async () => {
+    const { impact } = await buildChanged(
+      {
+        "pkg/enc.py": "class CustomEncoder:\n    def default(self, obj):\n        return str(obj)\n",
+        "pkg/z_use.py": "def run(enc, x):\n    return enc.default(x)\n",
+      },
+      { "pkg/enc.py": "class CustomEncoder:\n    def default(self, obj):\n        return repr(obj)\n" },
+      { maxFiles: 1 },
+    );
+    const seed = impact.unknown.seeds.find((s) => s.seed.includes("#CustomEncoder.default@"))!;
+    expect(seed.floor).toBe(true);
+    expect(seed.unread?.files).toContain("pkg/z_use.py");
+  });
+
+  it("treats a symbol with an unsearchable renamed export as unsettled (21)", async () => {
+    const { impact } = await buildChanged(
+      {
+        "package.json": '{"name":"app","type":"module"}\n',
+        "src/a.ts": "export function queryItem() { return 1; }\n",
+        "src/barrel.ts": 'export { queryItem as $ } from "./a";\n',
+        "src/z_unread.ts": 'import { $ } from "./barrel";\nexport const x = $();\n',
+      },
+      { "src/a.ts": "export function queryItem() { return 2; }\n" },
+      { maxFiles: 3 },
+    );
+    const seed = impact.unknown.seeds.find((s) => s.seed.includes("#queryItem@"))!;
+    expect(seed.floor).toBe(true);
+    expect(seed.reasons[0]).toContain("cannot rule");
   });
 });

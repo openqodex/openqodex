@@ -1,4 +1,4 @@
-import { formatOrder } from "./format";
+import { formatOrder } from "../format";
 
 export const CATALOG = [
   "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",

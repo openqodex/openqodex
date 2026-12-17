@@ -863,7 +863,8 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       const noteStructural = (file: string, facts: FileFacts, prefix: string) => {
         for (const d of facts.defs) {
           const isProto = facts.lang === "python" && d.kind === "class" && ((d.bases ?? []).some((b) => b.name === "Protocol") || (d.dynamicBases ?? []).some((b) => b.head?.name === "Protocol"));
-          if (d.iface || isProto) structuralTypes.add(`${prefix}${symbolId(file, d)}`);
+          const isTsObjAlias = (facts.lang === "typescript" || facts.lang === "tsx") && d.kind === "type" && (d.alias?.name === "{}" || d.alias?.name === "&" || Object.keys(d.fields).length > 0);
+          if (d.iface || isProto || isTsObjAlias) structuralTypes.add(`${prefix}${symbolId(file, d)}`);
         }
       };
       for (const i of inputs) {
@@ -876,7 +877,9 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       }
       const allFacts: FileFacts[] = [...inputs.map((i) => i.facts), ...[...baseFacts.values()].map((b) => b.facts)];
       const limitMs = Math.min(args.maxSearchMs ?? MAX_SEARCH_MS, deadline - now());
-      unreadSearch = searchUnread({ files: unreadFiles, asked, facts: allFacts, defaultExports, structuralTypes, reader, now, limitMs });
+      if (asked.length > 0) {
+        unreadSearch = searchUnread({ files: unreadFiles, asked, facts: allFacts, defaultExports, structuralTypes, reader, now, limitMs });
+      }
       stage("unread");
     }
 
