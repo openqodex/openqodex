@@ -1,0 +1,78 @@
+// The reviewer effort the runner pins for every laptop OpenQodex review of a
+// run (run.mjs --reviewer-effort). No reviewer runs here.
+// Failure list, written before the code:
+// 1. The runner never passes --reviewer-effort, so an arm meant to run at high
+//    effort runs the default medium; or it passes the flag when the run did
+//    not ask for it, changing runs made before this option.
+// 2. A run is resumed with another --reviewer-effort, and the samples mix.
+// 3. Two runs made with different --reviewer-effort are compared silently.
+// 4. An unknown effort value is accepted, or the flag is accepted for the
+//    control, a model reviewer, or a scan run.
+// 5. The loop starts a parent's next run without the parent's effort.
+// 6. A comparison pin lets a run made at another effort be judged against it.
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { repoRoot } from "../lib/cases.mjs";
+import { validateRunManifest } from "../lib/comparison.mjs";
+import { laptopInvocation, laptopReviewArgs, resumeProblems } from "../lib/runner.mjs";
+import { runDifferences } from "../lib/score.mjs";
+import { runFlags } from "../loop.mjs";
+
+const RUN = join(repoRoot, "benchmark/run.mjs");
+const base = { repo: "/r", reportDir: "/report", job: { reviewer: "claude", graph: true }, web: "off", timeout: 1800 };
+
+describe("the run's laptop reviewer effort", () => {
+  it("1. passes --reviewer-effort only when the run asks for it", () => {
+    expect(laptopReviewArgs(base)).not.toContain("--reviewer-effort");
+    for (const effort of ["minimal", "low", "medium", "high", "xhigh", "max"]) {
+      expect(laptopReviewArgs({ ...base, effort }).slice(-2)).toEqual(["--reviewer-effort", effort]);
+    }
+    expect(laptopInvocation({ ...base, cli: "/cli.js", effort: "high" }).args.slice(-2)).toEqual(["--reviewer-effort", "high"]);
+  });
+
+  it("2. a resume with another effort is refused, and a run made without one resumes without one", () => {
+    const manifest = (effort) => ({ review: { web: "off", timeoutSeconds: 1800, reportDir: true, intent: "off", ...(effort ? { effort } : {}) } });
+    expect(resumeProblems(manifest("medium"), manifest("high"))).toContain('reviewer effort (--reviewer-effort): "medium" then, now "high"');
+    expect(resumeProblems(manifest(null), manifest("high"))).toContain('reviewer effort (--reviewer-effort): null then, now "high"');
+    expect(resumeProblems(manifest(null), manifest(null))).toEqual([]);
+  });
+
+  it("3. names the difference between two runs' reviewer efforts", () => {
+    const run = (effort) => ({ reviewers: { claude: { name: "claude", version: "1", model: "m" } }, review: { web: "off", timeoutSeconds: 900, ...(effort ? { effort } : {}) }, cases: ["a"], configs: ["claude-graph-on"] });
+    const lines = (a, b) => runDifferences(a, b).filter((d) => d.startsWith("reviewer effort"));
+    expect(lines(run("medium"), run("high"))).toHaveLength(1);
+    expect(lines(run("high"), run(null))).toHaveLength(1);
+    expect(lines(run(null), run(null))).toEqual([]);
+  });
+
+  it("4. refuses an unknown effort value, and the flag for the control, a model reviewer, or scan", () => {
+    const refused = (args) => {
+      const p = spawnSync(process.execPath, [RUN, ...args], { encoding: "utf8", timeout: 60_000 });
+      expect(p.status).not.toBe(0);
+      return p.stderr;
+    };
+    expect(refused(["--reviewer-effort", "turbo", "--max-usd", "1", "--max-minutes", "1", "--dry-run"])).toContain("--reviewer-effort takes");
+    expect(refused(["--reviewer-effort", "high", "--reviewers", "control", "--graph", "off", "--max-usd", "1", "--max-minutes", "1", "--dry-run"])).toContain("--reviewer-effort is for OpenQodex reviews");
+    expect(refused(["--reviewer-effort", "high", "--reviewers", "model:scripted", "--max-usd", "1", "--max-minutes", "1", "--review-max-usd", "1", "--dry-run"])).toContain("--reviewer-effort is for OpenQodex reviews");
+    expect(refused(["--reviewer-effort", "high", "--mode", "scan", "--dry-run"])).toContain("--reviewer-effort");
+  });
+
+  it("5. the loop starts the parent's next run with the parent's effort, and none when it named none", () => {
+    const parent = (effort) => ({ runId: "p", path: "laptop", suite: "planted", reviewers: ["claude"], configs: ["claude-graph-on"], manifest: { review: { web: "off", timeoutSeconds: 900, ...(effort ? { effort } : {}) }, cases: ["a"], concurrency: 1 } });
+    expect(runFlags(parent("high"), {}, "/c").slice(-2)).toEqual(["--reviewer-effort", "high"]);
+    expect(runFlags(parent(null), {}, "/c")).not.toContain("--reviewer-effort");
+  });
+
+  it("6. a comparison pin refuses a run made at another effort", () => {
+    const build = { commit: "a".repeat(40), tree: "b".repeat(40), bundleHash: "c".repeat(64), version: "0.31.0" };
+    const pin = (effort) => ({ path: "laptop", reviewer: "claude", model: "m", graph: "on", web: "off", effort, maxOutputTokens: null });
+    const manifest = (effort) => ({ path: "laptop", web: "off", configs: ["claude-graph-on"], build, reviewers: { claude: { model: "m", ...(effort ? { settings: { effort } } : {}) } }, review: { web: "off", ...(effort ? { effort } : {}) } });
+    const check = (effort, pinned) => () => validateRunManifest(manifest(effort), { reviewers: { laptop: pin(pinned) }, build });
+    expect(check(null, null)).not.toThrow();
+    expect(check("high", "high")).not.toThrow();
+    expect(check("high", null)).toThrow(/effort/);
+    expect(check(null, "high")).toThrow(/effort/);
+    expect(check("medium", "high")).toThrow(/effort/);
+  });
+});

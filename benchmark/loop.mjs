@@ -211,8 +211,8 @@ export function runFlags(parent, o, checkout) {
   if (m.scannersComplete === false) flags.push("--allow-missing-scanners");
   // The parent's stated intent setting. A run made before --intent has none,
   // and its own run.mjs, which runs it again, refuses the flag: none is passed.
-  // Its review mode only when it named one (run.mjs --stages).
-  if (parent.path === "laptop") return [...flags, "--web", m.review?.web ?? "off", ...(m.review?.intent ? ["--intent", m.review.intent] : []), ...(m.review?.stages ? ["--stages", m.review.stages] : [])];
+  // Its review mode and effort only when it named them.
+  if (parent.path === "laptop") return [...flags, "--web", m.review?.web ?? "off", ...(m.review?.intent ? ["--intent", m.review.intent] : []), ...(m.review?.stages ? ["--stages", m.review.stages] : []), ...(m.review?.effort ? ["--reviewer-effort", m.review.effort] : [])];
   const r = m.reviewers[first];
   if (r.settings?.effort) flags.push("--model-effort", r.settings.effort);
   flags.push("--max-output-tokens", String(r.settings?.maxOutputTokens), "--review-max-usd", String(m.budget?.hardCaps?.reviewMaxUsd));
