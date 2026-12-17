@@ -60,6 +60,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { decide, findingsOf, readContract, readReviewFile, runReview, writeFindingsFile } from "../outside/reviewbench/entry.mjs";
+import { classifyModelError, createBearerReviewer, parseRetryAfter } from "../outside/reviewbench/model-review.mjs";
 import { removeTempDirs, tempDir } from "../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -323,7 +324,7 @@ setInterval(() => {}, 1000);
       expect(r.code, r.stderr).toBe(0);
       const requests = api.requests();
       expect(requests.length, "the reviewer never called the model API").toBeGreaterThan(0);
-      for (const q of requests) expect(q).toEqual({ path: "/api/v1/responses", authorization: `Bearer ${KEY}`, model: "openai/gpt-6.1-sol" });
+      for (const q of requests) expect(q).toEqual({ path: "/api/v1/responses", authorization: `Bearer ${KEY}`, model: "openai/gpt-6.1-sol", tool_choice: null });
       expect(r.out.pr).toEqual({ repo: "https://github.com/example/calc", pr_number: 7, base: pr.base, head: pr.head });
       expect(r.out.findings).toHaveLength(1);
       expect(r.out.findings[0]).toMatchObject({ file: "calc.py", start_line: 2, end_line: 2, producer: "openqodex" });
@@ -374,5 +375,37 @@ setInterval(() => {}, 1000);
     expect(() => readContract({ ...env, RB_CONFIG_REVIEWER: "codex" })).toThrow("RB_CONFIG_REVIEWER must be claude or model, not codex");
     expect(readContract({ ...env, RB_CONFIG_REVIEWER: "model", OPENROUTER_API_KEY: KEY })).toMatchObject({ reviewer: "model", model: "openai/gpt-6.1-sol", baseUrl: "https://openrouter.ai/api/v1" });
     expect(readContract(env)).toMatchObject({ reviewer: "claude", model: "claude-opus-5-5", baseUrl: null });
+  });
+
+  it("15. retries a transient 503 inside one model review and forwards toolChoice", async () => {
+    expect(parseRetryAfter("3")).toBe(3000);
+    expect(parseRetryAfter("0")).toBe(0);
+    expect(parseRetryAfter("not-a-date")).toBeNull();
+    expect(parseRetryAfter("Tue, 15 Dec 2026 12:00:10 GMT", Date.parse("Tue, 15 Dec 2026 12:00:00 GMT"))).toBe(10000);
+    expect(classifyModelError(new Error("plain"))).toBeNull();
+
+    const api = await modelApi("flaky");
+    try {
+      const pr = pullRequest();
+      const r = run(pr, { env: { RB_CONFIG_REVIEWER: "model", RB_CONFIG_MODEL: "openai/gpt-6.2-sol", RB_MODEL_BASE_URL: api.baseUrl, OPENROUTER_API_KEY: KEY } });
+      expect(r.code, r.stderr).toBe(0);
+      expect(r.out.findings).toHaveLength(1);
+      expect(r.out.findings[0].message).toContain("with model openai/gpt-6.2-sol");
+      // The first request failed 503 and was retried before the review completed.
+      expect(api.requests().length).toBeGreaterThanOrEqual(2);
+
+      // Direct client check: toolChoice: "none" is forwarded as tool_choice: "none" when tools are present.
+      const reviewer = createBearerReviewer({ model: "openai/gpt-6.2-sol", baseUrl: api.baseUrl, apiKey: KEY });
+      await reviewer.complete({
+        messages: [{ role: "user", text: "hi" }],
+        tools: [{ name: "read_file", description: "read", parameters: { type: "object", properties: {} } }],
+        toolChoice: "none",
+        maxOutputTokens: 100,
+      });
+      const last = api.requests().at(-1);
+      expect(last.tool_choice).toBe("none");
+    } finally {
+      api.stop();
+    }
   });
 });

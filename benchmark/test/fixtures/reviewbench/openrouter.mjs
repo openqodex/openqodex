@@ -6,11 +6,12 @@
 // first added line of its brief's first hunk, titled with the model the
 // request named; a verifier confirms it; other candidates are dropped.
 //
-//   node openrouter.mjs <dir> [reject]
+//   node openrouter.mjs <dir> [reject|flaky]
 // writes its port to <dir>/port and one line per request to
-// <dir>/requests.jsonl: { path, authorization, model }. With `reject` every
-// call is answered HTTP 401 with the bearer key quoted in the error, as a
-// provider may quote it.
+// <dir>/requests.jsonl: { path, authorization, model, tool_choice }. With
+// `reject` every call is answered HTTP 401 with the bearer key quoted in the
+// error, as a provider may quote it. With `flaky` the first call returns HTTP
+// 503 with Retry-After: 0 and later calls succeed.
 import { appendFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
@@ -18,6 +19,7 @@ import { createScriptedReviewer } from "../../../lib/scripted-model.mjs";
 
 const [dir, mode = ""] = process.argv.slice(2);
 const raised = [];
+let seen = 0;
 
 // The first added line of the brief's first hunk with text, as a finding.
 function firstAdded(brief, model) {
@@ -40,12 +42,14 @@ const server = createServer((req, res) => {
   req.on("end", async () => {
     const request = JSON.parse(body || "{}");
     const authorization = req.headers.authorization ?? null;
-    appendFileSync(join(dir, "requests.jsonl"), `${JSON.stringify({ path: req.url, authorization, model: request.model ?? null })}\n`);
-    const send = (status, doc) => {
-      res.writeHead(status, { "content-type": "application/json" });
+    appendFileSync(join(dir, "requests.jsonl"), `${JSON.stringify({ path: req.url, authorization, model: request.model ?? null, tool_choice: request.tool_choice ?? null })}\n`);
+    const send = (status, doc, extraHeaders = {}) => {
+      res.writeHead(status, { "content-type": "application/json", ...extraHeaders });
       res.end(JSON.stringify(doc));
     };
+    seen++;
     if (mode === "reject") return send(401, { error: { code: 401, message: `Invalid credentials: ${String(authorization).replace(/^Bearer /, "")}` } });
+    if (mode === "flaky" && seen === 1) return send(503, { error: { code: 503, message: "Upstream temporarily overloaded" } }, { "retry-after": "0" });
     const brief = (request.input ?? []).find((i) => i.role === "user" && typeof i.content === "string")?.content ?? "";
     const found = firstAdded(brief, request.model);
     if (found && !raised.some((f) => f.file_path === found.file_path && f.line_number === found.line_number)) raised.push(found);

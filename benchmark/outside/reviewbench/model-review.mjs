@@ -34,16 +34,43 @@ export const MAX_OUTPUT_TOKENS = 32000;
 
 const count = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
 
+const RETRYABLE_OVERLOADED = new Set([408, 500, 502, 503, 504, 529]);
+
+/** Parses an HTTP Retry-After header (seconds or HTTP-date) into milliseconds, or null. */
+export function parseRetryAfter(value, now = Date.now()) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (trimmed === "") return null;
+  if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1000;
+  const at = Date.parse(trimmed);
+  if (!Number.isFinite(at)) return null;
+  return Math.max(0, at - now);
+}
+
+/** Classifies a transient failure thrown by createBearerReviewer for reviewChange's retry policy. */
+export function classifyModelError(error) {
+  const retry = error && typeof error === "object" ? error.retry : null;
+  if (!retry || typeof retry !== "object") return null;
+  if (retry.kind !== "rate-limit" && retry.kind !== "overloaded" && retry.kind !== "network") return null;
+  return { kind: retry.kind, retryAfterMs: typeof retry.retryAfterMs === "number" && Number.isFinite(retry.retryAfterMs) ? retry.retryAfterMs : null };
+}
+
 /**
  * A model reviewer over the Responses API at `baseUrl` with a bearer key:
- * one fetch per call, no retry, no redirect followed. The model id is sent
- * as given. Every thrown message has the key replaced.
+ * one fetch per call, no hidden retry, no redirect followed. Transient
+ * errors carry a `.retry` tag so reviewChange's retry policy can retry
+ * and record each attempt. The model id is sent as given. Every thrown
+ * message has the key replaced.
  */
 export function createBearerReviewer({ model, baseUrl, apiKey, maxOutputTokens = MAX_OUTPUT_TOKENS }) {
   const url = `${baseUrl.replace(/\/+$/, "")}/responses`;
   const headers = { "content-type": "application/json", authorization: `Bearer ${apiKey}` };
   const scrub = scrubber(apiKey);
-  const fail = (message) => new Error(scrub(message).split("\n")[0].slice(0, 500));
+  const fail = (message, retry = null) => {
+    const err = new Error(scrub(message).split("\n")[0].slice(0, 500));
+    if (retry) err.retry = retry;
+    return err;
+  };
   return {
     kind: "model",
     model,
@@ -51,9 +78,16 @@ export function createBearerReviewer({ model, baseUrl, apiKey, maxOutputTokens =
     async complete(request) {
       let response;
       try {
-        response = await fetch(url, { method: "POST", headers, body: JSON.stringify(requestBody(model, request)), redirect: "error" });
+        response = await fetch(url, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(requestBody(model, request)),
+          redirect: "error",
+          ...(request.signal ? { signal: request.signal } : {}),
+        });
       } catch (error) {
-        throw fail(`the request to the model API failed: ${error?.cause?.code ?? error?.cause?.message ?? error?.message ?? String(error)}`);
+        const retry = request.signal?.aborted ? null : { kind: "network", retryAfterMs: null };
+        throw fail(`the request to the model API failed: ${error?.cause?.code ?? error?.cause?.message ?? error?.message ?? String(error)}`, retry);
       }
       const text = await response.text().catch(() => "");
       if (!response.ok) {
@@ -64,7 +98,13 @@ export function createBearerReviewer({ model, baseUrl, apiKey, maxOutputTokens =
         } catch {
           // not JSON: the text as it came
         }
-        throw fail(`HTTP ${response.status}: ${detail}`);
+        const retryAfterMs = parseRetryAfter(response.headers?.get?.("retry-after"));
+        const retry = response.status === 429
+          ? { kind: "rate-limit", retryAfterMs }
+          : RETRYABLE_OVERLOADED.has(response.status)
+            ? { kind: "overloaded", retryAfterMs }
+            : null;
+        throw fail(`HTTP ${response.status}: ${detail}`, retry);
       }
       let answer;
       try {
@@ -121,6 +161,7 @@ function requestBody(model, request) {
     // strict false: a strict schema must require every property, and the
     // brain's tools have optional ones.
     ...(request.tools.length > 0 ? { tools: request.tools.map((t) => ({ type: "function", name: t.name, description: t.description, parameters: t.parameters, strict: false })) } : {}),
+    ...(request.tools.length > 0 && request.toolChoice ? { tool_choice: request.toolChoice } : {}),
     max_output_tokens: request.maxOutputTokens,
     store: false,
   };
@@ -173,6 +214,7 @@ async function main() {
         budget: { authorize: () => true, deadlineMs: Number(o.timeout) * 1000 },
         tools: { web: false, shell: false },
         scanners: "preinstalled",
+        retry: { classify: classifyModelError },
         onProgress: (line) => process.stderr.write(`${scrub(line)}\n`),
       },
     );
