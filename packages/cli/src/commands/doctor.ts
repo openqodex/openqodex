@@ -29,7 +29,7 @@ import { personalWebOff, projectFile, retiredReviewerWarning } from "../reviewer
 import { invalidPrCommentWarning, parsePrCommentValue, projectKeysWarning, readUserConfig, unknownKeysWarning } from "../user-config.js";
 import { statusLines } from "./update.js";
 import { machineProviders } from "../providers.js";
-import { CI_MARKERS } from "../telemetry/config.js";
+import { CI_MARKERS, TEST_MARKERS } from "../telemetry/config.js";
 import { telemetryStatus } from "../telemetry/dispatch.js";
 
 const run$ = promisify(execFile);
@@ -177,16 +177,22 @@ export function userSettings(home: string, env: NodeJS.ProcessEnv, repo: string 
   }
 
   const ciMarker = CI_MARKERS.find((m) => env[m] !== undefined);
+  const testMarker = TEST_MARKERS.find((m) => env[m] !== undefined);
+  const envTelemetry = env.OPENQODEX_TELEMETRY;
+  const envTelemetryOn = envTelemetry !== undefined && ["1", "on", "true"].includes(envTelemetry.trim().toLowerCase());
   let telemetry: Setting;
-  if (env.OPENQODEX_TELEMETRY !== undefined) {
-    const on = ["1", "on", "true"].includes(env.OPENQODEX_TELEMETRY.trim().toLowerCase());
-    telemetry = { key: "openqodex_telemetry", value: on ? "1" : "0", source: "environment: OPENQODEX_TELEMETRY" };
+  if (envTelemetry !== undefined && !envTelemetryOn) {
+    telemetry = { key: "openqodex_telemetry", value: "0", source: "environment: OPENQODEX_TELEMETRY" };
   } else if (env.DO_NOT_TRACK !== undefined && env.DO_NOT_TRACK !== "" && !["0", "false"].includes(env.DO_NOT_TRACK.trim().toLowerCase())) {
     telemetry = { key: "openqodex_telemetry", value: "0", source: "environment: DO_NOT_TRACK" };
   } else if (env.OPENQODEX_OFFLINE === "1") {
     telemetry = { key: "openqodex_telemetry", value: "0", source: "environment: OPENQODEX_OFFLINE=1" };
   } else if (ciMarker !== undefined) {
     telemetry = { key: "openqodex_telemetry", value: "0", source: `environment: ${ciMarker}` };
+  } else if (testMarker !== undefined) {
+    telemetry = { key: "openqodex_telemetry", value: "0", source: `environment: ${testMarker}` };
+  } else if (envTelemetryOn) {
+    telemetry = { key: "openqodex_telemetry", value: "1", source: "environment: OPENQODEX_TELEMETRY" };
   } else if (config.error !== null) {
     telemetry = { key: "openqodex_telemetry", value: "0", source: `${file} cannot be used` };
   } else if (set(v.openqodex_telemetry)) {

@@ -85,4 +85,12 @@ describe("openqodex config and doctor Your settings", () => {
     expect(r.stdout).toMatch(/providers +off \(environment: OPENQODEX_PROVIDERS=0\)/);
     expect(r.stdout).not.toMatch(/\([^)]*\([^)]*\)\)/);
   });
+
+  it("doctor reports openqodex_telemetry 0 when a test-runner marker is set, even with OPENQODEX_TELEMETRY=1", () => {
+    const s = sandbox({ ".openqodex/config.yaml": "version: 1\n" });
+    const r = cli(s, ["doctor"], { env: { VITEST: "true", JEST_WORKER_ID: undefined, OPENQODEX_TEST_OWNER: undefined, OPENQODEX_TELEMETRY: "1" } });
+    expect(r.status, r.stderr).toBe(0);
+    const yourSettings = r.stdout.slice(r.stdout.indexOf("Your settings"), r.stdout.indexOf("\nUpdates"));
+    expect(yourSettings).toMatch(/openqodex_telemetry +0 \(environment: VITEST\)/);
+  });
 });
