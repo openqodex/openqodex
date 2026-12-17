@@ -23,7 +23,7 @@ npx openqodex init
 For agents, the same install with no question:
 
 ```
-npx -y openqodex@0.31.0 init --yes --agent <host>
+npx -y openqodex@latest init --yes --agent <host>
 ```
 
 `<host>` is `claude-code`, `codex`, `cursor`, `cline` or `goose`. In its default sandbox, Codex gives commands no network, so run this line in your own terminal. The [quickstart](https://github.com/openqodex/openqodex/blob/main/docs/quickstart.md) has a prompt to paste into your agent. AI agents: read the [agent guide](https://github.com/openqodex/openqodex/blob/main/docs/for-agents.md).

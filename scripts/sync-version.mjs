@@ -1,8 +1,11 @@
 // Writes the CLI package version into every file that pins it: the skill, its
-// plugin copies, the three plugin manifests, the plugin hook and MCP server, the agent
-// install line in the README and the quickstart, the agent guide and the MCP Registry
-// entry (server.json). Run after `changeset
-// version`; the gate fails when any of them differs from the package version.
+// plugin copies, the three plugin manifests, the plugin hook and MCP server,
+// the shipped page header in docs/for-agents.md, and the MCP Registry entry
+// (server.json). Public install commands in README.md, docs/quickstart.md and
+// docs/for-agents.md use openqodex@latest so main never points at an
+// unpublished npm version before the release workflow publishes it. Run after
+// `changeset version`; the gate fails when any pinned file differs from the
+// package version.
 // It also gives each release notice marked "next" (packages/cli/src/notices.ts)
 // the version changesets just chose, so the notice prints after the update
 // to that release.
@@ -20,8 +23,6 @@ for (const rel of [
   "plugins/claude-code/hooks/hooks.json",
   "plugins/claude-code/.mcp.json",
   ".pre-commit-hooks.yaml",
-  "README.md",
-  "docs/quickstart.md",
   "docs/for-agents.md",
 ]) {
   const file = join(root, rel);
