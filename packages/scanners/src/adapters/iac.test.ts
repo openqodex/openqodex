@@ -309,11 +309,12 @@ describe("hostile files are read in linear time (7)", () => {
   ];
   for (const [what, text, kind] of cases) {
     it(what, () => {
-      const started = performance.now();
+      const before = process.cpuUsage();
       anchorFinding(text, kind === "terraform" ? "a.tf" : "a.yaml", 1, 3, ["x/[0]/y"]);
       blockCause(text, kind === "terraform" ? "a.tf" : "a.yaml", 1, 3);
       if (kind === "terraform") moduleSources(text, "a.tf");
-      expect(performance.now() - started).toBeLessThan(1000);
+      const used = process.cpuUsage(before);
+      expect((used.user + used.system) / 1000).toBeLessThan(1000);
     });
   }
 });

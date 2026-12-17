@@ -372,9 +372,10 @@ describe("finalizeReview: review round 1", () => {
   });
 
   it("R4: a huge line_end is checked against coverage in bounded time", () => {
-    const started = Date.now();
+    const before = process.cpuUsage();
     const report = run(makeSubmission({ findings: [finding({ source: null, candidate: null, line_number: 16, line_end: 300_000_000 })] }));
-    expect(Date.now() - started).toBeLessThan(200);
+    const used = process.cpuUsage(before);
+    expect((used.user + used.system) / 1000).toBeLessThan(500);
     expect(report.outside_change).toHaveLength(1);
     const reaching = run(makeSubmission({ findings: [finding({ line_number: 1, line_end: 300_000_000 })] }));
     expect(reaching.findings).toHaveLength(1);

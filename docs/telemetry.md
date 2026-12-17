@@ -151,6 +151,6 @@ The key takes these values. `0`, `false` and `off` turn usage data off. `1`, `tr
 
 When it is off, nothing is sent and no id is created. `openqodex doctor` shows whether it is on.
 
-Usage data is always off in CI, in the GitHub Action, with `--offline`, with `--dry-run`, and for commands the reviewer runs. CI counts when any CI variable is set, even to an empty value.
+Usage data is always off in CI, in test runners (`VITEST`, `JEST_WORKER_ID`), in the GitHub Action, with `--offline`, with `--dry-run`, and for commands the reviewer runs. CI and test-runner markers count when set, even to an empty value.
 
 semgrep runs with its own metrics switched off.

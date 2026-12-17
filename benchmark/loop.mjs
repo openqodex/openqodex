@@ -270,7 +270,7 @@ function workFor(run, repeats, parent) {
 // run says it ended.
 function invokeRun({ checkout, flags, folder, started }) {
   return new Promise((done) => {
-    const child = spawn(process.execPath, [join(checkout, "benchmark", "run.mjs"), ...flags, "--out", folder], { cwd: checkout, env: { ...process.env, OPENQODEX_WAVE_PATH: "loop" }, stdio: ["ignore", 1, 1], detached: true });
+    const child = spawn(process.execPath, [join(checkout, "benchmark", "run.mjs"), ...flags, "--out", folder], { cwd: checkout, env: { ...process.env, OPENQODEX_WAVE_PATH: "loop", OPENQODEX_TELEMETRY: "0" }, stdio: ["ignore", 1, 1], detached: true });
     const pass = (signal) => {
       try {
         process.kill(-child.pid, signal);

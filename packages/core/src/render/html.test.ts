@@ -816,9 +816,10 @@ describe("the standard report", () => {
 //     secret at the end overlaps the start of a cut one.
 describe("bounds", () => {
   const ms = (f: () => void): number => {
-    const t = performance.now();
+    const before = process.cpuUsage();
     f();
-    return performance.now() - t;
+    const used = process.cpuUsage(before);
+    return (used.user + used.system) / 1000;
   };
 
   it("16. renders a legacy finding that cites twenty million lines on a one-line diff in well under a second, its one shown line highlighted", () => {
