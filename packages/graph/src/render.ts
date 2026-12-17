@@ -55,6 +55,7 @@ const MAX_CALLEES = 12;
 const MAX_EXPORTS = 12;
 const MAX_CONSUMERS = 8;
 const MAX_FLOOR_SEEDS = 8;
+const MAX_GENERAL = 8;
 const MAX_REFERENCES = 20;
 const MAX_MISSES = 5;
 
@@ -430,11 +431,37 @@ export function renderImpactBlock(rawImpact: ImpactSummary, opts: { overflow?: s
   out.push(...renderFrameworkLines(impact.frameworks, packet));
 
   // 9. What the graph could not see near the change.
-  const floors = impact.unknown.seeds.filter((s) => s.floor);
+  const floored = impact.unknown.seeds.filter((s) => s.floor);
+  const floors = floored.filter((s) => s.reasons.length > 0);
+  const generalOnly = floored.length - floors.length;
   const near = impact.unknown.near;
   const unknownLines: string[] = [];
   for (const s of floors.slice(0, MAX_FLOOR_SEEDS)) unknownLines.push(`- The callers of ${name(s.seed)} are a floor: ${prose(s.reasons.join("; "))}.`);
   if (floors.length > MAX_FLOOR_SEEDS) unknownLines.push(`- and ${floors.length - MAX_FLOOR_SEEDS} more symbols with a floor`);
+  if (generalOnly > 0) {
+    const label = floors.length > 0 ? `the other ${n(generalOnly, "symbol")}` : `the ${n(generalOnly, "symbol")}`;
+    unknownLines.push(`- For ${label} the graph found no place to check beyond the general limits below.`);
+  }
+  const generalList = impact.unknown.general ?? [];
+  if (generalList.length > 0) {
+    const counts = new Map<number, number>();
+    for (const s of impact.unknown.seeds) {
+      for (const idx of s.general ?? []) counts.set(idx, (counts.get(idx) ?? 0) + 1);
+    }
+    const active = [...counts.entries()]
+      .filter(([idx, count]) => count > 0 && generalList[idx] !== undefined)
+      .sort((a, b) => b[1] - a[1] || a[0] - b[0]);
+    if (active.length > 0) {
+      const totalSeeds = impact.unknown.seeds.length;
+      unknownLines.push("- General limits, each said once for every symbol it holds for:");
+      for (const [idx, count] of active.slice(0, MAX_GENERAL)) {
+        unknownLines.push(`  - ${count} of ${n(totalSeeds, "symbol")}: ${prose(generalList[idx] as string)}`);
+      }
+      if (active.length > MAX_GENERAL) {
+        unknownLines.push(`  - and ${active.length - MAX_GENERAL} more${at("callers/")}`);
+      }
+    }
+  }
   const byCause = Object.entries(impact.unknown.causes)
     .filter(([, v]) => v !== null && v > 0)
     .map(([k, v]) => `${v} ${k}`);

@@ -141,11 +141,13 @@ export async function writePacket(args: {
   const removedEdges = new Map<string, GraphEdge[]>();
   for (const [path, nodes] of graph.removed) for (const node of nodes) if (wanted.has(node.id)) removedEdges.set(node.id, callersOfRemoved(graph, node, path));
   const floorOf = new Map(impact.unknown.seeds.map((s) => [s.seed, s]));
+  const generalList = impact.unknown.general ?? [];
   for (const seed of seeds) {
     const f = floorOf.get(seed);
     const base = `callers/${symbolKey(seed)}`;
     const about = `each caller of ${code(nameOf(seed) ?? seed)} the graph found`;
-    const head = { symbol: seed, name: nameOf(seed), floor: f?.floor ?? true, reasons: f?.reasons ?? [] };
+    const general = (f?.general ?? []).map((i) => generalList[i]).filter((x): x is string => typeof x === "string");
+    const head = { symbol: seed, name: nameOf(seed), floor: f?.floor ?? true, reasons: f?.reasons ?? [], ...(general.length > 0 ? { general } : {}) };
     const held = removedEdges.get(seed) ?? (graph.nodes.has(seed) ? (graph.in.get(seed) ?? []) : null);
     if (held !== null) {
       const items = toItems(held.filter((e) => e.from !== seed), "from");

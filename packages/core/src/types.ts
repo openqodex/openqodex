@@ -516,7 +516,15 @@ export type ImpactSummary = {
   // seed, with its reasons.
   unknown: {
     floor: boolean;
-    seeds: { seed: string; floor: boolean; reasons: string[] }[];
+    // Limits that hold for many symbols alike, each said once. Absent when none.
+    general?: string[];
+    seeds: {
+      seed: string;
+      floor: boolean;
+      reasons: string[];
+      general?: number[];
+      unread?: { files: string[]; total: number };
+    }[];
     causes: Record<string, number | null>; // counts of unbound sites near the change, by cause
     near: ImpactUnknown[]; // in the changed files and their callers' files, at most 40
     nearTotal: number;
