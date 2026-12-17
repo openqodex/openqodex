@@ -12,7 +12,7 @@
 //                          [--add-repeats <n>] [--change <RC-id>]
 //                          [--model <id>] [--web off|on] [--intent off|on] [--dry-run]
 //                          [--stages one-step|staged|auto]
-//                          [--reviewer-effort minimal|low|medium|high|xhigh|max]
+//                          [--reviewer-effort low|medium|high|xhigh|max]
 //                          [--draft] [--allow-retired] [--allow-missing-scanners]
 //   node benchmark/run.mjs --reviewers model:<deployment>|model:scripted
 //                          --max-usd <n> --max-minutes <n> --review-max-usd <n>
@@ -338,7 +338,7 @@ const AUTHORED_SUITES = {
   "doc-drift": { root: join(benchRoot, "suites/doc-drift"), lock: null, conventions: false },
 };
 
-const USAGE = "usage: node benchmark/run.mjs --max-usd <n> --max-minutes <n> [--max-tokens <n>] [--max-reviews <n>] [--allow-over] [--repeat 3] [--cases a,b] [--graph off,on] [--reviewers claude[,codex]] [--concurrency 1] [--timeout 900] [--out <folder>] [--resume] [--add-repeats <n>] [--change <RC-id>] [--model <id>] [--web off|on] [--intent off|on] [--stages one-step|staged|auto] [--reviewer-effort minimal|low|medium|high|xhigh|max] [--dry-run] [--draft] [--allow-retired] [--allow-missing-scanners]\n       node benchmark/run.mjs --reviewers model:<deployment>|model:scripted --max-usd <n> --max-minutes <n> --review-max-usd <n> [--cases a,b | <suite>/<name>,...] [--model-effort <level>] [--max-output-tokens <n>] [--model-script <file>] [--install-root <dir>/tools] [--concurrency 2] [--timeout <s>] [--repeat 3] [--out <folder>] [--resume] [--dry-run] [--allow-missing-scanners]\n       node benchmark/run.mjs --mode scan [--cases a,b] [--repeat 1] [--check-identical] [--scanner-config <file>] [--allow-missing-scanners] [--timeout 120] [--out <folder>] [--dry-run] [--draft] [--allow-retired]\n       either mode: [--suite planted|conventions|doc-drift|aacr|clean|martian|greptile] [--split dev] [--subset <name>|all] [--cases <suite>/<name>,...] [--purpose tune|score|diagnostic] [--package local|npm:<version>|file:<path.tgz>]; a review run: [--smoke]\n       node benchmark/run.mjs --materialise-only [--suite <suite>] [--split dev|test] [--subset <name>] [--cases a,b] [--purpose tune|score|diagnostic] [--reviewers <names> | --mode scan] [--out <folder>]\n       a review run that pays a model (any reviewer but model:scripted) names its wave: --wave <id> (node benchmark/lib/wave.mjs --wave-new <id>)";
+const USAGE = "usage: node benchmark/run.mjs --max-usd <n> --max-minutes <n> [--max-tokens <n>] [--max-reviews <n>] [--allow-over] [--repeat 3] [--cases a,b] [--graph off,on] [--reviewers claude[,codex]] [--concurrency 1] [--timeout 900] [--out <folder>] [--resume] [--add-repeats <n>] [--change <RC-id>] [--model <id>] [--web off|on] [--intent off|on] [--stages one-step|staged|auto] [--reviewer-effort low|medium|high|xhigh|max] [--dry-run] [--draft] [--allow-retired] [--allow-missing-scanners]\n       node benchmark/run.mjs --reviewers model:<deployment>|model:scripted --max-usd <n> --max-minutes <n> --review-max-usd <n> [--cases a,b | <suite>/<name>,...] [--model-effort <level>] [--max-output-tokens <n>] [--model-script <file>] [--install-root <dir>/tools] [--concurrency 2] [--timeout <s>] [--repeat 3] [--out <folder>] [--resume] [--dry-run] [--allow-missing-scanners]\n       node benchmark/run.mjs --mode scan [--cases a,b] [--repeat 1] [--check-identical] [--scanner-config <file>] [--allow-missing-scanners] [--timeout 120] [--out <folder>] [--dry-run] [--draft] [--allow-retired]\n       either mode: [--suite planted|conventions|doc-drift|aacr|clean|martian|greptile] [--split dev] [--subset <name>|all] [--cases <suite>/<name>,...] [--purpose tune|score|diagnostic] [--package local|npm:<version>|file:<path.tgz>]; a review run: [--smoke]\n       node benchmark/run.mjs --materialise-only [--suite <suite>] [--split dev|test] [--subset <name>] [--cases a,b] [--purpose tune|score|diagnostic] [--reviewers <names> | --mode scan] [--out <folder>]\n       a review run that pays a model (any reviewer but model:scripted) names its wave: --wave <id> (node benchmark/lib/wave.mjs --wave-new <id>)";
 
 // Flags only a review run reads, flags only a scanner-only run reads, and
 // flags only a model reviewer reads.
@@ -479,9 +479,17 @@ function parseArgs(argv) {
   // decides, as in the runs before the flag.
   if (o.stages !== null && !["one-step", "staged", "auto"].includes(o.stages)) throw new Error(`--stages takes one-step, staged or auto, not ${o.stages}`);
   if (o.stages !== null && (o.control || server)) throw new Error("--stages is for OpenQodex reviews on the laptop: the control has no review mode, and a model reviewer takes no command line flag");
-  const REVIEWER_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"];
-  if (o.reviewerEffort !== null && !REVIEWER_EFFORTS.includes(o.reviewerEffort)) throw new Error(`--reviewer-effort takes ${REVIEWER_EFFORTS.join(", ")}, not ${o.reviewerEffort}`);
+  const REVIEWER_EFFORTS = {
+    claude: ["low", "medium", "high", "xhigh", "max"],
+    codex: ["low", "medium", "high", "xhigh"],
+  };
   if (o.reviewerEffort !== null && (o.control || server)) throw new Error("--reviewer-effort is for OpenQodex reviews on the laptop: the control takes no effort flag, and a model reviewer uses --model-effort");
+  if (o.reviewerEffort !== null) {
+    for (const r of o.reviewers) {
+      const allowed = REVIEWER_EFFORTS[r] ?? ["low", "medium", "high", "xhigh"];
+      if (!allowed.includes(o.reviewerEffort)) throw new Error(`--reviewer-effort takes ${allowed.join(", ")} for ${r}, not ${o.reviewerEffort}`);
+    }
+  }
   if (o.release && (o.smoke || o.draft || (o.package !== "local" && !o.package.startsWith("npm:")) || o.split !== "test" || !o.real)) throw new Error("--release requires a comparison's local build or a published npm package and a real suite's test split, without --smoke or --draft");
   // The Greptile judge checks the run's build against the comparison's local
   // build (lib/comparison.mjs validateRunManifest); an npm package has none.

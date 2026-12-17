@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { repoRoot } from "../lib/cases.mjs";
 import { validateRunManifest } from "../lib/comparison.mjs";
+import { groupKeys, scoreHash } from "../lib/index.mjs";
 import { laptopInvocation, laptopReviewArgs, resumeProblems } from "../lib/runner.mjs";
 import { runDifferences } from "../lib/score.mjs";
 import { runFlags } from "../loop.mjs";
@@ -25,7 +26,7 @@ const base = { repo: "/r", reportDir: "/report", job: { reviewer: "claude", grap
 describe("the run's laptop reviewer effort", () => {
   it("1. passes --reviewer-effort only when the run asks for it", () => {
     expect(laptopReviewArgs(base)).not.toContain("--reviewer-effort");
-    for (const effort of ["minimal", "low", "medium", "high", "xhigh", "max"]) {
+    for (const effort of ["low", "medium", "high", "xhigh", "max"]) {
       expect(laptopReviewArgs({ ...base, effort }).slice(-2)).toEqual(["--reviewer-effort", effort]);
     }
     expect(laptopInvocation({ ...base, cli: "/cli.js", effort: "high" }).args.slice(-2)).toEqual(["--reviewer-effort", "high"]);
@@ -53,6 +54,9 @@ describe("the run's laptop reviewer effort", () => {
       return p.stderr;
     };
     expect(refused(["--reviewer-effort", "turbo", "--max-usd", "1", "--max-minutes", "1", "--dry-run"])).toContain("--reviewer-effort takes");
+    expect(refused(["--reviewer-effort", "minimal", "--reviewers", "claude", "--max-usd", "1", "--max-minutes", "1", "--dry-run"])).toContain("for claude, not minimal");
+    expect(refused(["--reviewer-effort", "max", "--reviewers", "codex", "--max-usd", "1", "--max-minutes", "1", "--dry-run"])).toContain("for codex, not max");
+    expect(refused(["--reviewer-effort", "max", "--reviewers", "claude,codex", "--max-usd", "1", "--max-minutes", "1", "--dry-run"])).toContain("for codex, not max");
     expect(refused(["--reviewer-effort", "high", "--reviewers", "control", "--graph", "off", "--max-usd", "1", "--max-minutes", "1", "--dry-run"])).toContain("--reviewer-effort is for OpenQodex reviews");
     expect(refused(["--reviewer-effort", "high", "--reviewers", "model:scripted", "--max-usd", "1", "--max-minutes", "1", "--review-max-usd", "1", "--dry-run"])).toContain("--reviewer-effort is for OpenQodex reviews");
     expect(refused(["--reviewer-effort", "high", "--mode", "scan", "--dry-run"])).toContain("--reviewer-effort");
@@ -74,5 +78,23 @@ describe("the run's laptop reviewer effort", () => {
     expect(check("high", null)).toThrow(/effort/);
     expect(check(null, "high")).toThrow(/effort/);
     expect(check("medium", "high")).toThrow(/effort/);
+  });
+
+  it("7. index group keys and score hashes keep effort runs apart from default runs", () => {
+    const entry = (effort) => ({
+      runId: "2026-12-17-abc1234",
+      suite: "martian",
+      split: "test",
+      splitHash: "a".repeat(64),
+      mode: "review",
+      path: "laptop",
+      configs: ["claude-graph-on"],
+      reviewers: { claude: { version: "2.1.351", model: "claude-opus-5-5" } },
+      rulesVersion: 6,
+      ...(effort ? { effort } : {}),
+    });
+    expect(groupKeys(entry("high"))[0].key).not.toBe(groupKeys(entry(null))[0].key);
+    expect(groupKeys(entry("high"))[0].key).toMatch(/\|effort-high$/);
+    expect(scoreHash(entry("high"))).not.toBe(scoreHash(entry(null)));
   });
 });
