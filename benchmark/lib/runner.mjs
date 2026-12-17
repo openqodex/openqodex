@@ -727,7 +727,7 @@ export { codexModelFrom } from "./reviewers.mjs";
 function doctorReport(cli, name, dir, env) {
   let stdout;
   try {
-    stdout = execFileSync(process.execPath, [cli, "doctor", "--json", "--cwd", dir], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    stdout = execFileSync(process.execPath, [cli, "doctor", "--json", "--cwd", dir], { env: { ...env, OPENQODEX_TELEMETRY: "0" }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   } catch (error) {
     // The doctor exits 2 when git or the folder is wrong, after printing its report.
     stdout = error.stdout ?? "";

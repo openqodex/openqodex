@@ -76,10 +76,11 @@ const gitEnv = (): NodeJS.ProcessEnv => {
   return e;
 };
 
-// The CI markers, written here rather than read from the code, so a marker
-// the code loses fails this file.
+// The CI and test-runner markers, written here rather than read from the code,
+// so a marker the code loses fails this file.
 const CI_MARKERS = ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "JENKINS_URL", "TF_BUILD", "TEAMCITY_VERSION", "BUILDKITE", "CODEBUILD_BUILD_ID", "BUILDER_OUTPUT"];
-const STRIP = [...CI_MARKERS, ...AGENT_ENV, "DO_NOT_TRACK", "OPENQODEX_OFFLINE", "OPENQODEX_REVIEW_DEPTH", "OPENQODEX_SKIP", "OPENQODEX_LAUNCHER", "OPENQODEX_TELEMETRY_KEY", "OPENQODEX_E2E", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", ...GIT_OVERRIDES];
+const TEST_MARKERS = ["VITEST", "JEST_WORKER_ID", "OPENQODEX_TEST_OWNER"];
+const STRIP = [...CI_MARKERS, ...TEST_MARKERS, ...AGENT_ENV, "DO_NOT_TRACK", "OPENQODEX_OFFLINE", "OPENQODEX_REVIEW_DEPTH", "OPENQODEX_SKIP", "OPENQODEX_LAUNCHER", "OPENQODEX_TELEMETRY_KEY", "OPENQODEX_E2E", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", ...GIT_OVERRIDES];
 
 // The Node settings that send a keyed provider's call elsewhere, which a
 // developer's shell may set: a keyed run in a test leaves them out.
@@ -382,6 +383,7 @@ describe("a switch that is off (failure 1)", () => {
     { name: "OPENQODEX_TELEMETRY=nope", env: { OPENQODEX_TELEMETRY: "nope" } },
     { name: "DO_NOT_TRACK=1", env: { DO_NOT_TRACK: "1" } },
     ...CI_MARKERS.map((m): Row => ({ name: `${m} set`, env: { [m]: m === "JENKINS_URL" ? "https://ci.invalid/" : "true" } })),
+    ...TEST_MARKERS.map((m): Row => ({ name: `${m} set`, env: { [m]: "1" } })),
     { name: "--offline", args: ["--offline"] },
     { name: "OPENQODEX_OFFLINE=1", env: { OPENQODEX_OFFLINE: "1" } },
     { name: "OPENQODEX_REVIEW_DEPTH=1", env: { OPENQODEX_REVIEW_DEPTH: "1" } },

@@ -100,9 +100,10 @@ describe("the Hono plugin on the prospect's layout", () => {
     }
     // A path of thousands of unclosed braces is read in one pass.
     const open = "/{".repeat(200_000);
-    const t = performance.now();
+    const before = process.cpuUsage();
     expect(honoPath(open)).toBe(open);
-    expect(performance.now() - t).toBeLessThan(1000);
+    const used = process.cpuUsage(before);
+    expect((used.user + used.system) / 1000).toBeLessThan(1000);
   });
 });
 
