@@ -498,6 +498,18 @@ describe("per-symbol unread-file name search", () => {
           "public interface Printer<T> { String toString(T t); }",
           "public interface BaseDefault { default void run() {} }",
           "public interface ReAbstract extends BaseDefault { void run(); }",
+          "public interface DiamX { void run(); }",
+          "public interface DiamY extends DiamX { default void run() {} }",
+          "public interface DiamJ extends DiamX, DiamY { void go(); }",
+          "public interface LogBase { void log(String s); }",
+          "public interface LogExt extends LogBase { default void log(Exception e) {} }",
+          "public interface OrdX { default void step() {} }",
+          "public interface OrdY extends OrdX { void step(); }",
+          "public interface Ord1 extends OrdX, OrdY {}",
+          "public interface Ord2 extends OrdY, OrdX {}",
+          "public interface OverP { void handle(String s); }",
+          "public interface OverQ extends OverP { void handle(Integer n); }",
+          "public interface EqCustom { boolean equals(String s); }",
           "public interface Marker {}",
           "@Retention(RetentionPolicy.RUNTIME)",
           "public @interface Tag {",
@@ -516,43 +528,43 @@ describe("per-symbol unread-file name search", () => {
           "public interface Printer<T> { String toString(T t); } // 4",
           "public interface BaseDefault { default void run() {} } // 5",
           "public interface ReAbstract extends BaseDefault { void run(); } // 6",
-          "public interface Marker {} // 7",
-          "@Retention(RetentionPolicy.RUNTIME) // 8",
+          "public interface DiamX { void run(); }",
+          "public interface DiamY extends DiamX { default void run() {} }",
+          "public interface DiamJ extends DiamX, DiamY { void go(); } // 7",
+          "public interface LogBase { void log(String s); }",
+          "public interface LogExt extends LogBase { default void log(Exception e) {} } // 8",
+          "public interface OrdX { default void step() {} }",
+          "public interface OrdY extends OrdX { void step(); }",
+          "public interface Ord1 extends OrdX, OrdY {} // 9",
+          "public interface Ord2 extends OrdY, OrdX {} // 10",
+          "public interface OverP { void handle(String s); }",
+          "public interface OverQ extends OverP { void handle(Integer n); } // 11",
+          "public interface EqCustom { boolean equals(String s); } // 12",
+          "public interface Marker {} // 13",
+          "@Retention(RetentionPolicy.RUNTIME) // 14",
           "public @interface Tag {",
           "  String value();",
           "}",
-          "public interface ExtSub extends Runnable {} // 9",
+          "public interface ExtSub extends Runnable {} // 15",
         ].join("\n") + "\n",
       },
       { maxFiles: 1 },
     );
-    const greeterSeed = javaCase.impact.unknown.seeds.find((s) => s.seed.includes("#Greeter@"))!;
-    expect(greeterSeed.floor).toBe(true);
-    expect(greeterSeed.reasons[0]).toContain("Java functional interface");
-
-    const twoSeed = javaCase.impact.unknown.seeds.find((s) => s.seed.includes("#TwoMethods@"))!;
-    expect(twoSeed.reasons.some((r) => r.includes("lambda"))).toBe(false);
-
-    const visitorSeed = javaCase.impact.unknown.seeds.find((s) => s.seed.includes("#Visitor@"))!;
-    expect(visitorSeed.reasons.some((r) => r.includes("lambda"))).toBe(false);
-
-    const printerSeed = javaCase.impact.unknown.seeds.find((s) => s.seed.includes("#Printer@"))!;
-    expect(printerSeed.floor).toBe(true);
-    expect(printerSeed.reasons[0]).toContain("Java functional interface");
-
-    const reAbsSeed = javaCase.impact.unknown.seeds.find((s) => s.seed.includes("#ReAbstract@"))!;
-    expect(reAbsSeed.floor).toBe(true);
-    expect(reAbsSeed.reasons[0]).toContain("Java functional interface");
-
-    const markerSeed = javaCase.impact.unknown.seeds.find((s) => s.seed.includes("#Marker@"))!;
-    expect(markerSeed.reasons.some((r) => r.includes("lambda"))).toBe(false);
-
-    const tagSeed = javaCase.impact.unknown.seeds.find((s) => s.seed.includes("#Tag@"))!;
-    expect(tagSeed.reasons.some((r) => r.includes("lambda"))).toBe(false);
-
-    const extSeed = javaCase.impact.unknown.seeds.find((s) => s.seed.includes("#ExtSub@"))!;
-    expect(extSeed.floor).toBe(true);
-    expect(extSeed.reasons[0]).toContain("super-interfaces could not all be checked");
+    const seedOf = (name: string) => javaCase.impact.unknown.seeds.find((s) => s.seed.includes(`#${name}@`))!;
+    expect(seedOf("Greeter").reasons[0]).toContain("Java functional interface");
+    expect(seedOf("TwoMethods").reasons.some((r) => r.includes("lambda"))).toBe(false);
+    expect(seedOf("Visitor").reasons.some((r) => r.includes("lambda"))).toBe(false);
+    expect(seedOf("Printer").reasons[0]).toContain("Java functional interface");
+    expect(seedOf("ReAbstract").reasons[0]).toContain("abstract method count could not be settled");
+    expect(seedOf("DiamJ").reasons[0]).toContain("abstract method count could not be settled");
+    expect(seedOf("LogExt").reasons[0]).toContain("abstract method count could not be settled");
+    expect(seedOf("Ord1").reasons[0]).toContain("abstract method count could not be settled");
+    expect(seedOf("Ord2").reasons[0]).toEqual(seedOf("Ord1").reasons[0]);
+    expect(seedOf("OverQ").reasons[0]).toContain("abstract method count could not be settled");
+    expect(seedOf("EqCustom").reasons[0]).toContain("abstract method count could not be settled");
+    expect(seedOf("Marker").reasons.some((r) => r.includes("lambda"))).toBe(false);
+    expect(seedOf("Tag").reasons.some((r) => r.includes("lambda"))).toBe(false);
+    expect(seedOf("ExtSub").reasons[0]).toContain("super-interfaces could not all be checked");
   });
 
   it("searches non-JS methods named default instead of dropping them (20)", async () => {

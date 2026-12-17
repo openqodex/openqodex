@@ -885,14 +885,16 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
         noteStructural(b.file, b.facts, "base:");
       }
       if (javaDefById.size > 0) {
-        const JAVA_OBJECT_SIGS = new Set(["equals/1", "hashCode/0", "toString/0"]);
+        const JAVA_ZERO_ARG_OBJECT = new Set(["hashCode/0", "toString/0"]);
         for (const [id, entry] of javaDefById) {
           if (!askedIds.has(id)) continue;
           const visited = new Set<string>();
           const queue: string[] = [id];
-          const decided = new Map<string, { kind: "abstract" | "concrete"; count: number }>();
-          let totalAbstract = 0;
           let hasUnresolvedBase = entry.prefix !== "" && entry.def.bases.length > 0;
+          const ownersBySig = new Map<string, Set<string>>();
+          const absByOwner = new Map<string, { sig: string; count: number }[]>();
+          let definiteOwnAbstract = 0;
+          let hasEquals1 = false;
           while (queue.length > 0) {
             const cur = queue.shift() as string;
             if (visited.has(cur)) continue;
@@ -904,39 +906,57 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
             }
             const fullOwner = info.def.owner ? `${info.def.owner}.${info.def.name}` : info.def.name;
             const ownAbs = new Map<string, number>();
-            const ownConc = new Set<string>();
             for (const m of info.facts.defs) {
               if (m.owner !== fullOwner || m.kind !== "method") continue;
               const sig = `${m.name}/${m.params?.length ?? 0}`;
-              if (JAVA_OBJECT_SIGS.has(sig)) continue;
-              if (m.abstract) ownAbs.set(sig, (ownAbs.get(sig) ?? 0) + 1);
-              else if (!m.static) ownConc.add(sig);
-            }
-            for (const [sig, count] of ownAbs) {
-              const prev = decided.get(sig);
-              if (prev === undefined) {
-                totalAbstract += count;
-                decided.set(sig, { kind: "abstract", count });
-              } else if (prev.kind === "abstract" && count > prev.count) {
-                totalAbstract += count - prev.count;
-                decided.set(sig, { kind: "abstract", count });
-              } else if (prev.kind === "concrete" && count > 1) {
-                hasUnresolvedBase = true;
+              if (JAVA_ZERO_ARG_OBJECT.has(sig)) continue;
+              if (sig === "equals/1") hasEquals1 = true;
+              if (m.abstract) {
+                ownAbs.set(sig, (ownAbs.get(sig) ?? 0) + 1);
+                if (cur === id && sig !== "equals/1") definiteOwnAbstract++;
+              }
+              if (m.abstract || !m.static) {
+                let owners = ownersBySig.get(sig);
+                if (!owners) {
+                  owners = new Set();
+                  ownersBySig.set(sig, owners);
+                }
+                owners.add(cur);
               }
             }
-            for (const sig of ownConc) {
-              if (!decided.has(sig)) decided.set(sig, { kind: "concrete", count: 1 });
-            }
+            absByOwner.set(cur, [...ownAbs.entries()].map(([sig, count]) => ({ sig, count })));
             if (info.prefix === "") {
               const extEdges = (graphOut.get(cur) ?? []).filter((e) => e.kind === "inherits");
               if (info.def.bases.length > extEdges.length) hasUnresolvedBase = true;
               for (const e of extEdges) if (!visited.has(e.to)) queue.push(e.to);
             }
           }
-          if (!hasUnresolvedBase && totalAbstract === 1) {
-            structuralReasons.set(id, "it is a Java functional interface, so a lambda or method reference can implement it without writing its name");
-          } else if (hasUnresolvedBase && totalAbstract <= 1) {
+          // Own non-Object abstract methods can never be defaulted by a super-interface.
+          if (definiteOwnAbstract >= 2) continue;
+          let hasCollision = false;
+          for (const owners of ownersBySig.values()) {
+            if (owners.size > 1) {
+              hasCollision = true;
+              break;
+            }
+          }
+          let totalAbstract = 0;
+          let uniqueNonEqualsAbstract = 0;
+          for (const list of absByOwner.values()) {
+            for (const { sig, count } of list) {
+              totalAbstract += count;
+              if (sig !== "equals/1" && (ownersBySig.get(sig)?.size ?? 0) === 1) uniqueNonEqualsAbstract += count;
+            }
+          }
+          if (!hasUnresolvedBase && (totalAbstract === 0 || uniqueNonEqualsAbstract >= 2)) continue;
+          if (!hasUnresolvedBase && !hasCollision && !hasEquals1) {
+            if (totalAbstract === 1) {
+              structuralReasons.set(id, "it is a Java functional interface, so a lambda or method reference can implement it without writing its name");
+            }
+          } else if (hasUnresolvedBase) {
             structuralReasons.set(id, "it is a Java interface whose super-interfaces could not all be checked, so a lambda may implement it without writing its name");
+          } else {
+            structuralReasons.set(id, "it is a Java interface whose abstract method count could not be settled, so a lambda may implement it without writing its name");
           }
         }
       }
