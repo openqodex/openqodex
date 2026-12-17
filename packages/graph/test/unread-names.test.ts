@@ -446,4 +446,31 @@ describe("per-symbol unread-file name search", () => {
     const loaded = await buildGraph({ repoRoot: root, store: opened.store });
     expect(loaded.unreadSearch).toBeUndefined();
   });
+
+  it("cannot settle structural interfaces (Go interface, TS interface, Python Protocol) whose implementers never write the name (19)", async () => {
+    const goCase = await buildChanged(
+      {
+        "go.mod": "module example.com/app\n\ngo 1.22\n",
+        "pkg/log.go": "package pkg\n\ntype PrettyLogger interface {\n\tPrint(msg string)\n}\n",
+        "pkg/z_impl.go": "package pkg\n\ntype Console struct{}\n\nfunc (Console) Print(msg string) {}\n",
+      },
+      { "pkg/log.go": "package pkg\n\ntype PrettyLogger interface { // changed\n\tPrint(msg string)\n}\n" },
+      { maxFiles: 2 },
+    );
+    const goSeed = goCase.impact.unknown.seeds.find((s) => s.seed.includes("#PrettyLogger@"))!;
+    expect(goSeed.floor).toBe(true);
+    expect(goSeed.reasons[0]).toContain("structural interface");
+
+    const pyCase = await buildChanged(
+      {
+        "pkg/proto.py": "from typing import Protocol\n\nclass Runner(Protocol):\n    def run(self) -> int: ...\n",
+        "pkg/z_impl.py": "class Job:\n    def run(self) -> int:\n        return 1\n",
+      },
+      { "pkg/proto.py": "from typing import Protocol\n\nclass Runner(Protocol): # changed\n    def run(self) -> int: ...\n" },
+      { maxFiles: 2 },
+    );
+    const pySeed = pyCase.impact.unknown.seeds.find((s) => s.seed.includes("#Runner@"))!;
+    expect(pySeed.floor).toBe(true);
+    expect(pySeed.reasons[0]).toContain("structural interface");
+  });
 });

@@ -859,15 +859,24 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       const changedFiles = new Set<string>([...firstSet, ...(args.base?.files.map((f) => f.path) ?? [])]);
       const asked = symbolsToAsk(changedFiles, resolved, removed, graphIn);
       const defaultExports = new Map<string, string>();
+      const structuralTypes = new Set<string>();
+      const noteStructural = (file: string, facts: FileFacts, prefix: string) => {
+        for (const d of facts.defs) {
+          const isProto = facts.lang === "python" && d.kind === "class" && ((d.bases ?? []).some((b) => b.name === "Protocol") || (d.dynamicBases ?? []).some((b) => b.head?.name === "Protocol"));
+          if (d.iface || isProto) structuralTypes.add(`${prefix}${symbolId(file, d)}`);
+        }
+      };
       for (const i of inputs) {
         if (i.facts.defaultExport) defaultExports.set(defaultExportKey(i.path, "current"), i.facts.defaultExport);
+        noteStructural(i.path, i.facts, "");
       }
       for (const b of baseFacts.values()) {
         if (b.facts.defaultExport) defaultExports.set(defaultExportKey(b.file, "base"), b.facts.defaultExport);
+        noteStructural(b.file, b.facts, "base:");
       }
       const allFacts: FileFacts[] = [...inputs.map((i) => i.facts), ...[...baseFacts.values()].map((b) => b.facts)];
       const limitMs = Math.min(args.maxSearchMs ?? MAX_SEARCH_MS, deadline - now());
-      unreadSearch = searchUnread({ files: unreadFiles, asked, facts: allFacts, defaultExports, reader, now, limitMs });
+      unreadSearch = searchUnread({ files: unreadFiles, asked, facts: allFacts, defaultExports, structuralTypes, reader, now, limitMs });
       stage("unread");
     }
 

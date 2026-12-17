@@ -164,7 +164,15 @@ export function defaultExportKey(file: string, snapshot: "current" | "base"): st
 }
 
 // Why a text search cannot rule out unread files for `s`, or null when it can.
-export function cannotSettle(s: Asked, names: ReadonlySet<string>, defaultExports: ReadonlyMap<string, string>): string | null {
+export function cannotSettle(
+  s: Asked,
+  names: ReadonlySet<string>,
+  defaultExports: ReadonlyMap<string, string>,
+  structuralTypes?: ReadonlySet<string>,
+): string | null {
+  if (structuralTypes?.has(s.id)) {
+    return "it is a structural interface, so a type can implement it without writing its name";
+  }
   const family = s.lang ? familyOf(s.lang) : null;
   if (family === "js" && (defaultExports.get(defaultExportKey(s.file, s.snapshot)) === s.name || names.has("default"))) {
     return "it is a default export, so a file can import it under any name";
@@ -198,6 +206,7 @@ export function searchUnread(args: {
   asked: readonly Asked[];
   facts: Iterable<FileFacts>;
   defaultExports: ReadonlyMap<string, string>;
+  structuralTypes?: ReadonlySet<string>;
   reader: RepoReader;
   now: () => number;
   limitMs: number;
@@ -215,7 +224,7 @@ export function searchUnread(args: {
 
   for (const s of args.asked) {
     const names = namesOf(s, renames);
-    const reason = cannotSettle(s, names, args.defaultExports);
+    const reason = cannotSettle(s, names, args.defaultExports, args.structuralTypes);
     asked.set(s.id, reason);
     for (const n of names) {
       const parts = wordParts(n);
