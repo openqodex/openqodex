@@ -1,5 +1,13 @@
 # openqodex
 
+## 0.31.1
+
+### Patch Changes
+
+- [#638](https://github.com/openqodex/openqodex/pull/638) [`35a0c4c`](https://github.com/openqodex/openqodex/commit/35a0c4c8099a47a9e6fe3f22058360064d38822b) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Clarify package description, keywords, README, and docs index to highlight OpenQodex as an open source alternative to CodeRabbit and Greptile with model choice, ChatGPT subscription via Codex, and pre-push review on any Git host.
+
+- [#635](https://github.com/openqodex/openqodex/pull/635) [`bb2566c`](https://github.com/openqodex/openqodex/commit/bb2566c4ac08fde00cb6512e7f3d123f41d1f094) Thanks [@siddhant-mohan](https://github.com/siddhant-mohan)! - Turn anonymous usage data off automatically when `VITEST`, `JEST_WORKER_ID`, or `OPENQODEX_TEST_OWNER` is set in the environment.
+
 ## 0.31.0
 
 ### Minor Changes
