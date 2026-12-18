@@ -10,7 +10,7 @@
 [![CI](https://github.com/openqodex/openqodex/actions/workflows/ci.yml/badge.svg)](https://github.com/openqodex/openqodex/actions/workflows/ci.yml)
 [![Discussions](https://img.shields.io/github/discussions/openqodex/openqodex)](https://github.com/openqodex/openqodex/discussions)
 
-[OpenQodex](https://openqodex.com) is open source AI code review, under Apache 2.0. A separate reviewer checks every change your agent writes, before you push. It also reviews pull requests in your own CI, through the GitHub Action. `~/.openqodex/bin/openqodex review '#42'` reviews one from your laptop. It has no server of its own. It runs on your machine, your CI runners or your own server. A code graph gives your agent a map of your codebase. Works in Claude Code, Codex, Cursor, Cline and Goose.
+[OpenQodex](https://openqodex.com) is open source AI code review, an alternative to CodeRabbit and Greptile under Apache 2.0. Choose your review model or use your existing ChatGPT subscription through Codex, or Claude Code. A separate reviewer checks every change your agent writes, before you push to GitHub, GitLab, Bitbucket or any other Git host. It also reviews pull requests in your own CI, through the GitHub Action. `~/.openqodex/bin/openqodex review '#42'` reviews one from your laptop. It has no server of its own. It runs on your machine, your CI runners or your own server. A code graph gives your agent a map of your codebase. Works in Claude Code, Codex, Cursor, Cline and Goose.
 
 ## Install
 

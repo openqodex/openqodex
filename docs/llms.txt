@@ -1,8 +1,8 @@
 # OpenQodex docs
 
-> OpenQodex is open source AI code review.
+> OpenQodex is open source AI code review and an alternative to CodeRabbit and Greptile under Apache 2.0.
 
-- [OpenQodex docs](index.md): OpenQodex is open source AI code review.
+- [OpenQodex docs](index.md): OpenQodex is open source AI code review and an alternative to CodeRabbit and Greptile under Apache 2.0.
 - [OpenQodex for AI agents](for-agents.md): This page is for an AI coding agent that installs or configures OpenQodex for a developer.
 - [FAQ](faq.md)
 - [Quickstart](quickstart.md)

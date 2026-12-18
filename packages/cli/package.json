@@ -2,7 +2,7 @@
   "name": "openqodex",
   "version": "0.31.0",
   "mcpName": "io.github.openqodex/openqodex",
-  "description": "Open source AI code review, Apache 2.0. Reviews each change before you push, in Claude Code, Codex, Cursor, Cline and Goose. Reviews pull requests in your own CI with the GitHub Action. No server of its own, with a code graph for your agent.",
+  "description": "Open source AI code review (Apache 2.0) and alternative to CodeRabbit and Greptile. Choose your review model or use your ChatGPT subscription through Codex before pushing to GitHub, GitLab, Bitbucket or any Git host. Also runs in GitHub Actions.",
   "type": "module",
   "license": "Apache-2.0",
   "homepage": "https://openqodex.com",
@@ -49,7 +49,11 @@
     "mcp",
     "mcp-server",
     "ai-code-reviewer",
-    "coderabbit-alternative"
+    "coderabbit-alternative",
+    "greptile-alternative",
+    "byok",
+    "gitlab",
+    "bitbucket"
   ],
   "engines": {
     "node": ">=22"
