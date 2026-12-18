@@ -16,11 +16,12 @@
 //     reaches the model with a secret in its text or source, because only
 //     the change's own secrets are redacted from it; or, when gitleaks
 //     cannot check it, it is passed unscanned, or dropped without a note.
-import { existsSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import type { ContextItem } from "@openqodex/core";
-import { openqodexHome, toolsDir } from "@openqodex/scanners";
+import { loadToolchain, openqodexHome, toolsDir } from "@openqodex/scanners";
+import { INTENT_LEFT_OUT } from "../src/context.js";
 import { reviewChange } from "../src/review-change.js";
 import type { ReviewChangeOptions } from "../src/reviewer.js";
 import { stagedAnswer } from "./staged-fake.js";
@@ -163,6 +164,54 @@ describe("context items through reviewChange", () => {
       expect(leftBrief).toContain("> This team keeps SQL functions private.");
       expect(JSON.stringify(blind.requests)).not.toContain(token);
       expect(left.notes).toContain("Stated intent was left out. The secret scanner could not check it.");
+    });
+
+    it("caps intent secret scans by the review's deadline and leaves unscanned intent out", async () => {
+      const repo = changeRepo();
+      const installRoot = tempDir("oq-ctx-slow-gitleaks-");
+      const recipe = loadToolchain().tools.gitleaks!;
+      const toolDir = join(installRoot, "gitleaks", recipe.version);
+      mkdirSync(join(toolDir, "bin"), { recursive: true });
+      writeFileSync(join(toolDir, ".installed"), "ok\n");
+      const countFile = join(tempDir("oq-ctx-slow-count-"), "calls");
+      const bin = join(toolDir, "bin", recipe.binary);
+      writeFileSync(
+        bin,
+        [
+          "#!/bin/sh",
+          'source=""',
+          'while [ $# -gt 0 ]; do [ "$1" = "--source" ] && source="$2"; shift; done',
+          'if [ -f "$source/intent.txt" ]; then',
+          `  printf 'intent\\n' >> '${countFile}'`,
+          "  exec sleep 10",
+          "fi",
+          "exit 0",
+          "",
+        ].join("\n"),
+      );
+      chmodSync(bin, 0o755);
+
+      const multiIntent: ContextItem[] = [
+        { kind: "intent", text: `First intent ${token}`, source: "pr 1" },
+        { kind: "intent", text: `Second intent ${token}`, source: "pr 2" },
+        { kind: "intent", text: `Third intent ${token}`, source: "pr 3" },
+        { kind: "lesson", text: "This team keeps SQL functions private.", source: "lessons ledger" },
+      ];
+      const slowModel = answer(fixtureModel());
+      const started = Date.now();
+      const result = await reviewChange(
+        { clonePath: repo.dir, mergeBaseSha: repo.base, headSha: repo.head, context: multiIntent },
+        slowModel,
+        { ...options(), installRoot, budget: { deadlineMs: 400, authorize: async () => true } },
+      );
+      expect(Date.now() - started).toBeLessThan(5_000);
+      const intentCalls = existsSync(countFile) ? readFileSync(countFile, "utf8").trim().split("\n").length : 0;
+      expect(intentCalls).toBeLessThanOrEqual(1);
+      expect(result.status).toBe("incomplete");
+      expect(result.incomplete?.cause).toBe("deadline_timeout");
+      expect(result.notes).toContain(INTENT_LEFT_OUT);
+      expect(JSON.stringify(slowModel.requests)).not.toContain(token);
+      expect(JSON.stringify(result)).not.toContain(token);
     });
   });
 });

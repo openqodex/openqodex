@@ -2432,7 +2432,7 @@ async function reviewInScope(
     const resolveTool = createToolResolver({ allowInstall: false, installBudgetMs: null, installRoot: options.installRoot });
     // A stated intent item is scanned for secrets as the laptop's is: the
     // change's own secrets are not enough for a pull request's text.
-    const intent = input.context !== undefined ? await guardIntent(input.context, { resolveTool, scratchRoot: scratch }) : null;
+    const intent = input.context !== undefined ? await guardIntent(input.context, { resolveTool, scratchRoot: scratch, deadlineAt }) : null;
     instructionNotes = [...conventions.notes, ...(intent?.notes ?? [])];
     r = await runReviewCore(
       {
