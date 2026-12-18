@@ -2408,6 +2408,27 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     const answered = new Map(verified.flatMap((o) => o.answer.verdicts.map((v) => [v.id, { v, by: o.run.role }] as const)));
     const keysOf = (list: readonly ReportFinding[] | undefined) => new Set((list ?? []).map(findingKey));
     const [findingKeys, possibleKeys, observationShown] = [keysOf(report.findings), keysOf(report.possible), keysOf(report.observations)];
+    // Deduplication keeps one item per findingKey (highest severity, then first
+    // in built.items order). Track which candidate won each shown key so other
+    // confirmed candidates sharing it are recorded as "duplicate" with
+    // folded_into naming the kept candidate (issue 529).
+    const isDisabled = (source: string | null | undefined) => Boolean(source && config.disabledRules.some((glob) => matchesGlob(source, glob)));
+    const keepBest = (map: Map<string, typeof built.items[number]>, key: string, item: typeof built.items[number]) => {
+      const prev = map.get(key);
+      if (!prev || severityRank(item.finding.severity) > severityRank(prev.finding.severity)) map.set(key, item);
+    };
+    const findingKeeper = new Map<string, typeof built.items[number]>();
+    const observationKeeper = new Map<string, typeof built.items[number]>();
+    const possibleKeeper = new Map<string, typeof built.items[number]>();
+    for (const item of built.items) {
+      const key = keyOf(item);
+      if (duplicateKeys.has(key) || isDisabled(item.finding.source)) continue;
+      const low = lowConfidenceOf(item.finding);
+      if (findingKeys.has(key) && item.v.tier === "finding" && low === null) keepBest(findingKeeper, key, item);
+      else if (observationShown.has(key) && item.v.tier === "observation" && low === null) keepBest(observationKeeper, key, item);
+      else if (possibleKeys.has(key) && item.v.tier === "finding" && low !== null && item.finding.confidence >= FINDER_CONFIDENCE_FLOOR) keepBest(possibleKeeper, key, item);
+    }
+    const keeperIdOf = (key: string): string | null => findingKeeper.get(key)?.c.id ?? observationKeeper.get(key)?.c.id ?? possibleKeeper.get(key)?.c.id ?? null;
     const outcomeOf = (c: VerifyCandidate, v: VerifyVerdict | undefined): [VerdictOutcome, string | null] => {
       if (hiddenIsolatedScanners.has(c.id)) return ["below_threshold", null];
       if (!v || unverified.has(c.id)) return ["not_verified", null];
@@ -2416,13 +2437,30 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
       const item = byId.get(c.id);
       if (!item) return ["not_verified", null];
       const key = keyOf(item);
-      if (duplicateKeys.has(key)) return ["duplicate", foldedInto.get(key)?.c.id ?? null];
-      if (findingKeys.has(key)) return ["finding", null];
-      if (observationShown.has(key)) return ["observation", null];
-      if (possibleKeys.has(key)) return ["possible", null];
+      if (duplicateKeys.has(key)) {
+        let into = foldedInto.get(key);
+        const seenFold = new Set<string>([key]);
+        while (into && foldedInto.has(keyOf(into)) && !seenFold.has(keyOf(into))) {
+          seenFold.add(keyOf(into));
+          into = foldedInto.get(keyOf(into));
+        }
+        return ["duplicate", into ? (keeperIdOf(keyOf(into)) ?? into.c.id) : null];
+      }
+      if (findingKeys.has(key)) {
+        const keeper = findingKeeper.get(key)?.c.id ?? null;
+        return !keeper || keeper === c.id ? ["finding", null] : ["duplicate", keeper];
+      }
+      if (observationShown.has(key)) {
+        const keeper = observationKeeper.get(key)?.c.id ?? null;
+        return !keeper || keeper === c.id ? ["observation", null] : ["duplicate", keeper];
+      }
+      if (possibleKeys.has(key)) {
+        const keeper = possibleKeeper.get(key)?.c.id ?? null;
+        if (keeper) return keeper === c.id ? ["possible", null] : ["duplicate", keeper];
+      }
       const f = item.finding;
       if (report.low_confidence.some((low) => low.title === f.title && low.file_path === f.file_path && low.confidence === f.confidence)) return ["low_confidence", null];
-      if (f.source && config.disabledRules.some((glob) => matchesGlob(f.source!, glob))) return ["rule_disabled", null];
+      if (isDisabled(f.source)) return ["rule_disabled", null];
       if (observationKeys.has(key)) return [supersededKeys.has(key) ? "duplicate" : hiddenScannerObservationKeys.has(key) ? "below_threshold" : "observation_omitted", null];
       if (!listed(f.severity)) return ["below_threshold", null];
       // A shown finding with the same key, or one defect beside it, took its place.
