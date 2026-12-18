@@ -220,10 +220,12 @@ describe("the review packet", () => {
     const floor = impact.unknown.seeds.find((x) => x.seed === seed);
     expect(impact.unknown.floor).toBe(true);
     expect(floor?.floor).toBe(true);
-    expect(floor?.reasons).toContain("1 file of its language in another project was not read");
+    expect(floor?.reasons).toContain("1 file the graph did not read contains the name `greetUnique` or a name it is exported under (packages/app/src/use.ts), so open it for a call or a renamed export");
+    expect(floor?.unread).toEqual({ files: ["packages/app/src/use.ts"], total: 1 });
     await writePacket({ root, repoRoot: root, graph, impact, baseSha: change.baseSha, secrets: [] });
     const page = JSON.parse(readFileSync(join(root, PACKET_DIR, `callers/${symbolKey(seed)}.json`), "utf8"));
     expect(page.floor).toBe(true);
     expect(page.reasons).toEqual(floor?.reasons);
+    expect(page.unreadFiles).toEqual({ files: ["packages/app/src/use.ts"], total: 1 });
   });
 });

@@ -12,6 +12,7 @@
 //                          [--add-repeats <n>] [--change <RC-id>]
 //                          [--model <id>] [--web off|on] [--intent off|on] [--dry-run]
 //                          [--stages one-step|staged|auto]
+//                          [--reviewer-effort low|medium|high|xhigh|max]
 //                          [--draft] [--allow-retired] [--allow-missing-scanners]
 //   node benchmark/run.mjs --reviewers model:<deployment>|model:scripted
 //                          --max-usd <n> --max-minutes <n> --review-max-usd <n>
@@ -337,11 +338,11 @@ const AUTHORED_SUITES = {
   "doc-drift": { root: join(benchRoot, "suites/doc-drift"), lock: null, conventions: false },
 };
 
-const USAGE = "usage: node benchmark/run.mjs --max-usd <n> --max-minutes <n> [--max-tokens <n>] [--max-reviews <n>] [--allow-over] [--repeat 3] [--cases a,b] [--graph off,on] [--reviewers claude[,codex]] [--concurrency 1] [--timeout 900] [--out <folder>] [--resume] [--add-repeats <n>] [--change <RC-id>] [--model <id>] [--web off|on] [--intent off|on] [--stages one-step|staged|auto] [--dry-run] [--draft] [--allow-retired] [--allow-missing-scanners]\n       node benchmark/run.mjs --reviewers model:<deployment>|model:scripted --max-usd <n> --max-minutes <n> --review-max-usd <n> [--cases a,b | <suite>/<name>,...] [--model-effort <level>] [--max-output-tokens <n>] [--model-script <file>] [--install-root <dir>/tools] [--concurrency 2] [--timeout <s>] [--repeat 3] [--out <folder>] [--resume] [--dry-run] [--allow-missing-scanners]\n       node benchmark/run.mjs --mode scan [--cases a,b] [--repeat 1] [--check-identical] [--scanner-config <file>] [--allow-missing-scanners] [--timeout 120] [--out <folder>] [--dry-run] [--draft] [--allow-retired]\n       either mode: [--suite planted|conventions|doc-drift|aacr|clean|martian|greptile] [--split dev] [--subset <name>|all] [--cases <suite>/<name>,...] [--purpose tune|score|diagnostic] [--package local|npm:<version>|file:<path.tgz>]; a review run: [--smoke]\n       node benchmark/run.mjs --materialise-only [--suite <suite>] [--split dev|test] [--subset <name>] [--cases a,b] [--purpose tune|score|diagnostic] [--reviewers <names> | --mode scan] [--out <folder>]\n       a review run that pays a model (any reviewer but model:scripted) names its wave: --wave <id> (node benchmark/lib/wave.mjs --wave-new <id>)";
+const USAGE = "usage: node benchmark/run.mjs --max-usd <n> --max-minutes <n> [--max-tokens <n>] [--max-reviews <n>] [--allow-over] [--repeat 3] [--cases a,b] [--graph off,on] [--reviewers claude[,codex]] [--concurrency 1] [--timeout 900] [--out <folder>] [--resume] [--add-repeats <n>] [--change <RC-id>] [--model <id>] [--web off|on] [--intent off|on] [--stages one-step|staged|auto] [--reviewer-effort low|medium|high|xhigh|max] [--dry-run] [--draft] [--allow-retired] [--allow-missing-scanners]\n       node benchmark/run.mjs --reviewers model:<deployment>|model:scripted --max-usd <n> --max-minutes <n> --review-max-usd <n> [--cases a,b | <suite>/<name>,...] [--model-effort <level>] [--max-output-tokens <n>] [--model-script <file>] [--install-root <dir>/tools] [--concurrency 2] [--timeout <s>] [--repeat 3] [--out <folder>] [--resume] [--dry-run] [--allow-missing-scanners]\n       node benchmark/run.mjs --mode scan [--cases a,b] [--repeat 1] [--check-identical] [--scanner-config <file>] [--allow-missing-scanners] [--timeout 120] [--out <folder>] [--dry-run] [--draft] [--allow-retired]\n       either mode: [--suite planted|conventions|doc-drift|aacr|clean|martian|greptile] [--split dev] [--subset <name>|all] [--cases <suite>/<name>,...] [--purpose tune|score|diagnostic] [--package local|npm:<version>|file:<path.tgz>]; a review run: [--smoke]\n       node benchmark/run.mjs --materialise-only [--suite <suite>] [--split dev|test] [--subset <name>] [--cases a,b] [--purpose tune|score|diagnostic] [--reviewers <names> | --mode scan] [--out <folder>]\n       a review run that pays a model (any reviewer but model:scripted) names its wave: --wave <id> (node benchmark/lib/wave.mjs --wave-new <id>)";
 
 // Flags only a review run reads, flags only a scanner-only run reads, and
 // flags only a model reviewer reads.
-const REVIEW_ONLY = ["--reviewers", "--graph", "--web", "--intent", "--stages", "--model", "--resume", "--max-usd", "--max-minutes", "--max-tokens", "--max-reviews", "--review-max-usd", "--add-repeats", "--change", "--allow-over", "--model-effort", "--max-output-tokens", "--model-script", "--install-root", "--smoke", "--wave"];
+const REVIEW_ONLY = ["--reviewers", "--graph", "--web", "--intent", "--stages", "--reviewer-effort", "--model", "--resume", "--max-usd", "--max-minutes", "--max-tokens", "--max-reviews", "--review-max-usd", "--add-repeats", "--change", "--allow-over", "--model-effort", "--max-output-tokens", "--model-script", "--install-root", "--smoke", "--wave"];
 const SCAN_ONLY = ["--scanner-config", "--check-identical"];
 const MODEL_ONLY = ["--model-effort", "--max-output-tokens", "--model-script", "--install-root"];
 // The flags --materialise-only reads: which cases, in which shape, and where the proof goes.
@@ -360,7 +361,7 @@ const positive = (flag, value, whole = false) => {
 };
 
 function parseArgs(argv) {
-  const o = { mode: "review", suite: null, split: null, subset: null, purpose: null, seenDiagnostic: false, repeat: null, repeatGiven: false, cases: null, graph: null, reviewers: ["claude"], concurrency: null, timeout: null, out: null, resume: false, addRepeats: null, change: null, model: null, web: "off", intent: "off", stages: null, dryRun: false, allowMore: false, draft: false, allowRetired: false, allowMissingScanners: false, allowOver: false, maxUsd: null, maxMinutes: null, maxTokens: null, maxReviews: null, reviewMaxUsd: null, scannerConfig: null, checkIdentical: false, modelEffort: undefined, maxOutputTokens: 32000, modelScript: DEFAULT_SCRIPT, installRoot: null, package: "local", smoke: false, materialiseOnly: false, cli: join(repoRoot, "packages/cli/dist/bin.js") };
+  const o = { mode: "review", suite: null, split: null, subset: null, purpose: null, seenDiagnostic: false, repeat: null, repeatGiven: false, cases: null, graph: null, reviewers: ["claude"], concurrency: null, timeout: null, out: null, resume: false, addRepeats: null, change: null, model: null, web: "off", intent: "off", stages: null, reviewerEffort: null, dryRun: false, allowMore: false, draft: false, allowRetired: false, allowMissingScanners: false, allowOver: false, maxUsd: null, maxMinutes: null, maxTokens: null, maxReviews: null, reviewMaxUsd: null, scannerConfig: null, checkIdentical: false, modelEffort: undefined, maxOutputTokens: 32000, modelScript: DEFAULT_SCRIPT, installRoot: null, package: "local", smoke: false, materialiseOnly: false, cli: join(repoRoot, "packages/cli/dist/bin.js") };
   const given = new Set();
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -406,6 +407,7 @@ function parseArgs(argv) {
     else if (a === "--web") o.web = next();
     else if (a === "--intent") o.intent = next();
     else if (a === "--stages") o.stages = next();
+    else if (a === "--reviewer-effort") o.reviewerEffort = next();
     else if (a === "--cli") o.cli = resolve(next());
     else if (a === "--resume") o.resume = true;
     else if (a === "--dry-run") o.dryRun = true;
@@ -477,6 +479,17 @@ function parseArgs(argv) {
   // decides, as in the runs before the flag.
   if (o.stages !== null && !["one-step", "staged", "auto"].includes(o.stages)) throw new Error(`--stages takes one-step, staged or auto, not ${o.stages}`);
   if (o.stages !== null && (o.control || server)) throw new Error("--stages is for OpenQodex reviews on the laptop: the control has no review mode, and a model reviewer takes no command line flag");
+  const REVIEWER_EFFORTS = {
+    claude: ["low", "medium", "high", "xhigh", "max"],
+    codex: ["low", "medium", "high", "xhigh"],
+  };
+  if (o.reviewerEffort !== null && (o.control || server)) throw new Error("--reviewer-effort is for OpenQodex reviews on the laptop: the control takes no effort flag, and a model reviewer uses --model-effort");
+  if (o.reviewerEffort !== null) {
+    for (const r of o.reviewers) {
+      const allowed = REVIEWER_EFFORTS[r] ?? ["low", "medium", "high", "xhigh"];
+      if (!allowed.includes(o.reviewerEffort)) throw new Error(`--reviewer-effort takes ${allowed.join(", ")} for ${r}, not ${o.reviewerEffort}`);
+    }
+  }
   if (o.release && (o.smoke || o.draft || (o.package !== "local" && !o.package.startsWith("npm:")) || o.split !== "test" || !o.real)) throw new Error("--release requires a comparison's local build or a published npm package and a real suite's test split, without --smoke or --draft");
   // The Greptile judge checks the run's build against the comparison's local
   // build (lib/comparison.mjs validateRunManifest); an npm package has none.
@@ -1399,7 +1412,7 @@ async function main() {
       leave(2);
     }
     const claude = name === "claude" || name === "control";
-    reviewers[name] = { name, version: p.version, model: claude ? null : p.model, ...(claude ? { requestedModel: o.model } : {}), modelFrom: claude ? CLAUDE_MODEL_FROM : "the model line of the header Codex prints" };
+    reviewers[name] = { name, version: p.version, model: claude ? null : p.model, ...(claude ? { requestedModel: o.model } : {}), ...(o.reviewerEffort !== null ? { settings: { effort: o.reviewerEffort } } : {}), modelFrom: claude ? CLAUDE_MODEL_FROM : "the model line of the header Codex prints" };
     console.log(`Reviewer ${name} ${p.version}, model ${JSON.stringify(p.model)}`);
   }
 
@@ -1426,7 +1439,7 @@ async function main() {
     review: server
       ? { web: "off", timeoutSeconds: o.timeout, profile: "server", installRoot: hideHome(installRoot), flags: "reviewChange in the server profile: a workDir per review, the budget from the run's ledger, scanners preinstalled, tools { web: false, shell: false }" }
       : o.control ? { web: "off", timeoutSeconds: o.timeout, native: true, command: laptopInvocation({ job: { reviewer: "control" }, maxUsd: o.maxUsd }) }
-      : { web: o.web, timeoutSeconds: o.timeout, reportDir: true, intent: o.intent, ...(o.stages !== null ? { stages: o.stages } : {}), flags: "review --report-dir <sample>/report --reviewer <name> --reviewer-web <on|off> --timeout <s> [--no-graph] [--intent-file <the case's title and body>]" },
+      : { web: o.web, timeoutSeconds: o.timeout, reportDir: true, intent: o.intent, ...(o.stages !== null ? { stages: o.stages } : {}), ...(o.reviewerEffort !== null ? { effort: o.reviewerEffort } : {}), flags: "review --report-dir <sample>/report --reviewer <name> --reviewer-web <on|off> --timeout <s> [--no-graph] [--intent-file <the case's title and body>] [--reviewer-effort <level>]" },
     cases: o.cases,
     // The frozen ids (planted/<name>@<hash8>) that scores and the index key by.
     caseIds,
@@ -1618,7 +1631,7 @@ async function main() {
     const caseData = o.control ? controlCaseData(repo, readJson(specFile(job.case))) : undefined;
     // --intent on: the case's title and body in a file beside the repository, outside it.
     const intentFile = attemptIntentFile({ intent: o.intent, spec: o.intent === "on" ? readJson(specFile(job.case)) : null, caseDir });
-    const invocation = laptopInvocation({ cli: o.cli, repo, reportDir, job, web: o.web, timeout: o.timeout, maxUsd: Math.max(0, o.maxUsd - budget.summary().spentUsd) / o.concurrency, caseData, instructionsRef: AUTHORED_SUITES[suite]?.conventions ? base : undefined, configPath: AUTHORED_SUITES[suite]?.conventions ? join(repo, ".openqodex/config.yaml") : undefined, intentFile, stages: o.stages ?? undefined });
+    const invocation = laptopInvocation({ cli: o.cli, repo, reportDir, job, web: o.web, timeout: o.timeout, maxUsd: Math.max(0, o.maxUsd - budget.summary().spentUsd) / o.concurrency, caseData, instructionsRef: AUTHORED_SUITES[suite]?.conventions ? base : undefined, configPath: AUTHORED_SUITES[suite]?.conventions ? join(repo, ".openqodex/config.yaml") : undefined, intentFile, stages: o.stages ?? undefined, effort: o.reviewerEffort ?? undefined });
     const startedAt = new Date().toISOString();
     let result;
     try {

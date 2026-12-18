@@ -149,7 +149,8 @@ import type { TreeVisitor } from "./walk.js";
 // `send` and its kin are calls of the name they are given, or computed
 // callees when it is not a plain string or is shaped like a key, each
 // marked `byName`.
-export const EXTRACTOR_VERSION = 56;
+// 57: Java `@interface` declarations are marked with `annotation: true`.
+export const EXTRACTOR_VERSION = 57;
 
 type Frame = {
   def: number; // the definition this frame belongs to, -1 for none
@@ -5150,9 +5151,10 @@ function extractJava(tree: Tree, readers: readonly TreeVisitor[]): FileFacts {
     // An interface's `extends` are all its bases.
     take(node.namedChildren.find((c) => c.type === "extends_interfaces")?.namedChildren[0]);
     enteringTypeParams = null;
-    const iface = node.type === "interface_declaration" || node.type === "annotation_type_declaration";
+    const annotation = node.type === "annotation_type_declaration";
+    const iface = node.type === "interface_declaration" || annotation;
     const fields: Record<string, TypeRef> = {};
-    const def = ctx.addDef(node, name, "class", { owner: outer, topLevel: ctx.top.depth === 0, exported: javaModifiers(node).has("public"), bases, fields, ...(iface ? { iface: true } : {}) });
+    const def = ctx.addDef(node, name, "class", { owner: outer, topLevel: ctx.top.depth === 0, exported: javaModifiers(node).has("public"), bases, fields, ...(iface ? { iface: true } : {}), ...(annotation ? { annotation: true } : {}) });
     const leave = typeBody(node, node.childForFieldName("body"), def, outer ? `${outer}.${name.text}` : name.text, typeParams);
     for (const b of baseNodes) typeUses(b, def);
     return leave;
