@@ -1,6 +1,7 @@
 // Failure cases: stages silently fall back to one session, traces lose their
 // sessions, concurrent calls collide, the snapshot changes, finder failures
-// erase successful work, and unresolved scanners receive no correction.
+// erase successful work, a finder loses every candidate to bad evidence
+// but its unit still passes, and unresolved scanners receive no correction.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, expect, it } from "vitest";
@@ -67,6 +68,14 @@ it("a finder failing twice names its hunks and pass and keeps other findings", (
   const others = readJson<ReviewUnit[]>(join(r.out, "units.json")).filter((u) => u.id !== "u1").flatMap((u) => u.files);
   expect(others.length).toBeGreaterThan(0);
   expect(r.report.findings.some((f) => findingSource(f) === "agent" && others.includes(f.file_path))).toBe(true);
+});
+it("leaves a unit incomplete when its finder never supplies valid evidence for its analysis", () => {
+  const r = review("stages-bad-evidence", "review:\n  stages: true\n", { OPENQODEX_STANDIN_BAD_EVIDENCE: "u1:all" });
+  expect(r.result.status, r.result.stderr).toBe(2);
+  expect(r.report.completion!.status).toBe("incomplete");
+  expect(r.report.completion!.missing.join(" ")).toContain("unit u1 was not examined by all");
+  const rounds = readJson<{ by: string; errors: string[] }[]>(join(r.out, "rounds.json"));
+  expect(rounds.some((round) => round.by.startsWith("finder:u1:all") && round.errors.some((e) => e.includes("says candidate")))).toBe(true);
 });
 it("an unresolved scanner gets a correction and is accepted on the second answer", () => {
   const r = review("stages-unresolved", "review:\n  stages: true\n", { OPENQODEX_STANDIN_UNRESOLVED_SCANNER: "1" });

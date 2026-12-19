@@ -125,6 +125,9 @@ function answerForPrompt(prompt) {
       if (!quote?.trim()) continue;
       candidates.push({ severity: f.severity, category: f.category, confidence: 0.8, file_path: f.file_path, line_number: anchor, line_end: Math.max(anchor, f.line_end ?? f.line_number), title: f.title, claim: f.problem, evidence: [{ file_path: f.file_path, line_number: f.line_number, quote }] });
     }
+    if (process.env.OPENQODEX_STANDIN_BAD_EVIDENCE === `${unit}:${pass}`) {
+      for (const c of candidates) c.evidence[0].quote = "invented quote absent from the snapshot";
+    }
     const ids = [...hunks, ...digests].map((h) => h.id);
     const analysis = ids.length ? [{ hunks: ids, changed: "The planted operation changes here.", could_break: "Unsafe inputs can affect this operation.", ...(candidates.length ? { outcome: "candidate" } : { outcome: "ruled_out", why: "No planted defect sits in these lines." }) }] : [];
     return JSON.stringify({ version: "find-2", change_id, unit, examined: ids, analysis, candidates });

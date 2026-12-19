@@ -79,9 +79,10 @@ openqodex review <branch | #number | pull request link> [--base <ref>] [--review
   A finder lists every changed range it read.
   It writes a note for each change that alters behaviour.
   The note says whether the finder raised or ruled out that change.
-  A script refuses a note that says raised when no candidate names its ranges.
   A script checks every quoted line against the snapshot.
   Candidates without matching evidence are dropped.
+  Each note that says the finder raised a defect needs at least one valid candidate for one of its ranges.
+  If none remains, the finder is asked to correct its answer.
   For each changed file, a fresh verifier checks the finder and scanner candidates on that file.
   The verifier also gets the lines a candidate cites in other files, read from the snapshot.
   A candidate whose evidence cites a path outside the snapshot is dropped.
@@ -100,7 +101,7 @@ openqodex review <branch | #number | pull request link> [--base <ref>] [--review
   `briefs/` holds each session's starting brief, named by role.
   `brief.md` stays the single-pass brief of the change.
   Unverified and unresolved candidates stay in `low_confidence` with a reason.
-  Candidates without matching evidence also stay there.
+  Candidates dropped for missing evidence also stay there when the rest of the answer passes.
   Observations below the confidence floor stay there with the reason `observation under the floor`.
   `review.stages: false` selects the legacy single pass.
   `--agent` and `--all` always run one pass.
