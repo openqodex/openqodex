@@ -238,6 +238,7 @@ function namesHunk(c: FindCandidate, id: string, unit: ReviewUnit, change: Chang
 }
 
 export type RejectedEvidence = { candidate: FindCandidate; errors: string[]; reasons: string[] };
+// The finder gets all errors for correction. Only `answerErrors` reject the whole answer.
 // `notes`: the claims' length notes (lengthNotes), never a reason to reject.
 export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change, snapshotText: SnapshotText, lenses: readonly string[] = [], opts?: { pass?: FindPass }): { answer: FindAnswer; errors: string[]; notes: string[]; answerErrors: string[]; rejected: RejectedEvidence[]; parsed: boolean } {
   const parsed = findSchema.safeParse(value);
@@ -299,12 +300,25 @@ export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change
     else validCandidates.push(c);
   });
   // A rejected candidate never reaches the verifier, so it cannot back the analysis.
+  const analysis: FindAnswer["analysis"] = [];
+  const droppedAnalysisErrors: string[] = [];
   for (const a of answer.analysis) {
     const ids = a.hunks.join(", ");
     if (a.outcome === "ruled_out" && !a.why?.trim()) errors.push(`analysis for ${ids} is ruled_out and needs \`why\`, one sentence`);
-    if (a.outcome === "candidate" && !validCandidates.some((c) => a.hunks.some((id) => namesHunk(c, id, unit, change)))) errors.push(`analysis for ${ids} says candidate, and no valid candidate names those hunks`);
+    const matches = (c: FindCandidate) => a.hunks.some((id) => namesHunk(c, id, unit, change));
+    if (a.outcome === "candidate" && !validCandidates.some(matches)) {
+      const error = `analysis for ${ids} says candidate, and no valid candidate names those hunks`;
+      // The optional deep pass can drop a note with its rejected candidate.
+      // Still ask for a correction, but keep independent findings if retries run out.
+      if (deep && validCandidates.length > 0 && rejected.some((r) => matches(r.candidate))) {
+        droppedAnalysisErrors.push(error);
+        continue;
+      }
+      errors.push(error);
+    }
+    analysis.push(a);
   }
-  return { answer, errors: [...errors, ...rejected.flatMap((r) => r.errors)], notes, answerErrors: errors, rejected, parsed: true };
+  return { answer: { ...answer, analysis }, errors: [...errors, ...droppedAnalysisErrors, ...rejected.flatMap((r) => r.errors)], notes, answerErrors: errors, rejected, parsed: true };
 }
 
 // Prose files and comment syntax by file kind, matching neighbourhood.ts.
