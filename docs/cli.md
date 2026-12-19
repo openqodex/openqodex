@@ -83,6 +83,8 @@ openqodex review <branch | #number | pull request link> [--base <ref>] [--review
   Candidates without matching evidence are dropped.
   Each note that says the finder raised a defect needs at least one valid candidate for one of its ranges.
   If none remains, the finder is asked to correct its answer.
+  If a required finder cannot correct the note, the review is incomplete.
+  In the optional deep pass, a note can be dropped with its rejected candidate while other valid candidates still go to the verifier.
   For each changed file, a fresh verifier checks the finder and scanner candidates on that file.
   The verifier also gets the lines a candidate cites in other files, read from the snapshot.
   A candidate whose evidence cites a path outside the snapshot is dropped.

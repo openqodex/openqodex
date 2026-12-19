@@ -9,7 +9,9 @@
 // `examined`, an entry with no hunk, an outcome of candidate that no candidate
 // backs after evidence checks, a valid match lost alongside a bad one, a
 // ruled-out entry with no reason, and a candidate missed because it sits on a context
-// row, cites a removed line, or names a digest unit's file.
+// row, cites a removed line, or names a digest unit's file. A deep answer
+// must not keep a note backed only by a dropped candidate or excuse a
+// separate note that never had a candidate.
 // Declared design verdicts (`declared design:`): a verdict with tier finding or
 // verdict refuted/unresolved passes; a security candidate (even reclassified to
 // bug, wrapped in markdown emphasis like `**Declared design:**`, omitting the
@@ -291,6 +293,21 @@ describe("grouped finder answer", () => {
     const out = g.check(g.answer({ analysis: [entry(["h1", "h2"], "candidate")], candidates: [bad, at(15)] }));
     expect(out.rejected).toHaveLength(1);
     expect(out.answerErrors).toEqual([]);
+  });
+
+  it("drops only the deep note that lost its candidate, while still asking for a correction", () => {
+    const g = grouped();
+    const bad = at(5);
+    bad.evidence[0]!.quote = "invented quote";
+    const check = (...ids: string[]) => {
+      const analysis = ids.map((id) => entry([id], "candidate"));
+      return checkFindAnswer(g.answer({ analysis, candidates: [bad, at(15)] }), g.unit, g.change, snapshotText(g.dir), [], { pass: "deep" });
+    };
+    const out = check("h1", "h2");
+    expect(out.errors).toContainEqual(expect.stringContaining("analysis for h1 says candidate"));
+    expect(out.answerErrors).toEqual([]);
+    expect(out.answer.analysis).toEqual([entry(["h2"], "candidate")]);
+    expect(check("h1", "h2", "h3").answerErrors).toEqual([expect.stringContaining("analysis for h3 says candidate")]);
   });
 
   it("matches a candidate by its evidence or a context row, and not four rows away", () => {
