@@ -262,12 +262,7 @@ export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change
   }
   for (const id of new Set(answer.examined.filter((id, i) => answer.examined.indexOf(id) !== i))) errors.push(`examined: hunk ${id} is listed more than once`);
   for (const id of [...answer.examined, ...answer.analysis.flatMap((a) => a.hunks)]) if (!all.some((h) => h.id === id)) errors.push(`hunk ${id} is not in unit ${unit.id}`);
-  for (const a of answer.analysis) {
-    const ids = a.hunks.join(", ");
-    if (a.outcome === "ruled_out" && !a.why?.trim()) errors.push(`analysis for ${ids} is ruled_out and needs \`why\`, one sentence`);
-    // A bug written in the analysis must also be raised as a candidate.
-    if (a.outcome === "candidate" && !answer.candidates.some((c) => a.hunks.some((id) => namesHunk(c, id, unit, change)))) errors.push(`analysis for ${ids} says candidate, and no candidate names those hunks`);
-  }
+  const validCandidates: FindCandidate[] = [];
   const rejected: RejectedEvidence[] = [];
   expectCitations(snapshotText, answer.candidates.flatMap((c) => c.evidence));
   answer.candidates.forEach((c, i) => {
@@ -301,7 +296,14 @@ export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change
     }
     if (badEvidence) reasons.push("evidence not found");
     if (candidateErrors.length) rejected.push({ candidate: c, errors: candidateErrors, reasons });
+    else validCandidates.push(c);
   });
+  // A rejected candidate never reaches the verifier, so it cannot back the analysis.
+  for (const a of answer.analysis) {
+    const ids = a.hunks.join(", ");
+    if (a.outcome === "ruled_out" && !a.why?.trim()) errors.push(`analysis for ${ids} is ruled_out and needs \`why\`, one sentence`);
+    if (a.outcome === "candidate" && !validCandidates.some((c) => a.hunks.some((id) => namesHunk(c, id, unit, change)))) errors.push(`analysis for ${ids} says candidate, and no valid candidate names those hunks`);
+  }
   return { answer, errors: [...errors, ...rejected.flatMap((r) => r.errors)], notes, answerErrors: errors, rejected, parsed: true };
 }
 
