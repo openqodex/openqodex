@@ -997,6 +997,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
         const DJANGO_IMPLICIT_METHODS = new Set(["get", "post", "put", "patch", "delete", "head", "options", "list", "create", "retrieve", "update", "partial_update", "destroy"]);
         const normRubyOwner = (s: string) => s.replaceAll("::", ".");
         const handlerInfo = new Map<string, { plugin: "rails" | "django"; apps: Set<string> }>();
+        const otherFrameworkHandlers = new Set<string>();
         const controllerOwners = new Map<string, Set<string>>();
         for (const r of frameworks.roles) {
           if (r.role !== "route_handler") continue;
@@ -1007,7 +1008,10 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
               : r.evidence.rule.id.startsWith("django-")
                 ? "django"
                 : null;
-          if (rolePlugin !== "rails" && rolePlugin !== "django") continue;
+          if (rolePlugin !== "rails" && rolePlugin !== "django") {
+            otherFrameworkHandlers.add(r.target);
+            continue;
+          }
           let info = handlerInfo.get(r.target);
           if (!info) {
             info = { plugin: rolePlugin, apps: new Set<string>() };
@@ -1033,8 +1037,16 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
         // current nodes and base files, so concern-only controllers and deleted controllers still map to
         // their Rails app's unread route files.
         const railsApps = frameworks.apps.filter((a) => a.plugin === "rails");
+        const railsAppRootOf = (file: string): string | null => {
+          let best: { id: string; len: number } | null = null;
+          for (const app of railsApps) {
+            const prefix = app.root === "" ? "" : `${app.root}/`;
+            if ((prefix === "" || file.startsWith(prefix)) && (!best || app.root.length > best.len)) best = { id: app.id, len: app.root.length };
+          }
+          return best?.id ?? null;
+        };
         if (railsApps.length > 0) {
-          const railsAppOf = (file: string): string | null => {
+          const railsCtrlAppOf = (file: string): string | null => {
             let best: { id: string; len: number } | null = null;
             for (const app of railsApps) {
               const prefix = app.root === "" ? "app/controllers/" : `${app.root}/app/controllers/`;
@@ -1045,7 +1057,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
           for (const [id, node] of resolved.nodes) {
             if (node.kind !== "class" || node.lang !== "ruby") continue;
             if (!node.name.endsWith("Controller") || !node.file.endsWith("_controller.rb")) continue;
-            const aid = railsAppOf(node.file);
+            const aid = railsCtrlAppOf(node.file);
             if (!aid) continue;
             const stable = normRubyOwner(id.slice(0, id.lastIndexOf("@")));
             const cset = controllerOwners.get(stable) ?? new Set<string>();
@@ -1054,7 +1066,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
           }
           for (const b of baseFacts.values()) {
             if (b.facts.lang !== "ruby" || !b.file.endsWith("_controller.rb")) continue;
-            const aid = railsAppOf(b.file);
+            const aid = railsCtrlAppOf(b.file);
             if (!aid) continue;
             for (const d of b.facts.defs) {
               if (d.kind !== "class" || !d.name.endsWith("Controller")) continue;
@@ -1066,26 +1078,31 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
             }
           }
         }
-        // Track non-public Ruby methods (private/protected) in controllers and concerns so Rails never
-        // warns about route dispatch to a method Rails refuses to route to.
+        // Track non-action Ruby methods (private, protected, or static singleton `def self.x`) in controllers
+        // and concerns so Rails never warns about route dispatch to methods Rails refuses to route to.
         type RailsVisMark = { kind: "visibility"; cls: number; line: number; value: "public" | "private" | "protected"; names: string[] | null };
-        const rubyPrivateMethodIds = new Set<string>();
+        const rubyNonActionMethodIds = new Set<string>();
         const noteRubyVisibility = (file: string, facts: FileFacts, prefix: string) => {
           if (facts.lang !== "ruby") return;
           const raw = facts.frameworks?.rails;
-          if (!Array.isArray(raw) || raw.length === 0) return;
           const marksByCls = new Map<number, RailsVisMark[]>();
-          for (const item of raw) {
-            if (!item || typeof item !== "object" || (item as { kind?: unknown }).kind !== "visibility") continue;
-            const m = item as unknown as RailsVisMark;
-            let list = marksByCls.get(m.cls);
-            if (!list) marksByCls.set(m.cls, (list = []));
-            list.push(m);
+          if (Array.isArray(raw)) {
+            for (const item of raw) {
+              if (!item || typeof item !== "object" || (item as { kind?: unknown }).kind !== "visibility") continue;
+              const m = item as unknown as RailsVisMark;
+              let list = marksByCls.get(m.cls);
+              if (!list) marksByCls.set(m.cls, (list = []));
+              list.push(m);
+            }
           }
-          if (marksByCls.size === 0) return;
           const containers = facts.defs.filter((d) => d.kind === "class" || d.kind === "module");
           for (const d of facts.defs) {
             if (d.kind !== "method" || !d.owner) continue;
+            if (d.static) {
+              rubyNonActionMethodIds.add(`${prefix}${symbolId(file, d)}`);
+              continue;
+            }
+            if (marksByCls.size === 0) continue;
             const normOwner = normRubyOwner(d.owner);
             let best: DefFact | null = null;
             for (const c of containers) {
@@ -1104,12 +1121,13 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
               }
               if (m.line < d.line) visible = m.value === "public";
             }
-            if (!visible) rubyPrivateMethodIds.add(`${prefix}${symbolId(file, d)}`);
+            if (!visible) rubyNonActionMethodIds.add(`${prefix}${symbolId(file, d)}`);
           }
         };
         for (const i of inputs) noteRubyVisibility(i.path, i.facts, "");
         for (const b of baseFacts.values()) noteRubyVisibility(b.file, b.facts, "base:");
-        // Walk Ruby modules/concerns included or inherited by controller classes (e.g. `module Crud; def show`).
+        // Walk Ruby modules/concerns included or inherited by controller classes (e.g. `module Crud; def show`),
+        // covering both current resolved edges and base-version facts (for deleted concerns or deleted controllers).
         const concernApps = new Map<string, Set<string>>();
         if (controllerOwners.size > 0) {
           const ctrlClassIds = new Set<string>();
@@ -1138,6 +1156,53 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
                 const set = concernApps.get(targetStable) ?? new Set<string>();
                 for (const aid of apps) set.add(aid);
                 concernApps.set(targetStable, set);
+              }
+            }
+          }
+          // Also walk base/current Ruby class/module `bases` (include/prepend/superclass) so deleting a
+          // concern file (alone or together with its controller) still maps its public methods to the app.
+          if (baseFacts.size > 0 && railsApps.length > 0) {
+            const rbContainersByName = new Map<string, { ownerKey: string; app: string | null; bases: string[] }[]>();
+            const rbContainersByKey = new Map<string, { ownerKey: string; app: string | null; bases: string[] }>();
+            const addRbContainers = (file: string, facts: FileFacts) => {
+              if (facts.lang !== "ruby") return;
+              const aid = railsAppRootOf(file);
+              for (const d of facts.defs) {
+                if (d.kind !== "class" && d.kind !== "module") continue;
+                const full = normRubyOwner(d.owner ? `${d.owner}.${d.name}` : d.name);
+                const ownerKey = `${file}#${full}`;
+                const baseNames = d.bases.filter((b) => b.rel !== "extend").map((b) => normRubyOwner(b.name.replace(/^::/, "")));
+                const prev = rbContainersByKey.get(ownerKey);
+                const mergedBases = prev ? [...new Set([...prev.bases, ...baseNames])] : baseNames;
+                const entry = { ownerKey, app: aid, bases: mergedBases };
+                rbContainersByKey.set(ownerKey, entry);
+                for (const k of new Set([full, d.name])) {
+                  let list = rbContainersByName.get(k);
+                  if (!list) rbContainersByName.set(k, (list = []));
+                  if (!list.some((x) => x.ownerKey === ownerKey)) list.push(entry);
+                }
+              }
+            };
+            for (const i of inputs) addRbContainers(i.path, i.facts);
+            for (const b of baseFacts.values()) addRbContainers(b.file, b.facts);
+            for (const [ownerKey, apps] of controllerOwners) {
+              const seen = new Set<string>([ownerKey]);
+              const queue = [ownerKey];
+              while (queue.length > 0) {
+                const cur = queue.shift() as string;
+                const entry = rbContainersByKey.get(cur);
+                if (!entry) continue;
+                for (const baseName of entry.bases) {
+                  for (const hit of rbContainersByName.get(baseName) ?? []) {
+                    if (hit.app && apps.size > 0 && !apps.has(hit.app)) continue;
+                    if (seen.has(hit.ownerKey)) continue;
+                    seen.add(hit.ownerKey);
+                    queue.push(hit.ownerKey);
+                    const set = concernApps.get(hit.ownerKey) ?? new Set<string>();
+                    for (const aid of apps) set.add(aid);
+                    concernApps.set(hit.ownerKey, set);
+                  }
+                }
               }
             }
           }
@@ -1172,6 +1237,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
         };
         for (const a of asked) {
           if (structuralReasons.has(a.id)) continue;
+          if (otherFrameworkHandlers.has(a.id)) continue;
           const hinfo = handlerInfo.get(a.id);
           if (hinfo) {
             const byProject = hinfo.plugin === "rails" ? railsUnreadByProject : djangoUnreadByProject;
@@ -1183,9 +1249,9 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
             }
             continue;
           }
-          // Public Ruby concern/base method inherited or included by a controller class (or a removed public controller action).
+          // Public instance Ruby concern/base method inherited or included by a controller class (or a removed public controller action).
           if (a.lang === "ruby" && a.kind === "method") {
-            if (rubyPrivateMethodIds.has(a.id)) continue;
+            if (rubyNonActionMethodIds.has(a.id)) continue;
             const hashIdx = a.id.indexOf("#");
             const atIdx = a.id.lastIndexOf("@");
             const sym = hashIdx > 0 && atIdx > hashIdx ? a.id.slice(hashIdx + 1, atIdx) : "";

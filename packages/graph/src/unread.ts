@@ -438,11 +438,22 @@ function isRubySetterOp(text: string, idx: number, pos: number): boolean {
   if (c2 === 61 && ((c0 === 124 && c1 === 124) || (c0 === 38 && c1 === 38) || (c0 === 42 && c1 === 42) || (c0 === 60 && c1 === 60) || (c0 === 62 && c1 === 62))) return true;
   // Multiple assignment on the same line: `u.total, o.x = 1, 2`, `(u.total, o.x) = 1, 2`, `u.total, h["k"] = 1, 2`, etc.
   if (c0 === 44 || c0 === 41) {
+    // Fast bound: if there is no `=` within the rest of the statement window, bail out in O(1).
+    const scanEnd = Math.min(text.length, pos + 512);
+    const eqPos = text.indexOf("=", pos);
+    if (eqPos === -1 || eqPos >= scanEnd) return false;
+    // Scan backward at most 512 chars, stopping at line breaks or `;` so long minified lines stay O(1).
+    const minStart = Math.max(0, idx - 512);
     let lineStart = idx;
-    while (lineStart > 0) {
+    let hitWindowCap = false;
+    while (lineStart > minStart) {
       const ch = text.charCodeAt(lineStart - 1);
-      if (ch === 10 || ch === 13) break;
+      if (ch === 10 || ch === 13 || ch === 59) break;
       lineStart--;
+    }
+    if (lineStart === minStart && minStart > 0) {
+      const prevCh = text.charCodeAt(minStart - 1);
+      if (prevCh !== 10 && prevCh !== 13 && prevCh !== 59) hitWindowCap = true;
     }
     const skipString = (start: number, end: number): number => {
       const quote = text.charCodeAt(start);
@@ -466,7 +477,7 @@ function isRubySetterOp(text: string, idx: number, pos: number): boolean {
     let parenlessCall = false;
     let sawAssign = false;
     let k = lineStart;
-    while (k < idx) {
+    while (!hitWindowCap && k < idx) {
       const ch = text.charCodeAt(k);
       if (ch === 34 || ch === 39) {
         k = skipString(k, idx) + 1;
@@ -549,6 +560,13 @@ function isRubySetterOp(text: string, idx: number, pos: number): boolean {
         k = wEnd;
         continue;
       }
+      // Preserve Ruby command suffix `!` or `?` on identifiers (e.g. `log! u.total, x = 1`).
+      if ((ch === 33 || ch === 63) && !hadSpace && prevWord !== "") {
+        prevSig = ch;
+        prevWord = `${prevWord}${text[k]}`;
+        k++;
+        continue;
+      }
       if (parens.length === 0 && brack === 0) {
         if (hadSpace && prevWord !== "" && !RUBY_STMT_PREFIX.has(prevWord) && (ch === 64 || ch === 36 || ch === 42)) {
           parenlessCall = true;
@@ -564,19 +582,21 @@ function isRubySetterOp(text: string, idx: number, pos: number): boolean {
       hadSpace = false;
       k++;
     }
-    if (parens.length === 0 && brack === 0 && hadSpace && prevWord !== "" && !RUBY_STMT_PREFIX.has(prevWord)) {
-      parenlessCall = true;
+    if (!hitWindowCap) {
+      if (parens.length === 0 && brack === 0 && hadSpace && prevWord !== "" && !RUBY_STMT_PREFIX.has(prevWord)) {
+        parenlessCall = true;
+      }
+      if (parenlessCall || sawAssign || brack !== 0 || parens.includes("call")) return false;
+      if (c0 === 41 && parens.length === 0) return false;
     }
-    if (parenlessCall || sawAssign || brack !== 0 || parens.includes("call")) return false;
-    if (c0 === 41 && parens.length === 0) return false;
     let pDepth = parens.length;
     let bDepth = 0;
     let f = pos;
-    while (f < text.length) {
+    while (f < scanEnd) {
       const ch = text.charCodeAt(f);
       if (ch === 10 || ch === 13 || ch === 59 || ch === 35) return false;
       if (ch === 34 || ch === 39) {
-        f = skipString(f, text.length) + 1;
+        f = skipString(f, scanEnd) + 1;
         continue;
       }
       if (ch === 40) {

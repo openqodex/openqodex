@@ -1125,13 +1125,14 @@ describe("per-symbol unread-file name search", () => {
         "lib/z_recv2.rb": 'def f(users); users["a"].total, y = 1, 2; end\n',
         "lib/z_bang.rb": "def f(a); a.b!.total, y = 1, 2; end\n",
         "lib/z_puts_ivar.rb": "def f(); puts @u.total, x = 1; end\n",
+        "lib/z_bang_cmd.rb": "def f(u); log! u.total, x = 1; end\n",
         "lib/z_call_arg.rb": "def f(u); log(u.total, x = 1); end\n",
         "lib/z_regex.rb": "def f(u); u.total =~ /123/; end\n",
       },
       { "lib/acc.rb": "class Account\n  def total=(v)\n    @t = v + 1\n  end\nend\n" },
       { maxFiles: 2, maxOrderMs: 0 },
     );
-    expect(graph.status.notRead.length).toBe(13);
+    expect(graph.status.notRead.length).toBe(14);
     const seed = impact.unknown.seeds.find((s) => s.seed.includes("#Account.total=@"))!;
     expect([...(seed.unread?.files ?? [])].sort()).toEqual([
       "lib/z_bang.rb",
@@ -1145,5 +1146,79 @@ describe("per-symbol unread-file name search", () => {
       "lib/z_recv2.rb",
       "lib/z_then.rb",
     ]);
+  });
+
+  it("stays linear on minified one-line files, skips FastAPI subclass methods, excludes Rails static methods, and warns on deleted controller + concern (40)", async () => {
+    // 40a: 256 KB single-line minified file stays fast (O(n), not O(n^2)).
+    const bigMinified = "var a=1;total,b==1;".repeat(13500) + "\n";
+    const t0 = Date.now();
+    const perf = await buildChanged(
+      {
+        "lib/acc.rb": "class Account\n  def total=(v)\n    @t = v\n  end\nend\n",
+        "public/z_min.js": bigMinified,
+      },
+      { "lib/acc.rb": "class Account\n  def total=(v)\n    @t = v + 1\n  end\nend\n" },
+      { maxFiles: 2, maxOrderMs: 0 },
+    );
+    const elapsed = Date.now() - t0;
+    expect(perf.graph.status.stages.unread ?? 0).toBeLessThan(500);
+    expect(elapsed).toBeLessThan(3000);
+
+    // 40b: FastAPI route-handler method named `get` on a subclass does NOT receive a Django urls.py warning.
+    const mixed = await buildChanged(
+      {
+        "requirements.txt": "django==5.0\nfastapi==0.115\n",
+        "proj/settings.py": 'INSTALLED_APPS = ["app"]\nROOT_URLCONF = "proj.urls"\n',
+        "api/cbv.py": [
+          "from fastapi import FastAPI",
+          "app = FastAPI()",
+          "class Base:",
+          "    pass",
+          "class ItemView(Base):",
+          "    @app.get('/items')",
+          "    def get(self):",
+          "        return []",
+        ].join("\n") + "\n",
+        "proj/urls.py": "urlpatterns = []\n",
+      },
+      {
+        "api/cbv.py": [
+          "from fastapi import FastAPI",
+          "app = FastAPI()",
+          "class Base:",
+          "    pass",
+          "class ItemView(Base):",
+          "    @app.get('/items')",
+          "    def get(self):",
+          "        return [1]",
+        ].join("\n") + "\n",
+      },
+      { maxFiles: 3, maxOrderMs: 0 },
+    );
+    expect(mixed.graph.status.notRead.map((n) => n.file)).toContain("proj/urls.py");
+    const faSeed = mixed.impact.unknown.seeds.find((s) => s.seed.includes("#ItemView.get@"))!;
+    expect(faSeed.reasons.some((r) => r.includes("proj/urls.py"))).toBe(false);
+
+    // 40c: Deleting a Rails controller + included concern together still warns on public concern actions,
+    // while excluding static singleton `def self.helper` on the deleted controller.
+    const delBoth = makeRepo({
+      "Gemfile": 'source "https://rubygems.org"\ngem "rails"\n',
+      "app/controllers/concerns/crud.rb": "module Crud\n  def show\n    1\n  end\n  private\n  def hide\n    0\n  end\nend\n",
+      "app/controllers/orders_controller.rb": "class OrdersController < ApplicationController\n  include Crud\n  def self.helper\n    42\n  end\nend\n",
+      "config/routes.rb": "Rails.application.routes.draw do\n  resources :orders\nend\n",
+    });
+    commitAll(delBoth);
+    unlinkSync(join(delBoth, "app/controllers/concerns/crud.rb"));
+    unlinkSync(join(delBoth, "app/controllers/orders_controller.rb"));
+    const change = await getChange({ repoRoot: delBoth, scope: { uncommitted: true }, exclude: [] });
+    const graph = await buildGraph({ repoRoot: delBoth, store: null, files: change.changedPaths, base: { sha: change.baseSha, files: change.files }, maxFiles: 2, maxOrderMs: 0 });
+    const impact = detectImpact(graph, change);
+    expect(graph.status.notRead.map((n) => n.file)).toContain("config/routes.rb");
+    const showSeed = impact.unknown.seeds.find((s) => s.seed.includes("Crud.show@"))!;
+    const hideSeed = impact.unknown.seeds.find((s) => s.seed.includes("Crud.hide@"))!;
+    const staticSeed = impact.unknown.seeds.find((s) => s.seed.includes("OrdersController.helper@"))!;
+    expect(showSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(true);
+    expect(hideSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(false);
+    expect(staticSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(false);
   });
 });
