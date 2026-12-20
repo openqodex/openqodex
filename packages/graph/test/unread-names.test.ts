@@ -1166,14 +1166,16 @@ describe("per-symbol unread-file name search", () => {
     expect(perf.graph.status.stages.unread ?? 0).toBeLessThan(150);
     expect(elapsed).toBeLessThan(3000);
 
-    // 40a2: Sound on `;` inside string, >512 chars after call, and >512 chars before paren form.
+    // 40a2: Sound on `;` inside string, `%q{#}`, >512 chars after/before call, while rejecting unclosed string/comment quotes like `log("sum(total)")`.
     const longPad = "x".repeat(600);
     const soundLong = await buildChanged(
       {
         "lib/acc.rb": "class Account\n  def total=(v)\n    @t = v\n  end\nend\n",
         "lib/z_semi_str.rb": "def f(cfg, y); cfg['a; b = c'].total, y = 1, 2; end\n",
+        "lib/z_pct_hash.rb": "def f(u, y); mark = %q{#}; u.total, y = 1, 2; end\n",
         "lib/z_long_after.rb": `def f(u, h); u.total, h["${longPad}"] = 1, 2; end\n`,
         "lib/z_long_before.rb": `def f(u, y); s = "${longPad}"; (u.total, y) = 1, 2; end\n`,
+        "lib/z_str_false.rb": `def f(); log("sum(total)")\n# ${longPad}\nother = 1\nend\n`,
       },
       { "lib/acc.rb": "class Account\n  def total=(v)\n    @t = v + 1\n  end\nend\n" },
       { maxFiles: 2, maxOrderMs: 0 },
@@ -1182,6 +1184,7 @@ describe("per-symbol unread-file name search", () => {
     expect([...(longSeed.unread?.files ?? [])].sort()).toEqual([
       "lib/z_long_after.rb",
       "lib/z_long_before.rb",
+      "lib/z_pct_hash.rb",
       "lib/z_semi_str.rb",
     ]);
 
@@ -1245,5 +1248,42 @@ describe("per-symbol unread-file name search", () => {
     expect(hideSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(false);
     expect(staticSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(false);
     expect(unrelatedSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(false);
+  });
+
+  it("handles compact Rails controller namespaces, superclass-nested concerns, and superclass qualifier scope (41)", async () => {
+    // 41a: Compact `class Api::OrdersController; include Crud` with both root `Crud` and `Api::Crud`
+    // still warns on deleted root `Crud#show`.
+    const compact = makeRepo({
+      "Gemfile": 'source "https://rubygems.org"\ngem "rails"\n',
+      "app/controllers/concerns/crud.rb": "module Crud\n  def show\n    1\n  end\nend\n",
+      "app/controllers/concerns/api/crud.rb": "module Api\n  module Crud\n    def show\n      2\n    end\n  end\nend\n",
+      "app/controllers/api/orders_controller.rb": "class Api::OrdersController < ApplicationController\n  include Crud\nend\n",
+      "config/routes.rb": "Rails.application.routes.draw do\n  resources :orders\nend\n",
+    });
+    commitAll(compact);
+    unlinkSync(join(compact, "app/controllers/concerns/crud.rb"));
+    const c1 = await getChange({ repoRoot: compact, scope: { uncommitted: true }, exclude: [] });
+    const g1 = await buildGraph({ repoRoot: compact, store: null, files: c1.changedPaths, base: { sha: c1.baseSha, files: c1.files }, maxFiles: 3, maxOrderMs: 0 });
+    const i1 = detectImpact(g1, c1);
+    expect(g1.status.notRead.map((n) => n.file)).toContain("config/routes.rb");
+    const rootCrudSeed = i1.unknown.seeds.find((s) => s.seed.includes("app/controllers/concerns/crud.rb#Crud.show@"))!;
+    expect(rootCrudSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(true);
+
+    // 41b: Superclass-nested concern `Admin::BaseController::Auth` included by `OrdersController < Admin::BaseController` warns when deleted.
+    const supNested = makeRepo({
+      "Gemfile": 'source "https://rubygems.org"\ngem "rails"\n',
+      "app/controllers/admin/base_controller.rb": "module Admin\n  class BaseController < ApplicationController\n  end\nend\n",
+      "app/controllers/concerns/admin_auth.rb": "module Admin\n  class BaseController\n    module Auth\n      def show\n        1\n      end\n    end\n  end\nend\n",
+      "app/controllers/orders_controller.rb": "class OrdersController < Admin::BaseController\n  include Auth\nend\n",
+      "config/routes.rb": "Rails.application.routes.draw do\n  resources :orders\nend\n",
+    });
+    commitAll(supNested);
+    unlinkSync(join(supNested, "app/controllers/concerns/admin_auth.rb"));
+    const c2 = await getChange({ repoRoot: supNested, scope: { uncommitted: true }, exclude: [] });
+    const g2 = await buildGraph({ repoRoot: supNested, store: null, files: c2.changedPaths, base: { sha: c2.baseSha, files: c2.files }, maxFiles: 3, maxOrderMs: 0 });
+    const i2 = detectImpact(g2, c2);
+    expect(g2.status.notRead.map((n) => n.file)).toContain("config/routes.rb");
+    const authSeed = i2.unknown.seeds.find((s) => s.seed.includes("admin_auth.rb#") && s.seed.includes(".show@"))!;
+    expect(authSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(true);
   });
 });

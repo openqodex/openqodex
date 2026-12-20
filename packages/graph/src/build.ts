@@ -1160,10 +1160,11 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
             }
           }
           // Also walk base/current Ruby class/module `bases` (include/prepend/superclass) using lexical
-          // Ruby constant lookup (enclosing namespaces to root, never unrelated namespaces by short name)
-          // so deleting a concern file (alone or together with its controller) maps only matching modules.
+          // Ruby constant lookup (enclosing namespaces from `b.qualifier` to root, plus superclass namespaces
+          // for included modules, never unrelated namespaces by short name) so deleting a concern file
+          // (alone or together with its controller) maps matching modules without silent losses.
           if (baseFacts.size > 0 && railsApps.length > 0) {
-            type RbBaseRef = { raw: string; explicitRoot: boolean; norm: string };
+            type RbBaseRef = { raw: string; explicitRoot: boolean; norm: string; qualifier: string | null; isSuper: boolean };
             type RbContainer = { ownerKey: string; full: string; app: string | null; bases: RbBaseRef[] };
             const rbContainersByFull = new Map<string, RbContainer[]>();
             const rbContainersByKey = new Map<string, RbContainer>();
@@ -1176,9 +1177,15 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
                 const ownerKey = `${file}#${full}`;
                 const baseRefs: RbBaseRef[] = d.bases
                   .filter((b) => b.rel !== "extend")
-                  .map((b) => ({ raw: b.name, explicitRoot: b.name.startsWith("::"), norm: normRubyOwner(b.name.replace(/^::/, "")) }));
+                  .map((b) => ({
+                    raw: b.name,
+                    explicitRoot: b.name.startsWith("::"),
+                    norm: normRubyOwner(b.name.replace(/^::/, "")),
+                    qualifier: b.qualifier ? normRubyOwner(b.qualifier) : null,
+                    isSuper: b.rel === undefined,
+                  }));
                 const prev = rbContainersByKey.get(ownerKey);
-                const mergedBases = prev ? [...prev.bases, ...baseRefs.filter((r) => !prev.bases.some((p) => p.raw === r.raw))] : baseRefs;
+                const mergedBases = prev ? [...prev.bases, ...baseRefs.filter((r) => !prev.bases.some((p) => p.raw === r.raw && p.qualifier === r.qualifier && p.isSuper === r.isSuper))] : baseRefs;
                 const entry: RbContainer = { ownerKey, full, app: aid, bases: mergedBases };
                 rbContainersByKey.set(ownerKey, entry);
                 let list = rbContainersByFull.get(full);
@@ -1190,20 +1197,32 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
             };
             for (const i of inputs) addRbContainers(i.path, i.facts);
             for (const b of baseFacts.values()) addRbContainers(b.file, b.facts);
-            const lookupLexical = (fromFull: string, ref: RbBaseRef, apps: Set<string>): RbContainer[] => {
-              const candidates: string[] = [];
+            const lookupLexical = (scopeFull: string | null, ref: RbBaseRef, apps: Set<string>, superScopes: readonly string[]): RbContainer[] => {
+              const candidates = new Set<string>();
               if (ref.explicitRoot) {
-                candidates.push(ref.norm);
+                candidates.add(ref.norm);
               } else {
-                const parts = fromFull.split(".");
-                for (let n = parts.length; n > 0; n--) candidates.push(`${parts.slice(0, n).join(".")}.${ref.norm}`);
-                candidates.push(ref.norm);
+                const startScope = ref.isSuper ? ref.qualifier : (ref.qualifier ?? scopeFull);
+                if (startScope) {
+                  const parts = startScope.split(".");
+                  for (let n = parts.length; n > 0; n--) candidates.add(`${parts.slice(0, n).join(".")}.${ref.norm}`);
+                }
+                if (!ref.isSuper) {
+                  for (const sup of superScopes) candidates.add(`${sup}.${ref.norm}`);
+                }
+                candidates.add(ref.norm);
               }
+              const hits: RbContainer[] = [];
+              const hitKeys = new Set<string>();
               for (const cand of candidates) {
-                const hits = (rbContainersByFull.get(cand) ?? []).filter((h) => !h.app || apps.size === 0 || apps.has(h.app));
-                if (hits.length > 0) return hits;
+                for (const h of rbContainersByFull.get(cand) ?? []) {
+                  if (h.app && apps.size > 0 && !apps.has(h.app)) continue;
+                  if (hitKeys.has(h.ownerKey)) continue;
+                  hitKeys.add(h.ownerKey);
+                  hits.push(h);
+                }
               }
-              return [];
+              return hits;
             };
             for (const [ownerKey, apps] of controllerOwners) {
               const seen = new Set<string>([ownerKey]);
@@ -1212,8 +1231,25 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
                 const cur = queue.shift() as string;
                 const entry = rbContainersByKey.get(cur);
                 if (!entry) continue;
+                // Resolve superclass chain of `entry` first so `include Auth` can find constants
+                // nested inside a superclass (e.g. `Admin::BaseController::Auth`).
+                const superScopes: string[] = [];
+                const supSeen = new Set<string>([entry.ownerKey]);
+                const supQueue: RbContainer[] = [entry];
+                while (supQueue.length > 0) {
+                  const sc = supQueue.shift() as RbContainer;
+                  for (const sref of sc.bases) {
+                    if (!sref.isSuper) continue;
+                    for (const sh of lookupLexical(sc.full, sref, apps, [])) {
+                      if (supSeen.has(sh.ownerKey)) continue;
+                      supSeen.add(sh.ownerKey);
+                      superScopes.push(sh.full);
+                      supQueue.push(sh);
+                    }
+                  }
+                }
                 for (const baseRef of entry.bases) {
-                  for (const hit of lookupLexical(entry.full, baseRef, apps)) {
+                  for (const hit of lookupLexical(entry.full, baseRef, apps, superScopes)) {
                     if (seen.has(hit.ownerKey)) continue;
                     seen.add(hit.ownerKey);
                     queue.push(hit.ownerKey);

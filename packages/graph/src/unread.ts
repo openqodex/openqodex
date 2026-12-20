@@ -445,6 +445,7 @@ function isRubySetterOp(text: string, idx: number, pos: number, lastEqPos: numbe
       let k = start + 1;
       while (k < end) {
         const ch = text.charCodeAt(k);
+        if (ch === 10 || ch === 13) return -1;
         if (ch === 92 && (quote === 34 || text.charCodeAt(k + 1) === 39 || text.charCodeAt(k + 1) === 92)) {
           k += 2;
           continue;
@@ -466,7 +467,10 @@ function isRubySetterOp(text: string, idx: number, pos: number, lastEqPos: numbe
       const ch = text.charCodeAt(f);
       if (ch === 10 || ch === 13 || ch === 59 || ch === 35) return false;
       if (ch === 34 || ch === 39) {
-        f = skipString(f, scanEnd) + 1;
+        const close = skipString(f, scanEnd);
+        // Unclosed quote before end of line means the name was inside a string or comment, not a setter.
+        if (close === -1) return false;
+        f = close + 1;
         continue;
       }
       if (ch === 40) {
@@ -532,13 +536,13 @@ function isRubySetterOp(text: string, idx: number, pos: number, lastEqPos: numbe
     while (k < idx) {
       const ch = text.charCodeAt(k);
       if (ch === 34 || ch === 39) {
-        k = skipString(k, idx) + 1;
+        const close = skipString(k, idx);
+        k = close === -1 ? k + 1 : close + 1;
         prevSig = ch;
         prevWord = "";
         hadSpace = false;
         continue;
       }
-      if (ch === 35) return false;
       if (ch === 32 || ch === 9) {
         hadSpace = true;
         k++;
@@ -644,11 +648,11 @@ function isRubySetterOp(text: string, idx: number, pos: number, lastEqPos: numbe
   return false;
 }
 
-function hasExactName(text: string, raw: string): boolean {
+function hasExactName(text: string, raw: string, getLastEqPos?: () => number): boolean {
   if (raw.length === 0) return false;
   // Ruby setter `name=` is called via `=`, compound assignment (`+=`, `||=`, ...), or multiple assignment (`a.name, b = 1, 2`).
   if (raw.length > 1 && raw.endsWith("=") && isWordChar(raw.charCodeAt(raw.length - 2))) {
-    const lastEqPos = text.lastIndexOf("=");
+    const lastEqPos = getLastEqPos ? getLastEqPos() : text.lastIndexOf("=");
     if (lastEqPos === -1) return false;
     const base = raw.slice(0, -1);
     const leftWord = isWordChar(base.charCodeAt(0));
@@ -788,11 +792,13 @@ export function searchUnread(args: {
         if (wantedWords.has(w)) hitWords.add(w);
       }
       if (hitWords.size > 0) {
+        let cachedLastEqPos: number | undefined;
+        const getLastEqPos = () => (cachedLastEqPos ??= text.lastIndexOf("="));
         const matchedSyms = new Set<string>();
         for (const w of hitWords) {
           for (const pat of wordToPatterns.get(w) ?? []) {
             if (matchedSyms.has(pat.symId)) continue;
-            if (pat.parts.every((p) => hitWords.has(p)) && (pat.exact === null || hasExactName(text, pat.exact))) {
+            if (pat.parts.every((p) => hitWords.has(p)) && (pat.exact === null || hasExactName(text, pat.exact, getLastEqPos))) {
               matchedSyms.add(pat.symId);
             }
           }
