@@ -1720,4 +1720,29 @@ describe("28. writes decide by filesystem identity, through checked handles", ()
     expect(r2.status, r2.stderr).toBe(0);
     expect(readFileSync(outside, "utf8")).toBe("keep\n");
   });
+
+  it("init --uninstall removes the scanner download cache when it is a directory and leaves a symlinked cache alone", () => {
+    const s = sandbox();
+    expect(cli(s, ["init", "--yes", "--agent", "claude-code"]).status).toBe(0);
+    const cache = join(s.oqHome, "cache");
+    const uvFile = join(cache, "uv", "wheel.whl");
+    mkdirSync(join(cache, "uv"), { recursive: true });
+    writeFileSync(uvFile, "cached\n");
+    const r1 = cli(s, ["init", "--uninstall", "--yes", "--agent", "claude-code"]);
+    expect(r1.status, r1.stderr).toBe(0);
+    expect(existsSync(cache)).toBe(false);
+    expect(r1.stdout).toContain("the scanner installers' download cache");
+    expect(r1.stdout).toContain(`Scanners stay in ${join(s.oqHome, "tools")}; delete that folder to remove them too.`);
+
+    // Re-install, point cache at an outside folder via a link, and uninstall.
+    expect(cli(s, ["init", "--yes", "--agent", "claude-code"]).status).toBe(0);
+    const outside = join(s.root, "keep-cache");
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, "keep.txt"), "keep\n");
+    symlinkSync(outside, cache, process.platform === "win32" ? "junction" : "dir");
+    const r2 = cli(s, ["init", "--uninstall", "--yes", "--agent", "claude-code"]);
+    expect(r2.status, r2.stderr).toBe(0);
+    expect(readFileSync(join(outside, "keep.txt"), "utf8")).toBe("keep\n");
+    expect(r2.stdout).toContain(join(s.oqHome, "cache"));
+  });
 });
