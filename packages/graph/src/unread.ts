@@ -221,13 +221,20 @@ function buildJsAliasInfo(
     }
     const resolveTarget = (spec: string): string | null => {
       const raw = resolveModule ? resolveModule(file, spec, isBase) : null;
-      if (raw === null) return null;
-      if (isBase) {
-        if (parsedBase.has(raw)) return `base:${raw}`;
+      if (raw !== null) {
+        if (isBase) {
+          if (parsedBase.has(raw)) return `base:${raw}`;
+          if (parsedCurrent.has(raw)) return raw;
+          return null;
+        }
         if (parsedCurrent.has(raw)) return raw;
-        return null;
       }
-      return parsedCurrent.has(raw) ? raw : null;
+      // If a current file re-exports from a deleted file (present only in parsedBase), follow into base.
+      if (!isBase && parsedBase.size > 0 && resolveModule) {
+        const baseRaw = resolveModule(file, spec, true);
+        if (baseRaw !== null && parsedBase.has(baseRaw)) return `base:${baseRaw}`;
+      }
+      return null;
     };
     const localImport = new Map<string, { target: string | null; imported: string }>();
     for (const imp of facts.imports) {
@@ -412,8 +419,7 @@ function wordParts(name: string, skipDefault: boolean): string[] | null {
 
 const isWordChar = (c: number) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95;
 
-const isRubyLhsChar = (ch: number) =>
-  isWordChar(ch) || ch === 32 || ch === 9 || ch === 46 || ch === 44 || ch === 64 || ch === 36 || ch === 42 || ch === 58 || ch === 40 || ch === 41 || ch === 91 || ch === 93;
+const RUBY_STMT_PREFIX = new Set(["then", "else", "ensure", "do", "begin", "rescue", "when", "in", "and", "or"]);
 
 // Exact boundary match for names that include punctuation (such as Ruby `active?` or `save!`)
 // or multiple word parts, so `active` alone never reports a match for `active?`.
@@ -430,74 +436,177 @@ function isRubySetterOp(text: string, idx: number, pos: number): boolean {
   const c2 = text.charCodeAt(pos + 2);
   // Two-char compound assignment: ||=, &&=, **=, <<=, >>=
   if (c2 === 61 && ((c0 === 124 && c1 === 124) || (c0 === 38 && c1 === 38) || (c0 === 42 && c1 === 42) || (c0 === 60 && c1 === 60) || (c0 === 62 && c1 === 62))) return true;
-  // Multiple assignment on the same statement: `u.total, o.x = 1, 2` or `(u.total, o.x) = 1, 2`.
+  // Multiple assignment on the same line: `u.total, o.x = 1, 2`, `(u.total, o.x) = 1, 2`, `u.total, h["k"] = 1, 2`, etc.
   if (c0 === 44 || c0 === 41) {
-    let stmtStart = idx;
-    while (stmtStart > 0) {
-      const ch = text.charCodeAt(stmtStart - 1);
-      if (ch === 10 || ch === 13 || ch === 59) break;
-      stmtStart--;
+    let lineStart = idx;
+    while (lineStart > 0) {
+      const ch = text.charCodeAt(lineStart - 1);
+      if (ch === 10 || ch === 13) break;
+      lineStart--;
     }
-    let paren = 0;
+    const skipString = (start: number, end: number): number => {
+      const quote = text.charCodeAt(start);
+      let k = start + 1;
+      while (k < end) {
+        const ch = text.charCodeAt(k);
+        if (ch === 92 && (quote === 34 || text.charCodeAt(k + 1) === 39 || text.charCodeAt(k + 1) === 92)) {
+          k += 2;
+          continue;
+        }
+        if (ch === quote) return k;
+        k++;
+      }
+      return end;
+    };
+    const parens: ("call" | "group")[] = [];
     let brack = 0;
     let prevSig = 0;
+    let prevWord = "";
     let hadSpace = false;
-    for (let k = stmtStart; k < idx; k++) {
+    let parenlessCall = false;
+    let sawAssign = false;
+    let k = lineStart;
+    while (k < idx) {
       const ch = text.charCodeAt(k);
-      if (ch === 32 || ch === 9) {
-        hadSpace = true;
+      if (ch === 34 || ch === 39) {
+        k = skipString(k, idx) + 1;
+        prevSig = ch;
+        prevWord = "";
+        hadSpace = false;
         continue;
       }
-      if (!isRubyLhsChar(ch)) return false;
+      if (ch === 35) return false;
+      if (ch === 32 || ch === 9) {
+        hadSpace = true;
+        k++;
+        continue;
+      }
+      // Statement / block-body boundary resets statement context.
+      if (ch === 59 || ch === 123 || ch === 124) {
+        parens.length = 0;
+        brack = 0;
+        prevSig = 0;
+        prevWord = "";
+        hadSpace = false;
+        parenlessCall = false;
+        sawAssign = false;
+        k++;
+        continue;
+      }
       if (ch === 40) {
-        if (isWordChar(prevSig)) return false;
-        paren++;
-      } else if (ch === 41) {
-        paren--;
-        if (paren < 0) return false;
-      } else if (ch === 91) {
+        const isCall = !hadSpace && (isWordChar(prevSig) || prevSig === 33 || prevSig === 63 || prevSig === 41 || prevSig === 93);
+        if (parens.length === 0 && brack === 0 && hadSpace && prevWord !== "" && !RUBY_STMT_PREFIX.has(prevWord)) parenlessCall = true;
+        parens.push(isCall ? "call" : "group");
+        prevSig = ch;
+        prevWord = "";
+        hadSpace = false;
+        k++;
+        continue;
+      }
+      if (ch === 41) {
+        if (parens.length > 0) parens.pop();
+        prevSig = ch;
+        prevWord = "";
+        hadSpace = false;
+        k++;
+        continue;
+      }
+      if (ch === 91) {
         brack++;
-      } else if (ch === 93) {
-        brack--;
-        if (brack < 0) return false;
-      } else if (hadSpace && isWordChar(prevSig) && isWordChar(ch)) {
-        return false;
+        prevSig = ch;
+        prevWord = "";
+        hadSpace = false;
+        k++;
+        continue;
+      }
+      if (ch === 93) {
+        if (brack > 0) brack--;
+        prevSig = ch;
+        prevWord = "";
+        hadSpace = false;
+        k++;
+        continue;
+      }
+      if (isWordChar(ch)) {
+        let wEnd = k;
+        while (wEnd < idx && isWordChar(text.charCodeAt(wEnd))) wEnd++;
+        const word = text.slice(k, wEnd);
+        if (parens.length === 0 && brack === 0) {
+          if (RUBY_STMT_PREFIX.has(word) && prevSig !== 46 && prevSig !== 58) {
+            parenlessCall = false;
+            sawAssign = false;
+            prevSig = 0;
+            prevWord = "";
+            hadSpace = false;
+            k = wEnd;
+            continue;
+          }
+          if (hadSpace && prevWord !== "" && !RUBY_STMT_PREFIX.has(prevWord)) parenlessCall = true;
+        }
+        prevSig = text.charCodeAt(wEnd - 1);
+        prevWord = word;
+        hadSpace = false;
+        k = wEnd;
+        continue;
+      }
+      if (parens.length === 0 && brack === 0) {
+        if (hadSpace && prevWord !== "" && !RUBY_STMT_PREFIX.has(prevWord) && (ch === 64 || ch === 36 || ch === 42)) {
+          parenlessCall = true;
+        }
+        if (ch === 61) {
+          const prev = text.charCodeAt(k - 1);
+          const next = text.charCodeAt(k + 1);
+          if (next !== 61 && next !== 62 && next !== 126 && prev !== 33 && prev !== 60 && prev !== 62 && prev !== 61) sawAssign = true;
+        }
       }
       prevSig = ch;
+      prevWord = "";
       hadSpace = false;
+      k++;
     }
-    if (brack !== 0 || (hadSpace && isWordChar(prevSig))) return false;
-    if (c0 === 41 && paren === 0) return false;
-    prevSig = 0;
-    hadSpace = false;
-    for (let k = pos; k < text.length; k++) {
-      const ch = text.charCodeAt(k);
-      if (ch === 10 || ch === 13 || ch === 59) return false;
-      if (ch === 61) {
-        const next = text.charCodeAt(k + 1);
-        return paren === 0 && brack === 0 && next !== 61 && next !== 62 && next !== 126;
-      }
-      if (ch === 32 || ch === 9) {
-        hadSpace = true;
+    if (parens.length === 0 && brack === 0 && hadSpace && prevWord !== "" && !RUBY_STMT_PREFIX.has(prevWord)) {
+      parenlessCall = true;
+    }
+    if (parenlessCall || sawAssign || brack !== 0 || parens.includes("call")) return false;
+    if (c0 === 41 && parens.length === 0) return false;
+    let pDepth = parens.length;
+    let bDepth = 0;
+    let f = pos;
+    while (f < text.length) {
+      const ch = text.charCodeAt(f);
+      if (ch === 10 || ch === 13 || ch === 59 || ch === 35) return false;
+      if (ch === 34 || ch === 39) {
+        f = skipString(f, text.length) + 1;
         continue;
       }
-      if (!isRubyLhsChar(ch)) return false;
       if (ch === 40) {
-        if (isWordChar(prevSig)) return false;
-        paren++;
-      } else if (ch === 41) {
-        paren--;
-        if (paren < 0) return false;
-      } else if (ch === 91) {
-        brack++;
-      } else if (ch === 93) {
-        brack--;
-        if (brack < 0) return false;
-      } else if (hadSpace && isWordChar(prevSig) && isWordChar(ch)) {
-        return false;
+        pDepth++;
+        f++;
+        continue;
       }
-      prevSig = ch;
-      hadSpace = false;
+      if (ch === 41) {
+        pDepth--;
+        if (pDepth < 0) return false;
+        f++;
+        continue;
+      }
+      if (ch === 91) {
+        bDepth++;
+        f++;
+        continue;
+      }
+      if (ch === 93) {
+        bDepth--;
+        if (bDepth < 0) return false;
+        f++;
+        continue;
+      }
+      if (ch === 61 && pDepth === 0 && bDepth === 0) {
+        const prev = text.charCodeAt(f - 1);
+        const next = text.charCodeAt(f + 1);
+        return next !== 61 && next !== 62 && next !== 126 && prev !== 33 && prev !== 60 && prev !== 62 && prev !== 61;
+      }
+      f++;
     }
   }
   return false;

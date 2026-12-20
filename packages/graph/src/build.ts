@@ -965,7 +965,8 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       // controller/view handlers without writing the handler method name.
       const unreadSet = new Set(notRead.map((n) => n.file));
       const fwUnreadByApp = new Map<string, string[]>();
-      const fwUnreadByProject = new Map<string, string[]>();
+      const railsUnreadByProject = new Map<string, string[]>();
+      const djangoUnreadByProject = new Map<string, string[]>();
       const appById = new Map(frameworks.apps.map((a) => [a.id, a]));
       const noteFwUnread = (map: Map<string, string[]>, key: string, file: string) => {
         const list = map.get(key);
@@ -981,41 +982,56 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
         const file = u.site?.file;
         // Only treat the site as an unread route file when the file itself is in notRead.
         if (!file || !unreadSet.has(file)) continue;
+        const byProject = u.plugin === "rails" ? railsUnreadByProject : djangoUnreadByProject;
         if ("app" in u.scope) {
           noteFwUnread(fwUnreadByApp, u.scope.app, file);
           const app = appById.get(u.scope.app);
-          if (app) noteFwUnread(fwUnreadByProject, app.project, file);
+          if (app) noteFwUnread(byProject, app.project, file);
         } else if ("project" in u.scope) {
-          noteFwUnread(fwUnreadByProject, u.scope.project, file);
+          noteFwUnread(byProject, u.scope.project, file);
         } else if ("file" in u.scope) {
-          noteFwUnread(fwUnreadByProject, projectOf(u.scope.file), file);
+          noteFwUnread(byProject, projectOf(u.scope.file), file);
         }
       }
-      if (fwUnreadByApp.size > 0 || fwUnreadByProject.size > 0) {
+      if (fwUnreadByApp.size > 0 || railsUnreadByProject.size > 0 || djangoUnreadByProject.size > 0) {
         const DJANGO_IMPLICIT_METHODS = new Set(["get", "post", "put", "patch", "delete", "head", "options", "list", "create", "retrieve", "update", "partial_update", "destroy"]);
-        const handlerApps = new Map<string, Set<string>>();
+        const normRubyOwner = (s: string) => s.replaceAll("::", ".");
+        const handlerInfo = new Map<string, { plugin: "rails" | "django"; apps: Set<string> }>();
         const controllerOwners = new Map<string, Set<string>>();
         for (const r of frameworks.roles) {
           if (r.role !== "route_handler") continue;
-          const set = handlerApps.get(r.target) ?? new Set<string>();
-          if (r.app) set.add(r.app);
-          handlerApps.set(r.target, set);
-          const hashIdx = r.target.indexOf("#");
-          const atIdx = r.target.lastIndexOf("@");
-          if (hashIdx > 0 && atIdx > hashIdx) {
-            const sym = r.target.slice(hashIdx + 1, atIdx);
-            const dot = sym.lastIndexOf(".");
-            if (dot > 0) {
-              const ownerKey = `${r.target.slice(0, hashIdx)}#${sym.slice(0, dot)}`;
-              const cset = controllerOwners.get(ownerKey) ?? new Set<string>();
-              if (r.app) cset.add(r.app);
-              controllerOwners.set(ownerKey, cset);
+          const rolePlugin = r.app
+            ? appById.get(r.app)?.plugin
+            : r.evidence.rule.id.startsWith("rails-")
+              ? "rails"
+              : r.evidence.rule.id.startsWith("django-")
+                ? "django"
+                : null;
+          if (rolePlugin !== "rails" && rolePlugin !== "django") continue;
+          let info = handlerInfo.get(r.target);
+          if (!info) {
+            info = { plugin: rolePlugin, apps: new Set<string>() };
+            handlerInfo.set(r.target, info);
+          }
+          if (r.app) info.apps.add(r.app);
+          if (rolePlugin === "rails") {
+            const hashIdx = r.target.indexOf("#");
+            const atIdx = r.target.lastIndexOf("@");
+            if (hashIdx > 0 && atIdx > hashIdx) {
+              const sym = r.target.slice(hashIdx + 1, atIdx);
+              const dot = sym.lastIndexOf(".");
+              if (dot > 0) {
+                const ownerKey = `${r.target.slice(0, hashIdx)}#${normRubyOwner(sym.slice(0, dot))}`;
+                const cset = controllerOwners.get(ownerKey) ?? new Set<string>();
+                if (r.app) cset.add(r.app);
+                controllerOwners.set(ownerKey, cset);
+              }
             }
           }
         }
-        // Also seed Rails controller classes directly (matching rails/resolve.ts controllers()),
-        // so controllers with no own public methods (all actions from concerns/base classes) still
-        // pass their unread route files to included concerns and base classes.
+        // Also seed Rails controller classes directly (matching rails/resolve.ts controllers()) from both
+        // current nodes and base files, so concern-only controllers and deleted controllers still map to
+        // their Rails app's unread route files.
         const railsApps = frameworks.apps.filter((a) => a.plugin === "rails");
         if (railsApps.length > 0) {
           const railsAppOf = (file: string): string | null => {
@@ -1031,12 +1047,68 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
             if (!node.name.endsWith("Controller") || !node.file.endsWith("_controller.rb")) continue;
             const aid = railsAppOf(node.file);
             if (!aid) continue;
-            const stable = id.slice(0, id.lastIndexOf("@"));
+            const stable = normRubyOwner(id.slice(0, id.lastIndexOf("@")));
             const cset = controllerOwners.get(stable) ?? new Set<string>();
             cset.add(aid);
             controllerOwners.set(stable, cset);
           }
+          for (const b of baseFacts.values()) {
+            if (b.facts.lang !== "ruby" || !b.file.endsWith("_controller.rb")) continue;
+            const aid = railsAppOf(b.file);
+            if (!aid) continue;
+            for (const d of b.facts.defs) {
+              if (d.kind !== "class" || !d.name.endsWith("Controller")) continue;
+              const full = normRubyOwner(d.owner ? `${d.owner}.${d.name}` : d.name);
+              const ownerKey = `${b.file}#${full}`;
+              const cset = controllerOwners.get(ownerKey) ?? new Set<string>();
+              cset.add(aid);
+              controllerOwners.set(ownerKey, cset);
+            }
+          }
         }
+        // Track non-public Ruby methods (private/protected) in controllers and concerns so Rails never
+        // warns about route dispatch to a method Rails refuses to route to.
+        type RailsVisMark = { kind: "visibility"; cls: number; line: number; value: "public" | "private" | "protected"; names: string[] | null };
+        const rubyPrivateMethodIds = new Set<string>();
+        const noteRubyVisibility = (file: string, facts: FileFacts, prefix: string) => {
+          if (facts.lang !== "ruby") return;
+          const raw = facts.frameworks?.rails;
+          if (!Array.isArray(raw) || raw.length === 0) return;
+          const marksByCls = new Map<number, RailsVisMark[]>();
+          for (const item of raw) {
+            if (!item || typeof item !== "object" || (item as { kind?: unknown }).kind !== "visibility") continue;
+            const m = item as unknown as RailsVisMark;
+            let list = marksByCls.get(m.cls);
+            if (!list) marksByCls.set(m.cls, (list = []));
+            list.push(m);
+          }
+          if (marksByCls.size === 0) return;
+          const containers = facts.defs.filter((d) => d.kind === "class" || d.kind === "module");
+          for (const d of facts.defs) {
+            if (d.kind !== "method" || !d.owner) continue;
+            const normOwner = normRubyOwner(d.owner);
+            let best: DefFact | null = null;
+            for (const c of containers) {
+              const full = normRubyOwner(c.owner ? `${c.owner}.${c.name}` : c.name);
+              if (full !== normOwner || c.line > d.line || d.line > c.endLine) continue;
+              if (!best || c.endLine - c.line < best.endLine - best.line) best = c;
+            }
+            if (!best) continue;
+            const marks = marksByCls.get(best.line);
+            if (!marks) continue;
+            let visible = true;
+            for (const m of marks) {
+              if (m.names !== null) {
+                if (m.names.includes(d.name)) visible = m.value === "public";
+                continue;
+              }
+              if (m.line < d.line) visible = m.value === "public";
+            }
+            if (!visible) rubyPrivateMethodIds.add(`${prefix}${symbolId(file, d)}`);
+          }
+        };
+        for (const i of inputs) noteRubyVisibility(i.path, i.facts, "");
+        for (const b of baseFacts.values()) noteRubyVisibility(b.file, b.facts, "base:");
         // Walk Ruby modules/concerns included or inherited by controller classes (e.g. `module Crud; def show`).
         const concernApps = new Map<string, Set<string>>();
         if (controllerOwners.size > 0) {
@@ -1044,7 +1116,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
           const ctrlIdApps = new Map<string, Set<string>>();
           for (const [id, node] of resolved.nodes) {
             if (node.kind !== "class") continue;
-            const stable = id.slice(0, id.lastIndexOf("@"));
+            const stable = normRubyOwner(id.slice(0, id.lastIndexOf("@")));
             const apps = controllerOwners.get(stable);
             if (apps) {
               ctrlClassIds.add(id);
@@ -1062,7 +1134,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
                 if (seen.has(e.to)) continue;
                 seen.add(e.to);
                 queue.push(e.to);
-                const targetStable = e.to.slice(0, e.to.lastIndexOf("@"));
+                const targetStable = normRubyOwner(e.to.slice(0, e.to.lastIndexOf("@")));
                 const set = concernApps.get(targetStable) ?? new Set<string>();
                 for (const aid of apps) set.add(aid);
                 concernApps.set(targetStable, set);
@@ -1100,28 +1172,30 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
         };
         for (const a of asked) {
           if (structuralReasons.has(a.id)) continue;
-          const apps = handlerApps.get(a.id);
-          if (apps) {
+          const hinfo = handlerInfo.get(a.id);
+          if (hinfo) {
+            const byProject = hinfo.plugin === "rails" ? railsUnreadByProject : djangoUnreadByProject;
             const routeFiles = new Set<string>();
-            for (const aid of apps) for (const f of fwUnreadByApp.get(aid) ?? []) routeFiles.add(f);
-            if (routeFiles.size === 0) for (const f of fwUnreadByProject.get(projectOf(a.file)) ?? []) routeFiles.add(f);
+            for (const aid of hinfo.apps) for (const f of fwUnreadByApp.get(aid) ?? []) routeFiles.add(f);
+            if (routeFiles.size === 0) for (const f of byProject.get(projectOf(a.file)) ?? []) routeFiles.add(f);
             if (routeFiles.size > 0) {
               structuralReasons.set(a.id, `a framework route file was not read (${fmtFiles(routeFiles)}), and routes defined there can dispatch to it without writing its name`);
             }
             continue;
           }
-          // Ruby concern/base method inherited or included by a controller class (or a removed controller action).
+          // Public Ruby concern/base method inherited or included by a controller class (or a removed public controller action).
           if (a.lang === "ruby" && a.kind === "method") {
+            if (rubyPrivateMethodIds.has(a.id)) continue;
             const hashIdx = a.id.indexOf("#");
             const atIdx = a.id.lastIndexOf("@");
             const sym = hashIdx > 0 && atIdx > hashIdx ? a.id.slice(hashIdx + 1, atIdx) : "";
             const dot = sym.lastIndexOf(".");
-            const ownerStable = dot > 0 ? `${a.file}#${sym.slice(0, dot)}` : "";
+            const ownerStable = dot > 0 ? `${a.file}#${normRubyOwner(sym.slice(0, dot))}` : "";
             const capps = ownerStable ? (concernApps.get(ownerStable) ?? (a.snapshot === "base" ? controllerOwners.get(ownerStable) : undefined)) : undefined;
             if (capps) {
               const routeFiles = new Set<string>();
               for (const aid of capps) for (const f of fwUnreadByApp.get(aid) ?? []) routeFiles.add(f);
-              if (routeFiles.size === 0) for (const f of fwUnreadByProject.get(projectOf(a.file)) ?? []) routeFiles.add(f);
+              if (routeFiles.size === 0) for (const f of railsUnreadByProject.get(projectOf(a.file)) ?? []) routeFiles.add(f);
               if (routeFiles.size > 0) {
                 structuralReasons.set(a.id, `a framework route file was not read (${fmtFiles(routeFiles)}), and routes defined there can dispatch to it without writing its name`);
               }
@@ -1137,7 +1211,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
             const ownerStable = dot > 0 ? `${a.file}#${sym.slice(0, dot)}` : "";
             const isViewOrMixin = ownerStable !== "" && (pyClassHasBase.has(ownerStable) || pyClassIsBase.has(ownerStable));
             if (pyActionMethodIds.has(a.id) || (isViewOrMixin && DJANGO_IMPLICIT_METHODS.has(a.name))) {
-              const routeFiles = new Set<string>(fwUnreadByProject.get(projectOf(a.file)) ?? []);
+              const routeFiles = new Set<string>(djangoUnreadByProject.get(projectOf(a.file)) ?? []);
               if (routeFiles.size > 0) {
                 structuralReasons.set(a.id, `a framework route file was not read (${fmtFiles(routeFiles)}), and if its class is a view, routes defined there can dispatch to it without writing its name`);
               }

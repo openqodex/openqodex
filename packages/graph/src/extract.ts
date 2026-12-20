@@ -3796,6 +3796,7 @@ function pyDecorators(fn: Node): string[] {
   const out: string[] = [];
   for (const c of fn.parent.namedChildren) {
     if (c.type !== "decorator") continue;
+    if (out.length >= 64) break;
     let expr: Node | null = c.namedChildren[0] ?? null;
     if (expr?.type === "call") expr = expr.childForFieldName("function");
     if (expr?.type === "identifier") out.push(expr.text);

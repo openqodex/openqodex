@@ -991,4 +991,159 @@ describe("per-symbol unread-file name search", () => {
     expect(getSeed.reasons.some((r) => r.includes("framework route file"))).toBe(false);
     expect(getSeed.reasons.some((r) => r.includes("app/api/zeta/route.ts"))).toBe(false);
   });
+
+  it("never leaks unread Django or Rails route warnings onto Next.js handlers in a mixed repo (36)", async () => {
+    const { graph, impact } = await buildChanged(
+      {
+        "package.json": '{"name":"web","dependencies":{"next":"15.0.0"}}\n',
+        "requirements.txt": "django==5.0\n",
+        "proj/settings.py": 'INSTALLED_APPS = ["app"]\nROOT_URLCONF = "proj.urls"\n',
+        "app/api/alpha/route.ts": "export async function GET() { return new Response('a'); }\n",
+        "proj/urls.py": "urlpatterns = []\n",
+      },
+      {
+        "app/api/alpha/route.ts": "export async function GET() { return new Response('a2'); }\n",
+      },
+      { maxFiles: 3, maxOrderMs: 0 },
+    );
+    expect(graph.status.notRead.map((n) => n.file)).toContain("proj/urls.py");
+    const getSeed = impact.unknown.seeds.find((s) => s.seed.includes("#GET@"))!;
+    expect(getSeed.reasons.some((r) => r.includes("proj/urls.py"))).toBe(false);
+  });
+
+  it("excludes private Rails controller/concern methods while covering nested modules and deleted controllers (37)", async () => {
+    // 37a: Nested concern `Api::Crud` (public `show` warns, private `load_it` does NOT) + removed private controller method does NOT warn.
+    const nested = await buildChanged(
+      {
+        "Gemfile": 'source "https://rubygems.org"\ngem "rails"\n',
+        "app/controllers/concerns/crud.rb": [
+          "module Api",
+          "  module Crud",
+          "    def show",
+          "      1",
+          "    end",
+          "    private",
+          "    def load_it",
+          "      2",
+          "    end",
+          "  end",
+          "end",
+        ].join("\n") + "\n",
+        "app/controllers/api/orders_controller.rb": [
+          "module Api",
+          "  class OrdersController < ApplicationController",
+          "    include Api::Crud",
+          "    private",
+          "    def secret",
+          "      9",
+          "    end",
+          "  end",
+          "end",
+        ].join("\n") + "\n",
+        "config/routes.rb": "Rails.application.routes.draw do\n  resources :orders\nend\n",
+      },
+      {
+        "app/controllers/concerns/crud.rb": [
+          "module Api",
+          "  module Crud",
+          "    def show",
+          "      10",
+          "    end",
+          "    private",
+          "    def load_it",
+          "      20",
+          "    end",
+          "  end",
+          "end",
+        ].join("\n") + "\n",
+        "app/controllers/api/orders_controller.rb": [
+          "module Api",
+          "  class OrdersController < ApplicationController",
+          "    include Api::Crud",
+          "  end",
+          "end",
+        ].join("\n") + "\n",
+      },
+      { maxFiles: 4, maxOrderMs: 0 },
+    );
+    expect(nested.graph.status.notRead.map((n) => n.file)).toContain("config/routes.rb");
+    const showSeed = nested.impact.unknown.seeds.find((s) => s.seed.includes("Crud.show@"))!;
+    const loadSeed = nested.impact.unknown.seeds.find((s) => s.seed.includes("Crud.load_it@"))!;
+    const secretSeed = nested.impact.unknown.seeds.find((s) => s.seed.includes("OrdersController.secret@"))!;
+    expect(showSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(true);
+    expect(loadSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(false);
+    expect(secretSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(false);
+
+    // 37b: Deleting an entire Rails controller file still warns on its removed public action.
+    const delCtrl = makeRepo({
+      "Gemfile": 'source "https://rubygems.org"\ngem "rails"\n',
+      "app/controllers/orders_controller.rb": "class OrdersController < ApplicationController\n  def index\n    []\n  end\n  private\n  def hidden\n    0\n  end\nend\n",
+      "config/routes.rb": "Rails.application.routes.draw do\n  resources :orders\nend\n",
+    });
+    commitAll(delCtrl);
+    unlinkSync(join(delCtrl, "app/controllers/orders_controller.rb"));
+    const change = await getChange({ repoRoot: delCtrl, scope: { uncommitted: true }, exclude: [] });
+    const graph = await buildGraph({ repoRoot: delCtrl, store: null, files: change.changedPaths, base: { sha: change.baseSha, files: change.files }, maxFiles: 1, maxOrderMs: 0 });
+    const impact = detectImpact(graph, change);
+    expect(graph.status.notRead.map((n) => n.file)).toContain("config/routes.rb");
+    const idxSeed = impact.unknown.seeds.find((s) => s.seed.includes("OrdersController.index@"))!;
+    const hidSeed = impact.unknown.seeds.find((s) => s.seed.includes("OrdersController.hidden@"))!;
+    expect(idxSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(true);
+    expect(hidSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(false);
+  });
+
+  it("follows unchanged export * intermediaries to a deleted JS target file (38)", async () => {
+    const dir = makeRepo({
+      "package.json": '{"name":"t"}\n',
+      "src/a.ts": "export function foo() { return 1; }\n",
+      "src/mid.ts": 'export * from "./a";\n',
+      "src/barrel.ts": 'export { foo as barAlias } from "./mid";\n',
+      "src/z_unread.ts": 'import { barAlias } from "./barrel";\nexport const v = barAlias();\n',
+    });
+    commitAll(dir);
+    unlinkSync(join(dir, "src/a.ts"));
+    const change = await getChange({ repoRoot: dir, scope: { uncommitted: true }, exclude: [] });
+    const graph = await buildGraph({ repoRoot: dir, store: null, files: change.changedPaths, base: { sha: change.baseSha, files: change.files }, maxFiles: 3, maxOrderMs: 0 });
+    const impact = detectImpact(graph, change);
+    expect(graph.status.notRead.map((n) => n.file)).toContain("src/z_unread.ts");
+    const fooSeed = impact.unknown.seeds.find((s) => s.seed.includes("#foo@"))!;
+    expect(fooSeed.unread?.files).toContain("src/z_unread.ts");
+  });
+
+  it("matches all valid Ruby multi-assignment forms (quoted keys, arithmetic index, blocks, calls on receiver) while rejecting non-setters (39)", async () => {
+    const { graph, impact } = await buildChanged(
+      {
+        "lib/acc.rb": "class Account\n  def total=(v)\n    @t = v\n  end\nend\n",
+        "lib/z_q1.rb": 'def f(u, h); u.total, h["k"] = 1, 2; end\n',
+        "lib/z_q2.rb": "def f(u, h); u.total, h['k'] = 1, 2; end\n",
+        "lib/z_idx.rb": "def f(u, a, i); u.total, a[i + 1] = 1, 2; end\n",
+        "lib/z_neg.rb": "def f(u, a); u.total, a[-1] = 1, 2; end\n",
+        "lib/z_blk.rb": "def f(xs, u); xs.each { |a, b| u.total, b = 1, 2 }; end\n",
+        "lib/z_then.rb": "def f(ok, u); if ok then u.total, y = 1, 2 end; end\n",
+        "lib/z_do.rb": "def f(xs, u); xs.each do |a, b| u.total, y = 1, 2 end; end\n",
+        "lib/z_recv1.rb": "def f(); user(1).total, y = 1, 2; end\n",
+        "lib/z_recv2.rb": 'def f(users); users["a"].total, y = 1, 2; end\n',
+        "lib/z_bang.rb": "def f(a); a.b!.total, y = 1, 2; end\n",
+        "lib/z_puts_ivar.rb": "def f(); puts @u.total, x = 1; end\n",
+        "lib/z_call_arg.rb": "def f(u); log(u.total, x = 1); end\n",
+        "lib/z_regex.rb": "def f(u); u.total =~ /123/; end\n",
+      },
+      { "lib/acc.rb": "class Account\n  def total=(v)\n    @t = v + 1\n  end\nend\n" },
+      { maxFiles: 2, maxOrderMs: 0 },
+    );
+    expect(graph.status.notRead.length).toBe(13);
+    const seed = impact.unknown.seeds.find((s) => s.seed.includes("#Account.total=@"))!;
+    expect([...(seed.unread?.files ?? [])].sort()).toEqual([
+      "lib/z_bang.rb",
+      "lib/z_blk.rb",
+      "lib/z_do.rb",
+      "lib/z_idx.rb",
+      "lib/z_neg.rb",
+      "lib/z_q1.rb",
+      "lib/z_q2.rb",
+      "lib/z_recv1.rb",
+      "lib/z_recv2.rb",
+      "lib/z_then.rb",
+    ]);
+  });
 });
