@@ -1149,20 +1149,41 @@ describe("per-symbol unread-file name search", () => {
   });
 
   it("stays linear on minified one-line files, skips FastAPI subclass methods, excludes Rails static methods, and warns on deleted controller + concern (40)", async () => {
-    // 40a: 256 KB single-line minified file stays fast (O(n), not O(n^2)).
+    // 40a: 256 KB single-line minified file AND 2 MB many-line file without `=` stay linear O(n).
     const bigMinified = "var a=1;total,b==1;".repeat(13500) + "\n";
+    const bigNoEq = "call(u.total, other)\n".repeat(100000);
     const t0 = Date.now();
     const perf = await buildChanged(
       {
         "lib/acc.rb": "class Account\n  def total=(v)\n    @t = v\n  end\nend\n",
         "public/z_min.js": bigMinified,
+        "public/z_noeq.rb": bigNoEq,
       },
       { "lib/acc.rb": "class Account\n  def total=(v)\n    @t = v + 1\n  end\nend\n" },
       { maxFiles: 2, maxOrderMs: 0 },
     );
     const elapsed = Date.now() - t0;
-    expect(perf.graph.status.stages.unread ?? 0).toBeLessThan(500);
+    expect(perf.graph.status.stages.unread ?? 0).toBeLessThan(150);
     expect(elapsed).toBeLessThan(3000);
+
+    // 40a2: Sound on `;` inside string, >512 chars after call, and >512 chars before paren form.
+    const longPad = "x".repeat(600);
+    const soundLong = await buildChanged(
+      {
+        "lib/acc.rb": "class Account\n  def total=(v)\n    @t = v\n  end\nend\n",
+        "lib/z_semi_str.rb": "def f(cfg, y); cfg['a; b = c'].total, y = 1, 2; end\n",
+        "lib/z_long_after.rb": `def f(u, h); u.total, h["${longPad}"] = 1, 2; end\n`,
+        "lib/z_long_before.rb": `def f(u, y); s = "${longPad}"; (u.total, y) = 1, 2; end\n`,
+      },
+      { "lib/acc.rb": "class Account\n  def total=(v)\n    @t = v + 1\n  end\nend\n" },
+      { maxFiles: 2, maxOrderMs: 0 },
+    );
+    const longSeed = soundLong.impact.unknown.seeds.find((s) => s.seed.includes("#Account.total=@"))!;
+    expect([...(longSeed.unread?.files ?? [])].sort()).toEqual([
+      "lib/z_long_after.rb",
+      "lib/z_long_before.rb",
+      "lib/z_semi_str.rb",
+    ]);
 
     // 40b: FastAPI route-handler method named `get` on a subclass does NOT receive a Django urls.py warning.
     const mixed = await buildChanged(
@@ -1200,25 +1221,29 @@ describe("per-symbol unread-file name search", () => {
     expect(faSeed.reasons.some((r) => r.includes("proj/urls.py"))).toBe(false);
 
     // 40c: Deleting a Rails controller + included concern together still warns on public concern actions,
-    // while excluding static singleton `def self.helper` on the deleted controller.
+    // excludes static singleton `def self.helper`, and NEVER matches an unrelated namespaced `Reports::Crud`.
     const delBoth = makeRepo({
       "Gemfile": 'source "https://rubygems.org"\ngem "rails"\n',
       "app/controllers/concerns/crud.rb": "module Crud\n  def show\n    1\n  end\n  private\n  def hide\n    0\n  end\nend\n",
+      "lib/reports/crud.rb": "module Reports\n  module Crud\n    def show\n      99\n    end\n  end\nend\n",
       "app/controllers/orders_controller.rb": "class OrdersController < ApplicationController\n  include Crud\n  def self.helper\n    42\n  end\nend\n",
       "config/routes.rb": "Rails.application.routes.draw do\n  resources :orders\nend\n",
     });
     commitAll(delBoth);
     unlinkSync(join(delBoth, "app/controllers/concerns/crud.rb"));
     unlinkSync(join(delBoth, "app/controllers/orders_controller.rb"));
+    writeFiles(delBoth, { "lib/reports/crud.rb": "module Reports\n  module Crud\n    def show\n      100\n    end\n  end\nend\n" });
     const change = await getChange({ repoRoot: delBoth, scope: { uncommitted: true }, exclude: [] });
-    const graph = await buildGraph({ repoRoot: delBoth, store: null, files: change.changedPaths, base: { sha: change.baseSha, files: change.files }, maxFiles: 2, maxOrderMs: 0 });
+    const graph = await buildGraph({ repoRoot: delBoth, store: null, files: change.changedPaths, base: { sha: change.baseSha, files: change.files }, maxFiles: 4, maxOrderMs: 0 });
     const impact = detectImpact(graph, change);
     expect(graph.status.notRead.map((n) => n.file)).toContain("config/routes.rb");
-    const showSeed = impact.unknown.seeds.find((s) => s.seed.includes("Crud.show@"))!;
-    const hideSeed = impact.unknown.seeds.find((s) => s.seed.includes("Crud.hide@"))!;
+    const showSeed = impact.unknown.seeds.find((s) => s.seed.includes("app/controllers/concerns/crud.rb#Crud.show@"))!;
+    const hideSeed = impact.unknown.seeds.find((s) => s.seed.includes("app/controllers/concerns/crud.rb#Crud.hide@"))!;
     const staticSeed = impact.unknown.seeds.find((s) => s.seed.includes("OrdersController.helper@"))!;
+    const unrelatedSeed = impact.unknown.seeds.find((s) => s.seed.includes("lib/reports/crud.rb#Reports::Crud.show@"))!;
     expect(showSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(true);
     expect(hideSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(false);
     expect(staticSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(false);
+    expect(unrelatedSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(false);
   });
 });

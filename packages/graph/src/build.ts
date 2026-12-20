@@ -1159,11 +1159,14 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
               }
             }
           }
-          // Also walk base/current Ruby class/module `bases` (include/prepend/superclass) so deleting a
-          // concern file (alone or together with its controller) still maps its public methods to the app.
+          // Also walk base/current Ruby class/module `bases` (include/prepend/superclass) using lexical
+          // Ruby constant lookup (enclosing namespaces to root, never unrelated namespaces by short name)
+          // so deleting a concern file (alone or together with its controller) maps only matching modules.
           if (baseFacts.size > 0 && railsApps.length > 0) {
-            const rbContainersByName = new Map<string, { ownerKey: string; app: string | null; bases: string[] }[]>();
-            const rbContainersByKey = new Map<string, { ownerKey: string; app: string | null; bases: string[] }>();
+            type RbBaseRef = { raw: string; explicitRoot: boolean; norm: string };
+            type RbContainer = { ownerKey: string; full: string; app: string | null; bases: RbBaseRef[] };
+            const rbContainersByFull = new Map<string, RbContainer[]>();
+            const rbContainersByKey = new Map<string, RbContainer>();
             const addRbContainers = (file: string, facts: FileFacts) => {
               if (facts.lang !== "ruby") return;
               const aid = railsAppRootOf(file);
@@ -1171,20 +1174,37 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
                 if (d.kind !== "class" && d.kind !== "module") continue;
                 const full = normRubyOwner(d.owner ? `${d.owner}.${d.name}` : d.name);
                 const ownerKey = `${file}#${full}`;
-                const baseNames = d.bases.filter((b) => b.rel !== "extend").map((b) => normRubyOwner(b.name.replace(/^::/, "")));
+                const baseRefs: RbBaseRef[] = d.bases
+                  .filter((b) => b.rel !== "extend")
+                  .map((b) => ({ raw: b.name, explicitRoot: b.name.startsWith("::"), norm: normRubyOwner(b.name.replace(/^::/, "")) }));
                 const prev = rbContainersByKey.get(ownerKey);
-                const mergedBases = prev ? [...new Set([...prev.bases, ...baseNames])] : baseNames;
-                const entry = { ownerKey, app: aid, bases: mergedBases };
+                const mergedBases = prev ? [...prev.bases, ...baseRefs.filter((r) => !prev.bases.some((p) => p.raw === r.raw))] : baseRefs;
+                const entry: RbContainer = { ownerKey, full, app: aid, bases: mergedBases };
                 rbContainersByKey.set(ownerKey, entry);
-                for (const k of new Set([full, d.name])) {
-                  let list = rbContainersByName.get(k);
-                  if (!list) rbContainersByName.set(k, (list = []));
-                  if (!list.some((x) => x.ownerKey === ownerKey)) list.push(entry);
-                }
+                let list = rbContainersByFull.get(full);
+                if (!list) rbContainersByFull.set(full, (list = []));
+                const existingIdx = list.findIndex((x) => x.ownerKey === ownerKey);
+                if (existingIdx >= 0) list[existingIdx] = entry;
+                else list.push(entry);
               }
             };
             for (const i of inputs) addRbContainers(i.path, i.facts);
             for (const b of baseFacts.values()) addRbContainers(b.file, b.facts);
+            const lookupLexical = (fromFull: string, ref: RbBaseRef, apps: Set<string>): RbContainer[] => {
+              const candidates: string[] = [];
+              if (ref.explicitRoot) {
+                candidates.push(ref.norm);
+              } else {
+                const parts = fromFull.split(".");
+                for (let n = parts.length; n > 0; n--) candidates.push(`${parts.slice(0, n).join(".")}.${ref.norm}`);
+                candidates.push(ref.norm);
+              }
+              for (const cand of candidates) {
+                const hits = (rbContainersByFull.get(cand) ?? []).filter((h) => !h.app || apps.size === 0 || apps.has(h.app));
+                if (hits.length > 0) return hits;
+              }
+              return [];
+            };
             for (const [ownerKey, apps] of controllerOwners) {
               const seen = new Set<string>([ownerKey]);
               const queue = [ownerKey];
@@ -1192,9 +1212,8 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
                 const cur = queue.shift() as string;
                 const entry = rbContainersByKey.get(cur);
                 if (!entry) continue;
-                for (const baseName of entry.bases) {
-                  for (const hit of rbContainersByName.get(baseName) ?? []) {
-                    if (hit.app && apps.size > 0 && !apps.has(hit.app)) continue;
+                for (const baseRef of entry.bases) {
+                  for (const hit of lookupLexical(entry.full, baseRef, apps)) {
                     if (seen.has(hit.ownerKey)) continue;
                     seen.add(hit.ownerKey);
                     queue.push(hit.ownerKey);

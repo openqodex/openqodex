@@ -423,7 +423,7 @@ const RUBY_STMT_PREFIX = new Set(["then", "else", "ensure", "do", "begin", "resc
 
 // Exact boundary match for names that include punctuation (such as Ruby `active?` or `save!`)
 // or multiple word parts, so `active` alone never reports a match for `active?`.
-function isRubySetterOp(text: string, idx: number, pos: number): boolean {
+function isRubySetterOp(text: string, idx: number, pos: number, lastEqPos: number): boolean {
   const c0 = text.charCodeAt(pos);
   // Plain `=` (not `==`, `===`, `=>`, `=~`)
   if (c0 === 61) {
@@ -438,23 +438,8 @@ function isRubySetterOp(text: string, idx: number, pos: number): boolean {
   if (c2 === 61 && ((c0 === 124 && c1 === 124) || (c0 === 38 && c1 === 38) || (c0 === 42 && c1 === 42) || (c0 === 60 && c1 === 60) || (c0 === 62 && c1 === 62))) return true;
   // Multiple assignment on the same line: `u.total, o.x = 1, 2`, `(u.total, o.x) = 1, 2`, `u.total, h["k"] = 1, 2`, etc.
   if (c0 === 44 || c0 === 41) {
-    // Fast bound: if there is no `=` within the rest of the statement window, bail out in O(1).
-    const scanEnd = Math.min(text.length, pos + 512);
-    const eqPos = text.indexOf("=", pos);
-    if (eqPos === -1 || eqPos >= scanEnd) return false;
-    // Scan backward at most 512 chars, stopping at line breaks or `;` so long minified lines stay O(1).
-    const minStart = Math.max(0, idx - 512);
-    let lineStart = idx;
-    let hitWindowCap = false;
-    while (lineStart > minStart) {
-      const ch = text.charCodeAt(lineStart - 1);
-      if (ch === 10 || ch === 13 || ch === 59) break;
-      lineStart--;
-    }
-    if (lineStart === minStart && minStart > 0) {
-      const prevCh = text.charCodeAt(minStart - 1);
-      if (prevCh !== 10 && prevCh !== 13 && prevCh !== 59) hitWindowCap = true;
-    }
+    // O(1) bailout when no `=` exists anywhere later in the file.
+    if (pos > lastEqPos) return false;
     const skipString = (start: number, end: number): number => {
       const quote = text.charCodeAt(start);
       let k = start + 1;
@@ -469,6 +454,73 @@ function isRubySetterOp(text: string, idx: number, pos: number): boolean {
       }
       return end;
     };
+    // Forward scan FIRST (bounded to 512 chars): bail immediately if no plain `=` on this statement,
+    // and treat a truncated long line with an `=` ahead as a sound match.
+    const scanEnd = Math.min(text.length, pos + 512);
+    let pDelta = 0;
+    let minPDelta = 0;
+    let bDepth = 0;
+    let foundEq = false;
+    let f = pos;
+    while (f < scanEnd) {
+      const ch = text.charCodeAt(f);
+      if (ch === 10 || ch === 13 || ch === 59 || ch === 35) return false;
+      if (ch === 34 || ch === 39) {
+        f = skipString(f, scanEnd) + 1;
+        continue;
+      }
+      if (ch === 40) {
+        pDelta++;
+        f++;
+        continue;
+      }
+      if (ch === 41) {
+        pDelta--;
+        if (pDelta < minPDelta) minPDelta = pDelta;
+        f++;
+        continue;
+      }
+      if (ch === 91) {
+        bDepth++;
+        f++;
+        continue;
+      }
+      if (ch === 93) {
+        bDepth--;
+        if (bDepth < 0) return false;
+        f++;
+        continue;
+      }
+      if (ch === 61 && bDepth === 0 && pDelta <= 0) {
+        const prev = text.charCodeAt(f - 1);
+        const next = text.charCodeAt(f + 1);
+        if (next !== 61 && next !== 62 && next !== 126 && prev !== 33 && prev !== 60 && prev !== 62 && prev !== 61) {
+          foundEq = true;
+          break;
+        }
+        return false;
+      }
+      f++;
+    }
+    if (!foundEq) {
+      // Truncated before reaching line/statement end while an `=` exists later: stay sound.
+      return f >= scanEnd && lastEqPos >= scanEnd;
+    }
+    const neededParens = -pDelta;
+    // Backward scan (bounded to 512 chars, stopping at line breaks only so `;` inside strings stays intact).
+    const minStart = Math.max(0, idx - 512);
+    let lineStart = idx;
+    let hitWindowCap = false;
+    while (lineStart > minStart) {
+      const ch = text.charCodeAt(lineStart - 1);
+      if (ch === 10 || ch === 13) break;
+      lineStart--;
+    }
+    if (lineStart === minStart && minStart > 0) {
+      const prevCh = text.charCodeAt(minStart - 1);
+      if (prevCh !== 10 && prevCh !== 13) hitWindowCap = true;
+    }
+    if (hitWindowCap) return true;
     const parens: ("call" | "group")[] = [];
     let brack = 0;
     let prevSig = 0;
@@ -477,7 +529,7 @@ function isRubySetterOp(text: string, idx: number, pos: number): boolean {
     let parenlessCall = false;
     let sawAssign = false;
     let k = lineStart;
-    while (!hitWindowCap && k < idx) {
+    while (k < idx) {
       const ch = text.charCodeAt(k);
       if (ch === 34 || ch === 39) {
         k = skipString(k, idx) + 1;
@@ -582,52 +634,12 @@ function isRubySetterOp(text: string, idx: number, pos: number): boolean {
       hadSpace = false;
       k++;
     }
-    if (!hitWindowCap) {
-      if (parens.length === 0 && brack === 0 && hadSpace && prevWord !== "" && !RUBY_STMT_PREFIX.has(prevWord)) {
-        parenlessCall = true;
-      }
-      if (parenlessCall || sawAssign || brack !== 0 || parens.includes("call")) return false;
-      if (c0 === 41 && parens.length === 0) return false;
+    if (parens.length === 0 && brack === 0 && hadSpace && prevWord !== "" && !RUBY_STMT_PREFIX.has(prevWord)) {
+      parenlessCall = true;
     }
-    let pDepth = parens.length;
-    let bDepth = 0;
-    let f = pos;
-    while (f < scanEnd) {
-      const ch = text.charCodeAt(f);
-      if (ch === 10 || ch === 13 || ch === 59 || ch === 35) return false;
-      if (ch === 34 || ch === 39) {
-        f = skipString(f, scanEnd) + 1;
-        continue;
-      }
-      if (ch === 40) {
-        pDepth++;
-        f++;
-        continue;
-      }
-      if (ch === 41) {
-        pDepth--;
-        if (pDepth < 0) return false;
-        f++;
-        continue;
-      }
-      if (ch === 91) {
-        bDepth++;
-        f++;
-        continue;
-      }
-      if (ch === 93) {
-        bDepth--;
-        if (bDepth < 0) return false;
-        f++;
-        continue;
-      }
-      if (ch === 61 && pDepth === 0 && bDepth === 0) {
-        const prev = text.charCodeAt(f - 1);
-        const next = text.charCodeAt(f + 1);
-        return next !== 61 && next !== 62 && next !== 126 && prev !== 33 && prev !== 60 && prev !== 62 && prev !== 61;
-      }
-      f++;
-    }
+    if (parenlessCall || sawAssign || brack !== 0 || parens.includes("call")) return false;
+    if (c0 === 41 && parens.length === 0) return false;
+    return parens.length === neededParens && parens.length + minPDelta >= 0;
   }
   return false;
 }
@@ -636,6 +648,8 @@ function hasExactName(text: string, raw: string): boolean {
   if (raw.length === 0) return false;
   // Ruby setter `name=` is called via `=`, compound assignment (`+=`, `||=`, ...), or multiple assignment (`a.name, b = 1, 2`).
   if (raw.length > 1 && raw.endsWith("=") && isWordChar(raw.charCodeAt(raw.length - 2))) {
+    const lastEqPos = text.lastIndexOf("=");
+    if (lastEqPos === -1) return false;
     const base = raw.slice(0, -1);
     const leftWord = isWordChar(base.charCodeAt(0));
     let idx = text.indexOf(base);
@@ -646,7 +660,7 @@ function hasExactName(text: string, raw: string): boolean {
         // Direct symbol/string reference `:name=` or `"name="`
         if (text.charCodeAt(j) === 61 && idx > 0 && (text.charCodeAt(idx - 1) === 58 || text.charCodeAt(idx - 1) === 34 || text.charCodeAt(idx - 1) === 39)) return true;
         while (j < text.length && (text.charCodeAt(j) === 32 || text.charCodeAt(j) === 9)) j++;
-        if (j < text.length && isRubySetterOp(text, idx, j)) return true;
+        if (j < text.length && isRubySetterOp(text, idx, j, lastEqPos)) return true;
       }
       idx = text.indexOf(base, idx + 1);
     }
