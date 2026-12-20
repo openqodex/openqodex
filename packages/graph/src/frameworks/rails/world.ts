@@ -459,11 +459,19 @@ export function detectApps(index: PluginIndex): { apps: App[]; detections: Detec
     }
   }
   for (const p of index.paths()) {
-    const root = rootOf(p, "bin/rails");
-    if (root === null) continue;
-    const found = at(root);
-    found.site ??= { file: p, line: 1, column: 0 };
-    found.evidence.push({ file: p, line: 1, note: "bin/rails is present" });
+    const binRoot = rootOf(p, "bin/rails");
+    if (binRoot !== null) {
+      const found = at(binRoot);
+      found.site ??= { file: p, line: 1, column: 0 };
+      found.evidence.push({ file: p, line: 1, note: "bin/rails is present" });
+      continue;
+    }
+    const routesRoot = rootOf(p, "config/routes.rb");
+    if (routesRoot !== null && index.languageFacts(p) === null) {
+      const found = at(routesRoot);
+      found.site ??= { file: p, line: 1, column: 0 };
+      found.evidence.push({ file: p, line: 1, note: "config/routes.rb is present but was not read" });
+    }
   }
   // One application per root: an application marker wins over an engine,
   // and the first engine class of a root over later ones.

@@ -616,4 +616,111 @@ describe("per-symbol unread-file name search", () => {
     const seedGen = (seed.general ?? []).map((i) => impact.unknown.general?.[i] ?? "");
     expect(seedGen.some((g) => g.includes("does not contain") || g.includes("none of the"))).toBe(true);
   });
+
+  it("warns per symbol and in frameworks when a Rails routes file is unread (23)", async () => {
+    const { graph, impact } = await buildChanged(
+      {
+        "Gemfile": 'source "https://rubygems.org"\ngem "rails"\n',
+        "bin/rails": "#!/usr/bin/env ruby\n",
+        "app/controllers/orders_controller.rb": "class OrdersController < ApplicationController\n  def index\n    @orders = []\n  end\nend\n",
+        "config/routes.rb": "Rails.application.routes.draw do\n  resources :orders\nend\n",
+      },
+      {
+        "app/controllers/orders_controller.rb": "class OrdersController < ApplicationController\n  def index\n    @orders = [1]\n  end\nend\n",
+      },
+      { maxFiles: 2, maxOrderMs: 0 },
+    );
+    expect(graph.status.notRead.map((n) => n.file)).toContain("config/routes.rb");
+    expect(impact.frameworks?.unknown.some((u) => u.file === "config/routes.rb" && u.cause === "file-not-parsed")).toBe(true);
+    const seed = impact.unknown.seeds.find((s) => s.seed.includes("#OrdersController.index@"))!;
+    expect(seed.floor).toBe(true);
+    expect(seed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(true);
+    const md = renderImpactBlock(impact);
+    expect(md).not.toContain("the graph found no place to check beyond the general limits below");
+  });
+
+  it("finds unread Python callers through an alias named default (24)", async () => {
+    const { graph, impact } = await buildChanged(
+      {
+        "pkg/a.py": "def save_item(x):\n    return x\n",
+        "pkg/b.py": "from pkg.a import save_item as default\n",
+        "pkg/z_unread.py": "from pkg.b import default\n\ndef run():\n    return default(1)\n",
+      },
+      { "pkg/a.py": "def save_item(x):\n    return x + 1\n" },
+      { maxFiles: 3, maxOrderMs: 0 },
+    );
+    expect(graph.status.notRead.map((n) => n.file)).toEqual(["pkg/z_unread.py"]);
+    const seed = impact.unknown.seeds.find((s) => s.seed.includes("#save_item@"))!;
+    expect(seed.unread?.files).toContain("pkg/z_unread.py");
+  });
+
+  it("does not blame an unrelated JS symbol when another file re-exports a same-named symbol as default (25)", async () => {
+    const { graph, impact } = await buildChanged(
+      {
+        "package.json": '{"name":"app","type":"module"}\n',
+        "src/a.ts": "export function save() { return 1; }\n",
+        "src/b.ts": "export function save() { return 2; }\n",
+        "src/c_reexport.ts": 'export { save as default } from "./b";\n',
+        "src/z_unread.ts": "export const other = 1;\n",
+      },
+      {
+        "src/a.ts": "export function save() { return 10; }\n",
+        "src/b.ts": "export function save() { return 20; }\n",
+      },
+      { maxFiles: 5, maxOrderMs: 0 },
+    );
+    expect(graph.status.notRead.map((n) => n.file)).toEqual(["src/z_unread.ts"]);
+    const seedA = impact.unknown.seeds.find((s) => s.seed.startsWith("src/a.ts#save@"))!;
+    const seedB = impact.unknown.seeds.find((s) => s.seed.startsWith("src/b.ts#save@"))!;
+    expect(seedB.reasons[0]).toContain("it is a default export");
+    expect(seedA.reasons.some((r) => r.includes("default export"))).toBe(false);
+  });
+
+  it("requires exact punctuation for Ruby names like active? instead of matching plain active (26)", async () => {
+    const { graph, impact } = await buildChanged(
+      {
+        "lib/user.rb": "class User\n  def active?\n    true\n  end\nend\n",
+        "lib/z_plain.rb": "def check\n  active = 1\n  active\nend\n",
+        "lib/z_real.rb": "def check(u)\n  u.active?\nend\n",
+      },
+      { "lib/user.rb": "class User\n  def active?\n    false\n  end\nend\n" },
+      { maxFiles: 2, maxOrderMs: 0 },
+    );
+    expect(graph.status.notRead.map((n) => n.file).sort()).toEqual(["lib/z_plain.rb", "lib/z_real.rb"]);
+    const seed = impact.unknown.seeds.find((s) => s.seed.includes("#User.active?@"))!;
+    expect(seed.unread?.files).toEqual(["lib/z_real.rb"]);
+    expect(seed.unread?.files).not.toContain("lib/z_plain.rb");
+  });
+
+  it("reports skipped files on unsettled symbols and scopes cross-language unread counts (27)", async () => {
+    const { impact } = await buildChanged(
+      {
+        "package.json": '{"name":"app","type":"module"}\n',
+        "src/a.ts": "export default function greetDef() { return 1; }\nexport function namedFn() { return 2; }\n",
+        "src/z_hit.ts": "export const x = namedFn();\n",
+        "py/pyproject.toml": '[project]\nname = "py"\n',
+        "py/z_other.py": "def helper():\n    return 1\n",
+      },
+      { "src/a.ts": "export default function greetDef() { return 10; }\nexport function namedFn() { return 20; }\n" },
+      { maxFiles: 2, maxOrderMs: 0, maxSearchMs: 0 },
+    );
+    const defSeed = impact.unknown.seeds.find((s) => s.seed.includes("#greetDef@"))!;
+    const defGen = (defSeed.general ?? []).map((i) => impact.unknown.general?.[i] ?? "");
+    expect(defSeed.reasons[0]).toContain("file that can reach it was not read");
+    expect(defGen.some((g) => g.includes("not searched") && g.includes("over the search's time limit"))).toBe(true);
+
+    const hitCase = await buildChanged(
+      {
+        "package.json": '{"name":"app","type":"module"}\n',
+        "src/a.ts": "export function namedFn() { return 2; }\n",
+        "src/z_hit.ts": "export const x = namedFn();\n",
+        "py/pyproject.toml": '[project]\nname = "py"\n',
+        "py/z_other.py": "def helper():\n    return 1\n",
+      },
+      { "src/a.ts": "export function namedFn() { return 20; }\n" },
+      { maxFiles: 2, maxOrderMs: 0 },
+    );
+    const namedSeed = hitCase.impact.unknown.seeds.find((s) => s.seed.includes("#namedFn@"))!;
+    expect(namedSeed.reasons[0]).toContain("unread file that can reach it");
+  });
 });

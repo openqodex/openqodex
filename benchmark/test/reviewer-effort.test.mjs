@@ -10,6 +10,8 @@
 //    control, a model reviewer, or a scan run.
 // 5. The loop starts a parent's next run without the parent's effort.
 // 6. A comparison pin lets a run made at another effort be judged against it.
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -21,6 +23,7 @@ import { runDifferences } from "../lib/score.mjs";
 import { runFlags } from "../loop.mjs";
 
 const RUN = join(repoRoot, "benchmark/run.mjs");
+const SCORE = join(repoRoot, "benchmark/score.mjs");
 const base = { repo: "/r", reportDir: "/report", job: { reviewer: "claude", graph: true }, web: "off", timeout: 1800 };
 
 describe("the run's laptop reviewer effort", () => {
@@ -96,5 +99,43 @@ describe("the run's laptop reviewer effort", () => {
     expect(groupKeys(entry("high"))[0].key).not.toBe(groupKeys(entry(null))[0].key);
     expect(groupKeys(entry("high"))[0].key).toMatch(/\|effort-high$/);
     expect(scoreHash(entry("high"))).not.toBe(scoreHash(entry(null)));
+  });
+
+  it("8. score.mjs --against refuses to compare runs with different reviewer efforts", () => {
+    const dir = mkdtempSync(join(tmpdir(), "oq-effort-score-"));
+    try {
+      const makeRun = (name, effort) => {
+        const d = join(dir, name);
+        mkdirSync(join(d, "cases"), { recursive: true });
+        mkdirSync(join(d, "samples"), { recursive: true });
+        writeFileSync(
+          join(d, "manifest.json"),
+          JSON.stringify({
+            version: 1,
+            mode: "review",
+            suite: "planted",
+            split: "dev",
+            path: "laptop",
+            status: "finished",
+            startedAt: "2026-12-17T00:00:00Z",
+            finishedAt: "2026-12-17T00:01:00Z",
+            build: { commit: "a".repeat(40), short: "aaaaaaa", cliVersion: "0.31.0" },
+            cases: [],
+            configs: ["claude-graph-on"],
+            repeat: 1,
+            reviewers: { claude: { name: "claude", version: "2.1.351", model: "claude-opus-5-5" } },
+            review: { web: "off", timeoutSeconds: 900, ...(effort ? { effort } : {}) },
+          }),
+        );
+        return d;
+      };
+      const runDefault = makeRun("run-default", null);
+      const runHigh = makeRun("run-high", "high");
+      const p = spawnSync(process.execPath, [SCORE, runHigh, "--against", runDefault], { encoding: "utf8", timeout: 60_000 });
+      expect(p.status).toBe(2);
+      expect(p.stderr).toContain("compare runs of one reviewer effort");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -960,10 +960,73 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
           }
         }
       }
+      // Unread framework route tables (such as Rails config/routes.rb or Django urls.py):
+      // routes defined there (like `resources :orders` or DRF routers) can dispatch to
+      // controller/view handlers without writing the handler method name.
+      const fwUnreadByApp = new Map<string, string[]>();
+      const fwUnreadByProject = new Map<string, string[]>();
+      const appById = new Map(frameworks.apps.map((a) => [a.id, a]));
+      for (const u of frameworks.unknowns) {
+        if (u.cause !== "file-not-parsed" || !u.affects.includes("handles")) continue;
+        const file = u.site?.file;
+        if (!file) continue;
+        if ("app" in u.scope) {
+          const list = fwUnreadByApp.get(u.scope.app);
+          if (list) {
+            if (!list.includes(file)) list.push(file);
+          } else fwUnreadByApp.set(u.scope.app, [file]);
+          const app = appById.get(u.scope.app);
+          if (app) {
+            const plist = fwUnreadByProject.get(app.project);
+            if (plist) {
+              if (!plist.includes(file)) plist.push(file);
+            } else fwUnreadByProject.set(app.project, [file]);
+          }
+        } else if ("project" in u.scope) {
+          const plist = fwUnreadByProject.get(u.scope.project);
+          if (plist) {
+            if (!plist.includes(file)) plist.push(file);
+          } else fwUnreadByProject.set(u.scope.project, [file]);
+        }
+      }
+      if (fwUnreadByApp.size > 0 || fwUnreadByProject.size > 0) {
+        const DJANGO_IMPLICIT_METHODS = new Set(["get", "post", "put", "patch", "delete", "head", "options", "list", "create", "retrieve", "update", "partial_update", "destroy"]);
+        const handlerApps = new Map<string, Set<string>>();
+        for (const r of frameworks.roles) {
+          if (r.role !== "route_handler") continue;
+          const set = handlerApps.get(r.target) ?? new Set<string>();
+          if (r.app) set.add(r.app);
+          handlerApps.set(r.target, set);
+        }
+        for (const a of asked) {
+          if (structuralReasons.has(a.id)) continue;
+          const apps = handlerApps.get(a.id);
+          const routeFiles = new Set<string>();
+          if (apps) {
+            for (const aid of apps) for (const f of fwUnreadByApp.get(aid) ?? []) routeFiles.add(f);
+            if (routeFiles.size === 0) for (const f of fwUnreadByProject.get(projectOf(a.file)) ?? []) routeFiles.add(f);
+          } else if (a.lang === "python" && a.kind === "method" && DJANGO_IMPLICIT_METHODS.has(a.name)) {
+            for (const f of fwUnreadByProject.get(projectOf(a.file)) ?? []) routeFiles.add(f);
+          }
+          if (routeFiles.size > 0) {
+            const listed = [...routeFiles].sort();
+            const shown = listed.length > 3 ? `${listed.slice(0, 3).join(", ")} and ${listed.length - 3} more` : listed.join(", ");
+            structuralReasons.set(a.id, `a framework route file was not read (${shown}), and routes defined there can dispatch to it without writing its name`);
+          }
+        }
+      }
       const allFacts: FileFacts[] = [...inputs.map((i) => i.facts), ...[...baseFacts.values()].map((b) => b.facts)];
+      const fileFacts = [
+        ...inputs.map((i) => ({ file: i.path, snapshot: "current" as const, facts: i.facts })),
+        ...[...baseFacts.values()].map((b) => ({ file: b.file, snapshot: "base" as const, facts: b.facts })),
+      ];
+      const resolveModule = (file: string, spec: string): string | null => {
+        const res = world.moduleLookup(file, spec);
+        return res.kind === "module" ? res.file : null;
+      };
       const limitMs = Math.min(args.maxSearchMs ?? MAX_SEARCH_MS, deadline - now());
       if (asked.length > 0) {
-        unreadSearch = searchUnread({ files: unreadFiles, asked, facts: allFacts, defaultExports, structuralReasons, reader, now, limitMs });
+        unreadSearch = searchUnread({ files: unreadFiles, asked, facts: allFacts, fileFacts, resolveModule, defaultExports, structuralReasons, reader, now, limitMs });
       }
       stage("unread");
     }

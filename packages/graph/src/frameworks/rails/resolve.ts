@@ -192,6 +192,17 @@ class Resolver {
     const exp = expandRoutes(this.w, this.budget);
     for (const t of exp.tables) this.role(t.file, "route_table", null, t.app, this.ev("route-table", "certain", t.site, RULES.routes, null));
     for (const g of exp.gaps) this.unknown(g.site, g.scope, g.cause, g.affects, g.name, g.note);
+    // Route files present in the capture that the graph did not read: routes such as `resources`
+    // in them can dispatch to controller actions without writing the action name.
+    for (const app of this.w.apps) {
+      for (const p of this.w.rubyPaths) {
+        if (this.w.appOf(p) !== app) continue;
+        const rel = relTo(app.root, p);
+        if (rel !== "config/routes.rb" && !rel?.startsWith("config/routes/")) continue;
+        if (this.w.index.languageFacts(p) !== null) continue;
+        this.unknown({ file: p, line: 1, column: 0 }, { app: app.id }, "file-not-parsed", ["handles"], null, `${p} was not read, so routes defined in it are not listed`);
+      }
+    }
     // Mounts first: an engine's registrations name the mounts that serve them.
     const drafts = [...exp.drafts].sort((a, b) => Number(b.handler.kind === "mount") - Number(a.handler.kind === "mount"));
     for (const d of drafts) this.registration(d);

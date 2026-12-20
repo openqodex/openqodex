@@ -593,9 +593,11 @@ export function floorOf(graph: Graph, seed: { id: string; name: string; file: st
       if (ordered.length > 0) unreadResult = { files: ordered.slice(0, UNREAD_SUMMARY_FILES), total: ordered.length };
 
       const unsettle = search.asked.get(seed.id) ?? null;
+      const scoped = relevantTotal < graph.status.notRead.length;
       if (unsettle !== null) {
         for (const n of relevantUnread) sayAt("file-not-parsed", { file: n.file, line: 0 }, NEXT.notRead);
-        whyFirst(`${fmtCount(relevantTotal)} ${relevantTotal === 1 ? "file was" : "files were"} not read, and a text search cannot rule ${relevantTotal === 1 ? "it" : "them"} out: ${unsettle}`);
+        const filesWord = scoped ? (relevantTotal === 1 ? "file that can reach it was" : "files that can reach it were") : (relevantTotal === 1 ? "file was" : "files were");
+        whyFirst(`${fmtCount(relevantTotal)} ${filesWord} not read, and a text search cannot rule ${relevantTotal === 1 ? "it" : "them"} out: ${unsettle}`);
       } else {
         if (ordered.length > 0) {
           for (const f of ordered) sayAt("file-not-parsed", { file: f, line: 0 }, NEXT.notRead);
@@ -603,18 +605,20 @@ export function floorOf(graph: Graph, seed: { id: string; name: string; file: st
           const shownList = k > UNREAD_INLINE_FILES ? `the nearest: ${ordered.slice(0, UNREAD_INLINE_FILES).join(", ")}` : ordered.join(", ");
           const verb = k === 1 ? "contains" : "contain";
           const pron = k === 1 ? "it" : "them";
-          const ofSearched = searchedCount === 1 ? "1 file the graph did not read" : `${fmtCount(k)} of the ${fmtCount(searchedCount)} files the graph did not read`;
+          const ofSearched = scoped
+            ? (searchedCount === 1 ? "1 unread file that can reach it" : `${fmtCount(k)} of the ${fmtCount(searchedCount)} unread files that can reach it`)
+            : (searchedCount === 1 ? "1 file the graph did not read" : `${fmtCount(k)} of the ${fmtCount(searchedCount)} files the graph did not read`);
           whyFirst(`${ofSearched} ${verb} the name \`${seed.name}\` or a name it is exported under (${shownList}), so open ${pron} for a call or a renamed export`);
         } else if (searchedCount > 0) {
           const lead = searchedCount === 1 ? "the 1 unread file searched does not contain" : `none of the ${fmtCount(searchedCount)} unread files searched contains`;
           why(`${lead} the symbol's name, so a call there would be one that does not write it (computed, reflected, run by a library or a framework, or under a name the graph did not see)`, null, true);
         }
-        for (const [cause, files] of skippedByCause) {
-          for (const f of files) sayAt("file-not-parsed", { file: f, line: 0 }, NEXT.notRead);
-          const m = files.length;
-          why(`${fmtCount(m)} ${m === 1 ? "file was" : "files were"} not read and not searched for the symbol's name (${SKIP_CAUSE_LABEL[cause]})`, null, true);
-        }
         places = null;
+      }
+      for (const [cause, files] of skippedByCause) {
+        for (const f of files) sayAt("file-not-parsed", { file: f, line: 0 }, NEXT.notRead);
+        const m = files.length;
+        why(`${fmtCount(m)} ${m === 1 ? "file was" : "files were"} not read and not searched for the symbol's name (${SKIP_CAUSE_LABEL[cause]})`, null, true);
       }
     }
   }

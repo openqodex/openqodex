@@ -107,7 +107,7 @@ export function symbolsToAsk(
 export function renamesOf(facts: Iterable<FileFacts>): Map<Family, Map<string, Set<string>>> {
   const byFamily = new Map<Family, Map<string, Set<string>>>();
   const link = (family: Family, from: string, to: string) => {
-    if (from === "" || to === "" || from === to || from === "default") return;
+    if (from === "" || to === "" || from === to || (family === "js" && from === "default")) return;
     let map = byFamily.get(family);
     if (!map) {
       map = new Map<string, Set<string>>();
@@ -131,7 +131,7 @@ export function renamesOf(facts: Iterable<FileFacts>): Map<Family, Map<string, S
     const importedLocals = new Set<string>();
     for (const imp of f.imports) {
       for (const pair of imp.names) {
-        if (pair.imported === "default") continue;
+        if (family === "js" && pair.imported === "default") continue;
         importedLocals.add(pair.local);
         if (pair.imported !== pair.local && (imp.reexport || f.lang === "python" || exportedLocals.has(pair.local) || f.defaultExport === pair.local)) {
           link(family, pair.imported, pair.local);
@@ -139,11 +139,162 @@ export function renamesOf(facts: Iterable<FileFacts>): Map<Family, Map<string, S
       }
     }
     // An imported name re-exported as the file's default export reaches `default`.
-    if (f.defaultExport && importedLocals.has(f.defaultExport)) {
+    if (family === "js" && f.defaultExport && importedLocals.has(f.defaultExport)) {
       link(family, f.defaultExport, "default");
     }
   }
   return byFamily;
+}
+
+export type FileFactsEntry = { file: string; snapshot: "current" | "base"; facts: FileFacts };
+
+type JsAliasInfo = {
+  // Proven file-scoped export edges: `(file\0name)` -> list of `{ file, name }`.
+  proven: Map<string, { file: string; name: string }[]>;
+  // `export * from "./target"`: targetFile -> set of re-exporting files.
+  stars: Map<string, Set<string>>;
+  // Ambiguous re-exports from unread or unresolved modules: name -> set of aliases.
+  unresolved: Map<string, Set<string>>;
+  // Names re-exported as `default` from an unread or unresolved module.
+  unresolvedDefault: Set<string>;
+};
+
+function buildJsAliasInfo(
+  entries: readonly FileFactsEntry[],
+  resolveModule?: (file: string, spec: string) => string | null,
+): JsAliasInfo {
+  const proven = new Map<string, { file: string; name: string }[]>();
+  const stars = new Map<string, Set<string>>();
+  const unresolved = new Map<string, Set<string>>();
+  const unresolvedDefault = new Set<string>();
+
+  const parsedCurrent = new Set<string>();
+  for (const e of entries) {
+    if (e.snapshot === "current" && familyOf(e.facts.lang) === "js") parsedCurrent.add(e.file);
+  }
+  const addProven = (fromFile: string, fromName: string, toFile: string, toName: string) => {
+    if (!fromName || !toName || fromName === "default") return;
+    if (fromFile === toFile && fromName === toName) return;
+    const k = `${fromFile}\0${fromName}`;
+    let list = proven.get(k);
+    if (!list) {
+      list = [];
+      proven.set(k, list);
+    }
+    list.push({ file: toFile, name: toName });
+  };
+  const addUnresolved = (fromName: string, toName: string) => {
+    if (!fromName || !toName || fromName === "default" || fromName === toName) return;
+    if (toName === "default") {
+      unresolvedDefault.add(fromName);
+      return;
+    }
+    let set = unresolved.get(fromName);
+    if (!set) {
+      set = new Set();
+      unresolved.set(fromName, set);
+    }
+    set.add(toName);
+  };
+
+  for (const { file, snapshot, facts } of entries) {
+    if (familyOf(facts.lang) !== "js") continue;
+    // Base-version files only contribute their own file-level exports; current-tree files build the re-export graph.
+    if (snapshot === "base") {
+      for (const e of facts.exportsLocal) addProven(`base:${file}`, e.local, `base:${file}`, e.exported);
+      continue;
+    }
+    const localImport = new Map<string, { target: string | null; imported: string }>();
+    for (const imp of facts.imports) {
+      if (imp.reexport || imp.typeOnly) continue;
+      const raw = resolveModule ? resolveModule(file, imp.spec) : null;
+      const target = raw !== null && parsedCurrent.has(raw) ? raw : null;
+      for (const pair of imp.names) {
+        if (pair.imported === "default") continue;
+        localImport.set(pair.local, { target, imported: pair.imported });
+      }
+    }
+    for (const e of facts.exportsLocal) {
+      const imp = localImport.get(e.local);
+      if (imp) {
+        if (imp.target !== null) addProven(imp.target, imp.imported, file, e.exported);
+        else addUnresolved(imp.imported, e.exported);
+      } else {
+        addProven(file, e.local, file, e.exported);
+      }
+    }
+    for (const imp of facts.imports) {
+      if (!imp.reexport || imp.typeOnly) continue;
+      const raw = resolveModule ? resolveModule(file, imp.spec) : null;
+      const target = raw !== null && parsedCurrent.has(raw) ? raw : null;
+      if (imp.star && target !== null) {
+        let set = stars.get(target);
+        if (!set) {
+          set = new Set();
+          stars.set(target, set);
+        }
+        set.add(file);
+      }
+      for (const pair of imp.names) {
+        if (pair.imported === "default") continue;
+        if (target !== null) addProven(target, pair.imported, file, pair.local);
+        else addUnresolved(pair.imported, pair.local);
+      }
+    }
+    if (facts.defaultExport) {
+      const imp = localImport.get(facts.defaultExport);
+      if (imp) {
+        if (imp.target !== null) addProven(imp.target, imp.imported, file, "default");
+        else unresolvedDefault.add(imp.imported);
+      } else {
+        addProven(file, facts.defaultExport, file, "default");
+      }
+    }
+  }
+  return { proven, stars, unresolved, unresolvedDefault };
+}
+
+function jsNamesFor(
+  s: Asked,
+  info: JsAliasInfo,
+): { proven: Set<string>; leads: Set<string>; provenDefault: boolean; maybeDefault: boolean } {
+  const proven = new Set<string>([s.name]);
+  const visited = new Set<string>();
+  const queue: { file: string; name: string }[] = [{ file: s.file, name: s.name }];
+  if (s.snapshot === "base") queue.push({ file: `base:${s.file}`, name: s.name });
+  let provenDefault = false;
+  while (queue.length > 0 && visited.size < 256) {
+    const cur = queue.shift() as { file: string; name: string };
+    const k = `${cur.file}\0${cur.name}`;
+    if (visited.has(k)) continue;
+    visited.add(k);
+    if (cur.name === "default") {
+      if (s.name !== "default") provenDefault = true;
+      continue;
+    }
+    proven.add(cur.name);
+    for (const next of info.proven.get(k) ?? []) {
+      if (!visited.has(`${next.file}\0${next.name}`)) queue.push(next);
+    }
+    for (const reFile of info.stars.get(cur.file) ?? []) {
+      if (!visited.has(`${reFile}\0${cur.name}`)) queue.push({ file: reFile, name: cur.name });
+    }
+  }
+  // Ambiguous aliases from unread/unresolved modules: keep as search leads without asserting default ownership.
+  const leads = new Set<string>(proven);
+  const leadQueue = [...proven];
+  let maybeDefault = false;
+  while (leadQueue.length > 0 && leads.size < 64) {
+    const cur = leadQueue.shift() as string;
+    if (s.name !== "default" && info.unresolvedDefault.has(cur)) maybeDefault = true;
+    for (const next of info.unresolved.get(cur) ?? []) {
+      if (!leads.has(next)) {
+        leads.add(next);
+        leadQueue.push(next);
+      }
+    }
+  }
+  return { proven, leads, provenDefault, maybeDefault };
 }
 
 // Every name a symbol can be referenced under in read files, including Python private name mangling.
@@ -175,12 +326,20 @@ export function cannotSettle(
   names: ReadonlySet<string>,
   defaultExports: ReadonlyMap<string, string>,
   structuralReasons?: ReadonlyMap<string, string>,
+  jsDefaultState?: { provenDefault: boolean; maybeDefault: boolean },
 ): string | null {
   const structural = structuralReasons?.get(s.id);
   if (structural) return structural;
   const family = s.lang ? familyOf(s.lang) : null;
-  if (family === "js" && (defaultExports.get(defaultExportKey(s.file, s.snapshot)) === s.name || (s.name !== "default" && names.has("default")))) {
-    return "it is a default export, so a file can import it under any name";
+  if (family === "js") {
+    const ownDefault = defaultExports.get(defaultExportKey(s.file, s.snapshot)) === s.name;
+    const provenDefault = jsDefaultState ? ownDefault || jsDefaultState.provenDefault : ownDefault || (s.name !== "default" && names.has("default"));
+    if (provenDefault) {
+      return "it is a default export, so a file can import it under any name";
+    }
+    if (jsDefaultState?.maybeDefault) {
+      return "another file re-exports a symbol of this name from an unread or unresolved module as a default export, so a file may import it under any name";
+    }
   }
   const ownerLeaf = ownerLeafOf(s.id);
   const isCtor =
@@ -206,10 +365,47 @@ function wordParts(name: string, skipDefault: boolean): string[] | null {
   return parts && parts.length > 0 ? [...new Set(parts)] : null;
 }
 
+const isWordChar = (c: number) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95;
+
+// Exact boundary match for names that include punctuation (such as Ruby `active?` or `save!`)
+// or multiple word parts, so `active` alone never reports a match for `active?`.
+function hasExactName(text: string, raw: string): boolean {
+  if (raw.length === 0) return false;
+  // Ruby setter `name=` is written as `obj.name = val` (optional spaces/tabs before `=`).
+  if (raw.length > 1 && raw.endsWith("=") && isWordChar(raw.charCodeAt(raw.length - 2))) {
+    const base = raw.slice(0, -1);
+    const leftWord = isWordChar(base.charCodeAt(0));
+    let idx = text.indexOf(base);
+    while (idx !== -1) {
+      const okLeft = !leftWord || idx === 0 || !isWordChar(text.charCodeAt(idx - 1));
+      if (okLeft) {
+        let j = idx + base.length;
+        while (j < text.length && (text.charCodeAt(j) === 32 || text.charCodeAt(j) === 9)) j++;
+        if (j < text.length && text.charCodeAt(j) === 61) return true;
+      }
+      idx = text.indexOf(base, idx + 1);
+    }
+    return false;
+  }
+  const leftWord = isWordChar(raw.charCodeAt(0));
+  const rightWord = isWordChar(raw.charCodeAt(raw.length - 1));
+  let idx = text.indexOf(raw);
+  while (idx !== -1) {
+    const okLeft = !leftWord || idx === 0 || !isWordChar(text.charCodeAt(idx - 1));
+    const end = idx + raw.length;
+    const okRight = !rightWord || end === text.length || !isWordChar(text.charCodeAt(end));
+    if (okLeft && okRight) return true;
+    idx = text.indexOf(raw, idx + 1);
+  }
+  return false;
+}
+
 export function searchUnread(args: {
   files: readonly string[];
   asked: readonly Asked[];
   facts: Iterable<FileFacts>;
+  fileFacts?: readonly FileFactsEntry[];
+  resolveModule?: (file: string, spec: string) => string | null;
   defaultExports: ReadonlyMap<string, string>;
   structuralReasons?: ReadonlyMap<string, string>;
   reader: RepoReader;
@@ -219,25 +415,37 @@ export function searchUnread(args: {
 }): UnreadSearch {
   const maxBytes = args.maxBytes ?? SEARCH_FILE_BYTES;
   const renames = renamesOf(args.facts);
+  const jsAliases = args.fileFacts ? buildJsAliasInfo(args.fileFacts, args.resolveModule) : null;
   const asked = new Map<string, string | null>();
   const found = new Map<string, string[]>();
   const skipped = new Map<string, UnreadSkipReason>();
 
-  // Per asked symbol: the list of searchable name patterns (each pattern is an array of word parts).
+  // Per asked symbol: the list of searchable name patterns (each pattern is an array of word parts plus exact spelling when punctuated).
   const wantedWords = new Set<string>();
-  const wordToPatterns = new Map<string, { symId: string; parts: string[] }[]>();
+  const wordToPatterns = new Map<string, { symId: string; parts: string[]; exact: string | null }[]>();
 
   const emptyRenames: ReadonlyMap<string, ReadonlySet<string>> = new Map();
   for (const s of args.asked) {
-    const famRenames = s.lang ? (renames.get(familyOf(s.lang)) ?? emptyRenames) : emptyRenames;
-    const names = namesOf(s, famRenames);
-    const reason = cannotSettle(s, names, args.defaultExports, args.structuralReasons);
+    const family = s.lang ? familyOf(s.lang) : null;
+    const isJs = family === "js";
+    let names: Set<string>;
+    let jsDefaultState: { provenDefault: boolean; maybeDefault: boolean } | undefined;
+    if (isJs && jsAliases) {
+      const info = jsNamesFor(s, jsAliases);
+      names = info.leads;
+      jsDefaultState = { provenDefault: info.provenDefault, maybeDefault: info.maybeDefault };
+    } else {
+      const famRenames = family ? (renames.get(family) ?? emptyRenames) : emptyRenames;
+      names = namesOf(s, famRenames);
+    }
+    const reason = cannotSettle(s, names, args.defaultExports, args.structuralReasons, jsDefaultState);
     asked.set(s.id, reason);
     for (const n of names) {
-      // Never search the alias "default" (from JS `export { X as default }`) unless the symbol itself is named "default".
-      const parts = wordParts(n, n !== s.name);
+      // Never search the JS alias "default" (from `export { X as default }`) unless the symbol itself is named "default".
+      const parts = wordParts(n, isJs && n !== s.name);
       if (!parts) continue;
-      const pattern = { symId: s.id, parts };
+      const exact = parts.length === 1 && parts[0] === n ? null : n;
+      const pattern = { symId: s.id, parts, exact };
       for (const w of parts) {
         wantedWords.add(w);
         let list = wordToPatterns.get(w);
@@ -305,7 +513,9 @@ export function searchUnread(args: {
         for (const w of hitWords) {
           for (const pat of wordToPatterns.get(w) ?? []) {
             if (matchedSyms.has(pat.symId)) continue;
-            if (pat.parts.every((p) => hitWords.has(p))) matchedSyms.add(pat.symId);
+            if (pat.parts.every((p) => hitWords.has(p)) && (pat.exact === null || hasExactName(text, pat.exact))) {
+              matchedSyms.add(pat.symId);
+            }
           }
         }
         for (const symId of matchedSyms) {
