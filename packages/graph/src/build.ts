@@ -963,55 +963,149 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
       // Unread framework route tables (such as Rails config/routes.rb or Django urls.py):
       // routes defined there (like `resources :orders` or DRF routers) can dispatch to
       // controller/view handlers without writing the handler method name.
+      const unreadSet = new Set(notRead.map((n) => n.file));
       const fwUnreadByApp = new Map<string, string[]>();
       const fwUnreadByProject = new Map<string, string[]>();
       const appById = new Map(frameworks.apps.map((a) => [a.id, a]));
+      const noteFwUnread = (map: Map<string, string[]>, key: string, file: string) => {
+        const list = map.get(key);
+        if (list) {
+          if (!list.includes(file)) list.push(file);
+        } else map.set(key, [file]);
+      };
       for (const u of frameworks.unknowns) {
         if (u.cause !== "file-not-parsed" || !u.affects.includes("handles")) continue;
         const file = u.site?.file;
-        if (!file) continue;
+        // Only treat the site as an unread route file when the file itself is in notRead.
+        if (!file || !unreadSet.has(file)) continue;
         if ("app" in u.scope) {
-          const list = fwUnreadByApp.get(u.scope.app);
-          if (list) {
-            if (!list.includes(file)) list.push(file);
-          } else fwUnreadByApp.set(u.scope.app, [file]);
+          noteFwUnread(fwUnreadByApp, u.scope.app, file);
           const app = appById.get(u.scope.app);
-          if (app) {
-            const plist = fwUnreadByProject.get(app.project);
-            if (plist) {
-              if (!plist.includes(file)) plist.push(file);
-            } else fwUnreadByProject.set(app.project, [file]);
-          }
+          if (app) noteFwUnread(fwUnreadByProject, app.project, file);
         } else if ("project" in u.scope) {
-          const plist = fwUnreadByProject.get(u.scope.project);
-          if (plist) {
-            if (!plist.includes(file)) plist.push(file);
-          } else fwUnreadByProject.set(u.scope.project, [file]);
+          noteFwUnread(fwUnreadByProject, u.scope.project, file);
+        } else if ("file" in u.scope) {
+          noteFwUnread(fwUnreadByProject, projectOf(u.scope.file), file);
         }
       }
       if (fwUnreadByApp.size > 0 || fwUnreadByProject.size > 0) {
         const DJANGO_IMPLICIT_METHODS = new Set(["get", "post", "put", "patch", "delete", "head", "options", "list", "create", "retrieve", "update", "partial_update", "destroy"]);
         const handlerApps = new Map<string, Set<string>>();
+        const controllerOwners = new Map<string, Set<string>>();
         for (const r of frameworks.roles) {
           if (r.role !== "route_handler") continue;
           const set = handlerApps.get(r.target) ?? new Set<string>();
           if (r.app) set.add(r.app);
           handlerApps.set(r.target, set);
+          const hashIdx = r.target.indexOf("#");
+          const atIdx = r.target.lastIndexOf("@");
+          if (hashIdx > 0 && atIdx > hashIdx) {
+            const sym = r.target.slice(hashIdx + 1, atIdx);
+            const dot = sym.lastIndexOf(".");
+            if (dot > 0) {
+              const ownerKey = `${r.target.slice(0, hashIdx)}#${sym.slice(0, dot)}`;
+              const cset = controllerOwners.get(ownerKey) ?? new Set<string>();
+              if (r.app) cset.add(r.app);
+              controllerOwners.set(ownerKey, cset);
+            }
+          }
         }
+        // Walk Ruby modules/concerns included or inherited by controller classes (e.g. `module Crud; def show`).
+        const concernApps = new Map<string, Set<string>>();
+        if (controllerOwners.size > 0) {
+          const ctrlClassIds = new Set<string>();
+          const ctrlIdApps = new Map<string, Set<string>>();
+          for (const [id, node] of resolved.nodes) {
+            if (node.kind !== "class") continue;
+            const stable = id.slice(0, id.lastIndexOf("@"));
+            const apps = controllerOwners.get(stable);
+            if (apps) {
+              ctrlClassIds.add(id);
+              ctrlIdApps.set(id, apps);
+            }
+          }
+          for (const cid of ctrlClassIds) {
+            const apps = ctrlIdApps.get(cid) ?? new Set<string>();
+            const seen = new Set<string>([cid]);
+            const queue = [cid];
+            while (queue.length > 0) {
+              const cur = queue.shift() as string;
+              for (const e of graphOut.get(cur) ?? []) {
+                if (e.kind !== "inherits" && e.kind !== "implements") continue;
+                if (seen.has(e.to)) continue;
+                seen.add(e.to);
+                queue.push(e.to);
+                const targetStable = e.to.slice(0, e.to.lastIndexOf("@"));
+                const set = concernApps.get(targetStable) ?? new Set<string>();
+                for (const aid of apps) set.add(aid);
+                concernApps.set(targetStable, set);
+              }
+            }
+          }
+        }
+        // For Python view classes (subclasses with a base class) and DRF `@action` decorators.
+        const pyClassHasBase = new Set<string>();
+        const pyActionMethodIds = new Set<string>();
+        for (const i of inputs) {
+          if (i.facts.lang !== "python") continue;
+          const actionCallLines = new Set<number>();
+          for (const c of i.facts.calls) if (c.name === "action") actionCallLines.add(c.line);
+          for (const d of i.facts.defs) {
+            if (d.kind === "class" && (d.bases.length > 0 || (d.dynamicBases?.length ?? 0) > 0)) {
+              const full = d.owner ? `${d.owner}.${d.name}` : d.name;
+              pyClassHasBase.add(`${i.path}#${full}`);
+            } else if (d.kind === "method" && d.owner && (actionCallLines.has(d.line) || actionCallLines.has(d.line - 1) || actionCallLines.has(d.line - 2))) {
+              pyActionMethodIds.add(symbolId(i.path, d));
+            }
+          }
+        }
+        const fmtFiles = (files: Set<string>) => {
+          const listed = [...files].sort();
+          return listed.length > 3 ? `${listed.slice(0, 3).join(", ")} and ${listed.length - 3} more` : listed.join(", ");
+        };
         for (const a of asked) {
           if (structuralReasons.has(a.id)) continue;
           const apps = handlerApps.get(a.id);
-          const routeFiles = new Set<string>();
           if (apps) {
+            const routeFiles = new Set<string>();
             for (const aid of apps) for (const f of fwUnreadByApp.get(aid) ?? []) routeFiles.add(f);
             if (routeFiles.size === 0) for (const f of fwUnreadByProject.get(projectOf(a.file)) ?? []) routeFiles.add(f);
-          } else if (a.lang === "python" && a.kind === "method" && DJANGO_IMPLICIT_METHODS.has(a.name)) {
-            for (const f of fwUnreadByProject.get(projectOf(a.file)) ?? []) routeFiles.add(f);
+            if (routeFiles.size > 0) {
+              structuralReasons.set(a.id, `a framework route file was not read (${fmtFiles(routeFiles)}), and routes defined there can dispatch to it without writing its name`);
+            }
+            continue;
           }
-          if (routeFiles.size > 0) {
-            const listed = [...routeFiles].sort();
-            const shown = listed.length > 3 ? `${listed.slice(0, 3).join(", ")} and ${listed.length - 3} more` : listed.join(", ");
-            structuralReasons.set(a.id, `a framework route file was not read (${shown}), and routes defined there can dispatch to it without writing its name`);
+          // Ruby concern/base method inherited or included by a controller class.
+          if (a.lang === "ruby" && a.kind === "method") {
+            const hashIdx = a.id.indexOf("#");
+            const atIdx = a.id.lastIndexOf("@");
+            const sym = hashIdx > 0 && atIdx > hashIdx ? a.id.slice(hashIdx + 1, atIdx) : "";
+            const dot = sym.lastIndexOf(".");
+            const ownerStable = dot > 0 ? `${a.file}#${sym.slice(0, dot)}` : "";
+            const capps = ownerStable ? concernApps.get(ownerStable) : undefined;
+            if (capps) {
+              const routeFiles = new Set<string>();
+              for (const aid of capps) for (const f of fwUnreadByApp.get(aid) ?? []) routeFiles.add(f);
+              if (routeFiles.size === 0) for (const f of fwUnreadByProject.get(projectOf(a.file)) ?? []) routeFiles.add(f);
+              if (routeFiles.size > 0) {
+                structuralReasons.set(a.id, `a framework route file was not read (${fmtFiles(routeFiles)}), and routes defined there can dispatch to it without writing its name`);
+              }
+              continue;
+            }
+          }
+          // Python subclass view method or DRF `@action` method in a Django project with an unread URL table.
+          if (a.lang === "python" && a.kind === "method") {
+            const hashIdx = a.id.indexOf("#");
+            const atIdx = a.id.lastIndexOf("@");
+            const sym = hashIdx > 0 && atIdx > hashIdx ? a.id.slice(hashIdx + 1, atIdx) : "";
+            const dot = sym.lastIndexOf(".");
+            const ownerStable = dot > 0 ? `${a.file}#${sym.slice(0, dot)}` : "";
+            if (ownerStable && pyClassHasBase.has(ownerStable) && (DJANGO_IMPLICIT_METHODS.has(a.name) || pyActionMethodIds.has(a.id))) {
+              const routeFiles = new Set<string>(fwUnreadByProject.get(projectOf(a.file)) ?? []);
+              if (routeFiles.size > 0) {
+                structuralReasons.set(a.id, `a framework route file was not read (${fmtFiles(routeFiles)}), and if its class is a view, routes defined there can dispatch to it without writing its name`);
+              }
+            }
           }
         }
       }

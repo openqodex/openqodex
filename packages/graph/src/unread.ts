@@ -153,6 +153,8 @@ type JsAliasInfo = {
   proven: Map<string, { file: string; name: string }[]>;
   // `export * from "./target"`: targetFile -> set of re-exporting files.
   stars: Map<string, Set<string>>;
+  // Explicit exported names per file, so local exports shadow `export *` (matching resolve.ts).
+  explicitExports: Map<string, Set<string>>;
   // Ambiguous re-exports from unread or unresolved modules: name -> set of aliases.
   unresolved: Map<string, Set<string>>;
   // Names re-exported as `default` from an unread or unresolved module.
@@ -165,13 +167,26 @@ function buildJsAliasInfo(
 ): JsAliasInfo {
   const proven = new Map<string, { file: string; name: string }[]>();
   const stars = new Map<string, Set<string>>();
+  const explicitExports = new Map<string, Set<string>>();
   const unresolved = new Map<string, Set<string>>();
   const unresolvedDefault = new Set<string>();
 
   const parsedCurrent = new Set<string>();
+  const parsedBase = new Set<string>();
   for (const e of entries) {
-    if (e.snapshot === "current" && familyOf(e.facts.lang) === "js") parsedCurrent.add(e.file);
+    if (familyOf(e.facts.lang) !== "js") continue;
+    if (e.snapshot === "current") parsedCurrent.add(e.file);
+    else parsedBase.add(e.file);
   }
+  const noteExplicit = (keyFile: string, name: string) => {
+    if (!name) return;
+    let set = explicitExports.get(keyFile);
+    if (!set) {
+      set = new Set();
+      explicitExports.set(keyFile, set);
+    }
+    set.add(name);
+  };
   const addProven = (fromFile: string, fromName: string, toFile: string, toName: string) => {
     if (!fromName || !toName || fromName === "default") return;
     if (fromFile === toFile && fromName === toName) return;
@@ -199,89 +214,119 @@ function buildJsAliasInfo(
 
   for (const { file, snapshot, facts } of entries) {
     if (familyOf(facts.lang) !== "js") continue;
-    // Base-version files only contribute their own file-level exports; current-tree files build the re-export graph.
-    if (snapshot === "base") {
-      for (const e of facts.exportsLocal) addProven(`base:${file}`, e.local, `base:${file}`, e.exported);
-      continue;
+    const isBase = snapshot === "base";
+    const selfKey = isBase ? `base:${file}` : file;
+    for (const d of facts.defs) {
+      if (d.exported && d.topLevel && d.kind !== "method") noteExplicit(selfKey, d.name);
     }
+    const resolveTarget = (spec: string): string | null => {
+      const raw = resolveModule ? resolveModule(file, spec) : null;
+      if (raw === null) return null;
+      if (isBase) {
+        if (parsedBase.has(raw)) return `base:${raw}`;
+        if (parsedCurrent.has(raw)) return raw;
+        return null;
+      }
+      return parsedCurrent.has(raw) ? raw : null;
+    };
     const localImport = new Map<string, { target: string | null; imported: string }>();
     for (const imp of facts.imports) {
       if (imp.reexport || imp.typeOnly) continue;
-      const raw = resolveModule ? resolveModule(file, imp.spec) : null;
-      const target = raw !== null && parsedCurrent.has(raw) ? raw : null;
+      const target = resolveTarget(imp.spec);
       for (const pair of imp.names) {
         if (pair.imported === "default") continue;
         localImport.set(pair.local, { target, imported: pair.imported });
       }
     }
     for (const e of facts.exportsLocal) {
+      noteExplicit(selfKey, e.exported);
       const imp = localImport.get(e.local);
       if (imp) {
-        if (imp.target !== null) addProven(imp.target, imp.imported, file, e.exported);
-        else addUnresolved(imp.imported, e.exported);
+        if (imp.target !== null) addProven(imp.target, imp.imported, selfKey, e.exported);
+        else if (!isBase) addUnresolved(imp.imported, e.exported);
       } else {
-        addProven(file, e.local, file, e.exported);
+        addProven(selfKey, e.local, selfKey, e.exported);
       }
     }
     for (const imp of facts.imports) {
       if (!imp.reexport || imp.typeOnly) continue;
-      const raw = resolveModule ? resolveModule(file, imp.spec) : null;
-      const target = raw !== null && parsedCurrent.has(raw) ? raw : null;
+      const target = resolveTarget(imp.spec);
       if (imp.star && target !== null) {
         let set = stars.get(target);
         if (!set) {
           set = new Set();
           stars.set(target, set);
         }
-        set.add(file);
+        set.add(selfKey);
       }
       for (const pair of imp.names) {
         if (pair.imported === "default") continue;
-        if (target !== null) addProven(target, pair.imported, file, pair.local);
-        else addUnresolved(pair.imported, pair.local);
+        noteExplicit(selfKey, pair.local);
+        if (target !== null) addProven(target, pair.imported, selfKey, pair.local);
+        else if (!isBase) addUnresolved(pair.imported, pair.local);
       }
     }
     if (facts.defaultExport) {
+      noteExplicit(selfKey, "default");
       const imp = localImport.get(facts.defaultExport);
       if (imp) {
-        if (imp.target !== null) addProven(imp.target, imp.imported, file, "default");
-        else unresolvedDefault.add(imp.imported);
+        if (imp.target !== null) addProven(imp.target, imp.imported, selfKey, "default");
+        else if (!isBase) unresolvedDefault.add(imp.imported);
       } else {
-        addProven(file, facts.defaultExport, file, "default");
+        addProven(selfKey, facts.defaultExport, selfKey, "default");
       }
     }
   }
-  return { proven, stars, unresolved, unresolvedDefault };
+  return { proven, stars, explicitExports, unresolved, unresolvedDefault };
 }
 
 function jsNamesFor(
   s: Asked,
   info: JsAliasInfo,
 ): { proven: Set<string>; leads: Set<string>; provenDefault: boolean; maybeDefault: boolean } {
-  const proven = new Set<string>([s.name]);
-  const visited = new Set<string>();
-  const queue: { file: string; name: string }[] = [{ file: s.file, name: s.name }];
-  if (s.snapshot === "base") queue.push({ file: `base:${s.file}`, name: s.name });
-  let provenDefault = false;
-  while (queue.length > 0 && visited.size < 256) {
-    const cur = queue.shift() as { file: string; name: string };
-    const k = `${cur.file}\0${cur.name}`;
-    if (visited.has(k)) continue;
-    visited.add(k);
-    if (cur.name === "default") {
-      if (s.name !== "default") provenDefault = true;
-      continue;
+  // Methods belong to a class/object, never to a module's export surface.
+  if (s.kind === "method") {
+    return { proven: new Set([s.name]), leads: new Set([s.name]), provenDefault: false, maybeDefault: false };
+  }
+  const walkFrom = (starts: { file: string; name: string }[], checkDefault: boolean) => {
+    const names = new Set<string>([s.name]);
+    const visited = new Set<string>();
+    const queue = [...starts];
+    let hitDefault = false;
+    while (queue.length > 0 && visited.size < 256) {
+      const cur = queue.shift() as { file: string; name: string };
+      const k = `${cur.file}\0${cur.name}`;
+      if (visited.has(k)) continue;
+      visited.add(k);
+      if (cur.name === "default") {
+        if (checkDefault && s.name !== "default") hitDefault = true;
+        continue;
+      }
+      names.add(cur.name);
+      for (const next of info.proven.get(k) ?? []) {
+        if (!visited.has(`${next.file}\0${next.name}`)) queue.push(next);
+      }
+      for (const reFile of info.stars.get(cur.file) ?? []) {
+        // Explicit exports in `reFile` shadow `export *`.
+        if (info.explicitExports.get(reFile)?.has(cur.name)) continue;
+        if (!visited.has(`${reFile}\0${cur.name}`)) queue.push({ file: reFile, name: cur.name });
+      }
     }
-    proven.add(cur.name);
-    for (const next of info.proven.get(k) ?? []) {
-      if (!visited.has(`${next.file}\0${next.name}`)) queue.push(next);
-    }
-    for (const reFile of info.stars.get(cur.file) ?? []) {
-      if (!visited.has(`${reFile}\0${cur.name}`)) queue.push({ file: reFile, name: cur.name });
-    }
+    return { names, hitDefault };
+  };
+
+  const primaryStarts = s.snapshot === "base" ? [{ file: `base:${s.file}`, name: s.name }, { file: s.file, name: s.name }] : [{ file: s.file, name: s.name }];
+  const primary = walkFrom(primaryStarts, true);
+  const proven = new Set<string>(primary.names);
+  const provenDefault = primary.hitDefault;
+
+  // For a changed current-tree symbol, also include aliases from base-version barrels (e.g. a barrel renamed in the same PR) as search leads without asserting default ownership.
+  const leads = new Set<string>(proven);
+  if (s.snapshot === "current") {
+    const baseWalk = walkFrom([{ file: `base:${s.file}`, name: s.name }], false);
+    for (const n of baseWalk.names) leads.add(n);
   }
   // Ambiguous aliases from unread/unresolved modules: keep as search leads without asserting default ownership.
-  const leads = new Set<string>(proven);
   const leadQueue = [...proven];
   let maybeDefault = false;
   while (leadQueue.length > 0 && leads.size < 64) {
@@ -331,7 +376,7 @@ export function cannotSettle(
   const structural = structuralReasons?.get(s.id);
   if (structural) return structural;
   const family = s.lang ? familyOf(s.lang) : null;
-  if (family === "js") {
+  if (family === "js" && s.kind !== "method") {
     const ownDefault = defaultExports.get(defaultExportKey(s.file, s.snapshot)) === s.name;
     const provenDefault = jsDefaultState ? ownDefault || jsDefaultState.provenDefault : ownDefault || (s.name !== "default" && names.has("default"));
     if (provenDefault) {
@@ -369,9 +414,39 @@ const isWordChar = (c: number) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) |
 
 // Exact boundary match for names that include punctuation (such as Ruby `active?` or `save!`)
 // or multiple word parts, so `active` alone never reports a match for `active?`.
+function isRubySetterOp(text: string, pos: number): boolean {
+  const c0 = text.charCodeAt(pos);
+  // Plain `=` (not `==`, `===`, `=>`)
+  if (c0 === 61) {
+    const c1 = text.charCodeAt(pos + 1);
+    return c1 !== 61 && c1 !== 62;
+  }
+  const c1 = text.charCodeAt(pos + 1);
+  // Single-char compound assignment: +=, -=, *=, /=, %=, |=, &=, ^=
+  if (c1 === 61 && (c0 === 43 || c0 === 45 || c0 === 42 || c0 === 47 || c0 === 37 || c0 === 124 || c0 === 38 || c0 === 94)) return true;
+  const c2 = text.charCodeAt(pos + 2);
+  // Two-char compound assignment: ||=, &&=, **=, <<=, >>=
+  if (c2 === 61 && ((c0 === 124 && c1 === 124) || (c0 === 38 && c1 === 38) || (c0 === 42 && c1 === 42) || (c0 === 60 && c1 === 60) || (c0 === 62 && c1 === 62))) return true;
+  // Multiple assignment on the same line: `u.total, o.x = 1, 2`
+  if (c0 === 44) {
+    let k = pos + 1;
+    while (k < text.length) {
+      const ch = text.charCodeAt(k);
+      if (ch === 10 || ch === 13 || ch === 59) return false;
+      if (ch === 61) {
+        const prev = text.charCodeAt(k - 1);
+        const next = text.charCodeAt(k + 1);
+        if (next !== 61 && next !== 62 && prev !== 33 && prev !== 60 && prev !== 62 && prev !== 61) return true;
+      }
+      k++;
+    }
+  }
+  return false;
+}
+
 function hasExactName(text: string, raw: string): boolean {
   if (raw.length === 0) return false;
-  // Ruby setter `name=` is written as `obj.name = val` (optional spaces/tabs before `=`).
+  // Ruby setter `name=` is called via `=`, compound assignment (`+=`, `||=`, ...), or multiple assignment (`a.name, b = 1, 2`).
   if (raw.length > 1 && raw.endsWith("=") && isWordChar(raw.charCodeAt(raw.length - 2))) {
     const base = raw.slice(0, -1);
     const leftWord = isWordChar(base.charCodeAt(0));
@@ -380,8 +455,10 @@ function hasExactName(text: string, raw: string): boolean {
       const okLeft = !leftWord || idx === 0 || !isWordChar(text.charCodeAt(idx - 1));
       if (okLeft) {
         let j = idx + base.length;
+        // Direct symbol/string reference `:name=` or `"name="`
+        if (text.charCodeAt(j) === 61 && idx > 0 && (text.charCodeAt(idx - 1) === 58 || text.charCodeAt(idx - 1) === 34 || text.charCodeAt(idx - 1) === 39)) return true;
         while (j < text.length && (text.charCodeAt(j) === 32 || text.charCodeAt(j) === 9)) j++;
-        if (j < text.length && text.charCodeAt(j) === 61) return true;
+        if (j < text.length && isRubySetterOp(text, j)) return true;
       }
       idx = text.indexOf(base, idx + 1);
     }

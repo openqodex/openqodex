@@ -458,6 +458,8 @@ export function detectApps(index: PluginIndex): { apps: App[]; detections: Detec
       }
     }
   }
+  const unreadRouteRoots: { root: string; file: string }[] = [];
+  const enginePathRoots = new Set<string>();
   for (const p of index.paths()) {
     const binRoot = rootOf(p, "bin/rails");
     if (binRoot !== null) {
@@ -466,17 +468,32 @@ export function detectApps(index: PluginIndex): { apps: App[]; detections: Detec
       found.evidence.push({ file: p, line: 1, note: "bin/rails is present" });
       continue;
     }
+    if (/(^|\/)lib\/[^/]+\/engine\.rb$/.test(p)) {
+      const engRoot = engineRoot(p);
+      if (engRoot !== null) enginePathRoots.add(engRoot);
+    }
     const routesRoot = rootOf(p, "config/routes.rb");
     if (routesRoot !== null && index.languageFacts(p) === null) {
-      const found = at(routesRoot);
-      found.site ??= { file: p, line: 1, column: 0 };
-      found.evidence.push({ file: p, line: 1, note: "config/routes.rb is present but was not read" });
+      unreadRouteRoots.push({ root: routesRoot, file: p });
     }
   }
   // One application per root: an application marker wins over an engine,
-  // and the first engine class of a root over later ones.
+  // and the first engine class of a root over later ones. An unread
+  // config/routes.rb acts as an application fallback only when no engine
+  // (detected or present under lib/*/engine.rb) owns that root.
   const byRoot = new Map<string, Found>(roots);
   for (const e of engines) if (!byRoot.has(e.root)) byRoot.set(e.root, e);
+  for (const { root, file } of unreadRouteRoots) {
+    if (byRoot.has(root) || enginePathRoots.has(root)) continue;
+    byRoot.set(root, {
+      root,
+      kind: "application",
+      className: null,
+      isolate: null,
+      site: { file, line: 1, column: 0 },
+      evidence: [{ file, line: 1, note: "config/routes.rb is present but was not read" }],
+    });
+  }
   const all: Found[] = [...byRoot.values()];
   all.sort((a, b) => a.root.localeCompare(b.root) || a.kind.localeCompare(b.kind));
   const apps: App[] = [];
