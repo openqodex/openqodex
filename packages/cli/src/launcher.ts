@@ -580,6 +580,11 @@ function planUpdateFilesRemoval(home: string, guard: Guard): Action[] {
   if (lstatOf(prepared)?.isFile() === true) {
     actions.push({ verb: "remove", path: prepared, note: "OpenQodex's housekeeping stamp", apply: () => guard.remove(prepared) });
   }
+  const cache = join(home, "cache");
+  if (lstatOf(cache)?.isDirectory() === true) {
+    const strict = homeGuard(home, true);
+    actions.push({ verb: "remove", path: cache, note: "the scanner installers' download cache", apply: () => strict.removeTree(cache) });
+  }
   if (lstatOf(telemetry)?.isDirectory() === true && lstatOf(id)?.isFile() === true) {
     const strict = homeGuard(home, true);
     actions.push({
