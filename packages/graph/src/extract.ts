@@ -150,7 +150,7 @@ import type { TreeVisitor } from "./walk.js";
 // callees when it is not a plain string or is shaped like a key, each
 // marked `byName`.
 // 57: Java `@interface` declarations are marked with `annotation: true`.
-export const EXTRACTOR_VERSION = 57;
+export const EXTRACTOR_VERSION = 58;
 
 type Frame = {
   def: number; // the definition this frame belongs to, -1 for none
@@ -3791,6 +3791,22 @@ function pyAbstract(fn: Node): boolean {
   return decorators.some((d) => /(^|\.)abstractmethod$/.test(d.namedChildren[0]?.text ?? ""));
 }
 
+function pyDecorators(fn: Node): string[] {
+  if (fn.parent?.type !== "decorated_definition") return [];
+  const out: string[] = [];
+  for (const c of fn.parent.namedChildren) {
+    if (c.type !== "decorator") continue;
+    let expr: Node | null = c.namedChildren[0] ?? null;
+    if (expr?.type === "call") expr = expr.childForFieldName("function");
+    if (expr?.type === "identifier") out.push(expr.text);
+    else if (expr?.type === "attribute") {
+      const attr = expr.childForFieldName("attribute");
+      if (attr) out.push(attr.text);
+    }
+  }
+  return out;
+}
+
 function pyStatic(fn: Node): boolean {
   return fn.parent?.type === "decorated_definition" && fn.parent.namedChildren.some((c) => c.type === "decorator" && c.namedChildren[0]?.text === "staticmethod");
 }
@@ -3989,6 +4005,10 @@ function extractPython(tree: Tree, readers: readonly TreeVisitor[]): FileFacts {
               return r ? [r] : undefined;
             })(),
             ...(isMethod && pyAbstract(node) ? { abstract: true } : {}),
+            ...(() => {
+              const decorators = isMethod ? pyDecorators(node) : [];
+              return decorators.length > 0 ? { decorators } : {};
+            })(),
             ...(params.some((x) => x !== "") ? { params } : {}),
           },
           span,

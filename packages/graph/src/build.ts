@@ -974,6 +974,9 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
         } else map.set(key, [file]);
       };
       for (const u of frameworks.unknowns) {
+        // Only Rails and Django have central route tables that dispatch to methods by convention
+        // without writing the method name (Next.js, Hono, Gin, Go net/http route by file path or named handler).
+        if (u.plugin !== "rails" && u.plugin !== "django") continue;
         if (u.cause !== "file-not-parsed" || !u.affects.includes("handles")) continue;
         const file = u.site?.file;
         // Only treat the site as an unread route file when the file itself is in notRead.
@@ -1010,6 +1013,30 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
             }
           }
         }
+        // Also seed Rails controller classes directly (matching rails/resolve.ts controllers()),
+        // so controllers with no own public methods (all actions from concerns/base classes) still
+        // pass their unread route files to included concerns and base classes.
+        const railsApps = frameworks.apps.filter((a) => a.plugin === "rails");
+        if (railsApps.length > 0) {
+          const railsAppOf = (file: string): string | null => {
+            let best: { id: string; len: number } | null = null;
+            for (const app of railsApps) {
+              const prefix = app.root === "" ? "app/controllers/" : `${app.root}/app/controllers/`;
+              if (file.startsWith(prefix) && (!best || app.root.length > best.len)) best = { id: app.id, len: app.root.length };
+            }
+            return best?.id ?? null;
+          };
+          for (const [id, node] of resolved.nodes) {
+            if (node.kind !== "class" || node.lang !== "ruby") continue;
+            if (!node.name.endsWith("Controller") || !node.file.endsWith("_controller.rb")) continue;
+            const aid = railsAppOf(node.file);
+            if (!aid) continue;
+            const stable = id.slice(0, id.lastIndexOf("@"));
+            const cset = controllerOwners.get(stable) ?? new Set<string>();
+            cset.add(aid);
+            controllerOwners.set(stable, cset);
+          }
+        }
         // Walk Ruby modules/concerns included or inherited by controller classes (e.g. `module Crud; def show`).
         const concernApps = new Map<string, Set<string>>();
         if (controllerOwners.size > 0) {
@@ -1043,20 +1070,28 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
             }
           }
         }
-        // For Python view classes (subclasses with a base class) and DRF `@action` decorators.
+        // For Python view classes (subclasses with a base class, or baseless mixins inherited by
+        // another class in the repo) and DRF `@action`-decorated methods.
         const pyClassHasBase = new Set<string>();
+        const pyClassIsBase = new Set<string>();
         const pyActionMethodIds = new Set<string>();
-        for (const i of inputs) {
-          if (i.facts.lang !== "python") continue;
-          const actionCallLines = new Set<number>();
-          for (const c of i.facts.calls) if (c.name === "action") actionCallLines.add(c.line);
-          for (const d of i.facts.defs) {
+        const notePyFile = (file: string, facts: FileFacts, prefix: string) => {
+          if (facts.lang !== "python") return;
+          for (const d of facts.defs) {
             if (d.kind === "class" && (d.bases.length > 0 || (d.dynamicBases?.length ?? 0) > 0)) {
               const full = d.owner ? `${d.owner}.${d.name}` : d.name;
-              pyClassHasBase.add(`${i.path}#${full}`);
-            } else if (d.kind === "method" && d.owner && (actionCallLines.has(d.line) || actionCallLines.has(d.line - 1) || actionCallLines.has(d.line - 2))) {
-              pyActionMethodIds.add(symbolId(i.path, d));
+              pyClassHasBase.add(`${file}#${full}`);
+            } else if (d.kind === "method" && d.owner && d.decorators?.includes("action")) {
+              pyActionMethodIds.add(`${prefix}${symbolId(file, d)}`);
             }
+          }
+        };
+        for (const i of inputs) notePyFile(i.path, i.facts, "");
+        for (const b of baseFacts.values()) notePyFile(b.file, b.facts, "base:");
+        for (const [id, node] of resolved.nodes) {
+          if (node.kind !== "class" || node.lang !== "python") continue;
+          if ((graphIn.get(id) ?? []).some((e) => e.kind === "inherits")) {
+            pyClassIsBase.add(id.slice(0, id.lastIndexOf("@")));
           }
         }
         const fmtFiles = (files: Set<string>) => {
@@ -1075,14 +1110,14 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
             }
             continue;
           }
-          // Ruby concern/base method inherited or included by a controller class.
+          // Ruby concern/base method inherited or included by a controller class (or a removed controller action).
           if (a.lang === "ruby" && a.kind === "method") {
             const hashIdx = a.id.indexOf("#");
             const atIdx = a.id.lastIndexOf("@");
             const sym = hashIdx > 0 && atIdx > hashIdx ? a.id.slice(hashIdx + 1, atIdx) : "";
             const dot = sym.lastIndexOf(".");
             const ownerStable = dot > 0 ? `${a.file}#${sym.slice(0, dot)}` : "";
-            const capps = ownerStable ? concernApps.get(ownerStable) : undefined;
+            const capps = ownerStable ? (concernApps.get(ownerStable) ?? (a.snapshot === "base" ? controllerOwners.get(ownerStable) : undefined)) : undefined;
             if (capps) {
               const routeFiles = new Set<string>();
               for (const aid of capps) for (const f of fwUnreadByApp.get(aid) ?? []) routeFiles.add(f);
@@ -1093,14 +1128,15 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
               continue;
             }
           }
-          // Python subclass view method or DRF `@action` method in a Django project with an unread URL table.
+          // Python subclass/mixin view method or DRF `@action` method in a Django project with an unread URL table.
           if (a.lang === "python" && a.kind === "method") {
             const hashIdx = a.id.indexOf("#");
             const atIdx = a.id.lastIndexOf("@");
             const sym = hashIdx > 0 && atIdx > hashIdx ? a.id.slice(hashIdx + 1, atIdx) : "";
             const dot = sym.lastIndexOf(".");
             const ownerStable = dot > 0 ? `${a.file}#${sym.slice(0, dot)}` : "";
-            if (ownerStable && pyClassHasBase.has(ownerStable) && (DJANGO_IMPLICIT_METHODS.has(a.name) || pyActionMethodIds.has(a.id))) {
+            const isViewOrMixin = ownerStable !== "" && (pyClassHasBase.has(ownerStable) || pyClassIsBase.has(ownerStable));
+            if (pyActionMethodIds.has(a.id) || (isViewOrMixin && DJANGO_IMPLICIT_METHODS.has(a.name))) {
               const routeFiles = new Set<string>(fwUnreadByProject.get(projectOf(a.file)) ?? []);
               if (routeFiles.size > 0) {
                 structuralReasons.set(a.id, `a framework route file was not read (${fmtFiles(routeFiles)}), and if its class is a view, routes defined there can dispatch to it without writing its name`);
@@ -1114,8 +1150,35 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
         ...inputs.map((i) => ({ file: i.path, snapshot: "current" as const, facts: i.facts })),
         ...[...baseFacts.values()].map((b) => ({ file: b.file, snapshot: "base" as const, facts: b.facts })),
       ];
-      const resolveModule = (file: string, spec: string): string | null => {
-        const res = world.moduleLookup(file, spec);
+      const basePathSet = new Set<string>([...baseFacts.values()].map((b) => b.file));
+      const baseLangByFile = new Map<string, Lang>([...baseFacts.values()].map((b) => [b.file, b.facts.lang]));
+      const currentPathSet = new Set<string>(inputs.map((i) => i.path));
+      const JS_ALIAS_EXTS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+      const resolveRelativeFromSet = (fromFile: string, spec: string, set: ReadonlySet<string>): string | null => {
+        if (!spec.startsWith("./") && !spec.startsWith("../")) return null;
+        const baseDir = posix.dirname(fromFile);
+        const joined = posix.normalize(baseDir === "." ? spec : `${baseDir}/${spec}`);
+        if (joined.startsWith("../") || joined === "..") return null;
+        if (set.has(joined)) return joined;
+        const swapped = joined.replace(/\.(m|c)?jsx?$/, (_m, k: string | undefined) => `.${k ?? ""}ts`);
+        if (swapped !== joined) {
+          if (set.has(swapped)) return swapped;
+          if (set.has(`${swapped}x`)) return `${swapped}x`;
+        }
+        for (const ext of JS_ALIAS_EXTS) if (set.has(joined + ext)) return joined + ext;
+        for (const ext of JS_ALIAS_EXTS) if (set.has(`${joined}/index${ext}`)) return `${joined}/index${ext}`;
+        return null;
+      };
+      const resolveModule = (file: string, spec: string, isBase = false): string | null => {
+        if (!isBase) {
+          const res = world.moduleLookup(file, spec);
+          return res.kind === "module" ? res.file : null;
+        }
+        const baseHit = resolveRelativeFromSet(file, spec, basePathSet);
+        if (baseHit !== null) return baseHit;
+        const curRelHit = resolveRelativeFromSet(file, spec, currentPathSet);
+        if (curRelHit !== null) return curRelHit;
+        const res = world.moduleLookup(file, spec, baseLangByFile.get(file));
         return res.kind === "module" ? res.file : null;
       };
       const limitMs = Math.min(args.maxSearchMs ?? MAX_SEARCH_MS, deadline - now());

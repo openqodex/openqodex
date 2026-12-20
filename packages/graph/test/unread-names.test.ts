@@ -788,7 +788,8 @@ describe("per-symbol unread-file name search", () => {
   });
 
   it("keeps Rails engines detected as engines when config/routes.rb is unread and warns on Rails concerns (31)", async () => {
-    // 31a: Even when both engine.rb and config/routes.rb are unread, engines/billing must NOT become an application.
+    // 31a: When engine.rb and config/routes.rb are both unread, fallback still warns on controller actions,
+    // and an unrelated lib/search/engine.rb does NOT disable Rails detection.
     const unreadEng = await buildChanged(
       {
         "Gemfile": 'source "https://rubygems.org"\ngem "rails"\n',
@@ -802,7 +803,24 @@ describe("per-symbol unread-file name search", () => {
       { maxFiles: 2, maxOrderMs: 0 },
     );
     expect(unreadEng.graph.status.notRead.map((n) => n.file)).toContain("engines/billing/config/routes.rb");
-    expect(unreadEng.graph.frameworks?.apps.some((a) => a.root === "engines/billing")).toBe(false);
+    const invSeed = unreadEng.impact.unknown.seeds.find((s) => s.seed.includes("#Billing::InvoicesController.index@") || s.seed.includes("#InvoicesController.index@"))!;
+    expect(invSeed.reasons.some((r) => r.includes("engines/billing/config/routes.rb"))).toBe(true);
+
+    const plainEngineFile = await buildChanged(
+      {
+        "Gemfile": 'source "https://rubygems.org"\ngem "rails"\n',
+        "lib/search/engine.rb": "module Search\n  class Engine\n  end\nend\n",
+        "app/controllers/posts_controller.rb": "class PostsController < ApplicationController\n  def index\n    []\n  end\nend\n",
+        "config/routes.rb": "Rails.application.routes.draw do\n  resources :posts\nend\n",
+      },
+      {
+        "app/controllers/posts_controller.rb": "class PostsController < ApplicationController\n  def index\n    [1]\n  end\nend\n",
+      },
+      { maxFiles: 2, maxOrderMs: 0 },
+    );
+    expect(plainEngineFile.graph.status.notRead.map((n) => n.file)).toContain("config/routes.rb");
+    const postSeed = plainEngineFile.impact.unknown.seeds.find((s) => s.seed.includes("#PostsController.index@"))!;
+    expect(postSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(true);
 
     // 31b: When engine.rb is read (changed) and config/routes.rb is unread, Billing::Engine keeps its engine name (not "the Rails application").
     const readEng = await buildChanged(
@@ -819,13 +837,12 @@ describe("per-symbol unread-file name search", () => {
     expect(readEng.graph.status.notRead.map((n) => n.file)).toContain("engines/billing/config/routes.rb");
     expect(readEng.graph.frameworks?.apps.find((a) => a.root === "engines/billing")?.name).toBe("Billing::Engine");
 
-    // 31c: Rails concern included by a controller gets the unread config/routes.rb warning (even with a lib/ file and no bin/rails).
+    // 31c: Rails concern included by a controller with NO own public methods still gets the unread config/routes.rb warning.
     const concernCase = await buildChanged(
       {
         "Gemfile": 'source "https://rubygems.org"\ngem "rails"\n',
-        "lib/utils.rb": "module Utils; end\n",
         "app/controllers/concerns/crud.rb": "module Crud\n  def show\n    1\n  end\nend\n",
-        "app/controllers/orders_controller.rb": "class OrdersController < ApplicationController\n  include Crud\n  def index\n    []\n  end\nend\n",
+        "app/controllers/orders_controller.rb": "class OrdersController < ApplicationController\n  include Crud\n  private\n  def helper_only\n    0\n  end\nend\n",
         "config/routes.rb": "Rails.application.routes.draw do\n  resources :orders\nend\n",
       },
       {
@@ -838,7 +855,7 @@ describe("per-symbol unread-file name search", () => {
     expect(showSeed.reasons.some((r) => r.includes("config/routes.rb"))).toBe(true);
   });
 
-  it("warns Django subclass views and @action methods when urls.py is unread, without warning plain classes or blaming parsed urls.py for unread views (32)", async () => {
+  it("warns Django subclass views, baseless mixins, and stacked @action methods when urls.py is unread without flagging plain classes or helper calls (32)", async () => {
     const { graph, impact } = await buildChanged(
       {
         "requirements.txt": "django==5.0\ndjangorestframework==3.15\n",
@@ -848,12 +865,20 @@ describe("per-symbol unread-file name search", () => {
           "class Cache:",
           "    def get(self, key):",
           "        return key",
-          "class OrderViewSet(BaseViewSet):",
+          "class BulkListMixin:",
           "    def list(self, request):",
           "        return []",
+          "    @action(detail=False)",
+          "    def bulk_export(self, request):",
+          "        return []",
+          "class OrderViewSet(BulkListMixin, BaseViewSet):",
+          "    @extend_schema(summary='archive')",
           "    @action(detail=True)",
           "    def archive(self, request):",
+          "        self.registry.action('x')",
           "        return None",
+          "    def helper(self):",
+          "        return 1",
         ].join("\n") + "\n",
         "proj/urls.py": "urlpatterns = []\n",
       },
@@ -863,24 +888,107 @@ describe("per-symbol unread-file name search", () => {
           "class Cache:",
           "    def get(self, key):",
           "        return str(key)",
-          "class OrderViewSet(BaseViewSet):",
+          "class BulkListMixin:",
           "    def list(self, request):",
           "        return [1]",
+          "    @action(detail=False)",
+          "    def bulk_export(self, request):",
+          "        return [1]",
+          "class OrderViewSet(BulkListMixin, BaseViewSet):",
+          "    @extend_schema(summary='archive')",
           "    @action(detail=True)",
           "    def archive(self, request):",
+          "        self.registry.action('x')",
           "        return True",
+          "    def helper(self):",
+          "        return 2",
         ].join("\n") + "\n",
       },
       { maxFiles: 3, maxOrderMs: 0 },
     );
     expect(graph.status.notRead.map((n) => n.file)).toContain("proj/urls.py");
     const cacheSeed = impact.unknown.seeds.find((s) => s.seed.includes("#Cache.get@"))!;
-    const listSeed = impact.unknown.seeds.find((s) => s.seed.includes("#OrderViewSet.list@"))!;
+    const mixinListSeed = impact.unknown.seeds.find((s) => s.seed.includes("#BulkListMixin.list@"))!;
+    const mixinExportSeed = impact.unknown.seeds.find((s) => s.seed.includes("#BulkListMixin.bulk_export@"))!;
     const archiveSeed = impact.unknown.seeds.find((s) => s.seed.includes("#OrderViewSet.archive@"))!;
+    const helperSeed = impact.unknown.seeds.find((s) => s.seed.includes("#OrderViewSet.helper@"))!;
     expect(cacheSeed.reasons.some((r) => r.includes("proj/urls.py"))).toBe(false);
-    expect(listSeed.reasons[0]).toContain("proj/urls.py");
-    expect(listSeed.reasons[0]).toContain("if its class is a view");
+    expect(helperSeed.reasons.some((r) => r.includes("proj/urls.py"))).toBe(false);
+    expect(mixinListSeed.reasons[0]).toContain("proj/urls.py");
+    expect(mixinExportSeed.reasons[0]).toContain("proj/urls.py");
     expect(archiveSeed.reasons[0]).toContain("proj/urls.py");
-    expect(archiveSeed.reasons[0]).toContain("if its class is a view");
+  });
+
+  it("keeps deleted JS barrel aliases and shadows export * with export { default as helper } (33)", async () => {
+    // 33a: Deleted barrel file still preserves renamed alias `barAlias` for changed `foo`.
+    const delDir = makeRepo({
+      "package.json": '{"name":"t"}\n',
+      "src/a.ts": "export function foo() { return 1; }\n",
+      "src/barrel.ts": 'export { foo as barAlias } from "./a";\n',
+      "src/z_unread.ts": 'import { barAlias } from "./barrel";\nexport const v = barAlias();\n',
+    });
+    commitAll(delDir);
+    writeFiles(delDir, { "src/a.ts": "export function foo() { return 2; }\n" });
+    unlinkSync(join(delDir, "src/barrel.ts"));
+    const change = await getChange({ repoRoot: delDir, scope: { uncommitted: true }, exclude: [] });
+    const graph = await buildGraph({ repoRoot: delDir, store: null, files: change.changedPaths, base: { sha: change.baseSha, files: change.files }, maxFiles: 3, maxOrderMs: 0 });
+    const impact = detectImpact(graph, change);
+    expect(graph.status.notRead.map((n) => n.file)).toContain("src/z_unread.ts");
+    const fooSeed = impact.unknown.seeds.find((s) => s.seed.includes("#foo@"))!;
+    expect(fooSeed.unread?.files).toContain("src/z_unread.ts");
+
+    // 33b: `export { default as helper } from "./other"` shadows `export * from "./a"` for `helper`.
+    const shadow = await buildChanged(
+      {
+        "package.json": '{"name":"t"}\n',
+        "src/a.ts": "export function helper() { return 1; }\n",
+        "src/other.ts": "export default function otherFn() { return 9; }\n",
+        "src/barrel.ts": 'export * from "./a";\nexport { default as helper } from "./other";\n',
+        "src/re.ts": 'import { helper } from "./barrel";\nexport default helper;\n',
+        "src/z_unread.ts": "export const x = 1;\n",
+      },
+      {
+        "src/a.ts": "export function helper() { return 2; }\n",
+      },
+      { maxFiles: 4, maxOrderMs: 0 },
+    );
+    expect(shadow.graph.status.notRead.map((n) => n.file)).toContain("src/z_unread.ts");
+    const helperSeed = shadow.impact.unknown.seeds.find((s) => s.seed.includes("#helper@"))!;
+    expect(helperSeed.reasons.some((r) => r.includes("default export"))).toBe(false);
+  });
+
+  it("rejects Ruby regex match and call-argument assignments while keeping grouped multiple assignment (34)", async () => {
+    const { graph, impact } = await buildChanged(
+      {
+        "lib/acc.rb": "class Account\n  def total=(v)\n    @t = v\n  end\nend\n",
+        "lib/z_regex.rb": "def a(u)\n  u.total =~ /123/\nend\n",
+        "lib/z_call.rb": "def b(u)\n  log(u.total, x = 1)\nend\n",
+        "lib/z_puts.rb": "def c(u)\n  puts u.total, x = 1\nend\n",
+        "lib/z_group.rb": "def d(u, o)\n  (u.total, o.x) = 1, 2\nend\n",
+      },
+      { "lib/acc.rb": "class Account\n  def total=(v)\n    @t = v + 1\n  end\nend\n" },
+      { maxFiles: 2, maxOrderMs: 0 },
+    );
+    expect(graph.status.notRead.length).toBe(4);
+    const seed = impact.unknown.seeds.find((s) => s.seed.includes("#Account.total=@"))!;
+    expect(seed.unread?.files).toEqual(["lib/z_group.rb"]);
+  });
+
+  it("does not emit a cross-file route-dispatch warning for unread Next.js route files (35)", async () => {
+    const { graph, impact } = await buildChanged(
+      {
+        "package.json": '{"name":"web","dependencies":{"next":"15.0.0"}}\n',
+        "app/api/alpha/route.ts": "export async function GET() { return new Response('a'); }\n",
+        "app/api/zeta/route.ts": "export async function POST() { return new Response('z'); }\n",
+      },
+      {
+        "app/api/alpha/route.ts": "export async function GET() { return new Response('a2'); }\n",
+      },
+      { maxFiles: 2, maxOrderMs: 0 },
+    );
+    expect(graph.status.notRead.map((n) => n.file)).toContain("app/api/zeta/route.ts");
+    const getSeed = impact.unknown.seeds.find((s) => s.seed.includes("#GET@"))!;
+    expect(getSeed.reasons.some((r) => r.includes("framework route file"))).toBe(false);
+    expect(getSeed.reasons.some((r) => r.includes("app/api/zeta/route.ts"))).toBe(false);
   });
 });

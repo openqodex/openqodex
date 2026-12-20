@@ -133,6 +133,7 @@ export type DefFact = {
   // marked @abstractmethod. Calls bind to it as the declared member; it is
   // never a dispatch target.
   abstract?: boolean;
+  decorators?: string[]; // Python method decorator leaf names
   iface?: boolean; // a TypeScript interface, Go interface type, or Java interface/annotation
   annotation?: boolean; // a Java @interface declaration (never a functional interface)
   // A TypeScript interface member marked `?` (`close?(): void`): a value of

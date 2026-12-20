@@ -26,7 +26,7 @@ import type { Cause, Cut, EvidenceKind, Shape, Tier, Via } from "./model/records
 import { weakest } from "./model/records.js";
 import { NEXT, gap } from "./gap.js";
 import type { Lookup as PluginLookup } from "./frameworks/plugin.js";
-import type { BoundImport, CallFact, DefFact, DispatchSite, EdgeKind, EscapeFact, Escapes, Family, FileFacts, GraphEdge, GraphNode, GraphSite, ImportFact, InvocationSummary, Miss, OpaqueFact, Place, Reach, TypeRef, UnknownSite, ValueRef } from "./types.js";
+import type { BoundImport, CallFact, DefFact, DispatchSite, EdgeKind, EscapeFact, Escapes, Family, FileFacts, GraphEdge, GraphNode, GraphSite, ImportFact, InvocationSummary, Lang, Miss, OpaqueFact, Place, Reach, TypeRef, UnknownSite, ValueRef } from "./types.js";
 import { CALLER_KINDS, MAX_TYPE_DEPTH, ambientOf, familyOf } from "./types.js";
 
 const MAX_DEPTH = 8; // re-export and base-class chains
@@ -301,7 +301,7 @@ export type World = {
   // dotted name means at the top level of a file, and which file a module
   // specifier names from a file. Read-only; the same rules as call binding.
   lookup(file: string, path: readonly string[]): PluginLookup;
-  moduleLookup(file: string, spec: string): PluginLookup;
+  moduleLookup(file: string, spec: string, lang?: Lang): PluginLookup;
 };
 
 export function symbolId(file: string, d: Pick<DefFact, "owner" | "name" | "line" | "column">): string {
@@ -4653,10 +4653,10 @@ export function createWorld(input: ResolveInput): World {
     }
     return valueLookup(v);
   };
-  const moduleLookup = (file: string, spec: string): PluginLookup => {
-    const f = facts.get(file);
-    if (!f) return { kind: "none" };
-    return modLookup(moduleOf(file, familyOf(f.lang), { spec, line: 0 }));
+  const moduleLookup = (file: string, spec: string, lang?: Lang): PluginLookup => {
+    const resolvedLang = facts.get(file)?.lang ?? lang;
+    if (!resolvedLang) return { kind: "none" };
+    return modLookup(moduleOf(file, familyOf(resolvedLang), { spec, line: 0 }));
   };
 
   return { resolveAll, trace, surface, importsOf, node, walkCuts: () => [compareWalk.cut, escapeWalk.cut, lookupCut].filter((c): c is Cut => c !== null), lookup, moduleLookup };

@@ -163,7 +163,7 @@ type JsAliasInfo = {
 
 function buildJsAliasInfo(
   entries: readonly FileFactsEntry[],
-  resolveModule?: (file: string, spec: string) => string | null,
+  resolveModule?: (file: string, spec: string, isBase?: boolean) => string | null,
 ): JsAliasInfo {
   const proven = new Map<string, { file: string; name: string }[]>();
   const stars = new Map<string, Set<string>>();
@@ -220,7 +220,7 @@ function buildJsAliasInfo(
       if (d.exported && d.topLevel && d.kind !== "method") noteExplicit(selfKey, d.name);
     }
     const resolveTarget = (spec: string): string | null => {
-      const raw = resolveModule ? resolveModule(file, spec) : null;
+      const raw = resolveModule ? resolveModule(file, spec, isBase) : null;
       if (raw === null) return null;
       if (isBase) {
         if (parsedBase.has(raw)) return `base:${raw}`;
@@ -260,8 +260,8 @@ function buildJsAliasInfo(
         set.add(selfKey);
       }
       for (const pair of imp.names) {
-        if (pair.imported === "default") continue;
         noteExplicit(selfKey, pair.local);
+        if (pair.imported === "default") continue;
         if (target !== null) addProven(target, pair.imported, selfKey, pair.local);
         else if (!isBase) addUnresolved(pair.imported, pair.local);
       }
@@ -412,14 +412,17 @@ function wordParts(name: string, skipDefault: boolean): string[] | null {
 
 const isWordChar = (c: number) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95;
 
+const isRubyLhsChar = (ch: number) =>
+  isWordChar(ch) || ch === 32 || ch === 9 || ch === 46 || ch === 44 || ch === 64 || ch === 36 || ch === 42 || ch === 58 || ch === 40 || ch === 41 || ch === 91 || ch === 93;
+
 // Exact boundary match for names that include punctuation (such as Ruby `active?` or `save!`)
 // or multiple word parts, so `active` alone never reports a match for `active?`.
-function isRubySetterOp(text: string, pos: number): boolean {
+function isRubySetterOp(text: string, idx: number, pos: number): boolean {
   const c0 = text.charCodeAt(pos);
-  // Plain `=` (not `==`, `===`, `=>`)
+  // Plain `=` (not `==`, `===`, `=>`, `=~`)
   if (c0 === 61) {
     const c1 = text.charCodeAt(pos + 1);
-    return c1 !== 61 && c1 !== 62;
+    return c1 !== 61 && c1 !== 62 && c1 !== 126;
   }
   const c1 = text.charCodeAt(pos + 1);
   // Single-char compound assignment: +=, -=, *=, /=, %=, |=, &=, ^=
@@ -427,18 +430,74 @@ function isRubySetterOp(text: string, pos: number): boolean {
   const c2 = text.charCodeAt(pos + 2);
   // Two-char compound assignment: ||=, &&=, **=, <<=, >>=
   if (c2 === 61 && ((c0 === 124 && c1 === 124) || (c0 === 38 && c1 === 38) || (c0 === 42 && c1 === 42) || (c0 === 60 && c1 === 60) || (c0 === 62 && c1 === 62))) return true;
-  // Multiple assignment on the same line: `u.total, o.x = 1, 2`
-  if (c0 === 44) {
-    let k = pos + 1;
-    while (k < text.length) {
+  // Multiple assignment on the same statement: `u.total, o.x = 1, 2` or `(u.total, o.x) = 1, 2`.
+  if (c0 === 44 || c0 === 41) {
+    let stmtStart = idx;
+    while (stmtStart > 0) {
+      const ch = text.charCodeAt(stmtStart - 1);
+      if (ch === 10 || ch === 13 || ch === 59) break;
+      stmtStart--;
+    }
+    let paren = 0;
+    let brack = 0;
+    let prevSig = 0;
+    let hadSpace = false;
+    for (let k = stmtStart; k < idx; k++) {
+      const ch = text.charCodeAt(k);
+      if (ch === 32 || ch === 9) {
+        hadSpace = true;
+        continue;
+      }
+      if (!isRubyLhsChar(ch)) return false;
+      if (ch === 40) {
+        if (isWordChar(prevSig)) return false;
+        paren++;
+      } else if (ch === 41) {
+        paren--;
+        if (paren < 0) return false;
+      } else if (ch === 91) {
+        brack++;
+      } else if (ch === 93) {
+        brack--;
+        if (brack < 0) return false;
+      } else if (hadSpace && isWordChar(prevSig) && isWordChar(ch)) {
+        return false;
+      }
+      prevSig = ch;
+      hadSpace = false;
+    }
+    if (brack !== 0 || (hadSpace && isWordChar(prevSig))) return false;
+    if (c0 === 41 && paren === 0) return false;
+    prevSig = 0;
+    hadSpace = false;
+    for (let k = pos; k < text.length; k++) {
       const ch = text.charCodeAt(k);
       if (ch === 10 || ch === 13 || ch === 59) return false;
       if (ch === 61) {
-        const prev = text.charCodeAt(k - 1);
         const next = text.charCodeAt(k + 1);
-        if (next !== 61 && next !== 62 && prev !== 33 && prev !== 60 && prev !== 62 && prev !== 61) return true;
+        return paren === 0 && brack === 0 && next !== 61 && next !== 62 && next !== 126;
       }
-      k++;
+      if (ch === 32 || ch === 9) {
+        hadSpace = true;
+        continue;
+      }
+      if (!isRubyLhsChar(ch)) return false;
+      if (ch === 40) {
+        if (isWordChar(prevSig)) return false;
+        paren++;
+      } else if (ch === 41) {
+        paren--;
+        if (paren < 0) return false;
+      } else if (ch === 91) {
+        brack++;
+      } else if (ch === 93) {
+        brack--;
+        if (brack < 0) return false;
+      } else if (hadSpace && isWordChar(prevSig) && isWordChar(ch)) {
+        return false;
+      }
+      prevSig = ch;
+      hadSpace = false;
     }
   }
   return false;
@@ -458,7 +517,7 @@ function hasExactName(text: string, raw: string): boolean {
         // Direct symbol/string reference `:name=` or `"name="`
         if (text.charCodeAt(j) === 61 && idx > 0 && (text.charCodeAt(idx - 1) === 58 || text.charCodeAt(idx - 1) === 34 || text.charCodeAt(idx - 1) === 39)) return true;
         while (j < text.length && (text.charCodeAt(j) === 32 || text.charCodeAt(j) === 9)) j++;
-        if (j < text.length && isRubySetterOp(text, j)) return true;
+        if (j < text.length && isRubySetterOp(text, idx, j)) return true;
       }
       idx = text.indexOf(base, idx + 1);
     }
@@ -482,7 +541,7 @@ export function searchUnread(args: {
   asked: readonly Asked[];
   facts: Iterable<FileFacts>;
   fileFacts?: readonly FileFactsEntry[];
-  resolveModule?: (file: string, spec: string) => string | null;
+  resolveModule?: (file: string, spec: string, isBase?: boolean) => string | null;
   defaultExports: ReadonlyMap<string, string>;
   structuralReasons?: ReadonlyMap<string, string>;
   reader: RepoReader;
