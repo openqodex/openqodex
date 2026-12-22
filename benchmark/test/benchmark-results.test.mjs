@@ -125,11 +125,9 @@ it("publishes only the current accepted non-control groups", () => {
   expect(page(root).split("\n").filter((l) => l.startsWith("| ") && l.includes("/releases/download/")).length).toBe(groups.length);
   for (const [, { runId }] of groups) expect(page(root)).toContain(`[${runId}]`);
   // Internal plain-agent control baselines stay in accepted.json and off public docs and README.
-  for (const [, { runId }] of controlGroups) {
-    expect(page(root)).not.toContain(runId);
-    expect(readFileSync(join(root, "README.md"), "utf8")).not.toContain(runId);
-  }
-  expect(page(root)).not.toContain("control-graph-off");
+  for (const [, { runId }] of controlGroups) expect(page(root)).not.toContain(runId);
+  // The README names a run by its config, never by its run id.
+  for (const text of [page(root), readFileSync(join(root, "README.md"), "utf8")]) expect(text).not.toContain("control-graph-off");
   // A legacy run that no group points at.
   expect(page(root)).not.toContain("2026-10-08-752b77f");
 });
