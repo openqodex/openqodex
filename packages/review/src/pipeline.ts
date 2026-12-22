@@ -9,7 +9,7 @@ import { loadLensCatalog, safeGit, selectLensesForDiff } from "@openqodex/core";
 import type { Change, Config, HotSpot, ImpactSummary, ResolveTool, RuleCoverage, ScanResult, ScannerSource, SelectedLens, WholeRepo } from "@openqodex/core";
 import { buildGraph, detectImpact, emptyImpact, hotSymbols, isManifest, langOf } from "@openqodex/graph";
 import type { Graph, GraphStore, Lease, ListedFile } from "@openqodex/graph";
-import { customAdapters, repoInventory, runScanners } from "@openqodex/scanners";
+import { customAdapters, disabledCustomAdapters, repoInventory, runScanners } from "@openqodex/scanners";
 import { redactStored } from "./redact.js";
 
 export type PipelineResult = {
@@ -87,6 +87,7 @@ export type ScanHost = {
   onScan?: (scan: ScanResult) => void;
   scratchRoot?: string;
   concurrency?: number;
+  customScanners: "approved" | "off";
 };
 
 // The most of a base version a scanner is given through a base reader.
@@ -126,7 +127,13 @@ export async function scanChange<C extends Change>(args: {
     resolveTool: host.resolveTool,
     // Approvals and the scanner list belong to the developer's repository and
     // its config; an approved scanner runs in workDir, where the files are.
-    custom: config.custom.length > 0 ? customAdapters(repoRoot, config) : [],
+    // Server reviews pass customScanners: "off" and never read trust.json.
+    custom:
+      config.custom.length > 0
+        ? host.customScanners === "approved"
+          ? customAdapters(repoRoot, config)
+          : disabledCustomAdapters(config)
+        : [],
     only: args.only,
     skip: args.skip,
     onProgress: host.onProgress,

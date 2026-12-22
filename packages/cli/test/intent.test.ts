@@ -87,7 +87,16 @@ const standIn = (() => {
 })();
 const tools: ResolveTool = async () => ({ ok: true, tool: { path: standIn, version: "0.0.0", env: {} } });
 const noScanner: ResolveTool = async () => ({ ok: false, status: "not_installed", reason: "gitleaks is not installed" });
-const own = (dir: string, baseSha: string, over: Partial<IntentQuery> = {}): IntentQuery => ({ repoRoot: dir, baseSha, target: null, pullRequest: null, uncommitted: false, ...over });
+const own = (dir: string, baseSha: string, over: Partial<IntentQuery> = {}): IntentQuery => ({
+  repoRoot: dir,
+  baseSha,
+  headSha: git(dir, "rev-parse", "HEAD"),
+  uncommittedEdits: false,
+  target: null,
+  pullRequest: null,
+  uncommitted: false,
+  ...over,
+});
 
 const TWO_PARAGRAPHS = "Keep the group count when a group is deleted\n\nThe count read the group model directly and threw for a group another request had just removed.\n\nNow a missing group counts as zero, in all three overloads.";
 
@@ -120,16 +129,17 @@ describe("stated intent", () => {
     expect(await statedIntent({ resolveTool: tools })(own(r.dir, r.base))).toEqual({ item: null, notes: [] });
   });
 
-  it("4. says so when uncommitted edits sit on top of the commits, and not for OpenQodex's own folder", async () => {
+  it("4. says so when uncommittedEdits is set, and reads commits up to the captured headSha", async () => {
     const r = base();
     commit(r.dir, "a.txt", "two\n", "Committed part");
-    mkdirSync(join(r.dir, ".openqodex"));
-    writeFileSync(join(r.dir, ".openqodex/config.yaml"), "review:\n  stages: false\n");
-    expect((await statedIntent({ resolveTool: tools })(own(r.dir, r.base))).item?.source).toBe("Commit messages");
-    writeFileSync(join(r.dir, "new.txt"), "new\n");
-    const answer = await statedIntent({ resolveTool: tools })(own(r.dir, r.base));
-    expect(answer.item?.source).toBe("Commit messages. Uncommitted changes are also in this review.");
-    expect(answer.item?.text).toBe("Committed part");
+    const capturedHead = git(r.dir, "rev-parse", "HEAD");
+    commit(r.dir, "b.txt", "three\n", "Later commit after snapshot");
+    const clean = await statedIntent({ resolveTool: tools })(own(r.dir, r.base, { headSha: capturedHead, uncommittedEdits: false }));
+    expect(clean.item?.source).toBe("Commit messages");
+    expect(clean.item?.text).toBe("Committed part");
+    const dirty = await statedIntent({ resolveTool: tools })(own(r.dir, r.base, { headSha: capturedHead, uncommittedEdits: true }));
+    expect(dirty.item?.source).toBe("Commit messages. Uncommitted changes are also in this review.");
+    expect(dirty.item?.text).toBe("Committed part");
   });
 
   it("5. takes the intent file over the pull request's text, and that over its commits", async () => {

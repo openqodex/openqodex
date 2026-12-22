@@ -284,33 +284,73 @@ describe("Part 3: unchanged untracked skip, early scope notice, --committed, and
     }
   });
 
-  it("intent.ts respects --tracked-only and --committed scope flags", async () => {
+  it("intent respects --tracked-only, --committed, .openqodex/ exclusions, and ignores commits made during the scan (issue 523)", async () => {
     const s = sandbox({ "a.ts": "export const a = 1;\n" });
     const baseSha = git(s.repo, "rev-parse", "HEAD").trim();
     writeFileSync(join(s.repo, "a.ts"), "export const a = 2;\n");
     git(s.repo, "add", "a.ts");
-    git(s.repo, "commit", "-q", "-m", "Add feature A");
+    git(s.repo, "commit", "-q", "-m", "First change");
 
-    // Add an untracked scratch file only (tracked tree is clean).
-    writeFileSync(join(s.repo, "scratch.ts"), "export const scratch = true;\n");
-    mkdirSync(join(s.repo, ".openqodex"), { recursive: true });
-
+    const config = { ...DEFAULT_CONFIG, stages: false };
     const resolveTool: ResolveTool = async () => ({ ok: true, tool: { path: standInGitleaks, version: "0.0.0", env: {} } });
-    const ask = statedIntent({ resolveTool });
 
-    const defaultRes = await ask({ repoRoot: s.repo, baseSha, target: null, pullRequest: null, uncommitted: false });
-    expect(defaultRes.item?.source).toBe("Commit messages. Uncommitted changes are also in this review.");
+    const runBrief = async (scope: { trackedOnly?: boolean; committed?: boolean }, toolResolver: ResolveTool = resolveTool) => {
+      const briefs: string[] = [];
+      const res = await runReviewCore(
+        { repoRoot: s.repo, config, scope: { base: baseSha, ...scope }, only: ["gitleaks"], noGraph: true, reviewer: "claude", web: false, timeoutMs: 60_000, runtimeVersion: "test" },
+        {
+          drivers: [makeFakeDriver(briefs)],
+          snapshots: laptopSnapshots(true),
+          resolveTool: toolResolver,
+          resolveTarget: async () => { throw new Error("unused"); },
+          intent: statedIntent({ resolveTool }),
+          instructions: () => ({ text: "", hash: null }),
+          now: Date.now,
+          onEvent: () => {},
+        },
+      );
+      expect(res.ended).toBe("reviewed");
+      return briefs[0]!;
+    };
 
-    const trackedRes = await ask({ repoRoot: s.repo, baseSha, target: null, pullRequest: null, uncommitted: false, trackedOnly: true });
-    expect(trackedRes.item?.source).toBe("Commit messages");
+    // Uncommitted files inside .openqodex/ do not mark uncommitted edits.
+    mkdirSync(join(s.repo, ".openqodex"), { recursive: true });
+    writeFileSync(join(s.repo, ".openqodex/config.yaml"), "review:\n  stages: false\n");
+    const withStateDir = await runBrief({});
+    expect(withStateDir).toContain("First change");
+    expect(withStateDir).not.toContain("Uncommitted changes are also in this review.");
 
-    // Now also add an uncommitted tracked edit.
+    // A commit and uncommitted edit created during the scan must not leak into stated intent.
+    let mutated = false;
+    const racingResolver: ResolveTool = async (name) => {
+      if (!mutated) {
+        mutated = true;
+        writeFileSync(join(s.repo, "later.ts"), "export const later = 1;\n");
+        git(s.repo, "add", "later.ts");
+        git(s.repo, "commit", "-q", "-m", "Made during the review");
+        writeFileSync(join(s.repo, "dirty.ts"), "export const dirty = 1;\n");
+      }
+      return resolveTool(name);
+    };
+    const raced = await runBrief({}, racingResolver);
+    expect(raced).toContain("First change");
+    expect(raced).not.toContain("Made during the review");
+    expect(raced).not.toContain("Uncommitted changes are also in this review.");
+
+    // Untracked scratch file triggers the uncommitted note by default, but not with --tracked-only or --committed.
+    const defaultRes = await runBrief({});
+    expect(defaultRes).toContain("Uncommitted changes are also in this review.");
+
+    const trackedRes = await runBrief({ trackedOnly: true });
+    expect(trackedRes).not.toContain("Uncommitted changes are also in this review.");
+
+    // Uncommitted tracked edit triggers the note with --tracked-only, but not with --committed.
     writeFileSync(join(s.repo, "a.ts"), "export const a = 3;\n");
-    const trackedWithEdit = await ask({ repoRoot: s.repo, baseSha, target: null, pullRequest: null, uncommitted: false, trackedOnly: true });
-    expect(trackedWithEdit.item?.source).toBe("Commit messages. Uncommitted changes are also in this review.");
+    const trackedWithEdit = await runBrief({ trackedOnly: true });
+    expect(trackedWithEdit).toContain("Uncommitted changes are also in this review.");
 
-    const committedRes = await ask({ repoRoot: s.repo, baseSha, target: null, pullRequest: null, uncommitted: false, committed: true });
-    expect(committedRes.item?.source).toBe("Commit messages");
+    const committedRes = await runBrief({ committed: true });
+    expect(committedRes).not.toContain("Uncommitted changes are also in this review.");
   });
 
   it("refuses combining --committed with --agent", async () => {

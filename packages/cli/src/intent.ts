@@ -25,7 +25,7 @@ import { execFile } from "node:child_process";
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
-import { OpenQodexError, STATE_DIR, plainText, redactSecrets, safeGitEnv } from "@openqodex/core";
+import { OpenQodexError, plainText, redactSecrets, safeGitEnv } from "@openqodex/core";
 import type { ContextItem, ResolveTool } from "@openqodex/core";
 import { INTENT_LEFT_OUT, textSecrets } from "@openqodex/review";
 import type { IntentAnswer, IntentQuery } from "@openqodex/review";
@@ -114,18 +114,12 @@ async function source(q: IntentQuery, file: IntentFile | null): Promise<{ text: 
     return { text: await commitMessages(q.repoRoot, q.target.merge_base, q.target.head_sha), source: "Commit messages" };
   }
   if (q.uncommitted) return null;
-  const text = await commitMessages(q.repoRoot, q.baseSha, "HEAD");
+  const text = await commitMessages(q.repoRoot, q.baseSha, q.headSha);
   if (text === "") return null;
   // --committed reviews base..HEAD only, so uncommitted edits and untracked
   // files are never part of the review.
   if (q.committed) return { text, source: "Commit messages" };
-  // Edits or new files git does not ignore, outside .openqodex/, which the
-  // change leaves out as it does here. With --tracked-only, untracked files
-  // are excluded from the review so they must not trigger the uncommitted note.
-  const untrackedArg = q.trackedOnly ? "--untracked-files=no" : "--untracked-files=all";
-  const status = await git(q.repoRoot, ["status", "--porcelain", "-z", untrackedArg, "--", ".", `:(top,exclude)${STATE_DIR}`]);
-  const more = status !== null && status !== "";
-  return { text, source: more ? "Commit messages. Uncommitted changes are also in this review." : "Commit messages" };
+  return { text, source: q.uncommittedEdits ? "Commit messages. Uncommitted changes are also in this review." : "Commit messages" };
 }
 
 // The hook the review core asks once the change is known (ReviewDeps.intent).
