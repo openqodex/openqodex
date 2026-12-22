@@ -497,8 +497,9 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
   const meta = store ? asPredictMeta(store.readMeta()?.predict ?? null) : null;
   const config = { budgetMs, maxFiles, maxFileBytes, maxHeapMb: Math.round(maxHeap / 1024 / 1024) };
   const versions = { model: MODEL_VERSION, extractor: EXTRACTOR_VERSION, resolver: RESOLVER_VERSION, policy: POLICY_VERSION };
-  // What a kept index was resolved from (captureDigest above).
-  const digest = captureDigest({ inv, only: args.only ?? null, maxFileBytes, reads: traced.entries(), model });
+  // What a kept index was resolved from (captureDigest above). Recomputed
+  // below if any file changes between inventory listing and reading.
+  let digest = captureDigest({ inv, only: args.only ?? null, maxFileBytes, reads: traced.entries(), model });
 
   // ---------- the kept index of this very capture ----------
   // A question on a work tree the folder already holds a complete build
@@ -924,6 +925,25 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
     if (changed > 0) reasons.push(`${plural(changed, "facts file")} in the graph folder differed from what openqodex recorded and ${changed === 1 ? "was" : "were"} parsed again`);
     stage("assemble");
 
+    // If a file changed between inventory listing and reading, recompute the
+    // digest from the blobs actually read so the graph's digest matches its
+    // contents (never calling a reverted work tree "unchanged").
+    if (changedDuringBuild > 0) {
+      digest = captureDigest({
+        inv: {
+          ...inv,
+          entries: inv.entries.map((entry) => {
+            const got = keys.get(entry.path);
+            return got ? { ...entry, blob: got.blob } : entry;
+          }),
+        },
+        only: args.only ?? null,
+        maxFileBytes,
+        reads: traced.entries(),
+        model,
+      });
+    }
+
     const durationMs = Math.round(now() - started);
     const graph: Graph = {
       repoRoot: args.repoRoot,
@@ -976,11 +996,18 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
     // Complete: nothing a later build of the same files could add. A file
     // over the size cap, or one the parser rejects, is left out the same way
     // every time; one cut by the budget, the parse cap, the memory bound or
-    // a slow parse, or one that vanished while it was read, is not. Nor is
-    // a build whose project model lacks a manifest or tsconfig that can hide
-    // a relation: its index is never loaded as if nothing were missing.
+    // a slow parse, or one that vanished or changed while it was read, is not.
+    // Nor is a build whose project model lacks a manifest or tsconfig that can
+    // hide a relation: its index is never loaded as if nothing were missing.
     const later = new Set<NotRead["reason"]>(["budget", "parse-cap", "memory", "slow-parse", "unreadable"]);
-    const complete = !notRead.some((n) => later.has(n.reason)) && resolved.budgetFiles.length === 0 && !resolved.escapesCut && !budgetStopped && !heapStopped && hidingGaps.length === 0;
+    const complete =
+      changedDuringBuild === 0 &&
+      !notRead.some((n) => later.has(n.reason)) &&
+      resolved.budgetFiles.length === 0 &&
+      !resolved.escapesCut &&
+      !budgetStopped &&
+      !heapStopped &&
+      hidingGaps.length === 0;
     // Under the five-second line too, a complete build of the work tree keeps
     // its index, so the next question on the same tree loads it (the kept
     // index above), but only when what it says is what any build of these
