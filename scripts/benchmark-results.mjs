@@ -230,7 +230,7 @@ export function renderResults(index) {
     "",
     `The chart shows one accepted run: ${reviewer(top.g)} with ${modelName(top.e, top.g)} on openqodex ${cliVersion(top.e)}, run on ${runDate(top.e)}. ` +
       `Each number adds up ${top.e.repeat} repeats of every case, and repeats of one case can give different results. ` +
-      "The table shows selected accepted runs. [The full results](https://github.com/openqodex/openqodex/blob/main/docs/benchmark-results.md) list every accepted run.",
+      "The table shows selected accepted runs. [The full results](https://github.com/openqodex/openqodex/blob/main/docs/benchmark-results.md) list every accepted OpenQodex run. Runs of Claude Code without OpenQodex are a control. They are not on that page and stay in [`benchmark/index`](https://github.com/openqodex/openqodex/tree/main/benchmark/index).",
     "",
     ...(plain.length ? [table(["Reviewer", "Model", "Cases", "Issue recall", "Precision", "Clean rate", "Cost per review", "openqodex", "Run date"], plain.map((r) => [
       `${reviewer(r.g)} (${r.g.config})`, modelName(r.e, r.g), cases.get(r), tuned(r.e, recall(r.s)), precisionRange(r.s), ratio(r.s.controls), cost(r.s), cliVersion(r.e), runDate(r.e),
