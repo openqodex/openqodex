@@ -53,16 +53,7 @@
               "id": "squawk:require-concurrent-index-creation"
             },
             {
-              "id": "trivy:KSV-0001"
-            },
-            {
               "id": "trivy:KSV-0017"
-            },
-            {
-              "id": "kube-linter:privileged-container"
-            },
-            {
-              "id": "checkov:CKV_K8S_20"
             },
             {
               "id": "kube-linter:privilege-escalation-container"
@@ -340,7 +331,7 @@
           "ruleId": "bandit:B608",
           "level": "warning",
           "message": {
-            "text": "Planted problem number 17: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
+            "text": "Planted problem number 15: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
           },
           "locations": [
             {
@@ -487,60 +478,10 @@
           }
         },
         {
-          "ruleId": "trivy:KSV-0001",
-          "level": "error",
-          "message": {
-            "text": "Planted problem number 1: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
-          },
-          "locations": [
-            {
-              "physicalLocation": {
-                "artifactLocation": {
-                  "uri": "deploy/deployment.yaml"
-                },
-                "region": {
-                  "startLine": 41,
-                  "endLine": 41
-                }
-              }
-            }
-          ],
-          "properties": {
-            "severity": "major",
-            "category": "maintainability",
-            "confidence": 1
-          }
-        },
-        {
           "ruleId": "trivy:KSV-0017",
           "level": "error",
           "message": {
-            "text": "Planted problem number 1: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
-          },
-          "locations": [
-            {
-              "physicalLocation": {
-                "artifactLocation": {
-                  "uri": "deploy/deployment.yaml"
-                },
-                "region": {
-                  "startLine": 41,
-                  "endLine": 41
-                }
-              }
-            }
-          ],
-          "properties": {
-            "severity": "major",
-            "category": "maintainability",
-            "confidence": 1
-          }
-        },
-        {
-          "ruleId": "kube-linter:privileged-container",
-          "level": "error",
-          "message": {
-            "text": "Planted problem number 5: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
+            "text": "Planted problem number 4: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
           },
           "locations": [
             {
@@ -551,31 +492,6 @@
                 "region": {
                   "startLine": 42,
                   "endLine": 42
-                }
-              }
-            }
-          ],
-          "properties": {
-            "severity": "major",
-            "category": "maintainability",
-            "confidence": 1
-          }
-        },
-        {
-          "ruleId": "checkov:CKV_K8S_20",
-          "level": "error",
-          "message": {
-            "text": "Planted problem number 6: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
-          },
-          "locations": [
-            {
-              "physicalLocation": {
-                "artifactLocation": {
-                  "uri": "deploy/deployment.yaml"
-                },
-                "region": {
-                  "startLine": 43,
-                  "endLine": 43
                 }
               }
             }
@@ -615,7 +531,7 @@
           "ruleId": "checkov:CKV_AWS_24",
           "level": "error",
           "message": {
-            "text": "Planted problem number 4: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
+            "text": "Planted problem number 5: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
           },
           "locations": [
             {
@@ -640,7 +556,7 @@
           "ruleId": "trivy:AWS-0107",
           "level": "error",
           "message": {
-            "text": "Planted problem number 4: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
+            "text": "Planted problem number 5: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
           },
           "locations": [
             {
@@ -675,7 +591,7 @@
                 },
                 "region": {
                   "startLine": 11,
-                  "endLine": 11
+                  "endLine": 17
                 }
               }
             }
@@ -690,7 +606,7 @@
           "ruleId": "shellcheck:SC2115",
           "level": "warning",
           "message": {
-            "text": "Planted problem number 16: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
+            "text": "Planted problem number 14: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
           },
           "locations": [
             {
@@ -715,7 +631,7 @@
           "ruleId": "shellcheck:SC2086",
           "level": "warning",
           "message": {
-            "text": "Planted problem number 16: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
+            "text": "Planted problem number 14: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
           },
           "locations": [
             {
@@ -808,12 +724,12 @@
             "started_at": "<TIMESTAMP>",
             "ended_at": "<TIMESTAMP>",
             "duration_ms": "<DURATION_MS>",
-            "rounds": 8,
+            "rounds": 7,
             "usage": {
-              "turns": 8,
-              "input_tokens": 8000,
-              "output_tokens": 4000,
-              "fresh_input_tokens": 8000,
+              "turns": 7,
+              "input_tokens": 7000,
+              "output_tokens": 3500,
+              "fresh_input_tokens": 7000,
               "cache_read_tokens": 0,
               "cost_usd": null
             },
@@ -918,19 +834,6 @@
                 "failure": null
               },
               {
-                "role": "verifier:u1:6",
-                "rounds": 1,
-                "usage": {
-                  "turns": 1,
-                  "input_tokens": 1000,
-                  "output_tokens": 500,
-                  "fresh_input_tokens": 1000,
-                  "cache_read_tokens": 0,
-                  "cost_usd": null
-                },
-                "failure": null
-              },
-              {
                 "role": "verifier:reconcile",
                 "rounds": 1,
                 "usage": {
@@ -952,8 +855,8 @@
             "after": "d7671c3b2aa99a1abceb0a079ee5573072107249bf8475d736d4edda65c75edb"
           },
           "candidates": {
-            "total": 25,
-            "disposed": 25
+            "total": 22,
+            "disposed": 22
           },
           "coverage": {
             "hunks": 18,

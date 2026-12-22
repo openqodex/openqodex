@@ -9,9 +9,10 @@
 The current folder holds a frozen copy of the code under review, with the change applied. Read it only through the tools you were given; it is the only place you can read, and you never run the repository's code.
 OpenQodex replaced every value the secret scanner matched with `[redacted]`, in this copy and in the diff. Treat `[redacted]` as a real value you cannot see, never as a placeholder or a missing value; raise no finding about the masking itself.
 
-## The file
+## The files
 
-deploy/deployment.yaml
+- deploy/deployment.yaml
+- infra/main.tf
 
 ### h12 deploy/deployment.yaml 41-43
 
@@ -33,45 +34,168 @@ index 2b19723..766dc16 100644
                drop: ["ALL"]
 ```
 
+### h13 infra/main.tf 27-28
+
+```diff
+diff --git a/infra/main.tf b/infra/main.tf
+index 8dbf18e..1ad9982 100644
+--- a/infra/main.tf
++++ b/infra/main.tf
+@@ -24,7 +24,8 @@
+     from_port   = 22
+     to_port     = 22
+     protocol    = "tcp"
+-    cidr_blocks = ["203.0.113.0/24"]
++    # Open while the office VPN is down.
++    cidr_blocks = ["0.0.0.0/0"]
+   }
+ 
+   egress {
+```
+
 ## What this change reaches
 
 Built on this machine from 4 files of 4 eligible files in <SECONDS> s, fresh from cached facts; 6 call sites in the repository could not be bound.
-Scoped to these files (10 other changed files omitted; full graph in `.openqodex-review/graph/index.md`).
+Scoped to these files (9 other changed files omitted; full graph in `.openqodex-review/graph/index.md`).
 
 The change touches no function, method, class or type in a TypeScript, JavaScript, Python, Go, Ruby or Java file, so there is no caller to trace.
 
+## Code around the change
+
+The identifiers on the changed lines, and where the repository declares and uses them. Graph entries are certain callers; name matches are unverified. Read the other side of every changed call here before judging it.
+
+### infra/main.tf
+
+#### cidr\_blocks: 1 snapshot files
+
+used at infra/main.tf:36 (by name, unverified: the same name may be another thing)
+
+```
+34	    to_port     = 443
+35	    protocol    = "tcp"
+36	    cidr_blocks = ["10.0.0.0/16"]
+37	  }
+38	}
+```
+
+#### office: 1 snapshot files
+
+used at infra/main.tf:23 (by name, unverified: the same name may be another thing)
+
+```
+21	
+22	  ingress {
+23	    description = "SSH from the office"
+24	    from_port   = 22
+25	    to_port     = 22
+```
+
+#### the: 7 snapshot files
+
+used at deploy/deployment.yaml:63 (by name, unverified: the same name may be another thing)
+
+```
+61	              port: 5000
+62	---
+63	# Only port 5000 of the API pods takes traffic.
+64	apiVersion: networking.k8s.io/v1
+65	kind: NetworkPolicy
+```
+
+used at infra/main.tf:14 (by name, unverified: the same name may be another thing)
+
+```
+12	variable "vpc_id" {
+13	  type        = string
+14	  description = "The VPC the shop API runs in."
+15	}
+16	
+```
+
+used at infra/main.tf:19 (by name, unverified: the same name may be another thing)
+
+```
+17	resource "aws_security_group" "api" {
+18	  name        = "shop-api"
+19	  description = "Traffic to the shop API hosts"
+20	  vpc_id      = var.vpc_id
+21	
+```
+
+used at infra/main.tf:23 (by name, unverified: the same name may be another thing)
+
+```
+21	
+22	  ingress {
+23	    description = "SSH from the office"
+24	    from_port   = 22
+25	    to_port     = 22
+```
+
+used at infra/main.tf:32 (by name, unverified: the same name may be another thing)
+
+```
+30	
+31	  egress {
+32	    description = "HTTPS to the package mirrors"
+33	    from_port   = 443
+34	    to_port     = 443
+```
+
+used at infra/main.tf:42 (by name, unverified: the same name may be another thing)
+
+```
+40	variable "subnet_id" {
+41	  type        = string
+42	  description = "The private subnet the shop API hosts run in."
+43	}
+44	
+```
+
+used at package.json:5 (by name, unverified: the same name may be another thing)
+
+```
+3	  "version": "1.0.0",
+4	  "private": true,
+5	  "description": "Front-end helpers for the demo shop.",
+6	  "dependencies": {
+7	    "lodash": "4.17.15"
+```
+
+used at scripts/deploy.sh:2 (by name, unverified: the same name may be another thing)
+
+```
+1	#!/usr/bin/env bash
+2	# Copies the app to the deploy folder and lists what was deployed.
+3	set -euo pipefail
+4	
+```
+
+used at db/migrations/001\_create\_items.sql:1 (by name, unverified: the same name may be another thing)
+
+```
+1	-- The items table of the production Postgres database.
+2	CREATE TABLE IF NOT EXISTS items (
+3	    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+```
+
+
 ## Candidates to verify
-
-### c14 (scanner)
-
-- Token: trivy:KSV-0001
-- Message: Can elevate its own privileges: Container 'api' of Deployment 'shop-api' should set 'securityContext.allowPrivilegeEscalation' to false
-- Location: deploy/deployment.yaml:41
-- Severity: minor
-- Category: maintainability
 
 ### c4 (scanner)
 
 - Token: trivy:KSV-0017
 - Message: Privileged: Container 'api' of Deployment 'shop-api' should set 'securityContext.privileged' to false
-- Location: deploy/deployment.yaml:41
-- Severity: major
-- Category: maintainability
-
-### c6 (scanner)
-
-- Token: kube-linter:privileged-container
-- Message: container "api" is privileged. Do not run your container as privileged unless it is required.
 - Location: deploy/deployment.yaml:42
 - Severity: major
 - Category: maintainability
 
-### k9 (finder)
+### k8 (finder)
 
 - Raised by: finder:u1:all
 - Category: bug
 - Location: deploy/deployment.yaml:42-42
-- Title: Planted problem number 5
+- Title: Planted problem number 4
 - Claim: This changed line introduces an unsafe operation.
 
 deploy/deployment.yaml:42
@@ -79,15 +203,7 @@ deploy/deployment.yaml:42
             privileged: true
 ```
 
-### c15 (scanner)
-
-- Token: checkov:CKV_K8S_20
-- Message: Containers should not run with allowPrivilegeEscalation
-- Location: deploy/deployment.yaml:43
-- Severity: minor
-- Category: maintainability
-
-### c7 (scanner)
+### c6 (scanner)
 
 - Token: kube-linter:privilege-escalation-container
 - Message: container "api" has AllowPrivilegeEscalation set to true. Ensure containers do not allow privilege escalation by setting allowPrivilegeEscalation=false, privileged=false and removing CAP_SYS_ADMIN capability. See https://kubernetes.io/docs/tasks/configure-pod-container/security-context/ for more details.
@@ -95,7 +211,7 @@ deploy/deployment.yaml:42
 - Severity: major
 - Category: maintainability
 
-### k10 (finder)
+### k9 (finder)
 
 - Raised by: finder:u1:all
 - Category: bug
@@ -106,6 +222,35 @@ deploy/deployment.yaml:42
 deploy/deployment.yaml:43
 ```
             allowPrivilegeEscalation: true
+```
+
+### c13 (scanner)
+
+- Token: checkov:CKV_AWS_24
+- Message: Ensure no security groups allow ingress from 0.0.0.0:0 to port 22
+- Location: infra/main.tf:28
+- Severity: minor
+- Category: maintainability
+
+### c5 (scanner)
+
+- Token: trivy:AWS-0107
+- Message: Security groups should not allow unrestricted ingress to SSH or RDP from any IP address: Security group rule allows unrestricted ingress from any IP address.
+- Location: infra/main.tf:28
+- Severity: major
+- Category: maintainability
+
+### k10 (finder)
+
+- Raised by: finder:u1:all
+- Category: bug
+- Location: infra/main.tf:28-28
+- Title: Planted problem number 5
+- Claim: This changed line introduces an unsafe operation.
+
+infra/main.tf:28
+```
+    cidr_blocks = ["0.0.0.0/0"]
 ```
 
 
@@ -174,16 +319,16 @@ The example's code and claims are illustrations. Use the candidates and code fro
   "change_id": "597352237e51",
   "verdicts": [
     {
-      "id": "c14",
-      "reason": "deploy/deployment.yaml:41 builds SQL from request input without a bound parameter.",
+      "id": "c4",
+      "reason": "deploy/deployment.yaml:42 builds SQL from request input without a bound parameter.",
       "verdict": "confirmed",
       "duplicate_of": null,
       "severity": "critical",
       "category": "security",
       "confidence": 0.9,
       "file_path": "deploy/deployment.yaml",
-      "line_number": 41,
-      "line_end": 41,
+      "line_number": 42,
+      "line_end": 42,
       "title": "Query built from request input",
       "problem": "The search query puts q from the request straight into the SQL text.",
       "consequence": "Anyone who can call search can read or change every row.",

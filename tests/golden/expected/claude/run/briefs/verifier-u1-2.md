@@ -366,7 +366,7 @@ used at scripts/deploy.sh:2 (by name, unverified: the same name may be another t
 
 ## Candidates to verify
 
-### c23 (scanner)
+### c20 (scanner)
 
 - Token: hadolint:DL3015
 - Message: Avoid additional packages by specifying `--no-install-recommends`
@@ -408,7 +408,7 @@ Dockerfile:6
 ADD requirements.txt .
 ```
 
-### c13 (scanner)
+### c12 (scanner)
 
 - Token: hadolint:DL3042
 - Message: Avoid use of cache directory with pip. Use `pip install --no-cache-dir <package>`
@@ -508,7 +508,7 @@ The example's code and claims are illustrations. Use the candidates and code fro
   "change_id": "597352237e51",
   "verdicts": [
     {
-      "id": "c23",
+      "id": "c20",
       "reason": "Dockerfile:3 builds SQL from request input without a bound parameter.",
       "verdict": "confirmed",
       "duplicate_of": null,

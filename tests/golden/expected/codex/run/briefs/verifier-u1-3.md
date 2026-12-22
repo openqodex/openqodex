@@ -958,7 +958,7 @@ app/config.py:2
 STRIPE_KEY = "[redacted]"
 ```
 
-### c18 (scanner)
+### c15 (scanner)
 
 - Token: bandit:B608
 - Message: B608: Possible SQL injection vector through string-based query construction.
@@ -971,7 +971,7 @@ STRIPE_KEY = "[redacted]"
 - Raised by: finder:u1:all
 - Category: bug
 - Location: app/search.py:14-14
-- Title: Planted problem number 17
+- Title: Planted problem number 15
 - Claim: This changed line introduces an unsafe operation.
 
 app/search.py:14
@@ -992,7 +992,7 @@ app/server.py:23
     offset = page * PAGE_SIZE
 ```
 
-### c19 (scanner)
+### c16 (scanner)
 
 - Token: squawk:prefer-robust-stmts
 - Message: Missing `IF NOT EXISTS`, the migration can't be rerun if it fails part way through. Use an explicit name for a concurrently created index
@@ -1000,7 +1000,7 @@ app/server.py:23
 - Severity: nitpick
 - Category: maintainability
 
-### c20 (scanner)
+### c17 (scanner)
 
 - Token: squawk:require-lock-timeout
 - Message: Missing `set lock_timeout` before potentially slow SHARE lock operations Configure a `lock_timeout` before this statement. Statement requires: SHARE lock; blocking: writes, schema changes.
@@ -1008,7 +1008,7 @@ app/server.py:23
 - Severity: nitpick
 - Category: maintainability
 
-### c21 (scanner)
+### c18 (scanner)
 
 - Token: squawk:require-statement-timeout
 - Message: Missing `set statement_timeout` before potentially slow operations Configure a `statement_timeout` before this statement
@@ -1016,7 +1016,7 @@ app/server.py:23
 - Severity: nitpick
 - Category: maintainability
 
-### c9 (scanner)
+### c8 (scanner)
 
 - Token: squawk:require-concurrent-index-creation
 - Message: During normal index creation, table updates are blocked, but reads are still allowed. Use `concurrently` to avoid blocking writes.

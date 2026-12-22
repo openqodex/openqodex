@@ -553,7 +553,7 @@ used at scripts/deploy.sh:2 (by name, unverified: the same name may be another t
         run: echo "Testing ${{ github.event.pull_request.title }}"
 ```
 
-### c10 (scanner)
+### c9 (scanner)
 
 - Token: hadolint:DL3007
 - Message: Using latest is prone to errors if the image will ever update. Pin the version explicitly to a release tag
@@ -574,7 +574,7 @@ Dockerfile:1
 FROM python:latest
 ```
 
-### c11 (scanner)
+### c10 (scanner)
 
 - Token: hadolint:DL3008
 - Message: Pin versions in apt get install. Instead of `apt-get install <package>` use `apt-get install <package>=<version>`
@@ -582,7 +582,7 @@ FROM python:latest
 - Severity: minor
 - Category: maintainability
 
-### c12 (scanner)
+### c11 (scanner)
 
 - Token: hadolint:DL3014
 - Message: Use the `-y` switch to avoid manual input `apt-get -y install <package>`
@@ -590,7 +590,7 @@ FROM python:latest
 - Severity: minor
 - Category: maintainability
 
-### c22 (scanner)
+### c19 (scanner)
 
 - Token: hadolint:DL3009
 - Message: Delete the apt lists (/var/lib/apt/lists) after installing something

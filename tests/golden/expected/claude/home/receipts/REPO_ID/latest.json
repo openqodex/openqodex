@@ -10,7 +10,7 @@
   },
   "report": ".openqodex/reviews/<RUN_ID>/report.md",
   "html": "<DEMO>/.openqodex/reviews/<RUN_ID>/report.html",
-  "counts": "15 major, 13 minor",
+  "counts": "12 major, 13 minor",
   "missing": null,
   "written_at": "<TIMESTAMP>",
   "reviewer_policy": "a3f30843ee5388d319ec1829ea020ddeebd43f522312faf6e42e8a5269afdf95",

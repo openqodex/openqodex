@@ -85,20 +85,6 @@
       "durationMs": "<DURATION_MS>"
     },
     {
-      "callId": "verifier:u1:6-1",
-      "reviewer": "verifier:u1:6",
-      "purpose": "verify",
-      "attempt": 1,
-      "model": null,
-      "inputTokens": 1000,
-      "outputTokens": 500,
-      "freshInputTokens": 1000,
-      "cacheReadTokens": 0,
-      "costUsd": null,
-      "outcome": "ok",
-      "durationMs": "<DURATION_MS>"
-    },
-    {
       "callId": "verifier:reconcile-1",
       "reviewer": "verifier:reconcile",
       "purpose": "verify",
@@ -114,13 +100,13 @@
     }
   ],
   "totals": {
-    "attempts": 8,
-    "invoked": 8,
+    "attempts": 7,
+    "invoked": 7,
     "failed": 0,
     "refused": 0,
-    "inputTokens": 8000,
-    "outputTokens": 4000,
-    "freshInputTokens": 8000,
+    "inputTokens": 7000,
+    "outputTokens": 3500,
+    "freshInputTokens": 7000,
     "cacheReadTokens": 0,
     "cacheWriteTokens": null,
     "costUsd": null

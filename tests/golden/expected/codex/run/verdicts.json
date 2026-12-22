@@ -68,8 +68,8 @@
     "by": "verifier:u1:1",
     "verdict": "confirmed",
     "reason": "The planted operation is unsafe on this changed line.",
-    "duplicate_of": "c10",
-    "folded_into": "c10",
+    "duplicate_of": "c9",
+    "folded_into": "c9",
     "severity": "minor",
     "confidence": 1,
     "tier": "finding",
@@ -87,8 +87,8 @@
     "by": "verifier:u1:2",
     "verdict": "confirmed",
     "reason": "The planted operation is unsafe on this changed line.",
-    "duplicate_of": "c23",
-    "folded_into": "c23",
+    "duplicate_of": "c20",
+    "folded_into": "c20",
     "severity": "minor",
     "confidence": 1,
     "tier": "finding",
@@ -106,8 +106,8 @@
     "by": "verifier:u1:2",
     "verdict": "confirmed",
     "reason": "The planted operation is unsafe on this changed line.",
-    "duplicate_of": "c13",
-    "folded_into": "c13",
+    "duplicate_of": "c12",
+    "folded_into": "c12",
     "severity": "minor",
     "confidence": 1,
     "tier": "finding",
@@ -139,13 +139,13 @@
       "finder:u1:all"
     ],
     "title": "Planted problem number 4",
-    "file_path": "infra/main.tf",
-    "line_number": 28,
-    "by": "verifier:u1:5",
+    "file_path": "deploy/deployment.yaml",
+    "line_number": 42,
+    "by": "verifier:u1:4",
     "verdict": "confirmed",
     "reason": "The planted operation is unsafe on this changed line.",
-    "duplicate_of": "c16",
-    "folded_into": "c16",
+    "duplicate_of": "c4",
+    "folded_into": "c4",
     "severity": "major",
     "confidence": 1,
     "tier": "finding",
@@ -157,9 +157,9 @@
     "raised_by": [
       "finder:u1:all"
     ],
-    "title": "Planted problem number 5",
+    "title": "Planted problem number 6",
     "file_path": "deploy/deployment.yaml",
-    "line_number": 42,
+    "line_number": 43,
     "by": "verifier:u1:4",
     "verdict": "confirmed",
     "reason": "The planted operation is unsafe on this changed line.",
@@ -176,14 +176,14 @@
     "raised_by": [
       "finder:u1:all"
     ],
-    "title": "Planted problem number 6",
-    "file_path": "deploy/deployment.yaml",
-    "line_number": 43,
+    "title": "Planted problem number 5",
+    "file_path": "infra/main.tf",
+    "line_number": 28,
     "by": "verifier:u1:4",
     "verdict": "confirmed",
     "reason": "The planted operation is unsafe on this changed line.",
-    "duplicate_of": "c15",
-    "folded_into": "c15",
+    "duplicate_of": "c13",
+    "folded_into": "c13",
     "severity": "major",
     "confidence": 1,
     "tier": "finding",
@@ -198,11 +198,11 @@
     "title": "Planted problem number 7",
     "file_path": "scripts/deploy.sh",
     "line_number": 11,
-    "by": "verifier:u1:6",
+    "by": "verifier:u1:5",
     "verdict": "confirmed",
     "reason": "The planted operation is unsafe on this changed line.",
-    "duplicate_of": "c25",
-    "folded_into": "c25",
+    "duplicate_of": "c22",
+    "folded_into": "c22",
     "severity": "major",
     "confidence": 1,
     "tier": "finding",
@@ -214,14 +214,14 @@
     "raised_by": [
       "finder:u1:all"
     ],
-    "title": "Planted problem number 16",
+    "title": "Planted problem number 14",
     "file_path": "scripts/deploy.sh",
     "line_number": 7,
     "by": "verifier:u1:5",
     "verdict": "confirmed",
     "reason": "The planted operation is unsafe on this changed line.",
-    "duplicate_of": "c17",
-    "folded_into": "c17",
+    "duplicate_of": "c14",
+    "folded_into": "c14",
     "severity": "minor",
     "confidence": 1,
     "tier": "finding",
@@ -239,8 +239,8 @@
     "by": "verifier:u1:3",
     "verdict": "confirmed",
     "reason": "The planted operation is unsafe on this changed line.",
-    "duplicate_of": "c19",
-    "folded_into": "c19",
+    "duplicate_of": "c16",
+    "folded_into": "c16",
     "severity": "minor",
     "confidence": 1,
     "tier": "finding",
@@ -252,14 +252,14 @@
     "raised_by": [
       "finder:u1:all"
     ],
-    "title": "Planted problem number 17",
+    "title": "Planted problem number 15",
     "file_path": "app/search.py",
     "line_number": 14,
     "by": "verifier:u1:3",
     "verdict": "confirmed",
     "reason": "The planted operation is unsafe on this changed line.",
-    "duplicate_of": "c18",
-    "folded_into": "c18",
+    "duplicate_of": "c15",
+    "folded_into": "c15",
     "severity": "minor",
     "confidence": 1,
     "tier": "finding",
@@ -368,7 +368,7 @@
     ],
     "title": "Privileged: Container 'api' of Deployment 'shop-api' should set 'securityContext.privileged' to false",
     "file_path": "deploy/deployment.yaml",
-    "line_number": 41,
+    "line_number": 42,
     "by": "verifier:u1:4",
     "verdict": "confirmed",
     "reason": "The planted operation is unsafe on this changed line.",
@@ -388,25 +388,6 @@
     "title": "Security groups should not allow unrestricted ingress to SSH or RDP from any IP address: Security group rule allows unrestricted ingress from any IP address.",
     "file_path": "infra/main.tf",
     "line_number": 28,
-    "by": "verifier:u1:5",
-    "verdict": "confirmed",
-    "reason": "The planted operation is unsafe on this changed line.",
-    "duplicate_of": null,
-    "folded_into": null,
-    "severity": "major",
-    "confidence": 1,
-    "tier": "finding",
-    "outcome": "finding"
-  },
-  {
-    "id": "c6",
-    "kind": "scanner",
-    "raised_by": [
-      "kube-linter:privileged-container"
-    ],
-    "title": "container \"api\" is privileged. Do not run your container as privileged unless it is required.",
-    "file_path": "deploy/deployment.yaml",
-    "line_number": 42,
     "by": "verifier:u1:4",
     "verdict": "confirmed",
     "reason": "The planted operation is unsafe on this changed line.",
@@ -418,7 +399,7 @@
     "outcome": "finding"
   },
   {
-    "id": "c7",
+    "id": "c6",
     "kind": "scanner",
     "raised_by": [
       "kube-linter:privilege-escalation-container"
@@ -437,7 +418,7 @@
     "outcome": "finding"
   },
   {
-    "id": "c8",
+    "id": "c7",
     "kind": "scanner",
     "raised_by": [
       "shellcheck:SC2045"
@@ -445,7 +426,7 @@
     "title": "Iterating over ls output is fragile. Use globs.",
     "file_path": "scripts/deploy.sh",
     "line_number": 11,
-    "by": "verifier:u1:6",
+    "by": "verifier:u1:5",
     "verdict": "confirmed",
     "reason": "The planted operation is unsafe on this changed line.",
     "duplicate_of": null,
@@ -456,7 +437,7 @@
     "outcome": "finding"
   },
   {
-    "id": "c9",
+    "id": "c8",
     "kind": "scanner",
     "raised_by": [
       "squawk:require-concurrent-index-creation"
@@ -475,7 +456,7 @@
     "outcome": "finding"
   },
   {
-    "id": "c10",
+    "id": "c9",
     "kind": "scanner",
     "raised_by": [
       "hadolint:DL3007"
@@ -494,7 +475,7 @@
     "outcome": "finding"
   },
   {
-    "id": "c11",
+    "id": "c10",
     "kind": "scanner",
     "raised_by": [
       "hadolint:DL3008"
@@ -513,7 +494,7 @@
     "outcome": "finding"
   },
   {
-    "id": "c12",
+    "id": "c11",
     "kind": "scanner",
     "raised_by": [
       "hadolint:DL3014"
@@ -532,7 +513,7 @@
     "outcome": "finding"
   },
   {
-    "id": "c13",
+    "id": "c12",
     "kind": "scanner",
     "raised_by": [
       "hadolint:DL3042"
@@ -551,45 +532,7 @@
     "outcome": "finding"
   },
   {
-    "id": "c14",
-    "kind": "scanner",
-    "raised_by": [
-      "trivy:KSV-0001"
-    ],
-    "title": "Can elevate its own privileges: Container 'api' of Deployment 'shop-api' should set 'securityContext.allowPrivilegeEscalation' to false",
-    "file_path": "deploy/deployment.yaml",
-    "line_number": 41,
-    "by": "verifier:u1:4",
-    "verdict": "confirmed",
-    "reason": "The planted operation is unsafe on this changed line.",
-    "duplicate_of": null,
-    "folded_into": null,
-    "severity": "major",
-    "confidence": 1,
-    "tier": "finding",
-    "outcome": "finding"
-  },
-  {
-    "id": "c15",
-    "kind": "scanner",
-    "raised_by": [
-      "checkov:CKV_K8S_20"
-    ],
-    "title": "Containers should not run with allowPrivilegeEscalation",
-    "file_path": "deploy/deployment.yaml",
-    "line_number": 43,
-    "by": "verifier:u1:4",
-    "verdict": "confirmed",
-    "reason": "The planted operation is unsafe on this changed line.",
-    "duplicate_of": null,
-    "folded_into": null,
-    "severity": "major",
-    "confidence": 1,
-    "tier": "finding",
-    "outcome": "finding"
-  },
-  {
-    "id": "c16",
+    "id": "c13",
     "kind": "scanner",
     "raised_by": [
       "checkov:CKV_AWS_24"
@@ -597,7 +540,7 @@
     "title": "Ensure no security groups allow ingress from 0.0.0.0:0 to port 22",
     "file_path": "infra/main.tf",
     "line_number": 28,
-    "by": "verifier:u1:5",
+    "by": "verifier:u1:4",
     "verdict": "confirmed",
     "reason": "The planted operation is unsafe on this changed line.",
     "duplicate_of": null,
@@ -608,7 +551,7 @@
     "outcome": "finding"
   },
   {
-    "id": "c17",
+    "id": "c14",
     "kind": "scanner",
     "raised_by": [
       "shellcheck:SC2115"
@@ -627,7 +570,7 @@
     "outcome": "finding"
   },
   {
-    "id": "c18",
+    "id": "c15",
     "kind": "scanner",
     "raised_by": [
       "bandit:B608"
@@ -646,7 +589,7 @@
     "outcome": "finding"
   },
   {
-    "id": "c19",
+    "id": "c16",
     "kind": "scanner",
     "raised_by": [
       "squawk:prefer-robust-stmts"
@@ -665,7 +608,7 @@
     "outcome": "finding"
   },
   {
-    "id": "c20",
+    "id": "c17",
     "kind": "scanner",
     "raised_by": [
       "squawk:require-lock-timeout"
@@ -684,7 +627,7 @@
     "outcome": "finding"
   },
   {
-    "id": "c21",
+    "id": "c18",
     "kind": "scanner",
     "raised_by": [
       "squawk:require-statement-timeout"
@@ -703,7 +646,7 @@
     "outcome": "finding"
   },
   {
-    "id": "c22",
+    "id": "c19",
     "kind": "scanner",
     "raised_by": [
       "hadolint:DL3009"
@@ -722,7 +665,7 @@
     "outcome": "finding"
   },
   {
-    "id": "c23",
+    "id": "c20",
     "kind": "scanner",
     "raised_by": [
       "hadolint:DL3015"
@@ -741,7 +684,7 @@
     "outcome": "finding"
   },
   {
-    "id": "c24",
+    "id": "c21",
     "kind": "scanner",
     "raised_by": [
       "shellcheck:SC2086"
@@ -760,7 +703,7 @@
     "outcome": "finding"
   },
   {
-    "id": "c25",
+    "id": "c22",
     "kind": "scanner",
     "raised_by": [
       "shellcheck:SC2086"
@@ -768,7 +711,7 @@
     "title": "Double quote to prevent globbing and word splitting.",
     "file_path": "scripts/deploy.sh",
     "line_number": 11,
-    "by": "verifier:u1:6",
+    "by": "verifier:u1:5",
     "verdict": "confirmed",
     "reason": "The planted operation is unsafe on this changed line.",
     "duplicate_of": null,

@@ -11,28 +11,8 @@ OpenQodex replaced every value the secret scanner matched with `[redacted]`, in 
 
 ## The files
 
-- infra/main.tf
 - package-lock.json
 - scripts/deploy.sh
-
-### h13 infra/main.tf 27-28
-
-```diff
-diff --git a/infra/main.tf b/infra/main.tf
-index 8dbf18e..1ad9982 100644
---- a/infra/main.tf
-+++ b/infra/main.tf
-@@ -24,7 +24,8 @@
-     from_port   = 22
-     to_port     = 22
-     protocol    = "tcp"
--    cidr_blocks = ["203.0.113.0/24"]
-+    # Open while the office VPN is down.
-+    cidr_blocks = ["0.0.0.0/0"]
-   }
- 
-   egress {
-```
 
 ### h14 package-lock.json 11-11
 
@@ -104,128 +84,13 @@ index c4ee6c8..1baa846 100755
 ## What this change reaches
 
 Built on this machine from 4 files of 4 eligible files in <SECONDS> s, fresh from cached facts; 6 call sites in the repository could not be bound.
-Scoped to these files (8 other changed files omitted; full graph in `.openqodex-review/graph/index.md`).
+Scoped to these files (9 other changed files omitted; full graph in `.openqodex-review/graph/index.md`).
 
 The change touches no function, method, class or type in a TypeScript, JavaScript, Python, Go, Ruby or Java file, so there is no caller to trace.
 
 ## Code around the change
 
 The identifiers on the changed lines, and where the repository declares and uses them. Graph entries are certain callers; name matches are unverified. Read the other side of every changed call here before judging it.
-
-### infra/main.tf
-
-#### cidr\_blocks: 1 snapshot files
-
-used at infra/main.tf:36 (by name, unverified: the same name may be another thing)
-
-```
-34	    to_port     = 443
-35	    protocol    = "tcp"
-36	    cidr_blocks = ["10.0.0.0/16"]
-37	  }
-38	}
-```
-
-#### office: 1 snapshot files
-
-used at infra/main.tf:23 (by name, unverified: the same name may be another thing)
-
-```
-21	
-22	  ingress {
-23	    description = "SSH from the office"
-24	    from_port   = 22
-25	    to_port     = 22
-```
-
-#### the: 7 snapshot files
-
-used at deploy/deployment.yaml:63 (by name, unverified: the same name may be another thing)
-
-```
-61	              port: 5000
-62	---
-63	# Only port 5000 of the API pods takes traffic.
-64	apiVersion: networking.k8s.io/v1
-65	kind: NetworkPolicy
-```
-
-used at infra/main.tf:14 (by name, unverified: the same name may be another thing)
-
-```
-12	variable "vpc_id" {
-13	  type        = string
-14	  description = "The VPC the shop API runs in."
-15	}
-16	
-```
-
-used at infra/main.tf:19 (by name, unverified: the same name may be another thing)
-
-```
-17	resource "aws_security_group" "api" {
-18	  name        = "shop-api"
-19	  description = "Traffic to the shop API hosts"
-20	  vpc_id      = var.vpc_id
-21	
-```
-
-used at infra/main.tf:23 (by name, unverified: the same name may be another thing)
-
-```
-21	
-22	  ingress {
-23	    description = "SSH from the office"
-24	    from_port   = 22
-25	    to_port     = 22
-```
-
-used at infra/main.tf:32 (by name, unverified: the same name may be another thing)
-
-```
-30	
-31	  egress {
-32	    description = "HTTPS to the package mirrors"
-33	    from_port   = 443
-34	    to_port     = 443
-```
-
-used at infra/main.tf:42 (by name, unverified: the same name may be another thing)
-
-```
-40	variable "subnet_id" {
-41	  type        = string
-42	  description = "The private subnet the shop API hosts run in."
-43	}
-44	
-```
-
-used at package.json:5 (by name, unverified: the same name may be another thing)
-
-```
-3	  "version": "1.0.0",
-4	  "private": true,
-5	  "description": "Front-end helpers for the demo shop.",
-6	  "dependencies": {
-7	    "lodash": "4.17.15"
-```
-
-used at scripts/deploy.sh:2 (by name, unverified: the same name may be another thing)
-
-```
-1	#!/usr/bin/env bash
-2	# Copies the app to the deploy folder and lists what was deployed.
-3	set -euo pipefail
-4	
-```
-
-used at db/migrations/001\_create\_items.sql:1 (by name, unverified: the same name may be another thing)
-
-```
-1	-- The items table of the production Postgres database.
-2	CREATE TABLE IF NOT EXISTS items (
-3	    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-```
 
 ### scripts/deploy.sh
 
@@ -287,40 +152,11 @@ Docs, comments, schemas and code that match flags, environment variables, routes
 
 ## Candidates to verify
 
-### c16 (scanner)
-
-- Token: checkov:CKV_AWS_24
-- Message: Ensure no security groups allow ingress from 0.0.0.0:0 to port 22
-- Location: infra/main.tf:28
-- Severity: minor
-- Category: maintainability
-
-### c5 (scanner)
-
-- Token: trivy:AWS-0107
-- Message: Security groups should not allow unrestricted ingress to SSH or RDP from any IP address: Security group rule allows unrestricted ingress from any IP address.
-- Location: infra/main.tf:28
-- Severity: major
-- Category: maintainability
-
-### k8 (finder)
-
-- Raised by: finder:u1:all
-- Category: bug
-- Location: infra/main.tf:28-28
-- Title: Planted problem number 4
-- Claim: This changed line introduces an unsafe operation.
-
-infra/main.tf:28
-```
-    cidr_blocks = ["0.0.0.0/0"]
-```
-
 ### k15 (finder)
 
 - Raised by: finder:u1:all
 - Category: bug
-- Location: package-lock.json:11-11
+- Location: package-lock.json:11-17
 - Title: Planted vulnerable-lodash problem
 - Claim: This changed line introduces an unsafe operation.
 
@@ -329,7 +165,7 @@ package-lock.json:11
         "lodash": "4.17.15"
 ```
 
-### c17 (scanner)
+### c14 (scanner)
 
 - Token: shellcheck:SC2115
 - Message: Use "${var:?}" to ensure this never expands to / .
@@ -337,7 +173,7 @@ package-lock.json:11
 - Severity: minor
 - Category: maintainability
 
-### c24 (scanner)
+### c21 (scanner)
 
 - Token: shellcheck:SC2086
 - Message: Double quote to prevent globbing and word splitting.
@@ -350,12 +186,41 @@ package-lock.json:11
 - Raised by: finder:u1:all
 - Category: bug
 - Location: scripts/deploy.sh:7-7
-- Title: Planted problem number 16
+- Title: Planted problem number 14
 - Claim: This changed line introduces an unsafe operation.
 
 scripts/deploy.sh:7
 ```
 rm -rf $DEPLOY_DIR/
+```
+
+### c22 (scanner)
+
+- Token: shellcheck:SC2086
+- Message: Double quote to prevent globbing and word splitting.
+- Location: scripts/deploy.sh:11
+- Severity: nitpick
+- Category: maintainability
+
+### c7 (scanner)
+
+- Token: shellcheck:SC2045
+- Message: Iterating over ls output is fragile. Use globs.
+- Location: scripts/deploy.sh:11
+- Severity: major
+- Category: maintainability
+
+### k11 (finder)
+
+- Raised by: finder:u1:all
+- Category: bug
+- Location: scripts/deploy.sh:11-11
+- Title: Planted problem number 7
+- Claim: This changed line introduces an unsafe operation.
+
+scripts/deploy.sh:11
+```
+for file in $(ls $DEPLOY_DIR); do
 ```
 
 
@@ -424,16 +289,16 @@ The example's code and claims are illustrations. Use the candidates and code fro
   "change_id": "597352237e51",
   "verdicts": [
     {
-      "id": "c16",
-      "reason": "infra/main.tf:28 builds SQL from request input without a bound parameter.",
+      "id": "k15",
+      "reason": "package-lock.json:11 builds SQL from request input without a bound parameter.",
       "verdict": "confirmed",
       "duplicate_of": null,
       "severity": "critical",
       "category": "security",
       "confidence": 0.9,
-      "file_path": "infra/main.tf",
-      "line_number": 28,
-      "line_end": 28,
+      "file_path": "package-lock.json",
+      "line_number": 11,
+      "line_end": 11,
       "title": "Query built from request input",
       "problem": "The search query puts q from the request straight into the SQL text.",
       "consequence": "Anyone who can call search can read or change every row.",
