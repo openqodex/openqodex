@@ -83,8 +83,8 @@ openqodex review <branch | #number | pull request link> [--base <ref>] [--review
   Candidates without matching evidence are dropped.
   Each note that says the finder raised a defect needs at least one valid candidate for one of its ranges.
   If none remains, the finder is asked to correct its answer.
-  If a required finder cannot correct the note, the review is incomplete.
-  In the optional deep pass, a note can be dropped with its rejected candidate while other valid candidates still go to the verifier.
+  If a required finder cannot correct the note, valid findings in that unit still go to the verifier and the review is incomplete for the affected ranges.
+  In the optional deep pass, the unsupported note is dropped with its rejected candidate while valid candidates still go to the verifier.
   For each changed file, a fresh verifier checks the finder and scanner candidates on that file.
   The verifier also gets the lines a candidate cites in other files, read from the snapshot.
   A candidate whose evidence cites a path outside the snapshot is dropped.
@@ -121,6 +121,7 @@ openqodex review <branch | #number | pull request link> [--base <ref>] [--review
   A larger value exits 2 before anything runs.
   A timed-out review is incomplete and exits 2.
   The terminal and the report then say `the reviewer timed out and was stopped at the 30 minute cap; pass --timeout <seconds> to allow more`.
+  When a staged finder hits its half of the time, the line says `the reviewer timed out and was stopped at the finders' half of the 30 minute cap; pass --timeout <seconds> to allow more`.
   The line names the cap that applied.
   An incomplete review lists each unexamined range as its own entry, whatever stopped it.
   The saved reports list every entry.

@@ -277,13 +277,16 @@ describe("grouped finder answer", () => {
     expect(out.answerErrors).toContain("analysis for h1, h2 says candidate, and no valid candidate names those hunks");
   });
 
-  it("rejects only the analysis group whose last matching candidate failed its evidence check", () => {
+  it("flags only the analysis group whose last matching candidate failed its evidence check as unsupported", () => {
     const g = grouped();
     const bad = at(5);
     bad.evidence[0]!.quote = "invented quote";
     const out = g.check(g.answer({ analysis: [entry(["h1"], "candidate"), entry(["h2"], "candidate")], candidates: [bad, at(15)] }));
     expect(out.rejected.map((r) => r.reasons)).toEqual([["evidence not found"]]);
-    expect(out.answerErrors).toEqual([expect.stringContaining("analysis for h1 says candidate")]);
+    expect(out.answerErrors).toEqual([]);
+    expect(out.unsupported).toEqual([{ hunks: ["h1"], error: expect.stringContaining("analysis for h1 says candidate") }]);
+    expect(out.errors).toContainEqual(expect.stringContaining("analysis for h1 says candidate"));
+    expect(out.answer.analysis).toEqual([entry(["h2"], "candidate")]);
   });
 
   it("keeps a grouped analysis when another matching candidate has valid evidence", () => {
@@ -293,6 +296,7 @@ describe("grouped finder answer", () => {
     const out = g.check(g.answer({ analysis: [entry(["h1", "h2"], "candidate")], candidates: [bad, at(15)] }));
     expect(out.rejected).toHaveLength(1);
     expect(out.answerErrors).toEqual([]);
+    expect(out.unsupported).toEqual([]);
   });
 
   it("drops only the deep note that lost its candidate, while still asking for a correction", () => {
@@ -306,6 +310,7 @@ describe("grouped finder answer", () => {
     const out = check("h1", "h2");
     expect(out.errors).toContainEqual(expect.stringContaining("analysis for h1 says candidate"));
     expect(out.answerErrors).toEqual([]);
+    expect(out.unsupported).toEqual([{ hunks: ["h1"], error: expect.stringContaining("analysis for h1 says candidate") }]);
     expect(out.answer.analysis).toEqual([entry(["h2"], "candidate")]);
     expect(check("h1", "h2", "h3").answerErrors).toEqual([expect.stringContaining("analysis for h3 says candidate")]);
   });

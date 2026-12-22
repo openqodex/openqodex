@@ -2595,3 +2595,146 @@ describe("same-key deduplication in verdicts.json (issue 529)", () => {
     ]);
   });
 });
+
+describe("unsupported analysis entries keep valid findings (issue 528)", () => {
+  const twoHunkText = "unsafe operation\n" + "safe line\n".repeat(8) + "real code here\n";
+  const twoHunkDiff = "@@ -0,0 +1,1 @@\n+unsafe operation\n@@ -0,0 +10,1 @@\n+real code here\n";
+  const twoHunkAnalysis = (hunks: ReviewUnit["hunks"]) => [
+    { hunks: [hunks[0]!.id], changed: "First hunk changed.", could_break: "Unsafe input.", outcome: "candidate" as const, why: "First defect." },
+    { hunks: [hunks[1]!.id], changed: "Second hunk changed.", could_break: "Bad state.", outcome: "candidate" as const, why: "Second defect." },
+  ];
+  const goodCandidate = () => ({ ...candidate("a.txt", "Good defect"), line_number: 1, evidence: [{ file_path: "a.txt", line_number: 1, quote: "unsafe operation" }] });
+  const badCandidate = () => ({ ...candidate("a.txt", "Bad quote"), line_number: 10, evidence: [{ file_path: "a.txt", line_number: 10, quote: "text not in file" }] });
+  const fixedSecondCandidate = () => ({ ...candidate("a.txt", "Fixed second defect"), line_number: 10, evidence: [{ file_path: "a.txt", line_number: 10, quote: "real code here" }] });
+
+  function setupTwoHunks(answerer: Answerer) {
+    const f = setup(answerer, ["a.txt"]);
+    writeFileSync(join(f.dir, "a.txt"), twoHunkText);
+    f.change.coverage.set("a.txt", makeLineSet([1, 10]));
+    f.change.diffs = [{ path: "a.txt", text: twoHunkDiff }];
+    return f;
+  }
+
+  it("keeps valid findings and marks only the unsupported hunk missing when a required pass fails twice", async () => {
+    const f = setupTwoHunks((answer, _request, brief) => {
+      if (answer.version === "find-2" && brief.pass !== "deep") {
+        answer.analysis = twoHunkAnalysis(brief.unit!.hunks);
+        answer.candidates = [goodCandidate(), badCandidate()];
+      }
+      return answer;
+    });
+    const r = await runStagedReview(f.args);
+    expect(r.report.findings.map((x) => x.title)).toEqual(["Good defect"]);
+    expect(r.report.low_confidence).toContainEqual(expect.objectContaining({ title: "Bad quote" }));
+    expect(r.report.verdict).toBe("incomplete");
+    expect(r.causes).toContainEqual({ cause: "answer_rejected", unit: "u1" });
+    expect(r.missing.some((line) => line.includes("hunk h2 of a.txt:10-10"))).toBe(true);
+    expect(r.missing.some((line) => line.includes("hunk h1 of a.txt:1-1"))).toBe(false);
+    expect(r.finishedUnits).toEqual([]);
+    expect(completion(r, f).status).toBe("incomplete");
+  });
+
+  it("completes cleanly when the retry finder fixes the bad quote", async () => {
+    let finderSessions = 0;
+    const f = setupTwoHunks((answer, request, brief) => {
+      if (answer.version === "find-2" && brief.pass !== "deep") {
+        if (request.messages.length === 2) finderSessions++;
+        answer.analysis = twoHunkAnalysis(brief.unit!.hunks);
+        answer.candidates = finderSessions === 1 ? [goodCandidate(), badCandidate()] : [goodCandidate(), fixedSecondCandidate()];
+      }
+      if (answer.version === "verify-1") {
+        for (const v of answer.verdicts) {
+          const item = brief.batch!.candidates.find((c) => c.id === v.id)!;
+          if (item.kind === "finder") v.line_number = item.candidate.line_number;
+        }
+      }
+      return answer;
+    });
+    const r = await runStagedReview(f.args);
+    expect(finderSessions).toBe(2);
+    expect(r.report.findings.map((x) => x.title).sort()).toEqual(["Fixed second defect", "Good defect"]);
+    expect(r.missing).toEqual([]);
+    expect(r.report.verdict).not.toBe("incomplete");
+    expect(completion(r, f).status).toBe("complete");
+  });
+
+  it("keeps the fallback's valid finding when time runs out before the retry session", async () => {
+    let rounds = 0;
+    const f = setupTwoHunks((answer, _request, brief) => {
+      if (answer.version === "find-2" && brief.pass !== "deep") {
+        rounds++;
+        answer.analysis = twoHunkAnalysis(brief.unit!.hunks);
+        answer.candidates = [goodCandidate(), badCandidate()];
+        // Advance past the finders' half-cap after the correction round finishes.
+        if (rounds >= 3) f.advance(31_000);
+      }
+      return answer;
+    });
+    const r = await runStagedReview(f.args);
+    expect(r.sessions.filter((s) => s.role.startsWith("finder:u1:all"))).toHaveLength(1);
+    expect(r.report.findings.map((x) => x.title)).toEqual(["Good defect"]);
+    expect(r.report.low_confidence).toContainEqual(expect.objectContaining({ title: "Bad quote" }));
+    expect(r.report.verdict).toBe("incomplete");
+    expect(r.missing.some((line) => line.includes("hunk h2 of a.txt:10-10"))).toBe(true);
+    expect(r.missing.some((line) => line.includes("hunk h1 of a.txt:1-1"))).toBe(false);
+  });
+
+  it("keeps a rejected deep-pass candidate in low_confidence even when no valid candidate remains", async () => {
+    const f = setup((answer, _request, brief) => {
+      if (answer.version === "find-2" && brief.pass !== "deep") {
+        answer.candidates = [];
+      }
+      if (answer.version === "find-2" && brief.pass === "deep") {
+        answer.analysis = [{ hunks: brief.unit!.hunks.map((h) => h.id), changed: "Deep check.", could_break: "Hidden bug.", outcome: "candidate" as const, why: "Suspected." }];
+        answer.candidates = [{ ...candidate("a.ts", "Deep bad quote"), line_number: 1, evidence: [{ file_path: "a.ts", line_number: 1, quote: "missing text" }] }];
+      }
+      return answer;
+    }, ["a.ts"]);
+    f.config.deep = true;
+    f.args.deadline = f.args.now() + 300_000;
+    const r = await runStagedReview(f.args);
+    expect(r.missing).toEqual([]);
+    expect(r.report.verdict).toBe("passed");
+    expect(r.report.low_confidence).toContainEqual(expect.objectContaining({ title: "Deep bad quote" }));
+  });
+});
+
+describe("finder timeout wording (issue 507)", () => {
+  it("uses generic TIMED_OUT for a timed-out deep finder instead of the full cap", async () => {
+    const f = setup((answer, _request, brief) => {
+      if (answer.version === "find-2" && brief.pass !== "deep") answer.candidates = [];
+      return answer;
+    }, ["a.ts"]);
+    f.config.deep = true;
+    f.args.deadline = f.args.now() + 600_000;
+    f.args.timedOut = "the reviewer timed out and was stopped at the 10 minute cap; pass --timeout <seconds> to allow more";
+    f.args.findTimedOut = "the reviewer timed out and was stopped at the finders' half of the 10 minute cap; pass --timeout <seconds> to allow more";
+    const open = f.args.openSession;
+    f.args.openSession = (role) => {
+      if (!role.endsWith(":deep")) return open(role);
+      return { send: async () => ({ finalText: "", calls: [], usage: { turns: 0, input_tokens: null, output_tokens: null, cost_usd: null }, sessionId: null, failure: TIMED_OUT }), kill: () => {}, close: async () => {} };
+    };
+    const r = await runStagedReview(f.args);
+    expect(r.missing).toEqual([]);
+    const deep = r.sessions.find((s) => s.role.endsWith(":deep"));
+    expect(deep?.failure).toBe(TIMED_OUT);
+    expect(deep?.failure).not.toContain("10 minute cap");
+  });
+
+  it("puts the full-cap timeout first and once when both a finder and a verifier time out", async () => {
+    const f = setup(undefined, ["a.txt", "b.txt"]);
+    f.args.deadline = f.args.now() + 60_000;
+    f.args.timedOut = "the reviewer timed out and was stopped at the 1 minute cap; pass --timeout <seconds> to allow more";
+    f.args.findTimedOut = "the reviewer timed out and was stopped at the finders' half of the 1 minute cap; pass --timeout <seconds> to allow more";
+    const open = f.args.openSession;
+    f.args.openSession = (role) => {
+      if (role.startsWith("finder:u2:") || role.startsWith("verifier:")) {
+        return { send: async () => ({ finalText: "", calls: [], usage: { turns: 0, input_tokens: null, output_tokens: null, cost_usd: null }, sessionId: null, failure: TIMED_OUT }), kill: () => {}, close: async () => {} };
+      }
+      return open(role);
+    };
+    const r = await runStagedReview(f.args);
+    expect(r.missing[0]).toBe(f.args.timedOut);
+    expect(r.missing.filter((line) => line === f.args.timedOut)).toHaveLength(1);
+  });
+});

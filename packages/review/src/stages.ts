@@ -719,6 +719,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
   const runs: Run[] = [];
   const missing: string[] = [];
   const causes: StagedCause[] = [];
+  const incompleteUnits = new Set<string>();
   // A fragment entry is named by its fragment label, never by a bare line.
   const noteLine = (h: HunkRef, note: string) => `${h.id} ${h.fragment ? hunkFragmentLabel({ ...h, fragment: h.fragment }, oldPathOf(change, h.path)) : `${h.path}:${h.start}-${h.end}`}: ${note}`;
   const notes = hunks.flatMap((h) => h.note ? [noteLine(h, h.note)] : []);
@@ -1362,6 +1363,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           }
         }
         let acceptedRun: Run | null = null;
+        let fallback: { run: Run; answer: FindAnswer; unsupported: ReturnType<typeof checkFindAnswer>["unsupported"]; dropped: NonNullable<Run["dropped"]> } | null = null;
         for (let attempt = 0; !resumedUnit && attempt < 2 && !stopped("find") && args.now() < findDeadline; attempt++) {
           let brief: ReturnType<StagedArgs["findBrief"]>;
           try {
@@ -1411,12 +1413,20 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
             const result = checked as ReturnType<typeof checkFindAnswer> | null;
             if (result && result.answerErrors.length === 0 && run.talk.errors.every((error) => result.errors.includes(error)) && run.talk.failure === null && (!args.traced || !run.talk.trace.some(leftSnapshot))) {
               const rejected = new Set(result.rejected.map((r) => r.candidate));
-              answer = { ...result.answer, candidates: result.answer.candidates.filter((c) => !rejected.has(c)) };
-              run.dropped = result.rejected.map(({ candidate: c, reasons }) => ({ title: c.title, file_path: c.file_path, line_number: c.line_number, confidence: c.confidence, reason: reasons.length > 0 ? reasons.join("; ") : "evidence not found" }));
-              run.talk.errors = [];
-              findings.push({ run, answer, passRole });
-              acceptedRun = run;
-              break;
+              const cleaned: FindAnswer = { ...result.answer, candidates: result.answer.candidates.filter((c) => !rejected.has(c)) };
+              const dropped = result.rejected.map(({ candidate: c, reasons }) => ({ title: c.title, file_path: c.file_path, line_number: c.line_number, confidence: c.confidence, reason: reasons.length > 0 ? reasons.join("; ") : "evidence not found" }));
+              if (result.unsupported.length === 0) {
+                answer = cleaned;
+                run.dropped = dropped;
+                run.talk.errors = [];
+                findings.push({ run, answer, passRole });
+                acceptedRun = run;
+                break;
+              }
+              // Keep valid candidates as a fallback while letting the second session retry.
+              fallback = { run, answer: cleaned, unsupported: result.unsupported, dropped };
+              last = result.unsupported.map((u) => u.error).join("; ");
+              lastCause = "answer_rejected";
             }
           } catch (error) {
             if (hostFailure !== null) throw hostFailure;
@@ -1474,7 +1484,27 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
             persistCheckpoint();
           }
         }
-        if (answer === null) {
+        if (answer === null && fallback !== null) {
+          // Use the fallback's valid candidates and dropped list, but mark the unit
+          // and its unsupported hunks incomplete so nothing is silently passed.
+          answer = fallback.answer;
+          fallback.run.dropped = fallback.dropped;
+          const badIds = new Set(fallback.unsupported.flatMap((u) => u.hunks));
+          if (unit.digest) {
+            fallback.run.digestCarried = [];
+          } else {
+            fallback.run.briefCarried = fallback.run.briefCarried.filter((h) => !badIds.has(h.id));
+          }
+          findings.push({ run: fallback.run, answer, passRole });
+          incompleteUnits.add(unit.id);
+          causes.push({ cause: "answer_rejected", unit: unit.id });
+          missing.push(`unit ${unit.id} was not examined by ${pass}: ${fallback.unsupported.map((u) => u.error).join("; ")}`);
+          for (const h of unit.hunks) {
+            if (!h.exempt && (unit.digest || badIds.has(h.id))) {
+              missing.push(`hunk ${h.id} of ${h.path}:${h.start}-${h.end} was not examined by the ${pass} pass`);
+            }
+          }
+        } else if (answer === null) {
           causes.push({ cause: last !== null ? lastCause : !began && stopped("find") ? stoppedCause("find") : "deadline_timeout", unit: unit.id });
           missing.push(!began ? `unit ${unit.id} was not started: ${last ?? (stopped("find") ? "the review stopped" : ranOut("the finders' time ran out", findTimedOut))}` : `unit ${unit.id} was not examined by ${pass}: ${last ?? ranOut("the finders' time ran out", findTimedOut)}`);
           for (const h of unit.hunks) if (!h.exempt) missing.push(`hunk ${h.id} of ${h.path}:${h.start}-${h.end} was not examined by the ${pass} pass`);
@@ -1649,7 +1679,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
                       sessionName: deepRun.name,
                       say,
                       now: args.now,
-                      timedOut: args.timedOut,
+                      timedOut: TIMED_OUT,
                       onRound: roundFor(deepRun.role),
                       check: (value) => {
                         const result = checkFindAnswer(value, unit, citationChange, read, deepAllowedLenses, { pass: "deep" });
@@ -1675,7 +1705,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
                       deepRun.dropped = result.rejected.map(({ candidate: c, reasons }) => ({ title: c.title, file_path: c.file_path, line_number: c.line_number, confidence: c.confidence, reason: reasons.length > 0 ? reasons.join("; ") : "evidence not found" }));
                       deepRun.talk.errors = [];
                       findings.push({ run: deepRun, answer: deepAnswer, passRole: deepRole });
-                      acceptedDeepRun = deepRun;
+                      if (result.unsupported.length === 0) acceptedDeepRun = deepRun;
                     } else if (crossed === null) {
                       say(`Deep finder for unit ${unit.id} skipped: ${failed(deepRun.talk) ?? "no valid answer"}`);
                     }
@@ -2544,9 +2574,9 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
     // Only finder runs whose unit completed an accepted pass credit coverage.
     // A finder that started and then timed out or failed never examined its
     // ranges, so crediting its briefCarried would undercount unread ranges.
-    const finished = new Set(units.filter((u) => isExemptUnit(u) || findings.some((f) => f.passRole === `finder:${u.id}:all`) || (["local", "contracts"] as const).every((pass) => findings.some((f) => f.passRole === `finder:${u.id}:${pass}`))).map((u) => u.id));
+    const finished = new Set(units.filter((u) => !incompleteUnits.has(u.id) && (isExemptUnit(u) || findings.some((f) => f.passRole === `finder:${u.id}:all`) || (["local", "contracts"] as const).every((pass) => findings.some((f) => f.passRole === `finder:${u.id}:${pass}`)))).map((u) => u.id));
     const accepted = new Set(findings.map((f) => f.run));
-    const sent = runs.filter((r) => accepted.has(r) && (r.unit === undefined || finished.has(r.unit)) && (r.session.sentRounds ?? r.talk.rounds) > 0);
+    const sent = runs.filter((r) => accepted.has(r) && (r.unit === undefined || finished.has(r.unit) || incompleteUnits.has(r.unit)) && (r.session.sentRounds ?? r.talk.rounds) > 0);
     const digested = new Set(sent.filter((r) => r.digestCarried.length).map((r) => r.unit));
     for (const unit of units) if (unit.digest && digested.has(unit.id)) {
       (report.notes ??= []).push(`structural summary coverage (${unit.digest.kind}): ${unit.hunks.filter((h) => unit.digest!.processed.includes(h.id)).map((h) => `${h.path}:${h.start}-${h.end}`).join(", ")}`);
