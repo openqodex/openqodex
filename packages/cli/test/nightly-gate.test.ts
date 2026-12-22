@@ -70,15 +70,14 @@ type Issue = { number: number; title: string; bot?: boolean };
 
 // A fake gh that answers the four reads and records every write. gh 2.105
 // prints a log with colour codes only with --allow-escape-sequences
-// ("new"); an older gh does not know that flag ("old"). Asked with
-// --author app/github-actions, it lists only the bot's issues, as GitHub
-// does.
+// ("old"). Asked with --author github-actions[bot], it lists only the bot's
+// issues, as GitHub's repository.issues GraphQL filter does.
 function fakeGh(openIssues: Issue[], failedJobs: Job[], ghVersion: "new" | "old" = "new") {
   const writes: string[][] = [];
   const gh: Gh = (args) => {
     if (args[0] === "issue" && args[1] === "list") {
       const author = args[args.indexOf("--author") + 1];
-      const listed = args.includes("--author") ? openIssues.filter((i) => author === "app/github-actions" && i.bot === true) : openIssues;
+      const listed = args.includes("--author") ? openIssues.filter((i) => author === "github-actions[bot]" && i.bot === true) : openIssues;
       return JSON.stringify(listed.map(({ number, title }) => ({ number, title })));
     }
     if (args[0] === "api" && args[1] === "--paginate") return failedJobs.map(({ id, name, conclusion }) => JSON.stringify({ id, name, conclusion: conclusion === undefined ? "failure" : conclusion })).join("\n") + "\n";
