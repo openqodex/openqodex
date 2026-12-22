@@ -38,7 +38,7 @@ export function semgrepBudgetMs(fileCount: number): number {
 }
 // Per-rule timeout. Semgrep's --timeout flag caps a single rule's
 // run against a single file. With many files and many rules, the
-// per-file budget is still bounded by SEMGREP_TIMEOUT_MS above.
+// total scan budget is bounded by semgrepBudgetMs above.
 const SEMGREP_PER_RULE_TIMEOUT_SEC = 30;
 // semgrep skips a larger file, so a suppression comment in one hides nothing.
 export const SEMGREP_MAX_TARGET_BYTES = 1_000_000;

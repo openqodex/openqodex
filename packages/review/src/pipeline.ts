@@ -9,7 +9,7 @@ import { loadLensCatalog, safeGit, selectLensesForDiff } from "@openqodex/core";
 import type { Change, Config, HotSpot, ImpactSummary, ResolveTool, RuleCoverage, ScanResult, ScannerSource, SelectedLens, WholeRepo } from "@openqodex/core";
 import { buildGraph, detectImpact, emptyImpact, hotSymbols, isManifest, langOf } from "@openqodex/graph";
 import type { Graph, GraphStore, Lease, ListedFile } from "@openqodex/graph";
-import { customAdapters, disabledCustomAdapters, repoInventory, runScanners } from "@openqodex/scanners";
+import { customAdapters, disabledCustomAdapters, isSettingsFilePath, repoInventory, runScanners } from "@openqodex/scanners";
 import { redactStored } from "./redact.js";
 
 export type PipelineResult = {
@@ -124,7 +124,7 @@ export async function scanChange<C extends Change>(args: {
     coverage: args.wholeRepo ? undefined : change.coverage,
     ...(args.wholeRepo ? {} : { inventory: args.inventory ?? (() => repoInventory(workDir, config)) }),
     baseText: async (path) => {
-      const basePath = oldPaths.get(path) ?? path;
+      const basePath = isSettingsFilePath(path) ? path : (oldPaths.get(path) ?? path);
       if (args.readBase) return (await args.readBase(basePath, BASE_TEXT_BYTES))?.toString("utf8") ?? null;
       const r = await safeGit(repoRoot, ["show", "--no-textconv", `${change.baseSha}:${basePath}`]);
       return r.code === 0 ? r.stdout.toString("utf8") : null;

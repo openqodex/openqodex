@@ -242,7 +242,7 @@ export async function runOsvScanner(args: OsvScannerRunArgs): Promise<AdapterRes
   // One process per chunk of lockfiles, so a whole-repo list stays under
   // the argument limit; the findings of every chunk are merged.
   const tool = args.tool;
-  const timeoutMs = args.timeoutMs ?? OSV_TIMEOUT_MS;
+  const timeoutMs = args.timeoutMs !== undefined ? Math.min(OSV_TIMEOUT_MS, args.timeoutMs) : OSV_TIMEOUT_MS;
   const scanIn = (
     cwd: string,
     paths: string[],

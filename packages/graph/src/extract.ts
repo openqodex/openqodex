@@ -4409,15 +4409,15 @@ function extractGo(tree: Tree, readers: readonly TreeVisitor[]): FileFacts {
   };
   // A local given a value: a name or a selector, a call's result, or a
   // literal table; a later assignment of the same name ends the alias.
-  const assignLocal = (name: Node, value: Node | undefined) => {
+  const assignLocal = (name: Node, value: Node | undefined, block = false) => {
     if (name.type !== "identifier" || name.text === "_") return;
     const v = goValueNode(ctx, value ?? null);
     const ref = v ? ctx.addValue(v, "assign") : undefined;
     let inner: Node | undefined = value;
     if (inner?.type === "unary_expression") inner = inner.childForFieldName("operand") ?? undefined;
-    ctx.noteAssign(name.text, ref !== undefined ? { ref } : value?.type === "call_expression" ? { callNode: value.endIndex } : null, false);
+    ctx.noteAssign(name.text, ref !== undefined ? { ref } : value?.type === "call_expression" ? { callNode: value.endIndex } : null, block);
     const body = inner?.type === "composite_literal" ? inner.childForFieldName("body") : null;
-    if (body) ctx.pendingTables.set(body.startIndex, { name: name.text, line: name.startPosition.row + 1, scope: ctx.top.fnDecl });
+    if (body) ctx.pendingTables.set(body.startIndex, { name: name.text, line: name.startPosition.row + 1, scope: block ? ctx.top.decl : ctx.top.fnDecl });
   };
   walkTree(tree.rootNode, readers, { interesting: GO_TYPES, visit: (node) => {
     switch (node.type) {
@@ -4539,8 +4539,8 @@ function extractGo(tree: Tree, readers: readonly TreeVisitor[]): FileFacts {
         const right = node.childForFieldName("right")?.namedChildren ?? [];
         left.forEach((l, i) => {
           if (l.type !== "identifier" || l.text === "_") return;
-          if (left.length === right.length) assignLocal(l, right[i]);
-          else ctx.noteAssign(l.text, null, false);
+          if (left.length === right.length) assignLocal(l, right[i], true);
+          else ctx.noteAssign(l.text, null, true);
           // a, err := F() takes F's results in order; a, b := x, y pairs up.
           const type = right.length === 1 && left.length > 1 ? goValueType(ctx, right[0], i) : left.length === right.length ? goValueType(ctx, right[i]) : null;
           ctx.setLocal(l.text, type, true);

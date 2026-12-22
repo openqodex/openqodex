@@ -783,13 +783,19 @@ export async function placeByBase(args: {
     return true;
   };
 
-  // First subtract unheld findings (for example, an untouched resource in the
-  // same manifest) so its base finding cannot cancel a new finding on an
-  // edited resource.
+  // First subtract untouched unheld findings (for example, an untouched
+  // resource in the same manifest) so its base finding cannot cancel a new
+  // finding on an edited resource. Skip findings already on changed lines
+  // (such as an added resource) so they never consume an existing resource's
+  // base count.
+  const headKeys = new Set<string>();
   for (let i = 0; i < candidates.length; i++) {
-    if (held.has(i)) continue;
     const c = candidates[i]!;
     if (!baseFiles.has(c.finding.filePath)) continue;
+    headKeys.add(`${c.finding.ruleId}\0${c.finding.filePath}\0${c.key}`);
+    if (held.has(i)) continue;
+    const changed = coverage.get(c.finding.filePath);
+    if (changed?.overlaps(c.finding.lineStart, c.finding.lineEnd)) continue;
     consumeExact(`${c.finding.ruleId}\0${c.finding.filePath}\0${c.key}`);
   }
 
@@ -805,11 +811,12 @@ export async function placeByBase(args: {
   }
 
   // Pass 2: match remaining held candidates against leftover unmatched base
-  // findings of the same resource kind, so renaming a resource does not bring
-  // back its pre-existing findings.
+  // findings of the same resource kind whose original key no longer exists in
+  // head, so renaming a resource does not bring back its pre-existing findings
+  // without letting a fixed resource cancel a new finding on another resource.
   const unmatchedKinds = new Map<string, number>();
   for (const [k, bucket] of baseCounts) {
-    if (bucket.count <= 0) continue;
+    if (bucket.count <= 0 || headKeys.has(k)) continue;
     const sep1 = k.indexOf("\0");
     const sep2 = k.indexOf("\0", sep1 + 1);
     const prefix = k.slice(0, sep2);

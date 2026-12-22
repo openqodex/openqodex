@@ -29,7 +29,7 @@ The baseline is clean: every scanner that reads its files reports nothing. The p
 | `.github/workflows/ci.yml` | 17 | the pull request title is pasted into a shell command (script injection) | actionlint `expression`, semgrep, zizmor `template-injection`; the report shows it once |
 | `db/migrations/002_index_item_names.sql` | 2 | an index built without `CONCURRENTLY`, which blocks writes to the table while it builds | squawk `require-concurrent-index-creation` |
 | `infra/main.tf` | 28 | SSH opened to every address (`0.0.0.0/0`) | trivy `AWS-0107`, Checkov `CKV_AWS_24` |
-| `deploy/deployment.yaml` | 42, 43 | a privileged container that may escalate its privileges | Checkov `CKV_K8S_16`, `CKV_K8S_20`, kube-linter, semgrep |
+| `deploy/deployment.yaml` | 42, 43 | a privileged container that may escalate its privileges | trivy `KSV-0017`, `KSV-0001`, Checkov `CKV_K8S_16`, `CKV_K8S_20`, kube-linter, semgrep |
 | `app/server.py` | 23 | pagination skips the first page (`page * PAGE_SIZE` with pages counted from 1) | no scanner: only a reviewer reading the code finds it |
 
 `demo-repo/expected.json` holds the same list with exact rule ids, for the end-to-end test.

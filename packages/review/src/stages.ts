@@ -716,11 +716,13 @@ function mergeFallbackAnswer(primary: FindAnswer, previous: FindAnswer): FindAns
 function mergeDroppedCandidates(
   primary: NonNullable<Run["dropped"]>,
   previous: NonNullable<Run["dropped"]>,
+  validCandidates: readonly FindAnswer["candidates"][number][],
 ): NonNullable<Run["dropped"]> {
   if (previous.length === 0) return primary;
+  const validAt = new Set(validCandidates.map((c) => `${c.file_path}\0${c.line_number}`));
   const keyOf = (d: NonNullable<Run["dropped"]>[number]) => `${d.file_path}\0${d.line_number}\0${d.title}\0${d.reason}`;
   const seen = new Set(primary.map(keyOf));
-  const extra = previous.filter((d) => !seen.has(keyOf(d)));
+  const extra = previous.filter((d) => !validAt.has(`${d.file_path}\0${d.line_number}`) && !seen.has(keyOf(d)));
   return extra.length === 0 ? primary : [...primary, ...extra];
 }
 
@@ -1444,7 +1446,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
               const cleaned: FindAnswer = { ...result.answer, candidates: result.answer.candidates.filter((c) => !rejected.has(c)) };
               const dropped = result.rejected.map(({ candidate: c, reasons }) => ({ title: c.title, file_path: c.file_path, line_number: c.line_number, confidence: c.confidence, reason: reasons.length > 0 ? reasons.join("; ") : "evidence not found" }));
               const mergedAnswer: FindAnswer = fallback === null ? cleaned : mergeFallbackAnswer(cleaned, fallback.answer);
-              const mergedDropped: NonNullable<Run["dropped"]> = fallback === null ? dropped : mergeDroppedCandidates(dropped, fallback.dropped);
+              const mergedDropped: NonNullable<Run["dropped"]> = fallback === null ? dropped : mergeDroppedCandidates(dropped, fallback.dropped, cleaned.candidates);
               if (result.unsupported.length === 0) {
                 answer = mergedAnswer;
                 run.dropped = mergedDropped;
@@ -1494,12 +1496,10 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
                 deliveredRefs.push(ref);
               }
             }
-            if (!unit.digest) {
-              for (const u of unit.hunks) {
-                if (u.exempt || coveredIds.has(u.id) || seenDelivered.has(u.id)) continue;
-                seenDelivered.add(u.id);
-                deliveredRefs.push(u);
-              }
+            for (const u of unit.hunks) {
+              if (u.exempt || coveredIds.has(u.id) || seenDelivered.has(u.id)) continue;
+              seenDelivered.add(u.id);
+              deliveredRefs.push(u);
             }
             savedFinders.set(`${unit.id}\0${passRole}`, {
               unitId: unit.id,

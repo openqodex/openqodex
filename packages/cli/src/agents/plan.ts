@@ -673,12 +673,17 @@ export function planUninstall(t: Target, ctx: Ctx): Action | null {
       if (other !== undefined) {
         const repoDir = dirname(t.path);
         const prefix = repoDir.endsWith(sep) ? repoDir : `${repoDir}${sep}`;
+        const isProjectRepoPath = (p: string): boolean => {
+          if (!p.startsWith(prefix)) return false;
+          const rel = p.slice(prefix.length);
+          return !rel.startsWith(`.openqodex${sep}`) && rel !== ".openqodex" && !rel.startsWith(`.git${sep}`) && rel !== ".git";
+        };
         const otherLive = isTeamSection(other.text)
           ? true
-          : record.files.some((f) => f.path.startsWith(prefix) && readText(f.path) !== null) ||
-            record.hooks.some((h) => h.path.startsWith(prefix) && readText(h.path) !== null) ||
-            record.allowRules.some((r) => r.path.startsWith(prefix) && readText(r.path) !== null) ||
-            record.mcp.some((m) => m.path.startsWith(prefix) && readText(m.path) !== null);
+          : record.files.some((f) => !f.usesLauncher && isProjectRepoPath(f.path) && readText(f.path) !== null) ||
+            record.hooks.some((h) => !h.usesLauncher && isProjectRepoPath(h.path) && readText(h.path) !== null) ||
+            record.allowRules.some((r) => isProjectRepoPath(r.path) && readText(r.path) !== null) ||
+            record.mcp.some((m) => !m.usesLauncher && isProjectRepoPath(m.path) && readText(m.path) !== null);
         if (otherLive) {
           const swapped = before.slice(0, at.start) + other.text + before.slice(at.end);
           return {

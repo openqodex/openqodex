@@ -363,9 +363,10 @@ export function reader(root: Node): FactReader<ExpressFact> {
 // test agent's request), and a constant such a path names, the very
 // binding the path reads. Every other literal, in a handler, an option, a
 // header, a value, an object's key or an export, is kept as `other`, and a
-// test block keeps no title. A computed string in such a path, or given to
-// a name, and a string given to a name no path reads, are kept as a
-// computed string with no text.
+// test block keeps no title. A top-level exported path-shaped `const` also
+// keeps its text so importing files can resolve its mount or route prefix.
+// A computed string in such a path, or given to a name, and any other string
+// given to a name no path reads, are kept as a computed string with no text.
 const unread = (e: Expr): Expr => ({ t: "other", line: e.line, column: e.column });
 // A computed string whose pieces are not kept: resolve still knows it is a
 // string (a mount path, never a middleware), with no text of it.

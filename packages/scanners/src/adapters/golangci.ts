@@ -234,7 +234,7 @@ export async function runGolangci(args: GolangciRunArgs): Promise<AdapterResult>
         stdout = await execGolangci(args.tool!, golangciArgs(pkgs), cwd, left, cache);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        notes.push(`${toolText(group.moduleRoot)}: ${clipTail(toolText(checkoutReason(message, args.repoDir)), 200)}`);
+        notes.push(`${toolText(group.moduleRoot)}: ${toolText(checkoutReason(message, args.repoDir)).slice(-200)}`);
         return null;
       }
       try {
@@ -744,13 +744,4 @@ function numberOrZero(v: unknown): number {
 function trimMessage(m: string): string {
   const collapsed = m.replace(/\s+/g, " ").trim();
   return collapsed.length > 500 ? collapsed.slice(0, 497) + "..." : collapsed;
-}
-
-function clipTail(m: string, max: number): string {
-  const flat = m.replace(/\s+/g, " ").trim();
-  if (flat.length <= max) return flat;
-  const head = Math.min(60, Math.floor(max / 3));
-  const sep = " ... ";
-  const tail = max - head - sep.length;
-  return `${flat.slice(0, head)}${sep}${flat.slice(-tail)}`;
 }
