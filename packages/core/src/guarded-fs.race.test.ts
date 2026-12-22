@@ -4,14 +4,22 @@
 // 2. Exclusive writes still refuse a concurrent winner without false success.
 // 3. Writing through a symlinked final path inside the repository is still refused.
 import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { Guard } from "./guarded-fs.js";
-import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
-afterAll(removeTempDirs);
+const dirs: string[] = [];
+const tempDir = (prefix: string) => {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  dirs.push(dir);
+  return dir;
+};
+afterAll(() => {
+  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+});
 
 describe("Guard.write concurrent replacement (#641)", () => {
   it("allows concurrent non-exclusive writers to the same file without false tamper errors", async () => {

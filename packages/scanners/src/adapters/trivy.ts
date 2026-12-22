@@ -172,7 +172,16 @@ type TrivyResult = { Target?: unknown; Class?: unknown; Misconfigurations?: unkn
 // The failed checks of a `trivy config --format json` report, each on its
 // cause's lines; a check with no line is on line 1 (the file as a whole).
 export function parseTrivyJson(json: string): StaticFinding[] {
-  return parseTrivyFindings(json).map(({ noLine: _, ...f }) => f);
+  return parseTrivyFindings(json).map(({ source, ruleId, filePath, lineStart, lineEnd, severity, message, reference }) => ({
+    source,
+    ruleId,
+    filePath,
+    lineStart,
+    lineEnd,
+    severity,
+    message,
+    reference,
+  }));
 }
 
 function parseTrivyFindings(json: string): TrivyFinding[] {

@@ -36,7 +36,7 @@
 // 13. An --intent-file that is huge is read whole into memory, or one that
 //     is a named pipe hangs the run before it starts.
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
