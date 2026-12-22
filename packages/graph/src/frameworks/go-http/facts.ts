@@ -15,7 +15,7 @@
 // function of a node comes from a stack kept during the one walk over the
 // tree, never from a walk up its parents.
 import type { Node } from "web-tree-sitter";
-import { assembledText, keepParts, keptShape, ledForm, methodText, requestPathText, requestSegmentText, routePathText, routeSegmentText, urlParts } from "../shared/kept.js";
+import { assembledText, keepParts, keptShape, ledForm, methodText, requestPathText, requestSegmentText, routePathText, routeSegmentText, sharedPathText, urlParts } from "../shared/kept.js";
 import type { FrameworkFactBase } from "../plugin.js";
 
 export const MAX_SOURCE_BYTES = 256 * 1024;
@@ -506,7 +506,8 @@ function keepRead(facts: GoHttpFact[], READ: Record<string, (Form | null)[]>): G
     const lf = ledForm(l.lead, constant);
     use(l.ref, l.form === "target" ? (lf === "segment" ? "tsegment" : "tpath") : lf === "segment" ? "segment" : "path");
   }
-  // A constant is kept, in the form a use reads it in, only when some use reads it.
+  // A constant is kept in the form a use reads it in, or when it has a shared
+  // path shape so sibling files in the same Go package can read it.
   const kept: GoHttpFact[] = [];
   for (const f of out) {
     if (f.kind !== "const") {
@@ -514,7 +515,9 @@ function keepRead(facts: GoHttpFact[], READ: Record<string, (Form | null)[]>): G
       continue;
     }
     const forms = used.get(f.name);
-    const v = forms ? ([...forms].map((form) => FORMS[form](f.value)).find((x) => x !== null) ?? null) : null;
+    const v = forms
+      ? ([...forms].map((form) => FORMS[form](f.value)).find((x) => x !== null) ?? null)
+      : sharedPathText(f.value);
     if (v !== null) kept.push({ ...f, value: v });
   }
   return kept;
@@ -522,12 +525,15 @@ function keepRead(facts: GoHttpFact[], READ: Record<string, (Form | null)[]>): G
 
 // The facts another file can use, kept from a file that holds no watched
 // call and no server literal: package-level values (a mux or a handler
-// named from another file), parameters typed as a handler (a wrapper's
-// signature), ServeHTTP methods, test functions and the parse error.
+// named from another file), path-shaped constants, parameters typed as a
+// handler (a wrapper's signature), ServeHTTP methods, test functions and the
+// parse error.
 function keepOutside(f: GoHttpFact): boolean {
   switch (f.kind) {
     case "value":
       return f.decl === null;
+    case "const":
+      return true;
     case "param": {
       const last = f.type[f.type.length - 1];
       return f.func || last === "Handler" || last === "HandlerFunc";

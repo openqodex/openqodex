@@ -16,7 +16,8 @@ import { analyse, PLUGIN, RULE_VERSION } from "./resolve.js";
 // 3: a read limit marks what it cut, and a call or a literal counts what it left out.
 // 4: a receiver typed as a mux (field, call result) is listed; what cannot be bound is said.
 // 7: every kept string follows the one rule of shared/kept.ts.
-export const VERSION = 7;
+// 8: package-level path constants are kept and resolved across sibling Go files.
+export const VERSION = 8;
 const SUPPORTED = "Go 1.22 and later net/http";
 
 const app = "go-http-app";

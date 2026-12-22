@@ -15,7 +15,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { getChange } from "@openqodex/core";
-import { buildGraph, detectImpact, openStore, renderImpactBlock } from "../index.js";
+import { buildGraph, detectImpact, extractFacts, openStore, renderImpactBlock } from "../index.js";
 import { writePacket } from "../review/packet.js";
 import type { Graph, Registration } from "../index.js";
 
@@ -117,6 +117,13 @@ func main() {
   "web/app/page.tsx": `const KEY = "${S}";\nexport default function Page() {\n  return <div data-key="${S}">{KEY}</div>;\n}\n`,
   "web/middleware.ts": `"${S}";\nexport function middleware() {\n  return undefined;\n}\nexport const config = { matcher: ["/dashboard/:path*", "${S}"] };\n`,
   "web/app/page.test.tsx": `import { render } from "@testing-library/react";\nimport { it } from "vitest";\nimport Page from "./page";\nit("${S}", () => {\n  render(<Page />);\n});\n`,
+  // Issue 453: unclosed strings containing a key in TS, Python, Go, and Ruby symbol send.
+  "js/src/broken-secret.ts": `const k = \`${S}\nexport function ok() { return 1; }\n`,
+  "js/src/exported-secret.ts": `export const SECRET_EXPORT = "${S}";\nexport const PLAIN_WORD = "hunter2-open-sesame";\n`,
+  "py/app/broken_secret.py": `x = "${S}\n`,
+  "go/broken_secret.go": `package main\nvar k = '${S}\n`,
+  "go/sibling_secret.go": `package main\nconst siblingKey = "${S}"\nconst siblingWord = "hunter2-open-sesame"\n`,
+  "rb/secret_send.rb": `def run(obj)\n  obj.send(:${S})\n  [1].each(&:${S})\nend\n`,
 };
 
 function walk(dir: string, out: string[] = []): string[] {
@@ -201,5 +208,25 @@ describe("the framework plugins on a repository with a secret written in many pl
     expect(walk(join(root, packet.dir)).filter((f) => readFileSync(f, "utf8").includes(S)).map((f) => f.slice(root.length + 1))).toEqual([]);
     expect(renderImpactBlock(impact).includes(S)).toBe(false);
     expect(JSON.stringify(g.frameworks ?? null).includes(S)).toBe(false);
+  });
+
+  it("scrubs key-shaped text in files with unread syntax regions while keeping clean identifiers intact (issue 453)", async () => {
+    const samples: [Parameters<typeof extractFacts>[0], string][] = [
+      ["typescript", `const k = \`${S}\n`],
+      ["python", `k = "${S}\n`],
+      ["python", `f(k="${S}\n)`],
+      ["go", `package p\nvar k = '${S}\n`],
+      ["ruby", `obj.send(:${S})\nitems.each(&:${S})\n`],
+    ];
+    for (const [lang, src] of samples) {
+      const facts = await extractFacts(lang, src);
+      expect(facts, lang).not.toBeNull();
+      expect(JSON.stringify(facts), lang).not.toContain(S);
+    }
+
+    // Clean file defining and calling a long identifier with digits keeps both names.
+    const clean = await extractFacts("typescript", `export function handleOAuth2CallbackV2() { return 1; }\nexport function run() { return handleOAuth2CallbackV2(); }\n`);
+    expect(clean?.defs.map((d) => d.name)).toContain("handleOAuth2CallbackV2");
+    expect(clean?.calls.map((c) => c.name)).toContain("handleOAuth2CallbackV2");
   });
 });

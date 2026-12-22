@@ -33,6 +33,7 @@ import type { ChangedFile } from "./changes/exports.js";
 import { goModule, LOCKFILE_BYTES, MANIFEST_BYTES } from "./discovery/manifests.js";
 import { discoverProjects } from "./discovery/projects.js";
 import { traceReads } from "./discovery/trace.js";
+import { keptName } from "./frameworks/shared/kept.js";
 import type { ProjectModel } from "./discovery/projects.js";
 import { EXTRACTOR_VERSION, extract } from "./extract.js";
 import { ambientOf } from "./types.js";
@@ -298,7 +299,7 @@ class Parsers {
       const facts = extract(tree, lang, reading.visitors);
       const frameworks = reading.finish();
       if (frameworks) facts.frameworks = frameworks;
-      return facts;
+      return facts.unread && facts.unread.length > 0 ? (scrubUnreadFacts(facts) as FileFacts) : facts;
     } finally {
       tree.delete();
     }
@@ -306,6 +307,23 @@ class Parsers {
   close(): void {
     for (const p of this.map.values()) p.delete();
   }
+}
+
+// Replace key-shaped runs in strings and object keys of facts from a file with
+// unread syntax regions (e.g. an unclosed string containing an API key), while
+// leaving bodyHash untouched because 16 hex digits look key-shaped.
+function scrubUnreadFacts(value: unknown): unknown {
+  if (typeof value === "string") return keptName(value);
+  if (Array.isArray(value)) return value.map(scrubUnreadFacts);
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      const nextKey = k === "bodyHash" ? k : keptName(k);
+      out[nextKey] = k === "bodyHash" ? v : scrubUnreadFacts(v);
+    }
+    return out;
+  }
+  return value;
 }
 
 // One file's local facts from its text, parsed and extracted exactly as a

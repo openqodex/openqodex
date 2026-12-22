@@ -149,7 +149,10 @@ import type { TreeVisitor } from "./walk.js";
 // `send` and its kin are calls of the name they are given, or computed
 // callees when it is not a plain string or is shaped like a key, each
 // marked `byName`.
-export const EXTRACTOR_VERSION = 56;
+// 57: key-shaped runs in facts from files with unread syntax regions are
+// scrubbed before caching, and key-shaped Ruby symbols in send/block args are
+// treated as computed names (#453).
+export const EXTRACTOR_VERSION = 57;
 
 type Frame = {
   def: number; // the definition this frame belongs to, -1 for none
@@ -5542,14 +5545,22 @@ function rbNamedCalls(ctx: Ctx, node: Node, method: Node): void {
   };
   for (const a of args) {
     const sym = a.type === "block_argument" ? a.firstNamedChild : null;
-    if (sym?.type === "simple_symbol") named(sym, sym.text.slice(1));
+    if (sym?.type === "simple_symbol") {
+      const name = sym.text.slice(1);
+      if (!keyShaped(name)) named(sym, name);
+    }
   }
   if (!RB_SENDS.has(method.text)) return;
   const first = args.find((a) => a.type !== "comment");
   if (!first) return;
   if (first.type === "simple_symbol") {
-    named(first, first.text.slice(1));
-    (ctx.calls[ctx.calls.length - 1] as CallFact).byName = true;
+    const name = first.text.slice(1);
+    if (keyShaped(name)) {
+      ctx.addNameBuiltCall(node, first);
+    } else {
+      named(first, name);
+      (ctx.calls[ctx.calls.length - 1] as CallFact).byName = true;
+    }
   }
   // A string names the method only when it reads as a name, never a key.
   else ctx.addNameBuiltCall(node, first);
