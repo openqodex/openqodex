@@ -293,3 +293,75 @@ it("rebuilds the old side of a modified JSON file from a disk-spilled patch over
     store.dispose();
   }
 });
+
+it("does not credit unreadable vendored store files as reviewed, while still crediting deleted ones (#488)", async () => {
+  const f = fixture(["a.txt"]);
+  const readablePaths = Array.from({ length: 6 }, (_, i) => `node_modules/p/f${i}.js`);
+  const unreadPath = "node_modules/p/latin1.txt";
+  const deletedPath = "node_modules/p/removed.js";
+  const allPaths = [...readablePaths, unreadPath, deletedPath];
+  const bigJs = Array.from({ length: 800 }, (_, i) => `export const v${i} = ${i};`).join("\n") + "\n";
+  for (const p of readablePaths) {
+    mkdirSync(dirname(join(f.dir, p)), { recursive: true });
+    writeFileSync(join(f.dir, p), bigJs);
+  }
+  mkdirSync(dirname(join(f.dir, unreadPath)), { recursive: true });
+  writeFileSync(join(f.dir, unreadPath), Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]));
+  f.change.files = [
+    ...readablePaths.map((path) => ({ path, status: "added" as const, oldPath: null, binary: false })),
+    { path: unreadPath, status: "added" as const, oldPath: null, binary: false },
+    { path: deletedPath, status: "deleted" as const, oldPath: null, binary: false },
+  ];
+  f.change.changedPaths = allPaths;
+  f.change.coverage = new Map([
+    ...readablePaths.map((path) => [path, makeLineSet(Array.from({ length: 800 }, (_, i) => i + 1))] as const),
+    [unreadPath, makeLineSet([1])],
+  ]);
+  f.change.diffs = [{ path: deletedPath, text: "@@ -1,3 +0,0 @@\n-a\n-b\n-c\n" }];
+  const readText = (path: string) => (path === unreadPath || path === deletedPath ? null : bigJs);
+  const refs = obligations(f.change, readText);
+  const render = (unit: ReviewUnit) => buildFindBrief({ ...f, lenses: [], secrets: [] }, unit, "local").text;
+  const units = unitsOf(f.change, refs, render);
+  expect(units.length).toBeGreaterThan(0);
+  expect(units.every((u) => u.digest?.kind === "store")).toBe(true);
+  const briefs = new Map<string, ReviewUnit>();
+  const result = await runStagedReview({
+    ...f,
+    snapshotDir: f.dir,
+    inventory: refs,
+    units,
+    secrets: [],
+    deadline: Date.now() + 60_000,
+    now: Date.now,
+    traced: false,
+    say: () => {},
+    findBrief: (unit, pass) => {
+      const b = buildFindBrief({ ...f, lenses: [], secrets: [] }, unit, pass);
+      briefs.set(b.text, unit);
+      return b;
+    },
+    verifyBrief: () => { throw new Error("No candidate needs verification."); },
+    openSession: () => ({
+      close() {},
+      async send(text) {
+        const unit = briefs.get(text)!;
+        return {
+          finalText: JSON.stringify({
+            version: "find-2",
+            change_id: f.change.id,
+            unit: unit.id,
+            examined: ["d1"],
+            analysis: [{ hunks: ["d1"], changed: "Store changed.", could_break: "Bad package.", outcome: "ruled_out" as const, why: "No defect." }],
+            candidates: [],
+          }),
+          calls: [],
+          failure: null,
+          sessionId: null,
+          usage: { turns: 1, input_tokens: 1, output_tokens: 1, cost_usd: 0 },
+        };
+      },
+    }),
+  });
+  const cov = readCoverage({ change: f.change, obligations: result.obligations, trace: [], digestCarried: result.digestCarried });
+  expect(cov.unread.map((u) => u.path)).toEqual([unreadPath]);
+});
