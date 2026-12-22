@@ -166,7 +166,7 @@ function run(index: PluginIndex<GinFact>): Analysis {
   };
   const of = <K extends GinFact["kind"]>(file: string, kind: K): Fact<K>[] => index.factsOf(file).filter((f): f is Fact<K> => f.kind === kind);
 
-  type FileIndex = { byDecl: Map<string, Fact<"value">[]>; paramByDecl: Map<string, Fact<"param">>; consts: Map<string, string>; calls: Map<string, Call> };
+  type FileIndex = { byDecl: Map<string, Fact<"value">[]>; paramByDecl: Map<string, Fact<"param">>; consts: Map<string, string | null>; calls: Map<string, Call> };
   const fileIndexes = new Map<string, FileIndex>();
   const fileIndex = (file: string): FileIndex => {
     let fi = fileIndexes.get(file);
@@ -195,8 +195,9 @@ function run(index: PluginIndex<GinFact>): Analysis {
   // in-package `_test.go` constants answer only for `_test.go` readers.
   const pkgConsts = new Map<string, string | null>();
   const pkgTestConsts = new Map<string, string | null>();
-  const addPkgConst = (map: Map<string, string | null>, k: string, v: string) => {
-    if (!map.has(k)) map.set(k, v);
+  const addPkgConst = (map: Map<string, string | null>, k: string, v: string | null) => {
+    if (v === null) map.set(k, null);
+    else if (!map.has(k)) map.set(k, v);
     else if (map.get(k) !== v) map.set(k, null);
   };
   for (const file of files) {

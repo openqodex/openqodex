@@ -1201,7 +1201,7 @@ class Ctx {
       delete s[READ_AS];
       const head = s.qualifier ? (s.qualifier.split(".")[0] as string) : s.name;
       if (!s.qualifier && s.result === undefined) {
-        for (let cur: Scope | null = at; cur && cur.depth > 0; cur = cur.parent) {
+        for (let cur: Scope | null = at, steps = 0; cur && cur.depth > 0 && steps <= MAX_SCOPE_DEPTH; cur = cur.parent, steps++) {
           const lt = cur.localTypes?.get(head);
           if (lt !== undefined) {
             s.localType = lt;
@@ -4203,6 +4203,7 @@ const GO_TYPES = new Set([
   "method_declaration",
   "type_spec",
   "func_literal",
+  "if_statement",
   "short_var_declaration",
   "var_spec",
   "range_clause",
@@ -4531,6 +4532,8 @@ function extractGo(tree: Tree, readers: readonly TreeVisitor[]): FileFacts {
         if (route) return ctx.push({ def: ctx.addDef(node, node.firstChild ?? node, "function", { name: route, owner: ctx.ownerName(), inlineIn: ctx.caller() }, node), cls: null, locals });
         return ctx.push({ def: -1, cls: null, locals });
       }
+      case "if_statement":
+        return ctx.push({ def: -1, cls: null, locals: new Map(), block: true });
       case "short_var_declaration": {
         const left = node.childForFieldName("left")?.namedChildren ?? [];
         const right = node.childForFieldName("right")?.namedChildren ?? [];
@@ -4540,7 +4543,7 @@ function extractGo(tree: Tree, readers: readonly TreeVisitor[]): FileFacts {
           else ctx.noteAssign(l.text, null, false);
           // a, err := F() takes F's results in order; a, b := x, y pairs up.
           const type = right.length === 1 && left.length > 1 ? goValueType(ctx, right[0], i) : left.length === right.length ? goValueType(ctx, right[i]) : null;
-          ctx.setLocal(l.text, type);
+          ctx.setLocal(l.text, type, true);
         });
         return;
       }
@@ -5618,7 +5621,8 @@ function rbNamedCalls(ctx: Ctx, node: Node, method: Node): void {
     const sym = a.type === "block_argument" ? a.firstNamedChild : null;
     if (sym?.type === "simple_symbol") {
       const name = sym.text.slice(1);
-      if (!keyShaped(name)) named(sym, name);
+      if (keyShaped(name)) ctx.addNameBuiltCall(sym, undefined);
+      else named(sym, name);
     }
   }
   if (!RB_SENDS.has(method.text)) return;

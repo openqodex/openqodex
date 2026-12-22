@@ -382,4 +382,84 @@ describe("placeByBase (issue 74)", () => {
     expect(called).toBe(false);
     expect(alreadyChanged.findings[0]!.lineStart).toBe(14);
   });
+
+  it("does not let an untouched resource cancel a new finding, avoids reviving renamed resources, and skips comments when placing", async () => {
+    // 1. Untouched resource (lines 1-10) has KSV-0009 already in base; edited resource (lines 20-35) adds KSV-0009.
+    const untouchedPlusEdited = await placeByBase({
+      candidates: [
+        { finding: f("KSV-0009", 1, "hostNetwork"), span: [1, 10], key: "hostNetwork" },
+        { finding: f("KSV-0009", 20, "hostNetwork"), span: [20, 35], key: "hostNetwork" },
+      ],
+      coverage: new Map([["k8s/deploy.yaml", new LineSet().add(28)]]),
+      baseText: async () => "apiVersion: apps/v1\n",
+      scanBase: async () => [{ ruleId: "KSV-0009", filePath: "k8s/deploy.yaml", key: "hostNetwork" }],
+    });
+    expect(untouchedPlusEdited.findings.map((x) => [x.lineStart, x.lineEnd])).toEqual([
+      [1, 10 - 9],
+      [28, 28],
+    ]);
+
+    // 2. Renamed Deployment keeps pre-existing finding on unchanged anchor via kindKey fallback.
+    const renamed = await placeByBase({
+      candidates: [
+        {
+          finding: f("KSV-0011", 5, "Container 'api' of Deployment 'new-name' lacks cpu limit"),
+          span: [1, 25],
+          key: "Container 'api' of Deployment 'new-name' lacks cpu limit",
+          kindKey: "Container '*' of Deployment '*' lacks cpu limit",
+        },
+      ],
+      coverage: new Map([["k8s/deploy.yaml", new LineSet().add(4)]]),
+      baseText: async () => "apiVersion: apps/v1\n",
+      scanBase: async () => [
+        {
+          ruleId: "KSV-0011",
+          filePath: "k8s/deploy.yaml",
+          key: "Container 'api' of Deployment 'old-name' lacks cpu limit",
+          kindKey: "Container '*' of Deployment '*' lacks cpu limit",
+        },
+      ],
+    });
+    expect(renamed.findings[0]!.lineStart).toBe(5);
+
+    // 3. Attribute-targeted placement anchors on the setting line, skipping leading comments and earlier edits.
+    const yaml = [
+      "apiVersion: apps/v1",
+      "kind: Deployment",
+      "metadata:",
+      "  annotations:",
+      "    note: v2",
+      "spec:",
+      "  template:",
+      "    spec:",
+      "      containers:",
+      "        - name: api",
+      "          securityContext:",
+      "            # comment line",
+      "            privileged: true",
+      "            allowPrivilegeEscalation: true",
+    ].join("\n");
+    const targeted = await placeByBase({
+      candidates: [
+        {
+          finding: f("KSV-0017", 10, "Privileged: Container 'api' should set 'securityContext.privileged' to false"),
+          span: [1, 14],
+          key: "KSV-0017",
+        },
+        {
+          finding: f("KSV-0001", 10, "Container 'api' should set 'securityContext.allowPrivilegeEscalation' to false"),
+          span: [1, 14],
+          key: "KSV-0001",
+        },
+      ],
+      coverage: new Map([["k8s/deploy.yaml", new LineSet().add(5).add(12).add(13).add(14)]]),
+      baseText: async () => "apiVersion: apps/v1\n",
+      headText: async () => yaml,
+      scanBase: async () => [],
+    });
+    expect(targeted.findings.map((x) => [x.ruleId, x.lineStart, x.lineEnd])).toEqual([
+      ["KSV-0017", 13, 13],
+      ["KSV-0001", 14, 14],
+    ]);
+  });
 });

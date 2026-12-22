@@ -32,7 +32,7 @@ import { describeFailure, execTool, stderrTail } from "../exec.js";
 import type { RepoFacts } from "../detect.js";
 import type { Scratch } from "../scratch.js";
 import type { Adapter } from "./index.js";
-import { fileTexts, folderOf, folderVerdict, iacKind, indexFile, isTerraformPath, placeByBase, stagedPath, withStage, withTextStage, type BaseCandidate } from "./iac.js";
+import { fileTexts, folderOf, folderVerdict, iacKind, indexFile, isTerraformPath, normalizeKindKey, placeByBase, stagedPath, withStage, withTextStage, type BaseCandidate } from "./iac.js";
 import { folderList, suchAs } from "./words.js";
 
 const CHECKOV_TIMEOUT_MS = 180_000;
@@ -113,18 +113,23 @@ export async function runCheckov(args: {
   try {
     return await withStage(args.scratch.temp, args.repoDir, folders, others, async (stage) => {
       const raw = await execOnStage(stage, CHECKOV_TIMEOUT_MS);
-      const candidates = await anchorKeys(args.repoDir, raw, args.coverage);
+      const texts = fileTexts(args.repoDir);
+      const candidates = await anchorKeys(texts, raw, args.coverage);
       const placed = await placeByBase({
         candidates,
         coverage: args.coverage,
         baseText: args.baseText,
+        headText: texts,
         eligible: (filePath) => !isTerraformPath(filePath),
         scanBase: async (baseFiles) => {
           const left = CHECKOV_TIMEOUT_MS - (Date.now() - started);
           if (left <= 1_000) return null;
           return withTextStage(args.scratch.temp, baseFiles, async (baseStage) => {
             const baseRaw = await execOnStage(baseStage, left);
-            return baseRaw.map((f) => ({ ruleId: f.ruleId, filePath: f.filePath, key: f.resource || f.message }));
+            return baseRaw.map((f) => {
+              const key = f.resource || f.message;
+              return { ruleId: f.ruleId, filePath: f.filePath, key, kindKey: normalizeKindKey(key, "checkov") };
+            });
           });
         },
       });
@@ -145,8 +150,7 @@ export type CheckovFinding = StaticFinding & { keys: string[]; resource?: string
 // so a change to a line between two of them (an attribute checkov did not
 // evaluate) keeps no finding; with none touched it is the first range, which
 // the changed-line filter then drops. A whole-repository scan spans them all.
-async function anchorKeys(repoDir: string, findings: CheckovFinding[], coverage?: DiffCoverage): Promise<BaseCandidate[]> {
-  const texts = fileTexts(repoDir);
+async function anchorKeys(texts: (filePath: string) => Promise<string | null>, findings: CheckovFinding[], coverage?: DiffCoverage): Promise<BaseCandidate[]> {
   const indexes = new Map<string, ReturnType<typeof indexFile> | null>();
   const out: BaseCandidate[] = [];
   for (const { keys, resource, ...f } of findings) {
@@ -162,10 +166,13 @@ async function anchorKeys(repoDir: string, findings: CheckovFinding[], coverage?
       const touched = ranges.filter(([from, to]) => changed?.overlaps(from, to));
       chosen = touched.length > 0 ? touched : ranges.slice(0, 1);
     }
+    const key = resource || f.message;
     out.push({
       finding: { ...f, lineStart: Math.min(...chosen.map((r) => r[0])), lineEnd: Math.max(...chosen.map((r) => r[1])) },
       span: [f.lineStart, f.lineEnd],
-      key: resource || f.message,
+      key,
+      kindKey: normalizeKindKey(key, "checkov"),
+      hintKeys: keys,
     });
   }
   return out;

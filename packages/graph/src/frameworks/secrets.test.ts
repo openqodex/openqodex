@@ -228,5 +228,10 @@ describe("the framework plugins on a repository with a secret written in many pl
     const clean = await extractFacts("typescript", `export function handleOAuth2CallbackV2() { return 1; }\nexport function run() { return handleOAuth2CallbackV2(); }\n`);
     expect(clean?.defs.map((d) => d.name)).toContain("handleOAuth2CallbackV2");
     expect(clean?.calls.map((c) => c.name)).toContain("handleOAuth2CallbackV2");
+
+    // Clean identifier on another line in a file with a syntax error stays intact.
+    const mixed = await extractFacts("typescript", `export function base64ToArrayBuffer() { return 1; }\nconst broken = "${S}\n`);
+    expect(JSON.stringify(mixed)).not.toContain(S);
+    expect(mixed?.defs.map((d) => d.name)).toContain("base64ToArrayBuffer");
   });
 });

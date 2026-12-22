@@ -26,7 +26,7 @@ import { describeFailure, execTool, stderrTail } from "../exec.js";
 import type { RepoFacts } from "../detect.js";
 import type { Scratch } from "../scratch.js";
 import type { Adapter } from "./index.js";
-import { fileTexts, folderOf, folderVerdict, iacKind, indexFile, isTerraformPath, placeByBase, stagedPath, withStage, withTextStage, type BaseCandidate } from "./iac.js";
+import { fileTexts, folderOf, folderVerdict, iacKind, indexFile, isTerraformPath, normalizeKindKey, placeByBase, stagedPath, withStage, withTextStage, type BaseCandidate } from "./iac.js";
 import { repoFileOrReason } from "./read.js";
 import { folderList, suchAs } from "./words.js";
 
@@ -104,18 +104,20 @@ export async function runTrivy(args: {
   try {
     return await withStage(args.scratch.temp, args.repoDir, folders, others, async (stage) => {
       const raw = await execOnStage(stage, TRIVY_TIMEOUT_MS);
-      const candidates = await anchorCauses(args.repoDir, raw);
+      const texts = fileTexts(args.repoDir);
+      const candidates = await anchorCauses(texts, raw);
       const placed = await placeByBase({
         candidates,
         coverage: args.coverage,
         baseText: args.baseText,
+        headText: texts,
         eligible: (filePath) => !isTerraformPath(filePath),
         scanBase: async (baseFiles) => {
           const left = TRIVY_TIMEOUT_MS - (Date.now() - started);
           if (left <= 1_000) return null;
           return withTextStage(args.scratch.temp, baseFiles, async (baseStage) => {
             const baseRaw = await execOnStage(baseStage, left);
-            return baseRaw.map((f) => ({ ruleId: f.ruleId, filePath: f.filePath, key: f.message }));
+            return baseRaw.map((f) => ({ ruleId: f.ruleId, filePath: f.filePath, key: f.message, kindKey: normalizeKindKey(f.message, "trivy") }));
           });
         },
       });
@@ -133,8 +135,7 @@ type TrivyFinding = StaticFinding & { noLine?: boolean };
 // A cause that is a whole block (a resource with an attribute missing, a
 // container) is anchored to the block's first line, so a change elsewhere in
 // the block does not bring it back; a cause on one attribute keeps its lines.
-async function anchorCauses(repoDir: string, findings: TrivyFinding[]): Promise<BaseCandidate[]> {
-  const texts = fileTexts(repoDir);
+async function anchorCauses(texts: (filePath: string) => Promise<string | null>, findings: TrivyFinding[]): Promise<BaseCandidate[]> {
   const indexes = new Map<string, { index: ReturnType<typeof indexFile>; lines: number } | null>();
   const out: BaseCandidate[] = [];
   for (const { noLine, ...f } of findings) {
@@ -145,7 +146,7 @@ async function anchorCauses(repoDir: string, findings: TrivyFinding[]): Promise<
     const entry = indexes.get(f.filePath);
     const span: [number, number] = noLine ? [1, entry?.lines ?? Number.MAX_SAFE_INTEGER] : [f.lineStart, f.lineEnd];
     const [lineStart, lineEnd] = entry ? entry.index.blockCause(f.lineStart, f.lineEnd) : [f.lineStart, f.lineEnd];
-    out.push({ finding: { ...f, lineStart, lineEnd }, span, key: f.message });
+    out.push({ finding: { ...f, lineStart, lineEnd }, span, key: f.message, kindKey: normalizeKindKey(f.message, "trivy") });
   }
   return out;
 }

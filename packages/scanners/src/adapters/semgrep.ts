@@ -66,6 +66,7 @@ export type SemgrepRunArgs = {
   changedPaths: string[];
   tool: ResolvedTool | null;
   scratch: Scratch;
+  timeoutMs?: number;
 };
 
 export async function runSemgrep(args: SemgrepRunArgs): Promise<AdapterResult> {
@@ -113,7 +114,8 @@ export async function runSemgrep(args: SemgrepRunArgs): Promise<AdapterResult> {
   // fetches the packs again, so the record holds every version a chunk
   // consumed, and is left out once one chunk's packs cannot be told apart.
   const tool = args.tool;
-  const timeoutMs = semgrepBudgetMs(targets.length);
+  const scaled = semgrepBudgetMs(targets.length);
+  const timeoutMs = args.timeoutMs !== undefined ? Math.min(scaled, Math.max(1, args.timeoutMs)) : scaled;
   const rules: RulePack[] = [];
   const seen = new Set<string>();
   const completed: StaticFinding[] = [];

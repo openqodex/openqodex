@@ -1810,12 +1810,7 @@ export function createWorld(input: ResolveInput): World {
     if (t.result !== undefined || t.elem || depth > MAX_DEPTH) return false;
     if (family === "js") {
       if (t.qualifier === null && JS_UNTYPED.has(t.name)) return true;
-      let v: Value | null;
-      if (t.qualifier) {
-        const parts = t.qualifier.split(".");
-        v = t.bound ? boundValue(file, parts[0] as string, t.bound) : resolveLocal(file, parts[0] as string);
-        for (const part of [...parts.slice(1), t.name]) v = attr(v, part);
-      } else v = t.bound ? boundValue(file, t.name, t.bound) : resolveLocal(file, t.name);
+      const v = typeValue(file, t);
       if (v?.v !== "sym" || v.ids.length !== 1) return false;
       const def = defById.get(v.ids[0] as string);
       return def?.kind === "type" && def.alias !== undefined && untypedType(def.file, def.family, def.alias, depth + 1);
@@ -3196,10 +3191,12 @@ export function createWorld(input: ResolveInput): World {
         const selfEv: Ev = { kind: "receiver-self", tier: "certain", via: null, note: null, rule: "receiver-self" };
         // A TypeScript member path that comes to `A & B` (`Pick<T, K>` is
         // one): the one side that declares the method.
+        let fieldPromise = false;
         if (family === "js" && r.path.length > 0) {
           let f = fieldRef(own, r.path[0] as string);
           for (const p of r.path.slice(1)) f = f === null || f === "ext" ? f : stepStruct(f, p);
           const n = f === null || f === "ext" ? f : normalize({ ...f, ev: evOf(selfEv, f.ev) }, 0);
+          if (n !== null && n !== "ext" && n.t.promise) fieldPromise = true;
           if (n !== null && n !== "ext" && n.t.parts) {
             const one = intersectionCall(n, call.name);
             if (one === "ext") return { ext: true };
@@ -3209,7 +3206,7 @@ export function createWorld(input: ResolveInput): World {
         }
         const key = followPath({ key: own, ev: selfEv }, r.path);
         if (key === "ext") {
-          return family === "js" && packageMemberNamed(call.name)
+          return family === "js" && !fieldPromise && packageMemberNamed(call.name)
             ? { unknown: "no-receiver-type", shape: "self", note: `this field has a package's type, and the repository adds a method ${call.name} to a package's type, by a subclass, an implementation or \`declare module\`, which the value may be` }
             : { ext: true };
         }
@@ -3912,7 +3909,7 @@ export function createWorld(input: ResolveInput): World {
           if (b.head && family === "python" && (isTyping(path, b.head, "Generic") || isTyping(path, b.head, "Protocol"))) continue;
           // A call through the unknown base may run the class or any method it defines.
           const owner = d.owner ? `${d.owner}.${d.name}` : d.name;
-          const own = [defIds[i] as string, ...f.defs.flatMap((m, j) => (m.owner === owner ? [defIds[j] as string] : []))];
+          const own = [defIds[i] as string, ...f.defs.flatMap((m, j) => (m.owner === owner && (family !== "js" || m.local === d.local) ? [defIds[j] as string] : []))];
           unknowns.push(gap({ cause: "dynamic-base", place: { file: path, line: b.line, column: b.column }, reaches: { ids: own }, next: NEXT.dynamicBase, caller: defIds[i] as string, note: `${d.name} names a base with an expression the graph does not read, so the class it extends is not known` }));
         }
       });

@@ -135,6 +135,8 @@ export async function runScanners(args: {
   // Maximum scanners to run at once. Left out, sized from host cores and
   // memory (scannerConcurrency).
   concurrency?: number;
+  // Optional review deadline (ms since epoch) to cap scaled scanner timeouts.
+  deadlineAt?: number;
 }): Promise<RunScannersResult> {
   const selected = (source: ScannerSource): boolean =>
     (!args.only || args.only.includes(source)) && !(args.skip ?? []).includes(source);
@@ -680,6 +682,7 @@ async function runBuiltin(
     resolveTool: ResolveTool;
     scratch: Scratch;
     inventoryError: string | null;
+    deadlineAt?: number;
   },
 ): Promise<Outcome> {
   const started = Date.now();
@@ -712,6 +715,7 @@ async function runBuiltin(
     baseText: args.baseText,
     facts,
     scratch: args.scratch,
+    ...(args.deadlineAt !== undefined ? { timeoutMs: Math.max(1, args.deadlineAt - Date.now()) } : {}),
   });
   if (args.inventoryError) {
     if (result.error) result.error = `${result.error}; ${args.inventoryError}`;
@@ -827,11 +831,11 @@ function ranOutcome(
 
 // Clip a single-line reason to 300 characters AFTER checkout paths have been
 // hidden and secrets redacted. Keeps both the start (tool name and exit code)
-// and the end (the actual cause) unless endOnly is requested (golangci-lint).
-function clipReason(text: string, endOnly = false): string {
+// and the end (the actual cause) unless startOnly is requested (golangci-lint).
+function clipReason(text: string, startOnly = false): string {
   const flat = text.replace(/\s+/g, " ").trim();
   if (flat.length <= 300) return flat;
-  if (endOnly) return flat.slice(0, 300);
+  if (startOnly) return flat.slice(0, 300);
   const headLen = 80;
   const sep = " ... ";
   const tailLen = 300 - headLen - sep.length;

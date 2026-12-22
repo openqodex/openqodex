@@ -700,6 +700,30 @@ async function pool<T>(jobs: T[], limit: number, work: (job: T) => Promise<void>
   if (failed?.status === "rejected") throw failed.reason;
 }
 
+function candidateIdentity(c: FindAnswer["candidates"][number]): string {
+  const ev = (c.evidence ?? []).map((e) => `${e.file_path}:${e.line_number}:${e.quote}`).join("\0");
+  return `${c.file_path}\0${c.line_number}\0${c.line_end ?? c.line_number}\0${c.title}\0${ev}`;
+}
+
+function mergeFallbackAnswer(primary: FindAnswer, previous: FindAnswer): FindAnswer {
+  if (previous.candidates.length === 0) return primary;
+  const seen = new Set(primary.candidates.map(candidateIdentity));
+  const extra = previous.candidates.filter((c) => !seen.has(candidateIdentity(c)));
+  if (extra.length === 0) return primary;
+  return { ...primary, candidates: [...primary.candidates, ...extra] };
+}
+
+function mergeDroppedCandidates(
+  primary: NonNullable<Run["dropped"]>,
+  previous: NonNullable<Run["dropped"]>,
+): NonNullable<Run["dropped"]> {
+  if (previous.length === 0) return primary;
+  const keyOf = (d: NonNullable<Run["dropped"]>[number]) => `${d.file_path}\0${d.line_number}\0${d.title}\0${d.reason}`;
+  const seen = new Set(primary.map(keyOf));
+  const extra = previous.filter((d) => !seen.has(keyOf(d)));
+  return extra.length === 0 ? primary : [...primary, ...extra];
+}
+
 export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
   const { change, scan, config } = args;
   const citationChange = args.citationChange ?? change;
@@ -847,10 +871,14 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
   // carried their lines and no earlier round delivered them. The same rule as
   // the single pass: coverage never rests on the finder's own `examined` list.
   const undelivered = (unit: ReviewUnit, briefCarried: HunkRef[], trace: TraceEntry[], delivered: Hunk[]): Hunk[] => {
-    if (unit.digest) return [];
+    const obligations = unit.digest
+      ? unit.hunks.filter((h) => !unit.digest!.processed.includes(h.id))
+      : unit.hunks;
+    if (unit.digest && obligations.length === 0) return [];
+    const carried = unit.digest ? [] : briefCarried;
     const coverage = args.model
-      ? modelCoverage({ change, obligations: unit.hunks, fragmentParts: true, briefSent: true, briefCarried, toolLog: (trace as ToolLogEntry[]).map(modelToolEntry), delivered, lineCount })
-      : readCoverage({ change, obligations: unit.hunks, fragmentParts: true, briefCarried, trace: args.traced ? trace : [], lineCount, delivered });
+      ? modelCoverage({ change, obligations, fragmentParts: true, briefSent: true, briefCarried: carried, toolLog: (trace as ToolLogEntry[]).map(modelToolEntry), delivered, lineCount })
+      : readCoverage({ change, obligations, fragmentParts: true, briefCarried: carried, trace: args.traced ? trace : [], lineCount, delivered });
     return coverage.unread;
   };
   const findings: { run: Run; answer: FindAnswer; passRole: string }[] = [];
@@ -1415,16 +1443,18 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
               const rejected = new Set(result.rejected.map((r) => r.candidate));
               const cleaned: FindAnswer = { ...result.answer, candidates: result.answer.candidates.filter((c) => !rejected.has(c)) };
               const dropped = result.rejected.map(({ candidate: c, reasons }) => ({ title: c.title, file_path: c.file_path, line_number: c.line_number, confidence: c.confidence, reason: reasons.length > 0 ? reasons.join("; ") : "evidence not found" }));
+              const mergedAnswer: FindAnswer = fallback === null ? cleaned : mergeFallbackAnswer(cleaned, fallback.answer);
+              const mergedDropped: NonNullable<Run["dropped"]> = fallback === null ? dropped : mergeDroppedCandidates(dropped, fallback.dropped);
               if (result.unsupported.length === 0) {
-                answer = cleaned;
-                run.dropped = dropped;
+                answer = mergedAnswer;
+                run.dropped = mergedDropped;
                 run.talk.errors = [];
                 findings.push({ run, answer, passRole });
                 acceptedRun = run;
                 break;
               }
-              // Keep valid candidates as a fallback while letting the second session retry.
-              fallback = { run, answer: cleaned, unsupported: result.unsupported, dropped };
+              // Keep valid candidates across retries while letting the second session retry.
+              fallback = { run, answer: mergedAnswer, unsupported: result.unsupported, dropped: mergedDropped };
               last = result.unsupported.map((u) => u.error).join("; ");
               lastCause = "answer_rejected";
             }

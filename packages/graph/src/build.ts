@@ -23,7 +23,7 @@ import { posix } from "node:path";
 import { spawn } from "node:child_process";
 import { safeGitConfig, safeGitEnv } from "@openqodex/core";
 import type { ImpactExportChange } from "@openqodex/core";
-import type { Parser } from "web-tree-sitter";
+import type { Node as SyntaxNode, Parser, Tree } from "web-tree-sitter";
 import { captureSnapshot, captureWorkingTree } from "./capture/capture.js";
 import { showBlob } from "./capture/git.js";
 import { SOURCE_EXTENSIONS, blobId, inventoryDigest, langOf, listInventory, takeInventory, unreadList } from "./capture/inventory.js";
@@ -299,7 +299,11 @@ class Parsers {
       const facts = extract(tree, lang, reading.visitors);
       const frameworks = reading.finish();
       if (frameworks) facts.frameworks = frameworks;
-      return facts.unread && facts.unread.length > 0 ? (scrubUnreadFacts(facts) as FileFacts) : facts;
+      if (facts.unread && facts.unread.length > 0) {
+        const spans = errorLineSpans(tree);
+        return scrubUnreadFacts(facts, spans, false) as FileFacts;
+      }
+      return facts;
     } finally {
       tree.delete();
     }
@@ -309,17 +313,47 @@ class Parsers {
   }
 }
 
-// Replace key-shaped runs in strings and object keys of facts from a file with
+function errorLineSpans(tree: Tree): [number, number][] {
+  if (!tree.rootNode.hasError) return [];
+  const spans: [number, number][] = [];
+  const stack: SyntaxNode[] = [tree.rootNode];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (cur.type === "ERROR" || cur.isMissing) {
+      spans.push([cur.startPosition.row + 1, cur.endPosition.row + 1]);
+      continue;
+    }
+    if (cur.hasError) {
+      for (let i = 0; i < cur.childCount; i++) {
+        const c = cur.child(i);
+        if (c && c.hasError) stack.push(c);
+      }
+    }
+  }
+  return spans;
+}
+
+function lineInSpans(line: number, spans: readonly [number, number][]): boolean {
+  for (const [lo, hi] of spans) {
+    if (line >= lo && line <= hi) return true;
+  }
+  return false;
+}
+
+// Replace key-shaped runs in strings and object keys of facts created inside
 // unread syntax regions (e.g. an unclosed string containing an API key), while
-// leaving bodyHash untouched because 16 hex digits look key-shaped.
-function scrubUnreadFacts(value: unknown): unknown {
-  if (typeof value === "string") return keptName(value);
-  if (Array.isArray(value)) return value.map(scrubUnreadFacts);
+// keeping clean identifiers outside those error spans intact and leaving
+// bodyHash untouched because 16 hex digits look key-shaped.
+function scrubUnreadFacts(value: unknown, spans: readonly [number, number][], inError: boolean): unknown {
+  if (typeof value === "string") return inError ? keptName(value) : value;
+  if (Array.isArray(value)) return value.map((item) => scrubUnreadFacts(item, spans, inError));
   if (value !== null && typeof value === "object") {
+    const rec = value as Record<string, unknown>;
+    const nextInError = inError || (typeof rec.line === "number" && lineInSpans(rec.line, spans));
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) {
-      const nextKey = k === "bodyHash" ? k : keptName(k);
-      out[nextKey] = k === "bodyHash" ? v : scrubUnreadFacts(v);
+    for (const [k, v] of Object.entries(rec)) {
+      const nextKey = !nextInError || k === "bodyHash" ? k : keptName(k);
+      out[nextKey] = k === "bodyHash" ? v : scrubUnreadFacts(v, spans, nextInError);
     }
     return out;
   }

@@ -306,7 +306,7 @@ it("does not credit unreadable vendored store files as reviewed, while still cre
     writeFileSync(join(f.dir, p), bigJs);
   }
   mkdirSync(dirname(join(f.dir, unreadPath)), { recursive: true });
-  writeFileSync(join(f.dir, unreadPath), Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]));
+  writeFileSync(join(f.dir, unreadPath), Buffer.from([0x63, 0x61, 0x66, 0x00, 0x0a]));
   f.change.files = [
     ...readablePaths.map((path) => ({ path, status: "added" as const, oldPath: null, binary: false })),
     { path: unreadPath, status: "added" as const, oldPath: null, binary: false },
@@ -318,6 +318,7 @@ it("does not credit unreadable vendored store files as reviewed, while still cre
     [unreadPath, makeLineSet([1])],
   ]);
   f.change.diffs = [{ path: deletedPath, text: "@@ -1,3 +0,0 @@\n-a\n-b\n-c\n" }];
+  f.change.deletionPoints.set(deletedPath, [{ after: 0, lines: 3, oldStart: 1, anchors: [1] }]);
   const readText = (path: string) => (path === unreadPath || path === deletedPath ? null : bigJs);
   const refs = obligations(f.change, readText);
   const render = (unit: ReviewUnit) => buildFindBrief({ ...f, lenses: [], secrets: [] }, unit, "local").text;
@@ -341,26 +342,30 @@ it("does not credit unreadable vendored store files as reviewed, while still cre
       return b;
     },
     verifyBrief: () => { throw new Error("No candidate needs verification."); },
-    openSession: () => ({
-      close() {},
-      async send(text) {
-        const unit = briefs.get(text)!;
-        return {
-          finalText: JSON.stringify({
-            version: "find-2",
-            change_id: f.change.id,
-            unit: unit.id,
-            examined: ["d1"],
-            analysis: [{ hunks: ["d1"], changed: "Store changed.", could_break: "Bad package.", outcome: "ruled_out" as const, why: "No defect." }],
-            candidates: [],
-          }),
-          calls: [],
-          failure: null,
-          sessionId: null,
-          usage: { turns: 1, input_tokens: 1, output_tokens: 1, cost_usd: 0 },
-        };
-      },
-    }),
+    openSession: () => {
+      let currentUnit: ReviewUnit | undefined;
+      return {
+        close() {},
+        async send(text) {
+          currentUnit = briefs.get(text) ?? currentUnit;
+          const unit = currentUnit!;
+          return {
+            finalText: JSON.stringify({
+              version: "find-2",
+              change_id: f.change.id,
+              unit: unit.id,
+              examined: ["d1"],
+              analysis: [{ hunks: ["d1"], changed: "Store changed.", could_break: "Bad package.", outcome: "ruled_out" as const, why: "No defect." }],
+              candidates: [],
+            }),
+            calls: [],
+            failure: null,
+            sessionId: null,
+            usage: { turns: 1, input_tokens: 1, output_tokens: 1, cost_usd: 0 },
+          };
+        },
+      };
+    },
   });
   const cov = readCoverage({ change: f.change, obligations: result.obligations, trace: [], digestCarried: result.digestCarried });
   expect(cov.unread.map((u) => u.path)).toEqual([unreadPath]);

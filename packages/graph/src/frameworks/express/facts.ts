@@ -348,7 +348,7 @@ export function reader(root: Node): FactReader<ExpressFact> {
         .map((f) => f.name),
     );
     const isShareableString = (f: ExpressFact): boolean =>
-      f.kind === "value" && f.top && exportedStringNames.has(f.name) && (f.value.t === "str" || f.value.t === "dyn");
+      f.kind === "value" && f.top && exportedStringNames.has(f.name);
     const kept = facts.filter((f) => f.kind !== "value" || read.has(f.name) || isShareableString(f));
     const hasLocalValue = kept.some((f) => f.kind === "value" && read.has(f.name));
     return calls || hasLocalValue ? kept : kept.filter((f) => f.kind !== "scope");

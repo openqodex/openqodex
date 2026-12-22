@@ -173,7 +173,7 @@ The report lists each selected scanner with one status. It does not list a scann
 - `installing`: it is downloading for the first time. It joins the next run.
 - `not_installed`: OpenQodex could not install it here. The reason says why.
 - `failed`: it ran and broke. The reason holds its error.
-- `disabled`: `scanners.disable` names it, or `--offline` skipped it.
+- `disabled`: `scanners.disable` names it, `--offline` skipped it, or it is a custom scanner in a server review.
 - `untrusted`: it is a custom scanner that you have not approved.
 
 A scanner that fails or is missing does not change the exit code. The report lists it with the reason. [Exit codes](cli.md#exit-codes) gives each exit code.
@@ -651,7 +651,7 @@ Every reviewer brief explains that OpenQodex replaced matched values with `[reda
   - An S3 bucket's public access block, versioning and access logging.
   - A database open to the internet, or without IAM database authentication.
   - A container's CPU and memory requests and limits.
-  - Kubernetes host network, host PID, privileged container and Docker socket mounts.
+  - Kubernetes host network, host PID, host IPC, privileged container, privilege escalation and Docker socket mounts.
 
   The report keeps the other checks of the two apart, even on one line.
 - Network: OpenQodex runs Checkov with these settings:

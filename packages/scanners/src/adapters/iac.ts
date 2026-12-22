@@ -601,21 +601,115 @@ export type BaseCandidate = {
   span: [number, number];
   // Stable per-finding key within a file (e.g. Checkov resource, Trivy message).
   key: string;
+  // Optional normalized key with resource names stripped so a renamed resource
+  // still matches its unmatched pre-existing base finding.
+  kindKey?: string;
+  // Optional attribute hints (e.g. Checkov evaluated_keys) to narrow placement
+  // onto the exact changed line that introduced the problem.
+  hintKeys?: readonly string[];
 };
+
+export function normalizeKindKey(key: string, source: "trivy" | "checkov"): string {
+  if (source === "checkov") {
+    const dot = key.indexOf(".");
+    return dot > 0 ? key.slice(0, dot) : key;
+  }
+  return key.replace(
+    /\b(Container|Deployment|DaemonSet|StatefulSet|Pod|Job|CronJob|ReplicaSet|Resource|Role|ClusterRole|Service)\s+'[^']*'/g,
+    "$1 '*'",
+  );
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function extractPlacementHints(message: string, hintKeys?: readonly string[]): string[] {
+  const hints: string[] = [];
+  const add = (tok: string) => {
+    const clean = tok.trim();
+    if (clean.length < 3) return;
+    if (!hints.includes(clean)) hints.push(clean);
+  };
+  for (const k of hintKeys ?? []) {
+    const segs = k.split("/").filter((s) => s && !/^\[.*\]$/.test(s));
+    const leaf = segs[segs.length - 1];
+    if (leaf) add(leaf);
+  }
+  for (const m of message.matchAll(/['"`]([A-Za-z_][A-Za-z0-9_.-]*(?:\.[A-Za-z0-9_-]+)+)['"`]/g)) {
+    const full = m[1]!;
+    if (full.endsWith(".sock")) add(full);
+    else {
+      const leaf = full.split(".").pop();
+      if (leaf) add(leaf);
+    }
+  }
+  for (const m of message.matchAll(/\b(hostNetwork|hostPID|hostIPC|allowPrivilegeEscalation|privileged|readOnlyRootFilesystem|runAsNonRoot|runAsUser|docker\.sock)\b/gi)) {
+    add(m[1]!);
+  }
+  return hints;
+}
+
+function isCommentOrBlank(line: string): boolean {
+  const trimmed = line.trim();
+  return trimmed === "" || trimmed.startsWith("#");
+}
+
+function pickMovedSpan(
+  changed: { ranges(): readonly (readonly [number, number])[] },
+  span: readonly [number, number],
+  headLines: readonly string[] | null,
+  message: string,
+  hintKeys?: readonly string[],
+): [number, number] | null {
+  const overlapping: [number, number][] = [];
+  for (const [lo, hi] of changed.ranges()) {
+    if (lo <= span[1] && hi >= span[0]) {
+      overlapping.push([Math.max(lo, span[0]), Math.min(hi, span[1])]);
+    }
+  }
+  if (overlapping.length === 0) return null;
+  if (headLines) {
+    const changedCodeLines: number[] = [];
+    for (const [lo, hi] of overlapping) {
+      for (let ln = lo; ln <= hi; ln++) {
+        const text = headLines[ln - 1];
+        if (text !== undefined && !isCommentOrBlank(text)) changedCodeLines.push(ln);
+      }
+    }
+    const hints = extractPlacementHints(message, hintKeys);
+    for (const tok of hints) {
+      const re = new RegExp(`(?:^|[\\s,{/"'])${escapeRegExp(tok)}(?:[\\s:"',}=]|$)`, "i");
+      const matched = changedCodeLines.filter((ln) => re.test(headLines[ln - 1] ?? ""));
+      if (matched.length > 0) {
+        return [matched[0]!, matched[0]!];
+      }
+    }
+    for (const [lo, hi] of overlapping) {
+      let start = lo;
+      let end = hi;
+      while (start <= end && isCommentOrBlank(headLines[start - 1] ?? "")) start++;
+      while (end >= start && isCommentOrBlank(headLines[end - 1] ?? "")) end--;
+      if (start <= end) return [start, end];
+    }
+  }
+  return overlapping[0]!;
+}
 
 // When a whole-resource finding's narrowed anchor sits off the changed lines,
 // but its full resource span overlaps the change, compare against a base scan
 // of those eligible files. Pre-existing findings stay on their unchanged anchor
 // (so the changed-line filter drops them); newly introduced findings move to
-// the first changed range inside their span.
+// the changed line inside their span that introduced the issue.
 export async function placeByBase(args: {
   candidates: readonly BaseCandidate[];
   coverage?: DiffCoverage;
   baseText?: (path: string) => Promise<string | null>;
+  headText?: (path: string) => Promise<string | null>;
   eligible?: (filePath: string) => boolean;
-  scanBase: (baseFiles: ReadonlyMap<string, string>) => Promise<readonly { ruleId: string; filePath: string; key: string }[] | null>;
+  scanBase: (baseFiles: ReadonlyMap<string, string>) => Promise<readonly { ruleId: string; filePath: string; key: string; kindKey?: string }[] | null>;
 }): Promise<{ findings: StaticFinding[]; note: string | null }> {
-  const { candidates, coverage, baseText, eligible, scanBase } = args;
+  const { candidates, coverage, baseText, headText, eligible, scanBase } = args;
   if (!coverage || !baseText || candidates.length === 0) {
     return { findings: candidates.map((c) => c.finding), note: null };
   }
@@ -655,35 +749,99 @@ export async function placeByBase(args: {
     };
   }
 
-  const baseCounts = new Map<string, number>();
+  type BaseBucket = { count: number; kindKeys: (string | undefined)[] };
+  const baseCounts = new Map<string, BaseBucket>();
   for (const b of baseItems) {
     const k = `${b.ruleId}\0${b.filePath}\0${b.key}`;
-    baseCounts.set(k, (baseCounts.get(k) ?? 0) + 1);
+    const bucket = baseCounts.get(k);
+    if (bucket) {
+      bucket.count++;
+      bucket.kindKeys.push(b.kindKey);
+    } else {
+      baseCounts.set(k, { count: 1, kindKeys: [b.kindKey] });
+    }
   }
+  const consumeExact = (k: string): boolean => {
+    const bucket = baseCounts.get(k);
+    if (!bucket || bucket.count <= 0) return false;
+    bucket.count--;
+    bucket.kindKeys.pop();
+    return true;
+  };
+
+  // First subtract unheld findings (for example, an untouched resource in the
+  // same manifest) so its base finding cannot cancel a new finding on an
+  // edited resource.
+  for (let i = 0; i < candidates.length; i++) {
+    if (held.has(i)) continue;
+    const c = candidates[i]!;
+    if (!baseFiles.has(c.finding.filePath)) continue;
+    consumeExact(`${c.finding.ruleId}\0${c.finding.filePath}\0${c.key}`);
+  }
+
+  // Pass 1: exact matches on held candidates keep their unchanged anchor.
+  const matched = new Set<number>();
+  for (let i = 0; i < candidates.length; i++) {
+    if (!held.has(i)) continue;
+    const c = candidates[i]!;
+    if (!baseFiles.has(c.finding.filePath)) continue;
+    if (consumeExact(`${c.finding.ruleId}\0${c.finding.filePath}\0${c.key}`)) {
+      matched.add(i);
+    }
+  }
+
+  // Pass 2: match remaining held candidates against leftover unmatched base
+  // findings of the same resource kind, so renaming a resource does not bring
+  // back its pre-existing findings.
+  const unmatchedKinds = new Map<string, number>();
+  for (const [k, bucket] of baseCounts) {
+    if (bucket.count <= 0) continue;
+    const sep1 = k.indexOf("\0");
+    const sep2 = k.indexOf("\0", sep1 + 1);
+    const prefix = k.slice(0, sep2);
+    for (const kindKey of bucket.kindKeys) {
+      if (!kindKey) continue;
+      const kk = `${prefix}\0${kindKey}`;
+      unmatchedKinds.set(kk, (unmatchedKinds.get(kk) ?? 0) + 1);
+    }
+  }
+  for (let i = 0; i < candidates.length; i++) {
+    if (!held.has(i) || matched.has(i)) continue;
+    const c = candidates[i]!;
+    if (!baseFiles.has(c.finding.filePath) || !c.kindKey) continue;
+    const kk = `${c.finding.ruleId}\0${c.finding.filePath}\0${c.kindKey}`;
+    const count = unmatchedKinds.get(kk) ?? 0;
+    if (count > 0) {
+      unmatchedKinds.set(kk, count - 1);
+      matched.add(i);
+    }
+  }
+
+  const headLinesCache = new Map<string, string[] | null>();
+  const getHeadLines = async (filePath: string): Promise<string[] | null> => {
+    if (!headText) return null;
+    if (!headLinesCache.has(filePath)) {
+      const text = await headText(filePath).catch(() => null);
+      headLinesCache.set(filePath, text === null ? null : text.split("\n"));
+    }
+    return headLinesCache.get(filePath) ?? null;
+  };
 
   const out: StaticFinding[] = [];
   for (let i = 0; i < candidates.length; i++) {
     const c = candidates[i]!;
-    if (!held.has(i) || !baseFiles.has(c.finding.filePath)) {
-      out.push(c.finding);
-      continue;
-    }
-    const k = `${c.finding.ruleId}\0${c.finding.filePath}\0${c.key}`;
-    const count = baseCounts.get(k) ?? 0;
-    if (count > 0) {
-      baseCounts.set(k, count - 1);
+    if (!held.has(i) || matched.has(i) || !baseFiles.has(c.finding.filePath)) {
       out.push(c.finding);
       continue;
     }
     const changed = coverage.get(c.finding.filePath)!;
-    const hit = changed.ranges().find(([lo, hi]) => lo <= c.span[1] && hi >= c.span[0]);
-    if (!hit) {
+    const headLines = await getHeadLines(c.finding.filePath);
+    const moved = pickMovedSpan(changed, c.span, headLines, c.finding.message, c.hintKeys);
+    if (!moved) {
       out.push(c.finding);
       continue;
     }
-    const lineStart = Math.max(hit[0], c.span[0]);
-    const lineEnd = Math.min(hit[1], c.span[1]);
-    out.push({ ...c.finding, lineStart, lineEnd });
+    out.push({ ...c.finding, lineStart: moved[0], lineEnd: moved[1] });
   }
   return { findings: out, note: null };
 }

@@ -95,7 +95,7 @@ type FileIndex = {
   byDecl: Map<string, Fact<"value">[]>; // the values bound to each local declaration
   paramByDecl: Map<string, Fact<"param">>;
   paramsOf: Map<number, Fact<"param">[]>; // by the line of the function that declares them
-  consts: Map<string, string>;
+  consts: Map<string, string | null>;
   serveHttp: Map<string, Fact<"serve-http">>; // by receiver type and line
 };
 
@@ -245,8 +245,9 @@ function run(index: PluginIndex<GoHttpFact>): Analysis {
   // in-package `_test.go` constants answer only for `_test.go` readers.
   const pkgConsts = new Map<string, string | null>();
   const pkgTestConsts = new Map<string, string | null>();
-  const addPkgConst = (map: Map<string, string | null>, k: string, v: string) => {
-    if (!map.has(k)) map.set(k, v);
+  const addPkgConst = (map: Map<string, string | null>, k: string, v: string | null) => {
+    if (v === null) map.set(k, null);
+    else if (!map.has(k)) map.set(k, v);
     else if (map.get(k) !== v) map.set(k, null);
   };
   for (const file of files) {

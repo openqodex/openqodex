@@ -83,8 +83,10 @@ export type GoHttpFact =
   // type. `index` is the position among the parameters, -1 for a receiver.
   // `scope` is the line of the function that declares it; `decl` its key.
   | (FrameworkFactBase & { kind: "param"; name: string; type: string[]; pointer: boolean; func: boolean; index: number; scope: number; decl: Decl })
-  // A package-level string constant: `const prefix = "/api"`.
-  | (FrameworkFactBase & { kind: "const"; name: string; value: string })
+  // A package-level string constant: `const prefix = "/api"`. `value` is null
+  // when the literal was dropped (for example an empty or non-path string) so
+  // sibling files still detect a build-tag conflict on the constant's name.
+  | (FrameworkFactBase & { kind: "const"; name: string; value: string | null })
   // A composite literal of a type named Server: `http.Server{Handler: h}`.
   // `handler` is null when the literal sets no Handler field.
   | (FrameworkFactBase & { kind: "server"; type: string[]; handler: Expr | null; scopes: number[] })
@@ -381,9 +383,11 @@ const namedChildren = (list: Node | null): Node[] => {
 // shared/kept.ts: the pattern Handle and HandleFunc are given and the
 // prefix http.StripPrefix is given, as the mux reads them (a route), the
 // method and target of a request (a request: nothing from a "?" or a "#"
-// on), and a package constant one of those names. Every other literal, in
-// a handler, a value, a server or an address, is kept as `other`, and an
-// unused constant is not kept.
+// on), a package constant one of those names, and a path-shaped package
+// constant that a sibling file in the same package can share. Every other
+// literal, in a handler, a value, a server or an address, is kept as `other`,
+// and any other package constant keeps a null value marker so build-tag
+// conflicts across sibling files stay visible without caching its text.
 // "segment" and "tsegment": a later piece of a route's and of a request's
 // path; "tpath": a constant after an address, kept only as a request path.
 export type Form = "pattern" | "path" | "method" | "target" | "tpath" | "segment" | "tsegment";
@@ -429,7 +433,7 @@ function keepRead(facts: GoHttpFact[], READ: Record<string, (Form | null)[]>): G
   // declaration of the name), from one index made once, so a lookup per
   // concatenation never scans the facts again.
   const constants = new Map<string, string>();
-  for (const f of facts) if (f.kind === "const" && !constants.has(f.name)) constants.set(f.name, f.value);
+  for (const f of facts) if (f.kind === "const" && f.value !== null && !constants.has(f.name)) constants.set(f.name, f.value);
   const constant = (name: string): string | null => constants.get(name) ?? null;
   const used = new Map<string, Set<Form>>();
   const use = (ref: string[], form: Form) => {
@@ -507,18 +511,25 @@ function keepRead(facts: GoHttpFact[], READ: Record<string, (Form | null)[]>): G
     use(l.ref, l.form === "target" ? (lf === "segment" ? "tsegment" : "tpath") : lf === "segment" ? "segment" : "path");
   }
   // A constant is kept in the form a use reads it in, or when it has a shared
-  // path shape so sibling files in the same Go package can read it.
+  // path shape so sibling files in the same Go package can read it; any other
+  // package constant keeps a textless null marker so build-tag conflicts stay
+  // visible across sibling files.
   const kept: GoHttpFact[] = [];
   for (const f of out) {
     if (f.kind !== "const") {
       kept.push(f);
       continue;
     }
+    const raw = f.value;
+    if (raw === null) {
+      kept.push(f);
+      continue;
+    }
     const forms = used.get(f.name);
     const v = forms
-      ? ([...forms].map((form) => FORMS[form](f.value)).find((x) => x !== null) ?? null)
-      : sharedPathText(f.value);
-    if (v !== null) kept.push({ ...f, value: v });
+      ? ([...forms].map((form) => FORMS[form](raw)).find((x) => x !== null) ?? null)
+      : sharedPathText(raw);
+    kept.push({ ...f, value: v });
   }
   return kept;
 }
@@ -845,7 +856,7 @@ export function isGoHttpFact(v: unknown): v is GoHttpFact {
     case "param":
       return typeof f.name === "string" && strings(f.type) && typeof f.pointer === "boolean" && typeof f.func === "boolean" && Number.isInteger(f.index) && Number.isInteger(f.scope) && typeof f.decl === "string";
     case "const":
-      return typeof f.name === "string" && typeof f.value === "string";
+      return typeof f.name === "string" && (f.value === null || typeof f.value === "string");
     case "server":
       return strings(f.type) && (f.handler === null || isExpr(f.handler)) && ints(f.scopes);
     case "serve-http":

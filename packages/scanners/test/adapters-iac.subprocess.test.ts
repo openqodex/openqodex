@@ -558,6 +558,6 @@ spec:
 
     const trivyRun = await scanLines("trivy", { "k8s/deploy.yaml": head }, { "k8s/deploy.yaml": [startLine, privLine] }, [], { "k8s/deploy.yaml": BASE_DEPLOY });
     expect(trivyRun.status.status).toBe("ran");
-    expect(rules(trivyRun.result, "trivy")).toContainEqual(["KSV-0017", "k8s/deploy.yaml", startLine, privLine]);
+    expect(rules(trivyRun.result, "trivy")).toContainEqual(["KSV-0017", "k8s/deploy.yaml", privLine, privLine]);
   }, 300_000);
 });

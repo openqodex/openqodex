@@ -48,6 +48,7 @@ import {
   getChange,
   getTreeChange,
   getWholeRepo,
+  matchesGlob,
   modelCoverage,
   singlePassModelCoverage,
   phaseClock,
@@ -209,6 +210,7 @@ export type IntentQuery = {
   committed?: boolean;
   only?: ScannerSource[];
   skip?: ScannerSource[];
+  deadlineAt?: number;
 };
 // The item to quote (kind "intent"), or null, and lines for the report
 // (why the text was left out).
@@ -806,7 +808,7 @@ const lineless = (deps: ReviewDeps, change: Change): boolean => deps.model !== u
 // receives the snapshot as soon as it exists, so the caller removes it
 // whatever fails later.
 
-async function prepare(inputs: ReviewInputs, deps: ReviewDeps, scanHost: ScanHost, clock: PhaseClock, keep: (s: Snapshot) => void, keepChange: (c: Change) => void, noLines: () => void): Promise<Prepared | null> {
+async function prepare(inputs: ReviewInputs, deps: ReviewDeps, scanHost: ScanHost, clock: PhaseClock, deadlineAt: number, keep: (s: Snapshot) => void, keepChange: (c: Change) => void, noLines: () => void): Promise<Prepared | null> {
   const { repoRoot, config, only, skip } = inputs;
   const say = (line: string) => deps.onEvent({ type: "progress", line });
   const warn = (line: string) => deps.onEvent({ type: "warning", line });
@@ -843,14 +845,14 @@ async function prepare(inputs: ReviewInputs, deps: ReviewDeps, scanHost: ScanHos
           }
         : {};
       clock.enter("scan");
-      const scanned = await scanChange({ repoRoot, workDir: snapshot.tree, config, change, only, skip, host: scanHost, ...readBase });
+      const scanned = await scanChange({ repoRoot, workDir: snapshot.tree, config, change, only, skip, host: scanHost, deadlineAt, ...readBase });
       // A delta review scans only the delta, but the snapshot, the tools and
       // the outputs hold the whole change: its secrets are collected over the
       // whole change too (the secret scanner alone, quietly), so each one is
       // redacted wherever the reviewer reads.
       const secretScan = scoped !== null && scoped.full !== scoped.obligation && !(skip ?? []).includes("gitleaks") && (only === undefined || only.includes("gitleaks"));
       const wholeSecrets = secretScan
-        ? (await scanChange({ repoRoot, workDir: snapshot.tree, config, change: scoped.full, only: ["gitleaks"], host: { resolveTool: scanHost.resolveTool, onProgress: () => {}, customScanners: "off", ...(scanHost.scratchRoot !== undefined ? { scratchRoot: scanHost.scratchRoot } : {}) }, ...readBase })).secrets
+        ? (await scanChange({ repoRoot, workDir: snapshot.tree, config, change: scoped.full, only: ["gitleaks"], host: { resolveTool: scanHost.resolveTool, onProgress: () => {}, customScanners: "off", ...(scanHost.scratchRoot !== undefined ? { scratchRoot: scanHost.scratchRoot } : {}) }, deadlineAt, ...readBase })).secrets
         : [];
       const p = wholeSecrets.length === 0 ? scanned : { ...scanned, secrets: [...new Set([...scanned.secrets, ...wholeSecrets])] };
       return { p, snapshot, tree: null, headSha: t.headSha, uncommittedEdits: false, target: runTarget, pullRequest: t.pullRequest ?? null, ...(scoped ? { full: scoped.full } : {}) };
@@ -875,10 +877,10 @@ async function prepare(inputs: ReviewInputs, deps: ReviewDeps, scanHost: ScanHos
       treeSha = tree.sha;
       if (!inputs.all && !inputs.scope.committed) {
         const treeEnv = { GIT_OBJECT_DIRECTORY: tree.objects, GIT_ALTERNATE_OBJECT_DIRECTORIES: quoteAlternate(tree.alternates) };
-        const diff = await safeGit(repoRoot, ["diff-tree", "--quiet", "-r", head, tree.sha, "--", ".", `:(top,exclude)${STATE_DIR}`], undefined, treeEnv);
-        if (diff.code === 0) uncommittedEdits = false;
-        else if (diff.code === 1) uncommittedEdits = true;
-        else throw new OpenQodexError(`could not compare captured tree to HEAD: ${diff.stderr.trim().split("\n")[0] ?? `exit ${diff.code}`}`);
+        const diff = await safeGit(repoRoot, ["diff-tree", "--name-only", "-r", "-z", head, tree.sha, "--", ".", `:(top,exclude)${STATE_DIR}`], undefined, treeEnv);
+        if (diff.code !== 0) throw new OpenQodexError(`could not compare captured tree to HEAD: ${diff.stderr.trim().split("\n")[0] ?? `exit ${diff.code}`}`);
+        const paths = diff.stdout.toString("utf8").split("\0").filter(Boolean);
+        uncommittedEdits = paths.some((p) => !config.exclude.some((g) => matchesGlob(p, g)));
       }
       snapshot = await deps.snapshots.make(repoRoot, head, "work-", tree);
       keep(snapshot);
@@ -892,7 +894,7 @@ async function prepare(inputs: ReviewInputs, deps: ReviewDeps, scanHost: ScanHos
     // the developer's folder from here on is part of the review.
     const whole = await getWholeRepo({ repoRoot: snap.tree, exclude: config.exclude });
     clock.enter("scan");
-    const p = await scanChange<WholeRepo>({ repoRoot, workDir: snap.tree, config, change: whole, wholeRepo: true, only, skip, host: scanHost });
+    const p = await scanChange<WholeRepo>({ repoRoot, workDir: snap.tree, config, change: whole, wholeRepo: true, only, skip, host: scanHost, deadlineAt });
     return p.scan === null ? null : { p, snapshot: snap, tree: treeSha, headSha: head, uncommittedEdits: false, whole: p.change };
   }
   if (change.files.length === 0) {
@@ -907,7 +909,7 @@ async function prepare(inputs: ReviewInputs, deps: ReviewDeps, scanHost: ScanHos
   // unredacted to stderr; print the full redacted path list after scanning.
   if ((change.untrackedPaths?.length ?? 0) > 0) say(reviewScopeCountLine(change));
   clock.enter("scan");
-  const p = await scanChange({ repoRoot, workDir: snap.tree, config, change, only, skip, host: scanHost });
+  const p = await scanChange({ repoRoot, workDir: snap.tree, config, change, only, skip, host: scanHost, deadlineAt });
   say(reviewScopeLine(change, p.secrets));
   return { p, snapshot: snap, tree: treeSha, headSha: head, uncommittedEdits };
 }
@@ -1060,7 +1062,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
   const graphHost: GraphHost = { store: deps.graphStore, onProgress: say, warn, ...(deps.scoped ? { inventory: deps.scoped.inventory, readBase: deps.scoped.readBase } : {}) };
   try {
     let noLines = false;
-    const prep = await prepare(inputs, coreDeps, scanHost, clock, (s) => (snapshot = s), (c) => { changes.add(c); }, () => { noLines = true; });
+    const prep = await prepare(inputs, coreDeps, scanHost, clock, deadline, (s) => (snapshot = s), (c) => { changes.add(c); }, () => { noLines = true; });
     if (hostError !== null) throw hostError;
     if (prep === null) {
       if (inputs.all) warn("Nothing to review: the repository has no files");
@@ -1101,7 +1103,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     const instructions = await loadInstructions();
     // The author's stated intent, quoted first among the context items. An
     // item the context limits refuse is left out with a note, never the review.
-    const stated = deps.intent && !prep.whole ? await deps.intent({ repoRoot, baseSha: change.baseSha, headSha: prep.headSha, uncommittedEdits: prep.uncommittedEdits, target: prep.target ?? null, pullRequest: prep.pullRequest ?? null, uncommitted: inputs.scope.uncommitted === true, trackedOnly: inputs.scope.trackedOnly === true, committed: inputs.scope.committed === true, only: inputs.only, skip: inputs.skip }) : null;
+    const stated = deps.intent && !prep.whole ? await deps.intent({ repoRoot, baseSha: change.baseSha, headSha: prep.headSha, uncommittedEdits: prep.uncommittedEdits, target: prep.target ?? null, pullRequest: prep.pullRequest ?? null, uncommitted: inputs.scope.uncommitted === true, trackedOnly: inputs.scope.trackedOnly === true, committed: inputs.scope.committed === true, only: inputs.only, skip: inputs.skip, deadlineAt: deadline }) : null;
     const intentNotes = [...(stated?.notes ?? [])];
     let items = contextItems;
     if (stated?.item) {
