@@ -53,7 +53,10 @@
               "id": "squawk:require-concurrent-index-creation"
             },
             {
-              "id": "checkov:CKV_K8S_16"
+              "id": "trivy:KSV-0001"
+            },
+            {
+              "id": "trivy:KSV-0017"
             },
             {
               "id": "kube-linter:privileged-container"
@@ -484,10 +487,10 @@
           }
         },
         {
-          "ruleId": "checkov:CKV_K8S_16",
+          "ruleId": "trivy:KSV-0001",
           "level": "error",
           "message": {
-            "text": "Planted problem number 5: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
+            "text": "Planted problem number 1: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
           },
           "locations": [
             {
@@ -496,8 +499,33 @@
                   "uri": "deploy/deployment.yaml"
                 },
                 "region": {
-                  "startLine": 42,
-                  "endLine": 42
+                  "startLine": 41,
+                  "endLine": 41
+                }
+              }
+            }
+          ],
+          "properties": {
+            "severity": "major",
+            "category": "maintainability",
+            "confidence": 1
+          }
+        },
+        {
+          "ruleId": "trivy:KSV-0017",
+          "level": "error",
+          "message": {
+            "text": "Planted problem number 1: This changed line introduces an unsafe operation. The affected behavior can fail when this path runs. Correct the flagged operation before using this change."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "deploy/deployment.yaml"
+                },
+                "region": {
+                  "startLine": 41,
+                  "endLine": 41
                 }
               }
             }
@@ -902,12 +930,12 @@
           "snapshot": {
             "change_id": "597352237e5136f4462a792835c483d3224a4216fa84bbfbf2a9761a490605de",
             "tree": "933a16d2c5b24b7bf3a6482b16757008fc7e7cd8",
-            "before": "c8521e922661821d43183acec95eb2b2e3ea48e730a826eb40dc77e386f1d551",
-            "after": "c8521e922661821d43183acec95eb2b2e3ea48e730a826eb40dc77e386f1d551"
+            "before": "417c8d2c796c159222c030cc23d55c28dde1c99ccc94fcb5574f860560e1c9e5",
+            "after": "417c8d2c796c159222c030cc23d55c28dde1c99ccc94fcb5574f860560e1c9e5"
           },
           "candidates": {
-            "total": 24,
-            "disposed": 24
+            "total": 25,
+            "disposed": 25
           },
           "coverage": {
             "hunks": 18,

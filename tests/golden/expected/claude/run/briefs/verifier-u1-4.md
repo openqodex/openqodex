@@ -42,15 +42,23 @@ The change touches no function, method, class or type in a TypeScript, JavaScrip
 
 ## Candidates to verify
 
-### c13 (scanner)
+### c14 (scanner)
 
-- Token: checkov:CKV_K8S_16
-- Message: Container should not be privileged
-- Location: deploy/deployment.yaml:42
+- Token: trivy:KSV-0001
+- Message: Can elevate its own privileges: Container 'api' of Deployment 'shop-api' should set 'securityContext.allowPrivilegeEscalation' to false
+- Location: deploy/deployment.yaml:41
 - Severity: minor
 - Category: maintainability
 
-### c5 (scanner)
+### c4 (scanner)
+
+- Token: trivy:KSV-0017
+- Message: Privileged: Container 'api' of Deployment 'shop-api' should set 'securityContext.privileged' to false
+- Location: deploy/deployment.yaml:41
+- Severity: major
+- Category: maintainability
+
+### c6 (scanner)
 
 - Token: kube-linter:privileged-container
 - Message: container "api" is privileged. Do not run your container as privileged unless it is required.
@@ -71,7 +79,7 @@ deploy/deployment.yaml:42
             privileged: true
 ```
 
-### c14 (scanner)
+### c15 (scanner)
 
 - Token: checkov:CKV_K8S_20
 - Message: Containers should not run with allowPrivilegeEscalation
@@ -79,7 +87,7 @@ deploy/deployment.yaml:42
 - Severity: minor
 - Category: maintainability
 
-### c6 (scanner)
+### c7 (scanner)
 
 - Token: kube-linter:privilege-escalation-container
 - Message: container "api" has AllowPrivilegeEscalation set to true. Ensure containers do not allow privilege escalation by setting allowPrivilegeEscalation=false, privileged=false and removing CAP_SYS_ADMIN capability. See https://kubernetes.io/docs/tasks/configure-pod-container/security-context/ for more details.
@@ -166,16 +174,16 @@ The example's code and claims are illustrations. Use the candidates and code fro
   "change_id": "597352237e51",
   "verdicts": [
     {
-      "id": "c13",
-      "reason": "deploy/deployment.yaml:42 builds SQL from request input without a bound parameter.",
+      "id": "c14",
+      "reason": "deploy/deployment.yaml:41 builds SQL from request input without a bound parameter.",
       "verdict": "confirmed",
       "duplicate_of": null,
       "severity": "critical",
       "category": "security",
       "confidence": 0.9,
       "file_path": "deploy/deployment.yaml",
-      "line_number": 42,
-      "line_end": 42,
+      "line_number": 41,
+      "line_end": 41,
       "title": "Query built from request input",
       "problem": "The search query puts q from the request straight into the SQL text.",
       "consequence": "Anyone who can call search can read or change every row.",

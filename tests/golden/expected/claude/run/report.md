@@ -1,4 +1,4 @@
-# Passed with warnings: 27 findings (14 major, 13 minor)
+# Passed with warnings: 28 findings (15 major, 13 minor)
 
 Change `597352237e51` against `HEAD`, 11 files, +45 -16
 
@@ -11,7 +11,7 @@ Summary: Reviewed units u1. The planted operation changes here.
 | Scanners | 15 scanners ran, 5 had nothing to check |
 | Usage | <SECONDS>, 8 sessions \(claude, effort medium\) |
 
-## Highest severity findings (14)
+## Highest severity findings (15)
 
 ### 1. Major maintainability: Planted problem number 2
 
@@ -51,15 +51,23 @@ Summary: Reviewed units u1. The planted operation changes here.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the operation before using this change.
 
-### 6. Major maintainability: Planted problem number 5
+### 6. Major maintainability: Planted problem number 1
 
-- **Where:** `deploy/deployment.yaml:42`
+- **Where:** `deploy/deployment.yaml:41`
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the flagged operation before using this change.
-- **Source:** checkov:CKV\_K8S\_16
+- **Source:** trivy:KSV-0001
 
-### 7. Major maintainability: Planted problem number 5
+### 7. Major maintainability: Planted problem number 1
+
+- **Where:** `deploy/deployment.yaml:41`
+- **Problem:** This changed line introduces an unsafe operation.
+- **Why it matters:** The affected behavior can fail when this path runs.
+- **Fix:** Correct the flagged operation before using this change.
+- **Source:** trivy:KSV-0017
+
+### 8. Major maintainability: Planted problem number 5
 
 - **Where:** `deploy/deployment.yaml:42`
 - **Problem:** This changed line introduces an unsafe operation.
@@ -67,7 +75,7 @@ Summary: Reviewed units u1. The planted operation changes here.
 - **Fix:** Correct the flagged operation before using this change.
 - **Source:** kube-linter:privileged-container
 
-### 8. Major maintainability: Planted problem number 6
+### 9. Major maintainability: Planted problem number 6
 
 - **Where:** `deploy/deployment.yaml:43`
 - **Problem:** This changed line introduces an unsafe operation.
@@ -75,7 +83,7 @@ Summary: Reviewed units u1. The planted operation changes here.
 - **Fix:** Correct the flagged operation before using this change.
 - **Source:** checkov:CKV\_K8S\_20
 
-### 9. Major maintainability: Planted problem number 6
+### 10. Major maintainability: Planted problem number 6
 
 - **Where:** `deploy/deployment.yaml:43`
 - **Problem:** This changed line introduces an unsafe operation.
@@ -83,7 +91,7 @@ Summary: Reviewed units u1. The planted operation changes here.
 - **Fix:** Correct the flagged operation before using this change.
 - **Source:** kube-linter:privilege-escalation-container
 
-### 10. Major maintainability: Planted problem number 4
+### 11. Major maintainability: Planted problem number 4
 
 - **Where:** `infra/main.tf:28`
 - **Problem:** This changed line introduces an unsafe operation.
@@ -91,7 +99,7 @@ Summary: Reviewed units u1. The planted operation changes here.
 - **Fix:** Correct the flagged operation before using this change.
 - **Source:** checkov:CKV\_AWS\_24
 
-### 11. Major maintainability: Planted problem number 4
+### 12. Major maintainability: Planted problem number 4
 
 - **Where:** `infra/main.tf:28`
 - **Problem:** This changed line introduces an unsafe operation.
@@ -99,14 +107,14 @@ Summary: Reviewed units u1. The planted operation changes here.
 - **Fix:** Correct the flagged operation before using this change.
 - **Source:** trivy:AWS-0107
 
-### 12. Major bug: Planted vulnerable-lodash problem
+### 13. Major bug: Planted vulnerable-lodash problem
 
 - **Where:** `package-lock.json:11`
 - **Problem:** This changed line introduces an unsafe operation.
 - **Why it matters:** The affected behavior can fail when this path runs.
 - **Fix:** Correct the operation before using this change.
 
-### 13. Major maintainability: Planted problem number 7
+### 14. Major maintainability: Planted problem number 7
 
 - **Where:** `scripts/deploy.sh:11`
 - **Problem:** This changed line introduces an unsafe operation.
@@ -114,7 +122,7 @@ Summary: Reviewed units u1. The planted operation changes here.
 - **Fix:** Correct the flagged operation before using this change.
 - **Source:** shellcheck:SC2086
 
-### 14. Major maintainability: Planted problem number 7
+### 15. Major maintainability: Planted problem number 7
 
 - **Where:** `scripts/deploy.sh:11`
 - **Problem:** This changed line introduces an unsafe operation.
@@ -126,23 +134,23 @@ Summary: Reviewed units u1. The planted operation changes here.
 
 | # | Severity | Finding | Where |
 |---|---|---|---|
-| 15 | minor | Planted problem number 9 | `Dockerfile:1` |
-| 16 | minor | Planted problem number 10 | `Dockerfile:3` |
+| 16 | minor | Planted problem number 9 | `Dockerfile:1` |
 | 17 | minor | Planted problem number 10 | `Dockerfile:3` |
 | 18 | minor | Planted problem number 10 | `Dockerfile:3` |
 | 19 | minor | Planted problem number 10 | `Dockerfile:3` |
-| 20 | minor | Planted problem number 12 | `Dockerfile:7` |
-| 21 | minor | Planted problem number 17 | `app/search.py:14` |
-| 22 | minor | Planted problem number 8 | `db/migrations/002_index_item_names.sql:2` |
+| 20 | minor | Planted problem number 10 | `Dockerfile:3` |
+| 21 | minor | Planted problem number 12 | `Dockerfile:7` |
+| 22 | minor | Planted problem number 17 | `app/search.py:14` |
 | 23 | minor | Planted problem number 8 | `db/migrations/002_index_item_names.sql:2` |
 | 24 | minor | Planted problem number 8 | `db/migrations/002_index_item_names.sql:2` |
 | 25 | minor | Planted problem number 8 | `db/migrations/002_index_item_names.sql:2` |
-| 26 | minor | Planted problem number 16 | `scripts/deploy.sh:7` |
+| 26 | minor | Planted problem number 8 | `db/migrations/002_index_item_names.sql:2` |
 | 27 | minor | Planted problem number 16 | `scripts/deploy.sh:7` |
+| 28 | minor | Planted problem number 16 | `scripts/deploy.sh:7` |
 
-<details><summary>Findings 15 to 27 in full</summary>
+<details><summary>Findings 16 to 28 in full</summary>
 
-### 15. Minor maintainability: Planted problem number 9
+### 16. Minor maintainability: Planted problem number 9
 
 - **Where:** `Dockerfile:1`
 - **Problem:** This changed line introduces an unsafe operation.
@@ -150,7 +158,7 @@ Summary: Reviewed units u1. The planted operation changes here.
 - **Fix:** Correct the flagged operation before using this change.
 - **Source:** hadolint:DL3007
 
-### 16. Minor maintainability: Planted problem number 10
+### 17. Minor maintainability: Planted problem number 10
 
 - **Where:** `Dockerfile:3`
 - **Problem:** This changed line introduces an unsafe operation.
@@ -158,7 +166,7 @@ Summary: Reviewed units u1. The planted operation changes here.
 - **Fix:** Correct the flagged operation before using this change.
 - **Source:** hadolint:DL3008
 
-### 17. Minor maintainability: Planted problem number 10
+### 18. Minor maintainability: Planted problem number 10
 
 - **Where:** `Dockerfile:3`
 - **Problem:** This changed line introduces an unsafe operation.
@@ -166,7 +174,7 @@ Summary: Reviewed units u1. The planted operation changes here.
 - **Fix:** Correct the flagged operation before using this change.
 - **Source:** hadolint:DL3014
 
-### 18. Minor maintainability: Planted problem number 10
+### 19. Minor maintainability: Planted problem number 10
 
 - **Where:** `Dockerfile:3`
 - **Problem:** This changed line introduces an unsafe operation.
@@ -174,7 +182,7 @@ Summary: Reviewed units u1. The planted operation changes here.
 - **Fix:** Correct the flagged operation before using this change.
 - **Source:** hadolint:DL3009
 
-### 19. Minor maintainability: Planted problem number 10
+### 20. Minor maintainability: Planted problem number 10
 
 - **Where:** `Dockerfile:3`
 - **Problem:** This changed line introduces an unsafe operation.
@@ -182,7 +190,7 @@ Summary: Reviewed units u1. The planted operation changes here.
 - **Fix:** Correct the flagged operation before using this change.
 - **Source:** hadolint:DL3015
 
-### 20. Minor maintainability: Planted problem number 12
+### 21. Minor maintainability: Planted problem number 12
 
 - **Where:** `Dockerfile:7`
 - **Problem:** This changed line introduces an unsafe operation.
@@ -190,7 +198,7 @@ Summary: Reviewed units u1. The planted operation changes here.
 - **Fix:** Correct the flagged operation before using this change.
 - **Source:** hadolint:DL3042
 
-### 21. Minor security: Planted problem number 17
+### 22. Minor security: Planted problem number 17
 
 - **Where:** `app/search.py:14`
 - **Problem:** This changed line introduces an unsafe operation.
@@ -198,7 +206,7 @@ Summary: Reviewed units u1. The planted operation changes here.
 - **Fix:** Correct the flagged operation before using this change.
 - **Source:** bandit:B608
 
-### 22. Minor maintainability: Planted problem number 8
+### 23. Minor maintainability: Planted problem number 8
 
 - **Where:** `db/migrations/002_index_item_names.sql:2`
 - **Problem:** This changed line introduces an unsafe operation.
@@ -206,7 +214,7 @@ Summary: Reviewed units u1. The planted operation changes here.
 - **Fix:** Correct the flagged operation before using this change.
 - **Source:** squawk:prefer-robust-stmts
 
-### 23. Minor maintainability: Planted problem number 8
+### 24. Minor maintainability: Planted problem number 8
 
 - **Where:** `db/migrations/002_index_item_names.sql:2`
 - **Problem:** This changed line introduces an unsafe operation.
@@ -214,7 +222,7 @@ Summary: Reviewed units u1. The planted operation changes here.
 - **Fix:** Correct the flagged operation before using this change.
 - **Source:** squawk:require-lock-timeout
 
-### 24. Minor maintainability: Planted problem number 8
+### 25. Minor maintainability: Planted problem number 8
 
 - **Where:** `db/migrations/002_index_item_names.sql:2`
 - **Problem:** This changed line introduces an unsafe operation.
@@ -222,7 +230,7 @@ Summary: Reviewed units u1. The planted operation changes here.
 - **Fix:** Correct the flagged operation before using this change.
 - **Source:** squawk:require-statement-timeout
 
-### 25. Minor maintainability: Planted problem number 8
+### 26. Minor maintainability: Planted problem number 8
 
 - **Where:** `db/migrations/002_index_item_names.sql:2`
 - **Problem:** This changed line introduces an unsafe operation.
@@ -230,7 +238,7 @@ Summary: Reviewed units u1. The planted operation changes here.
 - **Fix:** Correct the flagged operation before using this change.
 - **Source:** squawk:require-concurrent-index-creation
 
-### 26. Minor maintainability: Planted problem number 16
+### 27. Minor maintainability: Planted problem number 16
 
 - **Where:** `scripts/deploy.sh:7`
 - **Problem:** This changed line introduces an unsafe operation.
@@ -238,7 +246,7 @@ Summary: Reviewed units u1. The planted operation changes here.
 - **Fix:** Correct the flagged operation before using this change.
 - **Source:** shellcheck:SC2115
 
-### 27. Minor maintainability: Planted problem number 16
+### 28. Minor maintainability: Planted problem number 16
 
 - **Where:** `scripts/deploy.sh:7`
 - **Problem:** This changed line introduces an unsafe operation.

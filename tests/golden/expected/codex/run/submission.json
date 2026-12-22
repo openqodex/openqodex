@@ -31,21 +31,6 @@
       "fix": "Correct the flagged operation before using this change.",
       "suggested_change": null,
       "source": "hadolint:DL3007",
-      "candidate": "c9"
-    },
-    {
-      "severity": "minor",
-      "category": "maintainability",
-      "confidence": 1,
-      "file_path": "Dockerfile",
-      "line_number": 3,
-      "line_end": 3,
-      "title": "Planted problem number 10",
-      "problem": "This changed line introduces an unsafe operation.",
-      "consequence": "The affected behavior can fail when this path runs.",
-      "fix": "Correct the flagged operation before using this change.",
-      "suggested_change": null,
-      "source": "hadolint:DL3008",
       "candidate": "c10"
     },
     {
@@ -60,7 +45,7 @@
       "consequence": "The affected behavior can fail when this path runs.",
       "fix": "Correct the flagged operation before using this change.",
       "suggested_change": null,
-      "source": "hadolint:DL3014",
+      "source": "hadolint:DL3008",
       "candidate": "c11"
     },
     {
@@ -75,8 +60,23 @@
       "consequence": "The affected behavior can fail when this path runs.",
       "fix": "Correct the flagged operation before using this change.",
       "suggested_change": null,
+      "source": "hadolint:DL3014",
+      "candidate": "c12"
+    },
+    {
+      "severity": "minor",
+      "category": "maintainability",
+      "confidence": 1,
+      "file_path": "Dockerfile",
+      "line_number": 3,
+      "line_end": 3,
+      "title": "Planted problem number 10",
+      "problem": "This changed line introduces an unsafe operation.",
+      "consequence": "The affected behavior can fail when this path runs.",
+      "fix": "Correct the flagged operation before using this change.",
+      "suggested_change": null,
       "source": "hadolint:DL3009",
-      "candidate": "c21"
+      "candidate": "c22"
     },
     {
       "severity": "minor",
@@ -91,7 +91,7 @@
       "fix": "Correct the flagged operation before using this change.",
       "suggested_change": null,
       "source": "hadolint:DL3015",
-      "candidate": "c22"
+      "candidate": "c23"
     },
     {
       "severity": "major",
@@ -121,7 +121,7 @@
       "fix": "Correct the flagged operation before using this change.",
       "suggested_change": null,
       "source": "hadolint:DL3042",
-      "candidate": "c12"
+      "candidate": "c13"
     },
     {
       "severity": "major",
@@ -166,7 +166,7 @@
       "fix": "Correct the flagged operation before using this change.",
       "suggested_change": null,
       "source": "bandit:B608",
-      "candidate": "c17"
+      "candidate": "c18"
     },
     {
       "severity": "major",
@@ -196,21 +196,6 @@
       "fix": "Correct the flagged operation before using this change.",
       "suggested_change": null,
       "source": "squawk:prefer-robust-stmts",
-      "candidate": "c18"
-    },
-    {
-      "severity": "minor",
-      "category": "maintainability",
-      "confidence": 1,
-      "file_path": "db/migrations/002_index_item_names.sql",
-      "line_number": 2,
-      "line_end": 2,
-      "title": "Planted problem number 8",
-      "problem": "This changed line introduces an unsafe operation.",
-      "consequence": "The affected behavior can fail when this path runs.",
-      "fix": "Correct the flagged operation before using this change.",
-      "suggested_change": null,
-      "source": "squawk:require-lock-timeout",
       "candidate": "c19"
     },
     {
@@ -225,7 +210,7 @@
       "consequence": "The affected behavior can fail when this path runs.",
       "fix": "Correct the flagged operation before using this change.",
       "suggested_change": null,
-      "source": "squawk:require-statement-timeout",
+      "source": "squawk:require-lock-timeout",
       "candidate": "c20"
     },
     {
@@ -240,23 +225,53 @@
       "consequence": "The affected behavior can fail when this path runs.",
       "fix": "Correct the flagged operation before using this change.",
       "suggested_change": null,
+      "source": "squawk:require-statement-timeout",
+      "candidate": "c21"
+    },
+    {
+      "severity": "minor",
+      "category": "maintainability",
+      "confidence": 1,
+      "file_path": "db/migrations/002_index_item_names.sql",
+      "line_number": 2,
+      "line_end": 2,
+      "title": "Planted problem number 8",
+      "problem": "This changed line introduces an unsafe operation.",
+      "consequence": "The affected behavior can fail when this path runs.",
+      "fix": "Correct the flagged operation before using this change.",
+      "suggested_change": null,
       "source": "squawk:require-concurrent-index-creation",
-      "candidate": "c8"
+      "candidate": "c9"
     },
     {
       "severity": "major",
       "category": "maintainability",
       "confidence": 1,
       "file_path": "deploy/deployment.yaml",
-      "line_number": 42,
-      "line_end": 42,
-      "title": "Planted problem number 5",
+      "line_number": 41,
+      "line_end": 41,
+      "title": "Planted problem number 1",
       "problem": "This changed line introduces an unsafe operation.",
       "consequence": "The affected behavior can fail when this path runs.",
       "fix": "Correct the flagged operation before using this change.",
       "suggested_change": null,
-      "source": "checkov:CKV_K8S_16",
-      "candidate": "c13"
+      "source": "trivy:KSV-0001",
+      "candidate": "c14"
+    },
+    {
+      "severity": "major",
+      "category": "maintainability",
+      "confidence": 1,
+      "file_path": "deploy/deployment.yaml",
+      "line_number": 41,
+      "line_end": 41,
+      "title": "Planted problem number 1",
+      "problem": "This changed line introduces an unsafe operation.",
+      "consequence": "The affected behavior can fail when this path runs.",
+      "fix": "Correct the flagged operation before using this change.",
+      "suggested_change": null,
+      "source": "trivy:KSV-0017",
+      "candidate": "c4"
     },
     {
       "severity": "major",
@@ -271,7 +286,7 @@
       "fix": "Correct the flagged operation before using this change.",
       "suggested_change": null,
       "source": "kube-linter:privileged-container",
-      "candidate": "c5"
+      "candidate": "c6"
     },
     {
       "severity": "major",
@@ -286,7 +301,7 @@
       "fix": "Correct the flagged operation before using this change.",
       "suggested_change": null,
       "source": "checkov:CKV_K8S_20",
-      "candidate": "c14"
+      "candidate": "c15"
     },
     {
       "severity": "major",
@@ -301,7 +316,7 @@
       "fix": "Correct the flagged operation before using this change.",
       "suggested_change": null,
       "source": "kube-linter:privilege-escalation-container",
-      "candidate": "c6"
+      "candidate": "c7"
     },
     {
       "severity": "major",
@@ -316,7 +331,7 @@
       "fix": "Correct the flagged operation before using this change.",
       "suggested_change": null,
       "source": "checkov:CKV_AWS_24",
-      "candidate": "c15"
+      "candidate": "c16"
     },
     {
       "severity": "major",
@@ -331,7 +346,7 @@
       "fix": "Correct the flagged operation before using this change.",
       "suggested_change": null,
       "source": "trivy:AWS-0107",
-      "candidate": "c4"
+      "candidate": "c5"
     },
     {
       "severity": "major",
@@ -361,7 +376,7 @@
       "fix": "Correct the flagged operation before using this change.",
       "suggested_change": null,
       "source": "shellcheck:SC2115",
-      "candidate": "c16"
+      "candidate": "c17"
     },
     {
       "severity": "minor",
@@ -371,21 +386,6 @@
       "line_number": 7,
       "line_end": 7,
       "title": "Planted problem number 16",
-      "problem": "This changed line introduces an unsafe operation.",
-      "consequence": "The affected behavior can fail when this path runs.",
-      "fix": "Correct the flagged operation before using this change.",
-      "suggested_change": null,
-      "source": "shellcheck:SC2086",
-      "candidate": "c23"
-    },
-    {
-      "severity": "major",
-      "category": "maintainability",
-      "confidence": 1,
-      "file_path": "scripts/deploy.sh",
-      "line_number": 11,
-      "line_end": 11,
-      "title": "Planted problem number 7",
       "problem": "This changed line introduces an unsafe operation.",
       "consequence": "The affected behavior can fail when this path runs.",
       "fix": "Correct the flagged operation before using this change.",
@@ -405,8 +405,23 @@
       "consequence": "The affected behavior can fail when this path runs.",
       "fix": "Correct the flagged operation before using this change.",
       "suggested_change": null,
+      "source": "shellcheck:SC2086",
+      "candidate": "c25"
+    },
+    {
+      "severity": "major",
+      "category": "maintainability",
+      "confidence": 1,
+      "file_path": "scripts/deploy.sh",
+      "line_number": 11,
+      "line_end": 11,
+      "title": "Planted problem number 7",
+      "problem": "This changed line introduces an unsafe operation.",
+      "consequence": "The affected behavior can fail when this path runs.",
+      "fix": "Correct the flagged operation before using this change.",
+      "suggested_change": null,
       "source": "shellcheck:SC2045",
-      "candidate": "c7"
+      "candidate": "c8"
     }
   ],
   "dropped": []

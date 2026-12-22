@@ -287,7 +287,7 @@ Docs, comments, schemas and code that match flags, environment variables, routes
 
 ## Candidates to verify
 
-### c15 (scanner)
+### c16 (scanner)
 
 - Token: checkov:CKV_AWS_24
 - Message: Ensure no security groups allow ingress from 0.0.0.0:0 to port 22
@@ -295,7 +295,7 @@ Docs, comments, schemas and code that match flags, environment variables, routes
 - Severity: minor
 - Category: maintainability
 
-### c4 (scanner)
+### c5 (scanner)
 
 - Token: trivy:AWS-0107
 - Message: Security groups should not allow unrestricted ingress to SSH or RDP from any IP address: Security group rule allows unrestricted ingress from any IP address.
@@ -329,7 +329,7 @@ package-lock.json:11
         "lodash": "4.17.15"
 ```
 
-### c16 (scanner)
+### c17 (scanner)
 
 - Token: shellcheck:SC2115
 - Message: Use "${var:?}" to ensure this never expands to / .
@@ -337,7 +337,7 @@ package-lock.json:11
 - Severity: minor
 - Category: maintainability
 
-### c23 (scanner)
+### c24 (scanner)
 
 - Token: shellcheck:SC2086
 - Message: Double quote to prevent globbing and word splitting.
@@ -424,7 +424,7 @@ The example's code and claims are illustrations. Use the candidates and code fro
   "change_id": "597352237e51",
   "verdicts": [
     {
-      "id": "c15",
+      "id": "c16",
       "reason": "infra/main.tf:28 builds SQL from request input without a bound parameter.",
       "verdict": "confirmed",
       "duplicate_of": null,

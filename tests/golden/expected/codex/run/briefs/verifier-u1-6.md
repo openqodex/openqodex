@@ -115,7 +115,7 @@ Docs, comments, schemas and code that match flags, environment variables, routes
 
 ## Candidates to verify
 
-### c24 (scanner)
+### c25 (scanner)
 
 - Token: shellcheck:SC2086
 - Message: Double quote to prevent globbing and word splitting.
@@ -123,7 +123,7 @@ Docs, comments, schemas and code that match flags, environment variables, routes
 - Severity: nitpick
 - Category: maintainability
 
-### c7 (scanner)
+### c8 (scanner)
 
 - Token: shellcheck:SC2045
 - Message: Iterating over ls output is fragile. Use globs.
@@ -210,7 +210,7 @@ The example's code and claims are illustrations. Use the candidates and code fro
   "change_id": "597352237e51",
   "verdicts": [
     {
-      "id": "c24",
+      "id": "c25",
       "reason": "scripts/deploy.sh:11 builds SQL from request input without a bound parameter.",
       "verdict": "confirmed",
       "duplicate_of": null,
