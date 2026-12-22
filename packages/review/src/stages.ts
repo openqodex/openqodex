@@ -1484,7 +1484,7 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
             persistCheckpoint();
           }
         }
-        if (answer === null && fallback !== null) {
+        if (answer === null && fallback !== null && breach === null) {
           // Use the fallback's valid candidates and dropped list, but mark the unit
           // and its unsupported hunks incomplete so nothing is silently passed.
           answer = fallback.answer;
