@@ -601,24 +601,10 @@ export type BaseCandidate = {
   span: [number, number];
   // Stable per-finding key within a file (e.g. Checkov resource, Trivy message).
   key: string;
-  // Optional normalized key with resource names stripped so a renamed resource
-  // still matches its unmatched pre-existing base finding.
-  kindKey?: string;
   // Optional attribute hints (e.g. Checkov evaluated_keys) to narrow placement
   // onto the exact changed line that introduced the problem.
   hintKeys?: readonly string[];
 };
-
-export function normalizeKindKey(key: string, source: "trivy" | "checkov"): string {
-  if (source === "checkov") {
-    const dot = key.indexOf(".");
-    return dot > 0 ? key.slice(0, dot) : key;
-  }
-  return key.replace(
-    /\b(Container|Deployment|DaemonSet|StatefulSet|Pod|Job|CronJob|ReplicaSet|Resource|Role|ClusterRole|Service)\s+'[^']*'/g,
-    "$1 '*'",
-  );
-}
 
 function isTokenBoundary(ch: string | undefined, side: "before" | "after"): boolean {
   if (ch === undefined) return true;
@@ -721,7 +707,7 @@ export async function placeByBase(args: {
   baseText?: (path: string) => Promise<string | null>;
   headText?: (path: string) => Promise<string | null>;
   eligible?: (filePath: string) => boolean;
-  scanBase: (baseFiles: ReadonlyMap<string, string>) => Promise<readonly { ruleId: string; filePath: string; key: string; kindKey?: string }[] | null>;
+  scanBase: (baseFiles: ReadonlyMap<string, string>) => Promise<readonly { ruleId: string; filePath: string; key: string }[] | null>;
 }): Promise<{ findings: StaticFinding[]; note: string | null }> {
   const { candidates, coverage, baseText, headText, eligible, scanBase } = args;
   if (!coverage || !baseText || candidates.length === 0) {
@@ -763,23 +749,15 @@ export async function placeByBase(args: {
     };
   }
 
-  type BaseBucket = { count: number; kindKeys: (string | undefined)[] };
-  const baseCounts = new Map<string, BaseBucket>();
+  const baseCounts = new Map<string, number>();
   for (const b of baseItems) {
     const k = `${b.ruleId}\0${b.filePath}\0${b.key}`;
-    const bucket = baseCounts.get(k);
-    if (bucket) {
-      bucket.count++;
-      bucket.kindKeys.push(b.kindKey);
-    } else {
-      baseCounts.set(k, { count: 1, kindKeys: [b.kindKey] });
-    }
+    baseCounts.set(k, (baseCounts.get(k) ?? 0) + 1);
   }
   const consumeExact = (k: string): boolean => {
-    const bucket = baseCounts.get(k);
-    if (!bucket || bucket.count <= 0) return false;
-    bucket.count--;
-    bucket.kindKeys.pop();
+    const count = baseCounts.get(k) ?? 0;
+    if (count <= 0) return false;
+    baseCounts.set(k, count - 1);
     return true;
   };
 
@@ -788,52 +766,22 @@ export async function placeByBase(args: {
   // finding on an edited resource. Skip findings already on changed lines
   // (such as an added resource) so they never consume an existing resource's
   // base count.
-  const headKeys = new Set<string>();
   for (let i = 0; i < candidates.length; i++) {
+    if (held.has(i)) continue;
     const c = candidates[i]!;
     if (!baseFiles.has(c.finding.filePath)) continue;
-    headKeys.add(`${c.finding.ruleId}\0${c.finding.filePath}\0${c.key}`);
-    if (held.has(i)) continue;
     const changed = coverage.get(c.finding.filePath);
     if (changed?.overlaps(c.finding.lineStart, c.finding.lineEnd)) continue;
     consumeExact(`${c.finding.ruleId}\0${c.finding.filePath}\0${c.key}`);
   }
 
-  // Pass 1: exact matches on held candidates keep their unchanged anchor.
+  // Exact matches on held candidates keep their unchanged anchor.
   const matched = new Set<number>();
   for (let i = 0; i < candidates.length; i++) {
     if (!held.has(i)) continue;
     const c = candidates[i]!;
     if (!baseFiles.has(c.finding.filePath)) continue;
     if (consumeExact(`${c.finding.ruleId}\0${c.finding.filePath}\0${c.key}`)) {
-      matched.add(i);
-    }
-  }
-
-  // Pass 2: match remaining held candidates against leftover unmatched base
-  // findings of the same resource kind whose original key no longer exists in
-  // head, so renaming a resource does not bring back its pre-existing findings
-  // without letting a fixed resource cancel a new finding on another resource.
-  const unmatchedKinds = new Map<string, number>();
-  for (const [k, bucket] of baseCounts) {
-    if (bucket.count <= 0 || headKeys.has(k)) continue;
-    const sep1 = k.indexOf("\0");
-    const sep2 = k.indexOf("\0", sep1 + 1);
-    const prefix = k.slice(0, sep2);
-    for (const kindKey of bucket.kindKeys) {
-      if (!kindKey) continue;
-      const kk = `${prefix}\0${kindKey}`;
-      unmatchedKinds.set(kk, (unmatchedKinds.get(kk) ?? 0) + 1);
-    }
-  }
-  for (let i = 0; i < candidates.length; i++) {
-    if (!held.has(i) || matched.has(i)) continue;
-    const c = candidates[i]!;
-    if (!baseFiles.has(c.finding.filePath) || !c.kindKey) continue;
-    const kk = `${c.finding.ruleId}\0${c.finding.filePath}\0${c.kindKey}`;
-    const count = unmatchedKinds.get(kk) ?? 0;
-    if (count > 0) {
-      unmatchedKinds.set(kk, count - 1);
       matched.add(i);
     }
   }

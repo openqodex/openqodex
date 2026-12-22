@@ -26,7 +26,7 @@ import { describeFailure, execTool, stderrTail } from "../exec.js";
 import type { RepoFacts } from "../detect.js";
 import type { Scratch } from "../scratch.js";
 import type { Adapter } from "./index.js";
-import { fileTexts, folderOf, folderVerdict, iacKind, indexFile, isTerraformPath, normalizeKindKey, placeByBase, stagedPath, withStage, withTextStage, type BaseCandidate } from "./iac.js";
+import { fileTexts, folderOf, folderVerdict, iacKind, indexFile, isTerraformPath, placeByBase, stagedPath, withStage, withTextStage, type BaseCandidate } from "./iac.js";
 import { repoFileOrReason } from "./read.js";
 import { folderList, suchAs } from "./words.js";
 
@@ -117,7 +117,7 @@ export async function runTrivy(args: {
           if (left <= 1_000) return null;
           return withTextStage(args.scratch.temp, baseFiles, async (baseStage) => {
             const baseRaw = await execOnStage(baseStage, left);
-            return baseRaw.map((f) => ({ ruleId: f.ruleId, filePath: f.filePath, key: f.message, kindKey: normalizeKindKey(f.message, "trivy") }));
+            return baseRaw.map((f) => ({ ruleId: f.ruleId, filePath: f.filePath, key: f.message }));
           });
         },
       });
@@ -146,7 +146,7 @@ async function anchorCauses(texts: (filePath: string) => Promise<string | null>,
     const entry = indexes.get(f.filePath);
     const span: [number, number] = noLine ? [1, entry?.lines ?? Number.MAX_SAFE_INTEGER] : [f.lineStart, f.lineEnd];
     const [lineStart, lineEnd] = entry ? entry.index.blockCause(f.lineStart, f.lineEnd) : [f.lineStart, f.lineEnd];
-    out.push({ finding: { ...f, lineStart, lineEnd }, span, key: f.message, kindKey: normalizeKindKey(f.message, "trivy") });
+    out.push({ finding: { ...f, lineStart, lineEnd }, span, key: f.message });
   }
   return out;
 }

@@ -383,7 +383,7 @@ describe("placeByBase (issue 74)", () => {
     expect(alreadyChanged.findings[0]!.lineStart).toBe(14);
   });
 
-  it("does not let an untouched resource cancel a new finding, avoids reviving renamed resources, and skips comments when placing", async () => {
+  it("does not let an untouched resource or a fixed resource cancel a new finding, and skips comments when placing", async () => {
     // 1. Untouched resource (lines 1-10) has KSV-0009 already in base; edited resource (lines 20-35) adds KSV-0009.
     const untouchedPlusEdited = await placeByBase({
       candidates: [
@@ -395,32 +395,30 @@ describe("placeByBase (issue 74)", () => {
       scanBase: async () => [{ ruleId: "KSV-0009", filePath: "k8s/deploy.yaml", key: "hostNetwork" }],
     });
     expect(untouchedPlusEdited.findings.map((x) => [x.lineStart, x.lineEnd])).toEqual([
-      [1, 10 - 9],
+      [1, 1],
       [28, 28],
     ]);
 
-    // 2. Renamed Deployment keeps pre-existing finding on unchanged anchor via kindKey fallback.
-    const renamed = await placeByBase({
+    // 2. Fixing a finding on Deployment A does not cancel a new finding on Deployment B.
+    const fixedPlusNew = await placeByBase({
       candidates: [
         {
-          finding: f("KSV-0011", 5, "Container 'api' of Deployment 'new-name' lacks cpu limit"),
-          span: [1, 25],
-          key: "Container 'api' of Deployment 'new-name' lacks cpu limit",
-          kindKey: "Container '*' of Deployment '*' lacks cpu limit",
+          finding: f("KSV-0009", 20, "Container 'api' of Deployment 'b' sets hostNetwork"),
+          span: [20, 35],
+          key: "Container 'api' of Deployment 'b' sets hostNetwork",
         },
       ],
-      coverage: new Map([["k8s/deploy.yaml", new LineSet().add(4)]]),
+      coverage: new Map([["k8s/deploy.yaml", new LineSet().add(28)]]),
       baseText: async () => "apiVersion: apps/v1\n",
       scanBase: async () => [
         {
-          ruleId: "KSV-0011",
+          ruleId: "KSV-0009",
           filePath: "k8s/deploy.yaml",
-          key: "Container 'api' of Deployment 'old-name' lacks cpu limit",
-          kindKey: "Container '*' of Deployment '*' lacks cpu limit",
+          key: "Container 'api' of Deployment 'a' sets hostNetwork",
         },
       ],
     });
-    expect(renamed.findings[0]!.lineStart).toBe(5);
+    expect(fixedPlusNew.findings[0]!.lineStart).toBe(28);
 
     // 3. Attribute-targeted placement anchors on the setting line, skipping leading comments and earlier edits.
     const yaml = [
