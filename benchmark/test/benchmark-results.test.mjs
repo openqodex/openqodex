@@ -15,6 +15,7 @@
 // 14. The README chart shows a number the index does not hold, or a hand-edited chart passes --check.
 // 15. The README chart shows a run tuned on its own cases because its scoring rules are newer.
 // 16. Two README rows read alike when an unknown reviewer model resolves to the same display model (issue #310).
+// 17. An internal control baseline appears in docs/benchmark-results.md or README.md.
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -114,13 +115,19 @@ it("rejects a stale full page without rewriting it", () => {
   expect(page(root)).toBe("wrong\n");
 });
 
-it("publishes only the current accepted groups", () => {
+it("publishes only the current accepted non-control groups", () => {
   const root = fixture();
   expect(run(root).status).toBe(0);
-  const groups = Object.values(pointer(root).groups);
-  // One full-page row per accepted group; each row links its run.
+  const groups = Object.entries(pointer(root).groups).filter(([key]) => key.split("|")[5] !== "control");
+  const controlGroups = Object.entries(pointer(root).groups).filter(([key]) => key.split("|")[5] === "control");
+  expect(controlGroups.length).toBeGreaterThan(0);
+  // One full-page row per published accepted group; each row links its run.
   expect(page(root).split("\n").filter((l) => l.startsWith("| ") && l.includes("/releases/download/")).length).toBe(groups.length);
-  for (const { runId } of groups) expect(page(root)).toContain(`[${runId}]`);
+  for (const [, { runId }] of groups) expect(page(root)).toContain(`[${runId}]`);
+  // Internal plain-agent control baselines stay in accepted.json and off public docs and README.
+  for (const [, { runId }] of controlGroups) expect(page(root)).not.toContain(runId);
+  // The README names a run by its config, never by its run id.
+  for (const text of [page(root), readFileSync(join(root, "README.md"), "utf8")]) expect(text).not.toContain("control-graph-off");
   // A legacy run that no group points at.
   expect(page(root)).not.toContain("2026-10-08-752b77f");
 });

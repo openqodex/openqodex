@@ -8,7 +8,7 @@ The published Martian tree proof and Greptile scoring regression tests need thei
 
 ## Published results
 
-[Benchmark results](benchmark-results.md) lists the current accepted run of each group in `benchmark/index/accepted.json`. The full page and the README's Benchmark section are generated from `benchmark/index` only. The script never reads a results folder.
+[Benchmark results](benchmark-results.md) lists the current accepted run of each group in `benchmark/index/accepted.json`, except the control groups. A control run is Claude Code without OpenQodex. Its results stay in `benchmark/index`. The full page and the README's Benchmark section are generated from `benchmark/index` only. The script never reads a results folder.
 
 Run `node scripts/benchmark-results.mjs` after an accepted index change, then commit both generated pages. Run `node scripts/benchmark-results.mjs --check` to check them without writing. The gate runs this check locally and in CI. A difference fails with exit 1 and the first differing line in each file. `--root <folder>` selects another repository root.
 
