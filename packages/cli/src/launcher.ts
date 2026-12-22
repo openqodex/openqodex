@@ -583,7 +583,20 @@ function planUpdateFilesRemoval(home: string, guard: Guard): Action[] {
   const cache = join(home, "cache");
   if (lstatOf(cache)?.isDirectory() === true) {
     const strict = homeGuard(home, true);
-    actions.push({ verb: "remove", path: cache, note: "the scanner installers' download cache", apply: () => strict.removeTree(cache) });
+    actions.push({
+      verb: "remove",
+      path: cache,
+      note: "the scanners' download cache",
+      apply: () => {
+        // A background scanner install can still be writing here.
+        // The closing line names the folder when it stays.
+        try {
+          strict.removeTree(cache);
+        } catch {
+          /* left in place */
+        }
+      },
+    });
   }
   if (lstatOf(telemetry)?.isDirectory() === true && lstatOf(id)?.isFile() === true) {
     const strict = homeGuard(home, true);

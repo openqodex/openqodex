@@ -909,7 +909,7 @@ async function runLocked(s: Setup): Promise<Outcome> {
   out();
   if (s.flags.uninstall) {
     out("OpenQodex was removed from the files above.");
-    const cacheLeft = existsSync(join(s.oqHome, "cache"));
+    const cacheLeft = present(join(s.oqHome, "cache"));
     out(
       cacheLeft
         ? `Scanners stay in ${join(s.oqHome, "tools")} and their download cache in ${join(s.oqHome, "cache")}; delete those folders to remove them too.`

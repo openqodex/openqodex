@@ -1731,7 +1731,7 @@ describe("28. writes decide by filesystem identity, through checked handles", ()
     const r1 = cli(s, ["init", "--uninstall", "--yes", "--agent", "claude-code"]);
     expect(r1.status, r1.stderr).toBe(0);
     expect(existsSync(cache)).toBe(false);
-    expect(r1.stdout).toContain("the scanner installers' download cache");
+    expect(r1.stdout).toContain("the scanners' download cache");
     expect(r1.stdout).toContain(`Scanners stay in ${join(s.oqHome, "tools")}; delete that folder to remove them too.`);
 
     // Re-install, point cache at an outside folder via a link, and uninstall.
@@ -1744,5 +1744,31 @@ describe("28. writes decide by filesystem identity, through checked handles", ()
     expect(r2.status, r2.stderr).toBe(0);
     expect(readFileSync(join(outside, "keep.txt"), "utf8")).toBe("keep\n");
     expect(r2.stdout).toContain(join(s.oqHome, "cache"));
+
+    // A dangling cache link is also left alone and named in the closing line.
+    if (process.platform !== "win32") {
+      expect(cli(s, ["init", "--yes", "--agent", "claude-code"]).status).toBe(0);
+      unlinkSync(cache);
+      symlinkSync(join(s.root, "missing-cache-target"), cache);
+      const r3 = cli(s, ["init", "--uninstall", "--yes", "--agent", "claude-code"]);
+      expect(r3.status, r3.stderr).toBe(0);
+      expect(r3.stdout).toContain(join(s.oqHome, "cache"));
+
+      // A cache removal failure (e.g. concurrent writer or read-only dir) does
+      // not fail uninstall and the closing line still names the folder.
+      unlinkSync(cache);
+      expect(cli(s, ["init", "--yes", "--agent", "claude-code"]).status).toBe(0);
+      const locked = join(cache, "uv");
+      mkdirSync(locked, { recursive: true });
+      writeFileSync(join(locked, "wheel.whl"), "busy\n");
+      chmodSync(locked, 0o555);
+      try {
+        const r4 = cli(s, ["init", "--uninstall", "--yes", "--agent", "claude-code"]);
+        expect(r4.status, r4.stderr).toBe(0);
+        if (existsSync(cache)) expect(r4.stdout).toContain(join(s.oqHome, "cache"));
+      } finally {
+        chmodSync(locked, 0o755);
+      }
+    }
   });
 });
