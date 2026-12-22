@@ -1767,7 +1767,7 @@ describe("28. writes decide by filesystem identity, through checked handles", ()
         expect(r4.status, r4.stderr).toBe(0);
         if (existsSync(cache)) expect(r4.stdout).toContain(join(s.oqHome, "cache"));
       } finally {
-        chmodSync(locked, 0o755);
+        if (existsSync(locked)) chmodSync(locked, 0o755);
       }
     }
   });

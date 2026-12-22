@@ -515,6 +515,7 @@ function keepRead(facts: GoHttpFact[], READ: Record<string, (Form | null)[]>): G
   // package constant keeps a textless null marker so build-tag conflicts stay
   // visible across sibling files.
   const kept: GoHttpFact[] = [];
+  const nullConsts: GoHttpFact[] = [];
   for (const f of out) {
     if (f.kind !== "const") {
       kept.push(f);
@@ -522,16 +523,17 @@ function keepRead(facts: GoHttpFact[], READ: Record<string, (Form | null)[]>): G
     }
     const raw = f.value;
     if (raw === null) {
-      kept.push(f);
+      nullConsts.push(f);
       continue;
     }
     const forms = used.get(f.name);
     const v = forms
       ? ([...forms].map((form) => FORMS[form](raw)).find((x) => x !== null) ?? null)
       : sharedPathText(raw);
-    kept.push({ ...f, value: v });
+    if (v === null) nullConsts.push({ ...f, value: null });
+    else kept.push({ ...f, value: v });
   }
-  return kept;
+  return [...kept, ...nullConsts];
 }
 
 // The facts another file can use, kept from a file that holds no watched

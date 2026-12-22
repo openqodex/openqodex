@@ -1520,6 +1520,10 @@ export async function runStagedReview(args: StagedArgs): Promise<StagedResult> {
           answer = fallback.answer;
           fallback.run.dropped = fallback.dropped;
           const badIds = new Set(fallback.unsupported.flatMap((u) => u.hunks));
+          const badHunks = unit.hunks.filter((h) => unit.digest || badIds.has(h.id));
+          const isBadHunk = (h: Hunk) =>
+            badHunks.some((b) => b.path === h.path && b.start === h.start && b.end === h.end && JSON.stringify(b.deletion) === JSON.stringify(h.deletion));
+          fallback.run.talk.carried = fallback.run.talk.carried.map((round) => round.filter((h) => !isBadHunk(h)));
           if (unit.digest) {
             fallback.run.digestCarried = [];
           } else {

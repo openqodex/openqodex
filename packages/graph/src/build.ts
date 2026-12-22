@@ -301,7 +301,9 @@ class Parsers {
       if (frameworks) facts.frameworks = frameworks;
       if (facts.unread && facts.unread.length > 0) {
         const spans = errorLineSpans(tree);
-        return scrubUnreadFacts(facts, spans, false) as FileFacts;
+        const scrubbed = scrubUnreadFacts(facts, spans, false) as FileFacts;
+        if (typeof scrubbed.defaultExport === "string") scrubbed.defaultExport = keptName(scrubbed.defaultExport);
+        return scrubbed;
       }
       return facts;
     } finally {
