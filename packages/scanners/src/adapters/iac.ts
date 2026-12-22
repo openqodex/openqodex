@@ -645,9 +645,14 @@ function extractPlacementHints(message: string, hintKeys?: readonly string[]): s
       if (leaf) add(leaf);
     }
   }
-  for (const m of message.matchAll(/\b(hostNetwork|hostPID|hostIPC|allowPrivilegeEscalation|privileged|readOnlyRootFilesystem|runAsNonRoot|runAsUser|docker\.sock)\b/gi)) {
+  for (const m of message.matchAll(/\b(hostNetwork|hostPID|hostIPC|allowPrivilegeEscalation|privileged|readOnlyRootFilesystem|runAsNonRoot|runAsUser|docker\.sock|hostPath)\b/gi)) {
     add(m[1]!);
   }
+  if (/\bdocker\b[^.\n]*\bsocket\b/i.test(message)) add("docker.sock");
+  if (/\bhost\s+network\b/i.test(message)) add("hostNetwork");
+  if (/\bhost\s+pid\b/i.test(message)) add("hostPID");
+  if (/\bhost\s+ipc\b/i.test(message)) add("hostIPC");
+  if (/\bprivilege\s+escalation\b/i.test(message)) add("allowPrivilegeEscalation");
   return hints;
 }
 
@@ -682,7 +687,11 @@ function pickMovedSpan(
     for (const tok of hints) {
       const matched = changedCodeLines.filter((ln) => lineHasHint(headLines[ln - 1] ?? "", tok));
       if (matched.length > 0) {
-        return [matched[0]!, matched[0]!];
+        const picked =
+          tok.toLowerCase() === "docker.sock"
+            ? (matched.find((ln) => /^\s*path\s*:/.test(headLines[ln - 1] ?? "")) ?? matched[0]!)
+            : matched[0]!;
+        return [picked, picked];
       }
     }
     for (const [lo, hi] of overlapping) {

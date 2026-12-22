@@ -46,6 +46,7 @@ export async function runGitleaks(args: GitleaksRunArgs): Promise<AdapterResult>
     return { findings: [], error: "gitleaks timed out after 0s" };
   }
   const timeoutMs = args.timeoutMs === undefined ? GITLEAKS_TIMEOUT_MS : Math.min(GITLEAKS_TIMEOUT_MS, Math.max(1, Math.floor(args.timeoutMs)));
+  const deadline = Date.now() + timeoutMs;
 
   let reportDir: string | null = null;
   let stagingDir: string | null = null;
@@ -108,13 +109,17 @@ export async function runGitleaks(args: GitleaksRunArgs): Promise<AdapterResult>
       "--no-banner",
     ];
 
+    const left = deadline - Date.now();
+    if (left <= 0) {
+      return { findings: [], error: `gitleaks timed out after ${Math.round(timeoutMs / 1000)}s` };
+    }
     const result = await execTool(args.tool.path, cliArgs, {
       cwd: staged.dir,
-      timeoutMs,
+      timeoutMs: left,
       maxBytes: 1024 * 1024,
       env: args.tool.env,
     });
-    const failed = describeFailure("gitleaks", result, timeoutMs);
+    const failed = describeFailure("gitleaks", result, left);
     if (failed) return { findings: [], error: failed };
     if (result.exitCode !== 0) {
       return { findings: [], error: `gitleaks exit ${result.exitCode}: ${stderrTail(result)}` };

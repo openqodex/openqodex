@@ -4,7 +4,7 @@
 // exactly what we wrote. In project scope a machine with no record (a
 // teammate's) counts a thing as ours only when it equals the current output.
 import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
-import { basename, dirname, join, sep } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { isShippedInstructionFile } from "@openqodex/core";
 import type { AgentId } from "./detect.js";
 import { readText, sha256 } from "./files.js";
@@ -391,6 +391,9 @@ export function planInstall(t: Target, ctx: Ctx): Action {
           note: `${t.label} section`,
           apply: () => {
             writeMarkdown(t, ctx, replaced);
+            if (isTeamSection(section) && !isTeamSection(existing) && !record.sections.some((s) => s.path === t.path && !isTeamSection(s.text))) {
+              record.sections.push({ path: t.path, text: existing, createdFile: false });
+            }
             remember(rec?.createdFile ?? createdBefore);
           },
         };
@@ -671,32 +674,16 @@ export function planUninstall(t: Target, ctx: Ctx): Action | null {
         return rec ? { ...base, verb: "keep", note: `${t.label} section was edited; left in place` } : null;
       }
       if (other !== undefined) {
-        const repoDir = dirname(t.path);
-        const prefix = repoDir.endsWith(sep) ? repoDir : `${repoDir}${sep}`;
-        const isProjectRepoPath = (p: string): boolean => {
-          if (!p.startsWith(prefix)) return false;
-          const rel = p.slice(prefix.length);
-          return !rel.startsWith(`.openqodex${sep}`) && rel !== ".openqodex" && !rel.startsWith(`.git${sep}`) && rel !== ".git";
+        const swapped = before.slice(0, at.start) + other.text + before.slice(at.end);
+        return {
+          ...base,
+          verb: "update",
+          note: `${t.label} section replaced with remaining setup`,
+          apply: () => {
+            writeMarkdown(t, ctx, swapped);
+            forget();
+          },
         };
-        const otherLive = isTeamSection(other.text)
-          ? true
-          : record.files.some((f) => !f.usesLauncher && isProjectRepoPath(f.path) && readText(f.path) !== null) ||
-            record.hooks.some((h) => !h.usesLauncher && isProjectRepoPath(h.path) && readText(h.path) !== null) ||
-            record.allowRules.some((r) => isProjectRepoPath(r.path) && readText(r.path) !== null) ||
-            record.mcp.some((m) => !m.usesLauncher && isProjectRepoPath(m.path) && readText(m.path) !== null);
-        if (otherLive) {
-          const swapped = before.slice(0, at.start) + other.text + before.slice(at.end);
-          return {
-            ...base,
-            verb: "update",
-            note: `${t.label} section replaced with remaining setup`,
-            apply: () => {
-              writeMarkdown(t, ctx, swapped);
-              forget();
-            },
-          };
-        }
-        record.sections = record.sections.filter((s) => s !== other);
       }
       let head = before.slice(0, at.start);
       let tail = before.slice(at.end);

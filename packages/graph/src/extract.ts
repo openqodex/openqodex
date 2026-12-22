@@ -1207,7 +1207,7 @@ class Ctx {
             s.localType = lt;
             break;
           }
-          if (cur.locals?.has(head) || cur.fns?.has(head) || cur.imports?.has(head)) break;
+          if (cur.imports?.has(head)) break;
         }
       }
       const found = this.lookup(at, head);

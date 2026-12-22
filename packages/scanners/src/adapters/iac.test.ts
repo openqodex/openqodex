@@ -459,5 +459,37 @@ describe("placeByBase (issue 74)", () => {
       ["KSV-0017", 13, 13],
       ["KSV-0001", 14, 14],
     ]);
+
+    // 4. Phrase-based placement puts Checkov docker socket on path: /var/run/docker.sock, not hostNetwork above it.
+    const dockerYaml = [
+      "apiVersion: apps/v1",
+      "kind: Deployment",
+      "spec:",
+      "  template:",
+      "    spec:",
+      "      hostNetwork: true",
+      "      containers:",
+      "        - name: worker",
+      "          volumeMounts:",
+      "            - mountPath: /var/run/docker.sock",
+      "      volumes:",
+      "        - name: docker",
+      "          hostPath:",
+      "            path: /var/run/docker.sock",
+    ].join("\n");
+    const dockerPlaced = await placeByBase({
+      candidates: [
+        {
+          finding: { ...f("CKV_K8S_27", 1, "Do not expose the docker daemon socket to containers"), source: "checkov" as const },
+          span: [1, 14],
+          key: "Deployment.default.worker",
+        },
+      ],
+      coverage: new Map([["k8s/deploy.yaml", new LineSet().add(6).add(10).add(14)]]),
+      baseText: async () => "apiVersion: apps/v1\n",
+      headText: async () => dockerYaml,
+      scanBase: async () => [],
+    });
+    expect(dockerPlaced.findings.map((x) => [x.ruleId, x.lineStart, x.lineEnd])).toEqual([["CKV_K8S_27", 14, 14]]);
   });
 });
