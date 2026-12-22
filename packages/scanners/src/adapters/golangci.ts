@@ -47,7 +47,7 @@ import type {
   ScannerSeverity as StaticFindingSeverity,
   StaticFinding,
 } from "@openqodex/core";
-import { ARG_BUDGET_BYTES, describeFailure, execTool, splitArgs, stderrTail } from "../exec.js";
+import { ARG_BUDGET_BYTES, checkoutReason, describeFailure, execTool, splitArgs, stderrTail } from "../exec.js";
 import type { Scratch } from "../scratch.js";
 import type { Adapter } from "./index.js";
 import { folderList, folderName, suchAs } from "./words.js";
@@ -234,7 +234,7 @@ export async function runGolangci(args: GolangciRunArgs): Promise<AdapterResult>
         stdout = await execGolangci(args.tool!, golangciArgs(pkgs), cwd, left, cache);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        notes.push(`${toolText(group.moduleRoot)}: ${toolText(message).slice(0, 200)}`);
+        notes.push(`${toolText(group.moduleRoot)}: ${toolText(checkoutReason(message, args.repoDir)).slice(0, 200)}`);
         return null;
       }
       try {
@@ -242,13 +242,13 @@ export async function runGolangci(args: GolangciRunArgs): Promise<AdapterResult>
         findings.push(...reanchorToRunDir(report.findings, group.moduleRoot));
         const first = report.typecheckErrors[0];
         if (first) {
-          notes.push(`${toolText(group.moduleRoot)}: could not type-check: ${toolText(inModule(first, cwd)).slice(0, 200)}`);
+          notes.push(`${toolText(group.moduleRoot)}: could not type-check: ${toolText(checkoutReason(inModule(first, cwd), args.repoDir)).slice(0, 200)}`);
           typecheckFailed = true;
         }
         return report;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        notes.push(`${toolText(group.moduleRoot)}: parse: ${toolText(message).slice(0, 150)}`);
+        notes.push(`${toolText(group.moduleRoot)}: parse: ${toolText(checkoutReason(message, args.repoDir)).slice(0, 150)}`);
         return null;
       }
     };

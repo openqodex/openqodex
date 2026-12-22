@@ -119,7 +119,7 @@ async function runRubocopOn(tool: ResolvedTool, repoDir: string, rubyFiles: stri
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { findings: [], error: message.slice(0, 300) };
+    return { findings: [], error: message };
   }
 }
 

@@ -19,7 +19,7 @@ import path from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { redactSecrets } from "@openqodex/core";
 import type { AdapterResult, ResolvedTool, StaticFinding } from "@openqodex/core";
-import { describeFailure, execTool } from "../exec.js";
+import { describeFailure, execTool, stderrTail } from "../exec.js";
 import type { Scratch } from "../scratch.js";
 import type { Adapter } from "./index.js";
 import { noLinkOnTheWay, readRepoFile, repoFileOrReason } from "./read.js";
@@ -115,9 +115,9 @@ export async function runGitleaks(args: GitleaksRunArgs): Promise<AdapterResult>
       env: args.tool.env,
     });
     const failed = describeFailure("gitleaks", result, timeoutMs);
-    if (failed) return { findings: [], error: failed.slice(0, 300) };
+    if (failed) return { findings: [], error: failed };
     if (result.exitCode !== 0) {
-      return { findings: [], error: `gitleaks exit ${result.exitCode}: ${result.stderr.trim().slice(-200)}` };
+      return { findings: [], error: `gitleaks exit ${result.exitCode}: ${stderrTail(result)}` };
     }
 
     let reportRaw: string;

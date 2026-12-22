@@ -147,10 +147,10 @@ export async function runKubeconform(args: {
       if (parsed.failed !== null) notes.push(parsed.failed);
       return parsed.findings;
     });
-    return { findings, error: notes.length > 0 ? notes[0]!.slice(0, 300) : null };
+    return { findings, error: notes.length > 0 ? notes[0]! : null };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { findings: [], error: message.slice(0, 300) };
+    return { findings: [], error: message };
   } finally {
     await fs.rm(stage, { recursive: true, force: true }).catch(() => undefined);
   }

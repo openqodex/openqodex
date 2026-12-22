@@ -42,7 +42,7 @@ import type {
   ScannerSeverity as StaticFindingSeverity,
   StaticFinding,
 } from "@openqodex/core";
-import { describeFailure, execTool, isOffline, runInChunks } from "../exec.js";
+import { describeFailure, execTool, isOffline, runInChunks, stderrTail } from "../exec.js";
 import { overlapsCoverage } from "../filter.js";
 import { safeFileArgs } from "../safe-args.js";
 import { RUSTSEC_ID } from "../same-problem.js";
@@ -289,7 +289,7 @@ export async function runOsvScanner(args: OsvScannerRunArgs): Promise<AdapterRes
       // package (a new project's package-lock.json), which has nothing to report.
       if (!run.stdout.trim() && run.exitCode !== null && run.exitCode > 1) {
         if (run.exitCode === 128 && /No package sources found/.test(run.stderr)) return [];
-        throw new Error(`osv-scanner exit ${run.exitCode}: ${run.stderr.trim().slice(-300)}`);
+        throw new Error(`osv-scanner exit ${run.exitCode}: ${stderrTail(run)}`);
       }
       return found;
     }, completed);
@@ -488,7 +488,7 @@ export async function readLockfileLines(
 }
 
 function errorMessage(err: unknown): string {
-  return (err instanceof Error ? err.message : String(err)).slice(0, 300);
+  return err instanceof Error ? err.message : String(err);
 }
 
 export const osvScanner: Adapter = {

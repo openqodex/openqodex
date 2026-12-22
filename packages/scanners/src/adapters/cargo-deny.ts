@@ -221,13 +221,13 @@ export async function runCargoDeny(args: { repoDir: string; changedPaths: string
     }
     projects.push({ lock, folder, manifest: checked.path });
   }
-  if (projects.length === 0) return notes.length > 0 ? { findings: [], error: [...notes, ...held].join("; ").slice(0, 300) } : { findings: [], error: null, skipped: held.join("; ").slice(0, 300) };
+  if (projects.length === 0) return notes.length > 0 ? { findings: [], error: [...notes, ...held].join("; ") } : { findings: [], error: null, skipped: held.join("; ") };
 
   let dbRoot: string;
   try {
     dbRoot = databaseRoot(args.scratch);
   } catch (err) {
-    return { findings: [], error: `cannot make the advisory database folder: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300) };
+    return { findings: [], error: `cannot make the advisory database folder: ${err instanceof Error ? err.message : String(err)}` };
   }
   // git never looks above the database folder for a repository, so a
   // database folder left broken can never make it act on another one.
@@ -286,10 +286,10 @@ export async function runCargoDeny(args: { repoDir: string; changedPaths: string
       }
       return out;
     });
-    return notes.length > 0 ? { findings, error: [...notes, ...held].join("; ").slice(0, 300) } : { findings, error: null, note: held.length > 0 ? held.join("; ").slice(0, 300) : null };
+    return notes.length > 0 ? { findings, error: [...notes, ...held].join("; ") } : { findings, error: null, note: held.length > 0 ? held.join("; ") : null };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { findings: [], error: message.slice(0, 300) };
+    return { findings: [], error: message };
   }
 }
 
