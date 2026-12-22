@@ -620,8 +620,23 @@ export function normalizeKindKey(key: string, source: "trivy" | "checkov"): stri
   );
 }
 
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function isTokenBoundary(ch: string | undefined, side: "before" | "after"): boolean {
+  if (ch === undefined) return true;
+  if (ch === " " || ch === "\t" || ch === "," || ch === '"' || ch === "'") return true;
+  return side === "before" ? ch === "{" || ch === "/" : ch === ":" || ch === "}" || ch === "=";
+}
+
+function lineHasHint(line: string, token: string): boolean {
+  const lowerLine = line.toLowerCase();
+  const lowerTok = token.toLowerCase();
+  let at = lowerLine.indexOf(lowerTok);
+  while (at >= 0) {
+    if (isTokenBoundary(lowerLine[at - 1], "before") && isTokenBoundary(lowerLine[at + lowerTok.length], "after")) {
+      return true;
+    }
+    at = lowerLine.indexOf(lowerTok, at + 1);
+  }
+  return false;
 }
 
 function extractPlacementHints(message: string, hintKeys?: readonly string[]): string[] {
@@ -679,8 +694,7 @@ function pickMovedSpan(
     }
     const hints = extractPlacementHints(message, hintKeys);
     for (const tok of hints) {
-      const re = new RegExp(`(?:^|[\\s,{/"'])${escapeRegExp(tok)}(?:[\\s:"',}=]|$)`, "i");
-      const matched = changedCodeLines.filter((ln) => re.test(headLines[ln - 1] ?? ""));
+      const matched = changedCodeLines.filter((ln) => lineHasHint(headLines[ln - 1] ?? "", tok));
       if (matched.length > 0) {
         return [matched[0]!, matched[0]!];
       }
