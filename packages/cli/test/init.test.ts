@@ -1772,3 +1772,128 @@ describe("28. writes decide by filesystem identity, through checked handles", ()
     }
   });
 });
+
+describe("shared project skill handover on failed agent (issue 440)", () => {
+  const SHARED_SKILL = join(".agents", "skills", "openqodex", "SKILL.md");
+
+  it("installs the shared project skill for Codex when Cursor fails, and uninstalls cleanly for Codex", () => {
+    if (process.platform === "win32") return;
+    const s = sandbox();
+    mkdirSync(join(s.root, "elsewhere"), { recursive: true });
+    symlinkSync(join(s.root, "elsewhere"), join(s.repo, ".cursor"));
+
+    const r = cli(s, ["init", "--yes", "--project", "--hook", "none", "--no-review", "--agent", "codex", "--agent", "cursor"]);
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain("Cursor not installed");
+    expect(existsSync(join(s.repo, SHARED_SKILL))).toBe(true);
+
+    const u = cli(s, ["init", "--yes", "--project", "--uninstall", "--agent", "codex"]);
+    expect(u.status, u.stderr).toBe(0);
+    expect(existsSync(join(s.repo, SHARED_SKILL))).toBe(false);
+  });
+
+  it("does not hand over uninstall of the shared skill when Cursor fails to uninstall", () => {
+    if (process.platform === "win32") return;
+    const s = sandbox();
+    const ok = cli(s, ["init", "--yes", "--project", "--hook", "none", "--no-review", "--agent", "codex", "--agent", "cursor"]);
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(existsSync(join(s.repo, SHARED_SKILL))).toBe(true);
+
+    // Replace .cursor with a symlink outside the repo so Cursor uninstall is refused.
+    renameSync(join(s.repo, ".cursor"), join(s.root, "saved-cursor"));
+    symlinkSync(join(s.root, "saved-cursor"), join(s.repo, ".cursor"));
+
+    const u = cli(s, ["init", "--yes", "--project", "--uninstall", "--agent", "codex", "--agent", "cursor"]);
+    expect(u.status).toBe(2);
+    expect(existsSync(join(s.repo, SHARED_SKILL))).toBe(true);
+  });
+});
+
+describe("dual-owner AGENTS.md and CLAUDE.md sections (issue 497)", () => {
+  const START = "<!-- openqodex:start -->";
+  const countStarts = (text: string) => text.split(START).length - 1;
+  const TEAM_OPEN = "Before any push, review the change with OpenQodex:";
+  const PROJECT_OPEN = "Before any push in a repository that has an OpenQodex settings file";
+
+  for (const [firstInstall, firstUninstall] of [
+    ["user", "project"],
+    ["user", "user"],
+    ["project", "project"],
+    ["project", "user"],
+  ] as const) {
+    it(`keeps one section on disk and restores on uninstall (${firstInstall} first, ${firstUninstall} removed first)`, () => {
+      const s = sandbox();
+      const agentsMd = join(s.repo, "AGENTS.md");
+      const claudeMd = join(s.repo, "CLAUDE.md");
+      const installUser = () => cli(s, ["init", "--yes", "--hook", "none", "--no-review", "--agent", "codex", "--agent", "claude-code"]);
+      const installProject = () => cli(s, ["init", "--yes", "--project", "--hook", "none", "--no-review", "--agent", "codex", "--agent", "claude-code"]);
+      const uninstallUser = () => cli(s, ["init", "--yes", "--uninstall", "--agent", "codex", "--agent", "claude-code"]);
+      const uninstallProject = () => cli(s, ["init", "--yes", "--project", "--uninstall", "--agent", "codex", "--agent", "claude-code"]);
+
+      if (firstInstall === "user") {
+        expect(installUser().status).toBe(0);
+        expect(installProject().status).toBe(0);
+      } else {
+        expect(installProject().status).toBe(0);
+        expect(installUser().status).toBe(0);
+      }
+
+      // Team section wins on disk, exactly once, in both AGENTS.md and CLAUDE.md.
+      for (const file of [agentsMd, claudeMd]) {
+        const text = readFileSync(file, "utf8");
+        expect(countStarts(text), file).toBe(1);
+        expect(text, file).toContain(TEAM_OPEN);
+      }
+
+      // A repeat project install is a no-op and leaves the team section intact.
+      const repeat = installProject();
+      expect(repeat.status).toBe(0);
+      expect(readFileSync(agentsMd, "utf8")).toContain(TEAM_OPEN);
+
+      if (firstUninstall === "project") {
+        expect(uninstallProject().status).toBe(0);
+        for (const file of [agentsMd, claudeMd]) {
+          const text = readFileSync(file, "utf8");
+          expect(countStarts(text), file).toBe(1);
+          expect(text, file).toContain(TEAM_OPEN);
+        }
+        expect(uninstallUser().status).toBe(0);
+      } else {
+        expect(uninstallUser().status).toBe(0);
+        for (const file of [agentsMd, claudeMd]) {
+          const text = readFileSync(file, "utf8");
+          expect(countStarts(text), file).toBe(1);
+          expect(text, file).toContain(PROJECT_OPEN);
+        }
+        expect(uninstallProject().status).toBe(0);
+      }
+
+      // Last owner out removes files that init created.
+      expect(existsSync(agentsMd)).toBe(false);
+      expect(existsSync(claudeMd)).toBe(false);
+    });
+  }
+
+  it("restores pre-existing user text byte-for-byte after both uninstalls, and preserves an edited team section", () => {
+    const s = sandbox();
+    const agentsMd = join(s.repo, "AGENTS.md");
+    const original = "# Mine\n\nBe nice.\n";
+    writeFileSync(agentsMd, original);
+
+    expect(cli(s, ["init", "--yes", "--hook", "none", "--no-review", "--agent", "codex"]).status).toBe(0);
+    expect(cli(s, ["init", "--yes", "--project", "--hook", "none", "--no-review", "--agent", "codex"]).status).toBe(0);
+    expect(cli(s, ["init", "--yes", "--uninstall", "--agent", "codex"]).status).toBe(0);
+    expect(readFileSync(agentsMd, "utf8")).toContain(PROJECT_OPEN);
+    expect(cli(s, ["init", "--yes", "--project", "--uninstall", "--agent", "codex"]).status).toBe(0);
+    expect(readFileSync(agentsMd, "utf8")).toBe(original);
+
+    // Edited team section survives project install and project uninstall.
+    expect(cli(s, ["init", "--yes", "--hook", "none", "--no-review", "--agent", "codex"]).status).toBe(0);
+    const edited = readFileSync(agentsMd, "utf8").replace("Before any push, review the change with OpenQodex:", "Before any push, review the change with OpenQodex: (team custom)");
+    writeFileSync(agentsMd, edited);
+    expect(cli(s, ["init", "--yes", "--project", "--hook", "none", "--no-review", "--agent", "codex"]).status).toBe(0);
+    expect(readFileSync(agentsMd, "utf8")).toBe(edited);
+    expect(cli(s, ["init", "--yes", "--project", "--uninstall", "--agent", "codex"]).status).toBe(0);
+    expect(readFileSync(agentsMd, "utf8")).toBe(edited);
+  });
+});
