@@ -21,12 +21,12 @@
 // scanner failure: static analysis is additive context, not a gate.
 
 import path from "node:path";
-import type { AdapterResult, ResolvedTool, ScannerSeverity, StaticFinding } from "@openqodex/core";
+import type { AdapterResult, DiffCoverage, ResolvedTool, ScannerSeverity, StaticFinding } from "@openqodex/core";
 import { describeFailure, execTool, stderrTail } from "../exec.js";
 import type { RepoFacts } from "../detect.js";
 import type { Scratch } from "../scratch.js";
 import type { Adapter } from "./index.js";
-import { fileTexts, folderOf, folderVerdict, iacKind, indexFile, isTerraformPath, stagedPath, withStage } from "./iac.js";
+import { fileTexts, folderOf, folderVerdict, iacKind, indexFile, isTerraformPath, placeByBase, stagedPath, withStage, withTextStage, type BaseCandidate } from "./iac.js";
 import { repoFileOrReason } from "./read.js";
 import { folderList, suchAs } from "./words.js";
 
@@ -40,6 +40,8 @@ export async function runTrivy(args: {
   changedPaths: string[];
   tool: ResolvedTool | null;
   facts: RepoFacts;
+  coverage?: DiffCoverage;
+  baseText?: (path: string) => Promise<string | null>;
   scratch: Scratch;
 }): Promise<AdapterResult> {
   const files = trivyFiles(args.changedPaths, args.facts);
@@ -57,50 +59,68 @@ export async function runTrivy(args: {
   const heldNote = held.length > 0 ? `not run on ${folderList(held)}: a module from outside the repository, which trivy would download or read, or a Terraform file not read for certain` : null;
   if (folders.length === 0 && others.length === 0) return { findings: [], error: null, skipped: heldNote };
 
+  const started = Date.now();
+  const ignore = await repoFileOrReason(args.repoDir, ".trivyignore", 1024 * 1024).catch(() => ({ reason: "absent" }));
+  const ignoreFile = "path" in ignore ? ignore.path : "";
+  const execOnStage = async (stage: { root: string; tree: string; home: string; tmp: string }, timeoutMs: number): Promise<TrivyFinding[]> => {
+    const cliArgs = [
+      "config",
+      "--format",
+      "json",
+      "--quiet",
+      // An empty value: no trivy.yaml is loaded from anywhere.
+      "--config",
+      "",
+      "--cache-dir",
+      path.join(stage.root, "cache"),
+      "--module-dir",
+      path.join(stage.root, "modules"),
+      "--ignorefile",
+      ignoreFile,
+      "--disable-telemetry",
+      "--skip-version-check",
+      "--skip-check-update",
+      "--misconfig-scanners",
+      "terraform,cloudformation,kubernetes",
+      "--",
+      stage.tree,
+    ];
+    const result = await execTool(tool.path, cliArgs, {
+      cwd: stage.root,
+      timeoutMs,
+      maxBytes: TRIVY_OUTPUT_MAX_BYTES,
+      env: { ...tool.env, PATH: "", HOME: stage.home, TMPDIR: stage.tmp },
+    });
+    const failed = describeFailure("trivy", result, timeoutMs);
+    if (failed) throw new Error(failed);
+    if (result.exitCode !== 0) throw new Error(`trivy exit ${result.exitCode}: ${stderrTail(result)}`);
+    try {
+      return parseTrivyFindings(result.stdout);
+    } catch (err) {
+      throw new Error(`parse: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`);
+    }
+  };
+
   try {
     return await withStage(args.scratch.temp, args.repoDir, folders, others, async (stage) => {
-      // The repository's own ignore list, at its root, as trivy reads it from
-      // the folder it runs in: a list of check ids, nothing it can run.
-      const ignore = await repoFileOrReason(args.repoDir, ".trivyignore", 1024 * 1024).catch(() => ({ reason: "absent" }));
-      const cliArgs = [
-        "config",
-        "--format",
-        "json",
-        "--quiet",
-        // An empty value: no trivy.yaml is loaded from anywhere.
-        "--config",
-        "",
-        "--cache-dir",
-        path.join(stage.root, "cache"),
-        "--module-dir",
-        path.join(stage.root, "modules"),
-        "--ignorefile",
-        "path" in ignore ? ignore.path : "",
-        "--disable-telemetry",
-        "--skip-version-check",
-        "--skip-check-update",
-        "--misconfig-scanners",
-        "terraform,cloudformation,kubernetes",
-        "--",
-        stage.tree,
-      ];
-      const result = await execTool(tool.path, cliArgs, {
-        cwd: stage.root,
-        timeoutMs: TRIVY_TIMEOUT_MS,
-        maxBytes: TRIVY_OUTPUT_MAX_BYTES,
-        env: { ...tool.env, PATH: "", HOME: stage.home, TMPDIR: stage.tmp },
+      const raw = await execOnStage(stage, TRIVY_TIMEOUT_MS);
+      const candidates = await anchorCauses(args.repoDir, raw);
+      const placed = await placeByBase({
+        candidates,
+        coverage: args.coverage,
+        baseText: args.baseText,
+        eligible: (filePath) => !isTerraformPath(filePath),
+        scanBase: async (baseFiles) => {
+          const left = TRIVY_TIMEOUT_MS - (Date.now() - started);
+          if (left <= 1_000) return null;
+          return withTextStage(args.scratch.temp, baseFiles, async (baseStage) => {
+            const baseRaw = await execOnStage(baseStage, left);
+            return baseRaw.map((f) => ({ ruleId: f.ruleId, filePath: f.filePath, key: f.message }));
+          });
+        },
       });
-      const failed = describeFailure("trivy", result, TRIVY_TIMEOUT_MS);
-      if (failed) throw new Error(failed);
-      if (result.exitCode !== 0) throw new Error(`trivy exit ${result.exitCode}: ${stderrTail(result)}`);
-      let raw: StaticFinding[];
-      try {
-        raw = parseTrivyJson(result.stdout);
-      } catch (err) {
-        throw new Error(`parse: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`);
-      }
-      const findings = await anchorCauses(args.repoDir, raw);
-      return { findings, error: null, note: heldNote };
+      const note = [heldNote, placed.note].filter(Boolean).join("; ") || null;
+      return { findings: placed.findings, error: null, note };
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -108,21 +128,24 @@ export async function runTrivy(args: {
   }
 }
 
+type TrivyFinding = StaticFinding & { noLine?: boolean };
+
 // A cause that is a whole block (a resource with an attribute missing, a
 // container) is anchored to the block's first line, so a change elsewhere in
 // the block does not bring it back; a cause on one attribute keeps its lines.
-async function anchorCauses(repoDir: string, findings: StaticFinding[]): Promise<StaticFinding[]> {
+async function anchorCauses(repoDir: string, findings: TrivyFinding[]): Promise<BaseCandidate[]> {
   const texts = fileTexts(repoDir);
-  const indexes = new Map<string, ReturnType<typeof indexFile> | null>();
-  const out: StaticFinding[] = [];
-  for (const f of findings) {
+  const indexes = new Map<string, { index: ReturnType<typeof indexFile>; lines: number } | null>();
+  const out: BaseCandidate[] = [];
+  for (const { noLine, ...f } of findings) {
     if (!indexes.has(f.filePath)) {
       const text = await texts(f.filePath);
-      indexes.set(f.filePath, text === null ? null : indexFile(text, f.filePath));
+      indexes.set(f.filePath, text === null ? null : { index: indexFile(text, f.filePath), lines: text.split("\n").length });
     }
-    const index = indexes.get(f.filePath);
-    const [lineStart, lineEnd] = index ? index.blockCause(f.lineStart, f.lineEnd) : [f.lineStart, f.lineEnd];
-    out.push({ ...f, lineStart, lineEnd });
+    const entry = indexes.get(f.filePath);
+    const span: [number, number] = noLine ? [1, entry?.lines ?? Number.MAX_SAFE_INTEGER] : [f.lineStart, f.lineEnd];
+    const [lineStart, lineEnd] = entry ? entry.index.blockCause(f.lineStart, f.lineEnd) : [f.lineStart, f.lineEnd];
+    out.push({ finding: { ...f, lineStart, lineEnd }, span, key: f.message });
   }
   return out;
 }
@@ -149,10 +172,14 @@ type TrivyResult = { Target?: unknown; Class?: unknown; Misconfigurations?: unkn
 // The failed checks of a `trivy config --format json` report, each on its
 // cause's lines; a check with no line is on line 1 (the file as a whole).
 export function parseTrivyJson(json: string): StaticFinding[] {
+  return parseTrivyFindings(json).map(({ noLine: _, ...f }) => f);
+}
+
+function parseTrivyFindings(json: string): TrivyFinding[] {
   if (!json.trim()) return [];
   const parsed = JSON.parse(json) as { Results?: unknown };
   if (!parsed || !Array.isArray(parsed.Results)) return [];
-  const out: StaticFinding[] = [];
+  const out: TrivyFinding[] = [];
   for (const result of parsed.Results as TrivyResult[]) {
     if (!result || typeof result.Target !== "string" || !Array.isArray(result.Misconfigurations)) continue;
     const filePath = stagedPath(result.Target);
@@ -172,6 +199,7 @@ export function parseTrivyJson(json: string): StaticFinding[] {
         severity: severityOf(m.Severity),
         message: trimMessage(title && message ? `${title}: ${message}` : title || message || m.ID),
         reference: typeof m.PrimaryURL === "string" && m.PrimaryURL ? m.PrimaryURL : null,
+        ...(start <= 0 ? { noLine: true } : {}),
       });
     }
   }

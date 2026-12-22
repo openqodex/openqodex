@@ -25,6 +25,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isAlias, isMap, isScalar, isSeq, parseAllDocuments } from "yaml";
+import type { DiffCoverage, StaticFinding } from "@openqodex/core";
 import { hclMasked } from "../comments.js";
 import type { RepoFacts } from "../detect.js";
 import { noLinkOnTheWay, readRepoFile, repoFileOrReason } from "./read.js";
@@ -567,6 +568,124 @@ export async function withStage<T>(tempRoot: string, repoDir: string, folders: s
   } finally {
     await fs.rm(root, { recursive: true, force: true }).catch(() => undefined);
   }
+}
+
+// Like `withStage`, but stages explicit in-memory text (used to run a base
+// scan on single-file Kubernetes and CloudFormation manifests). Refuses
+// absolute paths, path traversal, and `.checkov.yaml`/`.checkov.yml`.
+export async function withTextStage<T>(tempRoot: string, files: ReadonlyMap<string, string>, use: (stage: Stage) => Promise<T>): Promise<T> {
+  const root = await fs.mkdtemp(path.join(tempRoot, "openqodex-iac-base-"));
+  try {
+    const stage: Stage = { root, tree: path.join(root, "tree"), home: path.join(root, "home"), tmp: path.join(root, "tmp"), files: [] };
+    await Promise.all([fs.mkdir(stage.tree), fs.mkdir(stage.home), fs.mkdir(stage.tmp)]);
+    for (const [rel, text] of [...files.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+      const normalized = path.posix.normalize(rel.replace(/\\/g, "/"));
+      if (normalized.startsWith("/") || normalized === ".." || normalized.startsWith("../")) continue;
+      const base = path.posix.basename(normalized);
+      if (base === ".checkov.yaml" || base === ".checkov.yml") continue;
+      if (Buffer.byteLength(text, "utf8") > MAX_STAGED_BYTES) continue;
+      const dest = path.join(stage.tree, path.normalize(normalized));
+      await fs.mkdir(path.dirname(dest), { recursive: true });
+      await fs.writeFile(dest, text, "utf8");
+      stage.files.push(normalized);
+    }
+    return await use(stage);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+export type BaseCandidate = {
+  finding: StaticFinding;
+  // Raw resource/block span before blockCause / anchorKeys narrowed it.
+  span: [number, number];
+  // Stable per-finding key within a file (e.g. Checkov resource, Trivy message).
+  key: string;
+};
+
+// When a whole-resource finding's narrowed anchor sits off the changed lines,
+// but its full resource span overlaps the change, compare against a base scan
+// of those eligible files. Pre-existing findings stay on their unchanged anchor
+// (so the changed-line filter drops them); newly introduced findings move to
+// the first changed range inside their span.
+export async function placeByBase(args: {
+  candidates: readonly BaseCandidate[];
+  coverage?: DiffCoverage;
+  baseText?: (path: string) => Promise<string | null>;
+  eligible?: (filePath: string) => boolean;
+  scanBase: (baseFiles: ReadonlyMap<string, string>) => Promise<readonly { ruleId: string; filePath: string; key: string }[] | null>;
+}): Promise<{ findings: StaticFinding[]; note: string | null }> {
+  const { candidates, coverage, baseText, eligible, scanBase } = args;
+  if (!coverage || !baseText || candidates.length === 0) {
+    return { findings: candidates.map((c) => c.finding), note: null };
+  }
+
+  const held = new Set<number>();
+  const needFiles = new Set<string>();
+  for (let i = 0; i < candidates.length; i++) {
+    const { finding, span } = candidates[i]!;
+    const changed = coverage.get(finding.filePath);
+    if (!changed || changed.size === 0) continue;
+    if (changed.overlaps(finding.lineStart, finding.lineEnd)) continue;
+    if (eligible && !eligible(finding.filePath)) continue;
+    if (!changed.overlaps(span[0], span[1])) continue;
+    held.add(i);
+    needFiles.add(finding.filePath);
+  }
+  if (needFiles.size === 0) {
+    return { findings: candidates.map((c) => c.finding), note: null };
+  }
+
+  const baseFiles = new Map<string, string>();
+  for (const filePath of [...needFiles].sort()) {
+    const text = await baseText(filePath).catch(() => null);
+    if (text !== null && Buffer.byteLength(text, "utf8") <= MAX_STAGED_BYTES) {
+      baseFiles.set(filePath, text);
+    }
+  }
+  if (baseFiles.size === 0) {
+    return { findings: candidates.map((c) => c.finding), note: null };
+  }
+
+  const baseItems = await scanBase(baseFiles).catch(() => null);
+  if (baseItems === null) {
+    return {
+      findings: candidates.map((c) => c.finding),
+      note: "could not compare against base manifests; whole-resource findings kept on resource lines",
+    };
+  }
+
+  const baseCounts = new Map<string, number>();
+  for (const b of baseItems) {
+    const k = `${b.ruleId}\0${b.filePath}\0${b.key}`;
+    baseCounts.set(k, (baseCounts.get(k) ?? 0) + 1);
+  }
+
+  const out: StaticFinding[] = [];
+  for (let i = 0; i < candidates.length; i++) {
+    const c = candidates[i]!;
+    if (!held.has(i) || !baseFiles.has(c.finding.filePath)) {
+      out.push(c.finding);
+      continue;
+    }
+    const k = `${c.finding.ruleId}\0${c.finding.filePath}\0${c.key}`;
+    const count = baseCounts.get(k) ?? 0;
+    if (count > 0) {
+      baseCounts.set(k, count - 1);
+      out.push(c.finding);
+      continue;
+    }
+    const changed = coverage.get(c.finding.filePath)!;
+    const hit = changed.ranges().find(([lo, hi]) => lo <= c.span[1] && hi >= c.span[0]);
+    if (!hit) {
+      out.push(c.finding);
+      continue;
+    }
+    const lineStart = Math.max(hit[0], c.span[0]);
+    const lineEnd = Math.min(hit[1], c.span[1]);
+    out.push({ ...c.finding, lineStart, lineEnd });
+  }
+  return { findings: out, note: null };
 }
 
 // A path a scanner printed for a staged file, back to the repository's:

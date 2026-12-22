@@ -54,6 +54,12 @@ export const SAME_PROBLEM: readonly Group[] = [
   { name: "kubernetes-cpu-request", members: [{ source: "trivy", rule: "KSV-0015" }, { source: "checkov", rule: "CKV_K8S_10" }] },
   { name: "kubernetes-memory-request", members: [{ source: "trivy", rule: "KSV-0016" }, { source: "checkov", rule: "CKV_K8S_12" }] },
   { name: "kubernetes-memory-limit", members: [{ source: "trivy", rule: "KSV-0018" }, { source: "checkov", rule: "CKV_K8S_13" }] },
+  // Kubernetes host access and privilege escalation rules verified against
+  // trivy 0.75.0, Checkov 3.3.22 and kube-linter 0.8.3 on the same Deployment.
+  { name: "kubernetes-host-network", members: [{ source: "trivy", rule: "KSV-0009" }, { source: "checkov", rule: "CKV_K8S_19" }, { source: "kube-linter", rule: "host-network" }] },
+  { name: "kubernetes-host-pid", members: [{ source: "trivy", rule: "KSV-0010" }, { source: "checkov", rule: "CKV_K8S_17" }, { source: "kube-linter", rule: "host-pid" }] },
+  { name: "kubernetes-privileged", members: [{ source: "trivy", rule: "KSV-0017" }, { source: "checkov", rule: "CKV_K8S_16" }, { source: "kube-linter", rule: "privileged-container" }] },
+  { name: "kubernetes-docker-sock", members: [{ source: "trivy", rule: "KSV-0006" }, { source: "checkov", rule: "CKV_K8S_27" }, { source: "kube-linter", rule: "docker-sock" }] },
 ];
 
 // A RustSec advisory id. osv-scanner (through osv.dev) and cargo-deny

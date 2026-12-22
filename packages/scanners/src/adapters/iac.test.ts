@@ -34,7 +34,8 @@
 //   7. A hostile file (deep braces, blocks left open, many heredoc words,
 //      deep indentation) makes the reading take more than linear time.
 import { describe, expect, it } from "vitest";
-import { anchorFinding, blockCause, moduleSources, moduleVerdict } from "./iac.js";
+import { LineSet } from "@openqodex/core";
+import { anchorFinding, blockCause, moduleSources, moduleVerdict, placeByBase } from "./iac.js";
 
 const tf = (...rows: string[]): string => `${rows.join("\n")}\n`;
 
@@ -317,4 +318,68 @@ describe("hostile files are read in linear time (7)", () => {
       expect((used.user + used.system) / 1000).toBeLessThan(1000);
     });
   }
+});
+
+describe("placeByBase (issue 74)", () => {
+  const f = (ruleId: string, lineStart: number, message: string) => ({
+    source: "trivy" as const,
+    ruleId,
+    filePath: "k8s/deploy.yaml",
+    lineStart,
+    lineEnd: lineStart,
+    severity: "high" as const,
+    message,
+    reference: null,
+  });
+
+  it("moves newly added whole-resource findings onto changed lines, drops pre-existing ones, and keeps counts", async () => {
+    const coverage = new Map([["k8s/deploy.yaml", new LineSet().add(14)]]);
+    let scannedBase = 0;
+    const result = await placeByBase({
+      candidates: [
+        { finding: f("KSV-0009", 5, "hostNetwork"), span: [5, 25], key: "hostNetwork" },
+        { finding: f("KSV-0011", 5, "cpu limit"), span: [5, 25], key: "cpu limit" },
+        { finding: f("KSV-0011", 5, "cpu limit"), span: [5, 25], key: "cpu limit" },
+      ],
+      coverage,
+      baseText: async () => "apiVersion: apps/v1\n",
+      scanBase: async () => {
+        scannedBase++;
+        // Base already had one KSV-0011, not two, and no KSV-0009.
+        return [{ ruleId: "KSV-0011", filePath: "k8s/deploy.yaml", key: "cpu limit" }];
+      },
+    });
+    expect(scannedBase).toBe(1);
+    expect(result.note).toBeNull();
+    expect(result.findings.map((x) => [x.ruleId, x.lineStart, x.lineEnd])).toEqual([
+      ["KSV-0009", 14, 14],
+      ["KSV-0011", 5, 5],
+      ["KSV-0011", 14, 14],
+    ]);
+  });
+
+  it("keeps original anchors and returns a note when base scan fails, and skips base scan when nothing is held", async () => {
+    const coverage = new Map([["k8s/deploy.yaml", new LineSet().add(14)]]);
+    const failed = await placeByBase({
+      candidates: [{ finding: f("KSV-0009", 5, "hostNetwork"), span: [5, 25], key: "hostNetwork" }],
+      coverage,
+      baseText: async () => "apiVersion: apps/v1\n",
+      scanBase: async () => null,
+    });
+    expect(failed.note).toContain("could not compare against base manifests");
+    expect(failed.findings[0]!.lineStart).toBe(5);
+
+    let called = false;
+    const alreadyChanged = await placeByBase({
+      candidates: [{ finding: f("KSV-0009", 14, "hostNetwork"), span: [5, 25], key: "hostNetwork" }],
+      coverage,
+      baseText: async () => "apiVersion: apps/v1\n",
+      scanBase: async () => {
+        called = true;
+        return [];
+      },
+    });
+    expect(called).toBe(false);
+    expect(alreadyChanged.findings[0]!.lineStart).toBe(14);
+  });
 });
