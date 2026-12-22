@@ -182,7 +182,7 @@ export function renderResults(index) {
     "- Semantic numbers also need the evaluator's judge to agree that the two say the same thing. F1 combines precision and recall in one number.",
     "- Noise rate is the share of findings that match no reference comment. Board numbers never decide whether a run is accepted.",
     "- A subset, such as dev-smoke, covers only the cases it names. Compare two rows only when they ran the same cases.",
-    "- The README shows an AACR-Bench row only once it has board numbers or a ruled hit. This page shows every row.", ""];
+    "- The README shows an AACR-Bench row only once it has board numbers or a ruled hit. This page shows every row except control runs, which are Claude Code without OpenQodex and stay in `benchmark/index`.", ""];
   const suites = [...new Set(rows.map(({ e }) => e.suite))].sort();
   for (const suite of suites) {
     const selected = rows.filter(({ e }) => e.suite === suite);
