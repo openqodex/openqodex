@@ -42,7 +42,7 @@ import type {
   ScannerSeverity as StaticFindingSeverity,
   StaticFinding,
 } from "@openqodex/core";
-import { describeFailure, execTool, isOffline, runInChunks, stderrTail } from "../exec.js";
+import { describeFailure, execTool, isOffline, OutputLimitError, runInChunks, stderrTail } from "../exec.js";
 import { overlapsCoverage } from "../filter.js";
 import { safeFileArgs } from "../safe-args.js";
 import { RUSTSEC_ID } from "../same-problem.js";
@@ -240,7 +240,7 @@ export async function runOsvScanner(args: OsvScannerRunArgs): Promise<AdapterRes
   const lockfileLines = await readLockfileLines(args.repoDir, lockfiles, tree, args.lockfileLimits);
 
   // One process per chunk of lockfiles, so a whole-repo list stays under
-  // the argument limit; the findings of every chunk are merged.
+  // the argument and output limits; the findings of every chunk are merged.
   const tool = args.tool;
   const timeoutMs = args.timeoutMs !== undefined ? Math.min(OSV_TIMEOUT_MS, args.timeoutMs) : OSV_TIMEOUT_MS;
   const scanIn = (
@@ -264,6 +264,7 @@ export async function runOsvScanner(args: OsvScannerRunArgs): Promise<AdapterRes
       // The only failures are the ones that leave no report to read: the
       // binary did not start, the process was killed, or it overflowed.
       const failed = describeFailure("osv-scanner", run, budgetMs);
+      if (failed && run.failure === "overflow") throw new OutputLimitError(chunk.length === 1 ? `${failed} for ${chunk[0]}` : failed);
       if (failed) throw new Error(failed);
 
       let found: StaticFinding[];

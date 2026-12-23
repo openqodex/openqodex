@@ -747,3 +747,34 @@ it("keeps an untouched Cargo.lock child advisory outside with real osv-scanner w
   expect(childBumped.candidates).toContainEqual(expect.objectContaining({ ruleId: "RUSTSEC-2026-0002", filePath: "Cargo.lock", lineStart: 11, lineEnd: 12 }));
   expect(childBumped.outside).toBeUndefined();
 });
+
+it("splits a chunk whose report passes the output limit, and names a lockfile that passes it alone", async () => {
+  const repoDir = tempDir("oq-osv-output-");
+  // Prints one advisory per lockfile, padded to `<megabytes>` from the folder name.
+  const bin = join(tempDir("oq-osv-stub-"), "osv-scanner");
+  writeFileSync(bin, `#!${process.execPath}
+const files = process.argv.filter((_, i, all) => all[i - 1] === "--lockfile");
+const results = files.map((path) => ({
+  source: { path, type: "lockfile" },
+  packages: [{
+    package: { name: "lodash", version: "4.17.15", ecosystem: "npm" },
+    vulnerabilities: [{ id: "GHSA-35jh-r3h4-6jhm", details: "x".repeat(parseInt(path, 10) * 1024 * 1024) }],
+  }],
+}));
+process.stdout.write(JSON.stringify({ results }));
+`);
+  chmodSync(bin, 0o755);
+  const small = ["6a", "6b", "6c", "6d"].map((dir) => `${dir}/package-lock.json`);
+  const large = "17/package-lock.json";
+  for (const rel of [...small, large]) {
+    mkdirSync(dirname(join(repoDir, rel)));
+    writeFileSync(join(repoDir, rel), lock);
+  }
+  const tool: ResolvedTool = { path: bin, version: PINNED, env: {} };
+  const split = await runOsvScanner({ repoDir, changedPaths: [], treePaths: small, tool });
+  expect(split.error).toBeNull();
+  expect(split.findings.map((f) => f.filePath)).toEqual(small);
+  const over = await runOsvScanner({ repoDir, changedPaths: [], treePaths: [...small, large], tool });
+  expect(over.error).toBe(`Repository lockfiles: osv-scanner printed more output than the limit allows for ${large}`);
+  expect(over.findings.map((f) => f.filePath)).toEqual(small);
+});
