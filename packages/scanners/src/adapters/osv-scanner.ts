@@ -295,11 +295,12 @@ export async function runOsvScanner(args: OsvScannerRunArgs): Promise<AdapterRes
       return found;
     }, completed);
   const headStarted = Date.now();
+  const changedCompleted: StaticFinding[] = [];
   const completed: StaticFinding[] = [];
   const [changedResult, treeError] = await Promise.all([
-    scanIn(args.repoDir, lockfiles, timeoutMs, lockfileLines, { coverage: args.coverage }).then(
+    scanIn(args.repoDir, lockfiles, timeoutMs, lockfileLines, { coverage: args.coverage }, changedCompleted).then(
       (findings) => ({ findings, error: null }),
-      (err: unknown): { findings: StaticFinding[]; error: string } => ({ findings: [], error: errorMessage(err) }),
+      (err: unknown): { findings: StaticFinding[]; error: string } => ({ findings: changedCompleted, error: errorMessage(err) }),
     ),
     scanIn(args.repoDir, tree, timeoutMs, lockfileLines, { coverage: args.coverage }, completed).then(
       () => null,

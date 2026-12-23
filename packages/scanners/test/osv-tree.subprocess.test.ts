@@ -777,4 +777,7 @@ process.stdout.write(JSON.stringify({ results }));
   const over = await runOsvScanner({ repoDir, changedPaths: [], treePaths: [...small, large], tool });
   expect(over.error).toBe(`Repository lockfiles: osv-scanner printed more output than the limit allows for ${large}`);
   expect(over.findings.map((f) => f.filePath)).toEqual(small);
+  const changed = await runOsvScanner({ repoDir, changedPaths: [...small, large], tool });
+  expect(changed.error).toBe(`osv-scanner printed more output than the limit allows for ${large}`);
+  expect(changed.findings.map((f) => f.filePath)).toEqual(small);
 });
