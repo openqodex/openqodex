@@ -61,7 +61,9 @@ it("4. the shared git helper takes no setting from the developer's own git confi
     git(fresh, "init", "-q");
     expect(existsSync(join(fresh, ".git", "hooks", "from-developer"))).toBe(false);
     vi.stubEnv("Git_Config_Global", config);
-    expect(Object.keys(gitEnv()).filter((key) => key.toUpperCase() === "GIT_CONFIG_GLOBAL")).toEqual([]);
+    vi.stubEnv("Xdg_Config_Home", developer);
+    const readElsewhere = ["GIT_CONFIG_GLOBAL", "XDG_CONFIG_HOME"];
+    expect(Object.keys(gitEnv()).filter((key) => readElsewhere.includes(key.toUpperCase()))).toEqual([]);
   } finally {
     vi.unstubAllEnvs();
   }

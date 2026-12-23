@@ -19,8 +19,7 @@ export type Sandbox = { root: string; home: string; oqHome: string; repo: string
 // `git -c` the tests run under. Windows ignores the case of a variable's name.
 function gitHomeEnv(home: string): NodeJS.ProcessEnv {
   const e = homeEnv(home);
-  for (const key of Object.keys(e)) if (key.toUpperCase().startsWith("GIT_")) delete e[key];
-  delete e.XDG_CONFIG_HOME;
+  for (const key of Object.keys(e)) if (/^(GIT_|XDG_CONFIG_HOME$)/i.test(key)) delete e[key];
   return { ...e, GIT_CONFIG_NOSYSTEM: "1" };
 }
 
