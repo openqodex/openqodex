@@ -485,7 +485,7 @@ describe("12. the receipt's usage summary line", () => {
     expect(out).not.toContain("$");
   });
 
-  it("omits null tokens and never renders dollar cost (Codex)", () => {
+  it("counts runs for Codex, not turns, omits null tokens and never renders dollar cost", () => {
     const codexCostNull: CompletionRecord = {
       ...baseCompletion,
       reviewer: {
@@ -497,7 +497,7 @@ describe("12. the receipt's usage summary line", () => {
       },
     };
     const out = renderReceipt({ ...review(), completion: codexCostNull }, paths);
-    expect(out).toContain("Usage: 35s, 3 turns, 0.02M tokens (12,000 in, 4,500 out) (codex)");
+    expect(out).toContain("Usage: 35s, 3 runs, 0.02M tokens (12,000 in, 4,500 out) (codex)");
     expect(out).not.toContain("$");
     expect(out).not.toContain("null");
     expect(out).not.toContain("NaN");
