@@ -1,6 +1,6 @@
 {
   "name": "openqodex",
-  "version": "0.31.0",
+  "version": "0.31.1",
   "mcpName": "io.github.openqodex/openqodex",
   "description": "Open source AI code review (Apache 2.0) and alternative to CodeRabbit and Greptile. Choose your review model or use your ChatGPT subscription through Codex before pushing to GitHub, GitLab, Bitbucket or any Git host. Also runs in GitHub Actions.",
   "type": "module",
