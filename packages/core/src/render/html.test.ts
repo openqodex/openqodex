@@ -36,6 +36,8 @@
 //     number or text, or other code in a diff cell.
 // 23. The page does not name the model and effort the reviewer was asked
 //     for, or names one when none was set.
+// 37. A Codex review shows its runs as turns, which reads as far less work
+//     than the turns Claude Code reports for the same review (#509).
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { setFlagsFromString } from "node:v8";
@@ -311,6 +313,21 @@ describe("report.html", () => {
     const completion: CompletionRecord = { ...COMPLETE, reviewer: { ...COMPLETE.reviewer!, driver: "codex", version: "0.171.0", model: "gpt-test-model", effort: "medium" } };
     expect(page(report(change, { completion }), change)).toContain("codex 0.171.0, model gpt-test-model, effort medium, 60 s");
     expect(page(report(change), change)).toContain("claude 2.1.293, 60 s");
+  });
+
+  it("37. counts the runs of a Codex reviewer and the turns of a Claude Code one", () => {
+    const change = makeChange();
+    const base = report(change);
+    const completion = base.completion as CompletionRecord;
+    const reviewer = completion.reviewer!;
+    const by = (driver: string) => page({ ...base, completion: { ...completion, reviewer: { ...reviewer, driver, usage: { ...reviewer.usage, turns: 3 } } } }, change);
+    const codex = by("codex");
+    expect(codex).toContain("<b>3</b> runs</li>");
+    expect(codex).toContain("<dt>Runs</dt><dd>3</dd>");
+    expect(codex).not.toMatch(/\b3 turns|<dt>Turns/);
+    const claude = by("claude");
+    expect(claude).toContain("<b>3</b> turns</li>");
+    expect(claude).toContain("<dt>Turns</dt><dd>3</dd>");
   });
 
   it("7. shows an incomplete review as Wait to push and labels its findings as findings so far", () => {
