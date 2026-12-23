@@ -317,7 +317,7 @@ export async function runOsvScanner(args: OsvScannerRunArgs): Promise<AdapterRes
 
   // Diff qualifying changed lockfiles against their base copy so pre-existing
   // advisories on touched blocks can be classified without failing head results.
-  if (args.coverage && args.baseText && !changedResult.error) {
+  if (args.coverage && args.baseText) {
     const baseBudgetMs = Math.max(0, timeoutMs - headElapsedMs);
     if (baseBudgetMs >= BASE_MIN_BUDGET_MS) {
       const qualifying = new Set<string>();

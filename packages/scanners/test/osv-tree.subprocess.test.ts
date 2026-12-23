@@ -19,7 +19,7 @@ import { parseConfig, scanReport } from "@openqodex/core";
 import type { ResolvedTool, ToolResolution } from "@openqodex/core";
 import { createToolResolver } from "@openqodex/scanners";
 import { makeChange } from "../../core/src/test-fixtures.js";
-import { isUnanchoredFinding, runOsvScanner } from "../src/adapters/osv-scanner.js";
+import { getBaseAdvisoryMap, isUnanchoredFinding, runOsvScanner } from "../src/adapters/osv-scanner.js";
 import { runScanners } from "../src/run.js";
 import { ARG_BUDGET_BYTES } from "../src/exec.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
@@ -777,7 +777,14 @@ process.stdout.write(JSON.stringify({ results }));
   const over = await runOsvScanner({ repoDir, changedPaths: [], treePaths: [...small, large], tool });
   expect(over.error).toBe(`Repository lockfiles: osv-scanner printed more output than the limit allows for ${large}`);
   expect(over.findings.map((f) => f.filePath)).toEqual(small);
-  const changed = await runOsvScanner({ repoDir, changedPaths: [...small, large], tool });
+  const changed = await runOsvScanner({
+    repoDir,
+    changedPaths: [...small, large],
+    tool,
+    coverage: new Map(small.map((rel) => [rel, makeLineSet(lock.split("\n").map((_, i) => i + 1))])),
+    baseText: async () => lock,
+  });
   expect(changed.error).toBe(`osv-scanner printed more output than the limit allows for ${large}`);
   expect(changed.findings.map((f) => f.filePath)).toEqual(small);
+  expect([...(getBaseAdvisoryMap(changed)?.keys() ?? [])].sort()).toEqual(small);
 });
