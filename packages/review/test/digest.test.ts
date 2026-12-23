@@ -113,7 +113,9 @@ it("counts store content and manifests and preserves complete short files and al
   for (const file of files) expect(digest.text).toContain(`${file.path}:1-${file.changed[0]!.end}`);
   expect(digest.text).toContain("Licence text");
   expect(digest.text).toContain("generated/minified: node_modules/p/code");
-  expect(digest.processed).toHaveLength(files.length);
+  // The binary entry has NUL bytes and is not credited as processed (#488).
+  expect(digest.processed).toHaveLength(files.length - 1);
+  expect(digest.processed.some((h) => h.path === "node_modules/p/bin")).toBe(false);
 });
 it("paginates an over-budget store with every file owned once and each whole brief bounded", () => {
   const f = fixture(["a.txt"]);

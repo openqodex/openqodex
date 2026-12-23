@@ -362,10 +362,12 @@ function collectTargets(s: Setup, record: InstallRecord, mcpOn: boolean): { targ
     const r = targetsFor({ agent, scope: s.scope, home: s.home, repoRoot: s.repoRoot, version: s.version, runner, launcher, clineCli });
     notes.push(...r.skipped);
     if (mcpOn && !s.flags.uninstall) notes.push(...r.mcpNotes);
+    const agentSeen = new Set<string>();
     for (const t of r.targets) {
       const key = targetKey(t);
-      if (seen.has(key)) continue;
-      seen.add(key);
+      if (s.flags.uninstall ? seen.has(key) : agentSeen.has(key)) continue;
+      if (s.flags.uninstall) seen.add(key);
+      else agentSeen.add(key);
       targets.push(t);
     }
     if (s.flags.uninstall && s.scope === "user") {
@@ -395,18 +397,23 @@ async function planAgents(s: Setup, record: InstallRecord, targets: Target[], mc
   // a user-scope rule at that path left (planUnexclude takes only recorded lines).
   const excludeFile = s.repoRoot !== null && (!s.flags.project || s.flags.uninstall) ? await gitPath(s.repoRoot, "info/exclude") : null;
   const actions: Action[] = [];
+  const done = new Set<string>();
   for (const agent of s.agents) {
     const mine = targets.filter((t) => t.agent === agent);
     const planned: Action[] = [];
+    const plannedKeys: string[] = [];
     try {
       for (const t of mine) {
-        const users = s.flags.uninstall ? kept.get(targetKey(t)) : undefined;
+        const key = targetKey(t);
+        if (!s.flags.uninstall && done.has(key)) continue;
+        const users = s.flags.uninstall ? kept.get(key) : undefined;
         if (users !== undefined) {
           if (isTargetSetUp(t, record, s.scope, s.guard)) planned.push({ verb: "keep", path: t.path, agent, note: `${t.label}: ${stillSetUp(users.map((a) => AGENT_NAMES[a]))}` });
           continue;
         }
         const a = s.flags.uninstall ? planUninstall(t, ctx) : !mcpOn && isMcp(t) ? planMcpOff(t, ctx) : planInstall(t, ctx);
         if (a) planned.push(a);
+        plannedKeys.push(key);
         // A repo file written in user scope is hidden from git status.
         if (excludeFile !== null && t.kind === "file" && t.inRepo) {
           const line = excludeLine(s.repoRoot!, t.path);
@@ -424,6 +431,7 @@ async function planAgents(s: Setup, record: InstallRecord, targets: Target[], mc
       actions.push({ verb: "refuse", failed: true, path: "-", agent, note: `${AGENT_NAMES[agent]} not ${s.flags.uninstall ? "removed" : "installed"}: ${message(error)}` });
       continue;
     }
+    if (!s.flags.uninstall) for (const key of plannedKeys) done.add(key);
     actions.push(...planned);
   }
   return actions;
@@ -909,7 +917,12 @@ async function runLocked(s: Setup): Promise<Outcome> {
   out();
   if (s.flags.uninstall) {
     out("OpenQodex was removed from the files above.");
-    out(`Scanners stay in ${join(s.oqHome, "tools")}; delete that folder to remove them too.`);
+    const cacheLeft = present(join(s.oqHome, "cache"));
+    out(
+      cacheLeft
+        ? `Scanners stay in ${join(s.oqHome, "tools")} and their download cache in ${join(s.oqHome, "cache")}; delete those folders to remove them too.`
+        : `Scanners stay in ${join(s.oqHome, "tools")}; delete that folder to remove them too.`,
+    );
     return { code: failed ? EXIT_TOOL_FAILED : EXIT_OK, ended: "removed" };
   }
 

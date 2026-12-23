@@ -25,6 +25,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isAlias, isMap, isScalar, isSeq, parseAllDocuments } from "yaml";
+import type { DiffCoverage, StaticFinding } from "@openqodex/core";
 import { hclMasked } from "../comments.js";
 import type { RepoFacts } from "../detect.js";
 import { noLinkOnTheWay, readRepoFile, repoFileOrReason } from "./read.js";
@@ -567,6 +568,260 @@ export async function withStage<T>(tempRoot: string, repoDir: string, folders: s
   } finally {
     await fs.rm(root, { recursive: true, force: true }).catch(() => undefined);
   }
+}
+
+// Like `withStage`, but stages explicit in-memory text (used to run a base
+// scan on single-file Kubernetes and CloudFormation manifests). Refuses
+// absolute paths, path traversal, and `.checkov.yaml`/`.checkov.yml`.
+export async function withTextStage<T>(tempRoot: string, files: ReadonlyMap<string, string>, use: (stage: Stage) => Promise<T>): Promise<T> {
+  const root = await fs.mkdtemp(path.join(tempRoot, "openqodex-iac-base-"));
+  try {
+    const stage: Stage = { root, tree: path.join(root, "tree"), home: path.join(root, "home"), tmp: path.join(root, "tmp"), files: [] };
+    await Promise.all([fs.mkdir(stage.tree), fs.mkdir(stage.home), fs.mkdir(stage.tmp)]);
+    for (const [rel, text] of [...files.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+      const normalized = path.posix.normalize(rel.replace(/\\/g, "/"));
+      if (normalized.startsWith("/") || normalized === ".." || normalized.startsWith("../")) continue;
+      const base = path.posix.basename(normalized);
+      if (base === ".checkov.yaml" || base === ".checkov.yml") continue;
+      if (Buffer.byteLength(text, "utf8") > MAX_STAGED_BYTES) continue;
+      const dest = path.join(stage.tree, path.normalize(normalized));
+      await fs.mkdir(path.dirname(dest), { recursive: true });
+      await fs.writeFile(dest, text, "utf8");
+      stage.files.push(normalized);
+    }
+    return await use(stage);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+export type BaseCandidate = {
+  finding: StaticFinding;
+  // Raw resource/block span before blockCause / anchorKeys narrowed it.
+  span: [number, number];
+  // Stable per-finding key within a file (e.g. Checkov resource, Trivy message).
+  key: string;
+  // Optional attribute hints (e.g. Checkov evaluated_keys) to narrow placement
+  // onto the exact changed line that introduced the problem.
+  hintKeys?: readonly string[];
+};
+
+function isTokenBoundary(ch: string | undefined, side: "before" | "after"): boolean {
+  if (ch === undefined) return true;
+  if (ch === " " || ch === "\t" || ch === "," || ch === '"' || ch === "'") return true;
+  return side === "before" ? ch === "{" || ch === "/" : ch === ":" || ch === "}" || ch === "=";
+}
+
+function lineHasHint(line: string, token: string): boolean {
+  const lowerLine = line.toLowerCase();
+  const lowerTok = token.toLowerCase();
+  let at = lowerLine.indexOf(lowerTok);
+  while (at >= 0) {
+    if (isTokenBoundary(lowerLine[at - 1], "before") && isTokenBoundary(lowerLine[at + lowerTok.length], "after")) {
+      return true;
+    }
+    at = lowerLine.indexOf(lowerTok, at + 1);
+  }
+  return false;
+}
+
+function extractPlacementHints(message: string, hintKeys?: readonly string[]): string[] {
+  const hints: string[] = [];
+  const add = (tok: string) => {
+    const clean = tok.trim();
+    if (clean.length < 3) return;
+    if (!hints.includes(clean)) hints.push(clean);
+  };
+  for (const k of hintKeys ?? []) {
+    const segs = k.split("/").filter((s) => s && !/^\[.*\]$/.test(s));
+    const leaf = segs[segs.length - 1];
+    if (leaf) add(leaf);
+  }
+  for (const m of message.matchAll(/['"`]([A-Za-z_][A-Za-z0-9_.-]*(?:\.[A-Za-z0-9_-]+)+)['"`]/g)) {
+    const full = m[1]!;
+    if (full.endsWith(".sock")) add(full);
+    else {
+      const leaf = full.split(".").pop();
+      if (leaf) add(leaf);
+    }
+  }
+  for (const m of message.matchAll(/\b(hostNetwork|hostPID|hostIPC|allowPrivilegeEscalation|privileged|readOnlyRootFilesystem|runAsNonRoot|runAsUser|docker\.sock|hostPath)\b/gi)) {
+    add(m[1]!);
+  }
+  if (/\bdocker\b[^.\n]*\bsocket\b/i.test(message)) add("docker.sock");
+  if (/\bhost\s+network\b/i.test(message)) add("hostNetwork");
+  if (/\bhost\s+pid\b/i.test(message)) add("hostPID");
+  if (/\bhost\s+ipc\b/i.test(message)) add("hostIPC");
+  if (/\bprivilege\s+escalation\b/i.test(message)) add("allowPrivilegeEscalation");
+  return hints;
+}
+
+function isCommentOrBlank(line: string): boolean {
+  const trimmed = line.trim();
+  return trimmed === "" || trimmed.startsWith("#");
+}
+
+function pickMovedSpan(
+  changed: { ranges(): readonly (readonly [number, number])[] },
+  span: readonly [number, number],
+  headLines: readonly string[] | null,
+  message: string,
+  hintKeys?: readonly string[],
+): [number, number] | null {
+  const overlapping: [number, number][] = [];
+  for (const [lo, hi] of changed.ranges()) {
+    if (lo <= span[1] && hi >= span[0]) {
+      overlapping.push([Math.max(lo, span[0]), Math.min(hi, span[1])]);
+    }
+  }
+  if (overlapping.length === 0) return null;
+  if (headLines) {
+    const changedCodeLines: number[] = [];
+    for (const [lo, hi] of overlapping) {
+      for (let ln = lo; ln <= hi; ln++) {
+        const text = headLines[ln - 1];
+        if (text !== undefined && !isCommentOrBlank(text)) changedCodeLines.push(ln);
+      }
+    }
+    const hints = extractPlacementHints(message, hintKeys);
+    for (const tok of hints) {
+      const matched = changedCodeLines.filter((ln) => lineHasHint(headLines[ln - 1] ?? "", tok));
+      if (matched.length > 0) {
+        const picked =
+          tok.toLowerCase() === "docker.sock"
+            ? (matched.find((ln) => /^\s*path\s*:/.test(headLines[ln - 1] ?? "")) ?? matched[0]!)
+            : matched[0]!;
+        return [picked, picked];
+      }
+    }
+    for (const [lo, hi] of overlapping) {
+      let start = lo;
+      let end = hi;
+      while (start <= end && isCommentOrBlank(headLines[start - 1] ?? "")) start++;
+      while (end >= start && isCommentOrBlank(headLines[end - 1] ?? "")) end--;
+      if (start <= end) return [start, end];
+    }
+  }
+  return overlapping[0]!;
+}
+
+// When a whole-resource finding's narrowed anchor sits off the changed lines,
+// but its full resource span overlaps the change, compare against a base scan
+// of those eligible files. Pre-existing findings stay on their unchanged anchor
+// (so the changed-line filter drops them); newly introduced findings move to
+// the changed line inside their span that introduced the issue.
+export async function placeByBase(args: {
+  candidates: readonly BaseCandidate[];
+  coverage?: DiffCoverage;
+  baseText?: (path: string) => Promise<string | null>;
+  headText?: (path: string) => Promise<string | null>;
+  eligible?: (filePath: string) => boolean;
+  scanBase: (baseFiles: ReadonlyMap<string, string>) => Promise<readonly { ruleId: string; filePath: string; key: string }[] | null>;
+}): Promise<{ findings: StaticFinding[]; note: string | null }> {
+  const { candidates, coverage, baseText, headText, eligible, scanBase } = args;
+  if (!coverage || !baseText || candidates.length === 0) {
+    return { findings: candidates.map((c) => c.finding), note: null };
+  }
+
+  const held = new Set<number>();
+  const needFiles = new Set<string>();
+  for (let i = 0; i < candidates.length; i++) {
+    const { finding, span } = candidates[i]!;
+    const changed = coverage.get(finding.filePath);
+    if (!changed || changed.size === 0) continue;
+    if (changed.overlaps(finding.lineStart, finding.lineEnd)) continue;
+    if (eligible && !eligible(finding.filePath)) continue;
+    if (!changed.overlaps(span[0], span[1])) continue;
+    held.add(i);
+    needFiles.add(finding.filePath);
+  }
+  if (needFiles.size === 0) {
+    return { findings: candidates.map((c) => c.finding), note: null };
+  }
+
+  const baseFiles = new Map<string, string>();
+  for (const filePath of [...needFiles].sort()) {
+    const text = await baseText(filePath).catch(() => null);
+    if (text !== null && Buffer.byteLength(text, "utf8") <= MAX_STAGED_BYTES) {
+      baseFiles.set(filePath, text);
+    }
+  }
+  if (baseFiles.size === 0) {
+    return { findings: candidates.map((c) => c.finding), note: null };
+  }
+
+  const baseItems = await scanBase(baseFiles).catch(() => null);
+  if (baseItems === null) {
+    return {
+      findings: candidates.map((c) => c.finding),
+      note: "could not compare against base manifests; whole-resource findings kept on resource lines",
+    };
+  }
+
+  const baseCounts = new Map<string, number>();
+  for (const b of baseItems) {
+    const k = `${b.ruleId}\0${b.filePath}\0${b.key}`;
+    baseCounts.set(k, (baseCounts.get(k) ?? 0) + 1);
+  }
+  const consumeExact = (k: string): boolean => {
+    const count = baseCounts.get(k) ?? 0;
+    if (count <= 0) return false;
+    baseCounts.set(k, count - 1);
+    return true;
+  };
+
+  // First subtract untouched unheld findings (for example, an untouched
+  // resource in the same manifest) so its base finding cannot cancel a new
+  // finding on an edited resource. Skip findings already on changed lines
+  // (such as an added resource) so they never consume an existing resource's
+  // base count.
+  for (let i = 0; i < candidates.length; i++) {
+    if (held.has(i)) continue;
+    const c = candidates[i]!;
+    if (!baseFiles.has(c.finding.filePath)) continue;
+    const changed = coverage.get(c.finding.filePath);
+    if (changed?.overlaps(c.finding.lineStart, c.finding.lineEnd)) continue;
+    consumeExact(`${c.finding.ruleId}\0${c.finding.filePath}\0${c.key}`);
+  }
+
+  // Exact matches on held candidates keep their unchanged anchor.
+  const matched = new Set<number>();
+  for (let i = 0; i < candidates.length; i++) {
+    if (!held.has(i)) continue;
+    const c = candidates[i]!;
+    if (!baseFiles.has(c.finding.filePath)) continue;
+    if (consumeExact(`${c.finding.ruleId}\0${c.finding.filePath}\0${c.key}`)) {
+      matched.add(i);
+    }
+  }
+
+  const headLinesCache = new Map<string, string[] | null>();
+  const getHeadLines = async (filePath: string): Promise<string[] | null> => {
+    if (!headText) return null;
+    if (!headLinesCache.has(filePath)) {
+      const text = await headText(filePath).catch(() => null);
+      headLinesCache.set(filePath, text === null ? null : text.split("\n"));
+    }
+    return headLinesCache.get(filePath) ?? null;
+  };
+
+  const out: StaticFinding[] = [];
+  for (let i = 0; i < candidates.length; i++) {
+    const c = candidates[i]!;
+    if (!held.has(i) || matched.has(i) || !baseFiles.has(c.finding.filePath)) {
+      out.push(c.finding);
+      continue;
+    }
+    const changed = coverage.get(c.finding.filePath)!;
+    const headLines = await getHeadLines(c.finding.filePath);
+    const moved = pickMovedSpan(changed, c.span, headLines, c.finding.message, c.hintKeys);
+    if (!moved) {
+      out.push(c.finding);
+      continue;
+    }
+    out.push({ ...c.finding, lineStart: moved[0], lineEnd: moved[1] });
+  }
+  return { findings: out, note: null };
 }
 
 // A path a scanner printed for a staged file, back to the repository's:

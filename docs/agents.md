@@ -254,6 +254,6 @@ Add `--project` to remove project files. `init` records what it wrote in `~/.ope
 - The hook entry is removed from the settings file. Other settings stay. When `init` saved a backup and nothing else changed, the backup is put back.
 - The `openqodex` MCP server entry, or Codex's marked block, is removed while it is still as `init` wrote it. Other servers and settings stay; `mcpServers` goes only when `init` added it, and the file only when `init` created it and nothing else is left in it.
 - The `.git/info/exclude` lines are removed. A line stays while a file stays at its path.
-- The launcher and the runtime copies are removed when no hook or MCP server entry still calls them. The git pre-push hook counts as one.
+- In user scope, the launcher, the runtime copies and the scanners' download cache (`~/.openqodex/cache/`) are removed when no hook or MCP server entry still calls them. The git pre-push hook counts as one.
 
-Scanners stay in `~/.openqodex/tools/`. Delete that folder to remove them too.
+Scanners stay in `~/.openqodex/tools/`. Delete that folder to remove them too. When another agent stays set up or the cache cannot be removed, the closing line also names `~/.openqodex/cache/`.

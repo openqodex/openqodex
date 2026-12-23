@@ -602,8 +602,9 @@ export function unitsOf(change: Change, hunks: HunkRef[], brief?: (unit: ReviewU
         const sections = storeSections(input.root, files, input.secrets);
         const pageOf = (first: number, end: number) => {
           const entries = sections.entries.slice(first, end);
-          const processed = entries.flatMap((e) => e.file.changed);
-          const unit = digestUnit(processed, {
+          const allHunks = entries.flatMap((e) => e.file.changed);
+          const processed = entries.filter((e) => e.readable).flatMap((e) => e.file.changed);
+          const unit = digestUnit(allHunks, {
             kind: "store", text: [sections.summary, "File list:", ...entries.map((e) => e.text)].join("\n"),
             processed, omitted: entries.flatMap((e) => e.omitted),
           });
@@ -670,7 +671,8 @@ export function citedDigest(units: ReviewUnit[], file: string, lines: [number, n
   const files = new Set(first.digest.kind === "store" ? [file, ...citedFiles] : [file]);
   const pages = units.filter((u) => u.digest?.kind === first.digest!.kind && u.files.some((path) => files.has(path)));
   const entries = pages.flatMap((u) => digestDetails.get(u)?.entries ?? []).filter((e) => files.has(e.path) && (first.digest!.kind === "store" || lines.some(([a, b]) => e.lines[0] <= b && e.lines[1] >= a)));
-  const refs = pages.flatMap((u) => u.hunks).filter((h) => h.path === file && lines.some(([a, b]) => h.start <= b && h.end >= a));
+  const processedIds = new Set(pages.flatMap((u) => u.digest?.processed ?? []));
+  const refs = pages.flatMap((u) => u.hunks).filter((h) => h.path === file && processedIds.has(h.id) && lines.some(([a, b]) => h.start <= b && h.end >= a));
   // An omission that spans several pages is on each of them; it is listed once.
   const omitted = new Map(pages.flatMap((u) => u.digest!.omitted).filter((o) => files.has(o.path) && (first.digest!.kind === "store" || lines.some(([a, b]) => o.lines[0] <= b && o.lines[1] >= a))).map((o) => [JSON.stringify([o.path, o.lines, o.why]), o]));
   return { ...first.digest, text: [details.fixed, ...entries.map((e) => e.text)].join("\n"), processed: refs.map((h) => h.id), omitted: [...omitted.values()] };

@@ -493,11 +493,11 @@ function matcher(entry: CustomScanner): (paths: string[]) => string[] {
   return (paths) => (entry.paths === null ? paths : paths.filter((p) => entry.paths!.some((glob) => matchesGlob(p, glob))));
 }
 
-function skippedAdapter(entry: CustomScanner, reason: string): CustomAdapter {
+function skippedAdapter(entry: CustomScanner, reason: string, status: "untrusted" | "disabled" = "untrusted"): CustomAdapter {
   const source: ScannerSource = `custom:${entry.name}`;
   return {
     source,
-    skipped: { scanner: source, status: "untrusted", version: null, rawCount: 0, keptCount: 0, durationMs: 0, reason },
+    skipped: { scanner: source, status, version: null, rawCount: 0, keptCount: 0, durationMs: 0, reason },
     wants: () => false,
     paths: matcher(entry),
     run: async () => ({ findings: [], error: null, version: null }),
@@ -575,4 +575,10 @@ export function customAdapters(approvalRoot: string, config: Config): CustomAdap
   return assess(approvalRoot, config).map(({ entry, state, record, reason }) =>
     state === "trusted" && record ? trustedAdapter(entry, record) : skippedAdapter(entry, reason ?? NOT_APPROVED),
   );
+}
+
+// One disabled adapter per custom entry, without opening the machine's trust
+// store: server reviews never execute custom scanners.
+export function disabledCustomAdapters(config: Config, reason = "custom scanners do not run in a server review"): CustomAdapter[] {
+  return config.custom.map((entry) => skippedAdapter(entry, reason, "disabled"));
 }

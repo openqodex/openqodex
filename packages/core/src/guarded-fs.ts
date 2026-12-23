@@ -315,9 +315,17 @@ export class Guard {
       if (!opts.exclusive) renameSync(tmp, final);
       // The closing check, since Node has no renameat(2) and the rename went
       // by path: the final path must hold the file just written, in the
-      // folder verified when the handle was opened.
-      if (!ours(final) || !same(idOf(lstatOf(folder.dir)), idOf(fstatSync(folder.fd, { bigint: true })))) {
-        if (ours(final)) unlinkSync(final);
+      // folder verified when the handle was opened. On a non-exclusive write,
+      // another concurrent writer may atomically replace `final` right after
+      // our rename; in that case `final` is still a regular file in the same
+      // folder and our open file's link count has dropped to 0 (whereas a
+      // rename redirected elsewhere keeps nlink >= 1).
+      const held = same(idOf(lstatOf(folder.dir)), idOf(fstatSync(folder.fd, { bigint: true })));
+      const at = lstatOf(final);
+      const mine = same(idOf(at), written);
+      const replaced = !opts.exclusive && at?.isFile() === true && fstatSync(fd, { bigint: true }).nlink === 0n;
+      if (!held || !(mine || replaced)) {
+        if (mine) unlinkSync(final);
         throw new Error(`${final} is not where openqodex wrote it; the write was undone where it could be`);
       }
       if (!opts.keepMode && opts.wider !== undefined) {

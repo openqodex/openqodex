@@ -19,7 +19,7 @@ import path from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { redactSecrets } from "@openqodex/core";
 import type { AdapterResult, ResolvedTool, StaticFinding } from "@openqodex/core";
-import { describeFailure, execTool } from "../exec.js";
+import { describeFailure, execTool, stderrTail } from "../exec.js";
 import type { Scratch } from "../scratch.js";
 import type { Adapter } from "./index.js";
 import { noLinkOnTheWay, readRepoFile, repoFileOrReason } from "./read.js";
@@ -36,11 +36,17 @@ export type GitleaksRunArgs = {
   changedPaths: string[];
   tool: ResolvedTool | null;
   scratch: Scratch;
+  timeoutMs?: number;
 };
 
 export async function runGitleaks(args: GitleaksRunArgs): Promise<AdapterResult> {
   if (args.changedPaths.length === 0) return { findings: [], error: null };
   if (!args.tool) return { findings: [], error: "not installed" };
+  if (args.timeoutMs !== undefined && !(args.timeoutMs > 0)) {
+    return { findings: [], error: "gitleaks timed out after 0s" };
+  }
+  const timeoutMs = args.timeoutMs === undefined ? GITLEAKS_TIMEOUT_MS : Math.min(GITLEAKS_TIMEOUT_MS, Math.max(1, Math.floor(args.timeoutMs)));
+  const deadline = Date.now() + timeoutMs;
 
   let reportDir: string | null = null;
   let stagingDir: string | null = null;
@@ -103,16 +109,20 @@ export async function runGitleaks(args: GitleaksRunArgs): Promise<AdapterResult>
       "--no-banner",
     ];
 
+    const left = deadline - Date.now();
+    if (left <= 0) {
+      return { findings: [], error: `gitleaks timed out after ${Math.round(timeoutMs / 1000)}s` };
+    }
     const result = await execTool(args.tool.path, cliArgs, {
       cwd: staged.dir,
-      timeoutMs: GITLEAKS_TIMEOUT_MS,
+      timeoutMs: left,
       maxBytes: 1024 * 1024,
       env: args.tool.env,
     });
-    const failed = describeFailure("gitleaks", result, GITLEAKS_TIMEOUT_MS);
-    if (failed) return { findings: [], error: failed.slice(0, 300) };
+    const failed = describeFailure("gitleaks", result, left);
+    if (failed) return { findings: [], error: failed };
     if (result.exitCode !== 0) {
-      return { findings: [], error: `gitleaks exit ${result.exitCode}: ${result.stderr.trim().slice(-200)}` };
+      return { findings: [], error: `gitleaks exit ${result.exitCode}: ${stderrTail(result)}` };
     }
 
     let reportRaw: string;

@@ -14,7 +14,7 @@
 // most of every kept facts file.
 import type { Node } from "web-tree-sitter";
 import type { FactReader, FrameworkFactBase } from "../plugin.js";
-import { eitherPathText, eitherSegmentText, keepParts, ledForm } from "../shared/kept.js";
+import { eitherPathText, eitherSegmentText, keepParts, ledForm, sharedPathText } from "../shared/kept.js";
 import type { Expr } from "./js.js";
 import type { ScopedVisit } from "./js.js";
 import { exported, FN_TYPES, identifierName, isExpr, MAX_ITEMS, MAX_SOURCE_BYTES, namePath, paramCount, patternNames, pos, readExpr, scopedVisitor, stringValue } from "./js.js";
@@ -337,11 +337,21 @@ export function reader(root: Node): FactReader<ExpressFact> {
     const facts = keepRead([...scopeFacts, ...out]);
     if (namesModule) return facts;
     // A file that holds a watched call keeps its scopes, which every name
-    // its calls read is bound through; one that keeps a value, too.
+    // its calls read is bound through; one that keeps a locally read value, too.
+    // Top-level exported string/dynamic constants are also kept for importing files,
+    // without keeping scopes on their own.
     const read = namesRead(facts, scopes);
     const calls = facts.some((f) => f.kind === "call" || f.kind === "server");
-    const kept = facts.filter((f) => f.kind !== "value" || read.has(f.name));
-    return calls || kept.some((f) => f.kind === "value") ? kept : kept.filter((f) => f.kind !== "scope");
+    const exportedStringNames = new Set(
+      facts
+        .filter((f): f is Extract<ExpressFact, { kind: "value" }> => f.kind === "value" && f.top && f.exported && (f.value.t === "str" || f.value.t === "dyn"))
+        .map((f) => f.name),
+    );
+    const isShareableString = (f: ExpressFact): boolean =>
+      f.kind === "value" && f.top && exportedStringNames.has(f.name);
+    const kept = facts.filter((f) => f.kind !== "value" || read.has(f.name) || isShareableString(f));
+    const hasLocalValue = kept.some((f) => f.kind === "value" && read.has(f.name));
+    return calls || hasLocalValue ? kept : kept.filter((f) => f.kind !== "scope");
   };
   return { visitor, finish };
 }
@@ -353,9 +363,10 @@ export function reader(root: Node): FactReader<ExpressFact> {
 // test agent's request), and a constant such a path names, the very
 // binding the path reads. Every other literal, in a handler, an option, a
 // header, a value, an object's key or an export, is kept as `other`, and a
-// test block keeps no title. A computed string in such a path, or given to
-// a name, and a string given to a name no path reads, are kept as a
-// computed string with no text.
+// test block keeps no title. A top-level exported path-shaped `const` also
+// keeps its text so importing files can resolve its mount or route prefix.
+// A computed string in such a path, or given to a name, and any other string
+// given to a name no path reads, are kept as a computed string with no text.
 const unread = (e: Expr): Expr => ({ t: "other", line: e.line, column: e.column });
 // A computed string whose pieces are not kept: resolve still knows it is a
 // string (a mount path, never a middleware), with no text of it.
@@ -491,12 +502,17 @@ function keepRead(facts: ExpressFact[]): ExpressFact[] {
     const k = key(l.name, binding(l.name, l.at));
     (used.get(k) ?? used.set(k, new Set()).get(k))?.add(ledForm(l.lead, constantIn(l.at)));
   }
-  // A string is kept only for a binding a path reads, in the form that path reads it in.
+  // A string is kept for a binding a path reads, in the form that path reads it
+  // in, or for a top-level exported const whose text has a shared path shape.
   return out.map((f) => {
     if (f.kind !== "value" || f.value.t !== "str") return f;
     const str = f.value;
     const forms = used.get(key(f.name, binding(f.name, f.scope)));
-    const v = forms ? ([...forms].map((form) => (form === "path" ? eitherPathText : eitherSegmentText)(str.v)).find((x) => x !== null) ?? null) : null;
+    const v = forms
+      ? ([...forms].map((form) => (form === "path" ? eitherPathText : eitherSegmentText)(str.v)).find((x) => x !== null) ?? null)
+      : f.top && f.exported && f.decl === "const"
+        ? sharedPathText(str.v)
+        : null;
     return { ...f, value: v === null ? computed(str) : { ...str, v } };
   });
 }

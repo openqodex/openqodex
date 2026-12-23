@@ -106,11 +106,14 @@ function answerForPrompt(prompt) {
     const pass = /\b(all|local|contracts|deep)\b/.exec(first)?.[1] ?? /(?:pass)[`"\s:*]+(all|local|contracts|deep)/i.exec(brief)?.[1];
     if (!pass) throw new Error("find brief has no pass");
     if (process.env.OPENQODEX_STANDIN_FAIL_FINDER === `${unit}:${pass}`) throw new Error("selected finder fails in both sessions");
-    if (pass === "deep") return JSON.stringify({ version: "find-2", change_id, unit, examined: [], analysis: [], candidates: [] });
+    // For the mixed evidence case, only the deep finder sees the two plants.
+    const mixedDeep = process.env.OPENQODEX_STANDIN_BAD_EVIDENCE === `${unit}:deep`;
+    if (pass === "deep" && !mixedDeep) return JSON.stringify({ version: "find-2", change_id, unit, examined: [], analysis: [], candidates: [] });
     const candidates = [];
     const seen = new Set();
     const list = existsSync(join(folder, "find-answers.json")) ? Object.values(JSON.parse(readFileSync(join(folder, "find-answers.json"), "utf8"))).flat() : frozen.findings;
-    for (const f of [...list, ...plants]) {
+    const findings = mixedDeep ? (pass === "deep" ? plants : []) : [...list, ...plants];
+    for (const f of findings) {
       if (plants.includes(f) && !hasPlant(received, f)) continue;
       const hunk = hunks.find((h) => h.file === f.file_path && f.line_number >= h.start && f.line_number <= h.end)
         ?? hunks.find((h) => h.file === f.file_path && Math.min(Math.abs(h.start - f.line_number), Math.abs(h.end - f.line_number)) <= 2);
@@ -125,8 +128,12 @@ function answerForPrompt(prompt) {
       if (!quote?.trim()) continue;
       candidates.push({ severity: f.severity, category: f.category, confidence: 0.8, file_path: f.file_path, line_number: anchor, line_end: Math.max(anchor, f.line_end ?? f.line_number), title: f.title, claim: f.problem, evidence: [{ file_path: f.file_path, line_number: f.line_number, quote }] });
     }
+    if (process.env.OPENQODEX_STANDIN_BAD_EVIDENCE === `${unit}:${pass}`) {
+      for (const c of mixedDeep ? candidates.slice(1) : candidates) c.evidence[0].quote = "invented quote absent from the snapshot";
+    }
     const ids = [...hunks, ...digests].map((h) => h.id);
-    const analysis = ids.length ? [{ hunks: ids, changed: "The planted operation changes here.", could_break: "Unsafe inputs can affect this operation.", ...(candidates.length ? { outcome: "candidate" } : { outcome: "ruled_out", why: "No planted defect sits in these lines." }) }] : [];
+    const groups = mixedDeep ? ids.map((id) => [id]) : ids.length ? [ids] : [];
+    const analysis = groups.map((hunks) => ({ hunks, changed: "The planted operation changes here.", could_break: "Unsafe inputs can affect this operation.", ...(candidates.length ? { outcome: "candidate" } : { outcome: "ruled_out", why: "No planted defect sits in these lines." }) }));
     return JSON.stringify({ version: "find-2", change_id, unit, examined: ids, analysis, candidates });
   }
   const candidates = new Map();

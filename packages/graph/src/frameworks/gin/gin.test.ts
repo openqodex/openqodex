@@ -348,3 +348,35 @@ describe("the gin plugin on a crafted repository (4)", () => {
     expect(gaps(graph).find((u) => u.cause === "file-not-parsed" && u.site?.file === "huge.go")?.note).toContain(String(MAX_SOURCE_BYTES));
   });
 });
+
+describe("gin sibling package path constants (issue 395)", () => {
+  const mod = "module example.com/svc\n\ngo 1.22\n\nrequire github.com/gin-gonic/gin v1.10.0\n";
+
+  it("resolves path constants declared in sibling files of the same package", async () => {
+    const root = commitRepo({
+      "go.mod": mod,
+      "paths.go": 'package main\n\nconst apiPrefix = "/api"\nconst itemsPath = "/items"\nconst secretWord = "hunter2-open-sesame"\n',
+      "main.go": 'package main\n\nimport "github.com/gin-gonic/gin"\n\nfunc h(c *gin.Context) {}\nfunc main() {\n\tr := gin.Default()\n\tg := r.Group(apiPrefix)\n\tg.GET(itemsPath, h)\n\tr.GET(apiPrefix+"/x", h)\n}\n',
+    });
+    const g = await buildGraph({ repoRoot: root, store: null });
+    const routes = regs(g).map((r) => `${r.methods.join(",")} ${r.pattern}`).sort();
+    expect(routes).toEqual(["GET /api/items", "GET /api/x"]);
+    expect(gaps(g)).toEqual([]);
+    expect(JSON.stringify(g.frameworks ?? null)).not.toContain("hunter2-open-sesame");
+  });
+
+  it("treats conflicting sibling constants as unknown and ignores external _test packages", async () => {
+    const root = commitRepo({
+      "go.mod": mod,
+      "p_linux.go": 'package main\nconst apiPrefix = "/v1"\nconst itemsPath = "/items"\n',
+      "p_darwin.go": 'package main\nconst apiPrefix = "/v2"\n',
+      "other_test.go": 'package main_test\nconst testOnly = "/only-test"\n',
+      "main.go": 'package main\n\nimport "github.com/gin-gonic/gin"\n\nfunc h(c *gin.Context) {}\nfunc main() {\n\tr := gin.Default()\n\tg := r.Group(apiPrefix)\n\tg.GET(itemsPath, h)\n\tr.GET(testOnly, h)\n}\n',
+    });
+    const g = await buildGraph({ repoRoot: root, store: null });
+    const patterns = regs(g).map((r) => r.pattern);
+    // Group with conflicting apiPrefix keeps route with pattern null; route whose own path is in main_test is a dynamic unknown.
+    expect(patterns).toEqual([null]);
+    expect(gaps(g).some((u) => u.cause === "dynamic")).toBe(true);
+  });
+});

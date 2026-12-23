@@ -48,6 +48,7 @@ import {
   getChange,
   getTreeChange,
   getWholeRepo,
+  matchesGlob,
   modelCoverage,
   singlePassModelCoverage,
   phaseClock,
@@ -58,7 +59,9 @@ import {
   redactSecrets,
   requiredCandidates,
   outsideFromScan,
+  quoteAlternate,
   safeGit,
+  STATE_DIR,
   selectLenses,
   selectLensesForUnit,
   verdictFor,
@@ -198,6 +201,8 @@ export type PullRequestText = { title: string; body: string; url: string | null 
 export type IntentQuery = {
   repoRoot: string;
   baseSha: string;
+  headSha: string;
+  uncommittedEdits: boolean;
   target: RunTarget | null;
   pullRequest: PullRequestText | null;
   uncommitted: boolean;
@@ -205,6 +210,7 @@ export type IntentQuery = {
   committed?: boolean;
   only?: ScannerSource[];
   skip?: ScannerSource[];
+  deadlineAt?: number;
 };
 // The item to quote (kind "intent"), or null, and lines for the report
 // (why the text was left out).
@@ -256,6 +262,8 @@ export type ReviewInputs = {
   // The line a review the deadline stopped prints and reports, in place of
   // TIMED_OUT: the CLI names the cap it hit and the flag that raises it.
   timedOut?: string;
+  // The same for a staged finder stopped at its half of the time.
+  findTimedOut?: string;
   // The version the run's manifest names.
   runtimeVersion: string;
   // The lowest confidence a finding may have, in the brief and in the
@@ -393,6 +401,8 @@ export type ReviewDeps = {
   // Where the scanners write (pipeline.ts ScanHost): left out, the laptop's
   // places; given, only under it.
   scratchRoot?: string;
+  // Whether custom scanners from trust.json may run; server reviews pass "off".
+  customScanners?: "approved" | "off";
   // The host state directory's tmp folder for retained patches.
   diffTempRoot?: string;
   // The run's phase clock (core's timings.ts), started when the host began
@@ -735,6 +745,8 @@ type Prepared = {
   p: PipelineResult;
   snapshot: Snapshot;
   tree: string | null;
+  headSha: string;
+  uncommittedEdits: boolean;
   target?: RunTarget;
   pullRequest?: PullRequestText | null;
   whole?: WholeRepo;
@@ -796,7 +808,7 @@ const lineless = (deps: ReviewDeps, change: Change): boolean => deps.model !== u
 // receives the snapshot as soon as it exists, so the caller removes it
 // whatever fails later.
 
-async function prepare(inputs: ReviewInputs, deps: ReviewDeps, scanHost: ScanHost, clock: PhaseClock, keep: (s: Snapshot) => void, keepChange: (c: Change) => void, noLines: () => void): Promise<Prepared | null> {
+async function prepare(inputs: ReviewInputs, deps: ReviewDeps, scanHost: ScanHost, clock: PhaseClock, deadlineAt: number, keep: (s: Snapshot) => void, keepChange: (c: Change) => void, noLines: () => void): Promise<Prepared | null> {
   const { repoRoot, config, only, skip } = inputs;
   const say = (line: string) => deps.onEvent({ type: "progress", line });
   const warn = (line: string) => deps.onEvent({ type: "warning", line });
@@ -833,17 +845,17 @@ async function prepare(inputs: ReviewInputs, deps: ReviewDeps, scanHost: ScanHos
           }
         : {};
       clock.enter("scan");
-      const scanned = await scanChange({ repoRoot, workDir: snapshot.tree, config, change, only, skip, host: scanHost, ...readBase });
+      const scanned = await scanChange({ repoRoot, workDir: snapshot.tree, config, change, only, skip, host: scanHost, deadlineAt, ...readBase });
       // A delta review scans only the delta, but the snapshot, the tools and
       // the outputs hold the whole change: its secrets are collected over the
       // whole change too (the secret scanner alone, quietly), so each one is
       // redacted wherever the reviewer reads.
       const secretScan = scoped !== null && scoped.full !== scoped.obligation && !(skip ?? []).includes("gitleaks") && (only === undefined || only.includes("gitleaks"));
       const wholeSecrets = secretScan
-        ? (await scanChange({ repoRoot, workDir: snapshot.tree, config, change: scoped.full, only: ["gitleaks"], host: { resolveTool: scanHost.resolveTool, onProgress: () => {}, ...(scanHost.scratchRoot !== undefined ? { scratchRoot: scanHost.scratchRoot } : {}) }, ...readBase })).secrets
+        ? (await scanChange({ repoRoot, workDir: snapshot.tree, config, change: scoped.full, only: ["gitleaks"], host: { resolveTool: scanHost.resolveTool, onProgress: () => {}, customScanners: "off", ...(scanHost.scratchRoot !== undefined ? { scratchRoot: scanHost.scratchRoot } : {}) }, deadlineAt, ...readBase })).secrets
         : [];
       const p = wholeSecrets.length === 0 ? scanned : { ...scanned, secrets: [...new Set([...scanned.secrets, ...wholeSecrets])] };
-      return { p, snapshot, tree: null, target: runTarget, pullRequest: t.pullRequest ?? null, ...(scoped ? { full: scoped.full } : {}) };
+      return { p, snapshot, tree: null, headSha: t.headSha, uncommittedEdits: false, target: runTarget, pullRequest: t.pullRequest ?? null, ...(scoped ? { full: scoped.full } : {}) };
     } finally {
       clock.enter("change");
       await t.release();
@@ -853,6 +865,7 @@ async function prepare(inputs: ReviewInputs, deps: ReviewDeps, scanHost: ScanHos
   const head = await headOf(repoRoot);
   let snapshot: Snapshot | null = null;
   let treeSha: string | null = null;
+  let uncommittedEdits = false;
   const change = await getChange({
     repoRoot,
     scope: inputs.all ? { uncommitted: true } : inputs.scope,
@@ -862,6 +875,13 @@ async function prepare(inputs: ReviewInputs, deps: ReviewDeps, scanHost: ScanHos
     tempRoot: deps.diffTempRoot,
     onTree: async (tree) => {
       treeSha = tree.sha;
+      if (!inputs.all && !inputs.scope.committed) {
+        const treeEnv = { GIT_OBJECT_DIRECTORY: tree.objects, GIT_ALTERNATE_OBJECT_DIRECTORIES: quoteAlternate(tree.alternates) };
+        const diff = await safeGit(repoRoot, ["diff-tree", "--name-only", "-r", "-z", head, tree.sha, "--", ".", `:(top,exclude)${STATE_DIR}`], undefined, treeEnv);
+        if (diff.code !== 0) throw new OpenQodexError(`could not compare captured tree to HEAD: ${diff.stderr.trim().split("\n")[0] ?? `exit ${diff.code}`}`);
+        const paths = diff.stdout.toString("utf8").split("\0").filter(Boolean);
+        uncommittedEdits = paths.some((p) => !config.exclude.some((g) => matchesGlob(p, g)));
+      }
       snapshot = await deps.snapshots.make(repoRoot, head, "work-", tree);
       keep(snapshot);
     },
@@ -874,8 +894,8 @@ async function prepare(inputs: ReviewInputs, deps: ReviewDeps, scanHost: ScanHos
     // the developer's folder from here on is part of the review.
     const whole = await getWholeRepo({ repoRoot: snap.tree, exclude: config.exclude });
     clock.enter("scan");
-    const p = await scanChange<WholeRepo>({ repoRoot, workDir: snap.tree, config, change: whole, wholeRepo: true, only, skip, host: scanHost });
-    return p.scan === null ? null : { p, snapshot: snap, tree: treeSha, whole: p.change };
+    const p = await scanChange<WholeRepo>({ repoRoot, workDir: snap.tree, config, change: whole, wholeRepo: true, only, skip, host: scanHost, deadlineAt });
+    return p.scan === null ? null : { p, snapshot: snap, tree: treeSha, headSha: head, uncommittedEdits: false, whole: p.change };
   }
   if (change.files.length === 0) {
     warn(nothingToReviewLine(change));
@@ -889,9 +909,9 @@ async function prepare(inputs: ReviewInputs, deps: ReviewDeps, scanHost: ScanHos
   // unredacted to stderr; print the full redacted path list after scanning.
   if ((change.untrackedPaths?.length ?? 0) > 0) say(reviewScopeCountLine(change));
   clock.enter("scan");
-  const p = await scanChange({ repoRoot, workDir: snap.tree, config, change, only, skip, host: scanHost });
+  const p = await scanChange({ repoRoot, workDir: snap.tree, config, change, only, skip, host: scanHost, deadlineAt });
   say(reviewScopeLine(change, p.secrets));
-  return { p, snapshot: snap, tree: treeSha };
+  return { p, snapshot: snap, tree: treeSha, headSha: head, uncommittedEdits };
 }
 
 // Filters excluded file paths (such as unchanged untracked files already
@@ -1032,7 +1052,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     for (const change of changes) { try { cleanupDiffs(change); } catch { /* private to this user; removed with the host's temp folder */ } }
     if (snapshot !== null) deps.snapshots.removeNow(repoRoot, snapshot as Snapshot);
   });
-  const scanHost: ScanHost = { resolveTool: deps.resolveTool, onProgress: say, onScan: (scan) => emitEvent({ type: "scan", scan }), ...(deps.scratchRoot !== undefined ? { scratchRoot: deps.scratchRoot } : {}) };
+  const scanHost: ScanHost = { resolveTool: deps.resolveTool, onProgress: say, onScan: (scan) => emitEvent({ type: "scan", scan }), customScanners: deps.customScanners ?? "approved", ...(deps.scratchRoot !== undefined ? { scratchRoot: deps.scratchRoot } : {}) };
   // The result goes to the host before the cleanup below.
   const finish = async (result: ReviewCoreResult): Promise<ReviewCoreResult> => {
     if (hostError !== null) throw hostError;
@@ -1042,7 +1062,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
   const graphHost: GraphHost = { store: deps.graphStore, onProgress: say, warn, ...(deps.scoped ? { inventory: deps.scoped.inventory, readBase: deps.scoped.readBase } : {}) };
   try {
     let noLines = false;
-    const prep = await prepare(inputs, coreDeps, scanHost, clock, (s) => (snapshot = s), (c) => { changes.add(c); }, () => { noLines = true; });
+    const prep = await prepare(inputs, coreDeps, scanHost, clock, deadline, (s) => (snapshot = s), (c) => { changes.add(c); }, () => { noLines = true; });
     if (hostError !== null) throw hostError;
     if (prep === null) {
       if (inputs.all) warn("Nothing to review: the repository has no files");
@@ -1083,7 +1103,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
     const instructions = await loadInstructions();
     // The author's stated intent, quoted first among the context items. An
     // item the context limits refuse is left out with a note, never the review.
-    const stated = deps.intent && !prep.whole ? await deps.intent({ repoRoot, baseSha: change.baseSha, target: prep.target ?? null, pullRequest: prep.pullRequest ?? null, uncommitted: inputs.scope.uncommitted === true, trackedOnly: inputs.scope.trackedOnly === true, committed: inputs.scope.committed === true, only: inputs.only, skip: inputs.skip }) : null;
+    const stated = deps.intent && !prep.whole ? await deps.intent({ repoRoot, baseSha: change.baseSha, headSha: prep.headSha, uncommittedEdits: prep.uncommittedEdits, target: prep.target ?? null, pullRequest: prep.pullRequest ?? null, uncommitted: inputs.scope.uncommitted === true, trackedOnly: inputs.scope.trackedOnly === true, committed: inputs.scope.committed === true, only: inputs.only, skip: inputs.skip, deadlineAt: deadline }) : null;
     const intentNotes = [...(stated?.notes ?? [])];
     let items = contextItems;
     if (stated?.item) {
@@ -1515,7 +1535,7 @@ export async function runReviewCore(inputs: ReviewInputs, deps: ReviewDeps): Pro
             }
           : undefined;
         const stagedRun = await runStagedReview({
-          snapshotDir: prep.snapshot.tree, change, citationChange: full, scan, config, manifest: stagedManifest, secrets: p.secrets, deadline, now: deps.now, traced, model: model !== null, timedOut: inputs.timedOut, confidenceFloor: inputs.confidenceFloor, instructions: instructions.text, instructionFiles: instructions.files, ...(inputs.sessionConcurrency !== undefined ? { sessionConcurrency: inputs.sessionConcurrency } : {}), ...(acquireSeatSlot ? { acquireSession: acquireSeatSlot } : {}), ...(stagedCheckpoint ? { checkpoint: stagedCheckpoint } : {}), say, stopped: () => stopped || unserved !== null || unchecked !== null,
+          snapshotDir: prep.snapshot.tree, change, citationChange: full, scan, config, manifest: stagedManifest, secrets: p.secrets, deadline, now: deps.now, traced, model: model !== null, timedOut: inputs.timedOut, findTimedOut: inputs.findTimedOut, confidenceFloor: inputs.confidenceFloor, instructions: instructions.text, instructionFiles: instructions.files, ...(inputs.sessionConcurrency !== undefined ? { sessionConcurrency: inputs.sessionConcurrency } : {}), ...(acquireSeatSlot ? { acquireSession: acquireSeatSlot } : {}), ...(stagedCheckpoint ? { checkpoint: stagedCheckpoint } : {}), say, stopped: () => stopped || unserved !== null || unchecked !== null,
           inventory, units, findBrief,
           onUnits: (units) => ctx.emit({ type: "staged-units", units }),
           // The verifier also gets the code around every changed file its
@@ -2432,7 +2452,7 @@ async function reviewInScope(
     const resolveTool = createToolResolver({ allowInstall: false, installBudgetMs: null, installRoot: options.installRoot });
     // A stated intent item is scanned for secrets as the laptop's is: the
     // change's own secrets are not enough for a pull request's text.
-    const intent = input.context !== undefined ? await guardIntent(input.context, { resolveTool, scratchRoot: scratch }) : null;
+    const intent = input.context !== undefined ? await guardIntent(input.context, { resolveTool, scratchRoot: scratch, deadlineAt }) : null;
     instructionNotes = [...conventions.notes, ...(intent?.notes ?? [])];
     r = await runReviewCore(
       {
@@ -2456,6 +2476,7 @@ async function reviewInScope(
         snapshots: scope.snapshots,
         scoped: scope.scoped,
         scratchRoot: scratch,
+        customScanners: "off",
         resolveTool,
         resolveTarget: async () => ({ headSha: input.headSha, baseRef: "the merge base", baseSource: "the host", baseSha: input.mergeBaseSha, mergeBase: input.mergeBaseSha, notes: [], release: async () => {} }),
         // The owners' instructions the host gave, quoted as the laptop quotes

@@ -23,7 +23,7 @@ import { posix } from "node:path";
 import { spawn } from "node:child_process";
 import { safeGitConfig, safeGitEnv } from "@openqodex/core";
 import type { ImpactExportChange } from "@openqodex/core";
-import type { Parser } from "web-tree-sitter";
+import type { Node as SyntaxNode, Parser, Tree } from "web-tree-sitter";
 import { captureSnapshot, captureWorkingTree } from "./capture/capture.js";
 import { showBlob } from "./capture/git.js";
 import { SOURCE_EXTENSIONS, blobId, inventoryDigest, langOf, listInventory, takeInventory, unreadList } from "./capture/inventory.js";
@@ -33,6 +33,7 @@ import type { ChangedFile } from "./changes/exports.js";
 import { goModule, LOCKFILE_BYTES, MANIFEST_BYTES } from "./discovery/manifests.js";
 import { discoverProjects } from "./discovery/projects.js";
 import { traceReads } from "./discovery/trace.js";
+import { keptName } from "./frameworks/shared/kept.js";
 import type { ProjectModel } from "./discovery/projects.js";
 import { EXTRACTOR_VERSION, extract } from "./extract.js";
 import { ambientOf } from "./types.js";
@@ -298,6 +299,12 @@ class Parsers {
       const facts = extract(tree, lang, reading.visitors);
       const frameworks = reading.finish();
       if (frameworks) facts.frameworks = frameworks;
+      if (facts.unread && facts.unread.length > 0) {
+        const spans = errorLineSpans(tree);
+        const scrubbed = scrubUnreadFacts(facts, spans, false) as FileFacts;
+        if (typeof scrubbed.defaultExport === "string") scrubbed.defaultExport = keptName(scrubbed.defaultExport);
+        return scrubbed;
+      }
       return facts;
     } finally {
       tree.delete();
@@ -306,6 +313,53 @@ class Parsers {
   close(): void {
     for (const p of this.map.values()) p.delete();
   }
+}
+
+function errorLineSpans(tree: Tree): [number, number][] {
+  if (!tree.rootNode.hasError) return [];
+  const spans: [number, number][] = [];
+  const stack: SyntaxNode[] = [tree.rootNode];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (cur.type === "ERROR" || cur.isMissing) {
+      spans.push([cur.startPosition.row + 1, cur.endPosition.row + 1]);
+      continue;
+    }
+    if (cur.hasError) {
+      for (let i = 0; i < cur.childCount; i++) {
+        const c = cur.child(i);
+        if (c && c.hasError) stack.push(c);
+      }
+    }
+  }
+  return spans;
+}
+
+function lineInSpans(line: number, spans: readonly [number, number][]): boolean {
+  for (const [lo, hi] of spans) {
+    if (line >= lo && line <= hi) return true;
+  }
+  return false;
+}
+
+// Replace key-shaped runs in strings and object keys of facts created inside
+// unread syntax regions (e.g. an unclosed string containing an API key), while
+// keeping clean identifiers outside those error spans intact and leaving
+// bodyHash untouched because 16 hex digits look key-shaped.
+function scrubUnreadFacts(value: unknown, spans: readonly [number, number][], inError: boolean): unknown {
+  if (typeof value === "string") return inError ? keptName(value) : value;
+  if (Array.isArray(value)) return value.map((item) => scrubUnreadFacts(item, spans, inError));
+  if (value !== null && typeof value === "object") {
+    const rec = value as Record<string, unknown>;
+    const nextInError = inError || (typeof rec.line === "number" && lineInSpans(rec.line, spans));
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(rec)) {
+      const nextKey = !nextInError || k === "bodyHash" ? k : keptName(k);
+      out[nextKey] = k === "bodyHash" ? v : scrubUnreadFacts(v, spans, nextInError);
+    }
+    return out;
+  }
+  return value;
 }
 
 // One file's local facts from its text, parsed and extracted exactly as a
@@ -479,8 +533,9 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
   const meta = store ? asPredictMeta(store.readMeta()?.predict ?? null) : null;
   const config = { budgetMs, maxFiles, maxFileBytes, maxHeapMb: Math.round(maxHeap / 1024 / 1024) };
   const versions = { model: MODEL_VERSION, extractor: EXTRACTOR_VERSION, resolver: RESOLVER_VERSION, policy: POLICY_VERSION };
-  // What a kept index was resolved from (captureDigest above).
-  const digest = captureDigest({ inv, only: args.only ?? null, maxFileBytes, reads: traced.entries(), model });
+  // What a kept index was resolved from (captureDigest above). Recomputed
+  // below if any file changes between inventory listing and reading.
+  let digest = captureDigest({ inv, only: args.only ?? null, maxFileBytes, reads: traced.entries(), model });
 
   // ---------- the kept index of this very capture ----------
   // A question on a work tree the folder already holds a complete build
@@ -906,6 +961,25 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
     if (changed > 0) reasons.push(`${plural(changed, "facts file")} in the graph folder differed from what openqodex recorded and ${changed === 1 ? "was" : "were"} parsed again`);
     stage("assemble");
 
+    // If a file changed between inventory listing and reading, recompute the
+    // digest from the blobs actually read so the graph's digest matches its
+    // contents (never calling a reverted work tree "unchanged").
+    if (changedDuringBuild > 0) {
+      digest = captureDigest({
+        inv: {
+          ...inv,
+          entries: inv.entries.map((entry) => {
+            const got = keys.get(entry.path);
+            return got ? { ...entry, blob: got.blob } : entry;
+          }),
+        },
+        only: args.only ?? null,
+        maxFileBytes,
+        reads: traced.entries(),
+        model,
+      });
+    }
+
     const durationMs = Math.round(now() - started);
     const graph: Graph = {
       repoRoot: args.repoRoot,
@@ -958,11 +1032,18 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
     // Complete: nothing a later build of the same files could add. A file
     // over the size cap, or one the parser rejects, is left out the same way
     // every time; one cut by the budget, the parse cap, the memory bound or
-    // a slow parse, or one that vanished while it was read, is not. Nor is
-    // a build whose project model lacks a manifest or tsconfig that can hide
-    // a relation: its index is never loaded as if nothing were missing.
+    // a slow parse, or one that vanished or changed while it was read, is not.
+    // Nor is a build whose project model lacks a manifest or tsconfig that can
+    // hide a relation: its index is never loaded as if nothing were missing.
     const later = new Set<NotRead["reason"]>(["budget", "parse-cap", "memory", "slow-parse", "unreadable"]);
-    const complete = !notRead.some((n) => later.has(n.reason)) && resolved.budgetFiles.length === 0 && !resolved.escapesCut && !budgetStopped && !heapStopped && hidingGaps.length === 0;
+    const complete =
+      changedDuringBuild === 0 &&
+      !notRead.some((n) => later.has(n.reason)) &&
+      resolved.budgetFiles.length === 0 &&
+      !resolved.escapesCut &&
+      !budgetStopped &&
+      !heapStopped &&
+      hidingGaps.length === 0;
     // Under the five-second line too, a complete build of the work tree keeps
     // its index, so the next question on the same tree loads it (the kept
     // index above), but only when what it says is what any build of these

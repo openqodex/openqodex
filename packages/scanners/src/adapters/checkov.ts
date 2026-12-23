@@ -32,7 +32,7 @@ import { describeFailure, execTool, stderrTail } from "../exec.js";
 import type { RepoFacts } from "../detect.js";
 import type { Scratch } from "../scratch.js";
 import type { Adapter } from "./index.js";
-import { fileTexts, folderOf, folderVerdict, iacKind, indexFile, isTerraformPath, stagedPath, withStage } from "./iac.js";
+import { fileTexts, folderOf, folderVerdict, iacKind, indexFile, isTerraformPath, placeByBase, stagedPath, withStage, withTextStage, type BaseCandidate } from "./iac.js";
 import { folderList, suchAs } from "./words.js";
 
 const CHECKOV_TIMEOUT_MS = 180_000;
@@ -46,6 +46,7 @@ export async function runCheckov(args: {
   tool: ResolvedTool | null;
   facts: RepoFacts;
   coverage?: DiffCoverage;
+  baseText?: (path: string) => Promise<string | null>;
   scratch: Scratch;
 }): Promise<AdapterResult> {
   const files = checkovFiles(args.changedPaths, args.facts);
@@ -63,72 +64,93 @@ export async function runCheckov(args: {
   const heldNote = held.length > 0 ? `not run on ${folderList(held)}: a module path that leaves the repository, which checkov would read, or a Terraform file not read for certain` : null;
   if (folders.length === 0 && others.length === 0) return { findings: [], error: null, skipped: heldNote };
 
+  const started = Date.now();
+  const execOnStage = async (stage: { root: string; tree: string; home: string; tmp: string }, timeoutMs: number): Promise<CheckovFinding[]> => {
+    const cliArgs = [
+      "-d",
+      stage.tree,
+      "--framework",
+      "terraform,cloudformation,kubernetes",
+      "--skip-download",
+      "--skip-results-upload",
+      "--download-external-modules",
+      "false",
+      "--output",
+      "json",
+      "--quiet",
+      "--compact",
+      "--soft-fail",
+    ];
+    const result = await execTool(tool.path, cliArgs, {
+      cwd: stage.root,
+      timeoutMs,
+      maxBytes: CHECKOV_OUTPUT_MAX_BYTES,
+      // CKV_IGNORE_HIDDEN_DIRECTORIES=false: checkov's Kubernetes runner
+      // skips a file whose absolute path holds "/." anywhere, so a staging
+      // folder under a hidden temporary folder (~/.cache/tmp) would hide
+      // every manifest. The stage holds only the files chosen for it. The
+      // scratch's variables first (none on the laptop): on a server run,
+      // no bytecode written into the install root.
+      env: {
+        ...args.scratch.env,
+        PATH: path.dirname(tool.path),
+        HOME: stage.home,
+        TMPDIR: stage.tmp,
+        CKV_SKIP_PACKAGE_UPDATE_CHECK: "true",
+        CKV_IGNORE_HIDDEN_DIRECTORIES: "false",
+      },
+    });
+    const failed = describeFailure("checkov", result, timeoutMs);
+    if (failed) throw new Error(failed);
+    if (result.exitCode !== 0) throw new Error(`checkov exit ${result.exitCode}: ${stderrTail(result)}`);
+    try {
+      return parseCheckovJson(result.stdout, tool.version);
+    } catch (err) {
+      throw new Error(`parse: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`);
+    }
+  };
+
   try {
     return await withStage(args.scratch.temp, args.repoDir, folders, others, async (stage) => {
-      const cliArgs = [
-        "-d",
-        stage.tree,
-        "--framework",
-        "terraform,cloudformation,kubernetes",
-        "--skip-download",
-        "--skip-results-upload",
-        "--download-external-modules",
-        "false",
-        "--output",
-        "json",
-        "--quiet",
-        "--compact",
-        "--soft-fail",
-      ];
-      const result = await execTool(tool.path, cliArgs, {
-        cwd: stage.root,
-        timeoutMs: CHECKOV_TIMEOUT_MS,
-        maxBytes: CHECKOV_OUTPUT_MAX_BYTES,
-        // CKV_IGNORE_HIDDEN_DIRECTORIES=false: checkov's Kubernetes runner
-        // skips a file whose absolute path holds "/." anywhere, so a staging
-        // folder under a hidden temporary folder (~/.cache/tmp) would hide
-        // every manifest. The stage holds only the files chosen for it. The
-        // scratch's variables first (none on the laptop): on a server run,
-        // no bytecode written into the install root.
-        env: {
-          ...args.scratch.env,
-          PATH: path.dirname(tool.path),
-          HOME: stage.home,
-          TMPDIR: stage.tmp,
-          CKV_SKIP_PACKAGE_UPDATE_CHECK: "true",
-          CKV_IGNORE_HIDDEN_DIRECTORIES: "false",
+      const raw = await execOnStage(stage, CHECKOV_TIMEOUT_MS);
+      const texts = fileTexts(args.repoDir);
+      const candidates = await anchorKeys(texts, raw, args.coverage);
+      const placed = await placeByBase({
+        candidates,
+        coverage: args.coverage,
+        baseText: args.baseText,
+        headText: texts,
+        eligible: (filePath) => !isTerraformPath(filePath),
+        scanBase: async (baseFiles) => {
+          const left = CHECKOV_TIMEOUT_MS - (Date.now() - started);
+          if (left <= 1_000) return null;
+          return withTextStage(args.scratch.temp, baseFiles, async (baseStage) => {
+            const baseRaw = await execOnStage(baseStage, left);
+            return baseRaw.map((f) => ({ ruleId: f.ruleId, filePath: f.filePath, key: f.resource || f.message }));
+          });
         },
       });
-      const failed = describeFailure("checkov", result, CHECKOV_TIMEOUT_MS);
-      if (failed) throw new Error(failed);
-      if (result.exitCode !== 0) throw new Error(`checkov exit ${result.exitCode}: ${stderrTail(result)}`);
-      let raw: CheckovFinding[];
-      try {
-        raw = parseCheckovJson(result.stdout, tool.version);
-      } catch (err) {
-        throw new Error(`parse: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`);
-      }
-      return { findings: await anchorKeys(args.repoDir, raw, args.coverage), error: null, note: heldNote };
+      const note = [heldNote, placed.note].filter(Boolean).join("; ") || null;
+      return { findings: placed.findings, error: null, note };
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { findings: [], error: message.slice(0, 300) };
+    return { findings: [], error: message };
   }
 }
 
-// A finding on the resource's lines, with the keys checkov evaluated.
-export type CheckovFinding = StaticFinding & { keys: string[] };
+// A finding on the resource's lines, with the keys checkov evaluated and its resource id.
+export type CheckovFinding = StaticFinding & { keys: string[]; resource?: string };
 
 // Each finding on the attributes checkov evaluated, one range each. With the
 // changed lines known, the span runs over the ranges a changed line touches,
 // so a change to a line between two of them (an attribute checkov did not
 // evaluate) keeps no finding; with none touched it is the first range, which
 // the changed-line filter then drops. A whole-repository scan spans them all.
-async function anchorKeys(repoDir: string, findings: CheckovFinding[], coverage?: DiffCoverage): Promise<StaticFinding[]> {
-  const texts = fileTexts(repoDir);
+async function anchorKeys(texts: (filePath: string) => Promise<string | null>, findings: CheckovFinding[], coverage?: DiffCoverage): Promise<BaseCandidate[]> {
   const indexes = new Map<string, ReturnType<typeof indexFile> | null>();
-  const out: StaticFinding[] = [];
-  for (const { keys, ...f } of findings) {
+  const out: BaseCandidate[] = [];
+  for (const { keys, resource, ...f } of findings) {
     if (!indexes.has(f.filePath)) {
       const text = await texts(f.filePath);
       indexes.set(f.filePath, text === null ? null : indexFile(text, f.filePath));
@@ -141,7 +163,12 @@ async function anchorKeys(repoDir: string, findings: CheckovFinding[], coverage?
       const touched = ranges.filter(([from, to]) => changed?.overlaps(from, to));
       chosen = touched.length > 0 ? touched : ranges.slice(0, 1);
     }
-    out.push({ ...f, lineStart: Math.min(...chosen.map((r) => r[0])), lineEnd: Math.max(...chosen.map((r) => r[1])) });
+    out.push({
+      finding: { ...f, lineStart: Math.min(...chosen.map((r) => r[0])), lineEnd: Math.max(...chosen.map((r) => r[1])) },
+      span: [f.lineStart, f.lineEnd],
+      key: resource || f.message,
+      hintKeys: keys,
+    });
   }
   return out;
 }
@@ -156,6 +183,7 @@ export const checkov: Adapter = {
 type CheckovCheck = {
   check_id?: unknown;
   check_name?: unknown;
+  resource?: unknown;
   file_path?: unknown;
   file_line_range?: unknown;
   check_class?: unknown;
@@ -197,6 +225,7 @@ export function parseCheckovJson(json: string, version: string): CheckovFinding[
         message: trimMessage(typeof c.check_name === "string" && c.check_name ? c.check_name : c.check_id),
         reference: referenceFor(c, framework, version),
         keys,
+        ...(typeof c.resource === "string" && c.resource ? { resource: c.resource } : {}),
       });
     }
   }

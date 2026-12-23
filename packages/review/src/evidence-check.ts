@@ -238,10 +238,14 @@ function namesHunk(c: FindCandidate, id: string, unit: ReviewUnit, change: Chang
 }
 
 export type RejectedEvidence = { candidate: FindCandidate; errors: string[]; reasons: string[] };
+export type UnsupportedAnalysis = { hunks: string[]; error: string };
+// The finder gets all errors for correction. Only `answerErrors` reject the whole answer.
+// `unsupported`: analysis entries whose only matching candidates failed validation;
+// callers still ask for a correction and can keep valid findings as a fallback.
 // `notes`: the claims' length notes (lengthNotes), never a reason to reject.
-export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change, snapshotText: SnapshotText, lenses: readonly string[] = [], opts?: { pass?: FindPass }): { answer: FindAnswer; errors: string[]; notes: string[]; answerErrors: string[]; rejected: RejectedEvidence[]; parsed: boolean } {
+export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change, snapshotText: SnapshotText, lenses: readonly string[] = [], opts?: { pass?: FindPass }): { answer: FindAnswer; errors: string[]; notes: string[]; answerErrors: string[]; unsupported: UnsupportedAnalysis[]; rejected: RejectedEvidence[]; parsed: boolean } {
   const parsed = findSchema.safeParse(value);
-  if (!parsed.success) return { answer: { version: "find-2", change_id: change.id, unit: unit.id, examined: [], analysis: [], candidates: [] }, errors: shapeErrors(parsed.error), notes: [], answerErrors: shapeErrors(parsed.error), rejected: [], parsed: false };
+  if (!parsed.success) return { answer: { version: "find-2", change_id: change.id, unit: unit.id, examined: [], analysis: [], candidates: [] }, errors: shapeErrors(parsed.error), notes: [], answerErrors: shapeErrors(parsed.error), unsupported: [], rejected: [], parsed: false };
   const answer = parsed.data;
   const deep = opts?.pass === "deep";
   const errors: string[] = [];
@@ -262,12 +266,7 @@ export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change
   }
   for (const id of new Set(answer.examined.filter((id, i) => answer.examined.indexOf(id) !== i))) errors.push(`examined: hunk ${id} is listed more than once`);
   for (const id of [...answer.examined, ...answer.analysis.flatMap((a) => a.hunks)]) if (!all.some((h) => h.id === id)) errors.push(`hunk ${id} is not in unit ${unit.id}`);
-  for (const a of answer.analysis) {
-    const ids = a.hunks.join(", ");
-    if (a.outcome === "ruled_out" && !a.why?.trim()) errors.push(`analysis for ${ids} is ruled_out and needs \`why\`, one sentence`);
-    // A bug written in the analysis must also be raised as a candidate.
-    if (a.outcome === "candidate" && !answer.candidates.some((c) => a.hunks.some((id) => namesHunk(c, id, unit, change)))) errors.push(`analysis for ${ids} says candidate, and no candidate names those hunks`);
-  }
+  const validCandidates: FindCandidate[] = [];
   const rejected: RejectedEvidence[] = [];
   expectCitations(snapshotText, answer.candidates.flatMap((c) => c.evidence));
   answer.candidates.forEach((c, i) => {
@@ -301,8 +300,30 @@ export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change
     }
     if (badEvidence) reasons.push("evidence not found");
     if (candidateErrors.length) rejected.push({ candidate: c, errors: candidateErrors, reasons });
+    else validCandidates.push(c);
   });
-  return { answer, errors: [...errors, ...rejected.flatMap((r) => r.errors)], notes, answerErrors: errors, rejected, parsed: true };
+  // A rejected candidate never reaches the verifier, so it cannot back the analysis.
+  const analysis: FindAnswer["analysis"] = [];
+  const unsupported: UnsupportedAnalysis[] = [];
+  for (const a of answer.analysis) {
+    const ids = a.hunks.join(", ");
+    if (a.outcome === "ruled_out" && !a.why?.trim()) errors.push(`analysis for ${ids} is ruled_out and needs \`why\`, one sentence`);
+    const matches = (c: FindCandidate) => a.hunks.some((id) => namesHunk(c, id, unit, change));
+    if (a.outcome === "candidate" && !validCandidates.some(matches)) {
+      const error = `analysis for ${ids} says candidate, and no valid candidate names those hunks`;
+      // When every matching candidate failed evidence validation, keep the error
+      // for correction and report it in `unsupported` so callers can retry without
+      // discarding independent valid candidates in the same unit. An entry that
+      // never had any matching candidate still rejects the whole answer.
+      if (rejected.some((r) => matches(r.candidate))) {
+        unsupported.push({ hunks: [...a.hunks], error });
+        continue;
+      }
+      errors.push(error);
+    }
+    analysis.push(a);
+  }
+  return { answer: { ...answer, analysis }, errors: [...errors, ...unsupported.map((u) => u.error), ...rejected.flatMap((r) => r.errors)], notes, answerErrors: errors, unsupported, rejected, parsed: true };
 }
 
 // Prose files and comment syntax by file kind, matching neighbourhood.ts.

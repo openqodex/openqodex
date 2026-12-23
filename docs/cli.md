@@ -79,9 +79,13 @@ openqodex review <branch | #number | pull request link> [--base <ref>] [--review
   A finder lists every changed range it read.
   It writes a note for each change that alters behaviour.
   The note says whether the finder raised or ruled out that change.
-  A script refuses a note that says raised when no candidate names its ranges.
   A script checks every quoted line against the snapshot.
   Candidates without matching evidence are dropped.
+  Each note that says the finder raised a defect needs at least one valid candidate for one of its ranges.
+  If none remains, the finder is asked to correct its answer.
+  If a required finder cannot correct a note whose matching candidates were all rejected, valid findings in that unit still go to the verifier and the review is incomplete for the affected ranges.
+  If no candidate ever matched the note, the whole answer is rejected and the unit counts as not examined.
+  In the optional deep pass, the unsupported note is dropped with its rejected candidate while valid candidates still go to the verifier.
   For each changed file, a fresh verifier checks the finder and scanner candidates on that file.
   The verifier also gets the lines a candidate cites in other files, read from the snapshot.
   A candidate whose evidence cites a path outside the snapshot is dropped.
@@ -100,7 +104,7 @@ openqodex review <branch | #number | pull request link> [--base <ref>] [--review
   `briefs/` holds each session's starting brief, named by role.
   `brief.md` stays the single-pass brief of the change.
   Unverified and unresolved candidates stay in `low_confidence` with a reason.
-  Candidates without matching evidence also stay there.
+  Candidates dropped for missing evidence also stay there when the rest of the answer passes.
   Observations below the confidence floor stay there with the reason `observation under the floor`.
   `review.stages: false` selects the legacy single pass.
   `--agent` and `--all` always run one pass.
@@ -118,6 +122,7 @@ openqodex review <branch | #number | pull request link> [--base <ref>] [--review
   A larger value exits 2 before anything runs.
   A timed-out review is incomplete and exits 2.
   The terminal and the report then say `the reviewer timed out and was stopped at the 30 minute cap; pass --timeout <seconds> to allow more`.
+  When a staged finder hits its half of the time, the line says `the reviewer timed out and was stopped at the finders' half of the 30 minute cap; pass --timeout <seconds> to allow more`.
   The line names the cap that applied.
   An incomplete review lists each unexamined range as its own entry, whatever stopped it.
   The saved reports list every entry.

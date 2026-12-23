@@ -46,6 +46,7 @@ import type {
   TrailEntry,
   TrailStage,
 } from "@openqodex/core";
+import { checkoutReason } from "./exec.js";
 import { sameProblemClass } from "./same-problem.js";
 import { ADAPTERS, IN_PROCESS, SETTINGS_FILES, matchesSettingsFile } from "./adapters/index.js";
 import { repoFacts, type RepoFacts } from "./detect.js";
@@ -134,6 +135,8 @@ export async function runScanners(args: {
   // Maximum scanners to run at once. Left out, sized from host cores and
   // memory (scannerConcurrency).
   concurrency?: number;
+  // Optional review deadline (ms since epoch) to cap scaled scanner timeouts.
+  deadlineAt?: number;
 }): Promise<RunScannersResult> {
   const selected = (source: ScannerSource): boolean =>
     (!args.only || args.only.includes(source)) && !(args.skip ?? []).includes(source);
@@ -413,7 +416,7 @@ export async function runScanners(args: {
   const scanners = outcomes.map((o) => ({
     ...o.summary,
     keptCount: kept.get(o.summary.scanner) ?? 0,
-    reason: o.summary.reason === null ? null : oneLine(redactCut(checkoutReason(o.summary.reason, args.repoDir), secrets)),
+    reason: o.summary.reason === null ? null : clipReason(redactCut(checkoutReason(o.summary.reason, args.repoDir), secrets), o.summary.scanner === "golangci"),
     stages: stages.get(o.summary.scanner) ?? { changedLines: 0, fixtures: 0, rules: 0, merged: 0 },
   }));
   args.onProgress?.(stageLine(scanners, candidates.length));
@@ -443,29 +446,6 @@ export async function runScanners(args: {
     secrets,
     checked,
   };
-}
-
-// Redact before cutting the reason, so a long checkout root cannot survive
-// as a partial path. Tools may resolve a linked checkout to its real path.
-function checkoutReason(reason: string, repoDir: string): string {
-  const roots = new Set([path.resolve(repoDir)]);
-  try {
-    roots.add(fs.realpathSync(repoDir));
-  } catch {
-    // The scanner's failure still reports why this folder could not be read.
-  }
-  for (const root of [...roots].sort((a, b) => b.length - a.length)) {
-    reason = reason.replace(wholePath(root), "<checkout>");
-  }
-  return reason;
-}
-
-// `root` only where it is a whole path, so /work/repo-other stays when the
-// root is /work/repo. A dot after the root ends a sentence unless a name
-// follows it.
-function wholePath(root: string): RegExp {
-  const name = "[\\p{L}\\p{N}_@+~-]";
-  return new RegExp(`(?<!${name}|\\.)${root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!${name}|\\.${name})`, "gu");
 }
 
 // The most entries a scan's trail holds. A whole-repository run of a large
@@ -702,6 +682,7 @@ async function runBuiltin(
     resolveTool: ResolveTool;
     scratch: Scratch;
     inventoryError: string | null;
+    deadlineAt?: number;
   },
 ): Promise<Outcome> {
   const started = Date.now();
@@ -734,6 +715,7 @@ async function runBuiltin(
     baseText: args.baseText,
     facts,
     scratch: args.scratch,
+    ...(args.deadlineAt !== undefined ? { timeoutMs: Math.max(1, args.deadlineAt - Date.now()) } : {}),
   });
   if (args.inventoryError) {
     if (result.error) result.error = `${result.error}; ${args.inventoryError}`;
@@ -847,8 +829,17 @@ function ranOutcome(
   };
 }
 
-function oneLine(text: string): string {
-  return text.replace(/\s+/g, " ").trim().slice(0, 300);
+// Clip a single-line reason to 300 characters AFTER checkout paths have been
+// hidden and secrets redacted. Keeps both the start (tool name and exit code)
+// and the end (the actual cause) unless startOnly is requested (golangci-lint).
+function clipReason(text: string, startOnly = false): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  if (flat.length <= 300) return flat;
+  if (startOnly) return flat.slice(0, 300);
+  const headLen = 80;
+  const sep = " ... ";
+  const tailLen = 300 - headLen - sep.length;
+  return `${flat.slice(0, headLen)}${sep}${flat.slice(-tailLen)}`;
 }
 
 // The scanner stage in one line: how many scanners ran, how many had

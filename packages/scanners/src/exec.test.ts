@@ -29,7 +29,8 @@
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ARG_BUDGET_BYTES, describeFailure, execTool, runInChunks, scannerEnv, stderrTail } from "./exec.js";
+import { ARG_BUDGET_BYTES, describeFailure, execTool, runInChunks, scanBudgetMs, scannerEnv, stderrTail } from "./exec.js";
+import { semgrepBudgetMs } from "./adapters/semgrep.js";
 
 const NODE = process.execPath;
 const opts = (over: Partial<{ timeoutMs: number; maxBytes: number; env: Record<string, string> }> = {}) => ({
@@ -177,22 +178,38 @@ it("keeps completed chunks when a tree chunk times out", async () => {
   expect(partial).toEqual(["advisory"]);
 });
 
+describe("scanBudgetMs and semgrepBudgetMs (issue 403)", () => {
+  it("scales timeout with file count and caps at maxMs", () => {
+    expect(scanBudgetMs(60_000, 0, 100, 900_000)).toBe(60_000);
+    expect(scanBudgetMs(60_000, 10, 100, 900_000)).toBe(61_000);
+    expect(scanBudgetMs(60_000, 20_000, 100, 900_000)).toBe(900_000);
+    // Measured on this repo: 4,096 files took 66.4s on a 15-core machine.
+    expect(semgrepBudgetMs(4_096)).toBeGreaterThan(66_400);
+    expect(semgrepBudgetMs(1)).toBeLessThan(65_000);
+  });
+
+  it("completes three slow chunks when runInChunks uses scanBudgetMs", async () => {
+    const files = [
+      "a".repeat(ARG_BUDGET_BYTES),
+      "b".repeat(ARG_BUDGET_BYTES),
+      "c".repeat(ARG_BUDGET_BYTES),
+    ];
+    const baseMs = 200;
+    const budget = scanBudgetMs(baseMs, files.length, 400, 10_000);
+    const out = await runInChunks("sleep", files, budget, async (chunk, left) => {
+      const r = await execTool(NODE, ["-e", "setTimeout(() => process.stdout.write('ok'), 120)"], opts({ timeoutMs: left }));
+      expect(r.failure).toBeNull();
+      return chunk;
+    });
+    expect(out).toEqual(files);
+  });
+});
+
 describe("stderrTail", () => {
   const tail = (stderr: string) => stderrTail({ stdout: "", stderr, exitCode: 2, failure: null });
-  it("keeps short stderr whole", () => {
+  it("keeps full trimmed stderr so the runner can hide checkout paths and redact secrets before clipping", () => {
     expect(tail("  ruff failed: bad config \n")).toBe("ruff failed: bad config");
-  });
-  it("drops the part word a 300-character cut lands in", () => {
-    const end = " Cause: Failed to read <file>";
-    const path = "/private/var/folders/" + "x".repeat(300 - end.length) + "/missing.toml";
-    const out = tail(`extends ${path}${end}`);
-    expect(out).toBe(`...${end}`);
-  });
-  it("keeps the first word when the cut falls on a space", () => {
-    const words = "a ".repeat(400) + "endx";
-    expect(tail(words)).toBe(words.slice(-300));
-  });
-  it("never returns an empty reason for a tail with no space", () => {
-    expect(tail("x".repeat(400))).toBe("...");
+    const long = "prefix " + "x".repeat(500) + " Cause: missing.toml";
+    expect(tail(`  ${long}\n`)).toBe(long);
   });
 });
