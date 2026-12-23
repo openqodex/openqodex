@@ -10,7 +10,7 @@
 //     USERPROFILE.
 //  4. The shared git helper reads the developer's own global git config, so
 //     the hooks set there run on the pushes the tests make (#644).
-import { writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, expect, it, vi } from "vitest";
 import { homeEnv } from "./home-env.mjs";
@@ -53,6 +53,12 @@ it("4. the shared git helper takes no setting from the developer's own git confi
     vi.stubEnv("GIT_CONFIG_KEY_0", "core.hooksPath");
     vi.stubEnv("GIT_CONFIG_VALUE_0", "/developer/hooks");
     expect(git(repo, "config", "--list")).not.toContain("/developer/hooks");
+    mkdirSync(join(developer, "template", "hooks"), { recursive: true });
+    writeFileSync(join(developer, "template", "hooks", "pre-push"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    vi.stubEnv("GIT_TEMPLATE_DIR", join(developer, "template"));
+    const fresh = tempDir("oq-git-fresh-");
+    git(fresh, "init", "-q");
+    expect(existsSync(join(fresh, ".git", "hooks", "pre-push"))).toBe(false);
   } finally {
     vi.unstubAllEnvs();
   }

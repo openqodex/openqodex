@@ -675,7 +675,7 @@ describe("15. a broken config in the work tree", () => {
     g("add", "-A");
     const blob = g("hash-object", "-w", "README.md");
     const lines = Array.from({ length: 40_000 }, (_, i) => `100644 ${blob}\t.openqodex/r${i}.json`).join("\n");
-    const r0 = spawnSync("git", ["update-index", "--index-info"], { cwd: s.repo, input: `${lines}\n`, encoding: "utf8" });
+    const r0 = spawnSync("git", ["update-index", "--index-info"], { cwd: s.repo, input: `${lines}\n`, encoding: "utf8", env: gitEnv() });
     expect(r0.status, r0.stderr).toBe(0);
     g("commit", "-q", "-m", "many");
     const remote = tempDir("oq-remote-");

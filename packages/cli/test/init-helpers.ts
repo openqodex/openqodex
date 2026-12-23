@@ -14,11 +14,12 @@ export const BIN = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "
 export type Sandbox = { root: string; home: string; oqHome: string; repo: string };
 
 // homeEnv, with git reading its settings from that home and nowhere else: not
-// from the system's file, and not from variables, which name another global
-// file or carry the settings of a `git -c` the tests run under.
+// from the system's file, and not from variables, which can name another global
+// file, a template with hooks or another repo, or carry the settings of a
+// `git -c` the tests run under.
 function gitHomeEnv(home: string): NodeJS.ProcessEnv {
   const e = homeEnv(home);
-  for (const key of Object.keys(e)) if (key.startsWith("GIT_CONFIG")) delete e[key];
+  for (const key of Object.keys(e)) if (key.startsWith("GIT_")) delete e[key];
   delete e.XDG_CONFIG_HOME;
   return { ...e, GIT_CONFIG_NOSYSTEM: "1" };
 }
