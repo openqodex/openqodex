@@ -1421,15 +1421,17 @@ describe("Piece B7: older Git (< 2.54.0) Husky and foreign hook marked blocks", 
   it("31. on any Git version, injecting a Git version below 2.54.0 selects the per-repo hook instead of the global config hook", async () => {
     const s = sandbox({ "README.md": "hello\n" });
     const guard = new Guard({ repoRoot: s.repo, gitFolders: await gitDirs(s.repo), roots: [s.oqHome] });
-    const older = await planGitHook(s.repo, emptyRecord(), s.oqHome, false, guard, { gitVersion: [2, 53, 9] });
-    expect(older.configHook).toBe(false);
-    expect(older.path).toBe(join(s.repo, ".git/hooks/pre-push"));
-    expect(older.action.verb).toBe("create");
-
-    // Verify the 2.54.0 boundary selects the global config hook without touching the real ~/.gitconfig.
+    // Read the sandbox's global git config, not the real ~/.gitconfig: a
+    // core.hooksPath set there would move the hook file.
     const prevGlobal = process.env.GIT_CONFIG_GLOBAL;
     process.env.GIT_CONFIG_GLOBAL = join(s.home, ".gitconfig");
     try {
+      const older = await planGitHook(s.repo, emptyRecord(), s.oqHome, false, guard, { gitVersion: [2, 53, 9] });
+      expect(older.configHook).toBe(false);
+      expect(older.path).toBe(join(s.repo, ".git/hooks/pre-push"));
+      expect(older.action.verb).toBe("create");
+
+      // Verify the 2.54.0 boundary selects the global config hook.
       const newer = await planGitHook(s.repo, emptyRecord(), s.oqHome, false, guard, { gitVersion: [2, 54, 0] });
       expect(newer.configHook).toBe(true);
     } finally {

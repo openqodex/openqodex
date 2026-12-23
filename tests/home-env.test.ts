@@ -8,10 +8,14 @@
 //     CLI beside the test's home.
 //  3. The shared init and hook sandbox (init-helpers env) gives no
 //     USERPROFILE.
-import { afterAll, expect, it } from "vitest";
+//  4. The shared git helper reads the developer's own global git config, so
+//     the hooks set there run on the pushes the tests make (#644).
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterAll, expect, it, vi } from "vitest";
 import { homeEnv } from "./home-env.mjs";
-import { env } from "../packages/cli/test/init-helpers.js";
-import { removeTempDirs } from "./temp-dirs.mjs";
+import { env, git } from "../packages/cli/test/init-helpers.js";
+import { removeTempDirs, tempDir } from "./temp-dirs.mjs";
 
 afterAll(removeTempDirs);
 
@@ -29,4 +33,21 @@ it("3. the init and hook sandbox gives USERPROFILE the same folder as HOME", () 
   const e = env({ root: "/t", home: "/t/home dir", oqHome: "/t/home dir/.openqodex", repo: "/t/the repo" });
   expect(e.HOME).toBe("/t/home dir");
   expect(e.USERPROFILE).toBe("/t/home dir");
+});
+
+it("4. the shared git helper takes no setting from the developer's global git config", () => {
+  const developer = tempDir("oq-developer-home-");
+  const config = join(developer, ".gitconfig");
+  writeFileSync(config, "[core]\n\thooksPath = /developer/hooks\n");
+  const repo = tempDir("oq-git-repo-");
+  vi.stubEnv("HOME", developer);
+  vi.stubEnv("USERPROFILE", developer);
+  try {
+    git(repo, "init", "-q");
+    expect(git(repo, "config", "--list")).not.toContain("/developer/hooks");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", config);
+    expect(git(repo, "config", "--list")).not.toContain("/developer/hooks");
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

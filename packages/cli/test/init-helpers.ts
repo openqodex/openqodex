@@ -13,9 +13,25 @@ export const BIN = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "
 
 export type Sandbox = { root: string; home: string; oqHome: string; repo: string };
 
+// The environment of the git a test runs itself: a home that holds a name and
+// an email and nothing else. With the developer's own home, git would read
+// their ~/.gitconfig, and a machine-wide pre-push hook set there (the one
+// `openqodex init` installs) would stop the practice pushes (#644).
 // GIT_OPTIONAL_LOCKS=0 so git status never rewrites the index between snapshots.
+let gitHome: string | null = null;
+export function gitEnv(): NodeJS.ProcessEnv {
+  if (gitHome === null || !existsSync(gitHome)) {
+    gitHome = realpathSync(tempDir("oq-git-home-"));
+    writeFileSync(join(gitHome, ".gitconfig"), "[user]\n\temail = test@example.com\n\tname = Test\n");
+  }
+  const e: NodeJS.ProcessEnv = { ...homeEnv(gitHome), GIT_CONFIG_NOSYSTEM: "1", GIT_OPTIONAL_LOCKS: "0" };
+  delete e.GIT_CONFIG_GLOBAL;
+  delete e.XDG_CONFIG_HOME;
+  return e;
+}
+
 export function git(cwd: string, ...args: string[]): string {
-  const r = spawnSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
+  const r = spawnSync("git", args, { cwd, encoding: "utf8", env: gitEnv() });
   if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr}`);
   return r.stdout;
 }
