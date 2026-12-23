@@ -116,7 +116,7 @@ const sh = (...a: string[]) => {
 // The start commit on a bare remote as the branch's upstream.
 function published(): void {
   const remote = tempDir("oq-remote-");
-  spawnSync("git", ["init", "-q", "--bare", remote]);
+  spawnSync("git", ["init", "-q", "--bare", remote], { env: gitEnv() });
   sh("remote", "add", "origin", remote);
   sh("push", "-q", "-u", "origin", sh("symbolic-ref", "--short", "HEAD"));
 }
@@ -354,7 +354,7 @@ describe("the pushed range", () => {
   // A bare remote holding main.
   function withRemote(): void {
     const remote = tempDir("oq-remote-");
-    spawnSync("git", ["init", "-q", "--bare", remote]);
+    spawnSync("git", ["init", "-q", "--bare", remote], { env: gitEnv() });
     g("remote", "add", "origin", remote);
     g("push", "-q", "-u", "origin", "main");
   }
@@ -418,7 +418,7 @@ describe("9, 10. every form of push", () => {
   // `unreviewed` with a commit no review saw.
   async function setUp(threshold: boolean): Promise<string> {
     const remote = tempDir("oq-remote-");
-    spawnSync("git", ["init", "-q", "--bare", remote]);
+    spawnSync("git", ["init", "-q", "--bare", remote], { env: gitEnv() });
     g("remote", "add", "origin", remote);
     g("push", "-q", "-u", "origin", "main");
     g("checkout", "-q", "-b", "unreviewed");
@@ -560,7 +560,7 @@ describe("15. a broken config in the work tree", () => {
     for (const [path, text] of Object.entries(files)) put(path, text);
     commitAll();
     const remote = tempDir("oq-remote-");
-    spawnSync("git", ["init", "-q", "--bare", remote]);
+    spawnSync("git", ["init", "-q", "--bare", remote], { env: gitEnv() });
     g("remote", "add", "origin", remote);
     g("push", "-q", "-u", "origin", "main");
     writeFileSync(join(s.repo, "code.txt"), "never reviewed\n");
@@ -679,7 +679,7 @@ describe("15. a broken config in the work tree", () => {
     expect(r0.status, r0.stderr).toBe(0);
     g("commit", "-q", "-m", "many");
     const remote = tempDir("oq-remote-");
-    spawnSync("git", ["init", "-q", "--bare", remote]);
+    spawnSync("git", ["init", "-q", "--bare", remote], { env: gitEnv() });
     g("remote", "add", "origin", remote);
     g("push", "-q", "-u", "origin", "main");
     writeFileSync(join(s.repo, "code.txt"), "never reviewed\n");

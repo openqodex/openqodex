@@ -35,7 +35,7 @@ it("3. the init and hook sandbox gives USERPROFILE the same folder as HOME", () 
   expect(e.USERPROFILE).toBe("/t/home dir");
 });
 
-it("4. the shared git helper takes no setting from the developer's global git config", () => {
+it("4. the shared git helper takes no setting from the developer's own git config", () => {
   const developer = tempDir("oq-developer-home-");
   const config = join(developer, ".gitconfig");
   writeFileSync(config, "[core]\n\thooksPath = /developer/hooks\n");
@@ -46,6 +46,12 @@ it("4. the shared git helper takes no setting from the developer's global git co
     git(repo, "init", "-q");
     expect(git(repo, "config", "--list")).not.toContain("/developer/hooks");
     vi.stubEnv("GIT_CONFIG_GLOBAL", config);
+    expect(git(repo, "config", "--list")).not.toContain("/developer/hooks");
+    vi.stubEnv("GIT_CONFIG_PARAMETERS", "'core.hooksPath'='/developer/hooks'");
+    expect(git(repo, "config", "--list")).not.toContain("/developer/hooks");
+    vi.stubEnv("GIT_CONFIG_COUNT", "1");
+    vi.stubEnv("GIT_CONFIG_KEY_0", "core.hooksPath");
+    vi.stubEnv("GIT_CONFIG_VALUE_0", "/developer/hooks");
     expect(git(repo, "config", "--list")).not.toContain("/developer/hooks");
   } finally {
     vi.unstubAllEnvs();

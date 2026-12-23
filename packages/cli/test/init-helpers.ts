@@ -13,6 +13,16 @@ export const BIN = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "
 
 export type Sandbox = { root: string; home: string; oqHome: string; repo: string };
 
+// homeEnv, with git reading its settings from that home and nowhere else: not
+// from the system's file, and not from variables, which name another global
+// file or carry the settings of a `git -c` the tests run under.
+function gitHomeEnv(home: string): NodeJS.ProcessEnv {
+  const e = homeEnv(home);
+  for (const key of Object.keys(e)) if (key.startsWith("GIT_CONFIG")) delete e[key];
+  delete e.XDG_CONFIG_HOME;
+  return { ...e, GIT_CONFIG_NOSYSTEM: "1" };
+}
+
 // The environment of the git a test runs itself: a home that holds a name and
 // an email and nothing else. With the developer's own home, git would read
 // their ~/.gitconfig, and a machine-wide pre-push hook set there (the one
@@ -24,10 +34,7 @@ export function gitEnv(): NodeJS.ProcessEnv {
     gitHome = realpathSync(tempDir("oq-git-home-"));
     writeFileSync(join(gitHome, ".gitconfig"), "[user]\n\temail = test@example.com\n\tname = Test\n");
   }
-  const e: NodeJS.ProcessEnv = { ...homeEnv(gitHome), GIT_CONFIG_NOSYSTEM: "1", GIT_OPTIONAL_LOCKS: "0" };
-  delete e.GIT_CONFIG_GLOBAL;
-  delete e.XDG_CONFIG_HOME;
-  return e;
+  return { ...gitHomeEnv(gitHome), GIT_OPTIONAL_LOCKS: "0" };
 }
 
 export function git(cwd: string, ...args: string[]): string {
@@ -150,7 +157,7 @@ export function globalConfigHook(s: Sandbox): string | null {
 export function env(s: Sandbox, extra: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
   // No update worker from a test run through the launcher: it would reach
   // the registry and leave update.json behind. self-update.test.ts turns it on.
-  const e: NodeJS.ProcessEnv = { ...homeEnv(s.home), OPENQODEX_HOME: s.oqHome, OPENQODEX_AUTO_UPDATE: "0", PATH: agentFreePath() };
+  const e: NodeJS.ProcessEnv = { ...gitHomeEnv(s.home), OPENQODEX_HOME: s.oqHome, OPENQODEX_AUTO_UPDATE: "0", PATH: agentFreePath() };
   delete e.OPENQODEX_SKIP;
   // Clear ambient test-runner telemetry opt-out vars so `init` tests exercise
   // default setup (local builds send no telemetry anyway); telemetry-opt-out
