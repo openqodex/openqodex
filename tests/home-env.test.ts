@@ -14,7 +14,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, expect, it, vi } from "vitest";
 import { homeEnv } from "./home-env.mjs";
-import { env, git } from "../packages/cli/test/init-helpers.js";
+import { env, git, gitEnv } from "../packages/cli/test/init-helpers.js";
 import { removeTempDirs, tempDir } from "./temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -53,12 +53,15 @@ it("4. the shared git helper takes no setting from the developer's own git confi
     vi.stubEnv("GIT_CONFIG_KEY_0", "core.hooksPath");
     vi.stubEnv("GIT_CONFIG_VALUE_0", "/developer/hooks");
     expect(git(repo, "config", "--list")).not.toContain("/developer/hooks");
+    // A name no installed template has, so only this one can bring it.
     mkdirSync(join(developer, "template", "hooks"), { recursive: true });
-    writeFileSync(join(developer, "template", "hooks", "pre-push"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    writeFileSync(join(developer, "template", "hooks", "from-developer"), "");
     vi.stubEnv("GIT_TEMPLATE_DIR", join(developer, "template"));
     const fresh = tempDir("oq-git-fresh-");
     git(fresh, "init", "-q");
-    expect(existsSync(join(fresh, ".git", "hooks", "pre-push"))).toBe(false);
+    expect(existsSync(join(fresh, ".git", "hooks", "from-developer"))).toBe(false);
+    vi.stubEnv("Git_Config_Global", config);
+    expect(Object.keys(gitEnv()).filter((key) => key.toUpperCase() === "GIT_CONFIG_GLOBAL")).toEqual([]);
   } finally {
     vi.unstubAllEnvs();
   }
