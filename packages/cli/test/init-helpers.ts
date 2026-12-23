@@ -13,9 +13,32 @@ export const BIN = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "
 
 export type Sandbox = { root: string; home: string; oqHome: string; repo: string };
 
+// homeEnv, with git reading its settings from that home and nowhere else: not
+// from the system's file, and not from variables, which can name another global
+// file, a template with hooks or another repo, or carry the settings of a
+// `git -c` the tests run under. Windows ignores the case of a variable's name.
+function gitHomeEnv(home: string): NodeJS.ProcessEnv {
+  const e = homeEnv(home);
+  for (const key of Object.keys(e)) if (/^(GIT_|XDG_CONFIG_HOME$)/i.test(key)) delete e[key];
+  return { ...e, GIT_CONFIG_NOSYSTEM: "1" };
+}
+
+// The environment of the git a test runs itself: a home that holds a name and
+// an email and nothing else. With the developer's own home, git would read
+// their ~/.gitconfig, and a machine-wide pre-push hook set there (the one
+// `openqodex init` installs) would stop the practice pushes (#644).
 // GIT_OPTIONAL_LOCKS=0 so git status never rewrites the index between snapshots.
+let gitHome: string | null = null;
+export function gitEnv(): NodeJS.ProcessEnv {
+  if (gitHome === null || !existsSync(gitHome)) {
+    gitHome = realpathSync(tempDir("oq-git-home-"));
+    writeFileSync(join(gitHome, ".gitconfig"), "[user]\n\temail = test@example.com\n\tname = Test\n");
+  }
+  return { ...gitHomeEnv(gitHome), GIT_OPTIONAL_LOCKS: "0" };
+}
+
 export function git(cwd: string, ...args: string[]): string {
-  const r = spawnSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
+  const r = spawnSync("git", args, { cwd, encoding: "utf8", env: gitEnv() });
   if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr}`);
   return r.stdout;
 }
@@ -134,7 +157,7 @@ export function globalConfigHook(s: Sandbox): string | null {
 export function env(s: Sandbox, extra: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
   // No update worker from a test run through the launcher: it would reach
   // the registry and leave update.json behind. self-update.test.ts turns it on.
-  const e: NodeJS.ProcessEnv = { ...homeEnv(s.home), OPENQODEX_HOME: s.oqHome, OPENQODEX_AUTO_UPDATE: "0", PATH: agentFreePath() };
+  const e: NodeJS.ProcessEnv = { ...gitHomeEnv(s.home), OPENQODEX_HOME: s.oqHome, OPENQODEX_AUTO_UPDATE: "0", PATH: agentFreePath() };
   delete e.OPENQODEX_SKIP;
   // Clear ambient test-runner telemetry opt-out vars so `init` tests exercise
   // default setup (local builds send no telemetry anyway); telemetry-opt-out
