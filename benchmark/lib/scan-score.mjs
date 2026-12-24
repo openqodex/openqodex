@@ -59,7 +59,7 @@ import { AACR_LINE_K, LOCATION_LABEL, NEAR_LINES, lineMatches, names, normPath, 
 // Merged PR 229: scanner outside advisories are information; legacy untagged findings still count.
 // Scan rules version 3: lib/score.mjs's lineMatches, which scanRuleSources()
 // reaches, now reads a finding with no line number as the whole file the
-// same way whether it is null or undefined (score.mjs rules version 12,
+// same way whether it is null or undefined (score.mjs rules version 15,
 // issue 153), moving this file's own hash even though nothing here changed.
 export const SCAN_RULES_VERSION = 3;
 // The one configuration of a scanner-only run.
