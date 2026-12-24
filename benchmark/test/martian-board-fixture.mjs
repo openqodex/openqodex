@@ -189,7 +189,8 @@ export async function fakeProvider() {
     req.on("data", (c) => (body += c));
     req.on("end", () => {
       const request = JSON.parse(body);
-      const { kind, content } = answer(request.messages?.[0]?.content ?? "", request.messages?.[1]?.content ?? "");
+      const isProbe = request.messages?.length === 1 && request.messages[0]?.content === "Reply yes.";
+      const { kind, content } = isProbe ? { kind: "probe", content: "yes" } : answer(request.messages?.[0]?.content ?? "", request.messages?.[1]?.content ?? "");
       seen.push({ kind, path: req.url, authorization: req.headers.authorization ?? null, apiKey: req.headers["api-key"] ?? null, model: request.model, temperature: request.temperature });
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ id: "x", object: "chat.completion", created: 0, model: request.model, choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }));

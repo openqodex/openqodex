@@ -7,6 +7,9 @@
 //                      then write the brief for the host agent and print it
 //   --finalize [path]  hidden, its second step: check the agent's findings
 //                      without a model and write the report (a legacy review)
+//   --stages <mode>    one-step, staged or auto for this run, over
+//                      review.stages; --agent and --finalize take it and
+//                      always run one pass
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
@@ -46,11 +49,14 @@ import {
 } from "@openqodex/core";
 import type { Change, ChangeScope, Config, Display, ImpactSummary, Latest, RunManifest, RunTarget, ScanResult, Severity, WholeRepo } from "@openqodex/core";
 import { renderImpactBlock } from "@openqodex/graph";
-import { checkoutsDir, hostAgent, redactStored, ruleCoverage, wholeRepoLenses } from "@openqodex/review";
+import { checkoutsDir, hostAgent, redactStored, reviewScopeLine, ruleCoverage, wholeRepoLenses } from "@openqodex/review";
 import type { PipelineResult, ReviewerDriver } from "@openqodex/review";
+import { laptopScratch, trimGolangciCaches } from "@openqodex/scanners";
 import { announceRepoFiles } from "../agents/repo-folder.js";
 import { addTargetCheckout, checkoutOwner, inCheckouts, lfsPaths, placeSettings, removeTargetCheckout, sweepCheckouts } from "../checkout.js";
+import { cleanup } from "../cleanup.js";
 import { EXIT_OK, EXIT_TOOL_FAILED } from "../exit-codes.js";
+import { emptyCounts, readRepoHistorySummary, resolveReviewHistoryLine, severityCounts, type ReviewHistoryDraft } from "../history.js";
 import { directRunner, launcherPath, launcherRunner, launcherStarted, openqodexHomeDir, runtimeBin } from "../launcher.js";
 import { HANDED_OFF } from "../update/trigger.js";
 import { conventionHint, readInstructions } from "../instructions.js";
@@ -58,6 +64,7 @@ import { readHomeRun, writeHomeLastReview, writeHomeReceipt, writeHomeRun } from
 import type { RunRecord } from "../receipts.js";
 import { ALL, NO_GRAPH, parseFlags, scannerList } from "../flags.js";
 import { ALL_TIMEOUT_SECONDS, CHANGE_TIMEOUT_SECONDS, runReview } from "../review-run.js";
+import type { ReviewOptions } from "../review-run.js";
 import type { GlobalFlags } from "../flags.js";
 import {
   buildHotSpots,
@@ -101,19 +108,34 @@ type RunFile = { version: 1; scope: ChangeScope | "all" | "target" };
 // four of them: a gate the change's own config cannot weaken, the base
 // branch's instructions, a folder of its own for this run's report, and the
 // reviewer's web tools off whatever the config says.
-const OWN_REVIEW_FLAGS = ["--reviewer", "--timeout", "--block-on-severity", "--instructions", "--instructions-ref", "--report-dir", "--reviewer-web", "--reviewer-model", "--reviewer-effort"];
+const OWN_REVIEW_FLAGS = ["--reviewer", "--timeout", "--block-on-severity", "--instructions", "--instructions-ref", "--report-dir", "--reviewer-web", "--reviewer-model", "--reviewer-effort", "--intent-file"];
+
+// --stages: a per-run flag every form of review takes. The two-step protocol
+// (--agent, then --finalize) always runs one pass, and its receipt records
+// no mode, as before.
+const STAGES = "--stages";
+const TRACKED_ONLY = "--tracked-only";
+const COMMITTED = "--committed";
+const REUSE = "--reuse";
+const FRESH = "--fresh";
+const STAGE_MODES = ["one-step", "staged", "auto"] as const;
 
 // `drivers`: the reviewers to choose from; tests pass a model provider stand-in.
 export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<number> {
   const { global, bools, values, positionals } = parseFlags(args, {
-    bools: [...SCOPE_BOOLS, "--agent", "--finalize", ALL, NO_GRAPH, HANDED_OFF],
-    values: [...SCOPE_VALUES, "--only", "--skip", "--run", ...OWN_REVIEW_FLAGS],
+    bools: [...SCOPE_BOOLS, TRACKED_ONLY, COMMITTED, REUSE, FRESH, "--agent", "--finalize", ALL, NO_GRAPH, HANDED_OFF],
+    values: [...SCOPE_VALUES, "--only", "--skip", "--run", STAGES, ...OWN_REVIEW_FLAGS],
     positionals: 1,
   });
   const agent = bools.has("--agent");
   const finalize = bools.has("--finalize");
+  const reuse = bools.has(REUSE);
+  const fresh = bools.has(FRESH);
   const noGraph = bools.has(NO_GRAPH);
   if (agent && finalize) throw new OpenQodexError("--agent and --finalize cannot be used together");
+  if (reuse && fresh) throw new OpenQodexError("--reuse and --fresh cannot be used together");
+  if (reuse && (agent || finalize)) throw new OpenQodexError("--reuse is for the review openqodex runs itself, not --agent or --finalize");
+  if (fresh && (agent || finalize)) throw new OpenQodexError("--fresh is for the review openqodex runs itself, not --agent or --finalize");
   if (values.has("--run") && !finalize) throw new OpenQodexError("--run names the run to finalize and needs --finalize");
   const own = OWN_REVIEW_FLAGS.filter((f) => values.has(f));
   if (own.length > 0 && (agent || finalize)) {
@@ -123,6 +145,8 @@ export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<n
   if (blockOn !== undefined && !(SEVERITIES as readonly string[]).includes(blockOn)) {
     throw new OpenQodexError(`--block-on-severity must be one of ${SEVERITIES.join(", ")}, not ${blockOn}`);
   }
+  const stages = values.get(STAGES);
+  if (stages !== undefined && !(STAGE_MODES as readonly string[]).includes(stages)) throw new OpenQodexError(`--stages must be one of ${STAGE_MODES.join(", ")}, not ${stages}`);
   const web = values.get("--reviewer-web");
   if (web !== undefined && web !== "on" && web !== "off") throw new OpenQodexError(`--reviewer-web must be on or off, not ${web}`);
   // Retired in 0.24.0: a model alone does not say which tool it is for.
@@ -137,17 +161,55 @@ export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<n
   if (target !== undefined && bools.has("--uncommitted")) {
     throw new OpenQodexError("--uncommitted is about your own work and cannot be used with a branch or pull request");
   }
-  if (bools.has(ALL) && (values.has("--base") || bools.has("--uncommitted"))) {
-    throw new OpenQodexError("--all reviews the whole repository and cannot be used with --base or --uncommitted");
+  if (target !== undefined && bools.has(TRACKED_ONLY)) {
+    throw new OpenQodexError("--tracked-only is about your own work and cannot be used with a branch or pull request");
+  }
+  if (target !== undefined && bools.has(COMMITTED)) {
+    throw new OpenQodexError("--committed is about your own work and cannot be used with a branch or pull request");
+  }
+  if (finalize && bools.has(TRACKED_ONLY)) {
+    throw new OpenQodexError("--tracked-only is set when creating the review, not with --finalize");
+  }
+  if (finalize && bools.has(COMMITTED)) {
+    throw new OpenQodexError("--committed is set when creating the review, not with --finalize");
+  }
+  if (agent && bools.has(COMMITTED)) {
+    throw new OpenQodexError("--committed cannot be used with --agent; run openqodex review --committed without --agent");
+  }
+  if (bools.has(COMMITTED) && bools.has("--uncommitted")) {
+    throw new OpenQodexError("--committed and --uncommitted cannot be used together");
+  }
+  if (bools.has(ALL) && values.has("--intent-file")) {
+    throw new OpenQodexError("--intent-file says what a change is for, and --all reviews the whole repository, not a change");
+  }
+  if (bools.has(ALL) && (values.has("--base") || bools.has("--uncommitted") || bools.has(TRACKED_ONLY) || bools.has(COMMITTED))) {
+    throw new OpenQodexError("--all reviews the whole repository and cannot be used with --base, --uncommitted, --tracked-only or --committed");
+  }
+  if (bools.has(ALL) && stages === "staged") {
+    throw new OpenQodexError("--all always reviews the whole repository in one pass, so it cannot be used with --stages staged");
+  }
+  if (reuse && bools.has(ALL)) {
+    throw new OpenQodexError("--reuse cannot be used with --all");
+  }
+  if (reuse && values.has("--report-dir")) {
+    throw new OpenQodexError("--reuse cannot be used with --report-dir");
+  }
+  if (reuse && target !== undefined) {
+    throw new OpenQodexError("--reuse cannot be used with a branch or pull request target");
   }
 
   // Finalize reads the scope from the run; --all only picks the newest
   // whole-repo run when no findings path is given.
   if (finalize) return runFinalize(global, positionals[0], bools.has(ALL), args, bools.has(HANDED_OFF), values.get("--run"));
-  // Checkouts that a review of a branch or a pull request left behind.
+  // Snapshots that a review of any repository left behind, this
+  // repository's temporary refs, and old Go linter cache folders, all at
+  // once. The trim runs here too, so the cache shrinks for a developer who
+  // no longer reviews Go code. It never throws.
   const root = await findRepoRoot(global.cwd).catch(() => null);
-  if (root !== null) await Promise.all([sweepCheckouts(root), sweepTempRefs(root)]);
+  if (root !== null) await Promise.all([sweepCheckouts(), sweepTempRefs(root), trimGolangciCaches(laptopScratch())]);
   const scope = scopeFrom(bools, values);
+  if (bools.has(TRACKED_ONLY)) scope.trackedOnly = true;
+  if (bools.has(COMMITTED)) scope.committed = true;
   if (!agent) {
     return runReview({
       flags: global,
@@ -166,6 +228,10 @@ export async function run(args: string[], drivers?: ReviewerDriver[]): Promise<n
       reportDir: values.get("--report-dir"),
       web: web === undefined ? undefined : web === "on",
       reviewerEffort,
+      intentFile: values.get("--intent-file"),
+      stages: stages as ReviewOptions["stages"],
+      reuse,
+      fresh,
       drivers,
     });
   }
@@ -227,6 +293,7 @@ async function runAgent(flags: GlobalFlags, scope: ChangeScope, only: string | u
   }, async (p) => {
     announceRepoFiles(p.repoRoot);
     if (p.scan === null) { nothingToReview(p.change); return; }
+    progress(flags)(reviewScopeLine(p.change, p.secrets));
     await writeBrief(p, flags, noGraph, scope);
   });
   return EXIT_OK;
@@ -582,7 +649,9 @@ function finalizeOnVersion(version: unknown, args: string[], path: string | unde
   const given = dash !== -1 ? args.slice(0, dash) : path === undefined ? args : args.filter((a, i) => i !== args.indexOf(path));
   // --run chose the run here; the child gets that run's findings path instead,
   // and a version from before --run would not know the flag.
-  const flags = given.filter((a, i) => a !== "--run" && given[i - 1] !== "--run" && !a.startsWith("--run="));
+  // --stages changes nothing in a finalize, and a version from before it
+  // would not know the flag either.
+  const flags = given.filter((a, i) => a !== "--run" && given[i - 1] !== "--run" && !a.startsWith("--run=") && a !== STAGES && given[i - 1] !== STAGES && !a.startsWith(`${STAGES}=`));
   // The launcher would have named the runtime it starts; the child is told
   // the same, so it counts as the installed runtime it is.
   const env = launcherStarted() ? { ...process.env, OPENQODEX_LAUNCHER: bin } : process.env;
@@ -617,6 +686,7 @@ async function checkTargetCheckout(target: RunTarget): Promise<void> {
 }
 
 async function runFinalize(flags: GlobalFlags, path: string | undefined, all: boolean, args: string[], handedOff: boolean, runId: string | undefined): Promise<number> {
+  const finalizeStartedAt = Date.now();
   // Refused before any config is read: a checkout's root config is the target's.
   const owner = checkoutOwner(await findRepoRoot(flags.cwd));
   if (owner !== null) throw new OpenQodexError(`this folder is the temporary checkout of a review; run finalize from ${owner}`);
@@ -660,10 +730,27 @@ async function runFinalize(flags: GlobalFlags, path: string | undefined, all: bo
   const change = target
     ? await getTreeChange({ repoRoot, baseRef: target.base_ref, baseSha: target.merge_base, headSha: target.head_sha, exclude: config.exclude })
     : (whole ?? (await getChange({ repoRoot, scope: runFile.scope as ChangeScope, exclude: config.exclude, defaultBase: config.defaultBase })));
+  const elapsedMs = (): number => {
+    const now = Date.now();
+    const created = Date.parse(manifest.created_at);
+    return Number.isFinite(created) && created <= now ? now - created : Math.max(0, now - finalizeStartedAt);
+  };
+  let finalizeHistoryDraft: ReviewHistoryDraft | null = null;
+  let rejected = false;
+  let threw = false;
   try {
+    let finalized: ReturnType<typeof finalizeReview>;
+    try {
+      finalized = finalizeReview({ change, scan, manifest, config, submission, wholeRepo: whole ?? undefined });
+    } catch (error) {
+      // A rejected findings file leaves the run open for the agent to fix and
+      // retry, so do not record it as a failed review in append-only history.
+      if (error instanceof OpenQodexError) rejected = true;
+      throw error;
+    }
     // A whole-repo run has no change to trace, so its report carries no blast radius.
     const report = {
-      ...finalizeReview({ change, scan, manifest, config, submission, wholeRepo: whole ?? undefined }),
+      ...finalized,
       impact: whole ? null : readImpact(repoRoot, dir),
       ...(manifest.instruction_files?.length ? { notes: instructionNotes(manifest.instruction_files) } : {}),
     };
@@ -687,10 +774,26 @@ async function runFinalize(flags: GlobalFlags, path: string | undefined, all: bo
     // Every output from one redaction pass. The secrets are gone from memory
     // by now; their saved fingerprints (scan.json, every line of a multi-line
     // secret included) redact the report, the paths and anything else printed.
-    const out = reviewOutputs({ report, display: verified ? savedDisplay(repoRoot, dir, change, record) : null, dir, redact: (text) => redactByFingerprint(text, scan.secretFingerprints), version: __OPENQODEX_VERSION__ });
+    const repoHistory = await readRepoHistorySummary(repoRoot).catch(() => null);
+    const out = reviewOutputs({ report, display: verified ? savedDisplay(repoRoot, dir, change, record) : null, dir, redact: (text) => redactByFingerprint(text, scan.secretFingerprints), version: __OPENQODEX_VERSION__, history: repoHistory });
     const { "report.html": html, ...files } = out.files;
     writeReportFiles(repoRoot, dir, files);
     if (!writeReportHtml((f) => writeReportFiles(repoRoot, dir, f, PRIVATE), html!)) {
+      finalizeHistoryDraft = {
+        v: 1,
+        type: "review",
+        run: basename(dir),
+        change: change.id,
+        base: whole ? (out.report.base.sha || null) : out.report.base.sha,
+        targetHead: target?.head_sha ?? null,
+        scope: whole ? "all" : target ? "target" : "change",
+        status: "incomplete",
+        verdict: "incomplete",
+        counts: emptyCounts(),
+        reviewer: hostAgent(),
+        mode: "one-step",
+        ms: elapsedMs(),
+      };
       await discard();
       return EXIT_TOOL_FAILED;
     }
@@ -708,8 +811,10 @@ async function runFinalize(flags: GlobalFlags, path: string | undefined, all: bo
       writeLatest(repoRoot, receipt);
       // A legacy record in the developer's home, so the push hooks accept this
       // review as before; only for a run this machine scanned (recordRun).
+      // It carries no policy: the agent reviewed, not the project's side by
+      // side set, so under a set the push hooks do not count it.
       try {
-        if (verified) writeHomeReceipt(openqodexHomeDir(), repoRoot, gateReceipt(out.report, "legacy", relative(repoRoot, dir), paths.html));
+        if (verified) writeHomeReceipt(openqodexHomeDir(), repoRoot, gateReceipt(out.report, "legacy", relative(repoRoot, dir), paths.html, undefined, { change }));
         else warn("openqodex: this review is not recorded for the push hooks: its scan was not run by review --agent on this machine, or its files changed since; run openqodex review");
       } catch (error) {
         warn(`openqodex: could not record this review for the push hooks: ${(error as Error).message.split("\n")[0]}`);
@@ -724,12 +829,59 @@ async function runFinalize(flags: GlobalFlags, path: string | undefined, all: bo
     }
     await discard();
     emitReview(out.report, flags, repoRoot, paths);
+    finalizeHistoryDraft = {
+      v: 1,
+      type: "review",
+      run: basename(dir),
+      change: change.id,
+      base: whole ? (out.report.base.sha || null) : out.report.base.sha,
+      targetHead: target?.head_sha ?? null,
+      scope: whole ? "all" : target ? "target" : "change",
+      status: "complete",
+      verdict: out.report.verdict,
+      counts: severityCounts(out.report),
+      reviewer: hostAgent(),
+      mode: "one-step",
+      ms: elapsedMs(),
+    };
     const exitCode = exitFor(report);
     // The process that writes the report owns the review's usage data: a
     // finalize handed here by another version records it, its parent does not.
-    recordEvent("review.completed", () => reviewProps({ mode: "agent", scope: whole ? "all" : target ? "target" : "change", fromInit: false, ended: "finished", cleanupFailed: false, exitCode, reviewer: hostAgent(), report: { ...report, timings: undefined } }));
+    recordEvent("review.completed", () => reviewProps({ mode: "agent", scope: whole ? "all" : target ? "target" : "change", fromInit: false, ended: "finished", cleanupFailed: false, exitCode, reviewer: hostAgent() ?? (process.env.ANTIGRAVITY_AGENT !== undefined && process.env.ANTIGRAVITY_AGENT !== "" ? "antigravity" : null), report: { ...report, timings: undefined } }));
     return exitCode;
-  } finally { removeDiffs(change); }
+  } catch (error) {
+    if (!rejected) threw = true;
+    throw error;
+  } finally {
+    removeDiffs(change);
+    if (!rejected) {
+      try {
+        const draft: ReviewHistoryDraft | null =
+          finalizeHistoryDraft ??
+          (threw
+            ? {
+                v: 1,
+                type: "review",
+                run: basename(dir),
+                change: change.id,
+                base: whole ? (change.baseSha || null) : change.baseSha,
+                targetHead: target?.head_sha ?? null,
+                scope: whole ? "all" : target ? "target" : "change",
+                status: "failed",
+                verdict: null,
+                counts: null,
+                reviewer: hostAgent(),
+                mode: "one-step",
+                ms: elapsedMs(),
+              }
+            : null);
+        const history = await resolveReviewHistoryLine(repoRoot, draft).catch(() => null);
+        await cleanup({ repoRoot, home: openqodexHomeDir(), history, warn });
+      } catch {
+        // cleanup() already warns once; never replace the original error or exit code.
+      }
+    }
+  }
 }
 
 // The code report.html shows for a two-step review whose run files the

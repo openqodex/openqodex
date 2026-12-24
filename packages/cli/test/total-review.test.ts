@@ -109,6 +109,8 @@
 //     because the message was cut or folded onto one line before redaction.
 // 41. On Windows the reviewer loses its path (named `Path` there), its home
 //     folder or what starts a program.
+// 44. A reused --report-dir keeps an earlier review's verdicts.json or
+//     rounds.json after a one-step or unavailable run (issue 524).
 import { stagedFake, stagedAnswer } from "../../review/test/staged-fake.js";
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -120,7 +122,7 @@ import type { Report } from "@openqodex/core";
 import { parseFlags } from "../src/flags.js";
 import { DEPTH_ENV, DELIVER_LINES, TIMED_OUT, claudeDriver, classify, deliverRanges, killGroup, redactSnapshot, reviewerEnv, spawnGroup } from "@openqodex/review";
 import type { ReviewerDriver, ReviewerSession, ToolCall, Turn } from "@openqodex/review";
-import { runReview } from "../src/review-run.js";
+import { RUN_BRIEF_FILE_RE, RUN_DIGEST_FILE_RE, RUN_DIRS, RUN_FILES, RUN_SEAT_DIR_RE, SEAT_FILES, runReview } from "../src/review-run.js";
 import { run as reviewCommand } from "../src/commands/review.js";
 import { readHomeReceipt } from "../src/receipts.js";
 import { cli, sandbox } from "./init-helpers.js";
@@ -702,7 +704,7 @@ describe("what leaves the process", () => {
   it("15. every file of the run folder is readable by its owner only", async () => {
     const dir = repo();
     expect(await review(dir, fake([good]))).toBe(0);
-    const run = join(dir, ".openqodex/reviews", readdirSync(join(dir, ".openqodex/reviews"))[0]!);
+    const run = join(dir, ".openqodex/reviews", readdirSync(join(dir, ".openqodex/reviews")).filter((n) => n !== "history")[0]!);
     const files = readdirSync(run);
     expect(files).toEqual(expect.arrayContaining(["brief.md", "scan.json", "submission.json", "trace.json", "report.md", "usage.json"]));
     for (const name of files) {
@@ -745,7 +747,7 @@ describe("21. secrets outside file contents", () => {
     return runReview({ flags: global, scope: {}, noGraph: true, only: "sqllint,gitleaks", reviewer: "auto", timeoutMs: 60_000, drivers: [driver] });
   };
   const runFiles = (dir: string) => {
-    const run = join(dir, ".openqodex/reviews", readdirSync(join(dir, ".openqodex/reviews"))[0]!);
+    const run = join(dir, ".openqodex/reviews", readdirSync(join(dir, ".openqodex/reviews")).filter((n) => n !== "history")[0]!);
     return readdirSync(run, { recursive: true }).map(String).filter((n) => statSync(join(run, n)).isFile()).map((n) => readFileSync(join(run, n), "utf8")).join("\n");
   };
 
@@ -776,7 +778,7 @@ describe("21. secrets outside file contents", () => {
     // correction round saves an answer with it.
     const keyed: Answer = (text) => ({ finalText: JSON.stringify({ ...(JSON.parse(submission(text, { findings: [] })) as object), [key]: 0 }) });
     expect(await reviewWithGitleaks(dir, fake([keyed]))).toBe(2);
-    const run = join(dir, ".openqodex/reviews", readdirSync(join(dir, ".openqodex/reviews"))[0]!);
+    const run = join(dir, ".openqodex/reviews", readdirSync(join(dir, ".openqodex/reviews")).filter((n) => n !== "history")[0]!);
     const rounds = JSON.parse(readFileSync(join(run, "rounds.json"), "utf8")) as { answer: Record<string, unknown> }[];
     expect(rounds.length).toBeGreaterThan(0);
     for (const r of rounds) expect(Object.keys(r.answer)).toContain("[redacted]");
@@ -829,7 +831,7 @@ describe("22, 23, 24. ranges the brief could not carry", () => {
     expect(report.completion?.status).toBe("incomplete");
     expect(report.completion?.missing.join("\n")).toMatch(/big\.txt:\d+-\d+/);
     expect(report.findings.map((f) => f.title)).toEqual(["Admin function callable by anyone"]);
-    const md = readFileSync(join(dir, ".openqodex/reviews", readdirSync(join(dir, ".openqodex/reviews"))[0]!, "report.md"), "utf8");
+    const md = readFileSync(join(dir, ".openqodex/reviews", readdirSync(join(dir, ".openqodex/reviews")).filter((n) => n !== "history")[0]!, "report.md"), "utf8");
     expect(md).toContain("Admin function callable by anyone");
     // The home record of an incomplete run says incomplete and carries no
     // verdict: it never counts as a review and never blocks (the push gate's rule).
@@ -861,7 +863,7 @@ describe("28, 29. a reviewer whose trace is not complete (Codex)", () => {
     ],
   });
   const untraced = (answers: Answer[]): Fake => Object.assign(fake(answers), { name: "codex", traced: false });
-  const runDir = (dir: string) => join(dir, ".openqodex/reviews", readdirSync(join(dir, ".openqodex/reviews"))[0]!);
+  const runDir = (dir: string) => join(dir, ".openqodex/reviews", readdirSync(join(dir, ".openqodex/reviews")).filter((n) => n !== "history")[0]!);
 
   it("28. completes from the brief and both delivery rounds, keeps its commands as a diagnostic list, and says reads were not recorded", async () => {
     const driver = untraced([claims]);
@@ -1202,14 +1204,14 @@ describe("the Action's review flags", () => {
     writeFileSync(join(planted, "report.md"), "# PLANTED\n");
     const folder = join(tempDir("oq-report-dir-"), "review");
     expect(await withOptions(dir, fake([good]), { reportDir: folder })).toBe(0);
-    expect(readdirSync(folder).sort()).toEqual(["brief.md", "briefs", "impact.json", "manifest.json", "report.html", "report.json", "report.md", "report.sarif", "reviewer.json", "rounds.json", "scan.json", "submission.json", "trace.json", "units.json", "usage.json"]);
+    expect(readdirSync(folder).sort()).toEqual(["brief.md", "briefs", "impact.json", "manifest.json", "report.html", "report.json", "report.md", "report.sarif", "reviewer.json", "rounds.json", "scan.json", "submission.json", "trace.json", "units.json", "usage.json", "verdicts.json"]);
     const report = JSON.parse(readFileSync(join(folder, "report.json"), "utf8")) as Report;
     expect(report.completion?.status).toBe("complete");
     expect(report).toEqual(JSON.parse(out) as Report);
     expect(readFileSync(join(folder, "report.md"), "utf8")).not.toContain("PLANTED");
     const reviewer = JSON.parse(readFileSync(join(folder, "reviewer.json"), "utf8"));
     expect(reviewer).toMatchObject({ started: true, driver: "claude", version: "9.9.9" });
-    expect(reviewer.sessions.map((s: { role: string }) => s.role)).toEqual(["finder:u1:local", "finder:u1:contracts", "verifier:1"]);
+    expect(reviewer.sessions.map((s: { role: string }) => s.role)).toEqual(["finder:u1:all", "verifier:u1:1"]);
     for (const f of readdirSync(folder, { recursive: true })) {
       const item = statSync(join(folder, String(f)));
       expect(item.mode & 0o777).toBe(item.isDirectory() ? 0o700 : 0o600);
@@ -1354,6 +1356,286 @@ describe("36. every correction round beside the report", () => {
   });
 });
 
+// A reused --report-dir is read as the latest run's folder. A review into
+// one clears earlier OpenQodex run files and subfolders (briefs, digests,
+// seats) before writing the new run's outputs, including on unavailable or
+// nothing endings, while leaving unrelated files and symlinks alone (issue 588).
+describe("44. a reused --report-dir", () => {
+  const runInto = (dir: string, driver: ReviewerDriver, reportDir: string, stages?: "one-step"): Promise<number> => {
+    const { global } = parseFlags(["--cwd", dir, "--no-color", "--format", "json"], {});
+    return runReview({ flags: global, scope: {}, noGraph: true, only: "sqllint", reviewer: "auto", timeoutMs: 60_000, drivers: [driver], reportDir, ...(stages ? { stages } : {}) });
+  };
+
+  it("keeps no earlier run's verdicts.json or rounds.json", async () => {
+    const dir = repo();
+    const folder = join(tempDir("oq-report-dir-"), "review");
+    // A staged review with a correction round writes both records.
+    expect(await runInto(dir, fake([noDisposition, good]), folder)).toBe(0);
+    expect((JSON.parse(readFileSync(join(folder, "verdicts.json"), "utf8")) as unknown[]).length).toBeGreaterThan(0);
+    expect((JSON.parse(readFileSync(join(folder, "rounds.json"), "utf8")) as unknown[]).length).toBeGreaterThan(0);
+    // The next review into the same folder is not staged and needs no round:
+    // each record says none, rather than keeping the earlier run's rows.
+    // --report-dir reads no settings from the checkout, so the one-step mode
+    // is asked for on the command line.
+    expect(await runInto(dir, fake([good]), folder, "one-step")).toBe(0);
+    expect(JSON.parse(readFileSync(join(folder, "verdicts.json"), "utf8"))).toEqual([]);
+    expect(JSON.parse(readFileSync(join(folder, "rounds.json"), "utf8"))).toEqual([]);
+  });
+
+  it("clears all earlier run files and subfolders beside an unavailable run while keeping unrelated files", async () => {
+    const dir = repo();
+    const folder = join(tempDir("oq-report-dir-"), "review");
+    expect(await runInto(dir, fake([noDisposition, good]), folder)).toBe(0);
+    writeFileSync(join(folder, "notes.txt"), "keep me\n");
+    mkdirSync(join(folder, "digests"), { recursive: true });
+    writeFileSync(join(folder, "digests", "u1.md"), "stale digest\n");
+    mkdirSync(join(folder, "seats", "1-claude"), { recursive: true });
+    writeFileSync(join(folder, "seats", "1-claude", "reviewer.json"), "{}\n");
+    expect(existsSync(join(folder, "report.json"))).toBe(true);
+    expect(existsSync(join(folder, "units.json"))).toBe(true);
+    expect(existsSync(join(folder, "briefs"))).toBe(true);
+    const unavailable: ReviewerDriver = { ...fake([]), detect: async () => ({ ok: false, missing: "claude is not installed" }) };
+    expect(await runInto(dir, unavailable, folder)).toBe(2);
+    expect(readdirSync(folder).sort()).toEqual(["notes.txt", "report.html", "reviewer.json", "unchecked-candidates.json"]);
+    expect(readFileSync(join(folder, "notes.txt"), "utf8")).toBe("keep me\n");
+  });
+
+  it("clears staged and side-by-side folders beside a one-step review and clears unchecked-candidates.json beside a completed review", async () => {
+    const dir = repo();
+    const folder = join(tempDir("oq-report-dir-"), "review");
+    const unavailable: ReviewerDriver = { ...fake([]), detect: async () => ({ ok: false, missing: "claude is not installed" }) };
+    expect(await runInto(dir, unavailable, folder)).toBe(2);
+    expect(existsSync(join(folder, "unchecked-candidates.json"))).toBe(true);
+    expect(await runInto(dir, fake([noDisposition, good]), folder)).toBe(0);
+    expect(existsSync(join(folder, "unchecked-candidates.json"))).toBe(false);
+    mkdirSync(join(folder, "digests"), { recursive: true });
+    writeFileSync(join(folder, "digests", "u1.md"), "stale digest\n");
+    mkdirSync(join(folder, "seats", "1-claude"), { recursive: true });
+    writeFileSync(join(folder, "seats", "1-claude", "reviewer.json"), "{}\n");
+    expect(await runInto(dir, fake([good]), folder, "one-step")).toBe(0);
+    for (const stale of ["units.json", "digests", "briefs", "seats", "unchecked-candidates.json"]) {
+      expect(existsSync(join(folder, stale)), stale).toBe(false);
+    }
+    expect(JSON.parse(readFileSync(join(folder, "verdicts.json"), "utf8"))).toEqual([]);
+    expect(JSON.parse(readFileSync(join(folder, "rounds.json"), "utf8"))).toEqual([]);
+  });
+
+  it("clears earlier run files and subfolders when the next run has nothing to review", async () => {
+    const dir = repo();
+    const folder = join(tempDir("oq-report-dir-"), "review");
+    expect(await runInto(dir, fake([noDisposition, good]), folder)).toBe(0);
+    writeFileSync(join(folder, "notes.txt"), "keep me\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-qm", "Clean");
+    expect(await runInto(dir, fake([good]), folder)).toBe(0);
+    expect(readdirSync(folder)).toEqual(["notes.txt"]);
+  });
+
+  it("refuses a symlink in a reused --report-dir before deleting earlier run files", async () => {
+    const dir = repo();
+    const folder = join(tempDir("oq-report-dir-"), "review");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "reviewer.json"), "{\"started\":true}\n");
+    writeFileSync(join(folder, "report.json"), "{\"stale\":true}\n");
+    const outside = join(tempDir("oq-outside-"), "target.json");
+    writeFileSync(outside, "untouched\n");
+    symlinkSync(outside, join(folder, "scan.json"));
+    await expect(runInto(dir, fake([good]), folder)).rejects.toThrow(/symbolic link/);
+    expect(readFileSync(join(folder, "report.json"), "utf8")).toBe("{\"stale\":true}\n");
+    expect(readFileSync(outside, "utf8")).toBe("untouched\n");
+  });
+
+  it("keeps developer files inside briefs/, digests/ and seats/ at every depth while clearing OpenQodex files and empty subfolders", async () => {
+    const folder = join(tempDir("oq-report-dir-"), "review");
+    mkdirSync(join(folder, "briefs", "sub"), { recursive: true });
+    mkdirSync(join(folder, "digests", "sub"), { recursive: true });
+    mkdirSync(join(folder, "seats", "sub"), { recursive: true });
+    mkdirSync(join(folder, "seats", "1-claude", "briefs"), { recursive: true });
+    mkdirSync(join(folder, "seats", "1-claude", "sub"), { recursive: true });
+    mkdirSync(join(folder, "seats", "2-codex", "briefs"), { recursive: true });
+
+    // Stale OpenQodex files across top-level and subfolders.
+    writeFileSync(join(folder, "reviewer.json"), "{\"started\":true}\n");
+    writeFileSync(join(folder, "units.json"), "[]\n");
+    writeFileSync(join(folder, "briefs", "finder-u1-all.md"), "stale finder brief\n");
+    writeFileSync(join(folder, "digests", "u1.md"), "stale digest\n");
+    writeFileSync(join(folder, "seats", "1-claude", "reviewer.json"), "{\"started\":true}\n");
+    writeFileSync(join(folder, "seats", "1-claude", "briefs", "verifier-u1-1.md"), "stale seat brief\n");
+    writeFileSync(join(folder, "seats", "2-codex", "reviewer.json"), "{\"started\":true}\n");
+    writeFileSync(join(folder, "seats", "2-codex", "briefs", "finder-u1-all.md"), "stale codex brief\n");
+
+    // Developer's own files at every depth inside RUN_DIRS and top level.
+    const keep: [string, string][] = [
+      ["mynotes.txt", "top-level note\n"],
+      ["briefs/notes.txt", "briefs note\n"],
+      ["briefs/design.md", "briefs design\n"],
+      ["briefs/sub/keep.md", "nested brief\n"],
+      ["digests/summary.md", "developer digest\n"],
+      ["digests/sub/keep.md", "nested digest\n"],
+      ["seats/plan.md", "developer seat plan\n"],
+      ["seats/sub/keep.md", "nested seat folder\n"],
+      ["seats/1-claude/notes.txt", "seat note\n"],
+      ["seats/1-claude/sub/keep.md", "nested seat note\n"],
+      ["seats/1-claude/briefs/my-brief.md", "seat user brief\n"],
+    ];
+    for (const [rel, body] of keep) writeFileSync(join(folder, rel), body);
+
+    const clean = repo();
+    git(clean, "add", "-A");
+    git(clean, "commit", "-qm", "Clean");
+    expect(await runInto(clean, fake([good]), folder)).toBe(0);
+
+    // Every stale OpenQodex file and the now-empty 2-codex seat folder are gone.
+    for (const gone of [
+      "reviewer.json",
+      "units.json",
+      "briefs/finder-u1-all.md",
+      "digests/u1.md",
+      "seats/1-claude/reviewer.json",
+      "seats/1-claude/briefs/verifier-u1-1.md",
+      "seats/2-codex",
+    ]) {
+      expect(existsSync(join(folder, gone)), gone).toBe(false);
+    }
+
+    // Every developer file survived untouched.
+    for (const [rel, body] of keep) {
+      expect(readFileSync(join(folder, rel), "utf8"), rel).toBe(body);
+    }
+  });
+
+  it("removes nested OpenQodex-named symlinks inside briefs/ and seats/ without touching outside targets or unrelated symlinks", async () => {
+    const folder = join(tempDir("oq-report-dir-"), "review");
+    mkdirSync(join(folder, "briefs"), { recursive: true });
+    mkdirSync(join(folder, "seats"), { recursive: true });
+    writeFileSync(join(folder, "reviewer.json"), "{\"started\":true}\n");
+    const outsideDir = tempDir("oq-outside-");
+    const outsideFile = join(outsideDir, "secret.md");
+    const outsideSub = join(outsideDir, "sub");
+    mkdirSync(outsideSub, { recursive: true });
+    writeFileSync(outsideFile, "keep file\n");
+    writeFileSync(join(outsideSub, "nested.txt"), "keep folder\n");
+    symlinkSync(outsideFile, join(folder, "briefs", "finder-u1-all.md"));
+    symlinkSync(outsideFile, join(folder, "briefs", "notes.md"));
+    symlinkSync(outsideSub, join(folder, "seats", "1-claude"));
+    const clean = repo();
+    git(clean, "add", "-A");
+    git(clean, "commit", "-qm", "Clean");
+    expect(await runInto(clean, fake([good]), folder)).toBe(0);
+    expect(existsSync(join(folder, "briefs", "finder-u1-all.md"))).toBe(false);
+    expect(existsSync(join(folder, "briefs", "notes.md"))).toBe(true);
+    expect(existsSync(join(folder, "seats"))).toBe(false);
+    expect(readFileSync(outsideFile, "utf8")).toBe("keep file\n");
+    expect(readFileSync(join(outsideSub, "nested.txt"), "utf8")).toBe("keep folder\n");
+  });
+
+  it("leaves a --report-dir without an OpenQodex reviewer.json untouched", async () => {
+    const dir = repo();
+    const folder = join(tempDir("oq-report-dir-"), "dev-folder");
+    mkdirSync(join(folder, "briefs"), { recursive: true });
+    mkdirSync(join(folder, "digests"), { recursive: true });
+    mkdirSync(join(folder, "seats"), { recursive: true });
+    writeFileSync(join(folder, "briefs", "spec.md"), "developer brief\n");
+    writeFileSync(join(folder, "digests", "summary.md"), "developer digest\n");
+    writeFileSync(join(folder, "seats", "plan.md"), "developer seats\n");
+    writeFileSync(join(folder, "units.json"), "{\"mine\":true}\n");
+    // No reviewer.json: a nothing-to-review run must not delete anything.
+    const clean = repo();
+    git(clean, "add", "-A");
+    git(clean, "commit", "-qm", "Clean");
+    expect(await runInto(clean, fake([good]), folder)).toBe(0);
+    expect(readFileSync(join(folder, "briefs", "spec.md"), "utf8")).toBe("developer brief\n");
+    expect(readFileSync(join(folder, "digests", "summary.md"), "utf8")).toBe("developer digest\n");
+    expect(readFileSync(join(folder, "seats", "plan.md"), "utf8")).toBe("developer seats\n");
+    expect(readFileSync(join(folder, "units.json"), "utf8")).toBe("{\"mine\":true}\n");
+    // Non-OpenQodex reviewer.json (missing boolean `started`): still untouched on unavailable.
+    writeFileSync(join(folder, "reviewer.json"), "{\"owner\":\"team\"}\n");
+    const unavailable: ReviewerDriver = { ...fake([]), detect: async () => ({ ok: false, missing: "claude is not installed" }) };
+    expect(await runInto(dir, unavailable, folder)).toBe(2);
+    expect(readFileSync(join(folder, "briefs", "spec.md"), "utf8")).toBe("developer brief\n");
+    expect(readFileSync(join(folder, "digests", "summary.md"), "utf8")).toBe("developer digest\n");
+    expect(readFileSync(join(folder, "seats", "plan.md"), "utf8")).toBe("developer seats\n");
+    expect(readFileSync(join(folder, "units.json"), "utf8")).toBe("{\"mine\":true}\n");
+  });
+
+  it("never clears a --report-dir inside repoRoot and warns once on stderr", async () => {
+    const dir = repo();
+    mkdirSync(join(dir, "briefs"), { recursive: true });
+    writeFileSync(join(dir, "briefs", "design.md"), "keep me\n");
+    // Even if an earlier reviewer.json sits in the repo folder, never delete inside repoRoot.
+    writeFileSync(join(dir, "reviewer.json"), "{\"started\":true}\n");
+    git(dir, "add", "briefs/design.md", "reviewer.json");
+    git(dir, "commit", "-qm", "Add repo briefs");
+    const unavailable: ReviewerDriver = { ...fake([]), detect: async () => ({ ok: false, missing: "claude is not installed" }) };
+    err = "";
+    expect(await runInto(dir, unavailable, dir)).toBe(2);
+    expect(readFileSync(join(dir, "briefs", "design.md"), "utf8")).toBe("keep me\n");
+    expect(err.match(/is inside the repository; skipping cleanup of earlier files/g)).toHaveLength(1);
+  });
+
+  it("warns on stderr with the path when clearing a stale entry fails", async () => {
+    const dir = repo();
+    const folder = join(tempDir("oq-report-dir-"), "review");
+    mkdirSync(join(folder, "units.json"), { recursive: true });
+    writeFileSync(join(folder, "reviewer.json"), "{\"started\":true}\n");
+    const unavailable: ReviewerDriver = { ...fake([]), detect: async () => ({ ok: false, missing: "claude is not installed" }) };
+    err = "";
+    expect(await runInto(dir, unavailable, folder)).toBe(2);
+    expect(err).toContain(`could not remove ${join(folder, "units.json")}`);
+  });
+
+  it("staged and side-by-side runs write no entry outside RUN_FILES, RUN_DIRS and their clearing patterns", async () => {
+    const allowed = new Set<string>([...RUN_FILES, ...RUN_DIRS]);
+    const seatAllowed = new Set<string>([...SEAT_FILES, "briefs"]);
+    const checkSubfolders = (root: string): void => {
+      if (existsSync(join(root, "briefs"))) {
+        for (const f of readdirSync(join(root, "briefs"))) expect(RUN_BRIEF_FILE_RE.test(f), `unexpected brief: ${f}`).toBe(true);
+      }
+      if (existsSync(join(root, "digests"))) {
+        for (const f of readdirSync(join(root, "digests"))) expect(RUN_DIGEST_FILE_RE.test(f), `unexpected digest: ${f}`).toBe(true);
+      }
+      if (existsSync(join(root, "seats"))) {
+        for (const seat of readdirSync(join(root, "seats"))) {
+          expect(RUN_SEAT_DIR_RE.test(seat), `unexpected seat dir: ${seat}`).toBe(true);
+          for (const entry of readdirSync(join(root, "seats", seat))) {
+            expect(seatAllowed.has(entry), `unexpected seat entry: ${seat}/${entry}`).toBe(true);
+            if (entry === "briefs") {
+              for (const f of readdirSync(join(root, "seats", seat, "briefs"))) {
+                expect(RUN_BRIEF_FILE_RE.test(f), `unexpected seat brief: ${seat}/briefs/${f}`).toBe(true);
+              }
+            }
+          }
+        }
+      }
+    };
+    // Staged single-reviewer run.
+    const stagedFolder = join(tempDir("oq-report-dir-"), "staged");
+    expect(await runInto(repo(), fake([noDisposition, good]), stagedFolder)).toBe(0);
+    const stagedEntries = readdirSync(stagedFolder);
+    expect(stagedEntries.length).toBeGreaterThan(0);
+    for (const entry of stagedEntries) expect(allowed.has(entry), `unexpected staged entry: ${entry}`).toBe(true);
+    checkSubfolders(stagedFolder);
+    // Side-by-side staged run.
+    const sbsFolder = join(tempDir("oq-report-dir-"), "sbs");
+    const second: ReviewerDriver = { ...fake([good]), name: "codex" };
+    const { global } = parseFlags(["--cwd", repo(), "--no-color", "--format", "json"], {});
+    expect(await runReview({
+      flags: global,
+      scope: {},
+      noGraph: true,
+      only: "sqllint",
+      timeoutMs: 60_000,
+      drivers: [fake([good]), second],
+      sideBySide: [{ tool: "claude" }, { tool: "codex" }],
+      reportDir: sbsFolder,
+    })).toBe(0);
+    const sbsEntries = readdirSync(sbsFolder);
+    expect(sbsEntries).toContain("seats");
+    for (const entry of sbsEntries) expect(allowed.has(entry), `unexpected side-by-side entry: ${entry}`).toBe(true);
+    checkSubfolders(sbsFolder);
+  });
+});
+
 describe("37, 38, 39. the review's time cap", () => {
   // These regressions measure the single-pass delivery or deadline.
   beforeEach(() => { singleSession = true; });
@@ -1412,17 +1694,18 @@ describe("37, 38, 39. the review's time cap", () => {
     }
   });
 
-  it("4, 39. a reviewer that never answers is stopped at --timeout 1, exits 2, says so on the terminal and in the report and leaves no snapshot", async () => {
+  it("4, 39. a reviewer that never answers is stopped at --timeout 5, exits 2, says so on the terminal and in the report and leaves no snapshot", async () => {
     const driver = fake([() => new Promise(() => {})]);
-    const r = await typed(driver, ["--timeout", "1"]);
+    const r = await typed(driver, ["--timeout", "5"]);
     expect(r.code).toBe(2);
     expect(driver.closed).toBe(1);
     expect(checkouts()).toEqual([]);
-    expect(err).toContain(`openqodex: ${capLine("1 second")}`);
+    expect(err).toContain(`openqodex: ${capLine("5 second")}`);
     const report = JSON.parse(readFileSync(join(r.folder, "report.json"), "utf8")) as Report;
     expect(report.verdict).toBe("incomplete");
-    expect(report.completion?.missing).toContain(capLine("1 second"));
-    expect(out).toContain(`Missing: ${capLine("1 second")}`);
+    expect(report.completion?.missing).toContain(capLine("5 second"));
+    expect(out).toContain("Review incomplete: the reviewer timed out at the 5 second cap");
+    expect(out).toContain("Run again with more time: openqodex review --timeout 3600");
   });
 });
 

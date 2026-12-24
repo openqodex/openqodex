@@ -1,4 +1,4 @@
-// ShellCheck adapter (shell script lint). Runs `shellcheck -f json
+// ShellCheck adapter (shell script lint). Runs `shellcheck --norc -f json
 // <files>` against the changed shell scripts in the working tree and
 // normalizes the vendor JSON into StaticFinding[]. Catches the
 // dangerous shell footguns: unquoted expansions (word-splitting /
@@ -49,10 +49,13 @@ export async function runShellcheck(args: {
   if (scripts.length === 0) return { findings: [], error: null };
   if (!args.tool) return { findings: [], error: "not installed" };
 
+  // --norc: never load an untrusted .shellcheckrc from the repository, which
+  // could set external-sources=true and source-path=/ to read arbitrary files
+  // on the host.
   // -f json gives the array form (not json1's wrapped object);
   // --severity=style emits every level so our mapping decides what
   // matters, not shellcheck.
-  const cliArgs = (files: string[]): string[] => ["-f", "json", "--severity=style", "--", ...files];
+  const cliArgs = (files: string[]): string[] => ["--norc", "-f", "json", "--severity=style", "--", ...files];
 
   // One process per chunk of files, so a whole-repo file list stays under
   // the argument limit; the findings of every chunk are merged.
@@ -70,7 +73,7 @@ export async function runShellcheck(args: {
     return { findings, error: null };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { findings: [], error: message.slice(0, 300) };
+    return { findings: [], error: message };
   }
 }
 

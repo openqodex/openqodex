@@ -142,7 +142,8 @@ describe("7. the result's renderers", () => {
   it("print the model line in markdown, carry the record in SARIF and JSON", () => {
     const record = modelRecord(evidence());
     const render = reviewRender(modelReport(report, record));
-    expect(render.markdown()).toContain("Reviewed by a model reviewer, m-1, 2 calls, tokens in 3,000, out 300, cost $0.02");
+    expect(render.markdown()).toContain("Reviewed by a model reviewer, m-1, 2 calls, 3,300 tokens \\(3,000 in, 300 out\\)");
+    expect(render.markdown()).not.toContain("$0.02");
     expect(render.markdown()).not.toMatch(/^Reviewer: /m);
     expect(JSON.parse(render.sarif()).runs[0].properties.completion).toEqual(record);
     expect(JSON.parse(render.json()).completion).toEqual(record);

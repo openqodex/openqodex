@@ -38,7 +38,7 @@ async function staged(f: Fixture, instructions: string, raised?: { owner: (h: Hu
         finders++;
         const ids = b.unit.hunks.map((h) => h.id);
         const own = raised && b.unit.hunks.some(raised.owner);
-        answer = { version: "find-1", change_id: f.change.id, unit: b.unit.id, examined: ids, analysis: ids.map((hunk) => ({ hunk, changed: "Values changed.", could_break: "Unsafe inputs." })), candidates: own ? [{ ...candidate("a.txt"), evidence: [{ file_path: "a.txt", line_number: 1, quote: raised!.quote }] }] : [] } satisfies FindAnswer;
+        answer = { version: "find-2", change_id: f.change.id, unit: b.unit.id, examined: ids, analysis: (ids.length ? [{ hunks: ids, changed: "Values changed.", could_break: "Unsafe inputs.", outcome: "ruled_out" as const, why: "No defect here." }] : []), candidates: own ? [{ ...candidate("a.txt"), evidence: [{ file_path: "a.txt", line_number: 1, quote: raised!.quote }] }] : [] } satisfies FindAnswer;
       } else {
         batches.push(b.batch!);
         answer = { version: "verify-1", change_id: f.change.id, verdicts: b.batch!.candidates.map((c) => verdict(c)) };
@@ -185,7 +185,7 @@ it("R5.7 reads a 20 MB cited line once for fifty citations of it", () => {
   const read = fragmentSnapshotText(f.dir);
   const unit: ReviewUnit = { id: "u1", files: ["a.txt"], hunks: [{ id: "h1", path: "a.txt", start: 1, end: 3, deletion: false }], diffBytes: 0 };
   const candidates = Array.from({ length: 17 }, (_, i) => ({ ...candidate("a.txt"), line_number: 2, evidence: [0, 1, 2].map((k) => ({ file_path: "a.txt", line_number: 2, quote: words[i * 3 + k]! })) }));
-  const answer = { version: "find-1", change_id: f.change.id, unit: "u1", examined: ["h1"], analysis: [{ hunk: "h1", changed: "Values changed.", could_break: "Unsafe inputs." }], candidates };
+  const answer = { version: "find-2", change_id: f.change.id, unit: "u1", examined: ["h1"], analysis: [{ hunks: ["h1"], changed: "Values changed.", could_break: "Unsafe inputs.", outcome: "ruled_out" as const, why: "No defect here." }], candidates };
   // The line index reads the file once; only the reads after it are counted.
   expect(read.longLines!("a.txt", 1, 3)).toHaveLength(1);
   const before = snapshotReads.bytes;

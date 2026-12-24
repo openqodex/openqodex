@@ -72,11 +72,14 @@ export async function prepare(options = {}) {
   const user = join(work, "user");
   const temp = join(work, "tmp");
   for (const path of [home, user, temp]) mkdirSync(path);
-  const env = { ...process.env, HOME: user, OPENQODEX_HOME: home, TMPDIR: temp, OPENQODEX_AUTO_UPDATE: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", UV_CACHE_DIR: join(work, "uv-cache"), XDG_CACHE_HOME: join(work, "cache") };
+  const env = { ...process.env, HOME: user, OPENQODEX_HOME: home, TMPDIR: temp, OPENQODEX_AUTO_UPDATE: "0", OPENQODEX_TELEMETRY: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", UV_CACHE_DIR: join(work, "uv-cache"), XDG_CACHE_HOME: join(work, "cache") };
   for (const key of Object.keys(env)) {
     if (key.startsWith("GIT_") && !["GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"].includes(key)) delete env[key];
   }
-  for (const key of ["CLAUDECODE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "CODEX_SANDBOX", "CODEX_THREAD_ID", "OPENQODEX_REVIEW_DEPTH", "OPENQODEX_OFFLINE"]) delete env[key];
+  for (const key of [
+    "CLAUDECODE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "CODEX_SANDBOX", "CODEX_THREAD_ID", "OPENQODEX_REVIEW_DEPTH", "OPENQODEX_OFFLINE",
+    "CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "JENKINS_URL", "TF_BUILD", "TEAMCITY_VERSION", "BUILDKITE", "CODEBUILD_BUILD_ID", "BUILDER_OUTPUT",
+  ]) delete env[key];
   try {
     if (noBuild) {
       console.log("golden: skipping CLI build (--no-build)");
@@ -104,10 +107,18 @@ export async function prepare(options = {}) {
   }
 }
 
-export async function capture(prepared, destination) {
+export async function capture(prepared, destination, options = {}) {
   const { work, home, demo, env, cliBin } = prepared;
+  const order = options.drivers ?? drivers;
   const repoId = sha256(realpathSync(demo));
-  for (const driver of drivers) {
+  for (const driver of order) {
+    // Each golden driver runs with no prior repository history, graph cache or
+    // prepare stamp so recordings never depend on driver order or CI env vars.
+    rmSync(join(demo, ".openqodex", "reviews", "history"), { recursive: true, force: true });
+    rmSync(join(demo, ".openqodex", "graph"), { recursive: true, force: true });
+    rmSync(join(demo, ".git", "refs", "openqodex"), { recursive: true, force: true });
+    rmSync(join(home, "graph"), { recursive: true, force: true });
+    rmSync(join(home, "prepared.json"), { force: true });
     const provider = join(work, `provider-${driver}`);
     mkdirSync(provider);
     const source = join(here, "stand-ins", `${driver}.cjs`);
@@ -117,6 +128,11 @@ export async function capture(prepared, destination) {
     cpSync(join(here, "stand-ins/submission.json"), join(provider, "submission.json"));
     // The staged review's finders answer from the frozen planted locations.
     cpSync(join(here, "stand-ins/find-answers.json"), join(provider, "find-answers.json"));
+    // The demo's settings list the reviewer --reviewer names: a run outside
+    // the checkout's settings writes no push record, and the record is part
+    // of what this run pins. A review leaves .openqodex/ out of the change.
+    mkdirSync(join(demo, ".openqodex"), { recursive: true });
+    writeFileSync(join(demo, ".openqodex", "config.yaml"), `version: 1\nreview:\n  reviewers:\n    - tool: ${driver}\n`);
     const started = Date.now();
     const result = await command("env", ["-u", "CLAUDECODE", process.execPath, cliBin, "review", "--reviewer", driver, "--skip", SKIPPED, "--format", "json", "--no-color"], demo, { ...env, PATH: [provider, dirname(process.execPath), env.PATH].join(delimiter) });
     const reviewMs = Date.now() - started;
@@ -160,10 +176,11 @@ export async function capture(prepared, destination) {
 export async function record(destination = join(here, "expected"), options = {}) {
   const prepared = await prepare(options);
   const staging = join(prepared.work, "recording");
+  const order = options.drivers ?? drivers;
   try {
-    await capture(prepared, staging);
+    await capture(prepared, staging, { ...options, drivers: order });
     mkdirSync(destination, { recursive: true });
-    for (const driver of drivers) {
+    for (const driver of order) {
       // These are harness-owned recordings, never product data.
       rmSync(join(destination, driver), { recursive: true, force: true });
       cpSync(join(staging, driver), join(destination, driver), { recursive: true });

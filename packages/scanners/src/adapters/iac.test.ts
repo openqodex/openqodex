@@ -34,7 +34,8 @@
 //   7. A hostile file (deep braces, blocks left open, many heredoc words,
 //      deep indentation) makes the reading take more than linear time.
 import { describe, expect, it } from "vitest";
-import { anchorFinding, blockCause, moduleSources, moduleVerdict } from "./iac.js";
+import { LineSet } from "@openqodex/core";
+import { anchorFinding, blockCause, moduleSources, moduleVerdict, placeByBase } from "./iac.js";
 
 const tf = (...rows: string[]): string => `${rows.join("\n")}\n`;
 
@@ -309,11 +310,186 @@ describe("hostile files are read in linear time (7)", () => {
   ];
   for (const [what, text, kind] of cases) {
     it(what, () => {
-      const started = performance.now();
+      const before = process.cpuUsage();
       anchorFinding(text, kind === "terraform" ? "a.tf" : "a.yaml", 1, 3, ["x/[0]/y"]);
       blockCause(text, kind === "terraform" ? "a.tf" : "a.yaml", 1, 3);
       if (kind === "terraform") moduleSources(text, "a.tf");
-      expect(performance.now() - started).toBeLessThan(1000);
+      const used = process.cpuUsage(before);
+      expect((used.user + used.system) / 1000).toBeLessThan(1000);
     });
   }
+});
+
+describe("placeByBase (issue 74)", () => {
+  const f = (ruleId: string, lineStart: number, message: string) => ({
+    source: "trivy" as const,
+    ruleId,
+    filePath: "k8s/deploy.yaml",
+    lineStart,
+    lineEnd: lineStart,
+    severity: "high" as const,
+    message,
+    reference: null,
+  });
+
+  it("moves newly added whole-resource findings onto changed lines, drops pre-existing ones, and keeps counts", async () => {
+    const coverage = new Map([["k8s/deploy.yaml", new LineSet().add(14)]]);
+    let scannedBase = 0;
+    const result = await placeByBase({
+      candidates: [
+        { finding: f("KSV-0009", 5, "hostNetwork"), span: [5, 25], key: "hostNetwork" },
+        { finding: f("KSV-0011", 5, "cpu limit"), span: [5, 25], key: "cpu limit" },
+        { finding: f("KSV-0011", 5, "cpu limit"), span: [5, 25], key: "cpu limit" },
+      ],
+      coverage,
+      baseText: async () => "apiVersion: apps/v1\n",
+      scanBase: async () => {
+        scannedBase++;
+        // Base already had one KSV-0011, not two, and no KSV-0009.
+        return [{ ruleId: "KSV-0011", filePath: "k8s/deploy.yaml", key: "cpu limit" }];
+      },
+    });
+    expect(scannedBase).toBe(1);
+    expect(result.note).toBeNull();
+    expect(result.findings.map((x) => [x.ruleId, x.lineStart, x.lineEnd])).toEqual([
+      ["KSV-0009", 14, 14],
+      ["KSV-0011", 5, 5],
+      ["KSV-0011", 14, 14],
+    ]);
+  });
+
+  it("keeps original anchors and returns a note when base scan fails, and skips base scan when nothing is held", async () => {
+    const coverage = new Map([["k8s/deploy.yaml", new LineSet().add(14)]]);
+    const failed = await placeByBase({
+      candidates: [{ finding: f("KSV-0009", 5, "hostNetwork"), span: [5, 25], key: "hostNetwork" }],
+      coverage,
+      baseText: async () => "apiVersion: apps/v1\n",
+      scanBase: async () => null,
+    });
+    expect(failed.note).toContain("could not compare against base manifests");
+    expect(failed.findings[0]!.lineStart).toBe(5);
+
+    let called = false;
+    const alreadyChanged = await placeByBase({
+      candidates: [{ finding: f("KSV-0009", 14, "hostNetwork"), span: [5, 25], key: "hostNetwork" }],
+      coverage,
+      baseText: async () => "apiVersion: apps/v1\n",
+      scanBase: async () => {
+        called = true;
+        return [];
+      },
+    });
+    expect(called).toBe(false);
+    expect(alreadyChanged.findings[0]!.lineStart).toBe(14);
+  });
+
+  it("does not let an untouched resource or a fixed resource cancel a new finding, and skips comments when placing", async () => {
+    // 1. Untouched resource (lines 1-10) has KSV-0009 already in base; edited resource (lines 20-35) adds KSV-0009.
+    const untouchedPlusEdited = await placeByBase({
+      candidates: [
+        { finding: f("KSV-0009", 1, "hostNetwork"), span: [1, 10], key: "hostNetwork" },
+        { finding: f("KSV-0009", 20, "hostNetwork"), span: [20, 35], key: "hostNetwork" },
+      ],
+      coverage: new Map([["k8s/deploy.yaml", new LineSet().add(28)]]),
+      baseText: async () => "apiVersion: apps/v1\n",
+      scanBase: async () => [{ ruleId: "KSV-0009", filePath: "k8s/deploy.yaml", key: "hostNetwork" }],
+    });
+    expect(untouchedPlusEdited.findings.map((x) => [x.lineStart, x.lineEnd])).toEqual([
+      [1, 1],
+      [28, 28],
+    ]);
+
+    // 2. Fixing a finding on Deployment A does not cancel a new finding on Deployment B.
+    const fixedPlusNew = await placeByBase({
+      candidates: [
+        {
+          finding: f("KSV-0009", 20, "Container 'api' of Deployment 'b' sets hostNetwork"),
+          span: [20, 35],
+          key: "Container 'api' of Deployment 'b' sets hostNetwork",
+        },
+      ],
+      coverage: new Map([["k8s/deploy.yaml", new LineSet().add(28)]]),
+      baseText: async () => "apiVersion: apps/v1\n",
+      scanBase: async () => [
+        {
+          ruleId: "KSV-0009",
+          filePath: "k8s/deploy.yaml",
+          key: "Container 'api' of Deployment 'a' sets hostNetwork",
+        },
+      ],
+    });
+    expect(fixedPlusNew.findings[0]!.lineStart).toBe(28);
+
+    // 3. Attribute-targeted placement anchors on the setting line, skipping leading comments and earlier edits.
+    const yaml = [
+      "apiVersion: apps/v1",
+      "kind: Deployment",
+      "metadata:",
+      "  annotations:",
+      "    note: v2",
+      "spec:",
+      "  template:",
+      "    spec:",
+      "      containers:",
+      "        - name: api",
+      "          securityContext:",
+      "            # comment line",
+      "            privileged: true",
+      "            allowPrivilegeEscalation: true",
+    ].join("\n");
+    const targeted = await placeByBase({
+      candidates: [
+        {
+          finding: f("KSV-0017", 10, "Privileged: Container 'api' should set 'securityContext.privileged' to false"),
+          span: [1, 14],
+          key: "KSV-0017",
+        },
+        {
+          finding: f("KSV-0001", 10, "Container 'api' should set 'securityContext.allowPrivilegeEscalation' to false"),
+          span: [1, 14],
+          key: "KSV-0001",
+        },
+      ],
+      coverage: new Map([["k8s/deploy.yaml", new LineSet().add(5).add(12).add(13).add(14)]]),
+      baseText: async () => "apiVersion: apps/v1\n",
+      headText: async () => yaml,
+      scanBase: async () => [],
+    });
+    expect(targeted.findings.map((x) => [x.ruleId, x.lineStart, x.lineEnd])).toEqual([
+      ["KSV-0017", 13, 13],
+      ["KSV-0001", 14, 14],
+    ]);
+
+    // 4. Phrase-based placement puts Checkov docker socket on path: /var/run/docker.sock, not hostNetwork above it.
+    const dockerYaml = [
+      "apiVersion: apps/v1",
+      "kind: Deployment",
+      "spec:",
+      "  template:",
+      "    spec:",
+      "      hostNetwork: true",
+      "      containers:",
+      "        - name: worker",
+      "          volumeMounts:",
+      "            - mountPath: /var/run/docker.sock",
+      "      volumes:",
+      "        - name: docker",
+      "          hostPath:",
+      "            path: /var/run/docker.sock",
+    ].join("\n");
+    const dockerPlaced = await placeByBase({
+      candidates: [
+        {
+          finding: { ...f("CKV_K8S_27", 1, "Do not expose the docker daemon socket to containers"), source: "checkov" as const },
+          span: [1, 14],
+          key: "Deployment.default.worker",
+        },
+      ],
+      coverage: new Map([["k8s/deploy.yaml", new LineSet().add(6).add(10).add(14)]]),
+      baseText: async () => "apiVersion: apps/v1\n",
+      headText: async () => dockerYaml,
+      scanBase: async () => [],
+    });
+    expect(dockerPlaced.findings.map((x) => [x.ruleId, x.lineStart, x.lineEnd])).toEqual([["CKV_K8S_27", 14, 14]]);
+  });
 });

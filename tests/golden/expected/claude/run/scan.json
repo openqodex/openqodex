@@ -44,6 +44,23 @@
     },
     {
       "source": "trivy",
+      "ruleId": "KSV-0017",
+      "filePath": "deploy/deployment.yaml",
+      "lineStart": 42,
+      "lineEnd": 42,
+      "severity": "high",
+      "message": "Privileged: Container 'api' of Deployment 'shop-api' should set 'securityContext.privileged' to false",
+      "reference": "https://avd.aquasec.com/misconfig/ksv-0017",
+      "id": "c4",
+      "token": "trivy:KSV-0017",
+      "reviewSeverity": "major",
+      "alsoReportedBy": [
+        "checkov:CKV_K8S_16",
+        "kube-linter:privileged-container"
+      ]
+    },
+    {
+      "source": "trivy",
       "ruleId": "AWS-0107",
       "filePath": "infra/main.tf",
       "lineStart": 28,
@@ -51,21 +68,8 @@
       "severity": "high",
       "message": "Security groups should not allow unrestricted ingress to SSH or RDP from any IP address: Security group rule allows unrestricted ingress from any IP address.",
       "reference": "https://avd.aquasec.com/misconfig/aws-0107",
-      "id": "c4",
-      "token": "trivy:AWS-0107",
-      "reviewSeverity": "major"
-    },
-    {
-      "source": "kube-linter",
-      "ruleId": "privileged-container",
-      "filePath": "deploy/deployment.yaml",
-      "lineStart": 42,
-      "lineEnd": 42,
-      "severity": "high",
-      "message": "container \"api\" is privileged. Do not run your container as privileged unless it is required.",
-      "reference": "https://docs.kubelinter.io/#/generated/checks?id=privileged-container",
       "id": "c5",
-      "token": "kube-linter:privileged-container",
+      "token": "trivy:AWS-0107",
       "reviewSeverity": "major"
     },
     {
@@ -79,7 +83,11 @@
       "reference": "https://docs.kubelinter.io/#/generated/checks?id=privilege-escalation-container",
       "id": "c6",
       "token": "kube-linter:privilege-escalation-container",
-      "reviewSeverity": "major"
+      "reviewSeverity": "major",
+      "alsoReportedBy": [
+        "trivy:KSV-0001",
+        "checkov:CKV_K8S_20"
+      ]
     },
     {
       "source": "shellcheck",
@@ -161,32 +169,6 @@
     },
     {
       "source": "checkov",
-      "ruleId": "CKV_K8S_16",
-      "filePath": "deploy/deployment.yaml",
-      "lineStart": 42,
-      "lineEnd": 42,
-      "severity": "medium",
-      "message": "Container should not be privileged",
-      "reference": "https://github.com/bridgecrewio/checkov/blob/3.3.22/checkov/kubernetes/checks/resource/k8s/PrivilegedContainers.py",
-      "id": "c13",
-      "token": "checkov:CKV_K8S_16",
-      "reviewSeverity": "minor"
-    },
-    {
-      "source": "checkov",
-      "ruleId": "CKV_K8S_20",
-      "filePath": "deploy/deployment.yaml",
-      "lineStart": 43,
-      "lineEnd": 43,
-      "severity": "medium",
-      "message": "Containers should not run with allowPrivilegeEscalation",
-      "reference": "https://github.com/bridgecrewio/checkov/blob/3.3.22/checkov/kubernetes/checks/resource/k8s/AllowPrivilegeEscalation.py",
-      "id": "c14",
-      "token": "checkov:CKV_K8S_20",
-      "reviewSeverity": "minor"
-    },
-    {
-      "source": "checkov",
       "ruleId": "CKV_AWS_24",
       "filePath": "infra/main.tf",
       "lineStart": 28,
@@ -194,7 +176,7 @@
       "severity": "medium",
       "message": "Ensure no security groups allow ingress from 0.0.0.0:0 to port 22",
       "reference": "https://github.com/bridgecrewio/checkov/blob/3.3.22/checkov/terraform/checks/resource/aws/SecurityGroupUnrestrictedIngress22.py",
-      "id": "c15",
+      "id": "c13",
       "token": "checkov:CKV_AWS_24",
       "reviewSeverity": "minor"
     },
@@ -207,7 +189,7 @@
       "severity": "medium",
       "message": "Use \"${var:?}\" to ensure this never expands to / .",
       "reference": "https://www.shellcheck.net/wiki/SC2115",
-      "id": "c16",
+      "id": "c14",
       "token": "shellcheck:SC2115",
       "reviewSeverity": "minor"
     },
@@ -220,7 +202,7 @@
       "severity": "medium",
       "message": "B608: Possible SQL injection vector through string-based query construction.",
       "reference": "https://bandit.readthedocs.io/en/1.9.4/plugins/b608_hardcoded_sql_expressions.html",
-      "id": "c17",
+      "id": "c15",
       "token": "bandit:B608",
       "reviewSeverity": "minor"
     },
@@ -233,7 +215,7 @@
       "severity": "low",
       "message": "Missing `IF NOT EXISTS`, the migration can't be rerun if it fails part way through. Use an explicit name for a concurrently created index",
       "reference": "https://squawkhq.com/docs/prefer-robust-stmts",
-      "id": "c18",
+      "id": "c16",
       "token": "squawk:prefer-robust-stmts",
       "reviewSeverity": "nitpick"
     },
@@ -246,7 +228,7 @@
       "severity": "low",
       "message": "Missing `set lock_timeout` before potentially slow SHARE lock operations Configure a `lock_timeout` before this statement. Statement requires: SHARE lock; blocking: writes, schema changes.",
       "reference": "https://squawkhq.com/docs/require-lock-timeout",
-      "id": "c19",
+      "id": "c17",
       "token": "squawk:require-lock-timeout",
       "reviewSeverity": "nitpick"
     },
@@ -259,7 +241,7 @@
       "severity": "low",
       "message": "Missing `set statement_timeout` before potentially slow operations Configure a `statement_timeout` before this statement",
       "reference": "https://squawkhq.com/docs/require-statement-timeout",
-      "id": "c20",
+      "id": "c18",
       "token": "squawk:require-statement-timeout",
       "reviewSeverity": "nitpick"
     },
@@ -272,7 +254,7 @@
       "severity": "low",
       "message": "Delete the apt lists (/var/lib/apt/lists) after installing something",
       "reference": "https://github.com/hadolint/hadolint/wiki/DL3009",
-      "id": "c21",
+      "id": "c19",
       "token": "hadolint:DL3009",
       "reviewSeverity": "nitpick"
     },
@@ -285,7 +267,7 @@
       "severity": "low",
       "message": "Avoid additional packages by specifying `--no-install-recommends`",
       "reference": "https://github.com/hadolint/hadolint/wiki/DL3015",
-      "id": "c22",
+      "id": "c20",
       "token": "hadolint:DL3015",
       "reviewSeverity": "nitpick"
     },
@@ -298,7 +280,7 @@
       "severity": "low",
       "message": "Double quote to prevent globbing and word splitting.",
       "reference": "https://www.shellcheck.net/wiki/SC2086",
-      "id": "c23",
+      "id": "c21",
       "token": "shellcheck:SC2086",
       "reviewSeverity": "nitpick"
     },
@@ -311,7 +293,7 @@
       "severity": "low",
       "message": "Double quote to prevent globbing and word splitting.",
       "reference": "https://www.shellcheck.net/wiki/SC2086",
-      "id": "c24",
+      "id": "c22",
       "token": "shellcheck:SC2086",
       "reviewSeverity": "nitpick"
     }
@@ -458,24 +440,7 @@
       "status": "ran",
       "version": "0.75.0",
       "rawCount": 3,
-      "keptCount": 1,
-      "durationMs": "<DURATION_MS>",
-      "resolveMs": "<DURATION_MS>",
-      "files": 2,
-      "reason": null,
-      "stages": {
-        "changedLines": 2,
-        "fixtures": 0,
-        "rules": 0,
-        "merged": 0
-      }
-    },
-    {
-      "scanner": "checkov",
-      "status": "ran",
-      "version": "3.3.22",
-      "rawCount": 3,
-      "keptCount": 3,
+      "keptCount": 2,
       "durationMs": "<DURATION_MS>",
       "resolveMs": "<DURATION_MS>",
       "files": 2,
@@ -484,7 +449,24 @@
         "changedLines": 0,
         "fixtures": 0,
         "rules": 0,
-        "merged": 0
+        "merged": 1
+      }
+    },
+    {
+      "scanner": "checkov",
+      "status": "ran",
+      "version": "3.3.22",
+      "rawCount": 3,
+      "keptCount": 1,
+      "durationMs": "<DURATION_MS>",
+      "resolveMs": "<DURATION_MS>",
+      "files": 2,
+      "reason": null,
+      "stages": {
+        "changedLines": 0,
+        "fixtures": 0,
+        "rules": 0,
+        "merged": 2
       }
     },
     {
@@ -509,7 +491,7 @@
       "status": "ran",
       "version": "0.8.3",
       "rawCount": 2,
-      "keptCount": 2,
+      "keptCount": 1,
       "durationMs": "<DURATION_MS>",
       "resolveMs": "<DURATION_MS>",
       "files": 1,
@@ -518,7 +500,7 @@
         "changedLines": 0,
         "fixtures": 0,
         "rules": 0,
-        "merged": 0
+        "merged": 1
       }
     },
     {
@@ -906,7 +888,7 @@
       "lineEnd": 2,
       "severity": "low",
       "stage": "kept",
-      "id": "c18"
+      "id": "c16"
     },
     {
       "token": "squawk:require-concurrent-index-creation",
@@ -924,7 +906,7 @@
       "lineEnd": 2,
       "severity": "low",
       "stage": "kept",
-      "id": "c19"
+      "id": "c17"
     },
     {
       "token": "squawk:require-statement-timeout",
@@ -933,7 +915,7 @@
       "lineEnd": 2,
       "severity": "low",
       "stage": "kept",
-      "id": "c20"
+      "id": "c18"
     },
     {
       "token": "actionlint:expression",
@@ -969,7 +951,7 @@
       "lineEnd": 3,
       "severity": "low",
       "stage": "kept",
-      "id": "c21"
+      "id": "c19"
     },
     {
       "token": "hadolint:DL3014",
@@ -987,7 +969,7 @@
       "lineEnd": 3,
       "severity": "low",
       "stage": "kept",
-      "id": "c22"
+      "id": "c20"
     },
     {
       "token": "hadolint:DL3020",
@@ -1008,31 +990,22 @@
       "id": "c12"
     },
     {
+      "token": "trivy:KSV-0017",
+      "file": "deploy/deployment.yaml",
+      "lineStart": 42,
+      "lineEnd": 42,
+      "severity": "high",
+      "stage": "kept",
+      "id": "c4"
+    },
+    {
       "token": "trivy:AWS-0107",
       "file": "infra/main.tf",
       "lineStart": 28,
       "lineEnd": 28,
       "severity": "high",
       "stage": "kept",
-      "id": "c4"
-    },
-    {
-      "token": "checkov:CKV_K8S_16",
-      "file": "deploy/deployment.yaml",
-      "lineStart": 42,
-      "lineEnd": 42,
-      "severity": "medium",
-      "stage": "kept",
-      "id": "c13"
-    },
-    {
-      "token": "checkov:CKV_K8S_20",
-      "file": "deploy/deployment.yaml",
-      "lineStart": 43,
-      "lineEnd": 43,
-      "severity": "medium",
-      "stage": "kept",
-      "id": "c14"
+      "id": "c5"
     },
     {
       "token": "checkov:CKV_AWS_24",
@@ -1041,16 +1014,7 @@
       "lineEnd": 28,
       "severity": "medium",
       "stage": "kept",
-      "id": "c15"
-    },
-    {
-      "token": "kube-linter:privileged-container",
-      "file": "deploy/deployment.yaml",
-      "lineStart": 42,
-      "lineEnd": 42,
-      "severity": "high",
-      "stage": "kept",
-      "id": "c5"
+      "id": "c13"
     },
     {
       "token": "kube-linter:privilege-escalation-container",
@@ -1068,7 +1032,7 @@
       "lineEnd": 7,
       "severity": "low",
       "stage": "kept",
-      "id": "c23"
+      "id": "c21"
     },
     {
       "token": "shellcheck:SC2115",
@@ -1077,7 +1041,7 @@
       "lineEnd": 7,
       "severity": "medium",
       "stage": "kept",
-      "id": "c16"
+      "id": "c14"
     },
     {
       "token": "shellcheck:SC2045",
@@ -1095,7 +1059,7 @@
       "lineEnd": 11,
       "severity": "low",
       "stage": "kept",
-      "id": "c24"
+      "id": "c22"
     },
     {
       "token": "bandit:B608",
@@ -1104,7 +1068,7 @@
       "lineEnd": 14,
       "severity": "medium",
       "stage": "kept",
-      "id": "c17"
+      "id": "c15"
     },
     {
       "token": "zizmor:template-injection",
@@ -1118,18 +1082,38 @@
     {
       "token": "trivy:KSV-0001",
       "file": "deploy/deployment.yaml",
-      "lineStart": 35,
-      "lineEnd": 35,
+      "lineStart": 43,
+      "lineEnd": 43,
       "severity": "medium",
-      "stage": "changed-lines"
+      "stage": "merged",
+      "into": "c6"
     },
     {
-      "token": "trivy:KSV-0017",
+      "token": "checkov:CKV_K8S_16",
       "file": "deploy/deployment.yaml",
-      "lineStart": 35,
-      "lineEnd": 35,
+      "lineStart": 42,
+      "lineEnd": 42,
+      "severity": "medium",
+      "stage": "merged",
+      "into": "c4"
+    },
+    {
+      "token": "checkov:CKV_K8S_20",
+      "file": "deploy/deployment.yaml",
+      "lineStart": 43,
+      "lineEnd": 43,
+      "severity": "medium",
+      "stage": "merged",
+      "into": "c6"
+    },
+    {
+      "token": "kube-linter:privileged-container",
+      "file": "deploy/deployment.yaml",
+      "lineStart": 42,
+      "lineEnd": 42,
       "severity": "high",
-      "stage": "changed-lines"
+      "stage": "merged",
+      "into": "c4"
     }
   ],
   "trailOmitted": 0

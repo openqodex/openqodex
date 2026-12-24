@@ -8,24 +8,37 @@
 //   openqodex_telemetry: 0 | 1    the anonymous usage data on this machine
 //                                 (1); any value but 1, true or on turns it
 //                                 off (telemetry/config.ts)
+//   providers: <name>: ...        the keyed providers this machine allows,
+//                                 read by providers.ts from a trusted home
+//                                 only
+//   allow_reviewers: [<name>]     the reviewers that stay off until this
+//                                 machine switches them on, read by
+//                                 reviewers/allowed.ts from a trusted
+//                                 home only
+//   pr_comment: on | off          whether OpenQodex may comment on pull
+//                                 requests from this machine (on)
 //
 // reviewer, reviewer_web, reviewer_model and reviewer_effort were read up to
 // 0.23.0; each project's .openqodex/config.yaml chooses its reviewer now.
 // They stay known keys, read only to name them in one warning
-// (reviewers/settings.ts), so a file that still holds them never pauses
-// automatic updates.
+// (reviewers/settings.ts).
 //
 // A key this version does not know is named with the known key nearest to
-// it. While one is there, automatic updates pause (update/state.ts): the key
-// may be a misspelled `update: off`, or a setting of a newer version this
-// one cannot honour.
+// it in a warning, and never pauses automatic updates.
 import { join } from "node:path";
 import { isScalar, parseDocument, type Document } from "yaml";
-import { nearestName } from "@openqodex/core";
+import { CONFIG_KEYS, nearestName, type Config } from "@openqodex/core";
 import { readText } from "./agents/files.js";
 
-export const USER_KEYS = ["update", "reviewer", "reviewer_web", "reviewer_model", "reviewer_effort", "skip_version", "openqodex_telemetry"] as const;
+export const USER_KEYS = ["update", "reviewer", "reviewer_web", "reviewer_model", "reviewer_effort", "skip_version", "openqodex_telemetry", "providers", "allow_reviewers", "pr_comment"] as const;
 export type UserKey = (typeof USER_KEYS)[number];
+
+// Top-level keys that belong in the project config (.openqodex/config.yaml),
+// never the machine config (~/.openqodex/config.yaml). Shared keys such as
+// openqodex_telemetry stay in USER_KEYS.
+const PROJECT_ONLY_KEYS: ReadonlySet<string> = new Set(
+  [...CONFIG_KEYS.map((k) => k.key.split(".")[0]!), "pr_review"].filter((k) => !(USER_KEYS as readonly string[]).includes(k)),
+);
 
 export type UserConfig = {
   path: string;
@@ -36,6 +49,9 @@ export type UserConfig = {
   error: string | null;
   // The value of each known key, as written.
   values: Partial<Record<UserKey, unknown>>;
+  // Project-config keys misplaced in the machine config: named with the
+  // project path and never pause automatic updates.
+  projectKeys: string[];
   // The keys this version does not know, each with the nearest known key.
   unknown: { key: string; nearest: string | null }[];
 };
@@ -55,7 +71,7 @@ export function nearestKey(key: string, known: readonly string[] = USER_KEYS): s
 
 export function readUserConfig(home: string): UserConfig {
   const path = userConfigPath(home);
-  const none = { values: {}, unknown: [] };
+  const none = { values: {}, projectKeys: [], unknown: [] };
   let raw: string | null;
   try {
     raw = readText(path);
@@ -69,12 +85,20 @@ export function readUserConfig(home: string): UserConfig {
   if (data === null || data === undefined) return { path, raw, error: null, ...none };
   if (!isObject(data)) return { path, raw, error: `${path} is not a list of keys and values`, ...none };
   const values: Partial<Record<UserKey, unknown>> = {};
+  const projectKeys: string[] = [];
   const unknown: UserConfig["unknown"] = [];
   for (const [key, value] of Object.entries(data)) {
     if ((USER_KEYS as readonly string[]).includes(key)) values[key as UserKey] = value;
+    else if (PROJECT_ONLY_KEYS.has(key)) projectKeys.push(key);
     else unknown.push({ key, nearest: nearestKey(key) });
   }
-  return { path, raw, error: null, values, unknown };
+  return { path, raw, error: null, values, projectKeys, unknown };
+}
+
+// One line per project-config key misplaced in the machine config.
+export function projectKeysWarning(config: UserConfig, projectPath: string): string | null {
+  if (config.projectKeys.length === 0) return null;
+  return config.projectKeys.map((key) => `\`${key}\` belongs in the project config at ${projectPath}.`).join("\n");
 }
 
 // "unknown key reviewer-web in <path> (did you mean reviewer_web?)", or for
@@ -89,7 +113,32 @@ export function unknownKeys(config: UserConfig): string | null {
 // The line a command prints once for unknown keys.
 export function unknownKeysWarning(config: UserConfig): string | null {
   const line = unknownKeys(config);
-  return line === null ? null : `${line}: ignored, and automatic updates are paused until it is fixed`;
+  return line === null ? null : `${line}: ignored`;
+}
+
+export function parsePrCommentValue(value: unknown): "on" | "off" | "unset" | "invalid" {
+  if (value === undefined || value === null) return "unset";
+  if (value === "on" || value === true) return "on";
+  if (value === "off" || value === false) return "off";
+  return "invalid";
+}
+
+// One warning line when machine pr_comment is set to something other than on or off.
+export function invalidPrCommentWarning(config: UserConfig): string | null {
+  if (config.error !== null) return null;
+  if (parsePrCommentValue(config.values.pr_comment) !== "invalid") return null;
+  return `pr_comment in ${config.path} is neither on nor off.`;
+}
+
+// Effective pull request comment switch from the project and machine configs.
+// Off in either wins; an unreadable or invalid machine setting fails closed.
+export function prCommentEnabled(project: Pick<Config, "prComment">, user: UserConfig): { enabled: boolean; reason: string | null } {
+  if (project.prComment === false) return { enabled: false, reason: "review.pr_comment: off in project config" };
+  if (user.error !== null) return { enabled: false, reason: `${user.path} cannot be used` };
+  const machine = parsePrCommentValue(user.values.pr_comment);
+  if (machine === "off") return { enabled: false, reason: `pr_comment: off in ${user.path}` };
+  if (machine === "invalid") return { enabled: false, reason: `pr_comment in ${user.path} is neither on nor off` };
+  return { enabled: true, reason: null };
 }
 
 // Makes the document a mapping, so keys can be set: a file of comments

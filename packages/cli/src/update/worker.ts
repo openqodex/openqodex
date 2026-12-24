@@ -15,13 +15,11 @@ import { contractOf, contractText, runningContract, sameContract, type Contract 
 import { activeVersion, checkRuns, identicalTree, launcherPath, launcherRunner, pruneRuntimes, runtimeDir, tempRuntimes, writeActive } from "../launcher.js";
 import { byContract, contractChange, MIN_AGE_MS, selectCandidates } from "./candidate.js";
 import { fetchAttestations, fetchMetadata, fetchTarball } from "./fetch.js";
-import { readState, skipVersion, updateState, updatesAllowed, type UpdateState } from "./state.js";
+import { RETRY_SKIPPED_MS, readState, skipVersion, updateState, updatesAllowed, type UpdateState } from "./state.js";
 import { verifyRelease } from "./verify.js";
 
 // The whole worker ends by this deadline, whatever it is doing.
 const LIMIT_MS = 10 * 60_000;
-// A release skipped once is tried again after this long.
-const RETRY_SKIPPED_MS = 7 * 24 * 60 * 60 * 1000;
 const CHECK_EVERY_MS = 24 * 60 * 60 * 1000;
 const PLAIN_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 

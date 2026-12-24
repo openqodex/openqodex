@@ -6,7 +6,7 @@
     "range": null,
     "ok": true,
     "detail": "{\"command\":\"/bin/cat app/server.py\"}",
-    "session": "finder:u1:local"
+    "session": "finder:u1:all"
   },
   {
     "tool": "shell",
@@ -15,7 +15,7 @@
     "range": null,
     "ok": true,
     "detail": "{\"command\":\"/bin/cat app/server.py\"}",
-    "session": "finder:u1:contracts"
+    "session": "verifier:u1:1"
   },
   {
     "tool": "shell",
@@ -24,7 +24,7 @@
     "range": null,
     "ok": true,
     "detail": "{\"command\":\"/bin/cat app/server.py\"}",
-    "session": "verifier:1"
+    "session": "verifier:u1:2"
   },
   {
     "tool": "shell",
@@ -33,7 +33,7 @@
     "range": null,
     "ok": true,
     "detail": "{\"command\":\"/bin/cat app/server.py\"}",
-    "session": "verifier:2"
+    "session": "verifier:u1:3"
   },
   {
     "tool": "shell",
@@ -42,7 +42,7 @@
     "range": null,
     "ok": true,
     "detail": "{\"command\":\"/bin/cat app/server.py\"}",
-    "session": "verifier:3"
+    "session": "verifier:u1:4"
   },
   {
     "tool": "shell",
@@ -51,7 +51,7 @@
     "range": null,
     "ok": true,
     "detail": "{\"command\":\"/bin/cat app/server.py\"}",
-    "session": "verifier:4"
+    "session": "verifier:u1:5"
   },
   {
     "tool": "shell",
@@ -60,60 +60,6 @@
     "range": null,
     "ok": true,
     "detail": "{\"command\":\"/bin/cat app/server.py\"}",
-    "session": "verifier:5"
-  },
-  {
-    "tool": "shell",
-    "path": null,
-    "inside": null,
-    "range": null,
-    "ok": true,
-    "detail": "{\"command\":\"/bin/cat app/server.py\"}",
-    "session": "verifier:6"
-  },
-  {
-    "tool": "shell",
-    "path": null,
-    "inside": null,
-    "range": null,
-    "ok": true,
-    "detail": "{\"command\":\"/bin/cat app/server.py\"}",
-    "session": "verifier:7"
-  },
-  {
-    "tool": "shell",
-    "path": null,
-    "inside": null,
-    "range": null,
-    "ok": true,
-    "detail": "{\"command\":\"/bin/cat app/server.py\"}",
-    "session": "verifier:8"
-  },
-  {
-    "tool": "shell",
-    "path": null,
-    "inside": null,
-    "range": null,
-    "ok": true,
-    "detail": "{\"command\":\"/bin/cat app/server.py\"}",
-    "session": "verifier:9"
-  },
-  {
-    "tool": "shell",
-    "path": null,
-    "inside": null,
-    "range": null,
-    "ok": true,
-    "detail": "{\"command\":\"/bin/cat app/server.py\"}",
-    "session": "verifier:10"
-  },
-  {
-    "tool": "shell",
-    "path": null,
-    "inside": null,
-    "range": null,
-    "ok": true,
-    "detail": "{\"command\":\"/bin/cat app/server.py\"}",
-    "session": "verifier:11"
+    "session": "verifier:reconcile"
   }
 ]

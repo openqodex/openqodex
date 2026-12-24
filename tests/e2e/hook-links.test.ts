@@ -1,7 +1,6 @@
 import { mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import "./global-setup.js";
 import { baseline, git, inventory, run } from "./support.js";
 import { removeTempDirs, tempDir } from "../temp-dirs.mjs";
 

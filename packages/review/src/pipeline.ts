@@ -9,7 +9,7 @@ import { loadLensCatalog, safeGit, selectLensesForDiff } from "@openqodex/core";
 import type { Change, Config, HotSpot, ImpactSummary, ResolveTool, RuleCoverage, ScanResult, ScannerSource, SelectedLens, WholeRepo } from "@openqodex/core";
 import { buildGraph, detectImpact, emptyImpact, hotSymbols, isManifest, langOf } from "@openqodex/graph";
 import type { Graph, GraphStore, Lease, ListedFile } from "@openqodex/graph";
-import { customAdapters, repoInventory, runScanners } from "@openqodex/scanners";
+import { customAdapters, disabledCustomAdapters, isSettingsFilePath, repoInventory, runScanners } from "@openqodex/scanners";
 import { redactStored } from "./redact.js";
 
 export type PipelineResult = {
@@ -39,13 +39,56 @@ export function nothingToReviewLine(change: Change): string {
   return `Nothing to review: no changes against ${change.baseRef}`;
 }
 
+function listedPaths(paths: readonly string[], limit = 5): string {
+  return paths.length <= limit ? paths.join(", ") : `${paths.slice(0, limit).join(", ")} (+${paths.length - limit} more)`;
+}
+
+// Pre-scan scope count notice: never prints file paths before secret scanners
+// have finished so secret-bearing filenames cannot leak unredacted to stderr.
+export function reviewScopeCountLine(change: Change): string {
+  const base = `Reviewing the change against ${change.baseRef}: ${change.stats.files} ${change.stats.files === 1 ? "file" : "files"}, +${change.stats.additions} -${change.stats.deletions}`;
+  const untracked = change.untrackedPaths ?? [];
+  if (untracked.length === 0) return base;
+  return `${base}. Includes ${untracked.length} new untracked ${untracked.length === 1 ? "file" : "files"} (pass --tracked-only or --committed to skip them).`;
+}
+
+// The scope line printed once scanning finishes and secrets are known: counts,
+// any new untracked files included, any tracked files matching .gitignore, and
+// tips for excluding scratch files or reviewing committed changes only. Redacts
+// any detected secrets so a secret inside a file name is never printed.
+export function reviewScopeLine(change: Change, secrets: string[] = []): string {
+  const base = `Reviewing the change against ${change.baseRef}: ${change.stats.files} ${change.stats.files === 1 ? "file" : "files"}, +${change.stats.additions} -${change.stats.deletions}`;
+  const parts: string[] = [];
+  const untracked = change.untrackedPaths ?? [];
+  const trackedIgnored = change.trackedIgnoredPaths ?? [];
+  if (untracked.length > 0) {
+    parts.push(`${untracked.length} new ${untracked.length === 1 ? "file" : "files"}: ${listedPaths(untracked)}.`);
+  }
+  if (trackedIgnored.length > 0) {
+    const noun = trackedIgnored.length === 1 ? "file git tracks though .gitignore matches it" : "files git tracks though .gitignore matches them";
+    parts.push(`${trackedIgnored.length} ${noun}: ${listedPaths(trackedIgnored)}.`);
+  }
+  if (untracked.length > 0) {
+    parts.push("Leave new files out: --tracked-only. Review committed changes only: --committed. Ignore files permanently in .gitignore, .git/info/exclude, or review.paths.exclude.");
+  }
+  const line = parts.length === 0 ? base : `${base}. ${parts.join(" ")}`;
+  return secrets.length > 0 ? redactStored(line, secrets) : line;
+}
+
 // What the host gives the scan: where each scanner's binary comes from (and
 // whether a missing one may install), where progress lines go, what it
 // does with the scan as the scanners left it (the CLI queues its feedback
 // offer for a scanner that failed), and where the scanners write: the
 // laptop's places when `scratchRoot` is left out, else only under it
 // (a server review's scratch, which the host removes).
-export type ScanHost = { resolveTool: ResolveTool; onProgress: (line: string) => void; onScan?: (scan: ScanResult) => void; scratchRoot?: string };
+export type ScanHost = {
+  resolveTool: ResolveTool;
+  onProgress: (line: string) => void;
+  onScan?: (scan: ScanResult) => void;
+  scratchRoot?: string;
+  concurrency?: number;
+  customScanners: "approved" | "off";
+};
 
 // The most of a base version a scanner is given through a base reader.
 const BASE_TEXT_BYTES = 64 * 1024 * 1024;
@@ -65,30 +108,44 @@ export async function scanChange<C extends Change>(args: {
   // server review's scope-checking reader over its private clone).
   readBase?: (path: string, maxBytes: number) => Promise<Buffer | null>;
   inventory?: string[] | (() => Promise<string[]>);
+  deadlineAt?: number;
 }): Promise<PipelineResult & { change: C }> {
   const { repoRoot, config, change, host } = args;
   const workDir = args.workDir ?? repoRoot;
   if (change.files.length === 0) return { repoRoot, workDir, config, change, scan: null, secrets: [], checked: new Map() };
 
+  const oldPaths = new Map<string, string>();
+  for (const f of change.files) {
+    if (f.oldPath) oldPaths.set(f.path, f.oldPath);
+  }
   const { scan, secrets, checked } = await runScanners({
     repoDir: workDir,
     changedPaths: change.changedPaths,
     coverage: args.wholeRepo ? undefined : change.coverage,
     ...(args.wholeRepo ? {} : { inventory: args.inventory ?? (() => repoInventory(workDir, config)) }),
     baseText: async (path) => {
-      if (args.readBase) return (await args.readBase(path, BASE_TEXT_BYTES))?.toString("utf8") ?? null;
-      const r = await safeGit(repoRoot, ["show", "--no-textconv", `${change.baseSha}:${path}`]);
+      const basePath = isSettingsFilePath(path) ? path : (oldPaths.get(path) ?? path);
+      if (args.readBase) return (await args.readBase(basePath, BASE_TEXT_BYTES))?.toString("utf8") ?? null;
+      const r = await safeGit(repoRoot, ["show", "--no-textconv", `${change.baseSha}:${basePath}`]);
       return r.code === 0 ? r.stdout.toString("utf8") : null;
     },
     config,
     resolveTool: host.resolveTool,
     // Approvals and the scanner list belong to the developer's repository and
     // its config; an approved scanner runs in workDir, where the files are.
-    custom: config.custom.length > 0 ? customAdapters(repoRoot, config) : [],
+    // Server reviews pass customScanners: "off" and never read trust.json.
+    custom:
+      config.custom.length > 0
+        ? host.customScanners === "approved"
+          ? customAdapters(repoRoot, config)
+          : disabledCustomAdapters(config)
+        : [],
     only: args.only,
     skip: args.skip,
     onProgress: host.onProgress,
     ...(host.scratchRoot !== undefined ? { scratchRoot: host.scratchRoot } : {}),
+    ...(host.concurrency !== undefined ? { concurrency: host.concurrency } : {}),
+    ...(args.deadlineAt !== undefined ? { deadlineAt: args.deadlineAt } : {}),
   });
   host.onScan?.(scan);
   return { repoRoot, workDir, config, change, scan: redactStored(scan, secrets), secrets, checked };

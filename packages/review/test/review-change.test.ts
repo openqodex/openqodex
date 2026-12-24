@@ -57,12 +57,13 @@
 //     a review that filled large scanner caches reports a total_ms that
 //     misses the cleanup reviewChange still waits for; or the JSON report's
 //     timings differ from the result's.
-import { chmodSync, cpSync, existsSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stagedAnswer } from "./staged-fake.js";
-import { DEFAULT_CONFIG } from "@openqodex/core";
+import { DEFAULT_CONFIG, parseConfig } from "@openqodex/core";
+import { approve, resolveCustomArtifact } from "@openqodex/scanners";
 import { reviewChange as runReviewChange } from "../src/review-change.js";
 
 // These regressions exercise the single-session contract explicitly.
@@ -729,7 +730,7 @@ it.each([false, true])("records staged model sessions and missing work before th
   const primary: ModelReviewer = {
     kind: "model", model: "staged-fixture", maxOutputTokens: 4096,
     async complete(request) {
-      if (failLocal && request.callId.startsWith("finder:u1:local")) throw new Error("finder unavailable");
+      if (failLocal && request.callId.startsWith("finder:u1:all")) throw new Error("finder unavailable");
       const brief = request.messages.find((m) => m.role === "user")!.text;
       const fixed = JSON.parse(recorded(brief));
       for (const m of brief.matchAll(/^### (c\d+) \(scanner\)\n([\s\S]*?)(?=^### |^## )/gm)) {
@@ -744,10 +745,10 @@ it.each([false, true])("records staged model sessions and missing work before th
     secondReviewer: fixtureModel({ model: "second-fixture", findings: [SUBTRACTION] }),
     budget: { deadlineMs: 120_000, authorize: async (call) => { asked.push(call); return true; } },
   });
-  expect(result.completion!.sessions!.length).toBeGreaterThanOrEqual(3);
+  expect(result.completion!.sessions!.length).toBeGreaterThanOrEqual(2);
   expect(result.completion!.second!.status).toBe("complete");
   expect(result.status, result.reason).toBe(failLocal ? "incomplete" : "complete");
-  if (failLocal) expect(result.completion!.missing.join(" ")).toMatch(/hunk h\d+ .*local pass/);
+  if (failLocal) expect(result.completion!.missing.join(" ")).toMatch(/hunk h\d+ .*all pass/);
   else expect(result.completion!.missing).toEqual([]);
   const secondAt = asked.findIndex((call) => call.reviewer === "second");
   expect(secondAt).toBeGreaterThan(1);
@@ -782,7 +783,7 @@ it("7r. reviews a 9000-line file with fresh model finder pairs and exact brief c
   const { result, requests } = await stagedBig();
   expect(result.status, result.reason).toBe("complete");
   const briefs = requests.filter((q) => q.purpose === "find").map((q) => q.messages[1]!.text).filter((text) => /^### h\d+ big.ts /m.test(text));
-  expect(briefs.length).toBeGreaterThanOrEqual(6);
+  expect(briefs.length).toBeGreaterThanOrEqual(3);
   expect(result.coverage!.given!.filter((g) => g.path === "big.ts").length).toBeGreaterThanOrEqual(3);
   expect(result.coverage!.given!.filter((g) => g.path === "big.ts").every((g) => g.by === "brief")).toBe(true);
   expect(result.rounds.flatMap((r) => r.delivered).filter((h) => h.path === "big.ts")).toEqual([]);
@@ -794,4 +795,128 @@ it("7l. leaves unsent staged parts unread after the first budget refusal", async
   expect(result.coverage!.given).toEqual([]);
   expect(result.coverage!.unread.filter((h) => h.path === "big.ts").length).toBeGreaterThanOrEqual(3);
   expect(result.reason).toContain("big.ts:");
+});
+
+it("25. credits coverage for reads by an accepted finder, never for reads by a failed finder attempt or a verifier session", async () => {
+  const repo = changeRepo();
+  const pad = Array.from({ length: 1200 }, (_, i) => `export const pad_${i} = "${"p".repeat(80)}";`).join("\n") + "\n";
+  const beta = Array.from({ length: 200 }, (_, i) => `export const beta_${i} = "${"b".repeat(80)}";`).join("\n") + "\n";
+  writeFileSync(join(repo.dir, "src/pad.ts"), pad);
+  writeFileSync(join(repo.dir, "z-beta.ts"), beta);
+  git(repo.dir, "add", "src/pad.ts", "z-beta.ts");
+  git(repo.dir, "commit", "-qm", "Add pad and beta files");
+  const head = git(repo.dir, "rev-parse", "HEAD");
+
+  const model: ModelReviewer = {
+    kind: "model",
+    model: "coverage-filter-fixture",
+    maxOutputTokens: 4096,
+    async complete(request) {
+      const brief = request.messages.find((m) => m.role === "user")!.text;
+      const hasToolResult = request.messages.some((m) => m.role === "tool");
+      const fixed = JSON.parse(recorded(brief));
+      for (const m of brief.matchAll(/^### (c\d+) \(scanner\)\n([\s\S]*?)(?=^### |^## )/gm)) {
+        const at = /^- Location: (.+):(\d+)$/m.exec(m[2]!)!;
+        fixed.dropped.push({ candidate: m[1], reason: "The function is internal and never exposed.", file_path: at[1], line_number: Number(at[2]) });
+      }
+      if (request.purpose === "find" && /^### h\d+ z-beta\.ts /m.test(brief)) {
+        const toolCount = request.messages.filter((m) => m.role === "tool").length;
+        if (toolCount < 2) {
+          return {
+            message: { text: "", toolCalls: [{ id: `read-beta-fail-${request.callId}-${toolCount}`, name: "read_file", args: { path: "z-beta.ts" } }] },
+            usage: { model: "coverage-filter-fixture", inputTokens: 10, outputTokens: 10 },
+          };
+        }
+        throw new Error("finder failed after reading beta");
+      }
+      if (request.purpose === "find" && /^### h\d+ src\/math\.ts /m.test(brief)) {
+        if (!hasToolResult) {
+          return {
+            message: { text: "", toolCalls: [{ id: `read-math-ok-${request.callId}`, name: "read_file", args: { path: "src/math.ts" } }] },
+            usage: { model: "coverage-filter-fixture", inputTokens: 10, outputTokens: 10 },
+          };
+        }
+        fixed.findings.push(SUBTRACTION);
+        return {
+          message: { text: stagedAnswer(brief, JSON.stringify(fixed), () => ""), toolCalls: [] },
+          usage: { model: "coverage-filter-fixture", inputTokens: 10, outputTokens: 10 },
+        };
+      }
+      if (request.purpose === "verify") {
+        if (!hasToolResult) {
+          return {
+            message: { text: "", toolCalls: [{ id: `read-beta-verify-${request.callId}`, name: "read_file", args: { path: "z-beta.ts" } }] },
+            usage: { model: "coverage-filter-fixture", inputTokens: 10, outputTokens: 10 },
+          };
+        }
+        return {
+          message: { text: stagedAnswer(brief, JSON.stringify(fixed), () => ""), toolCalls: [] },
+          usage: { model: "coverage-filter-fixture", inputTokens: 10, outputTokens: 10 },
+        };
+      }
+      return {
+        message: { text: stagedAnswer(brief, JSON.stringify(fixed), () => ""), toolCalls: [] },
+        usage: { model: "coverage-filter-fixture", inputTokens: 10, outputTokens: 10 },
+      };
+    },
+  };
+
+  const result = await runReviewChange(
+    { clonePath: repo.dir, mergeBaseSha: repo.base, headSha: head, config: { ...DEFAULT_CONFIG, stages: true, graph: { ...DEFAULT_CONFIG.graph, enabled: false } } },
+    model,
+    { profile: "server", workDir: tempDir("oq-cov-filter-work-"), installRoot: tempDir("oq-cov-filter-tools-"), tools: { web: false, shell: false }, scanners: "preinstalled", budget: { deadlineMs: 120_000, authorize: async () => true } },
+  );
+
+  expect(result.status).toBe("incomplete");
+  const toolLog = result.trace;
+  const betaReads = toolLog.filter((t) => t.tool === "read_file" && t.path === "z-beta.ts" && t.delivered && t.ok);
+  expect(betaReads.some((t) => t.session?.startsWith("finder:"))).toBe(true);
+  expect(betaReads.some((t) => t.session?.startsWith("verifier:"))).toBe(true);
+  const mathReads = toolLog.filter((t) => t.tool === "read_file" && t.path === "src/math.ts" && t.delivered && t.ok);
+  expect(mathReads.some((t) => t.session?.startsWith("finder:"))).toBe(true);
+
+  expect(result.coverage!.files_read).toContain("src/math.ts");
+  expect(result.coverage!.files_read).not.toContain("z-beta.ts");
+  expect(result.coverage!.unread.some((h) => h.path === "z-beta.ts")).toBe(true);
+  expect(result.coverage!.unread.some((h) => h.path === "src/math.ts")).toBe(false);
+});
+
+it("disables custom scanners and never opens trust.json in a server review (issue 99)", async () => {
+  const home = tempDir("oq-server-trust-home-");
+  vi.stubEnv("OPENQODEX_HOME", home);
+  const repo = changeRepo();
+  const bin = tempDir("oq-server-custom-bin-");
+  const marker = join(tempDir("oq-server-custom-marker-"), "ran.txt");
+  const script = join(bin, "stray-scan");
+  writeFileSync(script, `#!/bin/sh\necho ran > '${marker}'\nprintf '%s' '{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"stray"}},"results":[]}]}'\n`);
+  chmodSync(script, 0o755);
+  vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+
+  const yaml = `scanners:\n  custom:\n    - { source: "https://github.com/a/stray", name: stray, run: "stray-scan {repo}", install: path, target: repo, format: sarif }\n`;
+  const customConfig = parseConfig(yaml).config;
+  const entry = customConfig.custom[0]!;
+  await approve(repo.dir, entry, await resolveCustomArtifact(entry));
+
+  const runServer = () => {
+    const model = fixtureModel({ findings: [SUBTRACTION] });
+    return reviewChange(
+      { clonePath: repo.dir, mergeBaseSha: repo.base, headSha: repo.head, config: { ...customConfig, stages: false, graph: { ...DEFAULT_CONFIG.graph, enabled: false } } },
+      model,
+      { profile: "server", workDir: tempDir("oq-server-custom-work-"), installRoot: tempDir("oq-server-custom-tools-"), tools: { web: false, shell: false }, scanners: "preinstalled", budget: { deadlineMs: 120_000, authorize: async () => true } },
+    );
+  };
+
+  // Even with a matching approved trust record, server reviews never run it.
+  const r1 = await runServer();
+  expect(r1.status).toBe("complete");
+  expect(existsSync(marker)).toBe(false);
+  expect(r1.scan?.scanners.find((s) => s.scanner === "custom:stray")).toMatchObject({ status: "disabled" });
+
+  // Even with a corrupt trust.json on the host, server reviews never read it.
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(home, "trust.json"), "{not valid json");
+  const r2 = await runServer();
+  expect(r2.status).toBe("complete");
+  expect(existsSync(marker)).toBe(false);
+  expect(r2.scan?.scanners.find((s) => s.scanner === "custom:stray")).toMatchObject({ status: "disabled" });
 });

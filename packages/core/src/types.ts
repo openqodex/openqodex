@@ -64,6 +64,9 @@ export type Candidate = StaticFinding & {
   // The tokens of other scanners' findings that named the same problem on
   // the same lines and were merged into this one; absent when none were.
   alsoReportedBy?: string[];
+  // Set on informational `scan.outside` entries demoted because the advisory
+  // was already present in the base lockfile, so reports state the right note.
+  outsideReason?: "base_advisory";
 };
 
 export type ScannerStatus =
@@ -142,7 +145,8 @@ export type SecretFingerprint = { length: number; sha256: string };
 
 export type ScanResult = {
   candidates: Candidate[];
-  // Tree advisories shown for information, never review candidates.
+  // Tree advisories and pre-existing base-lockfile advisories shown for
+  // information, never review candidates.
   outside?: Candidate[];
   scanners: ScannerRunSummary[];
   fixturesDropped: number;
@@ -222,15 +226,21 @@ export type ResolveTool = (scanner: BuiltinScanner, call?: { probeHome?: string 
 export type DiffCoverage = Map<string, LineSet>;
 
 // A place where the change only removed lines: `lines` lines were deleted
-// after new-side line `after` (0: at the top of the file). Its `anchors`, the
-// new file's lines on either side of it that exist (line 1 for an emptied or
-// deleted file), count as changed when a finding is cited, so a change that
-// only deletes a check can carry a finding.
-export type DeletionPoint = { after: number; lines: number; anchors: number[] };
+// after new-side line `after` (0: at the top of the file), starting at old-side
+// line `oldStart` when known from the diff. Its `anchors`, the new file's lines
+// on either side of it that exist (line 1 for an emptied or deleted file),
+// count as changed when a finding is cited, so a change that only deletes a
+// check can carry a finding.
+export type DeletionPoint = { after: number; lines: number; anchors: number[]; oldStart?: number };
 
 export type ChangeScope = {
   base?: string; // explicit ref
   uncommitted?: boolean; // diff against HEAD only
+  // Review only committed changes against the base (base..HEAD), ignoring
+  // uncommitted working-tree edits and untracked files (--committed).
+  committed?: boolean;
+  // Leave untracked files out of the change for one run (--tracked-only).
+  trackedOnly?: boolean;
   // Compare the tree to `base` itself, never its merge base with HEAD: the
   // pre-push hook's remote tip, so a force push to an ancestor shows the
   // code it removes.
@@ -242,6 +252,17 @@ export type ChangedFile = {
   status: "added" | "modified" | "deleted" | "renamed";
   oldPath: string | null;
   binary: boolean;
+};
+
+// One canonical path entry from git's raw diff output, used by push receipts
+// to match committed pushes even when untracked or excluded files sat in the
+// work tree during the review.
+export type ChangeEntry = {
+  path: string;
+  mode: string;
+  blob: string | null;
+  untracked?: boolean;
+  excluded?: boolean;
 };
 
 // Exactly one representation of a file's retained patch. Read through diffText.
@@ -256,15 +277,22 @@ export type Change = {
   files: ChangedFile[]; // everything in the change, exclusions already applied
   changedPaths: string[]; // files that still exist (not deleted), what scanners receive
   coverage: DiffCoverage; // from the zero-context diff
-  deletionPoints: Map<string, DeletionPoint[]>; // from the same diff, per file that still exists
+  deletionPoints: Map<string, DeletionPoint[]>; // from the retained diff, per file with pure deletions (and deleted files)
   diff: string; // the in-memory portion of the three-lines-of-context diff
   // The same diff split per file, in the same order; absent where a caller built a Change by hand.
   diffs?: DiffEntry[];
+  // Canonical path entries (path, mode, blob) from git's raw diff, including
+  // untracked/excluded flags; absent where a caller built a Change by hand.
+  entries?: ChangeEntry[];
   notReviewed: string[]; // empty for changes; whole-repo scope keeps its listing rule
   // Hand-built changes may name text files whose changed lines are not
   // known: a review counts one as read only when the reviewer read all of it.
   // Absent where a caller built a Change by hand.
   uncovered?: string[];
+  // New untracked files included in this change (absent when none or for tree diffs).
+  untrackedPaths?: string[];
+  // Tracked files in this change that match .gitignore rules (absent when none or for tree diffs).
+  trackedIgnoredPaths?: string[];
   stats: { files: number; additions: number; deletions: number };
 };
 
@@ -313,13 +341,22 @@ export type Config = {
   // fresh verifier) when the tool starts its own reviewer; false runs one
   // pass as before. Always one pass for --agent and --all.
   stages: boolean;
+  // review.deep: opt-in selective second finder pass on code units during
+  // staged review; absent when omitted or false so default hashes stay unchanged.
+  deep?: true;
   // review.reviewers: the reviewers to try, top to bottom; absent when the
   // file lists none (the agent running the command first, then Claude Code,
   // then Codex). Part of the config hash, so a run briefed under another
   // list is not finalized or trusted as this one.
   reviewers?: ReviewerEntry[];
+  // review.side_by_side: two or three reviewers that each review the whole
+  // change at the same time; absent when the file lists none, so a config
+  // without it hashes as before. `reviewers` is then the pool of stand-ins.
+  sideBySide?: ReviewerEntry[];
   // review.reviewer_web: false when the file sets off; absent means on.
   reviewerWeb?: boolean;
+  // review.pr_comment: false when the file sets off; absent means on.
+  prComment?: boolean;
   disabledScanners: BuiltinScanner[];
   custom: CustomScanner[];
   // the code graph in the brief; enabled by default. maxFiles caps new parses per build.
@@ -624,13 +661,22 @@ export type SubmissionV2 = {
 
 // What the tool records about the reviewer process it started. Nothing in it
 // comes from the model.
-export type ReviewerUsage = { turns: number; input_tokens: number | null; output_tokens: number | null; cost_usd: number | null };
+export type ReviewerUsage = {
+  turns: number;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  fresh_input_tokens?: number | null;
+  cache_read_tokens?: number | null;
+  cache_write_tokens?: number | null;
+  cost_usd: number | null;
+};
 
 // An entry of a project's reviewer list that did not review: `skipped`, it
 // could not start on this machine; `failed`, its model could not serve (a
 // limit, a model it does not have) and the review started again on the next
-// entry. `reason` is one line.
-export type PassedReviewer = { tool: string; model?: string; effort?: string; outcome: "skipped" | "failed"; reason: string };
+// entry. `reason` is one line. A keyed provider's entry has `provider` in
+// place of `tool`.
+export type PassedReviewer = { tool?: string; provider?: string; model?: string; effort?: string; outcome: "skipped" | "failed"; reason: string };
 
 // The entries passed over, as the report lines print them.
 export function passedLines(passed: readonly PassedReviewer[] | undefined): string[] {
@@ -661,7 +707,9 @@ export type ReviewerRecord = {
 // or `verifier:<n>`); `unit` names the find unit for a finder; `examined`
 // the distinct hunk or part ids the finder's answer listed, without path
 // or range labels; `failure` one plain
-// line when the session did not complete, else null.
+// line when the session did not complete, else null. A correction of the
+// assembled report runs in a session of its own, `verifier:<n>:assembly<k>`:
+// every answer of it is a correction, and the reports count it so.
 export type ReviewerSessionRecord = {
   role: string;
   unit?: string;
@@ -690,6 +738,9 @@ export type HunkRef = {
   rows?: number;
   bytes?: number;
   note?: string;
+  // True for trivial deletion-only hunks exempt from examination and coverage
+  // requirements (blank-only deletions or deletion-only generated lockfiles).
+  exempt?: boolean;
 };
 
 // A find unit: one changed file, or a group of small files whose diffs stay
@@ -700,8 +751,17 @@ export type ReviewUnit = {
   digest?: { id: string; kind: "json" | "store"; text: string; processed: string[]; omitted: { path: string; lines: [number, number]; why: string }[] };
 };
 
-// The two finder passes run on every unit, each in a fresh session.
-export type FindPass = "local" | "contracts";
+// The finder pass run on each unit ("all"), plus the optional targeted second
+// pass ("deep"). The older "local" and "contracts" names stay valid so saved
+// reports and readers still parse them.
+export type FindPass = "all" | "local" | "contracts" | "deep";
+
+// Compact Pass 1 summary handed to the optional Pass 2 ("deep") brief so it
+// avoids repeating candidates or ruled-out items from Pass 1.
+export type FindPrior = {
+  candidates: readonly { file_path: string; line_number: number; title: string; claim: string }[];
+  ruledOut: readonly { changed: string; why: string }[];
+};
 
 // One line of code a finder or the verifier cites as proof. `quote` is the
 // line's text; the tool checks it against the snapshot file within two lines
@@ -724,14 +784,19 @@ export type FindCandidate = {
   lens?: string | null;
 };
 
-// A finder's answer: what it examined (every hunk id of its unit), its
-// reasoning per hunk before any verdict, and its candidates.
+// One change that alters behaviour, as a finder read it: the hunks that make
+// it, what it could break, and whether a candidate raises it or the code
+// rules it out (`why`, one sentence).
+export type FindAnalysis = { hunks: string[]; changed: string; could_break: string; outcome: "candidate" | "ruled_out"; why?: string | null };
+
+// A finder's answer: what it examined (every hunk id of its unit, once), its
+// reasoning per change that alters behaviour, and its candidates.
 export type FindAnswer = {
-  version: "find-1";
+  version: "find-2";
   change_id: string;
   unit: string;
   examined: string[];
-  analysis: { hunk: string; changed: string; could_break: string }[];
+  analysis: FindAnalysis[];
   candidates: FindCandidate[];
 };
 
@@ -782,6 +847,9 @@ export type CompletionRecord = {
   version: 1;
   contract: "openqodex-review-2";
   status: "complete" | "incomplete";
+  // Set when the reviewer crossed its boundary (snapshot or copy changed,
+  // served outside read or unallowed tool, or a driver-flagged breach).
+  boundary?: true;
   missing: string[];
   // Outside paths and tools not given whose calls were refused.
   refused: string[];
@@ -794,6 +862,8 @@ export type CompletionRecord = {
   coverage: {
     hunks: number;
     covered: number;
+    // Count of trivial deletion ranges exempt from coverage requirements; absent when 0.
+    exempt?: number;
     unread: (Pick<HunkRef, "path" | "start" | "end" | "deletion"> & Partial<Omit<HunkRef, "path" | "start" | "end" | "deletion">>)[];
     // A deletion's credited old lines are in `old`. `fragment` names bytes of
     // one line only, and `lineBytes` is that line's length.
@@ -856,6 +926,13 @@ export type ModelAttempt = {
   outcome: "ok" | "failed" | "refused";
   usage: ModelCallUsage | null;
   durationMs: number;
+  // A keyed provider's retry: the first request of the call this one
+  // repeats, and why a failed request failed.
+  retryOf?: string;
+  failureKind?: string;
+  // Set for optional fail-open passes (:deep and verifier:reconcile), whose
+  // budget refusal never voids a complete review.
+  optional?: true;
 };
 
 // The completion record of a review by a model reviewer: the brain built
@@ -867,10 +944,17 @@ export type ModelAttempt = {
 export type ModelCompletionRecord = {
   contract: "openqodex-model-review-1";
   status: "complete" | "incomplete";
+  // Set when the reviewer or second reviewer crossed its boundary (snapshot
+  // changed, served outside/unscoped/undefined tool call, or a flagged breach).
+  boundary?: true;
   missing: string[];
   // Outside paths and tools not given whose calls were refused.
   refused: string[];
-  reviewer: { kind: "model"; model: string; servedModels: string[]; calls: number };
+  // `provider` and `host`: a keyed provider reviewed, reached at that host
+  // (the command); left out for the library's model reviewer.
+  reviewer: { kind: "model"; model: string; provider?: string; host?: string; keyless?: true; servedModels: string[]; calls: number };
+  // A keyed review: the list's entries passed over or failed before it.
+  passed?: PassedReviewer[];
   snapshot: { change_id: string; tree: string | null; before: string; after: string | null };
   candidates: { total: number; disposed: number };
   coverage: CompletionRecord["coverage"];
@@ -891,6 +975,44 @@ export type ModelCompletionRecord = {
 // in a finding, the other dropped it. `raisedBy` and `droppedBy` name the
 // reviewers (the model's or the driver's name); `reason` is the drop's.
 export type Disagreement = { candidate: string; token: string; raisedBy: string; droppedBy: string; reason: string | null };
+
+// How one seat of a side by side review ended. "complete": it finished a
+// complete review. "incomplete": its answer passed every check, but it did
+// not cover every changed line or candidate. "timed_out": the deadline
+// stopped it. "failed": it gave no answer that passed the checks.
+// "unavailable": no reviewer could start for it. "boundary": it read outside
+// the snapshot, used a tool it was not given, or the snapshot changed.
+export type SeatStatus = "complete" | "incomplete" | "timed_out" | "failed" | "unavailable" | "boundary";
+
+// One seat of a side by side review, as report.json, the receipt and the
+// reports list it. `name`: the reviewer that served the seat (a stand-in
+// when one took over). `lead`: the seat whose record is report.completion:
+// the first complete seat; when a seat left its boundary, that seat; when
+// none is complete, the first that started. `merged`: its findings joined
+// the report. `findings`: merged findings it raised; `alone`: of those, the
+// ones no other seat raised. `passed`: entries this seat tried first, each
+// with why it did not serve. `completion`: left out for the lead.
+export type SeatRecord = {
+  name: string;
+  // The reviewer as a person reads it: "claude, model opus".
+  label: string;
+  kind: "agent" | "keyed";
+  lead: boolean;
+  status: SeatStatus;
+  reason?: string;
+  merged: boolean;
+  findings: number;
+  alone: number;
+  summary: string | null;
+  duration_ms: number;
+  usage: { calls: number; input_tokens: number | null; output_tokens: number | null; cost_usd: number | null };
+  passed?: PassedReviewer[];
+  // A keyed provider only: each address the change was sent to.
+  sent_to?: string[];
+  // The addresses in sent_to no request reached with a key.
+  keyless?: string[];
+  completion?: AnyCompletionRecord;
+};
 
 // Either record: an agent review's or a model review's.
 export type AnyCompletionRecord = CompletionRecord | ModelCompletionRecord;
@@ -915,7 +1037,8 @@ export type ReportFinding = {
   problem?: string;
   consequence?: string;
   fix?: string;
-  // A model review only: the reviewers that raised it, the primary first.
+  // The reviewers that raised it, in their order: a model review with a
+  // second reviewer, and a side by side review (each seat's name).
   found_by?: string[];
   // A staged review only: the lines in other files the finding's evidence
   // rests on (a caller, a guard, a validator), as the finder cited them and
@@ -925,6 +1048,18 @@ export type ReportFinding = {
   // A finding that breaks a written rule of a supplied instruction file.
   rule?: RuleCitation;
 };
+
+// Where a finding came from for counting: "scanner" when a scanner raised it
+// or when the reviewer confirmed a scanner candidate, else "agent".
+export function findingSource(f: Pick<ReportFinding, "origin" | "candidate">): "agent" | "scanner" {
+  return f.origin === "scanner" || (typeof f.candidate === "string" && f.candidate.trim().length > 0) ? "scanner" : "agent";
+}
+
+// Whether an observation originated from a static scanner (extending
+// findingSource to also catch non-lens scanner sources).
+export function isScannerOrigin(f: Pick<ReportFinding, "origin" | "candidate" | "source">): boolean {
+  return findingSource(f) === "scanner" || (f.source !== null && !f.source.startsWith("lens:"));
+}
 
 // "incomplete": a review `review` ran whose completion record is incomplete.
 // It has no findings, judges nothing and is never finalized.
@@ -960,8 +1095,9 @@ export type Report = {
   // toward the verdict at their reviewSeverity.
   not_reviewed: Candidate[];
   // review only: candidates the agent dropped, with its reason and, from
-  // submission version 2 on, the line it cited
-  dropped: { candidate: Candidate; reason: string; cited?: { file_path: string; line_number: number } }[];
+  // submission version 2 on, the line it cited. `dropped_by`: side by side
+  // only, every seat that dropped it; the reason is the first one's.
+  dropped: { candidate: Candidate; reason: string; cited?: { file_path: string; line_number: number }; dropped_by?: string[] }[];
   scanners: ScannerRunSummary[];
   // The code graph's view of the change. Always present: status "off",
   // "skipped" or "failed" says why there is nothing in it.
@@ -980,16 +1116,60 @@ export type Report = {
   // not hold or a second reviewer's failure, one plain line each.
   second_dropped?: { candidate: Candidate; reason: string; cited?: { file_path: string; line_number: number } }[];
   notes?: string[];
-  // A staged review only: confirmed items the verifier tiered as
-  // observations (style, naming, docs, clarity, conventions, test coverage,
-  // and anything else that is not a defect). Shown after the findings,
-  // ranked by severity then confidence, never counted toward the verdict.
+  // Side by side only: each candidate one seat raised and another dropped,
+  // one entry per seat that dropped it.
+  disagreements?: Disagreement[];
+  // Side by side only: every seat asked for, in config order.
+  seats?: SeatRecord[];
+  // Single review only when at least one keyed provider was sent the change:
+  // each address the change was sent to (side by side keeps these per seat).
+  sent_to?: string[];
+  // The addresses in sent_to no request reached with a key.
+  keyless?: string[];
+  // A staged review, or a one-step review the command-line tool ran:
+  // confirmed items tiered as observations (style, naming, wording, clarity,
+  // conventions, test coverage, and anything else that is not a defect), at
+  // the same confidence floors as findings. Shown after the findings, ranked
+  // by severity then confidence, never counted toward the verdict.
   // `observations_omitted`: how many were cut by the cap of 12.
   observations?: ReportFinding[];
   observations_omitted?: number;
   // How long each phase of the run took. Absent in a review from the
   // two-step protocol and in a report written before the field existed.
   timings?: RunTimings;
+  // A change review's mode and what set it (a library one-step or staged
+  // call records source "flag"). Absent in a whole-repository review, a review
+  // from the two-step protocol, a review through the library without
+  // `options.mode`, and a report written before the field existed.
+  review_mode?: ReviewModeRecord;
+};
+
+// The two ways a change is reviewed: one reviewer session reads the whole
+// change and answers once (`one-step`), or the change is cut into units
+// that finders read and verifiers check (`staged`).
+export type ReviewModeName = "one-step" | "staged";
+
+// report.json `review_mode`. `source`: review.stages in the config, the
+// --stages flag, or the rule `--stages auto` applies; `reason`: what that
+// rule measured against its limits, null for the other two. A staged review
+// with nothing to cut into units still runs as one pass, and stays `staged`.
+export type ReviewModeRecord = {
+  mode: ReviewModeName;
+  source: "config" | "flag" | "auto";
+  reason: AutoModeReason | null;
+};
+
+// `--stages auto` picks one-step when every measure is within its limit:
+// the changed lines (added plus deleted, after review.paths.exclude), the
+// diff text the one-step brief carries, and the scanner candidates the
+// review must answer.
+export type AutoModeReason = {
+  lines: number;
+  lines_limit: number;
+  diff_fits: boolean;
+  diff_bytes_limit: number;
+  candidates: number;
+  candidates_limit: number;
 };
 
 // How long each phase of a run took, in milliseconds on the run's clock.
@@ -1028,7 +1208,7 @@ export type RunTimings = {
 // tool and never changes a rule. `source`: where it came from, as the host
 // names it. `scopes`: the folders it is about; an item whose folders hold no
 // file of the change is left out of the brief, and the result says so.
-export type ContextKind = "lesson" | "comment" | "summary" | "note" | "prior_finding";
+export type ContextKind = "lesson" | "comment" | "summary" | "note" | "prior_finding" | "intent";
 export type ContextItem = { kind: ContextKind; text: string; source: string; scopes?: string[] };
 
 // A convention quoted in the brief, chosen explicitly in the repository config.
@@ -1078,11 +1258,24 @@ export type RunTarget = {
   checkout: string | null; // the temporary checkout the files are read from; null: read in place
 };
 
-// What the agent hook does. It never allows: allowing would skip the
-// developer's own permission prompt for the push.
+// Why the push gate made its decision, from a fixed list so callers and
+// usage data never parse English sentences.
+export type PushReason =
+  | "reviewed"
+  | "not_reviewed"
+  | "earlier_version"
+  | "incomplete"
+  | "other_settings"
+  | "blocked_findings"
+  | "cannot_tell"
+  | "skipped";
+
+// What the push hooks decide before a `git push`. They never allow: allowing
+// would skip the developer's own permission prompt for the push.
 export type PushDecision = {
   decision: "abstain" | "deny";
-  message: string | null; // shown to the agent and the developer when set
+  reason: PushReason;
+  message: string | null; // shown to the agent or the developer when set
 };
 
 // .openqodex/latest.json

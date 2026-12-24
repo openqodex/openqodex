@@ -65,7 +65,7 @@ Each `result` event carries `num_turns` and `usage` for that turn (input, output
 
 The boundary is Claude Code's own permission rules: `--tools Read,Grep,Glob` and `--permission-mode dontAsk` with no settings source, which refused every read outside the working folder in the runs above. The alarm is the tool's own check of the event stream (`packages/review/src/agents/trace.ts`), which does not trust the boundary and fails closed:
 
-- the run fails when the `init` event lists any tool beyond Read, Grep and Glob, any MCP server or a memory path; the `Agent` tool is never listed, so no subagent or nested turn can make a call the stream does not show, and every `tool_use` in the stream is checked whichever turn it came from;
+- the run fails when the `init` event lists any tool beyond Read, Grep and Glob, any MCP server or a memory path. A tool call or an answer before an `init` event that passed these checks also fails the run. So does an `init` event whose tool list or MCP server list is missing or not a list. A Claude Code release that renames or reshapes the event fails every Claude review until OpenQodex is updated; the `Agent` tool is never listed, so no subagent or nested turn can make a call the stream does not show, and every `tool_use` in the stream is checked whichever turn it came from;
 - every tool call is recorded from the moment the agent asks for it, with or without a result; a successful call to a tool the reviewer was not given makes the review incomplete. A refused call is listed on the receipt and does not fail the review;
 - every path-bearing input (`file_path`, `path`, `notebook_path`, `cwd`, `directory`, and a `pattern` or `glob` that starts at `/`, `~`, a drive or `..`) is resolved against the snapshot, then through the real path of its deepest existing folder, and compared case-insensitively on macOS and Windows; a path with `$`, `%` or a NUL is refused, `~` is the home folder;
 - an input that is not an object, or a path field that is not text, makes the review incomplete;
@@ -183,6 +183,78 @@ Each `turn.completed` event carries `usage`. The driver adds `input_tokens` and 
 
 A switch that leaves out `$CODEX_HOME/AGENTS.md` without moving the login, and an event for every command the code tool runs. Re-run the checks above on each new Codex version before raising the tested version.
 
+## Antigravity
+
+Auto never starts it, and `init` never proposes it. Only `--reviewer` (including side-by-side) or a project's `review.reviewers` or `review.side_by_side` list starts it. Tested with agy 1.5.22 on macOS, 2026-12-04, signed in with a Google AI plan, model gemini-4-neon-high, in 16 real runs on throwaway folders with canaries. On 2026-12-14, an exploratory check with agy 1.5.30 in a headless Linux `node:22-bookworm` container used a test-only sign-in shim outside the repository to supply file-backed OAuth tokens into `<private>/antigravity-acp/` (a path the product never uses): the saved outputs from that check show the 3 tests in `packages/cli/test/antigravity-real.test.ts` passing, one staged review reporting the planted bug with no canary strings in the saved report, and zero live `agy` processes after a mid-run `SIGTERM`. The raw `strace` files from that Linux check were not kept, and neither desktop keyring sign-in over D-Bus nor IDE daemon discovery with a running daemon has been proved on Linux, so Linux stays off. Binary string inspection of both macOS and Linux `agy` 1.5.30 binaries shows one managed policy file per OS (`/Library/Application Support/Antigravity/admin_settings.json` on macOS, `/etc/antigravity/admin_settings.json` on Linux) that can set gateway and proxy endpoints, model catalogs, permission presets (`agentControls.permissionPreset`), remote control (`featureControls.remoteControlEnabled`), and plugin, MCP, auth and browser controls, with no switch in `agy` to disable it. Because those settings can redirect traffic or weaken isolation, the driver refuses to start when that policy file exists or cannot be checked (in both `detect()` and `start()`). The driver is `packages/review/src/agents/antigravity.ts`; the protocol client is `packages/review/src/agents/acp.ts`.
+
+### The command line
+
+```
+agy acp --gemini-dir <folder>/agy/s-<random>/home --app-data-dir antigravity-acp
+        --agent oq<random> --log-file <folder>/agy/s-<random>/agy.log
+```
+
+It runs in the review copy (below), with only `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG`, `TERM`, an absolute `SHELL`, a `PATH` of agy's own folder and the system folders, `GEMINI_HOME` set to the settings folder, `AGY_ACP_FORCE_FILE_STORAGE=1` and `AGY_CLI_DISABLE_AUTO_UPDATE=true`. `agy` 1.5.30 does not read `AGY_ACP_FORCE_FILE_STORAGE`, and it stays for `agy` 1.5.22. It speaks the Agent Client Protocol (ACP): JSON-RPC messages, one per line, on its standard input and output.
+
+- `initialize` offers file reads, no file writes and no terminal. `session/new` gets the copy as its folder and no MCP server. `session/set_model` gets the entry's `model`, else gemini-4-neon-medium. A model the login does not offer is a model-unavailable failure, so a list moves on.
+- The settings folder is new and empty for each session and holds one file, `config/agents/<name>.md`: a profile with the tools `read_file` and `finish`, `mainAgent: true`, `subagent: false` and `commandExecutionPolicy: off`. Its name is random and is passed as `--agent`. A folder that holds anything else when the session starts stops it.
+- Every `session/request_permission` is answered `reject_once`, or cancelled when no reject is offered. Never allow.
+- `fs/read_text_file` is served only for a path inside the copy, compared by real path in the disk's own case, and only for a file of 8 MB or less. The file read is that real path.
+- A `tool_call_update` that gives only a status is checked with the input already checked for its call.
+
+### The review copy
+
+agy loads a repository's `AGENTS.md`, `GEMINI.md`, `.agents/` rules and skills, and a same-named agent file from `.agents/` that replaces the profile, with no switch to turn them off. Run 02 of the test showed a snapshot's `.agents/` replacing the profile and running its own hooks and MCP server. So agy never runs in the snapshot. Once per review, `check()` copies the snapshot to `<folder>/agy/copy`, leaving out every link, special file, `.git`, and every file or folder named (in any case) `AGENTS.md`, `GEMINI.md`, `.agents`, `.agent`, `_agents`, `_agent`, `.gemini`, `.antigravity`, `.antigravity-plugin` or `.gemini-plugin`. It then walks the copy for any of them and hashes it. A copy that fails the walk, or a snapshot outside the review checkouts, means no session starts.
+
+### The boundary and the alarm
+
+The boundary is how the copy and the settings folder are built: agy itself has no read-only mode. The alarm is the trace check on every `tool_call` and `tool_call_update` event, and on every permission request. A tool other than `read_file`, `finish` and `manage_task`, a read of a path outside the copy, a permission request that names no tool call, or a change to the copy (a changed file, or a new link, special file or stripped name, which the hash cannot see; a copy that is gone counts as changed) ends the turn as a boundary breach and kills agy. The copy is hashed whenever a turn ends, however it ends (an answer, an error, another stop reason, the deadline, an exit), and once more when the review finishes. A path with a whitespace, control or format character at either end fails closed; inside a path, any of them but a plain space is taken only when that exact name exists in the copy. A breach fails the review as incomplete; it is never retried and never moves a list on.
+
+### What it fails of the isolation standard
+
+1. No event lists its tools when it starts, so a tool beyond the read set is found only when it is used.
+2. No list or search tool: it reads by exact path only, so it cannot review the whole repository. `--all` passes it over in a list and stops with it from `--reviewer`.
+3. Hooks and MCP servers in its settings folder run before any prompt and never show in the event stream. They are kept out only by the empty settings folder and the copy.
+4. Repository instruction files have no off switch. They are kept out only by the copy.
+5. It writes conversation history into its settings folder, which is removed after each session.
+6. Its reads of the copy are its own disk reads, not served by OpenQodex.
+
+The trace is never complete (`trace_complete: false`).
+
+### Detecting it
+
+macOS only (Linux stays refused until a real desktop keyring run without a shim passes). `OPENQODEX_ANTIGRAVITY` follows the same rule as `OPENQODEX_TELEMETRY`: unset leaves Antigravity enabled, and any value other than `1`, `on` or `true` turns it off without running `agy`; the GitHub Action sets `OPENQODEX_ANTIGRAVITY=0` by default unless the workflow turns it on. Detection refuses to start when `/Library/Application Support/Antigravity/admin_settings.json` exists or cannot be checked (the Linux path `/etc/antigravity/admin_settings.json` is also wired into `agyAdminSettingsPath()`), and `start()` checks it again before spawning. `agy --version` must print 1.5.22 or newer. An older version is refused, with a line to update agy or use another reviewer. Sign-in is not checked before the review: `agy models`, the check that costs no model call, takes no settings-folder option and ignores `GEMINI_HOME`, so on 1.5.22 it writes into `~/.gemini/antigravity-cli` and starts the developer's own MCP servers. A signed-out agy fails at its first session: on 1.5.22, `session/new` answers with the JSON-RPC error -32000 "Authentication required", prints nothing on its error output and exits 0. Only that error, with exactly that message, reads as "the reviewer's model cannot serve this review: Antigravity is not signed in; run agy once to sign in", so a list moves on. agy's error output is never written anywhere: OpenQodex keeps its last 4,096 characters in memory, reads them once agy and every child holding them have closed, with line breaks joined, and asks only whether they name a rate or usage limit, a model the login lacks, or a model or service overloaded. Each gives a fixed line; an agy that exits early otherwise gets "the reviewer exited (exit N) before it answered", with no word of its own. `agy --version` runs in a new empty temporary folder, removed after.
+
+### Cleanup
+
+Each session's folder is removed when the session closes or is killed, the settings folder with it; a link put in its place is removed itself, never followed. agy runs as one process group, which is killed at the end. The copy goes with the review's checkout.
+
+### Tests
+
+`packages/review/test/antigravity.test.ts` runs the driver against an ACP stand-in (`tests/golden/stand-ins/agy.cjs`). `tests/e2e/antigravity.test.ts` runs the built command with it. `packages/cli/test/antigravity-real.test.ts` runs the real agy, only with `OPENQODEX_REAL_AGY=1`.
+
 ## Cursor
 
 Not enabled. `cursor-agent` 2025.09.18-7ae6800 was on this Mac and not logged in. Its help shows `-p` ("Has access to all tools, including write and bash"), `--output-format stream-json`, `--model`, `--force` and `--resume`: no option to limit its tools, no read-only sandbox, no switch to skip the repository's rules or the developer's settings. None of the checks above can pass with those options, so no invocation was built. Cursor users get the full review through Claude Code or Codex when one is installed.
+
+## Keyed provider
+
+Not a driver: no agent is started, so there is no agent to isolate. OpenQodex sends each request itself, to the address the developer set up on their machine (`config` docs, Keyed providers). Row by row, against the rules the drivers above are held to:
+
+| # | Rule | Keyed route |
+|---|---|---|
+| 1 | Environment | No child process. The key goes in one header to the address the developer chose. |
+| 2 | Read-only tool list | Exactly five tools, fixed in code (`packages/review/src/tools/index.ts`). |
+| 3 | Writes refused | No write tool and no shell exist. |
+| 4 | Reads outside the folder | Refused by the tool box. A served read outside ends the conversation. |
+| 5 | Instruction files | No agent loads them. The instruction files the config names go into the brief, so the provider receives them. Any other file is seen only if the model asks to read it, as data. |
+| 6 | MCP, hooks, skills, memory | None exist on this route. |
+| 7 | Complete trace | Yes. OpenQodex runs every tool call itself. |
+| 8 | Correction rounds | Yes. |
+| 9 | Storage | Nothing on disk but the run's files. What the provider keeps is the provider's policy. |
+| 10 | Web | No web tool. |
+| 11 | Answer shape | The same checks as every reviewer. |
+
+What it does not give: the change and every file the model reads go to a company the developer picked. Known secrets are removed before sending.
+
+The real run is `tests/e2e/keyed-review.test.ts`: a local stand-in provider on 127.0.0.1 records every request, and the test checks the address, the key header, the line printed first, and that the key is in no saved file. No test reaches a real provider.

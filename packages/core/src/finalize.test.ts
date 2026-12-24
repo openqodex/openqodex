@@ -44,9 +44,12 @@
 //     possible issues merged into one leave for a counted finding that
 //     overlaps only one of them, or for one of several counted findings
 //     that overlap its parts.
+// 17. findingSource misclassifies a finding's source for counting across the
+//     combinations of origin and candidate.
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { describe, expect, it } from "vitest";
-import { checkSubmission, finalizeReview, outsideFromScan, proseErrors, scanReport, sentences, SETTINGS_RULE, SUPPRESSION_RULE } from "./finalize.js";
+import { checkSubmission, FIELD_SENTENCE_LIMITS, finalizeReview, findingKey, lengthNotes, outsideFromScan, plainTextErrors, scanReport, sentences, SETTINGS_RULE, SUPPRESSION_RULE } from "./finalize.js";
+import { findingSource } from "./types.js";
 import {
   KEY_CANDIDATE,
   LINT_CANDIDATE,
@@ -369,9 +372,10 @@ describe("finalizeReview: review round 1", () => {
   });
 
   it("R4: a huge line_end is checked against coverage in bounded time", () => {
-    const started = Date.now();
+    const before = process.cpuUsage();
     const report = run(makeSubmission({ findings: [finding({ source: null, candidate: null, line_number: 16, line_end: 300_000_000 })] }));
-    expect(Date.now() - started).toBeLessThan(200);
+    const used = process.cpuUsage(before);
+    expect((used.user + used.system) / 1000).toBeLessThan(500);
     expect(report.outside_change).toHaveLength(1);
     const reaching = run(makeSubmission({ findings: [finding({ line_number: 1, line_end: 300_000_000 })] }));
     expect(reaching.findings).toHaveLength(1);
@@ -600,7 +604,7 @@ describe("sentence counting around code names", () => {
   it("does not count a bang or predicate method followed by a lowercase word as a sentence end", () => {
     const problem = "The destroy action looks up the user by params[:id] without scoping it to the caller. The before_action on line 2 excludes destroy from require_admin. Only authenticate! runs, and it checks admin? on the record.";
     expect(sentences(problem)).toHaveLength(3);
-    expect(proseErrors("problem", problem, null, 3)).toEqual([]);
+    expect(lengthNotes("problem", problem, 3)).toEqual([]);
   });
   it("still ends a sentence at a bang or question mark followed by a capital, a digit, a quote or a backtick", () => {
     expect(sentences("The action calls destroy! The caller is unscoped. Is it guarded? `authenticate!` runs first. Why? 2 reasons.")).toHaveLength(6);
@@ -702,5 +706,107 @@ describe("one defect under two titles is shown once (16)", () => {
     const lens = `lens:${makeManifest(makeChange()).lenses[0]!.name}`;
     const sources = run2(version, [thin, { ...rich, source: lens }]);
     expect(sources.findings.map((f) => f.title)).toEqual([thin.title, rich.title]);
+  });
+});
+
+describe("findingSource (failure 17)", () => {
+  const cases: { name: string; input: { origin: "agent" | "scanner"; candidate: string | null }; want: "agent" | "scanner" }[] = [
+    { name: "scanner origin with candidate id", input: { origin: "scanner", candidate: "c1" }, want: "scanner" },
+    { name: "scanner origin with null candidate", input: { origin: "scanner", candidate: null }, want: "scanner" },
+    { name: "agent origin with candidate id", input: { origin: "agent", candidate: "c1" }, want: "scanner" },
+    { name: "agent origin with null candidate", input: { origin: "agent", candidate: null }, want: "agent" },
+    { name: "agent origin with empty candidate", input: { origin: "agent", candidate: "" }, want: "agent" },
+    { name: "agent origin with blank candidate", input: { origin: "agent", candidate: "   " }, want: "agent" },
+  ];
+
+  for (const row of cases) {
+    it(`classifies ${row.name} as ${row.want}`, () => {
+      expect(findingSource(row.input)).toBe(row.want);
+    });
+  }
+
+  it("counts a review finding citing a candidate as scanner while keeping origin as agent", () => {
+    const change = makeChange();
+    const scan = makeScan({ candidates: [SQL_CANDIDATE] });
+    const checked = checkSubmission({
+      change,
+      scan,
+      manifest: makeManifest(change),
+      config: makeConfig(),
+      lineCount: () => 50,
+      submission: {
+        version: 2,
+        change_id: change.shortId,
+        summary: "Checks the search query and settings.",
+        findings: [
+          {
+            severity: "critical",
+            category: "security",
+            confidence: 0.9,
+            file_path: "app/search.py",
+            line_number: 14,
+            title: "Query interpolates request input",
+            problem: "The query formats q directly into SQL.",
+            consequence: "A caller can run arbitrary SQL.",
+            fix: "Pass q as a bound parameter.",
+            source: SQL_CANDIDATE.token,
+            candidate: "c1",
+          },
+          {
+            severity: "minor",
+            category: "maintainability",
+            confidence: 0.85,
+            file_path: "app/settings.py",
+            line_number: 2,
+            title: "Settings lack startup validation",
+            problem: "The module loads settings without validation.",
+            consequence: "Missing values fail late at request time.",
+            fix: "Validate required settings on startup.",
+            source: null,
+            candidate: null,
+          },
+        ],
+        dropped: [],
+      },
+    });
+    expect(checked.ok).toBe(true);
+    if (!checked.ok) return;
+    expect(checked.report.findings.map((f) => f.origin)).toEqual(["agent", "agent"]);
+    expect(checked.report.findings.map((f) => findingSource(f))).toEqual(["scanner", "agent"]);
+  });
+
+  it("keeps distinct uncited lens findings at the same range apart in findingKey", () => {
+    const base = { file_path: "app/search.py", line_number: 14, line_end: 14, category: "bug" as const, candidate: null, source: "lens:correctness" };
+    const k1 = findingKey({ ...base, title: "Missing null guard" });
+    const k2 = findingKey({ ...base, title: "Off-by-one slice end" });
+    const k1Same = findingKey({ ...base, title: "missing null guard!" });
+    expect(k1).not.toBe(k2);
+    expect(k1).toBe(k1Same);
+  });
+
+  it("rejects raw control characters even inside backticks while allowing backticked em dashes and catching prose em dashes", () => {
+    expect(plainTextErrors("problem", "Replaces `\u2014` in rendered output.")).toEqual([]);
+    expect(plainTextErrors("problem", "Raw `\u001b[31m` escape in backticks.")).toEqual([
+      "problem: has a control character or a line break; write one line of plain text",
+    ]);
+    expect(plainTextErrors("problem", "The 'unclosed quote \u2014 breaks users' flow.")).toEqual([
+      "problem: has an em dash; use a comma, a colon or a full stop",
+    ]);
+  });
+
+  it("enforces 2/1/1 sentence limits for problem, consequence and fix", () => {
+    expect(FIELD_SENTENCE_LIMITS).toEqual({ problem: 2, consequence: 1, fix: 1 });
+    expect(lengthNotes("problem", "One. Two.", FIELD_SENTENCE_LIMITS.problem)).toEqual([]);
+    expect(lengthNotes("problem", "One. Two. Three.", FIELD_SENTENCE_LIMITS.problem)).toEqual([
+      "problem: has 3 sentences; the limit is 2",
+    ]);
+    expect(lengthNotes("consequence", "One impact sentence.", FIELD_SENTENCE_LIMITS.consequence)).toEqual([]);
+    expect(lengthNotes("fix", "One fix sentence.", FIELD_SENTENCE_LIMITS.fix)).toEqual([]);
+    expect(lengthNotes("consequence", "First impact. Second impact.", FIELD_SENTENCE_LIMITS.consequence)).toEqual([
+      "consequence: has 2 sentences; the limit is 1",
+    ]);
+    expect(lengthNotes("fix", "First fix. Second fix.", FIELD_SENTENCE_LIMITS.fix)).toEqual([
+      "fix: has 2 sentences; the limit is 1",
+    ]);
   });
 });

@@ -120,7 +120,7 @@ it("refuses a case by name when its content differs from the recorded specs", ()
 });
 
 it("a replay applies a check other than the product's", () => {
-  for (const invalid of [f({ line_number: 1 }), f({ problem: "word ".repeat(21) }), f({ source: "lens:unknown" })]) {
+  for (const invalid of [f({ line_number: 1 }), f({ problem: `Unsafe ${String.fromCharCode(0x2014)} input.` }), f({ source: "lens:unknown" })]) {
     const args = input([invalid]);
     const core = checkSubmission(args);
     expect(core.ok).toBe(false);

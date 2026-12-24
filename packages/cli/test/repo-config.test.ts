@@ -31,11 +31,20 @@ function withConfig(text: string) {
 }
 
 describe("the repo config across versions", () => {
-  it("init writes version: 1 and every other key as a comment (failure 1)", () => {
+  it("init writes version: 1, min_version and the default reviewer list, with every other key as a comment (failure 1)", () => {
     const s = sandbox();
     expect(cli(s, ["init", "--yes", "--hook", "none", "--no-repo", "--agent", "claude-code"]).status).toBe(0);
     const text = readFileSync(join(s.repo, ".openqodex/config.yaml"), "utf8");
-    expect(parseYaml(text)).toEqual({ version: 1 });
+    expect(parseYaml(text)).toEqual({
+      version: 1,
+      min_version: "0.24.0",
+      review: {
+        reviewers: [
+          { tool: "claude", model: "opus", effort: "medium" },
+          { tool: "codex", effort: "medium" },
+        ],
+      },
+    });
     expect(text).toMatch(/^# +severity_threshold: minor$/m);
   });
 

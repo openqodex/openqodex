@@ -24,15 +24,21 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { parse as parseYaml } from "yaml";
 import type { AdapterResult, ResolvedTool, RulePack, StaticFinding } from "@openqodex/core";
-import { describeFailure, execTool, runInChunks, isOffline, stderrTail } from "../exec.js";
+import { describeFailure, execTool, runInChunks, isOffline, scanBudgetMs, stderrTail } from "../exec.js";
 import { safeFileArgs } from "../safe-args.js";
 import type { Scratch } from "../scratch.js";
 import type { Adapter } from "./index.js";
 
 const SEMGREP_TIMEOUT_MS = 60_000;
+const SEMGREP_PER_FILE_TIMEOUT_MS = 100;
+const SEMGREP_MAX_TIMEOUT_MS = 15 * 60_000;
+
+export function semgrepBudgetMs(fileCount: number): number {
+  return scanBudgetMs(SEMGREP_TIMEOUT_MS, fileCount, SEMGREP_PER_FILE_TIMEOUT_MS, SEMGREP_MAX_TIMEOUT_MS);
+}
 // Per-rule timeout. Semgrep's --timeout flag caps a single rule's
 // run against a single file. With many files and many rules, the
-// per-file budget is still bounded by SEMGREP_TIMEOUT_MS above.
+// total scan budget is bounded by semgrepBudgetMs above.
 const SEMGREP_PER_RULE_TIMEOUT_SEC = 30;
 // semgrep skips a larger file, so a suppression comment in one hides nothing.
 export const SEMGREP_MAX_TARGET_BYTES = 1_000_000;
@@ -60,6 +66,7 @@ export type SemgrepRunArgs = {
   changedPaths: string[];
   tool: ResolvedTool | null;
   scratch: Scratch;
+  timeoutMs?: number;
 };
 
 export async function runSemgrep(args: SemgrepRunArgs): Promise<AdapterResult> {
@@ -107,26 +114,35 @@ export async function runSemgrep(args: SemgrepRunArgs): Promise<AdapterResult> {
   // fetches the packs again, so the record holds every version a chunk
   // consumed, and is left out once one chunk's packs cannot be told apart.
   const tool = args.tool;
+  const scaled = semgrepBudgetMs(targets.length);
+  const timeoutMs = args.timeoutMs !== undefined ? Math.min(scaled, Math.max(1, args.timeoutMs)) : scaled;
   const rules: RulePack[] = [];
   const seen = new Set<string>();
+  const completed: StaticFinding[] = [];
   let rulesKnown = true;
   try {
-    const findings = await runInChunks("semgrep", targets, SEMGREP_TIMEOUT_MS, async (chunk, left) => {
-      const stdout = await execSemgrep(tool, cliArgs(chunk), args.repoDir, left, tmp);
-      const packs = await consumedPacks(tmp, seen);
-      if (packs === null) rulesKnown = false;
-      else for (const p of packs) if (!rules.some((r) => r.pack === p.pack && r.sha256 === p.sha256)) rules.push(p);
-      try {
-        return parseSemgrepJson(stdout);
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        throw new Error(`parse: ${message.slice(0, 200)}`);
-      }
-    });
+    const findings = await runInChunks(
+      "semgrep",
+      targets,
+      timeoutMs,
+      async (chunk, left) => {
+        const stdout = await execSemgrep(tool, cliArgs(chunk), args.repoDir, left, timeoutMs, tmp);
+        const packs = await consumedPacks(tmp, seen);
+        if (packs === null) rulesKnown = false;
+        else for (const p of packs) if (!rules.some((r) => r.pack === p.pack && r.sha256 === p.sha256)) rules.push(p);
+        try {
+          return parseSemgrepJson(stdout);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          throw new Error(`parse: ${message.slice(0, 200)}`);
+        }
+      },
+      completed,
+    );
     return { findings, error: null, ...(rulesKnown ? { rules } : {}) };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { findings: [], error: message.slice(0, 300) };
+    return { findings: completed, error: message, failed: true };
   } finally {
     await fs.rm(tmp, { recursive: true, force: true }).catch(() => undefined);
   }
@@ -234,7 +250,7 @@ function normalJson(value: unknown): string {
   return JSON.stringify(value) ?? "null";
 }
 
-async function execSemgrep(tool: ResolvedTool, cliArgs: string[], cwd: string, timeoutMs: number, tmp: string): Promise<string> {
+async function execSemgrep(tool: ResolvedTool, cliArgs: string[], cwd: string, timeoutMs: number, budgetMs: number, tmp: string): Promise<string> {
   const result = await execTool(tool.path, cliArgs, {
     cwd,
     timeoutMs,
@@ -243,7 +259,7 @@ async function execSemgrep(tool: ResolvedTool, cliArgs: string[], cwd: string, t
     maxBytes: SEMGREP_OUTPUT_MAX_BYTES,
     env: { ...tool.env, ...SEMGREP_ENV, TMPDIR: tmp },
   });
-  const failed = describeFailure("semgrep", result, SEMGREP_TIMEOUT_MS);
+  const failed = describeFailure("semgrep", result, budgetMs);
   if (failed) throw new Error(failed);
   // Semgrep exit codes: 0 = clean, 1 = findings present, 2 =
   // error. We want stdout for both 0 and 1; only treat 2+ as a

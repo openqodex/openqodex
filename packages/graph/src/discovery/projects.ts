@@ -655,13 +655,26 @@ export function gradleGroups(text: string): string[] {
   return out;
 }
 
-// The nearest package.json folder at or above `file`'s folder.
+// Each model's package.json projects by folder, the first of each folder
+// kept, built on first use. Keyed on the list itself and built again when it
+// grows, so a list another model holds, or one added to, is never answered stale.
+const nodeDirs = new WeakMap<readonly NodeProject[], { length: number; byDir: Map<string, NodeProject> }>();
+
+// The nearest package.json folder at or above `file`'s folder: the folders
+// of `file` looked up from the deepest, never a pass over every project.
 export function nodeProjectOf(model: ProjectModel, file: string): NodeProject | null {
-  let best: NodeProject | null = null;
-  for (const p of model.node) {
-    if ((p.dir === "" || file.startsWith(`${p.dir}/`)) && (best === null || p.dir.length > best.dir.length)) best = p;
+  let kept = nodeDirs.get(model.node);
+  if (kept === undefined || kept.length !== model.node.length) {
+    const byDir = new Map<string, NodeProject>();
+    for (const p of model.node) if (!byDir.has(p.dir)) byDir.set(p.dir, p);
+    kept = { length: model.node.length, byDir };
+    nodeDirs.set(model.node, kept);
   }
-  return best;
+  for (let i = file.lastIndexOf("/"); i > 0; i = file.lastIndexOf("/", i - 1)) {
+    const p = kept.byDir.get(file.slice(0, i));
+    if (p) return p;
+  }
+  return kept.byDir.get("") ?? null;
 }
 
 // The nearest tsconfig.json (or jsconfig.json) at or above the file, and

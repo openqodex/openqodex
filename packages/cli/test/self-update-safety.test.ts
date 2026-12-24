@@ -59,6 +59,8 @@
 // 27. A child spawned inside the boundary keeps the port after its parent exits.
 // 28. A temp folder a killed worker left stays for good, and stops uninstall
 //     from removing runtime/.
+// 29. On Windows the CLI runs in the developer's real profile: the test's
+//     home sets HOME, but Node's homedir() reads USERPROFILE there.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
@@ -66,6 +68,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { bundleChildEntry } from "./bundle.js";
 import { AGENT_ENV, BIN, agentFreePath, cli, env, git, sandbox, snapshot, type Sandbox } from "./init-helpers.js";
+import { homeEnv } from "../../../tests/home-env.mjs";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -520,10 +523,14 @@ describe("14. Claude Code permission rules", () => {
     mkdirSync(repo);
     git(repo, "init", "-q");
     const oqHome = join(home, ".openqodex");
-    const e: NodeJS.ProcessEnv = { ...process.env, HOME: home, OPENQODEX_HOME: oqHome, OPENQODEX_AUTO_UPDATE: "0", PATH: agentFreePath() };
+    const e: NodeJS.ProcessEnv = { ...homeEnv(home), OPENQODEX_HOME: oqHome, OPENQODEX_AUTO_UPDATE: "0", PATH: agentFreePath() };
     for (const key of AGENT_ENV) delete e[key];
     return { home, oqHome, repo, env: e, run: (args) => spawnSync(process.execPath, [BIN, ...args], { cwd: repo, env: e, encoding: "utf8", input: "" }) };
   }
+  it("29. the home gives USERPROFILE the same folder as HOME", () => {
+    const p = plain();
+    expect(p.env.USERPROFILE).toBe(p.home);
+  });
   const allow = (settings: string): string[] => (JSON.parse(readFileSync(settings, "utf8")) as { permissions?: { allow?: string[] } }).permissions?.allow ?? [];
 
   const EXACT = ["review", "review --all"];
@@ -575,6 +582,7 @@ describe("14. Claude Code permission rules", () => {
       trust: "",
       "report --send-last": "",
       "doctor --install": "",
+      comment: "",
     };
     expect(given).toEqual(Object.keys(needs).sort());
     for (const [line, rule] of Object.entries(needs)) {
@@ -646,7 +654,7 @@ describe("16 and 17. what init writes into a repository", () => {
 
   it("a team file the repo ignores is not written and not named to commit (failure 17)", () => {
     const s = sandbox({ ".gitignore": "CLAUDE.md\n" });
-    const r = cli(s, ["init", "--yes", "--hook", "none", "--agent", "claude-code"]);
+    const r = cli(s, ["init", "--yes", "--hook", "none", "--agent", "claude-code", "--agent", "codex"]);
     expect(r.status, r.stderr).toBe(0);
     expect(existsSync(join(s.repo, "CLAUDE.md"))).toBe(false);
     expect(r.stdout).toMatch(/CLAUDE\.md.*ignore/);

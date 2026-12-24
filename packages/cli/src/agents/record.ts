@@ -23,6 +23,17 @@ export type InstallRecord = {
   // The answer to init's pre-push hook question, per repo work tree, so a
   // second init does not ask again.
   hookChoices: { repo: string; hook: "pre-push" | "none" }[];
+  // The same choice keyed by canonical git common dir, so linked work trees of
+  // a repository share `--hook none` even if the first work tree is gone.
+  hookCommonDirs?: { commonDir: string; hook: "pre-push" | "none" }[];
+  // Global Git 2.54.0+ config hook (`hook.openqodex.*`), recorded when
+  // OpenQodex wrote it so uninstall and rollback remove it only while ours.
+  gitConfigHook?: { path: string; command: string; createdFile?: string };
+  // Marked blocks (# openqodex:start ... # openqodex:end) added to an existing
+  // pre-push hook or .husky/pre-push on Git older than 2.54.0.
+  hookBlocks?: { path: string; block: string; createdFile: boolean; usesLauncher: boolean }[];
+  // One-time post-upgrade migration ids already completed on this home.
+  postUpgradeDone?: string[];
   // Files we rewrote in place (the Day 0 .gitignore holding "*"): the
   // original bytes, and the sha256 of what we wrote, so uninstall restores them.
   migrations: { path: string; original: string; sha256: string }[];
@@ -99,6 +110,9 @@ export function isEmpty(record: InstallRecord): boolean {
       record.backups.length +
       record.runtimes.length +
       record.hookChoices.length +
+      (record.hookCommonDirs?.length ?? 0) +
+      (record.gitConfigHook !== undefined ? 1 : 0) +
+      (record.hookBlocks?.length ?? 0) +
       record.migrations.length +
       record.pointers.length +
       record.teamChoices.length +
@@ -119,6 +133,15 @@ export function saveRecord(home: string, record: InstallRecord, before: string, 
 
 export function serialize(record: InstallRecord): string {
   return `${JSON.stringify(record, null, 2)}\n`;
+}
+
+// Whether `actual` is `expected` with every openqodex@<version> pin naming
+// the version the first pin in `actual` names, as sameSection does for a
+// section: a project file a teammate's older or newer init wrote.
+export function samePinned(expected: string, actual: string): boolean {
+  const pin = /openqodex@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/;
+  const at = pin.exec(actual)?.[0];
+  return at === undefined ? expected === actual : expected.replace(new RegExp(pin.source, "g"), () => at) === actual;
 }
 
 // JSON with object keys sorted, so equal values compare equal.

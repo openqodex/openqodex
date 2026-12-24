@@ -421,6 +421,15 @@ export function groupBy(samples, key) {
   return out;
 }
 
+// Whether a run's reviewers got the case's title and body, each setting
+// once: the control always does; OpenQodex only with --intent on, and a run
+// made before --intent existed is off.
+function intentOf(m) {
+  const flag = m.review?.intent ?? "off";
+  const names = Object.keys(m.reviewers ?? (m.reviewer ? { [m.reviewer.name]: m.reviewer } : {}));
+  return [...new Set(names.length > 0 ? names.map((n) => (n === "control" ? "on" : flag)) : [flag])].sort();
+}
+
 // What differs between two runs other than the build: printed above any
 // comparison so a model change is not read as a product change.
 export function runDifferences(a, b) {
@@ -434,6 +443,9 @@ export function runDifferences(a, b) {
   same("machine", a.machine, b.machine);
   same("concurrency", a.concurrency, b.concurrency);
   same("reviewer web access", a.review?.web, b.review?.web);
+  same("stated intent (the case's title and body given to the reviewer)", intentOf(a), intentOf(b));
+  // None: each case's review.stages decided, as before the flag.
+  same("review mode (--stages)", a.review?.stages ?? null, b.review?.stages ?? null);
   same("review timeout in seconds", a.review?.timeoutSeconds, b.review?.timeoutSeconds);
   same("cases", [...(a.cases ?? [])].sort(), [...(b.cases ?? [])].sort());
   same("repeats", a.repeat, b.repeat);
@@ -655,6 +667,7 @@ export const originOf = (suite) => ORIGINS[suite ?? "planted"] ?? null;
 // Register authored suites separately from the frozen scoring rules.
 // Their case hashes identify the fixtures; they use the same planted rules.
 ORIGINS.conventions = "planted";
+ORIGINS["doc-drift"] = "planted";
 
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 export const jobIdOf = (caseId, config, repeat) => `${caseId}/${config}/${repeat}`;
@@ -1448,11 +1461,17 @@ export const MARTIAN_LABEL = "Martian's offline board, read back. official, cand
 export const MARTIAN_VERDICTS = ["match", "no-match"];
 // What Martian's judge reads of a finding.
 export const JUDGE_FIELDS = ["title", "problem", "consequence", "fix"];
+export const UNRESOLVED_POSSIBLE_NOTE = "verifier could not disprove or confirm";
+const UNRESOLVED_POSSIBLE_JUDGE_FIELDS = ["title", "problem"];
+
+// Unresolved possible items (verifier could not disprove or confirm) leave
+// consequence and fix blank by design (packages/review/src/stages.ts).
+export const isUnresolvedPossible = (f) => f?.tier === "possible" && Array.isArray(f?.notes) && f.notes.includes(UNRESOLVED_POSSIBLE_NOTE);
 
 // Re-exported by board-reviews for converters and native readback alike.
 export const nativeFindingId = (caseId, config, repeat, nativeBody) => createHash("sha256").update(JSON.stringify({ caseId, config, repeat, attempt: 1, nativeBody })).digest("hex");
 
-export const judgeFieldsMissing = (f) => JUDGE_FIELDS.filter((k) => typeof f?.[k] !== "string" || f[k].trim() === "");
+export const judgeFieldsMissing = (f) => (isUnresolvedPossible(f) ? UNRESOLVED_POSSIBLE_JUDGE_FIELDS : JUDGE_FIELDS).filter((k) => typeof f?.[k] !== "string" || f[k].trim() === "");
 const lackingLines = (findings) =>
   findings
     .map((f) => ({ f, missing: judgeFieldsMissing(f) }))
@@ -1461,9 +1480,22 @@ const lackingLines = (findings) =>
 
 // One saved review's findings as Martian's judge reads them, in report
 // order, each with its identity and severity. A finding without a title,
-// problem, consequence or fix is refused, never sent.
+// problem, consequence or fix is refused, never sent, except an unresolved
+// possible item, which requires title and problem only.
 export function martianFindings(caseId, report) {
-  const out = shownFindings(report).map((f, index) => ({ findingId: findingId(caseId, f), caseId, index, severity: f.severity ?? null, category: f.category ?? null, tier: f.tier ?? "finding", title: f.title, problem: f.problem, consequence: f.consequence, fix: f.fix }));
+  const out = shownFindings(report).map((f, index) => ({
+    findingId: findingId(caseId, f),
+    caseId,
+    index,
+    severity: f.severity ?? null,
+    category: f.category ?? null,
+    tier: f.tier ?? "finding",
+    title: f.title,
+    problem: f.problem,
+    consequence: f.consequence,
+    fix: f.fix,
+    ...(Array.isArray(f.notes) && f.notes.length > 0 ? { notes: [...f.notes] } : {}),
+  }));
   const lacking = lackingLines(out);
   if (lacking.length > 0) throw new Error(`these findings cannot be saved for Martian's judge, which reads title, problem, consequence and fix:\n${lacking.join("\n")}`);
   return out;

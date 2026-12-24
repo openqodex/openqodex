@@ -8,6 +8,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { PLUGINS, buildGraph, detectImpact, renderImpactBlock } from "../src/index.js";
 import type { FrameworkPlugin } from "../src/index.js";
 import { runFrameworks } from "../src/frameworks/stage.js";
+import { projectFolder } from "../src/resolve.js";
 import { query } from "../src/query/engine.js";
 import type { Item } from "../src/query/engine.js";
 import { commitAll, makeRepo, writeFiles } from "./helpers.js";
@@ -110,6 +111,76 @@ describe("the framework stage", () => {
     expect(data.edges.filter((e) => e.kind === "tests" && e.to.includes("#work@"))).toHaveLength(CLASSES);
     expect(reads).toBe(1);
   }, 60_000);
+});
+
+describe("the framework stage's shared lookups", () => {
+  // Ways they could fail, each a work count that grows with the repository:
+  // 1. every plugin builds its own copy of a file's spans for enclosing(),
+  //    so a build reads each file's symbols once per plugin, not once;
+  // 2. declares() scans every package.json project once per question, so
+  //    the Next.js plugin's check of each project costs projects squared;
+  // 3. the nearest package.json of a path is found by a scan of every
+  //    project (nodeProjectOf), so each route file costs one pass over them.
+  // Reads are counted on the input lists themselves, through a Proxy.
+  const counted = <T>(list: T[]): { list: T[]; reads: () => number } => {
+    let reads = 0;
+    const proxy = new Proxy(list, {
+      get(target, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) reads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    return { list: proxy, reads: () => reads };
+  };
+
+  it("reads a file's symbols once per build for every plugin that asks enclosing(), and finds the innermost definition", async () => {
+    const FUNCTIONS = 50;
+    // Line 1 opens outer, lines 2 to 4 are inner, line 6 closes outer; then one function per line.
+    const flat = Array.from({ length: FUNCTIONS }, (_, i) => `export function f${i}() { return ${i}; }`).join("\n");
+    const root = makeRepo({ "src/a.ts": `export function outer() {\n  function inner() {\n    return 1;\n  }\n  return inner();\n}\n${flat}\n` });
+    commitAll(root);
+    const graph = await buildGraph({ repoRoot: root, store: null });
+    const symbols = graph.defsByFile.get("src/a.ts") ?? [];
+    expect(symbols.filter((n) => n.kind !== "file").length).toBe(FUNCTIONS + 2);
+    const watched = counted([...symbols]);
+    const found: (string | null)[][] = [];
+    const probe = (id: string): FrameworkPlugin => ({
+      ...(PLUGINS.find((p) => p.id === "django") as FrameworkPlugin),
+      id,
+      detect: () => [],
+      resolve: (index) => {
+        found.push([3, 5, 7, 6 + FUNCTIONS, 7 + FUNCTIONS].map((line) => index.enclosing("src/a.ts", line)?.name ?? null));
+        return { roles: [], entities: [], edges: [], unknowns: [] };
+      },
+    });
+    runFrameworks({ files: [], paths: ["src/a.ts"], nodes: graph.nodes, defsByFile: new Map([["src/a.ts", watched.list]]), edges: [], world: {} as never, model: graph.model, projectOf: graph.projectOf, plugins: [probe("p1"), probe("p2"), probe("p3")] });
+    const expected = ["inner", "outer", "f0", `f${FUNCTIONS - 1}`, null];
+    expect(found).toEqual([expected, expected, expected]);
+    // One pass over the file's symbols for the whole build: three plugins read them three times before.
+    expect(watched.reads()).toBeLessThanOrEqual(symbols.length);
+  }, 60_000);
+
+  it("finds each route file's project and each project's next dependency without a pass over every project per question", async () => {
+    const PROJECTS = 200;
+    const PAGES = 5;
+    const files: Record<string, string> = {};
+    for (let p = 0; p < PROJECTS; p++) {
+      files[`p${p}/package.json`] = JSON.stringify({ name: `p${p}`, private: true, dependencies: { next: "^15.1.6" } });
+      for (let i = 0; i < PAGES; i++) files[`p${p}/app/r${i}/page.tsx`] = `export default function P${i}() {\n  return null;\n}\n`;
+    }
+    const root = makeRepo(files);
+    commitAll(root);
+    const graph = await buildGraph({ repoRoot: root, store: null });
+    expect(graph.model.node.length).toBe(PROJECTS);
+    // A fresh model and a project lookup kept by nothing, so no earlier answer hides the work.
+    const watched = counted([...graph.model.node]);
+    const model = { ...graph.model, node: watched.list };
+    const data = runFrameworks({ files: [], paths: Object.keys(files).sort(), nodes: graph.nodes, defsByFile: graph.defsByFile, edges: [], world: {} as never, model, projectOf: (file) => projectFolder(model, [], file), plugins: [PLUGINS.find((p) => p.id === "nextjs") as FrameworkPlugin] });
+    expect(data.apps.length).toBe(PROJECTS);
+    expect(data.entities.filter((e) => e.kind === "registration").length).toBe(PROJECTS * PAGES);
+    // A few passes over the projects for the whole build: before, one per project and one per route file (at least 200,000 reads).
+    expect(watched.reads()).toBeLessThanOrEqual(PROJECTS * 6);
+  }, 120_000);
 });
 
 describe("the read API a plugin resolves through", () => {

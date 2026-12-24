@@ -1,13 +1,12 @@
 // 1. The filed JSON shapes leave pages unread or hide planted scalar errors.
 // 2. A dependency store loses files between summary pages or consumes line pages.
-// 3. The integration receipt must count structural summaries once C3 lands.
+// 3. The report hides which changed ranges a structural summary covered.
 // 4. A modified JSON file whose disk-spilled patch passes 5 MB loses its old side and reports unknown counts.
 // 5. A modified JSON file whose old side cannot be rebuilt as JSON is credited by a digest instead of falling back to parts.
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterAll, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ReviewUnit } from "@openqodex/core";
-import "./global-setup.js";
 import { demo, git, readJson, report, reportDir, run, stagedProviderEnv, writeConfig } from "./support.js";
 import { removeTempDirs } from "../temp-dirs.mjs";
 import { fixDemoSecret } from "../golden/fixture-secret.mjs";
@@ -55,54 +54,69 @@ function filedJson(lines: number, plants: boolean) {
   if (lines === 11710) expect(Buffer.byteLength(text)).toBeGreaterThan(500000);
   return { records, text, rows };
 }
-let jsonStdout = "";
-it("reviews 11710 and 9426 JSON lines by structural summary and finds only the three planted value errors", () => {
-  const dir = demo("digest-json");
-  fixDemoSecret(dir);
-  const first = filedJson(11710, true);
-  const second = filedJson(9426, false);
-  writeFileSync(join(dir, "runs-a.json"), first.text);
-  writeFileSync(join(dir, "runs-b.json"), second.text);
-  writeConfig(dir, "review:\n  stages: true\n");
-  const locations = [
-    [first.rows.findIndex((r) => r.includes('"wrong-split"')) + 1, "Wrong split hash"],
-    [first.rows.findIndex((r) => r.includes('"duration": -1')) + 1, "Negative duration"],
-    [first.rows.findIndex((r) => r.includes(`"id": "${first.records[42]!.id}"`)), "Missing case ids"],
-  ] as const;
-  const result = run("digest-json", dir, flags, { env: stagedProviderEnv("claude", { OPENQODEX_STANDIN_PLANT: locations.map(([line, title]) => `runs-a.json:${line}:${title}`).join(";") }) });
-  expect(result.status, result.stderr).toBe(0);
-  const saved = report(dir);
-  expect(saved.completion!.status, JSON.stringify(saved.completion!.missing)).toBe("complete");
-  expect(saved.completion!.coverage.unread).toEqual([]);
-  for (const [, title] of locations) expect(saved.findings.some((f) => f.title === title)).toBe(true);
-  expect(saved.findings.filter((f) => f.file_path.startsWith("runs-")).map((f) => f.title).sort()).toEqual(locations.map(([, title]) => title).sort());
-  expect(saved.findings.some((f) => f.file_path === "app/server.py")).toBe(true);
-  const out = reportDir(dir);
-  const units = readJson<ReviewUnit[]>(join(out, "units.json")).filter((u) => u.digest?.kind === "json");
-  for (const path of ["runs-a.json", "runs-b.json"]) expect(units.filter((u) => u.files.includes(path)).length).toBeGreaterThan(1);
-  for (const unit of units) {
-    expect(saved.completion!.coverage.given).toContainEqual(expect.objectContaining({ path: unit.files[0], by: "digest" }));
-    const briefs = savedBriefs(out).filter((text) => text.includes(`Unit: ${unit.id}\n`));
-    expect(briefs).toHaveLength(2);
-    for (const text of briefs) {
-      expect(Buffer.byteLength(text)).toBeLessThanOrEqual(256 * 1024);
-      expect(text).toContain("(structural summary: json)");
-      expect(text).toContain(`array length ${unit.files.includes("runs-a.json") ? first.records.length : second.records.length}`);
-      expect(text).not.toContain("```diff");
+describe("filed JSON digests", () => {
+  let first: ReturnType<typeof filedJson>;
+  let second: ReturnType<typeof filedJson>;
+  let locations: readonly (readonly [number, string])[];
+  let result: ReturnType<typeof run>;
+  let saved: ReturnType<typeof report>;
+  let out: string;
+  let jsonReport: { md: string; digests: number };
+
+  beforeAll(() => {
+    const dir = demo("digest-json");
+    fixDemoSecret(dir);
+    first = filedJson(11710, true);
+    second = filedJson(9426, false);
+    writeFileSync(join(dir, "runs-a.json"), first.text);
+    writeFileSync(join(dir, "runs-b.json"), second.text);
+    writeConfig(dir, "review:\n  stages: true\n");
+    locations = [
+      [first.rows.findIndex((r) => r.includes('"wrong-split"')) + 1, "Wrong split hash"],
+      [first.rows.findIndex((r) => r.includes('"duration": -1')) + 1, "Negative duration"],
+      [first.rows.findIndex((r) => r.includes(`"id": "${first.records[42]!.id}"`)), "Missing case ids"],
+    ] as const;
+    result = run("digest-json", dir, flags, { env: stagedProviderEnv("claude", { OPENQODEX_STANDIN_PLANT: locations.map(([line, title]) => `runs-a.json:${line}:${title}`).join(";") }) });
+    saved = report(dir);
+    out = reportDir(dir);
+    jsonReport = { md: readFileSync(join(out, "report.md"), "utf8"), digests: saved.completion!.coverage.given!.filter((g) => g.by === "digest").length };
+  }, 300_000);
+
+  it("reviews 11710 and 9426 JSON lines by structural summary and finds only the three planted value errors", () => {
+    expect(result.status, result.stderr).toBe(0);
+    expect(saved.completion!.status, JSON.stringify(saved.completion!.missing)).toBe("complete");
+    expect(saved.completion!.coverage.unread).toEqual([]);
+    for (const [, title] of locations) expect(saved.findings.some((f) => f.title === title)).toBe(true);
+    expect(saved.findings.filter((f) => f.file_path.startsWith("runs-")).map((f) => f.title).sort()).toEqual(locations.map(([, title]) => title).sort());
+    expect(saved.findings.some((f) => f.file_path === "app/server.py")).toBe(true);
+    const units = readJson<ReviewUnit[]>(join(out, "units.json")).filter((u) => u.digest?.kind === "json");
+    for (const path of ["runs-a.json", "runs-b.json"]) expect(units.filter((u) => u.files.includes(path)).length).toBeGreaterThan(1);
+    for (const unit of units) {
+      expect(saved.completion!.coverage.given).toContainEqual(expect.objectContaining({ path: unit.files[0], by: "digest" }));
+      const briefs = savedBriefs(out).filter((text) => text.includes(`Unit: ${unit.id}\n`));
+      expect(briefs).toHaveLength(1);
+      for (const text of briefs) {
+        expect(Buffer.byteLength(text)).toBeLessThanOrEqual(256 * 1024);
+        expect(text).toContain("(structural summary: json)");
+        expect(text).toContain(`array length ${unit.files.includes("runs-a.json") ? first.records.length : second.records.length}`);
+        expect(text).not.toContain("```diff");
+      }
+      expect(readFileSync(join(out, "digests", `${unit.id}.md`), "utf8")).toContain("structural summary coverage");
     }
-    expect(readFileSync(join(out, "digests", `${unit.id}.md`), "utf8")).toContain("structural summary coverage");
-  }
-  const firstBriefs = savedBriefs(out).filter((text) => units.some((u) => u.files.includes("runs-a.json") && text.includes(`Unit: ${u.id}\n`))).join("\n");
-  expect(firstBriefs).toContain('"wrong-split"');
-  expect(firstBriefs).toContain(" = -1");
-  expect(firstBriefs).toContain(JSON.stringify(first.records[42]));
-  expect(firstBriefs).toMatch(new RegExp(`odd record \\$\\[42\\]@${locations[2][0]}-`));
-  expect(readJson<{ delivered: unknown[] }[]>(join(out, "rounds.json")).flatMap((r) => r.delivered)).toEqual([]);
-  jsonStdout = result.stdout;
-});
-it("counts structural summaries in the receipt's changed-ranges line", () => {
-  expect(jsonStdout).toContain(" structural summary");
-  expect(jsonStdout).toMatch(/Changed ranges:.*[1-9]\d* structural summary/);
+    const firstBriefs = savedBriefs(out).filter((text) => units.some((u) => u.files.includes("runs-a.json") && text.includes(`Unit: ${u.id}\n`))).join("\n");
+    expect(firstBriefs).toContain('"wrong-split"');
+    expect(firstBriefs).toContain(" = -1");
+    expect(firstBriefs).toContain(JSON.stringify(first.records[42]));
+    expect(firstBriefs).toMatch(new RegExp(`odd record \\$\\[42\\]@${locations[2]![0]}-`));
+    expect(readJson<{ delivered: unknown[] }[]>(join(out, "rounds.json")).flatMap((r) => r.delivered)).toEqual([]);
+  });
+
+  it("labels each range a structural summary covered in the report's changed-ranges list", () => {
+    expect(jsonReport.digests).toBeGreaterThan(0);
+    const list = jsonReport.md.slice(jsonReport.md.indexOf("Changed ranges by file"), jsonReport.md.indexOf("## Usage"));
+    expect(list).toContain("runs-a.json: ");
+    expect(list.match(/ structural summary\b/g) ?? []).toHaveLength(jsonReport.digests);
+  });
 });
 it("reviews all 798 dependency-store files through bounded summary pages and still finds a code defect", () => {
   const dir = demo("digest-store");
@@ -140,7 +154,7 @@ it("reviews all 798 dependency-store files through bounded summary pages and sti
   const briefs = savedBriefs(out);
   for (const unit of units) {
     const own = briefs.filter((text) => text.includes(`Unit: ${unit.id}\n`));
-    expect(own).toHaveLength(2);
+    expect(own).toHaveLength(1);
     for (const text of own) {
       expect(Buffer.byteLength(text)).toBeLessThanOrEqual(256 * 1024);
       expect(text).toContain("digest-manifest 7.8.9");

@@ -5,8 +5,8 @@
   "risk": "low",
   "build": {
     "durationMs": "<DURATION_MS>",
-    "cacheHits": 4,
-    "parses": 0,
+    "cacheHits": 0,
+    "parses": 5,
     "eligibleFiles": 4,
     "parsedFiles": 4,
     "omittedFiles": 0,

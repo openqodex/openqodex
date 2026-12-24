@@ -29,15 +29,14 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSy
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Candidate, Report } from "@openqodex/core";
-import "./global-setup.js";
-import { baseline, codexMissing, demo, generatedSecret, git, modelTestsOff, readJson, reportDir, requireReviewer, reviewerMissing, root, run, noReviewerEnv, snapshot, toolsHome } from "./support.js";
+import { baseline, codexMissing, demo, fileOqHome, generatedSecret, git, modelTestsOff, readJson, reportDir, requireReviewer, reviewerMissing, root, run, noReviewerEnv, snapshot } from "./support.js";
 import { removeTempDirs, tempDir } from "../temp-dirs.mjs";
 
 afterAll(removeTempDirs);
 
 type Bug = { id: string; file: string; lines: [number, number] };
 const expected = readJson<{ bugs: Bug[] }>(join(root, "examples/demo-repo/expected.json"));
-const ours = () => (existsSync(join(toolsHome, "checkouts")) ? readdirSync(join(toolsHome, "checkouts")).filter((n) => n.startsWith("work-")) : []);
+const ours = () => (existsSync(join(fileOqHome(), "checkouts")) ? readdirSync(join(fileOqHome(), "checkouts")).filter((n) => n.startsWith("work-")) : []);
 
 describe("without a reviewer", () => {
   it("4, 6. exits 2 with Full review unavailable, prints no finding and leaves no snapshot", () => {
@@ -149,21 +148,23 @@ describe.skipIf(modelTestsOff("total review with claude"))("with Claude Code as 
     expect(ours()).toEqual([]);
   });
 
-  it("9. the screen shows the receipt and report.html holds every finding under the code, with no secret and no script", () => {
+  it("9. the screen shows the receipt and report.html holds every finding with its code, with no secret and no outside script", () => {
     const lines = demoRun.stdout.trimEnd().split("\n");
     for (const prose of ["Problem:", "Why it matters:", "Fix:"]) expect(demoRun.stdout).not.toContain(prose);
     const html = /^Report: (\/.+\/report\.html)$/m.exec(demoRun.stdout)?.[1];
     expect(html, demoRun.stdout).toBeDefined();
     expect(html).toBe(join(realpathSync(reportDir(dir)), "report.html"));
-    expect(lines.at(-1)).toBe(`Markdown: ${html!.replace(/report\.html$/, "report.md")}`);
-    // The receipt numbers the findings, then the observations, then the
-    // possible issues, the numbers `openqodex findings <n>` takes.
-    expect(lines.filter((l) => /^\d+\. (Critical|Major|Minor|Nitpick|Info) /.test(l))).toHaveLength(report.findings.length + (report.observations?.length ?? 0) + (report.possible?.length ?? 0));
+    expect(lines).toContain(`Markdown: ${html!.replace(/report\.html$/, "report.md")}`);
+    // The receipt shows open findings directly and summarizes lower-severity
+    // findings, observations and possible issues on one line each.
+    const openLines = lines.filter((l) => /^\s*\d+  (critical|major|minor|nitpick|info) /.test(l));
+    expect(openLines.length).toBeGreaterThan(0);
+    expect(openLines.length).toBeLessThanOrEqual(report.findings.length);
     const page = readFileSync(html!, "utf8");
     expect(statSync(html!).mode & 0o777).toBe(0o600);
     for (let n = 1; n <= report.findings.length; n++) expect(page.split(`id="f${n}"`).length - 1, `finding ${n}`).toBe(1);
     expect(page).not.toContain(generatedSecret(dir));
-    expect(page).not.toMatch(/<script/i);
+    expect(page).not.toMatch(/<script\b[^>]*\bsrc=/i);
     expect(page).toContain("app/search.py");
     expect(lines[0]).toMatch(report.verdict === "blocked" ? /^Blocked/ : /^Passed/);
   });

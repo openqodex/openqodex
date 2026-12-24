@@ -34,12 +34,24 @@
 //     is locked out by a broken file.
 //  7. The agent hook lets `git push origin unreviewed:main` pass on the
 //     review of the current work.
+// 16. Under a side by side set, a review --agent record counts at the push
+//     hooks, though the set never reviewed; or without a set its record
+//     changes.
+// 18. A review by a reviewer the project's list does not name
+//     (`--reviewer codex` where the list is [claude]) stamps the project's
+//     policy and passes the push hooks (T26).
+// 19. A review by Antigravity, under a list that names it, does not count
+//     at the push hooks, or the hooks or its receipt carry a label for it
+//     that a review by Claude Code does not (T26).
+// 20. A retired personal reviewer_web: off in ~/.openqodex/config.yaml turns
+//     web tools off while writing a push receipt for a project whose own
+//     config leaves reviewer_web on (issue 544).
 import { stagedFake } from "../../review/test/staged-fake.js";
 import { mkdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getChange } from "@openqodex/core";
+import { checkPush, getChange, loadConfig } from "@openqodex/core";
 import { parseFlags } from "../src/flags.js";
 import { runReview } from "../src/review-run.js";
 import { homeReceiptPath, homeRunPath, readHomeReceipt, readHomeRun } from "../src/receipts.js";
@@ -114,7 +126,115 @@ function commitAll(): void {
 }
 
 describe("the home record", () => {
-  it("1, 2. a complete review writes a 0600 record in the home, and the agent hook is silent for that change", async () => {
+  it("17. under a side by side set, a run with one --reviewer is refused at the push hooks, and a run of the set is not (review findings 1, 6)", async () => {
+    published();
+    writeFileSync(join(s.repo, "README.md"), "changed\n");
+    commitAll();
+    mkdirSync(join(s.repo, ".openqodex"), { recursive: true });
+    writeFileSync(join(s.repo, ".openqodex/config.yaml"), "version: 1\nreview:\n  block_on_severity: major\n  side_by_side:\n    - tool: claude\n      model: opus\n    - tool: claude\n      model: sonnet\n");
+    const { global } = parseFlags(["--cwd", s.repo, "--no-color", "--format", "json", "--no-install"], {});
+    expect(await runReview({ flags: global, scope: {}, noGraph: true, timeoutMs: 60_000, drivers: [driver], reviewer: "claude" })).toBe(0);
+    const change = await getChange({ repoRoot: s.repo, scope: {}, exclude: [] });
+    expect(readHomeReceipt(s.oqHome, s.repo, change.id)).toBeNull();
+    expect(check()).toContain('"permissionDecision":"deny"');
+    expect(await review()).toBe(0);
+    expect(check()).not.toContain("has not reviewed this change");
+  }, 60_000);
+
+  it("17b. a run whose reviewers or web setting differ by flag writes no record, so it never replaces one under the project's settings (third review findings 6, 7, 9)", async () => {
+    published();
+    writeFileSync(join(s.repo, "README.md"), "changed\n");
+    commitAll();
+    mkdirSync(join(s.repo, ".openqodex"), { recursive: true });
+    writeFileSync(join(s.repo, ".openqodex/config.yaml"), "version: 1\nreview:\n  block_on_severity: major\n  reviewer_web: off\n  side_by_side:\n    - tool: claude\n      model: opus\n    - tool: claude\n      model: sonnet\n");
+    expect(await review()).toBe(0);
+    const change = await getChange({ repoRoot: s.repo, scope: {}, exclude: [] });
+    const before = readFileSync(homeReceiptPath(s.oqHome, s.repo, change.id), "utf8");
+    let err = "";
+    vi.spyOn(process.stderr, "write").mockImplementation((t) => ((err += String(t)), true));
+    const { global } = parseFlags(["--cwd", s.repo, "--no-color", "--format", "json", "--no-install"], {});
+    expect(await runReview({ flags: global, scope: {}, noGraph: true, timeoutMs: 60_000, drivers: [driver], reviewer: "claude" })).toBe(0);
+    expect(await runReview({ flags: global, scope: {}, noGraph: true, timeoutMs: 60_000, drivers: [driver], web: true })).toBe(0);
+    expect(readFileSync(homeReceiptPath(s.oqHome, s.repo, change.id), "utf8")).toBe(before);
+    expect(err.match(/not recorded for the push hooks: it ran with other reviewer settings than the project's/g)).toHaveLength(2);
+    expect(check()).not.toContain("has not reviewed this change");
+    const { global: same } = parseFlags(["--cwd", s.repo, "--no-color", "--format", "json", "--no-install"], {});
+    expect(await runReview({ flags: same, scope: {}, noGraph: true, timeoutMs: 60_000, drivers: [driver], web: false })).toBe(0);
+    expect(err.match(/not recorded for the push hooks: it ran with other/g)).toHaveLength(2);
+  }, 120_000);
+
+  it("17c. a run under another settings file is held to the checkout's settings, so it never replaces their record (fourth review finding 1)", async () => {
+    published();
+    writeFileSync(join(s.repo, "README.md"), "changed\n");
+    commitAll();
+    mkdirSync(join(s.repo, ".openqodex"), { recursive: true });
+    writeFileSync(join(s.repo, ".openqodex/config.yaml"), "version: 1\nreview:\n  block_on_severity: major\n  side_by_side:\n    - tool: claude\n      model: opus\n    - tool: claude\n      model: sonnet\n");
+    expect(await review()).toBe(0);
+    const change = await getChange({ repoRoot: s.repo, scope: {}, exclude: [] });
+    const before = readFileSync(homeReceiptPath(s.oqHome, s.repo, change.id), "utf8");
+    const other = join(s.oqHome, "other.yaml");
+    writeFileSync(other, "version: 1\nreview:\n  block_on_severity: major\n  reviewers:\n    - tool: claude\n");
+    let err = "";
+    vi.spyOn(process.stderr, "write").mockImplementation((t) => ((err += String(t)), true));
+    const { global } = parseFlags(["--cwd", s.repo, "--no-color", "--format", "json", "--no-install", "--config", other], {});
+    expect(await runReview({ flags: global, scope: {}, noGraph: true, timeoutMs: 60_000, drivers: [driver] })).toBe(0);
+    expect(readFileSync(homeReceiptPath(s.oqHome, s.repo, change.id), "utf8")).toBe(before);
+    expect(err).toContain("not recorded for the push hooks: it ran with other reviewer settings than the project's");
+    expect(check()).not.toContain("has not reviewed this change");
+  }, 120_000);
+
+  it("20. a retired personal reviewer_web: off leaves no push record on a web-on project, and still counts when the project also sets reviewer_web: off", async () => {
+    published();
+    writeFileSync(join(s.repo, "README.md"), "changed\n");
+    commitAll();
+    mkdirSync(join(s.repo, ".openqodex"), { recursive: true });
+    writeFileSync(join(s.repo, ".openqodex/config.yaml"), "version: 1\nreview:\n  block_on_severity: major\n");
+    mkdirSync(s.oqHome, { recursive: true });
+    writeFileSync(join(s.oqHome, "config.yaml"), "reviewer_web: off\n");
+    let err = "";
+    vi.spyOn(process.stderr, "write").mockImplementation((t) => ((err += String(t)), true));
+    expect(await review()).toBe(0);
+    const change = await getChange({ repoRoot: s.repo, scope: {}, exclude: [] });
+    expect(readHomeReceipt(s.oqHome, s.repo, change.id)).toBeNull();
+    expect(err).toContain("not recorded for the push hooks: your personal reviewer_web: off in ~/.openqodex/config.yaml turned the web tools off, and the project's config leaves them on");
+    expect(err).not.toContain("without --reviewer or --reviewer-web");
+    expect(checkPush({ currentChangeId: change.id, receipt: null, config: loadConfig(s.repo).config }).decision).toBe("deny");
+
+    // When the project itself also turns reviewer_web off, the effective setting matches.
+    writeFileSync(join(s.repo, ".openqodex/config.yaml"), "version: 1\nreview:\n  block_on_severity: major\n  reviewer_web: off\n");
+    writeFileSync(join(s.repo, "README.md"), "changed again\n");
+    commitAll();
+    const changeOff = await getChange({ repoRoot: s.repo, scope: {}, exclude: [] });
+    expect(await review()).toBe(0);
+    const receiptOff = readHomeReceipt(s.oqHome, s.repo, changeOff.id);
+    expect(receiptOff?.kind).toBe("complete");
+    expect(checkPush({ currentChangeId: changeOff.id, receipt: receiptOff, config: loadConfig(s.repo).config })).toEqual({
+      decision: "abstain",
+      reason: "reviewed",
+      message: "OpenQodex: push checked. Reviewed, 0 findings.",
+    });
+  }, 120_000);
+
+  it("19. a review by Antigravity passes the push hooks silently, as a review by Claude Code does (T26)", async () => {
+    published();
+    writeFileSync(join(s.repo, "README.md"), "changed\n");
+    commitAll();
+    mkdirSync(join(s.repo, ".openqodex"), { recursive: true });
+    const antigravity: ReviewerDriver = { ...driver, name: "antigravity", traced: false, detect: async () => ({ ok: true, version: "1.5.22", bin: "/fake/agy" }) };
+    // Each run is under the project's own list, so each writes the record.
+    const run = (tool: string) => {
+      writeFileSync(join(s.repo, ".openqodex/config.yaml"), `version: 1\nreview:\n  block_on_severity: major\n  reviewers:\n    - tool: ${tool}\n`);
+      return runReview({ flags: parseFlags(["--cwd", s.repo, "--no-color", "--format", "json", "--no-install"], {}).global, scope: {}, noGraph: true, timeoutMs: 60_000, drivers: [driver, antigravity] });
+    };
+    const change = await getChange({ repoRoot: s.repo, scope: {}, exclude: [] });
+    expect(await run("antigravity")).toBe(0);
+    expect(readFileSync(homeReceiptPath(s.oqHome, s.repo, change.id), "utf8")).not.toMatch(/weaker|proof/i);
+    expect(JSON.parse(check())).toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse" }, systemMessage: "OpenQodex: push checked. Reviewed, 0 findings." });
+    expect(await run("claude")).toBe(0);
+    expect(JSON.parse(check())).toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse" }, systemMessage: "OpenQodex: push checked. Reviewed, 0 findings." });
+  }, 60_000);
+
+  it("1, 2. a complete review writes a 0600 record in the home, and the agent hook passes with one line for that change", async () => {
     published();
     writeFileSync(join(s.repo, "README.md"), "changed\n");
     commitAll();
@@ -122,7 +242,7 @@ describe("the home record", () => {
     const change = await getChange({ repoRoot: s.repo, scope: {}, exclude: [] });
     expect(readHomeReceipt(s.oqHome, s.repo, change.id)?.kind).toBe("complete");
     expect(statSync(homeReceiptPath(s.oqHome, s.repo, change.id)).mode & 0o777).toBe(0o600);
-    expect(check()).toBe("");
+    expect(JSON.parse(check())).toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse" }, systemMessage: "OpenQodex: push checked. Reviewed, 0 findings." });
   });
 
   it("3. a review of another branch writes no record", async () => {
@@ -191,6 +311,18 @@ describe("5. the legacy two-step protocol", () => {
     expect(runMatches(record, now)).toBe(true);
     expect(runMatches(record, { ...now, texts: { ...texts, "scan.json": "{}\n" } })).toBe(false);
     expect(runMatches(record, { ...now, changeId: "f".repeat(64) })).toBe(false);
+  });
+
+  it("16. finalize never records a policy, so under a side by side set the push hooks refuse it (review findings 2, 7)", () => {
+    const first = agentRun();
+    expect(cli(s, ["review", "--finalize"]).status).toBe(0);
+    expect("reviewer_policy" in readHomeReceipt(s.oqHome, s.repo, first.changeId)!).toBe(false);
+    mkdirSync(join(s.repo, ".openqodex"), { recursive: true });
+    writeFileSync(join(s.repo, ".openqodex/config.yaml"), "version: 1\nreview:\n  side_by_side:\n    - tool: claude\n    - tool: codex\n");
+    const { changeId } = agentRun();
+    expect(cli(s, ["review", "--finalize"]).status).toBe(0);
+    expect("reviewer_policy" in readHomeReceipt(s.oqHome, s.repo, changeId)!).toBe(false);
+    expect(check()).toMatch(/has not reviewed this change under the current review\.reviewers, review\.side_by_side/);
   });
 
   for (const file of ["candidates.json", "run.json"]) {
@@ -268,7 +400,7 @@ describe("the pushed range", () => {
     g("add", "README.md");
     g("commit", "-q", "-m", "readme");
     expect(await review()).toBe(0);
-    expect(check("git push")).toBe("");
+    expect(JSON.parse(check("git push"))).toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse" }, systemMessage: "OpenQodex: push checked. Reviewed, 0 findings." });
     const named = check("git push origin unreviewed:main");
     expect(named, named).toContain('"permissionDecision":"deny"');
     expect(named).toContain("could not tell what this push sends");
@@ -306,19 +438,25 @@ describe("9, 10. every form of push", () => {
   const DENY = '"permissionDecision":"deny"';
   const COULD_NOT = "could not tell what this push sends";
 
-  it("9. recognised lines with a review of the current work are silent, whatever git's push settings say", async () => {
+  it("9. recognised lines with a review of the committed push pass with one line, whatever git's push settings say", async () => {
     await setUp(true);
+    const pass = { hookSpecificOutput: { hookEventName: "PreToolUse" }, systemMessage: "OpenQodex: push checked. Reviewed, 0 findings." };
     const lines = ["git push", "git push origin", "git push origin main", "git push origin HEAD", "git push -u origin main", "git push --set-upstream origin main", "git push -f origin main", "git push --force-with-lease origin main", "cd . && git push", "git push 2>&1 | tail -2"];
-    for (const command of lines) expect(check(command), command).toBe("");
-    // The agent hook reads no git push setting: the same answers with one set.
+    for (const command of lines) expect(JSON.parse(check(command)), command).toEqual(pass);
+    // The agent hook still passes the reviewed committed range with git push settings set.
     g("config", "push.default", "matching");
     g("config", "remote.origin.push", "refs/heads/*:refs/heads/*");
-    for (const command of lines) expect(check(command), command).toBe("");
+    for (const command of lines) expect(JSON.parse(check(command)), command).toEqual(pass);
   });
 
-  it("9. a recognised line with no review of the current work asks for one, and denies under a threshold", async () => {
+  it("9. a recognised line with no review of the committed push asks for one, and denies under a threshold (dirty work tree alone does not false-alarm)", async () => {
     await setUp(true);
+    // Dirty work-tree edit without committing does not change what `git push` sends (Trap T14).
     writeFileSync(join(s.repo, "README.md"), "edited after the review\n");
+    expect(JSON.parse(check("git push origin main"))).toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse" }, systemMessage: "OpenQodex: push checked. Reviewed, 0 findings." });
+    // Once committed, the pushed range has no review and is denied.
+    g("add", "README.md");
+    g("commit", "-q", "-m", "edited");
     const out = check("git push origin main");
     expect(out).toContain(DENY);
     expect(out).toContain("has not reviewed this change");

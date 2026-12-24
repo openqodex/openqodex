@@ -95,7 +95,12 @@ export const SHAPE_CAP = 20;
 // `import` or `export` statement is no script; escape analysis walks
 // `export *` on a budget of its own and stops at the build's deadline
 // (Resolved.escapesCut).
-export const RESOLVER_VERSION = 37;
+// 37: by-name calls and unread syntax regions are wired into escape analysis.
+// 38: package-typed JS/TS receivers (not just package call results) report an
+// unknown when the repo adds a member of that name to a package type (#376);
+// local JS/TS classes/interfaces/aliases/enums use a position-qualified class
+// key and scoped type lookups (#261).
+export const RESOLVER_VERSION = 38;
 
 // How a base written as an expression stands in a lookup order.
 const DYNAMIC_BASE = "\u0000a base written as an expression";
@@ -241,6 +246,10 @@ type ClassInfo = { file: string; family: Family; ids: string[]; files: Set<strin
 export type ResolveInput = {
   files: FileInput[];
   known: ReadonlySet<string>; // every path import resolution may land on: eligible files and removed ones
+  // The files of `known` that are there and were not read (the budget, the
+  // parse cap, the memory bound, a slow parse): what one defines is not
+  // known, so a lookup in one is a gap, never a missing definition.
+  unread?: ReadonlySet<string>;
   model: ProjectModel;
   goModules: [string, string][]; // module path, folder ("" for the root)
   // The global names each declaration file (`.d.ts`, read beside the
@@ -380,6 +389,17 @@ export function createWorld(input: ResolveInput): World {
   const facts = new Map<string, FileFacts>();
   for (const f of input.files) facts.set(f.path, f.facts);
   const model = input.model;
+  const unread = input.unread ?? new Set<string>();
+  // Go folders and the Ruby files with a file left unread: a name of the
+  // package, or a Ruby global, may be defined there.
+  const unreadGo = new Set([...unread].filter((f) => f.endsWith(".go")).map(dirOf));
+  const unreadRuby = [...unread].filter((f) => f.endsWith(".rb")).length;
+  const unreadGap = (where: string, name: string): Value => ({ v: "gap", cause: "file-not-parsed", note: `${where} was not read, so whether it defines ${name} is not known`, candidates: null });
+  const unreadGoGap = (dir: string, name: string): Value | null => {
+    const folder = dir.replace(/#test$/, "");
+    if (BUILTINS.go.has(name) || BUILTIN_TYPES.go.has(name) || name === "any" || name === "comparable") return null;
+    return unreadGo.has(folder) ? unreadGap(`a Go file of the package in ${folder === "" ? "the root folder" : folder}`, name) : null;
+  };
 
   const nodes = new Map<string, GraphNode>();
   const defsByFile = new Map<string, GraphNode[]>();
@@ -432,6 +452,13 @@ export function createWorld(input: ResolveInput): World {
     if (family === "java") return `java:${file}::${qualified}`;
     return `${file}::${qualified}`;
   };
+  const localClassKey = (family: Family, file: string, qualified: string, local?: string): string =>
+    classKey(family, file, family === "js" && local ? `${qualified}@${local}` : qualified);
+  const stripLocalKey = (key: string): string => {
+    const sep = key.lastIndexOf("::");
+    const at = key.indexOf("@", sep + 2);
+    return at > 0 ? key.slice(0, at) : key;
+  };
   // Methods called on the class itself ("s") and on an instance ("i") are
   // indexed apart; Python methods are reachable both ways.
   type Side = "s" | "i";
@@ -455,7 +482,7 @@ export function createWorld(input: ResolveInput): World {
       if (!names) filesByName.set(`${family}:${d.name}`, (names = new Set()));
       names.add(path);
       if (d.kind === "method") {
-        const key = classKey(family, path, d.owner ?? "");
+        const key = localClassKey(family, path, d.owner ?? "", d.local);
         // A method of an object literal made a module runs on the module
         // itself and on whatever value the literal is given to (an object
         // typed by an interface it implements).
@@ -474,7 +501,7 @@ export function createWorld(input: ResolveInput): World {
       // A nested definition is reached only through the scopes that declare it (CallFact.local).
       if (d.kind === "class" || d.kind === "module" || d.kind === "type") {
         const qualified = family === "ruby" && d.owner ? `${d.owner}::${d.name}` : family === "java" && d.owner ? `${d.owner}.${d.name}` : d.name;
-        const key = classKey(family, path, qualified);
+        const key = localClassKey(family, path, qualified, d.local);
         classOfId.set(id, key);
         let info = classes.get(key);
         if (!info) {
@@ -1066,7 +1093,10 @@ export function createWorld(input: ResolveInput): World {
   function exportsOf(file: string, name: string, depth: number): Value | null {
     {
       const f = facts.get(file);
-      if (!f) return known.has(file) ? { v: "miss", target: file, name, ev: SAME_SCOPE } : null;
+      if (!f) {
+        if (unread.has(file)) return unreadGap(file, name);
+        return known.has(file) ? { v: "miss", target: file, name, ev: SAME_SCOPE } : null;
+      }
       const family = familyOf(f.lang);
       if (family === "go") return pkgValue(pkgOf(file), name);
       if (family === "java") return javaExport(file, name);
@@ -1322,7 +1352,7 @@ export function createWorld(input: ResolveInput): World {
 
   const pkgValue = (dir: string, name: string): Value => {
     const ids = pkgTop.get(dir)?.get(name);
-    return ids ? { v: "sym", ids, ev: SAME_SCOPE } : { v: "miss", target: `go:${dir}`, name, ev: SAME_SCOPE };
+    return ids ? { v: "sym", ids, ev: SAME_SCOPE } : (unreadGoGap(dir, name) ?? { v: "miss", target: `go:${dir}`, name, ev: SAME_SCOPE });
   };
 
   const modValue = (mod: Mod | { ns: string; ev: Ev }, family: Family, name: string, file: string): Value => {
@@ -1380,6 +1410,7 @@ export function createWorld(input: ResolveInput): World {
     if (family === "go") {
       // Dot imports bring a package's names into scope.
       for (const star of index.bindings(file).stars) if (star !== null && "ext" in star) return { v: "ext" };
+      return unreadGoGap(pkgOf(file), name);
     }
     return null;
   };
@@ -1441,6 +1472,10 @@ export function createWorld(input: ResolveInput): World {
   type TypeArgs = { types: TypeRef[]; file: string; nesting: string | null };
   type TypeHit = { key: string; ev: Ev; args?: TypeArgs } | "ext" | null;
   const typeValue = (file: string, t: TypeRef): Value | null => {
+    if (t.localType !== undefined) {
+      const id = defIdsOf(file)[t.localType];
+      return id === undefined ? null : { v: "sym", ids: [id], ev: SAME_SCOPE };
+    }
     // The head name, through the scoped import that binds it where the type was read.
     const head = (name: string) => (t.bound ? boundValue(file, name, t.bound) : resolveLocal(file, name));
     let v: Value | null;
@@ -1686,13 +1721,11 @@ export function createWorld(input: ResolveInput): World {
     }
     return packageMemberNames.has(name);
   };
-  // Whether `t` is what a package's own function or method returned: a call
-  // of a name a package exports, or of a method on a value of a package's type.
-  const packageResult = (file: string, family: Family, t: TypeRef, depth: number): boolean => {
-    if (family !== "js" || t.result === undefined || t.callback || t.localDef !== undefined || depth > MAX_TYPE_DEPTH) return false;
-    if (t.on) return typeKey(file, family, t.on, depth + 1) === "ext";
-    return namedResultTarget(file, t) === "ext";
-  };
+  // Whether a JS/TS value typed by a package (not a promise and not constructed
+  // here with `new`) may at run time be an instance of a repository class that
+  // subclasses, implements or augments a package type with a method of `name`.
+  const maybeOwn = (family: Family, t: TypeRef, path: string[], name: string): boolean =>
+    family === "js" && !t.promise && receiverKind(t, path) !== "receiver-constructor" && packageMemberNamed(name);
 
   // Every candidate must declare the same result type. Receiver lookup follows the family's method rules.
   const resultType = (file: string, family: Family, t: TypeRef, depth: number, nesting: string | null): TypeHit => {
@@ -1703,9 +1736,8 @@ export function createWorld(input: ResolveInput): World {
       const on = (family === "js" ? intersectionCall({ file, family, t: t.on, ev: null }, t.name) : null) ?? typeKey(file, family, t.on, depth + 1, false, nesting);
       // An external receiver has no readable method declaration. In
       // TypeScript what its method returns is the package's too, unless the
-      // receiver is itself what a package returned and the repository adds
-      // a method of that name to a package's type, which may be what runs.
-      if (on === "ext" && family === "js") return packageResult(file, family, t.on, depth) && packageMemberNamed(t.name) ? null : "ext";
+      // value may be an instance of a repository class adding that method.
+      if (on === "ext" && family === "js") return maybeOwn(family, t.on, [], t.name) ? null : "ext";
       if (on === null || on === "ext") return null;
       receiver = on;
       const hit = methodOn(on.key, t.name, "i", 0);
@@ -1778,12 +1810,7 @@ export function createWorld(input: ResolveInput): World {
     if (t.result !== undefined || t.elem || depth > MAX_DEPTH) return false;
     if (family === "js") {
       if (t.qualifier === null && JS_UNTYPED.has(t.name)) return true;
-      let v: Value | null;
-      if (t.qualifier) {
-        const parts = t.qualifier.split(".");
-        v = t.bound ? boundValue(file, parts[0] as string, t.bound) : resolveLocal(file, parts[0] as string);
-        for (const part of [...parts.slice(1), t.name]) v = attr(v, part);
-      } else v = t.bound ? boundValue(file, t.name, t.bound) : resolveLocal(file, t.name);
+      const v = typeValue(file, t);
       if (v?.v !== "sym" || v.ids.length !== 1) return false;
       const def = defById.get(v.ids[0] as string);
       return def?.kind === "type" && def.alias !== undefined && untypedType(def.file, def.family, def.alias, depth + 1);
@@ -1878,7 +1905,10 @@ export function createWorld(input: ResolveInput): World {
   // cannot pick one; null when no class on the way defines it.
   type Lookup = { ids: string[]; ev: Ev | null; zero?: { id: string; ev: Ev | null }[] } | { gap: Cause; note: string } | null;
   const ownMethods = (key: string, name: string, side: Side): string[] | undefined => methodsOn[side].get(key)?.get(name);
-  const shortKey = (key: string) => key.slice(key.lastIndexOf("::") + 2) || key;
+  const shortKey = (key: string) => {
+    const clean = stripLocalKey(key);
+    return clean.slice(clean.lastIndexOf("::") + 2) || clean;
+  };
   const stepped = (base: Ev, hit: Lookup): Lookup => (hit && "ids" in hit ? { ids: hit.ids, ev: throughBase(base, hit.ev) } : hit);
 
   // A lookup's answer depends only on the class, the member and the side,
@@ -2526,7 +2556,7 @@ export function createWorld(input: ResolveInput): World {
     if (!caller) return null;
     if (caller.kind === "class" || caller.kind === "module") return classOfId.get(caller.id) ?? null;
     if (caller.kind !== "method" || !caller.owner) return null;
-    return classKey(family, file, caller.owner);
+    return localClassKey(family, file, caller.owner, caller.local);
   };
 
   // ---------- calls ----------
@@ -2551,6 +2581,9 @@ export function createWorld(input: ResolveInput): World {
     if (!v) return { unknown: "no-receiver-type", shape };
     if (v.v === "ext") return { ext: true };
     if (v.v === "gap") return { unknown: v.cause, shape, note: v.note, candidates: v.candidates };
+    // A name the module gives out as a value (`export const { run } = ...`)
+    // is there: a call through that value, never a missing definition.
+    if (v.v === "miss" && v.held !== undefined) return { unknown: "dynamic", shape, note: `${v.name} is a value ${v.target} exports, not a definition the graph follows`, candidates: [v.target] };
     if (v.v === "miss") return { miss: { target: v.target, name: v.name }, ev: v.ev, cause: "miss" };
     if (v.v === "sym") return { ids: v.ids, ev: v.ev };
     // A CommonJS module called as a function calls what `module.exports` holds.
@@ -2570,8 +2603,9 @@ export function createWorld(input: ResolveInput): World {
     // base outside the graph, or gone.
     // An interface or a type alias: its members are not definitions the
     // graph follows yet (phase 2 binds calls through them).
-    if (info && info.ids.every((id) => defById.get(id)?.kind === "type")) return { miss: { target: key, name }, ev, cause: "no-receiver-type" };
-    return { miss: { target: key, name }, ev, cause: outsideBase(key) ? "no-receiver-type" : "miss" };
+    const missTarget = stripLocalKey(key);
+    if (info && info.ids.every((id) => defById.get(id)?.kind === "type")) return { miss: { target: missTarget, name }, ev, cause: "no-receiver-type" };
+    return { miss: { target: missTarget, name }, ev, cause: outsideBase(key) ? "no-receiver-type" : "miss" };
   };
 
   const followPath = (start: TypeHit, path: string[]): TypeHit => {
@@ -2653,7 +2687,7 @@ export function createWorld(input: ResolveInput): World {
     let found: { ids: string[]; ev: Ev } | "ext" | null;
     if (t.on) {
       const on = typeKey(s.file, s.family, t.on, depth + 1);
-      if (on === "ext") return packageResult(s.file, s.family, t.on, depth) && packageMemberNamed(t.name) ? null : "ext";
+      if (on === "ext") return maybeOwn(s.family, t.on, [], t.name) ? null : "ext";
       if (on === null) return null;
       const hit = methodOn(on.key, t.name, "i", 0);
       if (!hit || !("ids" in hit)) return null;
@@ -2821,6 +2855,7 @@ export function createWorld(input: ResolveInput): World {
       return { ids, ev: { kind: "autoload", tier: "likely", via: null, note: "The only Ruby definition of this name, in at most 8 files, bound by the autoload convention.", rule: "rb-autoload-global" } };
     }
     if (files > 0) return { unknown: "ambiguous", shape: "bare", note: `${files} files define ${name}`, candidates: [...(filesByName.get(`ruby:${name}`) ?? [])].slice(0, 8) };
+    if (unreadRuby > 0) return { unknown: "file-not-parsed", shape: "bare", note: `no definition of ${name} in the Ruby files read; ${unreadRuby} ${unreadRuby === 1 ? "was" : "were"} not read` };
     return { unknown: "miss", shape: "bare", note: `no definition of ${name} in the repository` };
   };
 
@@ -3156,10 +3191,12 @@ export function createWorld(input: ResolveInput): World {
         const selfEv: Ev = { kind: "receiver-self", tier: "certain", via: null, note: null, rule: "receiver-self" };
         // A TypeScript member path that comes to `A & B` (`Pick<T, K>` is
         // one): the one side that declares the method.
+        let fieldPromise = false;
         if (family === "js" && r.path.length > 0) {
           let f = fieldRef(own, r.path[0] as string);
           for (const p of r.path.slice(1)) f = f === null || f === "ext" ? f : stepStruct(f, p);
           const n = f === null || f === "ext" ? f : normalize({ ...f, ev: evOf(selfEv, f.ev) }, 0);
+          if (n !== null && n !== "ext" && n.t.promise) fieldPromise = true;
           if (n !== null && n !== "ext" && n.t.parts) {
             const one = intersectionCall(n, call.name);
             if (one === "ext") return { ext: true };
@@ -3168,7 +3205,11 @@ export function createWorld(input: ResolveInput): World {
           }
         }
         const key = followPath({ key: own, ev: selfEv }, r.path);
-        if (key === "ext") return { ext: true };
+        if (key === "ext") {
+          return family === "js" && !fieldPromise && packageMemberNamed(call.name)
+            ? { unknown: "no-receiver-type", shape: "self", note: `this field has a package's type, and the repository adds a method ${call.name} to a package's type, by a subclass, an implementation or \`declare module\`, which the value may be` }
+            : { ext: true };
+        }
         if (key === null) return { unknown: "no-receiver-type", shape: "self", note: "a field whose type no rule knows" };
         const ev: Ev = { ...key.ev, kind: r.path.length > 0 ? "receiver-field" : "receiver-self" };
         const out = onClass(key.key, call.name, side, ev);
@@ -3176,6 +3217,8 @@ export function createWorld(input: ResolveInput): World {
           const global = rbGlobal(call.name);
           if (typeof global === "object" && "ids" in global) return global;
           if (builtin) return { ext: true };
+          // An unread file may define it: a read gap, not a missing method.
+          if (typeof global === "object" && "unknown" in global && global.unknown === "file-not-parsed") return global;
         }
         // this or self may be an instance of a subclass that overrides the
         // method; a Go value is never anything but its own type.
@@ -3232,13 +3275,14 @@ export function createWorld(input: ResolveInput): World {
           return { unknown: "untyped-receiver", shape: "typed", note: `a value typed ${spelled} may be anything with a method of this name` };
         }
         const t = typeKey(file, family, r.type);
-        // What a package's function or method returned: its methods are the
-        // package's, unless the repository adds a method of that name to a
+        // A value typed by a package (an annotation, a parameter, a field or a
+        // package call result, not a `new` call or a Promise): its methods are
+        // the package's, unless the repository adds a method of that name to a
         // package's type (a subclass, an implementation, `declare module`),
         // which the value may be.
         const fromPackage = (): Outcome =>
-          family === "js" && packageMemberNamed(call.name) && packageResult(file, family, r.type, 0)
-            ? { unknown: "no-receiver-type", shape: "typed", note: `what ${r.type.qualifier ? `${r.type.qualifier}.` : ""}${r.type.name} returns comes from a package, and the repository adds a method ${call.name} to a package's type, by a subclass, an implementation or \`declare module\`, which the value may be` }
+          maybeOwn(family, r.type, r.path, call.name)
+            ? { unknown: "no-receiver-type", shape: "typed", note: `a value of a package's type (${r.type.qualifier ? `${r.type.qualifier}.` : ""}${r.type.name}) may be an instance of a repository class that adds ${call.name} to a package's type, by a subclass, an implementation or \`declare module\`` }
             : { ext: true };
         if (t === "ext") return fromPackage();
         // A collection itself (an array, a list, a slice) or a value of a
@@ -3865,7 +3909,7 @@ export function createWorld(input: ResolveInput): World {
           if (b.head && family === "python" && (isTyping(path, b.head, "Generic") || isTyping(path, b.head, "Protocol"))) continue;
           // A call through the unknown base may run the class or any method it defines.
           const owner = d.owner ? `${d.owner}.${d.name}` : d.name;
-          const own = [defIds[i] as string, ...f.defs.flatMap((m, j) => (m.owner === owner ? [defIds[j] as string] : []))];
+          const own = [defIds[i] as string, ...f.defs.flatMap((m, j) => (m.owner === owner && (family !== "js" || m.local === d.local) ? [defIds[j] as string] : []))];
           unknowns.push(gap({ cause: "dynamic-base", place: { file: path, line: b.line, column: b.column }, reaches: { ids: own }, next: NEXT.dynamicBase, caller: defIds[i] as string, note: `${d.name} names a base with an expression the graph does not read, so the class it extends is not known` }));
         }
       });
@@ -3873,7 +3917,7 @@ export function createWorld(input: ResolveInput): World {
       if (family !== "go") {
         f.defs.forEach((d, i) => {
           if (d.kind !== "method") return;
-          const key = classKey(family, path, d.owner ?? "");
+          const key = localClassKey(family, path, d.owner ?? "", d.local);
           const b = basesOf(key);
           // Java: a static method hides, never overrides; a constructor is no member.
           if (family === "java" && (d.static || d.ctor)) return;
@@ -3976,7 +4020,7 @@ export function createWorld(input: ResolveInput): World {
         const own = classOfId.get(id);
         if (own !== undefined) return own;
         const d = defById.get(id);
-        return d && d.owner !== null ? classKey(d.family, d.file, d.owner) : undefined;
+        return d && d.owner !== null ? localClassKey(d.family, d.file, d.owner, d.local) : undefined;
       };
       for (const list of [callerEdges, refEdges]) {
         for (const e of list) {

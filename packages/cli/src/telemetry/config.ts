@@ -8,7 +8,7 @@
 // an absent key leaves usage data on:
 //   1  token empty, or a host that is not https (or http on loopback)  off
 //   2  OPENQODEX_REVIEW_DEPTH set: a command the reviewer runs          off
-//   3  any CI marker set, even to an empty value                        off
+//   3  any CI or test-runner marker set, even to an empty value         off
 //   4  --offline, or OPENQODEX_OFFLINE=1                                off
 //   5  OPENQODEX_TELEMETRY set to anything but 1, on or true            off
 //   6  DO_NOT_TRACK set and not empty, 0 or false                       off
@@ -30,6 +30,8 @@ export const TELEMETRY_HOST = "https://eu.i.posthog.com";
 export const TELEMETRY_KEY = "phc_nWno33yBVBRigpDfjYzbFmZNDTcUh79Y3MbeWt5J6j5F"; // gitleaks:allow
 
 export const CI_MARKERS = ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "JENKINS_URL", "TF_BUILD", "TEAMCITY_VERSION", "BUILDKITE", "CODEBUILD_BUILD_ID", "BUILDER_OUTPUT"];
+
+export const TEST_MARKERS = ["VITEST", "JEST_WORKER_ID", "OPENQODEX_TEST_OWNER"];
 
 export type Target = { host: string; key: string; loopback: boolean };
 
@@ -80,6 +82,8 @@ export function envSwitch(o: { env: NodeJS.ProcessEnv; context: PolicyContext; e
   // A marker counts when it is there at all, even empty.
   const ci = CI_MARKERS.find((m) => env[m] !== undefined);
   if (ci !== undefined) return { on: false, why: `${ci} is set` };
+  const testRunner = TEST_MARKERS.find((m) => env[m] !== undefined);
+  if (testRunner !== undefined) return { on: false, why: `${testRunner} is set` };
   if (context.offline) return { on: false, why: "--offline" };
   if (env.OPENQODEX_OFFLINE === "1") return { on: false, why: "OPENQODEX_OFFLINE=1" };
   const forced = env.OPENQODEX_TELEMETRY;

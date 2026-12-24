@@ -1,34 +1,123 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join, relative } from "node:path";
 import { userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
 import type { Candidate, Report } from "@openqodex/core";
 import { cacheFolder, tempDir } from "../temp-dirs.mjs";
+import { bundleHash, provenanceProblems } from "../../benchmark/lib/runner.mjs";
 
 export const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 export const bin = join(root, "packages/cli/dist/bin.js");
 export const toolsHome = process.env.OPENQODEX_E2E_HOME ?? cacheFolder("openqodex-e2e-home");
+export const CI_MARKERS = ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "JENKINS_URL", "TF_BUILD", "TEAMCITY_VERSION", "BUILDKITE", "CODEBUILD_BUILD_ID", "BUILDER_OUTPUT"] as const;
+
 const runs = join(root, "tests/e2e/runs");
 mkdirSync(runs, { recursive: true });
-const sessionFile = join(runs, `.session-${process.ppid}`);
-if (!existsSync(sessionFile)) writeFileSync(sessionFile, new Date().toISOString().replace(/[-:]/g, "").slice(0, 15).replace("T", "-"));
-export const receipt = join(runs, readFileSync(sessionFile, "utf8"));
+const runId = process.env.OPENQODEX_E2E_RUN_ID ?? `${new Date().toISOString().replace(/[-:]/g, "").slice(0, 15).replace("T", "-")}-${process.pid}`;
+export const receipt = join(runs, runId);
 mkdirSync(receipt, { recursive: true });
+
+// Strips CI markers and GITHUB_TOKEN for default developer-mode subprocesses,
+// while keeping OPENQODEX_AUTO_UPDATE=0 and OPENQODEX_TELEMETRY=0 explicit.
+export function developerEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...base };
+  for (const key of CI_MARKERS) delete out[key];
+  delete out.GITHUB_TOKEN;
+  out.OPENQODEX_AUTO_UPDATE = "0";
+  out.OPENQODEX_TELEMETRY = "0";
+  return out;
+}
+
+const WARM_CACHES = ["cargo-deny", "golangci", "kubeconform"] as const;
+
+function hasInstalledVersion(toolDir: string): boolean {
+  if (existsSync(join(toolDir, ".error"))) return false;
+  try {
+    return readdirSync(toolDir, { withFileTypes: true }).some(
+      (v) => (v.isDirectory() || v.isSymbolicLink()) && existsSync(join(toolDir, v.name, ".installed")),
+    );
+  } catch {
+    return false;
+  }
+}
+
+// A private OpenQodex home whose `tools/` directory links only to finished,
+// immutable built-in scanner directories inside `toolsHome/tools` (mirroring
+// benchmark/run.mjs) and copies warm scanner caches (never symlinking them),
+// keeping trust.json, custom scanners, config.yaml, receipts/, checkouts/,
+// reviews/, graph/, prepared.json and cache writes completely private.
+export function isolatedOqHome(prefix = "oq-e2e-oqhome-"): string {
+  const dir = tempDir(prefix);
+  const dstTools = join(dir, "tools");
+  mkdirSync(dstTools, { recursive: true });
+  const warmTools = join(toolsHome, "tools");
+  if (existsSync(warmTools)) {
+    for (const e of readdirSync(warmTools, { withFileTypes: true })) {
+      if ((!e.isDirectory() && !e.isSymbolicLink()) || e.name === "custom" || e.name === "_trust") continue;
+      const srcTool = join(warmTools, e.name);
+      if (e.name !== "uv-python" && !hasInstalledVersion(srcTool)) continue;
+      symlinkSync(srcTool, join(dstTools, e.name));
+    }
+  }
+  for (const name of WARM_CACHES) {
+    const srcCache = join(toolsHome, "cache", name);
+    if (existsSync(srcCache)) cpSync(srcCache, join(dir, "cache", name), { recursive: true });
+  }
+  return dir;
+}
+
+let defaultOqHome: string | null = null;
+export function fileOqHome(): string {
+  if (defaultOqHome === null || !existsSync(defaultOqHome)) {
+    defaultOqHome = isolatedOqHome("oq-e2e-file-home-");
+  }
+  return defaultOqHome;
+}
+
+let defaultUserHome: string | null = null;
+export function fileUserHome(): string {
+  if (defaultUserHome === null || !existsSync(defaultUserHome)) {
+    defaultUserHome = tempDir("oq-e2e-file-user-");
+  }
+  return defaultUserHome;
+}
+
+// Verifies that the CLI bundle and benchmark/.build/provenance.json built by
+// globalSetup are present and match, without rebuilding mid-suite.
+export function verifyBuildProvenance(): void {
+  const provPath = join(root, "benchmark/.build/provenance.json");
+  const prov = existsSync(provPath) ? JSON.parse(readFileSync(provPath, "utf8")) : null;
+  const problems = existsSync(bin) ? provenanceProblems(prov, bundleHash(join(root, "packages/cli"))) : [`no built CLI at ${bin}; run node benchmark/build-cli.mjs`];
+  if (problems.length > 0) throw new Error(problems.join("\n"));
+}
 
 export type Result = { status: number | null; stdout: string; stderr: string; ms: number };
 // Runs the built CLI (or, with shell, one command line through `sh -c`) with a
-// temporary HOME and saves the command, exit code, time and output to the receipt.
+// per-file isolated HOME and OPENQODEX_HOME, saving command, exit code, time
+// and output to the receipt.
 export function run(label: string, cwd: string, args: string[], options: { home?: string; tools?: string; input?: string; timeout?: number; shell?: boolean; env?: NodeJS.ProcessEnv } = {}): Result {
-  const home = options.home ?? tempDir("oq-e2e-user-");
+  const home = options.home ?? fileUserHome();
   mkdirSync(home, { recursive: true });
-  // OPENQODEX_AUTO_UPDATE=0: a command run through the launcher starts no update worker here.
-  const base: NodeJS.ProcessEnv = { ...process.env, HOME: home, OPENQODEX_HOME: options.tools ?? toolsHome, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", OPENQODEX_AUTO_UPDATE: "0" };
+  const oqHome = options.tools ?? fileOqHome();
+  const realHome = home === process.env.HOME;
+  // OPENQODEX_AUTO_UPDATE=0 and OPENQODEX_TELEMETRY=0 come from developerEnv().
+  const base: NodeJS.ProcessEnv = {
+    ...developerEnv(process.env),
+    HOME: home,
+    USERPROFILE: home,
+    OPENQODEX_HOME: oqHome,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: realHome ? "/dev/null" : join(home, ".gitconfig"),
+  };
   // A temporary home is a fresh machine: the agents' own folders must not
   // point back into the real ones, or init would write there.
-  if (home !== process.env.HOME) for (const key of ["CLAUDE_CONFIG_DIR", "CODEX_HOME"]) delete base[key];
-  const env = { ...base, ...options.env };
+  if (!realHome) for (const key of ["CLAUDE_CONFIG_DIR", "CODEX_HOME"]) delete base[key];
+  const env: NodeJS.ProcessEnv = { ...base, ...options.env };
+  for (const [key, value] of Object.entries(options.env ?? {})) {
+    if (value === undefined) delete env[key];
+  }
   const command = options.shell ? "sh" : process.execPath;
   const argv = options.shell ? ["-c", args[0]!] : [bin, ...args];
   const started = Date.now();
@@ -44,7 +133,8 @@ export function run(label: string, cwd: string, args: string[], options: { home?
   return out;
 }
 export function git(cwd: string, ...args: string[]): string {
-  const p = spawnSync("git", ["-c", "user.name=E2E", "-c", "user.email=e2e@openqodex.invalid", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8", env: { ...process.env, HOME: tempDir("oq-git-home-"), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
+  const home = fileUserHome();
+  const p = spawnSync("git", ["-c", "user.name=E2E", "-c", "user.email=e2e@openqodex.invalid", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8", env: { ...process.env, HOME: home, USERPROFILE: home, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
   if (p.status !== 0) throw new Error(`git ${args.join(" ")}: ${p.stderr}`);
   return p.stdout;
 }
@@ -76,6 +166,18 @@ export function reportDir(dir: string): string {
     .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
   if (receipts.length === 0) throw new Error(`no run receipt in ${dir}/.openqodex`);
   return join(dir, readJson<{ dir: string }>(receipts[0]).dir);
+}
+
+// The newest review folder under `.openqodex/reviews/` (excluding `history`,
+// which holds local review history rather than a run).
+export function latestReviewDir(dir: string): string {
+  const reviews = join(dir, ".openqodex/reviews");
+  const newest = readdirSync(reviews)
+    .filter((d) => d !== "history")
+    .map((d) => join(reviews, d))
+    .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
+  if (newest === undefined) throw new Error(`no review folder in ${reviews}`);
+  return newest;
 }
 
 // The repo's config: the first scan created .openqodex/config.yaml, which is
@@ -171,8 +273,6 @@ export function skipNetwork(name: string): boolean {
   process.stdout.write(`${name}: skipped because OPENQODEX_E2E_OFFLINE=1\n`);
   return true;
 }
-export function printReceipt(): void { process.stdout.write(`Receipt: ${receipt}\n`); }
-export function installed(): boolean { return existsSync(join(receipt, "doctor-install", "exit-code.txt")); }
 
 // Rust's folders under the real home, as a developer's shell names them,
 // when the environment does not name them already. Each command runs with
@@ -195,7 +295,7 @@ export function stagedProviderEnv(driver: "claude" | "codex" = "claude", behavio
   const executable = join(provider, driver);
   // Driver environments intentionally omit fixture switches. The provider
   // owns them, so set them in the test provider before it reads its prompt.
-  const switches = ["OPENQODEX_STANDIN_PLANT", "OPENQODEX_STANDIN_FAIL_FINDER", "OPENQODEX_STANDIN_UNRESOLVED_SCANNER", "OPENQODEX_STANDIN_TOOL_SESSION", "OPENQODEX_STANDIN_TOOL_NAME", "OPENQODEX_STANDIN_TOOL_PATH", "OPENQODEX_STANDIN_TOOL_ERROR", "OPENQODEX_STANDIN_TOOL_CUT"].filter((key) => behavior[key] !== undefined).map((key) => `process.env[${JSON.stringify(key)}] = ${JSON.stringify(behavior[key])};`).join("\n");
+  const switches = ["OPENQODEX_STANDIN_PLANT", "OPENQODEX_STANDIN_FAIL_FINDER", "OPENQODEX_STANDIN_BAD_EVIDENCE", "OPENQODEX_STANDIN_UNRESOLVED_SCANNER", "OPENQODEX_STANDIN_REFUTE", "OPENQODEX_STANDIN_FAIL_VERIFIER", "OPENQODEX_STANDIN_TOOL_SESSION", "OPENQODEX_STANDIN_TOOL_NAME", "OPENQODEX_STANDIN_TOOL_PATH", "OPENQODEX_STANDIN_TOOL_ERROR", "OPENQODEX_STANDIN_TOOL_CUT"].filter((key) => behavior[key] !== undefined).map((key) => `process.env[${JSON.stringify(key)}] = ${JSON.stringify(behavior[key])};`).join("\n");
   writeFileSync(executable, `#!${process.execPath}\n${switches}\n${readFileSync(source, "utf8")}`);
   chmodSync(executable, 0o755);
   for (const name of ["submission.json", "find-answers.json"]) {

@@ -95,7 +95,7 @@ type FileIndex = {
   byDecl: Map<string, Fact<"value">[]>; // the values bound to each local declaration
   paramByDecl: Map<string, Fact<"param">>;
   paramsOf: Map<number, Fact<"param">[]>; // by the line of the function that declares them
-  consts: Map<string, string>;
+  consts: Map<string, string | null>;
   serveHttp: Map<string, Fact<"serve-http">>; // by receiver type and line
 };
 
@@ -240,7 +240,35 @@ function run(index: PluginIndex<GoHttpFact>): Analysis {
     }
   }
   const topValue = (dir: string, pkg: string, name: string): Decl | null => topValues.get(`${dir}\0${pkg}\0${name}`)?.[0] ?? null;
-  const constantOf = (file: string) => (name: string) => fileIndex(file).consts.get(name) ?? null;
+  // Package-level path constants indexed by folder, package and name; differing
+  // values across files (for example build-tagged files) become null, and
+  // in-package `_test.go` constants answer only for `_test.go` readers.
+  const pkgConsts = new Map<string, string | null>();
+  const pkgTestConsts = new Map<string, string | null>();
+  const addPkgConst = (map: Map<string, string | null>, k: string, v: string | null) => {
+    if (v === null) map.set(k, null);
+    else if (!map.has(k)) map.set(k, v);
+    else if (map.get(k) !== v) map.set(k, null);
+  };
+  for (const file of files) {
+    const pkg = pkgName(file);
+    if (!pkg) continue;
+    const dir = dirOf(file);
+    const isTest = file.endsWith("_test.go");
+    for (const c of of(file, "const")) {
+      const k = `${dir}\0${pkg}\0${c.name}`;
+      if (!isTest) addPkgConst(pkgConsts, k, c.value);
+      addPkgConst(pkgTestConsts, k, c.value);
+    }
+  }
+  const constantOf = (file: string) => (name: string) => {
+    const own = fileIndex(file).consts.get(name);
+    if (own !== undefined) return own;
+    const pkg = pkgName(file);
+    if (!pkg) return null;
+    const map = file.endsWith("_test.go") ? pkgTestConsts : pkgConsts;
+    return map.get(`${dirOf(file)}\0${pkg}\0${name}`) ?? null;
+  };
 
   // ---------- which local names are net/http, httptest and testing ----------
   const identities = new Map<string, Identity>();

@@ -15,7 +15,9 @@ import { z } from "zod";
 import { MAX_GLOB } from "./glob.js";
 import { nearestName } from "./names.js";
 import { isRepoState, readFileBounded, readRepoFile } from "./repo-state.js";
-import { LISTED_REVIEWERS, reviewerEffortProblem, reviewerModelProblem } from "./reviewers.js";
+import { LISTED_REVIEWERS, REVIEWER_SPECS, autoOrderText, entryLabel, orList, reviewerEffortProblem, reviewerModelProblem, shownValue } from "./reviewers.js";
+import { PROVIDER_MODEL, providerNameProblem, refuseProviderKeys } from "./providers.js";
+import type { ReviewerSpec } from "./reviewers.js";
 import type { ReviewerEntry } from "./reviewers.js";
 import { SEVERITIES } from "./severity.js";
 import type { BuiltinScanner, Config, CustomInstall, CustomScanner, JsonMap, LoadedConfig, Severity } from "./types.js";
@@ -90,17 +92,33 @@ export const CONFIG_KEYS: readonly ConfigKey[] = [
   {
     key: "review.stages",
     default: "true",
-    description: "Staged review, the default, splits the change into units. A unit holds a few small files, one measured part or one [structural summary](claude-code-review.md#structural-summaries). Two fresh finder sessions read each unit. A fresh verifier then checks the candidates on each changed file. `false` selects the legacy single pass, without parts, structural summaries or coverage labels. The single pass brief carries at most 200 KB of diff text. Only the single pass has that cap. Its delivery pages hold at most 4,000 rows and 512 KB, as in the staged review. Both routes cut a line over 2,000 bytes into fragments. The single pass does not require a replaced line's old text; its pages still carry pure deletions in fragments. `--agent` and `--all` always run one pass.",
+    description: "Staged review, the default, splits the change into units. A unit holds a few small files, one measured part or one [structural summary](claude-code-review.md#structural-summaries). One fresh finder session reads each unit. A fresh verifier then checks the candidates on each changed file. `false` selects the legacy single pass, without parts, structural summaries or coverage labels. The single pass brief carries at most 200 KB of diff text. Only the single pass has that cap. Its delivery pages hold at most 4,000 rows and 512 KB, as in the staged review. Both routes cut a line over 2,000 bytes into fragments. The single pass does not require a replaced line's old text; its pages still carry pure deletions in fragments. `--agent` and `--all` always run one pass.",
+  },
+  {
+    key: "review.deep",
+    default: "false",
+    description:
+      "Run a second, selective finder pass on each unit that holds code. It adds time and token usage. It applies only when the review runs staged. A one-step review, `--all` and `--agent` ignore it.",
   },
   {
     key: "review.reviewers",
     default: "[]",
-    description: "The reviewers to try, top to bottom, each a `tool` (claude or codex) with an optional `model` and `effort`. One that cannot start here is passed over with its reason; one whose model hits a limit or cannot serve stops the review, which starts again on the next entry. Empty: the agent you run the review from, then Claude Code, then Codex. `openqodex guide config` lists the values each tool takes.",
+    description: `The reviewers to try, top to bottom, each a \`tool\` (${orList(LISTED_REVIEWERS)}) with an optional \`model\` and \`effort\`, or a keyed \`provider\` with a \`model\`. A provider reviews only when the developer set it up in their own ~/.openqodex/config.yaml; this file never holds its address or key. One that cannot start here is passed over with its reason; one whose model hits a limit or cannot serve stops the review, which starts again on the next entry. Empty: ${autoOrderText()}. \`openqodex guide config\` lists the values each tool takes.`,
+  },
+  {
+    key: "review.side_by_side",
+    default: "[]",
+    description: "Two or three reviewers that each review the whole change at the same time, on their own. Each entry takes the shape of a `review.reviewers` entry. Any reviewer's finding counts, and the report names who found each one. `review.reviewers` then names who takes a seat whose reviewer cannot review. Empty: one reviewer.",
   },
   {
     key: "review.reviewer_web",
     default: "on",
     description: "`off` removes the reviewer's web tools: Claude Code's WebSearch and WebFetch, Codex's cached web search. `--reviewer-web` wins for one run.",
+  },
+  {
+    key: "review.pr_comment",
+    default: "on",
+    description: "`off` stops OpenQodex from commenting on any pull request in this repository.",
   },
   { key: "scanners.disable", default: "[]", description: "Built-in scanners to switch off, by name." },
   {
@@ -272,7 +290,7 @@ const severityLevel = z.enum(SEVERITIES as [Severity, ...Severity[]]);
 // Built twice: strict, to name every unknown key, and stripping, to read the
 // values. The parsed YAML is never edited, because a YAML alias can share one
 // object between two sections.
-function schemas(strict: boolean) {
+function schemas(strict: boolean, listed: readonly string[] = LISTED_REVIEWERS) {
   const obj = strict ? z.strictObject : z.object;
 
   const map = obj({
@@ -314,7 +332,9 @@ function schemas(strict: boolean) {
   // Each tool's model and effort are checked once the entry is read
   // (parseConfig), where the tool is known.
   const reviewer = obj({
-    tool: z.enum(LISTED_REVIEWERS),
+    tool: (listed.length > 0 ? z.enum(listed as [string, ...string[]]) : z.never({ error: "no reviewer may be named here" })).optional(),
+    // A keyed provider the developer's machine defines (providers.ts).
+    provider: z.string().optional(),
     model: z.string().optional(),
     effort: z.string().optional(),
   });
@@ -334,8 +354,13 @@ function schemas(strict: boolean) {
       include_fixtures: z.boolean().optional(),
       instructions_files: strings.optional(),
       stages: z.boolean().optional(),
+      deep: z.boolean().optional(),
       reviewers: z.array(reviewer).nullish(),
+      side_by_side: z.array(reviewer).nullish(),
       reviewer_web: z.union([z.enum(["on", "off"]), z.boolean()]).optional(),
+      // Any value is accepted: an invalid one warns and turns comments off
+      // rather than stopping the review. Not z.unknown(), so schemaKeys() keeps it.
+      pr_comment: z.any().optional(),
       ...hostedOnly(HOSTED_ONLY_REVIEW_KEYS),
     }).optional(),
     scanners: obj({
@@ -467,6 +492,8 @@ export type ParseOptions = {
   runtimeVersion?: string;
   // The table of changes; tests pass their own rows.
   changes?: readonly ConfigChange[];
+  // The table of reviewers; tests pass their own rows.
+  specs?: readonly ReviewerSpec[];
 };
 
 function versionParts(v: string): [number, number, number] | null {
@@ -494,6 +521,9 @@ function lookup(data: unknown, path: string[]): { set: boolean; value: unknown }
 // Parses the text of a config file. `file` names it in error messages.
 export function parseConfig(source: string, file: string = CONFIG_FILE, opts: ParseOptions = {}): { config: Config; warnings: string[] } {
   const changes = opts.changes ?? CONFIG_CHANGES;
+  const specs = opts.specs ?? REVIEWER_SPECS;
+  const listed = specs.filter((s) => s.listed).map((s) => s.name);
+  const { STRICT: strictSchemas, STRIPPING: strippingSchemas } = opts.specs === undefined ? { STRICT, STRIPPING } : { STRICT: schemas(true, listed), STRIPPING: schemas(false, listed) };
   let data: unknown;
   try {
     data = parseYaml(source);
@@ -520,6 +550,9 @@ export function parseConfig(source: string, file: string = CONFIG_FILE, opts: Pa
   function failAt(path: PropertyKey[], message: string): never {
     fail(file, shown(path), message);
   }
+  // A provider's address, a key or a machine switch stops the file here,
+  // before the schema only warns about unknown keys (providers.ts).
+  refuseProviderKeys(data, file, (path) => keyPath(shown(path)));
 
   // Keys of the hosted file, and keys a release removed: each warned about
   // once, with its reason, and not again as unknown.
@@ -545,7 +578,7 @@ export function parseConfig(source: string, file: string = CONFIG_FILE, opts: Pa
     }
   }
 
-  const strict = STRICT.file.safeParse(data);
+  const strict = strictSchemas.file.safeParse(data);
   if (!strict.success) {
     const real = strict.error.issues.find((i) => i.code !== "unrecognized_keys");
     if (real) failAt(real.path, real.message);
@@ -557,7 +590,7 @@ export function parseConfig(source: string, file: string = CONFIG_FILE, opts: Pa
       }
     }
   }
-  const result = STRIPPING.file.safeParse(data);
+  const result = strippingSchemas.file.safeParse(data);
   if (!result.success) failAt(result.error.issues[0].path, result.error.issues[0].message);
   const yaml = result.data;
 
@@ -592,14 +625,48 @@ export function parseConfig(source: string, file: string = CONFIG_FILE, opts: Pa
     warnings.push("openqodex_telemetry: expected 0 or 1 (true, false, on and off also work); usage data is off for this repository");
   }
 
-  const reviewers: ReviewerEntry[] = (yaml.review?.reviewers ?? []).map((entry, i) => {
-    for (const [key, problem] of [["model", reviewerModelProblem], ["effort", reviewerEffortProblem]] as const) {
-      const why = entry[key] === undefined ? null : problem(entry.tool, entry[key]);
-      if (why !== null) failAt(["review", "reviewers", i, key], why);
+  // review.reviewers and review.side_by_side take the same entries.
+  const entriesOf = (listKey: "reviewers" | "side_by_side", list: NonNullable<NonNullable<typeof yaml.review>["reviewers"]>): ReviewerEntry[] => list.map((entry, i): ReviewerEntry => {
+    const at = (...key: string[]) => ["review", listKey, i, ...key];
+    if (entry.tool !== undefined && entry.provider !== undefined) failAt(at(), "an entry names a tool or a provider, not both");
+    if (entry.provider !== undefined) {
+      const name = entry.provider;
+      const bad = providerNameProblem(name);
+      if (bad !== null) failAt(at("provider"), bad);
+      if (entry.effort !== undefined) failAt(at("effort"), "a provider takes no effort");
+      if (entry.model === undefined) failAt(at("model"), `${name} needs a model, such as provider: ${name} with model: <name>`);
+      if (!PROVIDER_MODEL.test(entry.model)) failAt(at("model"), `must be a model name of letters, digits and . _ : / @ -, not ${shownValue(entry.model)}`);
+      return { provider: name, model: entry.model };
     }
-    return { tool: entry.tool, ...(entry.model !== undefined ? { model: entry.model } : {}), ...(entry.effort !== undefined ? { effort: entry.effort } : {}) };
+    if (entry.tool === undefined) failAt(at(), `an entry needs a tool (${orList(listed)}) or a provider`);
+    const tool = entry.tool;
+    for (const [key, problem] of [["model", reviewerModelProblem], ["effort", reviewerEffortProblem]] as const) {
+      const why = entry[key] === undefined ? null : problem(tool, entry[key], specs);
+      if (why !== null) failAt(at(key), why);
+    }
+    return { tool, ...(entry.model !== undefined ? { model: entry.model } : {}), ...(entry.effort !== undefined ? { effort: entry.effort } : {}) };
+  });
+  const reviewers = entriesOf("reviewers", yaml.review?.reviewers ?? []);
+  // Two or three seats, each a different entry.
+  const sideBySide = entriesOf("side_by_side", yaml.review?.side_by_side ?? []);
+  if (sideBySide.length === 1) failAt(["review", "side_by_side"], "review.side_by_side needs at least 2 reviewers. For one reviewer, use review.reviewers.");
+  if (sideBySide.length > 3) failAt(["review", "side_by_side"], "review.side_by_side takes at most 3 reviewers.");
+  sideBySide.forEach((e, i) => {
+    if (sideBySide.findIndex((o) => canonicalJson(o) === canonicalJson(e)) < i) failAt(["review", "side_by_side", i], `review.side_by_side lists ${entryLabel(e)} twice.`);
+    // Told apart by effort only, two seats would be named claude:opus:high
+    // and claude:opus:low, which --reviewer cannot take back.
+    const same = (o: ReviewerEntry) => o.tool !== undefined && o.tool === e.tool && o.model === e.model;
+    if (e.tool !== undefined && sideBySide.findIndex(same) < i) failAt(["review", "side_by_side", i], `review.side_by_side lists ${entryLabel({ tool: e.tool!, ...(e.model !== undefined ? { model: e.model } : {}) })} twice, with different efforts. Two reviewers of one tool need different models.`);
   });
   const web = yaml.review?.reviewer_web;
+  const prComment = yaml.review?.pr_comment;
+  let prCommentOff = false;
+  if (prComment === "off" || prComment === false) {
+    prCommentOff = true;
+  } else if (prComment !== undefined && prComment !== null && prComment !== "on" && prComment !== true) {
+    prCommentOff = true;
+    warnings.push(`${keyPath(shown(["review", "pr_comment"]))} in ${file} is neither on nor off.`);
+  }
 
   const graph = DEFAULT_CONFIG.graph;
   return {
@@ -614,8 +681,11 @@ export function parseConfig(source: string, file: string = CONFIG_FILE, opts: Pa
       stages: yaml.review?.stages ?? DEFAULT_CONFIG.stages,
       // Set only when they differ from the defaults, so a file that leaves
       // them out, or writes the defaults, hashes as before.
+      ...(yaml.review?.deep === true ? { deep: true as const } : {}),
       ...(reviewers.length > 0 ? { reviewers } : {}),
+      ...(sideBySide.length > 0 ? { sideBySide } : {}),
       ...(web === "off" || web === false ? { reviewerWeb: false } : {}),
+      ...(prCommentOff ? { prComment: false } : {}),
       disabledScanners: disabled,
       custom,
       graph: {

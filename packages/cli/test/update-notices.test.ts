@@ -99,21 +99,21 @@ describe("after an update", () => {
 });
 
 describe("the global note after an update", () => {
-  it("counts the note an older init wrote, and init puts the current one in its place (failure 10)", () => {
+  it("leaves an existing global note untouched on upgrade and removes it on uninstall (failure 10)", () => {
     const s = installed(["claude-code"]);
     const file = join(s.home, ".claude/CLAUDE.md");
     const old = readFileSync(join(import.meta.dirname, "..", "templates", "previous", "global-0.9.0.md"), "utf8");
-    writeFileSync(file, `My own rule.\n\n${old}`);
-    const record = JSON.parse(readFileSync(join(s.oqHome, "install.json"), "utf8")) as { sections: { path: string; text: string }[] };
-    for (const sec of record.sections) if (sec.path === file) sec.text = old.trimEnd();
+    const original = `My own rule.\n\n${old}`;
+    writeFileSync(file, original);
+    const record = JSON.parse(readFileSync(join(s.oqHome, "install.json"), "utf8")) as { sections: { path: string; text: string; createdFile: boolean }[] };
+    record.sections.push({ path: file, text: old.trimEnd(), createdFile: false });
     writeFileSync(join(s.oqHome, "install.json"), JSON.stringify(record, null, 2));
     switchedFrom(s, "0.5.0");
-    expect(launch(s, ["guide", "config"]).stderr).toContain("1 file OpenQodex wrote is from an older version");
+    expect(launch(s, ["guide", "config"]).stderr).not.toContain("1 file OpenQodex wrote is from an older version");
     expect(cli(s, ["init", "--yes", "--hook", "none", "--no-repo", "--agent", "claude-code"]).status).toBe(0);
-    const now = readFileSync(file, "utf8");
-    expect(now.startsWith("My own rule.\n\n<!-- openqodex:start -->\nBefore any push in a repository that has an OpenQodex settings file")).toBe(true);
-    expect(now).not.toContain(old.trimEnd());
-    expect(now.split("<!-- openqodex:start -->").length).toBe(2);
+    expect(readFileSync(file, "utf8")).toBe(original);
+    expect(cli(s, ["init", "--uninstall", "--yes", "--agent", "claude-code"]).status).toBe(0);
+    expect(readFileSync(file, "utf8")).toBe("My own rule.\n");
   });
 });
 

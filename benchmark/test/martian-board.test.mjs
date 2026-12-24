@@ -599,19 +599,21 @@ describe("Martian's own pipeline judges the converted fixture", () => {
     });
     await provider.close();
     expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
-    // Their pipeline reports no cost: the reservation is settled at the forecast, marked estimated.
+    // The loopback usage relay measures actual token usage and settles real spend (not estimated).
     const journal = readFileSync(openWave("fixture-wave", { root: waveRoot }).file, "utf8").trim().split("\n").map((l) => JSON.parse(l));
-    expect(journal.slice(1).map((l) => [l.kind, l.path ?? null, l.estimated ?? false])).toEqual([["reserve", "judge-martian", false], ["settle", null, true]]);
-    expect(journal[2].actualUsd).toBe(journal[1].forecastUsd);
+    expect(journal.slice(1).map((l) => [l.kind, l.path ?? null, l.estimated ?? false])).toEqual([["reserve", "judge-martian", false], ["settle", null, false]]);
+    expect(journal[2].actualUsd).toBeGreaterThan(0);
+    expect(journal[2].actualUsd).toBeLessThan(journal[1].forecastUsd);
     const board = join(out, "outside", "martian");
     const record = readJson(join(board, "eval.json"));
     expect(record).toMatchObject({ commit: COMMIT, checkout: { commit: COMMIT, tree: expect.stringMatching(/^[0-9a-f]{40}$/) }, judge: { deployment: "gpt-5.2" }, problems: [] });
+    expect(record.costUsd).toBeCloseTo(journal[2].actualUsd, 9);
     expect(record.steps.map((s) => [s.step, s.exit])).toEqual([["step2_extract_comments", 0], ["step2_5_dedup_candidates", 0], ["step3_judge_comments", 0], ["score_profiles", 0], ["score_profiles totals", 0]]);
     expect(record.judging).toMatchObject({ reviews: 3, errorsCount: 0 });
-    // Their client sends the key as a bearer token, to the chat completions path, naming the judge deployment.
+    // The relay forwards to Azure with api-key auth, strips temperature, and names the judge deployment.
     expect(provider.seen.length).toBeGreaterThan(0);
-    expect(provider.seen.every((s) => s.path === "/v1/chat/completions" && s.authorization === `Bearer ${key}` && s.apiKey === null && s.model === "gpt-5.2" && s.temperature === 0)).toBe(true);
-    expect(new Set(provider.seen.map((s) => s.kind))).toEqual(new Set(["extract", "dedup", "judge"]));
+    expect(provider.seen.every((s) => s.path === "/v1/chat/completions" && s.apiKey === key && s.authorization === null && s.model === "gpt-5.2" && s.temperature === undefined)).toBe(true);
+    expect(new Set(provider.seen.map((s) => s.kind))).toEqual(new Set(["probe", "extract", "dedup", "judge"]));
     // Nothing of the endpoint in the output or any file of the run.
     const leaks = [["stdout", r.stdout], ["stderr", r.stderr], ...filesUnder(out).map((p) => [p, readFileSync(p, "utf8")])].filter(([, text]) => endpointSecrets(provider.base, key).some((s) => text.includes(s)));
     expect(leaks.map(([where]) => where)).toEqual([]);

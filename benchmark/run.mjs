@@ -10,7 +10,8 @@
 //                          [--reviewers claude[,codex]|control] [--concurrency 1]
 //                          [--timeout 900] [--out <folder>] [--resume]
 //                          [--add-repeats <n>] [--change <RC-id>]
-//                          [--model <id>] [--web off|on] [--dry-run]
+//                          [--model <id>] [--web off|on] [--intent off|on] [--dry-run]
+//                          [--stages one-step|staged|auto]
 //                          [--draft] [--allow-retired] [--allow-missing-scanners]
 //   node benchmark/run.mjs --reviewers model:<deployment>|model:scripted
 //                          --max-usd <n> --max-minutes <n> --review-max-usd <n>
@@ -22,7 +23,7 @@
 //                          [--check-identical] [--scanner-config <file>]
 //                          [--allow-missing-scanners] [--timeout 120]
 //                          [--out <folder>] [--dry-run] [--draft]
-//   either mode also takes --suite planted|conventions|aacr|clean|martian|greptile [--split dev]
+//   either mode also takes --suite planted|conventions|doc-drift|aacr|clean|martian|greptile [--split dev]
 //                          [--release <comparison> --split test --package local]
 //                          [--subset <name>|all] [--cases <suite>/<name>,...]
 //                          [--package local|npm:<version>|file:<path.tgz>]
@@ -320,11 +321,11 @@ import { controlCaseData, controlEnv, controlSample, probeControl } from "./lib/
 import { materialiseOnly } from "./lib/materialise-only.mjs";
 import { npmRegistryAnswer, npmRelease, npmReleaseRecord, PACKAGE_NAME, parsePackageSpec, preparePackage, REGISTRY } from "./lib/package.mjs";
 import { laptopMetered, probeReviewer, BLOCKED } from "./lib/reviewers.mjs";
-import { attemptDir, bundleHash, CLAUDE_MODEL_FROM, claudeRunModels, executeRun, failureOf, jobState, laptopInvocation, planJobs, preflightRefusals, provenanceProblems, resumeProblems, runManifest, saveSampleRow, sampleRecord, savedSampleRows, scannerPreflight, scanSampleRecord } from "./lib/runner.mjs";
+import { attemptDir, attemptIntentFile, bundleHash, CLAUDE_MODEL_FROM, claudeRunModels, executeRun, failureOf, jobState, laptopInvocation, planJobs, preflightRefusals, provenanceProblems, resumeProblems, runManifest, saveSampleRow, sampleRecord, savedSampleRows, scannerPreflight, scanSampleRecord } from "./lib/runner.mjs";
 import { SCAN_CONFIG, SCAN_RULES_VERSION } from "./lib/scan-score.mjs";
 import { createModelReviewer, isModelReviewer, makeWorkRoot, recordServed, resolveModelReviewer, SCRIPTED, serverAttempt } from "./lib/server-review.mjs";
 import { DEFAULT_SCRIPT } from "./lib/scripted-model.mjs";
-import { SUITES, materialise, selectCases, specCopy, truthOf } from "./lib/suites.mjs";
+import { SUITES, martianSeenDiagnosticCases, materialise, selectCases, specCopy, truthOf } from "./lib/suites.mjs";
 import { BOARD_REPEATS } from "./lib/noise.mjs";
 import { openWave, reserve, settle, waveState } from "./lib/wave.mjs";
 import { renderScan, saveScore } from "./score.mjs";
@@ -333,17 +334,18 @@ import { renderScan, saveScore } from "./score.mjs";
 const AUTHORED_SUITES = {
   planted: { root: casesRoot, lock: lockPath, conventions: false },
   conventions: { root: join(benchRoot, "suites/conventions"), lock: null, conventions: true },
+  "doc-drift": { root: join(benchRoot, "suites/doc-drift"), lock: null, conventions: false },
 };
 
-const USAGE = "usage: node benchmark/run.mjs --max-usd <n> --max-minutes <n> [--max-tokens <n>] [--max-reviews <n>] [--allow-over] [--repeat 3] [--cases a,b] [--graph off,on] [--reviewers claude[,codex]] [--concurrency 1] [--timeout 900] [--out <folder>] [--resume] [--add-repeats <n>] [--change <RC-id>] [--model <id>] [--web off|on] [--dry-run] [--draft] [--allow-retired] [--allow-missing-scanners]\n       node benchmark/run.mjs --reviewers model:<deployment>|model:scripted --max-usd <n> --max-minutes <n> --review-max-usd <n> [--cases a,b | <suite>/<name>,...] [--model-effort <level>] [--max-output-tokens <n>] [--model-script <file>] [--install-root <dir>/tools] [--concurrency 2] [--timeout <s>] [--repeat 3] [--out <folder>] [--resume] [--dry-run] [--allow-missing-scanners]\n       node benchmark/run.mjs --mode scan [--cases a,b] [--repeat 1] [--check-identical] [--scanner-config <file>] [--allow-missing-scanners] [--timeout 120] [--out <folder>] [--dry-run] [--draft] [--allow-retired]\n       either mode: [--suite planted|conventions|aacr|clean] [--split dev] [--subset <name>|all] [--cases <suite>/<name>,...] [--purpose tune|score|diagnostic] [--package local|npm:<version>|file:<path.tgz>]; a review run: [--smoke]\n       node benchmark/run.mjs --materialise-only [--suite <suite>] [--split dev|test] [--subset <name>] [--cases a,b] [--purpose tune|score|diagnostic] [--reviewers <names> | --mode scan] [--out <folder>]\n       a review run that pays a model (any reviewer but model:scripted) names its wave: --wave <id> (node benchmark/lib/wave.mjs --wave-new <id>)";
+const USAGE = "usage: node benchmark/run.mjs --max-usd <n> --max-minutes <n> [--max-tokens <n>] [--max-reviews <n>] [--allow-over] [--repeat 3] [--cases a,b] [--graph off,on] [--reviewers claude[,codex]] [--concurrency 1] [--timeout 900] [--out <folder>] [--resume] [--add-repeats <n>] [--change <RC-id>] [--model <id>] [--web off|on] [--intent off|on] [--stages one-step|staged|auto] [--dry-run] [--draft] [--allow-retired] [--allow-missing-scanners]\n       node benchmark/run.mjs --reviewers model:<deployment>|model:scripted --max-usd <n> --max-minutes <n> --review-max-usd <n> [--cases a,b | <suite>/<name>,...] [--model-effort <level>] [--max-output-tokens <n>] [--model-script <file>] [--install-root <dir>/tools] [--concurrency 2] [--timeout <s>] [--repeat 3] [--out <folder>] [--resume] [--dry-run] [--allow-missing-scanners]\n       node benchmark/run.mjs --mode scan [--cases a,b] [--repeat 1] [--check-identical] [--scanner-config <file>] [--allow-missing-scanners] [--timeout 120] [--out <folder>] [--dry-run] [--draft] [--allow-retired]\n       either mode: [--suite planted|conventions|doc-drift|aacr|clean|martian|greptile] [--split dev] [--subset <name>|all] [--cases <suite>/<name>,...] [--purpose tune|score|diagnostic] [--package local|npm:<version>|file:<path.tgz>]; a review run: [--smoke]\n       node benchmark/run.mjs --materialise-only [--suite <suite>] [--split dev|test] [--subset <name>] [--cases a,b] [--purpose tune|score|diagnostic] [--reviewers <names> | --mode scan] [--out <folder>]\n       a review run that pays a model (any reviewer but model:scripted) names its wave: --wave <id> (node benchmark/lib/wave.mjs --wave-new <id>)";
 
 // Flags only a review run reads, flags only a scanner-only run reads, and
 // flags only a model reviewer reads.
-const REVIEW_ONLY = ["--reviewers", "--graph", "--web", "--model", "--resume", "--max-usd", "--max-minutes", "--max-tokens", "--max-reviews", "--review-max-usd", "--add-repeats", "--change", "--allow-over", "--model-effort", "--max-output-tokens", "--model-script", "--install-root", "--smoke", "--wave"];
+const REVIEW_ONLY = ["--reviewers", "--graph", "--web", "--intent", "--stages", "--model", "--resume", "--max-usd", "--max-minutes", "--max-tokens", "--max-reviews", "--review-max-usd", "--add-repeats", "--change", "--allow-over", "--model-effort", "--max-output-tokens", "--model-script", "--install-root", "--smoke", "--wave"];
 const SCAN_ONLY = ["--scanner-config", "--check-identical"];
 const MODEL_ONLY = ["--model-effort", "--max-output-tokens", "--model-script", "--install-root"];
 // The flags --materialise-only reads: which cases, in which shape, and where the proof goes.
-const MATERIALISE_FLAGS = ["--materialise-only", "--mode", "--suite", "--split", "--subset", "--cases", "--reviewers", "--out", "--draft", "--allow-retired", "--cli", "--purpose"];
+const MATERIALISE_FLAGS = ["--materialise-only", "--mode", "--suite", "--split", "--subset", "--cases", "--reviewers", "--out", "--draft", "--allow-retired", "--cli", "--purpose", "--seen-diagnostic"];
 // The most reviews a smoke run makes per configuration (P4-10's smoke: 5 pull requests per configuration).
 const SMOKE_MAX_REVIEWS = 5;
 
@@ -358,7 +360,7 @@ const positive = (flag, value, whole = false) => {
 };
 
 function parseArgs(argv) {
-  const o = { mode: "review", suite: null, split: null, subset: null, purpose: null, repeat: null, repeatGiven: false, cases: null, graph: null, reviewers: ["claude"], concurrency: null, timeout: null, out: null, resume: false, addRepeats: null, change: null, model: null, web: "off", dryRun: false, allowMore: false, draft: false, allowRetired: false, allowMissingScanners: false, allowOver: false, maxUsd: null, maxMinutes: null, maxTokens: null, maxReviews: null, reviewMaxUsd: null, scannerConfig: null, checkIdentical: false, modelEffort: undefined, maxOutputTokens: 32000, modelScript: DEFAULT_SCRIPT, installRoot: null, package: "local", smoke: false, materialiseOnly: false, cli: join(repoRoot, "packages/cli/dist/bin.js") };
+  const o = { mode: "review", suite: null, split: null, subset: null, purpose: null, seenDiagnostic: false, repeat: null, repeatGiven: false, cases: null, graph: null, reviewers: ["claude"], concurrency: null, timeout: null, out: null, resume: false, addRepeats: null, change: null, model: null, web: "off", intent: "off", stages: null, dryRun: false, allowMore: false, draft: false, allowRetired: false, allowMissingScanners: false, allowOver: false, maxUsd: null, maxMinutes: null, maxTokens: null, maxReviews: null, reviewMaxUsd: null, scannerConfig: null, checkIdentical: false, modelEffort: undefined, maxOutputTokens: 32000, modelScript: DEFAULT_SCRIPT, installRoot: null, package: "local", smoke: false, materialiseOnly: false, cli: join(repoRoot, "packages/cli/dist/bin.js") };
   const given = new Set();
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -375,6 +377,7 @@ function parseArgs(argv) {
     else if (a === "--split") o.split = next();
     else if (a === "--subset") o.subset = next();
     else if (a === "--purpose") o.purpose = next();
+    else if (a === "--seen-diagnostic") o.seenDiagnostic = true;
     else if (a === "--scanner-config") o.scannerConfig = resolve(next());
     else if (a === "--check-identical") o.checkIdentical = true;
     else if (a === "--repeat") {
@@ -401,6 +404,8 @@ function parseArgs(argv) {
     else if (a === "--model-script") o.modelScript = resolve(next());
     else if (a === "--install-root") o.installRoot = resolve(next());
     else if (a === "--web") o.web = next();
+    else if (a === "--intent") o.intent = next();
+    else if (a === "--stages") o.stages = next();
     else if (a === "--cli") o.cli = resolve(next());
     else if (a === "--resume") o.resume = true;
     else if (a === "--dry-run") o.dryRun = true;
@@ -427,8 +432,19 @@ function parseArgs(argv) {
   const named = [...new Set(real.map((r) => r.slice(0, r.indexOf("/"))))];
   if (named.length > 1) throw new Error(`--cases names cases of ${named.join(" and ")}; one run reviews one suite`);
   if (o.suite !== null && named.length === 1 && named[0] !== o.suite) throw new Error(`--cases names cases of ${named[0]}, and --suite names ${o.suite}`);
-  o.suite ??= named[0] ?? "planted";
-  if (!AUTHORED_SUITES[o.suite] && !SUITES[o.suite]) throw new Error(`--suite takes planted, conventions or ${Object.keys(SUITES).join(", ")}, not ${o.suite}`);
+  o.suite ??= named[0] ?? (o.seenDiagnostic ? "martian" : "planted");
+  if (!AUTHORED_SUITES[o.suite] && !SUITES[o.suite]) throw new Error(`--suite takes ${Object.keys(AUTHORED_SUITES).join(", ")} or ${Object.keys(SUITES).join(", ")}, not ${o.suite}`);
+  if (o.seenDiagnostic) {
+    if (o.suite !== "martian") throw new Error(`--seen-diagnostic is for the martian suite only, not ${o.suite}`);
+    if (o.release) throw new Error("--seen-diagnostic is a diagnostic on exposed Martian cases and takes no --release");
+    if (o.smoke) throw new Error("--seen-diagnostic cannot be combined with --smoke");
+    if (o.subset !== null) throw new Error("--seen-diagnostic selects only the committed exposed Martian cases and takes no --subset");
+    if (o.split !== null && o.split !== "test") throw new Error(`--seen-diagnostic reads exposed Martian cases on the test split, not ${o.split}`);
+    if (o.purpose !== null && o.purpose !== "diagnostic") throw new Error(`--seen-diagnostic requires --purpose diagnostic, not ${o.purpose}`);
+    if (o.change !== null) throw new Error("--seen-diagnostic takes no --change");
+    o.split = "test";
+    o.purpose = "diagnostic";
+  }
   o.real = !AUTHORED_SUITES[o.suite];
   // Authored cases live directly under the suite root. Resolve the suite
   // first, then remove its qualifier before validating or snapshotting names.
@@ -440,7 +456,7 @@ function parseArgs(argv) {
   if (!o.real && o.subset !== null) throw new Error(`--subset ${o.subset}: the planted suite has no subsets`);
   if (o.materialiseOnly) return materialiseArgs(o, given, real);
   if (o.smoke && o.split === "test") throw new Error("--smoke runs development cases only: the test split is held out, and no held-out case runs before a release");
-  if (o.split === "test" && !o.release) throw new Error(`the ${o.suite} test split is held out: no held-out case runs before a release; use --release with an accepted comparison`);
+  if (o.split === "test" && !o.release && !o.seenDiagnostic) throw new Error(`the ${o.suite} test split is held out: no held-out case runs before a release; use --release with an accepted comparison`);
   if (o.smoke && o.addRepeats !== null) throw new Error("--add-repeats grows a run into a measurement, and a smoke run is never one: it stays at most 5 reviews per configuration");
   o.split ??= "dev";
   // --subset all is the whole split, which a run with no subset names.
@@ -452,6 +468,15 @@ function parseArgs(argv) {
   // The server profile always builds the code graph.
   o.graph ??= o.control ? ["off"] : server ? ["on"] : ["off", "on"];
   if (o.control && (o.graph.some((g) => g !== "off") || o.web !== "off")) throw new Error("the control reviewer uses no OpenQodex graph or web tools: use --graph off --web off");
+  // --intent on: the OpenQodex arm gets the case's title and body as the
+  // control does (runner.mjs caseIntent), through --intent-file.
+  if (o.intent !== "on" && o.intent !== "off") throw new Error(`--intent takes on or off, not ${o.intent}`);
+  if (o.intent === "on" && (o.control || server)) throw new Error("--intent on is for OpenQodex reviews on the laptop: the control always gets the case's title and body, and a model reviewer takes no command line flag");
+  // --stages: the review mode of every OpenQodex review in the run, passed
+  // to openqodex review as it is. Left out, each case's review.stages
+  // decides, as in the runs before the flag.
+  if (o.stages !== null && !["one-step", "staged", "auto"].includes(o.stages)) throw new Error(`--stages takes one-step, staged or auto, not ${o.stages}`);
+  if (o.stages !== null && (o.control || server)) throw new Error("--stages is for OpenQodex reviews on the laptop: the control has no review mode, and a model reviewer takes no command line flag");
   if (o.release && (o.smoke || o.draft || (o.package !== "local" && !o.package.startsWith("npm:")) || o.split !== "test" || !o.real)) throw new Error("--release requires a comparison's local build or a published npm package and a real suite's test split, without --smoke or --draft");
   // The Greptile judge checks the run's build against the comparison's local
   // build (lib/comparison.mjs validateRunManifest); an npm package has none.
@@ -550,7 +575,7 @@ function realCases(o, { build, packageRecord, out, registryAnswer } = {}) {
   };
   let picked = [];
   try {
-    picked = selectCases({ suite: o.suite, split: o.split, subset: o.subset, refs: o.realRefs, release: o.release ?? null, build, packageRecord, runId: out ? basename(out) : null, by: gitUserName(), purpose: o.purpose, change: o.change, registryAnswer, ...(o.purpose !== null ? { accessLog: heldOutAccessPath() } : {}) });
+    picked = selectCases({ suite: o.suite, split: o.split, subset: o.subset, refs: o.realRefs, release: o.release ?? null, build, packageRecord, runId: out ? basename(out) : null, by: gitUserName(), purpose: o.purpose, change: o.change, registryAnswer, seenDiagnostic: o.seenDiagnostic, ...(o.purpose !== null ? { accessLog: heldOutAccessPath() } : {}) });
   } catch (error) {
     refuse(error.message.split("\n"));
   }
@@ -954,6 +979,7 @@ async function scanMain(o, { cases, snap, hashes, tempRoot, build, leave, real, 
     subset: o.subset,
     // Why the run reads its cases: tune, score or diagnostic (failure 36).
     ...(o.purpose !== null ? { purpose: o.purpose } : {}),
+    ...(o.seenDiagnostic ? { seenDiagnostic: true } : {}),
     board,
     package: packageRecord,
     build,
@@ -1123,7 +1149,7 @@ function materialiseMain(o) {
   let casesDir;
   if (o.real) {
     try {
-      cases = selectCases({ suite: o.suite, split: o.split, subset: o.subset, refs: o.realRefs, heldOut: true, purpose: o.purpose });
+      cases = selectCases({ suite: o.suite, split: o.split, subset: o.subset, refs: o.realRefs, heldOut: !o.seenDiagnostic, purpose: o.purpose, seenDiagnostic: o.seenDiagnostic });
     } catch (error) {
       refuse(error.message.split("\n"));
     }
@@ -1283,7 +1309,7 @@ async function main() {
   const caps = { maxUsd: o.maxUsd, reviewMaxUsd: o.reviewMaxUsd };
   const forecast = { maxMinutes: o.maxMinutes, maxTokens: o.maxTokens, maxReviews: o.maxReviews };
   const estimate = estimateRun({ jobs: todo, suite, path: o.path, concurrency: o.concurrency });
-  const spentBefore = readLedger(out).spentUsd;
+  const { spentUsd: spentBefore, launched: launchedBefore } = readLedger(out);
   const usd = (n) => `$${n.toFixed(2)}`;
   console.log(`Estimate: ${usd(estimate.usd)} for ${estimate.reviews - estimate.unpriced} reviews${estimate.unpriced > 0 ? ` (${estimate.unpriced} more ${server ? "with no measured cost yet" : "report tokens, not dollars"})` : ""}, about ${Math.ceil(estimate.minutes)} minutes; from ${[...new Set(Object.values(estimate.perConfig).map((p) => p.from))].join(" and ")}.`);
   if (server) console.log(`Budget: --max-usd ${usd(o.maxUsd)}${spentBefore > 0 ? ` (${usd(spentBefore)} spent already)` : ""}, --review-max-usd ${usd(o.reviewMaxUsd)}, --max-minutes ${o.maxMinutes}${o.maxReviews ? `, --max-reviews ${o.maxReviews}` : ""}. These are hard caps: each model review holds --review-max-usd against --max-usd before it starts, and each call reserves its worst case before it is sent.`);
@@ -1387,6 +1413,7 @@ async function main() {
     subset: o.subset,
     // Why the run reads its cases: tune, score or diagnostic (failure 36).
     ...(o.purpose !== null ? { purpose: o.purpose } : {}),
+    ...(o.seenDiagnostic ? { seenDiagnostic: true } : {}),
     path: o.path,
     // A smoke run checks the runner and is never indexed (failure 33).
     smoke: o.smoke,
@@ -1399,7 +1426,7 @@ async function main() {
     review: server
       ? { web: "off", timeoutSeconds: o.timeout, profile: "server", installRoot: hideHome(installRoot), flags: "reviewChange in the server profile: a workDir per review, the budget from the run's ledger, scanners preinstalled, tools { web: false, shell: false }" }
       : o.control ? { web: "off", timeoutSeconds: o.timeout, native: true, command: laptopInvocation({ job: { reviewer: "control" }, maxUsd: o.maxUsd }) }
-      : { web: o.web, timeoutSeconds: o.timeout, reportDir: true, flags: "review --report-dir <sample>/report --reviewer <name> --reviewer-web <on|off> --timeout <s> [--no-graph]" },
+      : { web: o.web, timeoutSeconds: o.timeout, reportDir: true, intent: o.intent, ...(o.stages !== null ? { stages: o.stages } : {}), flags: "review --report-dir <sample>/report --reviewer <name> --reviewer-web <on|off> --timeout <s> [--no-graph] [--intent-file <the case's title and body>]" },
     cases: o.cases,
     // The frozen ids (planted/<name>@<hash8>) that scores and the index key by.
     caseIds,
@@ -1423,6 +1450,16 @@ async function main() {
   // differs from the run's; adding repeats changes only the repeats.
   const checkResume = (earlier) => {
     const differ = resumeProblems(earlier, o.addRepeats !== null ? { ...settings, repeat: earlier.repeat } : settings);
+    if (o.seenDiagnostic || earlier.seenDiagnostic) {
+      try {
+        const seen = martianSeenDiagnosticCases();
+        for (const id of earlier.caseIds ?? []) {
+          if (!seen.ids.has(id)) differ.push(`case ${id}: unexposed or outside the committed exposed Martian set`);
+        }
+      } catch (error) {
+        differ.push(error.message);
+      }
+    }
     for (const c of o.cases) {
       const copy = join(out, "cases", `${c}.json`);
       if (existsSync(copy) && readFileSync(copy, "utf8") !== readFileSync(specFile(c), "utf8")) differ.push(`case ${c}: its spec differs from the copy the run saved`);
@@ -1458,7 +1495,7 @@ async function main() {
   const priced = estimate.reviews - estimate.unpriced;
   // A smoke run's cap on reviewer invocations, retries and earlier attempts included (failure 33).
   const cap = o.smoke ? smokeCap(SMOKE_MAX_REVIEWS, { rows: readRows(out) }) : null;
-  const rules = server ? haltRules({ maxUsd: o.maxUsd, toRun: todo.length, estimatePerReview: priced > 0 ? estimate.usd / priced : null, servedBefore: servedByConfig(out), spentBefore }) : null;
+  const rules = server ? haltRules({ maxUsd: o.maxUsd, toRun: todo.length, estimatePerReview: priced > 0 ? estimate.usd / priced : null, servedBefore: servedByConfig(out), spentBefore, maxReviews: o.maxReviews, launchedBefore }) : null;
 
   // Each saved file is checked for a generated secret and, for a model
   // endpoint, its key or base URL (failure 27), and on the server path,
@@ -1579,7 +1616,9 @@ async function main() {
     const reportDir = join(dir, "report");
     mkdirSync(dir, { recursive: true });
     const caseData = o.control ? controlCaseData(repo, readJson(specFile(job.case))) : undefined;
-    const invocation = laptopInvocation({ cli: o.cli, repo, reportDir, job, web: o.web, timeout: o.timeout, maxUsd: Math.max(0, o.maxUsd - budget.summary().spentUsd) / o.concurrency, caseData, instructionsRef: AUTHORED_SUITES[suite]?.conventions ? base : undefined, configPath: AUTHORED_SUITES[suite]?.conventions ? join(repo, ".openqodex/config.yaml") : undefined });
+    // --intent on: the case's title and body in a file beside the repository, outside it.
+    const intentFile = attemptIntentFile({ intent: o.intent, spec: o.intent === "on" ? readJson(specFile(job.case)) : null, caseDir });
+    const invocation = laptopInvocation({ cli: o.cli, repo, reportDir, job, web: o.web, timeout: o.timeout, maxUsd: Math.max(0, o.maxUsd - budget.summary().spentUsd) / o.concurrency, caseData, instructionsRef: AUTHORED_SUITES[suite]?.conventions ? base : undefined, configPath: AUTHORED_SUITES[suite]?.conventions ? join(repo, ".openqodex/config.yaml") : undefined, intentFile, stages: o.stages ?? undefined });
     const startedAt = new Date().toISOString();
     let result;
     try {

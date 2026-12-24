@@ -4,7 +4,7 @@
 // here give them the CLI's parts from the flags.
 import { createHash, randomBytes } from "node:crypto";
 import { lstatSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, parse, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import {
   OpenQodexError,
   DEFAULT_CONFIG,
@@ -26,7 +26,7 @@ import {
   renderTerminal,
   writeRepoFile,
 } from "@openqodex/core";
-import type { Change, ChangeScope, Config, Display, HotSpot, ImpactSummary, PhaseClock, Report, ScannerSource } from "@openqodex/core";
+import type { Change, ChangeScope, Config, Display, FindingDiffSummary, HotSpot, HtmlUsage, ImpactSummary, PhaseClock, RepoHistorySummary, Report, ScannerSource } from "@openqodex/core";
 import { openStore } from "@openqodex/graph";
 import type { GraphStore } from "@openqodex/graph";
 import { buildGraphRun as reviewGraphRun, buildHotSpots as reviewHotSpots, nothingToReviewLine, redactWith, scanChange as reviewScan } from "@openqodex/review";
@@ -36,6 +36,7 @@ import { Guard } from "./agents/guarded-fs.js";
 import { instructionsTemplate } from "./agents/repo-folder.js";
 import { EXIT_FINDINGS, EXIT_OK, EXIT_TOOL_FAILED } from "./exit-codes.js";
 import { readInstructions, readInstructionsAt } from "./instructions.js";
+import { cliRunner } from "./launcher.js";
 import { noteScan } from "./feedback.js";
 import type { GlobalFlags } from "./flags.js";
 
@@ -60,12 +61,12 @@ export function warn(line: string): void {
 // `checkoutSettings` false (`--report-dir`): without `--config` the built-in
 // defaults, never the repository's own file, so nothing under .openqodex/
 // in the checkout is read.
-export async function loadRepo(flags: GlobalFlags, checkoutSettings = true): Promise<{ repoRoot: string; config: Config }> {
+export async function loadRepo(flags: GlobalFlags, checkoutSettings = true): Promise<{ repoRoot: string; config: Config; configPath: string | null }> {
   const repoRoot = await findRepoRoot(flags.cwd);
-  if (!checkoutSettings && flags.config === undefined) return { repoRoot, config: structuredClone(DEFAULT_CONFIG) };
+  if (!checkoutSettings && flags.config === undefined) return { repoRoot, config: structuredClone(DEFAULT_CONFIG), configPath: null };
   const loaded = loadConfig(repoRoot, flags.config, { runtimeVersion: __OPENQODEX_VERSION__ });
   for (const w of loaded.warnings) warn(`openqodex: ${w}`);
-  return { repoRoot, config: loaded.config };
+  return { repoRoot, config: loaded.config, configPath: loaded.path };
 }
 
 // `clock`: the run's phase clock, given the change and the scan; neither
@@ -105,6 +106,7 @@ export function scanHost(flags: GlobalFlags, repoRoot: string, installBudgetMs?:
     }),
     onProgress,
     onScan: (scan) => noteScan(repoRoot, scan),
+    customScanners: "approved",
   };
 }
 
@@ -146,10 +148,20 @@ export type ReviewOutputs = {
 // their saved fingerprints in a two-step finalize (redactByFingerprint);
 // both remove every line of a multi-line secret too. `display` is redacted
 // when it is built.
-export function reviewOutputs(args: { report: Report; display: Display | null; dir: string; redact: (text: string) => string; version: string }): ReviewOutputs {
+export function reviewOutputs(args: { report: Report; display: Display | null; dir: string; redact: (text: string) => string; version: string; usage?: HtmlUsage | null; history?: RepoHistorySummary | null }): ReviewOutputs {
   const report = redactWith(args.report, args.redact);
   const paths = { html: args.redact(join(args.dir, "report.html")), md: args.redact(join(args.dir, "report.md")) };
-  const files: Record<string, string> = { ...reportFiles(report), "report.html": renderHtml({ report, display: args.display, version: args.version, reportMd: paths.md }) };
+  const files: Record<string, string> = {
+    ...reportFiles(report),
+    "report.html": renderHtml({
+      report,
+      display: args.display,
+      version: args.version,
+      reportMd: paths.md,
+      ...(args.usage !== undefined ? { usage: args.usage } : {}),
+      ...(args.history !== undefined ? { history: args.history } : {}),
+    }),
+  };
   return { report, paths, files, reportSha256: createHash("sha256").update(files["report.json"] as string, "utf8").digest("hex") };
 }
 
@@ -235,20 +247,20 @@ export function emitReport(report: Report, flags: GlobalFlags, repoRoot: string)
 }
 
 // What a finished review prints. The default terminal format is the
-// receipt: the verdict, one line per finding and the absolute paths of
-// report.html and report.md, so the developer reads the review there and
-// names what to fix. An explicit markdown, json or sarif format is the whole
+// receipt: the verdict, the deciding findings, remaining counts and the
+// absolute paths of report.html and report.md, so the developer reads the
+// review there and names what to fix. An explicit markdown, json or sarif format is the whole
 // report in that format, as before (the Action and scripts read it), and the
 // two paths go to stderr, where --quiet keeps them: they are results, not
 // progress. --output writes the chosen text to a file instead of stdout.
-export function emitReview(report: Report, flags: GlobalFlags, repoRoot: string, paths: { html: string; md: string }): void {
+export function emitReview(report: Report, flags: GlobalFlags, repoRoot: string, paths: { html: string; md: string }, runner: string = cliRunner(), findingDiff?: FindingDiffSummary | null): void {
   if (flags.format !== "terminal") {
     emitReport(report, flags, repoRoot);
     warn(`Report: ${paths.html}`);
     warn(`Markdown: ${paths.md}`);
     return;
   }
-  const text = renderReceipt(report, { ...paths, color: flags.color && flags.output === undefined });
+  const text = renderReceipt(report, { ...paths, color: flags.color && flags.output === undefined, runner, ...(findingDiff ? { findingDiff } : {}) });
   if (flags.output !== undefined) writeOutFile(resolve(flags.output), repoRoot, text);
   else process.stdout.write(text);
 }
@@ -349,7 +361,44 @@ export function checkReportFolder(folder: string): string {
   return dir;
 }
 
-export function reportFolderWriter(folder: string, repoRoot: string | null): (files: Record<string, string>) => void {
+function resolvedRealPath(path: string): string {
+  const abs = resolve(path);
+  let cur = abs;
+  const tail: string[] = [];
+  while (true) {
+    try {
+      const real = realpathSync(cur);
+      return tail.length === 0 ? real : join(real, ...tail.reverse());
+    } catch {
+      const parent = dirname(cur);
+      if (parent === cur) return abs;
+      tail.push(basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+export function isPathInside(target: string, root: string): boolean {
+  const realRoot = resolvedRealPath(root);
+  const realTarget = resolvedRealPath(target);
+  const rel = relative(realRoot, realTarget);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+export type ClearFolderRule = {
+  files?: readonly string[];
+  filePattern?: RegExp;
+  folders?: Readonly<Record<string, ClearFolderRule>>;
+  folderPattern?: { match: RegExp; rule: ClearFolderRule; removeSymlink?: boolean };
+};
+
+export type ReportFolderWriter = ((files: Record<string, string>) => void) & {
+  readonly dir: string;
+  read(name: string, maxBytes?: number): Buffer | null;
+  clear(files: readonly string[], dirs?: Readonly<Record<string, ClearFolderRule>>): void;
+};
+
+export function reportFolderWriter(folder: string, repoRoot: string | null): ReportFolderWriter {
   const dir = checkReportFolder(folder);
   const guard = new Guard({ repoRoot, gitFolders: [], roots: [dir], writeRepo: false });
   // Named by its real path: the write reports the folder as it really lies.
@@ -360,13 +409,85 @@ export function reportFolderWriter(folder: string, repoRoot: string | null): (fi
     // not made yet: the write makes it 0700 and has nothing to report
   }
   const wider = closeWider(guard, shownFrom);
-  return (files) => {
+  const plain = (name: string, kind: string): void => {
+    if (name !== basename(name) || name.startsWith(".")) throw new Error(`not a plain ${kind} name: ${name}`);
+  };
+  const write = (files: Record<string, string>): void => {
     for (const [name, text] of Object.entries(files)) {
-      if (name !== basename(name) || name.startsWith(".")) throw new Error(`not a plain file name: ${name}`);
+      plain(name, "file");
       if (lstatSync(join(dir, name), { throwIfNoEntry: false })?.isSymbolicLink()) throw new OpenQodexError(`--report-dir ${folder}: ${join(dir, name)} is a symbolic link; openqodex does not write through it`);
       guard.write(join(dir, name), text, { mode: 0o600, folderMode: 0o700, wider });
     }
   };
+  const read = (name: string, maxBytes = 1024 * 1024): Buffer | null => {
+    plain(name, "file");
+    return guard.read(join(dir, name), maxBytes);
+  };
+  const removeOne = (target: string): void => {
+    try {
+      guard.remove(target);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      warn(`openqodex: could not remove ${target}: ${String((error as Error).message ?? error).split("\n")[0]}`);
+    }
+  };
+  const clearFolder = (folderPath: string, rule: ClearFolderRule): void => {
+    const st = lstatSync(folderPath, { throwIfNoEntry: false });
+    if (st === undefined || !st.isDirectory()) return;
+    for (const name of rule.files ?? []) {
+      plain(name, "file");
+      removeOne(join(folderPath, name));
+    }
+    if (rule.filePattern !== undefined || rule.folderPattern !== undefined) {
+      let entries: string[];
+      try {
+        entries = readdirSync(folderPath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+          warn(`openqodex: could not read ${folderPath}: ${String((error as Error).message ?? error).split("\n")[0]}`);
+        }
+        return;
+      }
+      for (const entry of entries) {
+        if (entry.startsWith(".")) continue;
+        const entryPath = join(folderPath, entry);
+        const entryStat = lstatSync(entryPath, { throwIfNoEntry: false });
+        if (entryStat === undefined) continue;
+        if (rule.filePattern?.test(entry) && !entryStat.isDirectory()) {
+          removeOne(entryPath);
+          continue;
+        }
+        if (rule.folderPattern?.match.test(entry)) {
+          if (entryStat.isSymbolicLink()) {
+            if (rule.folderPattern.removeSymlink) removeOne(entryPath);
+          } else if (entryStat.isDirectory()) {
+            clearFolder(entryPath, rule.folderPattern.rule);
+          }
+        }
+      }
+    }
+    for (const [subName, subRule] of Object.entries(rule.folders ?? {})) {
+      plain(subName, "folder");
+      clearFolder(join(folderPath, subName), subRule);
+    }
+    try {
+      guard.removeEmptyFolder(folderPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      warn(`openqodex: could not remove ${folderPath}: ${String((error as Error).message ?? error).split("\n")[0]}`);
+    }
+  };
+  const clear = (files: readonly string[], dirs: Readonly<Record<string, ClearFolderRule>> = {}): void => {
+    for (const name of files) {
+      plain(name, "file");
+      removeOne(join(dir, name));
+    }
+    for (const [name, rule] of Object.entries(dirs)) {
+      plain(name, "folder");
+      clearFolder(join(dir, name), rule);
+    }
+  };
+  return Object.assign(write, { dir, read, clear });
 }
 
 export function writeReportCopies(folder: string, repoRoot: string | null, files: Record<string, string>): void {

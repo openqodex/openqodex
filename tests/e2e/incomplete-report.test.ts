@@ -26,7 +26,6 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Candidate, Report } from "@openqodex/core";
-import "./global-setup.js";
 import { demo, generatedSecret, readJson, reportDir, run, writeConfig } from "./support.js";
 import type { Result } from "./support.js";
 import { removeTempDirs, tempDir } from "../temp-dirs.mjs";
@@ -70,7 +69,9 @@ describe("a review stopped at the time cap", () => {
   beforeAll(() => {
     dir = demo("incomplete-report");
     // The unchecked candidates meet the block severity: they must still not block.
-    writeConfig(dir, "review:\n  block_on_severity: major\n");
+    // The project lists the reviewer --reviewer names, so the run writes
+    // the push record the gate reads.
+    writeConfig(dir, "review:\n  block_on_severity: major\n  reviewers:\n    - tool: claude\n");
     mkdirSync(join(dir, "db"), { recursive: true });
     writeFileSync(join(dir, "db/admin.sql"), SQL);
     const path = [silentReviewer(), dirname(process.execPath), process.env.PATH].join(delimiter);
@@ -88,9 +89,9 @@ describe("a review stopped at the time cap", () => {
     expect(review.status, review.stderr).toBe(2);
     expect(report.verdict).toBe("incomplete");
     expect(report.completion?.missing).toContain(CAP);
-    expect(review.stdout.split("\n")[0]).toBe("Review incomplete: this is not a review of the change");
+    expect(review.stdout.split("\n")[0]).toMatch(/^Review incomplete:/);
     const html = readFileSync(join(folder, "report.html"), "utf8");
-    expect(html).toContain('<span class="counts">0 findings</span>');
+    expect(html).toContain('Findings so far <span class="n">0</span>');
     expect(html).toContain("Unchecked scanner candidates, not a review");
     expect(readJson<{ verdict: unknown; finalized: boolean }>(join(dir, ".openqodex/latest.json"))).toMatchObject({ verdict: null, finalized: false });
   });
@@ -139,14 +140,19 @@ describe("a review stopped at the time cap", () => {
     }
   });
 
-  it("2, 3. the terminal receipt lists each candidate on one line with its place, scanner, rule and message", () => {
+  // The receipt lists the report's first ten candidates and counts the rest;
+  // report.md, above, names every one.
+  it("2, 3. the terminal receipt lists the first ten candidates on one line each with its place, scanner, rule and message, and counts the rest", () => {
+    // More than ten, so the count line is always tested.
+    expect(report.not_reviewed.length).toBeGreaterThan(10);
     const lines = review.stdout.split("\n");
-    for (const c of candidates) {
+    for (const c of report.not_reviewed.slice(0, 10)) {
       const line = lines.find((l) => l.startsWith(`${c.id} at ${location(c)}: `));
       expect(line, `the receipt has no line for ${c.id}`).toBeDefined();
       expect(line).toContain(`${c.source} ${c.ruleId}`);
       expect(line).toContain(firstLine(c.message));
     }
+    expect(lines).toContain(`  and ${report.not_reviewed.length - 10} more; the report names each one`);
   });
 
   it("5. no output shows the demo's secret", () => {

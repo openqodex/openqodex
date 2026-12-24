@@ -68,6 +68,7 @@ import { npmRelease } from "./package.mjs";
 import { greptileEntryProblems, greptileRows } from "./greptile.mjs";
 import { MERGE_BASE_RULE, materialisePr, mergeBasesOf } from "./materialise.mjs";
 import { readDecisions, resolveRulings } from "./rulings.mjs";
+import { committedAtHead } from "./wave.mjs";
 
 export const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
@@ -255,6 +256,78 @@ export const PURPOSES = ["tune", "score", "diagnostic"];
 // commits as a case whose truth was read. "unknown" is a case whose
 // exposure the saved files cannot settle; "none" is a case they clear.
 export const EXPOSURE_REASONS = ["dossier", "golden-read", "shares-pr-with-read-martian", "shares-commits-with-read-martian", "shares-pr-with-greptile-dossier", "unknown"];
+
+// The exposure reasons admitted by --seen-diagnostic on Martian: every
+// selected case must have nonempty exposure reasons strictly within this set.
+export const MARTIAN_SEEN_REASONS = Object.freeze(["golden-read", "shares-pr-with-greptile-dossier"]);
+
+/**
+ * Validates the committed Martian split and derives the canonical list of
+ * exposed Martian cases admitted by --seen-diagnostic. Refuses an uncommitted
+ * split, tampered hashes, duplicates, missing exposure entries, "none",
+ * "unknown", or any reason outside MARTIAN_SEEN_REASONS.
+ */
+export function martianSeenDiagnosticCases({ root = benchRoot } = {}) {
+  const splitRel = SUITES.martian.split;
+  const splitPath = join(root, splitRel);
+  if (!existsSync(splitPath)) throw new Error(`${splitRel} is missing; cannot verify exposed Martian cases for --seen-diagnostic`);
+  if (!committedAtHead(root, splitPath)) throw new Error(`${splitRel} differs from the one committed at HEAD: --seen-diagnostic reads only the committed split, so no unexposed case moves into the exposed set`);
+  const s = readSuite("martian", { root });
+  const split = s.split;
+  if (!split || split.suite !== "martian") throw new Error(`${splitRel} is not the martian split`);
+  const dev = split.cases?.dev ?? [];
+  const test = split.cases?.test ?? [];
+  if (!Array.isArray(dev) || dev.length !== 0) throw new Error(`${splitRel} must keep dev empty for martian`);
+  if (!Array.isArray(test) || test.length === 0) throw new Error(`${splitRel} lists no test cases`);
+  if (new Set(test).size !== test.length) throw new Error(`${splitRel} lists duplicate cases in test`);
+  const seenEntries = new Set();
+  for (const entry of s.file.cases) {
+    if (seenEntries.has(entry.name)) throw new Error(`${SUITES.martian.cases} lists ${entry.name} twice`);
+    seenEntries.add(entry.name);
+    if (entryHash(entry) !== entry.hash) throw new Error(`${entry.name}: entry hash in ${SUITES.martian.cases} does not match its content`);
+  }
+  const usableNames = s.file.cases.filter((e) => e.status === "usable").map((e) => e.name);
+  for (const name of test) if (!s.byName.has(name)) throw new Error(`${splitRel} names ${name}, which is not in ${SUITES.martian.cases}`);
+  for (const name of usableNames) if (!test.includes(name)) throw new Error(`${SUITES.martian.cases} holds usable case ${name}, which ${splitRel} does not list in test`);
+  const expCases = split.exposure?.cases;
+  if (!expCases || typeof expCases !== "object" || Array.isArray(expCases)) throw new Error(`${splitRel} holds no exposure.cases map`);
+  const expNames = Object.keys(expCases);
+  if (expNames.length !== test.length || test.some((n) => !Object.hasOwn(expCases, n))) throw new Error(`${splitRel} exposure.cases does not match its test cases`);
+  const exposedNames = [];
+  const unexposedNames = [];
+  const byReason = {};
+  for (const name of [...test].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const reasons = expCases[name]?.reasons;
+    if (!Array.isArray(reasons) || reasons.length === 0) throw new Error(`${splitRel}: ${name} has no exposure reasons`);
+    if (reasons.some((r) => typeof r !== "string" || r === "") || new Set(reasons).size !== reasons.length) throw new Error(`${splitRel}: ${name} has duplicate or invalid exposure reasons ${JSON.stringify(reasons)}`);
+    if (reasons.includes("none")) {
+      if (reasons.length !== 1) throw new Error(`${splitRel}: ${name} mixes "none" with other exposure reasons ${JSON.stringify(reasons)}`);
+      unexposedNames.push(name);
+    } else if (reasons.every((r) => MARTIAN_SEEN_REASONS.includes(r))) {
+      exposedNames.push(name);
+    } else {
+      throw new Error(`${splitRel}: ${name} has unsupported exposure reason(s) ${JSON.stringify(reasons)} outside ${MARTIAN_SEEN_REASONS.join(", ")}`);
+    }
+    for (const r of reasons) byReason[r] = (byReason[r] ?? 0) + 1;
+  }
+  const wantCounts = { exposed: exposedNames.length, unexposed: unexposedNames.length, byReason };
+  if (canonicalJson(split.exposure?.counts ?? null) !== canonicalJson(wantCounts)) throw new Error(`${splitRel} exposure.counts disagrees with its cases (expected ${canonicalJson(wantCounts)})`);
+  const cases = exposedNames
+    .map((name) => s.byName.get(name))
+    .filter((entry) => entry && entry.status === "usable")
+    .map((entry) => realCase("martian", s, entry))
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  if (cases.length === 0) throw new Error(`${splitRel} holds no usable exposed Martian cases for --seen-diagnostic`);
+  return {
+    suite: s,
+    split,
+    splitHash: s.splitHash,
+    cases,
+    names: new Set(cases.map((c) => c.name)),
+    ids: new Set(cases.map((c) => c.id)),
+    unexposedNames: new Set(unexposedNames),
+  };
+}
 
 // Whether a split file makes its runs name a purpose: it carries exposure.
 export const needsPurpose = (split) => Boolean(split?.exposure);
@@ -598,9 +671,40 @@ const FULL_ID = /^[a-z][a-z0-9-]*\/[^@\s]+@[0-9a-f]{8}$/;
 // (run.mjs --materialise-only, which builds and proves cases and reviews
 // none, and logs the access) may select the test split. Throws one error
 // whose lines name every refusal; nothing is fetched or built here.
-export function selectCases({ suite, split = "dev", subset = null, refs = null, root = benchRoot, heldOut = false, release = null, build = null, packageRecord = null, runId = null, by = null, accessLog = join(cacheRoot(), "heldout-access.jsonl"), purpose = null, change = null, registryAnswer = null }) {
+export function selectCases({ suite, split = "dev", subset = null, refs = null, root = benchRoot, heldOut = false, release = null, build = null, packageRecord = null, runId = null, by = null, accessLog = join(cacheRoot(), "heldout-access.jsonl"), purpose = null, change = null, registryAnswer = null, seenDiagnostic = false }) {
   if (!SUITES[suite]) throw new Error(`no real suite named ${suite}; the real suites are ${Object.keys(SUITES).join(", ")}`);
   if (split !== "dev" && split !== "test") throw new Error(`--split takes dev or test, not ${JSON.stringify(split)}`);
+  if (seenDiagnostic) {
+    if (suite !== "martian") throw new Error(`--seen-diagnostic is for the martian suite only, not ${suite}`);
+    if (purpose !== "diagnostic") throw new Error(`--seen-diagnostic requires --purpose diagnostic, not ${JSON.stringify(purpose)}`);
+    if (release !== null) throw new Error("--seen-diagnostic is a diagnostic on exposed Martian cases and takes no --release");
+    if (subset !== null) throw new Error("--seen-diagnostic selects only the committed exposed Martian cases and takes no --subset");
+    if (split !== "test") throw new Error(`--seen-diagnostic reads exposed Martian cases on the test split, not ${split}`);
+    if (change !== null) throw new Error("--seen-diagnostic takes no --change");
+    const seen = martianSeenDiagnosticCases({ root });
+    if (refs === null) return seen.cases;
+    const problems = [];
+    const chosen = [];
+    for (const ref of refs) {
+      const full = FULL_ID.test(ref);
+      const [refSuite, rest] = [ref.slice(0, ref.indexOf("/")), ref.slice(ref.indexOf("/") + 1)];
+      const name = full ? rest.slice(0, rest.lastIndexOf("@")) : rest;
+      const entry = seen.suite.byName.get(name);
+      const why =
+        refSuite !== "martian" ? `names a case of ${refSuite}, and --seen-diagnostic selects martian`
+        : !entry ? `suite martian holds no case named ${name}`
+        : full && !entry.hash.startsWith(ref.slice(-8)) ? `suite martian now holds ${name} at ${entry.hash.slice(0, 8)}, and a changed case is a new case`
+        : entry.status !== "usable" ? `is excluded: ${entry.excludedWhy ?? "no reason recorded"}`
+        : seen.unexposedNames.has(name) ? "is unexposed (exposure [\"none\"]): --seen-diagnostic admits only exposed Martian cases"
+        : !seen.names.has(name) ? "is outside the committed exposed Martian set"
+        : chosen.some((c) => c.name === name) ? "is named twice"
+        : null;
+      if (why !== null) problems.push(`${ref}: ${why}`);
+      else chosen.push(readCase(realCaseId("martian", name, entry.hash), { root }));
+    }
+    if (problems.length > 0) throw new Error(problems.join("\n"));
+    return chosen;
+  }
   const s = readSuite(suite, { root });
   // Failures 11 and 12: the purpose, before the release gate and before any
   // case is read. Named cases are checked by name, so a tune run naming a

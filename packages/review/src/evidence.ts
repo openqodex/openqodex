@@ -46,6 +46,7 @@ export function modelEvidence(args: {
       rounds: talk.rounds,
       submissionErrors: talk.errors,
       failure: talk.failure,
+      ...(talk.boundary ? { boundary: true as const } : {}),
       tools: [...TOOL_NAMES],
       startedAt: args.startedAt,
       endedAt: new Date(talk.endedAt).toISOString(),

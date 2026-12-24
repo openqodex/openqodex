@@ -12,12 +12,13 @@ Only scanner findings on changed lines remain.
 OpenQodex starts a separate Claude Code reviewer on your own login.
 The reviewer reads a frozen copy of the change.
 A brief is the starting text OpenQodex sends each reviewer session.
-Two finder processes read each [unit](#rows-parts-and-units) of the change, with the code around it.
+One finder process reads each [unit](#rows-parts-and-units) of the change, with the code around it.
 A unit is a few small files, one part of a big file, or one structural summary.
 A fresh verifier process checks every candidate the finders raise.
 Only confirmed defects become findings.
 So does a confirmed break of a written rule in a chosen convention file, with the rule cited.
-Style, naming, docs and test items appear as observations.
+Style, naming, wording and test items appear as observations.
+A changed doc line that the code contradicts is a finding.
 Observations do not affect the verdict.
 Every scanner finding is checked too.
 Scripts check each answer before OpenQodex prints the report.
@@ -38,8 +39,10 @@ OpenQodex cuts a large changed range into measured parts.
 Each part holds at most 4,000 rendered rows (`DELIVER_LINES`).
 Each part holds at most 120 KB of rendered diff (`MAX_UNIT_DIFF_BYTES`).
 KB means 1,024 bytes here.
-Headers and context lines count towards both limits.
-A unit is the work one pair of finder sessions receives.
+Headers count towards both limits.
+A finder or verifier brief also shows up to three unchanged lines on each side of a changed range.
+Those lines are for reading: they count towards neither limit, and they never count as reviewed.
+A unit is the work one finder session receives.
 A unit holds a few small files, one part or one structural summary.
 Small files share a unit until their diff reaches 30 KB.
 Each finder brief holds at most 256 KB (`MAX_BRIEF_BYTES`), its instructions included.
@@ -124,6 +127,7 @@ A long summary continues on further pages, and each page goes to its own unit.
 A JSON page never splits an entry or an unusual record.
 A store's file list continues across pages, and each page repeats the store summary.
 Each summary page credits only its own changed ranges.
+A store file whose text cannot be read is not credited as reviewed unless it was deleted or the reviewer opens it.
 When a JSON summary cannot be split into pages that fit, the file is cut into parts instead.
 A summary page whose brief still exceeds the 256 KB brief bound stays unread.
 The record names each changed range on that page.
@@ -154,12 +158,12 @@ npx openqodex init
 
 Or ask Claude Code to run `npx -y openqodex@<version> init --yes --agent claude-code` (the README gives the current version): the same install, with no question.
 
-`init` finds Claude Code, Cursor, Codex CLI, Cline and Goose on your machine. It prints every file it will write and asks once. In the default user scope, it writes these for Claude Code:
+`init` finds Claude Code, Cursor, Codex CLI, Cline and Goose on your machine. It prints a compact plan and asks once. In the default user scope, it writes these for Claude Code:
 
 - the skill, in `~/.claude/skills/openqodex/SKILL.md`.
 - the push gate hook, merged into `~/.claude/settings.json`.
-- one line in `~/.claude/CLAUDE.md`: before any push in a repository that has an OpenQodex settings file, review the change with the openqodex skill.
 - permission rules in `~/.claude/settings.json`, so Claude Code runs `review` and `review --all` without asking you.
+- a short review section in the repository's `CLAUDE.md` (fresh installs write nothing into `~/.claude/CLAUDE.md`).
 
 `agents` lists every file, the project scope and the uninstall.
 
@@ -178,9 +182,9 @@ Say to Claude Code:
 review my change with openqodex
 ```
 
-The skill tells Claude Code to run one command, `openqodex review`, wait for it, and show you the receipt it prints: the verdict, one line per finding and the absolute path of `report.html`. Then Claude Code asks "Fix all, or tell me which?" and fixes only the findings you name. Claude Code does not review the change itself and starts no subagent. In your own terminal, run `~/.openqodex/bin/openqodex review`, the full path `init` prints.
+The skill tells Claude Code to run one command, `openqodex review`, wait for it, and show you the receipt it prints: the verdict, the deciding findings, counts for any remaining items, and the absolute path of `report.html`. Then Claude Code asks "Fix all, or tell me which?" and fixes only the findings you name. Claude Code does not review the change itself and starts no subagent. In your own terminal, run `~/.openqodex/bin/openqodex review`, the full path `init` prints.
 
-A review uses your own Claude Code plan. It can take minutes. On the 2026-10-09 benchmark run, a review of a small change took about two minutes with Claude Code. `review` prints a line every 15 seconds while the reviewer works. `openqodex review --all` reviews the whole repository instead of one change.
+A review uses your own Claude Code plan. It can take minutes. On the 2026-10-09 benchmark run, a review of a small change took about two minutes with Claude Code. `review` prints a line every 15 seconds while the reviewer works. `~/.openqodex/bin/openqodex review --all` reviews the whole repository instead of one change.
 
 ## What the reviewer can and cannot do
 
@@ -232,9 +236,11 @@ Inside a repository, `init` also adds a git pre-push hook, so every push from th
 To review a pull request or a branch that is not your current work:
 
 ```
-openqodex review '#42'
-openqodex review <branch>
+~/.openqodex/bin/openqodex review '#42'
+~/.openqodex/bin/openqodex review <branch>
 ```
+
+After an `npx` install, run commands through the launcher, `~/.openqodex/bin/openqodex`. A global install puts the bare `openqodex` on your `PATH`.
 
 OpenQodex fetches the pull request or the branch, checks it out in a temporary folder and reviews what it added since it left its base. Your working folder is not touched. When `gh` is installed, OpenQodex asks it for the pull request's base. A review of a branch or a pull request names its target, so Claude Code asks you before each one.
 
@@ -246,14 +252,14 @@ Add the key as a repository secret named `ANTHROPIC_API_KEY`, and set it on the 
 
 ## What it does not do yet
 
-- The reviewer needs Claude Code or Codex, installed and logged in. Without either, `review` prints "Full review unavailable", says what is missing, saves the unchecked scanner findings to a file it names, and names the command with which the agent you are in reviews the change itself (`review --agent`).
-- No review on your own API key without Claude Code or Codex.
+- The reviewer needs Claude Code or Codex, installed and logged in, or a keyed provider set up on your machine. Without one, `review` prints "Full review unavailable", says what is missing, saves the unchecked scanner findings to a file it names, and names the command with which the agent you are in reviews the change itself (`review --agent`).
+- A review on your own key goes through a keyed provider you set up on your machine (`config` docs, Keyed providers).
 
 ## Where the report goes
 
-Claude Code shows you the receipt OpenQodex printed: the verdict (`passed` or `blocked`), the reviewer's summary, one line per finding with its number, severity, category, title, file and line, and the absolute paths of `report.html` and `report.md`.
+Claude Code shows you the receipt OpenQodex printed: the verdict (`passed` or `blocked`), the deciding findings with why each matters, one-line counts for any lower-severity findings or not-counted items, and the absolute paths of `report.html` and `report.md`.
 
-Open `report.html` in a browser to read the review. It shows each changed file as a diff with each finding under its line: where it is, the problem, why it matters, the fix and its source. Below are the coverage, the scanners and the blast radius. The page runs no script and loads nothing. Then tell Claude Code which findings to fix, by number, or say "fix all".
+Open `report.html` in a browser to read the review. It shows the decision line, what OpenQodex read, scanned, reviewed and caught, each finding with its cited code lines, the problem, why it matters, the fix and its source, and the coverage, scanners and blast radius below. The page uses one small built-in script, makes no outside request, and stays readable with scripts off. Then tell Claude Code which findings to fix, by number, or say "fix all".
 
 Coverage lists every changed file and how each of its ranges reached the reviewer.
 Each range has one coverage label:
@@ -273,12 +279,18 @@ When an exact value matters, the reviewer can read the file with its tools.
 You can open the saved summary file, described below.
 
 Every unexamined range has its own entry in the report.
-The receipt names the first ten, then prints `and N more; the report names each one`.
-The receipt's `Changed ranges` line takes one of three forms:
+The receipt prints no coverage labels.
+When the change has changed ranges, it counts them on one line:
 
-- counts per label, such as `Changed ranges: 40 in a finder's brief, 1 structural summary, 2 by page, 0 read by the reviewer, 0 not examined`;
-- `Changed ranges: N examined, M not examined; coverage labels not recorded`, for a record without labels, as from the single pass;
-- `Changed ranges: N examined, M not examined; range source counts not recorded`, for a record with labels but no list of ranges.
+- `Examined: all N changed ranges.` when no range is left unexamined;
+- `Not examined: N of M changed ranges, in K files.` when an incomplete review left ranges unexamined;
+- `Examined: N of M changed ranges.` when a complete review left ranges unexamined.
+
+When scanners ran, an `Examined` line ends with their count, such as `Examined: all 18 changed ranges. 15 scanners ran.`
+`report.md` prints `Changed ranges: N of M examined.` under "What was reviewed".
+When the review recorded coverage labels, its "Changed ranges by file" list gives each range with its label, such as `app/server.py: 5-6 read, 8 read`.
+`report.html` shows the same list.
+A one-step review records no coverage labels, so its reports have no such list.
 
 The same review is in `.openqodex/reviews/<time>-<id>/` in your repository, as `report.html`, `report.md`, `report.json` and `report.sarif`.
 A staged review also saves `units.json`: every changed range, its measured parts and their units.

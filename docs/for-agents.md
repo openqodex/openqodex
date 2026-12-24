@@ -2,7 +2,7 @@
 
 This page is for an AI coding agent that installs or configures OpenQodex for a developer. A person reads the README instead.
 
-This page describes `openqodex@0.27.0`. The same page ships in the package. After the install, `~/.openqodex/bin/openqodex guide for-agents` prints the copy for the installed version.
+This page describes `openqodex@0.31.1`. The same page ships in the package. After the install, `~/.openqodex/bin/openqodex guide for-agents` prints the copy for the installed version.
 
 The review procedure is not on this page. The openqodex skill holds it. `init` installs that skill. Run `guide skill` to read it (see "Review a change").
 
@@ -17,9 +17,10 @@ The review procedure is not on this page. The openqodex skill holds it. `init` i
 - Approve: what `openqodex trust` does for a custom scanner. OpenQodex runs a custom scanner only after the developer approves its exact entry.
 - Finding: one problem at one place in the code, with a severity.
 - Severity: one of `critical`, `major`, `minor`, `nitpick` and `info`, from highest to lowest. OpenQodex maps a scanner's own severity onto this scale: high to major, medium to minor, low to nitpick.
-- Reviewer: the separate Claude Code or Codex process that `review` starts. It reads a copy of the repository with the change, made when the review starts.
-- Model service: the service of the developer's Claude Code or Codex login that runs the model.
-- Receipt: what `review` prints at the end: the verdict, one line per finding and the path of `report.html`.
+- Reviewer: what `review` starts to check the change. It is a separate Claude Code, Codex or Antigravity process, or a keyed provider. A Claude Code, Codex or Antigravity reviewer reads a copy of the repository with the change, made when the review starts. With `review.side_by_side`, `review` runs two or three reviewers at the same time.
+- Keyed provider: a model the developer reaches with their own API key. It is set up under `providers` in `~/.openqodex/config.yaml`.
+- Model service: the service that runs the reviewer's model. For Claude Code, Codex or Antigravity, it is the service of the developer's login. For a keyed provider, it is the address set up for that provider.
+- Receipt: what `review` prints at the end: the verdict, the deciding findings, counts for any remaining items, and the path of `report.html`.
 - Verdict: `passed` or `blocked`.
 - Push gate: the Claude Code or Codex hook that looks for a review before `git push`.
 - Launcher: `~/.openqodex/bin/openqodex`, the script that `init` writes. The hooks and the skill run OpenQodex through it.
@@ -34,9 +35,9 @@ Run these commands from the developer's repository.
 |---|---|---|
 | Node | `node --version` | 22 or newer |
 | git | `git --version` | git installed |
-| A reviewer | `claude --version`, `codex --version` | Claude Code or Codex installed. These commands do not show the login; `init` checks it at the end. |
+| A reviewer | `claude --version`, `codex --version`, `agy --version` | Claude Code or Codex installed, or Antigravity (agy 1.5.22 or newer, macOS only), or a keyed provider. These commands do not show the login. `init` checks it at the end. |
 
-Without Claude Code or Codex, OpenQodex still installs. A review then prints "Full review unavailable". Tell the developer before you install. At the end of the install, `init` prints "Reviewer ready" or what to fix.
+Antigravity and a keyed provider review only when the project names them in `review.reviewers` or `review.side_by_side`, or when `--reviewer` names them for one run. A keyed provider is named as `--reviewer <name>:<model>`. Without any reviewer, OpenQodex still installs. A review then prints "Full review unavailable". Tell the developer before you install. At the end of the install, `init` prints "Reviewer ready" or what to fix.
 
 CI tests OpenQodex on Node 22, on macOS and on Ubuntu Linux. No test runs on Windows or WSL.
 
@@ -45,7 +46,7 @@ CI tests OpenQodex on Node 22, on macOS and on Ubuntu Linux. No test runs on Win
 1. Run this command from the repository. Put the agent you are in place of `<host>`: `claude-code`, `codex`, `cursor`, `cline` or `goose`.
 
    ```
-   npx -y openqodex@0.27.0 init --yes --agent <host>
+   npx -y openqodex@latest init --yes --agent <host>
    ```
 
 2. Run it in the background. Wait until it exits. It downloads the scanners that the repository needs. Then it reviews the change. The two steps can take several minutes.
@@ -71,17 +72,17 @@ By default, `init` writes the agent files into the developer's home folder (user
 
 | Agent | Skill | Instructions | Push gate |
 |---|---|---|---|
-| Claude Code | `~/.claude/skills/openqodex/SKILL.md` | a section in `~/.claude/CLAUDE.md` | a hook in `~/.claude/settings.json` |
-| Codex CLI | `~/.agents/skills/openqodex/SKILL.md` | a section in `~/.codex/AGENTS.md` | a hook in `~/.codex/hooks.json` |
+| Claude Code | `~/.claude/skills/openqodex/SKILL.md` | none (repository section only) | a hook in `~/.claude/settings.json` |
+| Codex CLI | `~/.agents/skills/openqodex/SKILL.md` | none (repository section only) | a hook in `~/.codex/hooks.json` |
 | Cursor | `~/.cursor/skills/openqodex/SKILL.md` | the rule `.cursor/rules/openqodex.mdc` in the repository | none |
 | Cline | `~/.cline/skills/openqodex/SKILL.md` | the rule `~/Documents/Cline/Rules/openqodex.md` | none |
-| Goose | `~/.config/goose/skills/openqodex/SKILL.md` | a section in `~/.config/goose/.goosehints` | none |
+| Goose | `~/.config/goose/skills/openqodex/SKILL.md` | none (repository section only) | none |
 
 In the repository, `init` also writes these files:
 
-- `.openqodex/config.yaml`: the repository's config. The team commits it.
+- `.openqodex/config.yaml`: the project config. The team commits it.
 - `.openqodex/custom-instructions.md`: what a reviewer of this repository must know. The team commits it.
-- A review section in `CLAUDE.md` and `AGENTS.md`, for teammates who installed nothing. `--no-repo` leaves it out.
+- A review section in the repository's existing `CLAUDE.md` or `AGENTS.md` (or only the installed agent's file when neither exists). `--no-repo` leaves it out.
 - The git pre-push hook. `--hook none` leaves it out.
 
 The [agents page](agents.md) lists the files of both scopes, with the MCP server files.
@@ -94,9 +95,11 @@ The skill holds the procedure. Run this from the repository, then follow what it
 ~/.openqodex/bin/openqodex guide skill
 ```
 
-In project scope, the launcher may not exist on this machine. Then run `npx -y openqodex@0.27.0 guide skill`.
+In project scope, the launcher may not exist on this machine. Then run `npx -y openqodex@latest guide skill`.
 
-A review can take minutes. OpenQodex stops the reviewer after 30 minutes for a change. With `--all`, it stops the reviewer after 2 hours. An agent's shell tool may stop a command sooner. So run the review in the background and wait until it exits.
+A review can take minutes. OpenQodex stops the reviewer after 30 minutes for a change. With `--all`, it stops the reviewer after 2 hours. OpenQodex also stops a reviewer session with no output for 5 minutes and retries once when time remains. An agent's shell tool may stop a command sooner. So run the review in the background and wait until it exits.
+
+To review a pull request, run `~/.openqodex/bin/openqodex review '#42'`. A GitHub pull request link or a branch name works too. A pull request link must name a git remote of this repository, on `github.com`. [GitHub Action](github-action.md) covers pull requests in CI. [Library](library.md) covers a Node server with your own model.
 
 ## Add a scanner from GitHub
 
@@ -168,17 +171,20 @@ Write what a reviewer of this repository must know in `.openqodex/custom-instruc
 | a scanner `disabled` | The config or `--offline` switched it off. |
 | files from an older version, and an `init` command | Tell the developer in one line. Give them the command. Run it only if they ask. |
 | `OpenQodex had a problem. This issue report has not been sent.` | Follow the skill's rule for this message. Never choose to send the report yourself. |
+| `OpenQodex will comment ...` | Show this first-time notice to the developer word for word. |
+| `OpenQodex commented ...` | Show this line to the developer word for word. |
 
-In a sandbox that cannot download, a scanner that is not installed yet cannot install. Ask the developer to run `npx -y openqodex@0.27.0 doctor --install` in their own terminal, inside the repository.
+In a sandbox that cannot download, a scanner that is not installed yet cannot install. Ask the developer to run `npx -y openqodex@latest doctor --install` in their own terminal, inside the repository.
 
 ## What leaves the machine
 
-- The reviewer sends the brief and the files it reads to the model service of the developer's login.
+- The reviewer sends the brief and the files it reads to its model service. For a keyed provider, that is the address set up in `~/.openqodex/config.yaml`.
 - By default, the reviewer can also search the web. `review.reviewer_web: off` in the project's `.openqodex/config.yaml` turns that off.
 - Of the built-in scanners, four use the network. As OpenQodex runs them, none of the four sends code. semgrep downloads its rule packs. osv-scanner sends dependency names and versions to osv.dev. kubeconform downloads Kubernetes schemas. cargo-deny downloads the RustSec advisory database.
 - `--offline` skips semgrep, osv-scanner, kubeconform and cargo-deny. It also stops scanner downloads. It also stops usage data for that run. It does not stop the reviewer's model service or an approved custom scanner.
 - A custom scanner does whatever its own command does.
 - OpenQodex sends anonymous usage data: version, operating system, agent and model names, timings, counts and token counts. It never sends code, paths or names. `openqodex_telemetry: 0` in `.openqodex/config.yaml` turns it off.
+- After a push, `comment` and the next review can post one public comment on your `github.com` pull request. It posts under your account through `gh`. Through `gh`, OpenQodex reads your login, open pull requests, comments and the default branch when missing locally. The comment holds a short commit hash and, when clean across the whole pull request, any earlier issue count. It skips other hosts, forks, the default branch, CI, `--offline` and runs before the notice. OpenQodex reads no token.
 
 The [privacy page](privacy.md) lists each network use of this version.
 

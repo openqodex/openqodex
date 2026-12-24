@@ -77,7 +77,7 @@ function provider(fail = false, findings: Finding[] = []): ModelReviewer {
       if (digest && brief.startsWith("# OpenQodex review brief: find")) {
         const changeId = /^Change: (\S+)$/m.exec(brief)?.[1] ?? JSON.parse(recorded(brief, findings)).change_id;
         const unit = /^Unit: (u\d+)$/m.exec(brief)?.[1];
-        return { message: { text: JSON.stringify({ version: "find-1", change_id: changeId, unit, examined: [digest], analysis: [{ hunk: digest, changed: "The JSON records changed.", could_break: "Values can be invalid." }], candidates: [] }), toolCalls: [] }, usage: { model: "honesty-fixture", inputTokens: 10, outputTokens: 10 } };
+        return { message: { text: JSON.stringify({ version: "find-2", change_id: changeId, unit, examined: [digest], analysis: [{ hunks: [digest], changed: "The JSON records changed.", could_break: "Values can be invalid.", outcome: "ruled_out" as const, why: "No defect here." }], candidates: [] }), toolCalls: [] }, usage: { model: "honesty-fixture", inputTokens: 10, outputTokens: 10 } };
       }
       return { message: { text: stagedAnswer(brief, JSON.stringify(fixed), quote), toolCalls: [] }, usage: { model: "honesty-fixture", inputTokens: 10, outputTokens: 10 } };
     },
@@ -140,8 +140,9 @@ describe("the result says what a staged review examined and why it is not comple
     expect(result.status).toBe("incomplete");
     expect(result.reason).toContain("connection reset by the provider");
     expect(result.incomplete).toMatchObject({ cause: "reviewer_failed", retryable: true, units: ["u1"] });
-    // The verifier failed too, so the scanner candidate has no disposition.
-    expect(result.incomplete!.causes).toEqual(["reviewer_failed", "candidates_not_disposed"]);
+    // The verifier failed too, so the scanner candidate has no disposition,
+    // and the failed finder left the unit's changed ranges unexamined.
+    expect(result.incomplete!.causes).toEqual(["reviewer_failed", "candidates_not_disposed", "range_not_examined"]);
   });
 
   it("2. a deadline that passed before the finders started is retryable", async () => {
@@ -353,10 +354,22 @@ describe("4. every result path is honest", () => {
   });
 
   it("7. a file whose candidate no verifier ruled on is unfinished, and a sibling whose candidates were all ruled on is finished", async () => {
-    // Verifier 1 takes src/math.ts (the finders' candidate), verifier 2
-    // db/x.sql (the scanner's), so refusing verifier 2 leaves db/x.sql's
-    // candidate without a verdict.
-    const result = await review(repo(), { model: provider(false, [SUBTRACTION]), authorize: (call) => call.reviewer !== "verifier:2" });
+    // Pad db/x.sql so db/x.sql (u1, scanner candidate) and src/math.ts
+    // (u2, finder candidate) sit in separate units; failing db/x.sql's
+    // verifier leaves its candidate without a verdict while src/math.ts finishes.
+    const r = repo();
+    const sqlPath = join(r.dir, "db/x.sql");
+    const pad = Array.from({ length: 1500 }, (_, i) => `-- padding line ${i + 1} for unit separation`).join("\n");
+    writeFileSync(sqlPath, `${readFileSync(sqlPath, "utf8")}\n${pad}\n`);
+    git(r.dir, "add", "db/x.sql");
+    git(r.dir, "commit", "-qm", "Grow db/x.sql into its own unit");
+    const inner = provider(false, [SUBTRACTION]);
+    const model: ModelReviewer = { ...inner, async complete(request) {
+      const brief = request.messages.find((m) => m.role === "user")!.text;
+      if (brief.startsWith("# OpenQodex review brief: verify") && brief.includes("db/x.sql")) throw new Error("connection reset by the provider");
+      return inner.complete(request);
+    } };
+    const result = await review({ ...r, head: git(r.dir, "rev-parse", "HEAD") }, { model });
     honest(result);
     expect(result.status).toBe("incomplete");
     expect(result.incomplete!.causes).toContain("candidates_not_disposed");
@@ -426,7 +439,7 @@ describe("4. every result path is honest", () => {
     const result = await review(repo(), { model });
     honest(result);
     expect(result.status).toBe("incomplete");
-    expect(result.reason).toMatch(/candidates k\d+ were not verified/);
+    expect(result.reason).toMatch(/candidates (?:c\d+, )?k\d+ were not verified/);
     expect(result.finishedFiles).toEqual([]);
     expect(result.unfinishedFiles).toEqual(["db/x.sql", "src/math.ts"]);
   });
@@ -444,6 +457,30 @@ describe("4. every result path is honest", () => {
     expect(result.incomplete!.causes).toEqual(["budget_refused"]);
     expect(result.finishedFiles).toEqual([]);
     expect(result.unfinishedFiles).toEqual(["db/x.sql", "src/math.ts"]);
+  });
+
+  it("16. a staged review that breached its boundary starts no second reviewer (Codex review finding 16)", async () => {
+    // The first call writes into the snapshot the brief names, as test 9.
+    const inner = provider();
+    let written = false;
+    const model: ModelReviewer = { ...inner, async complete(request) {
+      const brief = request.messages.find((m) => m.role === "user")!.text;
+      const tree = /checked out at `([^`]+)`/.exec(brief)?.[1];
+      if (tree && !written) { writeFileSync(join(tree, "planted.ts"), "export const planted = 1;\n"); written = true; }
+      return inner.complete(request);
+    } };
+    const second = provider();
+    let secondCalls = 0;
+    const counted: ModelReviewer = { ...second, async complete(request) { secondCalls++; return second.complete(request); } };
+    const r = repo();
+    const result = await reviewChange({ clonePath: r.dir, mergeBaseSha: r.base, headSha: r.head, config: { ...DEFAULT_CONFIG, stages: true } }, model, {
+      profile: "server", workDir: tempDir("oq-honest-work-"), installRoot: tempDir("oq-honest-tools-"), tools: { web: false, shell: false }, scanners: "preinstalled",
+      secondReviewer: counted, budget: { deadlineMs: 120_000, authorize: async () => true },
+    });
+    expect(result.status).toBe("incomplete");
+    expect(written).toBe(true);
+    expect(result.incomplete!.causes).toContain("boundary_breach");
+    expect(secondCalls).toBe(0);
   });
 
   it("5. a modified JSON file rebuilds its old side across a >5 MB patch and falls back to parts when the old side exceeds 5 MB", async () => {

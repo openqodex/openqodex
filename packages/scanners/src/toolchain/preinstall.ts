@@ -15,6 +15,7 @@ import { dirname, join, resolve } from "node:path";
 import { LineSet, parseConfig } from "@openqodex/core";
 import type { BuiltinScanner, ScannerSource } from "@openqodex/core";
 import { ADAPTERS, IN_PROCESS } from "../adapters/index.js";
+import { SOCKET_DIR_MAX } from "../adapters/tflint.js";
 import { runScanners } from "../run.js";
 import { checkCase, type CheckCase } from "./check-cases.js";
 import { createToolResolver } from "./index.js";
@@ -144,15 +145,37 @@ function markedVersion(root: string, tool: string, recipe: Recipe): string | nul
   }
 }
 
+// The folder a check case runs in. Never under the install root, which may
+// be long or read-only. TFLint binds a Unix socket in the scratch root's
+// temporary folder, <work>/s/tmp, which must be SOCKET_DIR_MAX bytes or
+// fewer (tflint.ts). So: under the system's temporary folder when that
+// fits and can be written; else under /tmp off Windows; else under the
+// temporary folder anyway, where only the TFLint check is refused.
+const CHECK_TMP = join("oq-c-000000", "s", "tmp");
+export function makeCheckWorkDir(): string {
+  const temp = resolve(tmpdir());
+  if (Buffer.byteLength(join(temp, CHECK_TMP), "utf8") <= SOCKET_DIR_MAX) {
+    try {
+      return mkdtempSync(join(temp, "oq-c-"));
+    } catch {
+      // A missing or read-only temporary folder: /tmp below.
+    }
+  }
+  if (process.platform !== "win32") {
+    try {
+      return mkdtempSync("/tmp/oq-c-");
+    } catch {
+      // No usable /tmp: the temporary folder below.
+    }
+  }
+  return mkdtempSync(join(temp, "oq-c-"));
+}
+
 // The case's files in a fresh repository, every line changed, scanned by its
-// scanner alone with installs off and a scratch root of its own. The work
-// folder sits under the install root with short names, not under the
-// system's temporary folder: TFLint binds a Unix socket under the scratch
-// root's TMPDIR, and that path has a bound of about 100 bytes (tflint.ts),
-// which macOS's temporary folder alone takes half of.
+// scanner alone with installs off and a scratch root of its own, in a work
+// folder of its own (makeCheckWorkDir), removed at the end.
 async function runCheckCase(c: CheckCase, root: string): Promise<{ ok: boolean; detail: string }> {
-  mkdirSync(root, { recursive: true });
-  const work = mkdtempSync(join(root, ".c-"));
+  const work = makeCheckWorkDir();
   try {
     const repo = join(work, "repo");
     const files = c.files();
@@ -173,7 +196,12 @@ async function runCheckCase(c: CheckCase, root: string): Promise<{ ok: boolean; 
     });
     const summary = scan.scanners.find((s) => s.scanner === c.scanner);
     const ran = summary?.status === "ran";
-    const found = c.rule === null || scan.candidates.some((x) => x.source === c.scanner && x.ruleId === c.rule && x.filePath === c.anchor);
+    const expectedToken = c.rule === null ? null : `${c.scanner}:${c.rule}`;
+    const found =
+      c.rule === null ||
+      scan.candidates.some((x) => x.source === c.scanner && x.ruleId === c.rule && x.filePath === c.anchor) ||
+      (expectedToken !== null &&
+        (scan.trail ?? []).some((t) => t.token === expectedToken && t.file === c.anchor && (t.stage === "kept" || t.stage === "merged")));
     if (ran && found) return { ok: true, detail: c.rule === null ? "ran its check case" : `reported ${c.rule} on ${c.anchor}` };
     const state = summary === undefined ? "no result" : `${summary.status}${summary.reason ? `: ${summary.reason}` : ""}`;
     const others = ran ? `ran, ${scan.candidates.length} other finding${scan.candidates.length === 1 ? "" : "s"}` : state;

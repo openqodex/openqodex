@@ -3,7 +3,6 @@
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import "./global-setup.js";
 import { demo, readBrief, readJson, report, run, submission, writeConfig } from "./support.js";
 import type { Brief } from "./support.js";
 import type { Report } from "@openqodex/core";
@@ -12,7 +11,7 @@ import { removeTempDirs } from "../temp-dirs.mjs";
 afterAll(removeTempDirs);
 
 function brief(label: string, dir: string): Brief {
-  const r = run(label, dir, ["review", "--agent"]);
+  const r = run(label, dir, ["review", "--agent", "--skip", "semgrep,osv-scanner"]);
   if (r.status !== 0) throw new Error(`review --agent exited ${r.status}: ${r.stderr}`);
   return readBrief(dir);
 }

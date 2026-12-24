@@ -21,8 +21,7 @@ import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import "./global-setup.js";
-import { root, rustHome, skipNetwork, toolsHome } from "./support.js";
+import { developerEnv, fileOqHome, root, rustHome, skipNetwork, verifyBuildProvenance } from "./support.js";
 import { removeTempDirs, tempDir } from "../temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -40,12 +39,13 @@ const packages: Record<string, string> = {};
 // release-check.mjs as a person starts it: the shared scanner tools as the
 // developer's warm OpenQodex home, a throwaway HOME and temp folder.
 function check(args: string[], env: NodeJS.ProcessEnv = {}): Result {
+  const userHome = tempDir("oq-release-user-");
   const p = spawnSync(process.execPath, [join(root, "benchmark/release-check.mjs"), ...args], {
     cwd: root,
     encoding: "utf8",
     timeout: 900_000,
     maxBuffer: 32 * 1024 * 1024,
-    env: { ...process.env, HOME: tempDir("oq-release-user-"), TMPDIR: tempDir("oq-release-tmp-"), OPENQODEX_HOME: toolsHome, OPENQODEX_BENCH_CACHE: cache, OPENQODEX_AUTO_UPDATE: "0", ...rustHome(), ...env },
+    env: { ...developerEnv(process.env), HOME: userHome, USERPROFILE: userHome, TMPDIR: tempDir("oq-release-tmp-"), OPENQODEX_HOME: fileOqHome(), OPENQODEX_BENCH_CACHE: cache, ...rustHome(), ...env },
   });
   return { status: p.status, stdout: p.stdout ?? "", stderr: p.stderr ?? String(p.error ?? "") };
 }
@@ -66,9 +66,8 @@ function pack(name: string, edit?: (dir: string) => void): string {
 }
 
 beforeAll(() => {
-  // --candidate local is the build benchmark/build-cli.mjs recorded.
-  const p = spawnSync(process.execPath, [join(root, "benchmark/build-cli.mjs")], { cwd: root, encoding: "utf8", timeout: 600_000 });
-  if (p.status !== 0) throw new Error(`benchmark/build-cli.mjs exited ${p.status}: ${p.stderr}`);
+  // Reuse the CLI build and provenance recorded once by globalSetup.
+  verifyBuildProvenance();
   cache = tempDir("oq-release-cache-");
   packages.same = pack("same");
   // A scratch build whose squawk config leaves out the rule that finds the

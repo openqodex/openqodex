@@ -3,12 +3,12 @@
 // resolution together. Run by the end-to-end config, not the unit config.
 import { makeLineSet } from "../../../tests/line-set.mjs";
 import { randomBytes } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { REDACTED, parseConfig } from "@openqodex/core";
 import { runScanners } from "@openqodex/scanners";
-import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
+import { adoptTempDir, removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 import { installedOnly, plant, resolveFirst, scan, withLoggingProxy } from "./subprocess-support.js";
 import type { Case } from "./subprocess-support.js";
 
@@ -26,7 +26,7 @@ export default function Page({ id }: { id: string }) {
 
 const cases: Case[] = [
   { scanner: "gitleaks", rule: "stripe-access-token", files: { "config.py": `STRIPE_KEY = '${generatedSecret}'\n` }, anchor: "config.py" },
-  { scanner: "osv-scanner", rule: "GHSA-p6mc-m468-83gw", files: { "package-lock.json": JSON.stringify({ name: "tiny", lockfileVersion: 2, packages: { "": { name: "tiny" }, "node_modules/lodash": { version: "4.17.15" } } }, null, 2) }, anchor: "package-lock.json", network: true },
+  { scanner: "osv-scanner", rule: "GHSA-35jh-r3h4-6jhm", files: { "package-lock.json": JSON.stringify({ name: "tiny", lockfileVersion: 2, packages: { "": { name: "tiny" }, "node_modules/lodash": { version: "4.17.15" } } }, null, 2) }, anchor: "package-lock.json", network: true },
   { scanner: "sqllint", rule: "security-definer-no-search-path", files: { "db/unsafe.sql": "CREATE FUNCTION public.do_thing() RETURNS void\nLANGUAGE plpgsql SECURITY DEFINER AS $$ BEGIN END $$;\n" }, anchor: "db/unsafe.sql" },
   { scanner: "semgrep", rule: "python.lang.security.audit.formatted-sql-query.formatted-sql-query", files: { "search.py": `import sqlite3
 from flask import request
@@ -102,6 +102,31 @@ describe("builtin scanner subprocesses", () => {
     if (first.scan.scanners[0]!.status === "not_installed") { process.stdout.write(`golangci: ${first.scan.scanners[0]!.reason}\n`); return; }
     const second = await scan(spec);
     expect(second.scan.candidates).toContainEqual(expect.objectContaining({ source: "golangci", ruleId: spec.rule, filePath: spec.anchor }));
+  }, 300_000);
+
+  // A review scans a snapshot made for it alone, so the linter's cache folder
+  // for it can never be used again; kept, those folders piled up by the
+  // hundred and pushed out the warm cache of a real repository.
+  it("golangci removes a snapshot's own cache folder when its scan ends", async () => {
+    const spec = cases.find((c) => c.scanner === "golangci")!;
+    const caches = join(process.env.OPENQODEX_HOME!, "cache", "golangci");
+    const listed = () => new Set(existsSync(caches) ? readdirSync(caches) : []);
+    const added = (before: Set<string>) => [...listed()].filter((name) => !before.has(name));
+    // A scan of a folder outside the snapshots keeps its new cache folder.
+    let before = listed();
+    const kept = await scan(spec);
+    if (kept.scan.scanners[0]!.status === "not_installed") { process.stdout.write(`golangci: ${kept.scan.scanners[0]!.reason}\n`); return; }
+    expect(added(before)).toHaveLength(1);
+    // The same files in a snapshot under <home>/checkouts/.
+    const folder = join(process.env.OPENQODEX_HOME!, "checkouts", `golangci-${randomBytes(4).toString("hex")}`);
+    adoptTempDir(folder);
+    const tree = join(folder, "tree");
+    mkdirSync(tree, { recursive: true });
+    for (const [name, body] of Object.entries(spec.files)) writeFileSync(join(tree, name), body);
+    before = listed();
+    const snapshot = await scan(spec, tree);
+    expect(snapshot.scan.candidates).toContainEqual(expect.objectContaining({ source: "golangci", ruleId: spec.rule, filePath: spec.anchor }));
+    expect(added(before)).toEqual([]);
   }, 300_000);
 
   // A package golangci-lint cannot type-check is never linted. The pinned
@@ -270,7 +295,7 @@ describe("builtin scanner subprocesses", () => {
     const pom = "<project><modelVersion>4.0.0</modelVersion><groupId>a</groupId><artifactId>b</artifactId><version>1</version><dependencies><dependency><groupId>org.apache.logging.log4j</groupId><artifactId>log4j-core</artifactId><version>2.14.1</version></dependency></dependencies></project>\n";
     const { result, hosts } = await withLoggingProxy(() => scan({ scanner: "osv-scanner", rule: "", files: { "bun.lock": bun, "pom.xml": pom }, anchor: "" }));
     expect(result.scan.scanners[0]!.status).toBe("ran");
-    expect(result.scan.candidates).toContainEqual(expect.objectContaining({ source: "osv-scanner", ruleId: "GHSA-p6mc-m468-83gw", filePath: "bun.lock" }));
+    expect(result.scan.candidates).toContainEqual(expect.objectContaining({ source: "osv-scanner", ruleId: "GHSA-35jh-r3h4-6jhm", filePath: "bun.lock" }));
     expect(hosts).toEqual(["api.osv.dev"]);
   }, 300_000);
 

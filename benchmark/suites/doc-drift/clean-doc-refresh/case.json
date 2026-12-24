@@ -1,0 +1,8 @@
+{
+  "id": "clean-doc-refresh",
+  "guards": "updating code and README together in lockstep produces no finding",
+  "language": "typescript",
+  "framework": "none",
+  "clean": true,
+  "bugs": []
+}

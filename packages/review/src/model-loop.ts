@@ -17,9 +17,10 @@
 // it read is used: the log is the brain's.
 import { budgetRefusedLine } from "@openqodex/core";
 import type { ModelToolEntry, ReviewerUsage } from "@openqodex/core";
-import { TIMED_OUT } from "./agents/driver.js";
+import { TIMED_OUT, servingFailure } from "./agents/driver.js";
+import { ProviderError } from "./providers/openai-chat.js";
 import type { Turn } from "./agents/driver.js";
-import type { Budget, Message, ModelResponse, ModelReviewer, ModelUsage, ToolCallRequest, ToolDefinition } from "./reviewer.js";
+import type { Budget, HostRetryOptions, Message, ModelRequest, ModelResponse, ModelReviewer, ModelUsage, RetryClassification, ToolCallRequest, ToolDefinition } from "./reviewer.js";
 import { TOOL_DEFINITIONS, TOOL_NAMES, runTool } from "./tools/index.js";
 import type { ToolBox, ToolOutcome } from "./tools/index.js";
 import { usageTotals } from "./usage.js";
@@ -40,6 +41,62 @@ export const MODEL_SYSTEM = [
 // refused and say why).
 export const MAX_CALLS_PER_ANSWER = 40;
 export const MAX_TOOL_CALLS_PER_REPLY = 16;
+const SOFT_LANDING_START = 32;
+
+// One concise notice appended to the last tool result once a turn reaches
+// call 32, counting down the remaining model calls to MAX_CALLS_PER_ANSWER.
+function countdownLine(step: number): string | null {
+  if (step < SOFT_LANDING_START || step >= MAX_CALLS_PER_ANSWER) return null;
+  const remaining = MAX_CALLS_PER_ANSWER - step;
+  if (remaining === 1) {
+    return "Note: 1 model call remains in this turn. Your next reply must be the final JSON answer. A tool call in it will not be run.";
+  }
+  return `Note: ${remaining} model calls remain in this turn. Your final answer must be the JSON object.`;
+}
+
+// ---------- retries, for keyed providers and opt-in hosts ----------
+
+// How transient failures (a rate limit, an overload, a dropped connection)
+// are retried. Without a policy, a host's client gets exactly one attempt per
+// call. Each retry is a request of its own, asked of the budget with `retryOf`
+// naming the first attempt and recorded as its own call. The wait is the
+// provider's Retry-After when reported, else the next of `delaysMs`, each made
+// up to a quarter longer at random; a Retry-After past `maxRetryAfterMs` is
+// not waited. `perSeat`: the most retries all sessions of one reviewer make in
+// one review. `staggerMs`: after a hold, the seat's sessions go one at a time,
+// this far apart.
+export type RetryPolicy = { delaysMs: readonly number[]; perSeat: number; maxRetryAfterMs: number; staggerMs: number; jitter: () => number };
+export type RetryClassifier = HostRetryOptions["classify"];
+export const RETRIES_PER_CALL = 3;
+export const RETRIES_PER_REVIEW = 16;
+export const DEFAULT_RETRY: RetryPolicy = { delaysMs: [2_000, 6_000, 15_000], perSeat: RETRIES_PER_REVIEW, maxRetryAfterMs: 60_000, staggerMs: 500, jitter: () => Math.random() * 0.25 };
+
+// One reviewer's shared pace: no session of it sends before `notBefore`
+// (set by a rate limit, then each session's slot), `hold` is when the
+// latest rate limit ends, and `left` retries remain for all of them.
+export type SeatPace = { notBefore: number; left: number; hold?: number };
+export const seatPace = (policy: RetryPolicy = DEFAULT_RETRY): SeatPace => ({ notBefore: 0, left: policy.perSeat });
+
+const RETRIED = new Set<RetryClassification["kind"]>(["rate-limit", "overloaded", "network"]);
+
+// Default classifier for a keyed provider's ProviderError.
+export function classifyProviderError(error: unknown): RetryClassification | null {
+  if (!(error instanceof ProviderError) || !RETRIED.has(error.kind as RetryClassification["kind"])) return null;
+  return { kind: error.kind as RetryClassification["kind"], retryAfterMs: error.retryAfterMs };
+}
+
+function classifyError(classify: RetryClassifier, error: unknown): RetryClassification | null {
+  let result: RetryClassification | null;
+  try {
+    result = classify(error);
+  } catch {
+    return null;
+  }
+  if (result === null || result === undefined || typeof result !== "object" || !RETRIED.has(result.kind)) return null;
+  const after = result.retryAfterMs;
+  const retryAfterMs = typeof after === "number" && !Number.isNaN(after) && after >= 0 ? after : null;
+  return { kind: result.kind, retryAfterMs };
+}
 
 // ---------- callModel: the boundary every model attempt crosses ----------
 
@@ -53,7 +110,7 @@ export type ModelBudgetState = { pending: Promise<void>; refused: boolean; findR
 export type ModelCaller = {
   // One model attempt for `purpose` on the transcript so far. `onInvoke` runs
   // just before the transport is called, once the budget said yes.
-  call(purpose: ModelPurpose, messages: readonly Message[], onInvoke: () => void): Promise<Called>;
+  call(purpose: ModelPurpose, messages: readonly Message[], onInvoke: () => void, toolChoice?: ModelRequest["toolChoice"]): Promise<Called>;
   // Every attempt so far, refused and failed ones included.
   readonly attempts: CallRecord[];
   // Ends the caller: no attempt starts after it, and one still running is
@@ -70,22 +127,36 @@ const firstLine = (error: unknown) => ((error instanceof Error ? error.message :
 const count = (v: unknown) => typeof v === "number" && Number.isInteger(v) && v >= 0;
 
 // The response's usage as the contract shapes it, or what is wrong with it.
-function readUsage(response: unknown): ModelUsage | string {
+function readUsage(response: unknown): { usage: ModelUsage; freshInputTokens?: number } | string {
   const u = (response as { usage?: unknown } | null)?.usage as Record<string, unknown> | undefined;
   if (u === null || typeof u !== "object") return "it has no usage";
   if (typeof u.model !== "string" || u.model === "") return "usage.model is not a model name";
   if (!count(u.inputTokens) || !count(u.outputTokens)) return "usage.inputTokens and usage.outputTokens must be whole numbers of 0 or more";
   for (const k of ["cacheReadTokens", "cacheWriteTokens"]) if (u[k] !== undefined && !count(u[k])) return `usage.${k} must be a whole number of 0 or more`;
+  if (u.inputTokensIncludesCache !== undefined && typeof u.inputTokensIncludesCache !== "boolean") return "usage.inputTokensIncludesCache must be true or false";
   if (u.servedModel !== undefined && typeof u.servedModel !== "string") return "usage.servedModel is not a model name";
   if (u.costUsd !== undefined && u.costUsd !== null && !(typeof u.costUsd === "number" && Number.isFinite(u.costUsd) && u.costUsd >= 0)) return "usage.costUsd must be a number of 0 or more, or null";
+  const cacheReadTokens = u.cacheReadTokens as number | undefined;
+  const cacheWriteTokens = u.cacheWriteTokens as number | undefined;
+  const rawInput = u.inputTokens as number;
+  const inputTokens =
+    u.inputTokensIncludesCache === false
+      ? rawInput + (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0)
+      : rawInput;
+  const hasCache = cacheReadTokens !== undefined || cacheWriteTokens !== undefined;
+  const computedFresh = u.inputTokensIncludesCache === false ? rawInput : inputTokens - (cacheReadTokens ?? 0) - (cacheWriteTokens ?? 0);
+  const freshInputTokens = hasCache && computedFresh >= 0 ? computedFresh : undefined;
   return {
-    model: u.model,
-    ...(u.servedModel !== undefined ? { servedModel: u.servedModel as string } : {}),
-    inputTokens: u.inputTokens as number,
-    outputTokens: u.outputTokens as number,
-    ...(u.cacheReadTokens !== undefined ? { cacheReadTokens: u.cacheReadTokens as number } : {}),
-    ...(u.cacheWriteTokens !== undefined ? { cacheWriteTokens: u.cacheWriteTokens as number } : {}),
-    ...(u.costUsd !== undefined ? { costUsd: u.costUsd as number | null } : {}),
+    usage: {
+      model: u.model,
+      ...(u.servedModel !== undefined ? { servedModel: u.servedModel as string } : {}),
+      inputTokens,
+      outputTokens: u.outputTokens as number,
+      ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+      ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+      ...(u.costUsd !== undefined ? { costUsd: u.costUsd as number | null } : {}),
+    },
+    ...(freshInputTokens !== undefined ? { freshInputTokens } : {}),
   };
 }
 
@@ -114,8 +185,12 @@ function readMessage(response: unknown): ModelResponse["message"] | string {
 // primary's, for the second reviewer), counted in the usage the budget sees.
 // `deadline`: on the `now` clock; no budget is asked and no transport is
 // called once it has passed, however quickly the calls before it resolved.
-export function callModel(args: { reviewer: ModelReviewer; role: ReviewerRole; budget?: Budget; now: () => number; tools?: ToolDefinition[]; earlier?: readonly CallRecord[]; shared?: CallRecord[]; budgetState?: ModelBudgetState; deadline?: number }): ModelCaller {
+// `retry`, `pace` and `classify`: per-call retries (RetryPolicy); left out,
+// each call is one attempt, as the default contract gives a host. When
+// `classify` is omitted, `ProviderError` transient failures are classified.
+export function callModel(args: { reviewer: ModelReviewer; role: ReviewerRole; budget?: Budget; now: () => number; tools?: ToolDefinition[]; earlier?: readonly CallRecord[]; shared?: CallRecord[]; budgetState?: ModelBudgetState; deadline?: number; retry?: RetryPolicy; pace?: SeatPace; classify?: RetryClassifier }): ModelCaller {
   const { reviewer, role, budget, now } = args;
+  const classify = args.classify ?? classifyProviderError;
   const budgetState = args.budgetState ?? { pending: Promise.resolve(), refused: false };
   const keep = (record: CallRecord) => { attempts.push(record); args.shared?.push(record); };
   const late = () => args.deadline !== undefined && now() >= args.deadline;
@@ -127,88 +202,185 @@ export function callModel(args: { reviewer: ModelReviewer; role: ReviewerRole; b
   let resolveStop: (value: typeof stoppedReply) => void;
   const stopReply = new Promise<typeof stoppedReply>((resolve) => { resolveStop = resolve; });
   let running: { record: CallRecord; started: number } | null = null;
-  return {
+  // The request in flight's own stop: a stopped review ends it at once.
+  let inFlight: AbortController | null = null;
+  // Waits `ms`, or less when the caller stops: true when the wait ran out.
+  const sleep = (ms: number) =>
+    new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => resolve(true), Math.max(0, ms));
+      void stopReply.then(() => {
+        clearTimeout(timer);
+        resolve(false);
+      });
+    });
+  // The failure line of a thrown call: a keyed provider's kind that says
+  // its model cannot serve reads as a login tool's would, so the list moves
+  // on; a cut answer or a redirect is its own plain line.
+  const failureOf = (error: unknown): string => {
+    if (error instanceof ProviderError) {
+      if (error.kind === "stopped") return stopped ?? "the review stopped";
+      if (error.kind === "truncated" || error.kind === "redirect") return error.message;
+      return servingFailure(error.kind, error.message) ?? `the model call failed: ${firstLine(error)}`;
+    }
+    return `the model call failed: ${firstLine(error)}`;
+  };
+  type Once = Called | { error: unknown; callId: string; failure: string; record: CallRecord };
+  const caller: ModelCaller = {
     attempts,
     stop(reason) {
       stopped ??= reason;
       resolveStop(stoppedReply);
+      inFlight?.abort();
       if (running !== null) {
         running.record.durationMs = now() - running.started;
         running = null;
       }
     },
-    async call(purpose, messages, onInvoke) {
+    async call(purpose, messages, onInvoke, toolChoice) {
+      let retryOf: string | null = null;
+      let resent = false;
+      // The provider's failure this call is retrying, said again when no
+      // slot is left before the deadline, so the list can still move on.
+      let last: { failure: string } | null = null;
+      let retries = 0;
+      for (;;) {
+        // A rate limit holds every session of the seat; after the hold they
+        // go one at a time. A session that wakes in a hold another limit
+        // extended past its slot takes a new slot.
+        const pace = args.pace;
+        while (pace !== undefined && now() < pace.notBefore) {
+          const slot = pace.notBefore;
+          pace.notBefore = slot + (args.retry?.staggerMs ?? 0);
+          if (args.deadline !== undefined && slot >= args.deadline) return last ?? { failure: DEADLINE_PASSED };
+          if (!(await sleep(slot - now()))) return { failure: stopped ?? "the review stopped" };
+          if ((pace.hold ?? 0) <= slot) break;
+        }
+        const out = await once(purpose, messages, onInvoke, retryOf, toolChoice);
+        if (!("error" in out)) return out;
+        const failed = { failure: out.failure };
+        last = failed;
+        const policy = args.retry;
+        const e = out.error;
+        if (e instanceof ProviderError && e.kind === "limit-field" && !resent && stopped === null) {
+          resent = true;
+          retryOf ??= out.callId;
+          continue;
+        }
+        if (policy === undefined || pace === undefined || stopped !== null) return failed;
+        const classified = classifyError(classify, e);
+        if (classified === null) return failed;
+        out.record.failureKind ??= classified.kind;
+        if (retries >= policy.delaysMs.length || pace.left <= 0) return failed;
+        if (classified.retryAfterMs !== null && classified.retryAfterMs > policy.maxRetryAfterMs) return failed;
+        // The provider's own delay is kept as given; only the local backoff
+        // is spread.
+        const wait = classified.retryAfterMs ?? policy.delaysMs[retries]! * (1 + policy.jitter());
+        if (args.deadline !== undefined && now() + wait >= args.deadline) return failed;
+        retries++;
+        pace.left--;
+        pace.notBefore = Math.max(pace.notBefore, now() + wait);
+        pace.hold = Math.max(pace.hold ?? 0, now() + wait);
+        retryOf ??= out.callId;
+      }
+    },
+  };
+  // One request: the budget asked, the transport called once.
+  async function once(purpose: ModelPurpose, messages: readonly Message[], onInvoke: () => void, retryOf: string | null, toolChoice?: ModelRequest["toolChoice"]): Promise<Once> {
+    if (stopped !== null) return { failure: stopped };
+    if (late()) return { failure: DEADLINE_PASSED };
+    n++;
+    const callId = `${role}-${n}`;
+    const base = { callId, reviewer: role, purpose, attempt: 1 as const, model: reviewer.model, ...(retryOf !== null ? { retryOf } : {}) };
+    // The request as it will be sent, so the budget prices what is sent.
+    const request: ModelRequest = {
+      callId,
+      attempt: 1 as const,
+      purpose,
+      messages: [...messages],
+      tools: structuredClone(tools),
+      ...(toolChoice !== undefined ? { toolChoice } : {}),
+      maxOutputTokens: reviewer.maxOutputTokens,
+    };
+    const record: CallRecord = { ...base, inputTokens: null, outputTokens: null, outcome: "failed", durationMs: 0 };
+    const earlier = budgetState.pending;
+    let release!: () => void;
+    budgetState.pending = new Promise<void>((resolve) => { release = resolve; });
+    // A stop while waiting leaves the queue; this slot opens once the holder is done.
+    const acquired = await Promise.race([earlier.then(() => true), stopReply.then(() => false)]);
+    if (!acquired) { void earlier.then(release); return { failure: stopped ?? "the review stopped" }; }
+    try {
       if (stopped !== null) return { failure: stopped };
       if (late()) return { failure: DEADLINE_PASSED };
-      n++;
-      const callId = `${role}-${n}`;
-      const base = { callId, reviewer: role, purpose, attempt: 1 as const, model: reviewer.model };
-      // The request as it will be sent, so the budget prices what is sent.
-      const request = { callId, attempt: 1 as const, purpose, messages: [...messages], tools: structuredClone(tools), maxOutputTokens: reviewer.maxOutputTokens };
-      const record: CallRecord = { ...base, inputTokens: null, outputTokens: null, outcome: "failed", durationMs: 0 };
-      const earlier = budgetState.pending;
-      let release!: () => void;
-      budgetState.pending = new Promise<void>((resolve) => { release = resolve; });
-      // A stop while waiting leaves the queue; this slot opens once the holder is done.
-      const acquired = await Promise.race([earlier.then(() => true), stopReply.then(() => false)]);
-      if (!acquired) { void earlier.then(release); return { failure: stopped ?? "the review stopped" }; }
-      try {
+      if (budget) {
+        // Reserve the call before another session asks against shared usage.
+        let yes = false;
+        const finder = role.startsWith("finder:");
+        const optionalRole = role === "verifier:reconcile" || role.endsWith(":deep");
+        if (!budgetState.refused && !(finder && budgetState.findRefused === true)) try {
+          const requestChars = JSON.stringify(request.messages).length + JSON.stringify(request.tools).length;
+          yes = (await Promise.race([budget.authorize({ callId, attempt: 1, reviewer: role, purpose, model: reviewer.model, maxOutputTokens: reviewer.maxOutputTokens, requestChars, usageSoFar: usageTotals(args.shared ?? [...(args.earlier ?? []), ...attempts]), ...(retryOf !== null ? { retryOf } : {}) }), stopReply])) === true;
+        } catch {
+          yes = false;
+        }
         if (stopped !== null) return { failure: stopped };
-        if (late()) return { failure: DEADLINE_PASSED };
-        if (budget) {
-          // Reserve the call before another session asks against shared usage.
-          let yes = false;
-          const finder = role.startsWith("finder:");
-          if (!budgetState.refused && !(finder && budgetState.findRefused === true)) try {
-            const requestChars = JSON.stringify(request.messages).length + JSON.stringify(request.tools).length;
-            yes = (await Promise.race([budget.authorize({ callId, attempt: 1, reviewer: role, purpose, model: reviewer.model, maxOutputTokens: reviewer.maxOutputTokens, requestChars, usageSoFar: usageTotals(args.shared ?? [...(args.earlier ?? []), ...attempts]) }), stopReply])) === true;
-          } catch {
-            yes = false;
-          }
-          if (stopped !== null) return { failure: stopped };
-          if (!yes) {
+        if (!yes) {
+          if (!optionalRole) {
             if (finder) budgetState.findRefused = true;
             else budgetState.refused = true;
-            keep({ ...record, outcome: "refused" });
-            return { failure: budgetRefusedLine(purpose, n) };
           }
+          keep({ ...record, outcome: "refused" });
+          return { failure: budgetRefusedLine(purpose, n) };
         }
-        if (late()) return { failure: DEADLINE_PASSED };
-        onInvoke();
-        keep(record);
-      } finally { release(); }
-      const started = now();
-      running = { record, started };
-      let response: unknown;
-      try {
-        // One attempt: the contract allows no retry, here or in the host.
-        response = await Promise.race([reviewer.complete(request), stopReply]);
-      } catch (error) {
-        if (running?.record !== record) return { failure: stopped ?? "the review stopped" };
-        running = null;
-        record.durationMs = now() - started;
-        return { failure: `the model call failed: ${firstLine(error)}` };
       }
-      // Stopped while the call ran: it is recorded as failed already.
+      if (late()) return { failure: DEADLINE_PASSED };
+      onInvoke();
+      keep(record);
+    } finally { release(); }
+    const started = now();
+    running = { record, started };
+    // Ends the request when the review stops or its deadline passes.
+    const abort = new AbortController();
+    inFlight = abort;
+    const timer = args.deadline !== undefined ? setTimeout(() => abort.abort(), Math.max(0, args.deadline - now())) : null;
+    timer?.unref?.();
+    let response: unknown;
+    try {
+      // One attempt per request: the client never retries, and the host's
+      // client gets no second one (only a keyed provider's policy, above,
+      // sends a new request, recorded as its own call).
+      response = await Promise.race([reviewer.complete({ ...request, signal: abort.signal }), stopReply]);
+    } catch (error) {
       if (running?.record !== record) return { failure: stopped ?? "the review stopped" };
       running = null;
       record.durationMs = now() - started;
-      const usage = readUsage(response);
-      if (typeof usage === "string") return { failure: `the model reviewer's reply could not be read: ${usage}` };
-      Object.assign(record, {
-        outcome: "ok",
-        inputTokens: usage.inputTokens,
-        outputTokens: usage.outputTokens,
-        ...(usage.servedModel !== undefined ? { servedModel: usage.servedModel } : {}),
-        ...(usage.cacheReadTokens !== undefined ? { cacheReadTokens: usage.cacheReadTokens } : {}),
-        ...(usage.cacheWriteTokens !== undefined ? { cacheWriteTokens: usage.cacheWriteTokens } : {}),
-        ...(usage.costUsd !== undefined ? { costUsd: usage.costUsd } : {}),
-      } satisfies Partial<CallRecord>);
-      const message = readMessage(response);
-      if (typeof message === "string") return { failure: `the model reviewer's reply could not be read: ${message}` };
-      return { response: { message, usage }, callId };
-    },
-  };
+      if (error instanceof ProviderError) record.failureKind = error.kind;
+      return { error, callId, failure: late() ? DEADLINE_PASSED : failureOf(error), record };
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+      if (inFlight === abort) inFlight = null;
+    }
+    // Stopped while the call ran: it is recorded as failed already.
+    if (running?.record !== record) return { failure: stopped ?? "the review stopped" };
+    running = null;
+    record.durationMs = now() - started;
+    const parsedUsage = readUsage(response);
+    if (typeof parsedUsage === "string") return { failure: `the model reviewer's reply could not be read: ${parsedUsage}` };
+    const { usage, freshInputTokens } = parsedUsage;
+    Object.assign(record, {
+      outcome: "ok",
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      ...(usage.servedModel !== undefined ? { servedModel: usage.servedModel } : {}),
+      ...(freshInputTokens !== undefined ? { freshInputTokens } : {}),
+      ...(usage.cacheReadTokens !== undefined ? { cacheReadTokens: usage.cacheReadTokens } : {}),
+      ...(usage.cacheWriteTokens !== undefined ? { cacheWriteTokens: usage.cacheWriteTokens } : {}),
+      ...(usage.costUsd !== undefined ? { costUsd: usage.costUsd } : {}),
+    } satisfies Partial<CallRecord>);
+    const message = readMessage(response);
+    if (typeof message === "string") return { failure: `the model reviewer's reply could not be read: ${message}` };
+    return { response: { message, usage }, callId };
+  }
+  return caller;
 }
 
 // ---------- the session ----------
@@ -237,11 +409,19 @@ function freeze<T>(value: T): T {
 // The running total a ReviewerUsage keeps, from the attempts.
 function runningUsage(attempts: CallRecord[]): ReviewerUsage {
   const t = usageTotals(attempts);
-  return { turns: t.invoked, input_tokens: t.inputTokens, output_tokens: t.outputTokens, cost_usd: t.costUsd };
+  return {
+    turns: t.invoked,
+    input_tokens: t.inputTokens,
+    output_tokens: t.outputTokens,
+    ...(t.freshInputTokens !== null ? { fresh_input_tokens: t.freshInputTokens } : {}),
+    ...(t.cacheReadTokens !== null ? { cache_read_tokens: t.cacheReadTokens } : {}),
+    ...(t.cacheWriteTokens !== null ? { cache_write_tokens: t.cacheWriteTokens } : {}),
+    cost_usd: t.costUsd,
+  };
 }
 
-export function modelSession(args: { reviewer: ModelReviewer; role: ReviewerRole; box: ToolBox; budget?: Budget; now: () => number; earlier?: readonly CallRecord[]; shared?: CallRecord[]; budgetState?: ModelBudgetState; deadline?: number }): ModelSession {
-  const caller = callModel({ reviewer: args.reviewer, role: args.role, budget: args.budget, now: args.now, earlier: args.earlier, shared: args.shared, budgetState: args.budgetState, ...(args.deadline !== undefined ? { deadline: args.deadline } : {}) });
+export function modelSession(args: { reviewer: ModelReviewer; role: ReviewerRole; box: ToolBox; budget?: Budget; now: () => number; earlier?: readonly CallRecord[]; shared?: CallRecord[]; budgetState?: ModelBudgetState; deadline?: number; retry?: RetryPolicy; pace?: SeatPace; classify?: RetryClassifier }): ModelSession {
+  const caller = callModel({ reviewer: args.reviewer, role: args.role, budget: args.budget, now: args.now, earlier: args.earlier, shared: args.shared, budgetState: args.budgetState, ...(args.deadline !== undefined ? { deadline: args.deadline } : {}), ...(args.retry && args.pace ? { retry: args.retry, pace: args.pace, ...(args.classify ? { classify: args.classify } : {}) } : {}) });
   const log: ToolLogEntry[] = [];
   const transcript: Message[] = [freeze({ role: "system", text: MODEL_SYSTEM })];
   // Results served and not yet carried by an invoked request.
@@ -281,19 +461,27 @@ export function modelSession(args: { reviewer: ModelReviewer; role: ReviewerRole
       for (let step = 1; ; step++) {
         if (closed) return turn("", "the review stopped before the model answered");
         if (step > MAX_CALLS_PER_ANSWER) return turn("", `the reviewer made ${MAX_CALLS_PER_ANSWER} model calls without answering`);
-        const called = await caller.call(purpose, transcript, () => {
-          for (const e of pending) e.delivered = true;
-          pending = [];
-          if (!sent) {
-            sent = true;
-            sentRounds++;
-          }
-        });
+        const called = await caller.call(
+          purpose,
+          transcript,
+          () => {
+            for (const e of pending) e.delivered = true;
+            pending = [];
+            if (!sent) {
+              sent = true;
+              sentRounds++;
+            }
+          },
+          step === MAX_CALLS_PER_ANSWER ? "none" : undefined,
+        );
         if ("failure" in called) return turn("", called.failure);
         const { message } = called.response;
         transcript.push(freeze({ role: "assistant", text: message.text, toolCalls: message.toolCalls }));
         if (message.toolCalls.length === 0) return turn(message.text, null);
+        // On the final allowed call, run no tool and fail with the cap line.
+        if (step >= MAX_CALLS_PER_ANSWER) return turn("", `the reviewer made ${MAX_CALLS_PER_ANSWER} model calls without answering`);
         let outside = false;
+        const countdown = countdownLine(step);
         for (const [i, request] of message.toolCalls.entries()) {
           const out: ToolOutcome =
             i < MAX_TOOL_CALLS_PER_REPLY
@@ -319,7 +507,9 @@ export function modelSession(args: { reviewer: ModelReviewer; role: ReviewerRole
           };
           log.push(entry);
           pending.push(entry);
-          transcript.push(freeze({ role: "tool", toolCallId: request.id, name: request.name, text: out.text, ok: out.ok }));
+          const suffix = countdown !== null && i === message.toolCalls.length - 1 ? countdown : null;
+          const resultText = suffix === null ? out.text : out.text === "" ? suffix : out.text.endsWith("\n") ? `${out.text}${suffix}` : `${out.text}\n${suffix}`;
+          transcript.push(freeze({ role: "tool", toolCallId: request.id, name: request.name, text: resultText, ok: out.ok }));
           if (out.ok && out.inside !== true) outside = true;
         }
         // A served outside read ends the conversation. Refusals stay in the

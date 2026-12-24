@@ -66,6 +66,7 @@ import { randomBytes } from "node:crypto";
 import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runsRoot } from "./index.mjs";
+import { createLockFile } from "./runner.mjs";
 
 export const LEDGER_FILE = "budget.jsonl";
 export const LEDGER_LOCK = "budget.lock";
@@ -142,7 +143,7 @@ function readLock(path) {
 function replaceStale(path, seen) {
   const guard = `${path}.takeover-${seen.dev}-${seen.ino}`;
   try {
-    writeFileSync(guard, `${process.pid}\n`, { flag: "wx" });
+    createLockFile(guard);
   } catch (error) {
     if (error.code === "EEXIST") return false;
     throw error;
@@ -170,7 +171,7 @@ function takeLock(path, waitMs = 30_000) {
   };
   for (;;) {
     try {
-      writeFileSync(path, `${process.pid}\n`, { flag: "wx" });
+      createLockFile(path);
       return release;
     } catch (error) {
       if (error.code !== "EEXIST") throw error;

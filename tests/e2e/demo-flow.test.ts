@@ -6,7 +6,6 @@ import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Report } from "@openqodex/core";
-import "./global-setup.js";
 import { changedFiles, demo, generatedSecret, git, inventory, readBrief, readJson, receipt, report, reportDir, root, run, skipNetwork, snapshot, submission, writeConfig } from "./support.js";
 import type { Brief, Result, Snapshot } from "./support.js";
 import { removeTempDirs, tempDir } from "../temp-dirs.mjs";
@@ -30,14 +29,18 @@ beforeAll(() => {
   planted = git(dir, "ls-files", "--modified", "--others", "--exclude-standard").trim().split("\n");
   snaps.start = snapshot(dir);
 
-  init = run("flow-init", dir, ["init", "--yes", "--no-review", "--agent", "all"], { home });
+  // On Git 2.54.0 or newer, init writes the push check into the global git
+  // config, so it needs one it can write. The agent hook runs below read
+  // none: with Git's own check active, the agent hook stays silent.
+  const gitConfig = { GIT_CONFIG_GLOBAL: join(home, ".gitconfig") };
+  init = run("flow-init", dir, ["init", "--yes", "--no-review", "--agent", "all"], { home, env: gitConfig });
   snaps.init = snapshot(dir);
   homeAfterFirstInit = inventory(home, true);
-  run("flow-init-again", dir, ["init", "--yes", "--no-review", "--agent", "all"], { home });
+  run("flow-init-again", dir, ["init", "--yes", "--no-review", "--agent", "all"], { home, env: gitConfig });
   homeAfterSecondInit = inventory(home, true);
   const settings = readJson<{ hooks: { PreToolUse: { hooks: { command: string }[] }[] } }>(join(home, ".claude/settings.json"));
   hookCommand = settings.hooks.PreToolUse.flatMap((h) => h.hooks)[0]!.command;
-  hookBefore = run("flow-hook-unreviewed", dir, [hookCommand], { shell: true, home, input: pushInput(dir) });
+  hookBefore = run("flow-hook-unreviewed", dir, [hookCommand], { shell: true, home, input: pushInput(dir), env: { GIT_CONFIG_GLOBAL: "/dev/null" } });
 
   scan = run("flow-scan", dir, ["scan"], { home });
   snaps.scan = snapshot(dir);
@@ -54,10 +57,10 @@ beforeAll(() => {
   finalize = run("flow-review-finalize", dir, ["review", "--finalize", "--format", "json"], { home });
   snaps.finalize = snapshot(dir);
   finalReport = report(dir);
-  hookAfter = run("flow-hook-reviewed", dir, [hookCommand], { shell: true, home, input: pushInput(dir) });
+  hookAfter = run("flow-hook-reviewed", dir, [hookCommand], { shell: true, home, input: pushInput(dir), env: { GIT_CONFIG_GLOBAL: "/dev/null" } });
 
   writeConfig(dir, "review:\n  block_on_severity: major\n");
-  hookBlocked = run("flow-hook-blocked", dir, [hookCommand], { shell: true, home, input: pushInput(dir) });
+  hookBlocked = run("flow-hook-blocked", dir, [hookCommand], { shell: true, home, input: pushInput(dir), env: { GIT_CONFIG_GLOBAL: "/dev/null" } });
 }, 900_000);
 
 describe("init", () => {
@@ -108,7 +111,7 @@ describe("scan", () => {
       // dedup keeps one finding per secret on a line.
       const detectors = bug.detectors.filter((d) => !(["semgrep", "osv-scanner"].includes(d.scanner) && skipNetwork(`${bug.id} by ${d.scanner}`)));
       if (detectors.length === 0) continue;
-      const hit = scanReport.findings.some((f) => detectors.some((d) => f.source === `${d.scanner}:${d.rule_id}`) && f.file_path === bug.file && f.line_number <= bug.lines[1] && f.line_end >= bug.lines[0]);
+      const hit = scanReport.findings.some((f) => detectors.some((d) => f.source === `${d.scanner}:${d.rule_id}` || (d.scanner === "osv-scanner" && f.source?.startsWith("osv-scanner:") && f.description.includes(d.rule_id))) && f.file_path === bug.file && f.line_number <= bug.lines[1] && f.line_end >= bug.lines[0]);
       expect(hit, bug.id).toBe(true);
     }
   });

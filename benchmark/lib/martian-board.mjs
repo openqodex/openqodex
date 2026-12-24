@@ -127,7 +127,14 @@ const flat = (s) => (typeof s === "string" ? s.replace(/`{3,}/g, "`").replace(/\
 /** One finding as the one paragraph Martian's extraction reads. */
 export function martianBody(f) {
   const title = flat(f.title);
-  return `${/[.!?]$/.test(title) ? title : `${title}.`} ${flat(f.problem)} ${flat(f.consequence)} Fix: ${flat(f.fix)}`;
+  const problem = flat(f.problem);
+  const consequence = flat(f.consequence);
+  const fix = flat(f.fix);
+  const parts = [/[.!?]$/.test(title) ? title : `${title}.`];
+  if (problem) parts.push(problem);
+  if (consequence) parts.push(consequence);
+  if (fix) parts.push(`Fix: ${fix}`);
+  return parts.join(" ");
 }
 
 // ---------- which finding a candidate came from ----------
@@ -296,6 +303,8 @@ export function readMartianOutside(folder, jobs, specs, options = {}) {
   const manifestBytes = readFileSync(join(folder, "manifest.json"));
   const manifest = JSON.parse(manifestBytes.toString("utf8"));
   const need = (ok, why) => { if (!ok) throw new Error(`Martian ${why}`); };
+  need(manifest.seenDiagnostic !== true, "manifest is a seen-diagnostic run, never a board result");
+  need(convert.diagnostic === undefined && convert.seenDiagnostic !== true && convert.publishable !== false, "convert.json is a diagnostic, never a board result");
   need(convert.manifestSha256 === sha256(manifestBytes), "manifest sha256 differs from this run's manifest hash");
   const pin = BOARDS.boards.martian;
   const model = BOARDS.deployments[pin.judge.deployment].id;
@@ -303,6 +312,7 @@ export function readMartianOutside(folder, jobs, specs, options = {}) {
   need(manifest.suite === "martian" && convert.splitHash === manifest.splitHash, "suite or split hash differs from this run");
   if (!existsSync(join(out, "eval.json"))) throw new Error(`${out} holds no eval.json; judge the run first (benchmark/outside/boards/martian.sh <run>)`);
   const evaluated = read("eval.json");
+  need(evaluated.diagnostic === undefined && evaluated.seenDiagnostic !== true && evaluated.publishable !== false, "eval.json is a diagnostic, never a board result");
   need(evaluated.version === 1 && evaluated.board === "martian" && evaluated.repo === pin.repo && evaluated.commit === pin.commit && evaluated.judge?.deployment === model, "evaluation board commit or judge differs from boards.json");
   need(Array.isArray(evaluated.problems) && evaluated.problems.length === 0, `evaluation has problems: ${evaluated.problems?.join("; ") ?? "no problem list"}`);
   const data = read("benchmark_data.json");
@@ -350,6 +360,7 @@ export function readMartianOutside(folder, jobs, specs, options = {}) {
     }
     need(record?.evaluation === `${t.tool}/evaluation.json` && record.problems?.length === 0, `${t.tool}: evaluation is missing or has problems`);
     const evaluation = read(`${t.tool}/evaluation.json`);
+    need(evaluation.diagnostic === undefined && evaluation.publishable !== false, `${t.tool}: evaluation.json is a diagnostic, never a board result`);
     need(evaluation.toolName === t.tool && evaluation.config === t.config && evaluation.repeat === t.repeat && evaluation.board?.repo === pin.repo && evaluation.board?.commit === pin.commit && evaluation.judge?.model === model, `${t.tool}: evaluation tool or board pins differ`);
     const result = readMartianEvaluation(evaluation, { findings, golden, isNative: (f) => boardConfigOf(f.config) === "control" && boardToolName(f.config, f.repeat) === evaluation.toolName });
     need(canonical(record.core) === canonical(result.official.core), `${t.tool}: eval.json core summary differs from its evaluation`);

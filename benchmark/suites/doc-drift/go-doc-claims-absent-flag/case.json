@@ -1,0 +1,60 @@
+{
+  "id": "go-doc-claims-absent-flag",
+  "guards": "a documentation edit claiming a Go CLI supports a flag that does not exist in code is reported as documentation drift",
+  "language": "go",
+  "framework": "none",
+  "clean": false,
+  "bugs": [
+    {
+      "id": "doc-claims-absent-dry-run-flag",
+      "file": "docs/cli.md",
+      "lines": [
+        10,
+        10
+      ],
+      "also": [
+        {
+          "file": "docs/cli.md",
+          "lines": [
+            15,
+            15
+          ]
+        }
+      ],
+      "anchor": {
+        "line": 10,
+        "text": "`--dry-run`"
+      },
+      "mentions": [
+        "--dry-run",
+        "dry-run",
+        "main.go",
+        "not implemented",
+        "does not exist",
+        "absent",
+        "unsupported",
+        "flag"
+      ],
+      "kind": [
+        "bug",
+        "maintainability"
+      ],
+      "class": "contract-break",
+      "severity": "major",
+      "found_by": [
+        "reasoning"
+      ],
+      "truth": "docs/cli.md claims syncer supports --dry-run, but cmd/syncer/main.go only defines --source, --dest, and --workers and rejects --dry-run. Remove --dry-run from docs/cli.md or implement the flag in cmd/syncer/main.go.",
+      "tags": [],
+      "evidence": [
+        {
+          "file": "cmd/syncer/main.go",
+          "lines": [
+            16,
+            25
+          ]
+        }
+      ]
+    }
+  ]
+}

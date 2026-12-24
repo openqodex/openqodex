@@ -53,14 +53,18 @@ export type Adapter = {
   // changed lines, for adapters that choose between places to anchor a
   // finding. `scratch`: where the run may write (scratch.ts); an adapter
   // makes its temporary folders and caches there and nowhere else.
+  // `timeoutMs`: optional upper bound in milliseconds for adapters that cap
+  // their own timeout.
   run(args: {
     repoDir: string;
     changedPaths: string[];
     treePaths?: string[];
     tool: ResolvedTool | null;
     coverage?: DiffCoverage;
+    baseText?: (path: string) => Promise<string | null>;
     facts: RepoFacts;
     scratch: Scratch;
+    timeoutMs?: number;
   }): Promise<AdapterResult>;
 };
 
@@ -125,10 +129,11 @@ export const ADAPTERS: readonly Adapter[] = [
 // setup.cfg), which counts only when what the scanner reads from it differs
 // between the base and the head, as shared-settings.ts reads it.
 // Not listed: oxlint, rubocop, golangci, checkov, tflint and kube-linter run
-// on settings of their own; kubeconform reads no settings file; bandit reads
-// `.bandit` only with -r, which the adapter never passes (it names the
-// files). brakeman's `config/brakeman.yml` stays overridden by `-c`, while
-// `config/brakeman.ignore` is read from each Rails app root.
+// on settings of their own; shellcheck runs with --norc; kubeconform reads no
+// settings file; bandit reads `.bandit` only with -r, which the adapter never
+// passes (it names the files). brakeman's `config/brakeman.yml` stays
+// overridden by `-c`, while `config/brakeman.ignore` is read from each Rails
+// app root.
 export type SettingsFile = { path: string; anyFolder?: true; reader?: SettingsReader };
 
 export const SETTINGS_FILES: Partial<Record<BuiltinScanner, readonly SettingsFile[]>> = {
@@ -140,8 +145,6 @@ export const SETTINGS_FILES: Partial<Record<BuiltinScanner, readonly SettingsFil
   ruff: [{ path: "ruff.toml", anyFolder: true }, { path: ".ruff.toml", anyFolder: true }, { path: "pyproject.toml", anyFolder: true, reader: ruffPyproject }],
   // hadolint, run from the repository root.
   hadolint: [{ path: ".hadolint.yaml" }, { path: ".hadolint.yml" }],
-  // shellcheck looks from each script's folder upwards.
-  shellcheck: [{ path: ".shellcheckrc", anyFolder: true }, { path: "shellcheckrc", anyFolder: true }],
   // osv-scanner reads the one beside each lockfile.
   "osv-scanner": [{ path: "osv-scanner.toml", anyFolder: true }],
   // actionlint finds .github from the repository root.

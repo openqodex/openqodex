@@ -69,9 +69,11 @@ const VALUES = [
   "SLICE_CHECKS",
   "writeIndex",
   "createToolResolver",
+  "deepenForReview",
   "defaultLensDir",
   "detectImpact",
   "extractFacts",
+  "finderShare",
   "graph",
   "isFixturePath",
   "lenses",
@@ -170,6 +172,8 @@ const TYPES = [
   "ToolParameter",
   "Budget",
   "AuthorizeRequest",
+  "HostRetryOptions",
+  "RetryClassification",
   "ReviewChangeInput",
   "ReviewChangeOptions",
   "ReviewResult",
@@ -191,6 +195,13 @@ const TYPES = [
   "ContextItem",
   "ContextKind",
   "Disagreement",
+  "ReviewModeName",
+  "AutoModeReason",
+  "ReviewModeRecord",
+  "DeepenForReviewOptions",
+  "DeepenForReviewResult",
+  "FinderShareOptions",
+  "IncrementalReasonKind",
 ];
 
 // What each namespace holds: the same functions as the named exports.
@@ -432,8 +443,8 @@ describe("a bundled program with openqodex external", () => {
     out = JSON.parse(r.stdout) as WorkerOut;
   }, 120_000);
 
-  it("loads the 49 lenses from the installed package", () => {
-    expect(out.lenses, "lenses").toEqual({ ok: true, value: 49 });
+  it("loads the 51 lenses from the installed package", () => {
+    expect(out.lenses, "lenses").toEqual({ ok: true, value: 51 });
   });
 
   it("tells the security lenses apart: each lens file marked security: true, and no other", () => {

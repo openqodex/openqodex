@@ -144,17 +144,16 @@ describe("the user-scope skill calls the launcher", () => {
 });
 
 describe("the team section in the repo", () => {
-  it("is written into CLAUDE.md and AGENTS.md once, shows in git status, never names the skill, and stops on a blocked verdict (failures 6, 7, 11, 15)", () => {
+  it("is written into CLAUDE.md and AGENTS.md when both agents are installed, shows in git status, names skill with npx fallback, and stops on a blocked verdict (failures 6, 7, 11, 15)", () => {
     const s = sandbox();
-    const first = cli(s, ["init", "--yes", "--agent", "claude-code"]);
+    const first = cli(s, ["init", "--yes", "--agent", "claude-code", "--agent", "codex"]);
     expect(first.status, first.stderr).toBe(0);
     for (const f of ["CLAUDE.md", "AGENTS.md"]) {
       const text = readFileSync(join(s.repo, f), "utf8");
       expect(count(text, START), f).toBe(1);
-      expect(text).toContain("`npx -y openqodex review`");
+      expect(text).toContain("use the openqodex skill when it is installed, otherwise run `npx -y openqodex review`");
       expect(text).not.toContain("openqodex@");
       expect(text.split("\n").filter((l) => l !== "" && !l.startsWith("<!-- openqodex:"))).toHaveLength(1);
-      expect(text.toLowerCase()).not.toContain("skill");
       expect(text).toContain("Do not push on a blocked verdict unless the developer says so after seeing the findings.");
       expect(text).not.toContain(String.fromCodePoint(0x2014));
     }
@@ -164,7 +163,7 @@ describe("the team section in the repo", () => {
     expect(first.stdout).toMatch(/Commit [^\n]*CLAUDE\.md and AGENTS\.md so/);
 
     const before = snapshot(s);
-    const second = cli(s, ["init", "--yes", "--agent", "claude-code"]);
+    const second = cli(s, ["init", "--yes", "--agent", "claude-code", "--agent", "codex"]);
     expect(second.status, second.stderr).toBe(0);
     expect(snapshot(s)).toEqual(before);
   });
@@ -189,13 +188,13 @@ describe("the team section in the repo", () => {
     expect(status(s)).toBe(statusBefore);
 
     expect(cli(s, ["init", "--yes", "--agent", "claude-code"]).status).toBe(0);
-    const claude = join(s.repo, "CLAUDE.md");
-    const edited = readFileSync(claude, "utf8").replace("Before any push", "Before any push, always");
-    expect(edited).not.toBe(readFileSync(claude, "utf8"));
-    writeFileSync(claude, edited);
+    const agents = join(s.repo, "AGENTS.md");
+    const edited = readFileSync(agents, "utf8").replace("Before any push", "Before any push, always");
+    expect(edited).not.toBe(readFileSync(agents, "utf8"));
+    writeFileSync(agents, edited);
     const u = cli(s, ["init", "--uninstall", "--yes"]);
     expect(u.status, u.stderr).toBe(0);
-    expect(readFileSync(claude, "utf8")).toBe(edited);
+    expect(readFileSync(agents, "utf8")).toBe(edited);
   });
 
   it("refuses a CLAUDE.md that is a symbolic link and leaves its target alone (failure 10)", () => {
@@ -217,7 +216,7 @@ describe("the team section in the repo", () => {
     lockTools(s);
     const r = cli(s, ["init", "--yes", "--agent", "claude-code"]);
     expect(r.status, r.stderr).toBe(0);
-    expect(readFileSync(join(s.repo, "CLAUDE.md"), "utf8")).toMatch(/^# Rules\n\n<!-- openqodex:start -->\nBefore any push, review the change with OpenQodex: run `npx -y openqodex review` [^\n]*\n<!-- openqodex:end -->\n\nAfter\.\n$/);
+    expect(readFileSync(join(s.repo, "CLAUDE.md"), "utf8")).toMatch(/^# Rules\n\n<!-- openqodex:start -->\nBefore any push, review the change with OpenQodex: use the openqodex skill when it is installed, otherwise run `npx -y openqodex review` [^\n]*\n<!-- openqodex:end -->\n\nAfter\.\n$/);
     expect(readFileSync(join(s.repo, "AGENTS.md"), "utf8")).toBe(edited);
     expect(existsSync(join(s.oqHome, "cache"))).toBe(false);
   });

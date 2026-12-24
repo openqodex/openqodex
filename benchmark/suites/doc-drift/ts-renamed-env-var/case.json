@@ -1,0 +1,55 @@
+{
+  "id": "ts-renamed-env-var",
+  "guards": "renaming an environment variable in TypeScript without updating .env.example and README.md is reported as documentation drift",
+  "language": "typescript",
+  "framework": "none",
+  "clean": false,
+  "bugs": [
+    {
+      "id": "stale-env-var-docs",
+      "file": "src/config.ts",
+      "lines": [
+        22,
+        22
+      ],
+      "anchor": {
+        "line": 22,
+        "text": "\"REQUEST_TIMEOUT_MS\""
+      },
+      "mentions": [
+        "api_timeout_ms",
+        ".env.example",
+        "readme",
+        "request_timeout_ms",
+        "environment"
+      ],
+      "kind": [
+        "bug",
+        "maintainability"
+      ],
+      "class": "contract-break",
+      "severity": "major",
+      "found_by": [
+        "reasoning"
+      ],
+      "truth": "src/config.ts now reads REQUEST_TIMEOUT_MS instead of API_TIMEOUT_MS, but .env.example and README.md still document API_TIMEOUT_MS, so configured timeouts are silently ignored. Update .env.example and README.md to REQUEST_TIMEOUT_MS.",
+      "tags": [],
+      "evidence": [
+        {
+          "file": ".env.example",
+          "lines": [
+            2,
+            2
+          ]
+        },
+        {
+          "file": "README.md",
+          "lines": [
+            8,
+            8
+          ]
+        }
+      ]
+    }
+  ]
+}

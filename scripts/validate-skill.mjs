@@ -74,7 +74,7 @@ for (const copy of ["plugins/claude-code/assets/avatar-1024.png", "plugins/codex
     else console.log(`ok: ${copy} matches ${icon}`);
   }
 }
-for (const rel of [skill, ...pluginSkills, "plugins/claude-code/hooks/hooks.json", "plugins/claude-code/.mcp.json", ".pre-commit-hooks.yaml", "README.md", "docs/quickstart.md"]) {
+for (const rel of [skill, ...pluginSkills, "plugins/claude-code/hooks/hooks.json", "plugins/claude-code/.mcp.json", ".pre-commit-hooks.yaml"]) {
   if (!existsSync(join(root, rel))) continue;
   const pins = readFileSync(join(root, rel), "utf8").match(/openqodex@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/g) ?? [];
   const wrong = [...new Set(pins)].filter((pin) => pin !== `openqodex@${version}`);
@@ -83,10 +83,19 @@ for (const rel of [skill, ...pluginSkills, "plugins/claude-code/hooks/hooks.json
 
 // People and agents install the same way: the README, the quickstart and the
 // skill give agents one line, init with the agent named, never the skill
-// alone (which installs no push check).
-const agentLine = `npx -y openqodex@${version} init --yes --agent <host>`;
-for (const rel of [skill, "README.md", "docs/quickstart.md"]) {
-  if (existsSync(join(root, rel)) && !readFileSync(join(root, rel), "utf8").includes(agentLine)) errors.push(`${rel}: does not give agents the install line ${agentLine}`);
+// alone (which installs no push check). README and quickstart use @latest so
+// main stays installable between merging a version PR and npm publish.
+const skillAgentLine = `npx -y openqodex@${version} init --yes --agent <host>`;
+if (existsSync(join(root, skill)) && !readFileSync(join(root, skill), "utf8").includes(skillAgentLine)) {
+  errors.push(`${skill}: does not give agents the install line ${skillAgentLine}`);
+}
+const publicAgentLine = "npx -y openqodex@latest init --yes --agent <host>";
+for (const rel of ["README.md", "docs/quickstart.md"]) {
+  if (!existsSync(join(root, rel))) continue;
+  const text = readFileSync(join(root, rel), "utf8");
+  if (!text.includes(publicAgentLine)) errors.push(`${rel}: does not give agents the install line ${publicAgentLine}`);
+  const pins = text.match(/openqodex@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/g) ?? [];
+  if (pins.length) errors.push(`${rel}: pins ${[...new Set(pins)].join(", ")}; use openqodex@latest`);
 }
 for (const pluginJson of [
   "plugins/claude-code/.claude-plugin/plugin.json",
@@ -96,6 +105,27 @@ for (const pluginJson of [
   if (!existsSync(join(root, pluginJson))) continue;
   const pluginVersion = readJson(pluginJson)?.version;
   if (pluginVersion !== version) errors.push(`${pluginJson}: version ${pluginVersion} but the package is ${version}`);
+}
+
+// The MCP Registry checks that server.json names the package's mcpName, and
+// refuses a description over 100 characters
+// (https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json).
+// Its versions must name the version being released.
+const server = "server.json";
+if (present(server)) {
+  const json = readJson(server);
+  if (json) {
+    const before = errors.length;
+    const mcpName = JSON.parse(readFileSync(join(root, "packages/cli/package.json"), "utf8")).mcpName;
+    if (!mcpName || json.name !== mcpName) errors.push(`${server}: name ${json.name} but packages/cli/package.json has mcpName ${mcpName}`);
+    if (typeof json.description !== "string" || !json.description.trim()) errors.push(`${server}: description is missing`);
+    else if (json.description.length > 100) errors.push(`${server}: description is ${json.description.length} characters, the limit is 100`);
+    if (json.version !== version) errors.push(`${server}: version ${json.version} but the package is ${version}`);
+    const pkg = (json.packages ?? []).find((p) => p.registryType === "npm" && p.identifier === "openqodex");
+    if (!pkg) errors.push(`${server}: no npm package openqodex`);
+    else if (pkg.version !== version) errors.push(`${server}: package version ${pkg.version} but the package is ${version}`);
+    if (errors.length === before) console.log(`ok: ${server}`);
+  }
 }
 
 // The OpenAI plugin directory rejects a Codex manifest over these limits

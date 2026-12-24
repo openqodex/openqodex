@@ -34,11 +34,19 @@ export type CallRecord = {
   servedModel?: string;
   inputTokens: number | null;
   outputTokens: number | null;
+  freshInputTokens?: number;
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
   costUsd?: number | null;
   outcome: "ok" | "failed" | "refused";
   durationMs: number;
+  // A keyed provider's retry (model-loop.ts): the id of the first request of
+  // the call this one repeats, and why a failed request failed (the
+  // ProviderError's kind). Each request is still its own call, attempt 1.
+  retryOf?: string;
+  failureKind?: string;
+  // Side by side: the name of the seat that made the call.
+  seat?: string;
 };
 
 // The calls added up. `invoked`: calls handed to the transport (ok or
@@ -47,9 +55,11 @@ export type CallRecord = {
 // reported what it used (an agent round whose result event was an error).
 // A failed call that reported nothing (a transport that threw) is unknown to
 // the brain and not in the sums. A sum is null when a counted call could
-// not report that part (an agent driver that does not know), and `costUsd`
-// is null unless every counted call reported a cost: an unknown is never
-// added as zero.
+// not report that part (an agent driver that does not know), and `costUsd`,
+// `freshInputTokens`, `cacheReadTokens` and `cacheWriteTokens` are null
+// unless every counted call reported that field: an unknown is never added
+// as zero. The three split/cache totals are also null when no call reported
+// usage.
 export type UsageTotals = {
   attempts: number;
   invoked: number;
@@ -57,8 +67,9 @@ export type UsageTotals = {
   refused: number;
   inputTokens: number | null;
   outputTokens: number | null;
-  cacheReadTokens: number;
-  cacheWriteTokens: number;
+  freshInputTokens: number | null;
+  cacheReadTokens: number | null;
+  cacheWriteTokens: number | null;
   costUsd: number | null;
 };
 
@@ -76,6 +87,7 @@ export function usageTotals(calls: readonly CallRecord[]): UsageTotals {
     }
     return total;
   };
+  const sumReported = (pick: (c: CallRecord) => number | null | undefined): number | null => (ok.length === 0 ? null : sum(pick));
   return {
     attempts: calls.length,
     invoked: calls.filter((c) => c.outcome !== "refused").length,
@@ -83,8 +95,9 @@ export function usageTotals(calls: readonly CallRecord[]): UsageTotals {
     refused: calls.filter((c) => c.outcome === "refused").length,
     inputTokens: sum((c) => c.inputTokens),
     outputTokens: sum((c) => c.outputTokens),
-    cacheReadTokens: ok.reduce((n, c) => n + (c.cacheReadTokens ?? 0), 0),
-    cacheWriteTokens: ok.reduce((n, c) => n + (c.cacheWriteTokens ?? 0), 0),
+    freshInputTokens: sumReported((c) => c.freshInputTokens),
+    cacheReadTokens: sumReported((c) => c.cacheReadTokens),
+    cacheWriteTokens: sumReported((c) => c.cacheWriteTokens),
     costUsd: sum((c) => c.costUsd),
   };
 }
@@ -132,6 +145,7 @@ export type ModelReviewEvidence = {
   changeId: string;
   snapshot: { tree: string | null; before: string; after: string | null };
   candidates: { total: number; disposed: number };
+  isolatedUnchecked?: number;
   coverage: Coverage;
   briefSent: boolean;
   toolLog: ToolLogEntry[];
@@ -145,5 +159,6 @@ export type ModelReviewEvidence = {
   endedAt: string;
   sessions?: ReviewerSessionRecord[];
   missing?: string[];
+  boundary?: true;
   durationMs: number;
 };

@@ -35,7 +35,7 @@ A selected scanner reads the whole changed file, except where its section below 
 | cargo-deny | the Rust project |
 | trivy, Checkov and TFLint | the folder of each changed Terraform file |
 
-OpenQodex keeps scanner findings on changed lines as candidates. For osv-scanner, each advisory matches a bounded lockfile entry by package name and version. An unmatched advisory in a newly added lockfile still counts at line 1. In a modified lockfile, an advisory that matches no changed line appears under "Outside the changed lines". Its note explains that no changed line matched. Advisories from untouched lockfiles appear there too. Outside advisories are shown for information, never counted toward the verdict, and never in the reviewer's brief. Each osv-scanner advisory names its fixed versions or says "No fixed version published". The fixture and disabled-rule filters also apply to these advisories. The severity threshold does not hide them. SARIF includes only findings and unreviewed candidates, so it carries no outside advisories.
+OpenQodex keeps scanner findings on changed lines as candidates. For osv-scanner, each advisory matches a bounded lockfile entry by package name and version. An unmatched advisory in a newly added lockfile still counts at line 1. In a modified lockfile, an advisory that matches no changed line appears under "Outside the changed lines". Its note explains that no changed line matched. Advisories from untouched lockfiles appear there too. Outside advisories are shown for information, never counted toward the verdict, and never in the reviewer's brief. Each osv-scanner advisory names its fixed versions or says "No fixed version published". When multiple changed-line advisories affect the same package version and compatible upgrade line on the same lockfile range, OpenQodex consolidates them into one finding that lists the advisory ids and the upgrade version. The fixture and disabled-rule filters also apply to these advisories. The severity threshold does not hide them. SARIF includes only findings and unreviewed candidates, so it carries no outside advisories.
 
 OpenQodex keeps the scanner findings on changed lines. Then it drops findings in fixture files, unless `review.include_fixtures` is on. It also drops findings of the rules that `review.disabled_rules` names. Then it merges findings that name the same problem on the same lines. "What scan.json records" below lists these steps.
 
@@ -173,7 +173,7 @@ The report lists each selected scanner with one status. It does not list a scann
 - `installing`: it is downloading for the first time. It joins the next run.
 - `not_installed`: OpenQodex could not install it here. The reason says why.
 - `failed`: it ran and broke. The reason holds its error.
-- `disabled`: `scanners.disable` names it, or `--offline` skipped it.
+- `disabled`: `scanners.disable` names it, `--offline` skipped it, or it is a custom scanner in a server review.
 - `untrusted`: it is a custom scanner that you have not approved.
 
 A scanner that fails or is missing does not change the exit code. The report lists it with the reason. [Exit codes](cli.md#exit-codes) gives each exit code.
@@ -220,7 +220,6 @@ Several scanners read settings or an ignore list from the repository, as OpenQod
 | squawk | `.squawk.toml` | the repository root only |
 | trivy | `.trivyignore` | the repository root only |
 | ruff | `ruff.toml`, `.ruff.toml`; `pyproject.toml` when the change alters its `[tool.ruff]` table or its `requires-python`, which ruff reads as its target version | any folder |
-| shellcheck | `.shellcheckrc`, `shellcheckrc` | any folder |
 | osv-scanner | `osv-scanner.toml` | any folder |
 | SQLFluff | `.sqlfluff`, `.sqlfluffignore`; `setup.cfg`, `tox.ini` and `pep8.ini` when the change alters their `[sqlfluff]` and `[sqlfluff:...]` sections, with their `[DEFAULT]` keys; `pyproject.toml` when the change alters its `[tool.sqlfluff]` table | any folder |
 | cargo-deny | `deny.exceptions.toml`, `.deny.exceptions.toml` | any folder |
@@ -326,7 +325,7 @@ These are the known misses, where OpenQodex reads less than the scanner:
 - Runs when: any file changed.
 - Needs: nothing.
 - Writes: OpenQodex links the changed files into a temporary folder outside the repository. Then gitleaks scans that folder. It writes its raw report to a temporary file outside the repository. That file holds the matched secrets. OpenQodex deletes it when the run ends.
-- Settings: gitleaks reads the repository's `.gitleaks.toml` or `gitleaks.toml` when one is there.
+- Settings: gitleaks reads the repository's `.gitleaks.toml` or `gitleaks.toml` when it is a regular file at the repository root and does not set `[extend] path`.
 - Network: OpenQodex starts it with no network option. It needs none.
 - Redaction: OpenQodex redacts the secrets that gitleaks finds. It redacts them in the review brief that the reviewer reads, in each report file and in the terminal. In this version, no file that OpenQodex keeps holds such a secret.
 
@@ -383,7 +382,7 @@ Every reviewer brief explains that OpenQodex replaced matched values with `[reda
   - `--no-resolve`: no transitive resolution of a `pom.xml` through deps.dev.
   - `--experimental-disable-plugins directory`: no file hashes of vendored C and C++ code.
   - `--no-call-analysis all`: no reachability analysis.
-- Aliases: osv-scanner can group advisories as aliases of one another. OpenQodex reports such a group as one finding. The finding uses the group's RustSec id when it has one, and otherwise its first id.
+- Aliases and consolidation: osv-scanner can group advisories as aliases of one another. OpenQodex reports each alias group as one finding, using its RustSec id when it has one and otherwise its first id. When multiple changed-line advisories affect the same lockfile, package, version, line range, and compatible upgrade bucket, OpenQodex consolidates them into one finding under the highest-severity primary id (preferring RustSec, then GHSA, then CVE, then alphabetical order) and lists the remaining ids and upgrade target in the message. Secondary advisories appear as `merged` in the scan trail.
 - `--offline`: OpenQodex does not run it. The report lists it as disabled.
 
 | Ecosystem | Supported lockfiles |
@@ -421,6 +420,7 @@ Every reviewer brief explains that OpenQodex replaced matched values with `[reda
 - Version: 0.10.0.
 - Runs when: a `.sh` or `.bash` file changed. It also runs for a file with no extension whose first line (`#!`) names sh, bash, dash or ksh. An example is `bin/deploy` that starts with `#!/usr/bin/env bash`.
 - Needs: `xz` to unpack the download.
+- Settings: OpenQodex runs shellcheck with `--norc`, so it does not load a `.shellcheckrc` or `shellcheckrc` from the repository.
 - Network: OpenQodex starts it with no network option. It needs none.
 
 ## golangci-lint
@@ -498,7 +498,7 @@ Every reviewer brief explains that OpenQodex replaced matched values with `[reda
 - Where it runs: OpenQodex runs trivy on a copy of those files outside the repository, with no `PATH`. It gets a home, cache and module folder of its own. OpenQodex removes them after the run. trivy loads no `trivy.yaml` (`--config ""`). It loads no check bundle (`--skip-check-update`), so it uses the checks built into the pinned binary. It loads none of your own trivy settings or modules.
 - Folders left out: OpenQodex does not run trivy on a folder whose Terraform calls a module from outside the repository. Such a module source can be the Terraform registry, git or a URL. It can also be any source that is not a plain `./` or `../` path. A `../` path that leaves the repository counts too. At version 0.75.0, trivy downloads such a module and starts git to do it. It has no switch to stop that. It also reads a `../` path from the copy, so enough of them reach any folder on your machine. OpenQodex also leaves out a folder that holds a Terraform file it cannot read whole and for certain. The report names the folders that OpenQodex left out. Checkov and TFLint still check them.
 - Settings: trivy reads `.trivyignore` at the repository root, a list of check ids to leave out.
-- Where a finding goes: on the lines that trivy names as its cause. A cause can be a whole block, such as a resource that lacks an attribute, or a container. Then the finding goes on the block's first line. So a change elsewhere in the block does not bring it back.
+- Where a finding goes: on the lines that trivy names as its cause. A cause can be a whole block, such as a resource that lacks an attribute, or a container. Then the finding goes on the block's first line so a change elsewhere in the block does not bring back old findings. For edited Kubernetes and CloudFormation manifests, when a whole-block finding's resource contains changed lines and the base version of the file did not have that finding, OpenQodex places the new finding on the changed lines inside that resource.
 - Severity: trivy's own.
 - Network: OpenQodex runs it with telemetry and the version check off (`--disable-telemetry`, `--skip-version-check`). In a test run, a proxy that logged each connection saw none.
 - Finds misconfigured infrastructure. Examples are a security group open to the internet, a privileged container, an unencrypted bucket and a public database. It also runs the other checks of trivy's misconfiguration scanner.
@@ -645,12 +645,13 @@ Every reviewer brief explains that OpenQodex replaced matched values with `[reda
   - More than 500 Terraform files in the folder.
 
   The report names each folder that OpenQodex withheld.
-- Where a finding goes: on the attributes that Checkov says it evaluated, such as the `cidr_blocks` of an `ingress` block. Each attribute counts on its own lines. A change to a line between two of them keeps no finding. An example is a change to a `description` that Checkov did not evaluate. A finding spans the evaluated attributes that the change touched. Sometimes none of the evaluated attributes is in the file, such as an attribute that the resource lacks. Then the finding goes on the first line of the deepest block on their path that is in the file. Without such a block, it goes on the resource's first line. In a JSON file, the finding goes on the resource's first line.
+- Where a finding goes: on the attributes that Checkov says it evaluated, such as the `cidr_blocks` of an `ingress` block. Each attribute counts on its own lines. A change to a line between two of them keeps no finding. An example is a change to a `description` that Checkov did not evaluate. A finding spans the evaluated attributes that the change touched. Sometimes none of the evaluated attributes is in the file, such as an attribute that the resource lacks. Then the finding goes on the first line of the deepest block on their path that is in the file. Without such a block, it goes on the resource's first line. In a JSON file, the finding goes on the resource's first line. For edited Kubernetes and CloudFormation manifests, when a resource-level finding's anchor is unchanged but its resource spans changed lines and the base version of the file did not have that finding, OpenQodex places the new finding on the changed lines inside that resource.
 - Severity: medium for each finding. Checkov gives a severity only with the Prisma Cloud platform.
-- Overlap with trivy: when trivy and Checkov report one missing setting on the same lines, the report keeps one finding. It keeps the higher severity and names the other scanner. This applies to these settings:
+- Overlap with trivy: when trivy, Checkov or kube-linter report one problem on the same lines, the report keeps one finding. It keeps the higher severity and names the other scanners. This applies to these settings:
   - An S3 bucket's public access block, versioning and access logging.
   - A database open to the internet, or without IAM database authentication.
   - A container's CPU and memory requests and limits.
+  - Kubernetes host network, host PID, host IPC, privileged container, privilege escalation and Docker socket mounts.
 
   The report keeps the other checks of the two apart, even on one line.
 - Network: OpenQodex runs Checkov with these settings:

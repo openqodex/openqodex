@@ -30,6 +30,9 @@ const EXT_LANG: Record<string, Lang> = {
   ".java": "java",
 };
 
+// The extensions of the files the graph reads as source.
+export const SOURCE_EXTENSIONS: readonly string[] = Object.keys(EXT_LANG);
+
 // Source files in a language the graph does not parse, by extension. They
 // are counted by language so a repository of them does not look empty. Never
 // assets or config: no .json, .md, .css or images.

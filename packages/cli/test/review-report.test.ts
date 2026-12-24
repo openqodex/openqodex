@@ -67,8 +67,10 @@ import { DEPTH_ENV, redactStored } from "@openqodex/review";
 import type { ReviewerDriver, ReviewerSession, Turn } from "@openqodex/review";
 import { runReview } from "../src/review-run.js";
 import { reportFolderWriter, reviewOutputs, systemAlias } from "../src/pipeline.js";
+import { cliRunner, launcherPath } from "../src/launcher.js";
 import { readHomeLastReview, readHomeReceipt, readHomeRun } from "../src/receipts.js";
 import { run as findings } from "../src/commands/findings.js";
+import { CI_MARKERS } from "../src/telemetry/config.js";
 import { cli, sandbox } from "./init-helpers.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
@@ -166,6 +168,8 @@ beforeEach(() => {
   home = tempDir("oq-receipt-home-");
   vi.stubEnv("OPENQODEX_HOME", home);
   vi.stubEnv(DEPTH_ENV, "");
+  // In CI (CI=true on GitHub's runners) the receipt leaves out the pull request notice.
+  for (const m of CI_MARKERS) vi.stubEnv(m, "");
   vi.spyOn(process.stdout, "write").mockImplementation((s) => {
     const text = String(s);
     const path = /^Report: (.+)$/m.exec(text)?.[1];
@@ -188,17 +192,21 @@ function review(dir: string, driver: ReviewerDriver, extra: string[] = [], repor
 const pathOf = (label: string, text: string): string => /^(?:Report|Markdown): (.+)$/m.exec(text.split("\n").filter((l) => l.startsWith(`${label}: `)).join("\n"))?.[1] ?? "";
 
 describe("the receipt", () => {
-  it("1. prints the verdict, one line per finding, the summary and the absolute paths of report.html and report.md, and no finding's prose, with --quiet and from another folder", async () => {
+  it("1. prints the verdict, open findings with why it matters, folds lower severities, and prints absolute paths with --quiet and from another folder", async () => {
     const dir = repo();
     expect(process.cwd()).not.toBe(dir);
     expect(await review(dir, fake([three]), ["--quiet"])).toBe(0);
     const lines = out.trimEnd().split("\n");
     expect(lines[0]).toBe("Passed with warnings: 3 findings (1 critical, 1 major, 1 minor)");
-    expect(lines).toContain("Summary: Reviewed units u1. The operation changed.");
-    expect(lines).toContain("1. Critical bug: README line <script>alert(1)</script> (README.md:2)");
-    expect(lines).toContain("2. Major security: Admin function callable by anyone (db/x.sql:1)");
-    expect(lines).toContain("3. Minor maintainability: Function body is a placeholder (db/x.sql:2)");
-    for (const prose of ["Problem:", "Fix:", "Why it matters:", "default execute grant", "Revoke execute"]) expect(out).not.toContain(prose);
+    expect(out).not.toContain("Summary:");
+    expect(out).toContain(" 1  critical bug    README line <script>alert(1)</script>");
+    expect(out).toContain("README.md:2");
+    expect(out).toContain("Readers learn nothing.");
+    expect(out).toContain(" 2  major security  Admin function callable by anyone");
+    expect(out).toContain("db/x.sql:1");
+    expect(out).toContain("Any signed in user can call an admin function.");
+    expect(out).toContain("Other findings, number 3: 1 minor.");
+    for (const prose of ["Problem:", "Fix:", "Why it matters:", "Revoke execute"]) expect(out).not.toContain(prose);
     const html = pathOf("Report", out);
     const md = pathOf("Markdown", out);
     expect(isAbsolute(html)).toBe(true);
@@ -206,7 +214,9 @@ describe("the receipt", () => {
     expect(html.endsWith("/report.html")).toBe(true);
     expect(md).toBe(html.replace(/report\.html$/, "report.md"));
     expect(existsSync(html) && existsSync(md)).toBe(true);
-    expect(lines.slice(-2)).toEqual([`Report: ${html}`, `Markdown: ${md}`]);
+    expect(lines.slice(-5, -2)).toEqual([`Report: ${html}`, `Markdown: ${md}`, "Print findings in full: openqodex findings 1,2"]);
+    expect(lines.at(-2)).toMatch(/^Review on every pull request: https:\/\/agents\.qodex\.ai\//);
+    expect(lines.at(-1)).toContain("OpenQodex will comment once on your pull requests");
     // Progress is gone with --quiet; the paths are results, on stdout.
     expect(err).not.toMatch(/Reviewer|Report:|Markdown:/);
   });
@@ -244,7 +254,7 @@ describe("the receipt", () => {
 });
 
 describe("report.html", () => {
-  it("4. holds every finding once under its line, every changed file and the verdict of report.json, readable by its owner only", async () => {
+  it("4. holds every finding once with its code excerpt, every changed file and the verdict of report.json, readable by its owner only", async () => {
     const dir = repo();
     expect(await review(dir, fake([three]))).toBe(0);
     const path = pathOf("Report", out);
@@ -257,8 +267,9 @@ describe("report.html", () => {
     expect(html).toContain("README.md");
     expect(html).toContain("CREATE OR REPLACE FUNCTION public.admin_get_hygiene()");
     expect(report.verdict).toBe("passed");
-    expect(html).toContain("Passed with warnings: 3 findings (1 critical, 1 major, 1 minor)");
-    expect(html).not.toMatch(/<script/i);
+    expect(html).toContain("Passed with warnings");
+    expect(html.split("<script>").length - 1).toBe(1);
+    expect(html).not.toContain("<script>alert(1)</script>");
     expect(html).toContain("README line &lt;script&gt;alert(1)&lt;/script&gt;");
   });
 
@@ -280,7 +291,7 @@ describe("report.html", () => {
     expect(await runReview({ flags: global, scope: {}, all: true, noGraph: true, only: "sqllint", reviewer: "auto", timeoutMs: 60_000, drivers: [fake([answer])] }), err).toBe(0);
     const html = readFileSync(pathOf("Report", out), "utf8");
     expect(html.split('id="f1"').length - 1).toBe(1);
-    expect(html).toContain("lines 1 to 2");
+    expect(html).toContain("db/x.sql:1");
     expect(html).toContain("CREATE OR REPLACE FUNCTION public.admin_get_hygiene()");
     expect(html).not.toContain("@@ -");
     expect(html).not.toContain("Diffs for");
@@ -320,7 +331,8 @@ describe("7. the two-step review", () => {
     expect(done.status, done.stderr).toBe(0);
     const html = pathOf("Report", done.stdout);
     expect(html).toBe(join(realpathSync(dir), "report.html"));
-    expect(done.stdout).toContain("1. Minor maintainability: Notes have no heading (notes.txt:1)");
+    expect(done.stdout).toContain(" 1  minor maintainability  Notes have no heading");
+    expect(done.stdout).toContain("notes.txt:1");
     const page = readFileSync(html, "utf8");
     expect(page).toContain("first line of the notes");
     expect(page.split('id="f1"').length - 1).toBe(1);
@@ -352,7 +364,7 @@ describe("findings <numbers>", () => {
     expect(out).toContain("2. Major security: Admin function callable by anyone");
     expect(out).toContain("Source: sqllint:function-default-public-execute");
     await expect(findings(["99", "--cwd", dir])).rejects.toThrow(/99 is not a finding of the last review/);
-    await expect(findings(["--cwd", dir])).rejects.toThrow(/name the findings/);
+    await expect(findings(["--cwd", dir])).rejects.toThrow(/name the findings.*observations and possible issues.*findings all/);
     await expect(findings(["1,x", "--cwd", dir])).rejects.toThrow(/not a finding number/);
   });
 
@@ -565,7 +577,7 @@ it("findings resolves possible issues after observations without changing all", 
     return { ...turn, finalText: JSON.stringify(value) };
   };
   expect(await review(dir, fake([answer]))).toBe(0);
-  expect(out).toContain("4. Minor bug: Possible operation");
+  expect(out).toContain("Not counted, number 4: 1 possible issue.");
   out = "";
   expect(await findings(["4", "--cwd", dir])).toBe(0);
   expect(out).toContain("4. Minor bug: Possible operation");
@@ -573,4 +585,17 @@ it("findings resolves possible issues after observations without changing all", 
   out = "";
   expect(await findings(["all", "--cwd", dir])).toBe(0);
   expect(out).not.toContain("Possible operation");
+});
+
+it("cliRunner uses the installed launcher when openqodex is not on PATH or when started via the launcher", () => {
+  const home = tempDir("oq-runner-");
+  expect(cliRunner(home, { PATH: "" }, "/tmp/bin.js")).toBe("openqodex");
+
+  const launcher = launcherPath(home);
+  mkdirSync(join(home, "bin"), { recursive: true });
+  writeFileSync(launcher, "#!/bin/sh\n");
+  // Launcher exists and openqodex is not on PATH -> returns launcher path
+  expect(cliRunner(home, { PATH: "" }, "/tmp/bin.js")).toBe(launcher);
+  // Started through the launcher -> returns launcher path even if PATH were populated
+  expect(cliRunner(home, { PATH: "/usr/bin", OPENQODEX_LAUNCHER: "/tmp/runtime/dist/bin.js" }, "/tmp/runtime/dist/bin.js")).toBe(launcher);
 });

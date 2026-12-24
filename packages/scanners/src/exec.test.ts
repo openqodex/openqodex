@@ -21,11 +21,16 @@
 //  11. A whole-repo file list is passed to one process, which fails with
 //      E2BIG and loses every finding; or the chunks drop, repeat or reorder
 //      a file when their results are merged.
+//  12. Spawned scanner processes run at normal priority instead of
+//      PRIORITY_BELOW_NORMAL.
+//  13. An os.setPriority error (EPERM on restricted containers or ESRCH on
+//      a fast-exiting process) fails or rejects execTool.
 
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { ARG_BUDGET_BYTES, describeFailure, execTool, runInChunks, scannerEnv, stderrTail } from "./exec.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ARG_BUDGET_BYTES, describeFailure, execTool, runInChunks, scanBudgetMs, scannerEnv, stderrTail } from "./exec.js";
+import { semgrepBudgetMs } from "./adapters/semgrep.js";
 
 const NODE = process.execPath;
 const opts = (over: Partial<{ timeoutMs: number; maxBytes: number; env: Record<string, string> }> = {}) => ({
@@ -37,6 +42,7 @@ const opts = (over: Partial<{ timeoutMs: number; maxBytes: number; env: Record<s
 
 const saved = { ...process.env };
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
   Object.assign(process.env, saved);
 });
@@ -122,6 +128,27 @@ describe("execTool", () => {
     expect(Date.now() - started).toBeLessThan(5_000);
   }, 10_000);
 
+  it("lowers spawned scanner process priority to PRIORITY_BELOW_NORMAL (12)", async () => {
+    const r = await execTool(
+      NODE,
+      ["-e", "setTimeout(() => process.stdout.write(String(require('node:os').getPriority())), 50)"],
+      opts(),
+    );
+    expect(r.failure).toBeNull();
+    expect(r.exitCode).toBe(0);
+    expect(Number(r.stdout.trim())).toBeGreaterThanOrEqual(os.constants.priority.PRIORITY_BELOW_NORMAL);
+  });
+
+  it("ignores os.setPriority failures and still completes the scan (13)", async () => {
+    const spy = vi.spyOn(os, "setPriority").mockImplementation(() => {
+      throw Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+    });
+    const r = await execTool(NODE, ["-e", "process.stdout.write('ok')"], opts());
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0]?.[1]).toBe(os.constants.priority.PRIORITY_BELOW_NORMAL);
+    expect(r).toMatchObject({ stdout: "ok", exitCode: 0, failure: null });
+  });
+
 });
 
 describe("runInChunks", () => {
@@ -151,22 +178,38 @@ it("keeps completed chunks when a tree chunk times out", async () => {
   expect(partial).toEqual(["advisory"]);
 });
 
+describe("scanBudgetMs and semgrepBudgetMs (issue 403)", () => {
+  it("scales timeout with file count and caps at maxMs", () => {
+    expect(scanBudgetMs(60_000, 0, 100, 900_000)).toBe(60_000);
+    expect(scanBudgetMs(60_000, 10, 100, 900_000)).toBe(61_000);
+    expect(scanBudgetMs(60_000, 20_000, 100, 900_000)).toBe(900_000);
+    // Measured on this repo: 4,096 files took 66.4s on a 15-core machine.
+    expect(semgrepBudgetMs(4_096)).toBeGreaterThan(66_400);
+    expect(semgrepBudgetMs(1)).toBeLessThan(65_000);
+  });
+
+  it("completes three slow chunks when runInChunks uses scanBudgetMs", async () => {
+    const files = [
+      "a".repeat(ARG_BUDGET_BYTES),
+      "b".repeat(ARG_BUDGET_BYTES),
+      "c".repeat(ARG_BUDGET_BYTES),
+    ];
+    const baseMs = 200;
+    const budget = scanBudgetMs(baseMs, files.length, 400, 10_000);
+    const out = await runInChunks("sleep", files, budget, async (chunk, left) => {
+      const r = await execTool(NODE, ["-e", "setTimeout(() => process.stdout.write('ok'), 120)"], opts({ timeoutMs: left }));
+      expect(r.failure).toBeNull();
+      return chunk;
+    });
+    expect(out).toEqual(files);
+  });
+});
+
 describe("stderrTail", () => {
   const tail = (stderr: string) => stderrTail({ stdout: "", stderr, exitCode: 2, failure: null });
-  it("keeps short stderr whole", () => {
+  it("keeps full trimmed stderr so the runner can hide checkout paths and redact secrets before clipping", () => {
     expect(tail("  ruff failed: bad config \n")).toBe("ruff failed: bad config");
-  });
-  it("drops the part word a 300-character cut lands in", () => {
-    const end = " Cause: Failed to read <file>";
-    const path = "/private/var/folders/" + "x".repeat(300 - end.length) + "/missing.toml";
-    const out = tail(`extends ${path}${end}`);
-    expect(out).toBe(`...${end}`);
-  });
-  it("keeps the first word when the cut falls on a space", () => {
-    const words = "a ".repeat(400) + "endx";
-    expect(tail(words)).toBe(words.slice(-300));
-  });
-  it("never returns an empty reason for a tail with no space", () => {
-    expect(tail("x".repeat(400))).toBe("...");
+    const long = "prefix " + "x".repeat(500) + " Cause: missing.toml";
+    expect(tail(`  ${long}\n`)).toBe(long);
   });
 });

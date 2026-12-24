@@ -3,16 +3,21 @@
 // file then a rename; when two processes write at once the last one wins,
 // and the worst a lost write costs is one extra check or one missed notice.
 // Unreadable state reads as empty. The switch is the user config file
-// below, and it fails safe: a config that cannot be used, a value that is
-// not understood or a key this version does not know turns updating off.
+// below, and it fails safe: a config that cannot be used or a value that is
+// not understood turns updating off; an unknown key warns and never pauses.
 import { join } from "node:path";
 import { parseDocument } from "yaml";
 import { readText, sha256 } from "../agents/files.js";
 import { homeGuard } from "../agents/guarded-fs.js";
-import { asMapping, readUserConfig, unknownKeys, userConfigPath } from "../user-config.js";
+import { asMapping, readUserConfig, userConfigPath } from "../user-config.js";
 import { parseVersion } from "./candidate.js";
 
 export { userConfigPath } from "../user-config.js";
+
+// A release skipped once is tried again after this long.
+export const RETRY_SKIPPED_MS = 7 * 24 * 60 * 60 * 1000;
+
+export type SkippedRelease = { version: string; reason: string; at: string };
 
 export type UpdateState = {
   // When a worker last started a check (ISO time); the trigger waits 24 hours after it.
@@ -20,7 +25,7 @@ export type UpdateState = {
   // The registry's latest version at the last check that reached it.
   latestSeen: string | null;
   // Releases that failed verification or could not be activated, with when.
-  skipped: { version: string; reason: string; at: string }[];
+  skipped: SkippedRelease[];
   lastError: string | null;
   // One line for the next command run by `version` to print, then cleared.
   // `from`: after a switch, the version it switched from, so the new one
@@ -80,14 +85,16 @@ export function readState(home: string): UpdateState {
 
 // Reads, changes and writes the state. Not locked: see the top of this file.
 export function updateState(home: string, change: Partial<UpdateState>): void {
-  homeGuard(home).write(statePath(home), `${JSON.stringify({ ...readState(home), ...change }, null, 2)}\n`, { mode: 0o600 });
+  const next: UpdateState = { ...readState(home), ...change };
+  homeGuard(home).write(statePath(home), `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
 }
 
 // ---------- the update keys of the user config (user-config.ts) ----------
 
 // What the user config says about updating: `update` and `skip_version`, or
 // why the file stops automatic updates: it cannot be used or a value is not
-// understood (off), or it holds a key this version does not know (paused).
+// understood (off), or `skip_version` is invalid (paused). An unknown key
+// warns elsewhere and never pauses updates.
 type Switch = { ok: true; update: "on" | "off" | null; skip: string | null } | { ok: false; why: string };
 
 function readSwitch(home: string): Switch {
@@ -105,10 +112,6 @@ function readSwitch(home: string): Switch {
   if (skip !== undefined && skip !== null && parseVersion(skip) === null) {
     return { ok: false, why: `paused: unknown value ${String(skip)} for skip_version in ${config.path}: not a version such as 0.9.0; fix it and automatic updates resume` };
   }
-  // A key this version does not know may be a misspelled `update: off`, or
-  // a setting of a newer version this one cannot honour.
-  const unknown = unknownKeys(config);
-  if (unknown !== null) return { ok: false, why: `paused: ${unknown}; fix it and automatic updates resume` };
   return { ok: true, update, skip: typeof skip === "string" ? skip : null };
 }
 
@@ -135,7 +138,7 @@ export function skipVersion(home: string): string | null {
 // rather than overwrite it. A file this created, and changed only by this
 // since, is remembered in update.json so uninstall removes it; a file the
 // developer wrote is never remembered.
-export function setUserKeys(home: string, set: { update?: "on" | "off"; skip_version?: string }): void {
+export function setUserKeys(home: string, set: { update?: "on" | "off"; skip_version?: string; openqodex_telemetry?: 0 | 1 }): void {
   const config = readUserConfig(home);
   if (config.error !== null) throw new Error(`${config.error}; fix or remove it first`);
   const ours = config.raw === null || readState(home).userConfig === sha256(config.raw);

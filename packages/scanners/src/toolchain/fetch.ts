@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, constants, createWriteStream, lstatSync, readdirSync, rmSync } from "node:fs";
 import type { WriteStream } from "node:fs";
-import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ArchiveKind } from "./table.js";
@@ -205,13 +205,49 @@ function findLinks(dir: string): string[] {
   return found;
 }
 
+export type ArchiveCommand = { file: string; args: string[]; cwd: string };
+export type ArchiveCommands = { list: ArchiveCommand; longList: ArchiveCommand; extract: ArchiveCommand };
+
+type PathApi = Pick<typeof import("node:path"), "basename" | "dirname" | "resolve">;
+
+// Builds the list, long-list and extract commands so tar and unzip run in the
+// archive's folder with a bare archive name and an absolute destination. On
+// Windows GNU tar treats a colon in -f as a remote host, and bsdtar rejects
+// --force-local; a bare archive name avoids both. Keeping the destination
+// absolute avoids relative-path breaks when the archive folder is a symlink.
+export function archiveCommands(
+  archive: string,
+  kind: ArchiveKind,
+  destDir: string,
+  pathApi: PathApi = { basename, dirname, resolve },
+): ArchiveCommands {
+  const absArchive = pathApi.resolve(archive);
+  const archiveDir = pathApi.dirname(absArchive);
+  const archiveName = pathApi.basename(absArchive);
+  const root = pathApi.resolve(destDir);
+
+  if (kind === "zip") {
+    return {
+      list: { file: "unzip", args: ["-Z1", archiveName], cwd: archiveDir },
+      longList: { file: "unzip", args: ["-Z", archiveName], cwd: archiveDir },
+      extract: { file: "unzip", args: ["-q", "-o", archiveName, "-d", root], cwd: archiveDir },
+    };
+  }
+  const flag = tarFlag[kind];
+  return {
+    list: { file: "tar", args: [`-t${flag}f`, archiveName], cwd: archiveDir },
+    longList: { file: "tar", args: [`-tv${flag}f`, archiveName], cwd: archiveDir },
+    extract: { file: "tar", args: [`-x${flag}f`, archiveName, "-C", root, "--no-same-owner"], cwd: archiveDir },
+  };
+}
+
 // Unpacks a tar.gz, tar.xz or zip into `destDir`. Members are listed and
 // checked before anything is written: a member whose path escapes the folder,
 // or that is a symlink or hardlink, is refused, because a link would select
 // bytes the checksum never covered.
 export async function extractArchive(archive: string, kind: ArchiveKind, destDir: string): Promise<void> {
-  const list =
-    kind === "zip" ? await run("unzip", ["-Z1", archive]) : await run("tar", [`-t${tarFlag[kind]}f`, archive]);
+  const cmds = archiveCommands(archive, kind, destDir);
+  const list = await run(cmds.list.file, cmds.list.args, { cwd: cmds.list.cwd });
   if (list.code !== 0) {
     if (kind === "zip" && list.missing) throw new InstallError("not_installed", "unzip missing");
     if (list.missing) throw new InstallError("not_installed", "tar missing");
@@ -229,17 +265,14 @@ export async function extractArchive(archive: string, kind: ArchiveKind, destDir
   }
   // The long listing shows each member's type in its first column: l for a
   // symlink, h for a hardlink (tar and zipinfo alike).
-  const long = kind === "zip" ? await run("unzip", ["-Z", archive]) : await run("tar", [`-tv${tarFlag[kind]}f`, archive]);
+  const long = await run(cmds.longList.file, cmds.longList.args, { cwd: cmds.longList.cwd });
   if (long.code !== 0) throw new InstallError("failed", `could not unpack: ${lastLine(long.stderr)}`);
   for (const line of long.stdout.split("\n")) {
     if (/^[lh][rwxsStT-]{9}/.test(line) || / link to /.test(line)) {
       throw new InstallError("failed", `archive member is a link: ${line.trim().slice(0, 200)}`);
     }
   }
-  const out =
-    kind === "zip"
-      ? await run("unzip", ["-q", "-o", archive, "-d", root])
-      : await run("tar", [`-x${tarFlag[kind]}f`, archive, "-C", root, "--no-same-owner"]);
+  const out = await run(cmds.extract.file, cmds.extract.args, { cwd: cmds.extract.cwd });
   if (out.code !== 0) throw new InstallError("failed", `could not unpack: ${lastLine(out.stderr)}`);
   // A second check after unpacking, in case a listing format hid a link.
   const links = findLinks(root);

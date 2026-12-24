@@ -20,7 +20,6 @@ import { cpSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ScanResult } from "@openqodex/core";
-import "./global-setup.js";
 import { reviewChange } from "../../packages/cli/dist/lib.js";
 import type { ModelReviewer, ReviewResult } from "../../packages/cli/dist/lib.js";
 import { demo, generatedSecret, git, readJson, run, toolsHome } from "./support.js";

@@ -126,5 +126,5 @@ it("R4.2 receipt counts the one range as not examined", () => {
   const h = { id: "h1", path: "a.js", start: 7, end: 7, deletion: false, lineBytes: 6000, fragment: { of: "h1", from: 1, to: 6000 } };
   const coverage = readCoverage({ change, obligations: [h], briefCarried: [{ ...h, fragment: { of: "h1", from: 1, to: 4000 } }], trace: [] });
   const report = { completion: record(change, coverage), findings: [], observations: [], possible: [], not_reviewed: [], notes: [], stats: { files: 1, additions: 1, deletions: 0 }, change_id: "abcdef123456", base: { ref: "main" }, summary: null, verdict: "pass" } as never;
-  expect(renderReceipt(report, { html: "r.html", md: "r.md" })).toContain("Changed ranges: 0 in a finder's brief, 0 structural summary, 0 by page, 0 read by the reviewer, 1 not examined");
+  expect(renderReceipt(report, { html: "r.html", md: "r.md" })).toContain("Not examined: 1 of 1 changed range, in 1 file.");
 });

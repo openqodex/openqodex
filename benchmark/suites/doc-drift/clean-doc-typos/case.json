@@ -1,0 +1,8 @@
+{
+  "id": "clean-doc-typos",
+  "guards": "an accurate documentation clarification and typo fix matching existing Go code produces no finding",
+  "language": "go",
+  "framework": "none",
+  "clean": true,
+  "bugs": []
+}

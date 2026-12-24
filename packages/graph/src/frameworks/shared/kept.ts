@@ -283,6 +283,33 @@ function shapeLater(form: PathForm, s: string): { text: string; stop: boolean } 
 export const routePathText = keptShape((s) => shapeFirst("route", s)?.text ?? null);
 export const requestPathText = keptShape((s) => shapeFirst("request", s)?.text ?? null);
 export const eitherPathText = keptShape((s) => shapeFirst("either", s)?.text ?? null);
+
+// A short, path-shaped constant exported or shared across files (Express
+// exported constants, Go package constants): must start with a single "/",
+// stay within 100 characters, hold only path characters, and pass eitherPathText
+// unchanged so nothing is cut or redacted.
+export function sharedPathText(s: string): string | null {
+  if (s.length === 0 || s.length > 100) return null;
+  if (s[0] !== "/" || s[1] === "/") return null;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    const ok =
+      (c >= 48 && c <= 57) ||
+      (c >= 65 && c <= 90) ||
+      (c >= 97 && c <= 122) ||
+      c === 47 ||
+      c === 58 ||
+      c === 95 ||
+      c === 45 ||
+      c === 46 ||
+      c === 42 ||
+      c === 123 ||
+      c === 125 ||
+      c === 36;
+    if (!ok) return null;
+  }
+  return eitherPathText(s) === s ? s : null;
+}
 // A later piece of a path in a form, kept by the rule (a constant the
 // piece names, such as the `v1` of `"/" + VERSION`).
 export const routeSegmentText = keptShape((s) => shapeLater("route", s)?.text ?? null);

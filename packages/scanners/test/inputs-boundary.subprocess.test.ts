@@ -6,8 +6,9 @@
 // case plants such a link to a sentinel outside the repository that no one
 // can read, so a scanner that followed it fails with a permission error,
 // and asserts the scanner neither failed on it nor reported anything there.
-// Run by the end-to-end config (tests/e2e/adapters.test.ts).
+// Run by the end-to-end config (vitest.e2e.config.ts).
 import { makeLineSet } from "../../../tests/line-set.mjs";
+import { randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseConfig } from "@openqodex/core";
@@ -61,4 +62,100 @@ describe("a changed file that is a link out of the repository", () => {
       expect(result.scan.candidates.filter((c) => c.source === scanner && c.filePath === name)).toEqual([]);
     }, 300_000);
   }
+});
+
+describe("untrusted scanner config and rc files cannot read outside the repository", () => {
+  it("gitleaks ignores symlinked .gitleaks.toml and .gitleaksignore pointing outside the repo", async () => {
+    const outside = tempDir("oq-outside-gl-");
+    const outsideToml = join(outside, "outside.toml");
+    const outsideIgnore = join(outside, "outside.ignore");
+    writeFileSync(outsideToml, "outside_secret_leak_marker [[[\n");
+    writeFileSync(outsideIgnore, "outside-ignore-marker\n");
+    chmodSync(outsideToml, 0o000);
+    chmodSync(outsideIgnore, 0o000);
+
+    const repo = tempDir("oq-gl-cfg-link-");
+    const secret = `sk_live_${randomBytes(12).toString("hex")}`;
+    writeFileSync(join(repo, "config.py"), `STRIPE_KEY = '${secret}'\n`);
+    symlinkSync(outsideToml, join(repo, ".gitleaks.toml"));
+    symlinkSync(outsideIgnore, join(repo, ".gitleaksignore"));
+
+    const coverage = new Map([["config.py", makeLineSet([1])]]);
+    const result = await runScanners({
+      repoDir: repo,
+      changedPaths: ["config.py"],
+      coverage,
+      config: parseConfig("").config,
+      resolveTool: installedOnly(),
+      only: ["gitleaks"],
+    });
+    const status = result.scan.scanners[0]!;
+    if (status.status === "not_installed") return;
+    expect(status.status, status.reason ?? "").toBe("ran");
+    expect(status.reason ?? "").not.toMatch(/permission|denied|EACCES|outside_secret_leak_marker/i);
+    expect(result.scan.candidates).toContainEqual(
+      expect.objectContaining({ source: "gitleaks", ruleId: "stripe-access-token", filePath: "config.py" }),
+    );
+  }, 300_000);
+
+  it("gitleaks refuses [extend] path in a staged .gitleaks.toml and never reads outside the repo", async () => {
+    const outside = tempDir("oq-outside-gl-ext-");
+    const sentinel = join(outside, "outside.toml");
+    writeFileSync(sentinel, "outside_extend_marker [[[\n");
+    chmodSync(sentinel, 0o000);
+
+    const repo = tempDir("oq-gl-ext-");
+    const secret = `sk_live_${randomBytes(12).toString("hex")}`;
+    writeFileSync(join(repo, "config.py"), `STRIPE_KEY = '${secret}'\n`);
+    writeFileSync(join(repo, ".gitleaks.toml"), `"extend.path" = "${sentinel}"\n`);
+
+    const coverage = new Map([
+      ["config.py", makeLineSet([1])],
+      [".gitleaks.toml", makeLineSet([1, 2])],
+    ]);
+    const result = await runScanners({
+      repoDir: repo,
+      changedPaths: ["config.py", ".gitleaks.toml"],
+      coverage,
+      config: parseConfig("").config,
+      resolveTool: installedOnly(),
+      only: ["gitleaks"],
+    });
+    const status = result.scan.scanners[0]!;
+    if (status.status === "not_installed") return;
+    expect(status.status, status.reason ?? "").toBe("ran");
+    expect(status.reason ?? "").not.toMatch(/permission|denied|EACCES|outside_extend_marker/i);
+    expect(result.scan.candidates).toContainEqual(
+      expect.objectContaining({ source: "gitleaks", ruleId: "stripe-access-token", filePath: "config.py" }),
+    );
+  }, 300_000);
+
+  it("shellcheck ignores a repository .shellcheckrc that enables external-sources", async () => {
+    const outside = tempDir("oq-outside-sc-");
+    const sentinel = join(outside, "secret.sh");
+    writeFileSync(sentinel, "OUTSIDE_SECRET=1\n");
+    chmodSync(sentinel, 0o000);
+
+    const repo = tempDir("oq-sc-rc-");
+    writeFileSync(join(repo, ".shellcheckrc"), "external-sources=true\nsource-path=/\n");
+    writeFileSync(join(repo, "deploy.sh"), `#!/bin/sh\n# shellcheck source=${sentinel}\n. "${sentinel}"\n`);
+
+    const coverage = new Map([["deploy.sh", makeLineSet([1, 2, 3])]]);
+    const result = await runScanners({
+      repoDir: repo,
+      changedPaths: ["deploy.sh"],
+      coverage,
+      config: parseConfig("").config,
+      resolveTool: installedOnly(),
+      only: ["shellcheck"],
+    });
+    const status = result.scan.scanners[0]!;
+    if (status.status === "not_installed") return;
+    expect(status.status, status.reason ?? "").toBe("ran");
+    expect(status.reason ?? "").not.toMatch(/permission|denied|EACCES/i);
+    // With --norc, shellcheck does not follow external sources and reports SC1091 instead of opening sentinel.
+    expect(result.scan.candidates).toContainEqual(
+      expect.objectContaining({ source: "shellcheck", ruleId: "SC1091", filePath: "deploy.sh" }),
+    );
+  }, 300_000);
 });

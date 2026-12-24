@@ -1,9 +1,13 @@
 # GitHub Action
 
-The OpenQodex Action checks a pull request's change in one of two modes:
+The OpenQodex Action is open source AI code review for pull requests, in your own GitHub Actions workflow. It runs on GitHub-hosted and self-hosted runners.
+
+It checks a pull request's change in one of two modes:
 
 - The review, when the workflow gives the step an Anthropic API key. The Action runs the full `openqodex review` on the change: the scanners, the code graph and a separate Claude Code reviewer, with script checks of its answer. The job summary shows the report, and the findings go to GitHub code scanning as SARIF.
 - The scanners only, without a key. The Action runs `openqodex scan`. No model is involved, and the first output line says it is not a review. The findings go to code scanning as SARIF.
+
+When the review completes, the job summary shows its report. In the scanners-only mode, the job summary shows at most one line on why there is no review. When the review cannot start, the job summary says why. It adds that the job ran the scanners only, when it did. Code scanning shows the uploaded findings on the pull request's changed lines. Code scanning on a private repository needs a GitHub Code Security licence.
 
 ## Example workflow: the scanners only
 
@@ -78,7 +82,7 @@ Use `required` for a check that a branch protection rule depends on. With `auto`
 
 ## What a pull request from a fork gets
 
-GitHub gives no secrets to a workflow run for a pull request from a fork, and Dependabot's pull requests get Dependabot's secrets only. Such a pull request gets the scanners only under `auto`, and a failed job under `required`, unless the config's list names a reviewer that runs on the runner's own login: a Codex logged in on a self-hosted runner, or under `required` a Claude Code logged in there, reviews it without the repository's key. A maintainer can review it on their own machine with `openqodex review '#<number>'`.
+GitHub gives no secrets to a workflow run for a pull request from a fork, and Dependabot's pull requests get Dependabot's secrets only. Such a pull request gets the scanners only under `auto`, and a failed job under `required`, unless the config's list names a reviewer that runs on the runner's own login: a Codex logged in on a self-hosted runner, or under `required` a Claude Code logged in there, reviews it without the repository's key. A maintainer can review it on their own machine with `~/.openqodex/bin/openqodex review '#<number>'`. With a global install, the bare `openqodex` works too.
 
 The review never runs on `pull_request_target`. That event hands the repository's secrets to a workflow that checks out code from forks. The Action runs the scanners only there, and says why in the job summary when a key is set or the review is required.
 
@@ -114,6 +118,8 @@ A team that wants each pull request's own config and instructions sets `config-f
 ## Choosing the reviewer
 
 The Action reads the reviewer list, `review.reviewers`, from the same config as every other key: the base commit's, unless `config-from` is `head`. The step that reviews reads it itself, with `doctor --json`, from the same file the review gets. With no list, the reviewer is Claude Code, as before lists existed. With one, the review tries its entries top to bottom, and an entry that hits a usage or rate limit, or whose model cannot serve, hands the review to the next one (`config` says how). The Action starts no reviewer the list does not name. When `doctor` gives no answer, the review reads the list itself and the Action names no reviewer for it.
+
+The Action sets `OPENQODEX_PROVIDERS=0`, so a keyed provider is never used on a runner, even one whose own `~/.openqodex/config.yaml` defines it. It also sets `OPENQODEX_ANTIGRAVITY=0` unless the workflow sets `OPENQODEX_ANTIGRAVITY` to `1`, `on` or `true`, so a self-hosted runner with `agy` on `PATH` does not start Antigravity unless the workflow asks for it.
 
 Lists need `version` 0.24.0 or newer. An older `openqodex` ignores `review.reviewers` with a warning and picks its reviewer as it did before lists; `init` writes `min_version: 0.24.0` beside the list, so such a version stops instead.
 
@@ -178,7 +184,7 @@ The repository also ships a pre-commit hook for the pre-push stage. Add this to 
 ```yaml
 repos:
   - repo: https://github.com/openqodex/openqodex
-    rev: v0.27.0
+    rev: v0.31.1
     hooks:
       - id: openqodex-scan
 ```

@@ -18,6 +18,9 @@
 //    that claims to be complete, with the brief's cut list or with zero.
 // 9. A public name with more consumers than the summary keeps (200) loses
 //    the rest from changes.json, which claims to hold every one.
+// 10. A seed's callers page says its list is complete while the summary
+//     says it is a floor, when the only file not read is in another
+//     workspace package that may call it.
 import { afterAll, describe, expect, it } from "vitest";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
@@ -194,5 +197,33 @@ describe("the review packet", () => {
     expect(renderImpactBlock({ ...r.impact, packet: packet.dir })).toContain(`- and ${total - 8} more, in \`${PACKET_DIR}/changes.json\``);
     // With no packet, impact.json beside the brief holds only the summary's 200.
     expect(renderImpactBlock(r.impact, { overflow: "impact.json beside this brief" })).toContain(`- and ${total - 8} more; impact.json beside this brief lists 192 of them`);
+  });
+  it("floors a seed's callers page when a file of another workspace package was not read (10)", async () => {
+    const manifest = (name: string, deps: Record<string, string>) => JSON.stringify({ name, version: "1.0.0", type: "module", ...(Object.keys(deps).length > 0 ? { dependencies: deps } : {}), exports: { ".": "./src/index.ts" } });
+    const core = (n: number) => `export function greetUnique(name: string): string {\n  return name + ${n};\n}\n`;
+    const root = makeRepo({
+      "package.json": JSON.stringify({ name: "acme", private: true }),
+      "pnpm-workspace.yaml": 'packages:\n  - "packages/*"\n',
+      "packages/core/package.json": manifest("@acme/core", {}),
+      "packages/core/src/index.ts": core(1),
+      "packages/app/package.json": manifest("@acme/app", { "@acme/core": "workspace:*" }),
+      "packages/app/src/use.ts": 'import { greetUnique } from "@acme/core";\nexport function hi(): string {\n  return greetUnique("a");\n}\n',
+    });
+    commitAll(root);
+    writeFiles(root, { "packages/core/src/index.ts": core(2) });
+    const change = await getChange({ repoRoot: root, scope: { uncommitted: true }, exclude: [] });
+    // The parse cap reads the change only: the caller in packages/app is left unread.
+    const graph = await buildGraph({ repoRoot: root, store: null, maxFiles: 2, maxOrderMs: 0, files: change.changedPaths, base: { sha: change.baseSha, files: change.files } });
+    expect(graph.status.notRead).toEqual([{ file: "packages/app/src/use.ts", reason: "parse-cap" }]);
+    const impact = detectImpact(graph, change);
+    const seed = impact.touched.find((id) => id.includes("greetUnique")) as string;
+    const floor = impact.unknown.seeds.find((x) => x.seed === seed);
+    expect(impact.unknown.floor).toBe(true);
+    expect(floor?.floor).toBe(true);
+    expect(floor?.reasons).toContain("1 file of its language in another project was not read");
+    await writePacket({ root, repoRoot: root, graph, impact, baseSha: change.baseSha, secrets: [] });
+    const page = JSON.parse(readFileSync(join(root, PACKET_DIR, `callers/${symbolKey(seed)}.json`), "utf8"));
+    expect(page.floor).toBe(true);
+    expect(page.reasons).toEqual(floor?.reasons);
   });
 });

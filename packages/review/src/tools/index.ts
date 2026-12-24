@@ -23,7 +23,7 @@ import { isAbsolute, join, posix } from "node:path";
 import { REDACTED, diffEntry, diffHunks, diffIndex, redactSecrets, redactSecretsKeepingLines, secretTexts } from "@openqodex/core";
 import type { Change } from "@openqodex/core";
 import { API_VERSION, PACKET_ROOT, query } from "@openqodex/graph";
-import type { Candidate, Graph, Item } from "@openqodex/graph";
+import type { Answer, Candidate, Graph, Item } from "@openqodex/graph";
 import { classify } from "../agents/trace.js";
 import type { ToolDefinition } from "../reviewer.js";
 import type { Admit } from "../scopes.js";
@@ -126,7 +126,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
 // a tool is asked for must pass it, the graph's packet folder aside (the
 // brief names it, and its files hold only what the scopes admit); a
 // listing and a search return only paths that pass it.
-export type ToolBox = { snapshotDir: string; change: Change; secrets: string[]; graph: Graph | null; graphNote: string | null; admit?: Admit };
+export type ToolBox = { snapshotDir: string; change: Change; secrets: string[]; graph: Graph | null; graphNote: string | null; queryCallers?: (symbol: string, file: string, limit: number) => Promise<Answer | null>; admit?: Admit };
 
 // One call, run or refused. `text` is the reply that goes into the
 // transcript; the other fields are the brain's log of it (ToolLogEntry
@@ -487,19 +487,34 @@ function readDiff(box: ToolBox, args: Args): Result {
   };
 }
 
-function findCallers(box: ToolBox, args: Args): Result {
+async function findCallers(box: ToolBox, args: Args): Promise<Result> {
   const symbol = str(args, "symbol", true);
   const file = str(args, "file", true);
   for (const v of [symbol, file]) if (isBad(v)) return badArgs(v.bad);
   const placed = placePath(box, "find_callers", file as string, "path", false);
   if ("refused" in placed) return placed.refused;
   const { rel } = placed;
-  if (box.graph === null) return refusal(`no code graph for this review${box.graphNote ? `: ${box.graphNote}` : ""}`, true, rel);
-  const g = box.graph;
-  const answer = query(
-    { graph: g, generation: g.status.generation, treeSha: null, builtAt: null, laterEditsKnown: false },
-    { apiVersion: API_VERSION, kind: "callers", target: { name: symbol as string, file: rel }, depth: 1, limit: MAX_CALLERS },
-  );
+  let answer: Answer;
+  if (box.queryCallers) {
+    const remote = await box.queryCallers(symbol as string, rel, MAX_CALLERS);
+    if (remote === null) {
+      return refusal(
+        box.graphNote
+          ? `the code graph worker stopped during this review: ${box.graphNote}`
+          : "the code graph worker stopped during this review; use read_file or search_code instead",
+        true,
+        rel,
+      );
+    }
+    answer = remote;
+  } else {
+    if (box.graph === null) return refusal(`no code graph for this review${box.graphNote ? `: ${box.graphNote}` : ""}`, true, rel);
+    const g = box.graph;
+    answer = query(
+      { graph: g, generation: g.status.generation, treeSha: null, builtAt: null, laterEditsKnown: false },
+      { apiVersion: API_VERSION, kind: "callers", target: { name: symbol as string, file: rel }, depth: 1, limit: MAX_CALLERS },
+    );
+  }
   if (answer.error !== null) {
     const options = Array.isArray(answer.target) ? answer.target.map((c: Candidate) => ` ${c.name} (${c.kind}) at ${c.file}:${c.line}`).join(";") : "";
     return refusal(answer.error.code === "not-found" ? `the code graph has no symbol ${symbol} in ${rel}` : `${answer.error.message}${options ? `:${options}` : ""}`, true, rel);
@@ -589,7 +604,7 @@ export async function runTool(box: ToolBox, name: string, raw: unknown): Promise
     else if (tool === "search_code") out = await searchCode(box, args);
     else if (tool === "list_files") out = listFiles(box, args);
     else if (tool === "read_diff_for_file") out = readDiff(box, args);
-    else out = findCallers(box, args);
+    else out = await findCallers(box, args);
   }
   const text = capBytes(redactSecrets(out.text, box.secrets), TOOL_REPLY_BYTES);
   // A path as the reviewer asked for it (an attempt outside) is redacted

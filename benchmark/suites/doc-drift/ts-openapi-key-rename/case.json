@@ -1,0 +1,57 @@
+{
+  "id": "ts-openapi-key-rename",
+  "guards": "renaming a JSON response field in a TypeScript handler without updating openapi.yaml is reported as documentation drift",
+  "language": "typescript",
+  "framework": "none",
+  "clean": false,
+  "bugs": [
+    {
+      "id": "stale-openapi-response-key",
+      "file": "src/orders.ts",
+      "lines": [
+        23,
+        23
+      ],
+      "also": [
+        {
+          "file": "src/orders.ts",
+          "lines": [
+            11,
+            11
+          ]
+        }
+      ],
+      "anchor": {
+        "line": 23,
+        "text": "amount_cents: order.totalCents,"
+      },
+      "mentions": [
+        "total_cents",
+        "amount_cents",
+        "openapi.yaml",
+        "openapi",
+        "schema"
+      ],
+      "kind": [
+        "bug",
+        "maintainability"
+      ],
+      "class": "contract-break",
+      "severity": "major",
+      "found_by": [
+        "reasoning"
+      ],
+      "truth": "handleGetOrder renamed the JSON response field total_cents to amount_cents, but openapi.yaml still declares total_cents as a required property of OrderResponse. Update openapi.yaml or keep total_cents to preserve the documented contract.",
+      "tags": [],
+      "evidence": [
+        {
+          "file": "openapi.yaml",
+          "lines": [
+            25,
+            39
+          ]
+        }
+      ]
+    }
+  ]
+}

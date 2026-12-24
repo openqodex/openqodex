@@ -6,13 +6,13 @@
 import { execFile } from "node:child_process";
 import { lstatSync, realpathSync, rmdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, sep } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { promisify } from "node:util";
 import type { ReviewerUsage } from "@openqodex/core";
 import { DELIVERY_ROW_BYTES, REVIEWER_TOOLS, REVIEWER_WEB_TOOLS } from "@openqodex/core";
 import { checkoutsDir } from "../checkouts.js";
-import { claudeHome } from "./homes.js";
-import { DEPTH_ENV, TIMED_OUT, findOnPath, killGroup, launch, onAllowlist, reviewerError, spawnGroup } from "./driver.js";
+import { fromEnv } from "./homes.js";
+import { DEPTH_ENV, SILENCE_TIMED_OUT, SILENCE_TIMEOUT_MS, START_UNCHECKED, TIMED_OUT, createSilenceWatchdog, findOnPath, killGroup, launch, onAllowlist, reviewerError, spawnGroup } from "./driver.js";
 import type { Detected, ReviewerDriver, ReviewerSession, StartOptions, Turn } from "./driver.js";
 import type { ToolCall } from "./trace.js";
 
@@ -30,9 +30,13 @@ export function claudeArgs(web: boolean, model: string | null = null, effort: st
     "-p",
     // One JSON event per line out, user messages as JSON lines in: the session
     // stays open between answers, so a correction round goes to the same session.
+    // Partial message events keep the 5-minute silence watchdog alive during
+    // long thinking blocks or replies with no tool calls, and are ignored by
+    // the event parser.
     "--output-format",
     "stream-json",
     "--verbose",
+    "--include-partial-messages",
     "--input-format",
     "stream-json",
     // Reading, searching and listing only (and the web, when allowed): no
@@ -97,6 +101,9 @@ const DETECT_TIMEOUT_MS = 20_000;
 const MAX_EVENT_LINE_CHARS = 16 * 1024 * 1024;
 const MAX_TRACE_CHARS = 8 * 1024 * 1024;
 const MAX_ANSWER_BYTES = 2 * 1024 * 1024;
+// A tool call or an answer before the start-up event passed its checks, or a
+// start-up event whose tool or MCP server list the driver cannot read.
+const UNCHECKED_START = `${START_UNCHECKED}: Claude Code gave no readable list of tools, MCP servers and memory. Update OpenQodex with openqodex update, and check your Claude Code version with claude --version.`;
 
 async function detect(repoRoot: string): Promise<Detected> {
   const bin = findOnPath("claude", [repoRoot, checkoutsDir()]);
@@ -104,7 +111,7 @@ async function detect(repoRoot: string): Promise<Detected> {
   const env = reviewerEnv();
   let version: string;
   try {
-    const { stdout } = await execFileAsync(...launch(bin, ["--version"]), { env, timeout: DETECT_TIMEOUT_MS });
+    const { stdout } = await execFileAsync(...launch(bin, ["--version"]), { env, timeout: DETECT_TIMEOUT_MS, windowsHide: true });
     version = /\d+\.\d+\.\d+/.exec(stdout)?.[0] ?? stdout.trim();
   } catch (error) {
     return { ok: false, missing: `claude --version failed: ${String((error as Error).message).split("\n")[0]}`, fix: "reinstall Claude Code" };
@@ -112,7 +119,7 @@ async function detect(repoRoot: string): Promise<Detected> {
   if (env.ANTHROPIC_API_KEY) return { ok: true, version, bin };
   let status: { loggedIn?: unknown } = {};
   try {
-    const { stdout } = await execFileAsync(...launch(bin, ["auth", "status"]), { env, timeout: DETECT_TIMEOUT_MS });
+    const { stdout } = await execFileAsync(...launch(bin, ["auth", "status"]), { env, timeout: DETECT_TIMEOUT_MS, windowsHide: true });
     status = JSON.parse(stdout) as { loggedIn?: unknown };
   } catch (error) {
     const out = (error as { stdout?: string }).stdout;
@@ -183,18 +190,34 @@ function removeSavedOutput(configDir: string, snapshotDir: string, sessionId: st
   }
 }
 
+// The value of the variable `name` in `env`, a plain copy of an environment.
+// On Windows a variable's name has no case and the copy keeps the case it
+// was set with, so there the name is matched ignoring ASCII case.
+function envValue(env: NodeJS.ProcessEnv, name: string, platform: NodeJS.Platform): string | undefined {
+  if (platform !== "win32") return env[name];
+  return Object.entries(env).find(([k]) => k.replace(/[a-z]+/g, (c) => c.toUpperCase()) === name)?.[1];
+}
+
+// The configuration folder the agent uses, read from the environment it
+// was given as init reads it; it saves its own output for the session there.
+// Claude Code joins a relative CLAUDE_CONFIG_DIR as given, so it lands in
+// its working folder, the snapshot. Without one it is .claude in the home
+// folder: on Windows USERPROFILE, which Claude Code reads, not the POSIX
+// HOME that Git Bash sets.
+export function claudeConfigDir(snapshotDir: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform, fallbackHome: string = homedir()): string {
+  const paths = platform === "win32" ? win32 : posix;
+  const dir = envValue(env, "CLAUDE_CONFIG_DIR", platform);
+  const home = (platform === "win32" ? envValue(env, "USERPROFILE", platform) : undefined) ?? envValue(env, "HOME", platform) ?? fallbackHome;
+  return fromEnv(dir && !paths.isAbsolute(dir) ? `${snapshotDir}${paths.sep}${dir}` : dir, paths) ?? paths.join(home, ".claude");
+}
+
 // Without a model, Claude Code's model comes from ANTHROPIC_MODEL, which
 // reviewerEnv passes on, else from its own default.
 function start(opts: StartOptions): ReviewerSession {
   const allowed = opts.web ? [...REVIEWER_TOOLS, ...REVIEWER_WEB_TOOLS] : REVIEWER_TOOLS;
   const env = reviewerEnv();
   const child = spawnGroup(opts.bin, claudeArgs(opts.web, opts.model ?? null, opts.effort ?? null), { cwd: opts.snapshotDir, env });
-  // The configuration folder the agent uses, read from the environment it
-  // was given as init reads it; it saves its own output for the session there.
-  // Claude Code joins a relative CLAUDE_CONFIG_DIR as given, so it lands in
-  // its working folder, the snapshot.
-  const relative = env.CLAUDE_CONFIG_DIR && !isAbsolute(env.CLAUDE_CONFIG_DIR) ? { ...env, CLAUDE_CONFIG_DIR: `${opts.snapshotDir}${sep}${env.CLAUDE_CONFIG_DIR}` } : env;
-  const configDir = claudeHome(env.HOME ?? homedir(), relative);
+  const configDir = claudeConfigDir(opts.snapshotDir, env);
   // Every tool call is kept from the moment the agent asks for it, whether or
   // not a result follows, and whichever turn or nesting it came from.
   const pending = new Map<string, ToolCall>();
@@ -212,8 +235,12 @@ function start(opts: StartOptions): ReviewerSession {
   const apiErrors = new Set<string>();
   let waiting: ((t: Turn) => void) | null = null;
   let exited = false;
+  // Set once a start-up event arrived and its tool, MCP and memory checks
+  // passed. The tools are fixed by the flags the process started with.
+  let checked = false;
 
   const finish = (finalText: string, why: string | null): void => {
+    watchdog.disarm();
     const done = waiting;
     waiting = null;
     const turn: Turn = { finalText, calls, usage, sessionId, failure: why, ...(models.length > 0 ? { models } : {}), own: sessionId === null ? null : { configDir, sessionId } };
@@ -224,26 +251,33 @@ function start(opts: StartOptions): ReviewerSession {
     done?.(turn);
   };
   const fail = (why: string): void => {
+    watchdog.disarm();
     failure ??= why;
     killGroup(child);
     finish("", failure);
   };
+  const watchdog = createSilenceWatchdog(opts.silenceTimeoutMs ?? SILENCE_TIMEOUT_MS, () => fail(SILENCE_TIMED_OUT));
   const timer = setTimeout(() => fail(TIMED_OUT), Math.max(0, opts.deadline - Date.now()));
   timer.unref();
 
   const onEvent = (e: Event): void => {
+    // Partial streaming deltas from --include-partial-messages keep the silence
+    // watchdog alive (via stdout data chunks) and carry nothing the trace or
+    // result parser reads.
+    if (e.type === "stream_event") return;
     // A hook can put text into the session: one that runs means the reviewer is not isolated.
     if (e.type === "system" && typeof e.subtype === "string" && e.subtype.startsWith("hook")) {
       return fail(`a hook ran in the reviewer session (${str(e.hook_name) ?? "unnamed"}); the reviewer is not isolated`);
     }
     if (e.type === "system" && e.subtype === "init") {
       sessionId = str(e.session_id);
-      const tools = Array.isArray(e.tools) ? (e.tools as unknown[]).map(String) : [];
-      const extra = tools.filter((t) => !allowed.includes(t));
-      const mcp = Array.isArray(e.mcp_servers) ? e.mcp_servers.length : 0;
+      if (!Array.isArray(e.tools) || !Array.isArray(e.mcp_servers)) return fail(UNCHECKED_START);
+      const extra = (e.tools as unknown[]).map(String).filter((t) => !allowed.includes(t));
+      const mcp = (e.mcp_servers as unknown[]).length;
       if (extra.length > 0) fail(`the reviewer started with tools it must not have: ${extra.join(", ")}`);
       else if (mcp > 0) fail("the reviewer started with MCP servers");
       else if (e.memory_paths !== undefined && e.memory_paths !== null) fail("the reviewer started with memory turned on");
+      else checked = true;
       return;
     }
     if (e.type === "rate_limit_event" && (e.rate_limit_info as { status?: unknown } | undefined)?.status === "rejected") apiErrors.add("rate_limit rejected");
@@ -252,6 +286,7 @@ function start(opts: StartOptions): ReviewerSession {
     if (e.type === "assistant" && Array.isArray(content)) {
       for (const c of content) {
         if (c.type !== "tool_use") continue;
+        if (!checked) return fail(UNCHECKED_START);
         const call: ToolCall = { tool: String(c.name), input: c.input, ok: true, read: null };
         traceChars += JSON.stringify(c.input ?? null).length;
         if (traceChars > MAX_TRACE_CHARS) return fail(`the reviewer stopped: its trace over ${MAX_TRACE_CHARS / 1024 / 1024} MB of tool input in one answer`);
@@ -284,12 +319,27 @@ function start(opts: StartOptions): ReviewerSession {
       const byModel = (e.modelUsage ?? {}) as Record<string, Record<string, unknown>>;
       models = Object.keys(byModel);
       const each = Object.values(byModel);
-      const sum = (key: string) => (each.length === 0 ? null : each.reduce((n, m) => n + (num(m[key]) ?? 0), 0));
-      const input = sum("inputTokens");
+      const sumAny = (key: string) => (each.length === 0 ? null : each.reduce((n, m) => n + (num(m[key]) ?? 0), 0));
+      const sumAll = (key: string): number | null => {
+        if (each.length === 0) return null;
+        let total = 0;
+        for (const m of each) {
+          const v = num(m[key]);
+          if (v === null) return null;
+          total += v;
+        }
+        return total;
+      };
+      const fresh = sumAll("inputTokens");
+      const cacheRead = sumAll("cacheReadInputTokens");
+      const cacheWrite = sumAll("cacheCreationInputTokens");
       usage = {
         turns: usage.turns + (num(e.num_turns) ?? 0),
-        input_tokens: input === null ? null : input + (sum("cacheReadInputTokens") ?? 0) + (sum("cacheCreationInputTokens") ?? 0),
-        output_tokens: sum("outputTokens"),
+        input_tokens: fresh === null ? null : fresh + (sumAny("cacheReadInputTokens") ?? 0) + (sumAny("cacheCreationInputTokens") ?? 0),
+        output_tokens: sumAll("outputTokens"),
+        ...(fresh !== null ? { fresh_input_tokens: fresh } : {}),
+        ...(cacheRead !== null ? { cache_read_tokens: cacheRead } : {}),
+        ...(cacheWrite !== null ? { cache_write_tokens: cacheWrite } : {}),
         cost_usd: num(e.total_cost_usd),
       };
       const answer = str(e.result) ?? "";
@@ -299,6 +349,7 @@ function start(opts: StartOptions): ReviewerSession {
         fail(reviewerError(said === "" ? null : said, str(e.subtype) ?? undefined, opts.secrets));
       }
       else if (Buffer.byteLength(answer, "utf8") > MAX_ANSWER_BYTES) fail(`the reviewer stopped: its answer over ${MAX_ANSWER_BYTES / 1024 / 1024} MB`);
+      else if (!checked) fail(UNCHECKED_START);
       else finish(answer, null);
     }
   };
@@ -307,6 +358,7 @@ function start(opts: StartOptions): ReviewerSession {
   child.stdout?.setEncoding("utf8");
   child.stdout?.on("data", (chunk: string) => {
     if (failure !== null) return;
+    if (chunk.length > 0) watchdog.touch();
     buf += chunk;
     for (let nl = buf.indexOf("\n"); nl !== -1 && failure === null; nl = buf.indexOf("\n")) {
       const line = buf.slice(0, nl);
@@ -324,11 +376,14 @@ function start(opts: StartOptions): ReviewerSession {
     if (failure !== null) buf = "";
   });
   // Read and dropped: it may hold the agent's view of the code.
-  child.stderr?.resume();
+  child.stderr?.on("data", (chunk: Buffer | string) => {
+    if (failure === null && chunk.length > 0) watchdog.touch();
+  });
   child.on("error", (e) => fail(`could not start the reviewer: ${e.message}`));
   child.on("exit", (code, signal) => {
     exited = true;
     clearTimeout(timer);
+    watchdog.disarm();
     if (waiting) fail(`the reviewer exited (${signal ?? `exit ${code}`}) before it answered`);
   });
   child.stdin?.on("error", () => {
@@ -348,6 +403,7 @@ function start(opts: StartOptions): ReviewerSession {
       if (failure !== null || exited) return Promise.resolve({ finalText: "", calls: [], usage, sessionId, failure: failure ?? "the reviewer is no longer running" });
       return new Promise((done) => {
         waiting = done;
+        watchdog.arm();
         child.stdin?.write(`${JSON.stringify({ type: "user", message: { role: "user", content: text } })}\n`);
       });
     },
@@ -355,10 +411,12 @@ function start(opts: StartOptions): ReviewerSession {
     // output goes here too, synchronously.
     kill(): void {
       clearTimeout(timer);
+      watchdog.disarm();
       stop();
     },
     async close(): Promise<void> {
       clearTimeout(timer);
+      watchdog.disarm();
       if (!exited) {
         child.stdin?.end();
         const gone = new Promise<void>((done) => child.once("exit", () => done()));

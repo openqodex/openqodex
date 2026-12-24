@@ -325,6 +325,17 @@ function savedOutput(own: OwnFiles | null, snapshot: string, raw: string): boole
   });
 }
 
+// The path of `real`, inside the snapshot, as git names it: "/" between its
+// parts, in the casing it was read with, "." for the snapshot itself. On
+// Windows the separator is `\`, so a read in a subfolder would never match
+// the changed file it read. A snapshot named with its trailing separator (a
+// drive root) keeps the first character of the path.
+export function snapshotRelPath(snapshot: string, real: string, fold: boolean, paths = { relative, sep }): string {
+  if ((fold ? paths.relative(snapshot.toLowerCase(), real.toLowerCase()) : paths.relative(snapshot, real)) === "") return ".";
+  const rel = real.slice(snapshot.endsWith(paths.sep) ? snapshot.length : snapshot.length + 1);
+  return paths.sep === "/" ? rel : rel.split(paths.sep).join("/");
+}
+
 // `own`: where the agent saves its own output for this session, or null.
 export function classify(snapshotDir: string, call: ToolCall, own: OwnFiles | null = null): TraceEntry {
   let snapshot = snapshotDir;
@@ -379,6 +390,6 @@ export function classify(snapshotDir: string, call: ToolCall, own: OwnFiles | nu
   if (ownPattern !== null) return { tool: call.tool, path: ownPattern, inside: false, range, ok: call.ok, own: true };
   const first = paths[0] ?? roots[0] ?? null;
   const real = first === null ? null : place(snapshot, call.read?.path ?? first);
-  const rel = real === null ? null : (fold ? relative(snapshot.toLowerCase(), real.toLowerCase()) : relative(snapshot, real)) === "" ? "." : real.slice(snapshot.length + 1);
+  const rel = real === null ? null : snapshotRelPath(snapshot, real, fold);
   return { tool: call.tool, path: rel, inside: true, range, ok: call.ok, ...(call.read?.byteRanges ? { byteRanges: call.read.byteRanges } : {}) };
 }

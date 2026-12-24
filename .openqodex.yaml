@@ -1,5 +1,7 @@
 # OpenQodex's own config for this repository.
 version: 1
+# Dogfood and contributor runs on this repository send no usage data.
+openqodex_telemetry: 0
 review:
   paths:
     # These folders hold bugs planted on purpose: the demo repository, the
@@ -10,4 +12,5 @@ review:
       - benchmark/outside/image/package-lock.json
       - packages/scanners/test/fixtures/**
       - benchmark/cases/**
+      - benchmark/suites/**
       - benchmark/results/**

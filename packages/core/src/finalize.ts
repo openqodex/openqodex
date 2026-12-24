@@ -26,7 +26,7 @@ import type {
   Severity,
   Verdict,
 } from "./types.js";
-import { OpenQodexError } from "./types.js";
+import { isScannerOrigin, OpenQodexError } from "./types.js";
 
 // The lowest confidence a finding may have unless the caller sets its own
 // floor (checkSubmission's confidenceFloor); a lens's higher floor still wins.
@@ -213,12 +213,21 @@ function checkInRepo(sub: AgentSubmission, lines: Map<string, number>, clean: (t
   });
 }
 
+const normalKeyTitle = (title: string) => title.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "") || title;
+
 // What makes two findings the same finding, for merging two reviewers'
 // findings, and for dedup here beside sameDefect: the file, the range, the
-// category, and the candidate, or the source when no candidate is cited, or
-// the title when neither is.
+// category, and the candidate, or the source (with normalized title when the
+// source is an uncited lens name so two distinct defects under one lens at
+// the same range stay apart), or the title when neither is cited.
 export function findingKey(f: Pick<ReportFinding, "file_path" | "line_number" | "line_end" | "category" | "candidate" | "source" | "title">): string {
-  const what = f.candidate ? `candidate\0${f.candidate}` : f.source ? `source\0${f.source}` : `title\0${f.title}`;
+  const what = f.candidate
+    ? `candidate\0${f.candidate}`
+    : f.source?.startsWith("lens:")
+      ? `source\0${f.source}\0title\0${normalKeyTitle(f.title)}`
+      : f.source
+        ? `source\0${f.source}`
+        : `title\0${f.title}`;
   return [f.file_path, f.line_number, f.line_end, f.category, what].join("\0");
 }
 
@@ -558,13 +567,76 @@ const submissionV2Schema = z.object({
   dropped: z.array(z.object({ candidate: z.string().min(1), reason: z.string().min(1), file_path: z.string().min(1), line_number: z.number().int().min(1) })),
 });
 
+// The command-line tool's one-step answer may tier each finding; one left
+// untiered is a finding. Without the tier the field is dropped, as before.
+const submissionV2TieredSchema = submissionV2Schema.extend({ findings: z.array(findingV2Schema.extend({ tier: z.enum(["finding", "observation"]).optional() })) });
+
+// The most observations a report lists; the rest are counted as omitted.
+const MAX_OBSERVATIONS = 12;
+
 export const MAX_SENTENCE_WORDS = 20;
-export const FIELD_SENTENCE_LIMITS = { problem: 3, consequence: 2, fix: 2 } as const;
+export const FIELD_SENTENCE_LIMITS = { problem: 2, consequence: 1, fix: 1 } as const;
 const EM_DASH = String.fromCharCode(0x2014);
+const LINE_BREAK = /[\r\n]/;
 // Every C0 and C1 control character, line breaks and tabs included: a prose
 // field is one line of plain text.
 // oxlint-disable-next-line no-control-regex
 const CONTROL_CHAR = /[\u0000-\u001f\u007f-\u009f]/;
+
+// Strip inline backtick spans (`...`) and double-quoted snippets ("...")
+// before checking prose em dashes, so quoting source code that contains an em
+// dash does not trigger a false prose rejection while apostrophes and raw
+// control characters never bypass plain-text checks.
+function stripQuotedCodeSpans(text: string): string {
+  let out = "";
+  for (let i = 0; i < text.length; ) {
+    const ch = text[i]!;
+    if (ch === "`") {
+      let ticks = 1;
+      while (i + ticks < text.length && text[i + ticks] === "`") ticks++;
+      let close = -1;
+      for (let j = i + ticks; j <= text.length - ticks; j++) {
+        if (text[j] !== "`") continue;
+        let run = 1;
+        while (j + run < text.length && text[j + run] === "`") run++;
+        if (run === ticks) {
+          close = j;
+          break;
+        }
+        j += run - 1;
+      }
+      if (close !== -1) {
+        out += " ";
+        i = close + ticks;
+        continue;
+      }
+      out += text.slice(i, i + ticks);
+      i += ticks;
+      continue;
+    }
+    if (ch === '"') {
+      let close = -1;
+      for (let j = i + 1; j < text.length; j++) {
+        if (text[j] === "\\") {
+          j++;
+          continue;
+        }
+        if (text[j] === '"') {
+          close = j;
+          break;
+        }
+      }
+      if (close !== -1) {
+        out += " ";
+        i = close + 1;
+        continue;
+      }
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
 
 const BUILTIN_SCANNERS = ["semgrep", "gitleaks", "sqllint", "osv-scanner", "actionlint", "hadolint", "shellcheck", "ruff", "brakeman", "rubocop", "bandit", "oxlint", "golangci", "zizmor", "trivy", "squawk", "kube-linter", "tflint", "kubeconform", "cargo-deny", "checkov", "sqlfluff"];
 
@@ -602,22 +674,43 @@ export function scannerTerms(scan: ScanResult): { term: string; re: RegExp; what
   return terms;
 }
 
-// The mechanical style rules of one prose field. `banned` is null for text
-// that may name a scanner (a dropped candidate's reason).
-export function proseErrors(at: string, text: string, banned: ReturnType<typeof scannerTerms> | null, sentenceLimit: number | null): string[] {
+// The rules of a field pasted on one line: no em dash in prose, and no control
+// character or line break anywhere. Backticked or double-quoted code snippets
+// may quote an em dash from source code; raw control characters are never
+// allowed anywhere because code quotes use escape text (such as \x00).
+export function plainTextErrors(at: string, text: string): string[] {
   const errors: string[] = [];
-  if (text.includes(EM_DASH)) errors.push(`${at}: has an em dash; use a comma, a colon or a full stop`);
-  if (CONTROL_CHAR.test(text)) errors.push(`${at}: has a control character or a line break; write one line of plain text`);
-  const parts = sentences(text);
-  if (sentenceLimit !== null && parts.length > sentenceLimit) errors.push(`${at}: has ${parts.length} sentences; the limit is ${sentenceLimit}`);
-  parts.forEach((s, i) => {
-    const n = wordCount(s);
-    if (n > MAX_SENTENCE_WORDS) errors.push(`${at}: sentence ${i + 1} has ${n} words; the limit is ${MAX_SENTENCE_WORDS}`);
-  });
+  const prose = stripQuotedCodeSpans(text);
+  if (prose.includes(EM_DASH)) errors.push(`${at}: has an em dash; use a comma, a colon or a full stop`);
+  if (LINE_BREAK.test(text) || CONTROL_CHAR.test(text)) errors.push(`${at}: has a control character or a line break; write one line of plain text`);
+  return errors;
+}
+
+// The mechanical style rules of one prose field that reject an answer.
+// `banned` is null for text that may name a scanner (a dropped candidate's
+// reason).
+export function proseErrors(at: string, text: string, banned: ReturnType<typeof scannerTerms> | null): string[] {
+  const errors = plainTextErrors(at, text);
   for (const b of banned ?? []) {
     if (b.re.test(text)) errors.push(`${at}: names the ${b.what} "${b.term}"; describe the problem in your own words, the source is shown on its own line`);
   }
   return errors;
+}
+
+// The length the brief asks for: MAX_SENTENCE_WORDS words a sentence, and at
+// most `sentenceLimit` sentences. A long field never rejects an answer by
+// itself. A correction round costs more than the extra words, and a verifier
+// out of rounds drops a real bug. These notes go only with a round that
+// another error forces.
+export function lengthNotes(at: string, text: string, sentenceLimit: number | null): string[] {
+  const notes: string[] = [];
+  const parts = sentences(text);
+  if (sentenceLimit !== null && parts.length > sentenceLimit) notes.push(`${at}: has ${parts.length} sentences; the limit is ${sentenceLimit}`);
+  parts.forEach((s, i) => {
+    const n = wordCount(s);
+    if (n > MAX_SENTENCE_WORDS) notes.push(`${at}: sentence ${i + 1} has ${n} words; the limit is ${MAX_SENTENCE_WORDS}`);
+  });
+  return notes;
 }
 
 // The scanner candidates a reviewer must raise or drop: those no disabled
@@ -628,8 +721,9 @@ export function requiredCandidates(scan: ScanResult, config: Config): Candidate[
 }
 
 // `required`: the candidates that need a disposition (requiredCandidates);
-// `disposed`: how many of them have exactly one.
-export type SubmissionCheck = { ok: true; report: Report; required: number; disposed: number } | { ok: false; errors: string[]; required: number; disposed: number };
+// `disposed`: how many of them have exactly one. `notes`: the length notes
+// (lengthNotes) of a rejected answer, never a reason to reject it.
+export type SubmissionCheck = { ok: true; report: Report; required: number; disposed: number } | { ok: false; errors: string[]; notes: string[]; required: number; disposed: number };
 
 // Checks a version 2 submission with no model and returns every rejection at
 // once, numbered, so the reviewer can fix them all in one round; or the
@@ -654,14 +748,21 @@ export function checkSubmission(args: {
   // their lines: merging them could move a counted finding into the
   // observations.
   verified?: boolean;
+  // Set for the command-line tool's one-step review: a finding may carry
+  // `tier: "observation"`. An observation at its floor goes to
+  // `observations`, kept whatever review.severity_threshold says and never
+  // counted; one under its floor goes to `low_confidence`. Left out, the
+  // answer has no tier and the report no observations.
+  tier?: boolean;
 }): SubmissionCheck {
   const { change, scan, manifest, config } = args;
   const clean = (text: string) => redactByFingerprint(text, scan.secretFingerprints);
   const errors: string[] = [];
+  const notes: string[] = [];
   const live = requiredCandidates(scan, config);
-  const done = (disposed: number): SubmissionCheck => ({ ok: false, errors: errors.map((e, i) => `${i + 1}. ${clean(e)}`), required: live.length, disposed });
+  const done = (disposed: number): SubmissionCheck => ({ ok: false, errors: errors.map((e, i) => `${i + 1}. ${clean(e)}`), notes: notes.map(clean), required: live.length, disposed });
 
-  const parsed = submissionV2Schema.safeParse(args.submission);
+  const parsed = (args.tier ? submissionV2TieredSchema : submissionV2Schema).safeParse(args.submission) as ReturnType<typeof submissionV2TieredSchema.safeParse>;
   if (!parsed.success) {
     for (const issue of parsed.error.issues) errors.push(`${formatPath(issue.path)}: ${issue.message}`);
     return done(0);
@@ -679,8 +780,12 @@ export function checkSubmission(args: {
   sub.findings.forEach((f, i) => {
     const at = `findings[${i}] ("${f.title}")`;
     if (f.line_end !== undefined && f.line_end < f.line_number) errors.push(`${at}.line_end: it is before line_number`);
-    errors.push(...proseErrors(`${at}.title`, f.title, banned, null));
-    for (const field of ["problem", "consequence", "fix"] as const) errors.push(...proseErrors(`${at}.${field}`, f[field], banned, FIELD_SENTENCE_LIMITS[field]));
+    errors.push(...proseErrors(`${at}.title`, f.title, banned));
+    notes.push(...lengthNotes(`${at}.title`, f.title, null));
+    for (const field of ["problem", "consequence", "fix"] as const) {
+      errors.push(...proseErrors(`${at}.${field}`, f[field], banned));
+      notes.push(...lengthNotes(`${at}.${field}`, f[field], FIELD_SENTENCE_LIMITS[field]));
+    }
     const src = f.source ?? null;
     if (src !== null && !tokens.has(src) && !(src.startsWith("lens:") && lenses.has(src.slice("lens:".length)))) {
       errors.push(`${at}.source: "${src}" is neither a candidate token in this review nor a listed pattern; use one of those or null`);
@@ -708,7 +813,8 @@ export function checkSubmission(args: {
     const at = `dropped[${j}] (${d.candidate})`;
     if (!byId.has(d.candidate)) errors.push(`${at}: "${d.candidate}" is not a candidate in this review`);
     else dispose(d.candidate);
-    errors.push(...proseErrors(`${at}.reason`, d.reason, null, 2));
+    errors.push(...proseErrors(`${at}.reason`, d.reason, null));
+    notes.push(...lengthNotes(`${at}.reason`, d.reason, 2));
     const count = args.lineCount(d.file_path);
     if (count === null) errors.push(`${at}: ${d.file_path} is not a file in the code under review; cite the line that shows why`);
     else if (d.line_number > count) errors.push(`${at}: it cites line ${d.line_number} of ${d.file_path}, which has ${count} lines`);
@@ -723,18 +829,11 @@ export function checkSubmission(args: {
   if (errors.length > 0) return done(disposed);
 
   const floors = new Map(manifest.lenses.map((l) => [l.name, l.confidenceFloor]));
-  const findings: ReportFinding[] = [];
-  const possible: ReportFinding[] = [];
-  const lowConfidence: Report["low_confidence"] = [];
-  for (const f of sub.findings) {
-    const source = f.source ?? null;
-    if (disabled(source, config)) continue;
+  const floorOf = (source: string | null): number => {
     const lensFloor = source?.startsWith("lens:") ? floors.get(source.slice("lens:".length)) : undefined;
-    const floor = Math.max(args.confidenceFloor ?? GLOBAL_CONFIDENCE_FLOOR, lensFloor ?? 0);
-    if (f.confidence < floor && f.confidence < POSSIBLE_CONFIDENCE_FLOOR) {
-      lowConfidence.push({ title: f.title, file_path: f.file_path, confidence: f.confidence, floor });
-      continue;
-    }
+    return Math.max(args.confidenceFloor ?? GLOBAL_CONFIDENCE_FLOOR, lensFloor ?? 0);
+  };
+  const toFinding = (f: (typeof sub.findings)[number]): ReportFinding => {
     let rule: RuleCitation | null = null;
     const problem = f.rule ? ruleProblem(f.rule, args.instructionFiles ?? []) : null;
     // A finding stands on its own evidence: a citation that does not hold is
@@ -744,7 +843,7 @@ export function checkSubmission(args: {
       const source = (args.instructionFiles ?? []).find((file) => file.path === path)?.source;
       rule = { file: path, heading: f.rule.heading ?? null, quote: unquoted(f.rule.quote).trim(), ...(source ? { source } : {}) };
     }
-    (f.confidence < floor ? possible : findings).push({
+    return {
       origin: "agent",
       severity: f.severity,
       category: f.category,
@@ -755,14 +854,39 @@ export function checkSubmission(args: {
       title: f.title,
       description: `${f.problem} ${f.consequence} ${f.fix}`,
       suggested_change: f.suggested_change ?? null,
-      source,
+      source: f.source ?? null,
       candidate: f.candidate ?? null,
       notes: [...fixedNotes(byId.get(f.candidate ?? "")), ...(problem !== null ? [`Rule citation dropped: ${problem}`] : [])],
       problem: f.problem,
       consequence: f.consequence,
       fix: f.fix,
       ...(rule ? { rule } : {}),
-    });
+    };
+  };
+  // Only a tiered answer (args.tier) holds observations.
+  const observed = sub.findings.filter((f) => f.tier === "observation");
+  const findings: ReportFinding[] = [];
+  const possible: ReportFinding[] = [];
+  const lowConfidence: Report["low_confidence"] = [];
+  for (const f of observed.length === 0 ? sub.findings : sub.findings.filter((f) => f.tier !== "observation")) {
+    const source = f.source ?? null;
+    if (disabled(source, config)) continue;
+    const floor = floorOf(source);
+    if (f.confidence < floor && f.confidence < POSSIBLE_CONFIDENCE_FLOOR) {
+      lowConfidence.push({ title: f.title, file_path: f.file_path, confidence: f.confidence, floor });
+      continue;
+    }
+    (f.confidence < floor ? possible : findings).push(toFinding(f));
+  }
+  // An observation needs a finding's floor, as in the staged review; under
+  // it, it is neither shown nor a possible issue.
+  const observations: ReportFinding[] = [];
+  for (const f of observed) {
+    if (disabled(f.source ?? null, config)) continue;
+    const floor = floorOf(f.source ?? null);
+    // wording: session
+    if (f.confidence < floor) lowConfidence.push({ title: f.title, file_path: f.file_path, confidence: f.confidence, floor, reason: "observation under the floor" });
+    else observations.push(toFinding(f));
   }
   const droppedBy = new Map(sub.dropped.map((d) => [d.candidate, d]));
   const same = args.verified ? keptApart : sameDefect;
@@ -778,6 +902,19 @@ export function checkSubmission(args: {
     lowConfidence.push({ title: f.title, file_path: f.file_path, confidence: f.confidence!, floor });
     return false;
   });
+  // An observation that is one defect with a finding or a possible issue is
+  // that item, never also an observation. Scanner-origin observations below
+  // the severity threshold (without an explicit repo rule) go to
+  // below_threshold instead of surfacing as observations.
+  const uncountedObs = uncounted(dedup(observations, same), [...deduped, ...keptPossible], same);
+  const visibleObs: ReportFinding[] = [];
+  let hiddenObs = 0;
+  for (const obs of uncountedObs) {
+    if (isScannerOrigin(obs) && !obs.rule && !shown(obs, config, own)) hiddenObs++;
+    else visibleObs.push(obs);
+  }
+  const ranked = visibleObs
+    .sort((a, b) => severityRank(b.severity) - severityRank(a.severity) || (b.confidence ?? 0) - (a.confidence ?? 0));
   const report: Report = {
     version: 1,
     kind: "review",
@@ -790,7 +927,7 @@ export function checkSubmission(args: {
     summary: sub.summary,
     findings: kept,
     possible: keptPossible,
-    below_threshold: deduped.length - kept.length,
+    below_threshold: deduped.length - kept.length + hiddenObs,
     outside_change: outsideFromScan(scan, change),
     low_confidence: lowConfidence,
     not_reviewed: [],
@@ -803,6 +940,7 @@ export function checkSubmission(args: {
     scanners: scan.scanners,
     not_reviewed_paths: change.notReviewed,
     stats: change.stats,
+    ...(args.tier ? { observations: ranked.slice(0, MAX_OBSERVATIONS), observations_omitted: Math.max(0, ranked.length - MAX_OBSERVATIONS) } : {}),
   };
   const out = redactAll(report, clean);
   keptPossible.forEach((f, i) => {
@@ -826,13 +964,20 @@ function fixedNotes(c: Candidate | undefined): string[] {
 
 const OUTSIDE_TREE_NOTE = "In the tree before this change.";
 const OUTSIDE_LOCKFILE_NOTE = "OpenQodex matched no changed line of this lockfile to this advisory.";
+const OUTSIDE_BASE_NOTE = "Already in the base lockfile before this change.";
 
 export function outsideFromScan(scan: ScanResult, change: Change): ReportFinding[] {
   const changed = new Set(change.files.map((f) => f.path));
   return (scan.outside ?? []).map((c) => ({
     ...candidateFinding(c),
     candidate: null,
-    notes: [changed.has(c.filePath) ? OUTSIDE_LOCKFILE_NOTE : OUTSIDE_TREE_NOTE],
+    notes: [
+      c.outsideReason === "base_advisory"
+        ? OUTSIDE_BASE_NOTE
+        : changed.has(c.filePath)
+          ? OUTSIDE_LOCKFILE_NOTE
+          : OUTSIDE_TREE_NOTE,
+    ],
   }));
 }
 

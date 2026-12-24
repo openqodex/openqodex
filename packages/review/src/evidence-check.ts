@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { lineFragments, FIELD_SENTENCE_LIMITS, FINDER_CONFIDENCE_FLOOR, diffEntry, diffHunks, proseErrors, scannerTerms } from "@openqodex/core";
-import type { Change, EvidenceCitation, FindAnswer, FindCandidate, ReviewUnit, ScanResult, VerifyAnswer, VerifyBatch } from "@openqodex/core";
+import { lineFragments, FIELD_SENTENCE_LIMITS, FINDER_CONFIDENCE_FLOOR, HUNK_CONTEXT_ROWS, diffEntry, diffHunks, diffIndex, lengthNotes, plainTextErrors, proseErrors, scannerCategory, scannerTerms, sentences } from "@openqodex/core";
+import type { Change, EvidenceCitation, FindAnswer, FindCandidate, FindPass, HunkRef, InstructionFile, ReviewUnit, ScanResult, VerifyAnswer, VerifyBatch, VerifyCandidate, VerifyVerdict } from "@openqodex/core";
 
 import type { FragmentRead as SnapshotText } from "./line-fragments.js";
 
@@ -34,7 +34,7 @@ const severity = z.enum(["critical", "major", "minor", "nitpick", "info"]);
 const category = z.enum(["bug", "security", "performance", "maintainability", "style"]);
 const citation = z.object({ file_path: z.string().min(1), line_number: line, quote: z.string().min(1), removed: z.literal(true).optional() });
 const candidate = z.object({ severity, category, confidence: z.number().min(FINDER_CONFIDENCE_FLOOR).max(1), file_path: z.string().min(1), line_number: line, line_end: line.optional(), title: z.string().min(1), claim: z.string().min(1), evidence: z.array(citation).min(1).max(3), lens: z.string().nullable().optional() });
-const findSchema = z.object({ version: z.literal("find-1"), change_id: z.string(), unit: z.string(), examined: z.array(z.string()), analysis: z.array(z.object({ hunk: z.string(), changed: z.string().min(1), could_break: z.string().min(1) })), candidates: z.array(candidate) });
+const findSchema = z.object({ version: z.literal("find-2"), change_id: z.string(), unit: z.string(), examined: z.array(z.string()), analysis: z.array(z.object({ hunks: z.array(z.string()).min(1), changed: z.string().min(1), could_break: z.string().min(1), outcome: z.enum(["candidate", "ruled_out"]), why: z.string().nullable().optional() })), candidates: z.array(candidate) });
 const verdict = z.object({ id: z.string().min(1), verdict: z.enum(["confirmed", "refuted", "unresolved"]), reason: z.string().min(1), duplicate_of: z.string().nullable().optional(), severity, category, confidence: z.number().min(0).max(1), file_path: z.string().min(1), line_number: line, line_end: line.optional(), title: z.string(), problem: z.string(), consequence: z.string(), fix: z.string(), suggested_change: z.string().nullable().optional(), tier: z.enum(["finding", "observation"]), rule: z.object({ file: z.string().min(1), heading: z.string().min(1).nullable().default(null), quote: z.string().min(1) }).nullable().optional(), relied_on: z.array(z.object({ file_path: z.string().min(1), line_number: line })).nullable().optional() });
 const verifySchema = z.object({ version: z.literal("verify-1"), change_id: z.string(), verdicts: z.array(verdict) });
 const sameChange = (id: string, change: Change) => id === change.id || id === change.shortId;
@@ -220,37 +220,622 @@ export function evidenceCacheBytes(read: SnapshotText): number {
   return shortRows.get(read)?.bytes ?? 0;
 }
 
-export type RejectedEvidence = { candidate: FindCandidate; errors: string[] };
-export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change, snapshotText: SnapshotText, lenses: readonly string[] = []): { answer: FindAnswer; errors: string[]; answerErrors: string[]; rejected: RejectedEvidence[]; parsed: boolean } {
+// Whether a candidate sits in or beside a hunk (on a context row the brief
+// shows), or cites one: a removed line inside a deletion's old range, or any
+// file of a digest unit.
+function namesHunk(c: FindCandidate, id: string, unit: ReviewUnit, change: Change): boolean {
+  if (unit.digest?.id === id) return unit.files.includes(c.file_path) || c.evidence.some((e) => unit.files.includes(e.file_path));
+  const h: HunkRef | undefined = unit.hunks.find((h) => h.id === id);
+  if (!h) return false;
+  const oldPath = change.files.find((f) => f.path === h.path)?.oldPath;
+  const near = (from: number, to: number) => from <= h.end + HUNK_CONTEXT_ROWS && to >= h.start - HUNK_CONTEXT_ROWS;
+  const old = h.old ?? (typeof h.deletion === "object" ? [h.deletion.oldStart, h.deletion.oldEnd] : null);
+  if (c.file_path === h.path && near(c.line_number, c.line_end ?? c.line_number)) return true;
+  return c.evidence.some((e) => e.removed
+    // A deletion with no old range accepts any removed line of its file.
+    ? (e.file_path === h.path || e.file_path === oldPath) && (old ? e.line_number >= old[0] && e.line_number <= old[1] : Boolean(h.deletion))
+    : e.file_path === h.path && near(e.line_number, e.line_number));
+}
+
+export type RejectedEvidence = { candidate: FindCandidate; errors: string[]; reasons: string[] };
+export type UnsupportedAnalysis = { hunks: string[]; error: string };
+// The finder gets all errors for correction. Only `answerErrors` reject the whole answer.
+// `unsupported`: analysis entries whose only matching candidates failed validation;
+// callers still ask for a correction and can keep valid findings as a fallback.
+// `notes`: the claims' length notes (lengthNotes), never a reason to reject.
+export function checkFindAnswer(value: unknown, unit: ReviewUnit, change: Change, snapshotText: SnapshotText, lenses: readonly string[] = [], opts?: { pass?: FindPass }): { answer: FindAnswer; errors: string[]; notes: string[]; answerErrors: string[]; unsupported: UnsupportedAnalysis[]; rejected: RejectedEvidence[]; parsed: boolean } {
   const parsed = findSchema.safeParse(value);
-  if (!parsed.success) return { answer: { version: "find-1", change_id: change.id, unit: unit.id, examined: [], analysis: [], candidates: [] }, errors: shapeErrors(parsed.error), answerErrors: shapeErrors(parsed.error), rejected: [], parsed: false };
+  if (!parsed.success) return { answer: { version: "find-2", change_id: change.id, unit: unit.id, examined: [], analysis: [], candidates: [] }, errors: shapeErrors(parsed.error), notes: [], answerErrors: shapeErrors(parsed.error), unsupported: [], rejected: [], parsed: false };
   const answer = parsed.data;
+  const deep = opts?.pass === "deep";
   const errors: string[] = [];
+  const notes: string[] = [];
   if (!sameChange(answer.change_id, change)) errors.push(`change_id: use ${change.shortId}`);
   if (answer.unit !== unit.id) errors.push(`unit: use ${unit.id}`);
-  const required = unit.digest ? [{ id: unit.digest.id, path: unit.files[0], start: 0, end: 0 }] : unit.hunks;
-  for (const h of required) {
-    if (!answer.examined.includes(h.id)) errors.push(`hunk ${h.id} of ${h.path}:${h.start}-${h.end} was not examined`);
-    if (!answer.analysis.some((a) => a.hunk === h.id)) errors.push(`analysis: hunk ${h.id} of ${h.path}:${h.start}-${h.end} needs its analysis`);
+  const all = unit.digest
+    ? [{ id: unit.digest.id, path: unit.files[0], start: 0, end: 0, exempt: unit.hunks.length > 0 && unit.hunks.every((h) => h.exempt) }]
+    : unit.hunks;
+  const required = all.filter((h) => !h.exempt);
+  // `examined` is the finder's account of every required hunk; the delivery check
+  // proves each one reached it. Membership checks run against all unit hunks so
+  // a diligent finder that lists an exempt hunk passes with zero errors.
+  // The optional deep pass skips the full-coverage examined check because Pass 1
+  // already proved complete hunk coverage for this unit.
+  if (!deep) {
+    for (const h of required) if (!answer.examined.includes(h.id)) errors.push(`hunk ${h.id} of ${h.path}:${h.start}-${h.end} was not examined`);
   }
-  for (const id of [...answer.examined, ...answer.analysis.map((a) => a.hunk)]) if (!required.some((h) => h.id === id)) errors.push(`hunk ${id} is not in unit ${unit.id}`);
+  for (const id of new Set(answer.examined.filter((id, i) => answer.examined.indexOf(id) !== i))) errors.push(`examined: hunk ${id} is listed more than once`);
+  for (const id of [...answer.examined, ...answer.analysis.flatMap((a) => a.hunks)]) if (!all.some((h) => h.id === id)) errors.push(`hunk ${id} is not in unit ${unit.id}`);
+  const validCandidates: FindCandidate[] = [];
   const rejected: RejectedEvidence[] = [];
   expectCitations(snapshotText, answer.candidates.flatMap((c) => c.evidence));
   answer.candidates.forEach((c, i) => {
     if (c.lens && !lenses.includes(c.lens)) c.lens = null;
-    const candidateErrors = proseErrors(`candidates[${i}].claim`, c.claim, null, FIELD_SENTENCE_LIMITS.problem);
+    // The verifier's brief pastes the title and the claim on one line each.
+    const titleErrors = plainTextErrors(`candidates[${i}].title`, c.title);
+    const claimErrors = plainTextErrors(`candidates[${i}].claim`, c.claim);
+    const candidateErrors = [...titleErrors, ...claimErrors];
+    const reasons: string[] = [];
+    if (titleErrors.length) reasons.push("invalid title");
+    if (claimErrors.length) reasons.push("invalid claim");
+    notes.push(...lengthNotes(`candidates[${i}].claim`, c.claim, FIELD_SENTENCE_LIMITS.problem));
     if (!change.files.some((f) => f.path === c.file_path && f.status === "deleted")) {
       const error = citedLineError(snapshotText, c.file_path, c.line_number);
-      if (error) candidateErrors.push(`candidates[${i}].file_path: ${c.file_path}: ${error}`);
+      if (error) {
+        candidateErrors.push(`candidates[${i}].file_path: ${c.file_path}: ${error}`);
+        reasons.push("invalid location");
+      }
     }
-    if (c.line_end !== undefined && c.line_end < c.line_number) candidateErrors.push(`candidates[${i}].line_end: it is before line_number`);
+    if (c.line_end !== undefined && c.line_end < c.line_number) {
+      candidateErrors.push(`candidates[${i}].line_end: it is before line_number`);
+      reasons.push("reversed line range");
+    }
+    let badEvidence = false;
     for (const e of c.evidence) {
       const error = checkEvidence(e, snapshotText, change);
-      if (error) candidateErrors.push(`candidates[${i}]: ${error}`);
+      if (error) {
+        candidateErrors.push(`candidates[${i}]: ${error}`);
+        badEvidence = true;
+      }
     }
-    if (candidateErrors.length) rejected.push({ candidate: c, errors: candidateErrors });
+    if (badEvidence) reasons.push("evidence not found");
+    if (candidateErrors.length) rejected.push({ candidate: c, errors: candidateErrors, reasons });
+    else validCandidates.push(c);
   });
-  return { answer, errors: [...errors, ...rejected.flatMap((r) => r.errors)], answerErrors: errors, rejected, parsed: true };
+  // A rejected candidate never reaches the verifier, so it cannot back the analysis.
+  const analysis: FindAnswer["analysis"] = [];
+  const unsupported: UnsupportedAnalysis[] = [];
+  for (const a of answer.analysis) {
+    const ids = a.hunks.join(", ");
+    if (a.outcome === "ruled_out" && !a.why?.trim()) errors.push(`analysis for ${ids} is ruled_out and needs \`why\`, one sentence`);
+    const matches = (c: FindCandidate) => a.hunks.some((id) => namesHunk(c, id, unit, change));
+    if (a.outcome === "candidate" && !validCandidates.some(matches)) {
+      const error = `analysis for ${ids} says candidate, and no valid candidate names those hunks`;
+      // When every matching candidate failed evidence validation, keep the error
+      // for correction and report it in `unsupported` so callers can retry without
+      // discarding independent valid candidates in the same unit. An entry that
+      // never had any matching candidate still rejects the whole answer.
+      if (rejected.some((r) => matches(r.candidate))) {
+        unsupported.push({ hunks: [...a.hunks], error });
+        continue;
+      }
+      errors.push(error);
+    }
+    analysis.push(a);
+  }
+  return { answer: { ...answer, analysis }, errors: [...errors, ...unsupported.map((u) => u.error), ...rejected.flatMap((r) => r.errors)], notes, answerErrors: errors, unsupported, rejected, parsed: true };
+}
+
+// Prose files and comment syntax by file kind, matching neighbourhood.ts.
+const PROSE = /\.(?:md|markdown|mdx|txt|text|rst|adoc|asciidoc|org)$|(?:^|\/)(?:LICEN[CS]E|COPYING|NOTICE|AUTHORS|CHANGELOG|README)(?:\.[^/]*)?$/i;
+const SLASH_COMMENTS = /\.(?:[cm]?[jt]sx?|java|kts?|scala|groovy|go|rs|swift|c|cc|cpp|cxx|h|hh|hpp|cs|php|dart|mm|proto|zig|sol)$/i;
+const HASH_COMMENTS = /\.(?:py|pyi|rb|sh|bash|zsh|fish|pl|pm|r|ex|exs|nim|cr|jl|ps1|tcl|mk|cmake|ya?ml|toml|ini|cfg|conf|properties|env)$|(?:^|\/)(?:Makefile|Dockerfile|Rakefile|Gemfile|\.env(?:\.[^/]*)?)$/i;
+const UNQUOTED_VALUE_CONFIG = /\.(?:ya?ml|ini|cfg|conf|properties|env)$|(?:^|\/)\.env(?:\.[^/]*)?$/i;
+const DASH_COMMENTS = /\.(?:sql|lua|hs|elm)$/i;
+const HTML_COMMENTS = /\.(?:html?|xml|svg|vue|svelte)$/i;
+const PYTHON_FILE = /\.pyi?$/i;
+const JS_TS_FILE = /\.[cm]?[jt]sx?$/i;
+const GO_FILE = /\.go$/i;
+const TRIPLE_DOUBLE = /\.(?:py|pyi|java|kts?|scala|groovy|swift|cs|dart)$/i;
+const TRIPLE_SINGLE = /\.(?:py|pyi|groovy|dart)$/i;
+const PY_DOCSTRING_OPEN = /^\s*(?:[rRuUfFbB]{0,2})("""|''')/;
+const PY_CONT_END = /(?:[=([{,+\\]|\b(?:return|yield|raise|assert))\s*$/;
+const DECLARED_DESIGN_START = /^\s*(?:[-*+>#]\s*)*(?:\*\*|__|[*_`([])*\s*declared\s+design\s*(?:\*\*|__|[*_`)\]])*\s*:/i;
+const DECLARED_DESIGN_ANY = /\bdeclared\s+design\s*(?:\*\*|__|[*_`)\]])*\s*:/i;
+const REASON_REF = /(?<![A-Za-z0-9_./\\-])([A-Za-z0-9_./\\-]*[A-Za-z0-9_][A-Za-z0-9_./\\-]*):(\d+)\b/g;
+const REASON_QUOTES = /"([^"\r\n]+)"|`([^`\r\n]+)`|(?<![A-Za-z0-9_])'([^'\r\n]+)'(?![A-Za-z0-9_])/g;
+const COMMENT_LOOKBACK = 50;
+
+function findTripleClose(row: string, start: number, delim: '"""' | "'''"): number {
+  let i = start;
+  while (i < row.length) {
+    if (row[i] === "\\") { i += 2; continue; }
+    if (row.startsWith(delim, i)) return i;
+    i++;
+  }
+  return -1;
+}
+
+// Extracts only the comment portions of lines in `rows`. Tracks multi-line
+// block comments, multi-line strings (template literals and triple-quoted
+// strings) and standalone Python docstrings from `rows[0]` so a line inside a
+// comment is recognized and a line inside a multi-line string is not.
+function commentRowsOf(path: string, rows: (string | null)[], scanFrom: number): (string | null)[] {
+  const slash = SLASH_COMMENTS.test(path);
+  const hash = HASH_COMMENTS.test(path);
+  const dash = DASH_COMMENTS.test(path);
+  const html = HTML_COMMENTS.test(path);
+  if (!slash && !hash && !dash && !html) return [];
+  const python = PYTHON_FILE.test(path);
+  const jsTs = JS_TS_FILE.test(path);
+  const go = GO_FILE.test(path);
+  const tripleDouble = TRIPLE_DOUBLE.test(path);
+  const tripleSingle = TRIPLE_SINGLE.test(path);
+  // A Rust apostrophe opens a lifetime more often than a character.
+  const apostrophe = !/\.rs$/i.test(path);
+  const unquotedConfig = UNQUOTED_VALUE_CONFIG.test(path);
+  let inBlock = false;
+  let inHtml = false;
+  let inDocstring: '"""' | "'''" | null = null;
+  let inTripleQuote: '"""' | "'''" | null = null;
+  let inTemplate = false;
+  const templateDepths: number[] = [];
+  let inLineString: '"' | "'" | null = null;
+  let pyPrevCont = false;
+  let leadingStars = slash && scanFrom > 1;
+  const out: (string | null)[] = [];
+
+  for (let idx = 0; idx < rows.length; idx++) {
+    const row = rows[idx];
+    if (row === null) {
+      inBlock = false;
+      inHtml = false;
+      inDocstring = null;
+      inTripleQuote = null;
+      inTemplate = false;
+      templateDepths.length = 0;
+      inLineString = null;
+      pyPrevCont = false;
+      leadingStars = false;
+      out.push(null);
+      continue;
+    }
+    const parts: string[] = [];
+    let codeOnRow = "";
+    let lineStringEscapedEol = false;
+    let i = 0;
+    if (python && inTripleQuote === null && inLineString === null) {
+      if (inDocstring !== null) {
+        const end = findTripleClose(row, 0, inDocstring);
+        if (end < 0) {
+          parts.push(row);
+          i = row.length;
+        } else {
+          parts.push(row.slice(0, end + 3));
+          inDocstring = null;
+          i = end + 3;
+        }
+      } else if (!pyPrevCont) {
+        const open = PY_DOCSTRING_OPEN.exec(row);
+        if (open) {
+          const delim = open[1] as '"""' | "'''";
+          const close = findTripleClose(row, open[0].length, delim);
+          if (close < 0) {
+            parts.push(row);
+            inDocstring = delim;
+            i = row.length;
+          } else {
+            const after = row.slice(close + 3).trim();
+            if (after === "" || after.startsWith("#") || after.startsWith(";")) {
+              parts.push(row.slice(0, close + 3));
+              i = close + 3;
+            }
+          }
+        }
+      }
+    }
+    if (leadingStars) {
+      if (/^\s*\*(?:\s|\/|$)/.test(row)) {
+        const end = row.indexOf("*/");
+        if (end < 0) {
+          parts.push(row);
+          i = row.length;
+        } else {
+          parts.push(row.slice(0, end + 2));
+          leadingStars = false;
+          i = end + 2;
+        }
+      } else {
+        leadingStars = false;
+      }
+    }
+    while (i < row.length) {
+      if (inBlock) {
+        const end = row.indexOf("*/", i);
+        if (end < 0) { parts.push(row.slice(i)); break; }
+        parts.push(row.slice(i, end + 2));
+        inBlock = false;
+        i = end + 2;
+        continue;
+      }
+      if (inHtml) {
+        const end = row.indexOf("-->", i);
+        if (end < 0) { parts.push(row.slice(i)); break; }
+        parts.push(row.slice(i, end + 3));
+        inHtml = false;
+        i = end + 3;
+        continue;
+      }
+      if (inTripleQuote !== null) {
+        const end = findTripleClose(row, i, inTripleQuote);
+        if (end < 0) break;
+        inTripleQuote = null;
+        codeOnRow += "_";
+        i = end + 3;
+        continue;
+      }
+      if (inTemplate) {
+        const ch = row[i]!;
+        if (jsTs && ch === "\\") { i += 2; continue; }
+        if (jsTs && ch === "$" && row[i + 1] === "{") {
+          templateDepths.push(1);
+          inTemplate = false;
+          i += 2;
+          continue;
+        }
+        if (ch === "`") { inTemplate = false; codeOnRow += "_"; i++; continue; }
+        i++;
+        continue;
+      }
+      if (inLineString !== null) {
+        const ch = row[i]!;
+        if (ch === "\\") {
+          if (i + 1 >= row.length) { lineStringEscapedEol = true; i++; break; }
+          i += 2;
+          continue;
+        }
+        if (ch === inLineString) { inLineString = null; codeOnRow += "_"; i++; continue; }
+        i++;
+        continue;
+      }
+      const ch = row[i]!;
+      if (slash && ch === "/" && row[i + 1] === "/") { parts.push(row.slice(i)); break; }
+      if (slash && ch === "/" && row[i + 1] === "*") {
+        const end = row.indexOf("*/", i + 2);
+        if (end < 0) { parts.push(row.slice(i)); inBlock = true; break; }
+        parts.push(row.slice(i, end + 2));
+        i = end + 2;
+        continue;
+      }
+      if (hash && ch === "#" && (i === 0 || /\s/.test(row[i - 1]!))) { parts.push(row.slice(i)); break; }
+      if (dash && ch === "-" && row[i + 1] === "-") { parts.push(row.slice(i)); break; }
+      if (html && row.startsWith("<!--", i)) {
+        const end = row.indexOf("-->", i + 4);
+        if (end < 0) { parts.push(row.slice(i)); inHtml = true; break; }
+        parts.push(row.slice(i, end + 3));
+        i = end + 3;
+        continue;
+      }
+      if (templateDepths.length > 0) {
+        if (ch === "{") { templateDepths[templateDepths.length - 1]!++; codeOnRow += ch; i++; continue; }
+        if (ch === "}") {
+          templateDepths[templateDepths.length - 1]!--;
+          if (templateDepths[templateDepths.length - 1] === 0) {
+            templateDepths.pop();
+            inTemplate = true;
+          }
+          codeOnRow += ch;
+          i++;
+          continue;
+        }
+      }
+      if (tripleDouble && ch === '"' && row.startsWith('"""', i)) {
+        inTripleQuote = '"""';
+        codeOnRow += "_";
+        i += 3;
+        continue;
+      }
+      if (tripleSingle && ch === "'" && row.startsWith("'''", i)) {
+        inTripleQuote = "'''";
+        codeOnRow += "_";
+        i += 3;
+        continue;
+      }
+      if ((jsTs || go) && ch === "`") {
+        inTemplate = true;
+        codeOnRow += "_";
+        i++;
+        continue;
+      }
+      const opensSingleQuote = ch === "'" && apostrophe && !(unquotedConfig && i > 0 && /[\p{L}\p{N}_]/u.test(row[i - 1]!));
+      if (!html && (ch === '"' || (slash && ch === "`") || opensSingleQuote)) {
+        let j = i + 1;
+        let closed = false;
+        let escapedEol = false;
+        while (j < row.length) {
+          if (row[j] === "\\") {
+            if (j + 1 >= row.length) { escapedEol = true; j++; break; }
+            j += 2;
+            continue;
+          }
+          if (unquotedConfig && ch === "'" && row[j] === "'" && row[j + 1] === "'") {
+            j += 2;
+            continue;
+          }
+          if (row[j] === ch) { closed = true; j++; break; }
+          j++;
+        }
+        if (!closed && escapedEol && (ch === '"' || ch === "'")) {
+          inLineString = ch;
+          lineStringEscapedEol = true;
+        }
+        codeOnRow += "_";
+        i = j;
+        continue;
+      }
+      codeOnRow += ch;
+      i++;
+    }
+    if (inLineString !== null && !lineStringEscapedEol) inLineString = null;
+    if (python && inTripleQuote === null && inDocstring === null) {
+      const trimmedCode = codeOnRow.trim();
+      if (trimmedCode !== "") pyPrevCont = PY_CONT_END.test(trimmedCode);
+    }
+    out.push(parts.join(" "));
+  }
+  return out;
+}
+
+const stripCommentMarker = (text: string): string =>
+  text.replace(/^\s*(?:\/\/\/?|\/\*+|\*+\/?|#|--|<!--|(?:[rRuUfFbB]{0,2})(?:"""|'''))\s*/, "").replace(/\s*(?:\*\/|-->|"""|''')\s*$/, "");
+
+const nonWsLen = (text: string): number => text.replace(/\s+/g, "").length;
+const wordCount = (text: string): number => (text.match(/[\p{L}\p{N}]+(?:['-][\p{L}\p{N}]+)*/gu) ?? []).length;
+const isSubstantiveQuote = (text: string): boolean => wordCount(text) >= 1 && (wordCount(text) >= 3 || nonWsLen(text) >= 16);
+
+// True when `c.quote` lies in a prose file or inside comment text on the
+// snapshot lines around `c.line_number`, or matches a snapshot line carrying an
+// inline comment. Callers verify `checkEvidence` first.
+function isProseOrCommentQuote(c: EvidenceCitation, snapshotText: SnapshotText): boolean {
+  const quote = normal(c.quote);
+  if (quote === "" || wordCount(quote) === 0) return false;
+  const from = Math.max(1, c.line_number - 2);
+  const to = c.line_number + 2;
+  if (PROSE.test(c.file_path)) {
+    if (isSubstantiveQuote(quote)) return true;
+    const window = quoteLines(snapshotText, c.file_path, from, to);
+    if (window.error) return false;
+    return window.rows.some((row) => row !== null && normal(row) === quote);
+  }
+  const scanFrom = Math.max(1, from - COMMENT_LOOKBACK);
+  const window = quoteLines(snapshotText, c.file_path, scanFrom, to);
+  if (window.error || c.line_number - scanFrom >= window.rows.length) return false;
+  const targetStart = from - scanFrom;
+  const allComments = commentRowsOf(c.file_path, window.rows, scanFrom);
+  if (allComments.length === 0) return false;
+  const targetRows = window.rows.slice(targetStart);
+  const comments = allComments.slice(targetStart);
+
+  // Accept a whole-line quote (or code plus full inline comment) when the line carries an inline comment.
+  for (let k = 0; k < targetRows.length; k++) {
+    const line = targetRows[k];
+    const comment = comments[k];
+    if (line === null || comment === null || comment.trim() === "") continue;
+    const normLine = normal(line);
+    const normComment = normal(comment);
+    const strippedComment = normal(stripCommentMarker(comment));
+    if (wordCount(strippedComment) === 0) continue;
+    if (normLine !== normComment) {
+      if (quote === normLine || (normLine.includes(quote) && quote.includes(normComment))) return true;
+    }
+  }
+
+  const rawGroups = [""];
+  const strippedGroups = [""];
+  for (const row of comments) {
+    if (row === null) { rawGroups.push(""); strippedGroups.push(""); }
+    else {
+      rawGroups[rawGroups.length - 1] += ` ${row}`;
+      strippedGroups[strippedGroups.length - 1] += ` ${stripCommentMarker(row)}`;
+    }
+  }
+  const matchesComment = rawGroups.some((g) => normal(g).includes(quote)) || strippedGroups.some((g) => normal(g).includes(quote));
+  if (!matchesComment) return false;
+
+  const meaningful = normal(stripCommentMarker(quote));
+  if (isSubstantiveQuote(meaningful)) return true;
+
+  // Shorter quotes are accepted only when they match the full text of a short comment (< 3 words).
+  const fullComments: string[] = [];
+  let blockStripped = "";
+  let blockOverlapsTarget = false;
+  const flushBlock = () => {
+    if (blockOverlapsTarget && blockStripped !== "") fullComments.push(normal(blockStripped));
+    blockStripped = "";
+    blockOverlapsTarget = false;
+  };
+  for (let idx = 0; idx < allComments.length; idx++) {
+    const row = window.rows[idx];
+    const comment = allComments[idx];
+    if (row === null || comment === null || comment.trim() === "") {
+      flushBlock();
+      continue;
+    }
+    const normRow = normal(row);
+    const normComment = normal(comment);
+    if (normRow !== normComment) {
+      flushBlock();
+      if (idx >= targetStart) fullComments.push(normal(stripCommentMarker(comment)));
+    } else {
+      blockStripped += ` ${stripCommentMarker(comment)}`;
+      if (idx >= targetStart) blockOverlapsTarget = true;
+    }
+  }
+  flushBlock();
+
+  return fullComments.some((fc) => wordCount(fc) > 0 && wordCount(fc) < 3 && meaningful === fc);
+}
+
+function hasDeclaredDesignQuote(v: VerifyVerdict, c: VerifyCandidate | undefined, snapshotText: SnapshotText, change: Change): boolean {
+  const quotes: string[] = [];
+  for (const match of v.reason.matchAll(REASON_QUOTES)) {
+    const q = (match[1] ?? match[2] ?? match[3] ?? "").trim();
+    if (normal(q).length >= 3 && /[\p{L}\p{N}]/u.test(q)) quotes.push(q);
+  }
+  if (quotes.length === 0) return false;
+  const refs: { file_path: string; line_number: number }[] = [];
+  for (const match of v.reason.matchAll(REASON_REF)) {
+    const filePath = match[1]!.replace(/^\.\//, "");
+    const lineNum = Number(match[2]);
+    if (lineNum >= 1) refs.push({ file_path: filePath, line_number: lineNum });
+  }
+  // The verdict's own line and the candidate's evidence lines are always tried
+  // too: a quote holding text like "retries:3" must not hide them. Only the
+  // location is taken from them; the quote still comes from the reason.
+  refs.push({ file_path: v.file_path, line_number: v.line_number });
+  if (c?.kind === "finder") {
+    for (const e of c.candidate.evidence) {
+      if (!e.removed) refs.push({ file_path: e.file_path, line_number: e.line_number });
+    }
+  }
+  for (const ref of refs) {
+    for (const q of quotes) {
+      const cite: EvidenceCitation = { file_path: ref.file_path, line_number: ref.line_number, quote: q };
+      if (checkEvidence(cite, snapshotText, change) === null && isProseOrCommentQuote(cite, snapshotText)) return true;
+    }
+  }
+  return false;
+}
+
+export type VerifyInstructionContext = {
+  instructions?: string;
+  instructionFiles?: readonly InstructionFile[];
+};
+
+const REPO_INSTRUCTIONS_REF = /^repo instructions:/i;
+const WORD_CHAR = /[\p{L}\p{N}]/u;
+
+const normalizeInstructionText = (text: string): string =>
+  text
+    .replace(/^[ \t]*>[ \t]?/gm, "")
+    .replace(/[\u2018\u2019\u201a\u201b]/g, "'")
+    .replace(/[\u201c\u201d\u201e\u201f]/g, '"')
+    .replace(/[*_`]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+
+function hasInstructionWords(text: string, quote: string): boolean {
+  for (let at = text.indexOf(quote); at !== -1; at = text.indexOf(quote, at + 1)) {
+    const opens = !(WORD_CHAR.test(text[at - 1] ?? "") && WORD_CHAR.test(quote[0]!));
+    const closes = !(WORD_CHAR.test(text[at + quote.length] ?? "") && WORD_CHAR.test(quote[quote.length - 1]!));
+    if (opens && closes) return true;
+  }
+  return false;
+}
+
+function matchesInstructionSource(quote: string, sourceText: string): boolean {
+  const normQuote = normalizeInstructionText(quote);
+  if (normQuote === "" || wordCount(normQuote) === 0) return false;
+  // Require a longer phrase than code quotes (5+ words or 24+ non-space chars)
+  // so generic 3-word fragments like "do not use" cannot pass against a large
+  // AGENTS/CLAUDE file; shorter citations must match a whole instruction line.
+  const nonSpaceLen = normQuote.replace(/\s+/g, "").length;
+  if (wordCount(normQuote) >= 5 || nonSpaceLen >= 24) {
+    return hasInstructionWords(normalizeInstructionText(sourceText), normQuote);
+  }
+  return sourceText.split(/\r?\n/).some((row) => normalizeInstructionText(row) === normQuote);
+}
+
+function hasCheckedRepoInstructionsCitation(v: VerifyVerdict, ctx?: VerifyInstructionContext): boolean {
+  if (!REPO_INSTRUCTIONS_REF.test(v.reason.trim())) return false;
+  const ownerText = ctx?.instructions?.trim() ?? "";
+  const files = (ctx?.instructionFiles ?? []).filter((f) => f.text.trim() !== "");
+  if (ownerText === "" && files.length === 0) return false;
+
+  if (v.rule && v.rule.quote.trim() !== "") {
+    const ruleFile = v.rule.file.replace(/^\.\//, "");
+    const matchFile = files.find((f) => f.path.replace(/^\.\//, "") === ruleFile);
+    if (matchFile && matchesInstructionSource(v.rule.quote, matchFile.text)) return true;
+  }
+
+  const quotes: string[] = [];
+  for (const match of v.reason.matchAll(REASON_QUOTES)) {
+    const q = (match[1] ?? match[2] ?? match[3] ?? "").trim();
+    if (normal(q).length >= 3 && /[\p{L}\p{N}]/u.test(q)) quotes.push(q);
+  }
+  if (quotes.length === 0) return false;
+
+  const sources = [
+    ...(ownerText !== "" ? [ownerText] : []),
+    ...files.map((f) => f.text),
+  ];
+  return quotes.some((q) => sources.some((src) => matchesInstructionSource(q, src)));
+}
+
+function isValidDeletedFileLine(path: string, lineNum: number, change: Change): boolean {
+  if (lineNum < 1) return false;
+  const index = diffIndex(change, path);
+  if (index) {
+    return index.wholeHunks.some((h) => lineNum >= h.old && lineNum < h.oldEnd);
+  }
+  const points = change.deletionPoints.get(path);
+  if (points && points.length > 0) {
+    const total = points.reduce((n, p) => n + p.lines, 0);
+    return total > 0 && lineNum <= total;
+  }
+  return false;
+}
+
+function isValidSnapshotLine(path: string, lineNum: number, snapshotText: SnapshotText, change: Change): boolean {
+  if (lineNum < 1) return false;
+  if (change.files.some((f) => f.path === path && f.status === "deleted")) {
+    return isValidDeletedFileLine(path, lineNum, change);
+  }
+  return citedLineError(snapshotText, path, lineNum) === null;
+}
+
+function hasRedactedDisproof(v: VerifyVerdict, snapshotText: SnapshotText): boolean {
+  if (!v.reason.includes("[redacted]")) return false;
+  const from = Math.max(1, v.line_number - 2);
+  const to = v.line_number + 2;
+  const window = quoteLines(snapshotText, v.file_path, from, to);
+  if (window.error) return false;
+  return window.rows.some((row) => row !== null && row.includes("[redacted]"));
+}
+
+// To refute a finder candidate, the verifier must cite at least one checked
+// snapshot line distinct from the candidate's own line that disproves it (an
+// explicit path:line in `reason` that exists in the snapshot or in a deleted
+// file's old-side diff range, a valid `v.file_path:v.line_number` distinct
+// from the candidate's own line, a valid `relied_on` entry distinct from the
+// candidate's own line, a verified `[redacted]` line, or a checked quote from
+// supplied repo instructions / convention files under `repo instructions:`).
+export function hasCheckedRefutationCitation(
+  v: VerifyVerdict,
+  c: Extract<VerifyCandidate, { kind: "finder" }>,
+  snapshotText: SnapshotText,
+  change: Change,
+  instructionContext?: VerifyInstructionContext,
+): boolean {
+  if (hasCheckedRepoInstructionsCitation(v, instructionContext)) return true;
+  if (hasRedactedDisproof(v, snapshotText)) return true;
+  const candidatePath = c.candidate.file_path.replace(/^\.\//, "");
+  // Match only the candidate's primary line_number (not its full line_end
+  // span) so a verifier can still cite a real guard inside a multi-line body.
+  const isSameAsCandidate = (filePath: string, lineNum: number) =>
+    filePath.replace(/^\.\//, "") === candidatePath && lineNum === c.candidate.line_number;
+  for (const match of v.reason.matchAll(REASON_REF)) {
+    const filePath = match[1]!.replace(/^\.\//, "");
+    const lineNum = Number(match[2]);
+    if (!isSameAsCandidate(filePath, lineNum) && isValidSnapshotLine(filePath, lineNum, snapshotText, change)) return true;
+  }
+  for (const ref of v.relied_on ?? []) {
+    const filePath = ref.file_path.replace(/^\.\//, "");
+    if (!isSameAsCandidate(filePath, ref.line_number) && isValidSnapshotLine(filePath, ref.line_number, snapshotText, change)) return true;
+  }
+  if (!isSameAsCandidate(v.file_path, v.line_number) && isValidSnapshotLine(v.file_path, v.line_number, snapshotText, change)) return true;
+  return false;
 }
 
 // This repeats finalize.ts's private citesChange rule, including its
@@ -265,11 +850,17 @@ function citesChange(path: string, start: number, end: number, change: Change, l
   return null;
 }
 
-export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Change, snapshotText: SnapshotText, lineCount: (path: string) => number | null, scan?: ScanResult): { answer: VerifyAnswer; errors: string[] } {
+// `notes`: the length notes (lengthNotes), never a reason to reject.
+// `lengthErrors`: sentence-count violations on confirmed problem/consequence/fix
+// fields (FIELD_SENTENCE_LIMITS), used by stages.ts to trigger at most 1 active
+// tightening round on the verifier's first answer.
+export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Change, snapshotText: SnapshotText, lineCount: (path: string) => number | null, scan?: ScanResult, instructionContext?: VerifyInstructionContext): { answer: VerifyAnswer; errors: string[]; notes: string[]; lengthErrors: string[] } {
   const parsed = verifySchema.safeParse(value);
-  if (!parsed.success) return { answer: { version: "verify-1", change_id: change.id, verdicts: [] }, errors: shapeErrors(parsed.error) };
+  if (!parsed.success) return { answer: { version: "verify-1", change_id: change.id, verdicts: [] }, errors: shapeErrors(parsed.error), notes: [], lengthErrors: [] };
   const answer = parsed.data;
   const errors: string[] = [];
+  const notes: string[] = [];
+  const lengthErrors: string[] = [];
   if (!sameChange(answer.change_id, change)) errors.push(`change_id: use ${change.shortId}`);
   const ids = new Set(batch.candidates.map((c) => c.id));
   const banned = scannerTerms(scan ?? { candidates: batch.candidates.flatMap((c) => c.kind === "scanner" ? [c.candidate] : []), scanners: [] } as unknown as ScanResult);
@@ -284,17 +875,49 @@ export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Ch
     if (v.duplicate_of && (!ids.has(v.duplicate_of) || v.duplicate_of === v.id)) errors.push(`${at}.duplicate_of: name another id in this batch`);
     const c = batch.candidates.find((c) => c.id === v.id);
     if (c?.kind === "scanner" && v.verdict === "unresolved") errors.push(`${at}: a scanner candidate is confirmed or refuted`);
-    if (c?.kind === "scanner" && v.verdict === "refuted") errors.push(...proseErrors(`${at}.reason`, v.reason, null, 2));
+    if (c?.kind === "scanner" && v.verdict === "refuted") {
+      errors.push(...proseErrors(`${at}.reason`, v.reason, null));
+      notes.push(...lengthNotes(`${at}.reason`, v.reason, 2));
+    }
     if (v.line_end !== undefined && v.line_end < v.line_number) errors.push(`${at}.line_end: it is before line_number`);
     if (v.duplicate_of) {
       const target = answer.verdicts.find((item) => item.id === v.duplicate_of);
       if (v.verdict !== "confirmed" || target?.verdict !== "confirmed") errors.push(`${at}.duplicate_of: both candidates must be confirmed`);
       if (c?.kind === "scanner" && batch.candidates.find((item) => item.id === v.duplicate_of)?.kind === "finder") errors.push(`${at}.duplicate_of: a scanner candidate survives; mark the finder candidate as the duplicate`);
     }
+    const candidateCategory = c?.kind === "finder" ? c.candidate.category : c?.kind === "scanner" ? scannerCategory(c.candidate.source) : null;
+    const isSecurity = v.category === "security" || candidateCategory === "security";
+    const isDeclaredDesign = DECLARED_DESIGN_START.test(v.reason) || (v.verdict === "confirmed" && v.tier === "observation" && DECLARED_DESIGN_ANY.test(v.reason));
+    if (v.verdict === "confirmed" && v.tier === "observation" && isSecurity && !isDeclaredDesign) {
+      errors.push(`${at}.tier: category security cannot be downgraded to observation`);
+    }
+    if (isDeclaredDesign) {
+      if (v.verdict !== "confirmed") errors.push(`${at}.reason: declared design must be confirmed with tier observation, not ${v.verdict}`);
+      else if (v.tier !== "observation") errors.push(`${at}.tier: declared design must have tier observation`);
+      if (isSecurity) errors.push(`${at}.reason: declared design never applies to category security`);
+      if (!hasDeclaredDesignQuote(v, c, snapshotText, change)) errors.push(`${at}.reason: declared design must cite a verified quote from a doc file or comment line in the snapshot`);
+    }
+    // A finder refutation without a checked snapshot citation becomes unresolved
+    // instead of silently deleting the candidate.
+    if (c?.kind === "finder" && v.verdict === "refuted" && !isDeclaredDesign && !v.duplicate_of) {
+      if (!hasCheckedRefutationCitation(v, c, snapshotText, change, instructionContext)) {
+        v.verdict = "unresolved";
+      }
+    }
     if (v.verdict === "confirmed") {
       for (const field of ["title", "problem", "consequence", "fix"] as const) {
         if (v[field].trim() === "") errors.push(`${at}.${field}: must not be empty`);
-        errors.push(...proseErrors(`${at}.${field}`, v[field], banned, field === "title" ? null : FIELD_SENTENCE_LIMITS[field]));
+        errors.push(...proseErrors(`${at}.${field}`, v[field], banned));
+        notes.push(...lengthNotes(`${at}.${field}`, v[field], field === "title" ? null : FIELD_SENTENCE_LIMITS[field]));
+      }
+      if (!v.duplicate_of) {
+        for (const field of ["problem", "consequence", "fix"] as const) {
+          const limit = FIELD_SENTENCE_LIMITS[field];
+          const count = sentences(v[field]).length;
+          if (count > limit) {
+            lengthErrors.push(`${at}.${field}: has ${count} sentences; the limit is ${limit}. Tighten to at most ${limit} concise ${limit === 1 ? "sentence" : "sentences"} while keeping the exact same verdict and evidence.`);
+          }
+        }
       }
       if (!change.files.some((f) => f.path === v.file_path && f.status === "deleted")) {
         const error = citedLineError(snapshotText, v.file_path, v.line_number);
@@ -319,5 +942,5 @@ export function checkVerifyAnswer(value: unknown, batch: VerifyBatch, change: Ch
       next = links.get(next);
     }
   }
-  return { answer, errors };
+  return { answer, errors, notes, lengthErrors };
 }

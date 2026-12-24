@@ -63,8 +63,33 @@
 // 25. The agent hook speaks in a repository with no OpenQodex settings file,
 //     which has not opted in; or stays silent in one that has, through
 //     .openqodex/config.yaml or the legacy .openqodex.yaml.
+// 26. On older Git, a foreign pre-push hook that drains stdin leaves the
+//     OpenQodex marked block 0 ref lines, or OpenQodex consumes stdin so the
+//     foreign hook gets none.
+// 27. A work tree that chose a pre-push hook is silenced by a sibling work
+//     tree that chose --hook none.
+// 28. `hook uninstall` in one repository removes the global Git config hook
+//     and turns the check off in every other repository.
+// 29. A Husky or Lefthook repo with a pasted v0.29 `hook pre-push` line (no
+//     OpenQodex marker) causes both the agent hook and the git hook to speak.
+// 30. `--no-verify` on an earlier command (`git commit --no-verify && git push`)
+//     is misread as `git push --no-verify`.
+// 31. On any Git version, injecting a Git version below 2.54.0 selects the
+//     per-repo hook instead of the global config hook.
+// 32. Injecting a shell marked block into a foreign pre-push hook written in
+//     another language (such as Python, with or without a trailing newline,
+//     or a binary file) breaks pushes, repeats the message on later runs, or
+//     silences the agent hook.
+// 33. A foreign bash hook with `#!/bin/bash -e` and `set -euo pipefail` fails
+//     under the marked block when `mktemp` fails, `TMPDIR` is unset, or the
+//     launcher is missing.
+// 34. A pre-push hook symbolic link pointing outside `.git/hooks` (into the
+//     repository or home) is written through instead of refused by the guard.
+// 35. The interpreter check misclassifies POSIX shells (sh, bash, dash, ksh,
+//     zsh, direct or through env, with flags, space after `#!`, or CRLF) vs
+//     other interpreters, empty shebangs, UTF-8 BOM, or non-text binaries.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import {
   DEFAULT_CONFIG,
@@ -72,17 +97,22 @@ import {
   getChange,
   loadConfig,
   openReportDir,
+  resolveInstructionFiles,
   scanReport,
   writeLatest,
   writeReportFiles,
   type Report,
+  type ReportFinding,
 } from "@openqodex/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { BIN, cli, env, git, sandbox, type Sandbox } from "./init-helpers.js";
+import { BIN, cli, env, git, globalConfigHook, lockTools, oldGitPath, sandbox, type Sandbox } from "./init-helpers.js";
 import { gateReceipt } from "@openqodex/core";
 import { readHomeReceipt, writeHomeReceipt } from "../src/receipts.js";
 import { pushFolders } from "../src/agents/push-command.js";
-import { aliasOf, plainLine, plainPush } from "../src/commands/hook.js";
+import { aliasOf, isPosixShellHookContent, isRepoHookOptedOut, plainLine, plainPush, planGitHook } from "../src/commands/hook.js";
+import { emptyRecord } from "../src/agents/record.js";
+import { Guard } from "../src/agents/guarded-fs.js";
+import { gitDirs } from "../src/agents/git.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
@@ -261,10 +291,31 @@ describe("hook check: which commands are pushes", () => {
     expect(Date.now() - started).toBeLessThan(8000);
   });
 
-  it("OPENQODEX_SKIP=1 abstains and says so", () => {
+  it("OPENQODEX_SKIP=1 abstains and says so once in an opted-in repo without a git pre-push hook", () => {
     const r = check(s, "git push", { env: { OPENQODEX_SKIP: "1" } });
     expect(r.stdout).toContain("OpenQodex check skipped (OPENQODEX_SKIP is set)");
     expect(r.stdout).not.toContain("permissionDecision");
+  });
+
+  it("OPENQODEX_SKIP=1 prints nothing in a repository with no OpenQodex settings file", () => {
+    const unopted = sandbox();
+    const r = check(unopted, "git push", { env: { OPENQODEX_SKIP: "1" } });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toBe("");
+  });
+
+  it("OPENQODEX_SKIP=1 prints nothing from hook check when a git pre-push hook is active, and speaks when --no-verify bypasses it", () => {
+    const withHook = sandbox({ ".openqodex/config.yaml": "version: 1\n" });
+    const inst = cli(withHook, ["hook", "install", "--yes"]);
+    expect(inst.status, inst.stderr).toBe(0);
+
+    const normal = check(withHook, "git push", { env: { OPENQODEX_SKIP: "1" } });
+    expect(normal.status, normal.stderr).toBe(0);
+    expect(normal.stdout).toBe("");
+
+    const bypass = check(withHook, "git push --no-verify", { env: { OPENQODEX_SKIP: "1" } });
+    expect(bypass.status, bypass.stderr).toBe(0);
+    expect(bypass.stdout).toContain("OpenQodex check skipped (OPENQODEX_SKIP is set)");
   });
 });
 
@@ -334,19 +385,34 @@ function decision(stdout: string): string | undefined {
 }
 
 describe("hook check: decisions", () => {
-  it("12. a finalized passing review of the same change prints nothing, stops covering it once the change moves, and an incomplete record of the moved change never blocks, even in block mode", async () => {
+  const PASS_LINE = "OpenQodex: push checked. Reviewed, 0 findings.";
+  const expectPass = (stdout: string, label?: string) => {
+    expect(stdout, label).not.toBe("");
+    const parsed = JSON.parse(stdout) as { hookSpecificOutput: { hookEventName?: string; permissionDecision?: string; additionalContext?: string }; systemMessage?: string };
+    expect(parsed.hookSpecificOutput.permissionDecision, label).toBeUndefined();
+    expect(parsed.hookSpecificOutput.additionalContext, label).toBeUndefined();
+    expect(parsed.systemMessage, label).toBe(PASS_LINE);
+  };
+
+  it("12. a finalized passing review passes with one screen line, stops covering it once committed change moves, and an incomplete record never blocks", async () => {
     const s = sandbox({ "README.md": "hello\n", [BLOCK]: BLOCK_YAML });
     writeFileSync(join(s.repo, "README.md"), "changed\n");
     published(s);
     await finalizedPassingReview(s.oqHome, s.repo);
-    expect(check(s, "git push").stdout).toBe("");
+    expectPass(check(s, "git push").stdout);
+    // T14: editing an unrelated file in the working tree does not cause a false "not reviewed" warning.
+    writeFileSync(join(s.repo, "unrelated-notes.txt"), "local scratch\n");
+    expectPass(check(s, "git push").stdout, "dirty tree after review");
     writeFileSync(join(s.repo, "README.md"), "changed again\n");
     commitAll(s.repo);
     expect(decision(check(s, "git push").stdout)).toBe("deny");
     await finalizedPassingReview(s.oqHome, s.repo, "incomplete");
     const r = check(s, "git push");
     expect(decision(r.stdout)).toBeUndefined();
-    expect(r.stdout).toContain("incomplete");
+    const parsed = JSON.parse(r.stdout) as { hookSpecificOutput: { additionalContext?: string }; systemMessage?: string };
+    // T15: one channel only (additionalContext for warnings, never duplicated on systemMessage).
+    expect(parsed.hookSpecificOutput.additionalContext).toContain("incomplete");
+    expect(parsed.systemMessage).toBeUndefined();
   });
 
   it("checks a plain push in the folder it runs in, and treats any other form as unresolved", async () => {
@@ -355,9 +421,9 @@ describe("hook check: decisions", () => {
     published(s, a);
     await finalizedPassingReview(s.oqHome, a);
     const at = (cwd: string, command: string) => check(s, command, { cwd }).stdout;
-    expect(at(a, "git push")).toBe("");
-    expect(at(a, "git push 2>&1 | tail -2")).toBe("");
-    expect(at(s.root, "cd ./a && git push")).toBe("");
+    expectPass(at(a, "git push"), "plain push");
+    expectPass(at(a, "git push 2>&1 | tail -2"), "trimmed push");
+    expectPass(at(s.root, "cd ./a && git push"), "cd push");
     for (const command of [
       "git -C a push",
       "(cd ./a && git push)",
@@ -392,9 +458,22 @@ describe("hook check: decisions", () => {
       expect(out, command).not.toContain(COULD_NOT);
     }
     await finalizedPassingReview(s.oqHome, other);
-    expect(check(s, `cd ${other} && ${line}`, { cwd: session }).stdout).toBe("");
+    expectPass(check(s, `cd ${other} && ${line}`, { cwd: session }).stdout);
     // The session folder's own branch is not what this line pushes.
     expect(check(s, `cd ${session} && ${line}`, { cwd: other }).stdout).toContain(COULD_NOT);
+  });
+
+  it("stays completely silent (no double voice, no false CANNOT_TELL) when a Git-level hook is active for the repo", async () => {
+    const s = sandbox({ "README.md": "hello\n", [BLOCK]: BLOCK_YAML });
+    writeFileSync(join(s.repo, "README.md"), "changed\n");
+    published(s);
+    // Write a repo pre-push hook with our marker directly.
+    const hookFile = join(s.repo, ".git/hooks/pre-push");
+    writeFileSync(hookFile, "#!/bin/sh\n# openqodex pre-push hook: openqodex hook uninstall removes it\nexit 0\n", { mode: 0o755 });
+    expect(check(s, "git push").stdout).toBe("");
+    expect(check(s, "cd ./the\\ repo && git push && gh pr create").stdout).toBe("");
+    // --no-verify bypasses Git hooks, so the agent hook still checks.
+    expect(decision(check(s, "git push --no-verify").stdout)).toBe("deny");
   });
 
   it("24. says it cannot tell when the cd folder is missing or not a checkout", () => {
@@ -446,17 +525,19 @@ describe("hook check through the launcher", () => {
   });
 });
 
-describe("hook install and uninstall", () => {
+describe("hook install and uninstall (per-repo hook file on Git < 2.54.0)", () => {
+  const oldEnv = () => ({ PATH: oldGitPath() });
+
   it("installs the runtime and launcher when missing, and the hook calls the launcher, not npx", () => {
     const s = sandbox();
-    expect(cli(s, ["hook", "install"]).status).toBe(0);
+    expect(cli(s, ["hook", "install"], { env: oldEnv() }).status).toBe(0);
     const hook = join(s.repo, ".git/hooks/pre-push");
     expect(statSync(hook).mode & 0o111).not.toBe(0);
     const text = readFileSync(hook, "utf8");
     expect(text).not.toContain("npx");
     expect(text).toContain(join(s.oqHome, "bin/openqodex"));
     expect(existsSync(join(s.oqHome, "bin/openqodex"))).toBe(true);
-    expect(cli(s, ["hook", "uninstall"]).status).toBe(0);
+    expect(cli(s, ["hook", "uninstall"], { env: oldEnv() }).status).toBe(0);
     expect(existsSync(hook)).toBe(false);
   });
 
@@ -466,7 +547,7 @@ describe("hook install and uninstall", () => {
     const s = sandbox({ "README.md": "hello\n", [BLOCK]: BLOCK_YAML });
     writeFileSync(join(s.repo, "README.md"), "changed\n");
     published(s);
-    expect(cli(s, ["hook", "install"]).status).toBe(0);
+    expect(cli(s, ["hook", "install"], { env: oldEnv() }).status).toBe(0);
     const branch = git(s.repo, "symbolic-ref", "--short", "HEAD").trim();
     const line = `refs/heads/${branch} ${git(s.repo, "rev-parse", "HEAD").trim()} refs/heads/${branch} ${git(s.repo, "rev-parse", "@{upstream}").trim()}\n`;
     const remote = git(s.repo, "remote", "get-url", "origin").trim();
@@ -479,20 +560,20 @@ describe("hook install and uninstall", () => {
     expect(prePush().status).toBe(0);
   });
 
-  it("refuses a foreign hook without --force; --force twice keeps both earlier hooks", () => {
+  it("refuses a foreign hook without --force or --yes; --force twice keeps both earlier hooks", () => {
     const s = sandbox();
     const hook = join(s.repo, ".git/hooks/pre-push");
     writeFileSync(hook, "#!/bin/sh\necho first\n");
-    expect(cli(s, ["hook", "install"]).status).toBe(2);
+    expect(cli(s, ["hook", "install"], { env: oldEnv() }).status).toBe(2);
     expect(readFileSync(hook, "utf8")).toBe("#!/bin/sh\necho first\n");
 
-    expect(cli(s, ["hook", "install", "--force"]).status).toBe(0);
-    expect(cli(s, ["hook", "uninstall"]).status).toBe(0);
+    expect(cli(s, ["hook", "install", "--force"], { env: oldEnv() }).status).toBe(0);
+    expect(cli(s, ["hook", "uninstall"], { env: oldEnv() }).status).toBe(0);
     expect(readFileSync(hook, "utf8")).toBe("#!/bin/sh\necho first\n");
     writeFileSync(hook, "#!/bin/sh\necho second\n");
-    expect(cli(s, ["hook", "install", "--force"]).status).toBe(0);
+    expect(cli(s, ["hook", "install", "--force"], { env: oldEnv() }).status).toBe(0);
     writeFileSync(hook, "#!/bin/sh\necho third\n");
-    expect(cli(s, ["hook", "install", "--force"]).status).toBe(0);
+    expect(cli(s, ["hook", "install", "--force"], { env: oldEnv() }).status).toBe(0);
     const kept = readdirSync(join(s.repo, ".git/hooks"))
       .filter((n) => n.startsWith("pre-push.openqodex.bak"))
       .map((n) => readFileSync(join(s.repo, ".git/hooks", n), "utf8"));
@@ -501,11 +582,11 @@ describe("hook install and uninstall", () => {
 
   it("uninstall leaves a hook the developer edited after install", () => {
     const s = sandbox();
-    expect(cli(s, ["hook", "install"]).status).toBe(0);
+    expect(cli(s, ["hook", "install"], { env: oldEnv() }).status).toBe(0);
     const hook = join(s.repo, ".git/hooks/pre-push");
     const edited = `${readFileSync(hook, "utf8")}echo my own check\n`;
     writeFileSync(hook, edited);
-    expect(cli(s, ["hook", "uninstall"]).status).toBe(0);
+    expect(cli(s, ["hook", "uninstall"], { env: oldEnv() }).status).toBe(0);
     expect(readFileSync(hook, "utf8")).toBe(edited);
   });
 
@@ -513,7 +594,7 @@ describe("hook install and uninstall", () => {
     const s = sandbox();
     mkdirSync(join(s.repo, "my-hooks"));
     git(s.repo, "config", "core.hooksPath", "my-hooks");
-    expect(cli(s, ["hook", "install"]).status).toBe(0);
+    expect(cli(s, ["hook", "install"], { env: oldEnv() }).status).toBe(0);
     expect(existsSync(join(s.repo, "my-hooks/pre-push"))).toBe(true);
   });
 });
@@ -575,8 +656,20 @@ function push(s: Sandbox, ...args: string[]) {
 }
 
 describe("the pre-push hook looks up the review of what the push sends", () => {
-  it("10. with no review it prints one line, no scanner output, starts no review and lets the push through", () => {
-    const s = sandbox({ "README.md": "hello\n" });
+  it("10. with no review it prints one line, no scanner output, starts no review and lets the push through; with no settings file it prints nothing", () => {
+    // Trap T6: without a settings file, hook pre-push exits 0 silently.
+    const unconfigured = sandbox({ "README.md": "hello\n" });
+    withRemote(unconfigured);
+    writeFileSync(join(unconfigured.repo, "deploy.sh"), "#!/bin/sh\necho $1\n");
+    commitAll(unconfigured.repo);
+    const head = git(unconfigured.repo, "rev-parse", "HEAD").trim();
+    const base = git(unconfigured.repo, "rev-parse", "HEAD~1").trim();
+    const silent = cli(unconfigured, ["hook", "pre-push", "origin"], { input: `refs/heads/main ${head} refs/heads/main ${base}\n` });
+    expect(silent.status).toBe(0);
+    expect(silent.stdout).toBe("");
+    expect(silent.stderr).toBe("");
+
+    const s = sandbox({ "README.md": "hello\n", ".openqodex/config.yaml": DEFAULT_CONFIG_YAML });
     withRemote(s);
     writeFileSync(join(s.repo, "deploy.sh"), "#!/bin/sh\necho $1\n");
     git(s.repo, "add", "-A");
@@ -589,6 +682,19 @@ describe("the pre-push hook looks up the review of what the push sends", () => {
     expect(existsSync(join(s.repo, ".openqodex/latest-scan.json"))).toBe(false);
     expect(existsSync(join(s.repo, ".openqodex/reviews"))).toBe(false);
   }, 60_000);
+
+  it("B2. a passed review then push prints exactly one vocal OpenQodex line", async () => {
+    const s = sandbox({ "README.md": "hello\n", ".openqodex/config.yaml": DEFAULT_CONFIG_YAML });
+    writeFileSync(join(s.repo, "README.md"), "changed\n");
+    published(s);
+    await finalizedPassingReview(s.oqHome, s.repo);
+    const head = git(s.repo, "rev-parse", "HEAD").trim();
+    const base = git(s.repo, "rev-parse", "@{upstream}").trim();
+    const r = cli(s, ["hook", "pre-push", "origin"], { input: `refs/heads/main ${head} refs/heads/main ${base}\n` });
+    expect(r.status, r.stderr).toBe(0);
+    const oqLines = r.stderr.trim().split("\n").filter((l) => l.includes("OpenQodex"));
+    expect(oqLines).toEqual(["OpenQodex: push checked. Reviewed, 0 findings."]);
+  });
 
   // A branch the remote already has, reviewed with no upstream set: the
   // review measured from the merge base with the default branch, the push
@@ -632,6 +738,7 @@ describe("the pre-push hook looks up the review of what the push sends", () => {
   it("11. a branch that is not checked out is looked up by its own commit, not the reviewed work in place", () => {
     const s = sandbox({ "README.md": "hello\n", [BLOCK]: BLOCK_YAML });
     withRemote(s);
+    git(s.repo, "remote", "set-head", "origin", "main");
     git(s.repo, "checkout", "-q", "-b", "feature");
     writeFileSync(join(s.repo, "deploy.sh"), "#!/bin/sh\necho hi\n");
     git(s.repo, "add", "-A");
@@ -825,7 +932,7 @@ describe("the line printed for a hook manager", () => {
   // A repo whose only remote is "upstream", with a branch the remote has and
   // a new commit on it that no review covers.
   function upstreamFeature(managerFile: string): Sandbox {
-    const s = sandbox({ "README.md": "hello\n", [managerFile]: "pre-push:\n  commands: {}\n" });
+    const s = sandbox({ "README.md": "hello\n", ".openqodex/config.yaml": DEFAULT_CONFIG_YAML, [managerFile]: "pre-push:\n  commands: {}\n" });
     git(s.root, "init", "-q", "--bare", join(s.root, "remote.git"));
     git(s.repo, "remote", "add", "upstream", join(s.root, "remote.git"));
     git(s.repo, "push", "-q", "upstream", "main");
@@ -842,7 +949,7 @@ describe("the line printed for a hook manager", () => {
   // written as the repo's pre-push hook the way husky runs it (sh -e).
   // Install itself writes no hook beside a hook manager.
   function installLine(s: Sandbox, toHook: (line: string) => string): void {
-    const r = cli(s, ["hook", "install"]);
+    const r = cli(s, ["hook", "install"], { env: { PATH: oldGitPath() } });
     expect(r.status).toBe(0);
     expect(existsSync(join(s.repo, ".git/hooks/pre-push"))).toBe(false);
     const line = r.stdout.split("\n").map((l) => l.trim()).find((l) => l.startsWith("npx -y openqodex@"));
@@ -860,11 +967,919 @@ describe("the line printed for a hook manager", () => {
 
   it("20. the lefthook line carries no git argument, so no remote name or URL reaches a shell line", () => {
     const s = sandbox({ "README.md": "hello\n", "lefthook.yml": "pre-push:\n  commands: {}\n" });
-    const r = cli(s, ["hook", "install"]);
+    const r = cli(s, ["hook", "install"], { env: { PATH: oldGitPath() } });
     expect(r.status).toBe(0);
     const line = r.stdout.split("\n").map((l) => l.trim()).find((l) => l.startsWith("npx -y openqodex@"));
     expect(line).toMatch(/hook pre-push \|\| \[ \$\? -ne 1 \]$/);
     expect(line).not.toContain("{");
     expect(line).not.toContain("$@");
   }, 60_000);
+});
+
+// Piece B5: Git 2.54.0+ machine-wide config hook (Traps T1-T7, T13).
+const gitVer = /git version (\d+)\.(\d+)/.exec(spawnSync("git", ["--version"], { encoding: "utf8" }).stdout);
+const hasGit254 = gitVer !== null && (Number(gitVer[1]) > 2 || (Number(gitVer[1]) === 2 && Number(gitVer[2]) >= 54));
+
+describe.skipIf(!hasGit254)("Piece B5: Git 2.54.0+ machine-wide config hook", () => {
+  it("checks a Husky repo never initialized once, is silent without a settings file, fails open when launcher is deleted, and still blocks on exit 1", async () => {
+    const s = sandbox({ "README.md": "hello\n", ".openqodex/config.yaml": DEFAULT_CONFIG_YAML });
+    expect(cli(s, ["hook", "install"]).status).toBe(0);
+    const cmd = globalConfigHook(s);
+    expect(cmd).toContain("hook pre-push-global");
+    expect(cmd).toContain("|| [ $? -ne 1 ]");
+
+    // 1. A separate Husky repository that was NEVER initialized, with .openqodex/config.yaml:
+    //    checked ONCE by the config hook on real git push (Trap T5).
+    const husky = sandbox({ "README.md": "hello\n", ".openqodex/config.yaml": DEFAULT_CONFIG_YAML, ".husky/pre-push": "#!/bin/sh\necho husky-ran >&2\n" });
+    husky.home = s.home;
+    husky.oqHome = s.oqHome;
+    git(husky.repo, "config", "core.hooksPath", ".husky");
+    chmodSync(join(husky.repo, ".husky/pre-push"), 0o755);
+    writeFileSync(join(husky.repo, "README.md"), "changed\n");
+    published(husky);
+    await finalizedPassingReview(husky.oqHome, husky.repo);
+    const huskyPush = push(husky, "origin", "main");
+    expect(huskyPush.status, huskyPush.out).toBe(0);
+    expect(huskyPush.out).toContain("husky-ran");
+    const huskyOqLines = huskyPush.out.split("\n").filter((l) => l.includes("OpenQodex"));
+    expect(huskyOqLines).toEqual(["OpenQodex: push checked. Reviewed, 0 findings."]);
+
+    // 2. Unconfigured repository (no .openqodex/config.yaml): completely silent (Trap T6).
+    const plain = sandbox({ "README.md": "hello\n" });
+    plain.home = s.home;
+    plain.oqHome = s.oqHome;
+    writeFileSync(join(plain.repo, "README.md"), "changed\n");
+    published(plain);
+    const plainPush = push(plain, "origin", "main");
+    expect(plainPush.status, plainPush.out).toBe(0);
+    expect(plainPush.out).not.toContain("OpenQodex");
+
+    // 3. Blocking repo with unreviewed commit: config hook exits 1 and stops the push (Trap T3).
+    const blocked = sandbox({ "README.md": "hello\n", [BLOCK]: BLOCK_YAML });
+    blocked.home = s.home;
+    blocked.oqHome = s.oqHome;
+    writeFileSync(join(blocked.repo, "README.md"), "unreviewed\n");
+    published(blocked);
+    const stopped = push(blocked, "origin", "main");
+    expect(stopped.status).not.toBe(0);
+    expect(stopped.out).toContain(UNREVIEWED);
+
+    // 4. Trap T4: config hook + installed per-repo .git/hooks/pre-push NEVER prints twice.
+    expect(cli(blocked, ["hook", "install"], { env: { PATH: oldGitPath() } }).status).toBe(0);
+    expect(existsSync(join(blocked.repo, ".git/hooks/pre-push"))).toBe(true);
+    const both = push(blocked, "origin", "main");
+    expect(both.status).not.toBe(0);
+    expect(both.out.split("\n").filter((l) => l.includes("OpenQodex has not reviewed"))).toHaveLength(1);
+
+    // 5. Trap T2: deleted launcher fails open with exit 0 and zero shell error,
+    //    prints one stderr line in repos with a settings file, and stays silent without one.
+    rmSync(join(blocked.repo, ".git/hooks/pre-push"));
+    rmSync(join(s.oqHome, "bin/openqodex"));
+    const failOpen = push(blocked, "origin", "main");
+    expect(failOpen.status, failOpen.out).toBe(0);
+    expect(failOpen.out).not.toContain("No such file or directory");
+    expect(failOpen.out).toContain("This push was not checked because OpenQodex is not installed. Run npx openqodex init to install it.");
+
+    const legacyCfg = sandbox({ "README.md": "hello\n", ".openqodex.yaml": BLOCK_YAML });
+    legacyCfg.home = s.home;
+    legacyCfg.oqHome = s.oqHome;
+    writeFileSync(join(legacyCfg.repo, "README.md"), "legacy-unreviewed\n");
+    published(legacyCfg);
+    const legacyMissing = push(legacyCfg, "origin", "main");
+    expect(legacyMissing.status, legacyMissing.out).toBe(0);
+    expect(legacyMissing.out).toContain("This push was not checked because OpenQodex is not installed. Run npx openqodex init to install it.");
+
+    writeFileSync(join(plain.repo, "README.md"), "plain-after-delete\n");
+    commitAll(plain.repo);
+    const plainMissing = push(plain, "origin", "main");
+    expect(plainMissing.status, plainMissing.out).toBe(0);
+    expect(plainMissing.out).not.toContain("OpenQodex");
+  }, 60_000);
+
+  it("prints the pasteable launcher path on warn and block lines, says the push goes on when unblocked, and says stopped when blocked", () => {
+    const s = sandbox({ "README.md": "hello\n", ".openqodex/config.yaml": DEFAULT_CONFIG_YAML });
+    expect(cli(s, ["hook", "install"]).status).toBe(0);
+    // sandbox() puts spaces in its home dir, so launcherRunner() shell-quotes the path.
+    const launcher = `'${join(s.oqHome, "bin/openqodex")}'`;
+
+    writeFileSync(join(s.repo, "README.md"), "unreviewed-warn\n");
+    published(s);
+    const warned = push(s, "origin", "main");
+    expect(warned.status, warned.out).toBe(0);
+    expect(warned.out).toContain("The push goes on.");
+    expect(warned.out).toContain(`Run ${launcher} review to review it.`);
+    expect(warned.out).not.toContain("before pushing");
+
+    const blocked = sandbox({ "README.md": "hello\n", [BLOCK]: BLOCK_YAML });
+    blocked.home = s.home;
+    blocked.oqHome = s.oqHome;
+    writeFileSync(join(blocked.repo, "README.md"), "unreviewed-block\n");
+    published(blocked);
+    const stopped = push(blocked, "origin", "main");
+    expect(stopped.status).not.toBe(0);
+    expect(stopped.out).toContain("Push stopped (block_on_severity: major).");
+    expect(stopped.out).toContain(`Run ${launcher} review, then push again.`);
+
+    // Agent hook (hook check) also prints the pasteable launcher path: on --no-verify (cannotTell) and on plain git push when the Git hook is off for this repo.
+    const agentNoVerify = check(blocked, "git push --no-verify");
+    expect(agentNoVerify.status).toBe(0);
+    expect(agentNoVerify.stdout).toContain(`Run ${launcher} review and push with plain git push.`);
+
+    git(blocked.repo, "config", "--local", "hook.openqodex.enabled", "false");
+    const agentBlocked = check(blocked, "git push");
+    expect(agentBlocked.status).toBe(0);
+    expect(agentBlocked.stdout).toContain(`Run ${launcher} review, then push again.`);
+    expect(agentBlocked.stdout).toContain("Push stopped (block_on_severity: major).");
+  }, 60_000);
+
+  it("Trap T7: --hook none silences the config hook in both the opted-out repo and a second linked worktree", () => {
+    const s = sandbox({ "README.md": "hello\n", [BLOCK]: BLOCK_YAML });
+    lockTools(s);
+    // Install global config hook via another repo on the same home.
+    const other = sandbox({ "README.md": "hello\n" });
+    other.home = s.home;
+    other.oqHome = s.oqHome;
+    expect(cli(other, ["hook", "install"]).status).toBe(0);
+    expect(globalConfigHook(s)).not.toBeNull();
+
+    // Opt out `s.repo` with --hook none.
+    expect(cli(s, ["init", "--yes", "--hook", "none", "--no-repo", "--agent", "claude-code"]).status).toBe(0);
+    writeFileSync(join(s.repo, "README.md"), "unreviewed\n");
+    published(s);
+    const optOutPush = push(s, "origin", "main");
+    expect(optOutPush.status, optOutPush.out).toBe(0);
+    expect(optOutPush.out).not.toContain("OpenQodex");
+
+    // Second linked worktree of `s.repo`: also silent!
+    const wt = join(s.root, "wt2");
+    git(s.repo, "worktree", "add", "-q", "-b", "wt-branch", wt);
+    writeFileSync(join(wt, "README.md"), "wt change\n");
+    commitAll(wt);
+    const wtPush = spawnSync("git", ["push", "origin", "wt-branch"], { cwd: wt, env: env(s), encoding: "utf8" });
+    expect(wtPush.status, `${wtPush.stdout}${wtPush.stderr}`).toBe(0);
+    expect(`${wtPush.stdout}${wtPush.stderr}`).not.toContain("OpenQodex");
+  }, 60_000);
+
+  it("27. a work tree's own pre-push choice wins over a sibling work tree's --hook none, in either order", () => {
+    const s = sandbox({ "README.md": "hello\n", [BLOCK]: BLOCK_YAML });
+    lockTools(s);
+    withRemote(s);
+    git(s.repo, "remote", "set-head", "origin", "main");
+    expect(cli(s, ["hook", "install"]).status).toBe(0);
+    expect(globalConfigHook(s)).not.toBeNull();
+
+    // Linked work tree wt2 shares the same git common dir.
+    const wt = join(s.root, "wt-opposite");
+    git(s.repo, "worktree", "add", "-q", "-b", "wt-opp", wt);
+
+    // Order 1: main repo opts out (--hook none), sibling wt2 chooses pre-push.
+    expect(cli(s, ["init", "--yes", "--hook", "none", "--no-repo", "--agent", "claude-code"]).status).toBe(0);
+    expect(cli(s, ["hook", "install"], { cwd: wt }).status).toBe(0);
+
+    writeFileSync(join(s.repo, "README.md"), "main unreviewed\n");
+    commitAll(s.repo);
+    const mainPush = push(s, "origin", "main");
+    expect(mainPush.status, mainPush.out).toBe(0);
+    expect(mainPush.out).not.toContain("OpenQodex");
+
+    writeFileSync(join(wt, "README.md"), "wt unreviewed\n");
+    commitAll(wt);
+    const wtPush = spawnSync("git", ["push", "origin", "wt-opp"], { cwd: wt, env: env(s), encoding: "utf8" });
+    expect(wtPush.status, `${wtPush.stdout}${wtPush.stderr}`).not.toBe(0);
+    expect(`${wtPush.stdout}${wtPush.stderr}`).toContain(UNREVIEWED);
+
+    // Order 2: now flip choices: main chooses pre-push, wt2 chooses --hook none.
+    expect(cli(s, ["hook", "install"]).status).toBe(0);
+    expect(cli(s, ["init", "--yes", "--hook", "none", "--no-repo", "--agent", "claude-code"], { cwd: wt }).status).toBe(0);
+
+    writeFileSync(join(s.repo, "README.md"), "main unreviewed 2\n");
+    commitAll(s.repo);
+    const mainBlocked = push(s, "origin", "main");
+    expect(mainBlocked.status, mainBlocked.out).not.toBe(0);
+    expect(mainBlocked.out).toContain(UNREVIEWED);
+
+    const wtSilent = spawnSync("git", ["push", "origin", "wt-opp"], { cwd: wt, env: env(s), encoding: "utf8" });
+    expect(wtSilent.status, `${wtSilent.stdout}${wtSilent.stderr}`).toBe(0);
+    expect(`${wtSilent.stdout}${wtSilent.stderr}`).not.toContain("OpenQodex");
+  }, 60_000);
+
+  it("28. Trap T13: hook uninstall turns off only the current repository, while init --uninstall and update --rollback remove hook.openqodex.*", () => {
+    // hook uninstall in repo A keeps global config hook intact for repo B.
+    const a = sandbox({ "README.md": "hello\n", [BLOCK]: BLOCK_YAML });
+    withRemote(a);
+    expect(cli(a, ["hook", "install"]).status).toBe(0);
+    expect(globalConfigHook(a)).not.toBeNull();
+
+    const b = sandbox({ "README.md": "hello\n", [BLOCK]: BLOCK_YAML });
+    b.home = a.home;
+    b.oqHome = a.oqHome;
+    withRemote(b);
+
+    expect(cli(a, ["hook", "uninstall"]).status).toBe(0);
+    // Machine-wide config hook stays installed.
+    expect(globalConfigHook(a)).not.toBeNull();
+
+    // Repo A is silenced.
+    writeFileSync(join(a.repo, "README.md"), "unreviewed a\n");
+    commitAll(a.repo);
+    const pushA = push(a, "origin", "main");
+    expect(pushA.status, pushA.out).toBe(0);
+    expect(pushA.out).not.toContain("OpenQodex");
+
+    // Repo B is still checked and blocked.
+    writeFileSync(join(b.repo, "README.md"), "unreviewed b\n");
+    commitAll(b.repo);
+    const pushB = push(b, "origin", "main");
+    expect(pushB.status, pushB.out).not.toBe(0);
+    expect(pushB.out).toContain(UNREVIEWED);
+
+    // init --uninstall removes hook.openqodex.*
+    const u = sandbox();
+    lockTools(u);
+    expect(cli(u, ["init", "--yes", "--agent", "claude-code"]).status).toBe(0);
+    expect(globalConfigHook(u)).not.toBeNull();
+    expect(cli(u, ["init", "--yes", "--uninstall", "--agent", "claude-code"]).status).toBe(0);
+    expect(globalConfigHook(u)).toBeNull();
+
+    // update --rollback removes hook.openqodex.*
+    const c = sandbox();
+    lockTools(c);
+    expect(cli(c, ["init", "--yes", "--agent", "claude-code"]).status).toBe(0);
+    expect(globalConfigHook(c)).not.toBeNull();
+    const version = (JSON.parse(readFileSync(join(BIN, "..", "..", "package.json"), "utf8")) as { version: string }).version;
+    const prevDir = join(c.oqHome, "runtime", "0.29.0");
+    mkdirSync(join(prevDir, "dist"), { recursive: true });
+    writeFileSync(join(prevDir, "dist", "bin.js"), "process.exit(0);\n");
+    writeFileSync(join(prevDir, "package.json"), JSON.stringify({ name: "openqodex", version: "0.29.0", openqodex: { agentContract: 3, configFormat: 1 } }));
+    writeFileSync(join(c.oqHome, "runtime", "current"), `${version}\n0.29.0\n`);
+    const rb = spawnSync("sh", [join(c.oqHome, "bin/openqodex"), "update", "--rollback"], { cwd: c.repo, env: env(c), encoding: "utf8" });
+    expect(rb.status, rb.stderr).toBe(0);
+    expect(globalConfigHook(c)).toBeNull();
+  }, 60_000);
+});
+
+describe("Piece B7: older Git (< 2.54.0) Husky and foreign hook marked blocks", () => {
+  const oldEnv = () => ({ PATH: oldGitPath() });
+
+  it("adds and removes only the marked block in .husky/pre-push via hook install --yes and init --yes", () => {
+    const original = "#!/bin/sh\necho my-husky-check\n";
+    const s = sandbox({ "README.md": "hello\n", ".husky/pre-push": original });
+    lockTools(s);
+    const huskyPath = join(s.repo, ".husky/pre-push");
+    expect(cli(s, ["hook", "install", "--yes"], { env: oldEnv() }).status).toBe(0);
+    const afterInstall = readFileSync(huskyPath, "utf8");
+    expect(afterInstall).toContain("echo my-husky-check");
+    expect(afterInstall).toContain("# openqodex:start");
+    expect(afterInstall).toContain("# openqodex:end");
+    expect(afterInstall).toContain("hook pre-push");
+
+    expect(cli(s, ["hook", "uninstall"], { env: oldEnv() }).status).toBe(0);
+    expect(readFileSync(huskyPath, "utf8")).toBe(original);
+
+    // Same through init --yes and init --uninstall (passing --hook pre-push
+    // because hook uninstall above recorded the per-repo off choice).
+    expect(cli(s, ["init", "--yes", "--hook", "pre-push", "--agent", "claude-code"], { env: oldEnv() }).status).toBe(0);
+    expect(readFileSync(huskyPath, "utf8")).toContain("# openqodex:start");
+    expect(cli(s, ["init", "--yes", "--uninstall", "--agent", "claude-code"], { env: oldEnv() }).status).toBe(0);
+    expect(readFileSync(huskyPath, "utf8")).toBe(original);
+  }, 60_000);
+
+  it("appends and removes only the marked block in a foreign .git/hooks/pre-push", () => {
+    const original = "#!/bin/sh\necho my-custom-hook\n";
+    const s = sandbox({ "README.md": "hello\n" });
+    const hookPath = join(s.repo, ".git/hooks/pre-push");
+    writeFileSync(hookPath, original, { mode: 0o755 });
+
+    expect(cli(s, ["hook", "install", "--yes"], { env: oldEnv() }).status).toBe(0);
+    const afterInstall = readFileSync(hookPath, "utf8");
+    expect(afterInstall).toContain("echo my-custom-hook");
+    expect(afterInstall).toContain("# openqodex:start");
+    expect(afterInstall).toContain("# openqodex:end");
+    expect(afterInstall).toContain(join(s.oqHome, "bin/openqodex"));
+
+    expect(cli(s, ["hook", "uninstall"], { env: oldEnv() }).status).toBe(0);
+    expect(readFileSync(hookPath, "utf8")).toBe(original);
+  }, 60_000);
+
+  it("26. a foreign pre-push hook that drains stdin still lets OpenQodex check the push and still receives git's ref lines", async () => {
+    const s = sandbox({ "README.md": "hello\n", [BLOCK]: BLOCK_YAML });
+    const stdinLog = join(s.root, "foreign-stdin.txt");
+    const foreign = `#!/bin/sh\ncat > '${stdinLog}'\necho foreign-ran >&2\n`;
+    const hookPath = join(s.repo, ".git/hooks/pre-push");
+    writeFileSync(hookPath, foreign, { mode: 0o755 });
+
+    // Create remote with upstream tracking and commit an unreviewed change.
+    writeFileSync(join(s.repo, "README.md"), "unreviewed\n");
+    published(s);
+    rmSync(stdinLog, { force: true });
+
+    expect(cli(s, ["hook", "install", "--yes"], { env: oldEnv() }).status).toBe(0);
+
+    // Unreviewed commit in blocking repo: OpenQodex sees the ref lines and stops the push.
+    const blocked = push(s, "origin", "main");
+    expect(blocked.status, blocked.out).not.toBe(0);
+    expect(blocked.out).toContain(UNREVIEWED);
+    expect(existsSync(stdinLog)).toBe(false);
+
+    // After passing review: OpenQodex passes AND the foreign hook receives git's exact ref lines.
+    await finalizedPassingReview(s.oqHome, s.repo);
+    const passed = push(s, "origin", "main");
+    expect(passed.status, passed.out).toBe(0);
+    expect(passed.out).toContain("OpenQodex: push checked. Reviewed, 0 findings.");
+    expect(passed.out).toContain("foreign-ran");
+    const received = readFileSync(stdinLog, "utf8");
+    const head = git(s.repo, "rev-parse", "HEAD").trim();
+    expect(received).toContain(`refs/heads/main ${head}`);
+
+    // Fail-open: deleting the launcher lets the push pass and replays stdin to the foreign hook.
+    rmSync(stdinLog);
+    rmSync(join(s.oqHome, "bin/openqodex"));
+    writeFileSync(join(s.repo, "README.md"), "after-delete\n");
+    commitAll(s.repo);
+    const failOpen = push(s, "origin", "main");
+    expect(failOpen.status, failOpen.out).toBe(0);
+    expect(failOpen.out).toContain("foreign-ran");
+    const head2 = git(s.repo, "rev-parse", "HEAD").trim();
+    expect(readFileSync(stdinLog, "utf8")).toContain(`refs/heads/main ${head2}`);
+  }, 60_000);
+
+  it("Claim 6: when mktemp fails in the marked block, skips OpenQodex with one stderr line and leaves stdin intact for later hooks", () => {
+    const s = sandbox({ "README.md": "hello\n", [BLOCK]: BLOCK_YAML });
+    const stdinLog = join(s.root, "foreign-stdin-notmp.txt");
+    const foreign = `#!/bin/sh\ncat > '${stdinLog}'\necho foreign-ran >&2\n`;
+    const hookPath = join(s.repo, ".git/hooks/pre-push");
+    writeFileSync(hookPath, foreign, { mode: 0o755 });
+
+    writeFileSync(join(s.repo, "README.md"), "unreviewed-notmp\n");
+    published(s);
+    rmSync(stdinLog, { force: true });
+
+    expect(cli(s, ["hook", "install", "--yes"], { env: oldEnv() }).status).toBe(0);
+
+    // Point TMPDIR at a missing directory so mktemp fails inside the marked block.
+    const res = spawnSync("git", ["push", "origin", "main"], {
+      cwd: s.repo,
+      env: { ...env(s), TMPDIR: join(s.root, "missing-tmp-dir") },
+      encoding: "utf8",
+    });
+    expect(res.status, `${res.stdout}${res.stderr}`).toBe(0);
+    expect(res.stderr).toContain("OpenQodex: skipped pre-push check because a temporary file could not be created.");
+    expect(res.stderr).toContain("foreign-ran");
+    const head = git(s.repo, "rev-parse", "HEAD").trim();
+    expect(readFileSync(stdinLog, "utf8")).toContain(`refs/heads/main ${head}`);
+  }, 60_000);
+
+  it("29 & Claim 3: silences the agent hook only when Husky or Lefthook is actually wired into Git", () => {
+    // Husky v9 repo with pasted v0.29 line, NOT wired into Git (core.hooksPath unset, fresh clone):
+    // Git will never run .husky/pre-push, so the agent hook MUST speak (deny).
+    const husky = sandbox({
+      "README.md": "hello\n",
+      [BLOCK]: BLOCK_YAML,
+      ".husky/pre-push": 'npx -y openqodex@0.29.3 hook pre-push "$@" || [ $? -ne 1 ]\n',
+    });
+    writeFileSync(join(husky.repo, "README.md"), "changed\n");
+    published(husky);
+    expect(decision(check(husky, "git push", { env: oldEnv() }).stdout)).toBe("deny");
+
+    // Setting core.hooksPath=.husky/_ without .husky/_/pre-push and h still does NOT silence the agent hook.
+    git(husky.repo, "config", "core.hooksPath", ".husky/_");
+    expect(decision(check(husky, "git push", { env: oldEnv() }).stdout)).toBe("deny");
+
+    // Once Husky v9's executable .husky/_/pre-push and .husky/_/h are installed, Git runs Husky -> agent stays silent.
+    mkdirSync(join(husky.repo, ".husky/_"), { recursive: true });
+    writeFileSync(join(husky.repo, ".husky/_/pre-push"), '#!/usr/bin/env sh\n. "$(dirname "$0")/h"\n', { mode: 0o755 });
+    writeFileSync(join(husky.repo, ".husky/_/h"), '#!/usr/bin/env sh\nsh -e "$(dirname "$(dirname "$0")")/$(basename "$0")" "$@"\n');
+    expect(check(husky, "git push", { env: oldEnv() }).stdout).toBe("");
+
+    // HUSKY=0 disables Husky, so the agent hook speaks again.
+    expect(decision(check(husky, "git push", { env: { ...oldEnv(), HUSKY: "0" } }).stdout)).toBe("deny");
+
+    // Commented-out pasted line in wired Husky does NOT silence the agent hook.
+    writeFileSync(join(husky.repo, ".husky/pre-push"), '# npx -y openqodex@0.29.3 hook pre-push "$@"\n');
+    expect(decision(check(husky, "git push", { env: oldEnv() }).stdout)).toBe("deny");
+
+    // Husky v8 (core.hooksPath=.husky): non-executable .husky/pre-push does NOT silence; executable DOES.
+    git(husky.repo, "config", "core.hooksPath", ".husky");
+    writeFileSync(join(husky.repo, ".husky/pre-push"), '#!/bin/sh\nnpx -y openqodex@0.29.3 hook pre-push "$@" || [ $? -ne 1 ]\n', { mode: 0o644 });
+    expect(decision(check(husky, "git push", { env: oldEnv() }).stdout)).toBe("deny");
+    chmodSync(join(husky.repo, ".husky/pre-push"), 0o755);
+    expect(check(husky, "git push", { env: oldEnv() }).stdout).toBe("");
+    expect(decision(check(husky, "git push", { env: { ...oldEnv(), HUSKY: "0" } }).stdout)).toBe("deny");
+
+    // Lefthook repo with pasted v0.29 line under pre-push, NOT installed in .git/hooks/pre-push:
+    // Git will never run Lefthook, so the agent hook MUST speak (deny).
+    const lefthook = sandbox({
+      "README.md": "hello\n",
+      [BLOCK]: BLOCK_YAML,
+      "lefthook.yml": "pre-push:\n  commands:\n    openqodex:\n      run: npx -y openqodex@0.29.3 hook pre-push || [ $? -ne 1 ]\n",
+    });
+    writeFileSync(join(lefthook.repo, "README.md"), "changed\n");
+    published(lefthook);
+    expect(decision(check(lefthook, "git push", { env: oldEnv() }).stdout)).toBe("deny");
+
+    // A non-Lefthook .git/hooks/pre-push does NOT silence the agent hook.
+    const lhHookPath = join(lefthook.repo, ".git/hooks/pre-push");
+    writeFileSync(lhHookPath, "#!/bin/sh\necho unrelated\n", { mode: 0o755 });
+    expect(decision(check(lefthook, "git push", { env: oldEnv() }).stdout)).toBe("deny");
+
+    // A non-executable Lefthook hook does NOT silence the agent hook.
+    const lhScript = '#!/bin/sh\ncall_lefthook run "pre-push" "$@"\n';
+    writeFileSync(lhHookPath, lhScript);
+    chmodSync(lhHookPath, 0o644);
+    expect(decision(check(lefthook, "git push", { env: oldEnv() }).stdout)).toBe("deny");
+
+    // Executable Lefthook hook wired into .git/hooks/pre-push silences the agent hook.
+    chmodSync(lhHookPath, 0o755);
+    expect(check(lefthook, "git push", { env: oldEnv() }).stdout).toBe("");
+
+    // LEFTHOOK=0 disables Lefthook, so the agent hook speaks again.
+    expect(decision(check(lefthook, "git push", { env: { ...oldEnv(), LEFTHOOK: "0" } }).stdout)).toBe("deny");
+
+    // Lefthook with openqodex only under pre-commit does NOT silence the agent hook.
+    writeFileSync(
+      join(lefthook.repo, "lefthook.yml"),
+      "pre-commit:\n  commands:\n    openqodex:\n      run: npx -y openqodex@0.29.3 hook pre-push || [ $? -ne 1 ]\n",
+    );
+    expect(decision(check(lefthook, "git push", { env: oldEnv() }).stdout)).toBe("deny");
+  }, 60_000);
+
+  it("30. matches --no-verify only on git push arguments, never on an earlier command such as git commit --no-verify", () => {
+    const s = sandbox({ "README.md": "hello\n", [BLOCK]: BLOCK_YAML });
+    writeFileSync(join(s.repo, "README.md"), "changed\n");
+    published(s);
+    expect(cli(s, ["hook", "install"], { env: oldEnv() }).status).toBe(0);
+
+    // Earlier command has --no-verify, git push does not: agent hook stays silent for the git hook.
+    const commitNoVerify = check(s, 'git commit --no-verify -m "wip" && git push', { env: oldEnv() });
+    expect(commitNoVerify.stdout).toBe("");
+
+    // git push itself has --no-verify: agent hook must speak because the git hook is bypassed.
+    const pushNoVerify = check(s, 'git commit -m "wip" && git push --no-verify', { env: oldEnv() });
+    expect(decision(pushNoVerify.stdout)).toBe("deny");
+  }, 60_000);
+
+  it("31. on any Git version, injecting a Git version below 2.54.0 selects the per-repo hook instead of the global config hook", async () => {
+    const s = sandbox({ "README.md": "hello\n" });
+    const guard = new Guard({ repoRoot: s.repo, gitFolders: await gitDirs(s.repo), roots: [s.oqHome] });
+    const older = await planGitHook(s.repo, emptyRecord(), s.oqHome, false, guard, { gitVersion: [2, 53, 9] });
+    expect(older.configHook).toBe(false);
+    expect(older.path).toBe(join(s.repo, ".git/hooks/pre-push"));
+    expect(older.action.verb).toBe("create");
+
+    // Verify the 2.54.0 boundary selects the global config hook without touching the real ~/.gitconfig.
+    const prevGlobal = process.env.GIT_CONFIG_GLOBAL;
+    process.env.GIT_CONFIG_GLOBAL = join(s.home, ".gitconfig");
+    try {
+      const newer = await planGitHook(s.repo, emptyRecord(), s.oqHome, false, guard, { gitVersion: [2, 54, 0] });
+      expect(newer.configHook).toBe(true);
+    } finally {
+      if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+      else process.env.GIT_CONFIG_GLOBAL = prevGlobal;
+    }
+
+    // Also prove worktree opt-out precedence on any Git version (two worktrees, opposite choices).
+    const wt = join(s.root, "wt-any-git");
+    git(s.repo, "worktree", "add", "-q", "-b", "wt-any", wt);
+    const rec = emptyRecord();
+    rec.hookChoices.push({ repo: s.repo, hook: "none" }, { repo: wt, hook: "pre-push" });
+    expect(await isRepoHookOptedOut(rec, s.repo)).toBe(true);
+    expect(await isRepoHookOptedOut(rec, wt)).toBe(false);
+  });
+
+  it("32. leaves a Python pre-push hook byte-identical, prints one line naming it once, lets pushes succeed, and keeps the agent hook speaking", () => {
+    const version = (JSON.parse(readFileSync(join(BIN, "..", "..", "package.json"), "utf8")) as { version: string }).version;
+    const expectedCmd = `npx -y openqodex@${version} hook pre-push "$@" || [ $? -ne 1 ]`;
+
+    // With trailing newline, via `hook install`.
+    const s = sandbox({ "README.md": "hello\n", [BLOCK]: BLOCK_YAML });
+    const pyHook = "#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n";
+    const hookPath = join(s.repo, ".git/hooks/pre-push");
+    writeFileSync(hookPath, pyHook, { mode: 0o755 });
+    writeFileSync(join(s.repo, "README.md"), "unreviewed\n");
+    published(s);
+
+    const first = cli(s, ["hook", "install"], { env: oldEnv() });
+    expect(first.status, first.stderr).toBe(0);
+    expect(readFileSync(hookPath)).toEqual(Buffer.from(pyHook));
+    const lines = first.stdout.trim().split("\n");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain(hookPath);
+    expect(lines[0]).toContain("another language");
+    expect(lines[0]).toContain(expectedCmd);
+
+    // Second run does not print again and still leaves the file untouched.
+    const second = cli(s, ["hook", "install", "--yes"], { env: oldEnv() });
+    expect(second.status, second.stderr).toBe(0);
+    expect(second.stdout.trim()).toBe("");
+    expect(readFileSync(hookPath)).toEqual(Buffer.from(pyHook));
+
+    // Push succeeds because the Python hook was not corrupted.
+    const pushed = push(s, "origin", "main");
+    expect(pushed.status, pushed.out).toBe(0);
+
+    // Agent hook still speaks for this repository since no git hook is active.
+    writeFileSync(join(s.repo, "README.md"), "unreviewed-2\n");
+    commitAll(s.repo);
+    expect(decision(check(s, "git push", { env: oldEnv() }).stdout)).toBe("deny");
+
+    // Same for a Python hook with no trailing newline (via `hook install --yes`).
+    const noNl = sandbox({ "README.md": "hello\n", [BLOCK]: BLOCK_YAML });
+    const pyNoNl = "#!/usr/bin/env python3\nimport sys\nsys.exit(0)";
+    const noNlPath = join(noNl.repo, ".git/hooks/pre-push");
+    writeFileSync(noNlPath, pyNoNl, { mode: 0o755 });
+    writeFileSync(join(noNl.repo, "README.md"), "change\n");
+    published(noNl);
+
+    const rNoNl = cli(noNl, ["hook", "install", "--yes"], { env: oldEnv() });
+    expect(rNoNl.status, rNoNl.stderr).toBe(0);
+    expect(readFileSync(noNlPath)).toEqual(Buffer.from(pyNoNl));
+    expect(rNoNl.stdout.trim().split("\n")).toHaveLength(1);
+    expect(rNoNl.stdout).toContain(noNlPath);
+    expect(rNoNl.stdout).toContain(expectedCmd);
+    const pushedNoNl = push(noNl, "origin", "main");
+    expect(pushedNoNl.status, pushedNoNl.out).toBe(0);
+
+    // Same through `init --yes`: file stays byte-identical and second init does not repeat the note.
+    const initBox = sandbox({ "README.md": "hello\n" });
+    lockTools(initBox);
+    const initHookPath = join(initBox.repo, ".git/hooks/pre-push");
+    writeFileSync(initHookPath, pyHook, { mode: 0o755 });
+    const init1 = cli(initBox, ["init", "--yes", "--agent", "claude-code"], { env: oldEnv() });
+    expect(init1.status, init1.stderr).toBe(0);
+    expect(readFileSync(initHookPath)).toEqual(Buffer.from(pyHook));
+    expect(init1.stdout).toContain(initHookPath);
+    expect(init1.stdout).toContain(expectedCmd);
+    const init2 = cli(initBox, ["init", "--yes", "--agent", "claude-code"], { env: oldEnv() });
+    expect(init2.status, init2.stderr).toBe(0);
+    expect(init2.stdout).not.toContain("another language");
+    expect(readFileSync(initHookPath)).toEqual(Buffer.from(pyHook));
+
+    // Binary (non-text) pre-push hook is left byte-identical too.
+    const binBox = sandbox({ "README.md": "hello\n" });
+    const binBytes = Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]);
+    const binPath = join(binBox.repo, ".git/hooks/pre-push");
+    writeFileSync(binPath, binBytes, { mode: 0o755 });
+    const binRes = cli(binBox, ["hook", "install", "--yes"], { env: oldEnv() });
+    expect(binRes.status, binRes.stderr).toBe(0);
+    expect(readFileSync(binPath)).toEqual(binBytes);
+    expect(binRes.stdout.trim().split("\n")).toHaveLength(1);
+    expect(binRes.stdout).toContain(binPath);
+    expect(binRes.stdout).toContain(expectedCmd);
+  }, 60_000);
+
+  it("33. writes the marked block into a #!/bin/bash -e hook with set -euo pipefail and stays safe when TMPDIR is unset, mktemp fails, or the launcher is missing", async () => {
+    const s = sandbox({ "README.md": "hello\n", [BLOCK]: BLOCK_YAML });
+    const foreign = "#!/bin/bash -e\nset -euo pipefail\necho foreign-bash-ran >&2\n";
+    const hookPath = join(s.repo, ".git/hooks/pre-push");
+    writeFileSync(hookPath, foreign, { mode: 0o755 });
+    writeFileSync(join(s.repo, "README.md"), "change-1\n");
+    published(s);
+
+    const installed = cli(s, ["hook", "install", "--yes"], { env: oldEnv() });
+    expect(installed.status, installed.stderr).toBe(0);
+    const afterInstall = readFileSync(hookPath, "utf8");
+    expect(afterInstall.startsWith("#!/bin/bash -e\n# openqodex:start\n")).toBe(true);
+    expect(afterInstall).toContain("set -euo pipefail");
+
+    // Reviewed push succeeds and foreign hook runs, even with TMPDIR pointing to a missing dir (mktemp fails).
+    await finalizedPassingReview(s.oqHome, s.repo);
+    const pushed = spawnSync("git", ["push", "origin", "main"], {
+      cwd: s.repo,
+      env: { ...env(s), TMPDIR: join(s.root, "no-such-tmp") },
+      encoding: "utf8",
+    });
+    expect(pushed.status, `${pushed.stdout}${pushed.stderr}`).toBe(0);
+    expect(`${pushed.stdout}${pushed.stderr}`).toContain("foreign-bash-ran");
+
+    // Reviewed push succeeds with TMPDIR unset under #!/bin/bash -eu (set -u active before the block).
+    const unsetEnv = { ...env(s) };
+    delete unsetEnv.TMPDIR;
+    writeFileSync(hookPath, afterInstall.replace("#!/bin/bash -e\n", "#!/bin/bash -eu\n"), { mode: 0o755 });
+    writeFileSync(join(s.repo, "README.md"), "change-unset\n");
+    commitAll(s.repo);
+    await finalizedPassingReview(s.oqHome, s.repo);
+    const pushedUnset = spawnSync("git", ["push", "origin", "main"], { cwd: s.repo, env: unsetEnv, encoding: "utf8" });
+    expect(pushedUnset.status, `${pushedUnset.stdout}${pushedUnset.stderr}`).toBe(0);
+    expect(`${pushedUnset.stdout}${pushedUnset.stderr}`).toContain("foreign-bash-ran");
+    writeFileSync(hookPath, afterInstall, { mode: 0o755 });
+
+    // Missing launcher under #!/bin/bash -e must fail open (macOS bash 3.2 -e turns missing-path 127 into 1 without a guard).
+    rmSync(join(s.oqHome, "bin/openqodex"));
+    writeFileSync(join(s.repo, "README.md"), "change-2\n");
+    commitAll(s.repo);
+    const failOpen = push(s, "origin", "main");
+    expect(failOpen.status, failOpen.out).toBe(0);
+    expect(failOpen.out).toContain("foreign-bash-ran");
+
+    // Uninstall restores the exact original bytes.
+    expect(cli(s, ["hook", "uninstall"], { env: oldEnv() }).status).toBe(0);
+    expect(readFileSync(hookPath, "utf8")).toBe(foreign);
+  }, 60_000);
+
+  it("34. refuses to write a marked block through a pre-push symbolic link pointing outside .git/hooks", () => {
+    const s = sandbox({ "README.md": "hello\n", "scripts/pre-push": "#!/bin/sh\necho repo-script\n" });
+    const target = join(s.repo, "scripts/pre-push");
+    chmodSync(target, 0o755);
+    const hookPath = join(s.repo, ".git/hooks/pre-push");
+    symlinkSync(target, hookPath);
+
+    const r = cli(s, ["hook", "install", "--yes"], { env: oldEnv() });
+    expect(r.status).not.toBe(0);
+    expect(readFileSync(target, "utf8")).toBe("#!/bin/sh\necho repo-script\n");
+  }, 60_000);
+
+  const interpreterCases: [string, Buffer | string, boolean][] = [
+    ["empty file (no shebang)", "", true],
+    ["plain shell without shebang", "echo ok\n", true],
+    ["plain shell without shebang or trailing newline", "echo ok", true],
+    ["#!/bin/sh", "#!/bin/sh\necho ok\n", true],
+    ["#!/bin/sh without trailing newline", "#!/bin/sh", true],
+    ["#! /bin/sh with space after #!", "#! /bin/sh\necho ok\n", true],
+    ["#!/bin/sh with CRLF", "#!/bin/sh\r\necho ok\r\n", true],
+    ["#!/bin/bash -e", "#!/bin/bash -e\nset -euo pipefail\n", true],
+    ["#!/usr/bin/env bash", "#!/usr/bin/env bash\necho ok\n", true],
+    ["#!/usr/bin/env bash with CRLF", "#!/usr/bin/env bash\r\necho ok\r\n", true],
+    ["#!/usr/bin/env -S bash -eu", "#!/usr/bin/env -S bash -eu\necho ok\n", true],
+    ["#!/bin/dash", "#!/bin/dash\necho ok\n", true],
+    ["#!/usr/bin/env dash", "#!/usr/bin/env dash\necho ok\n", true],
+    ["#!/bin/ksh", "#!/bin/ksh\necho ok\n", true],
+    ["#!/usr/bin/env ksh", "#!/usr/bin/env ksh\necho ok\n", true],
+    ["#!/bin/zsh", "#!/bin/zsh\necho ok\n", true],
+    ["#!/usr/bin/env zsh", "#!/usr/bin/env zsh\necho ok\n", true],
+    ["#!/usr/bin/env python3", "#!/usr/bin/env python3\nimport sys\n", false],
+    ["#!/usr/bin/env python3 without trailing newline", "#!/usr/bin/env python3", false],
+    ["#!/usr/bin/env python3 with CRLF", "#!/usr/bin/env python3\r\nimport sys\r\n", false],
+    ["#!/usr/bin/env node", "#!/usr/bin/env node\nprocess.exit(0)\n", false],
+    ["#!/usr/bin/env ruby", "#!/usr/bin/env ruby\nexit 0\n", false],
+    ["#!/usr/bin/perl", "#!/usr/bin/perl\nexit 0;\n", false],
+    ["#!/usr/bin/env fish", "#!/usr/bin/env fish\nexit 0\n", false],
+    ["#!/opt/homebrew/bin/fish", "#!/opt/homebrew/bin/fish\nexit 0\n", false],
+    ["#!/usr/bin/env pwsh", "#!/usr/bin/env pwsh\nexit 0\n", false],
+    ["#!/usr/bin/env powershell", "#!/usr/bin/env powershell\nexit 0\n", false],
+    ["#!/usr/bin/env -S python3 -u", "#!/usr/bin/env -S python3 -u\nimport sys\n", false],
+    ["empty shebang #!", "#!\necho ok\n", false],
+    ["env with no interpreter", "#!/usr/bin/env\n", false],
+    ["ELF binary with NUL byte", Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]), false],
+    ["Mach-O binary (invalid UTF-8)", Buffer.from([0xcf, 0xfa, 0xed, 0xfe]), false],
+    ["UTF-8 BOM before shebang", Buffer.from([0xef, 0xbb, 0xbf, 0x23, 0x21, 0x2f, 0x62, 0x69, 0x6e, 0x2f, 0x73, 0x68, 0x0a]), false],
+  ];
+
+  it.each(interpreterCases)("35. interpreter check: %s", (_name, content, expected) => {
+    expect(isPosixShellHookContent(content)).toBe(expected);
+  });
+});
+
+describe("trustworthy push receipts: scratch files, excluded files, policy binding, and canceled intermediate edits", () => {
+  async function writeReviewedReceipt(
+    s: Sandbox,
+    opts: { findings?: ReportFinding[]; base?: string; only?: ("semgrep" | "oxlint")[]; skip?: ("semgrep" | "oxlint")[] } = {},
+  ): Promise<void> {
+    const cfg = loadConfig(s.repo).config;
+    const change = await getChange({ repoRoot: s.repo, scope: opts.base ? { base: opts.base } : {}, exclude: cfg.exclude, defaultBase: cfg.defaultBase });
+    const ownersPath = join(s.repo, ".openqodex", "custom-instructions.md");
+    const owners = existsSync(ownersPath) ? readFileSync(ownersPath, "utf8") : "";
+    const instructions = await resolveInstructionFiles({ repoRoot: s.repo, paths: cfg.instructionsFiles ?? [], owners, source: "work tree" });
+    const findings = opts.findings ?? [];
+    const blocked =
+      cfg.blockOnSeverity !== null &&
+      findings.some((f) => {
+        const order = ["info", "nitpick", "minor", "major", "critical"];
+        return order.indexOf(f.severity) >= order.indexOf(cfg.blockOnSeverity!);
+      });
+    const report: Report = {
+      ...scanReport({
+        change,
+        scan: { candidates: [], scanners: [], fixturesDropped: 0, secretFingerprints: [] },
+        config: cfg,
+      }),
+      kind: "review",
+      verdict: blocked ? "blocked" : "passed",
+      block_on_severity: cfg.blockOnSeverity,
+      findings,
+      completion: { status: "complete", missing: [] } as unknown as Report["completion"],
+    };
+    const dir = openReportDir(s.repo, change.shortId);
+    writeReportFiles(s.repo, dir, { "report.json": JSON.stringify(report) });
+    const html = join(dir, "report.html");
+    writeHomeReceipt(
+      s.oqHome,
+      s.repo,
+      gateReceipt(report, "complete", relative(s.repo, dir), html, cfg, {
+        change,
+        policyInstructions: { instructionsHash: instructions.hash, only: opts.only, skip: opts.skip },
+      }),
+    );
+  }
+
+  function makeFinding(filePath: string, severity: ReportFinding["severity"] = "major"): ReportFinding {
+    return {
+      origin: "agent",
+      severity,
+      category: "bug",
+      confidence: 0.9,
+      file_path: filePath,
+      line_number: 1,
+      line_end: 1,
+      title: `Defect in ${filePath}`,
+      description: "Defect.",
+      suggested_change: null,
+      source: null,
+      candidate: null,
+      notes: [],
+    };
+  }
+
+  function setupRemoteRepo(configYaml = BLOCK_YAML, files: Record<string, string> = { "app.ts": "export const x = 1;\n" }): Sandbox {
+    const s = sandbox({ ...files, [BLOCK]: configYaml });
+    const remote = tempDir("oq-hook-remote-");
+    git(s.repo, "init", "-q", "--bare", remote);
+    git(s.repo, "remote", "add", "origin", remote);
+    const branch = git(s.repo, "symbolic-ref", "--short", "HEAD").trim();
+    git(s.repo, "push", "-q", "-u", "origin", branch);
+    return s;
+  }
+
+  function prePush(s: Sandbox, localRef: string, localSha: string, remoteRef: string, remoteSha: string) {
+    return cli(s, ["hook", "pre-push", "origin"], { input: `${localRef} ${localSha} ${remoteRef} ${remoteSha}\n` });
+  }
+
+  it("handles clean tree, untracked scratch files, paths.exclude files, and newly committed source files", async () => {
+    // 1. Clean tree -> reviewed
+    const s = setupRemoteRepo("review:\n  block_on_severity: major\n  paths:\n    exclude:\n      - 'generated/**'\n");
+    const remoteSha = git(s.repo, "rev-parse", "HEAD").trim();
+    const branch = git(s.repo, "symbolic-ref", "--short", "HEAD").trim();
+    writeFileSync(join(s.repo, "app.ts"), "export const x = 2;\n");
+    commitAll(s.repo);
+    const commitSha = git(s.repo, "rev-parse", "HEAD").trim();
+    await writeReviewedReceipt(s);
+    const cleanPush = prePush(s, `refs/heads/${branch}`, commitSha, `refs/heads/${branch}`, remoteSha);
+    expect(cleanPush.status, cleanPush.stderr).toBe(0);
+    expect(cleanPush.stderr).toContain("Reviewed, 0 findings.");
+
+    // 2. 1 untracked scratch file during review, then push commits -> reviewed with untracked note
+    const s2 = setupRemoteRepo();
+    const base2 = git(s2.repo, "rev-parse", "HEAD").trim();
+    writeFileSync(join(s2.repo, "app.ts"), "export const x = 3;\n");
+    commitAll(s2.repo);
+    const head2 = git(s2.repo, "rev-parse", "HEAD").trim();
+    writeFileSync(join(s2.repo, "scratch.tmp.md"), "wip notes\n");
+    await writeReviewedReceipt(s2);
+    const scratchPush = prePush(s2, `refs/heads/${branch}`, head2, `refs/heads/${branch}`, base2);
+    expect(scratchPush.status, scratchPush.stderr).toBe(0);
+    expect(scratchPush.stderr).toContain("Reviewed, 0 findings on pushed files (1 untracked file left out of this push).");
+
+    // 3. 1 paths.exclude file during review, then push commits -> reviewed
+    const s3 = setupRemoteRepo("review:\n  block_on_severity: major\n  paths:\n    exclude:\n      - 'generated/**'\n");
+    const base3 = git(s3.repo, "rev-parse", "HEAD").trim();
+    writeFileSync(join(s3.repo, "app.ts"), "export const x = 4;\n");
+    commitAll(s3.repo);
+    const head3 = git(s3.repo, "rev-parse", "HEAD").trim();
+    mkdirSync(join(s3.repo, "generated"), { recursive: true });
+    writeFileSync(join(s3.repo, "generated/out.js"), "console.log(1);\n");
+    await writeReviewedReceipt(s3);
+    const exclPush = prePush(s3, `refs/heads/${branch}`, head3, `refs/heads/${branch}`, base3);
+    expect(exclPush.status, exclPush.stderr).toBe(0);
+    expect(exclPush.stderr).toContain("Reviewed");
+
+    // 4. New source file untracked during review, then git add && git commit and push -> reviewed!
+    const s4 = setupRemoteRepo();
+    const base4 = git(s4.repo, "rev-parse", "HEAD").trim();
+    writeFileSync(join(s4.repo, "new-feature.ts"), "export const y = 42;\n");
+    await writeReviewedReceipt(s4);
+    commitAll(s4.repo);
+    const head4 = git(s4.repo, "rev-parse", "HEAD").trim();
+    const newFilePush = prePush(s4, `refs/heads/${branch}`, head4, `refs/heads/${branch}`, base4);
+    expect(newFilePush.status, newFilePush.stderr).toBe(0);
+    expect(newFilePush.stderr).toContain("Reviewed");
+  });
+
+  it("scopes blocking to pushed files (untracked Major does not block; pushed Major still blocks) and rejects later tracked edits", async () => {
+    const s = setupRemoteRepo();
+    const branch = git(s.repo, "symbolic-ref", "--short", "HEAD").trim();
+    const base = git(s.repo, "rev-parse", "HEAD").trim();
+    writeFileSync(join(s.repo, "app.ts"), "export const x = 10;\n");
+    commitAll(s.repo);
+    const head = git(s.repo, "rev-parse", "HEAD").trim();
+    writeFileSync(join(s.repo, "scratch.ts"), "eval(userInput);\n");
+
+    // 5. Major finding in untracked scratch.ts does NOT block push of app.ts
+    await writeReviewedReceipt(s, { findings: [makeFinding("scratch.ts", "major")] });
+    const pass = prePush(s, `refs/heads/${branch}`, head, `refs/heads/${branch}`, base);
+    expect(pass.status, pass.stderr).toBe(0);
+    expect(pass.stderr).toContain("0 findings on pushed files");
+    expect(pass.stderr).toContain("1 untracked file left out of this push");
+
+    // 6. Major finding in pushed app.ts STILL blocks
+    await writeReviewedReceipt(s, { findings: [makeFinding("app.ts", "major")] });
+    const blocked = prePush(s, `refs/heads/${branch}`, head, `refs/heads/${branch}`, base);
+    expect(blocked.status).toBe(1);
+    expect(blocked.stderr).toContain("OpenQodex blocks this push");
+
+    // 7. Later edit to tracked app.ts after clean review -> NOT reviewed (edited content)
+    const s2 = setupRemoteRepo();
+    const base2 = git(s2.repo, "rev-parse", "HEAD").trim();
+    writeFileSync(join(s2.repo, "app.ts"), "export const x = 20;\n");
+    commitAll(s2.repo);
+    await writeReviewedReceipt(s2);
+    writeFileSync(join(s2.repo, "app.ts"), "export const x = 21;\n");
+    commitAll(s2.repo);
+    const editedHead = git(s2.repo, "rev-parse", "HEAD").trim();
+    const editedPush = prePush(s2, `refs/heads/${branch}`, editedHead, `refs/heads/${branch}`, base2);
+    expect(editedPush.status).toBe(1);
+    expect(editedPush.stderr).toContain("the last review was of an earlier version");
+  });
+
+  it("rejects stricter policy changes (paths.exclude removed, disabledRules changed, instruction file changed) with policy mismatch message", async () => {
+    const s = setupRemoteRepo(
+      "review:\n  block_on_severity: major\n  paths:\n    exclude:\n      - 'vendor/**'\n  disabled_rules:\n    - 'ruff:E501'\n  instructions_files:\n    - 'AGENTS.md'\n",
+      { "app.ts": "export const x = 1;\n", "AGENTS.md": "Rule 1: keep code clean.\n" },
+    );
+    const branch = git(s.repo, "symbolic-ref", "--short", "HEAD").trim();
+    const base = git(s.repo, "rev-parse", "HEAD").trim();
+    writeFileSync(join(s.repo, "app.ts"), "export const x = 2;\n");
+    commitAll(s.repo);
+    const head = git(s.repo, "rev-parse", "HEAD").trim();
+    writeFileSync(join(s.repo, "scratch.md"), "untracked\n");
+    await writeReviewedReceipt(s);
+
+    // Same policy passes even with scratch.md present
+    const ok = prePush(s, `refs/heads/${branch}`, head, `refs/heads/${branch}`, base);
+    expect(ok.status, ok.stderr).toBe(0);
+
+    // Removing paths.exclude -> policy mismatch
+    writeFileSync(join(s.repo, BLOCK), "review:\n  block_on_severity: major\n  disabled_rules:\n    - 'ruff:E501'\n  instructions_files:\n    - 'AGENTS.md'\n");
+    const exclRemoved = prePush(s, `refs/heads/${branch}`, head, `refs/heads/${branch}`, base);
+    expect(exclRemoved.status).toBe(1);
+    expect(exclRemoved.stderr).toContain("under the current review policy");
+
+    // Changing disabled_rules -> policy mismatch
+    writeFileSync(join(s.repo, BLOCK), "review:\n  block_on_severity: major\n  paths:\n    exclude:\n      - 'vendor/**'\n  instructions_files:\n    - 'AGENTS.md'\n");
+    const rulesChanged = prePush(s, `refs/heads/${branch}`, head, `refs/heads/${branch}`, base);
+    expect(rulesChanged.status).toBe(1);
+    expect(rulesChanged.stderr).toContain("under the current review policy");
+
+    // Restoring config but editing AGENTS.md -> policy mismatch
+    writeFileSync(
+      join(s.repo, BLOCK),
+      "review:\n  block_on_severity: major\n  paths:\n    exclude:\n      - 'vendor/**'\n  disabled_rules:\n    - 'ruff:E501'\n  instructions_files:\n    - 'AGENTS.md'\n",
+    );
+    writeFileSync(join(s.repo, "AGENTS.md"), "Rule 1: keep code clean.\nRule 2: no raw SQL.\n");
+    const instrChanged = prePush(s, `refs/heads/${branch}`, head, `refs/heads/${branch}`, base);
+    expect(instrChanged.status).toBe(1);
+    expect(instrChanged.stderr).toContain("under the current review policy");
+  });
+
+  it("refuses to credit a containing receipt when an intermediate remote commit edit was canceled", async () => {
+    // Commit A: foo=v1, bar=v1
+    const s = setupRemoteRepo(BLOCK_YAML, { "foo.ts": "v1\n", "bar.ts": "v1\n" });
+    const branch = git(s.repo, "symbolic-ref", "--short", "HEAD").trim();
+    const commitA = git(s.repo, "rev-parse", "HEAD").trim();
+
+    // Commit B (pushed to remote): foo=v2
+    writeFileSync(join(s.repo, "foo.ts"), "v2\n");
+    commitAll(s.repo);
+    const commitB = git(s.repo, "rev-parse", "HEAD").trim();
+    git(s.repo, "push", "-q", "origin", branch);
+
+    // Commit C: reverts foo back to v1 (canceling A->B!) and modifies bar=v2
+    writeFileSync(join(s.repo, "foo.ts"), "v1\n");
+    writeFileSync(join(s.repo, "bar.ts"), "v2\n");
+    commitAll(s.repo);
+    const commitC = git(s.repo, "rev-parse", "HEAD").trim();
+
+    // Review measured from commit A to commit C never sees foo.ts!
+    await writeReviewedReceipt(s, { base: commitA });
+
+    // Pushing B..C includes reverting foo.ts (v2 -> v1), so A..C must NOT satisfy B..C!
+    const pushBC = prePush(s, `refs/heads/${branch}`, commitC, `refs/heads/${branch}`, commitB);
+    expect(pushBC.status).toBe(1);
+    expect(pushBC.stderr).toContain(UNREVIEWED);
+  });
+
+  it("omits reviewed_entries gracefully when serializing it would exceed the 64 KB receipt cap", () => {
+    const s = sandbox({ [BLOCK]: BLOCK_YAML });
+    const hugeEntries = Array.from({ length: 600 }, (_, i) => ({
+      path: `packages/very/long/nested/directory/structure/file-${String(i).padStart(4, "0")}.ts`,
+      mode: "100644",
+      blob: "a".repeat(40),
+    }));
+    const changeId = "b".repeat(64);
+    writeHomeReceipt(s.oqHome, s.repo, {
+      version: 1,
+      change_id: changeId,
+      kind: "complete",
+      verdict: "passed",
+      block_on_severity: "major",
+      base: { ref: "main", sha: "c".repeat(40) },
+      report: ".openqodex/reviews/x/report.md",
+      counts: null,
+      missing: null,
+      written_at: new Date().toISOString(),
+      reviewed_entries: hugeEntries,
+    });
+    const read = readHomeReceipt(s.oqHome, s.repo, changeId);
+    expect(read).not.toBeNull();
+    expect(read?.change_id).toBe(changeId);
+    expect(read?.reviewed_entries).toBeUndefined();
+  });
 });

@@ -70,7 +70,7 @@ describe("1. naming Goose", () => {
     const s = sandbox();
     const one = cli(s, ["init", "--dry-run", "--agent", "goose"], { cwd: s.home });
     expect(one.status, one.stderr).toBe(0);
-    expect(one.stdout).toContain(gooseHints(s));
+    expect(one.stdout).toContain(gooseSkill(s));
     const all = cli(s, ["init", "--dry-run", "--agent", "all"], { cwd: s.home });
     expect(all.status, all.stderr).toBe(0);
     expect(all.stdout).toContain(gooseSkill(s));
@@ -82,8 +82,7 @@ describe("1. naming Goose", () => {
 });
 
 describe("2. finding Goose", () => {
-  // Agent detection also sees a real system Cursor installation.
-  it.skipIf(existsSync("/Applications/Cursor.app"))("with nothing found, the list names goose", () => {
+  it("with nothing found, the list names goose", () => {
     const s = sandbox();
     const r = cli(s, ["init", "--yes", "--dry-run"], { cwd: s.home });
     expect(r.status).toBe(2);
@@ -96,7 +95,7 @@ describe("2. finding Goose", () => {
     writeFileSync(join(bin, "goose"), "#!/bin/sh\nexit 1\n");
     chmodSync(join(bin, "goose"), 0o755);
     const r = cli(s, ["init", "--dry-run"], { cwd: s.home, env: { PATH: [bin, agentFreePath()].join(delimiter) } });
-    expect(r.stdout + r.stderr).not.toContain(gooseHints(s));
+    expect(r.stdout + r.stderr).not.toContain(gooseSkill(s));
   });
 
   it("by its config folder, ~/.config/goose", () => {
@@ -106,19 +105,19 @@ describe("2. finding Goose", () => {
     mkdirSync(join(s.home, ".config/goose"), { recursive: true });
     const r = cli(s, ["init", "--dry-run"], { cwd: s.home });
     expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout).toContain(gooseHints(s));
+    expect(r.stdout).toContain(gooseSkill(s));
   });
 });
 
 describe("3, 4 and 8. what init writes for Goose", () => {
-  it("user scope: the one-line section in ~/.config/goose/.goosehints and the skill stub beside it, nothing else; a second run changes nothing", () => {
+  it("user scope: the skill stub in ~/.config/goose/skills, no global .goosehints created; a second run changes nothing", () => {
     const s = sandbox();
     const before = snapshot(s);
     const r = user(s, ["--agent", "goose"]);
     expect(r.status, r.stderr).toBe(0);
     const after = snapshot(s);
-    expect(changed(before, after)).toEqual(["home dir/.config/goose/.goosehints", "home dir/.config/goose/skills/openqodex/SKILL.md"]);
-    expect(readFileSync(gooseHints(s), "utf8")).toBe(`${globalSection()}\n`);
+    expect(changed(before, after)).toEqual(["home dir/.config/goose/skills/openqodex/SKILL.md"]);
+    expect(existsSync(gooseHints(s))).toBe(false);
     const skill = readFileSync(gooseSkill(s), "utf8");
     expect(skill).toMatch(/^---\nname: openqodex\ndescription: /);
     expect(skill).toContain(`'${launcher(s)}' guide skill`);
@@ -149,14 +148,13 @@ describe("3, 4 and 8. what init writes for Goose", () => {
 });
 
 describe("5. uninstall keeps the developer's own hints", () => {
-  it("user scope: lines before and after the section stay byte for byte", () => {
+  it("user scope: existing global .goosehints is untouched by init, and uninstall removes an existing OpenQodex section while keeping surrounding lines", () => {
     const s = sandbox();
     mkdirSync(join(s.home, ".config/goose"), { recursive: true });
-    writeFileSync(gooseHints(s), "Use TypeScript.\n");
+    const preExisting = `Use TypeScript.\n\n${globalSection()}\nRun the tests first.\n`;
+    writeFileSync(gooseHints(s), preExisting);
     expect(user(s, ["--agent", "goose"]).status).toBe(0);
-    const text = readFileSync(gooseHints(s), "utf8");
-    expect(text).toBe(`Use TypeScript.\n\n${globalSection()}\n`);
-    writeFileSync(gooseHints(s), `${text}Run the tests first.\n`);
+    expect(readFileSync(gooseHints(s), "utf8")).toBe(preExisting);
     const un = user(s, ["--uninstall", "--agent", "goose"]);
     expect(un.status, un.stderr).toBe(0);
     expect(readFileSync(gooseHints(s), "utf8")).toBe("Use TypeScript.\n\nRun the tests first.\n");
@@ -178,8 +176,8 @@ describe("6. Codex and Goose installed together", () => {
   const files = (s: Sandbox, scope: "user" | "project") =>
     scope === "user"
       ? {
-          codex: [join(s.home, ".agents/skills/openqodex/SKILL.md"), join(s.home, ".codex/AGENTS.md"), join(s.home, ".codex/hooks.json"), join(s.home, ".codex/config.toml")],
-          goose: [gooseHints(s), gooseSkill(s)],
+          codex: [join(s.home, ".agents/skills/openqodex/SKILL.md"), join(s.home, ".codex/hooks.json"), join(s.home, ".codex/config.toml")],
+          goose: [gooseSkill(s)],
         }
       : {
           codex: [join(s.repo, ".agents/skills/openqodex/SKILL.md"), join(s.repo, "AGENTS.md"), join(s.repo, ".codex/hooks.json"), join(s.repo, ".codex/config.toml")],
@@ -217,21 +215,22 @@ describe("6. Codex and Goose installed together", () => {
 });
 
 describe("7. a Goose section an earlier version wrote", () => {
-  it("is counted as a file init refreshes, and init replaces it and keeps the developer's lines", () => {
+  it("is left byte for byte on upgrade and removed by uninstall", () => {
     const s = sandbox();
     expect(user(s, ["--agent", "goose"]).status).toBe(0);
     const older = `${SECTION_START}\nAn older trigger line.\n${SECTION_END}`;
-    writeFileSync(gooseHints(s), `My hint.\n\n${older}\n`);
+    const original = `My hint.\n\n${older}\n`;
+    writeFileSync(gooseHints(s), original);
     const recordPath = join(s.oqHome, "install.json");
-    const record = JSON.parse(readFileSync(recordPath, "utf8")) as { sections: { path: string; text: string }[] };
-    for (const section of record.sections) if (section.path === gooseHints(s)) section.text = older;
+    const record = JSON.parse(readFileSync(recordPath, "utf8")) as { sections: { path: string; text: string; createdFile: boolean }[] };
+    record.sections.push({ path: gooseHints(s), text: older, createdFile: false });
     writeFileSync(recordPath, JSON.stringify(record, null, 2));
     const status = spawnSync("sh", [launcher(s), "update", "--status"], { encoding: "utf8", env: env(s), cwd: s.home });
-    expect(status.stdout).toMatch(/^agent files +1 OpenQodex wrote is from an older version/m);
+    expect(status.stdout).toMatch(/^agent files +up to date$/m);
     expect(user(s, ["--agent", "goose"]).status).toBe(0);
-    expect(readFileSync(gooseHints(s), "utf8")).toBe(`My hint.\n\n${globalSection()}\n`);
-    const after = spawnSync("sh", [launcher(s), "update", "--status"], { encoding: "utf8", env: env(s), cwd: s.home });
-    expect(after.stdout).toMatch(/^agent files +up to date$/m);
+    expect(readFileSync(gooseHints(s), "utf8")).toBe(original);
+    expect(user(s, ["--uninstall", "--agent", "goose"]).status).toBe(0);
+    expect(readFileSync(gooseHints(s), "utf8")).toBe("My hint.\n");
   });
 });
 
@@ -243,13 +242,13 @@ describe("9. Goose's config folder moved by the environment", () => {
     const xenv = { XDG_CONFIG_HOME: xdg };
     mkdirSync(join(s.home, ".config/goose"), { recursive: true });
     // The folder under ~/.config does not count while XDG_CONFIG_HOME is set.
-    expect(cli(s, ["init", "--dry-run"], { cwd: s.home, env: xenv }).stdout).not.toContain(".goosehints");
+    expect(cli(s, ["init", "--dry-run"], { cwd: s.home, env: xenv }).stdout).not.toContain("goose/skills");
     mkdirSync(folder);
     const plan = cli(s, ["init", "--dry-run"], { cwd: s.home, env: xenv });
-    expect(plan.stdout).toContain(join(folder, ".goosehints"));
+    expect(plan.stdout).toContain(join(folder, "skills/openqodex/SKILL.md"));
     const r = cli(s, ["init", "--yes", "--agent", "goose"], { cwd: s.home, env: xenv });
     expect(r.status, r.stderr).toBe(0);
-    expect(readFileSync(join(folder, ".goosehints"), "utf8")).toBe(`${globalSection()}\n`);
+    expect(existsSync(join(folder, ".goosehints"))).toBe(false);
     expect(readFileSync(join(folder, "skills/openqodex/SKILL.md"), "utf8")).toContain(`'${launcher(s)}' guide skill`);
     expect(r.stdout).toContain(`Add it under "extensions" in ${join(folder, "config.yaml")}`);
     expect(existsSync(gooseHints(s))).toBe(false);
@@ -264,7 +263,8 @@ describe("9. Goose's config folder moved by the environment", () => {
     const s = sandbox();
     const r = cli(s, ["init", "--yes", "--agent", "goose"], { cwd: s.home, env: { XDG_CONFIG_HOME: "relative/config" } });
     expect(r.status, r.stderr).toBe(0);
-    expect(readFileSync(gooseHints(s), "utf8")).toBe(`${globalSection()}\n`);
+    expect(existsSync(gooseHints(s))).toBe(false);
+    expect(existsSync(gooseSkill(s))).toBe(true);
   });
 
   it("GOOSE_PATH_ROOT: the folder is $GOOSE_PATH_ROOT/config, ahead of XDG_CONFIG_HOME", () => {
@@ -272,7 +272,7 @@ describe("9. Goose's config folder moved by the environment", () => {
     const root = realpathSync(tempDir("oq-goose-root-"));
     const r = cli(s, ["init", "--yes", "--agent", "goose"], { cwd: s.home, env: { GOOSE_PATH_ROOT: root, XDG_CONFIG_HOME: join(s.root, "xdg") } });
     expect(r.status, r.stderr).toBe(0);
-    expect(readFileSync(join(root, "config/.goosehints"), "utf8")).toBe(`${globalSection()}\n`);
+    expect(existsSync(join(root, "config/.goosehints"))).toBe(false);
     expect(existsSync(join(root, "config/skills/openqodex/SKILL.md"))).toBe(true);
     expect(existsSync(join(s.root, "xdg"))).toBe(false);
   });

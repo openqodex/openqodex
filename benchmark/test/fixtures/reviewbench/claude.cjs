@@ -47,7 +47,8 @@ function findAnswer(brief, change_id) {
   }
   const ids = mode === "unexamined" ? [] : [...hunks.map((h) => h[1]), ...digests.map((d) => d[1])];
   if (!/find/i.test(first)) throw new Error("not a find brief");
-  return { version: "find-1", change_id, unit, examined: ids, analysis: ids.map((hunk) => ({ hunk, changed: "The stand-in read this hunk.", could_break: "The stand-in does not judge code." })), candidates };
+  const analysis = ids.length ? [{ hunks: ids, changed: "The stand-in read these hunks.", could_break: "The stand-in does not judge code.", ...(candidates.length ? { outcome: "candidate" } : { outcome: "ruled_out", why: "The stand-in raises nothing here." }) }] : [];
+  return { version: "find-2", change_id, unit, examined: ids, analysis, candidates };
 }
 
 function verifyAnswer(brief, change_id) {

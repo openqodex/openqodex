@@ -56,7 +56,7 @@
 //    starts, and records the addition in the manifest and resumes.jsonl.
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, closeSync, cpSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, cpSync, existsSync, fstatSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { REVIEWER_FAILED } from "./reviewers.mjs";
@@ -67,12 +67,35 @@ import { retryOnce } from "./halts.mjs";
 
 // The arguments of one laptop review (Claude Code or Codex through
 // `openqodex review`), the same for planted and pull request cases.
-export function laptopReviewArgs({ repo, reportDir, job, web, timeout, instructionsRef, configPath }) {
+// `intentFile`: the case's stated intent (caseIntent), with --intent on.
+// `stages`: the run's --stages, passed on as it is; left out, none.
+export function laptopReviewArgs({ repo, reportDir, job, web, timeout, instructionsRef, configPath, intentFile, stages }) {
   const args = ["review", "--cwd", repo, "--report-dir", reportDir, "--reviewer", job.reviewer, "--reviewer-web", web, "--timeout", String(timeout), "--no-color"];
   if (configPath !== undefined) args.push("--config", configPath);
   if (instructionsRef !== undefined) args.push("--instructions-ref", instructionsRef);
   if (!job.graph) args.push("--no-graph");
+  if (intentFile !== undefined) args.push("--intent-file", intentFile);
+  if (stages !== undefined) args.push("--stages", stages);
   return args;
+}
+
+// A case's stated intent for the OpenQodex arm with --intent on: the title
+// and body the plain-Claude control gets in its prompt (claude-control.mjs
+// controlInput), title first, a blank line between. Empty when the case
+// has neither.
+export function caseIntent(spec) {
+  return [spec?.title ?? "", spec?.body ?? ""].map((t) => String(t).trim()).filter((t) => t !== "").join("\n\n");
+}
+
+// The intent file of one attempt with --intent on: the case's stated intent
+// (caseIntent) in caseDir/intent.md, beside the repository and outside it.
+// Undefined, and no file, when intent is off or the case has no text.
+export function attemptIntentFile({ intent, spec, caseDir }) {
+  const text = intent === "on" ? caseIntent(spec) : "";
+  if (text === "") return undefined;
+  const file = join(caseDir, "intent.md");
+  writeFileSync(file, `${text}\n`);
+  return file;
 }
 
 export function laptopInvocation(options) {
@@ -181,6 +204,21 @@ function readLock(path) {
   }
 }
 
+// Creates a lock file at `path` with this process's PID atomically.
+// Writes to a unique sibling temp file first, then hard-links it into `path`
+// with linkSync (atomic; fails with EEXIST if `path` exists). Because `path`
+// never appears before its bytes are on disk, a SIGKILL mid-acquisition
+// cannot leave a 0-byte lock file at `path`.
+export function createLockFile(path) {
+  const tmp = `${path}.${process.pid}.${randomBytes(6).toString("hex")}`;
+  try {
+    writeFileSync(tmp, `${process.pid}\n`);
+    linkSync(tmp, path);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
+
 // Replaces a lock whose holder `stalePid` has ended with this process's own,
 // and only in one process: lib/budget.mjs's ledger lock took the same race
 // (fixed in PR 125) and uses the same guard. The taker first makes the
@@ -198,7 +236,7 @@ export function takeOverStale(path, stalePid) {
   if (seen === null || seen.text !== String(stalePid) || alive(Number(seen.text))) return false;
   const guard = `${path}.takeover-${seen.dev}-${seen.ino}`;
   try {
-    writeFileSync(guard, `${process.pid}\n`, { flag: "wx" });
+    createLockFile(guard);
   } catch (error) {
     if (error.code === "EEXIST") return false;
     throw error;
@@ -228,7 +266,7 @@ export function lockRun(out, { file = LOCK_FILE, who = "another run", advice = "
   };
   for (let tries = 0; tries < 2; tries++) {
     try {
-      writeFileSync(path, `${process.pid}\n`, { flag: "wx" });
+      createLockFile(path);
       return held();
     } catch (error) {
       if (error.code !== "EEXIST") throw error;
@@ -586,6 +624,10 @@ export function resumeProblems(earlier, now) {
     if ((e?.endpoint ?? null) !== (w?.endpoint ?? null)) out.push(`${n}: the model endpoint differs from the run's: the settings file names another base URL or another key than when the run started`);
   }
   same("reviewer web access", earlier.review?.web, now.review?.web);
+  // A run made before --intent existed passed none.
+  same("stated intent", earlier.review?.intent ?? "off", now.review?.intent ?? "off");
+  // A run made before --stages, or without it, passed none.
+  same("review mode (--stages)", earlier.review?.stages ?? null, now.review?.stages ?? null);
   same("review timeout in seconds", earlier.review?.timeoutSeconds, now.review?.timeoutSeconds);
   // The tools folder a model review reads its scanners from.
   same("install root", earlier.review?.installRoot, now.review?.installRoot);
@@ -598,6 +640,7 @@ export function resumeProblems(earlier, now) {
   same("comparison release", earlier.release, now.release);
   same("subset", earlier.subset ?? null, now.subset ?? null);
   same("purpose", earlier.purpose ?? null, now.purpose ?? null);
+  same("seenDiagnostic", earlier.seenDiagnostic ?? false, now.seenDiagnostic ?? false);
   if (earlier.cases !== undefined || now.cases !== undefined) same("cases", earlier.cases, now.cases);
   if (earlier.configs !== undefined || now.configs !== undefined) same("configurations", earlier.configs, now.configs);
   if (earlier.repeat !== undefined || now.repeat !== undefined) same("repeats", earlier.repeat, now.repeat);
@@ -684,7 +727,7 @@ export { codexModelFrom } from "./reviewers.mjs";
 function doctorReport(cli, name, dir, env) {
   let stdout;
   try {
-    stdout = execFileSync(process.execPath, [cli, "doctor", "--json", "--cwd", dir], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    stdout = execFileSync(process.execPath, [cli, "doctor", "--json", "--cwd", dir], { env: { ...env, OPENQODEX_TELEMETRY: "0" }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   } catch (error) {
     // The doctor exits 2 when git or the folder is wrong, after printing its report.
     stdout = error.stdout ?? "";

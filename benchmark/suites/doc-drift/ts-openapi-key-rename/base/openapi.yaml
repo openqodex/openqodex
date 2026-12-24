@@ -1,0 +1,42 @@
+openapi: 3.0.3
+info:
+  title: Orders API
+  version: 1.0.0
+paths:
+  /v1/orders/{id}:
+    get:
+      operationId: handleGetOrder
+      summary: Fetch one order by id
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Order details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderResponse"
+components:
+  schemas:
+    OrderResponse:
+      type: object
+      required:
+        - order_id
+        - status
+        - total_cents
+        - created_at
+      properties:
+        order_id:
+          type: string
+        status:
+          type: string
+          enum: [pending, paid, shipped]
+        total_cents:
+          type: integer
+        created_at:
+          type: string
+          format: date-time

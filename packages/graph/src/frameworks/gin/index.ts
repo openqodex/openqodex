@@ -10,7 +10,8 @@ import type { GinFact } from "./facts.js";
 import { readFacts } from "./facts.js";
 import { analyse, MODULE, PLUGIN, RULE_VERSION } from "./resolve.js";
 
-export const VERSION = 1;
+// 2: package-level path constants are kept and resolved across sibling Go files.
+export const VERSION = 2;
 const SUPPORTED = "gin v1";
 
 const app = "gin-app";

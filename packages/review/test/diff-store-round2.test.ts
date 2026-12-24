@@ -17,8 +17,12 @@ import { runTool } from "../src/tools/index.js";
 import { checkEvidence } from "../src/evidence-check.js";
 import { obligations } from "../src/units.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
-// Test 4 took 97 to 116 ms measured alone; its wall-clock bound is ten times 120.
+// Test 4 took 97 to 116 ms measured alone; its CPU-time bound is ten times 120.
 const ALONE_MS = 120;
+function cpuMs(before: NodeJS.CpuUsage): number {
+  const used = process.cpuUsage(before);
+  return (used.user + used.system) / 1000;
+}
 
 afterAll(removeTempDirs);
 function change(diffs: DiffEntry[]): Change {
@@ -71,13 +75,15 @@ it("3. inventories and cuts 20000 disk-backed hunks in under two seconds", () =>
   const c = change([disk(lines.map((n) => `@@ -${n} +${n} @@\n-old\n+new\n`).join(""))]);
   c.coverage.set("a.ts", lineSet(lines.map((n) => [n, n])));
   const started = performance.now();
+  const beforeCpu = process.cpuUsage();
   const refs = obligations(c, () => null);
+  const cpu = cpuMs(beforeCpu);
   const elapsed = performance.now() - started;
-  console.log(`CUTTER hunks=${refs.length} milliseconds=${elapsed.toFixed(2)}`);
+  console.log(`CUTTER hunks=${refs.length} cpuMs=${cpu.toFixed(2)} wallMs=${elapsed.toFixed(2)}`);
   expect(refs).toHaveLength(20_000);
-  // Quadratic work took tens of seconds here; the bound is wide because the
-  // suite runs beside other suites on a loaded machine.
-  expect(elapsed).toBeLessThan(10_000);
+  // Quadratic work took tens of seconds of CPU here; measure process CPU time
+  // so sibling Vitest workers starving this worker for cores on CI do not flake it.
+  expect(cpu).toBeLessThan(10_000);
   expect([...diffHunks(c, "a.ts", { start: 59_998, end: 59_998 })].join("")).toContain("@@ -59998");
 });
 it("4. accounts for 50000 kept files with linear lookups", () => {
@@ -95,13 +101,15 @@ it("4. accounts for 50000 kept files with linear lookups", () => {
   c.files = counted(c.files);
   c.diffs = counted(c.diffs!);
   const started = performance.now();
+  const beforeCpu = process.cpuUsage();
   const delta = deltaChange(c, c, tempDir("oq-round2-many-"));
+  const cpu = cpuMs(beforeCpu);
   const elapsed = performance.now() - started;
-  console.log(`DELTA files=${delta.files.length} visits=${visits} milliseconds=${elapsed.toFixed(2)}`);
+  console.log(`DELTA files=${delta.files.length} visits=${visits} cpuMs=${cpu.toFixed(2)} wallMs=${elapsed.toFixed(2)}`);
   expect(delta.files).toHaveLength(50_000);
   expect(delta.diffs).toHaveLength(50_000);
   expect(visits).toBeLessThan(20 * 50_000);
-  expect(elapsed).toBeLessThan(ALONE_MS * 10);
+  expect(cpu).toBeLessThan(ALONE_MS * 10);
 });
 it("5. skips oversized pages with notes and still reads later neighbourhood hunks", async () => {
   const dir = tempDir("oq-round2-reader-");

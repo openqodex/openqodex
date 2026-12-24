@@ -8,7 +8,7 @@
 // whose trace is not complete (Codex) reports no reads, so for it only the
 // brief and the correction rounds count.
 import { hunkFragmentLabel } from "./delivery.js";
-import type { Change, CompletionRecord, HunkRef, ModelAttempt, ModelCompletionRecord, ModelToolEntry, ReviewerRecord, ReviewerSessionRecord } from "./types.js";
+import type { Change, CompletionRecord, HunkRef, ModelAttempt, ModelCompletionRecord, ModelToolEntry, PassedReviewer, ReviewerRecord, ReviewerSessionRecord } from "./types.js";
 
 // One tool call of the reviewer. `path` is relative to the snapshot when
 // `inside`, else as the agent named it. `range` is the first and last line a
@@ -134,7 +134,10 @@ export function readCoverage(args: CoverageArgs): Coverage {
     reads.set(t.path, [...(reads.get(t.path) ?? []), t.range]);
   }
   const whole = (args.change.uncovered ?? []).map((path) => ({ path, start: 1, end: args.lineCount?.(path) ?? 0, deletion: false }));
-  const entries: Hunk[] = args.obligations ?? [...changedHunks(args.change), ...whole];
+  const allEntries: Hunk[] = args.obligations ?? [...changedHunks(args.change), ...whole];
+  const exemptEntries = allEntries.filter((h) => h.exempt === true);
+  const exemptCount = new Set(exemptEntries.map((h) => h.part?.whole ?? h.id ?? `${h.path}:${h.start}:${h.end}`)).size;
+  const entries: Hunk[] = exemptEntries.length ? allEntries.filter((h) => h.exempt !== true) : allEntries;
   // The final record joins the parts of one line; it keeps every part's id,
   // so a fragment is matched to the hunk that owns it, never by line alone.
   const seen = new Map<string, Set<string>>();
@@ -330,6 +333,7 @@ export function readCoverage(args: CoverageArgs): Coverage {
   return {
     hunks: hunks.length,
     covered: inventory.filter((h) => h.by !== undefined).length,
+    ...(exemptCount > 0 ? { exempt: exemptCount } : {}),
     unread,
     given,
     inventory,
@@ -468,12 +472,19 @@ export function completionRecord(args: {
   // its tool names can complete or fail the review. True when left out.
   traced?: boolean;
   missing?: string[];
+  // Set when a driver or staged run flagged a boundary breach structurally.
+  boundary?: boolean;
+  // Isolated scanner candidates that exhausted candidate-local correction
+  // rounds and are carried in report.not_reviewed (or below_threshold) rather
+  // than marking the whole review incomplete.
+  isolatedUnchecked?: number;
 }): CompletionRecord {
   const traced = args.traced ?? true;
   const missing: string[] = [...(args.missing ?? [])];
   if (args.reviewer === null) missing.push("no reviewer process was started by openqodex");
   if (args.failure) missing.push(args.failure);
-  if (args.snapshot.after === null || args.snapshot.after !== args.snapshot.before) {
+  const snapshotChanged = args.snapshot.after === null || args.snapshot.after !== args.snapshot.before;
+  if (snapshotChanged) {
     missing.push("the snapshot changed while the reviewer read it");
   }
   const outside = traced ? [...new Set(args.trace.filter(outsideSnapshot).map((t) => t.path ?? "(no path)"))] : [];
@@ -482,11 +493,13 @@ export function completionRecord(args: {
   const given = args.tools ?? REVIEWER_TOOLS;
   const tools = traced ? [...new Set(args.trace.filter((t) => t.ok && !given.includes(t.tool)).map((t) => t.tool))] : [];
   if (tools.length > 0) missing.push(`the reviewer used a tool it was not given: ${tools.join(", ")}`);
+  const boundary = args.boundary === true || snapshotChanged || reads.length > 0 || tools.length > 0;
+  if (boundary && missing.length === 0) missing.push("the reviewer left its boundary");
   const refused = traced ? [...new Set([
     ...args.trace.filter(refusedOutside).map((t) => t.path ?? "(no path)"),
     ...args.trace.filter((t) => !t.ok && !given.includes(t.tool)).map((t) => t.tool),
   ])] : [];
-  const open = args.candidates.total - args.candidates.disposed;
+  const open = Math.max(0, args.candidates.total - args.candidates.disposed - Math.max(0, args.isolatedUnchecked ?? 0));
   if (open > 0) missing.push(`${open} scanner ${open === 1 ? "candidate has" : "candidates have"} no disposition`);
   if (args.submissionErrors.length > 0) {
     const n = args.submissionErrors.length;
@@ -499,6 +512,7 @@ export function completionRecord(args: {
     version: 1,
     contract: "openqodex-review-2",
     status: missing.length === 0 ? "complete" : "incomplete",
+    ...(boundary ? { boundary: true as const } : {}),
     missing,
     refused,
     reviewer: args.reviewer,
@@ -566,22 +580,33 @@ export function modelCompletionRecord(args: {
   // The change's deletion points, so an unread deletion is named by its id
   // the way the agent record names it.
   deletionPoints?: Change["deletionPoints"];
+  // A keyed provider reviewed: its name and host, whether it was sent no
+  // key, and the list's entries passed over or failed before it.
+  keyed?: { provider: string; host: string; keyless?: boolean };
+  passed?: PassedReviewer[];
+  // Set when a staged run or turn flagged a boundary breach structurally.
+  boundary?: boolean;
+  // Isolated scanner candidates that exhausted candidate-local correction
+  // rounds and are accounted for outside missing.
+  isolatedUnchecked?: number;
 }): ModelCompletionRecord {
   const missing: string[] = [...(args.missing ?? [])];
   const add = (line: string) => {
     if (!missing.includes(line)) missing.push(line);
   };
-  // A refusal anywhere ends the review as incomplete; the attempts before
-  // it keep their usage.
+  // A refusal on a required pass ends the review as incomplete; the attempts
+  // before it keep their usage. Optional passes (:deep and verifier:reconcile)
+  // fail open and never void a complete review.
   args.attempts.forEach((a, i) => {
-    if (a.outcome === "refused") add(budgetRefusedLine(a.purpose, i + 1));
+    if (a.outcome === "refused" && !a.optional) add(budgetRefusedLine(a.purpose, i + 1));
   });
   args.second?.attempts.forEach((a, i) => {
-    if (a.outcome === "refused") add(`the second reviewer: ${budgetRefusedLine(a.purpose, i + 1)}`);
+    if (a.outcome === "refused" && !a.optional) add(`the second reviewer: ${budgetRefusedLine(a.purpose, i + 1)}`);
   });
   if (args.failure) add(args.failure);
-  if (args.attempts.length === 0) add("no model call was made");
-  if (args.snapshot.after === null || args.snapshot.after !== args.snapshot.before) add("the snapshot changed while the reviewer read it");
+  if (args.attempts.length === 0 && !(args.coverage.exempt && args.coverage.hunks === 0 && args.candidates.total === 0)) add("no model call was made");
+  const snapshotChanged = args.snapshot.after === null || args.snapshot.after !== args.snapshot.before;
+  if (snapshotChanged) add("the snapshot changed while the reviewer read it");
   const defined = (t: ModelToolEntry) => args.tools.includes(t.tool);
   // Only successful calls fail the review. Refusal text is still served to the model.
   const outside = [...new Set(args.toolLog.filter((t) => t.ok && defined(t) && t.inside !== true).map((t) => t.path ?? "(no path)"))];
@@ -590,9 +615,12 @@ export function modelCompletionRecord(args: {
   if (unscoped.length > 0) add(`the reviewer asked for a path outside the review's scopes: ${listed(unscoped)}`);
   const undefinedTools = [...new Set(args.toolLog.filter((t) => t.ok && !defined(t)).map((t) => t.tool))];
   if (undefinedTools.length > 0) add(`the reviewer returned a tool call the brain did not define: ${listed(undefinedTools)}`);
+  const primaryBoundary = args.boundary === true || snapshotChanged || outside.length > 0 || unscoped.length > 0 || undefinedTools.length > 0;
+  if (primaryBoundary && missing.length === 0) add("the reviewer left its boundary");
+  const boundary = primaryBoundary || args.second?.boundary === true;
   const refused = [...new Set(args.toolLog.filter((t) => !t.ok && (!defined(t) || t.inside !== true || t.in_scope === false))
     .map((t) => defined(t) ? t.path ?? "(no path)" : t.tool))];
-  const open = args.candidates.total - args.candidates.disposed;
+  const open = Math.max(0, args.candidates.total - args.candidates.disposed - Math.max(0, args.isolatedUnchecked ?? 0));
   if (open > 0) add(`${open} scanner ${open === 1 ? "candidate has" : "candidates have"} no disposition`);
   if (args.submissionErrors.length > 0) {
     const n = args.submissionErrors.length;
@@ -606,9 +634,11 @@ export function modelCompletionRecord(args: {
   return {
     contract: MODEL_REVIEW_CONTRACT,
     status: missing.length === 0 ? "complete" : "incomplete",
+    ...(boundary ? { boundary: true as const } : {}),
     missing,
     refused,
-    reviewer: { kind: "model", model: args.model, servedModels, calls: args.attempts.filter((a) => a.outcome !== "refused").length },
+    reviewer: { kind: "model", model: args.model, ...(args.keyed ? { provider: args.keyed.provider, host: args.keyed.host, ...(args.keyed.keyless ? { keyless: true as const } : {}) } : {}), servedModels, calls: args.attempts.filter((a) => a.outcome !== "refused").length },
+    ...(args.passed?.length ? { passed: args.passed } : {}),
     snapshot: { change_id: args.changeId, ...args.snapshot },
     candidates: args.candidates,
     coverage: args.coverage,

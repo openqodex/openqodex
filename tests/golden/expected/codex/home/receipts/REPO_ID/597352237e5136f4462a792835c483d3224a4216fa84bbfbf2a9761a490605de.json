@@ -10,8 +10,81 @@
   },
   "report": ".openqodex/reviews/<RUN_ID>/report.md",
   "html": "<DEMO>/.openqodex/reviews/<RUN_ID>/report.html",
-  "counts": "14 major, 13 minor",
+  "counts": "12 major, 13 minor",
   "missing": null,
   "written_at": "<TIMESTAMP>",
-  "reviewer_policy": "713f2e1c413178fa66878cca95f226b60867d5a3b9ede073db2cf687c9ff7080"
+  "reviewer_policy": "5a90ac68693560f7367472c67b540ce547e039c3e83890b05bd0df740208c60b",
+  "policy_hash": "d4f95efa3ce862a3b450b59c15ca034f8af4c299cbba865802d8e5f7450a756a",
+  "tool_version": "<VERSION>",
+  "mode": "staged",
+  "reviewed_entries": [
+    {
+      "path": ".github/workflows/ci.yml",
+      "mode": "100644",
+      "blob": "d66b9408096b4b81b898e83d861696c41e8684cd",
+      "max_severity": "major"
+    },
+    {
+      "path": "Dockerfile",
+      "mode": "100644",
+      "blob": "bdc39d626e21c8a0854eb6d5b5d026ee52caadb9",
+      "max_severity": "major"
+    },
+    {
+      "path": "app/config.py",
+      "mode": "100644",
+      "blob": "10def54693337fdb5ed71de26cb2ef1f0f3f44d3",
+      "untracked": true,
+      "max_severity": "major"
+    },
+    {
+      "path": "app/search.py",
+      "mode": "100644",
+      "blob": "9f41c7f25b761772dc4537a431b757c5ae977c33",
+      "untracked": true,
+      "max_severity": "minor"
+    },
+    {
+      "path": "app/server.py",
+      "mode": "100644",
+      "blob": "91d6b02f1262e52f8fcfc76d75ea95296877cbe1",
+      "max_severity": "major"
+    },
+    {
+      "path": "db/migrations/002_index_item_names.sql",
+      "mode": "100644",
+      "blob": "d551e32a2b88cc656dfba39a82594c60f6c93244",
+      "untracked": true,
+      "max_severity": "minor"
+    },
+    {
+      "path": "deploy/deployment.yaml",
+      "mode": "100644",
+      "blob": "766dc16348e33513c8a2ca225cc7bffa8a1c5624",
+      "max_severity": "major"
+    },
+    {
+      "path": "infra/main.tf",
+      "mode": "100644",
+      "blob": "1ad99825c2369562d720ef56ec21128ccc8a3928",
+      "max_severity": "major"
+    },
+    {
+      "path": "package-lock.json",
+      "mode": "100644",
+      "blob": "1f8bfd5f2b5fe8874825acf2d0481874b2325dd9",
+      "max_severity": "major"
+    },
+    {
+      "path": "package.json",
+      "mode": "100644",
+      "blob": "7c714399f18b0de2a38c4ef9f7a83c3d84c8269d"
+    },
+    {
+      "path": "scripts/deploy.sh",
+      "mode": "100755",
+      "blob": "1baa846f4fdd0fa25dce84c0aa27fd5862b51a04",
+      "max_severity": "major"
+    }
+  ]
 }

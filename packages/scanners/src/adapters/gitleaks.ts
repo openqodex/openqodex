@@ -16,26 +16,37 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
+import { parse as parseToml } from "smol-toml";
 import { redactSecrets } from "@openqodex/core";
 import type { AdapterResult, ResolvedTool, StaticFinding } from "@openqodex/core";
-import { describeFailure, execTool } from "../exec.js";
+import { describeFailure, execTool, stderrTail } from "../exec.js";
 import type { Scratch } from "../scratch.js";
 import type { Adapter } from "./index.js";
-import { repoFileOrReason } from "./read.js";
+import { noLinkOnTheWay, readRepoFile, repoFileOrReason } from "./read.js";
 
 const GITLEAKS_TIMEOUT_MS = 60_000;
 const REPORT_MAX_BYTES = 8 * 1024 * 1024;
+const GITLEAKS_CONFIG_MAX_BYTES = 1024 * 1024;
+// Always passed when the repo has no safe root config, so gitleaks cannot
+// implicitly load a staged .gitleaks.toml from the changed-files tree.
+const DEFAULT_GITLEAKS_CONFIG = "[extend]\nuseDefault = true\n";
 
 export type GitleaksRunArgs = {
   repoDir: string;
   changedPaths: string[];
   tool: ResolvedTool | null;
   scratch: Scratch;
+  timeoutMs?: number;
 };
 
 export async function runGitleaks(args: GitleaksRunArgs): Promise<AdapterResult> {
   if (args.changedPaths.length === 0) return { findings: [], error: null };
   if (!args.tool) return { findings: [], error: "not installed" };
+  if (args.timeoutMs !== undefined && !(args.timeoutMs > 0)) {
+    return { findings: [], error: "gitleaks timed out after 0s" };
+  }
+  const timeoutMs = args.timeoutMs === undefined ? GITLEAKS_TIMEOUT_MS : Math.min(GITLEAKS_TIMEOUT_MS, Math.max(1, Math.floor(args.timeoutMs)));
+  const deadline = Date.now() + timeoutMs;
 
   let reportDir: string | null = null;
   let stagingDir: string | null = null;
@@ -64,6 +75,21 @@ export async function runGitleaks(args: GitleaksRunArgs): Promise<AdapterResult>
     // tree. Nothing to scan, and not an error.
     if (staged.fileCount === 0) return { findings: [], error: null };
 
+    // Always pass an explicit --config outside the staging tree: either the
+    // validated root config snapshot or our default config. Passing a default
+    // config prevents gitleaks from implicitly loading an untrusted
+    // .gitleaks.toml that happened to be staged as a changed file.
+    const configPath = path.join(reportDir, "config.toml");
+    let configNote: string | null = null;
+    try {
+      const repoConfig = await readSafeGitleaksConfig(args.repoDir);
+      configNote = repoConfig.note;
+      await fs.writeFile(configPath, repoConfig.config ?? DEFAULT_GITLEAKS_CONFIG, "utf8");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return { findings: [], error: `config: ${message.slice(0, 200)}` };
+    }
+
     const cliArgs = [
       "detect",
       "--no-git",
@@ -73,10 +99,8 @@ export async function runGitleaks(args: GitleaksRunArgs): Promise<AdapterResult>
       "json",
       "--report-path",
       reportPath,
-      // Pointing --source at the staging tree loses gitleaks's implicit
-      // discovery of a repo-level config, so a repository that has tuned
-      // its rules would silently start seeing suppressed findings again.
-      ...(staged.configPath ? ["--config", staged.configPath] : []),
+      "--config",
+      configPath,
       // exit 0 even when findings exist; we want the report, not a
       // status-code gate.
       "--exit-code",
@@ -85,25 +109,34 @@ export async function runGitleaks(args: GitleaksRunArgs): Promise<AdapterResult>
       "--no-banner",
     ];
 
+    const left = deadline - Date.now();
+    if (left <= 0) {
+      return { findings: [], error: `gitleaks timed out after ${Math.round(timeoutMs / 1000)}s` };
+    }
     const result = await execTool(args.tool.path, cliArgs, {
       cwd: staged.dir,
-      timeoutMs: GITLEAKS_TIMEOUT_MS,
+      timeoutMs: left,
       maxBytes: 1024 * 1024,
       env: args.tool.env,
     });
-    const failed = describeFailure("gitleaks", result, GITLEAKS_TIMEOUT_MS);
-    if (failed) return { findings: [], error: failed.slice(0, 300) };
+    const failed = describeFailure("gitleaks", result, left);
+    if (failed) return { findings: [], error: failed };
     if (result.exitCode !== 0) {
-      return { findings: [], error: `gitleaks exit ${result.exitCode}: ${result.stderr.trim().slice(-200)}` };
+      return { findings: [], error: `gitleaks exit ${result.exitCode}: ${stderrTail(result)}` };
     }
 
     let reportRaw: string;
     try {
-      const stat = await fs.stat(reportPath).catch(() => null);
+      // Only a missing report is none; any other failure to look is an error below.
+      const stat = await fs.stat(reportPath).catch((err: NodeJS.ErrnoException) => {
+        if (err.code === "ENOENT") return null;
+        throw err;
+      });
       // Gitleaks didn't produce a report. Could mean zero findings
       // on older versions that omit the file when empty, or a
-      // silent failure. Treat as zero findings.
-      if (!stat) return { findings: [], error: null };
+      // silent failure. Treat as zero findings. `secrets` says the text was
+      // scanned, which a run that staged no file never does.
+      if (!stat) return { findings: [], error: null, secrets: [], ...(configNote ? { note: configNote } : {}) };
       if (stat.size > REPORT_MAX_BYTES) {
         return { findings: [], error: `report too large (${stat.size}B), refusing to load` };
       }
@@ -118,7 +151,7 @@ export async function runGitleaks(args: GitleaksRunArgs): Promise<AdapterResult>
       // staging prefix is what puts them back in the repo-relative frame
       // the coverage filter matches against.
       const secrets = parseGitleaksSecrets(reportRaw);
-      return { findings: parseGitleaksJson(reportRaw, staged.dir, secrets), error: null, secrets };
+      return { findings: parseGitleaksJson(reportRaw, staged.dir, secrets), error: null, secrets, ...(configNote ? { note: configNote } : {}) };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       return { findings: [], error: `parse: ${message.slice(0, 200)}` };
@@ -147,13 +180,74 @@ export const gitleaks: Adapter = {
 export type StagedTree = {
   dir: string;
   fileCount: number;
-  // Absolute path to the repo's gitleaks config, when it has one.
-  configPath: string | null;
 };
 
 // Config filenames gitleaks discovers implicitly when --source is the
 // repo itself. Order matters only in that the first hit wins.
 const GITLEAKS_CONFIG_NAMES = [".gitleaks.toml", "gitleaks.toml"];
+
+// Reason a gitleaks config is unsafe to pass, or null when safe.
+// Rejects unparseable TOML and any `[extend] path` setting, including quoted
+// dotted keys like `"extend.path"` (which Go's viper splits on `.` and matches
+// case-insensitively before decoding).
+function unsafeExtendReason(raw: string): string | null {
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = parseToml(raw);
+  } catch {
+    return "unparseable TOML";
+  }
+  const walk = (table: Record<string, unknown>, prefix: readonly string[]): boolean => {
+    for (const [key, value] of Object.entries(table)) {
+      const parts = [...prefix, ...key.toLowerCase().split(".")];
+      const joined = parts.join(".");
+      const isTable = value !== null && typeof value === "object" && !Array.isArray(value);
+      if (joined === "extend") {
+        if (!isTable) return true;
+        if (walk(value as Record<string, unknown>, parts)) return true;
+        continue;
+      }
+      if (joined === "extend.path" || joined.startsWith("extend.path.")) {
+        if (value !== "") return true;
+        continue;
+      }
+      if (isTable && walk(value as Record<string, unknown>, parts)) return true;
+    }
+    return false;
+  };
+  return walk(parsed, []) ? "uses [extend] path" : null;
+}
+
+export function hasUnsafeExtendPath(raw: string): boolean {
+  return unsafeExtendReason(raw) !== null;
+}
+
+// Reads the first root gitleaks config file when it is a regular file inside
+// the repo under the size cap and does not use `[extend] path`. If the first
+// root entry fails validation, returns null with a note rather than falling through.
+export async function readSafeGitleaksConfig(repoDir: string): Promise<{ config: string | null; note: string | null }> {
+  for (const name of GITLEAKS_CONFIG_NAMES) {
+    let stat;
+    try {
+      stat = await fs.lstat(path.join(repoDir, name));
+    } catch {
+      continue;
+    }
+    if (stat.isDirectory()) continue;
+    try {
+      const raw = await readRepoFile(repoDir, name, GITLEAKS_CONFIG_MAX_BYTES);
+      const unsafe = unsafeExtendReason(raw);
+      if (unsafe !== null) {
+        return { config: null, note: `repository ${name} ignored (${unsafe}); using default rules` };
+      }
+      return { config: raw, note: null };
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      return { config: null, note: `repository ${name} ignored (${reason}); using default rules` };
+    }
+  }
+  return { config: null, note: null };
+}
 
 /**
  * Mirror the changed files into a temp tree, preserving their
@@ -174,6 +268,7 @@ export async function stageChangedFiles(
 ): Promise<StagedTree> {
   const dir = await fs.mkdtemp(path.join(tempRoot, "openqodex-gitleaks-src-"));
   let fileCount = 0;
+  let stagedIgnore = false;
   for (const rel of changedPaths) {
     // Never let a changed path escape the staging root. A "../" in a
     // changed path would otherwise write outside the temp tree.
@@ -184,11 +279,12 @@ export async function stageChangedFiles(
     const src = path.join(repoDir, normalized);
     const dest = path.join(dir, normalized);
     try {
-      // Only a regular file inside the repo. A symlink at a changed path, or
-      // a symlinked directory on the way, pointing at a file elsewhere on
-      // the machine would otherwise get that target copied into the staging
-      // tree, scanned, and any secret in it reported as a finding on the
-      // link's own repo-relative path.
+      // Only a regular file inside the repo with no link on the way. A symlink
+      // at a changed path, or a symlinked directory on the way, pointing at a
+      // file elsewhere on the machine would otherwise get that target copied
+      // into the staging tree, scanned, and any secret in it reported as a
+      // finding on the link's own repo-relative path.
+      if (!noLinkOnTheWay(repoDir, normalized)) continue;
       const checked = await repoFileOrReason(repoDir, normalized, Number.MAX_SAFE_INTEGER);
       if ("reason" in checked) continue;
       await fs.mkdir(path.dirname(dest), { recursive: true });
@@ -198,30 +294,31 @@ export async function stageChangedFiles(
         await fs.copyFile(src, dest);
       }
       fileCount += 1;
+      if (normalized === ".gitleaksignore") stagedIgnore = true;
     } catch {
       // Absent from the working tree (deletion, rename source) or unreadable.
       continue;
     }
   }
 
-  let configPath: string | null = null;
-  for (const name of GITLEAKS_CONFIG_NAMES) {
-    const candidate = path.join(repoDir, name);
-    if (await fs.stat(candidate).then(() => true).catch(() => false)) {
-      configPath = candidate;
-      break;
-    }
-  }
   // .gitleaksignore is resolved relative to the scanned source, so it
-  // has to travel with the staged files rather than be pointed at.
-  const ignoreSrc = path.join(repoDir, ".gitleaksignore");
+  // has to travel with the staged files rather than be pointed at. Always
+  // remove any staged copy first (for example if .gitleaksignore was itself
+  // in changedPaths) so an oversized ignore file cannot bypass the cap and
+  // writing never mutates the repository's hardlinked inode.
+  const ignoreDest = path.join(dir, ".gitleaksignore");
+  await fs.rm(ignoreDest, { force: true }).catch(() => undefined);
+  let wroteIgnore = false;
   try {
-    await fs.copyFile(ignoreSrc, path.join(dir, ".gitleaksignore"));
+    const ignoreText = await readRepoFile(repoDir, ".gitleaksignore", GITLEAKS_CONFIG_MAX_BYTES);
+    await fs.writeFile(ignoreDest, ignoreText, "utf8");
+    wroteIgnore = true;
   } catch {
-    // No ignore file. Fine.
+    // No safe ignore file. Fine.
   }
+  if (stagedIgnore && !wroteIgnore) fileCount = Math.max(0, fileCount - 1);
 
-  return { dir, fileCount, configPath };
+  return { dir, fileCount };
 }
 
 type GitleaksReportEntry = {

@@ -1,0 +1,2 @@
+# Sample environment templates are part of the fixture cases, including in a fresh clone.
+!*/base/.env.example

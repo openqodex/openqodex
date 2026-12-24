@@ -8,7 +8,7 @@ The published Martian tree proof and Greptile scoring regression tests need thei
 
 ## Published results
 
-[Benchmark results](benchmark-results.md) lists the current accepted run of each group in `benchmark/index/accepted.json`. The full page and the README's Benchmark section are generated from `benchmark/index` only. The script never reads a results folder.
+[Benchmark results](benchmark-results.md) lists the current accepted run of each group in `benchmark/index/accepted.json`, except the control groups. A control run is Claude Code without OpenQodex. Its results stay in `benchmark/index`. The full page and the README's Benchmark section are generated from `benchmark/index` only. The script never reads a results folder.
 
 Run `node scripts/benchmark-results.mjs` after an accepted index change, then commit both generated pages. Run `node scripts/benchmark-results.mjs --check` to check them without writing. The gate runs this check locally and in CI. A difference fails with exit 1 and the first differing line in each file. `--root <folder>` selects another repository root.
 
@@ -96,7 +96,7 @@ A test fails when a rule changes and the version does not, and two scores whose 
 | `flask-path-traversal` | Python, Flask | a download path built from a parameter (critical), the debug server on every interface (major); semgrep, bandit, reasoning |
 | `go-http-handler` | Go | SQL built with `Sprintf` (critical; semgrep, golangci-lint), a mutex left locked on an early return (major), a deferred close before the error check (major) |
 | `js-dynamic-dispatch-gap` | JavaScript | a handler made async while its caller, reached only through `table[action](id)`, uses the result as a string (major); the brief must say the graph could not bind that call |
-| `kubernetes-host-access` | Kubernetes YAML | the node's Docker socket mounted into a worker (critical), the pod put on the node's network (major); kube-linter, semgrep (trivy and Checkov place both on the manifest's unchanged first lines, so the changed-line filter drops them) |
+| `kubernetes-host-access` | Kubernetes YAML | the node's Docker socket mounted into a worker (critical), the pod put on the node's network (major); kube-linter, semgrep, trivy and Checkov (base comparison places new whole-resource manifest findings on the changed lines; the frozen case `guards` text predates base comparison) |
 | `nextjs-react-hooks` | TypeScript, Next.js | hooks after an early return (major), an effect with no dependency list (major), the query string put into the page as HTML (critical), list items without keys (minor) |
 | `postgres-migration-locks` | SQL, Postgres | a `NOT NULL` column with no default added to a live table (major), an index built without `CONCURRENTLY` (major); squawk |
 | `python-caller-break` | Python | a function that may now return `None`, with callers in another `src` package that add and divide its result (major; reasoning, graph) |
@@ -132,7 +132,7 @@ Before anything is spent, the run asks the CLI's own `doctor` which scanners eac
 
 Each Claude Code review records the model that served it in `sample.json` (`model`, `models`, `modelStatus`). The model comes from the `modelUsage` keys of Claude Code's result events. The CLI saves them per round in `report/usage.json`. Reviewer text and the requested model never set it. A review with several models keeps them all and is `mixed`. A round Claude Code answered without naming a model makes the review `unknown`. A review Claude Code never answered names no model (`none`) and is left out. The manifest records the one model the reviews named. Two models, no model, or a model other than `--model` mark the run stopped, with the reason. A run a halt or its budget stopped keeps that reason, and the manifest names the model problem in `modelRefusal`. `trend.mjs --accept` refuses such a run, and a run whose samples have no usage record. The score then prints `Claude Code model: unknown`.
 
-Other flags of `run.mjs`: `--cases a,b`, `--graph off|on|off,on`, `--repeat N` (1 to 6; more than three needs `--allow-more`), `--add-repeats N` with `--out <folder>` (adds repeats to a finished run, keeping every review it planned), `--reviewers claude,codex`, `--model <id>` (Claude Code only: it reaches the reviewer through `ANTHROPIC_MODEL`, and the run stops when Claude Code answers with another model; the Codex reviewer runs with `--ignore-user-config` and takes no model setting, so `--model` with Codex is refused), `--web off|on` (off by default: every case and its discussion is public), `--change <RC-id>` (the reviewer-loop change the run measures), `--concurrency N` (default 1; parallel reviews slow each other), `--resume` (finish a stopped run). Within each repeat the case order is rotated by the repeat number and the configuration order alternates, so drift lands on no one case or configuration.
+Other flags of `run.mjs`: `--cases a,b`, `--graph off|on|off,on`, `--repeat N` (1 to 6; more than three needs `--allow-more`), `--add-repeats N` with `--out <folder>` (adds repeats to a finished run, keeping every review it planned), `--reviewers claude,codex`, `--model <id>` (Claude Code only: it reaches the reviewer through `ANTHROPIC_MODEL`, and the run stops when Claude Code answers with another model; the Codex reviewer runs with `--ignore-user-config` and takes no model setting, so `--model` with Codex is refused), `--web off|on` (off by default: every case and its discussion is public), `--intent off|on` (off by default; on gives the OpenQodex reviewer the case's title and body through `--intent-file`, the text the plain-Claude control always gets; on is for OpenQodex reviews on the laptop only, and a run with the control or a model reviewer refuses it at start; the manifest records it under `review.intent`, and a resume with the other setting is refused; `score.mjs --against` names a difference in it, the loop runs a parent's next run with the parent's setting, an index entry of a run with it on records `intent: "on"` and sits in a trend group of its own, and a comparison record's reviewer pin can name `intent`, which is off when left out except for the control), `--stages one-step|staged|auto` (left out by default, so each review runs in the mode the case's `review.stages` sets; given, every OpenQodex review of the run gets `openqodex review --stages`; it is for OpenQodex reviews on the laptop only, and a run with the control or a model reviewer refuses it at start; the manifest records it under `review.stages`, a resume with another setting is refused, `score.mjs --against` names a difference in it, the loop runs a parent's next run with the parent's setting, an index entry of a run with it records `stages` and sits in a trend group of its own, and a comparison record's reviewer pin can name `stages`, which means the flag was not given when left out), `--change <RC-id>` (the reviewer-loop change the run measures), `--concurrency N` (default 1; parallel reviews slow each other), `--resume` (finish a stopped run). Within each repeat the case order is rotated by the repeat number and the configuration order alternates, so drift lands on no one case or configuration.
 
 Claude Code and Codex also review AACR-Bench's development pull requests, with the flags of the model reviewers below (`--suite`, `--subset`, `--cases`):
 
@@ -164,7 +164,7 @@ node benchmark/run.mjs --reviewers model:gpt-6.1-sol --cases aacr/laravel__frame
 These flags serve the runs that go to outside boards, and the development runs before them.
 
 - `--package local|npm:<version>|file:<path.tgz>` names the build under test. `local`, the default, is the build `build-cli.mjs` made of this checkout, and the manifest's `package` records its commit. `npm:<version>` is the published `openqodex` at that version: the run reads the registry's answer from https://registry.npmjs.org itself (no npm setting or variable changes the host), takes the tarball it names on that host, checks the downloaded bytes against the registry's sha512 integrity, and keeps both in the clone cache (`$OPENQODEX_BENCH_CACHE/packages/`), where the integrity is checked again on every use. No npm command runs, so nothing is written to `~/.npm`. `file:<path.tgz>` is a packed build, as `npm pack` writes it, such as a release candidate. A tarball is read once, and the run reads those same bytes: it refuses a member with an absolute path, a `..`, a link or anything but a file or a folder under `package/`, before anything is written. The unpacked folder's `record.json` holds the sha256 of every file, and each run checks the folder against the sha256 of every member of the tarball's own bytes, never against `record.json` alone: a changed, missing or added file, or an edited `record.json`, means the package is unpacked again from the tarball. A package build is recorded by its name, version, sha256, integrity, size and file count; its build names no commit, and the run's folder is named after `v<version>`. The server path needs a library whose result carries `rounds` and `timings`: the published 0.12.0 does not, so `--package npm:0.12.0` can scan but not review with a model.
-- Model runs stop on their own when the setup looks broken, and say which rule stopped them (`ended.halt` in the manifest, `{ rule, why }`): the endpoint refuses the key, the quota or the billing (HTTP 401 or 403, `insufficient_quota`, or a reply that names billing), at once; a model reviewer's served model changes during the run, or one review names two; two reviews in a row do not complete for the same reason (the same kind of provider error, budget refusal, deadline, answer that fails its checks, and so on); and, from the tenth review of an invocation on, more than 20% of reviews did not complete, the mean cost of a finished review is past 1.5 times the estimate, or what the finished reviews cost plus that mean for each review left passes `--max-usd`. Both cost rules count each finished review's own spend; what reviews in flight hold reserved is named apart and never counted. Any other HTTP 429 is a rate limit, not a refusal: the review is tried once more, in its next attempt folder, after the wait the provider names or 10 seconds, never more than a minute; transport failures (Node network errors such as `ECONNRESET`, `ETIMEDOUT` or `fetch failed`) share that one retry, without a wait. A rate limit followed by a transport failure, or the reverse, gets no third attempt. Two attempts of one job that fail for the same reason halt the run, naming both failures. Two rate-limited attempts of one job halt the run with `same-reason-twice`. On `--resume`, a job with one saved rate-limit or transport failure and no finished retry is tried in the next free attempt folder; a saved rate limit keeps its wait, less the time gone since the attempt was saved. An attempt folder without `sample.json`, or with one cut short by a crash, is kept and skipped, and consumes no retry allowance; two saved rate-limit or transport failures exhaust the allowance. A saved file that holds this machine's home folder stops the run too. A halt starts no new review; the reviews running finish and are saved with their cost, and `--resume` runs the rest. The share and cost counts start again on a resume; saved retry allowances and the served models seen before do not.
+- Model runs stop on their own when the setup looks broken, and say which rule stopped them (`ended.halt` in the manifest, `{ rule, why }`): the endpoint refuses the key, the quota or the billing (HTTP 401 or 403, `insufficient_quota`, or a reply that names billing), at once; a model reviewer's served model changes during the run, or one review names two; two reviews in a row do not complete for the same reason (the same kind of provider error, budget refusal, deadline, answer that fails its checks, and so on); and, from the tenth review of an invocation on, more than 20% of reviews did not complete, the mean cost of a finished review is past 1.5 times the estimate, or what the finished reviews cost plus that mean for each review left (no more than `--max-reviews` still lets start) passes `--max-usd`. Both cost rules count each finished review's own spend; what reviews in flight hold reserved is named apart and never counted. Any other HTTP 429 is a rate limit, not a refusal: the review is tried once more, in its next attempt folder, after the wait the provider names or 10 seconds, never more than a minute; transport failures (Node network errors such as `ECONNRESET`, `ETIMEDOUT` or `fetch failed`) share that one retry, without a wait. A rate limit followed by a transport failure, or the reverse, gets no third attempt. Two attempts of one job that fail for the same reason halt the run, naming both failures. Two rate-limited attempts of one job halt the run with `same-reason-twice`. On `--resume`, a job with one saved rate-limit or transport failure and no finished retry is tried in the next free attempt folder; a saved rate limit keeps its wait, less the time gone since the attempt was saved. An attempt folder without `sample.json`, or with one cut short by a crash, is kept and skipped, and consumes no retry allowance; two saved rate-limit or transport failures exhaust the allowance. A saved file that holds this machine's home folder stops the run too. A halt starts no new review; the reviews running finish and are saved with their cost, and `--resume` runs the rest. The share and cost counts start again on a resume; saved retry allowances and the served models seen before do not.
 - Every model call holds its worst case in the run's ledger before it is sent (above), so a review whose next call would pass `--review-max-usd` ends incomplete with that call never sent, and a review the run's `--max-usd` has no room for never starts: it leaves no sample and spends nothing, and the run ends `budget`.
 - `--smoke` checks that the runner works; it is never a measurement. It takes development cases only (`--split test` and any held-out case are refused), at most 5 reviews per configuration (one repeat unless `--repeat` says otherwise, and no `--add-repeats`), and it stops once the reviewer was invoked 5 times for a configuration, retries and a resumed run's earlier attempts included, saying how many were retries; and the manifest says `smoke: true`, so `publish-run.mjs` refuses it and it is never indexed. For example, the five AACR development cases of `dev-smoke` with the scripted model:
 
@@ -203,6 +203,7 @@ A run writes one folder, `benchmark/results/<date>-<commit>/`:
 - `rows.jsonl`: one line per attempt. Each attempt names its review's id and whether it is the first attempt.
 - `score.json` and `outcomes.jsonl`: written by `score.mjs`; `score-<folder>.json` and `outcomes-<folder>.jsonl` when it scored against other specs with `--specs <folder>`. `outcomes.jsonl` has one line per finding of every first attempt, with the finding's id (a hash of the case, its lines and its text) and its outcome; a hit also carries its severity agreement, who found its bug and the scanners that located it. `unresolved.jsonl` lists each finding that still waits for a person's ruling (see the review queue below). Each configuration in `score.json` has a `wording` block with the totals of the run's `judge.json` (or the file `--judge <file>` names), or null when there is none. A legacy run (below) keeps the score its own scorer wrote; `score.mjs` writes its format 3 score only into the folder `--out <folder>` names.
 - `judge.json` and `judge-raw/`: written by `judge.mjs` (below), the wording verdicts with the model that answered, and each answer as it came.
+- `node benchmark/diagnostics.mjs <run> [--martian-eval <dir>] [--against <baseline>]`: read-only report (no model calls) printing the per-stage attrition funnel, role-level cost and timings, Martian claim-splitting and false-positive breakdown, and paired per-PR differences.
 
 `benchmark/results/` is not committed; each run folder stays on the machine that ran it until it is published.
 
@@ -225,10 +226,13 @@ Every path that pays a model names its wave with `--wave <wave>` and refuses to 
 | `run.mjs` review run | any reviewer but `model:scripted` | its ceiling, the room its `--max-usd` leaves, never its estimate; refused, the dry run too, when that is above the wave's room | what its `budget.jsonl` says it spent; the larger of that and the forecast, marked estimated, when a reviewer reported no cost |
 | `loop.mjs step` | a parent reviewed by anything but the scripted model | each `run.mjs` it starts, as above | as above |
 | `release-check.mjs --reviewers` | any reviewer but `model:scripted` | each `run.mjs` it starts, as above | as above |
-| `greptile-run.mjs`, priced | always | its forecast (the calibration's cost per case, times the cases judged) | the relay's reported usage at the pinned prices |
-| `martian.sh`, `martian-judge.mjs` | always | the newest complete Martian calibration's cost per review, times the reviews sent | the forecast, marked estimated: their pipeline reports no cost |
+| `greptile-run.mjs`, priced | always | its `--max-usd`; refused first when its forecast, the calibration's cost per case times the cases judged, is above that; each judge call, and the relay's probe, is refused when what it could cost passes what is left | the relay's reported usage at the pinned prices; left standing when the relay cannot report it, or failed after its probe was sent |
+| `martian.sh`, `martian-judge.mjs` | always | `--max-usd`, or the default cap from the newest Martian calibration (bounded by the wave's room) | the relay's reported usage at the pinned prices; left standing when usage is unknown or a step fails |
+| `martian.sh --seen-diagnostic`, `martian-judge.mjs --seen-diagnostic` | always | as `martian.sh` above; admits only the 26 exposed cases in `benchmark/splits/martian-v1.json`, writes `diagnostic.json` (`publishable: false`) to `--out <dir>` outside the run | as `martian.sh` above |
 | `aacr.sh`, `aacr-judge.mjs` | always but a dry run | the newest calibration of any board's cost per review (a tie of dates takes the dearer board: Martian on 2026-10-27, $1.838 for 50 reviews), times the reviews and the rounds, estimated (never the run's `--max-usd`, which is its review budget) | the relay's reported usage at the pinned prices; the forecast, marked estimated, when the relay could not count every answer |
 | `judge.mjs` (the wording pass) | always | the smaller of every planned call's worst case and the room the run's `--max-usd` leaves | what the run's `budget.jsonl` says the pass spent |
+| `greptile-run.mjs --tune-diagnostic`, priced | always | its `--max-usd`; refused first when its forecast is above that; each call bounded as `greptile-run.mjs` above | as `greptile-run.mjs` above |
+| `planted-judge.mjs`, priced | always | its `--max-usd`; refused first when its forecast is above that; each call bounded as `greptile-run.mjs` above | as `greptile-run.mjs` above |
 | `calibrate.mjs` | always | the cost of the newest earlier calibration of the same board and form | the relay's reported usage at the pinned prices |
 | `calibrate.mjs --judge-twice`, each of its two passes | always | the calibration's cost per review, times the 10 reviews of the sample | the relay's reported usage at the pinned prices |
 
@@ -364,7 +368,7 @@ A pull request case (`--suite aacr`, with `--subset` or `--cases`, as for model 
 
 The manifest's `external` records what the scans used besides the build: the scanner toolchain hash and versions, the Semgrep rule packs each sample read (by name and the sha256 of their rules, as `scanners` documents), and a hash of what osv-scanner got from osv.dev. Nothing is downloaded again to record them. When two samples read different rules of one pack, the packs are `mixed`, and the accept step refuses the run; `unknown` (a sample recorded no packs) is refused for a scanner-only run too. A comparison of two runs lists a difference there as an input, not as a product change.
 
-The `bench-scan` job in `.github/workflows/ci.yml` runs the planted cases this way in two passes (`--check-identical`), with every scanner installed, and compares the run with the accepted scanner-only run on main (`trend.mjs --against-run`). It runs with the full gate: in the nightly run on main and its Run workflow button (`.github/workflows/nightly.yml`), in the release on the commit it publishes, and on a pull request that carries the label `full-ci`; other pull requests, the merge queue and pushes to main skip it. A pull request that changes the scanner-only score adds that label, downloads the run from the job's artifact, accepts it with `trend.mjs --accept` and commits the entry. Accept the pull request's own run: its head stays in main's history when the queue merges it.
+The `bench-scan` job in `.github/workflows/ci.yml` runs the planted cases this way in two passes (`--check-identical`), with every scanner installed, and compares the run with the accepted scanner-only run on main (`trend.mjs --against-run`). It runs with the full gate: in the nightly run on main and its Run workflow button (`.github/workflows/nightly.yml`), in the release on the commit it publishes, on the "Version packages" pull request (`changeset-release/main`), and on a pull request that carries the label `full-ci`; other pull requests, the merge queue and pushes to main skip it. A pull request that changes the scanner-only score adds that label, downloads the run from the job's artifact, accepts it with `trend.mjs --accept` and commits the entry. Accept the pull request's own run: its head stays in main's history when the queue merges it.
 
 Every Monday, `.github/workflows/bench-weekly.yml` scans AACR-Bench's `dev-smoke` pull requests twice in CI, with every scanner installed (the same setup as the `bench-scan` job, `.github/actions/bench-setup`). It compares the run with the accepted scanner-only run of its group, writes the trend table with each run's location recall into the job summary, and keeps the run folders and the run's index entry as an artifact for 14 days. The clone cache and AACR-Bench's two data files (`node benchmark/ingest/aacr.mjs --data-only`, which fetches nothing else and writes nothing in the repository) are kept in the Actions cache, keyed on the suite, its split and the board pins. The job has an hour: every step before the trend has its own limit (the dev-smoke scan 12 minutes, the full pass 14), so at least 8 minutes stay for the trend, the summary and the artifact, which run after a cancel too. A manual run (`gh workflow run bench-weekly.yml -f full-dev=true`) also scans every development pull request in one pass, scored in the summary and neither compared nor indexed. Until a person accepts the first AACR scanner-only entry from the artifact, the trend step fails: a group with nothing accepted cannot be judged.
 
@@ -536,6 +540,18 @@ The unit cost is the pinned Greptile calibration's cost divided by its number of
 The forecast is that unit cost times the number of judged cases.
 A forecast above `--max-usd` refuses to start.
 `--max-usd` above the record's `capUsd` refuses before any judge call.
+The wave reserves `--max-usd`, since the relay has no stop of its own.
+So each paid request is bounded before it is sent.
+A request's bound counts each byte of its body as an input token, plus every output token it may use.
+It is priced at `benchmark/outside/prices.json`.
+A request whose bound passes what is left of `--max-usd` after the measured spend is refused.
+The relay's connection probe may use 40,000 output tokens, so it can cost about USD 0.56 at current prices.
+So `--max-usd` below that bound refuses before the relay starts.
+A relay serving another model than the board pins is refused before any judge call.
+The run then settles with the relay's measured usage.
+The reservation stays standing when the relay cannot report its usage.
+It also stays when the relay failed after its probe was sent, since that probe's cost is unknown.
+A relay that failed before sending anything settles at 0.
 A case with no comment is missed by script with its reason.
 Cases the run never planned have reason `not-run` and truth from the pinned bench cache.
 Structured comments include the finding's path, line when present and paragraph.
@@ -556,6 +572,69 @@ Nothing is deleted.
 The publisher excludes pending and superseded folders.
 Held tool names remain in `input.json` and `eval.json` with the missing sentences and null totals.
 When no model is called, `judgeModel` and `relay` are null.
+
+### A tune-side diagnostic of any build
+
+```
+node benchmark/outside/boards/greptile-run.mjs <tune run> --tune-diagnostic --out <folder> [--dry-run] [--max-usd <n> --wave <wave>]
+```
+
+This judges a saved tune run of any build, with no comparison record.
+The judge, prompt, truth profile and scoring are the board's own, read from `outside/boards.json`.
+It reads the tune cases only, so no held-out truth is read.
+No signed record pins the split here, so it reads only the split file committed at HEAD.
+It refuses a split file that differs from the committed one.
+It refuses a split file that fails the exposure split check.
+It refuses a run whose purpose is not tune, and a tune run that holds a score case.
+It refuses a run of another suite: every Martian case is held out.
+It refuses a run made on another split hash, whose sides may have moved.
+The score and test cases stay refused without a signed record, as before.
+The forecast unit is the newest matching Greptile calibration that is neither a form nor a failed one.
+A run with no judge call to make has a forecast of 0 and needs no calibration.
+A priced run needs a manifest that names its `runId`, which names the wave reservation.
+A wave with too little room refuses a priced run before any truth is read.
+Its spend is bounded and settled as a release run's is, above.
+It writes only to `--out`, outside the run: `diagnostic.json`, `input.json` and `<tool>/verdicts.json`.
+A priced run first makes `<out>.pending` beside `--out`, before it spends.
+It stages its output there and renames it to `--out` on success.
+A second run with the same `--out`, on any wave, is refused while that folder exists.
+A run that fails before writing anything removes its empty pending folder.
+A run that fails after writing keeps it: move it aside before retrying with the same `--out`.
+`diagnostic.json` carries `diagnostic.publishable: false`.
+The board reads only `eval.json`, and refuses an `eval.json` that carries a diagnostic label.
+So a diagnostic copied into a run's `outside/greptile` gives `score.mjs` and `publish-run.mjs` no board number.
+An index entry whose board block carries the label is refused, so the results page never shows one.
+A tune-side number is never published and never attached to a comparison.
+
+### The planted text judge
+
+```
+node benchmark/planted-judge.mjs <planted run> --out <folder> [--dry-run] [--max-usd <n> --wave <wave>]
+```
+
+`score.mjs` matches findings to planted bugs by line, so it cannot read the plain Claude control's free-text answer.
+This judge asks the Greptile board's judge one question per planted bug: does this review name this bug?
+It uses the board's own judge function, prompt and model, with the bug's planted truth as the golden text.
+Both arms read the same way: the control's answer whole, and OpenQodex's findings as the Greptile board formats them.
+A failed or unstarted review sends nothing, and its bugs are missed with the reason.
+A clean case has no bug, so it sends nothing.
+So the judge measures recall only: it gives no precision and no false alarm count.
+A finding lacking a judge sentence holds its whole tool, as on the board.
+The control's text has no such sentences, so the control is never held.
+It writes no range across repeats.
+It reads planted runs only, whose truth is in the repository.
+Each saved case file must be the `case.json` that `benchmark/cases.lock.json` froze, under the run's case id and hash.
+Every job's case id is checked, not only the first job's of each case.
+A graph-on or control configuration keeps its board tool name.
+A graph-off review, which the board does not score, goes by `openqodex-<reviewer>-graph-off-r<repeat>`.
+A tool name is a folder under `--out`, so one that is not a single safe folder name is refused.
+Two configurations that would share one tool name are refused, never pooled.
+The forecast unit, the zero forecast and the `runId` rule are the tune-side diagnostic's.
+So are the spend bound and the `<out>.pending` folder.
+It writes `<out>/diagnostic.json`, labelled a diagnostic that is never published.
+For each tool it does not hold, it writes `<out>/<tool>/verdicts.json`, one row per bug with the judge's reason.
+`diagnostic.json` lists each held tool, and the judge writes no verdict file for it.
+No board reads `diagnostic.json`.
 
 ### Tune and score
 
@@ -975,3 +1054,34 @@ node benchmark/run.mjs --suite conventions --reviewers model:gpt-6.1-sol --repea
 ```
 
 Score the saved run with `node benchmark/score.mjs <run-folder>`. A violation finding must name `CONTRIBUTING.md`. The exception and control must have no findings. The scorer checks those expectations from the saved case specs.
+
+## Doc-drift cases
+
+`--suite doc-drift` runs eight authored cases under `benchmark/suites/doc-drift/`, in TypeScript, Python and Go. Six cases plant one doc-drift bug each. In each, the change and the docs or comments that describe the code no longer agree:
+
+| Case | What the change does |
+|---|---|
+| `ts-renamed-cli-flag` | Renames a CLI flag in code. `README.md` still documents the old flag. |
+| `ts-renamed-env-var` | Renames an environment variable in a string literal. `.env.example` and `README.md` keep the old name. |
+| `ts-openapi-key-rename` | Renames a response field in a handler. `openapi.yaml` still requires the old field. |
+| `py-changed-default-docstring` | Changes a default timeout. The docstring 12 lines up and `docs/configuration.md` keep the old value. |
+| `py-false-comment-hunk` | Edits only a comment above a function. The new comment contradicts the unchanged body. |
+| `go-doc-claims-absent-flag` | Edits only a doc. It documents a flag the CLI does not define. |
+
+Two cases are clean controls. `clean-doc-refresh` updates code and `README.md` together. `clean-doc-typos` fixes typos and clarifies a doc so that it matches the code. Every planted bug has the class `contract-break`. Controls have no accepted extras, so any finding on them counts as false.
+
+These cases use the planted `case.json`, `base/` and `change/` format and the planted scoring rules. They have their own suite name and hashes. To select one case, use `--cases doc-drift/ts-renamed-cli-flag`, or `--suite doc-drift --cases ts-renamed-cli-flag`. They do not enter the frozen corpus or its splits. Unlike the convention cases, they pass no case config: the review uses its defaults.
+
+Build the cases without running a reviewer:
+
+```sh
+node benchmark/run.mjs --suite doc-drift --materialise-only --reviewers model:gpt-6.1-sol
+```
+
+Run one repeat with the model endpoint already configured:
+
+```sh
+node benchmark/run.mjs --suite doc-drift --reviewers model:gpt-6.1-sol --repeat 1 --max-usd 5 --review-max-usd 1 --max-minutes 15 --wave <wave>
+```
+
+Score the saved run with `node benchmark/score.mjs <run-folder>`. `benchmark/test/doc-drift.test.mjs` checks that every case builds, that every anchor sits on a changed line, and that a scripted run of the suite scores.

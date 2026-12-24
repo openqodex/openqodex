@@ -193,9 +193,29 @@ const isPushAlias = (expansion: string): boolean => /^push(\s|$)/.test(expansion
 // Looks up `git config --get alias.<name>` in a folder; null when unset.
 export type AliasLookup = (folder: string, name: string) => Promise<string | null>;
 
-// The folder of every `git push` on the line, in order, without repeats.
-export async function pushFolders(line: string, cwd: string, lookupAlias: AliasLookup): Promise<string[]> {
-  const found: string[] = [];
+export type PushCommand = { folder: string; noVerify: boolean };
+
+// Whether `--no-verify` is active among the arguments of a `git push` command
+// (honouring `--` as end-of-options and `--verify` overriding an earlier flag).
+function hasNoVerifyArg(args: string[]): boolean {
+  let noVerify = false;
+  for (const arg of args) {
+    if (arg === "--") break;
+    if (arg === "--no-verify") noVerify = true;
+    else if (arg === "--verify") noVerify = false;
+  }
+  return noVerify;
+}
+
+function aliasPushArgs(expansion: string): string[] {
+  const words = tokenize(expansion).flatMap((t) => ("word" in t ? [t.word] : []));
+  return words[0] === "push" ? words.slice(1) : [];
+}
+
+// Every `git push` on the line: its folder and whether that push command
+// itself passes `--no-verify`, in order, without repeating a folder.
+export async function pushCommands(line: string, cwd: string, lookupAlias: AliasLookup): Promise<PushCommand[]> {
+  const found: PushCommand[] = [];
   const dirs: string[] = [cwd];
   let words: string[] = [];
 
@@ -250,12 +270,20 @@ export async function pushFolders(line: string, cwd: string, lookupAlias: AliasL
     const sub = ws[j];
     if (sub === undefined) return;
     let push = sub === "push";
-    if (!push && aliases[sub] !== undefined) push = isPushAlias(aliases[sub]);
-    else if (!push && !GIT_BUILTINS.has(sub) && !sub.startsWith("-")) {
+    let expandedArgs: string[] = [];
+    if (!push && aliases[sub] !== undefined) {
+      push = isPushAlias(aliases[sub]);
+      if (push) expandedArgs = aliasPushArgs(aliases[sub]);
+    } else if (!push && !GIT_BUILTINS.has(sub) && !sub.startsWith("-")) {
       const expansion = await lookupAlias(folder, sub);
       push = expansion !== null && isPushAlias(expansion);
+      if (push && expansion !== null) expandedArgs = aliasPushArgs(expansion);
     }
-    if (push && !found.includes(folder)) found.push(folder);
+    if (!push) return;
+    const noVerify = hasNoVerifyArg([...expandedArgs, ...ws.slice(j + 1)]);
+    const existing = found.find((entry) => entry.folder === folder);
+    if (existing === undefined) found.push({ folder, noVerify });
+    else if (noVerify) existing.noVerify = true;
   };
 
   for (const t of tokenize(line)) {
@@ -270,4 +298,9 @@ export async function pushFolders(line: string, cwd: string, lookupAlias: AliasL
   }
   await runCommand();
   return found;
+}
+
+// The folder of every `git push` on the line, in order, without repeats.
+export async function pushFolders(line: string, cwd: string, lookupAlias: AliasLookup): Promise<string[]> {
+  return (await pushCommands(line, cwd, lookupAlias)).map((entry) => entry.folder);
 }

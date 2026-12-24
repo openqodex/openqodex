@@ -15,11 +15,13 @@ export {
   getWholeRepo,
   onlyStateChanged,
   quoteAlternate,
+  resolveDefaultBase,
   type WholeRepo,
 } from "./change.js";
 export * from "./config.js";
 export * from "./config-migrate.js";
 export * from "./reviewers.js";
+export * from "./providers.js";
 export { nearestName } from "./names.js";
 export * from "./lenses.js";
 export * from "./missing-tests.js";
@@ -39,3 +41,5 @@ export { indexedLines, reconstructOldText } from "./diff-index.js";
 export * from "./instruction-files.js";
 
 export { isShippedInstructionFile, stripInstructionSections } from "./instruction-sections.js";
+export { isGeneratedLockfilePath } from "./file-kinds.js";
+export { reviewSessionConcurrency, scannerConcurrency } from "./hardware.js";

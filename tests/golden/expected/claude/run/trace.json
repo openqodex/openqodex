@@ -8,7 +8,7 @@
       41
     ],
     "ok": true,
-    "session": "finder:u1:local"
+    "session": "finder:u1:all"
   },
   {
     "tool": "Read",
@@ -19,7 +19,7 @@
       41
     ],
     "ok": true,
-    "session": "finder:u1:contracts"
+    "session": "verifier:u1:1"
   },
   {
     "tool": "Read",
@@ -30,7 +30,7 @@
       41
     ],
     "ok": true,
-    "session": "verifier:1"
+    "session": "verifier:u1:2"
   },
   {
     "tool": "Read",
@@ -41,7 +41,7 @@
       41
     ],
     "ok": true,
-    "session": "verifier:2"
+    "session": "verifier:u1:3"
   },
   {
     "tool": "Read",
@@ -52,7 +52,7 @@
       41
     ],
     "ok": true,
-    "session": "verifier:3"
+    "session": "verifier:u1:4"
   },
   {
     "tool": "Read",
@@ -63,7 +63,7 @@
       41
     ],
     "ok": true,
-    "session": "verifier:4"
+    "session": "verifier:u1:5"
   },
   {
     "tool": "Read",
@@ -74,72 +74,6 @@
       41
     ],
     "ok": true,
-    "session": "verifier:5"
-  },
-  {
-    "tool": "Read",
-    "path": "app/server.py",
-    "inside": true,
-    "range": [
-      1,
-      41
-    ],
-    "ok": true,
-    "session": "verifier:6"
-  },
-  {
-    "tool": "Read",
-    "path": "app/server.py",
-    "inside": true,
-    "range": [
-      1,
-      41
-    ],
-    "ok": true,
-    "session": "verifier:7"
-  },
-  {
-    "tool": "Read",
-    "path": "app/server.py",
-    "inside": true,
-    "range": [
-      1,
-      41
-    ],
-    "ok": true,
-    "session": "verifier:8"
-  },
-  {
-    "tool": "Read",
-    "path": "app/server.py",
-    "inside": true,
-    "range": [
-      1,
-      41
-    ],
-    "ok": true,
-    "session": "verifier:9"
-  },
-  {
-    "tool": "Read",
-    "path": "app/server.py",
-    "inside": true,
-    "range": [
-      1,
-      41
-    ],
-    "ok": true,
-    "session": "verifier:10"
-  },
-  {
-    "tool": "Read",
-    "path": "app/server.py",
-    "inside": true,
-    "range": [
-      1,
-      41
-    ],
-    "ok": true,
-    "session": "verifier:11"
+    "session": "verifier:reconcile"
   }
 ]

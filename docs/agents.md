@@ -1,6 +1,6 @@
 # Agents
 
-OpenQodex runs from Claude Code, Cursor, Codex CLI, Cline and Goose. `openqodex init` installs it into each one it finds. Whichever agent asks for the review, the review itself runs in a reviewer process OpenQodex starts: Claude Code or Codex, on your own login, with no other key. Cursor is not used as a reviewer (`security` says why); in Cursor, Cline and Goose the review works when Claude Code or Codex is installed too. Without either, `review` names the command with which the agent you are in reviews the change itself (see "Who reviews, by what is installed").
+OpenQodex runs from Claude Code, Cursor, Codex CLI, Cline and Goose. `openqodex init` installs it into each one it finds. Whichever agent asks for the review, the review itself runs in a reviewer OpenQodex starts: by default Claude Code or Codex, on your own login, with no other key. Antigravity on macOS and a keyed provider on your own key can review too (`config`, "Reviewers"). Cursor is not used as a reviewer (`security` says why); in Cursor, Cline and Goose the review works when one of these reviewers is set up too. Without any of them, `review` names the command with which the agent you are in reviews the change itself (see "Who reviews, by what is installed").
 
 ## Run init
 
@@ -12,7 +12,7 @@ npx openqodex init
 
 An agent installs OpenQodex for itself with the same command, naming itself and asking nothing: `npx -y openqodex@<version> init --yes --agent <host>`, where `<host>` is `claude-code`, `codex`, `cursor`, `cline` or `goose`. The README and the quickstart give that line with the current version. Codex runs commands in a sandbox that by default cannot write outside the project or reach the network, so from Codex, run it in your own terminal.
 
-`init` prints every file it will write and asks once: "Write these files?". The plan lists each file under the one it is for: "For you, on this machine" (the agent files in your home folder, the launcher, the git hook of this clone) and "For the team, in this repo" (the files to commit). `--agent <name>` picks agents by hand: `claude-code`, `cursor`, `codex`, `cline`, `goose` or `all`. When `init` finds no agent, it asks which of the five to install into, before the plan. Inside a repository whose config has no reviewer list, it also shows the list it plans for the team and asks whether to keep it, change its order, leave reviewers out or write none (`config`, "Reviewers"). `--dry-run` prints the plan and writes nothing. `--yes` writes it without asking.
+`init` prints a compact plan and asks once: "Write these files?". The plan groups work under "For you, on this machine" and "For the team, in this repo". `--dry-run` prints every file path and writes nothing. `--agent <name>` picks agents by hand: `claude-code`, `cursor`, `codex`, `cline`, `goose` or `all`. When `init` finds no agent, it asks which of the five to install into. On a fresh repository install, `init` writes both reviewer families at medium effort into the new project config with no extra prompt (`config`, "Reviewers"). When a project config already exists with no reviewer list, `init` leaves it untouched and prints a one-line hint. It prints a one-line hint when convention files exist. `--yes` writes the plan without asking.
 
 Inside a repository, the plan also holds the git pre-push hook, so every push from this repo is checked for a review, from an agent or by hand. `--hook none` leaves it out, and `--hook pre-push` puts it back. The choice is recorded for that repository, so a later `init` keeps it. The hook is described under "A git hook for every tool" below.
 
@@ -22,9 +22,11 @@ Without a terminal to ask in, `init` writes the plan when it runs inside Claude 
 
 ## The instruction section
 
-OpenQodex is opt-in per repository. A repository opts in by having an OpenQodex settings file: `.openqodex/config.yaml`, or the older `.openqodex.yaml` at its root. `init` creates `.openqodex/config.yaml` in the repository it runs in, and so does the first `review` or `scan` you run by hand, which says so in one line.
+OpenQodex is opt-in per repository. A repository opts in by having a project config at `.openqodex/config.yaml`, or the older `.openqodex.yaml` at its root. `init` creates `.openqodex/config.yaml` in the repository it runs in, and so does the first `review` or `scan` you run by hand.
 
-In user scope, `init` adds one marked line to each agent's global instruction file, which the agent reads in every repository. It prints the line before writing it:
+A fresh user-scope `init` writes nothing into any global agent file (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` or `~/.config/goose/.goosehints`). If a home folder already has a global OpenQodex section from an earlier version, `init` and updates leave it byte for byte, and `init --uninstall` still removes it.
+
+In project scope (`--project`), `init` adds one marked line to the repository's `CLAUDE.md`, `AGENTS.md` or `.goosehints`:
 
 ```
 <!-- openqodex:start -->
@@ -32,31 +34,27 @@ Before any push in a repository that has an OpenQodex settings file (`.openqodex
 <!-- openqodex:end -->
 ```
 
-The line says when to review, and nothing else. The skill holds the procedure, and the repository's settings file holds its rules. An install made by an earlier version, with a longer section or the line that asked for a review in every repository, gets this line in its place on the next `init`, while the old one is still exactly as `init` wrote it.
-
-In project scope the repository's `CLAUDE.md` and `AGENTS.md` get the same one line. The Cursor and Cline rules carry it too, followed by the line that runs the skill: Cursor has no instruction file in the home folder, so its rule in the repository holds it. So does Goose's `.goosehints` in the repository.
-
-The tables below name the file for each agent. In an existing file, the section is appended and your own text stays as it is. `--uninstall` removes exactly that section, and nothing around it.
+The Cursor and Cline rules carry this line too, followed by the line that runs the skill. In an existing file, the section is appended and your own text stays as it is. `--uninstall` removes exactly that section, and nothing around it.
 
 ## The team section in the repository
 
-Inside a repository, the plan of `init` in user scope also holds a review section for this repo's `CLAUDE.md` and `AGENTS.md`, so teammates' agents review before they push too. `--no-repo` leaves it out, and the choice is recorded for that repository: a later `init`, with `--yes` or without, keeps it out. `init --uninstall` in that repository forgets the choice.
+Inside a repository, user-scope `init` adds a review section to the repository's agent instructions so teammates' agents review before pushing too. `--no-repo` leaves it out, and the choice is recorded for that repository: a later `init`, with `--yes` or without, keeps it out. `init --uninstall` removes the section and forgets the choice once no agent stays set up in user scope.
 
-The section goes into `CLAUDE.md` and `AGENTS.md` at the root of the repository, and `init` creates a file that is not there. It is meant for a teammate who has installed nothing, so it names only the `npx` command, with no version, so it never goes out of date:
+`init` writes the section into every existing `CLAUDE.md` or `AGENTS.md` at the repository root, and creates the file each detected agent on this machine reads when it is missing (`CLAUDE.md` for Claude Code, `AGENTS.md` for other agents):
 
 ```
 <!-- openqodex:start -->
-Before any push, review the change with OpenQodex: run `npx -y openqodex review` from the repository root and show the developer what it prints. Its settings are in `.openqodex/config.yaml`. Do not push on a blocked verdict unless the developer says so after seeing the findings.
+Before any push, review the change with OpenQodex: use the openqodex skill when it is installed, otherwise run `npx -y openqodex review` from the repository root and show the developer what it prints. Its settings are in `.openqodex/config.yaml`. Do not push on a blocked verdict unless the developer says so after seeing the findings.
 <!-- openqodex:end -->
 ```
 
-A longer section an earlier version wrote, which named a pinned version such as `npx -y openqodex@0.24.0 review`, gets this line in its place on the next `init`, on your machine or a teammate's, while it is still exactly as that version wrote it. The two files show in `git status`, and `init` says to commit them. When git ignores one of them in this repository, `init` says so instead, since your team does not get it. `init` writes neither file through a symbolic link. A section you edited is yours: a later `init` and `--uninstall` leave it as it is. `--uninstall` removes our untouched section, and deletes a file only when `init` created it and nothing else is in it. In project scope the same two files carry the instruction section instead, never both.
+An earlier section written by a previous version is replaced on the next `init` while it is still untouched. These files show in `git status` to commit. When git ignores a file, `init` skips it and says why. `init` never writes through a symbolic link and leaves edited sections untouched. `--uninstall` removes untouched sections and deletes a file only when `init` created it and nothing else is inside. At the end of a repository install, `init` prints: `Installed for this repository. Run <launcher> init in any other repository to add it there.` (or `npx -y openqodex@<version> init` in project scope). In project scope the files carry the instruction section instead, never both.
 
 ## The review runs in its own reviewer process
 
-The skill tells the agent to run one command, `review`, wait for it, and show you what it prints: a receipt with the verdict, one line per finding (its number, severity, category, title, file and line) and the absolute path of `report.html`. The agent then asks you "Fix all, or tell me which?" and fixes only the findings you name; `findings <numbers>` prints those in full for it. When you already said what to fix, such as "review and fix everything", it does that without asking again. This is an instruction to the agent, not a lock: the agent can open the report files, and the push gate and your own permission prompts still apply. The agent does not review the change itself and starts no subagent. `review` starts a fresh reviewer process with no memory of the agent's session, inside a frozen copy of the change. Claude Code starts with none of your settings or instruction files and read, search and list tools only. Codex starts in a read-only sandbox with none of your config or the repository's instruction files; it still loads your global `~/.codex/AGENTS.md`. The report says which reviewer ran; the tool writes that line, never the model.
+The skill tells the agent to run one command, `review`, wait for it, and show you what it prints: a receipt with the verdict, the deciding findings (each with its number, severity, category, title, location and why it matters), counts for any remaining items, and the absolute path of `report.html`. The agent then asks you "Fix all, or tell me which?" and fixes only the findings you name; `findings <numbers>` prints those in full for it. When you already said what to fix, such as "review and fix everything", it does that without asking again. This is an instruction to the agent, not a lock: the agent can open the report files, and the push gate and your own permission prompts still apply. The agent does not review the change itself and starts no subagent. `review` starts a fresh reviewer process with no memory of the agent's session, inside a frozen copy of the change. Claude Code starts with none of your settings or instruction files and read, search and list tools only. Codex starts in a read-only sandbox with none of your config or the repository's instruction files; it still loads your global `~/.codex/AGENTS.md`. The report says which reviewer ran; the tool writes that line, never the model.
 
-A review can take minutes. OpenQodex stops the reviewer after 30 minutes for a change and after 2 hours for `--all`. Agents often stop a command sooner, so the skill tells the agent to run it in the background; `review` prints a line every 15 seconds while the reviewer works.
+A review can take minutes. OpenQodex stops the reviewer after 30 minutes for a change and after 2 hours for `--all`. It also stops a silent reviewer session after 5 minutes and retries once when time remains. Agents often stop a command sooner, so the skill tells the agent to run it in the background; `review` prints a line every 15 seconds while the reviewer works.
 
 The reviewer edits nothing and runs none of the repository's code. Claude Code has no shell. Codex has a shell whose commands can read the copy of the change and the system folders, and cannot write or reach the network.
 
@@ -70,7 +68,7 @@ The reviewer edits nothing and runs none of the repository's code. Claude Code h
 | Only Cursor (or both logged out), or Codex inside Codex's own sandbox | "Full review unavailable", exit 2, and a fallback: run `review --agent` and the agent you are in follows the brief it prints, then `review --finalize`. That report says on its first line after the verdict "Reviewed by the coding agent you are using." |
 | None of them | "Full review unavailable", exit 2, and the scanner findings saved to a file as unchecked candidates, never as a review. The fallback line prints too, but no agent is there to follow it. |
 
-The skill tells the agent to follow the fallback when `review` prints it. The push hooks count a fallback review as reviewed, with one line naming who reviewed.
+The skill tells the agent to follow the fallback when `review` prints it. The push hooks count a fallback review as reviewed, with one line naming who reviewed, except under a `review.side_by_side` set.
 
 ## The repo folder
 
@@ -81,11 +79,11 @@ Inside a repository, `init` creates two files in `.openqodex/`, and so does the 
 
 The brief can also quote [convention files](config.md#convention-files) chosen by the developer. Never add a path on your own. Ask which files the reviewer may use, then set only what they name.
 
-Both are meant to be committed, so the whole team shares them. A file that exists is never touched. `.openqodex/.gitignore` keeps the review reports out of git, so after the first run `git status` shows only these files and the `.gitignore`.
+Both are meant to be committed, so the whole team shares them. An existing `custom-instructions.md` is never touched. A local `review` can update `.openqodex/config.yaml` once to add missing default reviewers, models, or medium effort. It prints one line when it does, so you can review and commit the change. `.openqodex/.gitignore` keeps the review reports out of git, so after the first run `git status` shows only these files and the `.gitignore`. A review adds `reviews/history/` to it when that path is not ignored.
 
 ## User scope and project scope
 
-The default is user scope. `init` writes into your home folder, so one install works in every repository. A rule file it must put inside a repository is added to `.git/info/exclude`, so it does not show in `git status`. The two repo folder files and the team section above are the exception: they are meant to be committed.
+The default is user scope. `init` installs machine-wide pieces (launcher, skill, code graph server, push gate) into your home folder. Each piece stays silent in repositories without a project config. Run `openqodex init` inside each repository you want to opt in. A rule file it must put inside a repository is added to `.git/info/exclude`, so it does not show in `git status`. The two repo folder files and the team section above are the exception: they are meant to be committed.
 
 `--project` writes the files into the repository instead, for a team to commit. Run it inside a git repository.
 
@@ -119,7 +117,7 @@ In project scope, the hooks, the skill and the rules call `npx -y openqodex@<ver
 - `init` adds the `openqodex` entry and keeps every other server and setting in the file. A file that does not parse, or whose `mcpServers` is not an object, is left untouched, and `init` exits 2. A server named `openqodex` that `init` did not write is left alone, and so is one you edited.
 - In Codex's `config.toml`, `init` first reads every key the file defines, the way TOML reads them: quoted and escaped keys decoded, text inside strings and comments left out. It appends its block only when no key is `mcp_servers.openqodex` or under it, and `mcp_servers` is not set to an inline table or another value. A second definition would make Codex refuse the whole file. A file `init` cannot read as TOML is left untouched, and the plan says so. The table the block opens runs on to the next header, so a key you write after `# openqodex:end` belongs to it; `--no-mcp` and `init --uninstall` then leave the block in place, since removing it would move that key under the table before it, and the plan says so.
 - Claude Code rewrites `~/.claude.json` while it runs. `init` reads the file again just before it writes and adds its entry to what is there then. It refuses only when the `openqodex` entry itself changed after the plan was printed.
-- `--no-mcp` leaves the server out of the plan and removes the registrations `init` recorded. The choice is recorded for this machine in user scope, and for the repository in project scope, so a later `init`, with `--yes` or without, keeps it out. `--mcp` puts it back. `init --uninstall` forgets the choice.
+- `--no-mcp` leaves the server out of the plan and removes the registrations `init` recorded. The choice is recorded for this machine in user scope, and for the repository in project scope, so a later `init`, with `--yes` or without, keeps it out. `--mcp` puts it back. `init --uninstall` forgets the choice once no agent stays set up in that scope.
 
 ## Claude Code
 
@@ -127,7 +125,7 @@ In project scope, the hooks, the skill and the rules call `npx -y openqodex@<ver
 |---|---|---|
 | Skill | `~/.claude/skills/openqodex/SKILL.md` | `.claude/skills/openqodex/SKILL.md` |
 | Push gate hook | merged into `~/.claude/settings.json` | merged into `.claude/settings.json` |
-| Instructions | a marked section in `~/.claude/CLAUDE.md` | a marked section in `CLAUDE.md` |
+| Instructions | none on fresh install (`--uninstall` still removes a legacy section in `~/.claude/CLAUDE.md`) | a marked section in `CLAUDE.md` |
 | Permission rules | merged into `permissions.allow` of `~/.claude/settings.json` | none |
 | Code graph MCP server | merged into `~/.claude.json` | merged into `.mcp.json` |
 
@@ -135,7 +133,7 @@ When `CLAUDE_CONFIG_DIR` is set, Claude Code reads its settings from that folder
 
 The hook is one `PreToolUse` entry. It matches the `Bash` tool and runs only for `git push` commands. It calls `openqodex hook check`. In a repository with no OpenQodex settings file, `hook check` prints nothing and lets the push go on.
 
-In user scope, `init` adds rules so Claude Code runs these review commands without asking, and the agent can review unattended: `<launcher> review` and `review --all`, each also with ` --offline` at the end, plus `guide`, `guide skill` and `guide <topic>`, `findings` with any numbers (it only reads the last review's report and prints it), and `graph` with any arguments (it reads the repository and writes only that repository's `.openqodex/graph/` folder and its local refs `refs/openqodex/graph/<tree>`). No rule covers the tools of the code graph's MCP server. A Claude Code rule such as `mcp__openqodex` names a server only by its name, and a repository's `.mcp.json` or a local-scope entry, which Claude Code prefers to the user-scope server `init` registers, can give that name to another server; the rule would let that server's tools run without asking. So Claude Code asks before the server's tools run. A `mcp__openqodex` rule an earlier build added is removed by the next `init`. Each review rule matches one exact line, so the same command with any other flag, such as `--output` or `--config`, a branch or a pull request, or chained with `&&`, still asks you. `scan`, `doctor`, `trust`, `update`, `init` and `report` still ask you. The rules of earlier versions for `review --agent` and `review --finalize` are removed by the next `init`. Project scope writes no permission rule: a committed settings file would decide for every teammate. A rule you already had is left alone, and `init --uninstall` removes only the rules `init` added. When a later version grants a different set, the next `init` removes the rules an earlier version added and adds the new ones. When your home path holds a space or another character the shell would read, the launcher is written in single quotes in the skill and in the rules alike. When the launcher's path holds `*`, which Claude Code reads as a wildcard, `init` writes no rule and says so in one line; Claude Code then asks before each review command.
+In user scope, `init` adds rules so Claude Code runs these review commands without asking, and the agent can review unattended: `<launcher> review` and `review --all`, each also with ` --offline` at the end, plus `guide`, `guide skill` and `guide <topic>`, `findings` with any numbers (it only reads the last review's report and prints it), and `graph` with any arguments (it reads the repository and writes only that repository's `.openqodex/graph/` folder and its local refs `refs/openqodex/graph/<tree>`). A review can post or edit your pull request comment, and says so in one line. No rule covers `comment`, so Claude Code asks before running it. No rule covers the tools of the code graph's MCP server. A Claude Code rule such as `mcp__openqodex` names a server only by its name, and a repository's `.mcp.json` or a local-scope entry, which Claude Code prefers to the user-scope server `init` registers, can give that name to another server; the rule would let that server's tools run without asking. So Claude Code asks before the server's tools run. A `mcp__openqodex` rule an earlier build added is removed by the next `init`. Each review rule matches one exact line, so the same command with any other flag, such as `--output` or `--config`, a branch or a pull request, or chained with `&&`, still asks you. `scan`, `doctor`, `trust`, `update`, `init` and `report` still ask you. The rules of earlier versions for `review --agent` and `review --finalize` are removed by the next `init`. Project scope writes no permission rule: a committed settings file would decide for every teammate. A rule you already had is left alone, and `init --uninstall` removes only the rules `init` added. When a later version grants a different set, the next `init` removes the rules an earlier version added and adds the new ones. When your home path holds a space or another character the shell would read, the launcher is written in single quotes in the skill and in the rules alike. When the launcher's path holds `*`, which Claude Code reads as a wildcard, `init` writes no rule and says so in one line; Claude Code then asks before each review command.
 
 A skill, rule or permission rule an earlier `init` wrote, such as the full-text skill of 0.2.1, is replaced by the next `init` only while it is still exactly as written. One you edited is left as it is, and `init` says so. A skill file that holds the skill exactly as some version of OpenQodex shipped it, such as the copy `npx skills add` writes, counts as OpenQodex's own too: `init` replaces it with the skill it keeps up to date, in every agent's skill folder.
 
@@ -148,7 +146,7 @@ Neither the skill `init` writes nor `guide skill` carries the sentence that tell
 | What | User scope | Project scope |
 |---|---|---|
 | Skill | `~/.agents/skills/openqodex/SKILL.md` | `.agents/skills/openqodex/SKILL.md` |
-| Instructions | a marked section in `$CODEX_HOME/AGENTS.md` (`~/.codex/AGENTS.md` by default) | a marked section in `AGENTS.md` |
+| Instructions | none on fresh install (`--uninstall` still removes a legacy section in `$CODEX_HOME/AGENTS.md`) | a marked section in `AGENTS.md` |
 | Push gate hook | merged into `$CODEX_HOME/hooks.json` (`~/.codex/hooks.json` by default) | merged into `.codex/hooks.json` |
 | Code graph MCP server | a marked block in `$CODEX_HOME/config.toml` (`~/.codex/config.toml` by default) | a marked block in `.codex/config.toml` |
 
@@ -166,7 +164,7 @@ Codex runs a new hook only after you trust it. Open Codex, run `/hooks`, and tru
 | Rule | `.cursor/rules/openqodex.mdc` in the repository, excluded from git | `.cursor/rules/openqodex.mdc` |
 | Code graph MCP server | merged into `~/.cursor/mcp.json` | merged into `.cursor/mcp.json` |
 
-Cursor has no rule file in the home folder, so the rule always goes in the repository. In user scope, run `init` inside each repository where you want the rule. The rule applies to every chat, carries the instruction section, and tells Cursor to run `review` before any `git push`. The review itself needs Claude Code or Codex installed: `cursor-agent` cannot be held to reading only, so it is not a reviewer.
+Cursor has no rule file in the home folder, so the rule always goes in the repository. In user scope, run `init` inside each repository where you want the rule. The rule applies to every chat, carries the instruction section, and tells Cursor to run `review` before any `git push`. The review itself needs another reviewer, such as Claude Code or Codex: `cursor-agent` cannot be held to reading only, so it is not a reviewer.
 
 OpenQodex writes no Cursor hook. The rule asks Cursor to review, but nothing stops a push from Cursor.
 
@@ -185,12 +183,12 @@ OpenQodex writes no Cline hook. The rule carries the instruction section and ask
 | What | User scope | Project scope |
 |---|---|---|
 | Skill | `~/.config/goose/skills/openqodex/SKILL.md` | `.goose/skills/openqodex/SKILL.md` |
-| Instructions | a marked section in `~/.config/goose/.goosehints` | a marked section in `.goosehints` |
+| Instructions | none on fresh install (`--uninstall` still removes a legacy section in `~/.config/goose/.goosehints`) | a marked section in `.goosehints` |
 | Code graph MCP server | none: `init` prints the entry to add | none: `init` prints the entry to add |
 
 This setup was built from Goose's documentation and has not been run against Goose.
 
-Goose reads `~/.config/goose/.goosehints` in every session, and the `.goosehints` files from the folder it starts in up to the repository root. `init` writes only files that Goose alone reads. Goose also reads `AGENTS.md` and `.agents/skills`, but the Codex and Cursor setups write there, and uninstalling one of those would remove a file Goose still needs.
+Goose reads `.goosehints` and `AGENTS.md` from the repository root. A fresh user-scope `init` writes no global `.goosehints`; the repository's `AGENTS.md` section covers Goose in repositories where `init` ran. Project scope writes `.goosehints` so uninstalling another agent never removes Goose's own file.
 
 `init` finds Goose by its config folder only, because another program named `goose`, a database migration tool, is common. `--agent goose` sets Goose up on any machine. The config folder is `~/.config/goose`. `init` follows Goose's own rule: `$XDG_CONFIG_HOME/goose` when `XDG_CONFIG_HOME` is set, and `$GOOSE_PATH_ROOT/config` when `GOOSE_PATH_ROOT` is set, which comes first. Each counts only when it is an absolute path. The user-scope paths in the table move with that folder. Windows is not handled.
 
@@ -214,7 +212,7 @@ The hook never breaks a push by accident. When `hook check` itself fails, it pri
 
 ## A git hook for every tool
 
-The git pre-push hook covers pushes from any tool, by an agent or by hand. `init` asks to add it; to add it to a repository later:
+The git pre-push hook covers pushes from any tool, by an agent or by hand. `init` adds it by default (`--hook none` leaves it out). To add it to a repository later:
 
 ```
 npx openqodex hook install
@@ -249,10 +247,13 @@ Add `--project` to remove project files. `init` records what it wrote in `~/.ope
 
 - A skill or rule file is removed only when it is unchanged since `init` wrote it, and no agent that stays set up uses it. In project scope Codex and Cursor share `.agents/skills/openqodex/SKILL.md`: `--uninstall --agent codex` leaves it for Cursor.
 - The instruction section is removed from each file; your own text in that file stays.
-- In the repository you run it in: the git pre-push hook, when it is still the one OpenQodex wrote, and the `.openqodex/config.yaml` and `.openqodex/custom-instructions.md` that `init` created, when they are unchanged and not committed.
+- In the repository you run it in: the git pre-push hook, when it is still the one OpenQodex wrote, and the `.openqodex/config.yaml` and `.openqodex/custom-instructions.md` that `init` created, when they are unchanged and not committed. These stay while another agent stays set up in either scope, and so does the hook choice. The plan lists them as kept and names those agents. An agent in the other scope counts only when this machine's install record holds it. A user-scope agent counts for a repository only after a user-scope `init` ran there.
+- In user scope, the team section and the `--no-repo` and `--no-mcp` choices stay while another agent stays set up in user scope.
+- An agent counts as set up while one of its own files is as OpenQodex wrote it. In project scope that includes a file some version ships, as a teammate's `init` wrote it. A file you edited, a foreign file or a folder at that path does not count.
+- Each scope removes only its own files. The user-scope and project-scope Cursor rules share one path; each uninstall leaves the other one. A Cursor rule that 0.2.1 or earlier wrote is the same in both scopes, so either uninstall removes it.
 - The hook entry is removed from the settings file. Other settings stay. When `init` saved a backup and nothing else changed, the backup is put back.
 - The `openqodex` MCP server entry, or Codex's marked block, is removed while it is still as `init` wrote it. Other servers and settings stay; `mcpServers` goes only when `init` added it, and the file only when `init` created it and nothing else is left in it.
-- The `.git/info/exclude` lines are removed.
-- The launcher and the runtime copies are removed when no hook or MCP server entry still calls them. The git pre-push hook counts as one.
+- The `.git/info/exclude` lines are removed. A line stays while a file stays at its path.
+- In user scope, the launcher, the runtime copies and the scanners' download cache (`~/.openqodex/cache/`) are removed when no hook or MCP server entry still calls them. The git pre-push hook counts as one.
 
-Scanners stay in `~/.openqodex/tools/`. Delete that folder to remove them too.
+Scanners stay in `~/.openqodex/tools/`. Delete that folder to remove them too. When another agent stays set up or the cache cannot be removed, the closing line also names `~/.openqodex/cache/`.

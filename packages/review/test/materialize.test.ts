@@ -22,6 +22,8 @@
 //  6. A replacement ref in the clone (refs/replace) swaps what is read for a
 //     commit: the snapshot, the scoped change or a base version holds the
 //     replacement's files instead of the commit's own.
+//  7. Async materialize loses files or modes across many files, diverges from
+//     hashSnapshotAsync, or fails to yield to the event loop.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
@@ -31,7 +33,7 @@ import { getAdmittedTreeChange } from "@openqodex/core";
 import { addTargetCheckout, removeCheckout } from "../../cli/src/checkout.js";
 import { materialize, scopedBaseReader } from "../src/materialize.js";
 import { admitted } from "../src/scopes.js";
-import { hashSnapshot, snapshotFiles } from "../src/snapshot.js";
+import { hashSnapshot, hashSnapshotAsync, snapshotFiles } from "../src/snapshot.js";
 import { EXCLUDE, SCOPES, commit, decisiveFixture, git, write } from "./scope-fixture.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
@@ -180,5 +182,40 @@ describe("replacement refs", () => {
     const { change } = await getAdmittedTreeChange({ repoRoot: dir, baseRef: "main", baseSha: base, headSha: head, exclude: [], admit: all });
     expect(change.diff).toContain("-base\n+head\n");
     expect(change.diff).not.toContain("REPLACED");
+  });
+});
+
+describe("async materialize parity and non-blocking writes", () => {
+  it("7. writes hundreds of files asynchronously, preserves modes and matches hashSnapshotAsync", async () => {
+    const dir = tempDir("oq-mat-async-");
+    git(dir, "init", "-q", "-b", "main");
+    for (let i = 0; i < 200; i++) {
+      write(dir, `pkg-${i % 10}/file-${i}.ts`, `export const v${i} = ${i};\n`);
+    }
+    write(dir, "scripts/run.sh", "#!/bin/sh\necho ok\n");
+    git(dir, "add", "-A");
+    git(dir, "update-index", "--chmod=+x", "scripts/run.sh");
+    git(dir, "commit", "-qm", "many");
+    const head = git(dir, "rev-parse", "HEAD");
+
+    let ticks = 0;
+    let active = true;
+    const pump = () => {
+      if (!active) return;
+      ticks++;
+      setImmediate(pump);
+    };
+    setImmediate(pump);
+    const snap = await materialize({ clonePath: dir, headSha: head, workDir: tempDir("oq-mat-async-work-"), admit: admitted(undefined, []) });
+    active = false;
+    try {
+      expect(snap.files).toHaveLength(201);
+      expect(statSync(join(snap.tree, "scripts/run.sh")).mode & 0o777).toBe(0o755);
+      expect(statSync(join(snap.tree, "pkg-0/file-0.ts")).mode & 0o777).toBe(0o644);
+      expect(await hashSnapshotAsync(snap.tree)).toBe(hashSnapshot(snap.tree));
+      expect(ticks).toBeGreaterThan(0);
+    } finally {
+      rmSync(snap.folder, { recursive: true, force: true });
+    }
   });
 });

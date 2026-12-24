@@ -1,26 +1,33 @@
 // Failure cases are listed in greptile-failures.md. Every input comes from
 // the pinned public datasets. The tree check uses a real fork clone.
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ingestGreptile, validateGreptileEntry } from "../ingest/greptile.mjs";
 import { verifyMartianMapping, verifyPublishedMartian } from "../ingest/martian.mjs";
 import { benchRoot, git } from "../lib/cases.mjs";
 import { GREPTILE_REPOS, greptileRows } from "../lib/greptile.mjs";
 import { cacheRoot, saveRepoAnswer } from "../lib/licence.mjs";
 import { seenTree } from "../lib/materialise.mjs";
-import { canonicalJson, entryHash, materialise, readCase, sha256, splitRewriteProblems, suiteHashOf, truthOf } from "../lib/suites.mjs";
+import { canonicalJson, entryHash, materialise, rawPath, readCase, sha256, splitRewriteProblems, suiteHashOf, truthOf } from "../lib/suites.mjs";
 import { removeTempDirs, tempDir } from "../../tests/temp-dirs.mjs";
 
 afterAll(removeTempDirs);
 const cache = cacheRoot();
+const greptileSources = JSON.parse(readFileSync(join(benchRoot, "suites/greptile/sources.json"), "utf8"));
+const hasGreptileData = [greptileSources.original.asset, ...greptileSources.corrected.files].every((pin) => existsSync(rawPath(cache, "greptile", pin)));
+const martianSuite = JSON.parse(readFileSync(join(benchRoot, "suites/martian/cases.json"), "utf8"));
+const martianPublished = JSON.parse(readFileSync(join(benchRoot, "suites/martian/verification-source.json"), "utf8"));
+const hasMartianData = [martianPublished, ...martianSuite.dataset.files].every((pin) => existsSync(rawPath(cache, "martian", pin)));
+
+describe.skipIf(!hasGreptileData)("Greptile ingest and truth pins (needs pinned Greptile data in the bench cache; skipped without it)", () => {
 let result;
 let entry;
 let c;
 let repo;
 
 beforeAll(async () => {
-  result = await ingestGreptile({ cache });
+  result = await ingestGreptile({ cache, offline: true });
   entry = result.suite.cases.find((e) => e.name === "ai-code-review-evaluation__discourse-greptile-1");
   c = readCase(entry.id);
   repo = materialise(c, tempDir("oq-greptile-real-"), { cache, shape: "server" }).dir;
@@ -135,8 +142,8 @@ it("changes the suite hash when a case changes", () => {
   }
 });
 
-it("names a mismatched Martian comment against the published revision", async () => {
-  const verified = await verifyPublishedMartian({ cache });
+it.skipIf(!hasMartianData)("names a mismatched Martian comment against the published revision (needs pinned Martian data in the bench cache; skipped without it)", async () => {
+  const verified = await verifyPublishedMartian({ cache, offline: true });
   expect(verified.counts).toMatchObject({ cases: 50, comments: 173 });
   const suite = JSON.parse(readFileSync(join(benchRoot, "suites/martian/cases.json"), "utf8"));
   const changed = structuredClone(verified.published);
@@ -171,4 +178,5 @@ it("refuses a split rewrite that moves an existing case", () => {
   const name = changed.cases.dev.shift();
   changed.cases.test.push(name);
   expect(splitRewriteProblems(result.split, changed)).toContain(`${name} would move from dev to test`);
+});
 });

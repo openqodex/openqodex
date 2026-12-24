@@ -2,7 +2,6 @@
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { afterAll, expect, it } from "vitest";
-import "./global-setup.js";
 import { baseline, git, report, reportDir, run, stagedProviderEnv } from "./support.js";
 import { removeTempDirs } from "../temp-dirs.mjs";
 

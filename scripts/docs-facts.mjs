@@ -200,7 +200,7 @@ function flagsOf(command) {
 }
 // Each command in a code example: commands joined by &&, ||, | or ; and
 // continued lines are taken apart first.
-const PIN = String.raw`openqodex(?:@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)?`;
+const PIN = String.raw`openqodex(?:@(?:latest|\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?))?`;
 const INVOCATION = new RegExp(String.raw`(?:^|[\s(])(?:npx (?:-y )?)?(?:~\/\.openqodex\/bin\/)?${PIN} ([a-z][a-z-]*)(.*)$`);
 function invocations(code) {
   return code
@@ -227,8 +227,17 @@ for (const rel of [README, "docs/for-agents.md"]) {
 
 // 5. Version pins.
 for (const rel of AGENT_PAGES) {
-  for (const pin of new Set(read(rel).match(/openqodex@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/g) ?? [])) {
+  const text = read(rel);
+  for (const pin of new Set(text.match(/openqodex@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/g) ?? [])) {
     if (pin !== `openqodex@${version}`) fail(rel, `pins ${pin}; the package is ${version}`);
+  }
+}
+// Public install commands in README and agent docs must use openqodex@latest,
+// never a pinned version that breaks on main before npm publish finishes.
+for (const rel of [README, "docs/quickstart.md", "docs/for-agents.md"]) {
+  const text = read(rel);
+  for (const bad of new Set(text.match(/npx (?:-y )?openqodex@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/g) ?? [])) {
+    fail(rel, `pins command "${bad}"; use openqodex@latest so main stays installable before publish`);
   }
 }
 
@@ -290,15 +299,16 @@ const action = YAML.parse(read(ACTION));
 const expression = (value) => /^\$\{\{\s*([\s\S]*?)\s*\}\}$/.exec(String(value ?? ""))?.[1] ?? null;
 const jobs = ci.jobs ?? {};
 const full = expression(jobs.gate?.steps?.find((s) => s.uses === "./.github/actions/gate")?.with?.full);
-// The full condition: the caller's input full, or the label on a pull
-// request. Any other shape is a change this check and AGENTS.md do not
-// know yet.
+// The full condition: the caller's input full, the label on a pull
+// request, or the release pull request branch. Any other shape is a change
+// this check and AGENTS.md do not know yet.
 const label = /contains\(github\.event\.pull_request\.labels\.\*\.name, '([^']+)'\)/.exec(full ?? "")?.[1];
+const releaseBranch = /github\.head_ref == '([^']+)'/.exec(full ?? "")?.[1];
 const pushBranches = ci.on?.push?.branches ?? [];
-const shape = `inputs.full == true || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, '${label}'))`;
+const shape = `inputs.full == true || (github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, '${label}') || (github.head_ref == '${releaseBranch}' && github.event.pull_request.head.repo.full_name == github.repository)))`;
 const events = Object.keys(ci.on ?? {}).sort().join(", ");
 if (full === null) fail(CI, "the Gate job's action step has no full condition");
-else if (full !== shape) fail(CI, "the full condition is not the input full or the label; update AGENTS.md and this check");
+else if (full !== shape) fail(CI, "the full condition is not the input full, the label or the release branch; update AGENTS.md and this check");
 if (events !== "merge_group, pull_request, push, workflow_call") fail(CI, `runs on ${events}; AGENTS.md describes merge_group, pull_request, push and workflow_call`);
 const input = ci.on?.workflow_call?.inputs?.full;
 if (input?.type !== "boolean" || input?.default !== false) fail(CI, "the input full is not a boolean that defaults to false");
@@ -328,8 +338,8 @@ const required = [
   `In CI, an ordinary pull request, its merge queue run and each push to \`${pushBranches[0]}\` get the fast tier, on Linux only.`,
   "CI's fast tier runs every unit test, not only the changed packages', and the golden run, and leaves out the required-scanners check, the growth tests and the end-to-end tests.",
   `A push to \`${pushBranches[0]}\` whose commit passed the merge queue skips the gate: the queue ran it on that same commit.`,
-  `CI runs the real-programs tier in three cases: the nightly run on \`main\` at ${nightlyTime} and its Run workflow button (\`${NIGHTLY}\`); the release, on the commit it publishes (\`${RELEASE}\`); a pull request with the label \`${label}\`.`,
-  "The macOS gate and the scanner-only benchmark run only in those three cases.",
+  `CI runs the real-programs tier in four cases: the nightly run on \`main\` at ${nightlyTime} and its Run workflow button (\`${NIGHTLY}\`); the release, on the commit it publishes (\`${RELEASE}\`); the "Version packages" pull request (the branch \`${releaseBranch}\`); a pull request with the label \`${label}\`.`,
+  "The macOS gate and the scanner-only benchmark run only in those four cases.",
 ];
 const agentsText = read(AGENTS);
 const flat = (text) => text.replace(/\s*\n\s*(?:- )?/g, " ");
@@ -348,11 +358,12 @@ else {
   for (const name of names) if (!listed.includes(name)) fail(AGENTS, `leaves out the check \`${name}\` (${CI})`);
 }
 // No sentence in either page says less than the workflows: a sentence that
-// says where the full tier runs names all three cases, and no sentence
+// says where the full tier runs names all four cases, and no sentence
 // gives every pull request the fast tier (only an ordinary one gets it).
 const CASES = [
   ["the nightly run", /\bnightly\b/],
   ["the release", /\brelease\b/],
+  [`the branch ${releaseBranch}`, new RegExp((releaseBranch ?? "changeset-release/main").replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))],
   [`the label ${label}`, new RegExp(String.raw`\b${label}\b`)],
 ];
 for (const rel of [AGENTS, CONTRIBUTING]) {
@@ -397,7 +408,7 @@ if (!actionSteps.some((s) => s.run === "pnpm golden:check" && !s.full)) {
 // built packages export them. The review page names each budget's constant
 // once; every page that states a budget states the code's value, and a
 // paragraph that names a budget holds no other KB or rendered-row number.
-const { MAX_UNIT_DIFF_BYTES, MAX_BRIEF_BYTES, DELIVER_LINES, GROUP_DIFF_BYTES } = await import(join(root, "packages/review/dist/index.js"));
+const { MAX_UNIT_DIFF_BYTES, MAX_BRIEF_BYTES, DELIVER_LINES, GROUP_DIFF_BYTES, SURFACE_BLOCK_BYTES } = await import(join(root, "packages/review/dist/index.js"));
 const { DELIVERY_ROW_BYTES, MAX_DIFF_BYTES } = await import(join(root, "packages/core/dist/index.js"));
 const fmt = (n) => n.toLocaleString("en-US");
 const kb = (bytes) => fmt(bytes / 1024);
@@ -412,7 +423,7 @@ for (const { name, text } of BUDGETS) {
   if (!read(reviewPage).includes(`${text} (\`${name}\`)`)) fail(reviewPage, `must say ${text} (\`${name}\`)`);
 }
 // The other KB values a budget paragraph may hold: each is an exported constant.
-const KB_VALUES = new Set([MAX_UNIT_DIFF_BYTES, MAX_BRIEF_BYTES, GROUP_DIFF_BYTES, MAX_DIFF_BYTES].map(kb));
+const KB_VALUES = new Set([MAX_UNIT_DIFF_BYTES, MAX_BRIEF_BYTES, GROUP_DIFF_BYTES, MAX_DIFF_BYTES, SURFACE_BLOCK_BYTES].map(kb));
 const BUDGET_NAME = /\b(?:DELIVER_LINES|MAX_UNIT_DIFF_BYTES|MAX_BRIEF_BYTES)\b|rendered rows|KB of rendered diff|brief bound/;
 for (const rel of BUDGET_PAGES) {
   const text = read(rel);
@@ -491,6 +502,16 @@ else {
   const named = groups.flatMap((l) => [...l.matchAll(/`([a-z]+)`/g)].map((m) => m[1]));
   if (questions.length === 0) fail(GRAPH_PAGE, "`openqodex graph help` lists no question; update this check");
   else if (!same(named, questions)) fail(GRAPH_PAGE, `"At a glance" groups the questions ${named.join(", ") || "nowhere"}; \`openqodex graph help\` lists ${questions.join(", ")}`);
+}
+
+// 11. The limits `auto` holds a change to, on every page that states them, as
+// the built review package exports them (AUTO_LIMITS): the command's
+// --stages auto and the library's mode option share one rule.
+const { AUTO_LIMITS } = await import(join(root, "packages/review/dist/index.js"));
+const AUTO_PAGES = ["docs/cli.md", "docs/library.md"];
+const AUTO_SENTENCE = `picks one-step when the change has at most ${fmt(AUTO_LIMITS.lines)} changed lines, its diff text fits the one-step brief's ${kb(AUTO_LIMITS.diffBytes)} KB, and the scanners raised at most ${fmt(AUTO_LIMITS.candidates)} candidates`;
+for (const rel of AUTO_PAGES) {
+  if (!read(rel).includes(AUTO_SENTENCE)) fail(rel, `must state the auto limits as the code has them: "${AUTO_SENTENCE}"`);
 }
 
 if (errors.length) {

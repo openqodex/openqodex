@@ -76,7 +76,7 @@ function previousGlobalSections(): string[] {
 // named: found as some version wrote it, init puts the current one in its
 // place, recorded or not (a teammate's checkout).
 function previousTeamSections(): string[] {
-  return ["db539cd9", "a3eb5158", "a33125e3", "c3152258", "49601e43"].map((id) => template("previous", `team-${id}.md`).trimEnd());
+  return ["db539cd9", "a3eb5158", "a33125e3", "c3152258", "49601e43", "726c0919"].map((id) => template("previous", `team-${id}.md`).trimEnd());
 }
 
 // Whether `existing` is the section `written`, where a `{{VERSION}}` in
@@ -115,6 +115,27 @@ function hookGroup(file: string, runner: string): HookGroup {
 // skill keeps the version the team committed.
 const LAUNCHER_PARAGRAPH = /^When the file `~\/\.openqodex\/bin\/openqodex` exists[^\n]*\n\n/m;
 const PINNED_NPX = /npx -y openqodex@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/g;
+
+// The sha256 of each Cursor rule 0.1.0 to 0.2.1 wrote. Those versions wrote
+// the project rule in user scope too, and recorded it without the launcher,
+// so such a record entry may be either scope's (plan.ts, sameFile).
+let legacyRules: Set<string> | null = null;
+export function legacyCursorRuleShas(): Set<string> {
+  legacyRules ??= new Set(
+    [
+      ["cursor-0.1.0.mdc", "0.1.0"],
+      ["cursor-0.2.0.mdc", "0.2.0"],
+      ["cursor-0.2.0.mdc", "0.2.1"],
+    ].map(([file, version]) => createHash("sha256").update(template("previous", "rules", file!).replaceAll("{{VERSION}}", () => version!)).digest("hex")),
+  );
+  return legacyRules;
+}
+
+// Whether a skill text keeps the launcher paragraph: a copy `npx skills
+// add` installed, which no init writes.
+export function fromSkillsAdd(text: string): boolean {
+  return LAUNCHER_PARAGRAPH.test(text);
+}
 
 function shippedSkill(): string {
   return readFileSync(assetPath("skills", "openqodex", "SKILL.md"), "utf8");
@@ -230,13 +251,23 @@ function fileTarget(agent: AgentId, label: string, path: string, content: string
 // only the npx command, never the skill or the launcher, and no version, so
 // it never goes stale.
 // What every version of the team section opens with, after the start marker:
-// the heading of the earlier sections, then the current line. setUpAt
-// tells it from an agent's own section by them (plan.ts).
+// the heading of the earlier sections, then the current line. Uninstall
+// tells it from an agent's own section by them (isTeamSection, plan.ts).
 export const TEAM_OPENINGS = ["## Review with OpenQodex before you push", "Before any push, review the change with OpenQodex:"];
 
 export function teamSection(version: string): string {
   return fill(template("repo", "team-section.md"), version).trimEnd();
 }
+
+// Which repository instruction file each agent reads for the team review
+// section.
+export const TEAM_INSTRUCTION_FILE: Record<AgentId, "CLAUDE.md" | "AGENTS.md"> = {
+  "claude-code": "CLAUDE.md",
+  codex: "AGENTS.md",
+  cursor: "AGENTS.md",
+  cline: "AGENTS.md",
+  goose: "AGENTS.md",
+};
 
 export function teamTargets(repoRoot: string, version: string): Target[] {
   const section = teamSection(version);
@@ -254,6 +285,22 @@ export function clineCliData(home: string): string {
   return join(home, ".cline", "data");
 }
 
+// Legacy global instruction file target for uninstall only: fresh installs
+// never write into global agent files, and existing ones stay untouched on
+// upgrade, while `init --uninstall` still removes them.
+export function legacyGlobalSectionTarget(agent: AgentId, home: string): Target | null {
+  switch (agent) {
+    case "claude-code":
+      return sectionTarget(agent, "Claude Code global instructions", [claudeHome(home), "CLAUDE.md"].join(sep), false);
+    case "codex":
+      return sectionTarget(agent, "Codex global instructions", [codexHome(home), "AGENTS.md"].join(sep), false);
+    case "goose":
+      return sectionTarget(agent, "Goose global hints", [gooseHome(home), ".goosehints"].join(sep), false);
+    default:
+      return null;
+  }
+}
+
 export function targetsFor(args: {
   agent: AgentId;
   scope: Scope;
@@ -268,6 +315,9 @@ export function targetsFor(args: {
   // Whether the Cline CLI's data folder (clineCliData) is there.
   clineCli: boolean;
 }): { targets: Target[]; skipped: string[]; mcpNotes: string[] } {
+  // Every agent needs at least one target per scope that no other agent
+  // writes: uninstall tells an agent still set up by those (isTargetSetUp),
+  // and an agent with only shared paths would never count as set up.
   const { agent, scope, home, repoRoot, version, runner, launcher, clineCli } = args;
   const targets: Target[] = [];
   const skipped: string[] = [];
@@ -295,11 +345,7 @@ export function targetsFor(args: {
   switch (agent) {
     case "claude-code":
       targets.push(skillTarget("Claude Code skill", claude("skills", "openqodex", "SKILL.md")));
-      targets.push(
-        user
-          ? sectionTarget(agent, "Claude Code global instructions", claude("CLAUDE.md"), false)
-          : sectionTarget(agent, "Claude Code project instructions", at("CLAUDE.md"), true),
-      );
+      if (!user) targets.push(sectionTarget(agent, "Claude Code project instructions", at("CLAUDE.md"), true));
       targets.push({
         kind: "hook-json",
         agent,
@@ -336,11 +382,7 @@ export function targetsFor(args: {
       break;
     case "codex":
       targets.push(skillTarget("Codex skill", at(".agents", "skills", "openqodex", "SKILL.md")));
-      targets.push(
-        user
-          ? sectionTarget(agent, "Codex global instructions", codex("AGENTS.md"), false)
-          : sectionTarget(agent, "Codex instructions", at("AGENTS.md"), true),
-      );
+      if (!user) targets.push(sectionTarget(agent, "Codex instructions", at("AGENTS.md"), true));
       targets.push({
         kind: "hook-json",
         agent,
@@ -411,7 +453,7 @@ export function targetsFor(args: {
       // The config folder as Goose finds it (homes.ts), joined without folding `..`.
       const goose = (...p: string[]): string => (user ? [gooseHome(home), ...p].join(sep) : at(".goose", ...p));
       targets.push(skillTarget("Goose skill", goose("skills", "openqodex", "SKILL.md")));
-      targets.push(user ? sectionTarget(agent, "Goose global hints", goose(".goosehints"), false) : sectionTarget(agent, "Goose project hints", at(".goosehints"), true));
+      if (!user) targets.push(sectionTarget(agent, "Goose project hints", at(".goosehints"), true));
       // https://goose-docs.ai/docs/getting-started/using-extensions, "Config
       // Entry": an extension under `extensions` in ~/.config/goose/config.yaml.
       // init edits no YAML file, so the developer adds it by hand.

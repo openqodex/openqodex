@@ -3,6 +3,9 @@
 // cap. It never rejects; the caller reads the result.
 
 import { execFile } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 // Variables a scanner may see from the developer's environment. Everything
 // else (tokens, cloud credentials, tool settings) stays out of the process.
@@ -114,6 +117,13 @@ export function execTool(
           settle({ stdout: out, stderr: e.message, exitCode: null, failure: "not_found" });
         },
       );
+      if (typeof child.pid === "number" && child.pid > 0) {
+        try {
+          os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
+        } catch {
+          // Ignore EPERM/ESRCH if process already exited or OS restricts priority changes.
+        }
+      }
       hardStop = setTimeout(() => {
         child.kill("SIGKILL");
         child.stdout?.destroy();
@@ -132,7 +142,7 @@ export function execTool(
 export function describeFailure(name: string, result: ExecResult, timeoutMs: number): string | null {
   switch (result.failure) {
     case "not_found":
-      return `${name} could not start: ${result.stderr.trim().slice(0, 200)}`;
+      return `${name} could not start: ${result.stderr.trim()}`;
     case "timeout":
       return `${name} timed out after ${Math.round(timeoutMs / 1000)}s`;
     case "overflow":
@@ -147,14 +157,41 @@ export function describeFailure(name: string, result: ExecResult, timeoutMs: num
   }
 }
 
-// The end of stderr, for an error line. A cut that lands inside a word
-// puts "..." in place of that part word, so no piece of a path such as "e/var/..." from
-// "/private/var/..." is left that the runner cannot recognise and hide.
+// Trimmed stderr, uncut: process output is already bounded by maxBytes, and
+// the runner hides checkout paths and redacts secrets before clipping once.
 export function stderrTail(result: ExecResult): string {
-  const text = result.stderr.trim();
-  if (text.length <= 300) return text;
-  const tail = text.slice(-300);
-  return /\s/.test(text[text.length - 301]!) ? tail : `...${tail.replace(/^\S*/, "")}`;
+  return result.stderr.trim();
+}
+
+// Replace the checkout root (and its real path when linked) with "<checkout>"
+// before any length cut, so a long or spaced checkout path cannot survive as a
+// partial fragment.
+export function checkoutReason(reason: string, repoDir: string): string {
+  const roots = new Set([path.resolve(repoDir)]);
+  try {
+    roots.add(fs.realpathSync(repoDir));
+  } catch {
+    // The scanner's failure still reports why this folder could not be read.
+  }
+  for (const root of [...roots].sort((a, b) => b.length - a.length)) {
+    reason = reason.replace(wholePath(root), "<checkout>");
+  }
+  return reason;
+}
+
+// `root` only where it is a whole path, so /work/repo-other stays when the
+// root is /work/repo. A dot after the root ends a sentence unless a name
+// follows it.
+function wholePath(root: string): RegExp {
+  const name = "[\\p{L}\\p{N}_@+~-]";
+  return new RegExp(`(?<!${name}|\\.)${root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!${name}|\\.${name})`, "gu");
+}
+
+// Timeout budget that grows with file count up to a cap, so whole-repository
+// scans over thousands of files get proportional time.
+export function scanBudgetMs(baseMs: number, files: number, perFileMs: number, maxMs: number): number {
+  const raw = baseMs + Math.max(0, files) * perFileMs;
+  return Math.min(maxMs, Math.max(baseMs, raw));
 }
 
 // Bytes of file arguments one scanner process may get: well under the limit

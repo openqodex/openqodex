@@ -12,11 +12,16 @@
 // 11. An excerpt span past EOF consumes the row budget instead of showing rows.
 // 12. An over-budget excerpt discards earlier spans or claims the file is unreadable.
 // 13. A read stopped by an oversized row keeps asking for that same row.
-import { closeSync, openSync, utimesSync, writeFileSync, writeSync } from "node:fs";
-import { join } from "node:path";
+// 14. On Windows a path leaves the snapshot or reaches .git (#207): `..\`,
+//     another folder on the drive, the drive's root, or `.git\` in any case.
+// 15. hashSnapshotAsync diverges from hashSnapshot on nested folders, empty
+//     files, large streamed files or .git entries, follows symlinks, or stalls
+//     the event loop without yielding.
+import { closeSync, mkdirSync, openSync, symlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+import { join, posix, win32 } from "node:path";
 import { afterAll, expect, it } from "vitest";
 import * as snapshot from "../src/snapshot.js";
-import { hashSnapshot, lineCounter, lineIndex, readLines, snapshotText } from "../src/snapshot.js";
+import { hashSnapshot, hashSnapshotAsync, lineCounter, lineIndex, readLines, snapshotFiles, snapshotFilesAsync, snapshotPath, snapshotText } from "../src/snapshot.js";
 import { buildExcerptDisplay, completionRecord, readCoverage, renderHtml, scanReport } from "@openqodex/core";
 import { fragmentSnapshotText } from "../src/line-fragments.js";
 import { deliverRanges } from "../src/conversation.js";
@@ -145,7 +150,7 @@ it("accepts oversized finder and verifier anchors and their fragment quotes", ()
   writeFileSync(join(dir, "a.txt"), `${"x".repeat(250 * 1024)}\nsafe operation\n`);
   const c = { ...candidate("a.txt"), evidence: [{ file_path: "a.txt", line_number: 2, quote: "safe operation" }] };
   const unit = { id: "u1", files: ["a.txt"], diffBytes: 0, hunks: [{ id: "h1", path: "a.txt", start: 1, end: 1, deletion: false }] };
-  const found = checkFindAnswer({ version: "find-1", change_id: change.id, unit: "u1", examined: ["h1"], analysis: [{ hunk: "h1", changed: "Changed.", could_break: "Output." }], candidates: [c] }, unit, change, snapshotText(dir));
+  const found = checkFindAnswer({ version: "find-2", change_id: change.id, unit: "u1", examined: ["h1"], analysis: [{ hunks: ["h1"], changed: "Changed.", could_break: "Output.", outcome: "ruled_out" as const, why: "No defect here." }], candidates: [c] }, unit, change, snapshotText(dir));
   const item = { id: "k1", kind: "finder" as const, candidate: c, foundBy: [] };
   const verified = checkVerifyAnswer({ version: "verify-1", change_id: change.id, verdicts: [verdict(item)] }, { file: "a.txt", hunks: unit.hunks, candidates: [item] }, change, snapshotText(dir), lineCounter(dir));
   expect(found.errors).toEqual([]);
@@ -173,9 +178,14 @@ it.each([false, true])("keeps earlier excerpt spans and names the display limit 
   expect(display.files[0]?.note).toContain("the display limit");
   expect(display.files[0]?.hunks.flatMap((h) => h.rows)).toEqual(earlier ? [1, 2, 3, 4].map((n) => ({ kind: "context", old: null, new: n, text: "short" })) : []);
   expect(display.rows).toBe(earlier ? 4 : 0);
-  const html = renderHtml({ report: scanReport({ change, scan, config }), display });
+  const base = scanReport({ change, scan, config });
+  const withFinding = {
+    ...base,
+    findings: [{ origin: "agent" as const, severity: "major" as const, category: "bug" as const, confidence: 0.9, file_path: "a.txt", line_number: 1, line_end: 1, title: "Line 1 bug", description: "Line 1.", suggested_change: null, source: "the reviewer", candidate: null, notes: [] }],
+  };
+  const html = renderHtml({ report: withFinding, display });
   expect(html).toContain("the display limit");
-  expect(html.match(/<tr class="line /g) ?? []).toHaveLength(earlier ? 4 : 0);
+  expect(html.match(/<tr class="c/g) ?? []).toHaveLength(earlier ? 4 : 0);
 });
 
 it.each([1, 2])("continues after oversized row %s without crediting it as read", async (wide) => {
@@ -222,4 +232,52 @@ it("releases only the finished review's cached indexes", () => {
   snapshot.clearLineIndexes(dirs[0]!);
   expect(lineIndex(dirs[0]!, "a.txt")).not.toBe(before[0]);
   expect(lineIndex(dirs[1]!, "a.txt")).toBe(before[1]);
+});
+
+it.each(["..\\secret.txt", "../secret.txt", ".git\\HEAD", ".GIT\\config", "C:\\other\\x", "\\Windows\\win.ini"])("14. the Windows path %s, outside the snapshot or in .git, is refused", (path) => {
+  expect(snapshotPath("C:\\work\\snap", path, win32)).toBeNull();
+});
+
+it("14. .git in any case is refused on Linux and macOS too, as the model's tools refuse it", () => {
+  expect(snapshotPath("/work/snap", ".GIT/config", posix)).toBeNull();
+});
+
+it("14. a path inside the snapshot is still read, on Windows and as an absolute path elsewhere", () => {
+  expect(snapshotPath("C:\\work\\snap", "src\\a.ts", win32)).toBe("C:\\work\\snap\\src\\a.ts");
+  expect(snapshotPath("/work/snap", "/work/snap/src/a.ts", posix)).toBe("/work/snap/src/a.ts");
+});
+
+it("15. hashSnapshotAsync matches hashSnapshot across empty, small, large and nested files and skips .git and links", async () => {
+  const dir = tempDir("oq-hash-async-");
+  mkdirSync(join(dir, ".git"), { recursive: true });
+  writeFileSync(join(dir, ".git", "HEAD"), "ref: refs/heads/main\n");
+  mkdirSync(join(dir, "a", "b"), { recursive: true });
+  writeFileSync(join(dir, "empty.txt"), "");
+  writeFileSync(join(dir, "a", "small.ts"), "export const x = 1;\n");
+  // Larger than the 128 KB prefetch threshold so the streaming path runs too.
+  writeFileSync(join(dir, "a", "b", "large.bin"), Buffer.alloc(300 * 1024, 0x5a));
+  symlinkSync(join(dir, "a", "small.ts"), join(dir, "link.ts"));
+  for (let i = 0; i < 120; i++) {
+    writeFileSync(join(dir, "a", `f-${String(i).padStart(3, "0")}.txt`), `line ${i}\n`);
+  }
+
+  expect(await snapshotFilesAsync(dir)).toEqual(snapshotFiles(dir));
+  let ticks = 0;
+  const timer = setImmediate(function pump() {
+    ticks++;
+    if (ticks < 10) setImmediate(pump);
+  });
+  const asyncHash = await hashSnapshotAsync(dir);
+  clearImmediate(timer);
+  expect(asyncHash).toBe(hashSnapshot(dir));
+  expect(ticks).toBeGreaterThan(0);
+
+  // Equal size and mtime with changed content still changes hashSnapshotAsync.
+  const alt = tempDir("oq-hash-async-alt-");
+  writeFileSync(join(alt, "big.bin"), Buffer.alloc(256 * 1024, 0x41));
+  utimesSync(join(alt, "big.bin"), 1_000, 1_000);
+  const first = await hashSnapshotAsync(alt);
+  writeFileSync(join(alt, "big.bin"), Buffer.alloc(256 * 1024, 0x42));
+  utimesSync(join(alt, "big.bin"), 1_000, 1_000);
+  expect(await hashSnapshotAsync(alt)).not.toBe(first);
 });

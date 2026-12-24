@@ -10,6 +10,7 @@ import type { ListedFile } from "@openqodex/graph";
 import type { IncrementalDecision } from "./incremental.js";
 import { reviewChanges } from "./incremental.js";
 import { materializedSnapshots, scopedBaseReader, snapshotInventory } from "./materialize.js";
+import type { MaterializedFile } from "./materialize.js";
 import type { SnapshotMaker } from "./review-change.js";
 import { admitted } from "./scopes.js";
 import type { Admit } from "./scopes.js";
@@ -25,6 +26,8 @@ export type ScopedParts = {
   readBase: (path: string, maxBytes: number) => Promise<Buffer | null>;
   // The graph's inventory of the snapshot whose tree is `tree`.
   inventory(tree: string): ListedFile[];
+  // The materialized regular files of `tree` (plain metadata without re-reading disk).
+  files?(tree: string): readonly MaterializedFile[];
   // The review's one admission: the context items ask it too. The
   // reviewer's tools ask it, and log `inScope`, only when `folderScopes`:
   // with no folders given, an excluded file is simply not in the snapshot.
@@ -74,6 +77,9 @@ export function serverScope(args: { clonePath: string; workDir: string; scopes?:
       inventory(tree) {
         const snap = maker.made.get(tree);
         return snap ? snapshotInventory(snap) : [];
+      },
+      files(tree) {
+        return maker.made.get(tree)?.files ?? [];
       },
       admit,
       folderScopes: args.scopes !== undefined,

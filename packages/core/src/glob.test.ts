@@ -71,12 +71,13 @@ describe("matchesGlob", () => {
     // four. The 2 s limit sits far above that so a slow or busy machine never
     // fails it: it catches the old exponential behaviour, not noise.
     const path = "a".repeat(4096);
-    const started = performance.now();
+    const before = process.cpuUsage();
     expect(matchesGlob(path, `${"*a".repeat(200)}b`)).toBe(false);
     expect(matchesGlob(path, `${"**a".repeat(200)}b`)).toBe(false);
     expect(matchesGlob(`${"a/".repeat(2048)}x`, `${"**/".repeat(300)}y`)).toBe(false);
     expect(matchesGlob(path, `${"*a".repeat(200)}*`)).toBe(true);
-    expect(performance.now() - started).toBeLessThan(2000);
+    const used = process.cpuUsage(before);
+    expect((used.user + used.system) / 1000).toBeLessThan(2000);
   });
 
   it("matches nothing with a pattern over the length cap", () => {

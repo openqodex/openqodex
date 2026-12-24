@@ -6,7 +6,7 @@ import { closeSync, fchmodSync, fstatSync, openSync, readSync, renameSync, rmSyn
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { DELIVERY_ROW_BYTES, lineHeading, fragmentSources, lineFragments, fragmentLabel, OpenQodexError, deliveryRow, diffHunks, diffIndex, leftSnapshot, redactSecrets, redactSecretsKeepingLines, removedRuns, secretTexts } from "@openqodex/core";
-import type { ByteLine, Change, Hunk, HunkRef, Report, TraceEntry } from "@openqodex/core";
+import type { ByteLine, Change, DeletionPoint, Hunk, HunkRef, Report, TraceEntry } from "@openqodex/core";
 import { TIMED_OUT } from "./agents/driver.js";
 import type { Turn } from "./agents/driver.js";
 import { classify } from "./agents/trace.js";
@@ -253,17 +253,48 @@ export function deliverRanges(args: { snapshotDir: string; unread: Hunk[]; earli
   // The lines that show deletion `h`, or null when the change does not hold
   // what it removed. A deleted file has no snapshot copy, so no context.
   const removedBlock = (h: Hunk): string[] | { first: number; last: number } | null => {
-    const points = (args.change?.deletionPoints.get(h.path) ?? []).filter((p) => Math.min(...p.anchors) === h.start && Math.max(...p.anchors) === h.end);
+    if (typeof h.deletion === "object" && h.deletion.id.includes("#replacement")) return null;
+    const allPoints = args.change?.deletionPoints.get(h.path) ?? [];
+    let points: DeletionPoint[];
+    if (h.point !== undefined) {
+      const target = allPoints[h.point];
+      points = target !== undefined ? [target] : [];
+    } else if (typeof h.deletion === "object") {
+      const del = h.deletion;
+      const byAnchor = allPoints.filter((p) => Math.min(...p.anchors) === h.start && Math.max(...p.anchors) === h.end);
+      const byOld = byAnchor.filter((p) => p.oldStart !== undefined && del.oldStart >= p.oldStart && del.oldEnd <= p.oldStart + p.lines - 1);
+      if (byOld.length > 0) {
+        points = byOld;
+      } else {
+        const prefix = `${h.path}#`;
+        const idx = del.id.startsWith(prefix) ? Number(del.id.slice(prefix.length)) : NaN;
+        points = Number.isInteger(idx) && idx >= 0 && idx < allPoints.length ? [allPoints[idx]!] : byAnchor;
+      }
+    } else {
+      points = allPoints.filter((p) => Math.min(...p.anchors) === h.start && Math.max(...p.anchors) === h.end);
+    }
     if (points.length === 0) return null;
     const file = args.change?.files.find((f) => f.path === h.path);
     const gone = file?.status === "deleted";
     const lines = gone ? { length: 0, read: () => [] } : fileLines(h.path);
     if (lines === null) return null;
     const count = lines.length;
+    const removedList = args.change ? diffIndex(args.change, h.path)?.removed : undefined;
     const block: string[] = [];
     for (const p of points) {
       // A deleted empty text file removed no line, and git shows it no hunk.
-      const run = p.lines === 0 && gone && !file.binary ? { after: p.after, oldStart: 1, lines: [] } : args.change && diffIndex(args.change, h.path)?.removed.find((r) => r.after === p.after && r.count === p.lines);
+      const run = p.lines === 0 && gone && !file.binary
+        ? { after: p.after, oldStart: 1, lines: [] }
+        : removedList && (
+            (p.oldStart !== undefined
+              ? removedList.find((r) => r.oldStart === p.oldStart && r.after === p.after && r.count === p.lines)
+                ?? removedList.find((r) => r.oldStart === p.oldStart && r.count === p.lines)
+              : undefined)
+            ?? (typeof h.deletion === "object"
+              ? removedList.find((r) => r.count === p.lines && h.deletion !== true && typeof h.deletion === "object" && h.deletion.oldStart >= r.oldStart && h.deletion.oldEnd <= r.oldStart + r.count - 1)
+              : undefined)
+            ?? removedList.find((r) => r.after === p.after && r.count === p.lines)
+          );
       if (!run) return null;
       const n = typeof h.deletion === "object" ? h.deletion.oldEnd - h.deletion.oldStart + 1 : "count" in run ? run.count : run.lines.length;
       if (n > DELIVER_LINES) return null;
@@ -271,16 +302,17 @@ export function deliverRanges(args: { snapshotDir: string; unread: Hunk[]; earli
         block.push(`${h.path}: the file was deleted; it held no lines.`);
         continue;
       }
-      const from = Math.max(1, p.after - CONTEXT + 1);
-      const to = Math.min(count, p.after + CONTEXT);
+      const after = run.after;
+      const from = Math.max(1, after - CONTEXT + 1);
+      const to = Math.min(count, after + CONTEXT);
       let rows: (string | null)[];
       try { rows = [...lines.read(from, to)].map((row) => row.text); }
       catch { return null; }
-      const where = gone ? "with the file, which was deleted" : count === 0 ? "and the file is now empty" : p.after === 0 ? "above line 1" : p.after < count ? `between lines ${p.after} and ${p.after + 1}` : `below line ${p.after}`;
+      const where = gone ? "with the file, which was deleted" : count === 0 ? "and the file is now empty" : after === 0 ? "above line 1" : after < count ? `between lines ${after} and ${after + 1}` : `below line ${after}`;
       // A renamed file's old lines are named by its old path, as its rows are.
       const renamed = file?.oldPath && file.oldPath !== h.path ? ` of ${file.oldPath}` : "";
       block.push(`${h.path}: ${n} ${n === 1 ? "line" : "lines"} removed ${where}${typeof h.deletion === "object" ? ` (old lines ${h.deletion.oldStart} to ${h.deletion.oldEnd}${renamed})` : renamed ? ` (from ${file!.oldPath})` : ""}${to >= from ? ` (with context ${from} to ${to})` : ""}:`);
-      for (let i = from; i <= Math.min(p.after, to); i++) block.push(...context(h.path, i, rows[i - from] ?? null));
+      for (let i = from; i <= Math.min(after, to); i++) block.push(...context(h.path, i, rows[i - from] ?? null));
       // Redacted as the brief redacts its diff: the snapshot never held these lines.
       const first = typeof h.deletion === "object" ? h.deletion.oldStart : run.oldStart;
       const last = typeof h.deletion === "object" ? h.deletion.oldEnd : run.oldStart + ("count" in run ? run.count : run.lines.length) - 1;
@@ -290,7 +322,7 @@ export function deliverRanges(args: { snapshotDir: string; unread: Hunk[]; earli
       for (let i = 0; i < removed.length; i++) {
         block.push(...deliveryRow(args.change?.files.find((f) => f.path === h.path)?.oldPath ?? h.path, first + i, removed[i]!, "-\t", true));
       }
-      for (let i = Math.max(from, p.after + 1); i <= to; i++) block.push(...context(h.path, i, rows[i - from] ?? null));
+      for (let i = Math.max(from, after + 1); i <= to; i++) block.push(...context(h.path, i, rows[i - from] ?? null));
     }
     return block;
   };
@@ -536,6 +568,8 @@ export type Conversation = {
   required: number;
   disposed: number;
   failure: string | null;
+  // Set when a turn or driver flagged a boundary breach structurally.
+  boundary?: true;
   submission: unknown;
   // Changed ranges the tool put in front of the reviewer in a correction.
   delivered: Hunk[];
@@ -576,7 +610,9 @@ export async function converse(args: {
   // The driver's trace shows every tool call: a read outside the snapshot
   // in it ends the conversation. Without that, the trace is diagnostic only.
   traced: boolean;
-  check: (submission: unknown, trace: TraceEntry[], delivered: Hunk[]) => { report: Report | null; errors: string[]; unread: Hunk[]; required: number; disposed: number };
+  // `notes`: length notes (lengthNotes) that ride along on a round the
+  // errors force. They never send a round and never reach the saved round.
+  check: (submission: unknown, trace: TraceEntry[], delivered: Hunk[]) => { report: Report | null; errors: string[]; notes?: string[]; unread: Hunk[]; required: number; disposed: number };
   deliver: (unread: Hunk[], earlier: Hunk[]) => { text: string; delivered: Hunk[]; left: Hunk[]; later: number; leak: boolean };
   say: (line: string) => void;
   // The run's clock, epoch milliseconds; `deadline` is on it.
@@ -623,14 +659,19 @@ export async function converse(args: {
       // A model reviewer's turn carries the brain's own log, already checked.
       c.trace.push(...(turn.brain?.trace ?? turn.calls.map((call): TraceEntry => (args.traced ? classify(args.snapshotDir, call, turn.own ?? null) : { tool: call.tool, path: null, inside: null, range: null, ok: call.ok, detail: JSON.stringify(call.input ?? null).slice(0, MAX_DETAIL_CHARS) }))));
       c.usage = turn.usage;
+      if (turn.boundary === true) c.boundary = true;
       if (turn.failure !== null) {
         c.failure = turn.failure === TIMED_OUT ? (args.timedOut ?? TIMED_OUT) : turn.failure;
+        break;
+      }
+      if (c.boundary) {
+        c.failure = "the reviewer left its boundary";
         break;
       }
       // A served read outside the snapshot ends the review. Refusals do not.
       if (args.traced && c.trace.some(leftSnapshot)) break;
       const parsed = parseAnswer(turn.finalText);
-      const result = "error" in parsed ? { report: null, errors: [`1. ${parsed.error}`], unread: [] as Hunk[], required: c.required, disposed: 0 } : args.check(parsed.value, c.trace, c.delivered);
+      const result = "error" in parsed ? { report: null, errors: [`1. ${parsed.error}`], notes: [] as string[], unread: [] as Hunk[], required: c.required, disposed: 0 } : args.check(parsed.value, c.trace, c.delivered);
       if ("value" in parsed) c.submission = parsed.value;
       c.report = result.report;
       if (result.report !== null && "value" in parsed) c.checked = { report: result.report, submission: parsed.value };
@@ -651,6 +692,7 @@ export async function converse(args: {
       args.onRound?.({ round: c.rounds, errors: result.errors.map((e) => e.replace(/^\d+\.\s+/, "")), delivered: given.delivered, later: given.later, answer: "value" in parsed ? parsed.value : null });
       text = [
         ...(problems.length > 0 ? ["Your answer failed these checks. Fix every one.", "", ...problems, ""] : []),
+        ...(problems.length > 0 && result.notes?.length ? ["These sentences run longer than the brief asks. Shorten them too, though length alone fails no check.", "", ...result.notes.map((note) => `- ${note}`), ""] : []),
         ...(given.text !== "" ? ["These changed lines were not in front of you yet. Check them now, as part of the change.", "", given.text, ""] : []),
         ...(given.later > 0 ? [`${given.later} more changed ${given.later === 1 ? "range follows" : "ranges follow"} in the next round, if one is left.`, ""] : []),
         "Then answer again with the whole JSON object and nothing else.",

@@ -10,9 +10,15 @@ Anonymous usage data. The events hold the OpenQodex version, your operating syst
 
 By default, the review runs in a reviewer process OpenQodex starts on your machine: Claude Code or Codex, on your own login. That process sends the brief and what the reviewer reads to the model your login uses. OpenQodex adds no other model and needs no other key. By default the reviewer can also search the web, and Claude Code can open web pages; `review.reviewer_web: off` in the project's config file removes that. The same file's `review.reviewers` sets the order in which OpenQodex tries agents and models; which one reviews depends on what can start on each machine and login. When an entry hits a usage or rate limit, or its model cannot serve, the review starts again on the next entry, after the first reviewer may already have sent the brief and what it read. So one review can send code to every model service its list names: Anthropic for a Claude Code entry (or the cloud provider your Claude Code login uses), OpenAI for a Codex entry. Without a list, the reviewer is the agent you run the review from, else Claude Code, else Codex.
 
-When neither Claude Code nor Codex can be the reviewer, `review` names a fallback, `review --agent`. In that fallback, the coding agent you are in reviews the change itself, on the model that agent already uses. So the session that wrote the code also reviews it. The report says which agent reviewed.
+A project's list can also name a keyed provider, which reviews only when you set it up in `~/.openqodex/config.yaml`. The change and what the model reads then go to the address in your own file, with the key in the variable that file names. Before the first request, the review prints that address. Secrets the scanners found are removed first. What the provider keeps is that provider's policy.
 
-In the GitHub Action's review mode, which runs only when the workflow sets `ANTHROPIC_API_KEY` on the step or asks for `review: required`, the reviewer is Claude Code on the runner. It sends the pull request's change, as the brief and the files it reads, to Anthropic's API under the repository's own key. The reviewer's web tools are off there.
+On macOS, a list entry or `--reviewer antigravity` can make Antigravity (`agy` 1.5.22 or newer) the reviewer. It then sends the brief and what it reads to the model service of your Antigravity login. `security` says how it is kept apart.
+
+With `review.side_by_side`, or a comma list in `--reviewer`, two or three reviewers each get the brief and what they read. One review then sends code to the model service of each of them.
+
+When no reviewer can start, `review` names a fallback, `review --agent`. In that fallback, the coding agent you are in reviews the change itself, on the model that agent already uses. So the session that wrote the code also reviews it. The report says which agent reviewed.
+
+In the GitHub Action, the review runs on `pull_request` and `push` events only. It starts when the step has `ANTHROPIC_API_KEY` and the config's reviewer list allows Claude Code. It also starts with a listed Codex logged in on the runner, or under `review: required`. Then the Action tries the config's reviewer list in order, and the first reviewer that can start reviews. With no list, the reviewer is Claude Code. A Claude Code entry runs on the key, or on a Claude Code login on the runner. A Codex entry runs only on a Codex login on the runner. The change under review is the pull request's change. On a `push` event, `github-action` names the base it starts from. With `ANTHROPIC_API_KEY`, Claude Code sends the change under review, as the brief and the files it reads, to Anthropic's API. `ANTHROPIC_BASE_URL` set on the step can send a key review to another endpoint. Claude Code on the runner's login sends them to Anthropic, or to the cloud provider that login uses. Codex sends them to OpenAI, under the runner's Codex login. When the list names both, one review can send code to both. The reviewer's web tools are off there.
 
 ## Every network use
 
@@ -28,6 +34,7 @@ OpenQodex and the built-in scanners send no code anywhere. They use the network 
 - The daily version check, for an install made with `init`. It sends GET requests to `registry.npmjs.org` only, with nothing about you, your code or your repository. `security` describes what it checks before it installs a release.
 - Usage data. When a command ends, a background process sends anonymous events to `eu.i.posthog.com`. It never sends code, paths or names. `telemetry` lists the fields. `openqodex_telemetry: 0` in `.openqodex/config.yaml` turns it off.
 - A review of a branch or a pull request. git fetches it from your own remote with git's own credentials, and the GitHub CLI, when it is installed and signed in, is asked for the pull request's base. OpenQodex reads no token.
+- Pull request comments (`github.com` only). After a push, `comment` and the next review can post one public comment under your account. Through `gh`, OpenQodex reads your login, open pull requests, comments and the default branch when missing locally. The comment holds a short commit hash and, when clean across the whole pull request, any earlier issue count. It never posts on other hosts, forks, the default branch, CI, `--offline` or before the notice. OpenQodex reads no token.
 
 `--offline` skips osv-scanner, semgrep, kubeconform and cargo-deny and turns scanner downloads and the version check off. It also stops usage data for that run.
 
@@ -41,7 +48,7 @@ A custom scanner named in `.openqodex/config.yaml` is a command that runs on you
 
 ## What stays on your machine
 
-Scanners, caches and your approvals stay under `~/.openqodex/`. The install id is in `~/.openqodex/telemetry/id`. Each review writes its brief, findings and reports under `.openqodex/` in your repository. When gitleaks finds a secret in the change, OpenQodex removes it from the brief, every report file and the terminal.
+Scanners, caches, your approvals and `~/.openqodex/prepared.json` stay under `~/.openqodex/`. The install id is in `~/.openqodex/telemetry/id`. Each review writes its brief, findings, reports and local history under `.openqodex/` in your repository. Review history is kept 365 days, trimmed at the next review in that checkout. When gitleaks finds a secret in the change, OpenQodex removes it from the brief, every report file and the terminal.
 
 ## Contact
 

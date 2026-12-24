@@ -12,19 +12,24 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { statSync } from "node:fs";
-import { OpenQodexError, findRepoRoot, loadConfig } from "@openqodex/core";
+import { userInfo } from "node:os";
+import { join, relative, resolve } from "node:path";
+import { OpenQodexError, REVIEWER_SPECS, autoOrderText, canonicalJson, entryLabel, findRepoRoot, highEffortNote, loadConfig, telemetryValue } from "@openqodex/core";
 import type { ToolStatus } from "@openqodex/core";
 import { checkScanners, choiceLine, downloadsFor, installTools, openqodexHome, repoInventory, selectScanners, toolchainHash, toolsDir, toolStatuses, trustState } from "@openqodex/scanners";
 import type { PreinstallResult, ScannerChoice } from "@openqodex/scanners";
 import { EXIT_OK, EXIT_TOOL_FAILED } from "../exit-codes.js";
 import { parseFlags } from "../flags.js";
 import { progress } from "../pipeline.js";
-import { claudeDriver, codexDriver, cursorDriver } from "@openqodex/review";
-import type { ReviewerEntry } from "@openqodex/core";
+import type { ReviewerDriver } from "@openqodex/review";
+import type { Config, ReviewerEntry } from "@openqodex/core";
 import { listReadiness } from "../reviewers/list.js";
+import { SWITCHED, allowedReviewers, machineDrivers } from "../reviewers/allowed.js";
 import { personalWebOff, projectFile, retiredReviewerWarning } from "../reviewers/settings.js";
-import { readUserConfig, unknownKeysWarning } from "../user-config.js";
+import { invalidPrCommentWarning, parsePrCommentValue, projectKeysWarning, readUserConfig, unknownKeysWarning } from "../user-config.js";
 import { statusLines } from "./update.js";
+import { machineProviders } from "../providers.js";
+import { CI_MARKERS, TEST_MARKERS } from "../telemetry/config.js";
 import { telemetryStatus } from "../telemetry/dispatch.js";
 
 const run$ = promisify(execFile);
@@ -56,8 +61,10 @@ type Report = {
   custom: { name: string; source: string; trust: string }[];
   // In a repository whose config loads: the project's reviewer list, each
   // entry and whether it can start on this machine, and the web tools.
-  // `entries` is null when the file lists none (auto).
-  reviewers: { web: "on" | "off"; entries: (ReviewerEntry & { ready: boolean; line: string })[] | null } | null;
+  // `entries` is null when the file lists none (auto). `side_by_side`:
+  // review.side_by_side, each seat and whether it can start; left out when
+  // the file has none.
+  reviewers: Reviewers | null;
   home: string;
   settings: { file: string; values: Setting[]; warnings: string[] };
   update: string[];
@@ -67,19 +74,76 @@ type Report = {
   required?: PreinstallResult;
 };
 
-type Setting = { key: string; value: string; source: string };
+export type Setting = { key: string; value: string; source: string };
+type ReviewerRow = ReviewerEntry & { ready: boolean; line: string };
+type Reviewers = { web: "on" | "off"; entries: ReviewerRow[] | null; side_by_side?: ReviewerRow[] | null };
+
+// The Reviewers block of doctor's text. With review.side_by_side: each
+// seat, the seats that share one login, and the list that stands in for a
+// seat that cannot review. Without it: the list, as before.
+export function reviewerLines(r: Reviewers, configFile?: string | null): string[] {
+  const lines: string[] = [];
+  const seats = r.side_by_side ?? null;
+  if (seats !== null) {
+    lines.push("", "Reviewers  side by side");
+    seats.forEach((e, i) => lines.push(`  Seat ${i + 1}. ${entryLabel(e)}: ${e.line}`));
+    const tools = [...new Set(seats.flatMap((e) => (e.tool === undefined ? [] : [e.tool])))];
+    for (const tool of tools) {
+      const at = seats.flatMap((e, i) => (e.tool === tool ? [i + 1] : []));
+      if (at.length < 2) continue;
+      const label = REVIEWER_SPECS.find((s) => s.name === tool)?.label ?? tool;
+      lines.push(`  Seats ${at.slice(0, -1).join(", ")} and ${at.at(-1)} use one ${label} login. They share its limits.`);
+    }
+    const standIns = r.entries ?? [];
+    if (standIns.length === 0) lines.push("  Takes over when a seat cannot review: none");
+    else {
+      lines.push("  Takes over when a seat cannot review, tried in order:");
+      standIns.forEach((e, i) => lines.push(`    ${i + 1}. ${entryLabel(e)}: ${e.line}`));
+    }
+  } else if (r.entries === null) lines.push("", `Reviewers  none listed in the project's config: ${autoOrderText()}`);
+  else {
+    lines.push("", "Reviewers  the project's list, tried top to bottom");
+    r.entries.forEach((e, i) => lines.push(`  ${i + 1}. ${entryLabel(e)}: ${e.line}`));
+  }
+  lines.push(`  reviewer_web: ${r.web}`);
+  const high = highEffortNote([...(r.side_by_side ?? []), ...(r.entries ?? [])], configFile);
+  if (high !== null) lines.push(`  ${high}`);
+  return lines;
+}
+
+// The project's reviewer list and side by side set, each entry and whether
+// it can start on this machine, and the web tools.
+export async function reviewerRows(config: Pick<Config, "reviewers" | "sideBySide" | "reviewerWeb">, drivers: readonly ReviewerDriver[], repo: string): Promise<Reviewers> {
+  const listed = config.reviewers;
+  const set = config.sideBySide;
+  const seats = set?.length ?? 0;
+  // The seats, then the list, in one check, so a tool both name is checked
+  // once. A seat needs no consent; a stand-in, or an entry below the first
+  // of a plain list, does.
+  const all = await listReadiness([...(set ?? []), ...(listed ?? [])], drivers, repo, (i) => (set === undefined ? i === 0 : i < seats));
+  const shown = (row: { entry: ReviewerEntry; version: string | null; line: string }): ReviewerRow => ({ ...row.entry, ready: row.version !== null, line: row.line });
+  // The review never hands a seat's own entry to another seat (runSeats).
+  const taken = new Set((set ?? []).map((e) => canonicalJson(e)));
+  const standIn = (row: (typeof all)[number]): ReviewerRow => (taken.has(canonicalJson(row.entry)) ? { ...row.entry, ready: false, line: "never takes over: a seat already reviews with it" } : shown(row));
+  return { web: config.reviewerWeb === false || personalWebOff(openqodexHome()) ? "off" : "on", entries: listed === undefined ? null : all.slice(seats).map(standIn), ...(set === undefined ? {} : { side_by_side: all.slice(0, seats).map(shown) }) };
+}
 
 // Each key of the user config with the value in force and where it comes
 // from: the environment, the file, or the default. The reviewer keys it held
 // up to 0.23.0 are named in a warning: the project's file holds them now.
-function userSettings(home: string, env: NodeJS.ProcessEnv, repo: string | null): Report["settings"] {
+export function userSettings(home: string, env: NodeJS.ProcessEnv, repo: string | null): Report["settings"] {
   const config = readUserConfig(home);
-  const file = "config.yaml";
+  const file = "machine config";
   const warnings: string[] = [];
   if (config.error !== null) warnings.push(`${config.error}: updates are off until it is fixed`);
   const unknown = unknownKeysWarning(config);
   if (unknown !== null) warnings.push(unknown);
-  const retired = config.error === null ? retiredReviewerWarning(config, projectFile(repo)) : null;
+  const project = projectFile(repo);
+  const misplaced = config.error === null ? projectKeysWarning(config, repo !== null ? join(repo, project.file) : project.file) : null;
+  if (misplaced !== null) warnings.push(...misplaced.split("\n"));
+  const badPrComment = invalidPrCommentWarning(config);
+  if (badPrComment !== null) warnings.push(badPrComment);
+  const retired = config.error === null ? retiredReviewerWarning(config, project) : null;
   if (retired !== null) warnings.push(...retired.split("\n"));
   const v = config.values;
   const set = (value: unknown): boolean => value !== undefined && value !== null;
@@ -94,7 +158,77 @@ function userSettings(home: string, env: NodeJS.ProcessEnv, repo: string | null)
   else update = { key: "update", value: onOff(v.update) ?? "off", source: onOff(v.update) === null ? `${file}: ${String(v.update)} is neither on nor off` : file };
 
   const skip = !set(v.skip_version) ? { key: "skip_version", value: "none", source: "default" } : { key: "skip_version", value: String(v.skip_version), source: file };
-  return { file: config.path, values: [update, skip], warnings };
+
+  const ciPrMarker = CI_MARKERS.find((m) => {
+    const val = env[m];
+    return val !== undefined && val !== "" && val !== "0" && val.toLowerCase() !== "false";
+  });
+  let prComment: Setting;
+  if (ciPrMarker !== undefined) prComment = { key: "pr_comment", value: "off", source: `environment: ${ciPrMarker}` };
+  else if (env.OPENQODEX_OFFLINE === "1") prComment = { key: "pr_comment", value: "off", source: "environment: OPENQODEX_OFFLINE=1" };
+  else if (config.error !== null) prComment = { key: "pr_comment", value: "off", source: `${file} cannot be used` };
+  else if (!set(v.pr_comment)) prComment = { key: "pr_comment", value: "on", source: "default" };
+  else {
+    const parsed = parsePrCommentValue(v.pr_comment);
+    prComment =
+      parsed === "on" || parsed === "off"
+        ? { key: "pr_comment", value: parsed, source: file }
+        : { key: "pr_comment", value: "off", source: `${file}: ${String(v.pr_comment)} is neither on nor off` };
+  }
+
+  const ciMarker = CI_MARKERS.find((m) => env[m] !== undefined);
+  const testMarker = TEST_MARKERS.find((m) => env[m] !== undefined);
+  const envTelemetry = env.OPENQODEX_TELEMETRY;
+  const envTelemetryOn = envTelemetry !== undefined && ["1", "on", "true"].includes(envTelemetry.trim().toLowerCase());
+  let telemetry: Setting;
+  if (envTelemetry !== undefined && !envTelemetryOn) {
+    telemetry = { key: "openqodex_telemetry", value: "0", source: "environment: OPENQODEX_TELEMETRY" };
+  } else if (env.DO_NOT_TRACK !== undefined && env.DO_NOT_TRACK !== "" && !["0", "false"].includes(env.DO_NOT_TRACK.trim().toLowerCase())) {
+    telemetry = { key: "openqodex_telemetry", value: "0", source: "environment: DO_NOT_TRACK" };
+  } else if (env.OPENQODEX_OFFLINE === "1") {
+    telemetry = { key: "openqodex_telemetry", value: "0", source: "environment: OPENQODEX_OFFLINE=1" };
+  } else if (ciMarker !== undefined) {
+    telemetry = { key: "openqodex_telemetry", value: "0", source: `environment: ${ciMarker}` };
+  } else if (testMarker !== undefined) {
+    telemetry = { key: "openqodex_telemetry", value: "0", source: `environment: ${testMarker}` };
+  } else if (config.error !== null) {
+    telemetry = { key: "openqodex_telemetry", value: "0", source: `${file} cannot be used` };
+  } else if (set(v.openqodex_telemetry)) {
+    telemetry = { key: "openqodex_telemetry", value: telemetryValue(v.openqodex_telemetry) === "on" ? "1" : "0", source: file };
+  } else if (envTelemetryOn) {
+    telemetry = { key: "openqodex_telemetry", value: "1", source: "environment: OPENQODEX_TELEMETRY" };
+  } else {
+    telemetry = { key: "openqodex_telemetry", value: "1", source: "default" };
+  }
+
+  const mp = machineProviders({ home, account: userInfo().homedir }, env);
+  let providers: Setting;
+  if (env.OPENQODEX_PROVIDERS === "0") {
+    providers = { key: "providers", value: "off", source: "environment: OPENQODEX_PROVIDERS=0" };
+  } else if (!mp.trust.ok) {
+    providers = { key: "providers", value: "none", source: `the home ${mp.trust.why}` };
+  } else if (mp.fileProblem !== null) {
+    providers = { key: "providers", value: "none", source: `${file}: ${mp.fileProblem}` };
+  } else if (mp.definitions.size > 0 || mp.problems.size > 0) {
+    const names = [...mp.definitions.keys(), ...[...mp.problems.keys()].map((k) => `${k} (invalid)`)];
+    providers = { key: "providers", value: names.join(", "), source: file };
+  } else {
+    providers = { key: "providers", value: "none", source: "default" };
+  }
+
+  const values: Setting[] = [update, skip, prComment, telemetry, providers];
+  if (SWITCHED.length > 0) {
+    // The switch as a review reads it: from the trusted home only.
+    const allowed = allowedReviewers();
+    values.push(
+      !allowed.trust.ok
+        ? { key: "allow_reviewers", value: "none", source: allowed.trust.parent !== undefined ? `parent folder ${allowed.trust.parent} ${allowed.trust.why}` : `the home ${allowed.trust.why}` }
+        : allowed.on.size > 0
+          ? { key: "allow_reviewers", value: [...allowed.on].join(", "), source: file }
+          : { key: "allow_reviewers", value: "none", source: "default" },
+    );
+  }
+  return { file: config.path, values, warnings };
 }
 
 const STATE_WORDS: Record<ToolStatus["state"], string> = {
@@ -105,7 +239,7 @@ const STATE_WORDS: Record<ToolStatus["state"], string> = {
   unsupported: "not available on this machine",
 };
 
-function text(r: Report): string {
+function text(r: Report, configFile?: string | null): string {
   const width = Math.max(...r.scanners.map((s) => s.scanner.length), 10);
   const lines = [
     `Node        ${r.node}`,
@@ -132,16 +266,9 @@ function text(r: Report): string {
     lines.push("", "Custom scanners");
     for (const c of r.custom) lines.push(`  ${c.name}  ${c.source}  ${c.trust}`);
   }
-  if (r.reviewers !== null) {
-    if (r.reviewers.entries === null) lines.push("", "Reviewers  none listed in the project's config: the agent you run the review from, then Claude Code, then Codex");
-    else {
-      lines.push("", "Reviewers  the project's list, tried top to bottom");
-      r.reviewers.entries.forEach((e, i) => lines.push(`  ${i + 1}. ${[e.tool, ...(e.model !== undefined ? [`model ${e.model}`] : []), ...(e.effort !== undefined ? [`effort ${e.effort}`] : [])].join(", ")}: ${e.line}`));
-    }
-    lines.push(`  reviewer_web: ${r.reviewers.web}`);
-  }
+  if (r.reviewers !== null) lines.push(...reviewerLines(r.reviewers, configFile));
   lines.push("", `Your settings  ${r.settings.file}`);
-  for (const s of r.settings.values) lines.push(`  ${s.key.padEnd(15)}  ${s.value} (${s.source})`);
+  for (const s of r.settings.values) lines.push(`  ${s.key.padEnd(20)}  ${s.value} (${s.source})`);
   for (const w of r.settings.warnings) lines.push(`  ${w}`);
   lines.push("", "Updates", ...r.update.map((l) => `  ${l}`));
   lines.push("", `telemetry   ${r.telemetry.on ? "on" : `off (${r.telemetry.why})`}`);
@@ -189,18 +316,18 @@ export async function run(args: string[]): Promise<number> {
   }
 
   let configLine = inputError ? `folder not found: ${global.cwd}` : "no repository, defaults in use";
+  let configFile: string | null = null;
   const custom: Report["custom"] = [];
   let reviewers: Report["reviewers"] = null;
   let choices: ScannerChoice[] | null = null;
   if (repo !== null) {
     try {
       const loaded = loadConfig(repo, global.config, { runtimeVersion: __OPENQODEX_VERSION__ });
+      configFile = loaded.path === null ? null : relative(resolve(repo), resolve(loaded.path));
       choices = selectScanners({ repoDir: repo, paths: await repoInventory(repo, loaded.config), config: loaded.config });
       const n = loaded.config.custom.length;
       configLine = loaded.path === null ? "no config, defaults in use" : `ok, ${n} custom scanner${n === 1 ? "" : "s"}`;
-      const listed = loaded.config.reviewers;
-      const rows = listed === undefined ? null : await listReadiness(listed, [claudeDriver, codexDriver, cursorDriver], repo);
-      reviewers = { web: loaded.config.reviewerWeb === false || personalWebOff(openqodexHome()) ? "off" : "on", entries: rows === null ? null : rows.map((row) => ({ ...row.entry, ready: row.version !== null, line: row.line })) };
+      reviewers = await reviewerRows(loaded.config, machineDrivers(), repo);
       if (loaded.warnings.length > 0) configLine += ` (${loaded.warnings.join("; ")})`;
       for (const row of n > 0 ? trustState(repo, loaded.config) : []) {
         const trust =
@@ -246,7 +373,7 @@ export async function run(args: string[]): Promise<number> {
     telemetry: telemetryStatus(args),
     ...(required ? { required } : {}),
   };
-  process.stdout.write(bools.has("--json") ? `${JSON.stringify(report, null, 2)}\n` : text(report));
+  process.stdout.write(bools.has("--json") ? `${JSON.stringify(report, null, 2)}\n` : text(report, configFile));
   for (const line of required?.missing ?? []) process.stderr.write(`openqodex: missing: ${line}\n`);
   return git === null || inputError || (required !== null && !required.ok) ? EXIT_TOOL_FAILED : EXIT_OK;
 }

@@ -27,7 +27,6 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Candidate, ScannerRunSummary } from "@openqodex/core";
-import "./global-setup.js";
 import { demo, generatedSecret, git, readJson, reportDir, run, skipNetwork, writeConfig } from "./support.js";
 import type { Result } from "./support.js";
 import { removeTempDirs, tempDir } from "../temp-dirs.mjs";

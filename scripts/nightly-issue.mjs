@@ -8,7 +8,7 @@
 //   (44563238218) ended "abandoned" because GitHub gave its macOS job no
 //   runner, and the night had no full gate.
 // The issue is an open one the Actions bot opened (gh's --author
-// app/github-actions) whose title is exactly TITLE: the repository is
+// github-actions[bot]) whose title is exactly TITLE: the repository is
 // public, so anyone can open an issue with that title, and the script never
 // acts on theirs. With two of the bot's open, a failure comments on the
 // older and a green run closes both. A job is listed when it ended other
@@ -108,7 +108,7 @@ function failureBody({ result, sha, url, jobs }) {
 
 export function report({ result, runId, sha, repo, server = "https://github.com", gh = runGh, log = (line) => console.log(line) }) {
   const url = `${server}/${repo}/actions/runs/${runId}`;
-  const ours = JSON.parse(gh(["issue", "list", "--state", "open", "--author", "app/github-actions", "--limit", "1000", "--json", "number,title"]))
+  const ours = JSON.parse(gh(["issue", "list", "--state", "open", "--author", "github-actions[bot]", "--limit", "1000", "--json", "number,title"]))
     .filter((i) => i.title === TITLE)
     .sort((a, b) => a.number - b.number);
   if (result === "success") {

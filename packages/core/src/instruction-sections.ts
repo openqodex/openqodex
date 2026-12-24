@@ -27,8 +27,10 @@ function matchesTemplate(raw: string, template: string): boolean {
   return isLauncherRunner(launcher) && filled.replaceAll("{{LAUNCHER}}", launcher) === raw;
 }
 
-export function isShippedInstructionFile(raw: string): boolean {
-  return shipped.rules.some((template) => matchesTemplate(raw, template));
+// `scope`: only the rules that scope writes. A user-scope rule calls the
+// launcher; a project-scope rule never does.
+export function isShippedInstructionFile(raw: string, scope?: "user" | "project"): boolean {
+  return shipped.rules.some((template) => (scope === undefined || template.includes("{{LAUNCHER}}") === (scope === "user")) && matchesTemplate(raw, template));
 }
 
 export function stripInstructionSections(raw: string): string {

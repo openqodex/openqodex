@@ -144,3 +144,12 @@ it("14. --no-build and OPENQODEX_GOLDEN_NO_BUILD=1 fail clearly naming packages/
   expect(parseArgs(["/tmp/out", "--no-build"])).toEqual({ destination: "/tmp/out", noBuild: true });
   expect(parseArgs([])).toEqual({ destination: undefined, noBuild: undefined });
 });
+
+it("15. golden report.html recordings contain no repository history strip, so they do not depend on CI or driver order", () => {
+  for (const driver of ["claude", "codex"]) {
+    const html = readFileSync(new URL(`./golden/expected/${driver}/run/report.html`, import.meta.url), "utf8");
+    expect(html, driver).not.toContain('id="repo"');
+    expect(html, driver).not.toContain("In this repository:");
+    expect(html, driver).not.toContain("Earlier saved reviews");
+  }
+});

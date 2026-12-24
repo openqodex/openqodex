@@ -145,7 +145,7 @@ it("3. MAX_UNIT_DIFF_BYTES: a range one row over 120 KB becomes two parts under 
 
 it("4. MAX_BRIEF_BYTES: fixed blocks that put a 120 KB part just over the bound cut parts smaller, and every range is carried", () => {
   const { f, refs } = newFile(400, (i) => `${String(i).padStart(4, "0")}${"z".repeat(996)}`);
-  const finder = (instructions?: string) => (unit: ReviewUnit, pass: "local" | "contracts") => buildFindBrief({ ...f, secrets: [], lenses: [], instructions }, unit, pass);
+  const finder = (instructions?: string) => (unit: ReviewUnit, pass: import("@openqodex/core").FindPass) => buildFindBrief({ ...f, secrets: [], lenses: [], instructions }, unit, pass);
   const empty: ReviewUnit = { id: "u1", files: [], hunks: [], diffBytes: 0 };
   const bare = Buffer.byteLength(longestBrief(empty, finder(), true));
   // Instructions that leave a full 120 KB part about 1 KB short of room.
@@ -161,7 +161,7 @@ it("4. MAX_BRIEF_BYTES: fixed blocks that put a 120 KB part just over the bound 
   // Parts cut to the room the fixed blocks leave.
   const cut = refs(partBudget(fixed));
   const units = unitsOf(f.change, cut, measure);
-  for (const unit of units) for (const pass of ["local", "contracts"] as const) expect(Buffer.byteLength(find(unit, pass).text)).toBeLessThanOrEqual(MAX_BRIEF_BYTES);
+  for (const unit of units) expect(Buffer.byteLength(find(unit, "all").text)).toBeLessThanOrEqual(MAX_BRIEF_BYTES);
   expect(cut.some((h) => h.note)).toBe(false);
   expect(readCoverage({ change: f.change, obligations: cut, briefCarried: units.flatMap((u) => u.hunks), trace: [] }).unread).toEqual([]);
   expect(added(f.change, cut).size).toBe(400);
@@ -189,18 +189,14 @@ it("4. MAX_BRIEF_BYTES: the pages of a large JSON file are cut to the room the f
   expect(readCoverage({ change: f.change, obligations: refs, trace: [], digestCarried: units.flatMap((u) => u.hunks) }).unread).toEqual([]);
 });
 
-it("4. MAX_BRIEF_BYTES: a part whose interfaces brief alone passes the bound keeps its correctness finder", () => {
+it("4. MAX_BRIEF_BYTES: a part whose merged finder brief passes the bound is noted instead of silently dropped", () => {
   const { f, refs } = newFile(100, (i) => `${String(i).padStart(4, "0")}${"k".repeat(996)}`);
-  // Beside the 100 KB part, 125 KB of text in the local brief, which still
-  // fits, near the bound, and 160 KB in the interfaces brief, which does not.
-  const find = (unit: ReviewUnit, pass: "local" | "contracts") => buildFindBrief({ ...f, secrets: [], lenses: [], instructions: pass === "contracts" ? "c".repeat(160 * 1024) : "l".repeat(125 * 1024) }, unit, pass);
+  const find = (unit: ReviewUnit, pass: import("@openqodex/core").FindPass) => buildFindBrief({ ...f, secrets: [], lenses: [], instructions: "c".repeat(160 * 1024) }, unit, pass);
   const parts = refs();
   expect(parts).toHaveLength(1);
   const units = unitsOf(f.change, parts, (u, both) => longestBrief(u, find, both));
-  expect(units).toHaveLength(1);
-  expect(Buffer.byteLength(find(units[0]!, "local").text)).toBeLessThanOrEqual(MAX_BRIEF_BYTES);
-  expect(Buffer.byteLength(find(units[0]!, "contracts").text)).toBeGreaterThan(MAX_BRIEF_BYTES);
-  expect(parts[0]!.note).toBeUndefined();
+  expect(units).toHaveLength(0);
+  expect(parts[0]!.note).toContain("exceeds MAX_BRIEF_BYTES");
 });
 
 // `n` symbols of about 1 KB each, as the inline block renders them.

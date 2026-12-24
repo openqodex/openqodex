@@ -36,7 +36,7 @@ import { buildCase, repoRoot } from "../lib/cases.mjs";
 import { buildEntry, entryProblems } from "../lib/index.mjs";
 import { BudgetRefused, estimateRun, manifestBudget, meteredComplete, openLedger, openRunLedger, readLedger, runBudget, startRefusals, worstCaseUsd } from "../lib/budget.mjs";
 import { createOpenAIReviewer } from "../lib/openai-reviewer.mjs";
-import { attemptDir, executeRun, planJobs, preflightRefusals, runManifest, sampleRecord, scannerPreflight } from "../lib/runner.mjs";
+import { attemptDir, createLockFile, executeRun, planJobs, preflightRefusals, runManifest, sampleRecord, scannerPreflight } from "../lib/runner.mjs";
 import { loadRun, scoreRun } from "../score.mjs";
 import { removeTempDirs, tempDir } from "../../tests/temp-dirs.mjs";
 
@@ -254,6 +254,78 @@ describe("two concurrent reviews both authorise against the same remaining budge
       expect(holds).toHaveLength(12);
       for (let i = 0; i < holds.length; i += 2) expect([holds[i], holds[i + 1]]).toEqual([holds[i], holds[i].replace(/^in /, "out ")]);
     }
+  });
+
+  it("never exposes an empty lock file while racing or after SIGKILL takeover", async () => {
+    // Direct check on the atomic lock helper: full PID on creation, EEXIST on
+    // collision, and temp file always removed in both cases.
+    const unitDir = tempDir("oq-bench-atomic-lock-unit-");
+    const unitLock = join(unitDir, "budget.lock");
+    createLockFile(unitLock);
+    expect(readFileSync(unitLock, "utf8")).toBe(`${process.pid}\n`);
+    expect(readdirSync(unitDir)).toEqual(["budget.lock"]);
+    let collision = null;
+    try {
+      createLockFile(unitLock);
+    } catch (error) {
+      collision = error;
+    }
+    expect(collision?.code).toBe("EEXIST");
+    expect(readFileSync(unitLock, "utf8")).toBe(`${process.pid}\n`);
+    expect(readdirSync(unitDir)).toEqual(["budget.lock"]);
+
+    // Multi-process race with SIGKILL: children hammer openLedger().step() in
+    // tight loops while the parent polls budget.lock and kills them mid-run.
+    // Every readable lock snapshot must hold a full PID, never 0 bytes, and
+    // takeover after SIGKILL must succeed cleanly.
+    const dir = tempDir("oq-bench-atomic-lock-race-");
+    const lockPath = join(dir, "budget.lock");
+    const badReads = [];
+    let observedReads = 0;
+    const sampleLock = () => {
+      try {
+        const text = readFileSync(lockPath, "utf8");
+        observedReads++;
+        if (!/^\d+\n$/.test(text)) badReads.push(text);
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+    };
+
+    const code = `
+      import { openLedger } from ${JSON.stringify(budgetModule)};
+      const ledger = openLedger(${JSON.stringify(dir)}, { maxUsd: 1, reviewMaxUsd: 0.6 });
+      for (;;) ledger.step(() => {});
+    `;
+    for (let round = 0; round < 5; round++) {
+      const children = Array.from({ length: 3 }, () =>
+        spawn(process.execPath, ["--input-type=module", "-e", code], { stdio: ["ignore", "ignore", "pipe"] }),
+      );
+      const exited = children.map(
+        (p) =>
+          new Promise((done) => {
+            p.on("close", () => done());
+          }),
+      );
+      const pollUntil = Date.now() + 120;
+      while (Date.now() < pollUntil) {
+        sampleLock();
+        await new Promise((r) => setTimeout(r, 1));
+      }
+      for (const p of children) p.kill("SIGKILL");
+      await Promise.all(exited);
+      sampleLock();
+      // Takeover after SIGKILL must succeed cleanly and release the lock.
+      let entered = false;
+      openLedger(dir, { maxUsd: 1, reviewMaxUsd: 0.6 }).step(() => {
+        entered = true;
+        sampleLock();
+      });
+      expect(entered).toBe(true);
+      expect(existsSync(lockPath)).toBe(false);
+    }
+    expect(badReads).toEqual([]);
+    expect(observedReads).toBeGreaterThan(0);
   });
 
   it("holds two reviews' calls inside one run cap when both run at once against a slow provider", async () => {

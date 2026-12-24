@@ -1,5 +1,5 @@
-import { DELIVERY_ROW_BYTES, registeredSecrets, fragmentSizes, fragmentSources, oldPathOf, setFragmentSource, changedHunks, diffEntry, indexedLines, reconstructOldText, fragmentLabel, textByteLine, hunkRows, partHeading, stagedDiffCache } from "@openqodex/core";
-import type { ByteLines, Change, HunkRef, ReviewUnit } from "@openqodex/core";
+import { DELIVERY_ROW_BYTES, HUNK_CONTEXT_ROWS, isGeneratedLockfilePath, registeredSecrets, fragmentSizes, fragmentSources, oldPathOf, setFragmentSource, changedHunks, diffEntry, indexedLines, reconstructOldText, fragmentLabel, textByteLine, hunkRows, partHeading, stagedDiffCache } from "@openqodex/core";
+import type { ByteLines, Change, DiffEntry, FindPass, HunkRef, ReviewUnit } from "@openqodex/core";
 import { jsonSections, recognise, storeSections, storeRoot } from "./digest.js";
 import type { Digest, JsonEntry, JsonSections, StoreFile } from "./digest.js";
 import { DELIVER_LINES, pageRows } from "./conversation.js";
@@ -14,8 +14,9 @@ const PART_SLACK_BYTES = 8 * 1024;
 
 // The most a unit's interfaces brief can hold over its local brief: the
 // code around the change and the callers of its declarations share one
-// 24 KB cap (review-change.ts), and each pass adds its own text.
-const PASS_SPREAD_BYTES = 32 * 1024;
+// 24 KB cap (review-change.ts), the contracts pass adds the 8 KB surface
+// block, and each pass adds its own text.
+const PASS_SPREAD_BYTES = 40 * 1024;
 
 // The most diff one part may carry so that a unit holding only that part
 // fits MAX_BRIEF_BYTES: `fixed` is what every finder brief of the unit holds
@@ -34,6 +35,30 @@ type DigestInput = { kind: "json" | "store"; root: string; text: string | null; 
 type DigestDetails = { fixed: string; entries: { path: string; lines: [number, number]; text: string }[] };
 const digestDetails = new WeakMap<ReviewUnit, DigestDetails>();
 const digestInputs = new WeakMap<HunkRef, DigestInput>();
+
+// True when every removed line of old range [start, end] is present in the
+// retained diff and contains only whitespace. Missing or unknown rows stay false.
+function isBlankRemovedRun(entry: DiffEntry, start: number, end: number): boolean {
+  const expected = end - start + 1;
+  if (expected <= 0) return false;
+  let seen = 0;
+  for (const { source } of indexedLines(entry, { side: "old", start, end })) {
+    seen++;
+    if (seen > expected) return false;
+    if (source.bytes === 0) continue;
+    if (source.bytes <= 64 * 1024) {
+      if (source.read(0, source.bytes).toString("utf8").trim() !== "") return false;
+      continue;
+    }
+    const decoder = new TextDecoder("utf-8");
+    for (let offset = 0; offset < source.bytes; offset += 64 * 1024) {
+      const chunk = source.read(offset, Math.min(64 * 1024, source.bytes - offset));
+      if (decoder.decode(chunk, { stream: true }).trim() !== "") return false;
+    }
+    if (decoder.decode().trim() !== "") return false;
+  }
+  return seen === expected;
+}
 
 // One inventory owns scheduling and coverage. Its parts retain the whole
 // obligation's identity, and deletions retain their distinct old intervals.
@@ -78,9 +103,30 @@ function inventoryOf(change: Change, read: Read, cache: ReturnType<typeof staged
     const point = points.get(h.path) ?? 0;
     points.set(h.path, point + 1);
     const p = change.deletionPoints.get(h.path)![point]!;
-    const run = cache.info(h.path)?.removed.find((r) => r.after === p.after && r.count === p.lines);
-    const first = run?.oldStart ?? 1;
-    return { ...h, id: "", point, old: [first, first + p.lines - 1], deletion: { id: `${h.path}#${point}`, oldStart: first, oldEnd: first + p.lines - 1 } };
+    const entry = diffEntry(change, h.path);
+    const removed = cache.info(h.path)?.removed;
+    const run = removed
+      ? (p.oldStart !== undefined
+          ? removed.find((r) => r.oldStart === p.oldStart && r.after === p.after && r.count === p.lines)
+            ?? removed.find((r) => r.oldStart === p.oldStart && r.count === p.lines)
+          : undefined)
+        ?? removed.find((r) => r.after === p.after && r.count === p.lines)
+      : undefined;
+    const first = run?.oldStart ?? p.oldStart ?? 1;
+    const last = first + p.lines - 1;
+    const file = filesByPath.get(h.path);
+    // Exempt only deletion-only hunks with known, non-empty diff rows that
+    // either sit in a generated lockfile or remove whitespace-only lines.
+    const exempt = file?.binary !== true && entry !== undefined && run !== undefined && p.lines > 0
+      && (isGeneratedLockfilePath(h.path) || isBlankRemovedRun(entry, first, last));
+    return {
+      ...h,
+      id: "",
+      point,
+      old: [first, last],
+      deletion: { id: `${h.path}#${point}`, oldStart: first, oldEnd: last },
+      ...(exempt ? { exempt: true } : {}),
+    };
   });
   for (const path of change.uncovered ?? []) {
     const snapshot = snapshotOf(path);
@@ -245,6 +291,15 @@ function inventoryOf(change: Change, read: Read, cache: ReturnType<typeof staged
     input.sections = sections;
     input.pages = [...active].sort((a, b) => a.start - b.start);
   }
+  // A large JSON lockfile routed to a digest unit is exempt only when every
+  // changed hunk in that lockfile is deletion-only; any added or modified line
+  // keeps the whole digest unit required.
+  for (const [path, input] of routes) if (input.kind === "json" && isGeneratedLockfilePath(path)) {
+    const pathHunks = wholeByPath.get(path) ?? [];
+    if (!pathHunks.every((h) => Boolean(h.deletion) && h.exempt === true)) {
+      for (const h of pathHunks) delete h.exempt;
+    }
+  }
   const out: HunkRef[] = [];
   const pagedInputs = new WeakMap<HunkRef, DigestInput>();
   for (const h of whole) {
@@ -382,14 +437,10 @@ export function hunkRefs(change: Change): HunkRef[] {
   return inventoryOf(change, () => null, stagedDiffCache(change, registeredSecrets(change) ?? []), false);
 }
 
-// The finder brief a unit is measured by. A unit holding a fragment part, or
-// `both`, is measured over both passes, the longer brief; any other unit by
-// the local pass alone, so short units render one brief per measure.
-export function longestBrief(unit: ReviewUnit, find: (unit: ReviewUnit, pass: "local" | "contracts") => { text: string }, both = unit.hunks.some((h) => h.fragment)): string {
-  const local = find(unit, "local").text;
-  if (!both) return local;
-  const contracts = find(unit, "contracts").text;
-  return Buffer.byteLength(contracts) > Buffer.byteLength(local) ? contracts : local;
+// The finder brief a unit is measured by: the single merged "all" pass,
+// which carries both correctness/safety and callers/surfaces blocks.
+export function longestBrief(unit: ReviewUnit, find: (unit: ReviewUnit, pass: FindPass) => { text: string }, _both = unit.hunks.some((h) => h.fragment)): string {
+  return find(unit, "all").text;
 }
 
 // `brief`: a unit's finder brief, with its real file list and every fixed
@@ -477,13 +528,15 @@ export function unitsOf(change: Change, hunks: HunkRef[], brief?: (unit: ReviewU
   let unit: ReviewUnit | null = null;
   let rows = 0;
   let estimate = base;
-  // Include the per-entry answer example, file listing and diff framing.
-  const weight = (ref: HunkRef) => ref.bytes! + Buffer.byteLength(partHeading(ref, true, change), "utf8") + 220 + Buffer.byteLength(ref.path, "utf8");
+  // Include the heading, the file listing, the diff fence and spacing (about
+  // 20 bytes, so 32), and the unchanged rows a brief shows around the hunk:
+  // six of 80 bytes. The answer example no longer grows with each hunk.
+  const weight = (ref: HunkRef) => ref.bytes! + Buffer.byteLength(partHeading(ref, true, change), "utf8") + 32 + Buffer.byteLength(ref.path, "utf8") + 2 * HUNK_CONTEXT_ROWS * 80;
   const close = () => {
     if (!unit) return;
     // Estimates avoid growing trial renders. Check the real serialization only
     // at closure, and move the last entry out if metadata was underestimated.
-    if (brief && overBrief(unit)) {
+    if (brief && !(unit.hunks.length > 0 && unit.hunks.every((h) => h.exempt)) && overBrief(unit)) {
       // One entry whose local brief fits keeps its unit: only its interfaces
       // brief is over, and the staged review notes that pass alone.
       if (unit.hunks.length === 1 && Buffer.byteLength(brief(unit), "utf8") <= MAX_BRIEF_BYTES) {
@@ -523,7 +576,9 @@ export function unitsOf(change: Change, hunks: HunkRef[], brief?: (unit: ReviewU
     id: `u${out.length + 1}`, files: [...new Set(refs.map((h) => h.path))], hunks: refs, diffBytes: 0,
     digest: { id: "d1", kind: digest.kind, text: digest.text, processed: digest.processed.map((h) => h.id), omitted: digest.omitted },
   });
-  const fitsDigest = (candidate: ReviewUnit) => Buffer.byteLength(brief ? brief(candidate) : JSON.stringify(candidate), "utf8") <= MAX_BRIEF_BYTES;
+  // A digest page goes to both finder passes, so it fits only when the
+  // longer of its two briefs does.
+  const fitsDigest = (candidate: ReviewUnit) => Buffer.byteLength(brief ? brief(candidate, true) : JSON.stringify(candidate), "utf8") <= MAX_BRIEF_BYTES;
   for (const ref of hunks) {
     const input = routes?.get(ref.path);
     if (input) {
@@ -539,7 +594,7 @@ export function unitsOf(change: Change, hunks: HunkRef[], brief?: (unit: ReviewU
           const candidate = digestUnit(processed, { kind: "json", text: [input.sections!.fixed, ...page.entries.map((e) => e.text), "Changed ranges:", ...processed.map((h) => `${h.path}:${h.start}-${h.end}${h.deletion ? ` removed ${h.old?.join("-") ?? ""}` : ""}`)].join("\n"), processed, omitted });
           if (!candidate.files.length) candidate.files = [ref.path];
           digestDetails.set(candidate, { fixed: input.sections!.fixed, entries: page.entries.map((e) => ({ ...e, path: ref.path })) });
-          if (!fitsDigest(candidate)) for (const h of processed) h.note = "This JSON digest and its fixed blocks exceed MAX_BRIEF_BYTES; it remains unread.";
+          if (!processed.every((h) => h.exempt) && !fitsDigest(candidate)) for (const h of processed) h.note = "This JSON digest and its fixed blocks exceed MAX_BRIEF_BYTES; it remains unread.";
           out.push(candidate);
         }
       } else {
@@ -547,8 +602,9 @@ export function unitsOf(change: Change, hunks: HunkRef[], brief?: (unit: ReviewU
         const sections = storeSections(input.root, files, input.secrets);
         const pageOf = (first: number, end: number) => {
           const entries = sections.entries.slice(first, end);
-          const processed = entries.flatMap((e) => e.file.changed);
-          const unit = digestUnit(processed, {
+          const allHunks = entries.flatMap((e) => e.file.changed);
+          const processed = entries.filter((e) => e.readable).flatMap((e) => e.file.changed);
+          const unit = digestUnit(allHunks, {
             kind: "store", text: [sections.summary, "File list:", ...entries.map((e) => e.text)].join("\n"),
             processed, omitted: entries.flatMap((e) => e.omitted),
           });
@@ -615,7 +671,8 @@ export function citedDigest(units: ReviewUnit[], file: string, lines: [number, n
   const files = new Set(first.digest.kind === "store" ? [file, ...citedFiles] : [file]);
   const pages = units.filter((u) => u.digest?.kind === first.digest!.kind && u.files.some((path) => files.has(path)));
   const entries = pages.flatMap((u) => digestDetails.get(u)?.entries ?? []).filter((e) => files.has(e.path) && (first.digest!.kind === "store" || lines.some(([a, b]) => e.lines[0] <= b && e.lines[1] >= a)));
-  const refs = pages.flatMap((u) => u.hunks).filter((h) => h.path === file && lines.some(([a, b]) => h.start <= b && h.end >= a));
+  const processedIds = new Set(pages.flatMap((u) => u.digest?.processed ?? []));
+  const refs = pages.flatMap((u) => u.hunks).filter((h) => h.path === file && processedIds.has(h.id) && lines.some(([a, b]) => h.start <= b && h.end >= a));
   // An omission that spans several pages is on each of them; it is listed once.
   const omitted = new Map(pages.flatMap((u) => u.digest!.omitted).filter((o) => files.has(o.path) && (first.digest!.kind === "store" || lines.some(([a, b]) => o.lines[0] <= b && o.lines[1] >= a))).map((o) => [JSON.stringify([o.path, o.lines, o.why]), o]));
   return { ...first.digest, text: [details.fixed, ...entries.map((e) => e.text)].join("\n"), processed: refs.map((h) => h.id), omitted: [...omitted.values()] };
