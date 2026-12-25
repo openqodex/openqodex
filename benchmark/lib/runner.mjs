@@ -59,6 +59,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, closeSync, cpSync, existsSync, fstatSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { RUN_RECORDS } from "./cases.mjs";
 import { REVIEWER_FAILED } from "./reviewers.mjs";
 import { SCAN_CONFIG } from "./scan-score.mjs";
 import { RULES_VERSION, jobIdOf, shownFindings } from "./score.mjs";
@@ -667,7 +668,8 @@ function gitOut(dir, args, env) {
 
 // The commit, the tree the work tree holds now (every file git sees, staged
 // or not, untracked included, through a temporary index so the real one is
-// not touched), the commit's own tree, and whether the two differ.
+// not touched; a run's own records, which no build reads, stay as
+// committed), the commit's own tree, and whether the two differ.
 export function treeState(dir) {
   const env = {};
   for (const [k, v] of Object.entries(process.env)) if (!k.startsWith("GIT_") && v !== undefined) env[k] = v;
@@ -676,7 +678,7 @@ export function treeState(dir) {
   let tree;
   try {
     gitOut(dir, ["read-tree", "HEAD"], withIndex);
-    gitOut(dir, ["add", "-A"], withIndex);
+    gitOut(dir, ["add", "-A", "--", ".", ...RUN_RECORDS.map((p) => `:(exclude)${p}`)], withIndex);
     tree = gitOut(dir, ["write-tree"], withIndex);
   } finally {
     rmSync(temp, { recursive: true, force: true });

@@ -201,6 +201,19 @@ export function git(dir, ...args) {
   );
 }
 
+// What a run appends to in the checkout while it goes: the held-out access
+// log and the wave journals. No build and no review reads them.
+export const RUN_RECORDS = ["benchmark/index/heldout-access.jsonl", "benchmark/index/waves/*.jsonl"];
+
+// Whether the checkout at `repo` holds anything its commit does not, so the
+// harness that runs is not the harness the commit names. A run's own records
+// may grow, or no run could be resumed after its first access line (issue
+// 478); a committed line of them that changed or went is an edit like any other.
+export function checkoutDirty(repo) {
+  if (git(repo, "status", "--porcelain", "-uall", "--", ".", ...RUN_RECORDS.map((p) => `:(exclude)${p}`)).trim() !== "") return true;
+  return git(repo, "diff", "--numstat", "--no-renames", "HEAD", "--", ...RUN_RECORDS).split("\n").some((l) => l !== "" && l.split("\t")[1] !== "0");
+}
+
 // Every plain file under dir. A symbolic link is refused: the build would
 // copy it and the hash would not read through it, so a link added or
 // retargeted would change the code a case builds without changing its id.
