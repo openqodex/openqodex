@@ -225,6 +225,10 @@ const files: Record<string, string> = {
     'export function e(r: Client | Cache2) { r.get("/e", health); }',
     'export function f<T extends Client>(r: T) { r.get("/f", health); }',
     'export function g(r) { r.get("/g", { timeout: 5 }); }',
+    "interface Store { get(path: string, options: unknown): void }",
+    'interface Holder extends Store { app: import("hono").Hono }',
+    'export function i(r: Store) { r.get("/i", health); }',
+    'export function j(r: Holder) { r.get("/j", health); }',
     'export class Setup { h(r: Router) { r.use(health); r.get("/h", health); } }',
   ].join("\n"),
   // A typed parameter of a method, and of a function with no name.

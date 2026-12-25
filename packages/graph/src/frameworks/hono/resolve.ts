@@ -424,7 +424,7 @@ function run(index: PluginIndex<HonoFact>): Analysis {
           else work.push({ file: node.file, path: [...(r.qualifier?.split(".") ?? []), r.name], whole });
         };
         if (def.alias) follow(def.alias, t.whole);
-        else if (def.kind === "type") {
+        else if (def.kind === "type" && !def.iface) {
           // An alias the core does not read whole: the types it names, or none (`typeof app`).
           const uses = typesIn(node.file).uses.get(i) ?? [];
           if (uses.length === 0) is = "unread";
