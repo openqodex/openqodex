@@ -33,6 +33,7 @@ const EXCUSED: Record<string, Excuse> = {
   "build.ts#MAX_ORDER_NAMES": { kind: "elsewhere", why: "parse-order.test.ts: it only orders the files a capped build parses; nothing is left out by it" },
   "build.ts#DEFAULT_MAX_HEAP_MB": { kind: "elsewhere", why: "caps.test.ts (3): a build past the memory bound reads no more files and is partial; the bound is the heap, not input" },
   "capture/capture.ts#MAX_CAPTURE_FILE_BYTES": { kind: "no-caller", why: "bounds the copy of a file kept for later reading; the graph reads the file itself, under DEFAULT_MAX_FILE_BYTES" },
+  "discovery/projects.ts#MAX_BUILDS": { kind: "elsewhere", why: "built-entry.test.ts (9): a call through an entry only a config past it could map is not bound, and the callers of that name are a floor" },
   "discovery/projects.ts#MAX_REQUIREMENT_INCLUDES": { kind: "no-caller", why: "a requirements file past it only leaves a Python package undeclared, which hides no call (docs/graph.md, the metadata table)" },
   "extract.ts#LABEL_MAX": { kind: "no-caller", why: "shortens the label of a callback (`<on click>`); no call is dropped" },
   "extract.ts#MAX_LITERALS": { kind: "no-caller", why: "a file past it is marked (literalsCut), which the resolver reads as a literal that may fill any interface, so a cut can only keep a call through an interface open, never close one; a method written in a literal is a symbol that open call lists, and a function a literal names floors by its value use" },

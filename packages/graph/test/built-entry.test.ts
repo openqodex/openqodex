@@ -20,7 +20,7 @@
 //  8. A config is read again for each reference to it, or one tsconfig may
 //     name any number of them, so a crafted file holds the build for minutes.
 import { afterAll, describe, expect, it } from "vitest";
-import { buildGraph } from "../src/index.js";
+import { buildGraph, floorReasons } from "../src/index.js";
 import type { Graph } from "../src/index.js";
 import { discoverProjects } from "../src/discovery/projects.js";
 import { RepoReader } from "../src/safe-fs.js";
@@ -161,5 +161,28 @@ describe("a built entry and the config that builds it", () => {
     expect(reads.filter((p) => p === "packages/view/tsconfig.build.json")).toHaveLength(1);
     expect(model.tsconfigs.get("packages/view")?.builds.map((b) => b.file)).toEqual(["packages/view/tsconfig.build.json"]);
     expect(model.tsconfigs.get("packages/many")?.builds).toHaveLength(64);
+  });
+
+  it("says a caller may be missing when the config that maps the entry is past the 64 it reads (9)", async () => {
+    const at = async (before: number) => {
+      const others = Array.from({ length: before }, (_, i) => `tsconfig.b${i}.json`);
+      const { graph, calls } = await callsOf(
+        workspace("./dist/entry.js", {
+          "packages/view/tsconfig.json": solution(...others.map((f) => `./${f}`), "./tsconfig.build.json"),
+          ...Object.fromEntries(others.map((f) => [`packages/view/${f}`, json({ compilerOptions: { outDir: "./other", rootDir: "./other-code" } })])),
+          "packages/view/tsconfig.build.json": json({ compilerOptions: { outDir: "./dist", rootDir: "./code" } }),
+          "packages/view/code/entry.ts": GREET,
+        }),
+        "packages/view/code/entry.ts",
+      );
+      const file = "packages/view/code/entry.ts";
+      return { calls, reasons: floorReasons(graph, { id: symbol(graph, file, "greet"), name: "greet", file }, new Set()).join(" ") };
+    };
+    const last = await at(63);
+    expect(last.calls).toEqual(["packages/app/src/main.ts:3 likely"]);
+    expect(last.reasons).not.toContain("could not be bound");
+    const past = await at(64);
+    expect(past.calls).toEqual([]);
+    expect(past.reasons).toContain("1 call named `greet` in the repository could not be bound");
   });
 });
