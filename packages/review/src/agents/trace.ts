@@ -20,7 +20,8 @@ import type { TraceEntry } from "@openqodex/core";
 export type ToolCall = { tool: string; input: unknown; ok: boolean; read: { path: string; start: number; lines: number; byteRanges?: { line: number; from: number; to: number }[] } | null; after?: number };
 
 // The ids of one session's tool calls, each with its result's place in the
-// order the results came back, from 0; Infinity until it is back.
+// order the results came back, from 0; Infinity until it is back. WEB_PAGES
+// stands for the first WebFetch call that came back.
 export type CallIds = ReadonlyMap<string, number>;
 
 // Where the reviewing agent saves its own output for one session. Claude Code
@@ -325,13 +326,24 @@ function named(snapshot: string, path: string): boolean {
 // A folder id as Claude Code makes one.
 export const FOLDER_ID = /^[A-Za-z0-9_-]+$/;
 
-// The place of the call a saved file is named by (`<call id>` or
-// `<call id>.<ext>`), or undefined when it is none of `calls`. A name with
-// any other character (`$`, or the `%` Claude Code writes for a character it
-// encodes) is taken for none.
+// The entry of `calls` for every page WebFetch saves: Claude Code names such
+// a file by the time, not by a call id (its own pattern, read from the code
+// of 2.1.358). A NUL is in no file's name and in no other entry.
+export const WEB_PAGES = "\0WebFetch";
+const WEB_PAGE = /^webfetch-\d{1,16}-[a-z0-9]{0,6}\.[a-z0-9]{1,11}$/;
+
+// The place of the call a saved file came from, or undefined when it is none
+// of `calls`. A file is named `<call id>` or `<call id>.<ext>`, each
+// character of the id other than a letter, a digit, `_`, `-` or `.` written
+// as `%` and its code (`functions.Grep:0` as `functions.Grep%3A0`).
 export function savedBy(calls: CallIds, name: string): number | undefined {
-  if (!/^[A-Za-z0-9_.-]+$/.test(name)) return undefined;
-  return calls.get(name) ?? calls.get(name.replace(/\.[A-Za-z0-9]+$/, ""));
+  if (WEB_PAGE.test(name)) return calls.get(WEB_PAGES);
+  if (!/^[A-Za-z0-9_.%-]+$/.test(name)) return undefined;
+  try {
+    return calls.get(decodeURIComponent(name)) ?? calls.get(decodeURIComponent(name.replace(/\.[A-Za-z0-9]+$/, "")));
+  } catch {
+    return undefined; // a `%` that starts no character: no name Claude Code writes
+  }
 }
 
 // A path in this session's own saved output, in every reading of it: below

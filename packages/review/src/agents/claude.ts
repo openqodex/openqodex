@@ -14,7 +14,7 @@ import { checkoutsDir } from "../checkouts.js";
 import { fromEnv } from "./homes.js";
 import { DEPTH_ENV, SILENCE_TIMED_OUT, SILENCE_TIMEOUT_MS, START_UNCHECKED, TIMED_OUT, createSilenceWatchdog, findOnPath, killGroup, launch, onAllowlist, reviewerError, spawnGroup } from "./driver.js";
 import type { Detected, ReviewerDriver, ReviewerSession, StartOptions, Turn } from "./driver.js";
-import { FOLDER_ID, savedBy } from "./trace.js";
+import { FOLDER_ID, WEB_PAGES, savedBy } from "./trace.js";
 import type { CallIds, ToolCall } from "./trace.js";
 
 const execFileAsync = promisify(execFile);
@@ -323,6 +323,7 @@ function start(opts: StartOptions): ReviewerSession {
         if (typeof c.id !== "string") continue;
         pending.set(c.id, call);
         if (!callIds.has(c.id) && callIds.size < MAX_CALL_IDS && c.id.length <= MAX_CALL_ID_CHARS) callIds.set(c.id, Infinity);
+        if (c.name === "WebFetch" && !callIds.has(WEB_PAGES)) callIds.set(WEB_PAGES, Infinity);
       }
       return;
     }
@@ -332,7 +333,7 @@ function start(opts: StartOptions): ReviewerSession {
         const call = pending.get(c.tool_use_id);
         if (!call) continue;
         pending.delete(c.tool_use_id);
-        if (callIds.get(c.tool_use_id) === Infinity) callIds.set(c.tool_use_id, results);
+        for (const id of call.tool === "WebFetch" ? [c.tool_use_id, WEB_PAGES] : [c.tool_use_id]) if (callIds.get(id) === Infinity) callIds.set(id, results);
         results++;
         call.ok = c.is_error !== true;
         const file = ((e.tool_use_result as Record<string, unknown> | undefined)?.file ?? null) as Record<string, unknown> | null;

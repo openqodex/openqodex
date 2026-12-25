@@ -49,13 +49,20 @@
 //     was asked for, or of the read itself; the same file under another
 //     working folder; a transcript, the login, the tool-results folder, a
 //     path below a saved file; a link that leads elsewhere, a `..` step, a
-//     name with `$` or `%`; or a snapshot whose project name Claude Code cuts.
+//     name with `$`, or with `%` that stands for no call of the session; or a
+//     snapshot whose project name Claude Code cuts.
 // 14. A killed session leaves the reviewed code under that folder id, which
 //     Claude Code itself removes only on a normal exit; or a normal exit
 //     leaves the snapshot's empty project folder.
 // 15. That cleanup takes the folder of another session on the same snapshot,
 //     also when the provider numbers its call ids per session so both hold
 //     the same id; or one it reaches through a link.
+// 16. A provider's call id holds a character Claude Code encodes in the
+//     file's name (`functions.Grep:0` is saved as `functions.Grep%3A0.txt`),
+//     or the result is a page WebFetch saved, which is named by no call id:
+//     the read back stops the review, and a killed session leaves the file
+//     (both seen with 2.1.358, 2026-12-25). A page's name that reaches the
+//     read before any WebFetch result of the session is back stays outside.
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -511,6 +518,56 @@ describe("the output Claude Code 2.1.323 and later save under a folder id of the
     const entry = classify(snapshotDir, turn.calls[0]!, turn.own);
     session.kill!();
     expect(entry).toMatchObject({ tool: "Read", path, inside: false, own: true, ok: true });
+  });
+
+  it("16. a result whose call id Claude Code encodes, and a page WebFetch saved, are the session's own and go when it is killed", async () => {
+    const { snapshotDir, project, saved } = layout();
+    const page = file(join(saved, "webfetch-1798179741508-3iuxdc.pdf"));
+    const encoded = file(join(saved, "functions.Grep%3A0.txt"));
+    file(join(saved, "functions.Grep%3A1.txt"));
+    file(join(saved, "%E0%A4%A.txt"));
+    const reads: [string, boolean][] = [
+      [page, false],
+      [page, true],
+      [encoded, true],
+      [join(saved, "functions.Grep%3A1.txt"), false],
+      [join(saved, "%E0%A4%A.txt"), false],
+      [join(saved, "webfetch-1798179741508-3iuxdc.pdf.bak"), false],
+      [join(saved, "webfetch-notes.txt"), false],
+      [join(project, "webfetch-1798179741508-3iuxdc.pdf"), false],
+    ];
+    const read = (i: number) => [asks(`toolu_01Read${i}`, "Read", { file_path: reads[i]![0] }), gets(`toolu_01Read${i}`)];
+    const text = lines(
+      INIT,
+      asks("functions.Grep:0"),
+      gets("functions.Grep:0"),
+      asks("functions.WebFetch:1", "WebFetch", { url: "https://example.com/a.pdf" }),
+      ...read(0),
+      gets("functions.WebFetch:1"),
+      ...reads.slice(1).flatMap((_, i) => read(i + 1)),
+      ANSWER,
+    );
+    const session = start(snapshotDir, standIn(JSON.stringify(text)));
+    const turn = await session.send("Review this.");
+    const entries = turn.calls.map((call) => classify(snapshotDir, call, turn.own)).filter((e) => e.tool === "Read");
+    session.kill!();
+    expect(entries.map((e) => [e.path, e.own === true])).toEqual(reads);
+    expect(existsSync(project)).toBe(false);
+  });
+
+  it("16. a folder that holds only a page WebFetch saved goes with the session that fetched one, never while another that did still runs", async () => {
+    const { snapshotDir, project } = layout();
+    const first = file(join(project, "the-first-session", "tool-results", "webfetch-1798179741508-3iuxdc.pdf"));
+    const text = JSON.stringify(lines(INIT, asks("toolu_01Web", "WebFetch", { url: "https://example.com/a.pdf" }), gets("toolu_01Web"), ANSWER));
+    const [one, two, none] = [start(snapshotDir, standIn(text)), start(snapshotDir, standIn(text)), start(snapshotDir, standIn(JSON.stringify(lines(INIT, asks(GREP), gets(GREP), ANSWER))))];
+    for (const session of [one, two, none]) await session.send("Review this.");
+    one.kill!();
+    expect(existsSync(first)).toBe(true);
+    two.kill!();
+    expect(existsSync(project)).toBe(false);
+    file(first);
+    none.kill!();
+    expect(existsSync(first)).toBe(true);
   });
 
   it("13. in a snapshot whose project name passes 200 characters, which Claude Code cuts, the read stays outside", async () => {
