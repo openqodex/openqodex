@@ -219,7 +219,9 @@
 //    scannersComplete false and each missing scanner, and the run is never
 //    accepted.
 // 19. The reviewer reads the cases' truth on the web (every case and its
-//    discussion is public): web access is off unless --web on is given.
+//    discussion is public): web access is off unless --web on is given, and
+//    --web on is refused for every suite of pull request cases, whose own
+//    pages hold the comments the review is scored on.
 // 20. A run's reviews are compared under different loop changes: --change
 //    records the reviewer-loop change id the run measures, and a resume
 //    with another is refused.
@@ -311,7 +313,7 @@ import { cpus, homedir, totalmem, tmpdir, platform, arch, release } from "node:o
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { benchRoot, casesRoot, buildCase, caseHash, caseIdFromHash, generatedValue, git, listCases, loadRunLock, lockPath, lockRefusals, readCase, repoRoot, snapshotCases } from "./lib/cases.mjs";
+import { benchRoot, casesRoot, buildCase, caseHash, caseIdFromHash, checkoutDirty, generatedValue, git, listCases, loadRunLock, lockPath, lockRefusals, readCase, repoRoot, snapshotCases } from "./lib/cases.mjs";
 import { estimateRun, loadPrices, manifestBudget, readLedger, runBudget, startRefusals } from "./lib/budget.mjs";
 import { externalOf, toolchainOf } from "./lib/external.mjs";
 import { haltRules, reasonClass, resumeWaitMs, retryOnce, smokeCap } from "./lib/halts.mjs";
@@ -508,6 +510,8 @@ function parseArgs(argv) {
   if (o.graph.some((g) => g !== "off" && g !== "on")) throw new Error("--graph takes off, on or off,on");
   if (o.reviewers.some((r) => r !== "claude" && r !== "codex" && r !== "control" && !isModelReviewer(r))) throw new Error("--reviewers takes claude, codex, control, or model reviewers (model:<deployment>, model:scripted)");
   if (o.web !== "on" && o.web !== "off") throw new Error("--web takes on or off");
+  // Every suite that is not authored here holds public pull requests (failure 19).
+  if (o.web === "on" && o.real) throw new Error(`--web on: the ${o.suite} cases are public pull requests, so the reviewer could open the answers it is scored on; run them with --web off`);
   if (o.model !== null && o.reviewers.includes("codex")) {
     throw new Error("--model cannot be used with Codex: the Codex reviewer runs with --ignore-user-config and takes no model setting; run without --model, and the run records the model Codex names in its own output");
   }
@@ -575,7 +579,7 @@ function realCases(o, { build, packageRecord, out, registryAnswer } = {}) {
   };
   let picked = [];
   try {
-    picked = selectCases({ suite: o.suite, split: o.split, subset: o.subset, refs: o.realRefs, release: o.release ?? null, build, packageRecord, runId: out ? basename(out) : null, by: gitUserName(), purpose: o.purpose, change: o.change, registryAnswer, seenDiagnostic: o.seenDiagnostic, ...(o.purpose !== null ? { accessLog: heldOutAccessPath() } : {}) });
+    picked = selectCases({ suite: o.suite, split: o.split, subset: o.subset, refs: o.realRefs, release: o.release ?? null, build, packageRecord, runId: out ? basename(out) : null, by: gitUserName(), purpose: o.purpose, change: o.change, registryAnswer, seenDiagnostic: o.seenDiagnostic });
   } catch (error) {
     refuse(error.message.split("\n"));
   }
@@ -666,7 +670,7 @@ export function packageBuild(pkg, { root = repoRoot } = {}) {
     cliVersion = null;
   }
   const harness = git(root, "rev-parse", "HEAD").trim();
-  const harnessDirty = git(root, "status", "--porcelain").trim() !== "";
+  const harnessDirty = checkoutDirty(root);
   return {
     problems: [],
     build: { package: pkg.record.spec, commit: null, short: `v${pkg.record.version}`, tree: null, commitTree: null, dirty: null, bundleHash: bundleHash(pkg.dir), builtAt: null, builtWithNode: null, cli: `${pkg.record.name}@${pkg.record.version}/dist/bin.js`, cliVersion, harness, harnessDirty },
@@ -693,11 +697,16 @@ async function prepareRunBuild(o, date) {
     catch (error) { throw new Error(`refused: the npm registry (${REGISTRY}) could not confirm ${PACKAGE_NAME}@${o.release}: ${error.message.split("\n")[0]}`); }
     npmRelease(o.release, pkgRecord, registryAnswer);
   }
-  const controlBuild = o.control && !o.release ? { problems: [], build: { commit: git(repoRoot, "rev-parse", "HEAD").trim(), short: git(repoRoot, "rev-parse", "--short=7", "HEAD").trim(), bundleHash: null, cliVersion: null, dirty: git(repoRoot, "status", "--porcelain").trim() !== "" } } : null;
+  const controlBuild = o.control && !o.release ? { problems: [], build: { commit: git(repoRoot, "rev-parse", "HEAD").trim(), short: git(repoRoot, "rev-parse", "--short=7", "HEAD").trim(), bundleHash: null, cliVersion: null, dirty: checkoutDirty(repoRoot) } } : null;
   const { problems, build } = controlBuild ?? (pkg ? packageBuild(pkg) : buildInfo(o.cli));
   if (problems.length > 0) throw new Error(problems.join("\n"));
   const packageRecord = pkgRecord ?? { spec: "local", commit: build.commit, dirty: build.dirty };
   const out = o.out ?? join(benchRoot, "results", o.mode === "scan" ? `${date}-${build.short}-${o.suite}-scan-laptop` : o.control ? `${date}-${build.short}-control` : o.path === "server" ? `${date}-${build.short}-${o.suite}-review-server` : `${date}-${build.short}`);
+  // A resume adds reviews to a run whose manifest names one harness commit.
+  // Refused here, before case selection logs an access line that names a
+  // second one, which publish-run.mjs would then refuse for good.
+  const started = o.resume || o.addRepeats !== null ? readJson(join(out, "manifest.json"))?.build?.harness ?? null : null;
+  if (started !== null && started !== build.harness) throw new Error(`${out} was started by the harness commit ${started}; check out that commit, and name the same --package, to resume it`);
   return { pkg, build, packageRecord, out, registryAnswer };
 }
 
