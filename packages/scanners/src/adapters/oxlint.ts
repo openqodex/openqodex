@@ -27,7 +27,7 @@ import type {
   ScannerSeverity as StaticFindingSeverity,
   StaticFinding,
 } from "@openqodex/core";
-import { describeFailure, execTool, runInChunks, stderrTail } from "../exec.js";
+import { execTool, runInChunks, stderrTail, throwIfFailed } from "../exec.js";
 import { safeFileArgs } from "../safe-args.js";
 import type { RepoFacts } from "../detect.js";
 import type { Adapter } from "./index.js";
@@ -139,12 +139,11 @@ async function execOxlint(tool: ResolvedTool, cliArgs: string[], cwd: string, ti
   // oxlint exit codes: 0 = no deny-level errors (warnings still
   // possible), 1 = lint errors / max-warnings exceeded, higher =
   // usage error. It writes the JSON object to stdout for both 0
-  // and 1. Prefer stdout whenever present; only a missing binary
-  // or an empty-output failure is fatal.
-  const failed = describeFailure("oxlint", result, OXLINT_TIMEOUT_MS);
-  if (result.failure === "not_found" && failed) throw new Error(failed);
+  // and 1. Prefer stdout whenever present; only a missing binary,
+  // a report cut at the output limit or an empty-output failure is fatal.
+  if (result.failure === "not_found" || result.failure === "overflow") throwIfFailed("oxlint", result, OXLINT_TIMEOUT_MS);
   if (result.stdout.trim()) return result.stdout;
-  if (failed) throw new Error(failed);
+  throwIfFailed("oxlint", result, OXLINT_TIMEOUT_MS);
   if (result.exitCode !== null && result.exitCode !== 0) {
     throw new Error(`oxlint exit ${result.exitCode}: ${stderrTail(result)}`);
   }

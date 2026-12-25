@@ -19,7 +19,7 @@ import type {
   ScannerSeverity as StaticFindingSeverity,
   StaticFinding,
 } from "@openqodex/core";
-import { describeFailure, execTool, runInChunks, stderrTail } from "../exec.js";
+import { execTool, runInChunks, stderrTail, throwIfFailed } from "../exec.js";
 import { safeFileArgs } from "../safe-args.js";
 import type { Adapter } from "./index.js";
 import { suchAs } from "./words.js";
@@ -78,8 +78,7 @@ async function execActionlint(tool: ResolvedTool, cliArgs: string[], cwd: string
   });
   // actionlint exit codes: 0 = no problems, 1 = problems found,
   // 2 = command-line / fatal error. We want stdout for 0 and 1.
-  const failed = describeFailure("actionlint", result, ACTIONLINT_TIMEOUT_MS);
-  if (failed) throw new Error(failed);
+  throwIfFailed("actionlint", result, ACTIONLINT_TIMEOUT_MS);
   if (result.exitCode !== null && result.exitCode >= 2) {
     throw new Error(`actionlint exit ${result.exitCode}: ${stderrTail(result)}`);
   }
