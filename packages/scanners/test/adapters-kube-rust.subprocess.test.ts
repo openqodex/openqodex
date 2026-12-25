@@ -12,7 +12,7 @@ import { makeLineSet } from "../../../tests/line-set.mjs";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir, userInfo } from "node:os";
+import { homedir, tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
@@ -274,7 +274,9 @@ describe("Kubernetes and Rust scanner subprocesses", () => {
       process.stdout.write("cargo-deny server run: skipped, this machine has no cargo\n");
       return;
     }
-    const cargoHome = process.env.CARGO_HOME ?? join(userInfo().homedir, ".cargo");
+    // The one Cargo just filled and the scan reads: on a machine with no
+    // Cargo home yet, that is in this file's throwaway HOME (#233).
+    const cargoHome = process.env.CARGO_HOME || join(homedir(), ".cargo");
     // Every entry of the Cargo home with its kind, size and time.
     const listing = () =>
       Object.fromEntries(

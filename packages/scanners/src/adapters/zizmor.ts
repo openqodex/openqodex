@@ -45,7 +45,7 @@ import type {
 } from "@openqodex/core";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { describeFailure, execTool, runInChunks, stderrTail } from "../exec.js";
+import { execTool, runInChunks, stderrTail, throwIfFailed } from "../exec.js";
 import { safeFileArgs } from "../safe-args.js";
 import type { Adapter } from "./index.js";
 import { repoFileOrReason } from "./read.js";
@@ -125,6 +125,7 @@ export async function runZizmor(args: {
   // One process per chunk of files, so a whole-repo file list stays under
   // the argument limit; the findings of every chunk are merged.
   const tool = args.tool;
+  const completed: StaticFinding[] = [];
   try {
     const findings = await runInChunks("zizmor", files, ZIZMOR_TIMEOUT_MS, async (chunk, left) => {
       const stdout = await execZizmor(tool, cliArgs(chunk), args.repoDir, left);
@@ -134,11 +135,11 @@ export async function runZizmor(args: {
         const message = err instanceof Error ? err.message : String(err);
         throw new Error(`parse: ${message.slice(0, 200)}`);
       }
-    });
+    }, completed);
     return { findings, error: null };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { findings: [], error: message };
+    return { findings: completed, error: message, failed: true };
   }
 }
 
@@ -149,8 +150,7 @@ async function execZizmor(tool: ResolvedTool, cliArgs: string[], cwd: string, ti
     maxBytes: ZIZMOR_OUTPUT_MAX_BYTES,
     env: tool.env,
   });
-  const failed = describeFailure("zizmor", result, ZIZMOR_TIMEOUT_MS);
-  if (failed) throw new Error(failed);
+  throwIfFailed("zizmor", result, ZIZMOR_TIMEOUT_MS);
   if (result.exitCode === 3) throw new Error(`zizmor could not parse any of the files: ${stderrTail(result)}`);
   if (result.exitCode !== 0) throw new Error(`zizmor exit ${result.exitCode}: ${stderrTail(result)}`);
   return result.stdout;

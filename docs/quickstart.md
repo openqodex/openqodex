@@ -102,7 +102,7 @@ Run the review yourself:
 npx openqodex review
 ```
 
-`openqodex scan` runs the scanners only and prints their findings unchecked. It is the check the pre-commit hook runs, and the GitHub Action without an Anthropic API key; it is not a review.
+`openqodex scan` runs the scanners only and prints their findings unchecked. It is the check the pre-commit hook runs, and the one the GitHub Action runs when no reviewer can run in the job; it is not a review.
 
 ## First run
 

@@ -755,8 +755,9 @@ export class FolderReader {
   // `maxBytes`. The file is opened without following a link and without
   // blocking (a named pipe cannot hold the open); after the open the
   // folders from the root down must be the same ones, and the name must
-  // hold the very file opened.
-  read(names: string[], maxBytes: number): ReadResult {
+  // hold the very file opened. With `headOnly`, a file over `maxBytes` gives
+  // its first `maxBytes` bytes.
+  read(names: string[], maxBytes: number, headOnly = false): ReadResult {
     if (names.length === 0 || !plainName(names[names.length - 1]!)) return { ok: false, why: "refused" };
     const folders = names.slice(0, -1);
     const before = this.walkIds(folders);
@@ -772,11 +773,11 @@ export class FolderReader {
       const st = fstatSync(fd, { bigint: true });
       if (!st.isFile()) return { ok: false, why: "refused" };
       if (!this.accept(st, names.length - 1)) return { ok: false, why: "untrusted" };
-      if (st.size > BigInt(maxBytes)) return { ok: false, why: "refused" };
+      if (st.size > BigInt(maxBytes) && !headOnly) return { ok: false, why: "refused" };
       const after = this.ids(folders);
       const at = lstatQuiet(abs);
       if (after === null || !sameIds(before, after) || at === null || at === "error" || !same(idOf(at), idOf(st))) return { ok: false, why: "refused" };
-      const size = Number(st.size);
+      const size = Math.min(Number(st.size), maxBytes);
       const data = Buffer.allocUnsafe(size);
       let off = 0;
       while (off < size) {

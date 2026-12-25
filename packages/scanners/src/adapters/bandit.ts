@@ -28,7 +28,7 @@ import type {
   ScannerSeverity as StaticFindingSeverity,
   StaticFinding,
 } from "@openqodex/core";
-import { describeFailure, execTool, runInChunks, stderrTail } from "../exec.js";
+import { execTool, runInChunks, stderrTail, throwIfFailed } from "../exec.js";
 import { safeFileArgs } from "../safe-args.js";
 import type { Adapter } from "./index.js";
 import { suchAs } from "./words.js";
@@ -59,6 +59,7 @@ export async function runBandit(args: {
   // come last, so at most one chunk holds both kinds and runs twice.
   const ordered = [...pyFiles.filter((p) => !isTestFile(p)), ...pyFiles.filter((p) => isTestFile(p))];
   const tool = args.tool;
+  const completed: StaticFinding[] = [];
   try {
     const findings = await runInChunks("bandit", ordered, BANDIT_TIMEOUT_MS, async (chunk, left) => {
       const deadline = Date.now() + left;
@@ -76,11 +77,11 @@ export async function runBandit(args: {
         }
       }
       return out;
-    });
+    }, completed);
     return { findings, error: null };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { findings: [], error: message };
+    return { findings: completed, error: message, failed: true };
   }
 }
 
@@ -95,13 +96,11 @@ async function execBandit(tool: ResolvedTool, cliArgs: string[], cwd: string, ti
   // usage / internal error. It writes the JSON report to stdout
   // for both 0 and 1 (and on a per-file parse failure still emits
   // a JSON object carrying the failure under errors[]). Prefer
-  // stdout whenever present; only a missing binary or an
-  // empty-output failure is fatal.
-  // Only a process that never started is fatal before stdout is read.
-  if (result.failure === "not_found") throw new Error(describeFailure("bandit", result, BANDIT_TIMEOUT_MS) ?? "");
+  // stdout whenever present; only a missing binary, a report cut at
+  // the output limit or an empty-output failure is fatal.
+  if (result.failure === "not_found" || result.failure === "overflow") throwIfFailed("bandit", result, BANDIT_TIMEOUT_MS);
   if (result.stdout.trim()) return result.stdout;
-  const failed = describeFailure("bandit", result, BANDIT_TIMEOUT_MS);
-  if (failed) throw new Error(failed);
+  throwIfFailed("bandit", result, BANDIT_TIMEOUT_MS);
   if (result.exitCode !== null && result.exitCode !== 0) {
     throw new Error(`bandit exit ${result.exitCode}: ${stderrTail(result)}`);
   }

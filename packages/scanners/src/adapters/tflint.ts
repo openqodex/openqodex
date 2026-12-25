@@ -115,7 +115,7 @@ export async function runTflint(args: { repoDir: string; changedPaths: string[];
       }
       try {
         const report = parseTflintJson(result.stdout);
-        return { findings: report.findings, error: report.errors.length > 0 ? report.errors.join("; ") : null };
+        return { findings: report.findings, error: report.errors.length > 0 ? `tflint reported an error: ${report.errors.join("; ")}` : null };
       } catch (err) {
         throw new Error(`parse: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`);
       }

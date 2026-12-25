@@ -24,7 +24,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { parse as parseYaml } from "yaml";
 import type { AdapterResult, ResolvedTool, RulePack, StaticFinding } from "@openqodex/core";
-import { describeFailure, execTool, runInChunks, isOffline, scanBudgetMs, stderrTail } from "../exec.js";
+import { execTool, runInChunks, isOffline, scanBudgetMs, stderrTail, throwIfFailed } from "../exec.js";
 import { safeFileArgs } from "../safe-args.js";
 import type { Scratch } from "../scratch.js";
 import type { Adapter } from "./index.js";
@@ -126,10 +126,16 @@ export async function runSemgrep(args: SemgrepRunArgs): Promise<AdapterResult> {
       targets,
       timeoutMs,
       async (chunk, left) => {
-        const stdout = await execSemgrep(tool, cliArgs(chunk), args.repoDir, left, timeoutMs, tmp);
-        const packs = await consumedPacks(tmp, seen);
-        if (packs === null) rulesKnown = false;
-        else for (const p of packs) if (!rules.some((r) => r.pack === p.pack && r.sha256 === p.sha256)) rules.push(p);
+        let stdout: string;
+        try {
+          stdout = await execSemgrep(tool, cliArgs(chunk), args.repoDir, left, timeoutMs, tmp);
+        } finally {
+          // Also when its report was cut at the limit: the smaller groups that
+          // follow must find only their own packs.
+          const packs = await consumedPacks(tmp, seen);
+          if (packs === null) rulesKnown = false;
+          else for (const p of packs) if (!rules.some((r) => r.pack === p.pack && r.sha256 === p.sha256)) rules.push(p);
+        }
         try {
           return parseSemgrepJson(stdout);
         } catch (err) {
@@ -259,8 +265,7 @@ async function execSemgrep(tool: ResolvedTool, cliArgs: string[], cwd: string, t
     maxBytes: SEMGREP_OUTPUT_MAX_BYTES,
     env: { ...tool.env, ...SEMGREP_ENV, TMPDIR: tmp },
   });
-  const failed = describeFailure("semgrep", result, budgetMs);
-  if (failed) throw new Error(failed);
+  throwIfFailed("semgrep", result, budgetMs);
   // Semgrep exit codes: 0 = clean, 1 = findings present, 2 =
   // error. We want stdout for both 0 and 1; only treat 2+ as a
   // real failure.

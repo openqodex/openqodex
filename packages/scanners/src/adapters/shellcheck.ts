@@ -20,7 +20,7 @@ import type {
   ScannerSeverity as StaticFindingSeverity,
   StaticFinding,
 } from "@openqodex/core";
-import { describeFailure, execTool, runInChunks, stderrTail } from "../exec.js";
+import { execTool, runInChunks, stderrTail, throwIfFailed } from "../exec.js";
 import { safeFileArgs } from "../safe-args.js";
 import type { RepoFacts } from "../detect.js";
 import type { Adapter } from "./index.js";
@@ -60,6 +60,7 @@ export async function runShellcheck(args: {
   // One process per chunk of files, so a whole-repo file list stays under
   // the argument limit; the findings of every chunk are merged.
   const tool = args.tool;
+  const completed: StaticFinding[] = [];
   try {
     const findings = await runInChunks("shellcheck", scripts, SHELLCHECK_TIMEOUT_MS, async (chunk, left) => {
       const stdout = await execShellcheck(tool, cliArgs(chunk), args.repoDir, left);
@@ -69,11 +70,11 @@ export async function runShellcheck(args: {
         const message = err instanceof Error ? err.message : String(err);
         throw new Error(`parse: ${message.slice(0, 200)}`);
       }
-    });
+    }, completed);
     return { findings, error: null };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { findings: [], error: message };
+    return { findings: completed, error: message, failed: true };
   }
 }
 
@@ -87,8 +88,7 @@ async function execShellcheck(tool: ResolvedTool, cliArgs: string[], cwd: string
   // ShellCheck exit codes: 0 = clean, 1 = findings present, 2 =
   // bad invocation / file not found, 3/4 = other usage errors.
   // We want stdout for both 0 and 1.
-  const failed = describeFailure("shellcheck", result, SHELLCHECK_TIMEOUT_MS);
-  if (failed) throw new Error(failed);
+  throwIfFailed("shellcheck", result, SHELLCHECK_TIMEOUT_MS);
   if (result.exitCode !== null && result.exitCode >= 2) {
     throw new Error(`shellcheck exit ${result.exitCode}: ${stderrTail(result)}`);
   }

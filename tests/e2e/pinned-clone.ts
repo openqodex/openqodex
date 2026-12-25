@@ -3,13 +3,13 @@
 // next to `dir` and renamed into place only after the checkout succeeded, so
 // a run killed half way never leaves a cache that fails every later run. A
 // cache whose HEAD cannot be read or is another commit is replaced.
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { git } from "./support.js";
 
 const headOf = (dir: string): string => {
   try {
-    return execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return git(dir, "rev-parse", "HEAD").trim();
   } catch {
     return "";
   }
@@ -22,11 +22,10 @@ export function pinnedClone(dir: string, url: string, sha: string): string {
   const building = `${dir}.building-${process.pid}`;
   rmSync(building, { recursive: true, force: true });
   mkdirSync(building);
-  const git = (...args: string[]) => execFileSync("git", args, { cwd: building, encoding: "utf8" });
   try {
-    git("init", "-q");
-    git("fetch", "-q", "--depth", "1", url, sha);
-    git("checkout", "-q", "--force", sha);
+    git(building, "init", "-q");
+    git(building, "fetch", "-q", "--depth", "1", url, sha);
+    git(building, "checkout", "-q", "--force", sha);
     rmSync(dir, { recursive: true, force: true });
     try {
       renameSync(building, dir);

@@ -42,7 +42,7 @@ import type {
   ScannerSeverity as StaticFindingSeverity,
   StaticFinding,
 } from "@openqodex/core";
-import { describeFailure, execTool, isOffline, runInChunks, stderrTail } from "../exec.js";
+import { execTool, isOffline, runInChunks, stderrTail, throwIfFailed } from "../exec.js";
 import { overlapsCoverage } from "../filter.js";
 import { safeFileArgs } from "../safe-args.js";
 import { RUSTSEC_ID } from "../same-problem.js";
@@ -126,7 +126,11 @@ export function baseAdvisoryKey(name: string, id: string): string {
 
 export const OSV_TIMEOUT_MS = 90_000;
 const BASE_MIN_BUDGET_MS = 1_000;
-const OSV_OUTPUT_MAX_BYTES = 16 * 1024 * 1024;
+// The report of one process. osv-scanner prints only when its lookups are
+// done, so a process that passes this has used a whole scan's time for
+// nothing: high enough that few repositories need a second one, while a full
+// report and its parsed form stay near 200 MB of memory.
+const OSV_OUTPUT_MAX_BYTES = 32 * 1024 * 1024;
 // A lockfile bigger than this is not read for line mapping; its advisories
 // anchor to line 1.
 const LOCKFILE_MAX_BYTES = 50 * 1024 * 1024;
@@ -196,7 +200,8 @@ export type OsvScannerRunArgs = {
   coverage?: DiffCoverage;
   baseText?: (path: string) => Promise<string | null>;
   scratch?: Scratch;
-  lockfileLimits?: { fileBytes?: number; treeBytes?: number };
+  // Lower limits than the ones above, so a test needs only small files.
+  lockfileLimits?: { fileBytes?: number; treeBytes?: number; outputBytes?: number };
   timeoutMs?: number;
 };
 
@@ -240,7 +245,7 @@ export async function runOsvScanner(args: OsvScannerRunArgs): Promise<AdapterRes
   const lockfileLines = await readLockfileLines(args.repoDir, lockfiles, tree, args.lockfileLimits);
 
   // One process per chunk of lockfiles, so a whole-repo list stays under
-  // the argument limit; the findings of every chunk are merged.
+  // the argument and output limits; the findings of every chunk are merged.
   const tool = args.tool;
   const timeoutMs = args.timeoutMs !== undefined ? Math.min(OSV_TIMEOUT_MS, args.timeoutMs) : OSV_TIMEOUT_MS;
   const scanIn = (
@@ -258,13 +263,12 @@ export async function runOsvScanner(args: OsvScannerRunArgs): Promise<AdapterRes
       const run = await execTool(tool.path, cliArgs, {
         cwd,
         timeoutMs: left,
-        maxBytes: OSV_OUTPUT_MAX_BYTES,
+        maxBytes: args.lockfileLimits?.outputBytes ?? OSV_OUTPUT_MAX_BYTES,
         env: tool.env,
       });
       // The only failures are the ones that leave no report to read: the
       // binary did not start, the process was killed, or it overflowed.
-      const failed = describeFailure("osv-scanner", run, budgetMs);
-      if (failed) throw new Error(failed);
+      throwIfFailed("osv-scanner", run, budgetMs);
 
       let found: StaticFinding[];
       try {
@@ -294,11 +298,12 @@ export async function runOsvScanner(args: OsvScannerRunArgs): Promise<AdapterRes
       return found;
     }, completed);
   const headStarted = Date.now();
+  const changedCompleted: StaticFinding[] = [];
   const completed: StaticFinding[] = [];
   const [changedResult, treeError] = await Promise.all([
-    scanIn(args.repoDir, lockfiles, timeoutMs, lockfileLines, { coverage: args.coverage }).then(
+    scanIn(args.repoDir, lockfiles, timeoutMs, lockfileLines, { coverage: args.coverage }, changedCompleted).then(
       (findings) => ({ findings, error: null }),
-      (err: unknown): { findings: StaticFinding[]; error: string } => ({ findings: [], error: errorMessage(err) }),
+      (err: unknown): { findings: StaticFinding[]; error: string } => ({ findings: changedCompleted, error: errorMessage(err) }),
     ),
     scanIn(args.repoDir, tree, timeoutMs, lockfileLines, { coverage: args.coverage }, completed).then(
       () => null,
@@ -315,7 +320,7 @@ export async function runOsvScanner(args: OsvScannerRunArgs): Promise<AdapterRes
 
   // Diff qualifying changed lockfiles against their base copy so pre-existing
   // advisories on touched blocks can be classified without failing head results.
-  if (args.coverage && args.baseText && !changedResult.error) {
+  if (args.coverage && args.baseText) {
     const baseBudgetMs = Math.max(0, timeoutMs - headElapsedMs);
     if (baseBudgetMs >= BASE_MIN_BUDGET_MS) {
       const qualifying = new Set<string>();

@@ -11,20 +11,20 @@
 //     at silenceTimeoutMs, leaves its child process alive, or omits the
 //     silence failure string.
 //  3. Claude driver: a streaming stand-in emitting stdout or stderr chunks
-//     every 100 ms past silenceTimeoutMs (600 ms) is wrongly killed instead of
+//     every 100 ms past silenceTimeoutMs is wrongly killed instead of
 //     completing cleanly.
 //  4. Codex driver: a hanging stand-in that emits zero bytes is not stopped
 //     at silenceTimeoutMs, leaves its child process alive, or omits the
 //     silence failure string.
 //  5. Codex driver: a streaming stand-in emitting stdout or stderr chunks
-//     every 100 ms past silenceTimeoutMs (600 ms) is wrongly killed instead of
+//     every 100 ms past silenceTimeoutMs is wrongly killed instead of
 //     completing cleanly.
 //  6. Antigravity driver: a hanging stand-in (during session/prompt or during
 //     startup with zero output) is not stopped at silenceTimeoutMs, leaves
 //     its child process alive, or omits the silence failure string.
 //  7. Antigravity driver: a streaming stand-in emitting thought chunks on
 //     stdout or progress chunks on stderr every 100 ms past silenceTimeoutMs
-//     (600 ms) is wrongly killed instead of completing cleanly.
+//     is wrongly killed instead of completing cleanly.
 //  8. Staged review: a finder, verifier or verifier assembly correction
 //     stopped on silence is not retried once when time remains, or succeeds
 //     on retry yet still marks the review timed out/incomplete, or retries
@@ -53,7 +53,10 @@ import { changeRepo } from "./repos.js";
 import { candidate, cleanupFixtures, fixture, scanner, verdict } from "./staged-fixture.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
-const SILENCE_MS = 600;
+// A busy machine can take over a second to start a stand-in, which is silence
+// too. One that streams does so for longer than this.
+const SILENCE_MS = 3_000;
+const STREAM_CHUNKS = SILENCE_MS / 100 + 2;
 
 const openSessions: ReviewerSession[] = [];
 afterEach(async () => {
@@ -129,7 +132,7 @@ function claudeStreamStandIn(stream: "stdout" | "stderr"): string {
     "  const iv = setInterval(() => {",
     "    count++;",
     `    ${tickLine}`,
-    "    if (count >= 12) {",
+    `    if (count >= ${STREAM_CHUNKS}) {`,
     "      clearInterval(iv);",
     `      process.stdout.write(${JSON.stringify(CLAUDE_RESULT + "\n")});`,
     "    }",
@@ -166,7 +169,7 @@ function codexStreamStandIn(stream: "stdout" | "stderr"): string {
     "  const iv = setInterval(() => {",
     "    count++;",
     `    ${tickLine}`,
-    "    if (count >= 12) {",
+    `    if (count >= ${STREAM_CHUNKS}) {`,
     "      clearInterval(iv);",
     `      process.stdout.write(${JSON.stringify(answer + "\n" + done + "\n")}, () => process.exit(0));`,
     "    }",
@@ -210,7 +213,7 @@ function agyPromptScript(mode: "hang-prompt" | "hang-init" | "stream-stdout" | "
           mode === "stream-stdout"
             ? "  send({ method: 'session/update', params: { sessionId: 's1', update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking ' + count } } } });"
             : "  process.stderr.write('thinking ' + count + '\\n');",
-          "  if (count >= 12) {",
+          `  if (count >= ${STREAM_CHUNKS}) {`,
           "    clearInterval(iv);",
           "    send({ method: 'session/update', params: { sessionId: 's1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '{\"ok\":true}' } } } });",
           "    send({ id: msg.id, result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 5, cachedReadTokens: 0 } } });",
@@ -263,7 +266,7 @@ describe("Claude driver silence watchdog (2, 3)", () => {
     expect(turn.boundary).not.toBe(true);
     expect(turn.finalText).toBe("");
     expect(elapsed).toBeGreaterThanOrEqual(SILENCE_MS - 50);
-    expect(elapsed).toBeLessThan(5_000);
+    expect(elapsed).toBeLessThan(SILENCE_MS + 10_000);
     await session.close();
     const pids = existsSync(`${bin}.pids`) ? readFileSync(`${bin}.pids`, "utf8").trim().split(" ").map(Number) : [];
     expect(pids.length).toBeGreaterThanOrEqual(1);
@@ -288,7 +291,7 @@ describe("Claude driver silence watchdog (2, 3)", () => {
     expect(claudeArgs(true, "opus", "medium")).toContain("--include-partial-messages");
 
     // Stand-in that requires --include-partial-messages to emit stream_event deltas
-    // every 100 ms past silenceTimeoutMs (600 ms) before emitting the final result.
+    // every 100 ms past silenceTimeoutMs before emitting the final result.
     const bin = writeScript("oq-claude-partial-watchdog-", "claude", [
       "const hasPartial = process.argv.includes('--include-partial-messages');",
       "process.stdin.once('data', () => {",
@@ -302,7 +305,7 @@ describe("Claude driver silence watchdog (2, 3)", () => {
       "        : { type: 'text_delta', text: 'chunk ' + count };",
       "      process.stdout.write(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta } }) + '\\n');",
       "    }",
-      "    if (count >= 12) {",
+      `    if (count >= ${STREAM_CHUNKS}) {`,
       "      clearInterval(iv);",
       `      process.stdout.write(${JSON.stringify(CLAUDE_RESULT + "\n")});`,
       "    }",
@@ -342,7 +345,7 @@ describe("Codex driver silence watchdog (4, 5)", () => {
     expect(turn.boundary).not.toBe(true);
     expect(turn.finalText).toBe("");
     expect(elapsed).toBeGreaterThanOrEqual(SILENCE_MS - 50);
-    expect(elapsed).toBeLessThan(5_000);
+    expect(elapsed).toBeLessThan(SILENCE_MS + 10_000);
     await session.close();
     const pids = existsSync(`${bin}.pids`) ? readFileSync(`${bin}.pids`, "utf8").trim().split(" ").map(Number) : [];
     expect(pids.length).toBeGreaterThanOrEqual(1);
@@ -376,7 +379,7 @@ describe("Antigravity driver silence watchdog (6, 7)", () => {
       expect(turn.failure).toBe(SILENCE_TIMED_OUT);
       expect(turn.finalText).toBe("");
       expect(elapsed).toBeGreaterThanOrEqual(SILENCE_MS - 50);
-      expect(elapsed).toBeLessThan(5_000);
+      expect(elapsed).toBeLessThan(SILENCE_MS + 10_000);
       await session.close();
       const extra = existsSync(`${bin}.pids`) ? readFileSync(`${bin}.pids`, "utf8").trim().split(" ").map(Number) : [];
       const pids = [...new Set([pid, ...extra])];

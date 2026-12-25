@@ -2,9 +2,9 @@
 // entries call before a shell command. `openqodex hook install|uninstall`:
 // the optional git pre-push hook, the gate that sees every real push. Both
 // look up the review of what is pushed; neither scans nor starts a review.
-// The agent hook is a reminder about the developer's current work, not the
-// boundary: it does not know what a push sends. The git pre-push hook, which
-// git hands the exact ranges, is the authoritative check.
+// The agent hook is a reminder about the commits of the current branch, not
+// the boundary: a push can send more. The git pre-push hook, which git hands
+// the exact ranges, is the authoritative check.
 import { execFile, spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -374,8 +374,8 @@ async function isAncestor(repoRoot: string, older: string, newer: string, env: R
 // `./` or `../`, because the shell can find any other name through CDPATH. Anything else (`src:dst`, `+`, `--no-verify`, a second refspec, any
 // other option, other quotes, `$`, `;`, `||`, a second `&&`, a second `cd`,
 // any other pipe or redirect, a newline, `-C`, a wrapper) is not recognised.
-// The hook never works out what a push sends: for a recognised line it asks
-// whether the developer's current work has a review.
+// For a recognised line the hook asks whether the commits the current branch
+// adds to the remote have a review; it never works out any other push.
 const PLAIN_OPTIONS = new Set(["-u", "--set-upstream", "-f", "--force", "--force-with-lease"]);
 const REMOTE = /^[A-Za-z0-9._][A-Za-z0-9._-]*$/;
 const BRANCH = /^[A-Za-z0-9._][A-Za-z0-9._/-]*$/;

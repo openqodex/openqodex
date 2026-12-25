@@ -37,7 +37,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { AdapterResult, ResolvedTool, ScannerSeverity, StaticFinding } from "@openqodex/core";
 import type { RepoFacts } from "../detect.js";
-import { describeFailure, execTool, isOffline, runInChunks, stderrTail } from "../exec.js";
+import { execTool, isOffline, runInChunks, stderrTail, throwIfFailed } from "../exec.js";
 import { safeFileArgs } from "../safe-args.js";
 import type { Scratch } from "../scratch.js";
 import { loadToolchain, type SchemaPin } from "../toolchain/table.js";
@@ -109,10 +109,11 @@ export async function runKubeconform(args: {
   if (typeof pin === "string") return { findings: [], error: pin };
   const texts = await readManifests(args.repoDir, files);
   const stage = await fs.mkdtemp(path.join(args.scratch.temp, "openqodex-kubeconform-"));
+  // One file per document, named by number; a file whose documents cannot
+  // be told apart is handed whole.
+  const staged = new Map<string, Staged>();
+  const completed: StaticFinding[] = [];
   try {
-    // One file per document, named by number; a file whose documents cannot
-    // be told apart is handed whole.
-    const staged = new Map<string, Staged>();
     for (const rel of files) {
       const text = texts.get(path.normalize(rel));
       if (text === undefined) continue;
@@ -132,8 +133,7 @@ export async function runKubeconform(args: {
         maxBytes: KUBECONFORM_OUTPUT_MAX_BYTES,
         env: tool.env,
       });
-      const failed = describeFailure("kubeconform", run, KUBECONFORM_TIMEOUT_MS);
-      if (failed) throw new Error(failed);
+      throwIfFailed("kubeconform", run, KUBECONFORM_TIMEOUT_MS);
       // Exit 0: every object valid. Exit 1: a report with what is not. With
       // nothing on stdout, it did not run.
       if (!run.stdout.trim()) throw new Error(`kubeconform exit ${run.exitCode}: ${stderrTail(run)}`);
@@ -146,11 +146,12 @@ export async function runKubeconform(args: {
       }
       if (parsed.failed !== null) notes.push(parsed.failed);
       return parsed.findings;
-    });
+    }, completed);
     return { findings, error: notes.length > 0 ? notes[0]! : null };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { findings: [], error: message };
+    // A file whose report alone passes the limit is named as the repository names it.
+    return { findings: completed, error: message.replace(/\b\d{6}\.yaml\b/g, (name) => staged.get(name)?.rel ?? name), failed: true };
   } finally {
     await fs.rm(stage, { recursive: true, force: true }).catch(() => undefined);
   }
@@ -237,7 +238,7 @@ export function parseKubeconformJson(
     if (!rel || rel === ".") continue;
     if (status === "statusError") {
       if (SCHEMA_TROUBLE.test(msg)) {
-        failed ??= msg;
+        failed ??= `could not read a Kubernetes schema: ${msg}`;
         continue;
       }
       // Not YAML, or a document with no kind or apiVersion: the finding

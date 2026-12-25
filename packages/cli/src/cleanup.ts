@@ -2,12 +2,15 @@
 // ran outside CI and without --report-dir), trims this checkout's history
 // months past 365 days, and prunes home records past 30 days (this repository
 // on every run, every repository once a day via ~/.openqodex/prepared.json).
+// The daily run also removes the code graph's records of repositories that are
+// gone (packages/graph/src/store/trust.ts).
 // Order: history line, then trim, then catch-up (added in P6). A failure warns
 // once and never changes the review's exit code.
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { STATE_DIR, listRepoDir, removeRepoFile, repoStat, safeGit, type Config } from "@openqodex/core";
+import { pruneGraphRecords } from "@openqodex/graph";
 import { appendReviewHistory, type ReviewHistoryLine } from "./history.js";
 import { openqodexHomeDir } from "./launcher.js";
 import { catchUpComment } from "./pr-comment.js";
@@ -182,6 +185,7 @@ export async function cleanup(opts: CleanupOptions): Promise<void> {
 
     if (due) {
       pruneHomeReceipts(home, now);
+      pruneGraphRecords(home, now);
       const notices = stamp.notices.filter((entry) => {
         const at = Date.parse(entry.seen_at);
         return Number.isFinite(at) && now - at <= HISTORY_KEEP_MS;

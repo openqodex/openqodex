@@ -32,7 +32,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { AdapterResult, ResolvedTool, ScannerSeverity, StaticFinding } from "@openqodex/core";
 import type { RepoFacts } from "../detect.js";
-import { describeFailure, execTool, runInChunks, stderrTail } from "../exec.js";
+import { execTool, runInChunks, stderrTail, throwIfFailed } from "../exec.js";
 import { safeFileArgs } from "../safe-args.js";
 import type { Adapter } from "./index.js";
 import { anchorLine, findDocument, kubeDocuments, type Anchor, type KubeDoc } from "./kube-yaml.js";
@@ -161,6 +161,7 @@ export async function runKubeLinter(args: {
   } catch {
     // The plain spelling is enough.
   }
+  const completed: StaticFinding[] = [];
   try {
     const findings = await withOwnedConfig(args.scratch.temp, "kube-linter.yaml", KUBE_LINTER_CONFIG, (configPath) =>
       runInChunks("kube-linter", safeFileArgs(files), KUBE_LINTER_TIMEOUT_MS, async (chunk, left) => {
@@ -172,8 +173,7 @@ export async function runKubeLinter(args: {
           maxBytes: KUBE_LINTER_OUTPUT_MAX_BYTES,
           env: tool.env,
         });
-        const failed = describeFailure("kube-linter", run, KUBE_LINTER_TIMEOUT_MS);
-        if (failed) throw new Error(failed);
+        throwIfFailed("kube-linter", run, KUBE_LINTER_TIMEOUT_MS);
         // Exit 1 with a report: findings. Exit 0 with nothing printed: no
         // object it could read (a warning on stderr). Anything else failed.
         if (!run.stdout.trim()) {
@@ -186,12 +186,12 @@ export async function runKubeLinter(args: {
           const message = err instanceof Error ? err.message : String(err);
           throw new Error(`parse: exit ${run.exitCode}, ${message.slice(0, 200)}`);
         }
-      }),
+      }, completed),
     );
     return { findings, error: null };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { findings: [], error: message };
+    return { findings: completed, error: message, failed: true };
   }
 }
 

@@ -477,19 +477,24 @@ describe("placeByBase (issue 74)", () => {
       "          hostPath:",
       "            path: /var/run/docker.sock",
     ].join("\n");
-    const dockerPlaced = await placeByBase({
-      candidates: [
-        {
-          finding: { ...f("CKV_K8S_27", 1, "Do not expose the docker daemon socket to containers"), source: "checkov" as const },
-          span: [1, 14],
-          key: "Deployment.default.worker",
-        },
-      ],
-      coverage: new Map([["k8s/deploy.yaml", new LineSet().add(6).add(10).add(14)]]),
-      baseText: async () => "apiVersion: apps/v1\n",
-      headText: async () => dockerYaml,
-      scanBase: async () => [],
-    });
-    expect(dockerPlaced.findings.map((x) => [x.ruleId, x.lineStart, x.lineEnd])).toEqual([["CKV_K8S_27", 14, 14]]);
+    const placeDocker = async (text: string) => {
+      const placed = await placeByBase({
+        candidates: [
+          {
+            finding: { ...f("CKV_K8S_27", 1, "Do not expose the docker daemon socket to containers"), source: "checkov" as const },
+            span: [1, 14],
+            key: "Deployment.default.worker",
+          },
+        ],
+        coverage: new Map([["k8s/deploy.yaml", new LineSet().add(6).add(10).add(14)]]),
+        baseText: async () => "apiVersion: apps/v1\n",
+        headText: async () => text,
+        scanBase: async () => [],
+      });
+      return placed.findings.map((x) => [x.ruleId, x.lineStart, x.lineEnd]);
+    };
+    expect(await placeDocker(dockerYaml)).toEqual([["CKV_K8S_27", 14, 14]]);
+    // 5. A file with Windows line ends puts it on the same line.
+    expect(await placeDocker(`${dockerYaml}\n`.replaceAll("\n", "\r\n"))).toEqual([["CKV_K8S_27", 14, 14]]);
   });
 });

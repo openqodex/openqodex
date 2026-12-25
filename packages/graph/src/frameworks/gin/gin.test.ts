@@ -302,7 +302,8 @@ function crafted(scale: 1 | 4): Record<string, string> {
 
 describe("the gin plugin on a crafted repository (4)", () => {
   const files = crafted(4);
-  const build = (repoRoot: string) => () => buildGraph({ repoRoot, store: null, maxFileBytes: 2 * 1024 * 1024, budgetMs: 120_000 });
+  // The parse limit is lifted with the budget: a loaded machine must not leave a large file unread (#470).
+  const build = (repoRoot: string) => () => buildGraph({ repoRoot, store: null, maxFileBytes: 2 * 1024 * 1024, budgetMs: 120_000, maxParseMs: 120_000 });
   const sources = (of: Record<string, string>) => Object.entries(of).filter(([path, content]) => path.endsWith(".go") && Buffer.byteLength(content) <= MAX_SOURCE_BYTES).map(([, content]) => content);
   let root: string;
   let quarter: string;

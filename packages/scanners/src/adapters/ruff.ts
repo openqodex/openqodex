@@ -30,7 +30,7 @@ import type {
   ScannerSeverity as StaticFindingSeverity,
   StaticFinding,
 } from "@openqodex/core";
-import { describeFailure, execTool, runInChunks, stderrTail } from "../exec.js";
+import { execTool, OutputLimitError, runInChunks, stderrTail, throwIfFailed } from "../exec.js";
 import { safeFileArgs } from "../safe-args.js";
 import type { RepoFacts } from "../detect.js";
 import type { Adapter } from "./index.js";
@@ -112,25 +112,29 @@ export async function runRuff(args: {
   // limit; the findings of every run are merged.
   const groups = ruffGroups(pyFiles, args.facts);
   const tool = args.tool;
+  const completed: StaticFinding[] = [];
+  // One group's file over the output limit does not stop the groups after it.
+  const tooLong: string[] = [];
   try {
-    const findings: StaticFinding[] = [];
     for (const [families, files] of groups) {
-      findings.push(
-        ...(await runInChunks("ruff", files, RUFF_TIMEOUT_MS, async (chunk, left) => {
-          const stdout = await execRuff(tool, cliArgs(chunk, families), args.repoDir, left);
-          try {
-            return parseRuffJson(stdout);
-          } catch (err) {
-            const message = err instanceof Error ? err.message : String(err);
-            throw new Error(`parse: ${message.slice(0, 200)}`);
-          }
-        })),
-      );
+      await runInChunks("ruff", files, RUFF_TIMEOUT_MS, async (chunk, left) => {
+        const stdout = await execRuff(tool, cliArgs(chunk, families), args.repoDir, left);
+        try {
+          return parseRuffJson(stdout);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          throw new Error(`parse: ${message.slice(0, 200)}`);
+        }
+      }, completed).catch((err: unknown) => {
+        if (!(err instanceof OutputLimitError)) throw err;
+        tooLong.push(err.message);
+      });
     }
-    return { findings, error: null };
+    if (tooLong.length > 0) throw new Error(tooLong.join("; "));
+    return { findings: completed, error: null };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { findings: [], error: message };
+    return { findings: completed, error: message, failed: true };
   }
 }
 
@@ -143,8 +147,7 @@ async function execRuff(tool: ResolvedTool, cliArgs: string[], cwd: string, time
   });
   // Ruff exit codes: 0 = no violations, 1 = violations found, 2 =
   // error (bad config / args). We want stdout for both 0 and 1.
-  const failed = describeFailure("ruff", result, RUFF_TIMEOUT_MS);
-  if (failed) throw new Error(failed);
+  throwIfFailed("ruff", result, RUFF_TIMEOUT_MS);
   if (result.exitCode !== null && result.exitCode >= 2) {
     throw new Error(`ruff exit ${result.exitCode}: ${stderrTail(result)}`);
   }

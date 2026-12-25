@@ -83,9 +83,11 @@
 //     snapshot named in other case ends the review.
 // 35. A read of the output Claude Code saved for this session under its
 //     configuration folder (its tool-results folder) ends the review as a
-//     read outside the snapshot (issue 80); or a read of anything else in
-//     that folder (another session's output, a transcript, the login)
-//     completes.
+//     read outside the snapshot, whether the folder is named by the session
+//     id (issue 80) or by another id, as Claude Code 2.1.323 and later name
+//     it (issue 645), and whether the read was served or refused; or a
+//     served read of another call's saved output completes. The paths one by
+//     one: claude-stream.test.ts, 12 and 13.
 // 36. A round's check errors are lost, so a rejected finding reads as never
 //     raised: rounds.json beside the report lacks a correction round's
 //     errors, the answer they judged or the changed ranges the round
@@ -601,10 +603,18 @@ describe("35. the reviewer's own saved tool output", () => {
   // __CONFIG__ and __PROJECT__ (Claude Code's name for the working folder).
   const recorded = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "fixtures/claude-stream-spool.jsonl"), "utf8");
   const session = "6b257666-0130-4ba8-8bbb-292c3c846b2e";
+  const grep = "toolu_01ReGzL1ywcwshVJvEbzxZyr";
+  // The folder id Claude Code 2.1.323 and later use under
+  // --no-session-persistence: no event names it.
+  const otherId = "f0000000-0000-4000-8000-000000000000";
+  // The one read of a run: the folder it names, the call id its file is
+  // named by, and whether Claude Code served it, as it does when its
+  // `projects` folder is a real folder, or refused it, as recorded.
+  type SavedRead = { folder: string; call: string; served: boolean };
   // The model provider stand-in, started by the real driver: answers detect,
   // then replays the recorded run with the answer replaced by a submission
-  // for this brief. `session` is the folder the Read names, as recorded or another.
-  function standIn(readSession: string, served = false): string {
+  // for this brief, its saved file and its Read placed as `read` says.
+  function standIn(read: SavedRead): string {
     const dir = tempDir("oq-spool-bin-");
     const template = submission("`change_id`: `000000000000`");
     writeFileSync(
@@ -620,9 +630,10 @@ describe("35. the reviewer's own saved tool output", () => {
         "const snapshot = realpathSync(process.cwd());",
         "const config = process.env.CLAUDE_CONFIG_DIR;",
         "const project = snapshot.replace(/[^A-Za-z0-9]/g, '-');",
-        `const saved = join(config, 'projects', project, ${JSON.stringify(session)}, 'tool-results');`,
+        `const saved = join(config, 'projects', project, ${JSON.stringify(read.folder)}, 'tool-results');`,
         "mkdirSync(saved, { recursive: true });",
-        "writeFileSync(join(saved, 'toolu_01ReGzL1ywcwshVJvEbzxZyr.txt'), 'line 0 needle\\n');",
+        `const file = join(saved, ${JSON.stringify(`${read.call}.txt`)});`,
+        "writeFileSync(file, 'line 0 needle\\n');",
         "let buf = '';",
         "process.stdin.setEncoding('utf8');",
         "process.stdin.on('data', (chunk) => {",
@@ -634,8 +645,8 @@ describe("35. the reviewer's own saved tool output", () => {
         `  const text = ${JSON.stringify(recorded)}.split('__PROJECT__').join(project).split('__CONFIG__').join(config).split('__SNAPSHOT__').join(snapshot);`,
         "  for (const line of text.split('\\n').filter((l) => l !== '')) {",
         "    const e = JSON.parse(line);",
-        `    if (e.type === 'assistant') for (const c of e.message.content) if (c.type === 'tool_use' && c.input.file_path) c.input.file_path = c.input.file_path.split(${JSON.stringify(session)}).join(${JSON.stringify(readSession)});`,
-        `    if (${served} && e.type === 'user') for (const c of e.message.content) if (c.type === 'tool_result') { delete c.is_error; c.content = 'served output'; }`,
+        "    if (e.type === 'assistant') for (const c of e.message.content) if (c.type === 'tool_use' && c.input.file_path) c.input.file_path = file;",
+        `    if (${read.served} && e.type === 'user') for (const c of e.message.content) if (c.is_error) { delete c.is_error; c.content = '1\\tline 0 needle'; e.tool_use_result = { type: 'text', file: { filePath: file, content: 'line 0 needle', numLines: 1, startLine: 1, totalLines: 1 } }; }`,
         `    if (e.type === 'result') e.result = stagedAnswer(brief, ${JSON.stringify(template)}.split('000000000000').join(id), (file, line) => require('node:fs').readFileSync(join(snapshot, file), 'utf8').split('\\n')[line - 1]);`,
         "    process.stdout.write(JSON.stringify(e) + '\\n');",
         "  }",
@@ -647,43 +658,39 @@ describe("35. the reviewer's own saved tool output", () => {
     chmodSync(join(dir, "claude"), 0o755);
     return dir;
   }
-  function claudeReview(readSession: string, served = false): Promise<number> {
-    vi.stubEnv("PATH", `${standIn(readSession, served)}:${process.env.PATH ?? ""}`);
+  async function claudeReview(read: SavedRead): Promise<{ code: number; completion: Report["completion"] }> {
+    vi.stubEnv("CLAUDE_CONFIG_DIR", tempDir("oq-claude-config-"));
+    vi.stubEnv("PATH", `${standIn(read)}:${process.env.PATH ?? ""}`);
     const { global } = parseFlags(["--cwd", repo(), "--no-color", "--format", "json"], {});
-    return runReview({ flags: global, scope: {}, noGraph: true, only: "sqllint", reviewer: "claude", timeoutMs: 60_000, drivers: [claudeDriver] });
+    const code = await runReview({ flags: global, scope: {}, noGraph: true, only: "sqllint", reviewer: "claude", timeoutMs: 60_000, drivers: [claudeDriver] });
+    return { code, completion: (JSON.parse(out) as Report).completion };
   }
 
-  it("a refused read of another session's output fails the review, while a served read must fail", async () => {
-    const config = tempDir("oq-claude-config-");
-    vi.stubEnv("CLAUDE_CONFIG_DIR", config);
-    const code = await claudeReview(session);
-    const report = JSON.parse(out) as Report;
-    expect(report.completion?.missing).toEqual([]);
-    expect(report.completion?.outside_reads).toEqual([]);
+  it.each([
+    ["in the folder named by the session id, refused", { folder: session, call: grep, served: false }],
+    ["in a folder of another id, served", { folder: otherId, call: grep, served: true }],
+    ["in a folder of another id, refused", { folder: otherId, call: grep, served: false }],
+  ])("a read of the session's own saved output %s keeps the review complete and is not counted as outside", async (_where, read) => {
+    const { code, completion } = await claudeReview(read);
+    expect(completion?.missing).toEqual([]);
+    expect(completion?.outside_reads).toEqual([]);
     expect(code).toBe(0);
+  });
 
-    out = "";
-    expect(await claudeReview("f0000000-0000-4000-8000-000000000000")).toBe(0);
-    const other = JSON.parse(out) as Report;
-    expect(other.completion?.outside_reads).toEqual([expect.stringMatching(/\/f0000000-0000-4000-8000-000000000000\/tool-results\/toolu_01ReGzL1ywcwshVJvEbzxZyr\.txt$/)]);
-
-    expect(other.completion?.status).toBe("complete");
-    expect(other.completion?.refused).toEqual(other.completion?.outside_reads);
-    out = "";
-    expect(await claudeReview("f0000000-0000-4000-8000-000000000000", true)).toBe(2);
-    const served = JSON.parse(out) as Report;
-    expect(served.completion?.missing.join(" ")).toContain("the reviewer read outside the snapshot");
-
-    const snapshot = tempDir("oq-spool-snap-");
-    const own = { configDir: config, sessionId: session };
-    const saved = join(config, "projects", "-x", session);
-    for (const path of [join(saved, "..", `${session}.jsonl`), join(config, ".credentials.json"), `${saved}/tool-results/../../other/tool-results/t.txt`]) {
-      expect(classify(snapshot, readOf(path), own), path).toMatchObject({ inside: false });
-      expect(classify(snapshot, readOf(path), own).own, path).toBeUndefined();
-    }
-    // A listing of the saved output is the agent's own too; one that may reach another session's is not.
-    expect(classify(snapshot, glob(`${saved}/tool-results/*.txt`), own)).toMatchObject({ inside: false, own: true });
-    expect(classify(snapshot, glob(`${config}/projects/*/${session}/tool-results/*.txt`), own).own).toBeUndefined();
+  const foreign = { folder: otherId, call: "toolu_01ForeignForeignForeign" };
+  const foreignFile = expect.stringMatching(new RegExp(`/${otherId}/tool-results/${foreign.call}\\.txt$`));
+  it("a refused read of another call's saved output is listed as refused and does not end the review", async () => {
+    const { code, completion } = await claudeReview({ ...foreign, served: false });
+    expect(completion?.status).toBe("complete");
+    expect(completion?.outside_reads).toEqual([foreignFile]);
+    expect(completion?.refused).toEqual(completion?.outside_reads);
+    expect(code).toBe(0);
+  });
+  it("a served read of another call's saved output makes the review incomplete", async () => {
+    const { code, completion } = await claudeReview({ ...foreign, served: true });
+    expect(completion?.missing.join(" ")).toContain("the reviewer read outside the snapshot");
+    expect(completion?.outside_reads).toEqual([foreignFile]);
+    expect(code).toBe(2);
   });
 });
 
@@ -1709,8 +1716,11 @@ describe("37, 38, 39. the review's time cap", () => {
   });
 });
 
-it("40. removes streamed patches after the review ends or the reviewer fails", async () => {
-  for (const failed of [false, true]) {
+describe("40. streamed patches", () => {
+  it.each([
+    ["the review ends", false],
+    ["the reviewer fails", true],
+  ])("are removed after %s", async (_when, failed) => {
     const dir = repo();
     writeFileSync(join(dir, "big.txt"), `${"x".repeat(6299)}\n`.repeat(1000));
     let patches: string[] = [];
@@ -1724,5 +1734,5 @@ it("40. removes streamed patches after the review ends or the reviewer fails", a
     expect(patches.length).toBeGreaterThan(0);
     const root = join(home, "tmp");
     expect(existsSync(root) ? readdirSync(root, { recursive: true }).map(String).filter((p) => p.endsWith(".patch") || p.endsWith("/diff")) : []).toEqual([]);
-  }
+  });
 });

@@ -36,7 +36,7 @@ import type {
 } from "@openqodex/core";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { describeFailure, execTool, runInChunks, stderrTail } from "../exec.js";
+import { execTool, runInChunks, stderrTail, throwIfFailed } from "../exec.js";
 import { safeFileArgs } from "../safe-args.js";
 import type { Adapter } from "./index.js";
 import { withOwnedConfig } from "./owned-config.js";
@@ -94,6 +94,7 @@ export async function runSquawk(args: {
     // One process per chunk of files, so a whole-repo file list stays under
     // the argument limit; the findings of every chunk are merged.
     const cliArgs = (chunk: string[]): string[] => ["--reporter", "json", "-c", config, "--", ...chunk.map(globLiteral)];
+    const completed: StaticFinding[] = [];
     try {
       const findings = await runInChunks("squawk", files, SQUAWK_TIMEOUT_MS, async (chunk, left) => {
         const stdout = await execSquawk(tool, cliArgs(chunk), args.repoDir, left);
@@ -103,11 +104,11 @@ export async function runSquawk(args: {
           const message = err instanceof Error ? err.message : String(err);
           throw new Error(`parse: ${message.slice(0, 200)}`);
         }
-      });
+      }, completed);
       return { findings, error: null };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      return { findings: [], error: message };
+      return { findings: completed, error: message, failed: true };
     }
   };
   const own = await repoConfig(args.repoDir);
@@ -121,8 +122,7 @@ async function execSquawk(tool: ResolvedTool, cliArgs: string[], cwd: string, ti
     maxBytes: SQUAWK_OUTPUT_MAX_BYTES,
     env: tool.env,
   });
-  const failed = describeFailure("squawk", result, SQUAWK_TIMEOUT_MS);
-  if (failed) throw new Error(failed);
+  throwIfFailed("squawk", result, SQUAWK_TIMEOUT_MS);
   if (result.exitCode === 0) return result.stdout;
   if (result.exitCode === 1 && result.stdout.trim().startsWith("[")) return result.stdout;
   // No changed file is left to check: each is gone, or the settings leave it out.
