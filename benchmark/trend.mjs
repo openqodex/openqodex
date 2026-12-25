@@ -138,6 +138,9 @@
 //    disagreement with itself on its fixed sample (the calibration's
 //    judgeVariability). The range is descriptive, not a confidence
 //    interval, and a board line never raises the alarm.
+// 19. Accept rewrites an entry a comparison record pins by the hash of its
+//    bytes, so a record a person signed stops validating (issue 286): accept
+//    refuses such a run, names the record, and writes neither file.
 
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -145,7 +148,7 @@ import { basename, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { benchRoot, repoRoot } from "./lib/cases.mjs";
 import { externalRefusals, inputDifferences } from "./lib/external.mjs";
-import { ACCEPTED_VERSION, acceptedPath, acceptedProblems, acceptedRecord, buildEntry, entryProblems, groupKeys, hashFolder, hashReviewedFolder, heldOutAccessPath, indexRoot, isPackageBuild, listEntries, resolvePackageHarness, resultsRoot, writeEntry } from "./lib/index.mjs";
+import { ACCEPTED_VERSION, acceptedPath, acceptedProblems, acceptedRecord, buildEntry, entryProblems, groupKeys, hashFolder, hashReviewedFolder, heldOutAccessPath, indexRoot, isPackageBuild, listEntries, pinProblems, resolvePackageHarness, resultsRoot, writeEntry } from "./lib/index.mjs";
 import { ISSUE_METRICS, RESAMPLES, clusterFn, pairedBounds, pairedSums, seedOf } from "./lib/interval.mjs";
 import { SHA512_SRI, npmRegistryAnswer, verifyNpmPackageManifest } from "./lib/package.mjs";
 import { isPersonName, readPeople } from "./lib/rulings.mjs";
@@ -652,7 +655,9 @@ export async function acceptRun({ index = indexRoot, results = resultsRoot, runI
   const { byId, pointer } = readIndex(index);
   const entry = byId.get(runId);
   if (!entry) throw new Refusal(`refused: the index holds no entry ${runId}`);
+  const marked = { ...entry, accepted: true, acceptedAt: now, acceptedBy: by };
   const why = acceptRefusals(entry);
+  if (why.length === 0) why.push(...pinProblems(marked, join(index, "runs")));
   if (why.length === 0) why.push(...await runMismatch(entry, results, index, { registry, accessLog }));
   if (why.length > 0) throw new Refusal(`refused: ${runId} cannot be accepted:\n${why.map((w) => `- ${w}`).join("\n")}`);
   if (entry.mode !== "scan" && entry.reviewers?.claude) {
@@ -661,7 +666,6 @@ export async function acceptRun({ index = indexRoot, results = resultsRoot, runI
     const observed = claudeRunModels(savedSampleRows(join(results, runId)), requested);
     if (observed.why) throw new Refusal(`refused: ${runId} cannot be accepted: ${observed.why}`);
   }
-  const marked = { ...entry, accepted: true, acceptedAt: now, acceptedBy: by };
   const written = writeEntry(marked, join(index, "runs"));
   const record = acceptedRecord(marked, { acceptedAt: now, acceptedBy: by });
   const groups = { ...pointer?.groups };

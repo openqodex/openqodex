@@ -16,7 +16,8 @@
 //    cache) and is silently skipped, so its names pass unchecked: every
 //    suite present at the parent is read through its own reader, and a suite
 //    without a reader, or a raw file that is missing or differs from its
-//    pin, stops the check with exit 2.
+//    pin, stops the check with exit 2. A suite of planted-style folders
+//    (benchmark/suites/<suite>/<case>/case.json) is read like the planted one.
 // 4. A variant keys on a model id or a provider instead of the profile or
 //    the reviewer kind: an added code line that holds a model or provider
 //    name in a string or regular expression literal and compares it (an
@@ -34,11 +35,17 @@
 //    hunks, so its added lines read as none and a case identifier passes:
 //    the diff is taken with --text, and a file whose new content holds a NUL
 //    byte or bytes that are not UTF-8 is refused as not text.
+// 8. A real suite's truth is prose, so a plain English lens line is refused
+//    for sharing a word with a comment (issue 131). A real case is named by
+//    its repository, its file paths and the symbols in its text, and a
+//    symbol is told from a word by its spelling (codeNames). A symbol spelled
+//    as one plain word (drain) is not refused: nothing sets it apart.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, posix } from "node:path";
+import { greptileRows } from "../lib/greptile.mjs";
 
 // A failure of the check itself (exit 2), as opposed to a refusal (exit 1).
 export class ToolError extends Error {}
@@ -115,14 +122,39 @@ export function names(text, into = new Set()) {
   return into;
 }
 
+// The words of a text that only code spells: an underscore or a digit inside,
+// a "$", or a capital after a small letter (retry_window, drainAll,
+// HTTPServer). Lower case, 6 or more characters.
+export function codeNames(text, into = new Set()) {
+  for (const [word] of text.matchAll(/[A-Za-z_$][\w$]*/g)) {
+    if (word.length >= MIN_NAME && /[_$\d]|[a-z][A-Z]|[A-Z]{2}[a-z]{2}/.test(word.replace(/^_+|_+$/g, ""))) into.add(word.toLowerCase());
+  }
+  return into;
+}
+
+// Every run of parts joined by "/", lower case, whole and as each two
+// neighbouring parts: a file path is found by its end (app/drain.go), a
+// repository URL by its owner and name.
+export function paths(text, into = new Set()) {
+  for (const [match] of text.matchAll(/[\w.$@+-]+(?:\/[\w.$@+-]+)+/g)) {
+    const run = match.toLowerCase().replace(/[.-]+$/, "");
+    const parts = run.split("/");
+    into.add(run);
+    for (let i = 1; i < parts.length; i++) into.add(`${parts[i - 1]}/${parts[i]}`);
+  }
+  return into;
+}
+
 // ---------- the case files of each suite ----------
 
 const cacheRoot = (env = process.env) => env.OPENQODEX_BENCH_CACHE || join(homedir(), ".cache", "openqodex-bench");
 
 // The folders each planted case builds from, relative to the repository
-// root: its own folder and the base and change folders its spec names.
+// root: its own folder and the base and change folders its spec names. A
+// suite that keeps one folder per case (benchmark/suites/<suite>/<case>/) is
+// built and scored the same way, so its cases are listed too.
 export function plantedFolders(repo, rev) {
-  const specs = [...blobsAt(repo, rev, ["benchmark/cases"])].filter(([path]) => /^benchmark\/cases\/[^/]+\/case\.json$/.test(path));
+  const specs = [...blobsAt(repo, rev, ["benchmark/cases", "benchmark/suites"])].filter(([path]) => /^benchmark\/(?:cases|suites\/[^/]+)\/[^/]+\/case\.json$/.test(path));
   return specs.map(([path, text]) => {
     const dir = posix.dirname(path);
     let spec;
@@ -132,45 +164,90 @@ export function plantedFolders(repo, rev) {
       throw new ToolError(`${path} at ${rev.slice(0, 8)} is not JSON (${error.message})`);
     }
     const folders = [dir, posix.normalize(posix.join(dir, spec.base ?? "base")), posix.normalize(posix.join(dir, spec.change ?? "change"))];
-    return { name: posix.basename(dir), folders: [...new Set(folders)].map((f) => `${f}/`) };
+    const suite = /^benchmark\/suites\/([^/]+)/.exec(dir)?.[1] ?? "planted";
+    return { name: `${suite}/${posix.basename(dir)}`, folders: [...new Set(folders)].map((f) => `${f}/`) };
   });
 }
 
-// planted: every file each planted case builds from, at the parent.
-function plantedTexts(repo, rev) {
+// planted: every name in every file each planted case builds from, at the
+// parent. The files are code and specs written for the case, so all count.
+function plantedNames(repo, rev) {
   const out = [];
   for (const { name, folders } of plantedFolders(repo, rev)) {
-    for (const text of blobsAt(repo, rev, folders).values()) out.push({ source: `planted/${name}`, text });
+    for (const text of blobsAt(repo, rev, folders).values()) out.push({ source: name, names: names(text) });
+  }
+  return out;
+}
+
+const boardPins = (board) => (repo, rev) => JSON.parse(blobsAt(repo, rev, ["benchmark/outside/boards.json"]).get("benchmark/outside/boards.json") ?? "{}").boards?.[board]?.data;
+
+// The Greptile entries pin their own raw files: Greptile's page and the
+// corrected comments.
+const entryPins = (repo, rev, cases) => {
+  const sets = cases.flatMap((e) => Object.values(e.truthSets ?? {}));
+  return [...new Map(sets.map((t) => [t.file, { path: t.file, sha256: t.sha256 }])).values()];
+};
+
+// The pull requests of a raw file: a JSON list, or Greptile's page.
+const rowsOf = (path, text) => (path.endsWith(".js") ? greptileRows(text).map((r) => ({ pr_title: r.prTitle, comments: [{ path: r.filePath, note: r.bugDescription }] })) : JSON.parse(text));
+
+// The names one pull request's raw record gives away: each comment's file
+// path, whole and by its last two parts, and the code names in its paths,
+// title and comments.
+function rowNames(row, source) {
+  const out = codeNames(row.pr_title ?? "");
+  if (!Array.isArray(row.comments)) throw new ToolError(`${source} holds a pull request with no comments list, so its truth cannot be read`);
+  for (const c of row.comments) {
+    const text = c.note ?? c.comment;
+    if (typeof text !== "string") throw new ToolError(`${source} holds a comment with no text, so its truth cannot be read`);
+    codeNames(text, out);
+    if (!c.path) continue;
+    codeNames(c.path, out);
+    const parts = c.path.toLowerCase().split("/");
+    if (parts.length > 1) out.add(parts.join("/")).add(parts.slice(-2).join("/"));
   }
   return out;
 }
 
 // A real suite: its committed entries, and the pinned raw files of its board
 // from the cache ($OPENQODEX_BENCH_CACHE/raw/<board>/<path>), each checked
-// against its sha256 in benchmark/outside/boards.json at the parent. P1-T9
-// owns the raw layout; this reader follows it.
-const boardTexts = (board) => (repo, rev, suite, env) => {
-  const out = [...blobsAt(repo, rev, [`benchmark/suites/${suite}`])].map(([path, text]) => ({ source: `${suite}/${posix.basename(path)}`, text }));
-  const boards = blobsAt(repo, rev, ["benchmark/outside/boards.json"]).get("benchmark/outside/boards.json");
-  const pins = boards ? JSON.parse(boards).boards?.[board]?.data : null;
-  if (!Array.isArray(pins) || pins.length === 0) throw new ToolError(`the ${suite} suite has no pinned raw files for board ${board} in benchmark/outside/boards.json, so its truth cannot be read`);
-  for (const pin of pins) {
-    const file = join(cacheRoot(env), "raw", board, pin.path);
-    if (!existsSync(file)) throw new ToolError(`the ${suite} suite's raw file ${pin.path} is missing from the cache (${file}); fetch it before proposing, or its truth names go unchecked`);
-    const bytes = readFileSync(file);
-    const sha = createHash("sha256").update(bytes).digest("hex");
-    if (sha !== pin.sha256) throw new ToolError(`the ${suite} suite's raw file ${file} has sha256 ${sha}, not the pinned ${pin.sha256}`);
-    out.push({ source: `${suite}/${pin.path}`, text: bytes.toString("utf8") });
+// against its sha256 pinned at the parent. P1-T9 owns the raw layout; this
+// reader follows it. An entry gives the case's name, its repositories
+// (owner/name), its pull request URL, and the code names in its title and body.
+const realNames = (pinsOf) => (repo, rev, suite, env) => {
+  const path = `benchmark/suites/${suite}/cases.json`;
+  const { cases = [] } = JSON.parse(blobsAt(repo, rev, [path]).get(path));
+  const out = [];
+  if (pinsOf) {
+    const pins = pinsOf(repo, rev, cases);
+    if (!Array.isArray(pins) || pins.length === 0) throw new ToolError(`the ${suite} suite has no pinned raw files, so its truth cannot be read`);
+    for (const pin of pins) {
+      const file = join(cacheRoot(env), "raw", suite, pin.path);
+      if (!existsSync(file)) throw new ToolError(`the ${suite} suite's raw file ${pin.path} is missing from the cache (${file}); fetch it before proposing, or its truth names go unchecked`);
+      const bytes = readFileSync(file);
+      const sha = createHash("sha256").update(bytes).digest("hex");
+      if (sha !== pin.sha256) throw new ToolError(`the ${suite} suite's raw file ${file} has sha256 ${sha}, not the pinned ${pin.sha256}`);
+      const source = `${suite}/${pin.path}`;
+      for (const row of rowsOf(pin.path, bytes.toString("utf8"))) out.push({ source, names: rowNames(row, source) });
+    }
+  }
+  for (const e of cases) {
+    const found = codeNames([e.name, e.title, e.correctedTitle, e.body].filter(Boolean).join("\n"));
+    for (const at of [e.repo, e.repoGroup, e.prUrl]) if (at) found.add(at.toLowerCase().replace(/^https:\/\//, ""));
+    out.push({ source: `${suite}/${e.name}`, names: found });
   }
   return out;
 };
 
-// One reader per suite. A suite under benchmark/suites/ with no reader here
-// stops the check until one is written.
+// One reader per suite: the names each case gives away, with their source. A
+// suite under benchmark/suites/ with no reader here stops the check until one
+// is written.
 export const SUITE_READERS = {
-  planted: plantedTexts,
-  aacr: boardTexts("aacr"),
-  martian: boardTexts("martian"),
+  planted: plantedNames,
+  aacr: realNames(boardPins("aacr")),
+  martian: realNames(boardPins("martian")),
+  greptile: realNames(entryPins),
+  clean: realNames(null),
 };
 
 // The suites present at a commit: planted, and every benchmark/suites/<s>/
@@ -183,12 +260,13 @@ export function suitesAt(repo, rev) {
 
 const known = new Map();
 
-// The names packages/ holds at a commit (memoised per repository and commit).
+// The names and paths packages/ holds at a commit (memoised per
+// repository and commit).
 export function packageNames(repo, rev) {
   const key = `${repo}\0${rev}`;
   if (!known.has(key)) {
     const set = new Set();
-    for (const text of blobsAt(repo, rev, ["packages"]).values()) names(text, set);
+    for (const text of blobsAt(repo, rev, ["packages"]).values()) paths(text, names(text, set));
     known.set(key, set);
   }
   return known.get(key);
@@ -202,8 +280,8 @@ export function caseIdentifiers(repo, rev, env = process.env) {
   for (const suite of suitesAt(repo, rev)) {
     const read = SUITE_READERS[suite];
     if (!read) throw new ToolError(`no identifier reader for suite ${suite}; add one to benchmark/loop/leak-check.mjs before a change can be checked against its truth`);
-    for (const { source, text } of read(repo, rev, suite, env)) {
-      for (const name of names(text)) if (!inPackages.has(name) && !ids.has(name)) ids.set(name, source);
+    for (const { source, names: found } of read(repo, rev, suite, env)) {
+      for (const name of found) if (!inPackages.has(name) && !ids.has(name)) ids.set(name, source);
     }
   }
   return ids;
@@ -338,7 +416,7 @@ export function leakRefusals(repo, parent, commit, { modelNames, env = process.e
     const checkModels = CODE.test(path) && !TEST.test(path);
     for (const { line, text } of addedLines(repo, parent, commit, path)) {
       // One refusal per line, naming the longest names only (flask-path-traversal, not also flask-path).
-      const hits = [...names(text)].filter((n) => ids.has(n));
+      const hits = [...paths(text, names(text))].filter((n) => ids.has(n));
       const longest = hits.filter((n) => !hits.some((m) => m !== n && m.includes(n)));
       if (longest.length > 0) refusals.push(`${path}:${line} names case identifiers that packages/ did not hold at the parent: ${longest.map((n) => `${n} (${ids.get(n)})`).join(", ")}`);
       const model = checkModels ? comparedModel(text, modelNames) : null;

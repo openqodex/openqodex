@@ -170,7 +170,7 @@ describe("unresolved possible empty-field handling across all three board gates 
     const withoutNotes = { ...withNotes };
     delete withoutNotes.notes;
     expect(findingId(CASE_ID, withNotes)).toBe(findingId(CASE_ID, withoutNotes));
-    expect(RULES_VERSION).toBe(14);
-    expect(RULES.hash).toBe("afa3e35e1f4f8c46581237a803021f15ac425e61bdabd18429576db3d59cda3e");
+    expect(RULES_VERSION).toBe(15);
+    expect(RULES.hash).toBe("3f2c947597c30434db5b82439a7c28725115704341fe723cdb241bbde6f721bc");
   });
 });
