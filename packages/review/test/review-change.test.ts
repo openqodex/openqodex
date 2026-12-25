@@ -82,7 +82,10 @@ beforeEach(() => {
   vi.spyOn(process.stdout, "write").mockImplementation((s) => (written.push(`stdout: ${String(s)}`), true));
   vi.spyOn(process.stderr, "write").mockImplementation((s) => (written.push(`stderr: ${String(s)}`), true));
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 
 const SUBTRACTION: Finding = {
   severity: "major",
