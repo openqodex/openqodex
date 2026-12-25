@@ -4,7 +4,7 @@
 // what its comment says with Claude Code 2.1.289; docs/internal-reviewer-drivers.md
 // records the runs.
 import { execFile } from "node:child_process";
-import { lstatSync, realpathSync, rmdirSync, rmSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync, rmdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, posix, win32 } from "node:path";
 import { promisify } from "node:util";
@@ -14,7 +14,8 @@ import { checkoutsDir } from "../checkouts.js";
 import { fromEnv } from "./homes.js";
 import { DEPTH_ENV, SILENCE_TIMED_OUT, SILENCE_TIMEOUT_MS, START_UNCHECKED, TIMED_OUT, createSilenceWatchdog, findOnPath, killGroup, launch, onAllowlist, reviewerError, spawnGroup } from "./driver.js";
 import type { Detected, ReviewerDriver, ReviewerSession, StartOptions, Turn } from "./driver.js";
-import type { ToolCall } from "./trace.js";
+import { FOLDER_ID, savedBy } from "./trace.js";
+import type { CallIds, ToolCall } from "./trace.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -101,6 +102,11 @@ const DETECT_TIMEOUT_MS = 20_000;
 const MAX_EVENT_LINE_CHARS = 16 * 1024 * 1024;
 const MAX_TRACE_CHARS = 8 * 1024 * 1024;
 const MAX_ANSWER_BYTES = 2 * 1024 * 1024;
+// The call ids kept for a whole session, and the length of one (a file name
+// holds no more). A result saved for a call past a bound is not known as the
+// session's own: a read of it counts as outside.
+const MAX_CALL_IDS = 10_000;
+const MAX_CALL_ID_CHARS = 255;
 // A tool call or an answer before the start-up event passed its checks, or a
 // start-up event whose tool or MCP server list the driver cannot read.
 const UNCHECKED_START = `${START_UNCHECKED}: Claude Code gave no readable list of tools, MCP servers and memory. Update OpenQodex with openqodex update, and check your Claude Code version with claude --version.`;
@@ -138,54 +144,71 @@ type Event = Record<string, unknown> & { type?: string; subtype?: string };
 const str = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
-// Claude Code's name for a working folder under <configuration folder>/projects:
+// Claude Code's names for a working folder under <configuration folder>/projects,
+// for the folder as given and by its real path, the one Claude Code sees:
 // every character other than a letter or a digit becomes "-" (read from the
-// code of Claude Code 2.1.296). A name over 200 characters it cuts and ends
-// with a hash of its own; that name is not worked out here, so such a
-// folder is left where it is rather than guessed at.
-function projectName(folder: string): string | null {
-  const name = folder.replace(/[^a-zA-Z0-9]/g, "-");
-  return name.length <= 200 ? name : null;
+// code of Claude Code 2.1.296, seen with 2.1.358). A name over 200 characters
+// it cuts and ends with a hash of its own; that name is not worked out here,
+// so what is saved there is neither known as ours nor removed.
+function projectNames(folder: string): string[] {
+  const spellings = [folder];
+  try {
+    spellings.push(realpathSync(folder));
+  } catch {
+    // named as given
+  }
+  return [...new Set(spellings.map((s) => s.replace(/[^a-zA-Z0-9]/g, "-")))].filter((name) => name.length <= 200);
 }
 
-const realFolder = (path: string): boolean => {
+const isReal = (path: string, kind: "isDirectory" | "isFile"): boolean => {
   try {
-    const s = lstatSync(path);
-    return s.isDirectory() && !s.isSymbolicLink();
+    return lstatSync(path)[kind]();
   } catch {
     return false;
   }
 };
 
-// Removes the output Claude Code saved for this session (a long tool result
-// holds text of the reviewed code, issue 95): exactly
-// <configuration folder>/projects/<the snapshot's name>/<session id>, a real
-// folder, never a link, under a real projects folder; then the snapshot's
-// project folder when that left it empty. Another session's folder, another
-// working folder's, and anything a link points to stay. The snapshot is
-// named as given and by its real path, the one Claude Code saw as its
-// working folder.
-function removeSavedOutput(configDir: string, snapshotDir: string, sessionId: string): void {
-  if (!/^[A-Za-z0-9_-]+$/.test(sessionId)) return;
-  const projects = join(configDir, "projects");
-  if (!realFolder(projects)) return;
-  const spellings = new Set([snapshotDir]);
+const entries = (folder: string): string[] => {
   try {
-    spellings.add(realpathSync(snapshotDir));
+    return isReal(folder, "isDirectory") ? readdirSync(folder) : [];
   } catch {
-    // the snapshot is gone already: named as given
+    return [];
   }
-  for (const spelled of spellings) {
-    const name = projectName(spelled);
-    if (name === null) continue;
-    const project = join(projects, name);
-    const session = join(project, sessionId);
-    if (!realFolder(project) || !realFolder(session)) continue;
+};
+
+// The call ids of the sessions running in this process. A provider may
+// number its calls per session (`call_1`), so one name can be a file of two
+// sessions of one review, which share the snapshot.
+const running = new Set<CallIds>();
+
+// Removes the output Claude Code saved for this session (a long tool result
+// holds text of the reviewed code, issue 95): in a real folder
+// <configuration folder>/projects/<the snapshot's name>, never through a
+// link, the real folder named by the session id and each that holds a real
+// file named by one of the session's calls; then the project folder itself
+// when it is empty, as Claude Code leaves it on a normal exit. Another
+// session's folder and another working folder's stay. A folder that a
+// running session's calls name too stays until the last of them ends.
+function removeSavedOutput(configDir: string, names: readonly string[], sessionId: string, calls: CallIds): void {
+  const projects = join(configDir, "projects");
+  if (!isReal(projects, "isDirectory")) return;
+  for (const project of names.map((name) => join(projects, name))) {
+    for (const folder of entries(project)) {
+      const results = join(project, folder, "tool-results");
+      if (!FOLDER_ID.test(folder) || !isReal(join(project, folder), "isDirectory")) continue;
+      const files = entries(results).filter((name) => isReal(join(results, name), "isFile"));
+      const holds = (ids: CallIds) => files.some((name) => savedBy(ids, name) !== undefined);
+      if (folder !== sessionId && (!holds(calls) || [...running].some(holds))) continue;
+      try {
+        rmSync(join(project, folder), { recursive: true, force: true });
+      } catch {
+        // not removed: left
+      }
+    }
     try {
-      rmSync(session, { recursive: true, force: true });
-      rmdirSync(project);
+      if (isReal(project, "isDirectory")) rmdirSync(project);
     } catch {
-      // not removed, or other sessions' output still there: left
+      // other sessions' output still there: left
     }
   }
 }
@@ -218,9 +241,15 @@ function start(opts: StartOptions): ReviewerSession {
   const env = reviewerEnv();
   const child = spawnGroup(opts.bin, claudeArgs(opts.web, opts.model ?? null, opts.effort ?? null), { cwd: opts.snapshotDir, env });
   const configDir = claudeConfigDir(opts.snapshotDir, env);
+  const projects = projectNames(opts.snapshotDir);
   // Every tool call is kept from the moment the agent asks for it, whether or
   // not a result follows, and whichever turn or nesting it came from.
   const pending = new Map<string, ToolCall>();
+  // Every call id of the session, across its turns, from the events alone:
+  // what names the files Claude Code saved for it.
+  const callIds = new Map<string, number>();
+  let results = 0;
+  running.add(callIds);
   let calls: ToolCall[] = [];
   let traceChars = 0;
   let usage: ReviewerUsage = { turns: 0, input_tokens: null, output_tokens: null, cost_usd: null };
@@ -243,7 +272,7 @@ function start(opts: StartOptions): ReviewerSession {
     watchdog.disarm();
     const done = waiting;
     waiting = null;
-    const turn: Turn = { finalText, calls, usage, sessionId, failure: why, ...(models.length > 0 ? { models } : {}), own: sessionId === null ? null : { configDir, sessionId } };
+    const turn: Turn = { finalText, calls, usage, sessionId, failure: why, ...(models.length > 0 ? { models } : {}), own: sessionId === null ? null : { configDir, projects, sessionId, calls: callIds } };
     calls = [];
     traceChars = 0;
     // An API error belongs to the turn it came in, never to a later one.
@@ -287,11 +316,13 @@ function start(opts: StartOptions): ReviewerSession {
       for (const c of content) {
         if (c.type !== "tool_use") continue;
         if (!checked) return fail(UNCHECKED_START);
-        const call: ToolCall = { tool: String(c.name), input: c.input, ok: true, read: null };
+        const call: ToolCall = { tool: String(c.name), input: c.input, ok: true, read: null, after: results };
         traceChars += JSON.stringify(c.input ?? null).length;
         if (traceChars > MAX_TRACE_CHARS) return fail(`the reviewer stopped: its trace over ${MAX_TRACE_CHARS / 1024 / 1024} MB of tool input in one answer`);
         calls.push(call);
-        if (typeof c.id === "string") pending.set(c.id, call);
+        if (typeof c.id !== "string") continue;
+        pending.set(c.id, call);
+        if (!callIds.has(c.id) && callIds.size < MAX_CALL_IDS && c.id.length <= MAX_CALL_ID_CHARS) callIds.set(c.id, Infinity);
       }
       return;
     }
@@ -301,6 +332,8 @@ function start(opts: StartOptions): ReviewerSession {
         const call = pending.get(c.tool_use_id);
         if (!call) continue;
         pending.delete(c.tool_use_id);
+        if (callIds.get(c.tool_use_id) === Infinity) callIds.set(c.tool_use_id, results);
+        results++;
         call.ok = c.is_error !== true;
         const file = ((e.tool_use_result as Record<string, unknown> | undefined)?.file ?? null) as Record<string, unknown> | null;
         const path = str(file?.filePath);
@@ -394,7 +427,8 @@ function start(opts: StartOptions): ReviewerSession {
   // the whole group goes, then the output it saved for the session.
   const stop = (): void => {
     killGroup(child);
-    if (sessionId !== null) removeSavedOutput(configDir, opts.snapshotDir, sessionId);
+    running.delete(callIds);
+    if (sessionId !== null) removeSavedOutput(configDir, projects, sessionId, callIds);
   };
 
   return {

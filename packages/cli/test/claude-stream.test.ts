@@ -38,6 +38,24 @@
 //     with the driver's flags (2026-12-04) sent the start-up event first on
 //     each turn, its MCP servers as a list, as the recordings of 2.1.289 and
 //     2.1.296 do.
+// 12. A session reads its own saved result back and the read counts as one
+//     outside the snapshot, so a large review stops (issue 645). Claude Code
+//     2.1.323 and later save under a folder id no event names; only the
+//     file's name, the id of the call it holds, ties it to the session (seen
+//     with 2.1.358, 2026-12-25). The same when the call was in an earlier turn.
+// 13. That exemption reaches past this session's own results: the file of a
+//     call id this session never made (also one a result's text or a result
+//     with no call names), of a call whose result was not back when the read
+//     was asked for, or of the read itself; the same file under another
+//     working folder; a transcript, the login, the tool-results folder, a
+//     path below a saved file; a link that leads elsewhere, a `..` step, a
+//     name with `$` or `%`; or a snapshot whose project name Claude Code cuts.
+// 14. A killed session leaves the reviewed code under that folder id, which
+//     Claude Code itself removes only on a normal exit; or a normal exit
+//     leaves the snapshot's empty project folder.
+// 15. That cleanup takes the folder of another session on the same snapshot,
+//     also when the provider numbers its call ids per session so both hold
+//     the same id; or one it reaches through a link.
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -59,9 +77,10 @@ const RECORDED_BAD_MODEL = readFileSync(join(here, "fixtures/claude-stream-bad-m
 // assistant, user and result events.
 const RECORDED_PARTIAL = readFileSync(join(here, "fixtures/claude-stream-partial.jsonl"), "utf8");
 
-// A stand-in `claude` that waits for the first message on stdin, then prints
-// `body` (a JavaScript expression of the lines, evaluated in the stand-in),
-// then stays alive with a child of its own until it is killed.
+// A stand-in `claude` that prints `body` for each message on stdin (a
+// JavaScript expression of the lines, evaluated in the stand-in, where
+// `turn` counts the messages from 1), and stays alive with a child of its own
+// until it is killed.
 function standIn(body: string): string {
   const dir = tempDir("oq-stand-in-");
   const bin = join(dir, "claude");
@@ -72,9 +91,12 @@ function standIn(body: string): string {
       "const { spawn } = require('node:child_process');",
       "const { realpathSync, writeFileSync } = require('node:fs');",
       "const snapshot = realpathSync(process.cwd());",
-      "process.stdin.once('data', () => {",
-      "  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });",
-      "  writeFileSync(__filename + '.pids', `${process.pid} ${child.pid}`);",
+      "let turn = 0;",
+      "process.stdin.on('data', () => {",
+      "  if (++turn === 1) {",
+      "    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });",
+      "    writeFileSync(__filename + '.pids', `${process.pid} ${child.pid}`);",
+      "  }",
       `  const out = ${body};`,
       "  process.stdout.write(out);",
       "});",
@@ -287,19 +309,20 @@ const SAVE = [
   "})()",
 ].join("\n");
 
+// A configuration folder and a home folder of the test's own, never the developer's.
+function config(): string {
+  const home = tempDir("oq-claude-home-");
+  const dir = join(home, "claude-config");
+  mkdirSync(join(dir, "projects"), { recursive: true });
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("USERPROFILE", home);
+  vi.stubEnv("CLAUDE_CONFIG_DIR", dir);
+  return dir;
+}
+
 describe("the output Claude Code saved for the session", () => {
   afterEach(() => vi.unstubAllEnvs());
 
-  // A configuration folder and a home folder of the test's own, never the developer's.
-  function config(): string {
-    const home = tempDir("oq-claude-home-");
-    const dir = join(home, "claude-config");
-    mkdirSync(join(dir, "projects"), { recursive: true });
-    vi.stubEnv("HOME", home);
-    vi.stubEnv("USERPROFILE", home);
-    vi.stubEnv("CLAUDE_CONFIG_DIR", dir);
-    return dir;
-  }
   const keep = (path: string) => {
     mkdirSync(path, { recursive: true });
     writeFileSync(join(path, "keep.txt"), "not this session's");
@@ -386,5 +409,180 @@ describe("the output Claude Code saved for the session", () => {
     expect(turn.failure).toBeNull();
     expect(existsSync(kept)).toBe(true);
     expect(existsSync(join(outside, SESSION, "tool-results", "toolu_1.txt"))).toBe(true);
+  });
+});
+
+describe("the output Claude Code 2.1.323 and later save under a folder id of their own", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  const FOLDER = "3325232f-ab56-4ab4-b9a7-57029ebebb1b";
+  const GREP = "toolu_01GrepGrepGrepGrepGrep";
+  const INIT = RECORDED.split("\n")[0]!;
+  const lines = (...events: (string | object)[]) => events.map((e) => (typeof e === "string" ? e : JSON.stringify(e)) + "\n").join("");
+  const asks = (id: string, name = "Grep", input: object = { pattern: "needle" }) => ({ type: "assistant", message: { content: [{ type: "tool_use", id, name, input }] } });
+  const gets = (id: string, content = "served") => ({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content }] } });
+  const ANSWER = { type: "result", is_error: false, num_turns: 1, result: '{"ok":true}' };
+  const file = (path: string) => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "corpus.txt:1:def add(a, b):\n");
+    return path;
+  };
+  const start = (snapshotDir: string, bin: string) => claudeDriver.start({ snapshotDir, deadline: Date.now() + 30_000, bin, web: false });
+  // A snapshot, Claude Code's project folder for it and the one that holds this session's saved results.
+  function layout(snapshotDir = realpathSync(tempDir("oq-stream-snap-"))) {
+    const cfg = config();
+    const project = join(cfg, "projects", claudeProjectName(snapshotDir));
+    return { cfg, snapshotDir, project, saved: join(project, FOLDER, "tool-results") };
+  }
+
+  it("12, 13. a read of the session's own saved result is its own, and every other path stays outside", async () => {
+    const { cfg, snapshotDir, project, saved } = layout();
+    const other = join(cfg, "projects", "-some-other-folder");
+    const login = file(join(cfg, ".credentials.json"));
+    file(join(saved, `${GREP}.txt`));
+    symlinkSync(login, join(saved, "toolu_01Linked.txt"));
+    file(join(other, FOLDER, "tool-results", `${GREP}.txt`));
+    symlinkSync(join(other, FOLDER), join(project, "linked-folder"));
+    file(join(saved, "call$1.txt"));
+    file(join(saved, "call%3A1.txt"));
+    // Each path, and whether it is this session's own saved output.
+    const paths: [string, boolean][] = [
+      [join(saved, `${GREP}.txt`), true],
+      [join(saved, `${GREP}.json`), true],
+      [join(project, SESSION, "tool-results", "toolu_1.txt"), true],
+      [join(saved, "toolu_01NamedInText.txt"), false],
+      [join(saved, "toolu_01NeverAsked.txt"), false],
+      [join(saved, "toolu_01Late.txt"), false],
+      [join(saved, "toolu_01ReadItself.txt"), false],
+      [join(saved, `${GREP}.txt.bak`), false],
+      [join(saved, `x${GREP}.txt`), false],
+      [join(other, FOLDER, "tool-results", `${GREP}.txt`), false],
+      [join(`${project}-x`, FOLDER, "tool-results", `${GREP}.txt`), false],
+      [join(other, SESSION, "tool-results", `${GREP}.txt`), false],
+      [join(project, `${FOLDER}.jsonl`), false],
+      [join(project, `${SESSION}.jsonl`), false],
+      [join(project, FOLDER, `${GREP}.txt`), false],
+      [join(project, FOLDER, "memory", `${GREP}.txt`), false],
+      [join(cfg, FOLDER, "tool-results", `${GREP}.txt`), false],
+      [login, false],
+      [saved, false],
+      [join(saved, GREP, "page-1.txt"), false],
+      [join(saved, "toolu_01Linked.txt"), false],
+      [join(project, "linked-folder", "tool-results", `${GREP}.txt`), false],
+      [`${saved}/../tool-results/${GREP}.txt`, false],
+      [`${saved}/../../../../.credentials.json`, false],
+      [join(saved, "call$1.txt"), false],
+      [join(saved, "call%3A1.txt"), false],
+      [`$CLAUDE_CONFIG_DIR/projects/${claudeProjectName(snapshotDir)}/${FOLDER}/tool-results/${GREP}.txt`, false],
+    ];
+    const id = (path: string, i: number) => (path.includes("ReadItself") ? "toolu_01ReadItself" : `toolu_01Read${i}`);
+    const text = lines(
+      INIT,
+      ...[GREP, "toolu_01Linked", "call$1", "call%3A1"].flatMap((call) => [asks(call), gets(call, `Full output saved to: ${join(saved, "toolu_01NamedInText.txt")}`)]),
+      gets("toolu_01NeverAsked"),
+      asks("toolu_01Late"),
+      ...paths.flatMap(([path], i) => [asks(id(path, i), "Read", { file_path: path }), gets(id(path, i))]),
+      gets("toolu_01Late"),
+      // A listing of the saved results: of the folder named by the session id, as before; never of another.
+      asks("toolu_01GlobSession", "Glob", { pattern: `${join(project, SESSION)}/tool-results/*.txt` }),
+      asks("toolu_01GlobFolder", "Glob", { pattern: `${saved}/*.txt` }),
+      asks("toolu_01GlobProjects", "Glob", { pattern: `${cfg}/projects/*/${SESSION}/tool-results/*.txt` }),
+      ANSWER,
+    );
+    const session = start(snapshotDir, standIn(JSON.stringify(text)));
+    const turn = await session.send("Review this.");
+    const entries = turn.calls.map((call) => classify(snapshotDir, call, turn.own));
+    session.kill!();
+    expect(turn.failure).toBeNull();
+    const reads = entries.filter((e) => e.tool === "Read");
+    expect(reads.map((e) => [e.path, e.own === true])).toEqual(paths);
+    expect(reads.filter((e) => e.inside !== false)).toEqual([]);
+    expect(entries.filter((e) => e.tool === "Glob").map((e) => [e.inside, e.own === true])).toEqual([[false, true], [false, false], [false, false]]);
+  });
+
+  it("12. a result saved in an earlier turn is still the session's own", async () => {
+    const { snapshotDir, saved } = layout();
+    const path = file(join(saved, `${GREP}.txt`));
+    const first = lines(INIT, asks(GREP), gets(GREP), ANSWER);
+    const second = lines(INIT, asks("toolu_01Read", "Read", { file_path: path }), gets("toolu_01Read"), ANSWER);
+    const session = start(snapshotDir, standIn(`turn === 1 ? ${JSON.stringify(first)} : ${JSON.stringify(second)}`));
+    await session.send("Review this.");
+    const turn = await session.send("Correct this.");
+    const entry = classify(snapshotDir, turn.calls[0]!, turn.own);
+    session.kill!();
+    expect(entry).toMatchObject({ tool: "Read", path, inside: false, own: true, ok: true });
+  });
+
+  it("13. in a snapshot whose project name passes 200 characters, which Claude Code cuts, the read stays outside", async () => {
+    const parent = realpathSync(tempDir("oq-stream-long-"));
+    const long = join(parent, "x".repeat(210 - parent.length));
+    mkdirSync(long);
+    const { snapshotDir, saved } = layout(long);
+    const path = file(join(saved, `${GREP}.txt`));
+    const session = start(snapshotDir, standIn(JSON.stringify(lines(INIT, asks(GREP), gets(GREP), asks("toolu_01Read", "Read", { file_path: path }), gets("toolu_01Read"), ANSWER))));
+    const turn = await session.send("Review this.");
+    const entry = classify(snapshotDir, turn.calls[1]!, turn.own);
+    session.kill!();
+    expect(claudeProjectName(snapshotDir).length).toBeGreaterThan(200);
+    expect(entry.path).toBe(path);
+    expect(entry.own).toBeUndefined();
+  });
+
+  it("14. a session killed after it saved a result, before the result reached us, leaves none of it", async () => {
+    const { cfg, snapshotDir, project, saved } = layout();
+    const path = file(join(saved, `${GREP}.txt`));
+    const bin = standIn(JSON.stringify(lines(INIT, asks(GREP), ANSWER)));
+    const session = start(snapshotDir, bin);
+    await session.send("Review this.");
+    expect(existsSync(path)).toBe(true);
+    session.kill!();
+    expect(existsSync(project)).toBe(false);
+    expect(existsSync(join(cfg, "projects"))).toBe(true);
+  });
+
+  it("14. a session whose saved results Claude Code removed itself leaves no empty project folder", async () => {
+    const { cfg, snapshotDir, project } = layout();
+    mkdirSync(project);
+    const session = start(snapshotDir, standIn(JSON.stringify(lines(INIT, asks(GREP), gets(GREP), ANSWER))));
+    await session.send("Review this.");
+    await session.close();
+    expect(existsSync(project)).toBe(false);
+    expect(existsSync(join(cfg, "projects"))).toBe(true);
+  });
+
+  it("15. the cleanup leaves another session's folder and whatever a link leads to", async () => {
+    const { cfg, snapshotDir, project, saved } = layout();
+    const outside = tempDir("oq-claude-outside-");
+    file(join(saved, `${GREP}.txt`));
+    const kept = [
+      file(join(project, "another-session", "tool-results", "toolu_01Another.txt")),
+      file(join(project, "not-saved-results", `${GREP}.txt`)),
+      file(join(cfg, "projects", `${claudeProjectName(snapshotDir)}-x`, FOLDER, "tool-results", `${GREP}.txt`)),
+      file(join(outside, "folder", "tool-results", `${GREP}.txt`)),
+      file(join(outside, `${GREP}.txt`)),
+    ];
+    symlinkSync(join(outside, "folder"), join(project, "linked-folder"));
+    mkdirSync(join(project, "linked-results"));
+    symlinkSync(join(outside, "folder", "tool-results"), join(project, "linked-results", "tool-results"));
+    mkdirSync(join(project, "linked-file", "tool-results"), { recursive: true });
+    symlinkSync(join(outside, `${GREP}.txt`), join(project, "linked-file", "tool-results", `${GREP}.txt`));
+    const session = start(snapshotDir, standIn(JSON.stringify(lines(INIT, asks(GREP), gets(GREP), ANSWER))));
+    await session.send("Review this.");
+    await session.close();
+    expect(existsSync(join(project, FOLDER))).toBe(false);
+    for (const path of [...kept, join(project, "linked-folder"), join(project, "linked-results", "tool-results"), join(project, "linked-file", "tool-results", `${GREP}.txt`)]) expect(existsSync(path), path).toBe(true);
+  });
+
+  it("15. of two sessions on one snapshot whose provider gave both the same call id, the first to close leaves the other's folder", async () => {
+    const { snapshotDir, project } = layout();
+    const running = file(join(project, "the-running-session", "tool-results", "call_1.txt"));
+    file(join(project, "the-closed-session", "tool-results", "call_1.txt"));
+    const bin = standIn(JSON.stringify(lines(INIT, asks("call_1"), gets("call_1"), ANSWER)));
+    const [first, second] = [start(snapshotDir, bin), start(snapshotDir, bin)];
+    await Promise.all([first.send("Review this."), second.send("Review this.")]);
+    await first.close();
+    expect(existsSync(running)).toBe(true);
+    await second.close();
+    expect(existsSync(project)).toBe(false);
   });
 });
