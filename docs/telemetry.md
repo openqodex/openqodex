@@ -91,11 +91,11 @@ Sent once for each OpenQodex home, by the background process that creates its in
 | `modelRequested` | The model the config or the command line asked for, `default` when none, `other` when it is not a known public Claude, OpenAI or Gemini model. |
 | `modelReported` | The model the reviewer said it used, `unknown` when it named none, `mixed` when it named more than one. |
 | `effortRequested` | The reasoning effort asked for, or `default`. |
-| `reviewersPassed` | How many entries of `review.reviewers` were passed over. |
+| `reviewersPassed` | How many listed reviewers could not start, or failed, before the one that reviewed. With reviewers side by side, only the lead's place counts: its own reviewer from `review.side_by_side`, and each stand-in from `review.reviewers`. Left out when no reviewer gave a record. |
 | `seats`, `seatsComplete` | With reviewers side by side: how many were asked, and how many of them finished. Left out with one reviewer. Left out too when the set gave no report: `ended` is then `unavailable`, `nothing`, `interrupted` or `error`. |
 | `staged`, `web` | Whether the review ran in stages, and whether the reviewer had web tools. |
 | `reviewMode`, `reviewModeSource` | The change review mode (`staged` or `one-step`) and what picked it (`config`, `flag` or `auto`). |
-| `sessions`, `rounds`, `turns` | How many reviewer sessions, answers and turns the review took. |
+| `sessions`, `rounds`, `turns` | How many reviewer sessions, answers and turns the review took. `turns` counts runs for Codex and Antigravity, and calls for a keyed provider. With reviewers side by side, all three are the lead's only. |
 | `inputTokens`, `outputTokens` | The total input and output token counts the reviewer reported. |
 | `freshInputTokens`, `cacheReadTokens`, `cacheWriteTokens` | The fresh, cache-read and cache-write input tokens the reviewer reported. Left out when unreported. |
 | `costMicroUsd` | The cost the reviewer reported, in millionths of a US dollar. Left out when the reviewer reports no cost. |
