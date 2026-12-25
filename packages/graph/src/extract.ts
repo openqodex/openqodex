@@ -1346,6 +1346,20 @@ function jsTypeParams(node: Node): Map<string, TypeRef | null> | null {
   return out.size > 0 ? out : null;
 }
 
+// What a call of a value of an interface returns, when the interface has a
+// call signature (`interface Fn { (x: string): Store }`): null for a result
+// that cannot be read or that overloads give apart. Null when it has none.
+function jsCallSignature(node: Node, typeParams: Map<string, TypeRef | null> | null): (TypeRef | null)[] | null {
+  const signatures = (node.childForFieldName("body")?.namedChildren ?? []).filter((c) => c.type === "call_signature");
+  if (signatures.length !== 1) return signatures.length > 0 ? [null] : null;
+  const signature = signatures[0] as Node;
+  // The signature's own type parameters (`<T>(x: T): T`) name no type of the file.
+  enteringTypeParams = new Map([...(typeParams ?? []), ...(jsTypeParams(signature) ?? [])]);
+  const result = declared(jsTypeRef(signature.childForFieldName("return_type")));
+  enteringTypeParams = typeParams;
+  return [result];
+}
+
 // Every named type in an annotation (`Map<string, Repo[]>` names Repo);
 // type parameters and predefined types are not, nor a name the annotation
 // binds itself: a mapped type's key (`[K in keyof T]`) or an `infer X`,
@@ -3353,6 +3367,7 @@ function extractJs(tree: Tree, lang: Lang, readers: readonly TreeVisitor[]): Fil
           if (ref) bases.push(ref);
           argUses.push(...jsBaseArgNames(t));
         }
+        const results = jsCallSignature(node, typeParams);
         enteringTypeParams = null;
         // `declare module "x" { interface T { ... } }` and `declare global`: members added to a type of a package or of the runtime.
         const block = (node.parent?.type === "export_statement" ? node.parent : node).parent;
@@ -3360,7 +3375,7 @@ function extractJs(tree: Tree, lang: Lang, readers: readonly TreeVisitor[]): Fil
         const augments = holder?.type === "ambient_declaration" || (holder?.type === "module" && holder.childForFieldName("name")?.type === "string" && holder.parent?.type === "ambient_declaration");
         const topLevel = ctx.atModuleLevel();
         const local = !topLevel ? `${node.startPosition.row + 1}:${pos(name).column}` : undefined;
-        const def = ctx.addDef(node, name, "type", { topLevel, exported: isExportedDecl(node), bases, iface: true, ...(local ? { local } : {}), ...(augments ? { augments: true } : {}) });
+        const def = ctx.addDef(node, name, "type", { topLevel, exported: isExportedDecl(node), bases, iface: true, ...(results ? { results } : {}), ...(local ? { local } : {}), ...(augments ? { augments: true } : {}) });
         if (!topLevel) ctx.declareType(name.text, def);
         for (const t of argUses) ctx.addTypeUse(t, def);
         return ctx.push({ def, cls: name.text, locals: null, ...(typeParams ? { typeParams } : {}) });

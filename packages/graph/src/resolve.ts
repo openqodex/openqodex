@@ -1619,24 +1619,33 @@ export function createWorld(input: ResolveInput): World {
     }
     return null;
   };
-  // Whether a definition a value names holds a function: true for one
-  // that is not a property typed by a name, and for a property whose named
-  // type leads to a function type; false when it leads to a class, an
-  // interface or an object type; null when the graph cannot tell.
+  // Whether a value of a named type can be called: true when the name leads
+  // to a function type or to an interface with a call signature, its own or
+  // one it extends; false when it leads to a class, another interface or an
+  // object type; null when the graph cannot tell. Each type is judged once.
+  const callableMemo = new Map<string, boolean | null>();
+  const canBeCalled = (file: string, t: TypeRef, depth = 0): boolean | null => {
+    const v = typeValue(file, t);
+    const target = v?.v === "sym" && v.ids.length === 1 ? defById.get(v.ids[0] as string) : undefined;
+    if (!target || depth >= MAX_DEPTH) return null;
+    if (target.kind !== "type") return false;
+    if (target.results) return true;
+    const kept = callableMemo.get(target.id);
+    if (kept !== undefined) return kept;
+    callableMemo.set(target.id, null); // a type that names itself
+    let out: boolean | null = null;
+    if (target.iface) {
+      const bases = target.bases.map((b) => canBeCalled(target.file, b, depth + 1));
+      out = bases.includes(true) || (bases.includes(null) ? null : false);
+    } else if (target.alias && !target.alias.parts) out = target.alias.fields ? false : canBeCalled(target.file, target.alias, depth + 1);
+    callableMemo.set(target.id, out);
+    return out;
+  };
+  // Whether a definition a value names holds a function: any but a property
+  // typed by a name that leads to no function.
   const holdsFunction = (id: string): boolean | null => {
     const def = defById.get(id);
-    if (!def?.signature) return true;
-    let v = typeValue(def.file, def.signature);
-    for (let hops = 0; hops < MAX_DEPTH; hops++) {
-      const target = v?.v === "sym" && v.ids.length === 1 ? defById.get(v.ids[0] as string) : undefined;
-      if (!target) return null;
-      if (target.kind !== "type" || target.iface) return false;
-      if (target.results) return true;
-      if (!target.alias || target.alias.parts) return null;
-      if (target.alias.fields) return false;
-      v = typeValue(target.file, target.alias);
-    }
-    return null;
+    return def?.signature ? canBeCalled(def.file, def.signature) : true;
   };
   // What `t` reads on a called definition: its declared result, or with
   // `callback` the declared type of a parameter of a function it takes.
