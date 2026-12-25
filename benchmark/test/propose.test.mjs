@@ -103,6 +103,7 @@ const GENERIC = "A value read from a query string, a form field or a header is u
 // Group keys of benchmark/index/accepted.json (lib/index.mjs groupKeys):
 // suite|split|splitHash|mode|path|reviewer|model|config|rulesVersion.
 const REVIEW_GROUP = "planted|dev|none|review|laptop|claude|claude-opus-5-5|claude-graph-on|5";
+const CONTROL_GROUP = "greptile|dev|none|review|laptop|control|claude-opus-5-5|control-graph-off|5";
 const SCAN_GROUP = "planted|dev|none|scan|laptop|none|none|scan|1";
 
 const cliEnv = (env) => ({ ...process.env, OPENQODEX_BENCH_CACHE: cache, ...env });
@@ -361,6 +362,24 @@ describe("a change editing a spec or naming a case identifier in a lens enters t
       originMain(scanOnly);
       const fromMain = propose(fullRecord("lenses", "lens-from-scan-only-main", { parent: scanOnly }));
       expect(fromMain.code, fromMain.out).toBe(0);
+    } finally {
+      originMain(base);
+    }
+  });
+
+  // A control run reviews with plain Claude Code, so it holds none of the code
+  // at the commit it names, and that commit is no base for the loop.
+  it("keeps the reviewer loop's base when a control run is accepted last", () => {
+    const controlAt = branch("main-control-build", lensLine("The checkout a control run was made in."));
+    const review = { runId: "2026-10-27-review", commit: base, scoreHash: "a".repeat(64), acceptedAt: "2026-11-01T07:08:41.000Z", acceptedBy: "Sid" };
+    const control = { runId: "2026-10-28-control", commit: controlAt, scoreHash: "b".repeat(64), acceptedAt: "2026-11-01T07:08:45.000Z", acceptedBy: "Sid" };
+    const both = branch("main-with-control-accepted", { [ACCEPTED]: `${JSON.stringify({ version: 1, ...control, groups: { [REVIEW_GROUP]: review, [CONTROL_GROUP]: control } })}\n` }, controlAt);
+    branch("lens-from-reviewed-build", lensLine(GENERIC));
+    try {
+      originMain(both);
+      const r = propose(fullRecord("lenses", "lens-from-reviewed-build"));
+      expect(r.code, r.out).toBe(0);
+      expect(ledgerLines(r.ledger)[0].record.parent).toBe(base);
     } finally {
       originMain(base);
     }

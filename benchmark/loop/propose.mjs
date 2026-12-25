@@ -35,7 +35,9 @@
 //    once benchmark/index/accepted.json on origin/main names one, and until
 //    then the merge-base of the branch with origin/main, fetched first. A
 //    record whose parent is not that base is refused, with the base and the
-//    reason. A scanner-only accept never moves the base.
+//    reason. A scanner-only accept never moves the base, and neither does an
+//    accepted control run: it reviews with plain Claude Code and runs none of
+//    the build it names.
 // 7. Two proposals for one branch read the ledger before either appends, so
 //    both pass the duplicate check and append one id with different losses:
 //    a proposal holds <ledger>.lock, created exclusively, from before the
@@ -188,8 +190,10 @@ const entryFor = (path, lever, reg) => [...lever.files, ...reg.companions].find(
 // The commit the loop trusts as the base of a branch: the build commit of
 // the review run accepted last, once benchmark/index/accepted.json on
 // origin/main names one in a review group, else the merge-base of the
-// branch with origin/main. A group key's fourth field is its mode
-// (lib/index.mjs groupKeys). A scanner-only run (the bench-scan CI job's
+// branch with origin/main. A group key's fourth field is its mode and its
+// sixth its reviewer (lib/index.mjs groupKeys). A control run is accepted in
+// a review group, but it ran none of our code, so its commit says nothing
+// about the product. A scanner-only run (the bench-scan CI job's
 // baseline) is accepted in a scan group and may be the run the top level
 // names, but reviews are compared with the accepted review run, built at
 // its own commit, so a scan accept never moves the base. origin's main is
@@ -213,7 +217,8 @@ export function trustedBase(top, commit) {
     }
     const groups = pointer?.groups && typeof pointer.groups === "object" ? Object.entries(pointer.groups) : null;
     if (groups === null) throw new ToolError(`${ACCEPTED} on ${REMOTE}/${MAIN} has no groups, so the loop's base is unknown`);
-    const reviews = groups.filter(([key]) => key.split("|")[3] === "review").map(([, a]) => a).filter((a) => !isValidPackagePointer(a));
+    const ofOurs = ([key]) => key.split("|")[3] === "review" && key.split("|")[5] !== "control";
+    const reviews = groups.filter(ofOurs).map(([, a]) => a).filter((a) => !isValidPackagePointer(a));
     const last = reviews.sort((a, b) => (String(a?.acceptedAt) < String(b?.acceptedAt) ? 1 : String(a?.acceptedAt) > String(b?.acceptedAt) ? -1 : 0))[0];
     if (last !== undefined) {
       const base = acceptedCommit(top, last?.commit);

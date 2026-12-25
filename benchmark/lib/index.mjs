@@ -547,8 +547,8 @@ export function entryProblems(e) {
 // Each group key names the run the trend compares that group's newer runs
 // against. The top level names the run accepted last, of either mode. The
 // reviewer loop's base is the commit of the review run accepted last, which
-// loop/propose.mjs reads from the review groups, so a scanner-only accept
-// never moves it.
+// loop/propose.mjs reads from the review groups of our own reviewers, so a
+// scanner-only or a control accept never moves it.
 export const ACCEPTED_VERSION = 1;
 export const acceptedPath = (index = indexRoot) => join(index, "accepted.json");
 
