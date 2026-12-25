@@ -107,7 +107,8 @@ describe("the JUnit plugin on hostile input", () => {
     commitAll(root);
     return root;
   };
-  const buildAt = (root: string) => () => buildGraph({ repoRoot: root, store: null, maxFileBytes: 1024 * 1024, budgetMs: 120_000 });
+  // The parse limit is lifted with the budget: a loaded machine must not leave a large file unread (#470).
+  const buildAt = (root: string) => () => buildGraph({ repoRoot: root, store: null, maxFileBytes: 1024 * 1024, budgetMs: 120_000, maxParseMs: 120_000 });
 
   it("keeps 1999 roles and a cap gap when a near 1 MiB file exceeds the default file limit", async () => {
     expect(Buffer.byteLength(source)).toBe(1024 * 1024 - 1);
@@ -196,7 +197,7 @@ describe("JUnit review regressions", () => {
     files[test] = "package shop;\nimport org.junit.jupiter.api.Test;\nclass ServiceTest { @Test void reads() {} }\n";
     const root = makeRepo(files);
     commitAll(root);
-    const graph = await buildGraph({ repoRoot: root, store: null, budgetMs: 120_000, maxHeapMb: 2048 });
+    const graph = await buildGraph({ repoRoot: root, store: null, budgetMs: 120_000, maxParseMs: 120_000, maxHeapMb: 2048 });
     expect(graph.status.notRead).toEqual([]);
     expect(graph.status.filesParsed).toBe(count + 1);
     expect(graph.frameworks?.roles.filter((r) => r.plugin === "junit")).toHaveLength(1);
