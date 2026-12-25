@@ -218,10 +218,14 @@ export function splitArgs(files: string[], budgetBytes: number): string[][] {
   return chunks;
 }
 
+// Thrown by a `runInChunks` step whose process printed more than its limit.
+export class OutputLimitError extends Error {}
+
 // Runs `step` once per chunk of `files`, one after another, under the
 // scanner's one timeout: each step gets the milliseconds still left. The
 // findings of every chunk are merged in order; a failed step fails the run.
 // `completed`, when given, retains completed chunks even when a later one fails.
+// A chunk of several files that fails with OutputLimitError is halved and rerun.
 export async function runInChunks<T>(
   name: string,
   files: string[],
@@ -231,10 +235,17 @@ export async function runInChunks<T>(
 ): Promise<T[]> {
   const deadline = Date.now() + timeoutMs;
   const out: T[] = completed ?? [];
-  for (const chunk of splitArgs(files, ARG_BUDGET_BYTES)) {
+  const chunks = splitArgs(files, ARG_BUDGET_BYTES);
+  for (let chunk = chunks.shift(); chunk; chunk = chunks.shift()) {
     const left = deadline - Date.now();
     if (left <= 0) throw new Error(`${name} timed out after ${Math.round(timeoutMs / 1000)}s`);
-    for (const item of await step(chunk, left)) out.push(item);
+    try {
+      for (const item of await step(chunk, left)) out.push(item);
+    } catch (err) {
+      if (!(err instanceof OutputLimitError) || chunk.length === 1) throw err;
+      const half = Math.ceil(chunk.length / 2);
+      chunks.unshift(chunk.slice(0, half), chunk.slice(half));
+    }
   }
   return out;
 }
