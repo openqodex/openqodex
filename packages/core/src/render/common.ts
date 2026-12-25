@@ -80,11 +80,12 @@ export function correctionRounds(r: { rounds?: number; sessions?: { role: string
   return r.sessions.reduce((n, s) => n + Math.max(0, /:assembly\d+$/.test(s.role) ? s.rounds : s.rounds - 1), 0);
 }
 
-// What `usage.turns` counts, in one and in many. Claude Code reports the turns
-// its model took. Codex reports none, so its driver counts its runs, one per
-// brief or correction round: a much lower number for the same work (#509).
+// What `usage.turns` counts, in one and in many. Only Claude Code reports the
+// turns its model took. The drivers of Codex and Antigravity count one per
+// prompt instead (the brief, then each correction round): a much lower number
+// for the same work, so it is called runs (#509).
 export function turnsUnit(driver: string): [one: string, many: string] {
-  return driver === "codex" ? ["run", "runs"] : ["turn", "turns"];
+  return driver === "claude" ? ["turn", "turns"] : ["run", "runs"];
 }
 
 function plural(n: number, one: string, many: string): string {
