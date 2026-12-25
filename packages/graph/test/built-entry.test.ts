@@ -17,9 +17,13 @@
 //     no project reference maps it.
 //  7. A referenced config whose `extends` cannot be followed is taken to have
 //     no rootDir, and the entry is mapped to the wrong folder.
+//  8. A config is read again for each reference to it, or one tsconfig may
+//     name any number of them, so a crafted file holds the build for minutes.
 import { afterAll, describe, expect, it } from "vitest";
 import { buildGraph } from "../src/index.js";
 import type { Graph } from "../src/index.js";
+import { discoverProjects } from "../src/discovery/projects.js";
+import { RepoReader } from "../src/safe-fs.js";
 import { makeRepo, symbol } from "./helpers.js";
 import { removeTempDirs } from "../../../tests/temp-dirs.mjs";
 
@@ -135,5 +139,27 @@ describe("a built entry and the config that builds it", () => {
     );
     expect(calls).toEqual([]);
     expect(graph.unknowns.some((u) => u.file === "packages/app/src/main.ts" && u.cause === "unsupported-rule")).toBe(true);
+  });
+
+  it("reads a config once however often it is referenced, and at most 64 for one tsconfig (8)", () => {
+    const many = Array.from({ length: 100 }, (_, i) => `packages/many/tsconfig.b${i}.json`);
+    const files: Record<string, string> = {
+      "tsconfig.json": solution("./packages/view/tsconfig.build.json"),
+      "packages/view/tsconfig.json": solution(...Array.from({ length: 50 }, () => "./tsconfig.build.json")),
+      "packages/view/tsconfig.build.json": json({ compilerOptions: { outDir: "./dist" } }),
+      "packages/many/tsconfig.json": solution(...many.map((f) => `./${f.split("/")[2]}`)),
+      ...Object.fromEntries(many.map((f) => [f, json({ compilerOptions: { outDir: "./dist" } })])),
+    };
+    const reads: string[] = [];
+    class Counted extends RepoReader {
+      override read(path: string, max: number): string | null {
+        reads.push(path);
+        return super.read(path, max);
+      }
+    }
+    const model = discoverProjects(Object.keys(files), new Counted(makeRepo(files)));
+    expect(reads.filter((p) => p === "packages/view/tsconfig.build.json")).toHaveLength(1);
+    expect(model.tsconfigs.get("packages/view")?.builds.map((b) => b.file)).toEqual(["packages/view/tsconfig.build.json"]);
+    expect(model.tsconfigs.get("packages/many")?.builds).toHaveLength(64);
   });
 });

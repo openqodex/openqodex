@@ -381,22 +381,19 @@ function readTsconfig(reader: RepoReader, file: string, known: { has(path: strin
   return out;
 }
 
-// The configs `config` references inside its own folder that have an outDir.
-// One that sets no rootDir has its own folder as one, as TypeScript gives a
-// referenced project. A config that cannot be read or followed is left out:
-// an import only it could map keeps a gap of its own.
-function referencedBuilds(reader: RepoReader, config: TsConfig, known: { has(path: string): boolean }): TsConfig[] {
-  const out: TsConfig[] = [];
-  for (const file of config.references) {
-    if (file === config.file || (config.dir !== "" && !file.startsWith(`${config.dir}/`)) || !known.has(file)) continue;
-    let whole = true;
-    const build = readTsconfig(reader, file, known, () => (whole = false));
-    if (!build || build.outDir === null) continue;
-    if (whole) build.rootDir ??= build.dir;
-    if (build.rootDir !== null) out.push(build);
-  }
-  return out;
+// A referenced config that says where its built files go, or null. One that
+// sets no rootDir has its own folder as one, as TypeScript gives a referenced
+// project. A config that cannot be read or followed is left out: an import
+// only it could map keeps a gap of its own.
+function readBuild(reader: RepoReader, file: string, known: { has(path: string): boolean }): TsConfig | null {
+  if (!known.has(file)) return null;
+  let whole = true;
+  const build = readTsconfig(reader, file, known, () => (whole = false));
+  if (whole && build) build.rootDir ??= build.dir;
+  return build && build.outDir !== null && build.rootDir !== null ? build : null;
 }
+
+const MAX_BUILDS = 64; // references inside its own folder that one tsconfig is read for; an import only a later one could map keeps its gap
 
 // Whether a tsconfig's `files`, `include` and `exclude` admit `path`, as
 // TypeScript reads them: no `files` and no `include` means everything under
@@ -511,6 +508,18 @@ export function discoverProjects(all: readonly string[], reader: RepoReader, loo
       }
     }
   };
+  // The builds of a tsconfig. A config is read once, however often it is referenced.
+  const builds = new Map<string, TsConfig | null>();
+  const buildsOf = (config: TsConfig): TsConfig[] => {
+    const inside = [...new Set(config.references)].filter((file) => file !== config.file && (config.dir === "" || file.startsWith(`${config.dir}/`)));
+    const out: TsConfig[] = [];
+    for (const file of inside.slice(0, MAX_BUILDS)) {
+      let build = builds.get(file);
+      if (build === undefined) builds.set(file, (build = readBuild(reader, file, known)));
+      if (build) out.push(build);
+    }
+    return out;
+  };
   const pyRoots = new Set<string>();
   const pyPackageDirs = new Set<string>(); // folders holding .py files
   for (const path of all) {
@@ -526,7 +535,7 @@ export function discoverProjects(all: readonly string[], reader: RepoReader, loo
       // tsconfig.json wins over jsconfig.json in one folder: that jsconfig.json is never read.
       const config = readTsconfig(reader, path, known, (clause) => gap(path, dir, "tsconfig", clause));
       if (config) {
-        config.builds = referencedBuilds(reader, config, known);
+        config.builds = buildsOf(config);
         model.tsconfigs.set(config.dir, config);
       }
     } else if (base === "pyproject.toml" || base === "setup.cfg" || base === "setup.py") {
