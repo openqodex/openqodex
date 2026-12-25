@@ -4009,6 +4009,7 @@ export function createWorld(input: ResolveInput): World {
       for (const imp of f.imports) {
         if (imp.reexport || imp.scoped || imp.star) continue;
         for (const n of imp.names) {
+          if (n.exportedOnly) continue;
           const k = typeKey(path, "js", { name: n.local, qualifier: null, line: imp.line, column: imp.column }, 0, true);
           if (k === null || k === "ext") continue;
           const ids = (classes.get(k.key)?.ids ?? []).filter((id) => {

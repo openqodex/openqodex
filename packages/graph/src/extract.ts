@@ -2001,6 +2001,19 @@ function jsExport(ctx: Ctx, node: Node): void {
   }
 }
 
+// Marks each imported name the file writes nowhere but where it imports it
+// and exports it again (`import type { T }`, then `export type { T }`).
+const NAMES = ["identifier", "type_identifier", "shorthand_property_identifier", "shorthand_property_identifier_pattern"];
+const PASSED_ON = new Set(["import_clause", "import_specifier", "export_specifier", "export_statement"]);
+function markExportedOnly(ctx: Ctx, root: Node): void {
+  const exported = new Set([ctx.defaultExport, ...ctx.exportsLocal.map((e) => e.local)]);
+  const names = ctx.imports.filter((i) => !i.reexport).flatMap((i) => i.names.filter((n) => exported.has(n.local)));
+  if (names.length === 0) return;
+  const only = new Set(names.map((n) => n.local));
+  for (const n of root.descendantsOfType(NAMES)) if (n && only.has(n.text) && !PASSED_ON.has(n.parent?.type ?? "")) only.delete(n.text);
+  for (const n of names) if (only.has(n.local)) n.exportedOnly = true;
+}
+
 function isDefaultExport(node: Node): boolean {
   return node.parent?.type === "export_statement" && node.parent.children.some((c) => c.type === "default");
 }
@@ -3776,6 +3789,7 @@ function extractJs(tree: Tree, lang: Lang, readers: readonly TreeVisitor[]): Fil
   // under another name, which the resolver reads from the export table.
   const exported = new Set(ctx.exportsLocal.filter((e) => e.local === e.exported).map((e) => e.local));
   for (const d of ctx.defs) if (d.topLevel && exported.has(d.name)) d.exported = true;
+  markExportedOnly(ctx, tree.rootNode);
   settleReturns();
   return ctx.facts();
 }

@@ -206,7 +206,7 @@ export function isFileFacts(v: unknown): v is FileFacts {
     isStr(i.spec) &&
     isInt(i.line) &&
     isInt(i.column) &&
-    isList(i.names, (n) => isObj(n) && isStr(n.imported) && isStr(n.local), 4096) &&
+    isList(i.names, (n) => isObj(n) && isStr(n.imported) && isStr(n.local) && optBool(n.exportedOnly), 4096) &&
     (i.namespace === null || isStr(i.namespace)) &&
     typeof i.star === "boolean" &&
     typeof i.reexport === "boolean" &&

@@ -273,7 +273,9 @@ export type ImportFact = {
   spec: string; // the specifier as written: "./x.js", ".models", "example.com/m/pkg", "lib/x"
   line: number;
   column: number;
-  names: { imported: string; local: string }[]; // "default" for a default import
+  // "default" for a default import. `exportedOnly`: the file writes the name
+  // nowhere else but where it exports it again (`export type { T }`).
+  names: { imported: string; local: string; exportedOnly?: boolean }[];
   namespace: string | null; // a local bound to the whole module
   star: boolean; // `export * from`, Python `from x import *`
   reexport: boolean; // `export ... from`
