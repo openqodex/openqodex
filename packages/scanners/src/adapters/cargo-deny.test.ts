@@ -82,8 +82,8 @@ describe("parseCargoDenyOutput", () => {
 
   it("an error cargo-deny logs fails the run, and a run with no summary is not clean (5)", () => {
     const error = JSON.stringify({ fields: { level: "ERROR", message: "failed to validate configuration file /tmp/x/deny.toml" }, type: "log" });
-    expect(parse(error).failure).toBe("failed to validate configuration file /tmp/x/deny.toml");
-    expect(parse("").failure).toBe("cargo-deny printed no result");
+    expect(parse(error).failure).toBe("cargo-deny stopped on Cargo.lock: failed to validate configuration file /tmp/x/deny.toml");
+    expect(parse("").failure).toBe("cargo-deny stopped on Cargo.lock: cargo-deny printed no result");
   });
 
   it("an advisory on a lockfile that cannot be read lands on line 1", () => {

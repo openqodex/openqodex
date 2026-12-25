@@ -237,7 +237,7 @@ export function parseKubeconformJson(
     if (!rel || rel === ".") continue;
     if (status === "statusError") {
       if (SCHEMA_TROUBLE.test(msg)) {
-        failed ??= msg;
+        failed ??= `could not read a Kubernetes schema: ${msg}`;
         continue;
       }
       // Not YAML, or a document with no kind or apiVersion: the finding

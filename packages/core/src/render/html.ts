@@ -40,6 +40,7 @@ import {
   seatsHeading,
   sentToPhrase,
   severityBreakdown,
+  turnsUnit,
   verdictLine,
   wholeRepoCoverageSummary,
 } from "./common.js";
@@ -293,7 +294,7 @@ function reviewerSentence(report: Report): string {
   const parts = [`${r.driver} ${r.version}`];
   if (typeof r.model === "string") parts.push(`model ${r.model}`);
   if (typeof r.effort === "string") parts.push(`effort ${r.effort}`);
-  parts.push(`${fixed((r.duration_ms ?? 0) / 1000, 0)} s`, plural(usage.turns ?? 0, "turn"));
+  parts.push(`${fixed((r.duration_ms ?? 0) / 1000, 0)} s`, plural(usage.turns ?? 0, ...turnsUnit(r.driver)));
   const corrections = correctionRounds(r);
   if (corrections > 0) parts.push(plural(corrections, "correction round"));
   const tokens = formatTokenUsage(usage.input_tokens, usage.output_tokens);
@@ -686,8 +687,9 @@ ${ran.length > 0 ? `<span class="names">${ran.map((s) => `<code>${text(s.scanner
 <ul><li><b>${doneSeats}</b> of <b>${report.seats.length}</b> finished</li><li>Side by side review</li></ul></li>`;
   } else if (completion?.contract === "openqodex-review-2" && completion.reviewer) {
     const r = completion.reviewer;
+    const [run, runs] = turnsUnit(r.driver);
     stepReview = `<li class="step"><span class="k">Reviewed</span><span class="v">1 <small>reviewer session</small></span>
-<ul><li><b>${group(r.usage.turns)}</b> ${r.usage.turns === 1 ? "turn" : "turns"}</li><li>${esc(formatDuration(r.duration_ms))} total</li></ul></li>`;
+<ul><li><b>${group(r.usage.turns)}</b> ${r.usage.turns === 1 ? run : runs}</li><li>${esc(formatDuration(r.duration_ms))} total</li></ul></li>`;
   } else if (completion?.contract === "openqodex-model-review-1") {
     const calls = completion.reviewer.calls;
     stepReview = `<li class="step"><span class="k">Reviewed</span><span class="v">1 <small>model reviewer</small></span>
@@ -1116,7 +1118,8 @@ ${
   if (sessions.length > 0) {
     kvItems.push(["Sessions", group(sessions.length)]);
   } else if (completion?.contract === "openqodex-review-2" && completion.reviewer) {
-    kvItems.push(["Turns", group(completion.reviewer.usage.turns)]);
+    const [, runs] = turnsUnit(completion.reviewer.driver);
+    kvItems.push([`${runs.charAt(0).toUpperCase()}${runs.slice(1)}`, group(completion.reviewer.usage.turns)]);
   } else if (completion?.contract === "openqodex-model-review-1") {
     kvItems.push(["Calls", group(completion.reviewer.calls)]);
   }
