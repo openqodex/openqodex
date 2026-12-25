@@ -59,6 +59,7 @@ export async function runBandit(args: {
   // come last, so at most one chunk holds both kinds and runs twice.
   const ordered = [...pyFiles.filter((p) => !isTestFile(p)), ...pyFiles.filter((p) => isTestFile(p))];
   const tool = args.tool;
+  const completed: StaticFinding[] = [];
   try {
     const findings = await runInChunks("bandit", ordered, BANDIT_TIMEOUT_MS, async (chunk, left) => {
       const deadline = Date.now() + left;
@@ -76,11 +77,11 @@ export async function runBandit(args: {
         }
       }
       return out;
-    });
+    }, completed);
     return { findings, error: null };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { findings: [], error: message };
+    return { findings: completed, error: message, failed: true };
   }
 }
 

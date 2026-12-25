@@ -130,6 +130,7 @@ export async function runSqlfluff(args: {
     const present = files.filter((f) => staged.has(f));
     // One process per chunk of files, so a whole-repo file list stays under
     // the argument limit; the findings of every chunk are merged.
+    const completed: StaticFinding[] = [];
     try {
       const findings = await runInChunks("sqlfluff", present, SQLFLUFF_TIMEOUT_MS, async (chunk, left) => {
         const stdout = await execSqlfluff(tool, cliArgs(chunk), stage.tree, left, stage.home);
@@ -139,11 +140,11 @@ export async function runSqlfluff(args: {
           const message = err instanceof Error ? err.message : String(err);
           throw new Error(`parse: ${message.slice(0, 200)}`);
         }
-      });
+      }, completed);
       return { findings, error: null };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      return { findings: [], error: message };
+      return { findings: completed, error: message, failed: true };
     }
   });
 }

@@ -92,6 +92,7 @@ export async function runOxlint(args: {
   if (!args.tool) return { findings: [], error: "not installed" };
 
   const tool = args.tool;
+  const completed: StaticFinding[] = [];
   try {
     // -c <owned> and --disable-nested-config: no repo config is loaded, at
     // the root or in any folder. A repo's .oxlintrc.json can name JavaScript
@@ -104,28 +105,25 @@ export async function runOxlint(args: {
     // of a group, so a whole-repo file list stays under the argument limit;
     // the findings of every run are merged.
     return await withOwnedConfig(args.scratch.temp, "oxlintrc.json", "{}\n", async (configPath) => {
-      const findings: StaticFinding[] = [];
       for (const [key, files] of oxlintGroups(jsFiles, args.facts)) {
         const flags = key === "" ? [] : key.split(",").map((plugin) => `--${plugin}-plugin`);
-        findings.push(
-          ...(await runInChunks("oxlint", files, OXLINT_TIMEOUT_MS, async (chunk, left) => {
-            const cliArgs = ["-c", configPath, "--disable-nested-config", ...flags, "--format=json", "--", ...chunk];
-            const stdout = await execOxlint(tool, cliArgs, args.repoDir, left);
-            try {
-              return parseOxlintJson(stdout);
-            } catch (err) {
-              const message = err instanceof Error ? err.message : String(err);
-              throw new Error(`parse: ${message.slice(0, 200)}`);
-            }
-          })),
-        );
+        await runInChunks("oxlint", files, OXLINT_TIMEOUT_MS, async (chunk, left) => {
+          const cliArgs = ["-c", configPath, "--disable-nested-config", ...flags, "--format=json", "--", ...chunk];
+          const stdout = await execOxlint(tool, cliArgs, args.repoDir, left);
+          try {
+            return parseOxlintJson(stdout);
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            throw new Error(`parse: ${message.slice(0, 200)}`);
+          }
+        }, completed);
       }
       const react = jsFiles.filter((p) => oxlintPlugins(p, args.facts).includes("react"));
-      return { findings, error: null, checked: react.length > 0 ? [{ token: OXLINT_EXHAUSTIVE_DEPS, files: react }] : [] };
+      return { findings: completed, error: null, checked: react.length > 0 ? [{ token: OXLINT_EXHAUSTIVE_DEPS, files: react }] : [] };
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { findings: [], error: message };
+    return { findings: completed, error: message, failed: true };
   }
 }
 

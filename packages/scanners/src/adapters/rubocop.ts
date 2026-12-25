@@ -93,6 +93,7 @@ export async function runRubocop(args: {
 }
 
 async function runRubocopOn(tool: ResolvedTool, repoDir: string, rubyFiles: string[], config: string, tempRoot: string): Promise<AdapterResult> {
+  const completed: StaticFinding[] = [];
   try {
     return await withOwnedConfig(tempRoot, "rubocop.yml", config, async (configPath, configDir) => {
       // rubocop also reads extra command-line arguments from a `.rubocop`
@@ -114,12 +115,12 @@ async function runRubocopOn(tool: ResolvedTool, repoDir: string, rubyFiles: stri
           const message = err instanceof Error ? err.message : String(err);
           throw new Error(`parse: ${message.slice(0, 200)}`);
         }
-      });
+      }, completed);
       return { findings, error: null };
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { findings: [], error: message };
+    return { findings: completed, error: message, failed: true };
   }
 }
 

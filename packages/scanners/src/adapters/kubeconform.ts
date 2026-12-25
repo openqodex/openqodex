@@ -112,6 +112,7 @@ export async function runKubeconform(args: {
   // One file per document, named by number; a file whose documents cannot
   // be told apart is handed whole.
   const staged = new Map<string, Staged>();
+  const completed: StaticFinding[] = [];
   try {
     for (const rel of files) {
       const text = texts.get(path.normalize(rel));
@@ -145,12 +146,12 @@ export async function runKubeconform(args: {
       }
       if (parsed.failed !== null) notes.push(parsed.failed);
       return parsed.findings;
-    });
+    }, completed);
     return { findings, error: notes.length > 0 ? notes[0]! : null };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     // A file whose report alone passes the limit is named as the repository names it.
-    return { findings: [], error: message.replace(/\b\d{6}\.yaml\b/g, (name) => staged.get(name)?.rel ?? name) };
+    return { findings: completed, error: message.replace(/\b\d{6}\.yaml\b/g, (name) => staged.get(name)?.rel ?? name), failed: true };
   } finally {
     await fs.rm(stage, { recursive: true, force: true }).catch(() => undefined);
   }

@@ -125,6 +125,7 @@ export async function runZizmor(args: {
   // One process per chunk of files, so a whole-repo file list stays under
   // the argument limit; the findings of every chunk are merged.
   const tool = args.tool;
+  const completed: StaticFinding[] = [];
   try {
     const findings = await runInChunks("zizmor", files, ZIZMOR_TIMEOUT_MS, async (chunk, left) => {
       const stdout = await execZizmor(tool, cliArgs(chunk), args.repoDir, left);
@@ -134,11 +135,11 @@ export async function runZizmor(args: {
         const message = err instanceof Error ? err.message : String(err);
         throw new Error(`parse: ${message.slice(0, 200)}`);
       }
-    });
+    }, completed);
     return { findings, error: null };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { findings: [], error: message };
+    return { findings: completed, error: message, failed: true };
   }
 }
 

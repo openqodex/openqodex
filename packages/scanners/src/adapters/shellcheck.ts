@@ -60,6 +60,7 @@ export async function runShellcheck(args: {
   // One process per chunk of files, so a whole-repo file list stays under
   // the argument limit; the findings of every chunk are merged.
   const tool = args.tool;
+  const completed: StaticFinding[] = [];
   try {
     const findings = await runInChunks("shellcheck", scripts, SHELLCHECK_TIMEOUT_MS, async (chunk, left) => {
       const stdout = await execShellcheck(tool, cliArgs(chunk), args.repoDir, left);
@@ -69,11 +70,11 @@ export async function runShellcheck(args: {
         const message = err instanceof Error ? err.message : String(err);
         throw new Error(`parse: ${message.slice(0, 200)}`);
       }
-    });
+    }, completed);
     return { findings, error: null };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { findings: [], error: message };
+    return { findings: completed, error: message, failed: true };
   }
 }
 

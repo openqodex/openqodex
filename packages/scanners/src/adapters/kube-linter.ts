@@ -161,6 +161,7 @@ export async function runKubeLinter(args: {
   } catch {
     // The plain spelling is enough.
   }
+  const completed: StaticFinding[] = [];
   try {
     const findings = await withOwnedConfig(args.scratch.temp, "kube-linter.yaml", KUBE_LINTER_CONFIG, (configPath) =>
       runInChunks("kube-linter", safeFileArgs(files), KUBE_LINTER_TIMEOUT_MS, async (chunk, left) => {
@@ -185,12 +186,12 @@ export async function runKubeLinter(args: {
           const message = err instanceof Error ? err.message : String(err);
           throw new Error(`parse: exit ${run.exitCode}, ${message.slice(0, 200)}`);
         }
-      }),
+      }, completed),
     );
     return { findings, error: null };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { findings: [], error: message };
+    return { findings: completed, error: message, failed: true };
   }
 }
 

@@ -31,6 +31,8 @@ import { composeIssue, failureClass, failureCode, noteScan, takePending } from "
 // The release build defines this; the source run needs it too.
 (globalThis as Record<string, unknown>).__OPENQODEX_VERSION__ = "0.0.0-test";
 
+// Offline, cargo-deny skips its run.
+delete process.env.OPENQODEX_OFFLINE;
 afterAll(removeTempDirs);
 
 // The draft's Diagnostic line for one failed scanner.

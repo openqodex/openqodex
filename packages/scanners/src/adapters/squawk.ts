@@ -94,6 +94,7 @@ export async function runSquawk(args: {
     // One process per chunk of files, so a whole-repo file list stays under
     // the argument limit; the findings of every chunk are merged.
     const cliArgs = (chunk: string[]): string[] => ["--reporter", "json", "-c", config, "--", ...chunk.map(globLiteral)];
+    const completed: StaticFinding[] = [];
     try {
       const findings = await runInChunks("squawk", files, SQUAWK_TIMEOUT_MS, async (chunk, left) => {
         const stdout = await execSquawk(tool, cliArgs(chunk), args.repoDir, left);
@@ -103,11 +104,11 @@ export async function runSquawk(args: {
           const message = err instanceof Error ? err.message : String(err);
           throw new Error(`parse: ${message.slice(0, 200)}`);
         }
-      });
+      }, completed);
       return { findings, error: null };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      return { findings: [], error: message };
+      return { findings: completed, error: message, failed: true };
     }
   };
   const own = await repoConfig(args.repoDir);

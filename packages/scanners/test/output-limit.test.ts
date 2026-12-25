@@ -2,6 +2,9 @@
 // output limit for the whole list, and is marked failed although each file
 // alone fits.
 //
+// A third one: one file's report alone passes the limit, and what the scanner
+// found in the other files is lost with it.
+//
 // The limits are 8 to 32 MB, so a stand-in for the tool prints 33 MB when it
 // gets several files and a clean report when it gets one. How the groups are
 // halved, merged and named is tested in src/exec.test.ts.
@@ -18,6 +21,8 @@ import { repoFacts } from "../src/detect.js";
 import { scratchAt } from "../src/scratch.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
+// Offline, kubeconform skips its run.
+delete process.env.OPENQODEX_OFFLINE;
 afterAll(removeTempDirs);
 
 const MANIFEST = "apiVersion: v1\nkind: Pod\nmetadata:\n  name: web\nspec:\n  containers: []\n";
@@ -68,6 +73,23 @@ process.stdout.write(given.length > 1 ? "x".repeat(33 * 1024 * 1024) : ${JSON.st
   );
   expect(listed).toBe(2);
   expect(result).toMatchObject({ findings: [], error: null });
+});
+
+// One finding in the first file of each case, as the scanner prints it.
+const FOUND: Partial<Record<BuiltinScanner, unknown>> = {
+  ruff: [{ code: "F821", message: "Undefined name", filename: "a.py", location: { row: 1, column: 1 }, end_location: { row: 1, column: 2 } }],
+  shellcheck: [{ file: "a.sh", line: 1, endLine: 1, column: 1, endColumn: 2, level: "error", code: 2086, message: "Double quote" }],
+  hadolint: [{ file: "a/Dockerfile", line: 1, column: 1, level: "error", code: "DL3006", message: "Always tag the version" }],
+};
+
+it.each(CASES.filter(([source]) => FOUND[source] !== undefined))("%s keeps what it found in the other files when one report alone passes the limit", async (source, files, text) => {
+  const { result } = await run(
+    source,
+    Object.fromEntries(files.map((rel) => [rel, text])),
+    `process.stdout.write(process.argv.some((arg) => arg.endsWith(${JSON.stringify(files[1])})) ? "x".repeat(33 * 1024 * 1024) : ${JSON.stringify(JSON.stringify(FOUND[source]))});`,
+  );
+  expect(result.findings.map((f) => f.filePath)).toEqual([files[0]]);
+  expect(result).toMatchObject({ failed: true, error: expect.stringContaining(files[1]!) });
 });
 
 it.each<[BuiltinScanner, Record<string, string>, string]>([

@@ -276,7 +276,7 @@ describe("Kubernetes and Rust scanner subprocesses", () => {
     }
     // The one Cargo just filled and the scan reads: on a machine with no
     // Cargo home yet, that is in this file's throwaway HOME (#233).
-    const cargoHome = process.env.CARGO_HOME ?? join(homedir(), ".cargo");
+    const cargoHome = process.env.CARGO_HOME || join(homedir(), ".cargo");
     // Every entry of the Cargo home with its kind, size and time.
     const listing = () =>
       Object.fromEntries(
