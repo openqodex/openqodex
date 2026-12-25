@@ -66,8 +66,10 @@ export type HonoFact =
   // the line it starts on: its scope key, its name, its parameters in
   // order (null for a pattern), and the scope around it.
   | (FrameworkFactBase & { kind: "fn"; key: number; name: string; params: (string | null)[]; scope: number })
-  // A parameter of a function with a type written as a name: `(app: Hono)`.
-  | (FrameworkFactBase & { kind: "param"; name: string; type: string[]; scope: number })
+  // A parameter of a function with a type written as a name, or as a union
+  // of names: `(app: Hono | OpenAPIHono)`. `null` and `undefined` are left
+  // out, and a type parameter is its constraint (`<T extends Hono>(app: T)`).
+  | (FrameworkFactBase & { kind: "param"; name: string; types: string[][]; scope: number })
   // The file is larger than MAX_SOURCE_BYTES and was not read.
   | (FrameworkFactBase & { kind: "too-large"; bytes: number })
   // The file has regions the parser could not read (the first at `line`).
@@ -293,10 +295,10 @@ export function reader(root: Node): FactReader<HonoFact> {
         const ann = node.childForFieldName("type")?.firstNamedChild ?? null;
         const id = pattern?.type === "identifier" ? identifierName(pattern.text) : null;
         if (id === null || !ann) return;
-        const named = typeName(ann);
         const owner = up(2);
+        const types = typeNames(ann, owner);
         // A function's parameter is in the function's own scope, the one just entered.
-        if (named) out.push({ kind: "param", ...pos(node), name: id, type: named, scope: owner && SCOPE_TYPES.has(owner.type) ? scope : owner ? owner.startPosition.row + 1 : 0 });
+        if (types) out.push({ kind: "param", ...pos(node), name: id, types, scope: owner && SCOPE_TYPES.has(owner.type) ? scope : owner ? owner.startPosition.row + 1 : 0 });
         return;
       }
     }
@@ -560,6 +562,38 @@ function keepRead(facts: HonoFact[], createRouteNames: ReadonlySet<string>, crea
   });
 }
 
+// The names a parameter's type is a union of (one for a type written as a
+// name), or null when some part of it is no name. `owner`: the function the
+// parameter is in, whose type parameters stand for their constraints.
+function typeNames(ann: Node, owner: Node | null): string[][] | null {
+  const out: string[][] = [];
+  const work = [ann];
+  // Each constraint may name another type parameter, so the walk is bounded.
+  for (let steps = 0; work.length > 0; steps++) {
+    if (steps >= MAX_ITEMS) return null;
+    const n = work.pop() as Node;
+    if (n.type === "union_type") {
+      work.push(...n.namedChildren);
+      continue;
+    }
+    if (n.type === "literal_type" && (n.text === "null" || n.text === "undefined")) continue;
+    const name = typeName(n);
+    if (!name) return null;
+    const bound = name.length === 1 ? constraintOf(owner, name[0] as string) : null;
+    if (bound) work.push(bound);
+    else out.unshift(name);
+  }
+  return out.length > 0 ? out : null;
+}
+
+// The constraint of a function's type parameter, looked for among its first
+// MAX_ITEMS, sibling by sibling, so a long list is not read again for every parameter.
+function constraintOf(owner: Node | null, name: string): Node | null {
+  let p = owner?.childForFieldName("type_parameters")?.firstNamedChild ?? null;
+  for (let i = 0; p && i < MAX_ITEMS; i++, p = p.nextNamedSibling) if (p.childForFieldName("name")?.text === name) return p.childForFieldName("constraint")?.firstNamedChild ?? null;
+  return null;
+}
+
 // A type written as a name or a qualified name: `Hono`, `hono.Hono`.
 function typeName(node: Node): string[] | null {
   const parts: string[] = [];
@@ -609,7 +643,7 @@ export function isHonoFact(v: unknown): v is HonoFact {
     case "fn":
       return Number.isInteger(f.key) && typeof f.name === "string" && Array.isArray(f.params) && f.params.length <= MAX_ITEMS && f.params.every((p) => p === null || typeof p === "string") && Number.isInteger(f.scope);
     case "param":
-      return typeof f.name === "string" && strings(f.type) && Number.isInteger(f.scope);
+      return typeof f.name === "string" && Array.isArray(f.types) && f.types.length > 0 && f.types.every((t) => strings(t) && t.length > 0) && Number.isInteger(f.scope);
     case "too-large":
       return Number.isInteger(f.bytes);
     case "syntax-error":
