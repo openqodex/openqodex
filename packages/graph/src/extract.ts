@@ -748,9 +748,12 @@ class Ctx {
     at.localTypes.set(name, def);
   }
 
-  // The enclosing definition, as an owner for a nested one.
+  // The enclosing definition, as an owner for a nested one. A route handler
+  // written in place is named after its path, which names no code: what it
+  // holds takes the owner of the code around it.
   ownerName(): string | null {
-    const def = this.caller();
+    let def = this.caller();
+    while (def >= 0 && this.defs[def]?.inlineIn !== undefined) def = this.defs[def]?.inlineIn as number;
     if (def < 0) return null;
     const d = this.defs[def] as DefFact;
     return d.owner ? `${d.owner}.${d.name}` : d.name;

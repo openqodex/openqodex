@@ -850,7 +850,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
     stage("frameworks");
 
     // ---------- removed, moved and the export surface ----------
-    const removed = removedSymbols(args.base?.files ?? [], baseFacts, resolved);
+    const removed = removedSymbols(args.base?.files ?? [], baseFacts, inputs, resolved);
     let exportsDiff: ImpactExportChange[] = [];
     if (args.base && args.base.files.length > 0 && !overBudget() && !overHeap()) {
       const compared = await compareWorlds({
@@ -1670,9 +1670,16 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
 // owner and name, or else exactly one definition with the same body under
 // another name (moved and renamed). impact.ts drops the move while a call
 // site still reaches the old place.
-function removedSymbols(files: ChangedFile[], baseDefs: Map<string, { file: string; facts: FileFacts }>, resolved: Resolved): Map<string, GraphNode[]> {
+function removedSymbols(files: ChangedFile[], baseDefs: Map<string, { file: string; facts: FileFacts }>, inputs: readonly FileInput[], resolved: Resolved): Map<string, GraphNode[]> {
   const keyOf = (n: GraphNode) => `${n.kind}\0${ownerOf(n.id)}\0${n.name}`;
   const baseKey = (d: DefFact) => `${d.kind}\0${d.owner ?? ""}\0${d.name}`;
+  // A definition held by a callback has no owner to tell it from one at the
+  // top of the file (`load` in a route handler, and `load`). Only its own
+  // scope can name it, so it never stands in for the one other code names.
+  const changed = new Set(files.map((f) => f.path));
+  const held = new Set<string>();
+  for (const i of inputs) if (changed.has(i.path)) for (const d of i.facts.defs) if (d.owner === null && !d.topLevel) held.add(symbolId(i.path, d));
+  const standsIn = (d: DefFact, n: GraphNode) => !d.topLevel || !held.has(n.id);
   // Definitions the change added: in an added file, and in any other changed
   // file those its base version did not have. A file whose base version was
   // not read gained nothing that can be known.
@@ -1693,17 +1700,17 @@ function removedSymbols(files: ChangedFile[], baseDefs: Map<string, { file: stri
   const removed = new Map<string, GraphNode[]>();
   for (const [path, base] of baseDefs) {
     const renamed = base.file !== path;
-    const now = new Map<string, GraphNode>();
-    for (const n of resolved.defsByFile.get(path) ?? []) if (!now.has(keyOf(n))) now.set(keyOf(n), n);
+    const now = new Map<string, GraphNode[]>();
+    for (const n of resolved.defsByFile.get(path) ?? []) (now.get(keyOf(n)) ?? now.set(keyOf(n), []).get(keyOf(n)))?.push(n);
     const gone: GraphNode[] = [];
     for (const d of base.facts.defs) {
       // A function written in place is no symbol another file names: never a removed one.
       if (d.inlineIn !== undefined) continue;
-      let to = now.get(baseKey(d));
+      let to = now.get(baseKey(d))?.find((n) => standsIn(d, n));
       if (to && !renamed) continue;
       let byBody = false;
       if (!to) {
-        const elsewhere = (gained.get(baseKey(d)) ?? []).filter((n) => n.file !== path);
+        const elsewhere = (gained.get(baseKey(d)) ?? []).filter((n) => n.file !== path && standsIn(d, n));
         if (new Set(elsewhere.map((n) => n.file)).size === 1) to = elsewhere[0];
       }
       if (!to && d.bodyHash) {
