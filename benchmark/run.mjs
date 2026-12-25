@@ -707,7 +707,9 @@ async function prepareRunBuild(o, date) {
   // names a second one, which publish-run.mjs would then refuse for good.
   const resumes = o.resume || o.addRepeats !== null;
   if (!resumes && ["samples", "manifest.json"].some((f) => existsSync(join(out, f)))) throw new Error(`${out} already holds a run (a manifest or samples); pass --resume to finish it, or --out for a new folder`);
-  const { harness: started = null, package: startedWith = null } = (resumes ? readJson(join(out, "manifest.json"))?.build : null) ?? {};
+  const earlier = resumes ? readJson(join(out, "manifest.json")) : null;
+  const started = earlier?.build?.harness ?? null;
+  const startedWith = earlier?.package?.spec ?? earlier?.build?.package ?? null;
   if (startedWith !== null && startedWith !== packageRecord.spec) throw new Error(`${out} was started with ${startedWith}, not ${packageRecord.spec}; name the same --package to resume it`);
   if (started !== null && started !== build.harness) throw new Error(`${out} was started by the harness commit ${started}; check out that commit, and name the same --package, to resume it`);
   return { pkg, build, packageRecord, out, registryAnswer };

@@ -163,9 +163,10 @@ it("an edit to the harness, or to a committed access line, is still a dirty chec
 it("a run is resumed only on the harness commit and the package its manifest names, and a folder that holds a run takes no new one", () => {
   const cache = cacheWithPackage();
   const head = git(benchRoot, "rev-parse", "HEAD").trim();
-  const start = (build, ...flags) => {
+  const start = (build, ...flags) => startFrom({ build }, ...flags);
+  const startFrom = (manifest, ...flags) => {
     const out = tempDir("oq-release-package-resume-");
-    writeFileSync(join(out, "manifest.json"), JSON.stringify({ build }));
+    writeFileSync(join(out, "manifest.json"), JSON.stringify(manifest));
     const r = spawnSync(process.execPath, [join(benchRoot, "run.mjs"), "--package", "npm:9.9.9", "--cases", "ts-removed-export", "--reviewers", "claude", "--max-usd", "1", "--max-minutes", "60", "--dry-run", ...flags, "--out", out], { encoding: "utf8", env: { ...process.env, OPENQODEX_BENCH_CACHE: cache } });
     return { status: r.status, said: `${r.stdout}${r.stderr}` };
   };
@@ -175,6 +176,10 @@ it("a run is resumed only on the harness commit and the package its manifest nam
   const release = start({ harness: head, package: "npm:9.9.8" }, "--resume");
   expect(release.status).toBe(2);
   expect(release.said, "a resume with another package was not refused").toContain("was started with npm:9.9.8, not npm:9.9.9");
+  // A local build's manifest names its package beside the build.
+  const local = startFrom({ build: { commit: head }, package: { spec: "local" } }, "--resume");
+  expect(local.status).toBe(2);
+  expect(local.said, "a local run was resumed with a package").toContain("was started with local, not npm:9.9.9");
   const occupied = start({ harness: head, package: "npm:9.9.9" });
   expect(occupied.status).toBe(2);
   expect(occupied.said, "a new run was admitted to a folder that holds one").toContain("already holds a run");
