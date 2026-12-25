@@ -160,6 +160,100 @@ const files: Record<string, string> = {
   "src/base.ts": ['import { Hono } from "hono";', "export const base = new Hono();", "export default base;"].join("\n"),
   "src/v1.ts": ['import { base } from "./base";', 'export const v1 = base.basePath("/v1");'].join("\n"),
   "src/on-exported.ts": ['import { made } from "./made";', 'import { v1 } from "./v1";', 'import { health } from "./handlers";', 'made.get("/m", health);', 'v1.get("/r", health);'].join("\n"),
+  // Types that stand for Hono, in one file; routes on parameters typed by
+  // them in files that import nothing of Hono. Each was dropped with no
+  // unknown (issue 359).
+  "src/types.ts": [
+    'import type { Hono } from "hono";',
+    'import type { OpenAPIHono } from "@hono/zod-openapi";',
+    'import type { Router } from "express";',
+    "export type App = Hono<{ Bindings: { KEY: string } }>;",
+    "export type Mixed = App & { version: string };",
+    "export interface Extended extends OpenAPIHono {}",
+    "export type Either = Hono | OpenAPIHono;",
+    "export type Web = Router;",
+    "export type Client = { get(path: string, options: unknown): void };",
+    "export class Cache2 {",
+    "  get(_path: string, _fallback: unknown): void {}",
+    "}",
+  ].join("\n"),
+  "src/barrel.ts": 'export type { App as Renamed } from "./types";\n',
+  "src/stands.ts": [
+    'import type { App, Extended, Mixed } from "./types";',
+    'import type { Renamed } from "./barrel";',
+    'import { health } from "./handlers";',
+    "type Local = App;",
+    'export function a(r: App) { r.get("/imported", health); }',
+    'export function b(r: Local) { r.get("/local", health); }',
+    'export function c(r: Renamed) { r.get("/barrel", health); }',
+    'export function d(r: Mixed) { r.get("/intersection", health); }',
+    'export function e(r: Extended) { r.get("/interface", health); }',
+    'export function f<T extends App>(r: T) { r.get("/parameter", health); }',
+    'export function g(r: App | Extended | undefined) { r?.get("/skipped", health); r.get("/union", health); }',
+  ].join("\n"),
+  // Types the plugin cannot follow and that may be Hono's, one per function.
+  "src/may-stand.ts": [
+    'import type { App, Either, Web } from "./types";',
+    'import type { Lost } from "@/lost";',
+    'import { createRouter } from "./factory";',
+    'import { health } from "./handlers";',
+    "const made = createRouter();",
+    "type Made = typeof made;",
+    "type Returned = ReturnType<typeof createRouter>;",
+    'export function a(r: Either) { r.get("/a", health); }',
+    'export function b(r: Made) { r.get("/b", health); }',
+    'export function c(r: Returned) { r.get("/c", health); }',
+    'export function d(r: ReturnType<typeof createRouter>) { r.get("/d", health); }',
+    'export function e(r: Lost) { r.get("/e", health); }',
+    'export function f(r: Either | Web) { r.get("/f", health); }',
+    'export function g(r: Omit<App, "fire">) { r.get("/g", health); }',
+  ].join("\n"),
+  // Ordinary functions with a `get`, a `put` or a `use`: no Hono value, so no unknown.
+  "src/ordinary.ts": [
+    'import type { Cache2, Client, Web } from "./types";',
+    'import type { Router } from "express";',
+    'import { health } from "./handlers";',
+    'export function a(r: Web) { r.get("/a", health); }',
+    'export function b(r: Client) { r.get("/b", health); }',
+    'export function c(r: Cache2) { r.get("/c", health); }',
+    'export function d(r: Cache) { r.put("/d", health); }',
+    'export function e(r: Client | Cache2) { r.get("/e", health); }',
+    'export function f<T extends Client>(r: T) { r.get("/f", health); }',
+    'export function g(r) { r.get("/g", { timeout: 5 }); }',
+    'export class Setup { h(r: Router) { r.use(health); r.get("/h", health); } }',
+  ].join("\n"),
+  // A typed parameter of a method, and of a function with no name.
+  "src/unnamed.ts": [
+    'import { Hono } from "hono";',
+    'import { health } from "./handlers";',
+    "export class Users {",
+    "  register(app: Hono) {",
+    '    app.get("/method", health);',
+    "    const sub = new Hono();",
+    '    sub.get("/sub", health);',
+    '    app.route("/users", sub);',
+    "  }",
+    "}",
+    "export default (app: Hono) => {",
+    '  app.get("/arrow", health);',
+    "};",
+  ].join("\n"),
+  // A createRoute object that spreads another: a key written after the
+  // spread wins, one before it may be overwritten, one not written may come
+  // from it.
+  "src/spread.ts": [
+    'import { createRoute, OpenAPIHono } from "@hono/zod-openapi";',
+    'import { health } from "./handlers";',
+    'import { base, key } from "./spread-base";',
+    "export const spread = new OpenAPIHono();",
+    'spread.openapi(createRoute({ ...base, method: "get", path: "/after" }), health);',
+    'spread.openapi(createRoute({ method: "get", path: "/before", ...base }), health);',
+    'spread.openapi(createRoute({ method: "get", ...base, path: "/between" }), health);',
+    'spread.openapi(createRoute({ ...base, path: "/missing" }), health);',
+    'spread.openapi(createRoute({ method: "get", path: "/computed", [key]: "/other" }), health);',
+    'spread.openapi(createRoute({ method: "get", path: "/first", tags: ["x"], path: "/last" }), health);',
+  ].join("\n"),
+  "src/spread-base.ts": 'export const base = { method: "post", path: "/base" } as const;\nexport const key = "path";\n',
 };
 
 let root: string;
@@ -301,5 +395,38 @@ describe("the Hono plugin on a second review's findings", () => {
     expect(await kept(files["src/express-like.ts"] as string)).toContain("param router");
     expect((await kept(files["src/express-like.ts"] as string)).filter((k) => k.startsWith("value"))).toEqual([]);
     expect(await kept(files["src/made.ts"] as string)).toEqual(["value made"]);
+  });
+});
+
+describe("the Hono plugin on types that stand for Hono (issue 359)", () => {
+  const listed = (file: string) => regs(file).map((r) => `${r.methods.join(",")} ${r.pattern} ${r.app ?? "unmounted"}`).sort();
+  const lines = (file: string, affects: FrameworkUnknown["affects"][number]) => gaps(file).filter((u) => u.affects.includes(affects)).map((u) => u.site?.line);
+
+  it("never drops a route on a parameter typed by an alias, an intersection, an interface, a type parameter or a union that stands for Hono", () => {
+    expect(listed("src/stands.ts")).toEqual(["/barrel", "/imported", "/interface", "/intersection", "/local", "/parameter", "/union"].map((p) => `GET ${p} unmounted`).concat("GET /skipped unmounted").sort());
+    // The caller decides where each lands, so each is an unknown too.
+    expect([...new Set(lines("src/stands.ts", "mounts"))]).toEqual([5, 6, 7, 8, 9, 10, 11]);
+  });
+
+  it("names a route as unknown when the parameter's type may be Hono's and cannot be followed, instead of dropping it", () => {
+    expect(regs("src/may-stand.ts")).toEqual([]);
+    expect(lines("src/may-stand.ts", "handles")).toEqual([8, 9, 10, 11, 12, 13, 14]);
+  });
+
+  it("stays quiet on ordinary functions whose parameter has a get, a put or a use and is no Hono value", () => {
+    expect(regs("src/ordinary.ts")).toEqual([]);
+    expect(gaps("src/ordinary.ts")).toEqual([]);
+  });
+
+  it("never drops a route on a typed parameter of a method or of a function with no name, nor lists a router mounted there as an application", () => {
+    expect(listed("src/unnamed.ts")).toEqual(["GET /arrow unmounted", "GET /method unmounted", "GET /sub unmounted"]);
+    expect(lines("src/unnamed.ts", "mounts")).toEqual([8, 5, 12]);
+  });
+});
+
+describe("the Hono plugin on a createRoute object that spreads another (issue 364)", () => {
+  it("lists a route only when nothing after its method and path may overwrite them, and names every other as unknown", () => {
+    expect(regs("src/spread.ts").map((r) => `${r.site.line} ${r.methods.join(",")} ${r.pattern}`)).toEqual(["5 GET /after", "10 GET /last"]);
+    expect(gaps("src/spread.ts").filter((u) => u.cause === "dynamic" && u.affects.includes("handles")).map((u) => u.site?.line)).toEqual([6, 7, 8, 9]);
   });
 });
