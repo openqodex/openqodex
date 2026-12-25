@@ -140,7 +140,7 @@ Claude Code and Codex also review AACR-Bench's development pull requests, with t
 node benchmark/run.mjs --suite aacr --subset dev-smoke --graph on --max-usd 10 --max-minutes 60 --wave <wave>
 ```
 
-Each review gets the merge base as a commit and the pull request's change uncommitted, as for a planted case. The run scores it against the same saved truth as a model review. `--graph` and `--web` work as for planted cases. With `--web on`, the reviewer can read the pull request's review comments, which are the truth. A pull request case's checkout can be large, so it is removed when its review ends.
+Each review gets the merge base as a commit and the pull request's change uncommitted, as for a planted case. The run scores it against the same saved truth as a model review. `--graph` works as for planted cases. `--web on` is refused with exit 2 for every pull request suite. With it, the reviewer could open the pull request and read the answers it is scored on. A pull request case's checkout can be large, so it is removed when its review ends.
 
 ### Model reviewers: the server path
 

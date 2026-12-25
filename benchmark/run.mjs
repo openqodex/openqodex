@@ -219,7 +219,9 @@
 //    scannersComplete false and each missing scanner, and the run is never
 //    accepted.
 // 19. The reviewer reads the cases' truth on the web (every case and its
-//    discussion is public): web access is off unless --web on is given.
+//    discussion is public): web access is off unless --web on is given, and
+//    --web on is refused for every suite of pull request cases, whose own
+//    pages hold the comments the review is scored on.
 // 20. A run's reviews are compared under different loop changes: --change
 //    records the reviewer-loop change id the run measures, and a resume
 //    with another is refused.
@@ -508,6 +510,8 @@ function parseArgs(argv) {
   if (o.graph.some((g) => g !== "off" && g !== "on")) throw new Error("--graph takes off, on or off,on");
   if (o.reviewers.some((r) => r !== "claude" && r !== "codex" && r !== "control" && !isModelReviewer(r))) throw new Error("--reviewers takes claude, codex, control, or model reviewers (model:<deployment>, model:scripted)");
   if (o.web !== "on" && o.web !== "off") throw new Error("--web takes on or off");
+  // Every suite that is not authored here holds public pull requests (failure 19).
+  if (o.web === "on" && o.real) throw new Error(`--web on: the ${o.suite} cases are public pull requests, so the reviewer could open the answers it is scored on; run them with --web off`);
   if (o.model !== null && o.reviewers.includes("codex")) {
     throw new Error("--model cannot be used with Codex: the Codex reviewer runs with --ignore-user-config and takes no model setting; run without --model, and the run records the model Codex names in its own output");
   }
