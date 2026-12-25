@@ -152,7 +152,7 @@ const configReviewer = (config) => String(config).replace(/-graph-(on|off)$/, ""
 // attempts (lib/score.mjs scoreJob, plus budgetRefused and
 // undeliveredComplete) on the repeats picked. caseIds and repeats are read
 // from the jobs.
-export function makeSide({ runId, suite = "planted", split = "dev", splitHash = null, path = "laptop", reviewer = null, model = null, servedModel = null, config, rules, build = null, groups = null, jobs, causes = null }) {
+export function makeSide({ runId, suite = "planted", split = "dev", splitHash = null, path = "laptop", reviewer = null, model = null, servedModel = null, effort = null, config, rules, build = null, groups = null, jobs, causes = null }) {
   return {
     runId,
     suite,
@@ -163,6 +163,7 @@ export function makeSide({ runId, suite = "planted", split = "dev", splitHash = 
     reviewer: reviewer ?? configReviewer(config),
     model,
     servedModel,
+    effort,
     config,
     rules,
     build,
@@ -185,6 +186,7 @@ export function pairProblems(parent, candidate) {
   if (parent.path !== candidate.path) out.push(`the paths differ: ${parent.path} then ${candidate.path}`);
   if (parent.reviewer !== candidate.reviewer) out.push(`the reviewers differ: ${parent.reviewer} then ${candidate.reviewer}`);
   if ((parent.model ?? null) !== (candidate.model ?? null)) out.push(`the models differ: ${parent.model} then ${candidate.model}`);
+  if (parent.effort !== candidate.effort) out.push(`the reviewer efforts differ: ${parent.effort ?? "default"} then ${candidate.effort ?? "default"}`);
   out.push(...rulesDifferences(parent.rules, candidate.rules));
   const a = parent.caseIds.join("\n");
   const b = candidate.caseIds.join("\n");
@@ -413,6 +415,7 @@ export function loadSides({ run, specs = null, repeats = null, decisions = { lin
       reviewer,
       model: info?.model ?? null,
       servedModel: info?.servedModel ?? null,
+      effort: m.review?.effort ?? null,
       config,
       rules: { version: score.rules.version, hash: score.rules.hash },
       build: score.build,

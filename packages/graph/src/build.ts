@@ -508,7 +508,7 @@ export async function buildGraph(args: BuildArgs): Promise<Graph> {
   const hasChange = (args.files?.length ?? 0) > 0 || args.base !== undefined;
   let eligible = 0;
   let filesRead = 0;
-  const searchReserve = () => (hasChange ? Math.min(MAX_SEARCH_MS, budgetMs * 0.1, SEARCH_MS * Math.max(0, eligible - filesRead)) : 0);
+  const searchReserve = () => (hasChange ? Math.min(args.maxSearchMs ?? MAX_SEARCH_MS, budgetMs * 0.1, SEARCH_MS * Math.max(0, eligible - filesRead)) : 0);
   const readDeadline = () => deadline - Math.max(filesRead * RESOLVE_MS, budgetMs * RESOLVE_SHARE) - searchReserve();
   const overRead = () => now() > readDeadline();
   const reasons: string[] = [];

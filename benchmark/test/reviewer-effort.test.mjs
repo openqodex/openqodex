@@ -20,6 +20,7 @@ import { validateRunManifest } from "../lib/comparison.mjs";
 import { groupKeys, scoreHash } from "../lib/index.mjs";
 import { laptopInvocation, laptopReviewArgs, resumeProblems } from "../lib/runner.mjs";
 import { runDifferences } from "../lib/score.mjs";
+import { makeSide, pairProblems } from "../loop/compare.mjs";
 import { runFlags } from "../loop.mjs";
 
 const RUN = join(repoRoot, "benchmark/run.mjs");
@@ -48,6 +49,13 @@ describe("the run's laptop reviewer effort", () => {
     expect(lines(run("medium"), run("high"))).toHaveLength(1);
     expect(lines(run("high"), run(null))).toHaveLength(1);
     expect(lines(run(null), run(null))).toEqual([]);
+  });
+
+  it("3. the reviewer loop pairs no two sides made with different efforts", () => {
+    const side = (runId, effort) => makeSide({ runId, effort, config: "claude-graph-on", rules: { version: 5, hash: "r" }, jobs: [{ caseId: "a", repeat: 1 }] });
+    expect(pairProblems(side("one", "medium"), side("two", "high"))).toEqual(["the reviewer efforts differ: medium then high"]);
+    expect(pairProblems(side("one"), side("two", "high"))).toEqual(["the reviewer efforts differ: default then high"]);
+    expect(pairProblems(side("one", "high"), side("two", "high"))).toEqual([]);
   });
 
   it("4. refuses an unknown effort value, and the flag for the control, a model reviewer, or scan", () => {
