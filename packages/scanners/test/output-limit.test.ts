@@ -36,6 +36,8 @@ const CASES: [BuiltinScanner, string[], string, string][] = [
   ["actionlint", [".github/workflows/a.yml", ".github/workflows/b.yml"], "on: push\n", "[]"],
   ["zizmor", [".github/workflows/a.yml", ".github/workflows/b.yml"], "on: push\n", "[]"],
   ["kube-linter", ["a.yaml", "b.yaml"], MANIFEST, '{"Reports":[]}'],
+  ["kubeconform", ["a.yaml", "b.yaml"], MANIFEST, '{"resources":[]}'],
+  ["semgrep", ["a.ts", "b.ts"], "export {};\n", '{"results":[]}'],
 ];
 
 // A stand-in for the tool that runs `script`, and the adapter's run with it.
@@ -60,7 +62,8 @@ it.each(CASES)("%s scans smaller groups when the whole list passes its output li
   const { listed, result } = await run(
     source,
     Object.fromEntries(files.map((rel) => [rel, text])),
-    `const given = process.argv.filter((arg) => ${JSON.stringify(files)}.some((file) => arg.endsWith(file)));
+    // kubeconform gets numbered copies (000001.yaml).
+    `const given = process.argv.filter((arg) => ${JSON.stringify(files)}.some((file) => arg.endsWith(file)) || /^\\d{6}\\.yaml$/.test(arg));
 process.stdout.write(given.length > 1 ? "x".repeat(33 * 1024 * 1024) : ${JSON.stringify(clean)});`,
   );
   expect(listed).toBe(2);
@@ -74,4 +77,10 @@ it.each<[BuiltinScanner, Record<string, string>, string]>([
   const { result } = await run(source, repo, `process.stdout.write('{"warnings":["' + "x".repeat(33 * 1024 * 1024));`);
   expect(result.findings).toEqual([]);
   expect(result.error).toContain(`${name} printed more output than the limit allows`);
+});
+
+it("kubeconform names the file in the repository whose report alone passes the limit, not its numbered copy", async () => {
+  const { result } = await run("kubeconform", { "a.yaml": MANIFEST, "deploy/b.yaml": MANIFEST }, `const given = process.argv.filter((arg) => /^\\d{6}\\.yaml$/.test(arg));
+process.stdout.write(given.includes("000002.yaml") ? "x".repeat(33 * 1024 * 1024) : '{"resources":[]}');`);
+  expect(result.error).toBe("kubeconform printed more output than the limit allows for deploy/b.yaml");
 });

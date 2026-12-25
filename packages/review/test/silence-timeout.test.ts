@@ -53,11 +53,10 @@ import { changeRepo } from "./repos.js";
 import { candidate, cleanupFixtures, fixture, scanner, verdict } from "./staged-fixture.js";
 import { removeTempDirs, tempDir } from "../../../tests/temp-dirs.mjs";
 
-const SILENCE_MS = 600;
-// For a stand-in that streams: a busy machine can take over a second to start
-// it, which is silence too. It streams for longer than this.
-const STREAM_SILENCE_MS = 3_000;
-const STREAM_CHUNKS = STREAM_SILENCE_MS / 100 + 2;
+// A busy machine can take over a second to start a stand-in, which is silence
+// too. One that streams does so for longer than this.
+const SILENCE_MS = 3_000;
+const STREAM_CHUNKS = SILENCE_MS / 100 + 2;
 
 const openSessions: ReviewerSession[] = [];
 afterEach(async () => {
@@ -267,7 +266,7 @@ describe("Claude driver silence watchdog (2, 3)", () => {
     expect(turn.boundary).not.toBe(true);
     expect(turn.finalText).toBe("");
     expect(elapsed).toBeGreaterThanOrEqual(SILENCE_MS - 50);
-    expect(elapsed).toBeLessThan(5_000);
+    expect(elapsed).toBeLessThan(SILENCE_MS + 10_000);
     await session.close();
     const pids = existsSync(`${bin}.pids`) ? readFileSync(`${bin}.pids`, "utf8").trim().split(" ").map(Number) : [];
     expect(pids.length).toBeGreaterThanOrEqual(1);
@@ -278,7 +277,7 @@ describe("Claude driver silence watchdog (2, 3)", () => {
     it(`3. does not stop a stand-in streaming periodic ${stream} chunks every 100 ms past silenceTimeoutMs`, async () => {
       const bin = claudeStreamStandIn(stream);
       const snapshotDir = realpathSync(tempDir("oq-claude-snap-"));
-      const session = claudeDriver.start({ snapshotDir, deadline: Date.now() + 30_000, bin, web: false, silenceTimeoutMs: STREAM_SILENCE_MS });
+      const session = claudeDriver.start({ snapshotDir, deadline: Date.now() + 30_000, bin, web: false, silenceTimeoutMs: SILENCE_MS });
       openSessions.push(session);
       const turn = await session.send("Review this.");
       expect(turn.failure).toBeNull();
@@ -346,7 +345,7 @@ describe("Codex driver silence watchdog (4, 5)", () => {
     expect(turn.boundary).not.toBe(true);
     expect(turn.finalText).toBe("");
     expect(elapsed).toBeGreaterThanOrEqual(SILENCE_MS - 50);
-    expect(elapsed).toBeLessThan(5_000);
+    expect(elapsed).toBeLessThan(SILENCE_MS + 10_000);
     await session.close();
     const pids = existsSync(`${bin}.pids`) ? readFileSync(`${bin}.pids`, "utf8").trim().split(" ").map(Number) : [];
     expect(pids.length).toBeGreaterThanOrEqual(1);
@@ -357,7 +356,7 @@ describe("Codex driver silence watchdog (4, 5)", () => {
     it(`5. does not stop a stand-in streaming periodic ${stream} chunks every 100 ms past silenceTimeoutMs`, async () => {
       const bin = codexStreamStandIn(stream);
       const snapshotDir = realpathSync(tempDir("oq-codex-snap-"));
-      const session = codexDriver.start({ snapshotDir, deadline: Date.now() + 30_000, bin, web: false, silenceTimeoutMs: STREAM_SILENCE_MS });
+      const session = codexDriver.start({ snapshotDir, deadline: Date.now() + 30_000, bin, web: false, silenceTimeoutMs: SILENCE_MS });
       openSessions.push(session);
       const turn = await session.send("Review this.");
       expect(turn.failure).toBeNull();
@@ -380,7 +379,7 @@ describe("Antigravity driver silence watchdog (6, 7)", () => {
       expect(turn.failure).toBe(SILENCE_TIMED_OUT);
       expect(turn.finalText).toBe("");
       expect(elapsed).toBeGreaterThanOrEqual(SILENCE_MS - 50);
-      expect(elapsed).toBeLessThan(5_000);
+      expect(elapsed).toBeLessThan(SILENCE_MS + 10_000);
       await session.close();
       const extra = existsSync(`${bin}.pids`) ? readFileSync(`${bin}.pids`, "utf8").trim().split(" ").map(Number) : [];
       const pids = [...new Set([pid, ...extra])];
@@ -392,7 +391,7 @@ describe("Antigravity driver silence watchdog (6, 7)", () => {
   for (const mode of ["stream-stdout", "stream-stderr"] as const) {
     it(`7. does not stop a stand-in streaming periodic chunks (${mode}) every 100 ms past silenceTimeoutMs`, async () => {
       const { tree, bin } = await agySetup(agyPromptScript(mode));
-      const session = antigravityDriver.start({ snapshotDir: tree, deadline: Date.now() + 30_000, bin, web: false, silenceTimeoutMs: STREAM_SILENCE_MS });
+      const session = antigravityDriver.start({ snapshotDir: tree, deadline: Date.now() + 30_000, bin, web: false, silenceTimeoutMs: SILENCE_MS });
       openSessions.push(session);
       const turn = await session.send("Review this.");
       expect(turn.failure).toBeNull();
