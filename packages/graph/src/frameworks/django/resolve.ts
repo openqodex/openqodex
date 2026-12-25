@@ -668,7 +668,7 @@ export function resolveDjango(index: Index, apps: readonly Detection[]): PluginO
       const k = `${app ?? "-"}\0${file}`;
       if (!unreadTables.has(k)) {
         unreadTables.add(k);
-        out.gap({ site: { file, line: 1, column: 0 }, scope, affects: ["handles", "mounts"], cause: "file-not-parsed", name: null, note: `${file} was not read, so routes defined in it are not listed` });
+        out.gap({ site: { file, line: 1, column: 0 }, scope: app ? { app } : { project: index.projectOf(file) }, affects: ["handles", "mounts"], cause: "file-not-parsed", name: null, note: `${file} was not read, so routes defined in it are not listed` });
       }
       return;
     }

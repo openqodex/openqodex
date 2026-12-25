@@ -155,8 +155,7 @@ import type { TreeVisitor } from "./walk.js";
 // carry their declaration position and scoped type bindings (#261); computed-name
 // class methods prove `this` and set instanceInit (#360); Go type assertions
 // resolve receiver and local value types (#406).
-// 58: Java `@interface` declarations are marked with `annotation: true`; a
-// TypeScript interface with a call signature keeps what a call of it returns
+// 58: a TypeScript interface with a call signature keeps what a call of it returns
 // (`results`, #382); an imported name the file only exports again says so
 // (`exportedOnly`, #383); a definition inside a route handler written in place
 // has the owner of the code around the handler, never the route's label (#393).
@@ -3877,23 +3876,6 @@ function pyAbstract(fn: Node): boolean {
   return decorators.some((d) => /(^|\.)abstractmethod$/.test(d.namedChildren[0]?.text ?? ""));
 }
 
-function pyDecorators(fn: Node): string[] {
-  if (fn.parent?.type !== "decorated_definition") return [];
-  const out: string[] = [];
-  for (const c of fn.parent.namedChildren) {
-    if (c.type !== "decorator") continue;
-    if (out.length >= 64) break;
-    let expr: Node | null = c.namedChildren[0] ?? null;
-    if (expr?.type === "call") expr = expr.childForFieldName("function");
-    if (expr?.type === "identifier") out.push(expr.text);
-    else if (expr?.type === "attribute") {
-      const attr = expr.childForFieldName("attribute");
-      if (attr) out.push(attr.text);
-    }
-  }
-  return out;
-}
-
 function pyStatic(fn: Node): boolean {
   return fn.parent?.type === "decorated_definition" && fn.parent.namedChildren.some((c) => c.type === "decorator" && c.namedChildren[0]?.text === "staticmethod");
 }
@@ -4092,10 +4074,6 @@ function extractPython(tree: Tree, readers: readonly TreeVisitor[]): FileFacts {
               return r ? [r] : undefined;
             })(),
             ...(isMethod && pyAbstract(node) ? { abstract: true } : {}),
-            ...(() => {
-              const decorators = isMethod ? pyDecorators(node) : [];
-              return decorators.length > 0 ? { decorators } : {};
-            })(),
             ...(params.some((x) => x !== "") ? { params } : {}),
           },
           span,
@@ -5282,10 +5260,9 @@ function extractJava(tree: Tree, readers: readonly TreeVisitor[]): FileFacts {
     // An interface's `extends` are all its bases.
     take(node.namedChildren.find((c) => c.type === "extends_interfaces")?.namedChildren[0]);
     enteringTypeParams = null;
-    const annotation = node.type === "annotation_type_declaration";
-    const iface = node.type === "interface_declaration" || annotation;
+    const iface = node.type === "interface_declaration" || node.type === "annotation_type_declaration";
     const fields: Record<string, TypeRef> = {};
-    const def = ctx.addDef(node, name, "class", { owner: outer, topLevel: ctx.top.depth === 0, exported: javaModifiers(node).has("public"), bases, fields, ...(iface ? { iface: true } : {}), ...(annotation ? { annotation: true } : {}) });
+    const def = ctx.addDef(node, name, "class", { owner: outer, topLevel: ctx.top.depth === 0, exported: javaModifiers(node).has("public"), bases, fields, ...(iface ? { iface: true } : {}) });
     const leave = typeBody(node, node.childForFieldName("body"), def, outer ? `${outer}.${name.text}` : name.text, typeParams);
     for (const b of baseNodes) typeUses(b, def);
     return leave;

@@ -127,7 +127,6 @@ const EXCUSED: Record<string, Excuse> = {
   "review/packet.ts#MAX_BASE_BYTES": { kind: "no-caller", why: "what the review packet writes beside the callers it lists; no caller is dropped" },
   "review/packet.ts#MAX_BASE_LINES": { kind: "no-caller", why: "what the review packet writes beside the callers it lists; no caller is dropped" },
   "review/packet.ts#MAX_UNKNOWNS": { kind: "no-caller", why: "what the review packet writes beside the callers it lists; no caller is dropped" },
-  "review/packet.ts#MAX_UNREAD_PACKET_FILES": { kind: "no-caller", why: "what the review packet lists for unread files naming a symbol; the total count is kept and no caller is dropped" },
   "safe-fs.ts#MAX_ITEMS": { kind: "no-caller", why: "saved facts past it fail their check and the file is parsed again" },
   "store/leases.ts#LEASE_MAX_BYTES": { kind: "no-caller", why: "the largest file of the graph's folder kept or read back; a larger one is not kept or reads as absent, and the graph is built again" },
   "store/lock.ts#MAX_PID": { kind: "no-caller", why: "the largest process id a lock file may name; no call is read through it" },
